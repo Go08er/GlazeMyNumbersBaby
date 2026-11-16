@@ -30,8 +30,8 @@ struct Memory<T>(UnsafeCell<T>);
 // SAFETY: a module runs on one thread, one call at a time.
 unsafe impl<T> Sync for Memory<T> {}
 
-static PICTURE: Memory<[[u8; 4]; MAX_SIDE * MAX_SIDE]> =
-    Memory(UnsafeCell::new([[0; 4]; MAX_SIDE * MAX_SIDE]));
+static PICTURE: Memory<[u32; MAX_SIDE * MAX_SIDE]> =
+    Memory(UnsafeCell::new([0; MAX_SIDE * MAX_SIDE]));
 
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {
@@ -60,6 +60,19 @@ pub extern "C" fn fill(size: u32, seed: u32, r: f32, g: f32, b: f32, a: f32, opa
         return 0;
     }
     let (r, g, b, a0, opacity) = (part(r), part(g), part(b), part(a), part(opacity));
+    // A pixel's colour depends on `s & 0xff` alone: the 256 there can be,
+    // each worked out once, by the recipe.
+    let mut colours = [0u32; 256];
+    for (k, colour) in colours.iter_mut().enumerate() {
+        let n = k as f32 / 255.0;
+        let a = n * opacity * a0;
+        *colour = u32::from_le_bytes([
+            (r * a * 255.0) as u8,
+            (g * a * 255.0) as u8,
+            (b * a * 255.0) as u8,
+            (a * 255.0) as u8,
+        ]);
+    }
     // SAFETY: one call at a time; only `fill` takes it.
     let picture = unsafe { &mut *PICTURE.0.get() };
     let mut s = seed;
@@ -67,14 +80,7 @@ pub extern "C" fn fill(size: u32, seed: u32, r: f32, g: f32, b: f32, a: f32, opa
         s ^= s << 13;
         s ^= s >> 17;
         s ^= s << 5;
-        let n = (s & 0xff) as f32 / 255.0;
-        let a = n * opacity * a0;
-        *pixel = [
-            (r * a * 255.0) as u8,
-            (g * a * 255.0) as u8,
-            (b * a * 255.0) as u8,
-            (a * 255.0) as u8,
-        ];
+        *pixel = colours[(s & 0xff) as usize];
     }
     picture.as_ptr() as u32
 }
