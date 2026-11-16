@@ -331,3 +331,146 @@ fn auroras_light_is_the_field_pass_byte_for_byte() {
     }
     println!("{pixels} pixels, the same");
 }
+
+/// This thread's processor time, in milliseconds: what a hook's deadline
+/// is of.
+fn cpu_ms() -> f64 {
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `clock_gettime` writes the one `timespec` it is given.
+    assert_eq!(
+        unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) },
+        0
+    );
+    ts.tv_sec as f64 * 1000.0 + ts.tv_nsec as f64 / 1e6
+}
+
+/// What Aurora's modules cost, as the app runs them (epoch interruption
+/// on, a deadline far off), against what they replace: the light's pass at
+/// its sizes for 760×640 and 1600×1000 and the grain's fill, the median of
+/// 50 after 5. Run with `--release -- --ignored --nocapture`.
+#[test]
+#[ignore = "a measurement: cargo test --release -p gmnb-theme --test aurora_modules -- --ignored --nocapture"]
+fn what_aurora_s_modules_cost() {
+    let start = |bytes: &[u8]| {
+        let mut config = wasmtime::Config::new();
+        config
+            .wasm_simd(true)
+            .wasm_relaxed_simd(false)
+            .cranelift_nan_canonicalization(true)
+            .epoch_interruption(true);
+        let engine = wasmtime::Engine::new(&config).unwrap();
+        let module = wasmtime::Module::new(&engine, bytes).unwrap();
+        let mut store = wasmtime::Store::new(&engine, ());
+        store.set_epoch_deadline(u64::MAX / 2);
+        let instance = wasmtime::Instance::new(&mut store, &module, &[]).unwrap();
+        let memory = instance.get_memory(&mut store, "memory").unwrap();
+        Module {
+            store,
+            memory,
+            instance,
+        }
+    };
+    let median = |mut t: Vec<f64>| {
+        t.sort_by(f64::total_cmp);
+        t[t.len() / 2]
+    };
+    let mut light = start(LIGHT);
+    let at: wasmtime::TypedFunc<(u32, u32), u32> = light.func("at");
+    let ramp: wasmtime::TypedFunc<(u32, u32, f32, f32, u32), u32> = light.func("ramp");
+    #[allow(clippy::type_complexity)]
+    let render: wasmtime::TypedFunc<(u32, u32, u32, u32, u32, f32, f32, f32, u32, u32), u32> =
+        light.func("render");
+    let into = at.call(&mut light.store, (0, 2)).unwrap() as usize;
+    light.write(into, LIGHT_COLORS.as_flattened());
+    assert_eq!(ramp.call(&mut light.store, (0, 2, 0.0, 1.0, 0)).unwrap(), 1);
+    let native_ramp = Ramp::new(&LIGHT_COLORS, [0.0, 1.0], false).unwrap();
+    // (Aurora's own grids: a point every 5.4 px at 760×640, 9.7 px at
+    // 1600×1000, so a run of pixels between two points is 2.7 and 2.7 long
+    // in its pictures.)
+    for (window, cols, rows, w, h) in [
+        ("760x640", 143usize, 65usize, 385u32, 260u32),
+        ("1600x1000", 166, 56, 447, 224),
+    ] {
+        let a: Vec<f32> = (0..cols * rows)
+            .map(|i| ((i as f32 * 0.37).sin() + 0.4).max(0.0))
+            .collect();
+        let b: Vec<f32> = a.iter().map(|v| v * 0.9 + 0.05).collect();
+        let (pa, pb) = (
+            at.call(&mut light.store, (0, 0)).unwrap() as usize,
+            at.call(&mut light.store, (0, 1)).unwrap() as usize,
+        );
+        light.write(pa, &a);
+        light.write(pb, &b);
+        let bytes = |v: &[f32]| v.iter().flat_map(|f| f.to_le_bytes()).collect::<Vec<u8>>();
+        let (ba, bb) = (bytes(&a), bytes(&b));
+        let (mut module, mut native, mut copy) = (Vec::new(), Vec::new(), Vec::new());
+        for i in 0..55 {
+            let t = cpu_ms();
+            let done = render
+                .call(
+                    &mut light.store,
+                    (0, cols as u32, rows as u32, 1, 1, 0.4, 1.0, 0.0, w, h),
+                )
+                .unwrap();
+            let took = cpu_ms() - t;
+            assert_eq!(done, 1);
+            let from = at.call(&mut light.store, (0, 3)).unwrap() as usize;
+            let t = cpu_ms();
+            std::hint::black_box(taken(light.read(from, (w * h * 4) as usize)));
+            let copied = cpu_ms() - t;
+            let t = cpu_ms();
+            let values = field::values(&ba, Some(&bb), 0.4);
+            let grid = Field {
+                data: &values,
+                cols,
+                rows,
+                channels: 1,
+            };
+            std::hint::black_box(
+                field::render(&grid, &native_ramp, 1.0, 0.0, w as usize, h as usize).unwrap(),
+            );
+            let natively = cpu_ms() - t;
+            if i >= 5 {
+                module.push(took);
+                native.push(natively);
+                copy.push(copied);
+            }
+        }
+        println!(
+            "light, {window} ({w} x {h}): module {:.3} ms a pass, native {:.3} ms; reading it out and clamping {:.3} ms",
+            median(module),
+            median(native),
+            median(copy)
+        );
+    }
+    let mut grain = start(GRAIN);
+    let (mut module, mut native) = (Vec::new(), Vec::new());
+    for i in 0..55 {
+        let t = cpu_ms();
+        std::hint::black_box(fill(&mut grain, 192, 0x9e37_79b9, [1.0; 4], 0.05).unwrap());
+        let took = cpu_ms() - t;
+        let t = cpu_ms();
+        std::hint::black_box(
+            NoiseSpec {
+                size: 192,
+                seed: 0x9e37_79b9,
+                color: [1.0; 4],
+                opacity: 0.05,
+            }
+            .pixels(),
+        );
+        let natively = cpu_ms() - t;
+        if i >= 5 {
+            module.push(took);
+            native.push(natively);
+        }
+    }
+    println!(
+        "grain, 192 x 192: module {:.3} ms a fill (and read out), native {:.3} ms",
+        median(module),
+        median(native)
+    );
+}
