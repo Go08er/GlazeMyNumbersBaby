@@ -1486,8 +1486,7 @@ fn a_copy_missing_a_module_draws_nothing_there_and_says_so() {
             Some(bytes) => std::fs::write(dir.join(file), bytes).unwrap(),
             None => std::fs::remove_file(dir.join(file)).unwrap(),
         }
-        let theme =
-            Theme::load_ready(Source::folder("aurora", &dir), common::limits()).unwrap();
+        let theme = Theme::load_ready(Source::folder("aurora", &dir), common::limits()).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
         assert!(theme.modules_ready(), "{case}");
         let noted: Vec<_> = theme.notes.list.iter().filter(|n| n.path == file).collect();

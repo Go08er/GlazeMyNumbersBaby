@@ -96,8 +96,13 @@ impl Rng {
 }
 
 /// The grain's `fill`: the picture, or the 0 it answered.
-#[allow(clippy::too_many_arguments)]
-fn fill(grain: &mut Module, size: u32, seed: u32, color: [f32; 4], opacity: f32) -> Result<Vec<u8>, u32> {
+fn fill(
+    grain: &mut Module,
+    size: u32,
+    seed: u32,
+    color: [f32; 4],
+    opacity: f32,
+) -> Result<Vec<u8>, u32> {
     #[allow(clippy::type_complexity)]
     let f: wasmtime::TypedFunc<(u32, u32, f32, f32, f32, f32, f32), u32> = grain.func("fill");
     let [r, g, b, a] = color;
