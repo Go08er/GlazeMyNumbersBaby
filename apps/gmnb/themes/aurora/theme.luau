@@ -1572,12 +1572,12 @@ end
 --
 -- How bright the curtains are is a field (docs/theming-media.md,
 -- "Fields"): one number a point on a grid of some 9,000, three times a
--- second; the app glides between two of those and makes the picture.
--- That picture is only ever white, more or less opaque. It is drawn as a
--- mask, and what shows through it is the palette's lights, a gradient by
--- height.
--- (The colours can't live in the field's ramp: a theme may make eight
--- ramps, and Freestyle's palettes are without number.)
+-- second; the theme's light module (light.wasm) glides between two of
+-- those and makes the picture. That picture is only ever white, more or
+-- less opaque. It is drawn as a mask, and what shows through it is the
+-- palette's lights, a gradient by height.
+-- (The colours can't live in the light's ramp: they go by height, which a
+-- ramp doesn't, and Freestyle's palettes are without number.)
 --
 -- So every pixel of the background is the sky, or one of the palette's
 -- lights at its height, or something between the two: nothing brighter
@@ -1593,8 +1593,90 @@ local floor, ceil, sin, cos, min, max, sqrt, clamp =
 local readf32, writef32 = buffer.readf32, buffer.writef32
 local TAU = 2 * math.pi
 
--- How strong the light is: none is clear, all of it is white.
-local LIGHT = gmnb.ramp({ colors = { alpha(white, 0), white } })
+-- The light: light.wasm in this folder, built from modules/field, the very
+-- module Swirls paints with (the same bytes: GMNB compiles it once). It
+-- makes each picture of the field as GMNB's own field pass made it until
+-- 0.4, pixel for pixel: the field interpolated for every pixel and only
+-- then coloured, through a ramp. It holds a field in each of two slots,
+-- the background's and the tiles'. Its picture is one, kept per layer:
+-- the background and each tile its own version.
+local pass = gmnb.module("light.wasm")
+local lit = pass:picture()
+local LINEAR: ImageOptions = { filter = "linear" }
+local BACK, TILES = 0, 1
+
+-- How strong the light is, the ramp it is coloured through: none is clear,
+-- all of it is white. As the module takes a ramp's colours: red, green,
+-- blue and opacity, 32-bit floats, one colour after the other.
+local LIGHT = { alpha(white, 0), white }
+local LIGHT_BYTES = buffer.create(#LIGHT * 16)
+for i, c in LIGHT do
+	local o = (i - 1) * 16
+	writef32(LIGHT_BYTES, o, c.r)
+	writef32(LIGHT_BYTES, o + 4, c.g)
+	writef32(LIGHT_BYTES, o + 8, c.b)
+	writef32(LIGHT_BYTES, o + 12, c.a or 1)
+end
+
+-- What each slot holds, as far as the theme knows: the stamps of the
+-- snapshots written to it, whether it has its ramp, and what its picture
+-- was made of.
+type Held = { data: number, next: number, ramp: boolean, made: string? }
+local in_slot: { [number]: Held } = {}
+-- Where each slot's parts are in the module's memory, asked once.
+local where: { [number]: number } = {}
+-- Nothing written: as at the start, and when the module has started
+-- afresh (a call of it stopped at its deadline does that, and the theme
+-- isn't told: the module says so itself, `render` answering 0 and `made`
+-- 0).
+local function forget()
+	for slot = BACK, TILES do
+		in_slot[slot] = { data = -1, next = -1, ramp = false, made = nil }
+	end
+	where = {}
+end
+forget()
+
+-- A number for each version of a snapshot: the same stamp, the same
+-- numbers. (Snapshots that hold the same numbers share one.)
+local stamps = 0
+local function stamp(): number
+	stamps += 1
+	return stamps
+end
+
+local function at(slot: number, part: number): number?
+	local key = slot * 4 + part
+	local found = where[key]
+	if found == nil then
+		local a = pass:call("at", slot, part)
+		if a == nil or a == 0 then
+			return nil
+		end
+		where[key] = a
+		found = a
+	end
+	return found
+end
+
+-- The slot's ramp, LIGHT, unless it has it.
+local function set_ramp(slot: number): boolean
+	local h = in_slot[slot]
+	if h.ramp then
+		return true
+	end
+	local into = at(slot, 2)
+	if not into then
+		return false
+	end
+	pass:write(into, LIGHT_BYTES)
+	if pass:call("ramp", slot, #LIGHT, 0, 1, 0) ~= 1 then
+		return false
+	end
+	h.ramp = true
+	h.made = nil
+	return true
+end
 
 -- Where each of a palette's lights is, from the top of the window, as a
 -- fraction of its height: the crown first. Below the last, the light
@@ -1697,8 +1779,8 @@ local BAND = 0.075
 local UNDERGLOW, UNDER = 0.27, 0.10
 
 -- Fifteen pictures a second while it drifts (a fold moves about 5 px a
--- second), and the field three times a second: the app glides between
--- two snapshots of it.
+-- second), and the field three times a second: the light module glides
+-- between two snapshots of it.
 local SHOWN_RATE = 15
 local FIELD_RATE = 3
 local SHOWN_PER_FIELD = SHOWN_RATE / FIELD_RATE
@@ -1713,8 +1795,8 @@ local PULSE_FRAME = 0.032
 -- How many points the grid has, about, in cells half again as tall as
 -- wide (rays are thin and stand upright), none narrower than 3 px: a
 -- bigger window gets a coarser grid, not more to work out. And about as
--- many pixels for the app to colour as a 760 × 640 window's aurora has at
--- half size.
+-- many pixels for the light module to colour as a 760 × 640 window's
+-- aurora has at half size.
 --
 -- (A field may have 16,384 points, and the aurora is a little finer with
 -- them all. But the first frame at a window size works out a whole
@@ -1727,10 +1809,33 @@ local FINEST = 3
 local PIXELS = 100000
 
 -- Film grain: it hides the gradients' banding and makes them feel like a
--- material. White specks in the dark, black ones in the light.
-local GRAIN = 192
-local grain_dark = gmnb.noise({ size = GRAIN, seed = 0x9e3779b9, color = white, opacity = 0.05 })
-local grain_light = gmnb.noise({ size = GRAIN, seed = 0x9e3779b9, color = black, opacity = 0.04 })
+-- material. White specks in the dark, black ones in the light: squares of
+-- 192 pixels that grain.wasm in this folder (built from modules/grain)
+-- fills, each once, by the recipe gmnb.noise used until 0.4, the same
+-- pixels. Filled in the background's first frame, the one place they are
+-- drawn: a picture taken stays the theme's whatever becomes of the module,
+-- so they are never filled again.
+local GRAIN, GRAIN_SEED = 192, 0x9e3779b9
+local specks = gmnb.module("grain.wasm")
+local grain_dark = specks:picture()
+local grain_light = specks:picture()
+local GRAINS: { { picture: ModulePicture, color: Rgba, opacity: number } } = {
+	{ picture = grain_dark, color = white, opacity = 0.05 },
+	{ picture = grain_light, color = black, opacity = 0.04 },
+}
+local grained = false
+
+local function fill_grain()
+	local all = true
+	for _, g in GRAINS do
+		local c = g.color
+		local from = specks:call("fill", GRAIN, GRAIN_SEED, c.r, c.g, c.b, c.a or 1, g.opacity)
+		if not (from and from ~= 0 and g.picture:take(specks, from, GRAIN, GRAIN)) then
+			all = false
+		end
+	end
+	grained = all
+end
 
 -- How far the aurora has drifted, in seconds. It only moves on while
 -- "Living background" is on (`frame.dt` is 0 whenever the app isn't
@@ -1747,7 +1852,8 @@ local function grid(width: number, height: number): (number, number)
 	return clamp(ceil(width / step) + 1, 2, 256), clamp(ceil(height / (step * 1.5)) + 1, 2, 256)
 end
 
--- How many pixels the app colours per pixel of the field, along a side.
+-- How many pixels the light module colours per pixel of the window, along
+-- a side.
 local function sharpness(width: number, height: number): number
 	return clamp(sqrt(PIXELS / thin / (width * height)), 0.1, 1)
 end
@@ -1780,6 +1886,12 @@ type Kept = {
 	-- The fifteenth shown, and how far from `a` to `b` it is.
 	shown: number,
 	mix: number,
+	-- The stamps of what `a`, `b` and `c` hold: new whenever what one holds
+	-- is (`a` and `b` hold the same numbers, one stamp, until the next
+	-- snapshot is ready).
+	sa: number,
+	sb: number,
+	sc: number,
 }
 local kept: Kept? = nil
 
@@ -1810,7 +1922,100 @@ local function make(width: number, height: number): Kept
 		done = 0,
 		shown = -1,
 		mix = 0,
+		sa = stamp(),
+		sb = stamp(),
+		sc = stamp(),
 	}
+end
+
+-- The snapshots of `k` the slot is to colour written to it, unless it
+-- holds them: `a`, and with `glide` `b` after it.
+local function set_data(slot: number, k: Kept, glide: boolean): boolean
+	local h = in_slot[slot]
+	if h.data ~= k.sa then
+		local into = at(slot, 0)
+		if not into then
+			return false
+		end
+		pass:write(into, k.a)
+		h.data, h.made = k.sa, nil
+	end
+	if glide and h.next ~= k.sb then
+		local into = at(slot, 1)
+		if not into then
+			return false
+		end
+		pass:write(into, k.b)
+		h.next, h.made = k.sb, nil
+	end
+	return true
+end
+
+-- The slot's picture of `k`'s light made, as `key` says it is, unless the
+-- slot holds it already. False: the module can't make it.
+local function paint_light(slot: number, k: Kept, glide: boolean, key: string, width: number, height: number): boolean
+	for _ = 1, 2 do
+		if in_slot[slot].made == key then
+			if pass:call("made", slot) ~= 0 then
+				return true
+			end
+			forget()
+		else
+			if not (set_ramp(slot) and set_data(slot, k, glide)) then
+				return false
+			end
+			local done = pass:call("render", slot, k.cols, k.rows, 1, if glide then 1 else 0, k.mix, 1, 0, width, height)
+			if done == 1 then
+				in_slot[slot].made = key
+				return true
+			elseif done ~= 0 then
+				return false
+			end
+			-- Started afresh: everything is written again.
+			forget()
+		end
+	end
+	return false
+end
+
+-- Draws `k`'s light over the top `k.reach` of a window `w` wide, as
+-- draw:field drew it: made by the module (unless it holds that picture
+-- already) at `quality` pixels per pixel along a side, taken into this
+-- layer's own version of the picture, and scaled up smoothly. With
+-- `glide`, `k.mix` of the way from `a` to `b`; else `a`. `last`: what this
+-- layer took last, where the theme knows it (the background; the tiles are
+-- not told apart): nothing is made or taken then, while it still is. When
+-- this layer's picture can't change now (`ready`), nothing is made: it
+-- draws its own last version, and the app draws the layer once more when
+-- it can. Returns what the layer took last. (A module left out, missing or
+-- broken: nothing is drawn.)
+local function show_light(draw: Draw, slot: number, k: Kept, glide: boolean, w: number, quality: number, last: string?): string?
+	local size = pass:call("size", w, k.reach, quality)
+	if size == nil then
+		return last
+	end
+	local width = size // 1048576
+	local height = size - width * 1048576
+	-- (While `a` and `b` hold the same numbers, every glide between them is
+	-- the same picture.)
+	local key = string.format(
+		"%d|%d|%.17g|%d|%d|%d|%d",
+		k.sa,
+		if glide then k.sb else -1,
+		if glide and k.sb ~= k.sa then k.mix else 0,
+		k.cols,
+		k.rows,
+		width,
+		height
+	)
+	if key ~= last and (in_slot[slot].made == key or lit:ready()) and paint_light(slot, k, glide, key, width, height) then
+		local from = at(slot, 3)
+		if from and lit:take(pass, from, width, height) then
+			last = key
+		end
+	end
+	draw:image(lit, 0, 0, w, k.reach, LINEAR)
+	return last
 end
 
 -- Each curtain's columns at drift time `t`: where its hem is, how far up
@@ -1973,6 +2178,8 @@ local function keep(width: number, height: number): (Kept, boolean)
 	end
 	light_columns(made, made.a, column, made.cols)
 	buffer.copy(made.b, 0, made.a)
+	made.sa = stamp()
+	made.sb = made.sa
 	kept = made
 	return made, true
 end
@@ -1983,7 +2190,7 @@ local function advance(k: Kept, fresh: boolean)
 	local shown = floor(drift * SHOWN_RATE + 0.03)
 	if not fresh and shown == k.shown then
 		-- Drawn again within the same fifteenth (a pulse plays, the colours
-		-- changed): the same numbers, and the app has that picture already.
+		-- changed): the same numbers, and the layer has that picture already.
 		return
 	end
 	local tick = floor(shown / SHOWN_PER_FIELD)
@@ -1997,12 +2204,14 @@ local function advance(k: Kept, fresh: boolean)
 			light_columns(k, k.c, k.done, k.cols)
 		end
 		k.a, k.b, k.c = k.b, k.c, k.a
+		k.sa, k.sb, k.sc = k.sb, k.sc, k.sa
 		k.tick = tick
 		k.begun = false
 	end
 	if not k.begun then
 		columns(k, (k.tick + 2) / FIELD_RATE)
 		buffer.fill(k.c, 0, 0)
+		k.sc = stamp()
 		k.done = 0
 		k.begun = true
 	end
@@ -2127,6 +2336,9 @@ end
 -- which have less to say, so that the frame stays within its 8 ms.
 local PULSES_UNTIL = 0.0035
 
+-- What the background took of the light last.
+local back_last: string? = nil
+
 local function background_frame(draw: Draw, frame: Frame): Again
 	local began = os.clock()
 	local s = scheme(frame.ctx)
@@ -2161,16 +2373,7 @@ local function background_frame(draw: Draw, frame: Frame): Again
 		advance(k, fresh)
 	end
 	draw:push_mask("alpha")
-	draw:field(0, 0, w, k.reach, {
-		data = k.a,
-		next = k.b,
-		mix = k.mix,
-		cols = k.cols,
-		rows = k.rows,
-		channels = 1,
-		ramp = LIGHT,
-		quality = sharpness(w, k.reach),
-	})
+	back_last = show_light(draw, BACK, k, true, w, sharpness(w, k.reach), back_last)
 	local pulsing = false
 	local events = frame.events
 	for i = #events, 1, -1 do
@@ -2226,6 +2429,9 @@ local function background_frame(draw: Draw, frame: Frame): Again
 	-- The grain is the sky's: it thins with it.
 	if opacity < 1 then
 		draw:push_opacity(opacity)
+	end
+	if not grained then
+		fill_grain()
 	end
 	draw:tile(if s.dark then grain_dark else grain_light, 0, 0, w, h)
 	if opacity < 1 then
@@ -2562,6 +2768,7 @@ local function tile_light(w: number, h: number): Kept
 	local made = make(w, h)
 	columns(made, STILL)
 	light_columns(made, made.a, 0, made.cols)
+	made.sa = stamp()
 	tile_kept = made
 	return made
 end
@@ -2576,7 +2783,7 @@ local function tile(draw: Draw, frame: Preview, choice: string)
 	if w >= 2 and h >= 2 then
 		local k = tile_light(w, h)
 		draw:push_mask("alpha")
-		draw:field(0, 0, w, k.reach, { data = k.a, cols = k.cols, rows = k.rows, channels = 1, ramp = LIGHT, quality = 1 })
+		show_light(draw, TILES, k, false, w, 1, nil)
 		draw:pop()
 		local lights = s.lights
 		draw:rect(0, 0, w, h, gmnb.linear({

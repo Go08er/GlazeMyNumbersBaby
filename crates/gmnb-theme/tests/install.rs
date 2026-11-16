@@ -469,7 +469,8 @@ fn the_built_in_themes_load_from_their_folders() {
         }
         assert_eq!(folder.font_files().len(), own.font_files().len(), "{id}");
         assert_eq!(folder.credits(), own.credits(), "{id}");
-        // Its modules (Swirls' paint) written with it, and found there.
+        // Its modules (Aurora's light and grain, Swirls' paint) written
+        // with it, and found there.
         assert_eq!(folder.modules(), own.modules(), "{id}");
         assert!(folder.modules_ready(), "{id}");
         for file in folder.modules() {
@@ -483,8 +484,13 @@ fn the_built_in_themes_load_from_their_folders() {
             );
         }
     }
-    let swirls = BUILT_IN.iter().find(|b| b.id == "swirls").unwrap();
-    assert!(swirls.files.iter().any(|(name, _)| *name == "paint.wasm"));
+    let carries = |id: &str, file: &str| {
+        let theme = BUILT_IN.iter().find(|b| b.id == id).unwrap();
+        theme.files.iter().any(|(name, _)| *name == file)
+    };
+    assert!(carries("swirls", "paint.wasm"));
+    // Aurora's light (Swirls' paint, the same bytes) and its grain.
+    assert!(carries("aurora", "light.wasm") && carries("aurora", "grain.wasm"));
 }
 
 /// A hostile themes folder with a great many theme folders (each one a

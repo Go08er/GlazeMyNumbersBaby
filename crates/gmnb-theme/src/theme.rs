@@ -47,6 +47,16 @@ pub static BUILT_IN: [BuiltIn; 3] = [
                 "fonts/OFL-Outfit.txt",
                 include_bytes!("../../../apps/gmnb/themes/aurora/fonts/OFL-Outfit.txt"),
             ),
+            // Its light: built from modules/field, Swirls' paint byte for
+            // byte (modules/build.sh); and its grain, from modules/grain.
+            (
+                "light.wasm",
+                include_bytes!("../../../apps/gmnb/themes/aurora/light.wasm"),
+            ),
+            (
+                "grain.wasm",
+                include_bytes!("../../../apps/gmnb/themes/aurora/grain.wasm"),
+            ),
         ],
     },
     BuiltIn {

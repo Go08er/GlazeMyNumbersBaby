@@ -2661,16 +2661,17 @@ fn auroras_layers_draw_within_their_limits() {
         let drawn = ok(theme.draw(LayerKind::Background, &still, &f));
         // Over the sky, which is the window's own background: its stars
         // in the dark (a window of this size has all 160), the aurora's
-        // light as a mask (a field over the top four fifths of the
-        // window), the lights that show through it and the grain; and it
-        // stands.
+        // light as a mask (the picture its light module makes of a field,
+        // over the top four fifths of the window), the lights that show
+        // through it and the grain; and it stands.
         let stars = if dark { 160 } else { 0 };
         let ops = &drawn.list.ops;
         assert_eq!(ops.len(), stars + 6, "{palette}");
         assert_eq!(drawn.again, None);
         assert!(matches!(ops[stars], Op::PushMask(MaskMode::Alpha)));
         assert!(
-            matches!(&ops[stars + 1], Op::Field { rect, .. } if *rect == [0.0, 0.0, 760.0, 512.0])
+            matches!(&ops[stars + 1], Op::Image { rect, canvas: Some(c), .. }
+                if *rect == [0.0, 0.0, 760.0, 512.0] && c.premultiplied)
         );
         assert!(matches!(ops[stars + 2], Op::Pop));
         assert!(
@@ -2678,7 +2679,8 @@ fn auroras_layers_draw_within_their_limits() {
                 if *rect == [0.0, 0.0, 760.0, 640.0] && g.colors.len() == 6)
         );
         assert!(
-            matches!(ops[stars + 5], Op::Tile { rect, .. } if rect == [0.0, 0.0, 760.0, 640.0])
+            matches!(&ops[stars + 5], Op::Tile { rect, canvas: Some(c), .. }
+                if *rect == [0.0, 0.0, 760.0, 640.0] && (c.width, c.height) == (192, 192))
         );
         // Living: again in a fifteenth of a second.
         let living = aurora_ctx(dark, palette, true);

@@ -1,11 +1,13 @@
 //! Nothing of wasmtime exists until a theme with modules is applied
-//! (docs/theming.md, "Modules"): the base look, the built-in themes that
-//! have no module (Aurora, Sprinkles), Swirls listed but not applied,
+//! (docs/theming.md, "Modules"): the base look, the built-in theme that
+//! has no module (Sprinkles), Aurora and Swirls listed but not applied,
 //! Settings' listing of a theme with modules, and a theme that uses a
 //! module at the top of its file make no engine, install no signal
 //! handler, make no timer and start no thread; Swirls applied makes one
-//! compile of its paint. One test in a process of its own (this file),
-//! since the engine is the process's.
+//! compile of its paint, and Aurora applied after it one more, of its
+//! grain: its light is Swirls' paint byte for byte, compiled once. One
+//! test in a process of its own (this file), since the engine is the
+//! process's.
 
 use std::time::Duration;
 
@@ -46,13 +48,20 @@ fn nothing_is_made_until_a_theme_with_modules_is_applied() {
         ..Limits::default()
     };
 
-    // The built-in themes without modules, applied and drawn; and Swirls,
-    // which has one, loaded and let go without being applied.
+    // The built-in theme without modules, applied and drawn; and Aurora
+    // and Swirls, which have them, loaded and let go without being applied.
     for b in &theme::BUILT_IN {
         let mut t = Theme::load(Source::built_in(b.id).unwrap(), limits.clone()).unwrap();
-        if b.id == "swirls" {
-            assert_eq!(t.modules(), ["paint.wasm"]);
-            continue;
+        match b.id {
+            "aurora" => {
+                assert_eq!(t.modules(), ["light.wasm", "grain.wasm"]);
+                continue;
+            }
+            "swirls" => {
+                assert_eq!(t.modules(), ["paint.wasm"]);
+                continue;
+            }
+            _ => {}
         }
         assert!(t.modules().is_empty());
         assert!(t.prepare_modules().is_none());
@@ -145,7 +154,7 @@ fn nothing_is_made_until_a_theme_with_modules_is_applied() {
     // Swirls applied (`load_ready`, which the tools and tests use): its
     // paint compiled once, on a thread of its own, and started; drawn, it
     // calls it. Still the one engine.
-    let swirls = Theme::load_ready(Source::built_in("swirls").unwrap(), limits).unwrap();
+    let swirls = Theme::load_ready(Source::built_in("swirls").unwrap(), limits.clone()).unwrap();
     assert!(swirls.modules_ready());
     let applied = module::stats();
     assert_eq!(
@@ -165,5 +174,25 @@ fn nothing_is_made_until_a_theme_with_modules_is_applied() {
         )
         .unwrap();
     assert!(module::stats().calls > applied.calls);
+    assert_eq!(module::stats().timeouts, 0);
+
+    // Aurora applied: its light, the very bytes of Swirls' paint, taken
+    // from memory; its grain compiled, on a thread of its own; both
+    // started. Drawn, it calls them.
+    let aurora = Theme::load_ready(Source::built_in("aurora").unwrap(), limits).unwrap();
+    assert!(aurora.modules_ready());
+    let both = module::stats();
+    assert_eq!(
+        (both.engines, both.compiles, both.instances, both.threads),
+        (1, 3, 5, 3)
+    );
+    aurora
+        .draw(
+            LayerKind::Background,
+            &Ctx::default(),
+            &Frame::sized(760.0, 640.0),
+        )
+        .unwrap();
+    assert!(module::stats().calls > both.calls);
     assert_eq!(module::stats().timeouts, 0);
 }

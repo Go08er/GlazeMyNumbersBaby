@@ -6,7 +6,7 @@
 
 mod common;
 
-use gmnb_theme::draw::{DisplayList, MaskMode, Op, Rect};
+use gmnb_theme::draw::{DisplayList, Filter, MaskMode, Op, Rect};
 use gmnb_theme::events::{Cause, Event, EventKind, KeyKind, Page, Source as PressSource, Via};
 use gmnb_theme::layer::{Drawn, Failure, Frame, LayerKind};
 use gmnb_theme::theme::{self, Source, Theme};
@@ -24,7 +24,7 @@ fn aurora() -> Theme {
         Some(dir) => Source::folder("aurora", std::path::Path::new(&dir)),
         None => Source::built_in("aurora").unwrap(),
     };
-    let theme = Theme::load(source, common::limits()).unwrap_or_else(|e| panic!("{e}"));
+    let theme = Theme::load_ready(source, common::limits()).unwrap_or_else(|e| panic!("{e}"));
     assert!(theme.notes.is_empty(), "{:#?}", theme.notes);
     theme
 }
@@ -194,7 +194,13 @@ fn painted(list: &DisplayList, under: Option<&Paint>, w: usize, h: usize) -> Vec
                     }
                 }
             }
-            Op::Field { picture, rect } => {
+            // The light: the module's picture, scaled up smoothly.
+            Op::Image {
+                canvas: Some(picture),
+                rect,
+                ..
+            } => {
+                assert!(picture.premultiplied);
                 let (xs, ys) = now.rows(*rect);
                 let (pw, ph) = (picture.width as usize, picture.height as usize);
                 let texel = |i: usize, j: usize| -> [f32; 4] {
@@ -276,8 +282,9 @@ struct Made {
     /// The stars' colour, and how opaque the most opaque of them is.
     star: Option<Rgba>,
     stars: usize,
-    /// The field's picture and where it is drawn.
-    field: (std::rc::Rc<gmnb_theme::field::FieldPicture>, Rect),
+    /// The light's picture (the version drawn of the picture the light
+    /// module fills) and where it is drawn.
+    field: (std::rc::Rc<gmnb_theme::picture::Canvas>, Rect),
     /// How many rays of light are in the mask with it.
     rays: usize,
     /// How much of the grain is drawn (1 on an opaque window).
@@ -320,8 +327,13 @@ fn made_of(list: &DisplayList, w: f32, h: f32, what: &str) -> Made {
         "{what}: the mask after the stars"
     );
     let field = match ops.next() {
-        Some(Op::Field { picture, rect }) => (picture.clone(), *rect),
-        other => panic!("{what}: the field first in the mask, not {other:?}"),
+        Some(Op::Image {
+            canvas: Some(picture),
+            rect,
+            filter: Filter::Linear,
+            ..
+        }) if picture.premultiplied => (picture.clone(), *rect),
+        other => panic!("{what}: the light first in the mask, not {other:?}"),
     };
     // The field's picture is white, more or less opaque: premultiplied,
     // its four parts are one number.
@@ -551,7 +563,7 @@ fn on_a_see_through_window_the_sky_clears_and_the_lights_stay() {
             let m = made_of(&d.list, w, h, &format!("dark={dark} {opacity}"));
             // The same aurora at every opacity: the field's picture is the
             // one already made, and the lights are the same colours.
-            assert_eq!(m.field.0.serial, opaque.field.0.serial);
+            assert_eq!(m.field.0.version, opaque.field.0.version);
             for (a, b) in m.lights.colors.iter().zip(&opaque.lights.colors) {
                 assert_eq!(a[..3], b[..3]);
             }
@@ -662,7 +674,7 @@ fn the_aurora_drifts_while_it_may_and_stands_when_it_may_not() {
     let living = ctx(&theme, true, &[]);
     let standing = ctx(&theme, true, &[("living", OptionValue::Bool(false))]);
     theme.style(&living).unwrap();
-    let serial = |d: &Drawn| made_of(&d.list, w, h, "a frame").field.0.serial;
+    let serial = |d: &Drawn| made_of(&d.list, w, h, "a frame").field.0.version;
 
     // The option off: one picture, and nothing asked for.
     let f = Frame::sized(w, h);
@@ -1001,7 +1013,13 @@ fn a_window_being_resized_keeps_its_memory() {
             ..Frame::sized(w, h)
         };
         let d = draw_at(&theme, &c, &f, t);
-        assert!(d.list.ops.iter().any(|op| matches!(op, Op::Field { .. })));
+        assert!(d.list.ops.iter().any(|op| matches!(
+            op,
+            Op::Image {
+                canvas: Some(_),
+                ..
+            }
+        )));
         most = most.max(theme.engine().used_memory());
     }
     println!(
@@ -1192,7 +1210,7 @@ fn aurora_advanced(name: &str, advance: &str) -> Theme {
     let (first, rest) = source.split_once('\n').unwrap();
     assert_eq!(first, "--!strict");
     std::fs::write(&file, format!("{first}\n{shim}{rest}")).unwrap();
-    let theme = Theme::load(Source::folder("aurora", &dir), common::limits())
+    let theme = Theme::load_ready(Source::folder("aurora", &dir), common::limits())
         .unwrap_or_else(|e| panic!("{e}"));
     let _ = std::fs::remove_dir_all(&dir);
     theme
@@ -1211,10 +1229,13 @@ fn field_width(theme: &Theme, w: f32, h: f32) -> u32 {
         .ops
         .iter()
         .find_map(|op| match op {
-            Op::Field { picture, .. } => Some(picture.width),
+            Op::Image {
+                canvas: Some(picture),
+                ..
+            } => Some(picture.width),
             _ => None,
         })
-        .expect("a field")
+        .expect("a light")
 }
 
 /// A machine that is busy for a moment looks slow for that moment (the
@@ -1260,10 +1281,13 @@ fn a_machine_that_becomes_busy_makes_the_sky_coarser_not_a_hook_that_is_switched
             .ops
             .iter()
             .find_map(|op| match op {
-                Op::Field { picture, .. } => Some(picture.width),
+                Op::Image {
+                    canvas: Some(picture),
+                    ..
+                } => Some(picture.width),
                 _ => None,
             })
-            .expect("a field")
+            .expect("a light")
     };
     let fine = width(0);
     let mut coarse = fine;
@@ -1310,10 +1334,13 @@ fn when_the_machine_is_quiet_again_the_sky_is_as_fine_as_on_a_quiet_one() {
                     .ops
                     .iter()
                     .find_map(|op| match op {
-                        Op::Field { picture, .. } => Some(picture.width),
+                        Op::Image {
+                            canvas: Some(picture),
+                            ..
+                        } => Some(picture.width),
                         _ => None,
                     })
-                    .expect("a field");
+                    .expect("a light");
             }
             width
         };
@@ -1417,5 +1444,158 @@ fn enter_held_down_drops_no_frame() {
                 .iter()
                 .all(|(_, strikes, off)| *strikes == 0 && !off)
         );
+    }
+}
+
+// ---- Its modules ------------------------------------------------------------------------
+
+/// An edited copy of Aurora whose light or grain module is missing, or
+/// isn't a module: that module is left out, with one note, as any theme's
+/// that can't be had; the theme runs, with nothing drawn where the module's
+/// picture would have been (no light in the mask, in the background or a
+/// tile; a grain of no pixels), no hook struck, no crash. The other module
+/// still draws.
+#[test]
+fn a_copy_missing_a_module_draws_nothing_there_and_says_so() {
+    let from =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/gmnb/themes/aurora");
+    let broken = b"\0asm\x01\0\0\0\x99".as_slice();
+    for (case, file, bytes) in [
+        ("light missing", "light.wasm", None),
+        ("light broken", "light.wasm", Some(broken)),
+        ("grain missing", "grain.wasm", None),
+        ("grain broken", "grain.wasm", Some(broken)),
+    ] {
+        let dir = std::env::temp_dir().join(format!(
+            "gmnb-aurora-{}-{}",
+            case.replace(' ', "-"),
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("fonts")).unwrap();
+        for f in [
+            "theme.luau",
+            "light.wasm",
+            "grain.wasm",
+            "fonts/Outfit-Variable.ttf",
+            "fonts/OFL-Outfit.txt",
+        ] {
+            std::fs::copy(from.join(f), dir.join(f)).unwrap();
+        }
+        match bytes {
+            Some(bytes) => std::fs::write(dir.join(file), bytes).unwrap(),
+            None => std::fs::remove_file(dir.join(file)).unwrap(),
+        }
+        let theme =
+            Theme::load_ready(Source::folder("aurora", &dir), common::limits()).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(theme.modules_ready(), "{case}");
+        let noted: Vec<_> = theme.notes.list.iter().filter(|n| n.path == file).collect();
+        assert_eq!(noted.len(), 1, "{case}: {:?}", theme.notes);
+        assert_eq!(theme.notes.list.len(), 1, "{case}: {:?}", theme.notes);
+        let light = |ops: &[Op]| {
+            ops.iter()
+                .filter(|op| matches!(op, Op::Image { .. }))
+                .count()
+        };
+        let grain = |ops: &[Op]| {
+            ops.iter()
+                .find_map(|op| match op {
+                    Op::Tile {
+                        canvas: Some(c), ..
+                    } => Some((c.width, c.height)),
+                    Op::Tile { .. } => Some((0, 0)),
+                    _ => None,
+                })
+                .expect("a tile")
+        };
+        for dark in [true, false] {
+            let c = ctx(&theme, dark, &[]);
+            for i in 0..10 {
+                let f = Frame {
+                    time: f64::from(i) / 15.0,
+                    dt: 1.0 / 15.0,
+                    ..Frame::sized(760.0, 640.0)
+                };
+                let d = draw_at(&theme, &c, &f, f.time);
+                let ops = &d.list.ops;
+                if file == "light.wasm" {
+                    assert_eq!(light(ops), 0, "{case}");
+                    assert_eq!(grain(ops), (192, 192), "{case}");
+                } else {
+                    assert_eq!(light(ops), 1, "{case}");
+                    assert_eq!(grain(ops), (0, 0), "{case}");
+                }
+            }
+        }
+        let option = theme
+            .def
+            .options
+            .iter()
+            .find(|o| o.id == "palette")
+            .unwrap()
+            .clone();
+        let c = ctx(&theme, true, &[]);
+        let tile = theme.preview(&option, "aurora", &c).unwrap();
+        assert_eq!(
+            light(&tile.ops),
+            usize::from(file != "light.wasm"),
+            "{case}"
+        );
+        assert!(
+            theme
+                .hooks()
+                .iter()
+                .all(|(_, strikes, off)| *strikes == 0 && !off),
+            "{case}"
+        );
+        // What its author is told of the calls that did nothing.
+        assert!(!theme.take_draw_notes().is_empty(), "{case}");
+    }
+}
+
+/// The grain is filled once, in the background's first frame, and never
+/// again: the two pictures stand, whichever is drawn, through a new window
+/// size and the scheme changing; the white specks in the dark, the black
+/// in the light, as gmnb.noise made them.
+#[test]
+fn the_grain_is_filled_once_and_stands() {
+    let theme = aurora();
+    let tile = |d: &Drawn| {
+        d.list
+            .ops
+            .iter()
+            .find_map(|op| match op {
+                Op::Tile {
+                    canvas: Some(c), ..
+                } => Some(c.clone()),
+                _ => None,
+            })
+            .expect("the grain")
+    };
+    let (dark, light) = (ctx(&theme, true, &[]), ctx(&theme, false, &[]));
+    let white = tile(&draw_at(&theme, &dark, &Frame::sized(760.0, 640.0), 0.0));
+    let black = tile(&draw_at(&theme, &light, &Frame::sized(760.0, 640.0), 0.1));
+    assert_ne!(white.pixels, black.pixels);
+    for (c, white) in [(&white, true), (&black, false)] {
+        assert_eq!((c.width, c.height), (192, 192));
+        // Premultiplied: white's colour is its opacity, black's is none.
+        assert!(c.pixels.as_chunks::<4>().0.iter().all(|p| if white {
+            p[..3].iter().all(|v| *v == p[3])
+        } else {
+            p[..3] == [0, 0, 0]
+        }));
+        assert!(c.pixels.as_chunks::<4>().0.iter().any(|p| p[3] > 0));
+    }
+    for (i, (w, h)) in [(760.0, 640.0), (1200.0, 800.0), (761.0, 641.0)]
+        .into_iter()
+        .enumerate()
+    {
+        for c in [&dark, &light] {
+            let d = draw_at(&theme, c, &Frame::sized(w, h), 1.0 + i as f64);
+            let g = tile(&d);
+            let want = if c.dark { &white } else { &black };
+            assert!(std::rc::Rc::ptr_eq(&g, want), "{w}x{h} dark={}", c.dark);
+        }
     }
 }
