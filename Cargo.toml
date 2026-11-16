@@ -1,5 +1,5 @@
 [workspace]
-exclude = ["tools/bench", "tools/theming", "modules/field"]
+exclude = ["tools/bench", "tools/theming", "modules/field", "modules/grain"]
 resolver = "3"
 members = [
     "crates/ratpack",

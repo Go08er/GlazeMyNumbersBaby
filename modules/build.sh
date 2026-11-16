@@ -1,9 +1,14 @@
 #!/usr/bin/env bash
 # modules/build.sh [--check]: builds the WebAssembly modules the built-in
-# themes ship (docs/theming.md, "Modules") from their source here, into the
-# themes' folders, where they are committed:
+# themes ship (docs/theming.md, "Modules") from their source here, into
+# every theme's folder that ships it, where they are committed:
 #
 #   modules/field  ->  apps/gmnb/themes/swirls/paint.wasm  (Swirls' paint)
+#                      apps/gmnb/themes/aurora/light.wasm  (Aurora's light)
+#   modules/grain  ->  apps/gmnb/themes/aurora/grain.wasm  (Aurora's grain)
+#
+# A module two themes ship is built once and is the same bytes in each (the
+# app compiles it once).
 #
 # The same bytes on every rebuild and from any checkout: built in a
 # temporary folder from scratch, one codegen unit, no debug info, stripped,
@@ -30,9 +35,11 @@ command -v wasm-ld >/dev/null || { echo "modules/build.sh: no wasm-ld; run it in
 work=$(mktemp -d "${TMPDIR:-/tmp}/gmnb-modules.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 
-# build CRATE OUT: modules/CRATE's module, built as described, to OUT.
+# build CRATE: modules/CRATE's module, built as described, to
+# $work/CRATE.wasm (once).
 build() {
-  local crate=$1 out=$2
+  local crate=$1
+  [ -e "$work/$crate.wasm" ] && return
   (
     cd "$root/modules/$crate"
     env -u CARGO_ENCODED_RUSTFLAGS -u CARGO_BUILD_RUSTFLAGS \
@@ -42,14 +49,17 @@ build() {
       cargo build --release --locked --offline --quiet --target wasm32-unknown-unknown \
       --target-dir "$work/target-$crate"
   )
-  cp "$work/target-$crate/wasm32-unknown-unknown/release/$crate.wasm" "$out"
+  cp "$work/target-$crate/wasm32-unknown-unknown/release/$crate.wasm" "$work/$crate.wasm"
 }
 
 status=0
-for pair in "field:apps/gmnb/themes/swirls/paint.wasm"; do
+for pair in \
+  "field:apps/gmnb/themes/swirls/paint.wasm" \
+  "field:apps/gmnb/themes/aurora/light.wasm" \
+  "grain:apps/gmnb/themes/aurora/grain.wasm"; do
   crate=${pair%%:*}; dest=$root/${pair#*:}
+  build "$crate"
   if [ $check = 1 ]; then
-    build "$crate" "$work/$crate.wasm"
     if cmp -s "$work/$crate.wasm" "$dest"; then
       echo "${pair#*:}: the same as modules/$crate builds ($(sha256sum < "$dest" | cut -c1-16)…)"
     else
@@ -57,7 +67,7 @@ for pair in "field:apps/gmnb/themes/swirls/paint.wasm"; do
       status=1
     fi
   else
-    build "$crate" "$dest"
+    cp "$work/$crate.wasm" "$dest"
     echo "${pair#*:}: $(wc -c < "$dest") bytes, sha256 $(sha256sum < "$dest" | cut -c1-64)"
   fi
 done
