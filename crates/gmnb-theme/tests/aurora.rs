@@ -1553,13 +1553,22 @@ fn a_copy_missing_a_module_draws_nothing_there_and_says_so() {
     }
 }
 
-/// The grain is filled once, in the background's first frame, and never
-/// again: the two pictures stand, whichever is drawn, through a new window
-/// size and the scheme changing; the white specks in the dark, the black
-/// in the light, as gmnb.noise made them.
+/// Each grain is filled once, the first time the background is drawn in
+/// its scheme (the first frame fills one, not both), and never again: the
+/// two pictures stand, whichever is drawn, through a new window size and
+/// the scheme changing; the white specks in the dark, the black in the
+/// light, as gmnb.noise made them.
 #[test]
 fn the_grain_is_filled_once_and_stands() {
     let theme = aurora();
+    // The grains filled so far: the theme's pictures of 192 × 192.
+    let filled = |theme: &Theme| {
+        (0..16)
+            .filter_map(|i| theme.api().canvas(gmnb_theme::picture::ImageId(i)))
+            .filter(|c| (c.width, c.height) == (192, 192))
+            .count()
+    };
+    assert_eq!(filled(&theme), 0);
     let tile = |d: &Drawn| {
         d.list
             .ops
@@ -1574,7 +1583,9 @@ fn the_grain_is_filled_once_and_stands() {
     };
     let (dark, light) = (ctx(&theme, true, &[]), ctx(&theme, false, &[]));
     let white = tile(&draw_at(&theme, &dark, &Frame::sized(760.0, 640.0), 0.0));
+    assert_eq!(filled(&theme), 1);
     let black = tile(&draw_at(&theme, &light, &Frame::sized(760.0, 640.0), 0.1));
+    assert_eq!(filled(&theme), 2);
     assert_ne!(white.pixels, black.pixels);
     for (c, white) in [(&white, true), (&black, false)] {
         assert_eq!((c.width, c.height), (192, 192));

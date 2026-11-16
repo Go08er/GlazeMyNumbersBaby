@@ -1811,30 +1811,26 @@ local PIXELS = 100000
 -- Film grain: it hides the gradients' banding and makes them feel like a
 -- material. White specks in the dark, black ones in the light: squares of
 -- 192 pixels that grain.wasm in this folder (built from modules/grain)
--- fills, each once, by the recipe gmnb.noise used until 0.4, the same
--- pixels. Filled in the background's first frame, the one place they are
--- drawn: a picture taken stays the theme's whatever becomes of the module,
--- so they are never filled again.
+-- fills by the recipe gmnb.noise used until 0.4, the same pixels. Each is
+-- filled once, by the background (the one place they are drawn) the first
+-- time it is drawn in that scheme: the one in use in the first frame, the
+-- other when the scheme first changes. A picture taken stays the theme's
+-- whatever becomes of the module, so neither is filled again.
 local GRAIN, GRAIN_SEED = 192, 0x9e3779b9
 local specks = gmnb.module("grain.wasm")
-local grain_dark = specks:picture()
-local grain_light = specks:picture()
-local GRAINS: { { picture: ModulePicture, color: Rgba, opacity: number } } = {
-	{ picture = grain_dark, color = white, opacity = 0.05 },
-	{ picture = grain_light, color = black, opacity = 0.04 },
-}
-local grained = false
+type Grain = { picture: ModulePicture, color: Rgba, opacity: number, filled: boolean }
+local GRAIN_DARK: Grain = { picture = specks:picture(), color = white, opacity = 0.05, filled = false }
+local GRAIN_LIGHT: Grain = { picture = specks:picture(), color = black, opacity = 0.04, filled = false }
 
-local function fill_grain()
-	local all = true
-	for _, g in GRAINS do
+-- The grain `g`'s picture, filled if it hasn't been. (A module left out,
+-- missing or broken: it stays empty, and draws nothing.)
+local function grain_of(g: Grain): ModulePicture
+	if not g.filled then
 		local c = g.color
 		local from = specks:call("fill", GRAIN, GRAIN_SEED, c.r, c.g, c.b, c.a or 1, g.opacity)
-		if not (from and from ~= 0 and g.picture:take(specks, from, GRAIN, GRAIN)) then
-			all = false
-		end
+		g.filled = from ~= nil and from ~= 0 and g.picture:take(specks, from, GRAIN, GRAIN)
 	end
-	grained = all
+	return g.picture
 end
 
 -- How far the aurora has drifted, in seconds. It only moves on while
@@ -2430,10 +2426,7 @@ local function background_frame(draw: Draw, frame: Frame): Again
 	if opacity < 1 then
 		draw:push_opacity(opacity)
 	end
-	if not grained then
-		fill_grain()
-	end
-	draw:tile(if s.dark then grain_dark else grain_light, 0, 0, w, h)
+	draw:tile(grain_of(if s.dark then GRAIN_DARK else GRAIN_LIGHT), 0, 0, w, h)
 	if opacity < 1 then
 		draw:pop()
 	end
