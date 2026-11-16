@@ -46,9 +46,9 @@ compile_error!("the module is built with simd128: modules/build.sh");
 
 use core::arch::wasm32::{
     f32x4_abs, f32x4_add, f32x4_div, f32x4_extract_lane, f32x4_floor, f32x4_lt, f32x4_mul,
-    f32x4_pmax, f32x4_pmin, f32x4_splat, f32x4_sqrt, f32x4_sub, i32x4_extract_lane,
-    i32x4_shuffle, i32x4_splat, u32x4, v128, v128_and, v128_bitselect, v128_load,
-    v128_load64_lane, v128_load64_zero, v128_store,
+    f32x4_pmax, f32x4_pmin, f32x4_splat, f32x4_sqrt, f32x4_sub, i32x4_extract_lane, i32x4_shuffle,
+    i32x4_splat, u32x4, v128, v128_and, v128_bitselect, v128_load, v128_load64_lane,
+    v128_load64_zero, v128_store,
 };
 use core::arch::wasm32::{f64x2_extract_lane, f64x2_splat, f64x2_sqrt};
 use core::cell::UnsafeCell;
