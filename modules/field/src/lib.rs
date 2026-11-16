@@ -35,16 +35,20 @@
 
 // The pass is written four pixels at a time in simd128, each lane the
 // same arithmetic as one pixel's (the IEEE operations, the exact floor),
-// so that its bytes are the native pass's: a third quicker than leaving it
-// to the compiler. (Square roots are SIMD's even where one is needed: the
-// scalar ones aren't in `core` on stable Rust.)
+// so that its bytes are the native pass's. A row is worked four pixels at
+// a time whatever points they lie between: each pixel's two points are
+// loaded and turned into the lanes, so a fine grid (Aurora's: a point every
+// 2.7 pixels of its picture) is as quick as a coarse one. (Square roots are
+// SIMD's even where one is needed: the scalar ones aren't in `core` on
+// stable Rust.)
 #[cfg(not(target_feature = "simd128"))]
 compile_error!("the module is built with simd128: modules/build.sh");
 
 use core::arch::wasm32::{
-    f32x4_abs, f32x4_add, f32x4_div, f32x4_extract_lane, f32x4_floor, f32x4_lt, f32x4_max,
-    f32x4_min, f32x4_mul, f32x4_splat, f32x4_sqrt, f32x4_sub, v128, v128_bitselect, v128_load,
-    v128_store,
+    f32x4_abs, f32x4_add, f32x4_div, f32x4_extract_lane, f32x4_floor, f32x4_lt, f32x4_mul,
+    f32x4_pmax, f32x4_pmin, f32x4_splat, f32x4_sqrt, f32x4_sub, i32x4_extract_lane,
+    i32x4_shuffle, i32x4_splat, u32x4, v128, v128_and, v128_bitselect, v128_load,
+    v128_load64_lane, v128_load64_zero, v128_store,
 };
 use core::arch::wasm32::{f64x2_extract_lane, f64x2_splat, f64x2_sqrt};
 use core::cell::UnsafeCell;
@@ -86,10 +90,6 @@ struct Scratch {
     left: [u32; MAX_WIDTH],
     across: [f32; MAX_WIDTH],
     row: [f32; MAX_SIDE * 2],
-    value: [f32; MAX_WIDTH],
-    /// The runs of pixels along a row between the same two points: where
-    /// each starts, and the point.
-    runs: [(u32, u32); MAX_SIDE],
 }
 
 // (Only ever the statics' first value: no copy of it is made at run time.)
@@ -117,8 +117,6 @@ static SCRATCH: Memory<Scratch> = Memory(UnsafeCell::new(Scratch {
     left: [0; MAX_WIDTH],
     across: [0.0; MAX_WIDTH],
     row: [0.0; MAX_SIDE * 2],
-    value: [0.0; MAX_WIDTH],
-    runs: [(0, 0); MAX_SIDE],
 }));
 
 fn slot(n: u32) -> Option<&'static mut Slot> {
@@ -395,19 +393,8 @@ pub extern "C" fn render(
         *l = (i * channels) as u32;
         *t = fx - i as f32;
     }
-    // The runs of pixels between the same two points along a row (`left`
-    // only grows along it).
-    let mut runs = 0;
-    for (x, l) in left.iter().enumerate() {
-        if runs == 0 || scratch.runs[runs - 1].1 != *l {
-            scratch.runs[runs] = (x as u32, *l);
-            runs += 1;
-        }
-    }
-    let runs = &scratch.runs[..runs];
     let per_row = cols * channels;
     let row = &mut scratch.row[..per_row];
-    let value = &mut scratch.value[..width];
     let (colors, cycle) = (s.colors_made as f32, s.cycle);
     let table = &s.table[..];
     for (y, line) in s.picture[..width * height]
@@ -423,31 +410,18 @@ pub extern "C" fn render(
         for ((r, a), b) in row.iter_mut().zip(top).zip(bottom) {
             *r = a + (b - a) * down;
         }
-        // Then along the row, and step 4: the value, a run of pixels
-        // between the same two points at a time, four pixels at a time
-        // (each lane the same arithmetic as one pixel's).
-        for (n, &(start, i)) in runs.iter().enumerate() {
-            let start = start as usize;
-            let end = runs.get(n + 1).map_or(width, |r| r.0 as usize);
-            let i = i as usize;
-            if channels == 2 {
-                let (p0, p1, p2, p3) = (row[i], row[i + 1], row[i + 2], row[i + 3]);
-                along2(&mut value[start..end], &across[start..end], p0, p1, p2, p3);
-            } else {
-                let (p0, p1) = (row[i], row[i + 1]);
-                along1(&mut value[start..end], &across[start..end], p0, p1);
-            }
-        }
-        // Steps 5 to 7: the position, its entry of the table, and the
-        // colour there, four pixels at a time.
-        positions(value, scale, offset, colors, cycle);
-        for (pixel, e) in line.iter_mut().zip(value.iter()) {
-            // An entry is at most the ramp's last (`entry` holds it to the
-            // bands and to 255 in one): unchecked.
-            let at = *e as i32 as usize;
-            debug_assert!(at < table.len());
-            // SAFETY: as above.
-            *pixel = unsafe { *table.get_unchecked(at) };
+        // Then along the row, and steps 4 to 7.
+        let ramp = Ramp {
+            scale,
+            offset,
+            n: colors,
+            cycle,
+            table,
+        };
+        if channels == 2 {
+            paint_row::<2>(line, row, left, across, &ramp);
+        } else {
+            paint_row::<1>(line, row, left, across, &ramp);
         }
     }
     1
@@ -461,95 +435,161 @@ fn load4(s: &[f32], at: usize) -> v128 {
     unsafe { v128_load(s.as_ptr().add(at) as *const v128) }
 }
 
+/// Float `i` of `s`: unchecked, where the callers prove its bounds.
 #[inline(always)]
-fn store4(s: &mut [f32], at: usize, v: v128) {
-    debug_assert!(at + 4 <= s.len());
-    // SAFETY: as `load4`.
-    unsafe { v128_store(s.as_mut_ptr().add(at) as *mut v128, v) }
+fn get(s: &[f32], i: usize) -> f32 {
+    debug_assert!(i < s.len());
+    // SAFETY: the callers' bounds.
+    unsafe { *s.get_unchecked(i) }
 }
 
-/// Step 4 for two channels along a run: `u = p0 + (p2 − p0) × t`,
-/// `w = p1 + (p3 − p1) × t`, the value `√(u² + w²)`.
-#[inline(always)]
-fn along2(value: &mut [f32], across: &[f32], p0: f32, p1: f32, p2: f32, p3: f32) {
-    let (d0, d1) = (p2 - p0, p3 - p1);
-    let (v0, vd0, v1, vd1) = (
-        f32x4_splat(p0),
-        f32x4_splat(d0),
-        f32x4_splat(p1),
-        f32x4_splat(d1),
-    );
-    let n = value.len();
-    let mut x = 0;
-    while x + 4 <= n {
-        let t = load4(across, x);
-        let u = f32x4_add(v0, f32x4_mul(vd0, t));
-        let w = f32x4_add(v1, f32x4_mul(vd1, t));
-        store4(
-            value,
-            x,
-            f32x4_sqrt(f32x4_add(f32x4_mul(u, u), f32x4_mul(w, w))),
-        );
-        x += 4;
-    }
-    while x < n {
-        let t = across[x];
-        let u = p0 + d0 * t;
-        let w = p1 + d1 * t;
-        value[x] = sqrt(u * u + w * w);
-        x += 1;
+/// How a value becomes a colour: steps 5 to 7.
+struct Ramp<'a> {
+    scale: f32,
+    offset: f32,
+    /// How many colours.
+    n: f32,
+    cycle: bool,
+    table: &'a [[u8; 4]],
+}
+
+impl Ramp<'_> {
+    /// The colour of entry `e` (a whole number, at most the ramp's last:
+    /// [`entry`] holds it to the bands and to 255 in one): unchecked.
+    #[inline(always)]
+    fn colour(&self, e: usize) -> [u8; 4] {
+        debug_assert!(e < self.table.len());
+        // SAFETY: as above.
+        unsafe { *self.table.get_unchecked(e) }
     }
 }
 
-/// Step 4 for one channel along a run: `p0 + (p1 − p0) × t`.
+/// Steps 3 (along the row) to 7 for a row of pixels: for each, the two
+/// points it lies between on `row` (the row of points interpolated down
+/// already, `C` numbers a point), `left` the first's place and `across`
+/// how far it is to the second; its value (step 4: one channel the number,
+/// two the length of the pair, `u = p0 + (p2 − p0) × t`,
+/// `w = p1 + (p3 − p1) × t`, `√(u² + w²)`); its position, its entry of the
+/// table and the colour there. Four pixels at a time, each pixel's two
+/// points loaded at once (they are side by side in `row`) and turned into
+/// the lanes: each lane the same arithmetic as one pixel's (the IEEE
+/// operations in the same order; the floor the exact one, as `floor` is;
+/// the bounds applied to numbers that are never NaN, where the quicker
+/// `pmin`/`pmax` give what `min`/`max` do but for the sign of a zero,
+/// which no entry depends on), and a row's last pixels one at a time.
 #[inline(always)]
-fn along1(value: &mut [f32], across: &[f32], p0: f32, p1: f32) {
-    let d = p1 - p0;
-    let (v0, vd) = (f32x4_splat(p0), f32x4_splat(d));
-    let n = value.len();
-    let mut x = 0;
-    while x + 4 <= n {
-        store4(value, x, f32x4_add(v0, f32x4_mul(vd, load4(across, x))));
-        x += 4;
-    }
-    while x < n {
-        value[x] = p0 + d * across[x];
-        x += 1;
-    }
-}
-
-/// Steps 5 to 7 for a row of values, into their entries of the table
-/// (whole numbers, still floats): [`entry`], four at a time. (Lane for
-/// lane the same: the floor is the exact one, as `floor` is; the bounds
-/// are applied to numbers that are never NaN.)
-#[inline(always)]
-fn positions(value: &mut [f32], scale: f32, offset: f32, n: f32, cycle: bool) {
-    let (vs, vo) = (f32x4_splat(scale), f32x4_splat(offset));
+fn paint_row<const C: usize>(
+    line: &mut [[u8; 4]],
+    row: &[f32],
+    left: &[u32],
+    across: &[f32],
+    ramp: &Ramp,
+) {
+    // (`left` is at most `(cols − 2) × C`, so the second point's last
+    // number, at `left + 2C − 1`, is in the row.)
+    debug_assert!(left.iter().all(|l| *l as usize + 2 * C <= row.len()));
+    let width = line.len();
+    let ptr = row.as_ptr();
+    let (vs, vo) = (f32x4_splat(ramp.scale), f32x4_splat(ramp.offset));
     let (zero, inf) = (f32x4_splat(0.0), f32x4_splat(f32::INFINITY));
     let entries = f32x4_splat(ENTRIES as f32);
     let last = f32x4_splat(ENTRIES as f32 - 1.0);
+    let (n, cycle) = (ramp.n, ramp.cycle);
     let vn = f32x4_splat(n);
     let bands = if cycle { n } else { n - 1.0 };
     let (vbands_last, vn_last) = (f32x4_splat(bands - 1.0), f32x4_splat(n - 1.0));
-    let len = value.len();
+    let whole = f32x4_splat(8_388_608.0);
     let mut x = 0;
-    while x + 4 <= len {
-        let p = f32x4_add(f32x4_mul(load4(value, x), vs), vo);
+    while x + 4 <= width {
+        let t = load4(across, x);
+        let l = [
+            left[x] as usize,
+            left[x + 1] as usize,
+            left[x + 2] as usize,
+            left[x + 3] as usize,
+        ];
+        // Step 4.
+        let v = if C == 2 {
+            // A pixel's points are four numbers in a row: one load each,
+            // then the four pixels' turned into lanes.
+            // SAFETY: four numbers from `left`, in the row (above).
+            let ld = |l: usize| unsafe { v128_load(ptr.add(l) as *const v128) };
+            let (a, b, c, d) = (ld(l[0]), ld(l[1]), ld(l[2]), ld(l[3]));
+            let (t0, t1) = (
+                i32x4_shuffle::<0, 4, 1, 5>(a, b),
+                i32x4_shuffle::<0, 4, 1, 5>(c, d),
+            );
+            let (t2, t3) = (
+                i32x4_shuffle::<2, 6, 3, 7>(a, b),
+                i32x4_shuffle::<2, 6, 3, 7>(c, d),
+            );
+            let (u0, w0) = (
+                i32x4_shuffle::<0, 1, 4, 5>(t0, t1),
+                i32x4_shuffle::<2, 3, 6, 7>(t0, t1),
+            );
+            let (u1, w1) = (
+                i32x4_shuffle::<0, 1, 4, 5>(t2, t3),
+                i32x4_shuffle::<2, 3, 6, 7>(t2, t3),
+            );
+            let u = f32x4_add(u0, f32x4_mul(f32x4_sub(u1, u0), t));
+            let w = f32x4_add(w0, f32x4_mul(f32x4_sub(w1, w0), t));
+            f32x4_sqrt(f32x4_add(f32x4_mul(u, u), f32x4_mul(w, w)))
+        } else {
+            // Two numbers a pixel, two pixels a load.
+            // SAFETY: two numbers from each `left`, in the row (above).
+            let pair = |l: usize, m: usize| unsafe {
+                let v = v128_load64_zero(ptr.add(l) as *const u64);
+                v128_load64_lane::<1>(v, ptr.add(m) as *const u64)
+            };
+            let (ab, cd) = (pair(l[0], l[1]), pair(l[2], l[3]));
+            let (p0, p1) = (
+                i32x4_shuffle::<0, 2, 4, 6>(ab, cd),
+                i32x4_shuffle::<1, 3, 5, 7>(ab, cd),
+            );
+            f32x4_add(p0, f32x4_mul(f32x4_sub(p1, p0), t))
+        };
+        // Steps 5 to 7: [`entry`], four at a time.
+        let p = f32x4_add(f32x4_mul(v, vs), vo);
         // A position that is not finite counts as 0.
         let p = v128_bitselect(p, zero, f32x4_lt(f32x4_abs(p), inf));
         let p = if cycle {
             f32x4_sub(p, f32x4_mul(vn, f32x4_floor(f32x4_div(p, vn))))
         } else {
-            f32x4_min(f32x4_max(p, zero), vn_last)
+            f32x4_pmin(f32x4_pmax(p, zero), vn_last)
         };
-        let band = f32x4_min(f32x4_max(f32x4_floor(p), zero), vbands_last);
+        let band = f32x4_pmin(f32x4_pmax(f32x4_floor(p), zero), vbands_last);
         let e = f32x4_floor(f32x4_mul(f32x4_sub(p, band), entries));
-        let e = f32x4_min(f32x4_max(e, zero), last);
-        store4(value, x, f32x4_add(f32x4_mul(band, entries), e));
+        let e = f32x4_pmin(f32x4_pmax(e, zero), last);
+        // The entry, a whole number under 2²³: added to 2²³ it is exact, and
+        // the low bits of the sum are the number.
+        let e = f32x4_add(f32x4_add(f32x4_mul(band, entries), e), whole);
+        let e = v128_and(e, i32x4_splat(0x7f_ffff));
+        let c = |e: i32| u32::from_le_bytes(ramp.colour(e as usize));
+        let colours = u32x4(
+            c(i32x4_extract_lane::<0>(e)),
+            c(i32x4_extract_lane::<1>(e)),
+            c(i32x4_extract_lane::<2>(e)),
+            c(i32x4_extract_lane::<3>(e)),
+        );
+        debug_assert!(x + 4 <= line.len());
+        // SAFETY: four pixels of the line; an unaligned store.
+        unsafe { v128_store(line.as_mut_ptr().add(x) as *mut v128, colours) };
         x += 4;
     }
-    while x < len {
-        value[x] = entry(value[x] * scale + offset, n, cycle);
+    while x < width {
+        let (i, t) = (left[x] as usize, across[x]);
+        let value = if C == 2 {
+            let (p0, p1) = (get(row, i), get(row, i + 1));
+            let (p2, p3) = (get(row, i + 2), get(row, i + 3));
+            let u = p0 + (p2 - p0) * t;
+            let w = p1 + (p3 - p1) * t;
+            sqrt(u * u + w * w)
+        } else {
+            let (p0, p1) = (get(row, i), get(row, i + 1));
+            p0 + (p1 - p0) * t
+        };
+        let e = entry(value * ramp.scale + ramp.offset, n, cycle);
+        line[x] = ramp.colour(e as i32 as usize);
         x += 1;
     }
 }
