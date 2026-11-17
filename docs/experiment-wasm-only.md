@@ -537,3 +537,102 @@ time the bank took to make.
 
 **Left for the next slices:** the keypad, the display, `place` and the tiles (`preview`, then
 `HAS_PREVIEW`), and the drawing they use.
+
+## M2, the keypad, the display and the tiles (11/17)
+
+**Built**
+- **Drawing imports:** `push_clip(x, y, w, h, tl, tr, br, bl)`, `push_blur(r)`, `save()`,
+  `restore()`, `translate(dx, dy)`, `scale(sx, sy)`, `circle(x, y, r, paint)`,
+  `stroke(path, n, width, paint)` and `glyph(previous, index, paint)`. Each goes through the code
+  `draw:*` runs, moved out of draw.rs's closures and shared:
+  - `Recorder::push_blur`, `save`, `restore`, `scale` and `glyph_index`;
+  - `circle_at` and `circle_op` (a far circle as curves);
+  - `corner` (a radius's corner), `stroke_width` and `plain_stroke`;
+  - `take_path_with` and `path::read_numbers`.
+
+  Luau's calls run the same checks in the same order as before.
+- **The SDK:** a wrapper for each, and `Path`, a builder that writes the numbers a path table
+  holds.
+- **`modules/aurora/src/keypad.rs`:** section 5 as `draw_keypad` and `place_keypad`.
+- **`src/display.rs`:** section 6 as `draw_display`, with `change_time`.
+- **`src/ease.rs`:** `gmnb.ease` as Luau computes it.
+- **`lib.rs`:** `preview`, section 7's `tile` and `tile_light`.
+- **`scheme.rs`:** `scheme_for(id)`. The tiles' palettes are remembered with the style's, under
+  one key as Luau's are.
+- **`table.rs`:** `HAS_PREVIEW` set. Every hook Luau Aurora has, `aurora-wasm` now has, at the same
+  place.
+- The style slice's third way the remembered palettes could part from Luau's (Luau's tiles
+  filling them alone) is gone. The other two stay: a number option's key, and a restart.
+
+**Choices, and why**
+- **A path is its numbers, not SVG data (as the design had it).** Luau's op holds
+  `Segment::RoundedRect`; SVG data would be `Segment::Svg`, another op. So the module passes what
+  `gmnb.path()`'s table holds (codes and their arguments, `f64`), and the host reads them through
+  `path::read`'s own loop: the same clamps, curves far out, and segment counts.
+  - A list too long for any frame's segments is refused before it is read.
+  - SVG data can't be given this way. It would need its own import; nothing here uses it.
+- **`stroke` takes a width only:** Aurora's one stroke is `1.25`. A cap, a join or a dash would
+  need more arguments.
+- **`push_clip`'s radius is four numbers, all NaN for none:** that is Luau's nil, a number and a
+  list of four, as `radius()` reads them.
+- **`glyph` takes its index as `f64`, from 1:** what Luau's glyph table holds, checked by the
+  same `glyph_index`.
+- Only the imports the three hooks use. Text, shadows, borders, fills, rotation and blends are
+  not added.
+- **`springing[id]` is found by looking back through the events** for that key's last ripple:
+  the same value as Luau's table, with nothing to size or overflow. It is worked out only for a
+  key the pointer's light would reach, since it draws nothing.
+- **Luau's `math.clamp` raises when the bounds are the wrong way round** (a key told with a
+  negative width). The module traps there, as `unreachable`; each is that frame's failure.
+- **The tiles' field has a place of its own in the pool** (the fifth `Kept` and its three
+  buffers, about 0.8 MiB of zeros in memory). The background's `make` never picks it, so a new
+  size timed while a tile is kept can't overwrite it.
+- **The tiles share the background's state**, as Luau's do: the stamps, both slots of the light,
+  `forget`, the light's picture (its tile version, the host's) and `thin`. So a tile's field
+  made on a slow machine is as coarse as the background's. It is cached by its size alone, as
+  Luau's `tile_kept` is.
+- **`preview` starts the module if nothing has**, since a tile needs the noise and the pictures.
+- **A choice not among the table's (-1)** can't be keyed as Luau keys the text it is given. It
+  is drawn as Aurora's palette (what Luau builds for an unknown id), remembered under a key no
+  choice has. The two front ends' remembered palettes can then be forgotten at different times.
+  The app only asks for listed choices; not tested.
+- **The keypad and the display keep nothing between frames,** as Luau's don't: their exports
+  ignore the keypad's and the readout's numbers.
+
+**Size:** theme.wasm 144,394 bytes (from 131,471): code 113.0 KB (+12.3 KB), data 18.8 KB, the
+section 10.9 KB.
+
+**Tests** (gmnb-theme 388 + 14 ignored)
+- **`tests/theme_wasm_draw.rs`:** a WAT module beside a Luau theme (M1's hybrid) against that
+  theme alone, each drawing the background.
+  - Every new import with the numbers Luau's call is given: a clip with a radius, four or none
+    (a negative width), blurs, saves and transforms (one scale argument and two; `-0.0` and
+    `1e12`), circles near, far and of negative radius, three paths (every builder segment, and a
+    far rounded rectangle and circle given as curves) and glyphs of the value and the old one.
+    The whole `Drawn` is the same.
+  - Eleven refusals, each failing both with the same words: a blur past the cap, a restore with
+    nothing saved or inside a push, 33 saves, a zoom past 10^14, glyphs past the value and the
+    old value, half a glyph, a width of 0, a path cut short, infinity.
+- **`tests/aurora_wasm_keypad.rs`:** 1,197 frames, 20,882 ops, 8,034 cells placed; each frame's
+  ops, `again`, `retry`, `due` and placements are Luau Aurora's.
+  - Seven pads: standard, scientific and programmer, the converter's, the date page's, the
+    graph's, and narrow keys.
+  - Keys of every kind, numbered or not, enabled, hovered, pressed and checked in turn.
+  - Shows and presses at many ages and at the edges: one key pressed twice, a button, a key on
+    another page, events no keypad is told.
+  - The pointer on a key, its corner and edge, between keys, far off, or gone; motion on and off.
+  - Nine palettes, light and dark, at several opacities.
+  - A key with a negative width fails both themes, and both draw the next frame.
+- **`tests/aurora_wasm_display.rs`:** 23,177 frames, 2.05 million ops, the same.
+  - Eleven values: every role, both ends, 0 to 24 glyphs, 12 to 300 px, errors.
+  - Each kind of change (typing from the first, the last and past the last glyph, a result, a
+    replace, an error) at 25 ages up to past its end, with and without the old value.
+  - Seven palettes, light and dark.
+  - A glow past the blur cap fails both themes.
+- **`tests/aurora_wasm_tiles.rs`:**
+  - Every choice's tile under seven contexts, twice: 98 tiles, the light's 423,360 pixels byte
+    for byte. The style before and after them is the same value.
+  - Two accents of one hex, a tile first and then the style, then 33 other palettes (tiles and
+    styles in turn). The first is the palette both get; built afresh it isn't.
+  - Tiles between 60 background frames, on a quiet clock and on a busy one. The busy one's
+    first tile comes after a resize made the grid coarser.

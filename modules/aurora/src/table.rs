@@ -43,10 +43,10 @@ pub const DEFAULT_PRIMARY: &str = "#7c4dff";
 pub const DEFAULT_SECONDARY: &str = "#ff6fb5";
 
 /// Which hooks the module exports for its options: the table marks only
-/// these. (`preview` is to come with the tiles' port.)
+/// these.
 pub const HAS_VISIBLE: bool = true;
 pub const HAS_ACTION: bool = true;
-pub const HAS_PREVIEW: bool = false;
+pub const HAS_PREVIEW: bool = true;
 
 /// The sounds, by their id: the order theme.luau declares them in.
 pub const TICK_A: i64 = 1;

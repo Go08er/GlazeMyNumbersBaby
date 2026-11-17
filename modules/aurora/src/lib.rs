@@ -23,8 +23,9 @@
 //! hooks (`visible`, `action`), sections 1 and 2 whole (`scheme.rs`: every
 //! palette finished, remembered as theme.luau remembers it, and the frost),
 //! the style (`style.rs`), the sound for an event (`sound.rs`), the keypad
-//! and its `place` (`keypad.rs`) and the display (`display.rs`). Its tiles
-//! are still to port; until then it has none.
+//! and its `place` (`keypad.rs`), the display (`display.rs`) and the
+//! palettes' tiles (`preview`, below: they share the background's light,
+//! its stamps and its slots, and the palettes `scheme.rs` remembers).
 #![no_std]
 #![allow(clippy::too_many_arguments)]
 
@@ -164,8 +165,9 @@ const CALM_FRAMES: u32 = 300;
 const SIDE: usize = 256;
 const CELLS: usize = SIDE * SIDE;
 /// What is kept at once: the background's, and up to three made while a
-/// new size is timed.
+/// new size is timed (the pool's first four); and the tiles' (its last).
 const KEPT: usize = 4;
+const TILE_KEPT: usize = KEPT;
 
 /// What the background keeps between frames (theme.luau's `Kept`).
 struct Kept {
@@ -267,6 +269,8 @@ struct State {
     made_count: u64,
     /// Which of `pool` is kept.
     kept: Option<usize>,
+    /// The tiles' light is kept (`tile_kept`, at `TILE_KEPT`).
+    tile_kept: bool,
     starlight: Option<(Rgba, f64, [Rgba; 160])>,
     back_last: Option<Made>,
     slow_frames: u32,
@@ -299,6 +303,7 @@ static STATE: Global<State> = Global(UnsafeCell::new(State {
     thin: 1.0,
     made_count: 0,
     kept: None,
+    tile_kept: false,
     starlight: None,
     back_last: None,
     slow_frames: 0,
@@ -313,15 +318,16 @@ fn state() -> &'static mut State {
 // What is kept, and its snapshots: all zeros at the start, so they cost
 // the module's file nothing (a static with anything else in it is written
 // out whole).
-static POOL: Global<[Kept; KEPT]> = Global(UnsafeCell::new([NEW_KEPT; KEPT]));
-static BUFS: Global<[[f32; CELLS]; KEPT * 3]> = Global(UnsafeCell::new([[0.0; CELLS]; KEPT * 3]));
+static POOL: Global<[Kept; KEPT + 1]> = Global(UnsafeCell::new([NEW_KEPT; KEPT + 1]));
+static BUFS: Global<[[f32; CELLS]; (KEPT + 1) * 3]> =
+    Global(UnsafeCell::new([[0.0; CELLS]; (KEPT + 1) * 3]));
 
-fn pool() -> &'static mut [Kept; KEPT] {
+fn pool() -> &'static mut [Kept; KEPT + 1] {
     // SAFETY: one call at a time; borrowed for one statement or one function.
     unsafe { &mut *POOL.0.get() }
 }
 
-fn bufs() -> &'static mut [[f32; CELLS]; KEPT * 3] {
+fn bufs() -> &'static mut [[f32; CELLS]; (KEPT + 1) * 3] {
     // SAFETY: as `pool`.
     unsafe { &mut *BUFS.0.get() }
 }
@@ -551,9 +557,15 @@ fn sharpness(s: &State, width: f64, height: f64) -> f64 {
     clamp(sqrt(PIXELS / s.thin / (width * height)), 0.1, 1.0)
 }
 
-/// A new kept, in a place of the pool none of `busy` is in.
+/// A new kept, in a place of the background's part of the pool none of
+/// `busy` is in.
 fn make(s: &mut State, width: f64, height: f64, busy: &[Option<usize>]) -> usize {
     let at = (0..KEPT).find(|i| !busy.contains(&Some(*i))).unwrap_or(0);
+    make_at(s, at, width, height)
+}
+
+/// A new kept at `at` of the pool (theme.luau's `make`).
+fn make_at(s: &mut State, at: usize, width: f64, height: f64) -> usize {
     let reach = height * REACH;
     let (cols, rows) = grid(s, width, reach);
     s.made_count += 1;
@@ -1126,8 +1138,74 @@ pub extern "C" fn draw_background() -> f64 {
     again
 }
 
-// The tiles' slot is the Luau's still (M1 draws only the background).
-const _: u32 = TILES;
+// ---------------------------------------------------------------------------
+// 7. The palettes' tiles
+// ---------------------------------------------------------------------------
+
+/// The curtains in a window the size of a tile, standing still: one small
+/// field serves every palette's tile (theme.luau's `tile_light`).
+fn tile_light(s: &mut State, w: f64, h: f64) -> usize {
+    let k = &pool()[TILE_KEPT];
+    if s.tile_kept && k.width == w && k.height == h {
+        return TILE_KEPT;
+    }
+    make_at(s, TILE_KEPT, w, h);
+    columns(s, TILE_KEPT, STILL);
+    let cols = pool()[TILE_KEPT].cols;
+    light_columns(TILE_KEPT, 0, 0, cols);
+    let sa = stamp(s);
+    pool()[TILE_KEPT].sa = sa;
+    s.tile_kept = true;
+    TILE_KEPT
+}
+
+/// A palette's tile in Settings: its sky, its aurora, and a dot of its hot
+/// gradient (theme.luau's `tile`). Only the palette has tiles. A choice
+/// that isn't one of the table's (-1) is a palette of no name: Aurora's,
+/// remembered under a key no choice has.
+#[unsafe(no_mangle)]
+pub extern "C" fn preview(option: i32, choice: i32) {
+    if option != table::PALETTE {
+        return;
+    }
+    let s = state();
+    if !s.started {
+        start(s);
+    }
+    let id = usize::try_from(choice)
+        .ok()
+        .and_then(|i| table::PALETTES.get(i))
+        .map_or("\0unlisted", |(id, _)| id);
+    let sch = scheme::scheme_for(id);
+    let (w, h) = (frame::width(), frame::height());
+    let down = |colors: &[Rgba], stops: Option<&[f64]>| {
+        let place = Placement {
+            from: [0.0, 0.0],
+            to: [0.0, h],
+            ..Placement::default()
+        };
+        Paint::gradient(GradientKind::Linear, colors, stops, &place)
+    };
+    draw::push_clip_round(0.0, 0.0, w, h, 12.0);
+    draw::rect(0.0, 0.0, w, h, down(&[sch.sky_top, sch.sky_bottom], None));
+    if w >= 2.0 && h >= 2.0 {
+        let k = tile_light(s, w, h);
+        draw::push_mask(MaskMode::Alpha);
+        show_light(s, TILES, k, false, w, 1.0, None);
+        draw::pop();
+        let colors = [5, 4, 3, 2, 1, 0].map(|i| sch.lights[i]);
+        draw::rect(0.0, 0.0, w, h, down(&colors, Some(&HEIGHTS)));
+        draw::pop();
+    }
+    let place = Placement {
+        from: [w - 34.0, h - 26.0],
+        to: [w - 10.0, h - 8.0],
+        ..Placement::default()
+    };
+    let hot = Paint::gradient(GradientKind::Linear, &[sch.hot_a, sch.hot_b], None, &place);
+    draw::circle(w - 20.0, h - 18.0, 9.0, hot);
+    draw::pop();
+}
 
 // ---------------------------------------------------------------------------
 // 7 and 9. The theme table, and the options' hooks (M2)

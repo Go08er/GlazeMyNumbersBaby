@@ -896,13 +896,28 @@ fn option_word(h: &mut Hasher, id: &str) {
 /// (theme.luau's `scheme(ctx)`): built once for what it is made of, and
 /// remembered as theme.luau remembers it.
 pub fn scheme() -> &'static Scheme {
-    // SAFETY: one call at a time; the scheme is read before the next.
-    let r = unsafe { &mut *REMEMBER.0.get() };
     let mut id_buf = [0u8; 24];
     let id = ctx::option_text("palette", &mut id_buf);
-    let (system, custom) = (id == Some("system"), id == Some("custom"));
+    // A palette's id longer than the buffer, or not text, is none of these:
+    // Aurora's.
+    remembered(id.unwrap_or("nil"), |h| option_word(h, "palette"))
+}
+
+/// theme.luau's `scheme_for(id, ctx)` (a tile's: `id` is its choice's),
+/// remembered with the palettes `scheme` remembers.
+pub fn scheme_for(id: &str) -> &'static Scheme {
+    remembered(id, |h| h.bytes(id.as_bytes()))
+}
+
+/// The palette `id` (whose `tostring` `word` writes into the key) for
+/// `ctx`: built once for what it is made of, and remembered as theme.luau
+/// remembers it.
+fn remembered(id: &str, word: impl FnOnce(&mut Hasher)) -> &'static Scheme {
+    // SAFETY: one call at a time; the scheme is read before the next.
+    let r = unsafe { &mut *REMEMBER.0.get() };
+    let (system, custom) = (id == "system", id == "custom");
     let mut h = Hasher::new();
-    option_word(&mut h, "palette");
+    word(&mut h);
     h.bytes(b"|");
     h.bytes(if ctx::dark() { b"true" } else { b"false" });
     h.bytes(b"|");
@@ -937,8 +952,7 @@ pub fn scheme() -> &'static Scheme {
     } else {
         (None, None)
     };
-    // A palette's id longer than the buffer is none of these: Aurora's.
-    let built = build(id.unwrap_or("nil"), primary, secondary);
+    let built = build(id, primary, secondary);
     let at = r.count;
     r.keys[at] = key;
     r.schemes[at] = built;
