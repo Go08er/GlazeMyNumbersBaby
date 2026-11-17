@@ -1136,11 +1136,6 @@ impl Theme {
         }
     }
 
-    /// The imports the theme's own module has called, all told.
-    pub fn own_calls(&self) -> u64 {
-        self.own.as_ref().map_or(0, |o| o.calls.get())
-    }
-
     // ---- Modules -------------------------------------------------------------------
 
     /// The module files the theme names (`gmnb.module`), in order, by

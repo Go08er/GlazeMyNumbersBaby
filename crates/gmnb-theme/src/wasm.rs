@@ -89,8 +89,6 @@ pub(crate) struct Setup {
     /// slow-machine simulation).
     pub(crate) clock: Rc<RefCell<Option<Clock>>>,
     pub(crate) log: Rc<RefCell<Vec<String>>>,
-    /// Import calls made, all told (M1 counts them a frame).
-    pub(crate) calls: Rc<Cell<u64>>,
 }
 
 impl Setup {
@@ -99,7 +97,6 @@ impl Setup {
             shared,
             clock: Rc::default(),
             log: Rc::default(),
-            calls: Rc::default(),
         }
     }
 }
@@ -348,7 +345,6 @@ fn host<'a>(c: &'a mut Caller<'_, Data>) -> Result<&'a mut Host> {
         .host
         .as_deref_mut()
         .ok_or_else(|| fail("no host"))?;
-    host.setup.calls.set(host.setup.calls.get() + 1);
     Ok(host)
 }
 
