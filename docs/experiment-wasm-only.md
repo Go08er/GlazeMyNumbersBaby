@@ -637,3 +637,137 @@ section 10.9 KB.
     styles in turn). The first is the palette both get; built afresh it isn't.
   - Tiles between 60 background frames, on a quiet clock and on a busy one (whose background
     is made coarser): the background's state changing under the tiles, the same in both.
+
+## M2: in the app (11/17)
+
+The release build at 88f160c. Each figure is `aurora-wasm` against Luau Aurora (`aurora`) on the
+same binary. Nothing was changed for these runs: they only build, run and measure (scripts in
+`.scratch/m2/app`).
+
+**Gates**
+- `goldens.sh … base`: 30 pairs, 0 failing. least.map's 4 DGMNB failures are the known ones.
+- `cargo test -p gmnb`, isolated, on `wincalc-shot`: 61 + 1 ignored, and 49 in `tests/`, 0
+  failing.
+
+**Identity**
+- **How it was shot:** each pair is the same environment but for `GMNB_THEME`. The two shots run
+  one after the other on a quiet machine, each with a fresh profile, `GMNB_STILL`, the accent
+  pinned and a 4 s delay. Compared with `pxsame.py`.
+
+| Set | Pairs | Pixels different |
+|---|---|---|
+| cairo 760×640: 7 pages × light, dark × opacity 1 and 0.5 | 28 | 0 |
+| cairo: 7 palettes × light, dark × (standard at 1 and 0.1, programmer, graphing with equations); Freestyle's two colours; System with no accent; living off | 62 | 0 |
+| cairo: the layers' states (below) | 44 | 0 |
+| GL 760×640: the pages as above, and six palettes | 40 | 0 |
+| 1920×1080 on a weston of its own (2560×1440): 7 pages × 2, opacity 0.5, Ember; cairo and GL | 18 + 18 | 0 |
+| Settings' 7 palette tiles (760×1200): light, dark, opacity 0.5, Ember chosen, no accent, another accent; cairo and GL | 7 + 7 | 0 but the theme list's radio buttons |
+
+- **GL:** every GL shot's log says `Using renderer 'GskGLRenderer'` (130 of 130).
+- **The layers' states,** each light and dark:
+  - a result (standard and scientific), and an error (1/0);
+  - the pointer on a key, on its corner, between keys, on `=`, and over a result;
+  - 2nd checked;
+  - keys pressed: typed with reduced motion (GTK's `settings.ini`), and shot 50 ms into their
+    110 ms flash; and one pressed under the pointer;
+  - navigation, bits, compact, 360×600;
+  - the date page's result and its days added, and typed converter values.
+- **Each axis is seen:** in Luau's own shots, both ends of every axis differ (71 of 72 pairs,
+  0.5–100% of the pixels). The 72nd is living off, which changes nothing while still.
+- **The tiles:** 688 pixels differ on cairo (664 on GL), all in x 125–159 of the theme list.
+  That is the radio button of the row chosen: Settings lists two Auroras. Luau's chosen row is
+  the module's unchosen one and back, a swap; nothing else differs.
+- **Not pinned: moving states** (the cascade, a press's ripple, a result's and an error's
+  change).
+  - Events are dated by the clock as they happen, and nothing fixes a frame's time.
+  - Shot halfway with motion on (`GMNB_ACTIVE`, living off), two runs of Luau Aurora differ in
+    the same boxes (the keypad, the readout, the history) as Luau Aurora and the module do.
+  - The same window settled is 0 different.
+  - The oracles hold these op for op (the keypad's 1,197 frames, the display's 26,488).
+
+**Start to the first themed frame**
+- **Cold, in the app:** `GMNB_LAUNCH_TIMING=1`, from `main` to the first painted frame. At start
+  a theme's modules are compiled before the window shows, so that frame is themed.
+  - Each run is a fresh process in a fresh profile, the themes installed by a launch before it.
+  - cairo, 760×640; 7 runs each, interleaved; ms.
+
+| | `main` → first frame | of it, the theme (load, compile, style) |
+|---|---|---|
+| base | 100.1–105.2 (median 102.4) | 13.9–14.6 |
+| Luau Aurora | 132.4–136.8 (132.8) | 40.7–44.1 |
+| aurora-wasm | 201.0–206.3 (203.0) | 112.3–114.6 |
+
+- **Warm, in the app:** `GMNB_BENCH`. GMNB starts with the theme (compiling it then), then
+  switches base, theme, base … five times each; 3 runs, ms.
+  - A theme whose modules are all in the in-memory cache is switched to in the click, so the next
+    painted frame is the theme's.
+  - The runs compiled nothing more: compiles stayed at 1 (Luau Aurora's light and grain: 2).
+
+| Switched to | the switch | to the end of the next painted frame |
+|---|---|---|
+| base | 5.3–7.0 | 31.3–36.4 (median 33.2) |
+| Luau Aurora | 14.3–15.6 | 43.1–50.3 (44.8) |
+| aurora-wasm | 9.3–10.0 | 37.6–43.4 (39.8) |
+
+- **The theme's part:** a harness in `crates/gmnb-theme/tests` (copied in only while it ran),
+  release. It loads the built-in, prepares it, compiles on a thread of its own and installs it,
+  then runs `style`, the first background frame (760×640) and a keypad frame.
+  - 5 fresh processes each (cold), each then 5 warm; ms.
+
+| | Cold | Warm |
+|---|---|---|
+| Luau Aurora | 28.8–30.8: its file 6.7–7.5, compiling light and grain 15.2–17.7, style 2.8–4.0, background 2.6–2.8 | 10.4–11.6: its file 5.0–5.7, style 2.7–3.7, background 2.4–2.9 |
+| aurora-wasm | 98.6–99.8: load 2.0–2.5, compile 92.8–94.5, style 1.4–2.0, background 1.3 | 3.5–4.5: load 1.3–1.5, from the cache 0.10–0.13, style 1.0–1.2, background 1.0–1.5 |
+
+- **So:** cold, the module reaches its first frame about 70 ms after Luau Aurora: its compile
+  (~93 ms) against Luau's file and two small modules (~23 ms). Warm, it is about 5 ms sooner.
+- **The empty Luau engine:** its cost is inside the module's load (the section decoded, the
+  engine made, the 13 recipes registered through it): 1.3–1.5 ms warm. It was not timed apart.
+- **Settings:** its pass of 10 calls (the tiles and `visible`) takes 1.3 ms with the module,
+  against 8.6–10.4 ms with Luau.
+
+**Compile, and what a disk cache would save**
+- **How:** a scratch harness with wasmtime 36, configured as `module.rs`'s `config()` (copied: it
+  is private). One thread with a 16 MiB stack; 10 repetitions; ms.
+
+| Module | Bytes | Serialized | `Module::new` | `serialize` | `deserialize` | `deserialize_file` |
+|---|---|---|---|---|---|---|
+| theme.wasm | 144,394 | 521,704 | 86.4–94.7 (median 87.7) | 0.009 | 0.22–0.29 | 0.05 |
+| light.wasm | 10,635 | 73,136 | 11.9–12.3 | 0.001 | 0.04–0.07 | 0.02 |
+| grain.wasm | 790 | 13,608 | 1.1 | 0.000 | 0.02–0.03 | 0.02 |
+
+- **From the in-memory cache** (the app's warm path, finding the module and starting it):
+  0.10–0.13 ms.
+- **A disk cache** would take ~93 ms off the cold start: about 110 ms to the first frame, under
+  Luau Aurora's 133.
+  - It costs 522 KB on disk for the theme.
+  - Its bytes are trusted: `deserialize` is unsafe. Not built.
+  - `deserialize_file` maps the file, so its pages are paid at first use, not in the 0.05 ms.
+
+**Memory** (MiB resident)
+- **How:** the window and options of `baseline.sh`'s runs, the smaps taken by a copy of
+  `procsnap.sh`. At rest after 20 s; animated after 8 s with `GMNB_ACTIVE`. 3 runs each, base once.
+
+| | Rest 760×640 | Rest 1600×1000 | Animated 760×640 | Animated 1600×1000 |
+|---|---|---|---|---|
+| base | 69.2 | 78.0 | 69.1 | 77.8 |
+| Luau Aurora | 84.4 | 96.5 | 88.4–89.6 | 100.3–100.5 |
+| aurora-wasm | 88.9–89.0 | 101.1 | 92.9–94.1 | 104.5–104.6 |
+
+- Private memory at rest at 760×640: 52.2 against 56.6. The module's +4.2–4.6 MiB (medians) is:
+  - **Compiled code:** 304 KiB anonymous executable and 208 KiB read-only (Luau Aurora's two
+    modules: 44 and 44).
+  - **The module's memory:** 880 KiB resident of 15.4 MiB (light's and grain's: 148 and 528).
+  - **One glibc thread arena** (a 64 MiB-aligned heap): 7.2 MiB resident against 2.75, most of
+    the difference. It is probably the compile thread's: Cranelift's working memory, freed but
+    kept by malloc after the thread ends. Not proven.
+- **Processor time animated:** the same, 12.4–13.9% at 760×640 and 24.9–25.5% at 1600×1000 for
+  both; drawing the window is most of it. The background hook takes 0.71–0.73 ms a frame,
+  against 1.12–1.18.
+
+**The cap:** theme.wasm is 144,394 bytes, 55% of the modules' 256 KiB (117,750 bytes left). The
+whole theme fits. M1 projected 110–160 KB and 90–130 ms cold; it is 144 KB and 93 ms.
+
+**The machine while timing:** the owner's desktop (niri, its shell, Xwayland, PipeWire,
+`nvidia-powerd`, two Claude Code sessions), nothing busy in `top`. The load was 0.4–0.7 before
+each block, and 3.1 before memory (the harness's build just ended).
