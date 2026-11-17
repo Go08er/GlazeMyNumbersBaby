@@ -1570,25 +1570,31 @@ impl Theme {
     pub fn style(&mut self, ctx: &Ctx) -> Result<&Resolved, ThemeError> {
         let fresh = !matches!(&self.last, Some((last, _)) if last == ctx);
         if fresh {
-            let resolved = match &self.def.style {
-                None => resolve(ctx, &ThemeValue::Map(BTreeMap::new())),
-                Some(style) if style.own_export().is_some() => {
-                    let span = self.engine.span(Budget::Style);
-                    let told = crate::wasm::Told::Nothing;
-                    let value = self.call_own(style, span, &[], &told, ctx)?.value();
-                    resolve(ctx, &value)
-                }
-                Some(style) => {
-                    self.fill_ctx(ctx)?;
-                    let value = self.engine.call(style, Budget::Style, self.ctx.table())?;
-                    resolve(ctx, &value)
-                }
-            };
+            let resolved = resolve(ctx, &self.style_value(ctx)?);
             self.last = Some((ctx.clone(), resolved));
         }
         match &self.last {
             Some((_, resolved)) => Ok(resolved),
             None => Err(ThemeError::Internal("no style".into())),
+        }
+    }
+
+    /// What the theme's `style(ctx)` returns, as it returned it (`{}`
+    /// without one), unchecked: what [`Theme::style`] resolves, run each
+    /// time it is asked. For tests and tools that compare what two themes
+    /// (a Luau one and its own module, say) give back.
+    pub fn style_value(&self, ctx: &Ctx) -> Result<ThemeValue, ThemeError> {
+        match &self.def.style {
+            None => Ok(ThemeValue::Map(BTreeMap::new())),
+            Some(style) if style.own_export().is_some() => {
+                let span = self.engine.span(Budget::Style);
+                let told = crate::wasm::Told::Nothing;
+                Ok(self.call_own(style, span, &[], &told, ctx)?.value())
+            }
+            Some(style) => {
+                self.fill_ctx(ctx)?;
+                self.engine.call(style, Budget::Style, self.ctx.table())
+            }
         }
     }
 

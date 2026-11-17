@@ -68,6 +68,12 @@ pub(crate) const IMPORTS: &[&str] = &[
     "color_alpha",
     "color_over",
     "color_complement",
+    "color_rgb",
+    "color_contrast",
+    "color_with_contrast",
+    "color_gradient_for_text",
+    "color_readable_gradient",
+    "ctx_text",
     "paint_color",
     "paint_gradient",
     "rect",
@@ -979,6 +985,32 @@ fn write_color(c: &mut Caller<'_, Data>, at: i32, color: Rgba) -> Result<()> {
     write(c, at, &bytes)
 }
 
+/// Colours one after another at `out`, as `write_color` writes one.
+fn write_colors(c: &mut Caller<'_, Data>, out: i32, colors: &[Rgba]) -> Result<()> {
+    let mut bytes = Vec::with_capacity(colors.len() * 16);
+    for part in colors.iter().flatten() {
+        bytes.extend_from_slice(&part.to_le_bytes());
+    }
+    write(c, out, &bytes)
+}
+
+/// `N` colours at `at`, each four `f64` (r, g, b, a: as Luau hands one),
+/// read as `gmnb.*` read a colour argument.
+fn colors_at<const N: usize>(c: &mut Caller<'_, Data>, what: &str, at: i32) -> Result<[Rgba; N]> {
+    let bytes = read(c, at, (N * 32) as i32)?;
+    let mut out = [[0.0f32; 4]; N];
+    for (i, o) in out.iter_mut().enumerate() {
+        let n = |k: usize| {
+            let at = (i * 4 + k) * 8;
+            let mut b = [0u8; 8];
+            b.copy_from_slice(&bytes[at..at + 8]);
+            f64::from_le_bytes(b)
+        };
+        *o = color(what, n(0), n(1), n(2), n(3))?;
+    }
+    Ok(out)
+}
+
 /// Writes `text` at `out` if it fits in `cap` bytes; its length either way.
 fn write_text(c: &mut Caller<'_, Data>, out: i32, cap: i32, text: &str) -> Result<i32> {
     if text.len() <= cap as u32 as usize {
@@ -1541,6 +1573,122 @@ pub(crate) fn linker(engine: &Engine) -> wasmtime::Result<Linker<Data>> {
             let x = color("complement", r, g, b, a)?;
             let rgb = appcore::color::complement([x[0], x[1], x[2]]);
             write_color(&mut c, out, [rgb[0], rgb[1], rgb[2], x[3]])
+        },
+    )?;
+
+    l.func_wrap(
+        G,
+        "color_rgb",
+        |mut c: Caller<'_, Data>, r: f64, g: f64, b: f64, a: f64, out: i32| -> Result<()> {
+            host(&mut c)?;
+            let x = color("rgb", r, g, b, a)?;
+            write_color(&mut c, out, x)
+        },
+    )?;
+    l.func_wrap(
+        G,
+        "color_contrast",
+        |mut c: Caller<'_, Data>,
+         ar: f64,
+         ag: f64,
+         ab: f64,
+         aa: f64,
+         br: f64,
+         bg: f64,
+         bb: f64,
+         ba: f64|
+         -> Result<f64> {
+            host(&mut c)?;
+            let a = color("contrast", ar, ag, ab, aa)?;
+            let b = color("contrast", br, bg, bb, ba)?;
+            Ok(f64::from(appcore::color::contrast(
+                [a[0], a[1], a[2]],
+                [b[0], b[1], b[2]],
+            )))
+        },
+    )?;
+    l.func_wrap(
+        G,
+        "color_with_contrast",
+        |mut c: Caller<'_, Data>,
+         r: f64,
+         g: f64,
+         b: f64,
+         a: f64,
+         ar: f64,
+         ag: f64,
+         ab: f64,
+         aa: f64,
+         target: f64,
+         out: i32|
+         -> Result<()> {
+            host(&mut c)?;
+            let what = "with_contrast";
+            let x = color(what, r, g, b, a)?;
+            let against = color(what, ar, ag, ab, aa)?;
+            let target = finite(what, target)?.clamp(1.0, 21.0);
+            let rgb = appcore::color::with_contrast(
+                [x[0], x[1], x[2]],
+                [against[0], against[1], against[2]],
+                target,
+            );
+            write_color(&mut c, out, [rgb[0], rgb[1], rgb[2], x[3]])
+        },
+    )?;
+    l.func_wrap(
+        G,
+        "color_gradient_for_text",
+        |mut c: Caller<'_, Data>, colors: i32, target: f64, out: i32| -> Result<()> {
+            let what = "gradient_for_text";
+            let [text, a, b] = colors_at::<3>(&mut c, what, colors)?;
+            let target = finite(what, target)?.clamp(1.0, 21.0);
+            let (a2, b2) = appcore::color::gradient_for_text(
+                [text[0], text[1], text[2]],
+                [a[0], a[1], a[2]],
+                [b[0], b[1], b[2]],
+                target,
+            );
+            write_colors(
+                &mut c,
+                out,
+                &[[a2[0], a2[1], a2[2], a[3]], [b2[0], b2[1], b2[2], b[3]]],
+            )
+        },
+    )?;
+    l.func_wrap(
+        G,
+        "color_readable_gradient",
+        |mut c: Caller<'_, Data>, colors: i32, target: f64, out: i32| -> Result<()> {
+            let what = "readable_gradient";
+            let [a, b, light, dark] = colors_at::<4>(&mut c, what, colors)?;
+            let target = finite(what, target)?.clamp(1.0, 21.0);
+            let (text, a2, b2) = appcore::color::readable_gradient(
+                [a[0], a[1], a[2]],
+                [b[0], b[1], b[2]],
+                [light[0], light[1], light[2]],
+                [dark[0], dark[1], dark[2]],
+                target,
+            );
+            write_colors(
+                &mut c,
+                out,
+                &[
+                    [text[0], text[1], text[2], 1.0],
+                    [a2[0], a2[1], a2[2], a[3]],
+                    [b2[0], b2[1], b2[2], b[3]],
+                ],
+            )
+        },
+    )?;
+    l.func_wrap(
+        G,
+        "ctx_text",
+        |mut c: Caller<'_, Data>, field: i32, out: i32, cap: i32| -> Result<i32> {
+            let text = match field {
+                0 => host(&mut c)?.ctx.font.0.clone(),
+                _ => return Ok(-1),
+            };
+            write_text(&mut c, out, cap, &text)
         },
     )?;
 

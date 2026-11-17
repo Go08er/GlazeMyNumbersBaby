@@ -421,3 +421,63 @@ that the install and copy tests cover it.
 display, `place` and tiles (`preview`, then `HAS_PREVIEW`), and the drawing they use; until then
 `aurora-wasm` draws its background only and Settings shows its palettes without tiles.
 `ThemeSounds.hook` follows `sound`'s export.
+
+## M2, the style (11/17)
+
+**Built**
+- `modules/aurora/src/scheme.rs`: sections 1 and 2 whole (M1 ported them as far as the lights and
+  the star). Every palette's full table, `generate`, and `finish` with its inks (`recede`,
+  `legible`), glass, hot and lit gradients, the graph's colours and the see-through checks;
+  `frost_for` and `frost_needed`. The background takes its lights and star from the same scheme.
+- `src/style.rs`: the export `style`, writing the value Luau's `style(ctx)` returns, key for key.
+- `src/sort.rs`: Luau's `table.sort` (ltablib.cpp's `sort_rec` and its heap sort, Luau 0.740),
+  step for step.
+- **Imports added:** `color_rgb`, `color_contrast` (the host's `f32`, widened),
+  `color_with_contrast`, `color_gradient_for_text`, `color_readable_gradient`, and
+  `ctx_text(field, out, cap)` (0: the font's family). Each converts as `library.rs` does: colours
+  as `color_arg` reads one, targets `finite` then clamped to 1–21, `with_contrast` keeping `c`'s
+  alpha, the text gradients `a`'s and `b`'s, `readable_gradient`'s text alpha 1.
+- `Theme::style_value`: what `style` returns, unchecked (what `Theme::style` resolves; for the
+  oracles).
+
+**Choices, and why**
+- **Gradients are written as the table `gmnb.linear` builds:** `kind`, `colors`, `stops` (`f32`
+  `i/(n−1)`, widened) and `angle`. No import: the host's `gradient()` only copies these and fills
+  in the stops, and Aurora's are all two colours at an angle.
+- **The text gradients take their colours through memory** (12 and 16 `f64`): as plain arguments
+  `readable_gradient` has 18, past the 17 a typed wasmtime host function takes; `gradient_for_text`
+  does the same, for one rule.
+- **Palettes are remembered as Luau's are**, because here a cache changes a value. The key is
+  Luau's `table.concat` of the id, `tostring(dark)`, System's accent *as hex*, and Freestyle's two
+  options' `tostring` (hashed twice, with its length). 32 are kept, then all forgotten. Two accents
+  with one hex get the first one's palette, in Luau and so in the module. (M1 keyed by the accent's
+  bits and kept 16.) It can differ only where an option is a number and another the text of its
+  digits (Luau writes the digits, the module the bits); `complete_options` makes palettes and
+  colours text.
+- **The frost isn't remembered:** only `style` asks for it, once a `ctx`.
+- **`table.sort` is ported:** the frost keeps the two lightest and two darkest of 28–32 backgrounds,
+  and Luau's sort isn't stable, so ties decide which colour is kept.
+- **The font's family is read whole** (4,097 bytes: the converter's string cap and one). A longer
+  one is written as 4,097 `?`, which the host refuses as Luau's converter refuses Luau's: one
+  strike each.
+- **Big statics are zeros** (the 32 schemes, 86 KB; the style's 64 KiB buffer; 4 KiB text
+  buffers): memory, not file. A style too big for its buffer traps rather than giving nil.
+- **Code size:** written straight, the style's ~1,100 encoder steps inlined into 400 KB of code.
+  Each step is a call of its own (`W`, `#[inline(never)]`), and so is `alpha`: the style is 29 KB.
+- The core's note that the style needs `ctx.base` imports was wrong: Aurora's style reads
+  `ctx.dark`, `accent`, `opacity`, `options` and `font`. `ctx_text` is its only new input.
+
+**Size:** theme.wasm 124,333 bytes (from 68,539): code 94.5 KB (the style 29 KB, `finish` and
+`generate` with their closures 20 KB), data 17.7 KB, the section 10.9 KB.
+
+**Tests** (`tests/aurora_wasm_style.rs`; gmnb-theme 377 + 14 ignored)
+- The value compared value for value (each number bit for bit, an `Int` where Luau's is), then
+  `Theme::style`'s `Resolved` and `css::properties`: 4,576 contexts. That is 22 palettes (the five
+  built in; System with no accent and with five, two of one hex; Freestyle default, saved, grey and
+  white, `#rrggbbaa`, nonsense, the wrong types, too long, none; a palette gone, none, a number),
+  light and dark, opacity 0, 0.05 and 0.1 to 1 by hundredths, motion off at every tenth.
+- The desktop's font: four families and sizes (a long non-ASCII one, an empty one), and one past
+  the cap refused by both.
+- Remembering: two accents of one hex (the second gets the first's palette), 32 others, then the
+  second afresh.
+- The sort against Luau's own on 3,060 lists: ties, and the shapes that drive a quicksort deep.

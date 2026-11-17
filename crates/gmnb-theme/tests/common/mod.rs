@@ -57,3 +57,38 @@ pub fn swirls_ramp(bands: [[f32; 4]; 3], opacity: f32) -> gmnb_media::Ramp {
     )
     .unwrap()
 }
+
+/// Where two values first differ, value for value: the same kind, each
+/// number bit for bit (`ThemeValue`'s `==` takes `-0.0` for `0.0`); the
+/// path and both values, or `None`. (What the WebAssembly-only
+/// experiment's oracles hold its themes' values to.)
+#[allow(dead_code)]
+pub fn differ(
+    a: &gmnb_theme::ThemeValue,
+    b: &gmnb_theme::ThemeValue,
+    path: &str,
+) -> Option<String> {
+    use gmnb_theme::ThemeValue::*;
+    match (a, b) {
+        (Nil, Nil) => None,
+        (Bool(x), Bool(y)) if x == y => None,
+        (Int(x), Int(y)) if x == y => None,
+        (Number(x), Number(y)) if x.to_bits() == y.to_bits() => None,
+        (String(x), String(y)) if x == y => None,
+        (Array(x), Array(y)) if x.len() == y.len() => x
+            .iter()
+            .zip(y)
+            .enumerate()
+            .find_map(|(i, (p, q))| differ(p, q, &format!("{path}[{}]", i + 1))),
+        (Map(x), Map(y)) => {
+            let (kx, ky): (Vec<_>, Vec<_>) = (x.keys().collect(), y.keys().collect());
+            if kx != ky {
+                return Some(format!("{path}: keys {kx:?} against {ky:?}"));
+            }
+            x.iter()
+                .zip(y.values())
+                .find_map(|((k, p), q)| differ(p, q, &format!("{path}.{k}")))
+        }
+        _ => Some(format!("{path}: {a:?} against {b:?}")),
+    }
+}

@@ -19,9 +19,11 @@
 //!   is this module's.
 //!
 //! M2: the theme table (sections 7 to 9 but for their hooks: `table.rs`,
-//! which build.rs writes into the `gmnb.theme` section) and the options'
-//! hooks (`visible`, `action`). Its style, sound, keypad, display and tiles
-//! are still to port; until then it has none.
+//! which build.rs writes into the `gmnb.theme` section), the options'
+//! hooks (`visible`, `action`), sections 1 and 2 whole (`scheme.rs`: every
+//! palette finished, remembered as theme.luau remembers it, and the frost)
+//! and the style (`style.rs`). Its sound, keypad, display and tiles are
+//! still to port; until then it has none.
 #![no_std]
 #![allow(clippy::too_many_arguments)]
 
@@ -33,6 +35,12 @@ mod field {
 mod grain {
     include!(concat!(env!("OUT_DIR"), "/grain.rs"));
 }
+/// Sections 1 and 2: the palettes, and what is worked out from them.
+mod scheme;
+/// Luau's `table.sort`, step for step.
+mod sort;
+/// Section 3: the style.
+mod style;
 /// The theme table, described (build.rs writes it; the hooks use its ids).
 #[allow(dead_code)]
 mod table;
@@ -52,384 +60,8 @@ struct Global<T>(UnsafeCell<T>);
 // SAFETY: a module runs on one thread, one call at a time.
 unsafe impl<T> Sync for Global<T> {}
 
-// ---------------------------------------------------------------------------
-// 1 and 2. Palettes, and their lights tempered for the text over them
-// ---------------------------------------------------------------------------
-
-const WHITE: Rgba = Rgba::WHITE;
-const BLACK: Rgba = Rgba::BLACK;
-/// gmnb.TEXT_CONTRAST and UI_CONTRAST (f32 4.5 and 3.0).
-const TEXT: f64 = 4.5;
-const UI: f64 = 3.0;
-
-/// What of a palette the background needs.
-#[derive(Clone, Copy)]
-struct Palette {
-    dark: bool,
-    sky_bottom: Rgba,
-    lights: [Rgba; 6],
-    fg: Rgba,
-    accent: Rgba,
-}
-
-/// Each built-in palette's sky bottom, lights, fg and accent, dark and light.
-struct Written {
-    sky_bottom: &'static str,
-    lights: [&'static str; 6],
-    fg: &'static str,
-    accent: &'static str,
-}
-
-const BUILT_IN: [(&str, Written, Written); 5] = [
-    (
-        "aurora",
-        Written {
-            sky_bottom: "#071428",
-            lights: [
-                "#b6ff9c", "#3df58f", "#19d6b0", "#3f8cff", "#9a62ff", "#e6509c",
-            ],
-            fg: "#f2f6ff",
-            accent: "#7cf2c0",
-        },
-        Written {
-            sky_bottom: "#fdf6ef",
-            lights: [
-                "#8fe08a", "#2fcf8a", "#22bfae", "#5a9cf5", "#9a7af0", "#f07ab4",
-            ],
-            fg: "#14213a",
-            accent: "#0b7d5c",
-        },
-    ),
-    (
-        "ember",
-        Written {
-            sky_bottom: "#1c0a10",
-            lights: [
-                "#ffd27a", "#ff9a4a", "#ff5a46", "#f03a6e", "#c23ad0", "#7a48f0",
-            ],
-            fg: "#fff3ee",
-            accent: "#ffb08a",
-        },
-        Written {
-            sky_bottom: "#fff0e6",
-            lights: [
-                "#ffcf7a", "#ff9f5a", "#ff7a5c", "#f2608c", "#d06ad8", "#9a7af0",
-            ],
-            fg: "#3a1416",
-            accent: "#d94a26",
-        },
-    ),
-    (
-        "abyss",
-        Written {
-            sky_bottom: "#04152b",
-            lights: [
-                "#7dffe0", "#2ee6d6", "#18b6f0", "#3d74ff", "#5d4dff", "#9a4dff",
-            ],
-            fg: "#eaf8ff",
-            accent: "#62dcff",
-        },
-        Written {
-            sky_bottom: "#e9f4ff",
-            lights: [
-                "#8fead8", "#4fd6d0", "#3fb6ee", "#5f8ff5", "#7a7af2", "#a07af0",
-            ],
-            fg: "#0b2236",
-            accent: "#0a7fc2",
-        },
-    ),
-    (
-        "orchard",
-        Written {
-            sky_bottom: "#0b1a0d",
-            lights: [
-                "#6fe07a", "#9be35a", "#d4ea4a", "#ffd24a", "#ffa85a", "#ff7a9a",
-            ],
-            fg: "#f1fbec",
-            accent: "#aee88a",
-        },
-        Written {
-            sky_bottom: "#f3f8e6",
-            lights: [
-                "#8fdc7a", "#b4dc5a", "#dcdc4a", "#f2c84a", "#f5a86a", "#f08aa4",
-            ],
-            fg: "#142a12",
-            accent: "#2f8f2a",
-        },
-    ),
-    (
-        "graphite",
-        Written {
-            sky_bottom: "#131519",
-            lights: [
-                "#f2f3f5", "#d5d9e0", "#aab1bf", "#8b93a3", "#6c7585", "#525a68",
-            ],
-            fg: "#f2f3f5",
-            accent: "#dfe3ea",
-        },
-        Written {
-            sky_bottom: "#eff0f2",
-            lights: [
-                "#9aa0ab", "#a6acb7", "#b4b9c3", "#c2c6cf", "#cfd3da", "#dadde3",
-            ],
-            fg: "#16181d",
-            accent: "#2c313a",
-        },
-    ),
-];
-
-const DEFAULT_PRIMARY: &str = "#7c4dff";
-const DEFAULT_SECONDARY: &str = "#ff6fb5";
-const FALLBACK_ACCENT: &str = "#3584e4";
-
-/// `hex`, of a colour that is one.
-fn hex(text: &str) -> Rgba {
-    color::hex(text).unwrap_or(BLACK)
-}
-
-fn written(w: &Written, dark: bool) -> Palette {
-    Palette {
-        dark,
-        sky_bottom: hex(w.sky_bottom),
-        lights: w.lights.map(hex),
-        fg: hex(w.fg),
-        accent: hex(w.accent),
-    }
-}
-
-/// `generate`, as far as the lights go.
-fn generate(primary: Rgba, secondary: Rgba, dark: bool) -> Palette {
-    let (ph, ps, _) = color::to_hsl(primary);
-    let (qh, qs, _) = color::to_hsl(secondary);
-    let vivid = |sat: f64| {
-        if sat < 0.08 {
-            sat
-        } else {
-            clamp(sat, 0.55, 1.0)
-        }
-    };
-    let (pv, qv) = (vivid(ps), vivid(qs));
-    let hsl = color::hsl;
-    if dark {
-        return Palette {
-            dark: true,
-            sky_bottom: hsl(ph, min(ps * 0.75, 0.6), 0.085),
-            lights: [
-                hsl(ph - 22.0, pv, 0.74),
-                hsl(ph, pv, 0.62),
-                hsl(ph + 26.0, pv, 0.58),
-                hsl(qh - 26.0, qv, 0.60),
-                hsl(qh, qv, 0.62),
-                hsl(qh + 22.0, qv, 0.64),
-            ],
-            fg: hsl(ph, min(ps, 0.5), 0.965),
-            accent: hsl(ph, pv, 0.76),
-        };
-    }
-    Palette {
-        dark: false,
-        sky_bottom: hsl(ph, min(ps, 0.55), 0.955),
-        lights: [
-            hsl(ph - 22.0, min(pv, 0.8), 0.72),
-            hsl(ph, min(pv, 0.8), 0.64),
-            hsl(ph + 26.0, min(pv, 0.8), 0.62),
-            hsl(qh - 26.0, min(qv, 0.8), 0.66),
-            hsl(qh, min(qv, 0.8), 0.68),
-            hsl(qh + 22.0, min(qv, 0.8), 0.72),
-        ],
-        fg: hsl(ph, min(ps, 0.45), 0.15),
-        accent: hsl(ph, min(pv, 0.9), 0.42),
-    }
-}
-
-/// How light a colour is (WCAG's relative luminance).
-fn lightness(r: f64, g: f64, b: f64) -> f64 {
-    let part = |c: f64| {
-        if c <= 0.04045 {
-            c / 12.92
-        } else {
-            math::pow((c + 0.055) / 1.055, 2.4)
-        }
-    };
-    0.2126 * part(r) + 0.7152 * part(g) + 0.0722 * part(b)
-}
-
-fn ratio(a: f64, b: f64) -> f64 {
-    (max(a, b) + 0.05) / (min(a, b) + 0.05)
-}
-
-/// `top` laid over an opaque colour's three parts.
-fn laid(top: Rgba, r: f64, g: f64, b: f64) -> (f64, f64, f64) {
-    let a = f64::from(top.a);
-    (
-        f64::from(top.r) * a + r * (1.0 - a),
-        f64::from(top.g) * a + g * (1.0 - a),
-        f64::from(top.b) * a + b * (1.0 - a),
-    )
-}
-
-fn parts(c: Rgba) -> (f64, f64, f64) {
-    (f64::from(c.r), f64::from(c.g), f64::from(c.b))
-}
-
-/// The scheme, as far as the background needs it.
-#[derive(Clone, Copy)]
-struct Scheme {
-    dark: bool,
-    lights: [Rgba; 6],
-    star: Rgba,
-}
-
-/// `finish`, as far as the lights and the star.
-fn finish(p: &Palette) -> Scheme {
-    let alpha = color::alpha;
-    let bottom = p.sky_bottom;
-    let fg = p.fg;
-    // glass_for
-    let (top_g, bottom_g, number_g, panel_top, panel_bottom, veil_of) = if p.dark {
-        (
-            alpha(bottom, 0.22),
-            alpha(bottom, 0.32),
-            alpha(bottom, 0.40),
-            alpha(bottom, 0.48),
-            alpha(bottom, 0.56),
-            0.5,
-        )
-    } else {
-        (
-            alpha(WHITE, 0.68),
-            alpha(WHITE, 0.46),
-            alpha(WHITE, 0.64),
-            alpha(WHITE, 0.80),
-            alpha(WHITE, 0.64),
-            0.625,
-        )
-    };
-    let veil = alpha(bottom, veil_of);
-    let extreme = if p.dark { WHITE } else { BLACK };
-    let key_panes = [top_g, bottom_g, number_g];
-    let text_panes = [veil, panel_top, panel_bottom];
-    let wash = alpha(fg, 0.10);
-    let tint = alpha(p.accent, 0.24);
-    let key_tint = alpha(p.accent, 0.20);
-    let kept = color::mix(p.accent, extreme, 0.3);
-    let (_, _, level) = color::to_hsl(bottom);
-    let on_keys_ink = alpha(fg, 0.86);
-    let step_back_ink = alpha(fg, 0.70);
-    let (er, eg, eb) = parts(extreme);
-    let furthest = lightness(er, eg, eb);
-    let (kr, kg, kb) = parts(kept);
-    let kept_light = lightness(kr, kg, kb);
-    let bearable = |light: Rgba| -> bool {
-        let (lr, lg, lb) = parts(light);
-        for pane in key_panes {
-            let (r, g, b) = laid(pane, lr, lg, lb);
-            let (ir, ig, ib) = laid(on_keys_ink, r, g, b);
-            if ratio(lightness(ir, ig, ib), lightness(r, g, b)) < TEXT * 1.03 {
-                return false;
-            }
-            let (tr, tg, tb) = laid(key_tint, r, g, b);
-            if ratio(furthest, lightness(tr, tg, tb)) < UI * 1.05 {
-                return false;
-            }
-        }
-        for pane in text_panes {
-            let (r, g, b) = laid(pane, lr, lg, lb);
-            let ground = lightness(r, g, b);
-            let (sr, sg, sb) = laid(step_back_ink, r, g, b);
-            if ratio(lightness(sr, sg, sb), ground) < TEXT * 1.03 {
-                return false;
-            }
-            if ratio(kept_light, ground) < TEXT {
-                return false;
-            }
-            let (wr, wg, wb) = laid(wash, r, g, b);
-            let (fr, fg_, fb) = laid(fg, wr, wg, wb);
-            if ratio(lightness(fr, fg_, fb), lightness(wr, wg, wb)) < TEXT * 1.03 {
-                return false;
-            }
-            let (tr, tg, tb) = laid(tint, r, g, b);
-            let (fr, fg_, fb) = laid(fg, tr, tg, tb);
-            if ratio(lightness(fr, fg_, fb), lightness(tr, tg, tb)) < TEXT * 1.03 {
-                return false;
-            }
-        }
-        true
-    };
-    let tempered = |light: Rgba| -> Rgba {
-        let (h, s, l) = color::to_hsl(light);
-        let at = |step: f64| color::hsl(h, s, level + (l - level) * step / 32.0);
-        if bearable(at(32.0)) {
-            return at(32.0);
-        }
-        let (mut fits, mut too_much) = (0.0f64, 32.0f64);
-        while too_much - fits > 1.0 {
-            let middle = floor((fits + too_much) / 2.0);
-            if bearable(at(middle)) {
-                fits = middle;
-            } else {
-                too_much = middle;
-            }
-        }
-        at(fits)
-    };
-    Scheme {
-        dark: p.dark,
-        lights: p.lights.map(tempered),
-        star: tempered(hex("#ececec")),
-    }
-}
-
-/// A colour option's text, if it is one (`#rrggbb` or `#rrggbbaa`).
-fn colour_text(text: Option<&str>) -> Option<&str> {
-    let t = text?;
-    let hexdigits = t.len() > 1 && t.as_bytes()[1..].iter().all(u8::is_ascii_hexdigit);
-    ((t.len() == 7 || t.len() == 9) && t.starts_with('#') && hexdigits).then_some(t)
-}
-
-/// The palette's id and what it is made of: the scheme's key.
-#[derive(Clone, Copy, PartialEq)]
-struct Key {
-    id: [u8; 24],
-    dark: bool,
-    accent: Option<[u32; 3]>,
-    primary: [u8; 12],
-    secondary: [u8; 12],
-}
-
-fn copy_into<const N: usize>(text: Option<&str>) -> [u8; N] {
-    let mut out = [0xffu8; N];
-    if let Some(t) = text {
-        out[0] = 0;
-        for (o, b) in out[1..].iter_mut().zip(t.as_bytes()) {
-            *o = *b;
-        }
-    }
-    out
-}
-
-fn build(id: &str, primary: Option<&str>, secondary: Option<&str>) -> Scheme {
-    let dark = ctx::dark();
-    let generated = |p: Rgba, s: Rgba| finish(&generate(p, s, dark));
-    if id == "system" {
-        let primary = ctx::accent().unwrap_or_else(|| hex(FALLBACK_ACCENT));
-        return generated(primary, color::complement(primary));
-    }
-    if id == "custom" {
-        return generated(
-            hex(colour_text(primary).unwrap_or(DEFAULT_PRIMARY)),
-            hex(colour_text(secondary).unwrap_or(DEFAULT_SECONDARY)),
-        );
-    }
-    let (_, d, l) = BUILT_IN
-        .iter()
-        .find(|(name, _, _)| *name == id)
-        .unwrap_or(&BUILT_IN[0]);
-    finish(&written(if dark { d } else { l }, dark))
-}
-
-/// Schemes built, by what they are made of.
-const SCHEMES: usize = 16;
+// Sections 1 and 2: scheme.rs.
+use scheme::{BLACK, WHITE, light_strength};
 
 // ---------------------------------------------------------------------------
 // 3. The background
@@ -518,8 +150,6 @@ const STALLED: f64 = 0.016;
 const SLOW_FRAMES: u32 = 3;
 const COARSER: f64 = 1.6;
 const CALM_FRAMES: u32 = 300;
-/// How see-through the window may be before the lights thin.
-const SEE_THROUGH: f64 = 0.7;
 
 /// The grid's most points along a side, and in all.
 const SIDE: usize = 256;
@@ -617,8 +247,6 @@ struct State {
     started: bool,
     noise: [f64; 256],
     stars: [[f64; 4]; 160],
-    schemes: [Option<(Key, Scheme)>; SCHEMES],
-    schemes_count: usize,
     lit: Option<Picture>,
     grains: [Grain; 2],
     in_slot: [Held; 2],
@@ -640,8 +268,6 @@ static STATE: Global<State> = Global(UnsafeCell::new(State {
     started: false,
     noise: [0.0; 256],
     stars: [[0.0; 4]; 160],
-    schemes: [None; SCHEMES],
-    schemes_count: 0,
     lit: None,
     grains: [
         Grain {
@@ -725,55 +351,6 @@ fn noise(s: &State, x: f64) -> f64 {
     let a = s.noise[modulo(i, 256.0) as usize];
     let b = s.noise[modulo(i + 1.0, 256.0) as usize];
     a + (b - a) * f * f * (3.0 - 2.0 * f)
-}
-
-fn scheme(s: &mut State) -> Scheme {
-    let mut id_buf = [0u8; 24];
-    let mut p_buf = [0u8; 12];
-    let mut q_buf = [0u8; 12];
-    let id = ctx::option_text("palette", &mut id_buf).unwrap_or("nil");
-    let custom = id == "custom";
-    let primary = if custom {
-        ctx::option_text("primary", &mut p_buf)
-    } else {
-        None
-    };
-    let secondary = if custom {
-        ctx::option_text("secondary", &mut q_buf)
-    } else {
-        None
-    };
-    let accent = if id == "system" {
-        ctx::accent().map(|a| [a.r.to_bits(), a.g.to_bits(), a.b.to_bits()])
-    } else {
-        None
-    };
-    let key = Key {
-        id: copy_into(Some(id)),
-        dark: ctx::dark(),
-        accent,
-        primary: copy_into(primary),
-        secondary: copy_into(secondary),
-    };
-    if let Some((_, found)) = s.schemes.iter().flatten().find(|(k, _)| *k == key) {
-        return *found;
-    }
-    let built = build(id, primary, secondary);
-    if s.schemes_count >= SCHEMES {
-        s.schemes = [None; SCHEMES];
-        s.schemes_count = 0;
-    }
-    s.schemes[s.schemes_count] = Some((key, built));
-    s.schemes_count += 1;
-    built
-}
-
-fn light_strength(opacity: f64) -> f64 {
-    if opacity >= 1.0 {
-        1.0
-    } else {
-        SEE_THROUGH + (1.0 - SEE_THROUGH) * max(opacity, 0.0)
-    }
 }
 
 // ---- The light's module ----
@@ -1366,7 +943,7 @@ fn grain_of(s: &mut State, which: usize) -> Option<Picture> {
 
 fn background_frame(s: &mut State) -> f64 {
     let began = clock();
-    let sch = scheme(s);
+    let sch = scheme::scheme();
     let (w, h) = (frame::width(), frame::height());
     let living = ctx::option_true("living");
     if living {
@@ -1585,7 +1162,10 @@ pub extern "C" fn action(option: i32, action: i32) -> i32 {
         return 0;
     }
     let mut buf = [0u8; 16];
-    let primary = hex(colour_text(ctx::option_text("primary", &mut buf)).unwrap_or(DEFAULT_PRIMARY));
+    let primary = scheme::hex(
+        scheme::colour_text(ctx::option_text("primary", &mut buf))
+            .unwrap_or(scheme::DEFAULT_PRIMARY),
+    );
     let mut out = [0u8; 7];
     let secondary = color::to_hex(color::complement(primary), &mut out);
     give(|e| {

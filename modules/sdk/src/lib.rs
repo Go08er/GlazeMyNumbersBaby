@@ -86,6 +86,42 @@ pub mod sys {
             out: *mut [f32; 4],
         );
         pub fn color_complement(r: f64, g: f64, b: f64, a: f64, out: *mut [f32; 4]);
+        pub fn color_rgb(r: f64, g: f64, b: f64, a: f64, out: *mut [f32; 4]);
+        #[allow(clippy::too_many_arguments)]
+        pub fn color_contrast(
+            ar: f64,
+            ag: f64,
+            ab: f64,
+            aa: f64,
+            br: f64,
+            bg: f64,
+            bb: f64,
+            ba: f64,
+        ) -> f64;
+        #[allow(clippy::too_many_arguments)]
+        pub fn color_with_contrast(
+            r: f64,
+            g: f64,
+            b: f64,
+            a: f64,
+            ar: f64,
+            ag: f64,
+            ab: f64,
+            aa: f64,
+            target: f64,
+            out: *mut [f32; 4],
+        );
+        pub fn color_gradient_for_text(
+            colors: *const [f64; 12],
+            target: f64,
+            out: *mut [[f32; 4]; 2],
+        );
+        pub fn color_readable_gradient(
+            colors: *const [f64; 16],
+            target: f64,
+            out: *mut [[f32; 4]; 3],
+        );
+        pub fn ctx_text(field: i32, out: *mut u8, cap: usize) -> i32;
 
         pub fn paint_color(r: f64, g: f64, b: f64, a: f64) -> i32;
         pub fn paint_gradient(
@@ -304,6 +340,66 @@ pub mod color {
         let [r, g, b, a] = c.parts().map(f64::from);
         unsafe { sys::color_complement(r, g, b, a, &mut out) };
         Rgba::from(out)
+    }
+
+    /// `gmnb.rgb(r, g, b, a)`.
+    pub fn rgba(r: f64, g: f64, b: f64, a: f64) -> Rgba {
+        let mut out = [0.0f32; 4];
+        unsafe { sys::color_rgb(r, g, b, a, &mut out) };
+        Rgba::from(out)
+    }
+
+    /// `gmnb.rgb(r, g, b)`.
+    pub fn rgb(r: f64, g: f64, b: f64) -> Rgba {
+        rgba(r, g, b, 1.0)
+    }
+
+    /// `gmnb.contrast(a, b)`: WCAG's contrast ratio of their colours (the
+    /// host's `f32`, as Luau gets it).
+    pub fn contrast(a: Rgba, b: Rgba) -> f64 {
+        let [ar, ag, ab, aa] = a.parts().map(f64::from);
+        let [br, bg, bb, ba] = b.parts().map(f64::from);
+        unsafe { sys::color_contrast(ar, ag, ab, aa, br, bg, bb, ba) }
+    }
+
+    /// `gmnb.with_contrast(c, against, target)`.
+    pub fn with_contrast(c: Rgba, against: Rgba, target: f64) -> Rgba {
+        let mut out = [0.0f32; 4];
+        let [r, g, b, a] = c.parts().map(f64::from);
+        let [ar, ag, ab, aa] = against.parts().map(f64::from);
+        unsafe { sys::color_with_contrast(r, g, b, a, ar, ag, ab, aa, target, &mut out) };
+        Rgba::from(out)
+    }
+
+    fn numbers<const N: usize>(colors: &[Rgba]) -> [f64; N] {
+        let mut out = [0.0f64; N];
+        for (o, part) in out.iter_mut().zip(colors.iter().flat_map(|c| c.parts())) {
+            *o = f64::from(part);
+        }
+        out
+    }
+
+    /// `gmnb.gradient_for_text(text, a, b, target)`.
+    pub fn gradient_for_text(text: Rgba, a: Rgba, b: Rgba, target: f64) -> (Rgba, Rgba) {
+        let colors: [f64; 12] = numbers(&[text, a, b]);
+        let mut out = [[0.0f32; 4]; 2];
+        unsafe { sys::color_gradient_for_text(&colors, target, &mut out) };
+        (Rgba::from(out[0]), Rgba::from(out[1]))
+    }
+
+    /// `gmnb.readable_gradient(a, b, light, dark, target)`: the text, and
+    /// the two ends.
+    pub fn readable_gradient(
+        a: Rgba,
+        b: Rgba,
+        light: Rgba,
+        dark: Rgba,
+        target: f64,
+    ) -> (Rgba, Rgba, Rgba) {
+        let colors: [f64; 16] = numbers(&[a, b, light, dark]);
+        let mut out = [[0.0f32; 4]; 3];
+        unsafe { sys::color_readable_gradient(&colors, target, &mut out) };
+        (Rgba::from(out[0]), Rgba::from(out[1]), Rgba::from(out[2]))
     }
 
     /// `gmnb.to_hex(c)`: `"#rrggbb"`, into `out`.
@@ -692,6 +788,16 @@ pub mod ctx {
     }
     pub fn font_size() -> f64 {
         number(7)
+    }
+    /// `ctx.font.family`, into `buf`; its length in bytes if longer than
+    /// `buf`.
+    pub fn font_family(buf: &mut [u8]) -> Result<&str, usize> {
+        let n = unsafe { sys::ctx_text(0, buf.as_mut_ptr(), buf.len()) };
+        let n = usize::try_from(n).unwrap_or(0);
+        if n > buf.len() {
+            return Err(n);
+        }
+        Ok(core::str::from_utf8(&buf[..n]).unwrap_or(""))
     }
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
