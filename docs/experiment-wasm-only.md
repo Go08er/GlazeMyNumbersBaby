@@ -118,3 +118,134 @@ the same work.
 - **Maths:** M1 reports the pure-`libm` build against the host's maths, op for op and in pixels.
 - **Input imports:** M1 reports the import calls a frame, and their cost, beside c.
 - **Pictures:** M1 counts the two front ends' 4 apart; M2 says how that ends.
+
+## M1: Aurora's background from WebAssembly (11/17)
+
+**Built**
+- The host: `crates/gmnb-theme/src/wasm.rs`, and `module.rs` naming `theme.wasm` as the theme's
+  own module.
+- The SDK: `modules/sdk`.
+- The port: `modules/aurora`, which ports theme.luau's palettes as far as their lights and star, and
+  its background. It includes modules/field's and modules/grain's own source.
+- `modules/build.sh` builds it into `crates/gmnb-theme/tests/themes/aurora-wasm/theme.wasm`: 56,177
+  bytes (39 KB code, 11 of it the light's and grain's; 16 KB data).
+
+**Parity** (`tests/aurora_wasm.rs`)
+- Against Luau Aurora on one clock: 4,350 frames, ten palettes, light and dark, see-through, every
+  event kind, at sixty a second, still, resized, and busy and slow machines.
+- Every op, 552 million pixels, `again` and `retry` the same.
+
+**Maths**
+- A build with the `libm` crate's maths, not the host's, draws the same: 5,000 frames, 605,587 ops,
+  641 million pixels, no difference.
+- `libm` does differ from glibc in the last bit, for 3.1% of Aurora's `sin` and `cos` calls and 9.9%
+  of its `pow` calls (1 ULP at most). None of those differences reached an op or a pixel in those
+  frames; nothing says that holds for every frame or theme (a palette's tempering compares
+  contrasts with thresholds).
+- The host's maths stay the default: identity by construction, for any theme.
+
+**c** (the compiled logic's time over Luau's for the same work; frames paired by index on the paced
+trace; the light's render and the grain's fill left out of both):
+
+| Frames | c |
+|---|---|
+| Painted | 0.13 |
+| Worst 1%, p85–95 | 0.15–0.16 (about 0.13–0.14 without the timers' share) |
+| Unpainted | 0.19 |
+| First | 0.27–0.28 |
+
+Import calls a frame, counted by wasmtime's call hook, and what each cost:
+
+| Frames | Calls | Cost a call |
+|---|---|---|
+| Typical | 349–449 (the 160 stars' paints and rects; the frame, ctx and events about 15–80) | 36 ns; 115–138 ns averaged over a painted frame, its take most of it |
+| Heaviest | 2,200–2,600 (`sin`/`cos` for a snapshot's columns) | about 33 ns |
+| First | 4,200–4,500 (tempering a palette) | about 36 ns |
+
+The module works out its palette, noise and stars in its first frame, where Luau's `style` and its
+file did that work beforehand. That costs it 0.04 ms: with a 1×1 frame first, its first frame is
+1.13–1.16 ms (Luau's 2.65–3.07 ms). Its higher c there is more likely a fresh instance's memory
+touched for the first time.
+
+**Frames** (processor time; the trace build, its timers off):
+
+| Frames | Luau | wasm |
+|---|---|---|
+| Median seen | 0.73–0.74 ms | 0.44–0.45 ms |
+| p99 | 1.27–1.39 ms | 0.54–0.56 ms |
+| First | 2.65–2.67 ms | 1.16–1.20 ms |
+
+The light's render, 0.37 ms a picture, is now most of a painted frame.
+
+**The guard** (`zz_ksim.rs`'s simulation: the theme's own clock k× faster, the module's through
+`set_own_clock`; 4.5 ms; 3 reps a size)
+
+| Sim B (busy after the first frame) | Trips | Worst guard-seen frame before it | First frames past 8 ms |
+|---|---|---|---|
+| Aurora, background from wasm | 8.0–10.5x | 5.5–6.2 ms (none past 8 ms) | from 7.5–8x |
+| 0.3 Aurora (the same pass) | 6.0–7.5x | 7.8–9.2 ms (some past 8 ms) | from 4x |
+| Luau Aurora (this binary, 2 reps) | 4.5–6.5x | 8.1–10.2 ms (some past 8 ms) | from 3–3.5x |
+| 0.3 Aurora (Luau's pass) | 5.0–6.0x | 9.0–10.9 ms (some past 8 ms) | from 3.5–4x |
+
+(The grid's trips at 4.5 ms; each pass compares with its own run of 0.3, as the machine's state
+moved 0.3 between passes. Phase 3's own Sim B had Luau Aurora at 6.0–6.5x and 0.3 at 6.5–8.0x.)
+
+- **Sim B:** at 4.5 ms the wasm background coarsens on slower machines than 0.3, and no frame the
+  guard sees passes 8 ms before it does: phase 3's conflict is gone.
+  - Highest 8 ms-safe threshold: 5.5–6.5 ms, tripping at 11.6–14.7x.
+  - Same machines as 0.3: about 2.7–3.5 ms by the linear replay. The simulation gives 4.5 ms in
+    its one rep where 0.3's trip repeated.
+- **Linear replay** over the measured frames: trips 9.6–9.9x, 8 ms-safe 5.0–6.3 ms. It agrees.
+- **Noise.** The simulation scales the wall clock's hiccups by k. Two simulations run side by side
+  (plus the owner's desktop) made the module trip at 6–7x and 0.3 at 4–7.5x; alone, as above.
+  A trip seen on the grid doesn't always repeat in the bisection's re-runs at the same k.
+- **Sim A** (k× slower from the start; side by side with Sim B, so noisier):
+  - `keep` coarsens a new size from 10–11.5x at 1600×1000, and never at 760×640. 0.3's coarsens
+    from 1.5–2x.
+  - The module trips at 7–10x; 0.3 never does by 16x. The module's frames the guard sees stay
+    under 6.5 ms; 0.3's pass 8 ms at 15–16x.
+  - First frames pass 8 ms from 6.5–7x (0.3: 2.5–4x). Keeps after a calm spell never (0.3: from
+    3.5–4x, 15–17 ms). Resize frames from 9–12.5x or never (0.3: 8–15x).
+- **The headline:**
+  - `keep` times a new size by its snapshot, Luau's dear part. In WebAssembly the snapshot is cheap
+    and the light's render, which `keep` doesn't time, is most of a frame.
+  - So `keep` no longer finds slow machines; the guard does, at 8–10x.
+  - Keeping pixels the same in M1 means keeping that. Timing the render too, or new thresholds, is
+    a design change for the owner.
+
+**Compile** (Cranelift, one thread):
+
+| Module | Cold | Warm (in-memory cache) |
+|---|---|---|
+| `theme.wasm` (56 KB) | 45–47 ms | 0.17 ms |
+| `light.wasm` (10.6 KB) | 15 ms | 0.11 ms |
+| `grain.wasm` | 1.4 ms | 0.11 ms |
+
+**Size**
+- theme.luau is 115 KB. M1 ported about 59 KB of it (about 800 of its 1,144 code lines); 53 KB, 1,265
+  code lines, is left.
+- A whole Aurora projects to 110–160 KB, inside 256 KiB, and about 90–130 ms to compile cold here.
+- M2 measures it, and sets the cap from that.
+
+**Pictures**
+- M1's hybrid counts the two front ends' 4 apart.
+- In M2 a theme has one front end: its module's count is the only one (Aurora uses 3 of 4).
+- The split goes with the hybrid, when Luau is compiled out (M3).
+
+**Host costs** (0.4 efficiency items, not fixed here)
+- **Takes:**
+  - Every `picture:take` premultiplies into a new `Vec`. When glibc serves it with fresh pages, the
+    take pays a fault a page: about 97 faults and 0.15 ms for the light.
+  - Measured in the first runs of a process: 46–50 of 2,698 takes (three 60-second runs at a size)
+    went past 0.1 ms, with 71–78 faults each on average; ordinary takes have 0.05. They recur at the
+    same frames run after run.
+  - Later runs in the same process had none: the allocator had adapted. The cost depends on
+    glibc's mmap and trim thresholds, not on the theme.
+  - Fix: reuse the buffer of the version a take replaces, when nothing else holds it (or keep one
+    spare a picture), and premultiply into it. Or, process-wide, set glibc's thresholds at start.
+- **Timer:**
+  - Each `module:call` unblocks the timer's signal, arms it and disarms it: three syscalls, 2.36 µs
+    of the call's 3.45 µs.
+  - Fix: unblock once a thread (a third saved), and arm once a hook in the engine's guarded call, as
+    `theme.wasm` does. A module call then only sets the epoch deadline: about 1.6 µs a hook, not
+    2.4 µs a call.

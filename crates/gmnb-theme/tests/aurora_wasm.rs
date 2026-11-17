@@ -125,8 +125,11 @@ fn ctx(theme: &Theme, dark: bool, options: &[(&str, OptionValue)]) -> Ctx {
     }
 }
 
-/// (what, rect, width, height, pixels) of a picture op; None for another op.
-fn picture(theme: &Theme, op: &Op) -> Option<(String, [f32; 4], u32, u32, Vec<u8>)> {
+/// What a picture op shows: what it is, where, its width and height, and its pixels.
+type Shown = (String, [f32; 4], u32, u32, Vec<u8>);
+
+/// What a picture op shows; None for another op.
+fn picture(theme: &Theme, op: &Op) -> Option<Shown> {
     match op {
         Op::Image {
             canvas: Some(c),

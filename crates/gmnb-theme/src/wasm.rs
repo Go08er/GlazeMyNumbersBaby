@@ -889,16 +889,20 @@ pub(crate) fn linker(engine: &Engine) -> wasmtime::Result<Linker<Data>> {
             }
             let raw = read(&mut c, colors, (n * 16) as i32)?;
             let colors: Vec<[f32; 4]> = raw
-                .chunks_exact(16)
+                .as_chunks::<16>()
+                .0
+                .iter()
                 .map(|q| {
                     std::array::from_fn(|i| {
-                        f32::from_le_bytes(q[i * 4..i * 4 + 4].try_into().unwrap_or([0; 4]))
+                        f32::from_le_bytes([q[i * 4], q[i * 4 + 1], q[i * 4 + 2], q[i * 4 + 3]])
                     })
                 })
                 .collect();
             let f64s = |b: &[u8]| -> Vec<f64> {
-                b.chunks_exact(8)
-                    .map(|q| f64::from_le_bytes(q.try_into().unwrap_or([0; 8])))
+                b.as_chunks::<8>()
+                    .0
+                    .iter()
+                    .map(|q| f64::from_le_bytes(*q))
                     .collect()
             };
             let stops = if n_stops == 0 {
