@@ -169,10 +169,10 @@ pub(crate) enum Problem {
 /// Reads a path table of at most `room` segments: the path, and how many
 /// segments it counts for (SVG data counts for each of its commands).
 pub(crate) fn read(v: &Value, room: usize) -> Result<(Path, usize), Problem> {
-    const NOT_A_PATH: &str = "not a path: it holds something a builder didn't put there";
-    let bad = |m: &str| Problem::Bad(m.to_string());
     let Value::Table(t) = v else {
-        return Err(bad("expected a path (gmnb.path(), gmnb.svg_path())"));
+        return Err(Problem::Bad(
+            "expected a path (gmnb.path(), gmnb.svg_path())".into(),
+        ));
     };
     // A segment is at most nine numbers: a longer table can't fit.
     if t.raw_len() / 9 > room {
@@ -182,6 +182,24 @@ pub(crate) fn read(v: &Value, room: usize) -> Result<(Path, usize), Problem> {
         .sequence_values::<Value>()
         .collect::<mlua::Result<_>>()
         .map_err(|e| Problem::Bad(e.to_string()))?;
+    read_values(&values, room)
+}
+
+/// Reads a path given as the numbers a path table holds (a theme's own
+/// module's: codes and their arguments, as the builder writes them; no SVG
+/// data), as [`read`] reads the table.
+pub(crate) fn read_numbers(numbers: &[f64], room: usize) -> Result<(Path, usize), Problem> {
+    if numbers.len() / 9 > room {
+        return Err(Problem::TooLong);
+    }
+    let values: Vec<Value> = numbers.iter().map(|n| Value::Number(*n)).collect();
+    read_values(&values, room)
+}
+
+/// A path table's values, read.
+fn read_values(values: &[Value], room: usize) -> Result<(Path, usize), Problem> {
+    const NOT_A_PATH: &str = "not a path: it holds something a builder didn't put there";
+    let bad = |m: &str| Problem::Bad(m.to_string());
     let mut at = 0;
     let mut segments = Vec::new();
     let mut used = 0usize;

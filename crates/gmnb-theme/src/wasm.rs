@@ -83,6 +83,15 @@ pub(crate) const IMPORTS: &[&str] = &[
     "pop",
     "image",
     "tile",
+    "push_clip",
+    "push_blur",
+    "save",
+    "restore",
+    "translate",
+    "scale",
+    "circle",
+    "stroke",
+    "glyph",
     "picture_new",
     "picture_ready",
     "picture_take",
@@ -1850,6 +1859,172 @@ pub(crate) fn linker(engine: &Engine) -> wasmtime::Result<Linker<Data>> {
             },
         )?;
     }
+    // `draw:push_clip(x, y, w, h, radius)`: the radius four corners (top
+    // left, top right, bottom right, bottom left; a number is four alike),
+    // or none (all four NaN, Luau's nil).
+    l.func_wrap(
+        G,
+        "push_clip",
+        |mut c: Caller<'_, Data>,
+         x: f64,
+         y: f64,
+         w: f64,
+         h: f64,
+         tl: f64,
+         tr: f64,
+         br: f64,
+         bl: f64|
+         -> Result<()> {
+            let what = "push_clip";
+            let rect = draw::rect(what, x, y, w, h).map_err(mlua_error)?;
+            let corners = [tl, tr, br, bl];
+            let radius = if corners.iter().all(|r| r.is_nan()) {
+                None
+            } else {
+                let mut r = [0.0f32; 4];
+                for (slot, n) in r.iter_mut().zip(corners) {
+                    *slot = draw::corner(what, n).map_err(mlua_error)?;
+                }
+                Some(crate::types::Radius(r))
+            };
+            let s = shared(&mut c)?;
+            let mut rec = s.recorder.borrow_mut();
+            rec.open_push(what, Op::PushClip { rect, radius }, 1)
+                .map_err(mlua_error)
+        },
+    )?;
+    l.func_wrap(
+        G,
+        "push_blur",
+        |mut c: Caller<'_, Data>, r: f64| -> Result<()> {
+            let r = draw::coord("push_blur", r).map_err(mlua_error)?.max(0.0);
+            let s = shared(&mut c)?;
+            let mut rec = s.recorder.borrow_mut();
+            rec.push_blur(r).map_err(mlua_error)
+        },
+    )?;
+    l.func_wrap(G, "save", |mut c: Caller<'_, Data>| -> Result<()> {
+        let s = shared(&mut c)?;
+        let mut rec = s.recorder.borrow_mut();
+        rec.save().map_err(mlua_error)
+    })?;
+    l.func_wrap(G, "restore", |mut c: Caller<'_, Data>| -> Result<()> {
+        let s = shared(&mut c)?;
+        let mut rec = s.recorder.borrow_mut();
+        rec.restore().map_err(mlua_error)
+    })?;
+    l.func_wrap(
+        G,
+        "translate",
+        |mut c: Caller<'_, Data>, dx: f64, dy: f64| -> Result<()> {
+            let what = "translate";
+            let op = Op::Translate(
+                draw::coord(what, dx).map_err(mlua_error)?,
+                draw::coord(what, dy).map_err(mlua_error)?,
+            );
+            let s = shared(&mut c)?;
+            let mut rec = s.recorder.borrow_mut();
+            rec.push(what, op).map_err(mlua_error)
+        },
+    )?;
+    // `draw:scale(sx, sy)` (Luau's `draw:scale(s)` is `scale(s, s)`).
+    l.func_wrap(
+        G,
+        "scale",
+        |mut c: Caller<'_, Data>, sx: f64, sy: f64| -> Result<()> {
+            let what = "scale";
+            let sx = draw::coord(what, sx).map_err(mlua_error)?;
+            let sy = draw::coord(what, sy).map_err(mlua_error)?;
+            let s = shared(&mut c)?;
+            let mut rec = s.recorder.borrow_mut();
+            rec.scale(sx, sy).map_err(mlua_error)
+        },
+    )?;
+    l.func_wrap(
+        G,
+        "circle",
+        |mut c: Caller<'_, Data>, x: f64, y: f64, r: f64, p: i32| -> Result<()> {
+            let what = "circle";
+            let (center, r) = draw::circle_at(what, x, y, r).map_err(mlua_error)?;
+            let paint = paint(&mut c, what, p)?;
+            let s = shared(&mut c)?;
+            let mut rec = s.recorder.borrow_mut();
+            rec.push(what, draw::circle_op(center, r, paint))
+                .map_err(mlua_error)
+        },
+    )?;
+    // `draw:stroke(path, width, paint)`: the path as `n` numbers at `at`,
+    // what a path table holds (`gmnb.path()`'s codes and their arguments),
+    // read as `draw:stroke` reads the table.
+    l.func_wrap(
+        G,
+        "stroke",
+        |mut c: Caller<'_, Data>, at: i32, n: i32, width: f64, p: i32| -> Result<()> {
+            let what = "stroke";
+            let s = shared(&mut c)?;
+            s.recorder.borrow().ready(what).map_err(mlua_error)?;
+            let stroke = draw::plain_stroke(draw::stroke_width(what, width).map_err(mlua_error)?);
+            let paint = paint(&mut c, what, p)?;
+            // (A list too long for any frame's segments is refused unread.)
+            let n = n as u32 as usize;
+            let cap = s.recorder.borrow().limits().path_segments;
+            let numbers = if n / 9 > cap {
+                None
+            } else {
+                let bytes = read(&mut c, at, (n * 8) as i32)?;
+                Some(
+                    bytes
+                        .as_chunks::<8>()
+                        .0
+                        .iter()
+                        .map(|q| f64::from_le_bytes(*q))
+                        .collect::<Vec<f64>>(),
+                )
+            };
+            let path = draw::take_path_with(&s, what, |room| match &numbers {
+                Some(numbers) => crate::path::read_numbers(numbers, room),
+                None => Err(crate::path::Problem::TooLong),
+            })
+            .map_err(mlua_error)?;
+            let mut rec = s.recorder.borrow_mut();
+            rec.push(
+                what,
+                Op::Stroke {
+                    path,
+                    stroke,
+                    paint,
+                },
+            )
+            .map_err(mlua_error)
+        },
+    )?;
+    // `draw:glyph(g, paint)` of glyph `index` (from 1) of the value, or of
+    // the value before it (`previous`, 1).
+    l.func_wrap(
+        G,
+        "glyph",
+        |mut c: Caller<'_, Data>, previous: i32, index: f64, p: i32| -> Result<()> {
+            let what = "glyph";
+            let previous = previous != 0;
+            let s = shared(&mut c)?;
+            let index = s
+                .recorder
+                .borrow()
+                .glyph_index(what, previous, index)
+                .map_err(mlua_error)?;
+            let paint = paint(&mut c, what, p)?;
+            let mut rec = s.recorder.borrow_mut();
+            rec.push(
+                what,
+                Op::Glyph {
+                    previous,
+                    index,
+                    paint,
+                },
+            )
+            .map_err(mlua_error)
+        },
+    )?;
 
     // ---- Pictures the theme fills ----
     l.func_wrap(G, "picture_new", |mut c: Caller<'_, Data>| -> Result<i32> {

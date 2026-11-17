@@ -140,6 +140,16 @@ pub mod sys {
         pub fn pop();
         pub fn image(picture: i32, x: f64, y: f64, w: f64, h: f64, filter: i32);
         pub fn tile(picture: i32, x: f64, y: f64, w: f64, h: f64, filter: i32);
+        #[allow(clippy::too_many_arguments)]
+        pub fn push_clip(x: f64, y: f64, w: f64, h: f64, tl: f64, tr: f64, br: f64, bl: f64);
+        pub fn push_blur(radius: f64);
+        pub fn save();
+        pub fn restore();
+        pub fn translate(dx: f64, dy: f64);
+        pub fn scale(sx: f64, sy: f64);
+        pub fn circle(x: f64, y: f64, r: f64, paint: i32);
+        pub fn stroke(path: *const f64, n: usize, width: f64, paint: i32);
+        pub fn glyph(previous: i32, index: f64, paint: i32);
 
         pub fn picture_new() -> i32;
         pub fn picture_ready(picture: i32) -> i32;
@@ -643,7 +653,12 @@ pub mod keys {
         }
         /// x, y, w, h.
         pub fn rect(self) -> [f64; 4] {
-            [self.number(1), self.number(2), self.number(3), self.number(4)]
+            [
+                self.number(1),
+                self.number(2),
+                self.number(3),
+                self.number(4),
+            ]
         }
         pub fn row(self) -> f64 {
             self.number(5)
@@ -723,9 +738,14 @@ pub mod readout {
     /// While a change is shown: its kind, its age in seconds and the first
     /// glyph that differs (from 1).
     pub fn change() -> Option<(Change, f64, f64)> {
-        let kind = [Change::Typing, Change::Result, Change::Replace, Change::Error]
-            .get(unsafe { sys::value_word(1) } as usize)
-            .copied()?;
+        let kind = [
+            Change::Typing,
+            Change::Result,
+            Change::Replace,
+            Change::Error,
+        ]
+        .get(unsafe { sys::value_word(1) } as usize)
+        .copied()?;
         Some((kind, number(12), number(13)))
     }
     /// The value's text, into `buf` (`None`: no value, or longer than `buf`).
@@ -974,10 +994,118 @@ impl Picture {
     }
 }
 
+/// A path (`gmnb.path()`): the numbers a path table holds, as its builder
+/// writes them (an operation's code, then its arguments), up to 128.
+pub struct Path {
+    numbers: [f64; 128],
+    len: usize,
+}
+
+impl Default for Path {
+    fn default() -> Path {
+        Path::new()
+    }
+}
+
+impl Path {
+    pub const fn new() -> Path {
+        Path {
+            numbers: [0.0; 128],
+            len: 0,
+        }
+    }
+
+    fn put(&mut self, numbers: &[f64]) -> &mut Path {
+        // (More than the path holds: a trap, as any index past the end.)
+        self.numbers[self.len..self.len + numbers.len()].copy_from_slice(numbers);
+        self.len += numbers.len();
+        self
+    }
+    pub fn move_to(&mut self, x: f64, y: f64) -> &mut Path {
+        self.put(&[1.0, x, y])
+    }
+    pub fn line_to(&mut self, x: f64, y: f64) -> &mut Path {
+        self.put(&[2.0, x, y])
+    }
+    pub fn quad_to(&mut self, cx: f64, cy: f64, x: f64, y: f64) -> &mut Path {
+        self.put(&[3.0, cx, cy, x, y])
+    }
+    pub fn curve_to(&mut self, ax: f64, ay: f64, bx: f64, by: f64, x: f64, y: f64) -> &mut Path {
+        self.put(&[4.0, ax, ay, bx, by, x, y])
+    }
+    pub fn close(&mut self) -> &mut Path {
+        self.put(&[5.0])
+    }
+    pub fn rect(&mut self, x: f64, y: f64, w: f64, h: f64) -> &mut Path {
+        self.put(&[6.0, x, y, w, h])
+    }
+    /// Its corners all `r` (`path:rounded_rect(x, y, w, h, r)`).
+    pub fn rounded_rect(&mut self, x: f64, y: f64, w: f64, h: f64, r: f64) -> &mut Path {
+        self.rounded_rect4(x, y, w, h, [r; 4])
+    }
+    /// Its corners top left, top right, bottom right, bottom left.
+    pub fn rounded_rect4(&mut self, x: f64, y: f64, w: f64, h: f64, r: [f64; 4]) -> &mut Path {
+        self.put(&[7.0, x, y, w, h, r[0], r[1], r[2], r[3]])
+    }
+    pub fn circle(&mut self, x: f64, y: f64, r: f64) -> &mut Path {
+        self.put(&[8.0, x, y, r])
+    }
+    /// The numbers, as the host reads them.
+    pub fn numbers(&self) -> &[f64] {
+        &self.numbers[..self.len]
+    }
+}
+
 #[cfg(target_arch = "wasm32")]
 /// `draw:*`.
 pub mod draw {
-    use super::{Filter, MaskMode, Paint, Picture, sys};
+    use super::{Filter, MaskMode, Paint, Path, Picture, sys};
+
+    /// `draw:push_clip(x, y, w, h)`: no rounding.
+    pub fn push_clip(x: f64, y: f64, w: f64, h: f64) {
+        let n = f64::NAN;
+        unsafe { sys::push_clip(x, y, w, h, n, n, n, n) }
+    }
+    /// `draw:push_clip(x, y, w, h, r)`: every corner `r`.
+    pub fn push_clip_round(x: f64, y: f64, w: f64, h: f64, r: f64) {
+        unsafe { sys::push_clip(x, y, w, h, r, r, r, r) }
+    }
+    /// `draw:push_clip(x, y, w, h, { tl, tr, br, bl })`.
+    pub fn push_clip_corners(x: f64, y: f64, w: f64, h: f64, r: [f64; 4]) {
+        unsafe { sys::push_clip(x, y, w, h, r[0], r[1], r[2], r[3]) }
+    }
+    pub fn push_blur(radius: f64) {
+        unsafe { sys::push_blur(radius) }
+    }
+    pub fn save() {
+        unsafe { sys::save() }
+    }
+    pub fn restore() {
+        unsafe { sys::restore() }
+    }
+    pub fn translate(dx: f64, dy: f64) {
+        unsafe { sys::translate(dx, dy) }
+    }
+    /// `draw:scale(s)`: both ways.
+    pub fn scale(s: f64) {
+        unsafe { sys::scale(s, s) }
+    }
+    pub fn scale_xy(sx: f64, sy: f64) {
+        unsafe { sys::scale(sx, sy) }
+    }
+    pub fn circle(x: f64, y: f64, r: f64, paint: Paint) {
+        unsafe { sys::circle(x, y, r, paint.0) }
+    }
+    /// `draw:stroke(path, width, paint)`.
+    pub fn stroke(path: &Path, width: f64, paint: Paint) {
+        let n = path.numbers();
+        unsafe { sys::stroke(n.as_ptr(), n.len(), width, paint.0) }
+    }
+    /// `draw:glyph(g, paint)` of glyph `index` (from 1) of the value, or of
+    /// the value before it.
+    pub fn glyph(previous: bool, index: f64, paint: Paint) {
+        unsafe { sys::glyph(i32::from(previous), index, paint.0) }
+    }
 
     #[inline]
     pub fn rect(x: f64, y: f64, w: f64, h: f64, paint: Paint) {

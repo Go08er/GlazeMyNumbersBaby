@@ -582,6 +582,88 @@ impl Recorder {
             self.notes.push(message);
         }
     }
+
+    /// `draw:push_blur(r)`, `r` as taken (`coord`, at least 0): within the
+    /// blur cap.
+    pub(crate) fn push_blur(&mut self, r: f32) -> mlua::Result<()> {
+        let what = "push_blur";
+        self.ready(what)?;
+        if r > self.limits.blur as f32 {
+            let cap = self.limits.blur;
+            return Err(self.over(what, format!("a blur of more than {cap} px")));
+        }
+        self.open_push(what, Op::PushBlur(r), 1)
+    }
+
+    /// `draw:save()`.
+    pub(crate) fn save(&mut self) -> mlua::Result<()> {
+        let what = "save";
+        self.ready(what)?;
+        if self.saves >= self.limits.saves {
+            let cap = self.limits.saves;
+            return Err(self.over(what, format!("more than {cap} saves open at once")));
+        }
+        self.push(what, Op::Save)?;
+        self.saves += 1;
+        let zoom = self.zoom;
+        self.open.push((Open::Save, zoom));
+        Ok(())
+    }
+
+    /// `draw:restore()`.
+    pub(crate) fn restore(&mut self) -> mlua::Result<()> {
+        let what = "restore";
+        self.ready(what)?;
+        match self.open.last() {
+            None => return Err(bad(what, "nothing is saved")),
+            Some((Open::Push, _)) => {
+                return Err(bad(what, "a push is open inside this save; pop it first"));
+            }
+            Some((Open::Save, _)) => {}
+        }
+        self.push(what, Op::Restore)?;
+        if let Some((_, zoom)) = self.open.pop() {
+            self.zoom = zoom;
+        }
+        self.saves -= 1;
+        Ok(())
+    }
+
+    /// `draw:scale(sx, sy)`, each as taken (`coord`).
+    pub(crate) fn scale(&mut self, sx: f32, sy: f32) -> mlua::Result<()> {
+        let what = "scale";
+        self.ready(what)?;
+        // Each scale is within the coordinates' range; scales one
+        // inside another multiply, and past a float's range the
+        // toolkit's software renderer stops drawing the whole window.
+        // Only those that enlarge are counted, and a smaller one
+        // takes nothing back: the toolkit folds scales that follow
+        // one another into one, so no run of them may pass the cap.
+        let zoom = self.zoom * f64::from(sx.abs().max(sy.abs())).max(1.0);
+        if zoom > MAX_ZOOM {
+            return Err(bad(
+                what,
+                "scales that together make sizes more than 10^14 times larger",
+            ));
+        }
+        self.push(what, Op::Scale(sx, sy))?;
+        self.zoom = zoom;
+        Ok(())
+    }
+
+    /// `draw:glyph`'s glyph `index` (from 1) of the value, or of the value
+    /// before it: which it is, from 0, if the value has it.
+    pub(crate) fn glyph_index(&self, what: &str, previous: bool, index: f64) -> mlua::Result<u32> {
+        self.ready(what)?;
+        let count = self.glyphs[usize::from(previous)];
+        if index.fract() != 0.0 || index < 1.0 || index > f64::from(count) {
+            return Err(bad(
+                what,
+                format!("glyph {index} isn't one of the value's {count}"),
+            ));
+        }
+        Ok(index as u32 - 1)
+    }
 }
 
 fn bad(what: &str, problem: impl std::fmt::Display) -> mlua::Error {
@@ -886,11 +968,46 @@ fn radius(what: &str, v: &Value) -> mlua::Result<Radius> {
             }
             let mut r = [0.0; 4];
             for (i, slot) in r.iter_mut().enumerate() {
-                *slot = coord(what, number(what, &t.raw_get::<Value>(i + 1)?)?)?.max(0.0);
+                *slot = corner(what, number(what, &t.raw_get::<Value>(i + 1)?)?)?;
             }
             Ok(Radius(r))
         }
-        v => Ok(Radius::all(coord(what, number(what, v)?)?.max(0.0))),
+        v => Ok(Radius::all(corner(what, number(what, v)?)?)),
+    }
+}
+
+/// One corner's radius, as a Radius takes it.
+pub(crate) fn corner(what: &str, n: f64) -> mlua::Result<f32> {
+    Ok(coord(what, n)?.max(0.0))
+}
+
+/// `draw:circle`'s centre and radius, as it takes them.
+pub(crate) fn circle_at(what: &str, x: f64, y: f64, r: f64) -> mlua::Result<([f32; 2], f32)> {
+    Ok((
+        [coord(what, x)?, coord(what, y)?],
+        coord(what, r)?.clamp(0.0, path::MAX_RADIUS),
+    ))
+}
+
+/// `draw:circle`'s op: far from the origin, the curves a circle is made of
+/// (see `path::CONTOUR_REACH`).
+pub(crate) fn circle_op([x, y]: [f32; 2], r: f32, paint: Paint) -> Op {
+    let reach = (x.abs() + r).max(y.abs() + r);
+    if reach > path::CONTOUR_REACH && r > 0.0 {
+        let path = Rc::new(Path {
+            segments: path::circle_curves(x, y, r),
+        });
+        Op::Fill {
+            path,
+            paint,
+            rule: FillRule::Winding,
+        }
+    } else {
+        Op::Circle {
+            center: [x, y],
+            radius: r,
+            paint,
+        }
     }
 }
 
@@ -993,22 +1110,30 @@ fn word<T: Copy>(what: &str, v: &Value, words: &[(&'static str, T)]) -> mlua::Re
     })
 }
 
-/// A stroke: a width, or `{ width, cap, join, dash, dash_offset }`.
-fn stroke(what: &str, v: &Value) -> mlua::Result<Stroke> {
-    let mut s = Stroke {
-        width: 1.0,
+/// A stroke's width, as a stroke takes it: above 0, at most 1000.
+pub(crate) fn stroke_width(what: &str, n: f64) -> mlua::Result<f32> {
+    let w = coord(what, n)?;
+    if w <= 0.0 {
+        return Err(bad(what, "a stroke's width must be above 0"));
+    }
+    Ok(w.min(1000.0))
+}
+
+/// The stroke a width alone makes (`draw:stroke(path, width, paint)`).
+pub(crate) fn plain_stroke(width: f32) -> Stroke {
+    Stroke {
+        width,
         cap: LineCap::Butt,
         join: LineJoin::Miter,
         dash: Vec::new(),
         dash_offset: 0.0,
-    };
-    let width = |v: &Value| -> mlua::Result<f32> {
-        let w = coord(what, number(what, v)?)?;
-        if w <= 0.0 {
-            return Err(bad(what, "a stroke's width must be above 0"));
-        }
-        Ok(w.min(1000.0))
-    };
+    }
+}
+
+/// A stroke: a width, or `{ width, cap, join, dash, dash_offset }`.
+fn stroke(what: &str, v: &Value) -> mlua::Result<Stroke> {
+    let mut s = plain_stroke(1.0);
+    let width = |v: &Value| -> mlua::Result<f32> { stroke_width(what, number(what, v)?) };
     match v {
         Value::Table(t) => {
             s.width = width(&t.raw_get::<Value>("width")?)?;
@@ -1581,31 +1706,11 @@ fn draw_table(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<Table> {
         "circle",
         lua.create_function(move |_, (_, x, y, r, p): (Value, f64, f64, f64, Value)| {
             let what = "circle";
-            let ([x, y], r) = (
-                [coord(what, x)?, coord(what, y)?],
-                coord(what, r)?.clamp(0.0, path::MAX_RADIUS),
-            );
+            let (center, r) = circle_at(what, x, y, r)?;
             let paint = paint(&k, what, &p)?;
-            let reach = (x.abs() + r).max(y.abs() + r);
-            // Far from the origin, the curves a circle is made of (see
-            // `path::CONTOUR_REACH`).
-            let op = if reach > path::CONTOUR_REACH && r > 0.0 {
-                let path = Rc::new(Path {
-                    segments: path::circle_curves(x, y, r),
-                });
-                Op::Fill {
-                    path,
-                    paint,
-                    rule: FillRule::Winding,
-                }
-            } else {
-                Op::Circle {
-                    center: [x, y],
-                    radius: r,
-                    paint,
-                }
-            };
-            s.recorder.borrow_mut().push(what, op)
+            s.recorder
+                .borrow_mut()
+                .push(what, circle_op(center, r, paint))
         })?,
     )?;
     let (s, k) = (shared.clone(), keys.clone());
@@ -1740,17 +1845,10 @@ fn draw_table(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<Table> {
             let previous = matches!(glyph.raw_get::<Value>(&k.previous)?, Value::Boolean(true));
             let index = number(what, &glyph.raw_get::<Value>(&k.index)?)?;
             let mut rec = s.recorder.borrow_mut();
-            rec.ready(what)?;
-            let count = rec.glyphs[usize::from(previous)];
-            if index.fract() != 0.0 || index < 1.0 || index > f64::from(count) {
-                return Err(bad(
-                    what,
-                    format!("glyph {index} isn't one of the value's {count}"),
-                ));
-            }
+            let index = rec.glyph_index(what, previous, index)?;
             let op = Op::Glyph {
                 previous,
-                index: index as u32 - 1,
+                index,
                 paint: paint(&k, what, &p)?,
             };
             rec.push(what, op)
@@ -1877,15 +1975,8 @@ fn draw_table(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<Table> {
     set(
         "push_blur",
         lua.create_function(move |_, (_, r): (Value, f64)| {
-            let what = "push_blur";
-            let r = coord(what, r)?.max(0.0);
-            let mut rec = s.recorder.borrow_mut();
-            rec.ready(what)?;
-            if r > rec.limits.blur as f32 {
-                let cap = rec.limits.blur;
-                return Err(rec.over(what, format!("a blur of more than {cap} px")));
-            }
-            rec.open_push(what, Op::PushBlur(r), 1)
+            let r = coord("push_blur", r)?.max(0.0);
+            s.recorder.borrow_mut().push_blur(r)
         })?,
     )?;
     let s = shared.clone();
@@ -1959,42 +2050,12 @@ fn draw_table(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<Table> {
     let s = shared.clone();
     set(
         "save",
-        lua.create_function(move |_, _: Value| {
-            let what = "save";
-            let mut rec = s.recorder.borrow_mut();
-            rec.ready(what)?;
-            if rec.saves >= rec.limits.saves {
-                let cap = rec.limits.saves;
-                return Err(rec.over(what, format!("more than {cap} saves open at once")));
-            }
-            rec.push(what, Op::Save)?;
-            rec.saves += 1;
-            let zoom = rec.zoom;
-            rec.open.push((Open::Save, zoom));
-            Ok(())
-        })?,
+        lua.create_function(move |_, _: Value| s.recorder.borrow_mut().save())?,
     )?;
     let s = shared.clone();
     set(
         "restore",
-        lua.create_function(move |_, _: Value| {
-            let what = "restore";
-            let mut rec = s.recorder.borrow_mut();
-            rec.ready(what)?;
-            match rec.open.last() {
-                None => return Err(bad(what, "nothing is saved")),
-                Some((Open::Push, _)) => {
-                    return Err(bad(what, "a push is open inside this save; pop it first"));
-                }
-                Some((Open::Save, _)) => {}
-            }
-            rec.push(what, Op::Restore)?;
-            if let Some((_, zoom)) = rec.open.pop() {
-                rec.zoom = zoom;
-            }
-            rec.saves -= 1;
-            Ok(())
-        })?,
+        lua.create_function(move |_, _: Value| s.recorder.borrow_mut().restore())?,
     )?;
     let s = shared.clone();
     set(
@@ -2011,24 +2072,7 @@ fn draw_table(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<Table> {
         lua.create_function(move |_, (_, sx, sy): (Value, f64, Option<f64>)| {
             let what = "scale";
             let (sx, sy) = (coord(what, sx)?, coord(what, sy.unwrap_or(sx))?);
-            let mut rec = s.recorder.borrow_mut();
-            rec.ready(what)?;
-            // Each scale is within the coordinates' range; scales one
-            // inside another multiply, and past a float's range the
-            // toolkit's software renderer stops drawing the whole window.
-            // Only those that enlarge are counted, and a smaller one
-            // takes nothing back: the toolkit folds scales that follow
-            // one another into one, so no run of them may pass the cap.
-            let zoom = rec.zoom * f64::from(sx.abs().max(sy.abs())).max(1.0);
-            if zoom > MAX_ZOOM {
-                return Err(bad(
-                    what,
-                    "scales that together make sizes more than 10^14 times larger",
-                ));
-            }
-            rec.push(what, Op::Scale(sx, sy))?;
-            rec.zoom = zoom;
-            Ok(())
+            s.recorder.borrow_mut().scale(sx, sy)
         })?,
     )?;
     let s = shared.clone();
@@ -2093,11 +2137,22 @@ fn text_and_font(
 
 /// The path of a fill or a stroke, its segments counted against the cap.
 fn take_path(shared: &Shared, what: &str, v: &Value) -> mlua::Result<Rc<Path>> {
+    take_path_with(shared, what, |room| path::read(v, room))
+}
+
+/// The path `read` reads (in at most the segments it is given room for),
+/// its segments counted against the cap: a Luau theme's path table, or a
+/// theme's own module's path numbers.
+pub(crate) fn take_path_with(
+    shared: &Shared,
+    what: &str,
+    read: impl FnOnce(usize) -> Result<(Path, usize), path::Problem>,
+) -> mlua::Result<Rc<Path>> {
     let room = {
         let rec = shared.recorder.borrow();
         rec.limits.path_segments.saturating_sub(rec.segments)
     };
-    match path::read(v, room) {
+    match read(room) {
         Ok((path, segments)) => {
             shared.recorder.borrow_mut().segments += segments;
             Ok(Rc::new(path))
