@@ -76,6 +76,7 @@ mod convert;
 pub mod cost;
 pub mod css;
 pub mod draw;
+pub mod encoded;
 mod engine;
 mod error;
 pub mod events;
