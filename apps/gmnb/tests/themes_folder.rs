@@ -898,6 +898,52 @@ fn built_in_themes_are_installed_once_and_restored_from_settings() {
     );
 }
 
+/// Aurora is its module alone (0.4): a copy whose theme.wasm is gone (its
+/// fonts still there) is no theme. Chosen, GMNB starts in the base look and
+/// says so once; Aurora is listed as the choice that isn't installed, and
+/// the folder, the user's now, is neither written over nor offered to be
+/// restored (something is at its name). No crash.
+#[test]
+fn auroras_copy_missing_its_module_says_so_once() {
+    let display = display_or_skip!();
+    let profile = Profile::new("no-module");
+    let err = Running::start(&display, &profile, None, &[("GMNB_STEPS", "quit")]).finish();
+    let module = profile.themes().join("aurora/theme.wasm");
+    std::fs::remove_file(&module).unwrap_or_else(|e| panic!("{e}: {err}"));
+    let app = Running::start(
+        &display,
+        &profile,
+        None,
+        &[
+            ("GMNB_THEME", "aurora"),
+            ("GMNB_PREFS", "1"),
+            ("GMNB_STEPS", "wait:300;themes;quit"),
+        ],
+    );
+    let listed = themes_line(&app.line("themes: ", 1));
+    let err = app.finish();
+    assert_eq!(
+        listed,
+        (
+            ["base", "sprinkles*", "swirls*", "aurora"]
+                .map(String::from)
+                .to_vec(),
+            false
+        ),
+        "{err}"
+    );
+    let said: Vec<&str> = err.lines().filter(|l| l.starts_with("gmnb: ")).collect();
+    assert_eq!(said, ["gmnb: Theme “aurora” isn't installed"], "{err}");
+    assert!(!err.contains("panicked"), "{err}");
+    assert!(!module.exists());
+    assert!(
+        profile
+            .themes()
+            .join("aurora/fonts/Outfit-Variable.ttf")
+            .is_file()
+    );
+}
+
 /// The themes folder can't be written (its place is taken by a file; a
 /// read-only home or a full disk alike): GMNB says so on stderr, once for
 /// each built-in theme, and GMNB's own copies stand in for the run, listed
