@@ -680,9 +680,22 @@ same binary. Nothing was changed for these runs: they only build, run and measur
 - **Not pinned: moving states** (the cascade, a press's ripple, a result's and an error's
   change).
   - Events are dated by the clock as they happen, and nothing fixes a frame's time.
-  - Shot halfway with motion on (`GMNB_ACTIVE`, living off), two runs of Luau Aurora differ in
-    the same boxes (the keypad, the readout, the history) as Luau Aurora and the module do.
-  - The same window settled is 0 different.
+  - Shot halfway with motion on (`GMNB_ACTIVE`, living off): 4 shots of each theme, alternating.
+  - **The cascade, a press's ripple and a result's change:** the Luau/module pairs fall inside
+    the spread of the Luau/Luau and module/module pairs, in the same boxes (the keypad, the
+    readout, the history).
+  - **An error's change** (`1/0=` typed) didn't at first.
+    - Every Luau/module pair's readout differed by 180–211 at most, against 53–94 within a theme.
+    - No Luau shot at five delays (560–640 ms) came within 94 of a module shot; shots of one
+      theme sometimes come within 1–2 of each other.
+    - The differences are only in what moves with an event's age: the shaking text, and the
+      typed keys' ripples and glows.
+    - The likely cause: an event is dated when it is handled, after the theme's `sound` hook
+      has run for the keys typed before it, and Luau's hook is slower.
+    - With theme sounds off (in the profile's settings), the Luau/module pairs fall within the
+      same-theme spread: nearest 94–223, against 54–219.
+    - That is consistent with the cause, not a proof.
+  - The same window settled is 0 different (all 28 pairs).
   - The oracles hold these op for op (the keypad's 1,197 frames, the display's 26,488).
 
 **Start to the first themed frame**
