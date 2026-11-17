@@ -318,3 +318,98 @@ that the install and copy tests cover it.
 - **Saved options are keyed by theme id.** So `aurora-wasm` doesn't inherit Aurora's: a WebAssembly
   Aurora replacing Aurora under the id `aurora` (M3) would. M2 shows a profile saved with Luau Aurora
   giving the WebAssembly Aurora loaded as `aurora` the same options, style and frames.
+
+## M2, the core (11/17): the table, every hook, Aurora's table, options and sounds
+
+**Built**
+- **Values:** the host's decoder `crates/gmnb-theme/src/encoded.rs` (`pub`: `decode`, `read`,
+  `max_bytes`) and the SDK's encoder `modules/sdk/src/value.rs` (`Encoder`: `nil`, `bool`, `number`,
+  `int`, `str`, `list`/`table` … `end`, `key`, `finish`; `core` only, no allocation).
+- **Load:** a folder with `theme.wasm` and no `theme.luau` (or a `BUILT_IN` entry with `source: None`)
+  is read with wasmparser: its one `gmnb.theme` section and its exports' names, nothing compiled. The
+  table is decoded, its `declared` taken out and registered, its hooks put in, then `parse`. The module
+  is the theme's own (`name_own`), compiled in the job, its hooks held until installed.
+- **Hooks:** a `FunctionHandle` is a Luau function or an export (`value.rs`'s `Body`), so `ThemeDef`,
+  the app and the strikes are unchanged; `Theme::call_own` runs one as `Engine::call_in` runs Luau's.
+- **Built in:** `aurora-wasm`, last in `BUILT_IN`: theme.wasm from `tests/themes/aurora-wasm/` (the one
+  copy, which `modules/build.sh` already writes), Outfit and its licence from Aurora's own folder.
+  Nothing under `apps/gmnb/themes/` changes, so CI's loops over its folders (luau-lsp, the renders, the
+  sound check) see no folder without `theme.luau`.
+- **Discovery:** `theme::is_theme_folder` (discovery, and the app's `watch.rs`).
+- **Aurora:** `modules/aurora/src/table.rs` describes its table (Luau's numbers made Luau's way, sounds
+  in Luau's order); `build.rs` `#[path]`-includes it and the SDK's encoder and writes the section;
+  `lib.rs` exports `visible` and `action` (the Complement). 68,539 bytes: code 40 KB, data 16 KB,
+  the section 10.8 KB.
+
+**The interface** (for the slices after this one)
+
+| Export | Arguments | Gives back |
+|---|---|---|
+| `draw_background`, `draw_overlay` | none | `f64` again (NaN: nil) |
+| `draw_keypad` / `draw_display` | `i64`: the keypad's / the readout's number | `f64` again |
+| `place_keypad` | `i32` the cell, from 0 | `i32` a value (Luau's `place` table) |
+| `style`, `sound` | none | `i32` a value |
+| `preview` | `i32` option, `i32` choice | nothing |
+| `visible` | `i32` option | `i32` a value (`false` hides) |
+| `action` | `i32` option, `i32` action | `i32` a value (the options it sets) |
+
+- An option, choice or action is its index from 0 in the table **as written** (a choice not among
+  them is -1). Indices go in as arguments: nothing is written into the module's memory.
+- A value hook returns 0 for nil, else a pointer to a frame (`u32` count + one value); the SDK's
+  `give(buf, |e| …)` writes one into a static and returns its pointer.
+- **Imports added:** `key_count()`, `key_number(cell, field)` (0 id or NaN, 1–4 rect, 5 row, 6 col,
+  7 radius, 8–11 enabled, hovered, pressed, checked), `key_word(cell, 0)` (kind);
+  `value_number(field)` (0 there is a value, 1 size, 2–5 rect, 6–9 band, 10 error, 11 aligned to the
+  end, 12 the change's age, 13 its first glyph, 14 glyphs, 15 the old value there, 16 its size, 17–20
+  its rect, 21 its glyphs), `value_word(field)` (0 role, 1 the change's kind or -1),
+  `value_text(out, cap)`, `glyph_number(previous, i, field)` (x, y, w, h); `color_to_hex(r, g, b, a,
+  out)`. All as `layer.rs` writes the Luau tables (the old value only while a change shows).
+- **A sound's event** is event 0 of the event imports: `event_number(0, 8)` its `pan`,
+  `event_word(0, 7)` its option value's kind (as `ctx_option_kind`), `event_number(0, 9)` that value
+  as a number. Frame fields a call isn't told are NaN (a preview's are its width and height); the
+  SDK's flags read NaN as false, as Luau reads nil.
+- **The section:** build.rs writes `static THEME: [u8; N] = [..]` with
+  `#[link_section = "gmnb.theme"]` into `$OUT_DIR/theme.rs`. Not `#[used]`: it kept a second copy in
+  the data.
+
+**Choices, and why**
+- **Integers:** tag 3's whole numbers come out as `Int` by mlua's rule (the same bits; `-0.0` stays a
+  number), the empty list is the empty map, and nil only stands alone: the tree is the one Luau's
+  converter makes of the same values, so later slices' style and sound results compare as Luau's.
+- **Keys:** a table's key is a `u32` length and its bytes (not a tagged string): it can only be text.
+- **`place_keypad` gives a value**, as the M2 design says (not M1's five `f64`s): `layer::placement`
+  reads it as Luau's.
+- **Hooks from exports, marks for options:** `style`, `sound`, each layer's `draw` and `place` are the
+  exports alone (a layer drawn but not named is added); an option's `preview`/`visible` and an
+  action's `run` need `true` in the table, since one export serves every option. A mark with no
+  export is a note and left out; an export of the wrong type a note at install, the hook off; a module
+  left out turns every hook off without strikes.
+- **Strikes as Luau's** (`call_in`'s rules, not M1's `draw_own`'s): held while compiling and a span
+  already over are no strike; a trap, a timeout or a value the host can't read is one; three, or one
+  past four times the limit, turn it off. A trap or timeout starts the instance afresh; a bad value
+  doesn't.
+- **Sounds:** the table's `declared` lists `{ synth = recipe }` or `{ file = …, gain = … }` in order;
+  each goes through the engine's own `gmnb.synth`/`gmnb.sound` (the same reader and dedupe), the nth
+  getting id n (a note if not). A glide (a list with `time`) is a table with keys `"1"`, `"2"`, which
+  the recipe's Luau table gets back as indices.
+- **`preview` not marked yet:** Aurora's table marks only what its module exports
+  (`table.rs`'s `HAS_PREVIEW`), so the built-in loads with no notes; the tiles' port sets it.
+- **Hybrid:** a folder with both files runs its Luau (M1), the section ignored, no note.
+
+**Tests** (gmnb-theme 372 + 14 ignored)
+- `encoded.rs` (unit): the converter's values, refusals and caps; reads only inside the memory.
+- `tests/encoded.rs`: the SDK's encoder round-tripped; what it can't write whole, refused.
+- `tests/theme_wasm_hooks.rs`: one WAT module with every hook and a section. Dispatch, hold, strikes
+  (a trap and an endless loop), ten hostile values (one strike each), hostile tables (one load error
+  each), marks and types, discovery and the hybrid, and an installed `aurora-wasm` missing its module,
+  with a broken one, or with code that doesn't compile.
+- `tests/aurora_wasm_table.rs` (oracles): the `ThemeDef` but for hooks, the 13 recipes and the sounds
+  table, `complete_options` of saved settings, `visible` and the Complement for every palette, light
+  and dark, and the settings saved for Aurora's id taken under it.
+- Lists of built-ins gain `aurora-wasm` (install.rs, style.rs, module_lazy.rs); the app's packaging
+  test finds a credit file another built-in carries where that one is packaged.
+
+**Left for the next slices:** Aurora's `style` (ctx's base tokens need imports), `sound`, keypad,
+display, `place` and tiles (`preview`, then `HAS_PREVIEW`), and the drawing they use; until then
+`aurora-wasm` draws its background only and Settings shows its palettes without tiles.
+`ThemeSounds.hook` follows `sound`'s export.
