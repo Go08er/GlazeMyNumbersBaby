@@ -692,7 +692,8 @@ fn a_failing_hook_is_struck_each_time_and_off_at_three() {
 
 #[test]
 fn a_value_a_hook_cant_hand_over_is_one_strike_never_a_crash() {
-    let (_d, mut t) = hooks_theme("hostile", &EVERY, true);
+    let (d, mut t) = hooks_theme("hostile", &EVERY, true);
+    let mut dirs = vec![d];
     for (i, (case, _, _)) in hostile().into_iter().enumerate() {
         let c = ctx(Some(i as f64));
         let before = t.def.style.as_ref().unwrap().strikes();
@@ -709,11 +710,12 @@ fn a_value_a_hook_cant_hand_over_is_one_strike_never_a_crash() {
         );
         // A fresh theme for each three, so the hook stays on to be tried.
         if (before + 1) % 3 == 0 {
-            let (d2, t2) = hooks_theme(&format!("hostile-{i}"), &EVERY, true);
-            drop(std::mem::replace(&mut t, t2));
-            std::mem::forget(d2);
+            let (d, fresh) = hooks_theme(&format!("hostile-{i}"), &EVERY, true);
+            t = fresh;
+            dirs.push(d);
         }
     }
+    drop(dirs);
     // The other value hooks read values the same way: one strike each.
     let (_d, t) = hooks_theme("hostile-others", &EVERY, true);
     let c = ctx(Some(3.0));
@@ -1006,8 +1008,12 @@ fn a_copy_missing_its_wasm_says_so_once() {
         .map(|s| s.id)
         .collect();
     assert!(!ids.contains(&"aurora-wasm".to_string()), "{ids:?}");
-    let missing = Theme::load(Source::folder("aurora-wasm", &folder), Limits::default());
-    assert!(matches!(missing, Err(LoadError::Read(_))));
+    // (Its one message names what is missing.)
+    match Theme::load(Source::folder("aurora-wasm", &folder), Limits::default()) {
+        Err(LoadError::Read(m)) => assert!(m.starts_with("theme.wasm: "), "{m}"),
+        Err(e) => panic!("{e}"),
+        Ok(_) => panic!("loaded"),
+    }
 
     std::fs::write(folder.join("theme.wasm"), b"\0asm\x01\0\0\0\x99").unwrap();
     let broken = Theme::load(Source::folder("aurora-wasm", &folder), Limits::default());

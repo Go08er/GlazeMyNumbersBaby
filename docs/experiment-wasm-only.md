@@ -396,7 +396,7 @@ that the install and copy tests cover it.
   (`table.rs`'s `HAS_PREVIEW`), so the built-in loads with no notes; the tiles' port sets it.
 - **Hybrid:** a folder with both files runs its Luau (M1), the section ignored, no note.
 
-**Tests** (gmnb-theme 372 + 14 ignored)
+**Tests** (gmnb-theme 373 + 14 ignored)
 - `encoded.rs` (unit): the converter's values, refusals and caps; reads only inside the memory.
 - `tests/encoded.rs`: the SDK's encoder round-tripped; what it can't write whole, refused.
 - `tests/theme_wasm_hooks.rs`: one WAT module with every hook and a section. Dispatch, hold, strikes
@@ -405,7 +405,15 @@ that the install and copy tests cover it.
   with a broken one, or with code that doesn't compile.
 - `tests/aurora_wasm_table.rs` (oracles): the `ThemeDef` but for hooks, the 13 recipes and the sounds
   table, `complete_options` of saved settings, `visible` and the Complement for every palette, light
-  and dark, and the settings saved for Aurora's id taken under it.
+  and dark, and the settings saved for Aurora's id taken under it. And `aurora-wasm` alone (its hooks
+  through `call_own`) drawing 120 frames of its background as M1's hybrid draws them (whose frames
+  M1 holds to Luau's), every op and picture, never struck.
+- A copy of a built-in that is its module alone, missing it, isn't listed; loaded anyway, its one
+  error names `theme.wasm`.
+- Not tested: the switch-off past four times a limit, and a value's reading pushing a call past its
+  deadline (both coded as Luau's; a test of either hangs on a few microseconds).
+- The app's lists of built-ins in `apps/gmnb/tests/themes_folder.rs` gain `aurora-wasm` (Settings
+  lists it after Swirls); Settings now shows two themes named Aurora.
 - Lists of built-ins gain `aurora-wasm` (install.rs, style.rs, module_lazy.rs); the app's packaging
   test finds a credit file another built-in carries where that one is packaged.
 

@@ -7,10 +7,15 @@
 //! the same from any saved settings, and loaded under Aurora's own id it
 //! takes the settings saved for Luau Aurora as they are. Its hooks so far
 //! are each one Luau Aurora has, at the same place; those it has answer
-//! as Luau's do.
+//! as Luau's do; and alone it draws its background as M1's hybrid does,
+//! whose frames M1 holds to Luau's (tests/aurora_wasm.rs).
+use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
-use gmnb_theme::layer::LayerKind;
+use gmnb_theme::Op;
+use gmnb_theme::events::{Event, EventKind, KeyKind, Page, Source as PressSource, Via};
+use gmnb_theme::layer::{Drawn, Frame, LayerKind};
 use gmnb_theme::theme::{self, OptionDef, OptionKind, Source, Theme, ThemeDef};
 use gmnb_theme::{Ctx, Limits, OptionValue};
 
@@ -249,4 +254,157 @@ fn under_auroras_id_it_takes_what_was_saved_for_luau_aurora() {
     }
     // It draws its background from what it was told (M1's port).
     assert!(wasm.draws(LayerKind::Background));
+}
+
+// ---- Drawing alone ----------------------------------------------------------------
+
+/// What a picture op shows (what, where, its size and pixels); None for
+/// another op.
+type Shown = (String, [f32; 4], u32, u32, Vec<u8>);
+
+fn picture(theme: &Theme, op: &Op) -> Option<Shown> {
+    match op {
+        Op::Image {
+            canvas: Some(c),
+            rect,
+            ..
+        } => Some(("light".into(), *rect, c.width, c.height, c.pixels.to_vec())),
+        Op::Tile {
+            image,
+            rect,
+            filter,
+            canvas,
+        } => {
+            let (w, h, px) = match canvas {
+                Some(c) => (c.width, c.height, c.pixels.to_vec()),
+                None => {
+                    let p = theme.api().still(*image).expect("a tile's pixels");
+                    (p.width, p.height, p.pixels)
+                }
+            };
+            Some((format!("tile {filter:?}"), *rect, w, h, px))
+        }
+        _ => None,
+    }
+}
+
+/// The same ops (pictures by what they show) and asks: the pictures'
+/// pixels compared.
+fn same(what: &str, o: &Theme, n: &Theme, a: &Drawn, b: &Drawn) -> usize {
+    let (x, y) = (&a.list.ops, &b.list.ops);
+    assert_eq!(x.len(), y.len(), "{what}: ops");
+    let mut pixels = 0;
+    for (i, (p, q)) in x.iter().zip(y).enumerate() {
+        match (picture(o, p), picture(n, q)) {
+            (None, None) => assert_eq!(p, q, "{what}: op {i}"),
+            (Some(p), Some(q)) => {
+                assert!(p == q, "{what}: op {i} ({})", p.0);
+                pixels += p.4.len() / 4;
+            }
+            _ => panic!("{what}: op {i}: {p:?} against {q:?}"),
+        }
+    }
+    assert_eq!(
+        (a.again, a.retry, a.due),
+        (b.again, b.retry, b.due),
+        "{what}"
+    );
+    pixels
+}
+
+/// The module's clock: a millionth of a second a call, as M1's quiet one.
+fn quiet(theme: &Theme) {
+    let now = Rc::new(Cell::new(0.0f64));
+    theme.set_own_clock(Some(Rc::new(move || {
+        now.set(now.get() + 0.000001);
+        now.get()
+    })));
+}
+
+/// Aurora's folder with the module beside its theme.luau: M1's hybrid,
+/// its background from the module.
+fn hybrid() -> Theme {
+    let dir = std::env::temp_dir().join(format!("gmnb-aurora-hybrid-m2-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for id in ["aurora", "aurora-wasm"] {
+        let carried = theme::BUILT_IN.iter().find(|b| b.id == id).unwrap();
+        let files = carried
+            .source
+            .map(|text| ("theme.luau", text.as_bytes()))
+            .into_iter()
+            .chain(carried.files.iter().copied());
+        for (path, bytes) in files {
+            let to = dir.join(path);
+            std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+            std::fs::write(to, bytes).unwrap();
+        }
+    }
+    let t = Theme::load_ready(Source::folder("aurora", &dir), limits()).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(!t.is_wasm_only() && t.notes.is_empty(), "{:?}", t.notes);
+    t
+}
+
+#[test]
+fn alone_it_draws_its_background_as_the_hybrid_does_and_is_never_struck() {
+    let text = |s: &str| OptionValue::Text(s.into());
+    let mut press = Event::at(
+        EventKind::Press,
+        Page::Calculator,
+        [300.0, 400.0, 85.0, 55.0],
+    );
+    press.source = Some(PressSource::Key);
+    press.via = Some(Via::Pointer);
+    press.key = Some((Some(4), KeyKind::Number));
+    let (mut ops, mut pixels) = (0, 0);
+    for (palette, dark, opacity, w, h) in [
+        ("aurora", true, 1.0f32, 760.0f32, 640.0f32),
+        ("ember", false, 1.0, 1280.0, 800.0),
+        ("custom", true, 0.6, 900.0, 700.0),
+    ] {
+        let (o, n) = (
+            hybrid(),
+            Theme::load_ready(Source::built_in("aurora-wasm").unwrap(), limits()).unwrap(),
+        );
+        quiet(&o);
+        quiet(&n);
+        let saved = BTreeMap::from([("palette".to_string(), text(palette))]);
+        let mut c = ctx(theme::complete_options(&n.def.options, &saved), dark);
+        c.opacity = opacity;
+        for i in 0..40 {
+            let t = f64::from(i) / 30.0;
+            let events: Vec<(f64, &Event)> = if (5..30).contains(&i) {
+                vec![(t - 5.0 / 30.0, &press)]
+            } else {
+                Vec::new()
+            };
+            let f = Frame {
+                time: t,
+                dt: 1.0 / 30.0,
+                events,
+                ..Frame::sized(w, h)
+            };
+            let draw = |theme: &Theme| {
+                theme.api().set_clock(Rc::new(move || 100.0 + t));
+                theme
+                    .draw(LayerKind::Background, &c, &f)
+                    .unwrap_or_else(|e| panic!("{e:?}"))
+            };
+            let (a, b) = (draw(&o), draw(&n));
+            ops += b.list.ops.len();
+            pixels += same(&format!("{palette} {dark} {i}"), &o, &n, &a, &b);
+        }
+        assert!(
+            n.hooks()
+                .iter()
+                .all(|(_, strikes, off)| *strikes == 0 && !off),
+            "{:?}",
+            n.hooks()
+        );
+    }
+    // Stars, the mask, the light, the grain: every frame drawn.
+    assert!(
+        ops > 120 * 100 && pixels > 120 * 192 * 192,
+        "{ops} ops, {pixels} pixels"
+    );
 }

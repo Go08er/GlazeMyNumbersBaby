@@ -398,7 +398,14 @@ impl Source {
                 Some(text) => Ok(Written::Luau(text.as_bytes().to_vec())),
                 None => wasm(),
             },
-            None if self.size(THEME_FILE).is_err() && self.size(crate::wasm::FILE).is_ok() => {
+            // (A copy of a built-in theme that is its module alone is one
+            // still when its module is missing: what is missing is that.)
+            None if self.size(THEME_FILE).is_err()
+                && (self.size(crate::wasm::FILE).is_ok()
+                    || BUILT_IN
+                        .iter()
+                        .any(|b| b.id == self.id && b.source.is_none())) =>
+            {
                 wasm()
             }
             None => self
