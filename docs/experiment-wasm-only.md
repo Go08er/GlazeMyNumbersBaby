@@ -270,3 +270,51 @@ moved 0.3 between passes. Phase 3's own Sim B had Luau Aurora at 6.0–6.5x and 
   - Fix: unblock once a thread (a third saved), and arm once a hook in the engine's guarded call, as
     `theme.wasm` does. A module call then only sets the epoch deadline: about 1.6 µs a hook, not
     2.4 µs a call.
+
+## M2: Aurora with no `theme.luau` (the design, 11/17)
+
+Settled by the coordinator: port `keep` faithfully; Luau Aurora stays built in and unchanged, the
+oracle. The WebAssembly Aurora ships as a test theme and a second built-in entry, `aurora-wasm`, so
+that the install and copy tests cover it.
+
+- **The theme table is data, in the module.**
+  - It lives in a custom section, `gmnb.theme`, holding the encoded value tree Luau's file returns:
+    name, options, fonts, credits, sounds, and the layers' flags.
+  - It is read at load without compiling. Listing themes (Settings, About) still never compiles, and
+    the hold while compiling is unchanged.
+  - The author describes the table in Rust. The crate's `build.rs` runs that description on the host
+    and embeds the bytes.
+  - Hooks are not in the table: a hook is an export.
+- **Hooks as exports**, each under its own deadline and with Luau's strikes:
+
+  | Hook | Export |
+  |---|---|
+  | Each layer's draw | `draw_background`, `draw_keypad`, `draw_display` (and `draw_overlay`) |
+  | A keypad cell's placing | `place_keypad` |
+  | The style | `style` |
+  | The sound for an event | `sound` |
+  | An option's preview tile, its visibility, an action | `preview`, `visible`, `action` |
+
+  - Returned values (`style`, `sound`, `place`) are encoded value trees. The draw hooks return `f64`.
+  - An option marks that it has a preview or a visibility hook with `true` where Luau gives a function.
+- **The value encoding** adds an integer tag (7: `i64`): sound ids and other whole numbers arrive as
+  Luau's integers do (`ThemeValue::Int`).
+  - The decoder copies the bytes out first, checks every offset and length, caps the count, depth and
+    bytes before allocating, refuses non-UTF-8, duplicate keys and unknown tags, and follows the Luau
+    converter's rules for non-finite numbers.
+  - At load, a bad table is one note and no theme. From a hook, it is that hook's failure, struck as
+    any other.
+- **Inputs** grow by imports for a keypad's cells (id, kind, rect, row, col, radius, enabled,
+  hovered, pressed, checked), a readout's value (text, glyphs, size, rect, band, error, align, role,
+  change, previous) and a sound event.
+- **Drawing** grows by the rest of `draw:*` that Aurora's keypad, display and tiles use.
+- **Sounds** are recipes in the table, registered through the host's own recipe reader. In M2 that
+  is done through the Luau engine, which a WebAssembly theme still has (empty). M3 moves the reader
+  off Lua.
+- **The Luau engine stays in M2.** It is empty for a WebAssembly-only theme, and its cost is reported
+  beside the start and memory numbers. It goes in M3.
+- **Discovery:** a folder with `theme.wasm` and no `theme.luau` is a theme. `BUILT_IN`'s source and
+  `Source::text` become optional for it.
+- **Saved options are keyed by theme id.** So `aurora-wasm` doesn't inherit Aurora's: a WebAssembly
+  Aurora replacing Aurora under the id `aurora` (M3) would. M2 shows a profile saved with Luau Aurora
+  giving the WebAssembly Aurora loaded as `aurora` the same options, style and frames.
