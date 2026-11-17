@@ -27,6 +27,24 @@ pub fn limits() -> Limits {
     }
 }
 
+/// Luau Aurora's folder (`tests/themes/aurora-luau`): the theme.luau the
+/// built-in Aurora was until 0.4, with its light, grain and fonts. The
+/// built-in Aurora is its WebAssembly port (modules/aurora); this is the
+/// reference the oracles (`aurora_wasm_*.rs`) hold it to, and what the
+/// tests of Luau Aurora's own machinery (`aurora.rs`, `aurora_modules.rs`)
+/// run.
+#[allow(dead_code)]
+pub fn aurora_luau_dir() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/themes/aurora-luau")
+}
+
+/// Luau Aurora ([`aurora_luau_dir`]) under Aurora's id, as the built-in
+/// was: a profile's saved options for `aurora` reach it.
+#[allow(dead_code)]
+pub fn aurora_luau() -> gmnb_theme::theme::Source {
+    gmnb_theme::theme::Source::folder("aurora", &aurora_luau_dir())
+}
+
 /// The ramp Swirls' paint is coloured through on a window of `opacity`, as
 /// the theme makes it (its `thinned`; the picture its paint makes doesn't
 /// carry its ramp, as a field's picture did): `bands` (the warm, the cool,

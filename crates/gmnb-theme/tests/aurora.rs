@@ -1,4 +1,6 @@
-//! Aurora, the built-in theme, in the real engine: what its background
+//! Luau Aurora (tests/themes/aurora-luau: the built-in Aurora until 0.4,
+//! now the reference its WebAssembly port is held to by the
+//! `aurora_wasm_*` oracles) in the real engine: what its background
 //! draws, standing, drifting and see-through; what a frame costs at any
 //! window size; and that every pixel of it is a colour the readability
 //! tests have been through (`tests/css.rs`,
@@ -17,12 +19,12 @@ const PALETTES: [&str; 7] = [
     "aurora", "ember", "abyss", "orchard", "graphite", "system", "custom",
 ];
 
-/// Aurora: GMNB's own copy, or for looking at a changed one without
-/// building, the folder `AURORA_DIR` names.
+/// Luau Aurora (`common::aurora_luau`), or for looking at a changed one,
+/// the folder `AURORA_DIR` names.
 fn aurora() -> Theme {
     let source = match std::env::var_os("AURORA_DIR") {
         Some(dir) => Source::folder("aurora", std::path::Path::new(&dir)),
-        None => Source::built_in("aurora").unwrap(),
+        None => common::aurora_luau(),
     };
     let theme = Theme::load_ready(source, common::limits()).unwrap_or_else(|e| panic!("{e}"));
     assert!(theme.notes.is_empty(), "{:#?}", theme.notes);
@@ -1198,10 +1200,7 @@ fn aurora_advanced(name: &str, advance: &str) -> Theme {
     }
     let dir = std::env::temp_dir().join(format!("gmnb-aurora-timed-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    copy(
-        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/gmnb/themes/aurora"),
-        &dir,
-    );
+    copy(&common::aurora_luau_dir(), &dir);
     let file = dir.join("theme.luau");
     let source = std::fs::read_to_string(&file).unwrap();
     let shim = format!(
@@ -1457,8 +1456,7 @@ fn enter_held_down_drops_no_frame() {
 /// still draws.
 #[test]
 fn a_copy_missing_a_module_draws_nothing_there_and_says_so() {
-    let from =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/gmnb/themes/aurora");
+    let from = common::aurora_luau_dir();
     let broken = b"\0asm\x01\0\0\0\x99".as_slice();
     for (case, file, bytes) in [
         ("light missing", "light.wasm", None),

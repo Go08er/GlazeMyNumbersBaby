@@ -1,5 +1,5 @@
 //! The WebAssembly-only experiment, M2 (docs/experiment-wasm-only.md):
-//! Aurora's `sound` from its own module (the built-in `aurora-wasm`, built
+//! Aurora's `sound` from its own module (the built-in Aurora, built
 //! from modules/aurora) answers what Luau Aurora's `sound(event, ctx)`
 //! answers. The same events, one after another, go to both: every kind
 //! and key, page, source, way and cause, buttons and actions, option
@@ -41,8 +41,8 @@ fn limits() -> Limits {
 /// Luau Aurora and the module's, each styled once (as the app does
 /// before anything else).
 fn both(c: &Ctx) -> (Theme, Theme) {
-    let mut luau = Theme::load_ready(Source::built_in("aurora").unwrap(), limits()).unwrap();
-    let mut wasm = Theme::load_ready(Source::built_in("aurora-wasm").unwrap(), limits()).unwrap();
+    let mut luau = Theme::load_ready(common::aurora_luau(), limits()).unwrap();
+    let mut wasm = Theme::load_ready(Source::built_in("aurora").unwrap(), limits()).unwrap();
     assert!(!luau.is_wasm_only() && wasm.is_wasm_only());
     luau.style(c).unwrap();
     wasm.style(c).unwrap();
@@ -204,7 +204,7 @@ fn event(d: &mut Dice, c: &mut Ctx) -> Event {
 fn its_sound_is_luau_auroras_value_for_value() {
     let start = Ctx {
         options: theme::complete_options(
-            &Theme::load_ready(Source::built_in("aurora").unwrap(), limits())
+            &Theme::load_ready(common::aurora_luau(), limits())
                 .unwrap()
                 .def
                 .options,

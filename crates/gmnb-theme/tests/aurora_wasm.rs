@@ -1,6 +1,7 @@
 //! The WebAssembly-only experiment, M1 (docs/experiment-wasm-only.md):
-//! Aurora's background from its own module (tests/themes/aurora-wasm/
-//! theme.wasm, built from modules/aurora) draws what theme.luau's draws,
+//! Aurora's background from its own module (apps/gmnb/themes/aurora/
+//! theme.wasm, the built-in Aurora since 0.4, built from modules/aurora)
+//! draws what Luau Aurora's theme.luau (tests/themes/aurora-luau) draws,
 //! frame by frame: every op the same, the light's and the grain's pixels
 //! byte for byte, `again` and `retry` the same. Both get the same clock, a
 //! millionth of a second a call (or slow in a window of calls), Luau's by
@@ -39,11 +40,11 @@ fn copy(from: &Path, to: &Path) {
 }
 
 fn aurora() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/gmnb/themes/aurora")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/themes/aurora-luau")
 }
 
 fn module() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/themes/aurora-wasm/theme.wasm")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/gmnb/themes/aurora/theme.wasm")
 }
 
 /// How the shared clock moves on at its `ticks`th call: in Luau, and the same

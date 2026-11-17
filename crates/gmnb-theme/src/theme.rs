@@ -28,20 +28,27 @@ use crate::{Budget, Engine, FunctionHandle, HostTable, Limits, Span, ThemeError,
 pub struct BuiltIn {
     pub id: &'static str,
     /// Its `theme.luau`; `None` for a theme that is its `theme.wasm` alone
-    /// (the experiment: docs/experiment-wasm-only.md), among its files.
+    /// (Aurora: docs/experiment-wasm-only.md), among its files.
     pub source: Option<&'static str>,
     /// The other files of its folder, by their path in it.
     pub files: &'static [(&'static str, &'static [u8])],
 }
 
 /// The themes GMNB comes with, from `apps/gmnb/themes/`, in the order
-/// Settings lists them; and the experiment's Aurora that is its
-/// WebAssembly alone (`aurora-wasm`, docs/experiment-wasm-only.md).
-pub static BUILT_IN: [BuiltIn; 4] = [
+/// Settings lists them.
+pub static BUILT_IN: [BuiltIn; 3] = [
+    // Aurora is its theme.wasm alone (0.4; docs/experiment-wasm-only.md):
+    // built from modules/aurora by modules/build.sh, its table in the
+    // module. Its Luau source, the reference the module is held to, is in
+    // crates/gmnb-theme/tests/themes/aurora-luau.
     BuiltIn {
         id: "aurora",
-        source: Some(include_str!("../../../apps/gmnb/themes/aurora/theme.luau")),
+        source: None,
         files: &[
+            (
+                "theme.wasm",
+                include_bytes!("../../../apps/gmnb/themes/aurora/theme.wasm"),
+            ),
             (
                 "fonts/Outfit-Variable.ttf",
                 include_bytes!("../../../apps/gmnb/themes/aurora/fonts/Outfit-Variable.ttf"),
@@ -49,16 +56,6 @@ pub static BUILT_IN: [BuiltIn; 4] = [
             (
                 "fonts/OFL-Outfit.txt",
                 include_bytes!("../../../apps/gmnb/themes/aurora/fonts/OFL-Outfit.txt"),
-            ),
-            // Its light: built from modules/field, Swirls' paint byte for
-            // byte (modules/build.sh); and its grain, from modules/grain.
-            (
-                "light.wasm",
-                include_bytes!("../../../apps/gmnb/themes/aurora/light.wasm"),
-            ),
-            (
-                "grain.wasm",
-                include_bytes!("../../../apps/gmnb/themes/aurora/grain.wasm"),
             ),
         ],
     },
@@ -114,27 +111,6 @@ pub static BUILT_IN: [BuiltIn; 4] = [
             (
                 "paint.wasm",
                 include_bytes!("../../../apps/gmnb/themes/swirls/paint.wasm"),
-            ),
-        ],
-    },
-    // The experiment's (M2): Aurora as its theme.wasm alone, built from
-    // modules/aurora (modules/build.sh) into the tests' folder, the one
-    // copy; its font and the font's licence are Aurora's own files.
-    BuiltIn {
-        id: "aurora-wasm",
-        source: None,
-        files: &[
-            (
-                "theme.wasm",
-                include_bytes!("../tests/themes/aurora-wasm/theme.wasm"),
-            ),
-            (
-                "fonts/Outfit-Variable.ttf",
-                include_bytes!("../../../apps/gmnb/themes/aurora/fonts/Outfit-Variable.ttf"),
-            ),
-            (
-                "fonts/OFL-Outfit.txt",
-                include_bytes!("../../../apps/gmnb/themes/aurora/fonts/OFL-Outfit.txt"),
             ),
         ],
     },

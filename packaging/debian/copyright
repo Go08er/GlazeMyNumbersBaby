@@ -28,8 +28,11 @@ Copyright: 2018 Lucas Timmins & Victor Berger (smithay-clipboard)
 License: MIT
 
 Files: apps/gmnb/themes/aurora/fonts/*
+ crates/gmnb-theme/tests/themes/aurora-luau/fonts/*
 Copyright: 2021 The Outfit Project Authors (https://github.com/Outfitio/Outfit-Fonts)
 License: OFL-1.1
+Comment: The second copy is Luau Aurora's, the reference the built-in Aurora
+ is held to in the tests; the same files.
 
 Files: apps/gmnb/themes/sprinkles/fonts/*
 Copyright: 2023 The Soft Type Project Authors (https://github.com/scfried/soft-type-jersey)

@@ -985,20 +985,17 @@ fn a_folder_of_theme_wasm_alone_is_a_theme_and_one_with_both_runs_its_luau() {
     );
 }
 
-/// Aurora's WebAssembly-only copy, installed, and edited: missing its
-/// theme.wasm it is no theme (not listed; loaded anyway, one error); a
-/// theme.wasm that isn't one is one error; one whose code doesn't compile
-/// loads, with one note, and draws nothing. Never a crash.
+/// Aurora's copy (its WebAssembly alone since 0.4), installed, and edited:
+/// missing its theme.wasm it is no theme (not listed; loaded anyway, one
+/// error); a theme.wasm that isn't one is one error; one whose code doesn't
+/// compile loads, with one note, and draws nothing. Never a crash.
 #[test]
 fn a_copy_missing_its_wasm_says_so_once() {
     let root = dir("copy");
     let themes = root.0.join("themes");
     let pass = gmnb_theme::install::install(&themes, &theme::BUILT_IN, &Default::default());
-    assert!(
-        pass.written.contains(&"aurora-wasm".to_string()),
-        "{pass:?}"
-    );
-    let folder = themes.join("aurora-wasm");
+    assert!(pass.written.contains(&"aurora".to_string()), "{pass:?}");
+    let folder = themes.join("aurora");
     assert!(folder.join("theme.wasm").is_file() && !folder.join("theme.luau").exists());
     let good = std::fs::read(folder.join("theme.wasm")).unwrap();
 
@@ -1007,16 +1004,16 @@ fn a_copy_missing_its_wasm_says_so_once() {
         .into_iter()
         .map(|s| s.id)
         .collect();
-    assert!(!ids.contains(&"aurora-wasm".to_string()), "{ids:?}");
+    assert!(!ids.contains(&"aurora".to_string()), "{ids:?}");
     // (Its one message names what is missing.)
-    match Theme::load(Source::folder("aurora-wasm", &folder), Limits::default()) {
+    match Theme::load(Source::folder("aurora", &folder), Limits::default()) {
         Err(LoadError::Read(m)) => assert!(m.starts_with("theme.wasm: "), "{m}"),
         Err(e) => panic!("{e}"),
         Ok(_) => panic!("loaded"),
     }
 
     std::fs::write(folder.join("theme.wasm"), b"\0asm\x01\0\0\0\x99").unwrap();
-    let broken = Theme::load(Source::folder("aurora-wasm", &folder), Limits::default());
+    let broken = Theme::load(Source::folder("aurora", &folder), Limits::default());
     match broken {
         Err(LoadError::Read(m)) => assert!(m.starts_with("theme.wasm "), "{m}"),
         Err(e) => panic!("{e}"),
@@ -1030,7 +1027,7 @@ fn a_copy_missing_its_wasm_says_so_once() {
     // locals' count: an opcode no WebAssembly has.)
     wasm[code + 4] = 0xfe;
     std::fs::write(folder.join("theme.wasm"), wasm).unwrap();
-    let t = Theme::load_ready(Source::folder("aurora-wasm", &folder), Limits::default()).unwrap();
+    let t = Theme::load_ready(Source::folder("aurora", &folder), Limits::default()).unwrap();
     assert_eq!(t.notes.list.len(), 1, "{:?}", t.notes);
     assert_eq!(t.notes.list[0].path, "theme.wasm");
     assert!(!t.draws(LayerKind::Background));

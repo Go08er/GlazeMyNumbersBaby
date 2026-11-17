@@ -53,19 +53,15 @@ fn nothing_is_made_until_a_theme_with_modules_is_applied() {
     for b in &theme::BUILT_IN {
         let mut t = Theme::load(Source::built_in(b.id).unwrap(), limits.clone()).unwrap();
         match b.id {
+            // Aurora, its theme.wasm alone: its table read from the module
+            // without compiling it.
             "aurora" => {
-                assert_eq!(t.modules(), ["light.wasm", "grain.wasm"]);
+                assert_eq!(t.modules(), ["theme.wasm"]);
+                assert!(!t.modules_ready());
                 continue;
             }
             "swirls" => {
                 assert_eq!(t.modules(), ["paint.wasm"]);
-                continue;
-            }
-            // The experiment's Aurora, its theme.wasm alone: its table read
-            // from the module without compiling it.
-            "aurora-wasm" => {
-                assert_eq!(t.modules(), ["theme.wasm"]);
-                assert!(!t.modules_ready());
                 continue;
             }
             _ => {}
@@ -183,10 +179,15 @@ fn nothing_is_made_until_a_theme_with_modules_is_applied() {
     assert!(module::stats().calls > applied.calls);
     assert_eq!(module::stats().timeouts, 0);
 
-    // Aurora applied: its light, the very bytes of Swirls' paint, taken
-    // from memory; its grain compiled, on a thread of its own; both
-    // started. Drawn, it calls them.
-    let aurora = Theme::load_ready(Source::built_in("aurora").unwrap(), limits).unwrap();
+    // Luau Aurora (tests/themes/aurora-luau, the built-in until 0.4)
+    // applied: its light, the very bytes of Swirls' paint, taken from
+    // memory; its grain compiled, on a thread of its own; both started.
+    // Drawn, it calls them.
+    let luau = Source::folder(
+        "aurora",
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/themes/aurora-luau"),
+    );
+    let aurora = Theme::load_ready(luau, limits.clone()).unwrap();
     assert!(aurora.modules_ready());
     let both = module::stats();
     assert_eq!(
@@ -201,5 +202,24 @@ fn nothing_is_made_until_a_theme_with_modules_is_applied() {
         )
         .unwrap();
     assert!(module::stats().calls > both.calls);
+    assert_eq!(module::stats().timeouts, 0);
+
+    // The built-in Aurora applied: its theme.wasm compiled, on a thread of
+    // its own, and started (the one engine still). Drawn, it is called.
+    let aurora = Theme::load_ready(Source::built_in("aurora").unwrap(), limits).unwrap();
+    assert!(aurora.modules_ready());
+    let own = module::stats();
+    assert_eq!(
+        (own.engines, own.compiles, own.instances, own.threads),
+        (1, 4, 6, 4)
+    );
+    aurora
+        .draw(
+            LayerKind::Background,
+            &Ctx::default(),
+            &Frame::sized(760.0, 640.0),
+        )
+        .unwrap();
+    assert!(module::stats().calls > own.calls);
     assert_eq!(module::stats().timeouts, 0);
 }

@@ -1,5 +1,5 @@
 //! The WebAssembly-only experiment, M2 (docs/experiment-wasm-only.md):
-//! Aurora's `style` from its own module (the built-in `aurora-wasm`, built
+//! Aurora's `style` from its own module (the built-in Aurora, built
 //! from modules/aurora) returns what Luau Aurora's `style(ctx)` returns,
 //! value for value (each number bit for bit, each whole one an integer
 //! where Luau's is), for every palette, light and dark, at every step of
@@ -39,8 +39,8 @@ fn limits() -> Limits {
 }
 
 fn both() -> (Theme, Theme) {
-    let luau = Theme::load_ready(Source::built_in("aurora").unwrap(), limits()).unwrap();
-    let wasm = Theme::load_ready(Source::built_in("aurora-wasm").unwrap(), limits()).unwrap();
+    let luau = Theme::load_ready(common::aurora_luau(), limits()).unwrap();
+    let wasm = Theme::load_ready(Source::built_in("aurora").unwrap(), limits()).unwrap();
     assert!(!luau.is_wasm_only() && wasm.is_wasm_only());
     (luau, wasm)
 }

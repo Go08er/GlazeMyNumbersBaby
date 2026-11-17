@@ -1,9 +1,10 @@
 //! Aurora's background, from WebAssembly (the experiment's M1:
-//! docs/experiment-wasm-only.md). A port of apps/gmnb/themes/aurora's
-//! theme.luau, sections 1 and 2 (as far as the background needs: each
-//! palette's lights and star, tempered for the text over them) and 3 (the
-//! background): the same numbers in the same order, so that it draws what
-//! the Luau draws, op for op and pixel for pixel.
+//! docs/experiment-wasm-only.md). A port of Luau Aurora's theme.luau
+//! (crates/gmnb-theme/tests/themes/aurora-luau), sections 1 and 2 (as far
+//! as the background needs: each palette's lights and star, tempered for
+//! the text over them) and 3 (the background): the same numbers in the
+//! same order, so that it draws what the Luau draws, op for op and pixel
+//! for pixel.
 //!
 //! Porting notes, kept to by every line below:
 //! - Luau's numbers are `f64`, and a buffer's `readf32`/`writef32` round to

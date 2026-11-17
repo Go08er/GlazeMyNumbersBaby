@@ -1,6 +1,6 @@
 //! The WebAssembly-only experiment, M2 (docs/experiment-wasm-only.md):
-//! Aurora as its theme.wasm alone (the built-in `aurora-wasm`, built from
-//! modules/aurora) has Luau Aurora's theme table, but for its hooks: the
+//! Aurora as its theme.wasm alone (the built-in Aurora since 0.4, built
+//! from modules/aurora) has Luau Aurora's theme table, but for its hooks: the
 //! same name and words, fonts, credits, options (their choices, defaults,
 //! labels, groups, actions), layers' flags, the same sounds table and the
 //! same recipes, declared in the same order. Its options' values come out
@@ -27,9 +27,18 @@ fn limits() -> Limits {
     }
 }
 
+/// Luau Aurora (tests/themes/aurora-luau: the built-in until 0.4, the
+/// reference now), under Aurora's id.
+fn luau_aurora() -> Source {
+    Source::folder(
+        "aurora",
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/themes/aurora-luau"),
+    )
+}
+
 fn both() -> (Theme, Theme) {
-    let luau = Theme::load_ready(Source::built_in("aurora").unwrap(), limits()).unwrap();
-    let wasm = Theme::load_ready(Source::built_in("aurora-wasm").unwrap(), limits()).unwrap();
+    let luau = Theme::load_ready(luau_aurora(), limits()).unwrap();
+    let wasm = Theme::load_ready(Source::built_in("aurora").unwrap(), limits()).unwrap();
     assert!(!luau.is_wasm_only() && wasm.is_wasm_only());
     (luau, wasm)
 }
@@ -216,18 +225,16 @@ fn its_options_come_out_as_luau_auroras_and_answer_alike() {
     assert!(!struck(&wasm) && !struck(&luau));
 }
 
-/// Settings are kept by theme id: the WebAssembly Aurora installed as
-/// `aurora` (as it would replace Aurora, M3) is told what was saved for
-/// Luau Aurora, and takes it as Luau Aurora does.
+/// Settings are kept by theme id: the WebAssembly Aurora, the built-in
+/// `aurora` since 0.4 (here its folder as GMNB writes it), is told what
+/// was saved for Luau Aurora, and takes it as Luau Aurora does: a
+/// profile's saved Aurora options carry over.
 #[test]
 fn under_auroras_id_it_takes_what_was_saved_for_luau_aurora() {
     let dir =
         std::env::temp_dir().join(format!("gmnb-aurora-wasm-as-aurora-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let carried = theme::BUILT_IN
-        .iter()
-        .find(|b| b.id == "aurora-wasm")
-        .unwrap();
+    let carried = theme::BUILT_IN.iter().find(|b| b.id == "aurora").unwrap();
     assert!(carried.source.is_none());
     for (path, bytes) in carried.files {
         let to = dir.join(path);
@@ -236,7 +243,7 @@ fn under_auroras_id_it_takes_what_was_saved_for_luau_aurora() {
     }
     let wasm = Theme::load_ready(Source::folder("aurora", &dir), limits()).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
-    let luau = Theme::load_ready(Source::built_in("aurora").unwrap(), limits()).unwrap();
+    let luau = Theme::load_ready(luau_aurora(), limits()).unwrap();
     assert!(
         wasm.is_wasm_only() && wasm.notes.is_empty(),
         "{:?}",
@@ -321,24 +328,30 @@ fn quiet(theme: &Theme) {
     })));
 }
 
-/// Aurora's folder with the module beside its theme.luau: M1's hybrid,
-/// its background from the module.
+/// Luau Aurora's folder with the module beside its theme.luau: M1's
+/// hybrid, its background from the module.
 fn hybrid() -> Theme {
     let dir = std::env::temp_dir().join(format!("gmnb-aurora-hybrid-m2-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    for id in ["aurora", "aurora-wasm"] {
-        let carried = theme::BUILT_IN.iter().find(|b| b.id == id).unwrap();
-        let files = carried
-            .source
-            .map(|text| ("theme.luau", text.as_bytes()))
-            .into_iter()
-            .chain(carried.files.iter().copied());
-        for (path, bytes) in files {
-            let to = dir.join(path);
-            std::fs::create_dir_all(to.parent().unwrap()).unwrap();
-            std::fs::write(to, bytes).unwrap();
-        }
+    let reference = luau_aurora();
+    for path in [
+        "theme.luau",
+        "light.wasm",
+        "grain.wasm",
+        "fonts/Outfit-Variable.ttf",
+        "fonts/OFL-Outfit.txt",
+    ] {
+        let to = dir.join(path);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::copy(reference.dir().unwrap().join(path), to).unwrap();
     }
+    let carried = theme::BUILT_IN.iter().find(|b| b.id == "aurora").unwrap();
+    let (_, module) = carried
+        .files
+        .iter()
+        .find(|(name, _)| *name == "theme.wasm")
+        .unwrap();
+    std::fs::write(dir.join("theme.wasm"), module).unwrap();
     let t = Theme::load_ready(Source::folder("aurora", &dir), limits()).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
     assert!(!t.is_wasm_only() && t.notes.is_empty(), "{:?}", t.notes);
@@ -364,7 +377,7 @@ fn alone_it_draws_its_background_as_the_hybrid_does_and_is_never_struck() {
     ] {
         let (o, n) = (
             hybrid(),
-            Theme::load_ready(Source::built_in("aurora-wasm").unwrap(), limits()).unwrap(),
+            Theme::load_ready(Source::built_in("aurora").unwrap(), limits()).unwrap(),
         );
         quiet(&o);
         quiet(&n);

@@ -1,5 +1,5 @@
 //! The WebAssembly-only experiment, M2 (docs/experiment-wasm-only.md):
-//! Aurora's palette tiles from its own module (the built-in `aurora-wasm`,
+//! Aurora's palette tiles from its own module (the built-in Aurora,
 //! built from modules/aurora) are Luau Aurora's: every choice's tile, light
 //! and dark, drawn twice, op for op and the light's pixels byte for byte.
 //! They share the palettes the style remembers, as Luau's tiles share
@@ -36,8 +36,8 @@ fn limits() -> Limits {
 }
 
 fn both() -> (Theme, Theme) {
-    let luau = Theme::load_ready(Source::built_in("aurora").unwrap(), limits()).unwrap();
-    let wasm = Theme::load_ready(Source::built_in("aurora-wasm").unwrap(), limits()).unwrap();
+    let luau = Theme::load_ready(common::aurora_luau(), limits()).unwrap();
+    let wasm = Theme::load_ready(Source::built_in("aurora").unwrap(), limits()).unwrap();
     assert!(!luau.is_wasm_only() && wasm.is_wasm_only());
     assert!(wasm.notes.is_empty(), "{:?}", wasm.notes);
     (luau, wasm)
@@ -293,15 +293,12 @@ struct Clock {
     rust: fn(u64) -> f64,
 }
 
-/// Luau Aurora with `clock` for its `os.clock`, and `aurora-wasm` with the
+/// Luau Aurora with `clock` for its `os.clock`, and the built-in with the
 /// same.
 fn on_clock(tag: &str, clock: Clock) -> (Theme, Theme) {
     let dir = std::env::temp_dir().join(format!("gmnb-aurora-tiles-{}-{tag}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    copy(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/gmnb/themes/aurora"),
-        &dir,
-    );
+    copy(&common::aurora_luau_dir(), &dir);
     let file = dir.join("theme.luau");
     let source = std::fs::read_to_string(&file).unwrap();
     let shim = format!(
@@ -313,7 +310,7 @@ fn on_clock(tag: &str, clock: Clock) -> (Theme, Theme) {
     let luau = Theme::load_ready(Source::folder("aurora", &dir), limits()).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
     assert!(luau.notes.is_empty(), "{:?}", luau.notes);
-    let wasm = Theme::load_ready(Source::built_in("aurora-wasm").unwrap(), limits()).unwrap();
+    let wasm = Theme::load_ready(Source::built_in("aurora").unwrap(), limits()).unwrap();
     let (ticks, now) = (Rc::new(Cell::new(0u64)), Rc::new(Cell::new(0.0f64)));
     wasm.set_own_clock(Some(Rc::new(move || {
         ticks.set(ticks.get() + 1);

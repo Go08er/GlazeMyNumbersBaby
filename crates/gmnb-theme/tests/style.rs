@@ -959,7 +959,7 @@ fn discovery_lists_built_ins_then_the_rest() {
         .into_iter()
         .map(|s| s.id)
         .collect();
-    assert_eq!(ids, ["aurora", "sprinkles", "swirls", "aurora-wasm"]);
+    assert_eq!(ids, ["aurora", "sprinkles", "swirls"]);
     let _ = std::fs::remove_dir_all(&root);
 }
 

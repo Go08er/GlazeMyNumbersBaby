@@ -1,4 +1,5 @@
-//! Aurora's sounds (apps/gmnb/themes/aurora/theme.luau, "8. Sound"): they
+//! Aurora's sounds (the built-in, its module's `sound`: modules/aurora's
+//! src/sound.rs, a port of Luau Aurora's theme.luau, "8. Sound"): they
 //! load, every event plays what the theme means it to, its `sound`
 //! function stays inside its 2 ms, and its bank is small.
 //!

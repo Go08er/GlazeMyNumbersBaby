@@ -1,5 +1,5 @@
 //! The WebAssembly-only experiment, M2 (docs/experiment-wasm-only.md):
-//! Aurora's keypad from its own module (the built-in `aurora-wasm`, built
+//! Aurora's keypad from its own module (the built-in Aurora, built
 //! from modules/aurora) draws what Luau Aurora's `keypad` draws and places
 //! its keys as Luau Aurora's `place` does: op for op, `again`, `retry` and
 //! `due` the same, and every cell's placing the same. Every page's pads as
@@ -34,8 +34,8 @@ fn limits() -> Limits {
 }
 
 fn both() -> (Theme, Theme) {
-    let luau = Theme::load_ready(Source::built_in("aurora").unwrap(), limits()).unwrap();
-    let wasm = Theme::load_ready(Source::built_in("aurora-wasm").unwrap(), limits()).unwrap();
+    let luau = Theme::load_ready(common::aurora_luau(), limits()).unwrap();
+    let wasm = Theme::load_ready(Source::built_in("aurora").unwrap(), limits()).unwrap();
     assert!(!luau.is_wasm_only() && wasm.is_wasm_only());
     assert!(wasm.notes.is_empty(), "{:?}", wasm.notes);
     (luau, wasm)

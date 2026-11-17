@@ -1,6 +1,8 @@
-//! Aurora's modules against what they replace, run under wasmtime as the
+//! Luau Aurora's modules (tests/themes/aurora-luau: the built-in Aurora's
+//! until 0.4, the reference now; the built-in compiles the same source into
+//! its theme.wasm) against what they replace, run under wasmtime as the
 //! app sets it up (relaxed SIMD off, NaNs canonical): its grain
-//! (`apps/gmnb/themes/aurora/grain.wasm`, built from `modules/grain`)
+//! (`grain.wasm`, built from `modules/grain`)
 //! against `gmnb.noise`'s recipe, and its light (`light.wasm`, built from
 //! `modules/field`) against the field pass for the ramp and the sizes
 //! Aurora draws, byte for byte after what `picture:take` does to a
@@ -9,8 +11,8 @@
 use gmnb_media::field::{self, Field, MAX_PIXELS, Ramp};
 use gmnb_theme::picture::NoiseSpec;
 
-const GRAIN: &[u8] = include_bytes!("../../../apps/gmnb/themes/aurora/grain.wasm");
-const LIGHT: &[u8] = include_bytes!("../../../apps/gmnb/themes/aurora/light.wasm");
+const GRAIN: &[u8] = include_bytes!("themes/aurora-luau/grain.wasm");
+const LIGHT: &[u8] = include_bytes!("themes/aurora-luau/light.wasm");
 const PAINT: &[u8] = include_bytes!("../../../apps/gmnb/themes/swirls/paint.wasm");
 
 /// A module started as the app starts one.

@@ -1,5 +1,5 @@
 //! The WebAssembly-only experiment, M2 (docs/experiment-wasm-only.md):
-//! Aurora's display from its own module (the built-in `aurora-wasm`, built
+//! Aurora's display from its own module (the built-in Aurora, built
 //! from modules/aurora) draws what Luau Aurora's `display` draws, op for
 //! op, `again`, `retry` and `due` the same: readouts of every role, set
 //! against either end, of any number of glyphs at any size, in error or
@@ -31,8 +31,8 @@ fn limits() -> Limits {
 }
 
 fn both() -> (Theme, Theme) {
-    let luau = Theme::load_ready(Source::built_in("aurora").unwrap(), limits()).unwrap();
-    let wasm = Theme::load_ready(Source::built_in("aurora-wasm").unwrap(), limits()).unwrap();
+    let luau = Theme::load_ready(common::aurora_luau(), limits()).unwrap();
+    let wasm = Theme::load_ready(Source::built_in("aurora").unwrap(), limits()).unwrap();
     assert!(!luau.is_wasm_only() && wasm.is_wasm_only());
     assert!(wasm.notes.is_empty(), "{:?}", wasm.notes);
     (luau, wasm)

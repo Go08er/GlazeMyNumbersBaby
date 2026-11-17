@@ -834,14 +834,10 @@ fn built_in_themes_are_installed_once_and_restored_from_settings() {
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .collect();
     names.sort();
-    assert_eq!(
-        names,
-        ["aurora", "aurora-wasm", "sprinkles", "swirls"],
-        "{err}"
-    );
+    assert_eq!(names, ["aurora", "sprinkles", "swirls"], "{err}");
     let settings = std::fs::read_to_string(profile.path("config/gmnb/settings.json")).unwrap();
     let settings: serde_json::Value = serde_json::from_str(&settings).unwrap();
-    for id in ["aurora", "aurora-wasm", "sprinkles", "swirls"] {
+    for id in ["aurora", "sprinkles", "swirls"] {
         let digest = settings["built_in_themes"][id].as_str().unwrap_or("");
         assert!(digest.starts_with("sha256:"), "{id}: {settings}");
     }
@@ -873,7 +869,7 @@ fn built_in_themes_are_installed_once_and_restored_from_settings() {
     assert_eq!(
         before,
         (
-            ["base", "sprinkles*", "swirls*", "aurora-wasm*", "aurora"]
+            ["base", "sprinkles*", "swirls*", "aurora"]
                 .map(String::from)
                 .to_vec(),
             true
@@ -883,14 +879,16 @@ fn built_in_themes_are_installed_once_and_restored_from_settings() {
     assert_eq!(
         after,
         (
-            ["base", "aurora*", "sprinkles*", "swirls*", "aurora-wasm*"]
+            ["base", "aurora*", "sprinkles*", "swirls*"]
                 .map(String::from)
                 .to_vec(),
             false
         ),
         "{err}"
     );
-    assert!(profile.themes().join("aurora/theme.luau").is_file());
+    // (Aurora is its module alone: theme.wasm and its fonts.)
+    assert!(profile.themes().join("aurora/theme.wasm").is_file());
+    assert!(!profile.themes().join("aurora/theme.luau").exists());
     // Restored, the chosen theme was loaded: no note of it missing after.
     let restored_at = err.find("themes: ").unwrap();
     assert_eq!(
@@ -925,14 +923,14 @@ fn built_in_themes_that_cant_be_written_are_served_from_gmnbs_copies() {
     let err = app.finish();
     assert_eq!(
         listed.0,
-        ["base", "aurora*", "sprinkles*", "swirls*", "aurora-wasm*"],
+        ["base", "aurora*", "sprinkles*", "swirls*"],
         "{err}"
     );
     let said = err
         .lines()
         .filter(|l| l.contains("GMNB's own copy of the theme is used for this run"))
         .count();
-    assert_eq!(said, 4, "{err}");
+    assert_eq!(said, 3, "{err}");
     assert!(!err.contains("isn't installed"), "{err}");
     assert!(!err.contains("couldn't be loaded"), "{err}");
     let settings =
@@ -964,7 +962,7 @@ fn themes_dragged_in_or_deleted_show_while_settings_is_open() {
     let first = themes_line(&app.line("themes: ", 1));
     assert_eq!(
         first.0,
-        ["base", "aurora*", "sprinkles*", "swirls*", "aurora-wasm*"],
+        ["base", "aurora*", "sprinkles*", "swirls*"],
         "{}",
         app.stderr()
     );
@@ -982,7 +980,7 @@ fn themes_dragged_in_or_deleted_show_while_settings_is_open() {
     assert_eq!(
         second,
         (
-            ["base", "aurora*", "swirls*", "aurora-wasm*", "zebra"]
+            ["base", "aurora*", "swirls*", "zebra"]
                 .map(String::from)
                 .to_vec(),
             true
@@ -995,11 +993,7 @@ fn themes_dragged_in_or_deleted_show_while_settings_is_open() {
     std::fs::remove_dir_all(profile.themes().join("aurora")).unwrap();
     let third = themes_line(&app.line("themes: ", 3));
     let err = app.finish();
-    assert_eq!(
-        third.0,
-        ["base", "swirls*", "aurora-wasm*", "zebra", "aurora"],
-        "{err}"
-    );
+    assert_eq!(third.0, ["base", "swirls*", "zebra", "aurora"], "{err}");
     assert!(
         err.lines()
             .any(|l| l == "gmnb: Theme “aurora” isn't installed"),
@@ -1031,7 +1025,7 @@ fn choosing_another_theme_takes_the_row_of_one_not_installed_out() {
     let first = themes_line(&app.line("themes: ", 1));
     assert_eq!(
         first.0,
-        ["base", "aurora*", "sprinkles*", "swirls*", "aurora-wasm*"],
+        ["base", "aurora*", "sprinkles*", "swirls*"],
         "{}",
         app.stderr()
     );
@@ -1039,17 +1033,13 @@ fn choosing_another_theme_takes_the_row_of_one_not_installed_out() {
     let second = themes_line(&app.line("themes: ", 2));
     assert_eq!(
         second.0,
-        ["base", "sprinkles*", "swirls*", "aurora-wasm*", "aurora"],
+        ["base", "sprinkles*", "swirls*", "aurora"],
         "{}",
         app.stderr()
     );
     let third = themes_line(&app.line("themes: ", 3));
     let err = app.finish();
-    assert_eq!(
-        third.0,
-        ["base", "sprinkles*", "swirls*", "aurora-wasm*"],
-        "{err}"
-    );
+    assert_eq!(third.0, ["base", "sprinkles*", "swirls*"], "{err}");
 }
 
 /// The inotify watches process `pid` holds: each watched inode.
@@ -1171,14 +1161,7 @@ fn nothing_watches_the_folder_once_settings_is_closed() {
     assert_eq!(woke, 0, "GMNB woke at rest after Settings closed: {err}");
     assert_eq!(
         reopened.0,
-        [
-            "base",
-            "aurora*",
-            "sprinkles*",
-            "swirls*",
-            "aurora-wasm*",
-            "plain"
-        ],
+        ["base", "aurora*", "sprinkles*", "swirls*", "plain"],
         "{err}"
     );
     assert!(
