@@ -94,7 +94,7 @@ impl Watch {
                     continue;
                 }
                 let path = entry.path();
-                if path.is_dir() && !path.join(theme::THEME_FILE).is_file() {
+                if path.is_dir() && !theme::is_theme_folder(&path) {
                     pending.push(path);
                 }
             }

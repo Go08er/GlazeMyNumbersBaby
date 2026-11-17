@@ -17,6 +17,11 @@
 //! - The light and the grain are modules/field's and modules/grain's own
 //!   code (build.rs): their exports are called as functions, their memory
 //!   is this module's.
+//!
+//! M2: the theme table (sections 7 to 9 but for their hooks: `table.rs`,
+//! which build.rs writes into the `gmnb.theme` section) and the options'
+//! hooks (`visible`, `action`). Its style, sound, keypad, display and tiles
+//! are still to port; until then it has none.
 #![no_std]
 #![allow(clippy::too_many_arguments)]
 
@@ -28,6 +33,11 @@ mod field {
 mod grain {
     include!(concat!(env!("OUT_DIR"), "/grain.rs"));
 }
+/// The theme table, described (build.rs writes it; the hooks use its ids).
+#[allow(dead_code)]
+mod table;
+
+use gmnb_sdk::value::Encoder;
 
 use core::cell::UnsafeCell;
 
@@ -1532,3 +1542,53 @@ pub extern "C" fn draw_background() -> f64 {
 
 // The tiles' slot is the Luau's still (M1 draws only the background).
 const _: u32 = TILES;
+
+// ---------------------------------------------------------------------------
+// 7 and 9. The theme table, and the options' hooks (M2)
+// ---------------------------------------------------------------------------
+
+// The theme table (src/table.rs), as build.rs wrote it: the module's
+// `gmnb.theme` section, which the host reads without compiling it. A static
+// with a `link_section` is a custom section on wasm32, which wasm-ld keeps
+// (not `#[used]`: that kept a second copy in the data too).
+include!(concat!(env!("OUT_DIR"), "/theme.rs"));
+
+/// Where a value hook's value is written for the host.
+static GIVEN: Global<[u8; 256]> = Global(UnsafeCell::new([0; 256]));
+
+fn give(write: impl FnOnce(&mut Encoder)) -> i32 {
+    // SAFETY: one call at a time; the host reads it before the next.
+    gmnb_sdk::give(unsafe { &mut *GIVEN.0.get() }, write)
+}
+
+/// Section 7's `is(palette_id)`: an option shown only for one palette,
+/// `options.palette == palette_id`.
+#[unsafe(no_mangle)]
+pub extern "C" fn visible(option: i32) -> i32 {
+    let wanted = match option {
+        table::SYSTEM_NOTE => "system",
+        table::PRIMARY | table::SECONDARY => "custom",
+        _ => return 0,
+    };
+    let mut buf = [0u8; 32];
+    let shown = ctx::option_text("palette", &mut buf) == Some(wanted);
+    give(|e| {
+        e.bool(shown);
+    })
+}
+
+/// Section 7's Complement: `{ secondary = gmnb.to_hex(gmnb.complement(
+/// colour(o.primary, DEFAULT_PRIMARY))) }`.
+#[unsafe(no_mangle)]
+pub extern "C" fn action(option: i32, action: i32) -> i32 {
+    if (option, action) != (table::SECONDARY, table::COMPLEMENT) {
+        return 0;
+    }
+    let mut buf = [0u8; 16];
+    let primary = hex(colour_text(ctx::option_text("primary", &mut buf)).unwrap_or(DEFAULT_PRIMARY));
+    let mut out = [0u8; 7];
+    let secondary = color::to_hex(color::complement(primary), &mut out);
+    give(|e| {
+        e.table().key("secondary").str(secondary).end();
+    })
+}

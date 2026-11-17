@@ -1908,7 +1908,15 @@ mod tests {
         for b in &BUILT_IN {
             let theme = Theme::load(Source::built_in(b.id).unwrap(), limits.clone()).unwrap();
             for (credit, (title, text)) in theme.def.credits.iter().zip(theme.credits()) {
-                let path = format!("apps/gmnb/themes/{}/{}", b.id, credit.file);
+                // A built-in theme that carries another's very file (the
+                // experiment's aurora-wasm, Aurora's font licence) is
+                // packaged where that one's folder is.
+                let bytes = b.files.iter().find(|(n, _)| *n == credit.file);
+                let home = BUILT_IN
+                    .iter()
+                    .find(|o| o.source.is_some() && o.files.iter().any(|f| Some(f) == bytes))
+                    .map_or(b.id, |o| o.id);
+                let path = format!("apps/gmnb/themes/{home}/{}", credit.file);
                 for (package, list) in [
                     ("Flatpak", flatpak),
                     ("Arch", arch_gmnb),

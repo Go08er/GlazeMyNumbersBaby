@@ -9,10 +9,18 @@
 //!
 //! Maths: [`math`]'s functions are the host's (glibc's, Luau's own) unless
 //! the `libm` feature puts the `libm` crate's in the module instead.
+//!
+//! Values for the host (the theme table, what the value hooks return) are
+//! written with [`value::Encoder`]. Everything that calls the host is
+//! wasm32's only: on any other target (a crate's build script, a test on
+//! the host) this crate is the encoder and the plain types.
 #![no_std]
+
+pub mod value;
 
 /// The host's imports, as the host declares them (module `"gmnb"`).
 /// Pointers and lengths are 32-bit offsets into this module's memory.
+#[cfg(target_arch = "wasm32")]
 pub mod sys {
     #[link(wasm_import_module = "gmnb")]
     unsafe extern "C" {
@@ -39,8 +47,16 @@ pub mod sys {
         pub fn ctx_option_kind(id: *const u8, len: usize) -> i32;
         pub fn ctx_option_number(id: *const u8, len: usize) -> f64;
         pub fn ctx_option_text(id: *const u8, len: usize, out: *mut u8, cap: usize) -> i32;
+        pub fn key_count() -> i32;
+        pub fn key_number(cell: i32, field: i32) -> f64;
+        pub fn key_word(cell: i32, field: i32) -> i32;
+        pub fn value_number(field: i32) -> f64;
+        pub fn value_word(field: i32) -> i32;
+        pub fn value_text(out: *mut u8, cap: usize) -> i32;
+        pub fn glyph_number(previous: i32, glyph: i32, field: i32) -> f64;
 
         pub fn color_hex(text: *const u8, len: usize, out: *mut [f32; 4]) -> i32;
+        pub fn color_to_hex(r: f64, g: f64, b: f64, a: f64, out: *mut [u8; 7]);
         pub fn color_hsl(h: f64, s: f64, l: f64, a: f64, out: *mut [f32; 4]);
         pub fn color_to_hsl(r: f64, g: f64, b: f64, a: f64, out: *mut [f64; 3]);
         #[allow(clippy::too_many_arguments)]
@@ -94,23 +110,27 @@ pub mod sys {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
 #[cfg(feature = "panic-handler")]
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {
     core::arch::wasm32::unreachable()
 }
 
+#[cfg(target_arch = "wasm32")]
 /// The clock Luau's `os.clock` reads: seconds, monotonic.
 #[inline]
 pub fn clock() -> f64 {
     unsafe { sys::clock() }
 }
 
+#[cfg(target_arch = "wasm32")]
 /// A line of the theme's log.
 pub fn print(text: &str) {
     unsafe { sys::print(text.as_ptr(), text.len()) }
 }
 
+#[cfg(target_arch = "wasm32")]
 /// Maths: the host's (Luau's own) unless the `libm` feature is on.
 pub mod math {
     macro_rules! one {
@@ -211,6 +231,7 @@ impl Rgba {
         Rgba { r, g, b, a }
     }
 
+    #[cfg(target_arch = "wasm32")]
     fn from(c: [f32; 4]) -> Rgba {
         Rgba::new(c[0], c[1], c[2], c[3])
     }
@@ -220,6 +241,7 @@ impl Rgba {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
 /// `gmnb.*`'s colours: the host's own code.
 pub mod color {
     use super::{Rgba, sys};
@@ -283,8 +305,16 @@ pub mod color {
         unsafe { sys::color_complement(r, g, b, a, &mut out) };
         Rgba::from(out)
     }
+
+    /// `gmnb.to_hex(c)`: `"#rrggbb"`, into `out`.
+    pub fn to_hex(c: Rgba, out: &mut [u8; 7]) -> &str {
+        let [r, g, b, a] = c.parts().map(f64::from);
+        unsafe { sys::color_to_hex(r, g, b, a, out) };
+        core::str::from_utf8(out).unwrap_or("#000000")
+    }
 }
 
+#[cfg(target_arch = "wasm32")]
 /// The frame being drawn (a draw hook's `frame`).
 pub mod frame {
     use super::sys;
@@ -305,17 +335,17 @@ pub mod frame {
         number(3)
     }
     pub fn motion() -> bool {
-        number(4) != 0.0
+        number(4) == 1.0
     }
     pub fn settled() -> bool {
-        number(5) != 0.0
+        number(5) == 1.0
     }
     pub fn active() -> bool {
-        number(6) != 0.0
+        number(6) == 1.0
     }
     /// Where the pointer is, if it is over the window.
     pub fn pointer() -> Option<(f64, f64)> {
-        (number(7) != 0.0).then(|| (number(8), number(9)))
+        (number(7) == 1.0).then(|| (number(8), number(9)))
     }
     pub fn density() -> f64 {
         number(10)
@@ -447,9 +477,197 @@ pub mod frame {
             let n = usize::try_from(n).ok().filter(|n| *n <= buf.len())?;
             core::str::from_utf8(&buf[..n]).ok()
         }
+        /// What a press brought about (a result's or an error's cause), by
+        /// its index in `events::Cause` (-1: none).
+        pub fn cause(self) -> i32 {
+            self.word(4)
+        }
+        /// A press's action, by its index in `events::Action` (-1: none).
+        pub fn action(self) -> i32 {
+            self.word(5)
+        }
+        /// A `sound` call's event: where it happened across the window, -1
+        /// to 1 (NaN for a frame's event).
+        pub fn pan(self) -> f64 {
+            self.number(8)
+        }
+        /// An option event's value, as `ctx::option_kind` says one.
+        pub fn option_kind(self) -> super::ctx::Kind {
+            match self.word(7) {
+                1 => super::ctx::Kind::Bool,
+                2 => super::ctx::Kind::Number,
+                3 => super::ctx::Kind::Text,
+                _ => super::ctx::Kind::None,
+            }
+        }
+        /// An option event's value, if a toggle's (0 or 1) or a number.
+        pub fn option_number(self) -> f64 {
+            self.number(9)
+        }
+        /// An option event's value, if text, into `buf`.
+        pub fn option_text(self, buf: &mut [u8]) -> Option<&str> {
+            let n = unsafe { sys::event_text(self.0, 1, buf.as_mut_ptr(), buf.len()) };
+            let n = usize::try_from(n).ok().filter(|n| *n <= buf.len())?;
+            core::str::from_utf8(&buf[..n]).ok()
+        }
     }
 }
 
+/// A keypad's cells (`frame.keys`), in a keypad's draw hook and its
+/// `place_keypad`.
+#[cfg(target_arch = "wasm32")]
+pub mod keys {
+    use super::sys;
+
+    /// How many (0 outside a keypad's hooks).
+    pub fn count() -> usize {
+        unsafe { sys::key_count() }.max(0) as usize
+    }
+
+    /// The `i`th cell (from 0).
+    #[derive(Clone, Copy)]
+    pub struct Cell(pub i32);
+
+    impl Cell {
+        fn number(self, field: i32) -> f64 {
+            unsafe { sys::key_number(self.0, field) }
+        }
+        /// The key's number (`None` on cells that aren't calculator keys).
+        pub fn id(self) -> Option<f64> {
+            let id = self.number(0);
+            (!id.is_nan()).then_some(id)
+        }
+        /// Its kind, by its index in `frame::KeyKind`.
+        pub fn kind(self) -> Option<super::frame::KeyKind> {
+            use super::frame::KeyKind::*;
+            [Number, Operator, Func, Equals, Toggle, Other]
+                .get(unsafe { sys::key_word(self.0, 0) } as usize)
+                .copied()
+        }
+        /// x, y, w, h.
+        pub fn rect(self) -> [f64; 4] {
+            [self.number(1), self.number(2), self.number(3), self.number(4)]
+        }
+        pub fn row(self) -> f64 {
+            self.number(5)
+        }
+        pub fn col(self) -> f64 {
+            self.number(6)
+        }
+        pub fn radius(self) -> f64 {
+            self.number(7)
+        }
+        pub fn enabled(self) -> bool {
+            self.number(8) == 1.0
+        }
+        pub fn hovered(self) -> bool {
+            self.number(9) == 1.0
+        }
+        pub fn pressed(self) -> bool {
+            self.number(10) == 1.0
+        }
+        pub fn checked(self) -> bool {
+            self.number(11) == 1.0
+        }
+    }
+}
+
+/// A readout's value (`frame.value`), in the display's draw hook.
+#[cfg(target_arch = "wasm32")]
+pub mod readout {
+    use super::sys;
+
+    fn number(field: i32) -> f64 {
+        unsafe { sys::value_number(field) }
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Role {
+        Calculator,
+        Converter,
+        Date,
+    }
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Change {
+        Typing,
+        Result,
+        Replace,
+        Error,
+    }
+
+    /// Whether the frame has a value (the rest is NaN or nothing without).
+    pub fn shown() -> bool {
+        number(0) == 1.0
+    }
+    /// The fitted font size.
+    pub fn size() -> f64 {
+        number(1)
+    }
+    /// x, y, w, h of the whole value.
+    pub fn rect() -> [f64; 4] {
+        [number(2), number(3), number(4), number(5)]
+    }
+    /// The strip the value sits in.
+    pub fn band() -> [f64; 4] {
+        [number(6), number(7), number(8), number(9)]
+    }
+    pub fn error() -> bool {
+        number(10) == 1.0
+    }
+    /// Set against the readout's end (`align = "end"`).
+    pub fn at_end() -> bool {
+        number(11) == 1.0
+    }
+    pub fn role() -> Option<Role> {
+        [Role::Calculator, Role::Converter, Role::Date]
+            .get(unsafe { sys::value_word(0) } as usize)
+            .copied()
+    }
+    /// While a change is shown: its kind, its age in seconds and the first
+    /// glyph that differs (from 1).
+    pub fn change() -> Option<(Change, f64, f64)> {
+        let kind = [Change::Typing, Change::Result, Change::Replace, Change::Error]
+            .get(unsafe { sys::value_word(1) } as usize)
+            .copied()?;
+        Some((kind, number(12), number(13)))
+    }
+    /// The value's text, into `buf` (`None`: no value, or longer than `buf`).
+    pub fn text(buf: &mut [u8]) -> Option<&str> {
+        let n = unsafe { sys::value_text(buf.as_mut_ptr(), buf.len()) };
+        let n = usize::try_from(n).ok().filter(|n| *n <= buf.len())?;
+        core::str::from_utf8(&buf[..n]).ok()
+    }
+    /// How many glyphs the value has; the old value's (0 without one).
+    pub fn glyphs(previous: bool) -> usize {
+        let n = if previous { number(21) } else { number(14) };
+        if n.is_nan() { 0 } else { n as usize }
+    }
+    /// x, y, w, h of glyph `i` (from 0) of the value, or the old one's.
+    pub fn glyph(previous: bool, i: usize) -> [f64; 4] {
+        let at = |field: i32| unsafe { sys::glyph_number(i32::from(previous), i as i32, field) };
+        [at(0), at(1), at(2), at(3)]
+    }
+    /// The old value, while a change is shown: its size and rect.
+    pub fn previous() -> Option<(f64, [f64; 4])> {
+        (number(15) == 1.0).then(|| (number(16), [number(17), number(18), number(19), number(20)]))
+    }
+}
+
+/// Hands the host a value: what a value hook (`style`, `sound`,
+/// `place_keypad`, `visible`, `action`) returns. `buf` is where it is
+/// written, and must stay as it is until the hook returns (a static); 0
+/// (nil) if it didn't fit or wasn't one whole value.
+#[cfg(target_arch = "wasm32")]
+pub fn give(buf: &mut [u8], write: impl FnOnce(&mut value::Encoder)) -> i32 {
+    let mut e = value::Encoder::new(buf);
+    write(&mut e);
+    match e.finish() {
+        Some(frame) => frame.as_ptr() as usize as i32,
+        None => 0,
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
 /// The context (`ctx`).
 pub mod ctx {
     use super::{Rgba, sys};
@@ -552,6 +770,7 @@ pub enum GradientKind {
     Conic = 2,
 }
 
+#[cfg(target_arch = "wasm32")]
 impl Paint {
     pub fn color(c: Rgba) -> Paint {
         let [r, g, b, a] = c.parts().map(f64::from);
@@ -621,6 +840,7 @@ pub enum Filter {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Picture(pub i32);
 
+#[cfg(target_arch = "wasm32")]
 impl Picture {
     /// A new one (`None`: over the theme's four).
     pub fn new() -> Option<Picture> {
@@ -640,6 +860,7 @@ impl Picture {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
 /// `draw:*`.
 pub mod draw {
     use super::{Filter, MaskMode, Paint, Picture, sys};

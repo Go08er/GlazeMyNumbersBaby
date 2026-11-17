@@ -378,6 +378,16 @@ impl Theme {
     ) -> Option<Result<Choice, crate::ThemeError>> {
         let hook = self.def.sound.as_ref().filter(|f| !f.is_disabled())?;
         let engine = self.engine();
+        if hook.own_export().is_some() {
+            // The theme's own module's `sound`: the event is its event 0.
+            let span = crate::Span::new(HOOK_TIME);
+            let told = crate::wasm::Told::Sound {
+                event,
+                pan: pan.clamp(-1.0, 1.0),
+            };
+            let asked = self.call_own(hook, span, &[], &told, ctx);
+            return Some(asked.map(|r| self.choice_of(&r.value())));
+        }
         let asked = (|| {
             let ctx = self.ctx_for(ctx)?.clone();
             let told = engine.host_table(0, 12)?;
@@ -391,19 +401,23 @@ impl Theme {
                 (told.table().clone(), ctx),
             )
         })();
-        Some(asked.map(|value| {
-            let mut notes = Notes::default();
-            let choice = parse_choice(&value, &mut notes);
-            if !notes.list.is_empty()
-                && let Some(s) = shared(engine.lua())
-            {
-                let mut s = s.borrow_mut();
-                for note in notes.list {
-                    s.notes.push(&note.path, note.message);
-                }
+        Some(asked.map(|value| self.choice_of(&value)))
+    }
+
+    /// What a `sound` call's `value` chose; what was wrong with it goes to
+    /// the sound notes.
+    fn choice_of(&self, value: &ThemeValue) -> Choice {
+        let mut notes = Notes::default();
+        let choice = parse_choice(value, &mut notes);
+        if !notes.list.is_empty()
+            && let Some(s) = shared(self.engine().lua())
+        {
+            let mut s = s.borrow_mut();
+            for note in notes.list {
+                s.notes.push(&note.path, note.message);
             }
-            choice
-        }))
+        }
+        choice
     }
 
     /// What the theme's author should know about the sounds it made,
@@ -414,6 +428,114 @@ impl Theme {
             None => Vec::new(),
         }
     }
+}
+
+// ---- The sounds of a theme that is its module alone ------------------------------
+
+/// The key of the table a theme's own module carries (the experiment:
+/// docs/experiment-wasm-only.md) that lists the sounds it declares, in
+/// order: what Luau's `gmnb.synth(recipe)` and `gmnb.sound(file, options)`
+/// declare as its file runs. The sound declared `n`th has id `n`, the id a
+/// Sound `{ kind = "sound", id = n }` in its `sounds`, or in what its
+/// `sound` hook returns, names. Taken out of the table before it is
+/// checked.
+pub(crate) const DECLARED: &str = "declared";
+
+/// Declares the sounds of `list` (a theme's own module's [`DECLARED`]) as
+/// Luau's calls would: each `{ synth = recipe }` through `gmnb.synth`, each
+/// `{ file = name, gain = g }` through `gmnb.sound`, in `engine`. Anything
+/// else is declared as a silent sound (so that the ids after it stay
+/// theirs), with a sound note. A sound that doesn't get its place's id (the
+/// same recipe as an earlier one, or one past the 32) is noted in `notes`.
+pub(crate) fn declare_own(engine: &crate::Engine, list: &ThemeValue, notes: &mut Notes) {
+    let lua = engine.lua();
+    let entries: &[ThemeValue] = match list {
+        ThemeValue::Array(entries) => entries,
+        ThemeValue::Map(m) if m.is_empty() => &[],
+        _ => {
+            notes.push(DECLARED, "expected a list of sounds");
+            return;
+        }
+    };
+    let declared = (|| -> mlua::Result<Vec<Option<i64>>> {
+        let gmnb: Table = lua.globals().get("gmnb")?;
+        let (synth, sound): (mlua::Function, mlua::Function) =
+            (gmnb.get("synth")?, gmnb.get("sound")?);
+        let mut ids = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let made: Table = match (entry.get("synth"), entry.get("file")) {
+                (Some(recipe), None) => synth.call(to_lua(lua, recipe)?)?,
+                (None, Some(file)) => {
+                    let options = match entry.get("gain") {
+                        Some(gain) => {
+                            let t = lua.create_table()?;
+                            t.raw_set("gain", to_lua(lua, gain)?)?;
+                            Value::Table(t)
+                        }
+                        None => Value::Nil,
+                    };
+                    sound.call((to_lua(lua, file)?, options))?
+                }
+                // Silent, with the recipe reader's note.
+                _ => synth.call(Value::Nil)?,
+            };
+            ids.push(made.raw_get::<Option<i64>>("id")?);
+        }
+        Ok(ids)
+    })();
+    match declared {
+        Ok(ids) => {
+            for (i, id) in ids.into_iter().enumerate() {
+                let place = i as i64 + 1;
+                if id != Some(place) {
+                    notes.push(
+                        &format!("{DECLARED}[{place}]"),
+                        format!(
+                            "this sound has id {}, not {place}: it is an earlier one again, or one past the {}",
+                            id.unwrap_or(0),
+                            limits::SOUNDS
+                        ),
+                    );
+                }
+            }
+        }
+        Err(e) => notes.push(DECLARED, format!("couldn't be declared: {e}")),
+    }
+}
+
+/// A value of a theme's own module's table, as a Luau value for the recipe
+/// reader. A table's key that is a whole number written out (`"1"`, `"2"`)
+/// is that index: the encoding has no tables that are lists with named
+/// fields too, and a glide `{ from, to, time = s }` is one.
+fn to_lua(lua: &Lua, v: &ThemeValue) -> mlua::Result<Value> {
+    Ok(match v {
+        ThemeValue::Nil | ThemeValue::Function(_) => Value::Nil,
+        ThemeValue::Bool(b) => Value::Boolean(*b),
+        ThemeValue::Int(i) => Value::Integer(*i),
+        ThemeValue::Number(n) => Value::Number(*n),
+        ThemeValue::String(s) => Value::String(lua.create_string(s)?),
+        ThemeValue::Array(list) => {
+            let t = lua.create_table_with_capacity(list.len(), 0)?;
+            for (i, v) in list.iter().enumerate() {
+                t.raw_set(i + 1, to_lua(lua, v)?)?;
+            }
+            Value::Table(t)
+        }
+        ThemeValue::Map(m) => {
+            let t = lua.create_table()?;
+            for (k, v) in m {
+                let index = k
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|i| *i >= 1 && i.to_string() == *k);
+                match index {
+                    Some(i) => t.raw_set(i, to_lua(lua, v)?)?,
+                    None => t.raw_set(k.as_str(), to_lua(lua, v)?)?,
+                }
+            }
+            Value::Table(t)
+        }
+    })
 }
 
 // ---- Reading a recipe ------------------------------------------------------------

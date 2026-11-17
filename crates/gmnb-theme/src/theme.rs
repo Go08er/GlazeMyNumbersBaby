@@ -19,7 +19,7 @@ use crate::module;
 use crate::picture::Pictures;
 use crate::style::{Resolved, resolve};
 use crate::tokens::{Colors, Ctx, OptionValue, Tokens};
-use crate::{Budget, Engine, FunctionHandle, HostTable, Limits, ThemeError, ThemeValue};
+use crate::{Budget, Engine, FunctionHandle, HostTable, Limits, Span, ThemeError, ThemeValue};
 
 // ---- Where themes are ------------------------------------------------------
 
@@ -27,17 +27,20 @@ use crate::{Budget, Engine, FunctionHandle, HostTable, Limits, ThemeError, Theme
 /// the themes folder ([`crate::install`]).
 pub struct BuiltIn {
     pub id: &'static str,
-    pub source: &'static str,
+    /// Its `theme.luau`; `None` for a theme that is its `theme.wasm` alone
+    /// (the experiment: docs/experiment-wasm-only.md), among its files.
+    pub source: Option<&'static str>,
     /// The other files of its folder, by their path in it.
     pub files: &'static [(&'static str, &'static [u8])],
 }
 
 /// The themes GMNB comes with, from `apps/gmnb/themes/`, in the order
-/// Settings lists them.
-pub static BUILT_IN: [BuiltIn; 3] = [
+/// Settings lists them; and the experiment's Aurora that is its
+/// WebAssembly alone (`aurora-wasm`, docs/experiment-wasm-only.md).
+pub static BUILT_IN: [BuiltIn; 4] = [
     BuiltIn {
         id: "aurora",
-        source: include_str!("../../../apps/gmnb/themes/aurora/theme.luau"),
+        source: Some(include_str!("../../../apps/gmnb/themes/aurora/theme.luau")),
         files: &[
             (
                 "fonts/Outfit-Variable.ttf",
@@ -61,7 +64,9 @@ pub static BUILT_IN: [BuiltIn; 3] = [
     },
     BuiltIn {
         id: "sprinkles",
-        source: include_str!("../../../apps/gmnb/themes/sprinkles/theme.luau"),
+        source: Some(include_str!(
+            "../../../apps/gmnb/themes/sprinkles/theme.luau"
+        )),
         files: &[
             (
                 "fonts/Jersey10-Regular.ttf",
@@ -99,7 +104,7 @@ pub static BUILT_IN: [BuiltIn; 3] = [
     },
     BuiltIn {
         id: "swirls",
-        source: include_str!("../../../apps/gmnb/themes/swirls/theme.luau"),
+        source: Some(include_str!("../../../apps/gmnb/themes/swirls/theme.luau")),
         files: &[
             (
                 "credits/ColorMix.txt",
@@ -109,6 +114,27 @@ pub static BUILT_IN: [BuiltIn; 3] = [
             (
                 "paint.wasm",
                 include_bytes!("../../../apps/gmnb/themes/swirls/paint.wasm"),
+            ),
+        ],
+    },
+    // The experiment's (M2): Aurora as its theme.wasm alone, built from
+    // modules/aurora (modules/build.sh) into the tests' folder, the one
+    // copy; its font and the font's licence are Aurora's own files.
+    BuiltIn {
+        id: "aurora-wasm",
+        source: None,
+        files: &[
+            (
+                "theme.wasm",
+                include_bytes!("../tests/themes/aurora-wasm/theme.wasm"),
+            ),
+            (
+                "fonts/Outfit-Variable.ttf",
+                include_bytes!("../../../apps/gmnb/themes/aurora/fonts/Outfit-Variable.ttf"),
+            ),
+            (
+                "fonts/OFL-Outfit.txt",
+                include_bytes!("../../../apps/gmnb/themes/aurora/fonts/OFL-Outfit.txt"),
             ),
         ],
     },
@@ -187,6 +213,12 @@ pub fn safe_relative(path: &str) -> bool {
             .all(|part| !part.is_empty() && part != "." && part != "..")
 }
 
+/// Whether `dir` is a theme's folder: it has a `theme.luau`, or (the
+/// experiment) a `theme.wasm`.
+pub fn is_theme_folder(dir: &Path) -> bool {
+    dir.join(THEME_FILE).is_file() || dir.join(crate::wasm::FILE).is_file()
+}
+
 /// The themes installed: every theme folder in `themes` (the themes
 /// folder, `$XDG_DATA_HOME/gmnb/themes`), the built-in themes' ids first
 /// in [`BUILT_IN`]'s order and then the rest by id; then `dev_dir`'s
@@ -213,7 +245,7 @@ pub fn discover_keeping(
                 continue;
             };
             let dir = entry.path();
-            if dir.join(THEME_FILE).is_file() {
+            if is_theme_folder(&dir) {
                 folders.push((id.to_string(), dir));
             }
         }
@@ -352,13 +384,42 @@ impl Source {
         }
     }
 
-    /// `theme.luau`'s text.
-    fn text(&self, max: usize) -> Result<Vec<u8>, LoadError> {
+    /// What the theme is written as: its `theme.luau`'s text; or its
+    /// `theme.wasm`'s bytes, for a theme that is its module alone (a folder
+    /// with no `theme.luau`, a built-in theme with no source).
+    fn written(&self, limits: &Limits) -> Result<Written, LoadError> {
+        let wasm = || {
+            self.read(crate::wasm::FILE, limits.module_bytes)
+                .map(Written::Wasm)
+                .map_err(LoadError::Read)
+        };
         match self.built() {
-            Some(b) => Ok(b.source.as_bytes().to_vec()),
-            None => self.read(THEME_FILE, max as u64).map_err(LoadError::Read),
+            Some(b) => match b.source {
+                Some(text) => Ok(Written::Luau(text.as_bytes().to_vec())),
+                None => wasm(),
+            },
+            None if self.size(THEME_FILE).is_err() && self.size(crate::wasm::FILE).is_ok() => {
+                wasm()
+            }
+            None => self
+                .read(THEME_FILE, limits.source_bytes as u64)
+                .map(Written::Luau)
+                .map_err(LoadError::Read),
         }
     }
+}
+
+/// What a theme is written as ([`Source::written`]).
+enum Written {
+    Luau(Vec<u8>),
+    Wasm(Vec<u8>),
+}
+
+/// Where a theme's table comes from: its `theme.luau`'s text, run; or its
+/// module's section, read (and the functions the module exports).
+enum TableFrom {
+    Luau(Vec<u8>),
+    Own(ThemeValue, std::collections::HashSet<String>),
 }
 
 // ---- What theme.luau returns --------------------------------------------------
@@ -1027,6 +1088,10 @@ pub struct Theme {
     /// is compiled).
     own: Option<crate::wasm::Setup>,
     own_hooks: RefCell<Vec<crate::wasm::OwnHook>>,
+    /// The theme is its own module alone (no `theme.luau`): its table came
+    /// from the module's `gmnb.theme` section, and its hooks in [`ThemeDef`]
+    /// are the module's exports. Its Luau engine is there, empty.
+    alone: bool,
 }
 
 /// One theme of the Settings list.
@@ -1064,8 +1129,28 @@ pub fn list(sources: &[Source], limits: &Limits) -> Vec<Listing> {
 impl Theme {
     /// Runs the theme's file, once, in a sandbox of its own, and checks
     /// the table it returns.
+    ///
+    /// A theme that is its `theme.wasm` alone (the experiment:
+    /// docs/experiment-wasm-only.md) has no file to run: its table is the
+    /// module's `gmnb.theme` section, read and checked as Luau's would be,
+    /// and the module isn't compiled (that is [`Theme::prepare_modules`]'s,
+    /// as for any module). Its hooks are the module's exports, held until
+    /// it is compiled; its sounds are declared as Luau's `gmnb.synth` and
+    /// `gmnb.sound` declare them. Its Luau engine is there, and runs
+    /// nothing.
     pub fn load(source: Source, limits: Limits) -> Result<Theme, LoadError> {
-        let text = source.text(limits.source_bytes)?;
+        let table = match source.written(&limits)? {
+            Written::Luau(text) => TableFrom::Luau(text),
+            Written::Wasm(bytes) => {
+                use crate::wasm::{FILE, SECTION};
+                let carried = crate::wasm::carried(&bytes)
+                    .map_err(|why| LoadError::Read(format!("{FILE} {why}")))?;
+                let value = crate::encoded::decode(&carried.table, &limits).map_err(|e| {
+                    LoadError::Script(crate::wasm::about(e, &format!("{FILE}'s {SECTION}")))
+                })?;
+                TableFrom::Own(value, carried.exports)
+            }
+        };
         let pictures = Pictures::new(source.clone(), limits.draw.clone());
         let modules = Rc::new(RefCell::new(module::Modules::new(source.clone(), &limits)));
         let draw_limits = limits.draw.clone();
@@ -1088,8 +1173,23 @@ impl Theme {
                 "the draw API wasn't registered".into(),
             )));
         };
-        let name = format!("@{}/{THEME_FILE}", source.id);
-        let value = engine.load(&name, &text).map_err(LoadError::Script)?;
+        let mut notes = Notes::default();
+        let alone = matches!(table, TableFrom::Own(..));
+        let value = match table {
+            TableFrom::Luau(text) => {
+                let name = format!("@{}/{THEME_FILE}", source.id);
+                engine.load(&name, &text).map_err(LoadError::Script)?
+            }
+            TableFrom::Own(mut value, exports) => {
+                if let ThemeValue::Map(m) = &mut value
+                    && let Some(declared) = m.remove(crate::sound::DECLARED)
+                {
+                    crate::sound::declare_own(&engine, &declared, &mut notes);
+                }
+                crate::wasm::hooks_into(&mut value, &exports, &mut notes);
+                value
+            }
+        };
         // The theme's own module, compiled with the others (the
         // experiment: docs/experiment-wasm-only.md).
         let own = source.size(crate::wasm::FILE).is_ok().then(|| {
@@ -1104,7 +1204,6 @@ impl Theme {
         if modules.borrow().named() {
             engine.hold(Some(module::HELD));
         }
-        let mut notes = Notes::default();
         let def = parse(&value, &mut notes)?;
         let ctx = engine.host_table(0, 8).map_err(LoadError::Script)?;
         let frames = Frames::new(&engine).map_err(LoadError::Script)?;
@@ -1123,9 +1222,15 @@ impl Theme {
             modules,
             own,
             own_hooks: RefCell::default(),
+            alone,
         };
         theme.check_files();
         Ok(theme)
+    }
+
+    /// Whether the theme is its own module alone (no `theme.luau`).
+    pub fn is_wasm_only(&self) -> bool {
+        self.alone
     }
 
     /// The clock the theme's own module's `clock()` reads (`None`: Luau's
@@ -1222,12 +1327,77 @@ impl Theme {
         }
         if modules.is_ready() || !modules.named() {
             self.engine.hold(None);
-            // The draw hooks the theme's own module exports take the place
-            // of its Luau ones.
-            if let Some(module) = modules.own_module() {
+            if self.alone {
+                // Its hooks are its exports: each must be what the host
+                // calls; and if the module was left out (its note says
+                // why), none can run.
+                let module = modules.own_module();
+                for hook in crate::wasm::own_hooks(&self.def) {
+                    let Some(export) = hook.own_export() else {
+                        continue;
+                    };
+                    match &module {
+                        None => hook.switch_off(),
+                        Some(module) => {
+                            if let Some(why) = crate::wasm::mistyped(module, export.name) {
+                                let path = format!("{} ({})", crate::wasm::FILE, export.name);
+                                if !self.notes.list.iter().any(|n| n.path == path) {
+                                    self.notes.push(&path, why);
+                                }
+                                hook.switch_off();
+                            }
+                        }
+                    }
+                }
+            } else if let Some(module) = modules.own_module() {
+                // The draw hooks the theme's own module exports take the
+                // place of its Luau ones.
                 *self.own_hooks.borrow_mut() = crate::wasm::hooks(&module);
             }
         }
+    }
+
+    /// Calls `hook`, an export of the theme's own module, as
+    /// [`Engine::call_in`] calls a Luau hook: not while the module is being
+    /// compiled (no strike), nor once it is off or its span is over; a
+    /// failure (a trap, the deadline, a value it can't hand over) counts
+    /// against it, and it is off after [`Limits::strikes`] of them or one
+    /// that ran past four times its limit.
+    pub(crate) fn call_own(
+        &self,
+        hook: &FunctionHandle,
+        span: Span,
+        args: &[wasmtime::Val],
+        told: &crate::wasm::Told,
+        ctx: &Ctx,
+    ) -> Result<crate::wasm::Returned, ThemeError> {
+        let Some(export) = hook.own_export() else {
+            return Err(ThemeError::Internal("not an export of theme.wasm".into()));
+        };
+        if hook.is_disabled() {
+            return Err(ThemeError::Disabled(hook.strikes()));
+        }
+        if !self.modules_ready() {
+            return Err(ThemeError::Unsupported(module::HELD.into()));
+        }
+        if span.is_over() {
+            return Err(ThemeError::Timeout(span.limit()));
+        }
+        let limits = self.engine.limits();
+        let result = crate::wasm::call(
+            &self.modules,
+            export.name,
+            args,
+            export.returns(),
+            span,
+            told,
+            ctx,
+            limits,
+        );
+        if result.is_err() {
+            hook.failed(limits.strikes, span.past(span.limit().saturating_mul(4)));
+        }
+        result
     }
 
     /// Drops the fonts and credits that can't be read or are too big: the
@@ -1395,6 +1565,12 @@ impl Theme {
         if fresh {
             let resolved = match &self.def.style {
                 None => resolve(ctx, &ThemeValue::Map(BTreeMap::new())),
+                Some(style) if style.own_export().is_some() => {
+                    let span = self.engine.span(Budget::Style);
+                    let told = crate::wasm::Told::Nothing;
+                    let value = self.call_own(style, span, &[], &told, ctx)?.value();
+                    resolve(ctx, &value)
+                }
                 Some(style) => {
                     self.fill_ctx(ctx)?;
                     let value = self.engine.call(style, Budget::Style, self.ctx.table())?;
@@ -1415,6 +1591,13 @@ impl Theme {
         let Some(visible) = &option.visible else {
             return true;
         };
+        if let Some(export) = visible.own_export() {
+            let span = self.engine.span(Budget::Visible);
+            let args = [wasmtime::Val::I32(export.option)];
+            let told = crate::wasm::Told::Nothing;
+            let shown = self.call_own(visible, span, &args, &told, ctx);
+            return !matches!(shown.map(|r| r.value()), Ok(ThemeValue::Bool(false)));
+        }
         if self.fill_ctx(ctx).is_err() {
             return true;
         }
@@ -1435,15 +1618,27 @@ impl Theme {
         action: &Action,
         ctx: &Ctx,
     ) -> Result<BTreeMap<String, OptionValue>, ThemeError> {
-        self.fill_ctx(ctx)?;
-        let options = self
-            .ctx
-            .table()
-            .raw_get::<Value>("options")
-            .unwrap_or(Value::Nil);
-        let changed = self
-            .engine
-            .call(&action.run, Budget::Action, (options, self.ctx.table()))?;
+        let changed = match action.run.own_export() {
+            Some(export) => {
+                let span = self.engine.span(Budget::Action);
+                let args = [
+                    wasmtime::Val::I32(export.option),
+                    wasmtime::Val::I32(export.action),
+                ];
+                let told = crate::wasm::Told::Nothing;
+                self.call_own(&action.run, span, &args, &told, ctx)?.value()
+            }
+            None => {
+                self.fill_ctx(ctx)?;
+                let options = self
+                    .ctx
+                    .table()
+                    .raw_get::<Value>("options")
+                    .unwrap_or(Value::Nil);
+                self.engine
+                    .call(&action.run, Budget::Action, (options, self.ctx.table()))?
+            }
+        };
         let mut out = BTreeMap::new();
         if let ThemeValue::Map(m) = changed {
             for (id, value) in m {
@@ -1510,6 +1705,9 @@ impl Theme {
         let Some(hook) = layer.draw.as_ref().filter(|f| !f.is_disabled()) else {
             return Err(Failure::Off);
         };
+        if hook.own_export().is_some() {
+            return self.draw_alone(layer, hook, kind, ctx, frame);
+        }
         self.fill_ctx(ctx).map_err(Failure::Failed)?;
         self.sync_base_font();
         let mut frames = self.frames.borrow_mut();
@@ -1608,6 +1806,75 @@ impl Theme {
         Ok(drawn)
     }
 
+    /// [`Theme::draw`] of a theme that is its module alone: its layer's
+    /// `draw` (`hook`) and its keypad's `place` are the module's exports,
+    /// run as Luau's are. `place` runs for each cell (not under reduced
+    /// motion) within one [`Limits::place`], a failure ending the frame's
+    /// placing; then `draw`, within [`Limits::frame`].
+    fn draw_alone(
+        &self,
+        layer: &Layer,
+        hook: &FunctionHandle,
+        kind: LayerKind,
+        ctx: &Ctx,
+        frame: &Frame,
+    ) -> Result<Drawn, Failure> {
+        use wasmtime::Val;
+        self.sync_base_font();
+        let told = crate::wasm::Told::Frame(frame);
+        let mut drawn = Drawn::default();
+        if let (Some(place), Some(keys), true) = (&layer.place, &frame.keys, frame.motion)
+            && !place.is_disabled()
+            && place.own_export().is_some()
+        {
+            let span = self.engine.span(Budget::Place);
+            let mut places = Vec::with_capacity(keys.cells.len());
+            for i in 0..keys.cells.len() {
+                let cell = [Val::I32(i32::try_from(i).unwrap_or(i32::MAX))];
+                match self.call_own(place, span, &cell, &told, ctx) {
+                    Ok(v) => places.push(layer::placement(&v.value())),
+                    // One failure ends this frame's placing: the cells
+                    // stay where they are.
+                    Err(_) => {
+                        places.clear();
+                        break;
+                    }
+                }
+            }
+            layer::bound_places(keys.cells, &mut places);
+            drawn.places = places;
+        }
+        // Which keypad, which readout: the same number each frame.
+        let args: Vec<Val> = match kind {
+            LayerKind::Keypad => vec![Val::I64(frame.keys.map_or(0, |k| k.pad as i64))],
+            LayerKind::Display => vec![Val::I64(
+                frame.value.as_ref().map_or(0, |v| v.readout as i64),
+            )],
+            _ => Vec::new(),
+        };
+        self.api.begin(&begin(kind, frame));
+        let span = self.engine.span(Budget::Frame);
+        let again = match self.call_own(hook, span, &args, &told, ctx) {
+            Ok(r) => r.again(),
+            Err(e) => {
+                self.api.abandon();
+                return Err(Failure::Failed(e));
+            }
+        };
+        match self.api.finish() {
+            Ok(list) => drawn.list = list,
+            Err(cap) => {
+                self.engine.strike(hook);
+                return Err(Failure::Failed(ThemeError::Limit(cap)));
+            }
+        }
+        drawn.again = again;
+        drawn.due = self.api.take_due();
+        drawn.retry = self.api.take_retry();
+        drawn.offscreen = self.api.frame_offscreen();
+        Ok(drawn)
+    }
+
     /// Draws the tile of one choice of a `choice` option with a
     /// `preview`: a still picture of [`layer::PREVIEW_SIZE`].
     pub fn preview(
@@ -1623,9 +1890,38 @@ impl Theme {
         else {
             return Err(ThemeError::Unsupported("the option has no preview".into()));
         };
+        let (w, h) = layer::PREVIEW_SIZE;
+        if let Some(export) = hook.own_export() {
+            self.sync_base_font();
+            self.api.begin(&draw::Begin {
+                still: true,
+                layer: u64::MAX,
+                size: [w, h],
+                whole: true,
+                offscreen: crate::cost::PREVIEW_OFFSCREEN_BYTES,
+                ..draw::Begin::default()
+            });
+            let picked = export.choices.iter().position(|c| c == choice);
+            let args = [
+                wasmtime::Val::I32(export.option),
+                wasmtime::Val::I32(picked.map_or(-1, |i| i32::try_from(i).unwrap_or(-1))),
+            ];
+            let told = crate::wasm::Told::Preview {
+                width: w,
+                height: h,
+            };
+            let span = self.engine.span(Budget::Preview);
+            if let Err(e) = self.call_own(hook, span, &args, &told, ctx) {
+                self.api.abandon();
+                return Err(e);
+            }
+            return self.api.finish().map_err(|cap| {
+                self.engine.strike(hook);
+                ThemeError::Limit(cap)
+            });
+        }
         self.fill_ctx(ctx)?;
         self.sync_base_font();
-        let (w, h) = layer::PREVIEW_SIZE;
         layer::preview_table(&self.engine, &self.preview, w, h, self.ctx.table())?;
         // A tile is a still picture: animations show their first frame.
         // A tile is no layer of the window's: it has a small allowance of

@@ -58,7 +58,7 @@ impl Drop for Folder {
 
 const ONE_V1: BuiltIn = BuiltIn {
     id: "one",
-    source: "return { api = 1, name = 'One' }",
+    source: Some("return { api = 1, name = 'One' }"),
     files: &[
         ("fonts/One.ttf", b"a font"),
         ("fonts/OFL.txt", b"a licence"),
@@ -66,7 +66,7 @@ const ONE_V1: BuiltIn = BuiltIn {
 };
 const ONE_V2: BuiltIn = BuiltIn {
     id: "one",
-    source: "return { api = 1, name = 'One', description = 'Two now.' }",
+    source: Some("return { api = 1, name = 'One', description = 'Two now.' }"),
     files: &[
         ("fonts/One.ttf", b"a better font"),
         ("images/new.png", b"png"),
@@ -74,7 +74,7 @@ const ONE_V2: BuiltIn = BuiltIn {
 };
 const TWO: BuiltIn = BuiltIn {
     id: "two",
-    source: "return { api = 1, name = 'Two' }",
+    source: Some("return { api = 1, name = 'Two' }"),
     files: &[],
 };
 
@@ -108,7 +108,12 @@ fn contents(dir: &Path) -> Vec<(String, String)> {
 
 /// What GMNB writes for `theme`, as [`contents`] reads it.
 fn written(theme: &BuiltIn) -> Vec<(String, String)> {
-    let mut out = vec![("theme.luau".to_string(), theme.source.to_string())];
+    // (A theme that is its theme.wasm alone has no theme.luau.)
+    let mut out: Vec<(String, String)> = theme
+        .source
+        .map(|text| ("theme.luau".to_string(), text.to_string()))
+        .into_iter()
+        .collect();
     for (path, bytes) in theme.files {
         out.push((
             path.to_string(),
@@ -451,7 +456,7 @@ fn the_built_in_themes_load_from_their_folders() {
     assert_eq!(pass.written.len(), BUILT_IN.len(), "{pass:?}");
     let sources = theme::discover(Some(&f.themes()), &[], None);
     let ids: Vec<&str> = sources.iter().map(|s| s.id.as_str()).collect();
-    assert_eq!(ids, ["aurora", "sprinkles", "swirls"]);
+    assert_eq!(ids, ["aurora", "sprinkles", "swirls", "aurora-wasm"]);
     let limits = Limits {
         load: std::time::Duration::from_secs(20),
         ..Limits::default()

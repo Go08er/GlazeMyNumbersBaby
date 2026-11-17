@@ -3,10 +3,43 @@
 //! included here as a module (src/lib.rs), less what only a crate's root
 //! may have: its inner attributes and docs (`#![…]`, `//!`), and its panic
 //! handler (a theme has one, the SDK's).
+//!
+//! And its theme table (src/table.rs, the experiment's M2), written here on
+//! the host with the SDK's own encoder (modules/sdk/src/value.rs) into
+//! `$OUT_DIR/theme.bin`: src/lib.rs embeds it as the module's `gmnb.theme`
+//! section, which the host reads without compiling the module.
 use std::path::Path;
+
+#[path = "../sdk/src/value.rs"]
+#[allow(dead_code)]
+mod value;
+
+#[path = "src/table.rs"]
+#[allow(dead_code)]
+mod table;
+
+use value::Encoder;
 
 fn main() {
     let out = std::env::var("OUT_DIR").expect("OUT_DIR");
+    for file in ["src/table.rs", "../sdk/src/value.rs"] {
+        println!("cargo:rerun-if-changed={file}");
+    }
+    let mut buf = vec![0u8; 1 << 20];
+    let mut e = Encoder::new(&mut buf);
+    table::theme(&mut e);
+    let section = e.finish().expect("Aurora's table, one whole value");
+    let bytes: Vec<String> = section.iter().map(u8::to_string).collect();
+    let rust = format!(
+        "/// The theme table: the module's `gmnb.theme` section (kept by\n\
+         /// the linker as a custom section; nothing reads it here).\n\
+         #[unsafe(link_section = \"gmnb.theme\")]\n\
+         #[allow(dead_code)]\n\
+         static THEME: [u8; {}] = [{}];\n",
+        section.len(),
+        bytes.join(",")
+    );
+    std::fs::write(Path::new(&out).join("theme.rs"), rust).expect("written");
     for name in ["field", "grain"] {
         let src = Path::new("..").join(name).join("src").join("lib.rs");
         println!("cargo:rerun-if-changed={}", src.display());

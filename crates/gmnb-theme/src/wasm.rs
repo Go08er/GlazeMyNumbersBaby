@@ -7,21 +7,27 @@
 //! modules are (`module.rs`): the same job and cache, store limits, epoch
 //! and the thread's CPU timer, armed once a hook call.
 use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, HashSet};
 use std::rc::Rc;
 
-use wasmtime::{Caller, Engine, Linker, Memory};
+use wasmtime::{Caller, Engine, Linker, Memory, Val, ValType};
 
+use crate::check::Notes;
 use crate::draw::{self, Filter, MaskMode, Op, PictureDraw, Shared};
 use crate::engine::Span;
 use crate::events::Event;
-use crate::layer::Frame;
+use crate::layer::{DisplayValue, Frame, KeyCell, LayerKind};
 use crate::module::{self, Data, Modules};
 use crate::picture::ImageId;
 use crate::types::{Extent, Gradient, GradientKind, Paint, Pixels, Rgba};
-use crate::{Ctx, OptionValue, ThemeError};
+use crate::{Ctx, FunctionHandle, Limits, OptionValue, ThemeError, ThemeValue};
 
 /// The file in a theme's folder.
 pub(crate) const FILE: &str = "theme.wasm";
+
+/// The custom section of a theme's own module that holds its theme table
+/// (an encoded value: [`crate::encoded`]), read without compiling it.
+pub(crate) const SECTION: &str = "gmnb.theme";
 
 /// Everything a theme's own module may import from `"gmnb"` (their types
 /// are checked when it starts).
@@ -47,7 +53,15 @@ pub(crate) const IMPORTS: &[&str] = &[
     "ctx_option_kind",
     "ctx_option_number",
     "ctx_option_text",
+    "key_count",
+    "key_number",
+    "key_word",
+    "value_number",
+    "value_word",
+    "value_text",
+    "glyph_number",
     "color_hex",
+    "color_to_hex",
     "color_hsl",
     "color_to_hsl",
     "color_mix",
@@ -107,11 +121,50 @@ impl Setup {
     }
 }
 
-/// One event of the frame, as the imports hand it out.
+/// One event of the frame (or the one a `sound` call is about), as the
+/// imports hand it out: `frame.events`' table, as `layer::write_event`
+/// writes it.
 struct Happened {
-    words: [i32; 7],
-    numbers: [f64; 8],
+    /// kind, page, source, via, cause, action, the key's kind, the option
+    /// value's kind (-1: none; the value's kind as `ctx_option_kind` says
+    /// it, 0 without an option).
+    words: [i32; 8],
+    /// age, x, y, rect x, y, w, h, the key's id, `pan` (a sound's event),
+    /// the option's value as a number (a toggle's 0 or 1).
+    numbers: [f64; 10],
+    /// The option's id, and its value if that is text.
     option: Option<(String, Option<String>)>,
+}
+
+/// A readout's value (`frame.value`), as the imports hand it out.
+struct Readout {
+    /// See [`READOUT_NUMBERS`].
+    numbers: [f64; READOUT_NUMBERS],
+    /// role; the change's kind (-1: none).
+    words: [i32; 2],
+    text: String,
+    /// x, y, w, h of each glyph: the value's, and the old value's while a
+    /// change is shown.
+    glyphs: [Vec<[f64; 4]>; 2],
+}
+
+/// `value_number`'s fields: 0 there is a value (1; 0 and every other field
+/// NaN without), 1 size, 2–5 rect, 6–9 band, 10 error, 11 aligned to the
+/// end, 12 the change's age, 13 the first glyph it changes (from 1), 14
+/// glyphs, 15 the old value is there (1 or 0), 16 its size, 17–20 its rect,
+/// 21 its glyphs.
+const READOUT_NUMBERS: usize = 22;
+
+/// What a hook call is told, besides `ctx`.
+pub(crate) enum Told<'a> {
+    /// Nothing more (`style`, `visible`, `action`).
+    Nothing,
+    /// A frame: a layer's draw hook and its keypad's `place`.
+    Frame(&'a Frame<'a>),
+    /// A preview tile's size.
+    Preview { width: f32, height: f32 },
+    /// The event a `sound` call is about (event 0, with `pan`).
+    Sound { event: &'a Event, pan: f32 },
 }
 
 /// A theme's own module's imports' state, kept in its store.
@@ -120,6 +173,8 @@ pub(crate) struct Host {
     memory: Option<Memory>,
     frame: [f64; 11],
     events: Vec<Happened>,
+    keys: Vec<KeyCell>,
+    readout: Option<Readout>,
     ctx: Ctx,
     paints: Vec<Paint>,
     /// The pictures this instance has asked for.
@@ -133,6 +188,8 @@ impl Host {
             memory: None,
             frame: [f64::NAN; 11],
             events: Vec::new(),
+            keys: Vec::new(),
+            readout: None,
             ctx: Ctx::default(),
             paints: Vec::new(),
             pictures_asked: 0,
@@ -145,24 +202,45 @@ impl Host {
     }
 
     /// A hook call begins: what it is told.
-    fn begin(&mut self, frame: &Frame, ctx: &Ctx) {
-        let pointer = frame.pointer;
-        self.frame = [
-            f64::from(frame.width),
-            f64::from(frame.height),
-            frame.time,
-            frame.dt,
-            f64::from(u8::from(frame.motion)),
-            f64::from(u8::from(frame.settled)),
-            f64::from(u8::from(frame.active)),
-            f64::from(u8::from(pointer.is_some())),
-            pointer.map_or(f64::NAN, |p| f64::from(p.0)),
-            pointer.map_or(f64::NAN, |p| f64::from(p.1)),
-            f64::from(frame.density),
-        ];
+    fn begin(&mut self, told: &Told, ctx: &Ctx) {
+        self.frame = [f64::NAN; 11];
         self.events.clear();
-        self.events
-            .extend(frame.events.iter().map(|(age, e)| happened(*age, e)));
+        self.keys.clear();
+        self.readout = None;
+        match told {
+            Told::Nothing => {}
+            Told::Frame(frame) => {
+                let pointer = frame.pointer;
+                self.frame = [
+                    f64::from(frame.width),
+                    f64::from(frame.height),
+                    frame.time,
+                    frame.dt,
+                    f64::from(u8::from(frame.motion)),
+                    f64::from(u8::from(frame.settled)),
+                    f64::from(u8::from(frame.active)),
+                    f64::from(u8::from(pointer.is_some())),
+                    pointer.map_or(f64::NAN, |p| f64::from(p.0)),
+                    pointer.map_or(f64::NAN, |p| f64::from(p.1)),
+                    f64::from(frame.density),
+                ];
+                self.events
+                    .extend(frame.events.iter().map(|(age, e)| happened(*age, e)));
+                if let Some(keys) = &frame.keys {
+                    self.keys.extend_from_slice(keys.cells);
+                }
+                self.readout = frame.value.as_ref().map(readout);
+            }
+            Told::Preview { width, height } => {
+                self.frame[0] = f64::from(*width);
+                self.frame[1] = f64::from(*height);
+            }
+            Told::Sound { event, pan } => {
+                let mut h = happened(0.0, event);
+                h.numbers[8] = f64::from(*pan);
+                self.events.push(h);
+            }
+        }
         if self.ctx != *ctx {
             self.ctx = ctx.clone();
         }
@@ -181,6 +259,12 @@ fn happened(age: f64, e: &Event) -> Happened {
         Some((id, kind)) => (id.map_or(f64::NAN, f64::from), kind as i32),
         None => (f64::NAN, -1),
     };
+    let (value_kind, value_number) = match e.option.as_ref().map(|(_, v)| v) {
+        None => (0, f64::NAN),
+        Some(OptionValue::Bool(b)) => (1, f64::from(u8::from(*b))),
+        Some(OptionValue::Number(n)) => (2, *n),
+        Some(OptionValue::Text(_)) => (3, f64::NAN),
+    };
     Happened {
         words: [
             e.kind as i32,
@@ -190,6 +274,7 @@ fn happened(age: f64, e: &Event) -> Happened {
             code(e.cause.map(|c| c as i32)),
             code(e.action.map(|a| a as i32)),
             key_kind,
+            value_kind,
         ],
         numbers: [
             age,
@@ -200,6 +285,8 @@ fn happened(age: f64, e: &Event) -> Happened {
             f64::from(e.rect[2]),
             f64::from(e.rect[3]),
             key_id,
+            f64::NAN,
+            value_number,
         ],
         option: e.option.as_ref().map(|(id, value)| {
             let text = match value {
@@ -208,6 +295,50 @@ fn happened(age: f64, e: &Event) -> Happened {
             };
             (id.clone(), text)
         }),
+    }
+}
+
+/// `frame.value` as `layer::value_tables` writes it: the old value only
+/// while a change is shown.
+fn readout(v: &DisplayValue) -> Readout {
+    let mut n = [f64::NAN; READOUT_NUMBERS];
+    let mut put = |at: usize, values: &[f64]| n[at..at + values.len()].copy_from_slice(values);
+    let rect = |r: crate::draw::Rect| r.map(f64::from);
+    put(0, &[1.0, f64::from(v.glyphs.size)]);
+    put(2, &rect(v.glyphs.rect));
+    put(6, &rect(v.band));
+    put(
+        10,
+        &[
+            f64::from(u8::from(v.error)),
+            f64::from(u8::from(v.align_end)),
+        ],
+    );
+    if let Some((_, age, from)) = v.change {
+        put(12, &[age, f64::from(from)]);
+    }
+    put(14, &[v.glyphs.glyphs.len() as f64]);
+    let previous = v.change.and(v.previous);
+    put(15, &[f64::from(u8::from(previous.is_some()))]);
+    if let Some(p) = previous {
+        put(16, &[f64::from(p.size)]);
+        put(17, &rect(p.rect));
+        put(21, &[p.glyphs.len() as f64]);
+    }
+    let boxes = |g: &crate::layer::Glyphs| -> Vec<[f64; 4]> {
+        g.glyphs
+            .iter()
+            .map(|b| [b.x, b.y, b.w, b.h].map(f64::from))
+            .collect()
+    };
+    Readout {
+        numbers: n,
+        words: [
+            v.role as i32,
+            v.change.map_or(-1, |(kind, _, _)| kind as i32),
+        ],
+        text: v.text.to_string(),
+        glyphs: [boxes(v.glyphs), previous.map_or_else(Vec::new, boxes)],
     }
 }
 
@@ -270,7 +401,8 @@ pub(crate) fn hooks(module: &wasmtime::Module) -> Vec<OwnHook> {
 
 /// Calls the draw hook `export` of the theme's own module for `frame`,
 /// within `span`: what it returned (`again`; `None` for NaN). The recorder
-/// was begun for the frame; finishing it is the caller's.
+/// was begun for the frame; finishing it is the caller's. (M1's hybrid: a
+/// draw hook of no arguments.)
 pub(crate) fn call_draw(
     modules: &RefCell<Modules>,
     export: &str,
@@ -278,6 +410,76 @@ pub(crate) fn call_draw(
     frame: &Frame,
     ctx: &Ctx,
 ) -> std::result::Result<Option<f64>, ThemeError> {
+    let limits = Limits::default();
+    match call(
+        modules,
+        export,
+        &[],
+        Returns::Again,
+        span,
+        &Told::Frame(frame),
+        ctx,
+        &limits,
+    )? {
+        Returned::Again(again) => Ok(again),
+        _ => Ok(None),
+    }
+}
+
+/// What an export gives back, by its kind ([`EXPORTS`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Returns {
+    /// `f64`: a draw hook's `again`, in seconds (NaN: nil).
+    Again,
+    /// `i32`: 0 for nil, else where an encoded value is in its memory.
+    Value,
+    /// Nothing (a preview, which only draws).
+    Nothing,
+}
+
+/// What an export gave back.
+#[derive(Debug)]
+pub(crate) enum Returned {
+    Again(Option<f64>),
+    Value(ThemeValue),
+    Nothing,
+}
+
+impl Returned {
+    /// The value it gave back (nil for anything but a value).
+    pub(crate) fn value(self) -> ThemeValue {
+        match self {
+            Returned::Value(v) => v,
+            _ => ThemeValue::Nil,
+        }
+    }
+
+    pub(crate) fn again(&self) -> Option<f64> {
+        match self {
+            Returned::Again(again) => *again,
+            _ => None,
+        }
+    }
+}
+
+/// Calls `export` of the theme's own module with `args`, told `told` and
+/// `ctx`, within `span`: what it gave back. A value it gave back is copied
+/// out of its memory and read (within `limits`' caps) inside the span: a
+/// call it takes past the deadline is the call's timeout, as reading back
+/// a Luau hook's value is. A trap or a timeout starts the module afresh at
+/// its next call; a value it can't hand over doesn't (its memory is as the
+/// call left it). Holding, a strike, switching off: the caller's.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn call(
+    modules: &RefCell<Modules>,
+    export: &str,
+    args: &[Val],
+    returns: Returns,
+    span: Span,
+    told: &Told,
+    ctx: &Ctx,
+    limits: &Limits,
+) -> std::result::Result<Returned, ThemeError> {
     let mut m = modules.borrow_mut();
     let Some(at) = m.own() else {
         return Err(ThemeError::Unsupported(format!("{FILE} was left out")));
@@ -285,13 +487,13 @@ pub(crate) fn call_draw(
     let live = m.own_live(at).map_err(ThemeError::Unsupported)?;
     let func = live
         .instance
-        .get_typed_func::<(), f64>(&mut live.store, export)
-        .map_err(|e| ThemeError::Unsupported(format!("{FILE}: {export}: {e}")))?;
+        .get_func(&mut live.store, export)
+        .ok_or_else(|| ThemeError::Unsupported(format!("{FILE} exports no {export}")))?;
     if span.is_over() {
         return Err(ThemeError::Timeout(span.limit()));
     }
     if let Some(host) = live.store.data_mut().host.as_mut() {
-        host.begin(frame, ctx);
+        host.begin(told, ctx);
     }
     live.store.data_mut().span = Some(span);
     live.store.set_epoch_deadline(1);
@@ -302,29 +504,406 @@ pub(crate) fn call_draw(
         )));
     }
     module::count_call();
-    let result = func.call(&mut live.store, ());
+    let mut results = [Val::I32(0)];
+    let wanted = usize::from(returns != Returns::Nothing);
+    let result = func.call(&mut live.store, args, &mut results[..wanted]);
     module::disarm_timer();
     live.store.data_mut().span = None;
+    let memory = live.store.data().host.as_ref().and_then(|h| h.memory);
     if let Some(host) = live.store.data_mut().host.as_mut() {
         host.end();
     }
-    match result {
-        Ok(again) => Ok((!again.is_nan()).then_some(again)),
-        Err(e) => {
-            // Judged by the span: the timer may be a tick late.
-            let over = span.is_over();
-            m.own_failed(at);
-            if over {
-                module::count_timeout();
-                Err(ThemeError::Timeout(span.limit()))
-            } else {
-                Err(ThemeError::Runtime {
-                    message: format!("{FILE}: {export}: {}", error_text(&e)),
-                    traceback: String::new(),
-                })
+    if let Err(e) = result {
+        // Judged by the span: the timer may be a tick late.
+        let over = span.is_over();
+        m.own_failed(at);
+        return if over {
+            module::count_timeout();
+            Err(ThemeError::Timeout(span.limit()))
+        } else {
+            Err(ThemeError::Runtime {
+                message: format!("{FILE}: {export}: {}", error_text(&e)),
+                traceback: String::new(),
+            })
+        };
+    }
+    let returned = match (returns, &results[0]) {
+        (Returns::Nothing, _) => Returned::Nothing,
+        (Returns::Again, Val::F64(bits)) => {
+            let again = f64::from_bits(*bits);
+            Returned::Again((!again.is_nan()).then_some(again))
+        }
+        (Returns::Value, Val::I32(0)) => Returned::Value(ThemeValue::Nil),
+        (Returns::Value, Val::I32(at)) => {
+            let Some(memory) = memory else {
+                return Err(ThemeError::Unsupported(format!(
+                    "{FILE}: {export} gave back a value, and the module has no memory"
+                )));
+            };
+            let read = crate::encoded::read(memory.data(&live.store), *at as u32, limits)
+                .and_then(|frame| crate::encoded::decode(&frame, limits));
+            Returned::Value(read.map_err(|e| about(e, &format!("{FILE}: {export}")))?)
+        }
+        _ => {
+            return Err(ThemeError::Unsupported(format!(
+                "{FILE}: {export} gave back a value of the wrong type"
+            )));
+        }
+    };
+    if span.is_over() {
+        return Err(ThemeError::Timeout(span.limit()));
+    }
+    Ok(returned)
+}
+
+/// `e`, saying what it is about.
+pub(crate) fn about(e: ThemeError, what: &str) -> ThemeError {
+    match e {
+        ThemeError::Limit(m) => ThemeError::Limit(format!("{what}: {m}")),
+        ThemeError::Unsupported(m) => ThemeError::Unsupported(format!("{what}: {m}")),
+        other => other,
+    }
+}
+
+// ---- A theme that is its module alone (M2) ---------------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Param {
+    I32,
+    I64,
+}
+
+/// The hooks a theme's own module may export, what the host calls each
+/// with, and what each gives back:
+///
+/// | Export | Arguments | Gives back |
+/// |---|---|---|
+/// | `draw_background`, `draw_overlay` | none | `f64` again (NaN: nil) |
+/// | `draw_keypad` | `i64` the keypad's number | `f64` again |
+/// | `draw_display` | `i64` the readout's number | `f64` again |
+/// | `place_keypad` | `i32` the cell (from 0) | `i32` a value |
+/// | `style`, `sound` | none | `i32` a value |
+/// | `preview` | `i32` the option, `i32` the choice | nothing |
+/// | `visible` | `i32` the option | `i32` a value |
+/// | `action` | `i32` the option, `i32` its action | `i32` a value |
+///
+/// An option, its choice or its action is its index (from 0) in the
+/// theme table as written (`options`, its `choices`, its `actions`); a
+/// choice that isn't one of them is -1.
+pub(crate) const EXPORTS: [(&str, &[Param], Returns); 10] = [
+    ("draw_background", &[], Returns::Again),
+    ("draw_keypad", &[Param::I64], Returns::Again),
+    ("draw_display", &[Param::I64], Returns::Again),
+    ("draw_overlay", &[], Returns::Again),
+    ("place_keypad", &[Param::I32], Returns::Value),
+    ("style", &[], Returns::Value),
+    ("sound", &[], Returns::Value),
+    ("preview", &[Param::I32, Param::I32], Returns::Nothing),
+    ("visible", &[Param::I32], Returns::Value),
+    ("action", &[Param::I32, Param::I32], Returns::Value),
+];
+
+/// Each layer's draw hook's export.
+pub(crate) const LAYER_DRAWS: [(LayerKind, &str); 4] = [
+    (LayerKind::Background, "draw_background"),
+    (LayerKind::Keypad, "draw_keypad"),
+    (LayerKind::Display, "draw_display"),
+    (LayerKind::Overlay, "draw_overlay"),
+];
+
+/// A hook that is an export of the theme's own module, and what it is
+/// called with besides what the call is about.
+#[derive(Clone, Debug)]
+pub(crate) struct Export {
+    /// One of [`EXPORTS`].
+    pub(crate) name: &'static str,
+    /// `preview`, `visible`, `action`: the option's index in the table's
+    /// `options`, from 0.
+    pub(crate) option: i32,
+    /// `action`: the action's index in the option's `actions`, from 0.
+    pub(crate) action: i32,
+    /// `preview`: the option's choices' ids as the table wrote them.
+    pub(crate) choices: Rc<[String]>,
+}
+
+impl Export {
+    fn plain(name: &'static str) -> Export {
+        Export {
+            name,
+            option: -1,
+            action: -1,
+            choices: Rc::from([]),
+        }
+    }
+
+    /// What it gives back.
+    pub(crate) fn returns(&self) -> Returns {
+        EXPORTS
+            .iter()
+            .find(|(n, _, _)| *n == self.name)
+            .map_or(Returns::Nothing, |(_, _, r)| *r)
+    }
+}
+
+/// Why `module`'s export `name` can't be called as the host calls it
+/// ([`EXPORTS`]), if it can't.
+pub(crate) fn mistyped(module: &wasmtime::Module, name: &str) -> Option<String> {
+    let (_, params, returns) = EXPORTS.iter().find(|(n, _, _)| *n == name)?;
+    let Some(wasmtime::ExternType::Func(ty)) = module.get_export(name) else {
+        return Some(format!("{name} isn't a function"));
+    };
+    let param = |p: &Param| match p {
+        Param::I32 => "i32",
+        Param::I64 => "i64",
+    };
+    let fits = ty.params().len() == params.len()
+        && ty.params().zip(params.iter()).all(|(t, p)| {
+            matches!(
+                (t, p),
+                (ValType::I32, Param::I32) | (ValType::I64, Param::I64)
+            )
+        })
+        && match returns {
+            Returns::Again => matches!(ty.results().collect::<Vec<_>>()[..], [ValType::F64]),
+            Returns::Value => matches!(ty.results().collect::<Vec<_>>()[..], [ValType::I32]),
+            Returns::Nothing => ty.results().len() == 0,
+        };
+    let wanted = format!(
+        "({}){}",
+        params.iter().map(param).collect::<Vec<_>>().join(", "),
+        match returns {
+            Returns::Again => " -> f64",
+            Returns::Value => " -> i32",
+            Returns::Nothing => "",
+        }
+    );
+    (!fits).then(|| format!("{name} isn't {wanted}, as the host calls it"))
+}
+
+/// What a theme's own module carries for its load, read without compiling
+/// it.
+pub(crate) struct Carried {
+    /// Its `gmnb.theme` section: the theme table, encoded.
+    pub(crate) table: Vec<u8>,
+    /// The functions it exports, by name.
+    pub(crate) exports: HashSet<String>,
+}
+
+/// The most exports a theme's own module's are read of.
+const MAX_EXPORTS: usize = 4096;
+
+/// What `bytes`, a theme's own module, carries ([`Carried`]): its sections
+/// framed as a module's are, one `gmnb.theme` section. Nothing is compiled
+/// and no function body is read.
+pub(crate) fn carried(bytes: &[u8]) -> std::result::Result<Carried, String> {
+    use wasmparser::{Encoding, ExternalKind, Parser, Payload};
+    if !bytes.starts_with(b"\0asm") {
+        return Err("is not a WebAssembly module (by its first bytes)".into());
+    }
+    let mut table = None;
+    let mut exports = HashSet::new();
+    for payload in Parser::new(0).parse_all(bytes) {
+        match payload.map_err(|e| format!("is not a well-formed WebAssembly module: {e}"))? {
+            Payload::Version {
+                encoding: Encoding::Component,
+                ..
+            } => return Err("is a component; a theme's module is a core module".into()),
+            Payload::CustomSection(c) if c.name() == SECTION => {
+                if table.is_some() {
+                    return Err(format!("has two {SECTION} sections"));
+                }
+                table = Some(c.data().to_vec());
+            }
+            Payload::ExportSection(reader) => {
+                for export in reader {
+                    let export = export.map_err(|e| format!("is not a well-formed module: {e}"))?;
+                    if exports.len() >= MAX_EXPORTS {
+                        return Err(format!("exports more than {MAX_EXPORTS} things"));
+                    }
+                    if export.kind == ExternalKind::Func {
+                        exports.insert(export.name.to_string());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let table = table.ok_or_else(|| {
+        format!("has no {SECTION} section (the theme table a theme's module carries)")
+    })?;
+    Ok(Carried { table, exports })
+}
+
+/// Makes the theme table a theme's own module carries ready for
+/// `theme::parse`: its hooks are the module's exports.
+///
+/// - `style`, `sound`, each layer's `draw` and the keypad's `place` are the
+///   exports of [`EXPORTS`] the module has (a layer it draws that the
+///   table doesn't name is added). The table may say `true` where Luau
+///   gives the function; it needn't.
+/// - An option's `preview` and `visible`, and an action's `run`, are marked
+///   `true` in the table where Luau gives a function: that option's call of
+///   the export (`preview`, `visible`, `action`).
+///
+/// A hook marked `true` that the module doesn't export is left out, with a
+/// note. Anything else at those keys is left for `parse` to note.
+pub(crate) fn hooks_into(table: &mut ThemeValue, exports: &HashSet<String>, notes: &mut Notes) {
+    let ThemeValue::Map(top) = table else {
+        return;
+    };
+    let handle = |export: Export, what: &str| {
+        let label = format!("{FILE} {}{what}", export.name);
+        FunctionHandle::own(export, label)
+    };
+    for name in ["style", "sound"] {
+        let hook = exports
+            .contains(name)
+            .then(|| handle(Export::plain(name), ""));
+        mark(top, name, "", name, hook, false, notes);
+    }
+    let draws = LAYER_DRAWS.iter().any(|(_, name)| exports.contains(*name))
+        || exports.contains("place_keypad");
+    if draws {
+        top.entry("layers".into())
+            .or_insert_with(|| ThemeValue::Map(BTreeMap::new()));
+    }
+    if let Some(ThemeValue::Map(layers)) = top.get_mut("layers") {
+        for (kind, name) in LAYER_DRAWS {
+            let path = format!("layers.{}.", kind.name());
+            let mut wanted = vec![("draw", name)];
+            if kind == LayerKind::Keypad {
+                wanted.push(("place", "place_keypad"));
+            }
+            if wanted.iter().any(|(_, export)| exports.contains(*export)) {
+                layers
+                    .entry(kind.name().into())
+                    .or_insert_with(|| ThemeValue::Map(BTreeMap::new()));
+            }
+            let Some(ThemeValue::Map(layer)) = layers.get_mut(kind.name()) else {
+                continue;
+            };
+            for (key, export) in wanted {
+                let hook = exports
+                    .contains(export)
+                    .then(|| handle(Export::plain(export), ""));
+                mark(layer, key, &path, export, hook, false, notes);
             }
         }
     }
+    let Some(ThemeValue::Array(options)) = top.get_mut("options") else {
+        return;
+    };
+    for (i, option) in options.iter_mut().enumerate() {
+        let ThemeValue::Map(o) = option else {
+            continue;
+        };
+        let path = format!("options[{}].", i + 1);
+        let at = format!(" (options[{}])", i + 1);
+        let choices: Rc<[String]> = match o.get("choices") {
+            Some(ThemeValue::Array(list)) => list
+                .iter()
+                .map(|c| {
+                    c.get("id")
+                        .and_then(ThemeValue::as_str)
+                        .unwrap_or("")
+                        .into()
+                })
+                .collect(),
+            _ => Rc::from([]),
+        };
+        let option = i32::try_from(i).unwrap_or(i32::MAX);
+        let preview = exports.contains("preview").then(|| {
+            let export = Export {
+                choices,
+                option,
+                ..Export::plain("preview")
+            };
+            handle(export, &at)
+        });
+        mark(o, "preview", &path, "preview", preview, true, notes);
+        let visible = exports.contains("visible").then(|| {
+            let export = Export {
+                option,
+                ..Export::plain("visible")
+            };
+            handle(export, &at)
+        });
+        mark(o, "visible", &path, "visible", visible, true, notes);
+        let Some(ThemeValue::Array(actions)) = o.get_mut("actions") else {
+            continue;
+        };
+        for (j, action) in actions.iter_mut().enumerate() {
+            let ThemeValue::Map(a) = action else {
+                continue;
+            };
+            let run = exports.contains("action").then(|| {
+                let export = Export {
+                    option,
+                    action: i32::try_from(j).unwrap_or(i32::MAX),
+                    ..Export::plain("action")
+                };
+                handle(export, &format!(" (options[{}].actions[{}])", i + 1, j + 1))
+            });
+            let path = format!("{path}actions[{}].", j + 1);
+            mark(a, "run", &path, "action", run, true, notes);
+        }
+    }
+}
+
+/// Puts `hook` (the module's export `export`, if it has it) at `key` of
+/// `map`: where the table marks it `true`, or (unless `marked`, a hook the
+/// table must mark) where the table says nothing.
+fn mark(
+    map: &mut BTreeMap<String, ThemeValue>,
+    key: &str,
+    path: &str,
+    export: &str,
+    hook: Option<FunctionHandle>,
+    marked: bool,
+    notes: &mut Notes,
+) {
+    match (map.get(key), hook) {
+        (Some(ThemeValue::Bool(true)), Some(hook)) => {
+            map.insert(key.into(), ThemeValue::Function(hook));
+        }
+        (Some(ThemeValue::Bool(true)), None) => {
+            map.remove(key);
+            notes.push(
+                &format!("{path}{key}"),
+                format!("{FILE} exports no {export}; left out"),
+            );
+        }
+        (None, Some(hook)) if !marked => {
+            map.insert(key.into(), ThemeValue::Function(hook));
+        }
+        _ => {}
+    }
+}
+
+/// Every hook of `def` that is an export of the theme's own module.
+pub(crate) fn own_hooks(def: &crate::theme::ThemeDef) -> Vec<FunctionHandle> {
+    use crate::theme::OptionKind;
+    let mut all: Vec<&FunctionHandle> = Vec::new();
+    all.extend(&def.style);
+    all.extend(&def.sound);
+    for layer in def.layers.values() {
+        all.extend(&layer.draw);
+        all.extend(&layer.place);
+    }
+    for o in &def.options {
+        if let OptionKind::Choice {
+            preview: Some(p), ..
+        } = &o.kind
+        {
+            all.push(p);
+        }
+        all.extend(&o.visible);
+        all.extend(o.actions.iter().map(|a| &a.run));
+    }
+    all.into_iter()
+        .filter(|h| h.own_export().is_some())
+        .cloned()
+        .collect()
 }
 
 /// A trap or an import's error, in one line.
@@ -755,7 +1334,115 @@ pub(crate) fn linker(engine: &Engine) -> wasmtime::Result<Linker<Data>> {
         },
     )?;
 
+    // ---- A keypad's cells (`frame.keys`) ----
+    l.func_wrap(G, "key_count", |mut c: Caller<'_, Data>| -> Result<i32> {
+        Ok(host(&mut c)?.keys.len() as i32)
+    })?;
+    l.func_wrap(
+        G,
+        "key_number",
+        |mut c: Caller<'_, Data>, i: i32, field: i32| -> Result<f64> {
+            let h = host(&mut c)?;
+            let Some(cell) = usize::try_from(i).ok().and_then(|i| h.keys.get(i)) else {
+                return Ok(f64::NAN);
+            };
+            let flag = |b: bool| f64::from(u8::from(b));
+            Ok(match field {
+                0 => cell.id.map_or(f64::NAN, f64::from),
+                1..=4 => f64::from(cell.rect[field as usize - 1]),
+                5 => f64::from(cell.row),
+                6 => f64::from(cell.col),
+                7 => f64::from(cell.radius),
+                8 => flag(cell.enabled),
+                9 => flag(cell.hovered),
+                10 => flag(cell.pressed),
+                11 => flag(cell.checked),
+                _ => f64::NAN,
+            })
+        },
+    )?;
+    l.func_wrap(
+        G,
+        "key_word",
+        |mut c: Caller<'_, Data>, i: i32, field: i32| -> Result<i32> {
+            let h = host(&mut c)?;
+            let cell = usize::try_from(i).ok().and_then(|i| h.keys.get(i));
+            Ok(match (cell, field) {
+                (Some(cell), 0) => cell.kind as i32,
+                _ => -1,
+            })
+        },
+    )?;
+
+    // ---- A readout's value (`frame.value`) ----
+    l.func_wrap(
+        G,
+        "value_number",
+        |mut c: Caller<'_, Data>, field: i32| -> Result<f64> {
+            let h = host(&mut c)?;
+            Ok(match &h.readout {
+                None if field == 0 => 0.0,
+                None => f64::NAN,
+                Some(r) => usize::try_from(field)
+                    .ok()
+                    .and_then(|f| r.numbers.get(f))
+                    .copied()
+                    .unwrap_or(f64::NAN),
+            })
+        },
+    )?;
+    l.func_wrap(
+        G,
+        "value_word",
+        |mut c: Caller<'_, Data>, field: i32| -> Result<i32> {
+            let h = host(&mut c)?;
+            Ok(h.readout
+                .as_ref()
+                .and_then(|r| usize::try_from(field).ok().and_then(|f| r.words.get(f)))
+                .copied()
+                .unwrap_or(-1))
+        },
+    )?;
+    l.func_wrap(
+        G,
+        "value_text",
+        |mut c: Caller<'_, Data>, out: i32, cap: i32| -> Result<i32> {
+            let text = host(&mut c)?.readout.as_ref().map(|r| r.text.clone());
+            match text {
+                Some(t) => write_text(&mut c, out, cap, &t),
+                None => Ok(-1),
+            }
+        },
+    )?;
+    l.func_wrap(
+        G,
+        "glyph_number",
+        |mut c: Caller<'_, Data>, previous: i32, i: i32, field: i32| -> Result<f64> {
+            let h = host(&mut c)?;
+            let glyphs = match previous {
+                0 => h.readout.as_ref().map(|r| &r.glyphs[0]),
+                1 => h.readout.as_ref().map(|r| &r.glyphs[1]),
+                _ => None,
+            };
+            Ok(glyphs
+                .and_then(|g| usize::try_from(i).ok().and_then(|i| g.get(i)))
+                .and_then(|b| usize::try_from(field).ok().and_then(|f| b.get(f)))
+                .copied()
+                .unwrap_or(f64::NAN))
+        },
+    )?;
+
     // ---- gmnb's colours: the host's own code, as `gmnb.*` call it ----
+    l.func_wrap(
+        G,
+        "color_to_hex",
+        |mut c: Caller<'_, Data>, r: f64, g: f64, b: f64, a: f64, out: i32| -> Result<()> {
+            host(&mut c)?;
+            let x = color("to_hex", r, g, b, a)?;
+            let text = appcore::color::to_hex([x[0], x[1], x[2]]);
+            write(&mut c, out, text.as_bytes())
+        },
+    )?;
     l.func_wrap(
         G,
         "color_hex",

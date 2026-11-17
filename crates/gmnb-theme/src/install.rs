@@ -414,12 +414,16 @@ fn sweep(themes: &Path) {
 
 // ---- Reading -------------------------------------------------------------------
 
-/// What GMNB writes for `theme`: its `theme.luau`, its files, and the
-/// folders they are in.
+/// What GMNB writes for `theme`: its `theme.luau` (if it has one: a theme
+/// that is its `theme.wasm` alone hasn't), its files, and the folders they
+/// are in.
 fn embedded_tree(theme: &BuiltIn) -> Tree<'static> {
     let mut tree = Tree::new();
-    let files =
-        std::iter::once((THEME_FILE, theme.source.as_bytes())).chain(theme.files.iter().copied());
+    let files = theme
+        .source
+        .map(|text| (THEME_FILE, text.as_bytes()))
+        .into_iter()
+        .chain(theme.files.iter().copied());
     for (path, bytes) in files {
         for (i, _) in path.match_indices('/') {
             tree.insert(path[..i].to_string(), None);

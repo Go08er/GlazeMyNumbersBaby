@@ -61,6 +61,13 @@ fn nothing_is_made_until_a_theme_with_modules_is_applied() {
                 assert_eq!(t.modules(), ["paint.wasm"]);
                 continue;
             }
+            // The experiment's Aurora, its theme.wasm alone: its table read
+            // from the module without compiling it.
+            "aurora-wasm" => {
+                assert_eq!(t.modules(), ["theme.wasm"]);
+                assert!(!t.modules_ready());
+                continue;
+            }
             _ => {}
         }
         assert!(t.modules().is_empty());

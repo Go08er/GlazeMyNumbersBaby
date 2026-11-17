@@ -185,13 +185,59 @@ pub struct FunctionHandle(pub(crate) Rc<Hook>);
 
 pub(crate) struct Hook {
     pub(crate) engine: u64,
-    pub(crate) key: mlua::RegistryKey,
+    pub(crate) body: Body,
     pub(crate) label: String,
     pub(crate) strikes: Cell<u32>,
     pub(crate) disabled: Cell<bool>,
 }
 
+/// What a hook is.
+pub(crate) enum Body {
+    /// A Luau function, in its engine's registry.
+    Lua(mlua::RegistryKey),
+    /// An export of the theme's own module (`theme.wasm`, the experiment:
+    /// docs/experiment-wasm-only.md): the theme calls it ([`crate::theme`]),
+    /// never the engine. It fails and is struck as a Luau hook is.
+    Own(crate::wasm::Export),
+}
+
 impl FunctionHandle {
+    /// A hook that is `export` of the theme's own module.
+    pub(crate) fn own(export: crate::wasm::Export, label: String) -> FunctionHandle {
+        FunctionHandle(Rc::new(Hook {
+            // No engine has id 0: an engine refuses it.
+            engine: 0,
+            body: Body::Own(export),
+            label,
+            strikes: Cell::new(0),
+            disabled: Cell::new(false),
+        }))
+    }
+
+    /// The export of the theme's own module it is, if it is one.
+    pub(crate) fn own_export(&self) -> Option<&crate::wasm::Export> {
+        match &self.0.body {
+            Body::Own(export) => Some(export),
+            Body::Lua(_) => None,
+        }
+    }
+
+    /// Switches it off without a failure (what it calls can't be had).
+    pub(crate) fn switch_off(&self) {
+        self.0.disabled.set(true);
+    }
+
+    /// Counts a failed call: off after `limit` of them, or at once after
+    /// one that ran past four times its limit (`overran`).
+    pub(crate) fn failed(&self, limit: u32, overran: bool) {
+        let h = &self.0;
+        let strikes = h.strikes.get().saturating_add(1);
+        h.strikes.set(strikes);
+        if strikes >= limit || overran {
+            h.disabled.set(true);
+        }
+    }
+
     /// Where the function was defined, for messages: its name if Luau knows
     /// it, and `source:line`.
     pub fn label(&self) -> &str {

@@ -7,8 +7,10 @@
 #                      apps/gmnb/themes/aurora/light.wasm  (Aurora's light)
 #   modules/grain  ->  apps/gmnb/themes/aurora/grain.wasm  (Aurora's grain)
 #   modules/aurora ->  crates/gmnb-theme/tests/themes/aurora-wasm/theme.wasm
-#                      (the WebAssembly-only experiment: Aurora's background
-#                      as a theme's own module, with modules/sdk; tests only)
+#                      (the WebAssembly-only experiment: Aurora as a theme's
+#                      own module, with modules/sdk, its table in its
+#                      gmnb.theme section; the tests' and the built-in
+#                      aurora-wasm's)
 #
 # A module two themes ship is built once and is the same bytes in each (the
 # app compiles it once).

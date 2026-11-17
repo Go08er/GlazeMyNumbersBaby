@@ -1,7 +1,9 @@
-# Aurora's background in WebAssembly: the experiment's M1
-# (docs/experiment-wasm-only.md). Its `draw_background` takes the place of
-# theme.luau's; the light and the grain are modules/field's and
-# modules/grain's own code, compiled in (build.rs). Built by
+# Aurora in WebAssembly: the experiment (docs/experiment-wasm-only.md). M1:
+# its `draw_background` (beside theme.luau, it takes the place of theme.luau's);
+# the light and the grain are modules/field's and modules/grain's own code,
+# compiled in (build.rs). M2: its theme table (src/table.rs, written by
+# build.rs into its `gmnb.theme` section) and its options' hooks, so that it
+# is a theme alone (the built-in `aurora-wasm`). Built by
 # `modules/build.sh` into crates/gmnb-theme/tests/themes/aurora-wasm/theme.wasm,
 # which is committed; not part of the workspace (the root Cargo.toml excludes it).
 [workspace]

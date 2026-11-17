@@ -654,6 +654,11 @@ impl Engine {
     ) -> Result<ThemeValue, ThemeError> {
         self.alive()?;
         let h = &hook.0;
+        let crate::value::Body::Lua(key) = &h.body else {
+            return Err(ThemeError::Unsupported(
+                "an export of the theme's own module, which only the theme calls".into(),
+            ));
+        };
         if h.engine != self.id {
             return Err(ThemeError::Unsupported(
                 "a function from another theme engine".into(),
@@ -670,7 +675,7 @@ impl Engine {
         }
         let result = self
             .guarded(span, || {
-                let f: Function = self.lua.registry_value(&h.key)?;
+                let f: Function = self.lua.registry_value(key)?;
                 f.call::<Value>(args)
             })
             .and_then(|v| self.convert(v))
@@ -895,7 +900,7 @@ impl Engine {
         let key = self.lua.create_registry_value(f)?;
         Ok(FunctionHandle(Rc::new(Hook {
             engine: self.id,
-            key,
+            body: crate::value::Body::Lua(key),
             label,
             strikes: Cell::new(0),
             disabled: Cell::new(false),
