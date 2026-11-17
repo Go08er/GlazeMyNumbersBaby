@@ -451,9 +451,14 @@ display, `place` and tiles (`preview`, then `HAS_PREVIEW`), and the drawing they
   Luau's `table.concat` of the id, `tostring(dark)`, System's accent *as hex*, and Freestyle's two
   options' `tostring` (hashed twice, with its length). 32 are kept, then all forgotten. Two accents
   with one hex get the first one's palette, in Luau and so in the module. (M1 keyed by the accent's
-  bits and kept 16.) It can differ only where an option is a number and another the text of its
-  digits (Luau writes the digits, the module the bits); `complete_options` makes palettes and
-  colours text.
+  bits and kept 16.) It can still differ:
+  - where an option is a number and another the text of its digits (Luau writes the digits, the
+    module the bits); `complete_options` makes palettes and colours text;
+  - after a trap or a timeout, which starts the module afresh with nothing remembered, where
+    Luau's remembered palettes stay;
+  - in the app until the tiles are ported: Luau's tiles fill the same `remembered`
+    (`scheme_for(choice, frame.ctx)`), so the two Auroras forget at different times. The tiles'
+    slice must use this cache, keyed by the choice's id.
 - **The frost isn't remembered:** only `style` asks for it, once a `ctx`.
 - **`table.sort` is ported:** the frost keeps the two lightest and two darkest of 28–32 backgrounds,
   and Luau's sort isn't stable, so ties decide which colour is kept.
@@ -464,6 +469,9 @@ display, `place` and tiles (`preview`, then `HAS_PREVIEW`), and the drawing they
   buffers): memory, not file. A style too big for its buffer traps rather than giving nil.
 - **Code size:** written straight, the style's ~1,100 encoder steps inlined into 400 KB of code.
   Each step is a call of its own (`W`, `#[inline(never)]`), and so is `alpha`: the style is 29 KB.
+- **M1's first-frame figures no longer describe the module:** its first frame (or its first
+  style) now finishes the whole palette, the inks and the see-through checks too, as Luau's
+  `style` did. Not measured again.
 - The core's note that the style needs `ctx.base` imports was wrong: Aurora's style reads
   `ctx.dark`, `accent`, `opacity`, `options` and `font`. `ctx_text` is its only new input.
 
@@ -505,7 +513,8 @@ display, `place` and tiles (`preview`, then `HAS_PREVIEW`), and the drawing they
   afresh, and `last_key`, `repeats` and `turn` with it; Luau's keep theirs. Reported, not worked
   around (the next `=` is a chime again, a number key the other take).
 - **The instance is made in the first call's span.** In the app `style` comes first; a `sound`
-  first would make it inside its 2 ms. The oracles style both themes first, as the app does.
+  first would make it inside its 2 ms. The oracles style both themes first, as the app does. (The
+  render asks `sound` with no style first; in its release build that fit, with no failure.)
 
 **Size:** theme.wasm 131,471 bytes: code 100.7 KB (the sound 5.7 KB), data 18.5 KB, the section
 10.9 KB.
