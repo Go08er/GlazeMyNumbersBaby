@@ -1,0 +1,28 @@
+# gmnb-sdk: what a theme written in Rust for GMNB's WebAssembly-only themes
+# (the experiment, docs/experiment-wasm-only.md) is built with: the host's
+# imports, declared, and thin wrappers over them. `no_std`, no allocator.
+# Not part of the workspace (the root Cargo.toml excludes it).
+[workspace]
+resolver = "3"
+
+[package]
+name = "gmnb-sdk"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.92"
+license = "MIT"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[features]
+default = []
+# Maths in the module itself (the `libm` crate), not the host's: for
+# comparing the two (M1). The host's are Luau's own functions, bit for bit.
+libm = ["dep:libm"]
+# The SDK's panic handler (a trap). Off when the theme has its own.
+panic-handler = []
+
+[dependencies]
+libm = { version = "=0.2.16", optional = true }

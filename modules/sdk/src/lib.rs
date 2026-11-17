@@ -1,0 +1,666 @@
+//! The SDK for GMNB's WebAssembly-only themes (an experiment:
+//! docs/experiment-wasm-only.md). A theme is one `theme.wasm`: the host
+//! calls its exports (`draw_background() -> f64`, …) and it calls back
+//! the host's imports, declared in [`sys`] and wrapped here.
+//!
+//! The wrappers are thin and allocate nothing. Numbers go to the host as
+//! Luau's do (`f64`), and colours as the host made them (`f32`), so what
+//! a theme draws is what the same Luau draws, number for number.
+//!
+//! Maths: [`math`]'s functions are the host's (glibc's, Luau's own) unless
+//! the `libm` feature puts the `libm` crate's in the module instead.
+#![no_std]
+
+/// The host's imports, as the host declares them (module `"gmnb"`).
+/// Pointers and lengths are 32-bit offsets into this module's memory.
+pub mod sys {
+    #[link(wasm_import_module = "gmnb")]
+    unsafe extern "C" {
+        pub fn clock() -> f64;
+        pub fn print(text: *const u8, len: usize);
+
+        pub fn sin(x: f64) -> f64;
+        pub fn cos(x: f64) -> f64;
+        pub fn tan(x: f64) -> f64;
+        pub fn asin(x: f64) -> f64;
+        pub fn acos(x: f64) -> f64;
+        pub fn atan(x: f64) -> f64;
+        pub fn atan2(y: f64, x: f64) -> f64;
+        pub fn exp(x: f64) -> f64;
+        pub fn log(x: f64) -> f64;
+        pub fn pow(x: f64, y: f64) -> f64;
+
+        pub fn frame_number(field: i32) -> f64;
+        pub fn event_count() -> i32;
+        pub fn event_number(event: i32, field: i32) -> f64;
+        pub fn event_word(event: i32, field: i32) -> i32;
+        pub fn event_text(event: i32, field: i32, out: *mut u8, cap: usize) -> i32;
+        pub fn ctx_number(field: i32) -> f64;
+        pub fn ctx_option_kind(id: *const u8, len: usize) -> i32;
+        pub fn ctx_option_number(id: *const u8, len: usize) -> f64;
+        pub fn ctx_option_text(id: *const u8, len: usize, out: *mut u8, cap: usize) -> i32;
+
+        pub fn color_hex(text: *const u8, len: usize, out: *mut [f32; 4]) -> i32;
+        pub fn color_hsl(h: f64, s: f64, l: f64, a: f64, out: *mut [f32; 4]);
+        pub fn color_to_hsl(r: f64, g: f64, b: f64, a: f64, out: *mut [f64; 3]);
+        #[allow(clippy::too_many_arguments)]
+        pub fn color_mix(
+            ar: f64,
+            ag: f64,
+            ab: f64,
+            aa: f64,
+            br: f64,
+            bg: f64,
+            bb: f64,
+            ba: f64,
+            t: f64,
+            out: *mut [f32; 4],
+        );
+        pub fn color_alpha(r: f64, g: f64, b: f64, a: f64, x: f64, out: *mut [f32; 4]);
+        #[allow(clippy::too_many_arguments)]
+        pub fn color_over(
+            tr: f64,
+            tg: f64,
+            tb: f64,
+            ta: f64,
+            br: f64,
+            bg: f64,
+            bb: f64,
+            ba: f64,
+            out: *mut [f32; 4],
+        );
+        pub fn color_complement(r: f64, g: f64, b: f64, a: f64, out: *mut [f32; 4]);
+
+        pub fn paint_color(r: f64, g: f64, b: f64, a: f64) -> i32;
+        pub fn paint_gradient(
+            kind: i32,
+            colors: *const [f32; 4],
+            n: usize,
+            stops: *const f64,
+            n_stops: usize,
+            placement: *const f64,
+        ) -> i32;
+
+        pub fn rect(x: f64, y: f64, w: f64, h: f64, paint: i32);
+        pub fn push_mask(mode: i32);
+        pub fn push_opacity(opacity: f64);
+        pub fn pop();
+        pub fn image(picture: i32, x: f64, y: f64, w: f64, h: f64, filter: i32);
+        pub fn tile(picture: i32, x: f64, y: f64, w: f64, h: f64, filter: i32);
+
+        pub fn picture_new() -> i32;
+        pub fn picture_ready(picture: i32) -> i32;
+        pub fn picture_take(picture: i32, from: *const u8, width: u32, height: u32) -> i32;
+    }
+}
+
+#[cfg(feature = "panic-handler")]
+#[panic_handler]
+fn panic(_: &core::panic::PanicInfo) -> ! {
+    core::arch::wasm32::unreachable()
+}
+
+/// The clock Luau's `os.clock` reads: seconds, monotonic.
+#[inline]
+pub fn clock() -> f64 {
+    unsafe { sys::clock() }
+}
+
+/// A line of the theme's log.
+pub fn print(text: &str) {
+    unsafe { sys::print(text.as_ptr(), text.len()) }
+}
+
+/// Maths: the host's (Luau's own) unless the `libm` feature is on.
+pub mod math {
+    macro_rules! one {
+        ($($name:ident),*) => {$(
+            #[inline]
+            pub fn $name(x: f64) -> f64 {
+                #[cfg(not(feature = "libm"))]
+                { unsafe { crate::sys::$name(x) } }
+                #[cfg(feature = "libm")]
+                { libm::$name(x) }
+            }
+        )*};
+    }
+    one!(sin, cos, tan, asin, acos, atan, exp, log);
+
+    #[inline]
+    pub fn atan2(y: f64, x: f64) -> f64 {
+        #[cfg(not(feature = "libm"))]
+        {
+            unsafe { crate::sys::atan2(y, x) }
+        }
+        #[cfg(feature = "libm")]
+        {
+            libm::atan2(y, x)
+        }
+    }
+
+    /// Luau's `x ^ y` for an exponent that isn't the constant 2, 3 or 0.5
+    /// (those are `x * x`, `x * x * x` and `sqrt(x)` in Luau).
+    #[inline]
+    pub fn pow(x: f64, y: f64) -> f64 {
+        #[cfg(not(feature = "libm"))]
+        {
+            unsafe { crate::sys::pow(x, y) }
+        }
+        #[cfg(feature = "libm")]
+        {
+            libm::pow(x, y)
+        }
+    }
+
+    // Exact everywhere (IEEE). (The scalar instructions aren't in `core` on
+    // stable Rust; a SIMD lane's are the same operation. The SDK is built
+    // with simd128, as modules/build.sh builds every module.)
+    use core::arch::wasm32::{
+        f64x2_ceil, f64x2_extract_lane, f64x2_floor, f64x2_splat, f64x2_sqrt,
+    };
+
+    #[inline]
+    pub fn sqrt(x: f64) -> f64 {
+        f64x2_extract_lane::<0>(f64x2_sqrt(f64x2_splat(x)))
+    }
+    #[inline]
+    pub fn floor(x: f64) -> f64 {
+        f64x2_extract_lane::<0>(f64x2_floor(f64x2_splat(x)))
+    }
+    #[inline]
+    pub fn ceil(x: f64) -> f64 {
+        f64x2_extract_lane::<0>(f64x2_ceil(f64x2_splat(x)))
+    }
+    /// Luau's `math.min(a, b)` of two numbers.
+    #[inline]
+    pub fn min(a: f64, b: f64) -> f64 {
+        if b < a { b } else { a }
+    }
+    /// Luau's `math.max(a, b)` of two numbers.
+    #[inline]
+    pub fn max(a: f64, b: f64) -> f64 {
+        if b > a { b } else { a }
+    }
+    /// Luau's `math.clamp`.
+    #[inline]
+    pub fn clamp(v: f64, lo: f64, hi: f64) -> f64 {
+        let r = if v < lo { lo } else { v };
+        if r > hi { hi } else { r }
+    }
+    /// Luau's `a % b`.
+    #[inline]
+    pub fn modulo(a: f64, b: f64) -> f64 {
+        a - floor(a / b) * b
+    }
+}
+
+/// A colour as the host makes them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rgba {
+    pub r: f32,
+    pub g: f32,
+    pub b: f32,
+    pub a: f32,
+}
+
+impl Rgba {
+    pub const WHITE: Rgba = Rgba::new(1.0, 1.0, 1.0, 1.0);
+    pub const BLACK: Rgba = Rgba::new(0.0, 0.0, 0.0, 1.0);
+
+    pub const fn new(r: f32, g: f32, b: f32, a: f32) -> Rgba {
+        Rgba { r, g, b, a }
+    }
+
+    fn from(c: [f32; 4]) -> Rgba {
+        Rgba::new(c[0], c[1], c[2], c[3])
+    }
+
+    pub fn parts(self) -> [f32; 4] {
+        [self.r, self.g, self.b, self.a]
+    }
+}
+
+/// `gmnb.*`'s colours: the host's own code.
+pub mod color {
+    use super::{Rgba, sys};
+
+    /// `gmnb.hex`: `None` for text that isn't a colour.
+    pub fn hex(text: &str) -> Option<Rgba> {
+        let mut out = [0.0f32; 4];
+        let ok = unsafe { sys::color_hex(text.as_ptr(), text.len(), &mut out) };
+        (ok == 1).then(|| Rgba::from(out))
+    }
+
+    /// `gmnb.hsl(h, s, l)`.
+    pub fn hsl(h: f64, s: f64, l: f64) -> Rgba {
+        hsla(h, s, l, 1.0)
+    }
+
+    pub fn hsla(h: f64, s: f64, l: f64, a: f64) -> Rgba {
+        let mut out = [0.0f32; 4];
+        unsafe { sys::color_hsl(h, s, l, a, &mut out) };
+        Rgba::from(out)
+    }
+
+    /// `gmnb.to_hsl(c)`: hue (degrees), saturation, lightness.
+    pub fn to_hsl(c: Rgba) -> (f64, f64, f64) {
+        let mut out = [0.0f64; 3];
+        let [r, g, b, a] = c.parts().map(f64::from);
+        unsafe { sys::color_to_hsl(r, g, b, a, &mut out) };
+        (out[0], out[1], out[2])
+    }
+
+    /// `gmnb.mix(a, b, t)`.
+    pub fn mix(a: Rgba, b: Rgba, t: f64) -> Rgba {
+        let mut out = [0.0f32; 4];
+        let [ar, ag, ab, aa] = a.parts().map(f64::from);
+        let [br, bg, bb, ba] = b.parts().map(f64::from);
+        unsafe { sys::color_mix(ar, ag, ab, aa, br, bg, bb, ba, t, &mut out) };
+        Rgba::from(out)
+    }
+
+    /// `gmnb.alpha(c, a)`: `c` with its opacity times `a`.
+    pub fn alpha(c: Rgba, x: f64) -> Rgba {
+        let mut out = [0.0f32; 4];
+        let [r, g, b, a] = c.parts().map(f64::from);
+        unsafe { sys::color_alpha(r, g, b, a, x, &mut out) };
+        Rgba::from(out)
+    }
+
+    /// `gmnb.over(top, bottom)`.
+    pub fn over(top: Rgba, bottom: Rgba) -> Rgba {
+        let mut out = [0.0f32; 4];
+        let [tr, tg, tb, ta] = top.parts().map(f64::from);
+        let [br, bg, bb, ba] = bottom.parts().map(f64::from);
+        unsafe { sys::color_over(tr, tg, tb, ta, br, bg, bb, ba, &mut out) };
+        Rgba::from(out)
+    }
+
+    /// `gmnb.complement(c)`.
+    pub fn complement(c: Rgba) -> Rgba {
+        let mut out = [0.0f32; 4];
+        let [r, g, b, a] = c.parts().map(f64::from);
+        unsafe { sys::color_complement(r, g, b, a, &mut out) };
+        Rgba::from(out)
+    }
+}
+
+/// The frame being drawn (a draw hook's `frame`).
+pub mod frame {
+    use super::sys;
+
+    fn number(field: i32) -> f64 {
+        unsafe { sys::frame_number(field) }
+    }
+    pub fn width() -> f64 {
+        number(0)
+    }
+    pub fn height() -> f64 {
+        number(1)
+    }
+    pub fn time() -> f64 {
+        number(2)
+    }
+    pub fn dt() -> f64 {
+        number(3)
+    }
+    pub fn motion() -> bool {
+        number(4) != 0.0
+    }
+    pub fn settled() -> bool {
+        number(5) != 0.0
+    }
+    pub fn active() -> bool {
+        number(6) != 0.0
+    }
+    /// Where the pointer is, if it is over the window.
+    pub fn pointer() -> Option<(f64, f64)> {
+        (number(7) != 0.0).then(|| (number(8), number(9)))
+    }
+    pub fn density() -> f64 {
+        number(10)
+    }
+
+    /// The events still playing, in `frame.events`' order.
+    pub fn events() -> usize {
+        unsafe { sys::event_count() }.max(0) as usize
+    }
+
+    /// The `i`th event (from 0).
+    #[derive(Clone, Copy)]
+    pub struct Event(pub i32);
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Kind {
+        Press,
+        Result,
+        Error,
+        Show,
+        Option,
+        Mode,
+    }
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Page {
+        Calculator,
+        Converter,
+        Date,
+        Graphing,
+        Settings,
+    }
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Source {
+        Key,
+        Button,
+        Swap,
+        Date,
+    }
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Via {
+        Pointer,
+        Keyboard,
+        Assistive,
+    }
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum KeyKind {
+        Number,
+        Operator,
+        Func,
+        Equals,
+        Toggle,
+        Other,
+    }
+
+    impl Event {
+        fn number(self, field: i32) -> f64 {
+            unsafe { sys::event_number(self.0, field) }
+        }
+        fn word(self, field: i32) -> i32 {
+            unsafe { sys::event_word(self.0, field) }
+        }
+        pub fn age(self) -> f64 {
+            self.number(0)
+        }
+        pub fn x(self) -> f64 {
+            self.number(1)
+        }
+        pub fn y(self) -> f64 {
+            self.number(2)
+        }
+        /// x, y, w, h.
+        pub fn rect(self) -> [f64; 4] {
+            [
+                self.number(3),
+                self.number(4),
+                self.number(5),
+                self.number(6),
+            ]
+        }
+        pub fn kind(self) -> Option<Kind> {
+            const ALL: [Kind; 6] = [
+                Kind::Press,
+                Kind::Result,
+                Kind::Error,
+                Kind::Show,
+                Kind::Option,
+                Kind::Mode,
+            ];
+            ALL.get(self.word(0) as usize).copied()
+        }
+        pub fn page(self) -> Option<Page> {
+            const ALL: [Page; 5] = [
+                Page::Calculator,
+                Page::Converter,
+                Page::Date,
+                Page::Graphing,
+                Page::Settings,
+            ];
+            ALL.get(self.word(1) as usize).copied()
+        }
+        pub fn source(self) -> Option<Source> {
+            const ALL: [Source; 4] = [Source::Key, Source::Button, Source::Swap, Source::Date];
+            ALL.get(self.word(2) as usize).copied()
+        }
+        pub fn via(self) -> Option<Via> {
+            const ALL: [Via; 3] = [Via::Pointer, Via::Keyboard, Via::Assistive];
+            ALL.get(self.word(3) as usize).copied()
+        }
+        /// The key's kind, if the event has a key.
+        pub fn key_kind(self) -> Option<KeyKind> {
+            const ALL: [KeyKind; 6] = [
+                KeyKind::Number,
+                KeyKind::Operator,
+                KeyKind::Func,
+                KeyKind::Equals,
+                KeyKind::Toggle,
+                KeyKind::Other,
+            ];
+            ALL.get(self.word(6) as usize).copied()
+        }
+        /// The key's id, if it has one.
+        pub fn key_id(self) -> Option<f64> {
+            let id = self.number(7);
+            (!id.is_nan()).then_some(id)
+        }
+        /// An option event's option id, into `buf`.
+        pub fn option_id(self, buf: &mut [u8]) -> Option<&str> {
+            let n = unsafe { sys::event_text(self.0, 0, buf.as_mut_ptr(), buf.len()) };
+            let n = usize::try_from(n).ok().filter(|n| *n <= buf.len())?;
+            core::str::from_utf8(&buf[..n]).ok()
+        }
+    }
+}
+
+/// The context (`ctx`).
+pub mod ctx {
+    use super::{Rgba, sys};
+
+    fn number(field: i32) -> f64 {
+        unsafe { sys::ctx_number(field) }
+    }
+    pub fn dark() -> bool {
+        number(0) != 0.0
+    }
+    /// `ctx.opacity`.
+    pub fn opacity() -> f64 {
+        number(1)
+    }
+    pub fn motion() -> bool {
+        number(2) != 0.0
+    }
+    /// The desktop's accent, as `ctx.accent` (opaque).
+    pub fn accent() -> Option<Rgba> {
+        (number(3) != 0.0)
+            .then(|| Rgba::new(number(4) as f32, number(5) as f32, number(6) as f32, 1.0))
+    }
+    pub fn font_size() -> f64 {
+        number(7)
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Kind {
+        None,
+        Bool,
+        Number,
+        Text,
+    }
+
+    /// What `ctx.options[id]` is.
+    pub fn option_kind(id: &str) -> Kind {
+        match unsafe { sys::ctx_option_kind(id.as_ptr(), id.len()) } {
+            1 => Kind::Bool,
+            2 => Kind::Number,
+            3 => Kind::Text,
+            _ => Kind::None,
+        }
+    }
+    /// `ctx.options[id] == true`.
+    pub fn option_true(id: &str) -> bool {
+        option_kind(id) == Kind::Bool
+            && unsafe { sys::ctx_option_number(id.as_ptr(), id.len()) } != 0.0
+    }
+    /// A number option (NaN if it isn't one).
+    pub fn option_number(id: &str) -> f64 {
+        unsafe { sys::ctx_option_number(id.as_ptr(), id.len()) }
+    }
+    /// A text option, into `buf` (`None`: not text, or longer than `buf`).
+    pub fn option_text<'a>(id: &str, buf: &'a mut [u8]) -> Option<&'a str> {
+        let n = unsafe { sys::ctx_option_text(id.as_ptr(), id.len(), buf.as_mut_ptr(), buf.len()) };
+        let n = usize::try_from(n).ok().filter(|n| *n <= buf.len())?;
+        core::str::from_utf8(&buf[..n]).ok()
+    }
+}
+
+/// A paint, for the length of the hook call that made it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Paint(pub i32);
+
+/// Where a gradient is: as `gmnb.linear` / `radial` / `conic`'s keys; NaN
+/// is a key not given.
+#[derive(Clone, Copy, Debug)]
+pub struct Placement {
+    pub angle: f64,
+    pub at: [f64; 2],
+    pub from: [f64; 2],
+    pub to: [f64; 2],
+    pub center: [f64; 2],
+    pub radius: f64,
+    pub radius_y: f64,
+    /// A CSS extent keyword for `radius`, by its index in closest-side,
+    /// farthest-side, closest-corner, farthest-corner; NaN: none.
+    pub extent: f64,
+}
+
+impl Default for Placement {
+    fn default() -> Placement {
+        Placement {
+            angle: f64::NAN,
+            at: [f64::NAN; 2],
+            from: [f64::NAN; 2],
+            to: [f64::NAN; 2],
+            center: [f64::NAN; 2],
+            radius: f64::NAN,
+            radius_y: f64::NAN,
+            extent: f64::NAN,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GradientKind {
+    Linear = 0,
+    Radial = 1,
+    Conic = 2,
+}
+
+impl Paint {
+    pub fn color(c: Rgba) -> Paint {
+        let [r, g, b, a] = c.parts().map(f64::from);
+        Paint(unsafe { sys::paint_color(r, g, b, a) })
+    }
+
+    /// `gmnb.linear` / `radial` / `conic` of `colors` (2 to 16), at
+    /// `stops` (one a colour, or none: evenly).
+    pub fn gradient(
+        kind: GradientKind,
+        colors: &[Rgba],
+        stops: Option<&[f64]>,
+        place: &Placement,
+    ) -> Paint {
+        // (More than 16 colours: the host is told how many, and refuses.)
+        let mut parts = [[0.0f32; 4]; 16];
+        for (p, c) in parts.iter_mut().zip(colors) {
+            *p = c.parts();
+        }
+        let p = [
+            place.angle,
+            place.at[0],
+            place.at[1],
+            place.from[0],
+            place.from[1],
+            place.to[0],
+            place.to[1],
+            place.center[0],
+            place.center[1],
+            place.radius,
+            place.radius_y,
+            place.extent,
+        ];
+        let (stops_ptr, n_stops) = stops.map_or((core::ptr::null(), 0), |s| (s.as_ptr(), s.len()));
+        Paint(unsafe {
+            sys::paint_gradient(
+                kind as i32,
+                parts.as_ptr(),
+                colors.len(),
+                stops_ptr,
+                n_stops,
+                p.as_ptr(),
+            )
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MaskMode {
+    Alpha = 0,
+    InvertedAlpha = 1,
+    Luminance = 2,
+    InvertedLuminance = 3,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Filter {
+    /// What the host picks: trilinear for a picture, linear for one a
+    /// theme fills.
+    Default = -1,
+    Trilinear = 0,
+    Linear = 1,
+    Nearest = 2,
+}
+
+/// A picture the theme fills from its own memory (a module picture).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Picture(pub i32);
+
+impl Picture {
+    /// A new one (`None`: over the theme's four).
+    pub fn new() -> Option<Picture> {
+        let id = unsafe { sys::picture_new() };
+        (id > 0).then_some(Picture(id))
+    }
+    /// Whether a take now would be taken (`picture:ready()`).
+    pub fn ready(self) -> bool {
+        unsafe { sys::picture_ready(self.0) == 1 }
+    }
+    /// `picture:take`: `width × height` premultiplied RGBA pixels at `from`.
+    ///
+    /// # Safety
+    /// `from` points at `width * height * 4` bytes of this module's memory.
+    pub unsafe fn take(self, from: *const u8, width: u32, height: u32) -> bool {
+        unsafe { sys::picture_take(self.0, from, width, height) == 1 }
+    }
+}
+
+/// `draw:*`.
+pub mod draw {
+    use super::{Filter, MaskMode, Paint, Picture, sys};
+
+    #[inline]
+    pub fn rect(x: f64, y: f64, w: f64, h: f64, paint: Paint) {
+        unsafe { sys::rect(x, y, w, h, paint.0) }
+    }
+    pub fn push_mask(mode: MaskMode) {
+        unsafe { sys::push_mask(mode as i32) }
+    }
+    pub fn push_opacity(opacity: f64) {
+        unsafe { sys::push_opacity(opacity) }
+    }
+    pub fn pop() {
+        unsafe { sys::pop() }
+    }
+    pub fn image(picture: Picture, x: f64, y: f64, w: f64, h: f64, filter: Filter) {
+        unsafe { sys::image(picture.0, x, y, w, h, filter as i32) }
+    }
+    pub fn tile(picture: Picture, x: f64, y: f64, w: f64, h: f64, filter: Filter) {
+        unsafe { sys::tile(picture.0, x, y, w, h, filter as i32) }
+    }
+}

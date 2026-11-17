@@ -1,0 +1,42 @@
+# Aurora's background in WebAssembly: the experiment's M1
+# (docs/experiment-wasm-only.md). Its `draw_background` takes the place of
+# theme.luau's; the light and the grain are modules/field's and
+# modules/grain's own code, compiled in (build.rs). Built by
+# `modules/build.sh` into crates/gmnb-theme/tests/themes/aurora-wasm/theme.wasm,
+# which is committed; not part of the workspace (the root Cargo.toml excludes it).
+[workspace]
+resolver = "3"
+
+[package]
+name = "aurora"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.92"
+license = "MIT"
+publish = false
+build = "build.rs"
+
+[lib]
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[features]
+default = []
+# The maths in the module (the `libm` crate) and not the host's: M1's
+# comparison.
+libm = ["gmnb-sdk/libm"]
+# Measurement builds: prints where the guard saw a frame (SEEN), tripped
+# (TRIP), cut the pulses (CUT) and kept a new size (KEEP), and takes the
+# guard's threshold from the option `m1_slow_frame` (ms) when it is given.
+trace = []
+
+[dependencies]
+gmnb-sdk = { path = "../sdk", features = ["panic-handler"] }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+debug = false

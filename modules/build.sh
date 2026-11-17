@@ -6,6 +6,9 @@
 #   modules/field  ->  apps/gmnb/themes/swirls/paint.wasm  (Swirls' paint)
 #                      apps/gmnb/themes/aurora/light.wasm  (Aurora's light)
 #   modules/grain  ->  apps/gmnb/themes/aurora/grain.wasm  (Aurora's grain)
+#   modules/aurora ->  crates/gmnb-theme/tests/themes/aurora-wasm/theme.wasm
+#                      (the WebAssembly-only experiment: Aurora's background
+#                      as a theme's own module, with modules/sdk; tests only)
 #
 # A module two themes ship is built once and is the same bytes in each (the
 # app compiles it once).
@@ -56,7 +59,8 @@ status=0
 for pair in \
   "field:apps/gmnb/themes/swirls/paint.wasm" \
   "field:apps/gmnb/themes/aurora/light.wasm" \
-  "grain:apps/gmnb/themes/aurora/grain.wasm"; do
+  "grain:apps/gmnb/themes/aurora/grain.wasm" \
+  "aurora:crates/gmnb-theme/tests/themes/aurora-wasm/theme.wasm"; do
   crate=${pair%%:*}; dest=$root/${pair#*:}
   build "$crate"
   if [ $check = 1 ]; then
