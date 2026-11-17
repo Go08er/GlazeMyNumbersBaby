@@ -376,6 +376,21 @@ impl Theme {
         pan: f32,
         ctx: &crate::Ctx,
     ) -> Option<Result<Choice, crate::ThemeError>> {
+        let asked = self.sound_value(event, pan, ctx)?;
+        Some(asked.map(|value| self.choice_of(&value)))
+    }
+
+    /// What the theme's `sound(event, ctx)` returns for one event, as it
+    /// returned it, unchecked: what [`Theme::sound_choice`] checks (the
+    /// same call: it counts as one, and a theme that keeps track of what
+    /// it was told sees one). For tests and tools that compare what two
+    /// themes give back.
+    pub fn sound_value(
+        &self,
+        event: &Event,
+        pan: f32,
+        ctx: &crate::Ctx,
+    ) -> Option<Result<ThemeValue, crate::ThemeError>> {
         let hook = self.def.sound.as_ref().filter(|f| !f.is_disabled())?;
         let engine = self.engine();
         if hook.own_export().is_some() {
@@ -386,7 +401,7 @@ impl Theme {
                 pan: pan.clamp(-1.0, 1.0),
             };
             let asked = self.call_own(hook, span, &[], &told, ctx);
-            return Some(asked.map(|r| self.choice_of(&r.value())));
+            return Some(asked.map(|r| r.value()));
         }
         let asked = (|| {
             let ctx = self.ctx_for(ctx)?.clone();
@@ -401,7 +416,7 @@ impl Theme {
                 (told.table().clone(), ctx),
             )
         })();
-        Some(asked.map(|value| self.choice_of(&value)))
+        Some(asked)
     }
 
     /// What a `sound` call's `value` chose; what was wrong with it goes to

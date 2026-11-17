@@ -74,6 +74,7 @@ pub(crate) const IMPORTS: &[&str] = &[
     "color_gradient_for_text",
     "color_readable_gradient",
     "ctx_text",
+    "note",
     "paint_color",
     "paint_gradient",
     "rect",
@@ -1689,6 +1690,14 @@ pub(crate) fn linker(engine: &Engine) -> wasmtime::Result<Linker<Data>> {
                 _ => return Ok(-1),
             };
             write_text(&mut c, out, cap, &text)
+        },
+    )?;
+    l.func_wrap(
+        G,
+        "note",
+        |mut c: Caller<'_, Data>, at: i32, len: i32| -> Result<f64> {
+            let name = text(&mut c, at, len)?;
+            Ok(gmnb_sound::note_name(&name).unwrap_or(f64::NAN))
         },
     )?;
 

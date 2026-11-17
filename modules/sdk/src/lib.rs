@@ -122,6 +122,7 @@ pub mod sys {
             out: *mut [[f32; 4]; 3],
         );
         pub fn ctx_text(field: i32, out: *mut u8, cap: usize) -> i32;
+        pub fn note(name: *const u8, len: usize) -> f64;
 
         pub fn paint_color(r: f64, g: f64, b: f64, a: f64) -> i32;
         pub fn paint_gradient(
@@ -832,6 +833,13 @@ pub mod ctx {
         let n = usize::try_from(n).ok().filter(|n| *n <= buf.len())?;
         core::str::from_utf8(&buf[..n]).ok()
     }
+}
+
+#[cfg(target_arch = "wasm32")]
+/// `gmnb.note(name)`: a note's frequency in hertz (`"A4"` is 440), NaN for
+/// a name that isn't one (where Luau's raises an error).
+pub fn note(name: &str) -> f64 {
+    unsafe { sys::note(name.as_ptr(), name.len()) }
 }
 
 /// A paint, for the length of the hook call that made it.

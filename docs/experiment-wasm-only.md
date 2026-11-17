@@ -481,3 +481,50 @@ display, `place` and tiles (`preview`, then `HAS_PREVIEW`), and the drawing they
 - Remembering: two accents of one hex (the second gets the first's palette), 32 others, then the
   second afresh.
 - The sort against Luau's own on 3,060 lists: ties, and the shapes that drive a quicksort deep.
+
+## M2, the sound (11/17)
+
+**Built**
+- `modules/aurora/src/sound.rs`: the export `sound`, section 8's `sound(event, ctx)`. It reads
+  event 0 (its kind, page, action, key's kind and id, `pan`, an option's id and text value) and
+  `ctx.options.palette`, and keeps `last_key`, `repeats` and `turn` as Luau does (`f64`;
+  `last_key` as what it is compared with: `=`, a number key, an operator, anything else).
+- **Import added:** `note(name, len) -> f64`, the host's `note_name` (NaN for no note, where
+  Luau's `gmnb.note` raises). The voices' speeds are `note(n) / note(home)`, as theme.luau's
+  `speeds` makes them.
+- `Theme::sound_value`: what `sound` returns, unchecked; `sound_choice` checks it.
+  `ThemeSounds.hook` is now true for `aurora-wasm` (it follows the export).
+
+**Choices, and why**
+- **The speeds are worked out at each call,** not kept: two to ten imports a call, and nothing to
+  keep in step after a restart.
+- **The sound's value has a buffer of its own** (2 KiB: a palette's chord of four plays is about
+  500 bytes, past `visible`'s 256). A value too big for it traps.
+- **No scheme, no start:** the hook has 2 ms, and reads only what it needs.
+- **What it keeps lives in the instance:** a trap or a timeout in any hook starts the module
+  afresh, and `last_key`, `repeats` and `turn` with it; Luau's keep theirs. Reported, not worked
+  around (the next `=` is a chime again, a number key the other take).
+- **The instance is made in the first call's span.** In the app `style` comes first; a `sound`
+  first would make it inside its 2 ms. The oracles style both themes first, as the app does.
+
+**Size:** theme.wasm 131,471 bytes: code 100.7 KB (the sound 5.7 KB), data 18.5 KB, the section
+10.9 KB.
+
+**Tests** (`tests/aurora_wasm_sound.rs`; gmnb-theme 379 + 14 ignored)
+- 6,000 events from one seed: number keys numbered or not, every kind of key, actions,
+  buttons, `=` and operators with their results of every cause, errors, modes, shows, option
+  changes (every palette, a gone one, the wrong types, other options), on every page and way, a
+  `pan` past the edges now and then; palettes and the dark changing as they go. Each theme's value
+  is the other's value for value (each number bit for bit), `parse_choice` the same with the same
+  notes, and decided as the app decides (`sound::decide`, a resolver each made alike) the same
+  plays by the same one. Every kind of answer, many times; no strike, no note.
+- `=` again and again on each palette and a gone one, light and dark: the chime, then the chord
+  round and round.
+
+**The render** (`cargo run --release -p gmnb-sound --example render`, the module's folder made from
+`BUILT_IN`'s files): `sound_check.py` passes (0 failures, 0 flags), and its 33 WAV files and
+`index.tsv` are Luau Aurora's byte for byte. `index.txt` differs in the folder's path and in the
+time the bank took to make.
+
+**Left for the next slices:** the keypad, the display, `place` and the tiles (`preview`, then
+`HAS_PREVIEW`), and the drawing they use.

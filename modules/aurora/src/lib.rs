@@ -21,9 +21,9 @@
 //! M2: the theme table (sections 7 to 9 but for their hooks: `table.rs`,
 //! which build.rs writes into the `gmnb.theme` section), the options'
 //! hooks (`visible`, `action`), sections 1 and 2 whole (`scheme.rs`: every
-//! palette finished, remembered as theme.luau remembers it, and the frost)
-//! and the style (`style.rs`). Its sound, keypad, display and tiles are
-//! still to port; until then it has none.
+//! palette finished, remembered as theme.luau remembers it, and the frost),
+//! the style (`style.rs`) and the sound for an event (`sound.rs`). Its
+//! keypad, display and tiles are still to port; until then it has none.
 #![no_std]
 #![allow(clippy::too_many_arguments)]
 
@@ -39,6 +39,8 @@ mod grain {
 mod scheme;
 /// Luau's `table.sort`, step for step.
 mod sort;
+/// Section 8: the sound for an event.
+mod sound;
 /// Section 3: the style.
 mod style;
 /// The theme table, described (build.rs writes it; the hooks use its ids).
