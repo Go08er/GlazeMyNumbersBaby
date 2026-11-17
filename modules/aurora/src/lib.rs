@@ -22,9 +22,9 @@
 //! which build.rs writes into the `gmnb.theme` section), the options'
 //! hooks (`visible`, `action`), sections 1 and 2 whole (`scheme.rs`: every
 //! palette finished, remembered as theme.luau remembers it, and the frost),
-//! the style (`style.rs`), the sound for an event (`sound.rs`), and the
-//! keypad and its `place` (`keypad.rs`). Its display and tiles are still
-//! to port; until then it has none.
+//! the style (`style.rs`), the sound for an event (`sound.rs`), the keypad
+//! and its `place` (`keypad.rs`) and the display (`display.rs`). Its tiles
+//! are still to port; until then it has none.
 #![no_std]
 #![allow(clippy::too_many_arguments)]
 
@@ -36,6 +36,8 @@ mod field {
 mod grain {
     include!(concat!(env!("OUT_DIR"), "/grain.rs"));
 }
+/// Section 6: the display.
+mod display;
 /// `gmnb.ease`, as Luau computes it.
 mod ease;
 /// Section 5: the keypad, and its `place`.
