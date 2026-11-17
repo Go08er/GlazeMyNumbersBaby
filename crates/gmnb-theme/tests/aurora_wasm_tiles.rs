@@ -7,7 +7,8 @@
 //! the style's, is the palette both get; thirty-two others forget it); and
 //! the background's light, its stamps and its slots, drawn between the
 //! background's frames on one clock, on a quiet machine and a busy one
-//! (whose coarser grid the tiles made then take).
+//! (whose background is made coarser: its state changes under the tiles).
+//! (`thin` can't change a tile's grid: at 96 × 56 its step is the finest.)
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -379,8 +380,7 @@ fn tiles_between_the_backgrounds_frames_are_luau_auroras() {
                 }
             }
             // (On the busy machine the first tile is drawn once the new
-            // size has been timed and its grid made coarser: the tiles'
-            // field, made once, is made coarser too.)
+            // size has been timed and the background made coarser.)
             if i % 3 == 0 && (tag == "quiet" || i > 30) {
                 let choice = &choices[(i / 3) as usize % choices.len()];
                 let list = tile(&luau, &wasm, at, choice, &c, &format!("{tag} {i} {choice}"));

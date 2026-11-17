@@ -588,9 +588,10 @@ time the bank took to make.
   buffers, about 0.8 MiB of zeros in memory). The background's `make` never picks it, so a new
   size timed while a tile is kept can't overwrite it.
 - **The tiles share the background's state**, as Luau's do: the stamps, both slots of the light,
-  `forget`, the light's picture (its tile version, the host's) and `thin`. So a tile's field
-  made on a slow machine is as coarse as the background's. It is cached by its size alone, as
-  Luau's `tile_kept` is.
+  `forget`, the light's picture (its tile version, the host's) and `thin`. `thin` is read as
+  Luau reads it, but at a tile's size (96 × 56, the only one) the grid's step is the finest,
+  3 px, whatever `thin` is: no test can tell it apart. The field is cached by its size alone,
+  as Luau's `tile_kept` is.
 - **`preview` starts the module if nothing has**, since a tile needs the noise and the pictures.
 - **A choice not among the table's (-1)** can't be keyed as Luau keys the text it is given. It
   is drawn as Aurora's palette (what Luau builds for an unknown id), remembered under a key no
@@ -621,18 +622,18 @@ section 10.9 KB.
   - Shows and presses at many ages and at the edges: one key pressed twice, a button, a key on
     another page, events no keypad is told.
   - The pointer on a key, its corner and edge, between keys, far off, or gone; motion on and off.
-  - Nine palettes, light and dark, at several opacities.
+  - All seven palettes in nine contexts, each light or dark, at several opacities.
   - A key with a negative width fails both themes, and both draw the next frame.
-- **`tests/aurora_wasm_display.rs`:** 23,177 frames, 2.05 million ops, the same.
+- **`tests/aurora_wasm_display.rs`:** 26,488 frames, 2.24 million ops, the same.
   - Eleven values: every role, both ends, 0 to 24 glyphs, 12 to 300 px, errors.
   - Each kind of change (typing from the first, the last and past the last glyph, a result, a
     replace, an error) at 25 ages up to past its end, with and without the old value.
-  - Seven palettes, light and dark.
+  - All seven palettes in eight contexts, each light or dark.
   - A glow past the blur cap fails both themes.
 - **`tests/aurora_wasm_tiles.rs`:**
   - Every choice's tile under seven contexts, twice: 98 tiles, the light's 423,360 pixels byte
     for byte. The style before and after them is the same value.
   - Two accents of one hex, a tile first and then the style, then 33 other palettes (tiles and
     styles in turn). The first is the palette both get; built afresh it isn't.
-  - Tiles between 60 background frames, on a quiet clock and on a busy one. The busy one's
-    first tile comes after a resize made the grid coarser.
+  - Tiles between 60 background frames, on a quiet clock and on a busy one (whose background
+    is made coarser): the background's state changing under the tiles, the same in both.

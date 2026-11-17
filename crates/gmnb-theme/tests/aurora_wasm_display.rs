@@ -59,11 +59,12 @@ fn ctxs(t: &Theme) -> Vec<(String, Ctx)> {
             .collect();
         theme::complete_options(&t.def.options, &saved)
     };
-    let cases: [Case; 7] = [
+    let cases: [Case; 8] = [
         ("aurora", true, None, vec![]),
         ("aurora", false, None, vec![]),
         ("ember", false, None, vec![]),
         ("abyss", true, None, vec![]),
+        ("orchard", false, None, vec![]),
         ("graphite", true, None, vec![]),
         (
             "system",
