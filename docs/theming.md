@@ -9,8 +9,10 @@ on it is also the specification the app is built to.
 
 - The matching type definitions are [`types/gmnb.d.luau`](../types/gmnb.d.luau).
 - Three themes ship with the app and serve as examples:
-  [`aurora`](../apps/gmnb/themes/aurora/theme.luau) (everything a theme
-  can compute),
+  `aurora` (everything a theme can compute; since 0.4 it ships as a
+  WebAssembly module alone, built from `modules/aurora`, and its Luau
+  source, the reference that module is held to, is
+  [`aurora-luau`](../crates/gmnb-theme/tests/themes/aurora-luau/theme.luau)),
   [`sprinkles`](../apps/gmnb/themes/sprinkles/theme.luau) (pictures, keys that
   move, an overlay, a scale of sounds) and
   [`swirls`](../apps/gmnb/themes/swirls/theme.luau) (a picture the theme

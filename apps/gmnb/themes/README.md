@@ -10,7 +10,7 @@ The contract they are written against is
 
 | Folder | What it is |
 |---|---|
-| `aurora/` | The look GMNB had up to 0.2, grown since: an aurora behind glass keys, in seven palettes. Its aurora is curtains of light over a night sky: a field of brightness (`draw:field`) drawn as a mask, with the palette's colours showing through it by height. On a see-through window the sky clears and the lights stay, hanging over the desktop. It uses nearly every part of the API (style, three draw layers, options with drawn previews, its own font, sounds), and works its colours out from each palette, the aurora's own among them, so that all of them stay readable over it. Its sounds are glass and breath, synthesised from two recipes, with a chord for each palette. |
+| `aurora/` | The look GMNB had up to 0.2, grown since: an aurora behind glass keys, in seven palettes. Its aurora is curtains of light over a night sky: a field of brightness (`draw:field`) drawn as a mask, with the palette's colours showing through it by height. On a see-through window the sky clears and the lights stay, hanging over the desktop. It uses nearly every part of the API (style, three draw layers, options with drawn previews, its own font, sounds), and works its colours out from each palette, the aurora's own among them, so that all of them stay readable over it. Its sounds are glass and breath, synthesised from two recipes, with a chord for each palette. Since 0.4 the folder holds no `theme.luau`: Aurora is its WebAssembly module alone (`theme.wasm`, built from `modules/aurora` by `modules/build.sh`, its table in the module), and its Luau source, the reference the module is held to, is in `crates/gmnb-theme/tests/themes/aurora-luau/`. |
 | `sprinkles/` | An 8-bit doughnut shop that takes the app's name at its word: press = and the number comes out glazed, with sprinkles. Where Aurora is computed light, this one is pictures and matter: stills drawn by a script (`make_assets.py`: a tiled wall, the hem of an awning cut out of masks and filled with the flavour's colours), a GIF loop that repeats in space as well as in time (sprinkles falling), two pictures the theme works out pixel by pixel (`gmnb.pixels`: the icing shown through the digits' own shapes, and the doughnut that lives on the readout's shelf), keys moved by `place` (they sink, hop and stack themselves), an overlay (a fountain of sprinkles from the = key), a pixel typeface (Jersey 10) and chip-tune sounds in which every flavour has its own scale. Nothing eases: things step and land, thirty times a second at most. Five flavours, and two of your own: System, iced in the desktop's accent colour, and Freestyle, in an icing and a second colour you pick; any colour works, and the shop's inks are worked out to read on it. On a see-through window it is the shop's window: the wall thins, the glass of the shop front comes in (a frame, a shine), and the awning stays solid over the counter. |
 | `swirls/` | Flowing paint inspired by ly's ColorMix, with a calculator of dark glass standing in it. The worked example of `draw:field`: see below. |
 
@@ -95,6 +95,9 @@ engine's tests.
    letters, digits, `-` and `_`). While Settings is open, a folder dragged
    in shows in its list.
 2. Edit `theme.luau`. Settings → Theme → Reload picks up what you saved.
+   (Aurora's folder has none: it is a compiled module, `theme.wasm`. Start
+   from Sprinkles or Swirls, or from Aurora's Luau source in
+   `crates/gmnb-theme/tests/themes/aurora-luau/`.)
    (You can edit the built-in themes' folders in place too: a newer GMNB
    doesn't write over a folder you changed.)
 3. For autocomplete, point luau-lsp at `types/gmnb.d.luau` (the file's
