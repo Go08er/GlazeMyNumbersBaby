@@ -92,3 +92,79 @@ pub fn differ(
         _ => Some(format!("{path}: {a:?} against {b:?}")),
     }
 }
+
+/// Where two lists of ops first differ, op for op: a module's picture by
+/// what it shows (where, its filter, its size and pixels, byte for byte),
+/// any other op whole; `None` if nowhere. (Its picture's id and version
+/// are each theme's own.)
+#[allow(dead_code)]
+pub fn ops_differ(a: &[gmnb_theme::Op], b: &[gmnb_theme::Op]) -> Option<String> {
+    use gmnb_theme::Op;
+    if a.len() != b.len() {
+        return Some(format!("{} ops against {}", a.len(), b.len()));
+    }
+    for (i, (p, q)) in a.iter().zip(b).enumerate() {
+        match (p, q) {
+            (
+                Op::Image {
+                    rect: r,
+                    filter: f,
+                    canvas: Some(c),
+                    ..
+                },
+                Op::Image {
+                    rect: s,
+                    filter: g,
+                    canvas: Some(d),
+                    ..
+                },
+            ) => {
+                let shown = |rect, filter, c: &gmnb_theme::picture::Canvas| {
+                    (rect, filter, c.width, c.height, c.premultiplied)
+                };
+                if shown(r, f, c) != shown(s, g, d) {
+                    return Some(format!(
+                        "op {i}: a picture {:?} against {:?}",
+                        shown(r, f, c),
+                        shown(s, g, d)
+                    ));
+                }
+                if c.pixels != d.pixels {
+                    let n = c
+                        .pixels
+                        .chunks(4)
+                        .zip(d.pixels.chunks(4))
+                        .filter(|(u, v)| u != v)
+                        .count();
+                    return Some(format!("op {i}: {n} pixels differ"));
+                }
+            }
+            _ if p != q => return Some(format!("op {i}: {p:?} against {q:?}")),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Where two frames of a layer first differ: an op (as [`ops_differ`]),
+/// `again`, `retry`, `due` or a cell's placing; `None` if nowhere.
+#[allow(dead_code)]
+pub fn drawn_differ(a: &gmnb_theme::layer::Drawn, b: &gmnb_theme::layer::Drawn) -> Option<String> {
+    if let Some(d) = ops_differ(&a.list.ops, &b.list.ops) {
+        return Some(d);
+    }
+    if (a.again, a.retry, a.due) != (b.again, b.retry, b.due) {
+        return Some(format!(
+            "again, retry, due {:?} against {:?}",
+            (a.again, a.retry, a.due),
+            (b.again, b.retry, b.due)
+        ));
+    }
+    if a.places != b.places {
+        return Some(format!("places {:?} against {:?}", a.places, b.places));
+    }
+    if a.offscreen != b.offscreen {
+        return Some(format!("offscreen {} against {}", a.offscreen, b.offscreen));
+    }
+    None
+}
