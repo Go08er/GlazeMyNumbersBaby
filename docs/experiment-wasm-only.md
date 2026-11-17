@@ -218,17 +218,19 @@ moved 0.3 between passes. Phase 3's own Sim B had Luau Aurora at 6.0–6.5x and 
 - **Noise.** The simulation scales the wall clock's hiccups by k. Two simulations run side by side
   (plus the owner's desktop) made the module trip at 6–7x and 0.3 at 4–7.5x; alone, as above.
   A trip seen on the grid doesn't always repeat in the bisection's re-runs at the same k.
-- **Sim A** (k× slower from the start; side by side with Sim B, so noisier):
-  - `keep` coarsens a new size from 10–11.5x at 1600×1000, and never at 760×640. 0.3's coarsens
-    from 1.5–2x.
-  - The module trips at 7–10x; 0.3 never does by 16x. The module's frames the guard sees stay
-    under 6.5 ms; 0.3's pass 8 ms at 15–16x.
-  - First frames pass 8 ms from 6.5–7x (0.3: 2.5–4x). Keeps after a calm spell never (0.3: from
-    3.5–4x, 15–17 ms). Resize frames from 9–12.5x or never (0.3: 8–15x).
+- **Sim A** (k× slower from the start; run alone, 3 reps):
+  - `keep` coarsens a new size from 7–11.5x (once never); 0.3's from 1.5–2x.
+  - The module's guard trips irregularly from about 7x. The grid saw trips at 7.0–8.5x, but the
+    bisection's re-runs repeated one in only 1 of 6. 0.3's never trips by 16x on the grid.
+  - The frames the module's guard sees stay at 5.6–6.8 ms, but for one rep at 8.33 ms (one frame
+    past 8 ms, at 8.5x). 0.3's reach 7.0–8.4 ms, some past 8 ms at 11.5–16x.
+  - First frames pass 8 ms from 5–6.5x (0.3: 3–4x). Keeps after a calm spell never (0.3: from
+    3.5–4x, 15–17 ms). Resize frames from 8–13x or never (0.3: 6–16x).
 - **The headline:**
   - `keep` times a new size by its snapshot, Luau's dear part. In WebAssembly the snapshot is cheap
     and the light's render, which `keep` doesn't time, is most of a frame.
-  - So `keep` no longer finds slow machines; the guard does, at 8–10x.
+  - So `keep` no longer finds slow machines until 7x or later; the frame guard is left to, at
+    8–10.5x in Sim B and irregularly from 7x in Sim A.
   - Keeping pixels the same in M1 means keeping that. Timing the render too, or new thresholds, is
     a design change for the owner.
 
