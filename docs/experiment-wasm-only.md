@@ -784,3 +784,235 @@ whole theme fits. M1 projected 110–160 KB and 90–130 ms cold; it is 144 KB a
 **The machine while timing:** the owner's desktop (niri, its shell, Xwayland, PipeWire,
 `nvidia-powerd`, two Claude Code sessions), nothing busy in `top`. The load was 0.4–0.7 before
 each block, and 3.1 before memory (the harness's build just ended).
+
+## Phase 4.0: the premise (11/17, measure only)
+
+The owner's decision (11/17) makes the built-in Aurora its WebAssembly version in 0.4. It rests on two things
+not yet measured on the whole module: Aurora's slow-frame guard against 0.3's and the owner's rule, and
+aurora-wasm's pixels against the 0.3 reference itself rather than against Luau Aurora on the same build. Nothing
+here changes what a theme, the host or the app does. The harnesses and scripts are in `.scratch/p40`.
+
+### 1. The guard, on the whole module
+
+**How**
+- **The harness:** `zz_p40_ksim.rs`, M1's simulation (`zz_m1_ksim.rs`) on the whole theme. It is copied into
+  `crates/gmnb-theme/tests` only while it runs.
+  - **The themes:** 0.3's Aurora (v0.3.0's `theme.luau`, `theming-work/tools/phase3/old-aurora`, byte for byte)
+    against aurora-wasm alone. aurora-wasm is a folder holding `modules/aurora` built with its `trace` feature
+    (prints SEEN, TRIP, CUT and KEEP; the threshold from the option `m1_slow_frame`) as its `theme.wasm`, and
+    Aurora's fonts. There is no `theme.luau`, so every hook comes from the module.
+  - **The method:** the faithful one. The theme's clock runs k times faster (Luau's `os.clock` shadowed, the
+    module's `clock()` through `set_own_clock`). A call's cost there is its thread's processor time × k.
+    - Sim A: k from the start, the style too.
+    - Sim B: the clock at its own pace through the first background frame, then k without a jump.
+- **Every layer as the app draws it** (`layers/mod.rs`, `sched.rs`), the style first:
+  - The background, the keypad (`place` for each of its 24 cells, then `draw`) and the display, in that
+    order within a frame.
+  - Each is drawn on a 60 Hz display's frames when its `again` or `due` falls due, or when something it is
+    told of happens. A wait under 1/60 is the next frame; a timer lands on the first frame after it.
+  - The background is told of presses and results (1.15 s). The keypad is told of presses (0.55 s), its
+    pressed keys and the pointer, which is on the key last pressed while typing. The display is told the
+    value and its change.
+  - Keys are pressed 5–15 s and 30–45 s, a key each quarter second, with a result every 2 s; 60 s of the
+    theme's clock in all.
+  - A run at 760×640 draws 1,352 background frames, about 1,540 keypad frames and 1,500 display frames.
+- **The knobs, checked first:**
+  - At 0.05 ms both guards trip within 3–7 frames at 1×; at 15 ms neither trips.
+  - In Sim A, `keep`'s timing of a new size scales with k (0.3: 1.18 → 4.81 ms at 4×; the module: 0.185 →
+    0.72 ms). In Sim B it doesn't (1.20, 0.178 ms at 4×).
+- **One trace serves every threshold.** Until a guard first trips, nothing it decides shows: `thin` stays 1,
+  and a calm spell resets only what is already 1.
+  - So each run is made at a threshold that never trips (1000 ms). Replaying the guard's rule (more than T
+    and under 16 ms: one more slow frame, else one fewer; the third net slow frame trips) on the frames it saw
+    gives any threshold's trip and every frame before it.
+  - That is exact in Sim B. In Sim A it is exact only up to a run's first calm spell after `keep` coarsened.
+    0.3's coarsens from 1.5–1.75×, so its Sim A figures come from direct runs at 4.5 ms; the module's
+    `keep` coarsens from 10.25–12.25×, and its replays stop there.
+  - 4.5 ms was also run directly, in fresh processes, in both scenarios.
+- **The grid:** k from 1 to 16 by 0.25; both sizes; 3 reps. Each (rep, size) is a process of its own, holding
+  both themes, with the order of the two alternating.
+- **The 8 ms rule, as M1 applied it:** a threshold is 8 ms-safe when no frame the guard sees passes 8 ms on
+  any machine of the grid below its trip, nor at its trip before it trips. A trip k is the least on the grid.
+- **Run alone, gated** (`gated.sh`, `gated2.sh`):
+  - Each chunk (a size and rep, both themes; 1–2 min) waited for two 20 s samples under 1.2 busy cores.
+  - While it ran, the machine was sampled every 5 s. A chunk was run again if the others averaged over 1
+    core or passed 2.5 in any sample, and was kept only if quiet. The others are the busy cores less the
+    harness's one thread, or for the later queues those outside `wincalc.slice`.
+  - On the machine: an AMD Ryzen 7 6800H (8 cores, 16 threads), the owner's desktop (niri, Xwayland, a
+    browser, FileZilla, two Claude Code sessions) and a load logger of this run's.
+  - In the 30 kept chunks the others used 0.07–0.85 cores on average (peaks 0.13–1.78).
+  - The owner's Minecraft (2.5–5.5 cores) came and went from 10:45 to 11:52:
+    - Two chunks it overlapped were thrown away and run again.
+    - A second pass was stopped when it started.
+    - The first whole Sim B pass, made under it before the gate existed, is kept apart (below).
+
+**The table** (quiet; ranges over 3 reps; replay of the threshold-free traces, and direct runs at 4.5 ms)
+
+| | 760×640 | 1600×1000 |
+|---|---|---|
+| **Sim B** (busy after the first frame) | | |
+| 0.3's Aurora trips at (4.5 ms): replay; direct | 5.5–7.5×; 5.5–6.75× | 7.0–7.25×; 5.0–7.5× |
+| aurora-wasm at 4.5 ms trips at: replay; direct | 9.5–10.5×; 8.25–10.25× | 10.25–10.5×; 9.5–10.25× |
+| its worst guard-seen frame before the trip | 5.4–7.3 ms, none past 8 | 5.5–7.9 ms, none past 8 |
+| the threshold that trips on the same machines as 0.3 | 2.4–3.2 ms | 3.1–3.8 ms |
+| the highest 8 ms-safe threshold (trips at) | 5.25–7.4 ms (10.5–12×) | 4.75–6.55 ms (10.75–12.25×) |
+| a guard-seen frame first passes 8 ms (no guard): 0.3; aurora-wasm | 5.25–7.5×; 10.75–13× | 5.5–6.75×; 10.75–12.5× |
+| **Sim A** (slow from the start) | | |
+| 0.3's guard trips at (4.5 ms, direct) | never by 16× | never by 16× |
+| 0.3's `keep` coarsens a new size from | 1.75× | 1.5× |
+| aurora-wasm at 4.5 ms trips at: direct; replay | 9.5–10.5×; 9.25–10.5× | 7.0–10.25×; 8.0–8.25× |
+| its worst guard-seen frame before the trip (direct) | 6.5–6.8 ms, none past 8 | 6.0–7.4 ms, none past 8 |
+| aurora-wasm's `keep` coarsens a new size from | 12–12.25× | 10.25–10.5× |
+| the highest 8 ms-safe threshold (replay; trips at) | 4.75–5.7 ms (10.25–10.75×) | at least 4.8–6.35 ms (8.25–9.5×)¹ |
+| first frames (the style first) pass 8 ms from: 0.3; aurora-wasm | 4.0×; 7.75–8.25× | 3.5–3.75×; 7.25–8.0× |
+| keeps after a calm spell pass 8 ms from (4.5 ms): 0.3; aurora-wasm | 3.75–4.0× (15.2–15.8 ms); 11.75–12× (8.4–8.9 ms) | 3.75× (15.0–15.7 ms); 10.5–10.75× (8.6–9.3 ms) |
+| resize frames pass 8 ms from: 0.3; aurora-wasm | 9.75× or never; 7.75–11× | 7.25–9.0×; 11–15.75× |
+
+¹ Above it the replay can't tell: the trip moves past the k where the module's `keep` coarsens, and the trace
+is no longer the threshold's.
+
+- **Keypad and display:** in no quiet run did a keypad or display call pass 8 ms, at any k up to 16, for
+  either theme.
+  - aurora-wasm's keypad (24 `place` calls and its `draw`) is at most 2.2–3.4 ms × k there; its display is
+    at most 0.94 ms.
+  - 0.3's keypad reaches 7.8 ms and its display 4.6 ms.
+  - In the busy pass, 0.3's keypad passed 8 ms from 11.25–15.5× in 3 of 6 runs.
+- **The frames that set the 8 ms-safe bound** (the first guard-seen frame past 8 ms) are one to three frames
+  of 8.0–8.8 ms, at different frames in each run and at each k. They are not a cost that recurs at a frame (a
+  take's page faults would): a hiccup × k. No such frame comes before a 4.5 ms trip in any rep, in either
+  scenario.
+- **0.3 itself** passes 8 ms before its own trip in Sim B (direct):
+  - at 1600×1000 in 2 of 3 reps (138–139 frames over the machines below its trip, from 4.75–7×);
+  - at 760×640, one frame at the trip in 2 of 3.
+
+**The verdict on the rule** (coarser on no faster a machine than 0.3, and no frame past 8 ms before the guard
+trips)
+- **Sim B:** 4.5 ms, the current value, meets both halves in every rep, by replay and directly.
+  - aurora-wasm's guard trips at 8.25–10.5× against 0.3's 5.0–7.5×, rep for rep.
+  - The frames it sees stay at or under 7.9 ms until it trips.
+  - Every threshold from 3.8 to 4.75 ms meets both, in every rep and size: max(same machines) 3.8 ≤ min(8
+    ms-safe) 4.75.
+- **Sim A:** it depends on how "0.3's did" is read. Here 0.3's guard never trips (by 16×), because its `keep`
+  has already made the paint coarser from 1.5–1.75×.
+  - **Paint against paint:** aurora-wasm's paint is first made coarser by its guard, at 7.0–10.5× (or its
+    `keep`, 10.25–12.25×), against 0.3's 1.5–1.75×. Any threshold meets the first half. 4.5 ms meets both,
+    with no guard-seen frame past 8 ms before the trip. The 8 ms-safe bound is at least 4.75 ms in every rep.
+  - **Guard against guard:** aurora-wasm's guard would have to never trip by 16×.
+    - At 4.5 ms it trips at 7.0–10.5×. Replayed, every threshold up to 12 ms trips below 16×, or can't be
+      told past `keep`'s k.
+    - Run directly at 7.9 ms, it never trips by 16×. But at 760×640 the frames it sees then pass 8 ms in all
+      3 reps (8.33–9.04 ms, from 11–12.75×). At 1600×1000 they stay under (7.45–7.96 ms).
+    - The threshold-free traces (a guard that never trips) pass 8 ms at 760×640 from 10.75–11.75× too.
+    - So at 760×640 no threshold meets both halves: one that trips by 16× fails the first, one that doesn't
+      fails the second.
+  - The paint reading is the one under which the stop rule doesn't fire. The guard reading fires it, as M1's
+    finding predicted: `keep` no longer finds slow machines before about 10×, so in Sim A it is the guard
+    that coarsens.
+  - Which reading holds is the owner's call. Nothing here changes the guard. Part 2 was measured under
+    the paint reading, on which the stop rule doesn't fire.
+- **Taken together, under the paint reading:** thresholds from 3.8 to 4.75 ms meet both halves in both
+  scenarios, at both sizes, in every rep, and 4.5 ms is among them. The upper end is set by single frames ×
+  k, so it is the less certain one.
+- **Against M1** (the background alone, 11/17):
+  - The whole module trips where the background alone did in Sim B (8.25–10.5× against 8.0–10.5×).
+  - Its 8 ms-safe bound is lower (4.75–7.4 ms against 5.5–6.5) in some reps. That bound is set by single
+    hiccup frames; this pass has twice M1's grid and every layer.
+  - M1's Sim A frame of 8.33 ms before a trip didn't recur: the worst before a 4.5 ms trip was 7.4 ms.
+- **Under load** (the owner's Minecraft at 2.5–5.5 cores; one whole pass, Sim B, the same harness):
+  - 0.3 tripped at 4.75–7.0× and aurora-wasm at 6.75–9.5×. In one rep aurora-wasm tripped first (6.75× against
+    7.0×, 1600×1000).
+  - The 8 ms-safe bound was 5.45–6.5 ms and the same-machines threshold 2.15–5.4 ms.
+  - The wall clock the guard reads takes the other load × k; the simulation can't tell a busy machine from a
+    slow one. That pass is not in the table.
+
+### 2. Pixels against 0.3 itself
+
+The M2 oracles compare aurora-wasm with Luau Aurora on the same build, and M2 changed code the Luau path
+shares. Here both are held to the 0.3 reference instead: `theming-work/ref-0.4-deps`, main at 6167ede after
+the dependency updates (its README), which is 0.3.0's look pixel for pixel.
+
+**How**
+- **This branch's release build** at HEAD 246ee21: `cargo build --release` finds it fresh.
+- **`identity.sh` as it stands,** run from the main checkout's root. Its `tools/theming/goldens.sh` is this
+  branch's byte for byte.
+- **The reference re-shot today** with its own binaries, into `.scratch`, because the date page shows today.
+  The re-shot copy is what this branch is compared with.
+- **aurora-wasm against the reference's Aurora:** `.scratch/p40/triples.sh`. For each case it takes three
+  shots one after another, each in a fresh profile, isolated as `baseline.sh`'s stills are (`GMNB_STILL`, the
+  accent pinned, offline, a private bus, `GMNB_SOUND=null`, the picture taken after 4 s, the tiles' after 7 s):
+  - 0.3's binary, `GMNB_THEME=aurora`;
+  - this branch's, `GMNB_THEME=aurora-wasm`;
+  - this branch's, `GMNB_THEME=aurora` (Luau Aurora).
+  - The mapping (aurora-wasm's shot against the reference's `aurora`) is in `.scratch` only.
+- **Compared decoded** (RGBA, every channel), byte for byte (`compare3.py`).
+- **Every log** names the renderer it should (cairo 222 of 222 shots, GL 222 of 222) and the binary and theme
+  it should (148 shots of each side).
+- **Gated as part 1:** each set ran on a quiet machine, the others' use measured outside `wincalc.slice`.
+  - Every set was quiet (others 0.07–0.49 cores on average) but one: the branch's first stills, during a
+    browser's burst (0.84, peaks 3.0). That set was run again quiet.
+- **The wide sizes** on a headless weston of this run's own (2560×1440, `wincalc-p40wide`), stopped by its PID
+  after them.
+
+**The reference against itself** (0.3's binary today against its 11/15 capture)
+- Goldens: 68 pictures, 12 different, all the date pages (date, its days added and its result, GMNB and DGMNB,
+  light and dark).
+- Stills: 42 pictures, 6 different, all the date page (each theme, light and dark).
+- The date rolled over, as on 11/16. Every other picture is the same, Swirls' and Aurora's too, so the machine
+  was quiet enough for their guards.
+
+**`identity.sh`: this branch against the reference re-shot today**
+
+| Set | Pictures | Different |
+|---|---|---|
+| The base goldens (`goldens.sh base`; its own GMNB/DGMNB pairs: 30, 0 failing; least.map's known 4) | 68 | 0 |
+| The stills: Aurora (Luau), Sprinkles, Swirls; 7 pages, light and dark; cairo, 760×640 | 42 | 0 |
+
+- **The busy run:** in the first stills run, during the browser's burst, Swirls' graphing page in the dark
+  differed in 29% of its pixels (max 51, mean 1.8, over the whole window): its guard's coarser paint. The quiet
+  run is 42 of 42.
+
+**aurora-wasm against 0.3's Aurora** (and this branch's Luau Aurora against 0.3's)
+
+| Set | Pairs | aurora-wasm / 0.3 | Luau / 0.3 | aurora-wasm / Luau |
+|---|---|---|---|---|
+| cairo 760×640: 7 pages × light, dark × opacity 1 and 0.5 | 28 | 0 | 0 | 0 |
+| GL 760×640: the same | 28 | 0 | 0 | 0 |
+| 1920×1080: 7 pages × light, dark; Standard at 0.5, light and dark; cairo | 16 | 0 | 0 | 0 |
+| 1920×1080: the same; GL | 16 | 0 | 0 | 0 |
+| 2400×1000: the same; cairo | 16 | 0 | 0 | 0 |
+| 2400×1000: the same; GL | 16 | 0 | 0 | 0 |
+| Settings' palette tiles (760×1200): light, dark, opacity 0.5 each, Ember, no accent, another accent; cairo | 7 | the list only (below) | the same | the radio buttons only |
+| the same; GL | 7 | the list only (below) | the same | the radio buttons only |
+| the same tiles at 760×640, the first tile focused, so scrolled that the palette's first row sits in the same place on both; cairo | 7 | the list only | the same | the radio buttons only |
+| the same; GL | 7 | the list only | the same | the radio buttons only |
+
+- **The tiles:** 0.3 lists four themes, and this branch five (aurora-wasm is a fifth row, 70 px tall, after
+  Swirls). Everything under the list sits 70 px lower on the branch, inside a dialog that clips it. The
+  mapping, in `.scratch/p40/tilemap.py`:
+  - **760×1200, cairo:** 0.3 and the branch (aurora-wasm and Luau Aurora alike) differ only in x 105–652,
+    y 521–1114.
+    - Above y 691 that is only the radio button of the row chosen: 0.3's Aurora row, the branch's
+      aurora-wasm row. Luau Aurora's matches 0.3's there.
+    - From y 691 to the end of the list it is the list itself: Swirls' row is 0.3's last, with the list's
+      rounded end, and the branch's fourth of five.
+    - Under the theme list, everything inside the dialog is 0.3's moved 70 px down, pixel for pixel: the
+      buttons, the Palette header and all seven tiles (the module's previews). That holds down to 12–16 px
+      above the dialog's bottom edge, where the edge clips what is scrolled under it.
+    - Outside the dialog, nothing differs.
+  - **760×1200, GL:** moved 70 px, single pixels differ here and there, in the buttons (not the theme's) as in
+    the tiles. They differ the same, pixel for pixel, for Luau Aurora: GL draws the same thing a little
+    differently at another place on the screen.
+  - **760×640, the palette's first row in place:** the tiles at the same place on both, GL and cairo. 0.3 and
+    the branch then differ only within the theme list (y 67–402); the four tiles in view, the buttons and the
+    header are the same pixels.
+  - **aurora-wasm against Luau Aurora on this branch:** 688 pixels (cairo) or 664 (GL), all in x 131–151 of
+    the theme list. Luau Aurora's chosen radio is aurora-wasm's unchosen one and back, a swap. Nothing else
+    differs.
+
+**So:**
+- On this branch the base look, Sprinkles, Swirls and Luau Aurora are 0.3's, pixel for pixel, in every
+  still `identity.sh` takes: M2's shared changes moved nothing they draw.
+- aurora-wasm is 0.3's Aurora, pixel for pixel, in all 120 pairs of the window: 7 pages, light and dark,
+  opaque and see-through, at 760×640, 1920×1080 and 2400×1000, on cairo and GL.
+- In its palette tiles (28 pairs) only the theme list differs: the radio button, and the fifth row and
+  what it moves.
