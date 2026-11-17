@@ -16,8 +16,9 @@ the same work.
 - It is compiled with the theme's modules: the same job, thread, in-memory cache (by hash) and hold
   (no hook runs until it is ready). It counts against the 4 modules and 256 KiB, before compiling.
 - **Sandbox:** the rules of `wasm-api.md` apply, with one difference. Modules import nothing;
-  `theme.wasm` may import only module `"gmnb"`, and only the names listed below. This is checked
-  before compiling, by name and signature. An unknown import refuses the module with a note.
+  `theme.wasm` may import only functions of module `"gmnb"`, and only the names the host offers.
+  The names are checked before compiling, their types when the module starts. Any other import
+  refuses the module with a note.
   - No WASI, no start function.
   - The same engine and features: relaxed SIMD off, NaNs canonical, no threads.
   - Memory capped as a module's (64 MiB; resident pages count toward the 4 GB).
@@ -124,6 +125,24 @@ the same work.
 **Built**
 - The host: `crates/gmnb-theme/src/wasm.rs`, and `module.rs` naming `theme.wasm` as the theme's
   own module.
+- **The imports built** (the background's subset of the approved list, with these choices):
+  - `clock`, `print`, and the maths: `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `exp`,
+    `log`, `pow`.
+  - Input: `frame_number`, `event_count`, `event_number`, `event_word`, `event_text`, `ctx_number`.
+    An option is read by `ctx_option_kind`, `ctx_option_number` and `ctx_option_text`, three
+    plain calls rather than one that writes a type.
+  - `gmnb.*`'s colours are `color_hex`, `color_hsl`, `color_to_hsl`, `color_mix`, `color_alpha`,
+    `color_over` and `color_complement`. A colour goes in as four `f64` (as Luau hands one) and
+    comes out as four `f32`. `contrast`, `with_contrast` and the text gradients are M2's (style).
+  - Paints: `paint_color(r,g,b,a)`, and
+    `paint_gradient(kind, colors, n, stops, n_stops, placement)`. The stops' count is its own
+    argument, and `placement` is 12 `f64` (NaN: not given).
+  - Drawing: `rect`, `push_mask`, `push_opacity`, `pop`, `image`, `tile`.
+  - Pictures: `picture_new`, `picture_ready`, `picture_take`.
+  - The rest of `draw:*` is M2's.
+- **A failure restarts the module.** A trap or a timeout starts it afresh at its next call (memory
+  as on load). It is handed its earlier pictures again, in the order it asks, so a restart costs
+  none of its 4 (`tests/theme_wasm.rs`).
 - The SDK: `modules/sdk`.
 - The port: `modules/aurora`, which ports theme.luau's palettes as far as their lights and star, and
   its background. It includes modules/field's and modules/grain's own source.
@@ -193,8 +212,8 @@ moved 0.3 between passes. Phase 3's own Sim B had Luau Aurora at 6.0–6.5x and 
 - **Sim B:** at 4.5 ms the wasm background coarsens on slower machines than 0.3, and no frame the
   guard sees passes 8 ms before it does: phase 3's conflict is gone.
   - Highest 8 ms-safe threshold: 5.5–6.5 ms, tripping at 11.6–14.7x.
-  - Same machines as 0.3: about 2.7–3.5 ms by the linear replay. The simulation gives 4.5 ms in
-    its one rep where 0.3's trip repeated.
+  - Same machines as 0.3: 2.7–3.5 ms by the linear replay. The simulation says only that it is
+    below 4.5 ms (4.5 is its search's floor).
 - **Linear replay** over the measured frames: trips 9.6–9.9x, 8 ms-safe 5.0–6.3 ms. It agrees.
 - **Noise.** The simulation scales the wall clock's hiccups by k. Two simulations run side by side
   (plus the owner's desktop) made the module trip at 6–7x and 0.3 at 4–7.5x; alone, as above.

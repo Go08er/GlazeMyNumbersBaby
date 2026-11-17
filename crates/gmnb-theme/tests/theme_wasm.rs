@@ -1,0 +1,156 @@
+//! A theme's own WebAssembly module, `theme.wasm` (the experiment:
+//! docs/experiment-wasm-only.md): the limits a Luau hook has, carried over.
+//! Imports only of what the host offers, as the host types them; a frame's
+//! deadline, a strike a failure and the hook off at three; and after a
+//! failure the module started afresh, keeping the pictures it made.
+use std::path::PathBuf;
+
+use gmnb_theme::layer::{Failure, Frame, LayerKind};
+use gmnb_theme::theme::{Source, Theme};
+use gmnb_theme::{Ctx, Limits, ThemeError};
+
+struct Dir(PathBuf);
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A theme of no layers of its own (Luau), with `wat` as its theme.wasm.
+fn theme(name: &str, wat: &str) -> (Dir, Theme) {
+    let dir = std::env::temp_dir().join(format!("gmnb-theme-wasm-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("theme.luau"),
+        "return { api = 1, name = 'T', layers = {} }\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("theme.wasm"), wat::parse_str(wat).unwrap()).unwrap();
+    let theme = Theme::load_ready(Source::folder("t", &dir), Limits::default())
+        .unwrap_or_else(|e| panic!("{e}"));
+    (Dir(dir), theme)
+}
+
+fn draw(theme: &Theme, w: f32) -> Result<Option<f64>, Failure> {
+    let frame = Frame::sized(w, 50.0);
+    theme
+        .draw(LayerKind::Background, &Ctx::default(), &frame)
+        .map(|d| d.again)
+}
+
+fn own_hook(theme: &Theme) -> Option<(u32, bool)> {
+    theme
+        .hooks()
+        .into_iter()
+        .find(|(name, _, _)| name == "background.draw (theme.wasm)")
+        .map(|(_, strikes, off)| (strikes, off))
+}
+
+fn noted(theme: &Theme, words: &str) -> bool {
+    let notes = format!("{:?}", theme.notes);
+    notes.contains("theme.wasm") && notes.contains(words)
+}
+
+#[test]
+fn imports_only_what_the_host_offers_as_the_host_types_it() {
+    for (name, import, words) in [
+        (
+            "wasi",
+            r#"(import "wasi_snapshot_preview1" "fd_write" (func (param i32 i32 i32 i32) (result i32)))"#,
+            "imports wasi_snapshot_preview1.fd_write",
+        ),
+        (
+            "unknown",
+            r#"(import "gmnb" "launch" (func))"#,
+            "imports gmnb.launch",
+        ),
+        (
+            "memory",
+            r#"(import "gmnb" "memory" (memory 1))"#,
+            "imports gmnb.memory",
+        ),
+        // A name the host offers, of another type: refused when it starts.
+        (
+            "typed",
+            r#"(import "gmnb" "clock" (func (param i32)))"#,
+            "couldn't be started",
+        ),
+    ] {
+        let wat = format!(
+            "(module {import} (memory (export \"memory\") 1) (func (export \"draw_background\") (result f64) (f64.const 1)))"
+        );
+        let (_dir, t) = theme(name, &wat);
+        assert!(noted(&t, words), "{name}: {:?}", t.notes);
+        assert_eq!(own_hook(&t), None, "{name}: no hook of the module's");
+        assert!(!t.draws(LayerKind::Background), "{name}");
+        assert!(matches!(draw(&t, 100.0), Err(Failure::Off)), "{name}");
+    }
+}
+
+#[test]
+fn an_endless_frame_is_stopped_at_its_deadline_a_strike_each_off_at_three() {
+    let (_dir, t) = theme(
+        "endless",
+        r#"(module
+          (import "gmnb" "frame_number" (func $frame (param i32) (result f64)))
+          (memory (export "memory") 1)
+          (func (export "draw_background") (result f64)
+            (if (f64.eq (call $frame (i32.const 0)) (f64.const 2)) (then (loop $l (br $l))))
+            (f64.const 0.5)))"#,
+    );
+    assert_eq!(draw(&t, 100.0).unwrap(), Some(0.5));
+    for strike in 1..=3 {
+        let started = std::time::Instant::now();
+        match draw(&t, 2.0) {
+            Err(Failure::Failed(ThemeError::Timeout(limit))) => {
+                assert_eq!(limit, Limits::default().frame)
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(
+            started.elapsed().as_millis() < 1000,
+            "stopped near its deadline"
+        );
+        assert_eq!(own_hook(&t), Some((strike, strike == 3)));
+    }
+    assert!(matches!(draw(&t, 100.0), Err(Failure::Off)));
+    assert!(!t.draws(LayerKind::Background));
+}
+
+#[test]
+fn after_a_trap_the_module_starts_afresh_and_keeps_its_pictures() {
+    // Its first frame (of a fresh instance) asks for three pictures and
+    // returns how many it got; a frame 1 px wide traps.
+    let (_dir, t) = theme(
+        "trap",
+        r#"(module
+          (import "gmnb" "frame_number" (func $frame (param i32) (result f64)))
+          (import "gmnb" "picture_new" (func $new (result i32)))
+          (memory (export "memory") 1)
+          (global $started (mut i32) (i32.const 0))
+          (global $got (mut i32) (i32.const 0))
+          (func $ask
+            (if (i32.gt_s (call $new) (i32.const 0))
+              (then (global.set $got (i32.add (global.get $got) (i32.const 1))))))
+          (func (export "draw_background") (result f64)
+            (if (f64.eq (call $frame (i32.const 0)) (f64.const 1)) (then unreachable))
+            (if (i32.eqz (global.get $started))
+              (then (global.set $started (i32.const 1)) (call $ask) (call $ask) (call $ask)))
+            (f64.convert_i32_u (global.get $got))))"#,
+    );
+    assert_eq!(draw(&t, 100.0).unwrap(), Some(3.0));
+    for round in 1..=2 {
+        match draw(&t, 1.0) {
+            Err(Failure::Failed(ThemeError::Runtime { message, .. })) => {
+                assert!(message.contains("theme.wasm"), "{message}")
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(own_hook(&t), Some((round, false)));
+        // Afresh: it asks again, and is handed the same three (a module
+        // may fill four; it would get one new one otherwise, then none).
+        assert_eq!(draw(&t, 100.0).unwrap(), Some(3.0), "round {round}");
+    }
+}

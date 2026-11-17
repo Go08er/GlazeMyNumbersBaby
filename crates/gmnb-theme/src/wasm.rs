@@ -89,6 +89,11 @@ pub(crate) struct Setup {
     /// slow-machine simulation).
     pub(crate) clock: Rc<RefCell<Option<Clock>>>,
     pub(crate) log: Rc<RefCell<Vec<String>>>,
+    /// The pictures the module has made, in the order it asked for them,
+    /// whichever instance asked: an instance started afresh (after a
+    /// failure) is handed these again, in order, before any new one is made,
+    /// as a Luau theme keeps its module pictures when a module restarts.
+    pub(crate) pictures: Rc<RefCell<Vec<ImageId>>>,
 }
 
 impl Setup {
@@ -97,6 +102,7 @@ impl Setup {
             shared,
             clock: Rc::default(),
             log: Rc::default(),
+            pictures: Rc::default(),
         }
     }
 }
@@ -116,6 +122,8 @@ pub(crate) struct Host {
     events: Vec<Happened>,
     ctx: Ctx,
     paints: Vec<Paint>,
+    /// The pictures this instance has asked for.
+    pictures_asked: usize,
 }
 
 impl Host {
@@ -127,6 +135,7 @@ impl Host {
             events: Vec::new(),
             ctx: Ctx::default(),
             paints: Vec::new(),
+            pictures_asked: 0,
         }
     }
 
@@ -1000,8 +1009,18 @@ pub(crate) fn linker(engine: &Engine) -> wasmtime::Result<Linker<Data>> {
 
     // ---- Pictures the theme fills ----
     l.func_wrap(G, "picture_new", |mut c: Caller<'_, Data>| -> Result<i32> {
-        let s = shared(&mut c)?;
+        let h = host(&mut c)?;
+        let at = h.pictures_asked;
+        h.pictures_asked += 1;
+        let (made, s) = (h.setup.pictures.clone(), h.setup.shared.clone());
+        // The module's earlier instances' pictures first (a restart).
+        if let Some(id) = made.borrow().get(at) {
+            return Ok(id.0 as i32 + 1);
+        }
         let id = s.pictures.borrow_mut().own_picture();
+        if let Some(id) = id {
+            made.borrow_mut().push(id);
+        }
         Ok(id.map_or(0, |id| id.0 as i32 + 1))
     })?;
     l.func_wrap(
