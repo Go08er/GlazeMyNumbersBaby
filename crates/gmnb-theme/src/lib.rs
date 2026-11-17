@@ -97,6 +97,7 @@ pub mod theme;
 pub mod tokens;
 pub mod types;
 mod value;
+mod wasm;
 pub mod writer;
 
 use std::time::Duration;

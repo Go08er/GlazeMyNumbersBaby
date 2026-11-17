@@ -460,8 +460,13 @@ impl Span {
     /// Whether more than `limit` has been used. (Processor time is never
     /// more than the time passed: the clock on the wall is asked first,
     /// and it is cheap.)
-    fn past(&self, limit: Duration) -> bool {
+    pub(crate) fn past(&self, limit: Duration) -> bool {
         self.start.elapsed() >= limit && self.used() >= limit
+    }
+
+    /// The limit it was made with.
+    pub(crate) fn limit(&self) -> Duration {
+        self.limit
     }
 
     /// Whether the time is up.

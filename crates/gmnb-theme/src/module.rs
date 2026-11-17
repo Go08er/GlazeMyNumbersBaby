@@ -301,6 +301,26 @@ fn with_timer<R>(f: impl FnOnce(&CpuTimer) -> R) -> Option<R> {
     TIMER.with(|t| t.get_or_init(CpuTimer::new).as_ref().map(f))
 }
 
+/// This thread's timer armed for `left`, for a call of a theme's own
+/// module (`theme.wasm`): false, it can't be (no call is made then).
+pub(crate) fn arm_timer(left: Duration) -> bool {
+    with_timer(|t| t.arm(left)) == Some(true)
+}
+
+pub(crate) fn disarm_timer() {
+    with_timer(CpuTimer::disarm);
+}
+
+/// One more call of a module (`stats`).
+pub(crate) fn count_call() {
+    count(&CALLS);
+}
+
+/// One more timeout (`stats`).
+pub(crate) fn count_timeout() {
+    count(&TIMEOUTS);
+}
+
 // ---- Compiled modules, kept for the session ------------------------------------------
 
 struct Cached {
@@ -349,9 +369,11 @@ fn remember(hash: u64, bytes: Arc<[u8]>, module: &wasmtime::Module) {
 /// Why `bytes` can't be a theme's module, if they can't: checked before
 /// they are compiled. A module may import nothing, have no start function,
 /// and declare no more memory than `memory` bytes (it can't grow past them
-/// either).
-pub(crate) fn precheck(bytes: &[u8], memory: usize) -> Result<(), String> {
-    use wasmparser::{Encoding, Parser, Payload};
+/// either). A theme's own module (`own`, `theme.wasm`: the experiment) may
+/// import functions of `"gmnb"`, only those the host offers
+/// ([`crate::wasm::IMPORTS`]; their types are checked when it starts).
+pub(crate) fn precheck(bytes: &[u8], memory: usize, own: bool) -> Result<(), String> {
+    use wasmparser::{Encoding, Parser, Payload, TypeRef};
     if !bytes.starts_with(b"\0asm") {
         return Err("is not a WebAssembly module (by its first bytes)".into());
     }
@@ -362,13 +384,24 @@ pub(crate) fn precheck(bytes: &[u8], memory: usize) -> Result<(), String> {
                 ..
             } => return Err("is a component; a theme's module is a core module".into()),
             Payload::ImportSection(imports) => {
-                if let Some(import) = imports.into_iter().next() {
+                for import in imports {
                     let import = import.map_err(|e| format!("is not a well-formed module: {e}"))?;
-                    return Err(format!(
-                        "imports {}.{}: a theme's module may import nothing",
-                        cap(import.module, 64),
-                        cap(import.name, 64)
-                    ));
+                    let offered = own
+                        && import.module == "gmnb"
+                        && matches!(import.ty, TypeRef::Func(_))
+                        && crate::wasm::IMPORTS.contains(&import.name);
+                    if !offered {
+                        return Err(format!(
+                            "imports {}.{}: {}",
+                            cap(import.module, 64),
+                            cap(import.name, 64),
+                            if own {
+                                "a theme's module imports only functions the host offers (gmnb.*)"
+                            } else {
+                                "a theme's module may import nothing"
+                            }
+                        ));
+                    }
                 }
             }
             Payload::StartSection { .. } => {
@@ -403,23 +436,30 @@ pub(crate) fn precheck(bytes: &[u8], memory: usize) -> Result<(), String> {
 // ---- A theme's modules ------------------------------------------------------------------
 
 /// What the running module is told, kept in its store: what its epoch
-/// callback asks.
-struct Data {
+/// callback asks, and for a theme's own module what its imports work with.
+pub(crate) struct Data {
     limits: wasmtime::StoreLimits,
     /// The running hook's span, while a call runs.
-    span: Option<Span>,
+    pub(crate) span: Option<Span>,
+    /// A theme's own module's (`theme.wasm`).
+    pub(crate) host: Option<Box<crate::wasm::Host>>,
 }
 
 /// A module started: its store, instance and memory.
-struct Live {
-    store: wasmtime::Store<Data>,
-    instance: wasmtime::Instance,
+pub(crate) struct Live {
+    pub(crate) store: wasmtime::Store<Data>,
+    pub(crate) instance: wasmtime::Instance,
     memory: Option<wasmtime::Memory>,
 }
 
 /// Starts `module`, its memory capped at `memory` bytes. It has no start
-/// function (checked before it was compiled), so no code of it runs.
-fn instantiate(module: &wasmtime::Module, memory: usize) -> Result<Live, String> {
+/// function (checked before it was compiled), so no code of it runs. A
+/// theme's own module is given the host's imports (`setup`).
+fn instantiate(
+    module: &wasmtime::Module,
+    memory: usize,
+    setup: Option<&crate::wasm::Setup>,
+) -> Result<Live, String> {
     let limits = wasmtime::StoreLimitsBuilder::new()
         .memory_size(memory)
         .instances(1)
@@ -427,7 +467,15 @@ fn instantiate(module: &wasmtime::Module, memory: usize) -> Result<Live, String>
         .tables(TABLES)
         .table_elements(TABLE_ELEMENTS)
         .build();
-    let mut store = wasmtime::Store::new(module.engine(), Data { limits, span: None });
+    let host = setup.map(|s| Box::new(crate::wasm::Host::new(s.clone())));
+    let mut store = wasmtime::Store::new(
+        module.engine(),
+        Data {
+            limits,
+            span: None,
+            host,
+        },
+    );
     store.limiter(|d| &mut d.limits);
     // The epoch moved: the call goes on unless the hook's time is up
     // (a tick from another thread's timer, or one early, arms this
@@ -442,13 +490,21 @@ fn instantiate(module: &wasmtime::Module, memory: usize) -> Result<Live, String>
         None => Ok(wasmtime::UpdateDeadline::Continue(1)),
     });
     store.set_epoch_deadline(1);
-    let instance = wasmtime::Instance::new(&mut store, module, &[])
-        .map_err(|e| format!("couldn't be started: {}", short(&e)))?;
+    let instance = match setup {
+        None => wasmtime::Instance::new(&mut store, module, &[]),
+        Some(_) => {
+            crate::wasm::linker(module.engine()).and_then(|l| l.instantiate(&mut store, module))
+        }
+    }
+    .map_err(|e| format!("couldn't be started: {}", short(&e)))?;
     count(&INSTANCES);
     let memory = instance.get_memory(&mut store, "memory").or_else(|| {
         let exports: Vec<_> = instance.exports(&mut store).collect();
         exports.into_iter().find_map(|e| e.into_memory())
     });
+    if let Some(host) = store.data_mut().host.as_mut() {
+        host.started(memory);
+    }
     Ok(Live {
         store,
         instance,
@@ -488,6 +544,8 @@ enum State {
 struct Slot {
     file: String,
     state: State,
+    /// The theme's own module (`theme.wasm`), with the host's imports.
+    own: bool,
 }
 
 static NEXT_SET: AtomicU64 = AtomicU64::new(1);
@@ -514,6 +572,9 @@ pub(crate) struct Modules {
     notes: Vec<String>,
     /// The call sites already noted.
     sites: HashSet<String>,
+    /// What the theme's own module is given (named with
+    /// [`Modules::name_own`]).
+    setup: Option<crate::wasm::Setup>,
 }
 
 impl Modules {
@@ -531,6 +592,49 @@ impl Modules {
             load_notes: Vec::new(),
             notes: Vec::new(),
             sites: HashSet::new(),
+            setup: None,
+        }
+    }
+
+    /// Names the theme's own module, `file` (the experiment's
+    /// `theme.wasm`), given `setup`: compiled with the others, counted with
+    /// them, started with the host's imports. `None`: refused (noted).
+    pub(crate) fn name_own(&mut self, file: &str, setup: crate::wasm::Setup) -> Option<usize> {
+        let at = self.name(file)?;
+        self.slots[at].own = true;
+        self.setup = Some(setup);
+        Some(at)
+    }
+
+    /// The theme's own module's slot, if it has one that isn't refused.
+    pub(crate) fn own(&self) -> Option<usize> {
+        self.slots
+            .iter()
+            .position(|s| s.own && !matches!(s.state, State::Refused(_)))
+    }
+
+    /// The theme's own module, compiled, if it is.
+    pub(crate) fn own_module(&self) -> Option<wasmtime::Module> {
+        match &self.slots[self.own()?].state {
+            State::Ready { module, .. } => Some(module.clone()),
+            _ => None,
+        }
+    }
+
+    /// The theme's own module, running (started again if a failure ended
+    /// it). `Err`: why it can't run.
+    pub(crate) fn own_live(&mut self, at: usize) -> Result<&mut Live, String> {
+        self.ensure(at)?;
+        self.live(at)
+            .ok_or_else(|| "theme.wasm isn't running".to_string())
+    }
+
+    /// A hook call of the theme's own module failed: it starts afresh at
+    /// its next call (a call stopped midway may have left its memory
+    /// half-written).
+    pub(crate) fn own_failed(&mut self, at: usize) {
+        if let State::Ready { live, .. } = &mut self.slots[at].state {
+            *live = None;
         }
     }
 
@@ -579,6 +683,7 @@ impl Modules {
             self.slots.push(Slot {
                 file: file.to_string(),
                 state: State::Named,
+                own: false,
             });
             return Some(self.slots.len() - 1);
         };
@@ -644,6 +749,7 @@ impl Modules {
                         slot: at,
                         bytes: bytes.into(),
                         hash,
+                        own: self.slots[at].own,
                     });
                 }
             }
@@ -719,10 +825,15 @@ impl Modules {
     /// Starts the module of `at` if it is ready and isn't running.
     fn start(&mut self, at: usize) -> Result<(), String> {
         let memory = self.memory;
+        let setup = if self.slots[at].own {
+            self.setup.as_ref()
+        } else {
+            None
+        };
         if let State::Ready { module, live } = &mut self.slots[at].state
             && live.is_none()
         {
-            *live = Some(Box::new(instantiate(module, memory)?));
+            *live = Some(Box::new(instantiate(module, memory, setup)?));
         }
         Ok(())
     }
@@ -783,6 +894,7 @@ struct Item {
     slot: usize,
     bytes: Arc<[u8]>,
     hash: u64,
+    own: bool,
 }
 
 /// What is left to compile of a theme's modules
@@ -820,7 +932,7 @@ impl Job {
                 // A panic in the checks or the compiler is the module
                 // refused, never a compile that doesn't come back.
                 let compiled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    precheck(&item.bytes, self.memory).and_then(|()| {
+                    precheck(&item.bytes, self.memory, item.own).and_then(|()| {
                         count(&COMPILES);
                         wasmtime::Module::new(self.engine, &item.bytes)
                             .map_err(|e| format!("doesn't compile: {}", short(&e)))
@@ -1270,41 +1382,54 @@ fn take(
                     bytes.len()
                 )
             })?;
-        let now = shared.now();
-        // The layer's own (a preview's tile is a still picture, drawn
-        // once: no allowance).
-        let taker = shared.recorder.borrow().taker();
-        match shared.pictures.borrow_mut().take_module(
-            picture,
-            taker,
-            width as u32,
-            height as u32,
-            from,
-            now,
-        ) {
-            Ok(()) => Ok(true),
-            // Too soon: the old picture stays, and a layer drawing is
-            // drawn once more when it can be changed.
-            Err(Refused::TooSoon(wait)) => {
-                if wait.is_finite() {
-                    shared.recorder.borrow_mut().retry(wait.max(1.0 / 60.0));
-                }
-                Ok(false)
-            }
-            Err(Refused::Over(why)) => Err(why),
-            // Earlier versions still shown take up the image total: they
-            // go as frames are drawn, so the layer is owed one.
-            Err(Refused::Full(why)) => {
-                shared.recorder.borrow_mut().retry(1.0 / 30.0);
-                Err(why)
-            }
-        }
+        take_bytes(shared, picture, width, height, from)
     })();
     match taken {
         Ok(taken) => Ok(taken),
         Err(why) => {
             m.tell(lua, what, why);
             Ok(false)
+        }
+    }
+}
+
+/// `width × height` premultiplied pixels, `from`, become `picture`'s
+/// (checked for size before): `picture:take`'s, a module's or a theme's own
+/// (`theme.wasm`). `Ok(false)`: too soon, the old one stays.
+pub(crate) fn take_bytes(
+    shared: &Shared,
+    picture: ImageId,
+    width: usize,
+    height: usize,
+    from: &[u8],
+) -> Result<bool, String> {
+    let now = shared.now();
+    // The layer's own (a preview's tile is a still picture, drawn
+    // once: no allowance).
+    let taker = shared.recorder.borrow().taker();
+    match shared.pictures.borrow_mut().take_module(
+        picture,
+        taker,
+        width as u32,
+        height as u32,
+        from,
+        now,
+    ) {
+        Ok(()) => Ok(true),
+        // Too soon: the old picture stays, and a layer drawing is
+        // drawn once more when it can be changed.
+        Err(Refused::TooSoon(wait)) => {
+            if wait.is_finite() {
+                shared.recorder.borrow_mut().retry(wait.max(1.0 / 60.0));
+            }
+            Ok(false)
+        }
+        Err(Refused::Over(why)) => Err(why),
+        // Earlier versions still shown take up the image total: they
+        // go as frames are drawn, so the layer is owed one.
+        Err(Refused::Full(why)) => {
+            shared.recorder.borrow_mut().retry(1.0 / 30.0);
+            Err(why)
         }
     }
 }
@@ -1318,16 +1443,21 @@ fn ready(shared: &Shared, this: &Value) -> mlua::Result<bool> {
     let Some(picture) = picture_of(this)? else {
         return Ok(false);
     };
+    Ok(picture_ready(shared, picture))
+}
+
+/// [`ready`] of `picture`: a module's or a theme's own.
+pub(crate) fn picture_ready(shared: &Shared, picture: ImageId) -> bool {
     let taker = shared.recorder.borrow().taker();
     let now = shared.now();
     let wait = shared.pictures.borrow().module_wait(picture, taker, now);
     if wait <= 0.0 {
-        return Ok(true);
+        return true;
     }
     if wait.is_finite() {
         shared.recorder.borrow_mut().retry(wait.max(1.0 / 60.0));
     }
-    Ok(false)
+    false
 }
 
 /// Adds `gmnb.module`. Each module's table is made once and kept, by its

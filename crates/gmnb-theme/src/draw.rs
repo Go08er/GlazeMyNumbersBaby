@@ -539,7 +539,29 @@ impl Recorder {
     }
 
     /// Opens `parts` pushes (a mask or a blend has two).
-    fn open_push(&mut self, what: &str, op: Op, parts: usize) -> mlua::Result<()> {
+    /// `draw:pop()`.
+    pub(crate) fn pop(&mut self) -> mlua::Result<()> {
+        let what = "pop";
+        self.ready(what)?;
+        match self.open.last() {
+            None => return Err(bad(what, "nothing is pushed")),
+            Some((Open::Save, _)) => {
+                return Err(bad(
+                    what,
+                    "a save is open inside this push; restore it first",
+                ));
+            }
+            Some((Open::Push, _)) => {}
+        }
+        self.push(what, Op::Pop)?;
+        if let Some((_, zoom)) = self.open.pop() {
+            self.zoom = zoom;
+        }
+        self.pushes -= 1;
+        Ok(())
+    }
+
+    pub(crate) fn open_push(&mut self, what: &str, op: Op, parts: usize) -> mlua::Result<()> {
         self.ready(what)?;
         if self.pushes + parts > self.limits.pushes {
             return Err(self.over(
@@ -630,7 +652,7 @@ fn local_reach(op: &Op) -> f32 {
 /// toolkit works out stays a float's, however it folds them.
 const MAX_ZOOM: f64 = 1.0e14;
 
-fn coord(what: &str, n: f64) -> mlua::Result<f32> {
+pub(crate) fn coord(what: &str, n: f64) -> mlua::Result<f32> {
     if n.is_finite() {
         Ok(n.clamp(-FAR, FAR) as f32)
     } else {
@@ -1181,6 +1203,12 @@ impl Api {
         &self.table
     }
 
+    /// What the API draws into and keeps (a theme's own module's imports
+    /// draw into it too).
+    pub(crate) fn shared(&self) -> &Rc<Shared> {
+        &self.shared
+    }
+
     /// What `draw:text_size` measures with.
     pub fn set_measure(&self, measure: Rc<dyn TextMeasure>) {
         self.shared.measure.replace(Some(measure));
@@ -1401,6 +1429,117 @@ impl Api {
     pub fn note(&self, note: String) {
         self.shared.pictures.borrow_mut().note(note);
     }
+}
+
+/// How `draw:image` or `draw:tile` draws a picture ([`picture_op`]).
+pub(crate) struct PictureDraw {
+    pub(crate) name: &'static str,
+    pub(crate) tile: bool,
+    pub(crate) filter: Option<Filter>,
+    /// An animation's own time; `None`: the layer's clock.
+    pub(crate) time: Option<f64>,
+    pub(crate) looped: bool,
+}
+
+/// `draw:image` / `draw:tile` of the theme's picture `id` (counted from 1,
+/// as the theme sees it) over `rect`: a Luau theme's, or a theme's own
+/// module's (`theme.wasm`).
+pub(crate) fn picture_op(s: &Shared, how: &PictureDraw, id: f64, rect: Rect) -> mlua::Result<()> {
+    let PictureDraw {
+        name,
+        tile,
+        filter,
+        time,
+        looped,
+    } = *how;
+    let mut rec = s.recorder.borrow_mut();
+    rec.ready(name)?;
+    let mut pictures = s.pictures.borrow_mut();
+    if id.fract() != 0.0 || id < 1.0 || id > pictures.len() as f64 {
+        return Err(bad(name, "not a picture of this theme"));
+    }
+    let image = ImageId(id as u32 - 1);
+    let kind = pictures.get(image).map(|p| p.kind.clone());
+    // Of a picture the theme fills: the version drawn (a
+    // module's, this layer's own: `Pictures::shown`), and
+    // its pixels are what it costs.
+    let canvas = match kind {
+        Some(PictureKind::Canvas) => pictures.shown(image, rec.taker()),
+        _ => None,
+    };
+    let pixels = match &canvas {
+        Some(c) => f64::from(c.width) * f64::from(c.height),
+        None => pictures
+            .get(image)
+            .map_or(0.0, |p| f64::from(p.width) * f64::from(p.height)),
+    };
+    let op = match kind {
+        // Of an animation a tile is its first frame.
+        _ if tile => Op::Tile {
+            image,
+            rect,
+            filter: filter.unwrap_or(Filter::Linear),
+            canvas,
+        },
+        Some(PictureKind::Animation(_, timeline)) => {
+            // Nothing moves under reduced motion or in a
+            // preview, whatever `time` says.
+            let still = !rec.motion || rec.still;
+            let frame = match time {
+                _ if still => 0,
+                // The theme's own clock: it asks for
+                // frames itself.
+                Some(time) => timeline.frame_at(time, looped),
+                // The layer's clock: the app sees to the
+                // next frame.
+                None => {
+                    let slow = s.slow.get();
+                    let position = pictures.position(image, rec.time, slow);
+                    // The layer is woken for a frame by a
+                    // timer of whole milliseconds, and may
+                    // be drawn a hair before the frame
+                    // starts: it shows it all the same.
+                    // (Else it would wait a thirtieth of
+                    // a second more.)
+                    let frame = timeline.frame_at(position + EARLY, true);
+                    if let Some(due) = timeline.due_after(frame, position) {
+                        let due = due * slow;
+                        rec.due = Some(rec.due.map_or(due, |d| d.min(due)));
+                    }
+                    frame
+                }
+            };
+            Op::Animation {
+                image,
+                frame,
+                still,
+                rect,
+                filter: filter.unwrap_or(Filter::Linear),
+            }
+        }
+        Some(PictureKind::Canvas) => Op::Image {
+            image,
+            rect,
+            filter: filter.unwrap_or(Filter::Linear),
+            canvas,
+        },
+        _ => Op::Image {
+            image,
+            rect,
+            filter: filter.unwrap_or(Filter::Trilinear),
+            canvas: None,
+        },
+    };
+    drop(pictures);
+    // What it costs: by what it covers, and (scaled) by its
+    // own pixels. A tile is drawn at its own size, but the
+    // toolkit makes a picture of the whole of what it repeats.
+    if let Op::Image { filter, .. } | Op::Animation { filter, .. } = &op {
+        rec.meter.picture(pixels, *filter);
+    } else if let Op::Tile { .. } = &op {
+        rec.meter.tiled(pixels);
+    }
+    rec.push(name, op)
 }
 
 fn draw_table(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<Table> {
@@ -1679,99 +1818,20 @@ fn draw_table(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<Table> {
                         Value::Boolean(b) => b,
                         _ => return Err(bad(name, "`loop` is true or false")),
                     };
-                    let mut rec = s.recorder.borrow_mut();
-                    rec.ready(name)?;
+                    s.recorder.borrow().ready(name)?;
                     // A picture that didn't load has no id: it draws nothing.
                     let id = match image.raw_get::<Value>(&k.id)? {
                         Value::Nil => return Ok(()),
                         v => number(name, &v)?,
                     };
-                    let mut pictures = s.pictures.borrow_mut();
-                    if id.fract() != 0.0 || id < 1.0 || id > pictures.len() as f64 {
-                        return Err(bad(name, "not a picture of this theme"));
-                    }
-                    let image = ImageId(id as u32 - 1);
-                    let kind = pictures.get(image).map(|p| p.kind.clone());
-                    // Of a picture the theme fills: the version drawn (a
-                    // module's, this layer's own: `Pictures::shown`), and
-                    // its pixels are what it costs.
-                    let canvas = match kind {
-                        Some(PictureKind::Canvas) => pictures.shown(image, rec.taker()),
-                        _ => None,
+                    let how = PictureDraw {
+                        name,
+                        tile,
+                        filter,
+                        time,
+                        looped,
                     };
-                    let pixels = match &canvas {
-                        Some(c) => f64::from(c.width) * f64::from(c.height),
-                        None => pictures
-                            .get(image)
-                            .map_or(0.0, |p| f64::from(p.width) * f64::from(p.height)),
-                    };
-                    let op = match kind {
-                        // Of an animation a tile is its first frame.
-                        _ if tile => Op::Tile {
-                            image,
-                            rect,
-                            filter: filter.unwrap_or(Filter::Linear),
-                            canvas,
-                        },
-                        Some(PictureKind::Animation(_, timeline)) => {
-                            // Nothing moves under reduced motion or in a
-                            // preview, whatever `time` says.
-                            let still = !rec.motion || rec.still;
-                            let frame = match time {
-                                _ if still => 0,
-                                // The theme's own clock: it asks for
-                                // frames itself.
-                                Some(time) => timeline.frame_at(time, looped),
-                                // The layer's clock: the app sees to the
-                                // next frame.
-                                None => {
-                                    let slow = s.slow.get();
-                                    let position = pictures.position(image, rec.time, slow);
-                                    // The layer is woken for a frame by a
-                                    // timer of whole milliseconds, and may
-                                    // be drawn a hair before the frame
-                                    // starts: it shows it all the same.
-                                    // (Else it would wait a thirtieth of
-                                    // a second more.)
-                                    let frame = timeline.frame_at(position + EARLY, true);
-                                    if let Some(due) = timeline.due_after(frame, position) {
-                                        let due = due * slow;
-                                        rec.due = Some(rec.due.map_or(due, |d| d.min(due)));
-                                    }
-                                    frame
-                                }
-                            };
-                            Op::Animation {
-                                image,
-                                frame,
-                                still,
-                                rect,
-                                filter: filter.unwrap_or(Filter::Linear),
-                            }
-                        }
-                        Some(PictureKind::Canvas) => Op::Image {
-                            image,
-                            rect,
-                            filter: filter.unwrap_or(Filter::Linear),
-                            canvas,
-                        },
-                        _ => Op::Image {
-                            image,
-                            rect,
-                            filter: filter.unwrap_or(Filter::Trilinear),
-                            canvas: None,
-                        },
-                    };
-                    drop(pictures);
-                    // What it costs: by what it covers, and (scaled) by its
-                    // own pixels. A tile is drawn at its own size, but the
-                    // toolkit makes a picture of the whole of what it repeats.
-                    if let Op::Image { filter, .. } | Op::Animation { filter, .. } = &op {
-                        rec.meter.picture(pixels, *filter);
-                    } else if let Op::Tile { .. } = &op {
-                        rec.meter.tiled(pixels);
-                    }
-                    rec.push(name, op)
+                    picture_op(&s, &how, id, rect)
                 },
             )?,
         )?;
@@ -1892,27 +1952,7 @@ fn draw_table(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<Table> {
     let s = shared.clone();
     set(
         "pop",
-        lua.create_function(move |_, _: Value| {
-            let what = "pop";
-            let mut rec = s.recorder.borrow_mut();
-            rec.ready(what)?;
-            match rec.open.last() {
-                None => return Err(bad(what, "nothing is pushed")),
-                Some((Open::Save, _)) => {
-                    return Err(bad(
-                        what,
-                        "a save is open inside this push; restore it first",
-                    ));
-                }
-                Some((Open::Push, _)) => {}
-            }
-            rec.push(what, Op::Pop)?;
-            if let Some((_, zoom)) = rec.open.pop() {
-                rec.zoom = zoom;
-            }
-            rec.pushes -= 1;
-            Ok(())
-        })?,
+        lua.create_function(move |_, _: Value| s.recorder.borrow_mut().pop())?,
     )?;
 
     // ---- Transforms ----------------------------------------------------------

@@ -380,8 +380,9 @@ pub struct Pictures {
     /// hold (a layer's last frame, Settings' tiles): while one is alive it
     /// counts against the image total, with the pictures as they stand.
     earlier: Vec<Weak<Canvas>>,
-    /// Module pictures made.
+    /// Module pictures made: Luau's modules', and a theme's own module's.
     module_pictures: usize,
+    own_pictures: usize,
     playheads: HashMap<ImageId, Playhead>,
     /// Pictures whose pixels turned out not to be there: not tried again.
     spoiled: Vec<ImageId>,
@@ -411,6 +412,7 @@ impl Pictures {
             canvases: HashMap::new(),
             earlier: Vec::new(),
             module_pictures: 0,
+            own_pictures: 0,
             playheads: HashMap::new(),
             spoiled: Vec::new(),
             notes: Vec::new(),
@@ -895,17 +897,41 @@ impl Pictures {
     /// its first `take`. Each call makes another, up to
     /// [`DrawLimits::module_pictures`].
     pub(crate) fn module_picture(&mut self) -> Option<ImageId> {
-        if self.module_pictures >= self.limits.module_pictures {
+        self.module_picture_of(false)
+    }
+
+    /// A picture a theme's own module (`theme.wasm`, the experiment) fills:
+    /// as [`Pictures::module_picture`], up to as many again. (While a theme
+    /// has a `theme.luau` beside it, its Luau and its own module count their
+    /// pictures apart.)
+    pub(crate) fn own_picture(&mut self) -> Option<ImageId> {
+        self.module_picture_of(true)
+    }
+
+    /// Whether `id` is a picture a module fills.
+    pub(crate) fn is_module_picture(&self, id: ImageId) -> bool {
+        self.canvases.get(&id).is_some_and(|c| c.module)
+    }
+
+    fn module_picture_of(&mut self, own: bool) -> Option<ImageId> {
+        let count = if own {
+            &mut self.own_pictures
+        } else {
+            &mut self.module_pictures
+        };
+        if *count >= self.limits.module_pictures {
             let note = format!(
-                "module:picture: a theme's modules may fill {} pictures; left out",
+                "{}: a theme's modules may fill {} pictures; left out",
+                if own { "picture_new" } else { "module:picture" },
                 self.limits.module_pictures
             );
             self.note(note);
             return None;
         }
-        self.module_pictures += 1;
+        *count += 1;
+        let name = format!("{}-picture:{}", if own { "own" } else { "module" }, *count);
         let id = self.add(
-            format!("module-picture:{}", self.module_pictures),
+            name,
             Picture {
                 kind: PictureKind::Canvas,
                 width: 0,

@@ -1022,6 +1022,11 @@ pub struct Theme {
     preview: HostTable,
     /// The theme's WebAssembly modules (`gmnb.module`).
     modules: Rc<RefCell<module::Modules>>,
+    /// The theme's own module (`theme.wasm`, the experiment), if its folder
+    /// has one: what it is given, and the hooks it exports (known once it
+    /// is compiled).
+    own: Option<crate::wasm::Setup>,
+    own_hooks: RefCell<Vec<crate::wasm::OwnHook>>,
 }
 
 /// One theme of the Settings list.
@@ -1085,6 +1090,15 @@ impl Theme {
         };
         let name = format!("@{}/{THEME_FILE}", source.id);
         let value = engine.load(&name, &text).map_err(LoadError::Script)?;
+        // The theme's own module, compiled with the others (the
+        // experiment: docs/experiment-wasm-only.md).
+        let own = source.size(crate::wasm::FILE).is_ok().then(|| {
+            let setup = crate::wasm::Setup::new(api.shared().clone());
+            modules
+                .borrow_mut()
+                .name_own(crate::wasm::FILE, setup.clone());
+            setup
+        });
         // A theme with modules runs no hook until they are compiled
         // (`Theme::prepare_modules`, `Theme::install_modules`).
         if modules.borrow().named() {
@@ -1107,9 +1121,24 @@ impl Theme {
             frames: RefCell::new(frames),
             preview,
             modules,
+            own,
+            own_hooks: RefCell::default(),
         };
         theme.check_files();
         Ok(theme)
+    }
+
+    /// The clock the theme's own module's `clock()` reads (`None`: Luau's
+    /// `os.clock`'s). For tests and the slow-machine simulation.
+    pub fn set_own_clock(&self, clock: Option<Rc<dyn Fn() -> f64>>) {
+        if let Some(own) = &self.own {
+            *own.clock.borrow_mut() = clock;
+        }
+    }
+
+    /// The imports the theme's own module has called, all told.
+    pub fn own_calls(&self) -> u64 {
+        self.own.as_ref().map_or(0, |o| o.calls.get())
     }
 
     // ---- Modules -------------------------------------------------------------------
@@ -1198,6 +1227,11 @@ impl Theme {
         }
         if modules.is_ready() || !modules.named() {
             self.engine.hold(None);
+            // The draw hooks the theme's own module exports take the place
+            // of its Luau ones.
+            if let Some(module) = modules.own_module() {
+                *self.own_hooks.borrow_mut() = crate::wasm::hooks(&module);
+            }
         }
     }
 
@@ -1282,7 +1316,11 @@ impl Theme {
 
     /// What the theme printed or warned since the last call.
     pub fn take_log(&self) -> Vec<String> {
-        self.engine.take_log().lines
+        let mut lines = self.engine.take_log().lines;
+        if let Some(own) = &self.own {
+            lines.append(&mut own.log.borrow_mut());
+        }
+        lines
     }
 
     /// `ctx` as the theme sees it: refilled in place when it changed,
@@ -1438,6 +1476,9 @@ impl Theme {
 
     /// Whether `kind` has a `draw` hook that is still called.
     pub fn draws(&self, kind: LayerKind) -> bool {
+        if let Some(h) = self.own_hooks.borrow().iter().find(|h| h.layer == kind) {
+            return !h.is_disabled();
+        }
         self.layer(kind)
             .and_then(|l| l.draw.as_ref())
             .is_some_and(|f| !f.is_disabled())
@@ -1465,6 +1506,9 @@ impl Theme {
     /// failures, or one that ran four times its limit, the hook is off
     /// ([`Failure::Off`]) until the theme is loaded again.
     pub fn draw(&self, kind: LayerKind, ctx: &Ctx, frame: &Frame) -> Result<Drawn, Failure> {
+        if let Some(at) = self.own_hooks.borrow().iter().position(|h| h.layer == kind) {
+            return self.draw_own(at, kind, ctx, frame);
+        }
         let Some(layer) = self.layer(kind) else {
             return Err(Failure::Off);
         };
@@ -1500,49 +1544,7 @@ impl Theme {
             layer::bound_places(keys.cells, &mut places);
             drawn.places = places;
         }
-        let glyphs = frame.value.as_ref().map_or([0, 0], |v| {
-            [
-                v.glyphs.glyphs.len() as u32,
-                v.previous.map_or(0, |p| p.glyphs.len() as u32),
-            ]
-        });
-        // Which layer, where: this keypad's, that readout's.
-        let place = frame
-            .keys
-            .as_ref()
-            .map(|k| k.pad)
-            .or(frame.value.as_ref().map(|v| v.readout))
-            .unwrap_or(0);
-        let which = LayerKind::ALL.iter().position(|k| *k == kind).unwrap_or(0) as u64;
-        // Where a readout's glyphs are: what a `draw:glyph` covers.
-        let glyph_box = frame.value.as_ref().map_or([0.0; 4], |v| {
-            let r = v.glyphs.rect;
-            match v.previous {
-                Some(p) => {
-                    let q = p.rect;
-                    let (x0, y0) = (r[0].min(q[0]), r[1].min(q[1]));
-                    let (x1, y1) = (
-                        (r[0] + r[2]).max(q[0] + q[2]),
-                        (r[1] + r[3]).max(q[1] + q[3]),
-                    );
-                    [x0, y0, x1 - x0, y1 - y0]
-                }
-                None => r,
-            }
-        });
-        self.api.begin(&draw::Begin {
-            glyphs,
-            time: frame.time,
-            motion: frame.motion,
-            still: false,
-            layer: which << 60 | (place & ((1 << 60) - 1)),
-            size: [frame.width, frame.height],
-            whole: matches!(kind, LayerKind::Background | LayerKind::Overlay),
-            glyph_box,
-            window: frame.window,
-            offscreen: frame.offscreen,
-            density: frame.density,
-        });
+        self.api.begin(&begin(kind, frame));
         let result = self
             .engine
             .call(hook, Budget::Frame, (self.api.table(), frames.table()));
@@ -1563,6 +1565,48 @@ impl Theme {
         drawn.again = again.as_f64();
         // An animation drawn on the layer's clock asks for its next frame
         // itself; what `draw` returned stays what `draw` returned.
+        drawn.due = self.api.take_due();
+        drawn.retry = self.api.take_retry();
+        drawn.offscreen = self.api.frame_offscreen();
+        Ok(drawn)
+    }
+
+    /// [`Theme::draw`] of a layer the theme's own module draws (its hook
+    /// `at`): the same recorder, caps, deadline and strikes as a Luau
+    /// hook's. (M1: no `place`; the background has none.)
+    fn draw_own(
+        &self,
+        at: usize,
+        kind: LayerKind,
+        ctx: &Ctx,
+        frame: &Frame,
+    ) -> Result<Drawn, Failure> {
+        let hooks = self.own_hooks.borrow();
+        let hook = &hooks[at];
+        if hook.is_disabled() {
+            return Err(Failure::Off);
+        }
+        self.sync_base_font();
+        self.api.begin(&begin(kind, frame));
+        let span = self.engine.span(Budget::Frame);
+        let strikes = self.engine.limits().strikes;
+        let again = match crate::wasm::call_draw(&self.modules, hook.export, span, frame, ctx) {
+            Ok(again) => again,
+            Err(e) => {
+                self.api.abandon();
+                hook.strike(strikes, span.past(span.limit().saturating_mul(4)));
+                return Err(Failure::Failed(e));
+            }
+        };
+        let mut drawn = Drawn::default();
+        match self.api.finish() {
+            Ok(list) => drawn.list = list,
+            Err(cap) => {
+                hook.strike(strikes, false);
+                return Err(Failure::Failed(ThemeError::Limit(cap)));
+            }
+        }
+        drawn.again = again;
         drawn.due = self.api.take_due();
         drawn.retry = self.api.take_retry();
         drawn.offscreen = self.api.frame_offscreen();
@@ -1650,7 +1694,61 @@ impl Theme {
                 }
             }
         }
+        for h in self.own_hooks.borrow().iter() {
+            out.push((
+                format!("{}.draw ({})", h.layer.name(), crate::wasm::FILE),
+                h.strikes(),
+                h.is_disabled(),
+            ));
+        }
         out
+    }
+}
+
+/// What the recorder is begun with for a frame of `kind`.
+fn begin(kind: LayerKind, frame: &Frame) -> draw::Begin {
+    let glyphs = frame.value.as_ref().map_or([0, 0], |v| {
+        [
+            v.glyphs.glyphs.len() as u32,
+            v.previous.map_or(0, |p| p.glyphs.len() as u32),
+        ]
+    });
+    // Which layer, where: this keypad's, that readout's.
+    let place = frame
+        .keys
+        .as_ref()
+        .map(|k| k.pad)
+        .or(frame.value.as_ref().map(|v| v.readout))
+        .unwrap_or(0);
+    let which = LayerKind::ALL.iter().position(|k| *k == kind).unwrap_or(0) as u64;
+    // Where a readout's glyphs are: what a `draw:glyph` covers.
+    let glyph_box = frame.value.as_ref().map_or([0.0; 4], |v| {
+        let r = v.glyphs.rect;
+        match v.previous {
+            Some(p) => {
+                let q = p.rect;
+                let (x0, y0) = (r[0].min(q[0]), r[1].min(q[1]));
+                let (x1, y1) = (
+                    (r[0] + r[2]).max(q[0] + q[2]),
+                    (r[1] + r[3]).max(q[1] + q[3]),
+                );
+                [x0, y0, x1 - x0, y1 - y0]
+            }
+            None => r,
+        }
+    });
+    draw::Begin {
+        glyphs,
+        time: frame.time,
+        motion: frame.motion,
+        still: false,
+        layer: which << 60 | (place & ((1 << 60) - 1)),
+        size: [frame.width, frame.height],
+        whole: matches!(kind, LayerKind::Background | LayerKind::Overlay),
+        glyph_box,
+        window: frame.window,
+        offscreen: frame.offscreen,
+        density: frame.density,
     }
 }
 
