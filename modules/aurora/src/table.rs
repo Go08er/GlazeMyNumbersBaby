@@ -218,14 +218,19 @@ const BELL_FX: [Effect; 2] = [
 ];
 
 /// `bell(level, shine, ratio, attack, seed, colour)`.
-fn bell(e: &mut Encoder, level: f64, shine: f64, ratio: f64, attack: f64, seed: f64, colour: Layer) {
+fn bell(
+    e: &mut Encoder,
+    level: f64,
+    shine: f64,
+    ratio: f64,
+    attack: f64,
+    seed: f64,
+    colour: Layer,
+) {
     let pane = |detune: f64, pan: f64| Layer {
         detune: Some(detune),
         pan: Some(pan),
-        env: Some(Env {
-            attack,
-            decay: 1.0,
-        }),
+        env: Some(Env { attack, decay: 1.0 }),
         ..ring(note("A5"), 1.0, shine, ratio, 0.25)
     };
     recipe(
