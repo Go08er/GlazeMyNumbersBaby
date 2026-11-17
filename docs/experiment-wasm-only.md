@@ -890,8 +890,13 @@ trips)
 - **Sim B:** 4.5 ms, the current value, meets both halves in every rep, by replay and directly.
   - aurora-wasm's guard trips at 8.25–10.5× against 0.3's 5.0–7.5×, rep for rep.
   - The frames it sees stay at or under 7.9 ms until it trips.
-  - Every threshold from 3.8 to 4.75 ms meets both, in every rep and size: max(same machines) 3.8 ≤ min(8
-    ms-safe) 4.75.
+  - Every threshold from 3.8 to 4.75 ms meets both, rep for rep: max(same machines) 3.8 ≤ min(8 ms-safe)
+    4.75.
+  - **Unpaired:** 0.3's trip spreads over 5.0–7.5× in six runs of a size (three traced, three direct; up to
+    2.5× apart within a theme).
+    - Held against 0.3's latest trip of all six (7.5× at both sizes), the same-machines threshold is
+      3.2–4.35 ms, and the range meeting both is 4.35–4.75 ms.
+    - At 4.5 ms the module's earliest trip in any run is 8.25×, against 0.3's latest 7.5×: a 0.75× gap.
 - **Sim A:** it depends on how "0.3's did" is read. Here 0.3's guard never trips (by 16×), because its `keep`
   has already made the paint coarser from 1.5–1.75×.
   - **Paint against paint:** aurora-wasm's paint is first made coarser by its guard, at 7.0–10.5× (or its
@@ -905,14 +910,31 @@ trips)
     - The threshold-free traces (a guard that never trips) pass 8 ms at 760×640 from 10.75–11.75× too.
     - So at 760×640 no threshold meets both halves: one that trips by 16× fails the first, one that doesn't
       fails the second.
+    - **What that rests on:** at 7.9 ms, 1, 3 and 1 frames over the grid, of 8.03–9.04 ms. One of them
+      recurs: frame 310 (12.33 s), 8.31–8.43 ms in all three reps at 12.5–12.75×, and in a trace at 11.5×.
+      It is the first painted frame after a calm spell let go of `keep`'s coarser grid (frame 301, a fresh
+      `keep` of 10.4 ms the guard doesn't see). The others wander, as the hiccups that set the 8 ms-safe
+      bound do. So the guard reading's verdict rests on that one recurring frame, and 1600×1000 passes at
+      7.9 ms.
   - The paint reading is the one under which the stop rule doesn't fire. The guard reading fires it, as M1's
     finding predicted: `keep` no longer finds slow machines before about 10×, so in Sim A it is the guard
     that coarsens.
   - Which reading holds is the owner's call. Nothing here changes the guard. Part 2 was measured under
     the paint reading, on which the stop rule doesn't fire.
 - **Taken together, under the paint reading:** thresholds from 3.8 to 4.75 ms meet both halves in both
-  scenarios, at both sizes, in every rep, and 4.5 ms is among them. The upper end is set by single frames ×
-  k, so it is the less certain one.
+  scenarios, at both sizes, in every rep (4.35–4.75 ms unpaired), and 4.5 ms is among them.
+  - The margin is thin on both sides: 4.5 against 4.75 ms, a direct run's worst frame before its trip at
+    7.94 ms, and the 0.75× gap.
+  - The upper end is set by single frames × k, so it is the less certain one.
+- **What the 8 ms half covers here:** the frames the guard sees, as M1's rule did. Frames it doesn't see pass
+  8 ms below a 4.5 ms trip:
+  - **First frames:** from 7.25–8.25× (0.3's from 3.5–4×).
+  - **Resize frames at 760×640:** from 7.75–11×, against 0.3's 9.75× or never. This is the one row where
+    the module does worse than 0.3.
+  - **Keeps after a calm spell:** counted over the whole run, after a trip too, with the worst up to 16× in
+    brackets. M1's "never" counted them before the trip only, so the two can't be compared.
+- **The module measured** is the trace build of `modules/aurora` (167,163 bytes, with its prints and the
+  threshold option), not the committed 144,394 bytes.
 - **Against M1** (the background alone, 11/17):
   - The whole module trips where the background alone did in Sim B (8.25–10.5× against 8.0–10.5×).
   - Its 8 ms-safe bound is lower (4.75–7.4 ms against 5.5–6.5) in some reps. That bound is set by single
@@ -1005,6 +1027,9 @@ the dependency updates (its README), which is 0.3.0's look pixel for pixel.
   - **760×640, the palette's first row in place:** the tiles at the same place on both, GL and cairo. 0.3 and
     the branch then differ only within the theme list (y 67–402); the four tiles in view, the buttons and the
     header are the same pixels.
+  - **The second row on GL** (Graphite, System, Freestyle) is never shown in place against 0.3. On GL those
+    three are held by cairo's moved comparison, and by aurora-wasm drawing them as this branch's Luau Aurora
+    does, with the same differences from 0.3.
   - **aurora-wasm against Luau Aurora on this branch:** 688 pixels (cairo) or 664 (GL), all in x 131–151 of
     the theme list. Luau Aurora's chosen radio is aurora-wasm's unchosen one and back, a swap. Nothing else
     differs.
