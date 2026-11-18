@@ -7,6 +7,9 @@ delete, and Settings → Theme → *Restore built-in themes* brings back one
 that was deleted ([The themes folder](../../../docs/theming.md#the-themes-folder)).
 The contract they are written against is
 [docs/theming.md](../../../docs/theming.md).
+A theme that is its WebAssembly module alone, as Aurora is, is written as
+[docs/theming-wasm.md](../../../docs/theming-wasm.md) says, starting from
+`modules/template`.
 
 | Folder | What it is |
 |---|---|

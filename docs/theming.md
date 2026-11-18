@@ -20,6 +20,8 @@ on it is also the specification the app is built to.
 - Animated pictures, pictures a theme computes, and sound have a chapter
   of their own, [Pictures that move, and sound](theming-media.md). Their
   limits, functions and events are also listed here.
+- A theme can instead be one WebAssembly module, `theme.wasm`, calling all
+  of this with the same limits: [Theming GMNB in WebAssembly](theming-wasm.md).
 - A theme may ship WebAssembly modules for work Luau is too slow for
   ([Modules](#modules)).
 
