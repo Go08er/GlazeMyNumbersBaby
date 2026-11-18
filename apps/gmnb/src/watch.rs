@@ -1,10 +1,11 @@
 //! Settings' watch on the themes folder (`crate::theme::user_dir`): while
 //! Settings is open, a theme folder that appears there (dragged in from a
-//! file manager), goes, or whose `theme.luau` changes shows in its list
-//! without a restart, a moment after the last change; and when one of the
-//! chosen theme's WebAssembly modules changes (a `.wasm` file it names,
-//! rebuilt), the theme is loaded again. Nothing watches the folder while
-//! Settings is closed: GMNB wakes for nothing at rest.
+//! file manager), goes, or whose `theme.luau` (or, a theme that is its
+//! module alone, `theme.wasm`) changes shows in its list without a restart,
+//! a moment after the last change; and when one of the chosen theme's
+//! WebAssembly modules changes (a `.wasm` file it names, or its own
+//! `theme.wasm`, rebuilt), the theme is loaded again. Nothing watches the
+//! folder while Settings is closed: GMNB wakes for nothing at rest.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -20,7 +21,7 @@ use gtk::{gio, glib};
 /// again: a folder copied in arrives file by file.
 const SETTLE: Duration = Duration::from_millis(300);
 
-/// How many folders without a `theme.luau` yet are watched besides those
+/// How many folders without a `theme.luau` or `theme.wasm` yet are watched besides those
 /// Settings lists: themes being copied in, whose file arrives after them.
 const PENDING: usize = 16;
 
@@ -36,7 +37,7 @@ pub struct Watch {
     /// One of them changed since the folder last settled.
     module_changed: std::cell::Cell<bool>,
     /// A monitor on the themes folder, and one on each folder in it (a
-    /// theme's `theme.luau` arrives after its folder, and a monitor on a
+    /// theme's file arrives after its folder, and a monitor on a
     /// folder sees only what is directly in it).
     monitors: RefCell<BTreeMap<PathBuf, gio::FileMonitor>>,
     /// The read the last change asked for, waiting for the folder to
@@ -82,7 +83,7 @@ impl Watch {
         // theme's wherever it falls, and the first of the others by id: the
         // user's inotify watches are all of theirs, and a hostile folder has
         // thousands), and the first few that are not themes yet (a theme
-        // being copied in: its `theme.luau` arrives after its folder). A
+        // being copied in: its file arrives after its folder). A
         // folder that is no theme never takes a listed theme's place.
         let listed = theme::discover_keeping(Some(&self.dir), &[], None, &(self.chosen)());
         want.extend(listed.iter().filter_map(|s| s.dir().map(Path::to_path_buf)));

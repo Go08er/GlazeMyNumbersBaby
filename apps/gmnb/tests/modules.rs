@@ -346,3 +346,82 @@ fn a_module_rebuilt_while_settings_is_open_reloads_its_theme() {
     drop(app);
     assert!(!err.contains("still being compiled"), "{err}");
 }
+
+/// A theme that is its `theme.wasm` alone (`{ api = 1, name = "Alone" }` in
+/// its `gmnb.theme` section) whose `style` prints `said`.
+fn alone(said: &str) -> Vec<u8> {
+    let wasm = wat::parse_str(format!(
+        r#"(module
+             (import "gmnb" "print" (func $print (param i32 i32)))
+             (memory (export "memory") 1)
+             (data (i32.const 0) "{said}")
+             (func (export "style") (result i32)
+               (call $print (i32.const 0) (i32.const {}))
+               (i32.const 0)))"#,
+        said.len()
+    ))
+    .unwrap();
+    let mut value = vec![6];
+    value.extend(2u32.to_le_bytes());
+    value.extend(3u32.to_le_bytes());
+    value.extend(b"api");
+    value.push(3);
+    value.extend(1.0f64.to_le_bytes());
+    value.extend(4u32.to_le_bytes());
+    value.extend(b"name");
+    value.push(4);
+    value.extend(5u32.to_le_bytes());
+    value.extend(b"Alone");
+    let mut frame = (value.len() as u32).to_le_bytes().to_vec();
+    frame.extend(value);
+    // The custom section (id 0): its name and the frame.
+    let mut body = vec![10];
+    body.extend(b"gmnb.theme");
+    body.extend(frame);
+    let mut out = wasm;
+    out.push(0);
+    let mut n = body.len();
+    loop {
+        let b = (n & 0x7f) as u8;
+        n >>= 7;
+        if n == 0 {
+            out.push(b);
+            break;
+        }
+        out.push(b | 0x80);
+    }
+    out.extend(body);
+    out
+}
+
+/// While Settings is open, the chosen theme's `theme.wasm` rebuilt (written
+/// elsewhere and moved into place, as a build writes it) loads the theme
+/// again, as one of a Luau theme's modules does: it then runs the new
+/// module.
+#[test]
+fn a_theme_wasm_rebuilt_while_settings_is_open_reloads_its_theme() {
+    let display = display_or_skip!();
+    let profile = Profile::new("alone");
+    let theme = profile.path("data/gmnb/themes/alone");
+    std::fs::create_dir_all(&theme).unwrap();
+    std::fs::write(theme.join("theme.wasm"), alone("alone style 1")).unwrap();
+    let app = Running::start(
+        &display,
+        &profile,
+        &[
+            ("GMNB_THEME", "alone"),
+            ("GMNB_PREFS", "1"),
+            ("GMNB_THEME_STATS", "60000"),
+        ],
+    );
+    app.line("gmnb theme alone: alone style 1");
+    app.line("theme: Settings built");
+    let next = theme.join("theme.wasm.new");
+    std::fs::write(&next, alone("alone style 2")).unwrap();
+    std::fs::rename(&next, theme.join("theme.wasm")).unwrap();
+    app.line("gmnb theme alone: alone style 2");
+    let err = app.stderr();
+    drop(app);
+    assert!(!err.contains("still being compiled"), "{err}");
+    assert!(!err.contains("panicked"), "{err}");
+}
