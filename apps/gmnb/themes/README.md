@@ -10,9 +10,9 @@ The contract they are written against is
 
 | Folder | What it is |
 |---|---|
-| `aurora/` | The look GMNB had up to 0.2, grown since: an aurora behind glass keys, in seven palettes. Its aurora is curtains of light over a night sky: a field of brightness (`draw:field`) drawn as a mask, with the palette's colours showing through it by height. On a see-through window the sky clears and the lights stay, hanging over the desktop. It uses nearly every part of the API (style, three draw layers, options with drawn previews, its own font, sounds), and works its colours out from each palette, the aurora's own among them, so that all of them stay readable over it. Its sounds are glass and breath, synthesised from two recipes, with a chord for each palette. Since 0.4 the folder holds no `theme.luau`: Aurora is its WebAssembly module alone (`theme.wasm`, built from `modules/aurora` by `modules/build.sh`, its table in the module), and its Luau source, the reference the module is held to, is in `crates/gmnb-theme/tests/themes/aurora-luau/`. |
+| `aurora/` | The look GMNB had up to 0.2, grown since: an aurora behind glass keys, in seven palettes. Its aurora is curtains of light over a night sky: a field of brightness (coloured by `modules/field`'s pass, compiled into its module) drawn as a mask, with the palette's colours showing through it by height. On a see-through window the sky clears and the lights stay, hanging over the desktop. It uses nearly every part of the API (style, three draw layers, options with drawn previews, its own font, sounds), and works its colours out from each palette, the aurora's own among them, so that all of them stay readable over it. Its sounds are glass and breath, synthesised from two recipes, with a chord for each palette. Since 0.4 the folder holds no `theme.luau`: Aurora is its WebAssembly module alone (`theme.wasm`, built from `modules/aurora` by `modules/build.sh`, its table in the module), and its Luau source, the reference the module is held to, is in `crates/gmnb-theme/tests/themes/aurora-luau/`. |
 | `sprinkles/` | An 8-bit doughnut shop that takes the app's name at its word: press = and the number comes out glazed, with sprinkles. Where Aurora is computed light, this one is pictures and matter: stills drawn by a script (`make_assets.py`: a tiled wall, the hem of an awning cut out of masks and filled with the flavour's colours), a GIF loop that repeats in space as well as in time (sprinkles falling), two pictures the theme works out pixel by pixel (`gmnb.pixels`: the icing shown through the digits' own shapes, and the doughnut that lives on the readout's shelf), keys moved by `place` (they sink, hop and stack themselves), an overlay (a fountain of sprinkles from the = key), a pixel typeface (Jersey 10) and chip-tune sounds in which every flavour has its own scale. Nothing eases: things step and land, thirty times a second at most. Five flavours, and two of your own: System, iced in the desktop's accent colour, and Freestyle, in an icing and a second colour you pick; any colour works, and the shop's inks are worked out to read on it. On a see-through window it is the shop's window: the wall thins, the glass of the shop front comes in (a frame, a shine), and the awning stays solid over the counter. |
-| `swirls/` | Flowing paint inspired by ly's ColorMix, with a calculator of dark glass standing in it. The worked example of `draw:field`: see below. |
+| `swirls/` | Flowing paint inspired by ly's ColorMix, with a calculator of dark glass standing in it. The worked example of a field coloured by a module the theme ships (`paint.wasm`, built from `modules/field`): see below. |
 
 Sprinkles' typeface, Jersey 10, is `fonts/ttf/Jersey10-Regular.ttf` of its
 upstream, <https://github.com/scfried/soft-type-jersey>, at commit
@@ -38,9 +38,13 @@ times by sines and cosines of itself, its length pushed through three
 bands of colour, gold `#ffcf29`, cyan `#0ed6f0` and near-black `#010609`.
 ColorMix works it out in a fragment shader. The theme works out the bent
 coordinate in Luau on a grid of about 3,600 points, five times a second,
-and the app colours every pixel of it thirty times a second through a
-`gmnb.ramp` ([Fields](../../../docs/theming-media.md#fields-swirls-plasma-contours)).
-Everything else in the theme is built on that one picture.
+and its paint, a WebAssembly module in its folder (`paint.wasm`, built
+from `modules/field` by `modules/build.sh`), colours every pixel of it
+thirty times a second through a ramp
+([Fields through a module](../../../docs/theming-media.md#fields-through-a-module)).
+Until 0.4 the app did the colouring itself (`draw:field`, `gmnb.ramp`,
+removed in 0.4): the paint is that pass, pixel for pixel. Everything else
+in the theme is built on that one picture.
 
 | | |
 |---|---|
@@ -77,14 +81,13 @@ window gets a coarser grid, not more to work out); the next snapshot
 worked out a few rows a frame, so that no frame carries a whole one; and
 a clock quantised to thirtieths of a second, so that a frame drawn in
 between (an event, a change of colours) asks for the numbers it had and
-the app hands back the picture already made. A machine too slow for the
+draws the picture it took, the paint not asked again. A machine too slow for the
 grid gets a coarser one rather than losing the theme to the 8 ms limit.
 The figures are in
 [the contract](../../../docs/theming.md#how-each-of-swirls-effects-is-made).
 
-The demonstration it grew from is still in
-`crates/gmnb-theme/tests/themes/swirls/`: the field alone, for the
-engine's tests.
+(The demonstration it grew from, the field alone through `draw:field`,
+went with that call in 0.4.)
 
 ## Making your own
 
@@ -113,8 +116,11 @@ draws), and its `background`, `keypad`, `display` and `overlay` layers
 draw from the theme's Luau on the app's frame clock and events.
 
 Pictures from files (`gmnb.image`, `gmnb.animation`) and pictures a theme
-computes (`gmnb.pixels`, `draw:field` and `gmnb.ramp`) are drawn: Sprinkles
-is made of the first, Swirls of the second.
+computes (`gmnb.pixels`, or a WebAssembly module it ships with
+`gmnb.module`: [Modules](../../../docs/theming.md#modules)) are drawn:
+Sprinkles is made of the first, Swirls of the second. (`draw:field`,
+`gmnb.ramp` and `gmnb.noise` were removed in 0.4: a module does that
+work now.)
 
 Sounds (`sounds`, `sound`, `gmnb.synth`, `gmnb.sound`) are played by the
 app (`crates/gmnb-sound`; Settings → Sound turns them off and sets their

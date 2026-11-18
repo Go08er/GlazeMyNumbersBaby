@@ -1289,7 +1289,7 @@ the layer's; paints may be colours or gradients everywhere.
 | `draw:text_size(text, font)` → `w, h` | Pango layout pixel size; draws nothing |
 | `draw:glyph(glyph, paint)` | `append_layout` of one laid-out character of the display's value, at its place |
 | `draw:image(image, x, y, w, h, options?)` | `append_scaled_texture`; `options.filter` is `"trilinear"` (the default for stills), `"linear"` or `"nearest"`. An [animation](theming-media.md#animated-pictures) draws its current frame. On a screen of more pixels than the window's (scale 2) a `"nearest"` picture is set in the screen's own pixels: the toolkit's renderers would scale it to the window's first and then smoothly up, and its hard pixels would be soft. |
-| `draw:field(x, y, w, h, spec)` | A grid of numbers coloured per pixel by the app through a ramp, then `append_scaled_texture`. See [Fields](theming-media.md#fields-swirls-plasma-contours). |
+| `draw:field(x, y, w, h, spec)` | Removed in 0.4: it fails, saying so. A theme colours its fields in a module it ships: [Fields through a module](theming-media.md#fields-through-a-module). |
 | `draw:tile(image, x, y, w, h, options?)` | `push_repeat` + `append_texture` + `pop`: the image repeated at its own size. Of `options` only `filter` is read, and only on a screen of more pixels than the window's: `"nearest"` keeps its pixels hard there, as `draw:image`'s does (the default, `"linear"`, is smooth) |
 | `draw:push_clip(x, y, w, h, radius?)` | `push_clip` / `push_rounded_clip` |
 | `draw:push_opacity(opacity)` | `push_opacity` |
@@ -1324,17 +1324,14 @@ circle, 10 for a rounded rectangle).
 
 Pictures: `gmnb.image("images/stars.png")` loads a PNG, JPEG, WebP or GIF
 from the theme's folder (decoded by the app itself, not by the toolkit's
-loaders: see [Decoding stills](theming-media.md#decoding-stills)). `gmnb.noise({ size, seed, color, opacity })`
-makes a square of speckles: per pixel, in row order, a 32-bit xorshift
-(`s ^= s << 13; s ^= s >> 17; s ^= s << 5`, starting from `seed`, default
-`0x9e3779b9`) gives `n = (s & 0xff) / 255`, and the pixel is `color` at
-alpha `n × opacity` (times the colour's own), premultiplied, each part cut
-down to 8 bits (`GdkMemoryTexture`, RGBA8). Both are
-remembered by their arguments: calling them every frame costs nothing
-after the first.
+loaders: see [Decoding stills](theming-media.md#decoding-stills)). It is
+remembered by its arguments: calling it every frame costs nothing after
+the first. (`gmnb.noise`, a square of speckles by a fixed recipe, was
+removed in 0.4: a theme's module makes its grain,
+[Grain through a module](theming-media.md#grain-through-a-module).)
 
-`gmnb.animation` (GIF, APNG, animated WebP), `gmnb.pixels` (a picture
-filled from a Luau `buffer`) and `gmnb.ramp` are described in
+`gmnb.animation` (GIF, APNG, animated WebP) and `gmnb.pixels` (a picture
+filled from a Luau `buffer`) are described in
 [Pictures](theming-media.md#pictures). A layer that draws an animation is
 drawn again when the animation's next frame is due, as if `draw` had
 returned that delay; all the rules under
@@ -1607,7 +1604,7 @@ Colour maths is `appcore::color`, the same code both apps use, done in
 |---|---|
 | `gmnb.linear(spec)`, `gmnb.radial(spec)`, `gmnb.conic(spec)` | A gradient ([Paint](#paint-fill)). |
 | `gmnb.path()`, `gmnb.svg_path(d)` | A path. |
-| `gmnb.image(file)`, `gmnb.noise(spec)` | A picture: `{ width, height }` plus what the app needs. |
+| `gmnb.image(file)` | A picture: `{ width, height }` plus what the app needs. |
 | `gmnb.ease.linear`, `.in_quad`, `.out_quad`, `.in_out_quad`, `.in_cubic`, `.out_cubic`, `.in_out_cubic`, `.out_quart`, `.out_back` | `p` (0 to 1) eased. `out_back` overshoots: `1 + 2.70158 (p − 1)³ + 1.70158 (p − 1)²`. |
 | `gmnb.warn(message)` | Nothing; the message appears under the theme in Settings and on stderr. |
 | `gmnb.api` | The API version the app speaks: 1. |
@@ -1620,7 +1617,6 @@ Media and sound ([their chapter](theming-media.md)):
 |---|---|
 | `gmnb.animation(file)` | An animated picture (GIF, APNG, animated WebP): `{ width, height, frames, duration }`. |
 | `gmnb.pixels(width, height)` | A picture the theme fills: `:set(buffer)` copies RGBA bytes into it. |
-| `gmnb.ramp(spec)` | A colour ramp for `draw:field`. |
 | `gmnb.synth(recipe)` | A sound rendered from a recipe: oscillators, envelopes, filters, effects. |
 | `gmnb.sound(file, { gain }?)` | A sound from a WAV or Ogg Vorbis file. |
 | `gmnb.note(name)` | A note name's frequency in hertz: `gmnb.note("A4")` is 440. |
@@ -1636,7 +1632,10 @@ Modules ([their section](#modules)):
 Some work is too slow for Luau within a frame: a field of colour
 computed for every pixel, grain made of noise. A theme can ship it as a
 WebAssembly module, a `.wasm` file in its folder, and call it from its
-hooks.
+hooks. (Until 0.4 the app made both itself, with `draw:field`,
+`gmnb.ramp` and `gmnb.noise`; GMNB's own modules for them are free to
+copy: [Fields through a module](theming-media.md#fields-through-a-module),
+[Grain through a module](theming-media.md#grain-through-a-module).)
 
 ```lua
 -- Top level: only names the file. Nothing is compiled while Settings lists themes.
@@ -1660,7 +1659,7 @@ draw:image(picture, x, y, w, h)
 | `module:write(offset, buffer)` | Copies the buffer into the module's memory at `offset`. |
 | `module:read(offset, length)` | A new buffer of `length` bytes of its memory at `offset`, 1 MiB at most. |
 | `module:picture()` | A new picture for a module to fill: `{ width, height }` (its size now, 0 × 0 before the first `take`) with `:ready()` and `:take(module, offset, width, height)`. Each call makes another. Drawn by `draw:image` and `draw:tile` like any picture (smooth by default). |
-| `picture:take(module, offset, w, h)` | `w × h × 4` bytes of the module's memory at `offset` become the picture **for the layer taking it** (rule 6): red, green, blue, opacity, **premultiplied** (each colour already multiplied by the opacity, as a field's pixels are, and unlike `gmnb.pixels`' `set`), rows from the top. A colour above its pixel's opacity is clamped to it as the bytes are copied. Any shape of up to 262 144 pixels (a field's), 1 to 16 384 a side. `true` if it was taken. |
+| `picture:take(module, offset, w, h)` | `w × h × 4` bytes of the module's memory at `offset` become the picture **for the layer taking it** (rule 6): red, green, blue, opacity, **premultiplied** (each colour already multiplied by the opacity, unlike `gmnb.pixels`' `set`), rows from the top. A colour above its pixel's opacity is clamped to it as the bytes are copied. Any shape of up to 262 144 pixels, 1 to 16 384 a side. `true` if it was taken. |
 | `picture:ready()` | Whether a `take` now would be taken. |
 
 The rules:
@@ -1695,18 +1694,42 @@ The rules:
    millisecond or so, and is the hook's timeout, with the strikes Luau's
    own get. A `pcall` around it catches the error, not more time: the
    hook's deadline has passed, and it ends there. Nothing ticks at rest.
-5. **Errors.** A trap (`unreachable`, a division by zero, memory out of
-   bounds, a stack too deep) is an error in the hook, as a Luau error is:
-   `pcall` catches it; uncaught, it is a strike. After a timeout the module
-   starts afresh, its memory as when it was loaded (it may have been
-   stopped halfway through writing it); after a trap it keeps its memory.
+5. **Errors, and starting afresh.** A trap (`unreachable`, a division by
+   zero, memory out of bounds, a stack too deep) is an error in the hook,
+   as a Luau error is: `pcall` catches it; uncaught, it is a strike. After
+   a timeout the module starts afresh at its next use, its memory as when
+   it was loaded (it may have been stopped halfway through writing it);
+   after a trap it keeps its memory.
+   - **What starts afresh:** the module's memory, and with it everything
+     it holds: what the theme wrote with `module:write`, what it worked
+     out and kept (tables, ramps, a palette, a random state), its globals.
+     The theme isn't told; the module can say so itself (a flag in its
+     memory is 0 again: `modules/field`'s `made`).
+   - **What is kept:** the theme's Luau and everything in it; the module's
+     pictures, as the layers last took them (they go on drawing them, and
+     `take` fills them again); the strikes the hook has.
+   - **What to expect:** after any call that timed out, write again what
+     the module needs before you use it (keep in Luau what you wrote, and
+     write it again when the module says it has nothing). Swirls' `forget`
+     does it.
+   - **A theme that is its module alone** (`theme.wasm`, with no
+     `theme.luau`: the built-in Aurora is one since 0.4) starts the whole
+     module afresh after a trap or a timeout in any of its hooks, at its
+     next call: its memory as on load. Its pictures are handed back to it,
+     in the order it asks for them (`picture_new`), so a restart costs none
+     of its four; their versions stand until it takes them again. A value
+     it can't hand over (a hook's result it wrote wrong) is a strike but
+     no restart. It should start lazily: check a flag in its memory, which
+     is 0 again after a restart, and work out what it keeps (Aurora: its
+     palette, noise and stars) on the first call that needs it. The guide
+     to themes that are WebAssembly alone is to come.
    A call that is wrong (a function it doesn't export, arguments that
    aren't numbers or don't fit, an offset or a length outside its memory,
    a picture over 262 144 pixels or 16 384 a side) does nothing and returns nothing (`take`:
    `false`), with a note once for each place in the theme's code it is
    made from.
-6. **Pictures.** A module's picture is **kept per layer**, as a field is:
-   one picture serves every layer that draws it, a readout here and
+6. **Pictures.** A module's picture is **kept per layer**: one picture
+   serves every layer that draws it, a readout here and
    another there, each as if it had the picture to itself.
    - Each layer (in the place it is drawn: this readout, that keypad)
      that takes it has its own allowance, 30 changes a second, two in
@@ -1730,7 +1753,7 @@ The rules:
      takes itself, or, if it takes nothing, what a layer that has never
      taken the picture draws, never the tile drawn before it.
    - 4 module pictures per theme, each any shape of up to 262 144 pixels
-     (a field's; 16 384 a side). Every version a layer or tile holds is
+     (16 384 a side). Every version a layer or tile holds is
      counted against the image total, once however many hold it, and
      the earlier versions frames and tiles still show with them (see
      [Pixel pictures](theming-media.md#pixel-pictures)); the layers kept
@@ -1774,7 +1797,6 @@ says so beside *Open themes folder*.
 | Text per `draw:text` call; text calls per frame | 256 bytes; 64 |
 | Blur radius; shadow blur | 100 px (a `push_shadow`'s, of the layer's pixels with the scales in force) |
 | Images: file; decoded size; count; total decoded | 4 MiB; 2048×2048; 16; 32 MiB |
-| Noise: size; count | 512×512; 8 |
 | Fonts: file; count; total | 16 MiB; 8; 32 MiB |
 | Any string the theme returns or passes to the app | 4 KiB (longer: refused); a line of `print` or `gmnb.warn` is cut short at 16 KiB instead, and the log keeps no more than its last 200 lines and 16 KiB |
 | A `credits` text file; entries | 64 KiB; 8 |
@@ -1785,8 +1807,6 @@ says so beside *Open themes folder*.
 | Animations: counted against "Images: total decoded" | By what playing one holds: a GIF 4¼ of its frames (4 and its largest frame at a byte a pixel, and an eighth more, if that is larger: a GIF's frames may be larger than its canvas), a WebP 5, an animated PNG 6 (a frame is width × height × 4 bytes); a file of one frame, that frame |
 | Animations: frames shown; decoding | 30 a second; a quarter of one core, all animations together |
 | Pixel pictures: size; count; changes | 512×512; 4; 30 a second each |
-| Fields: points; per `draw`; computed pixels per call; passes | 16 384, each side 2 to 256; 2; 262 144; 30 a second per layer |
-| Ramps: colours; held at once | 2 to 16; 8 (a theme may make any number: one let go is made again, the same, when it is drawn again) |
 | Sounds: count; length; all together | 32; 4 s; 8 MiB (43 s) |
 | Sound files: size; kinds | 1 MiB; WAV (8, 16, 24 or 32-bit, or float), Ogg Vorbis; 1 or 2 channels; 8 to 96 kHz |
 | Sound recipes: layers; effects; layer-seconds over the whole theme | 8; 4; 64 |
@@ -1931,7 +1951,7 @@ itself, takes seconds a frame at the cap for blurs and shadows.)
 | A rectangle in a colour; a linear gradient of 2 stops (each stop past 2, 2.5 more; at least 65 if it runs across the axes, at an angle not a multiple of 90, and 5 along them with a colour that isn't opaque); a radial gradient; a conic one | 1.3; 2.2; 52; 130 | 770; 450 (15 across the axes); 19; 7 |
 | A rounded rectangle | its paint's + 0.3, and 0.02 a pixel of its radius (not by area) | |
 | A path filled or stroked, a circle (a mask on GL): in a colour; with a gradient | 12.7 + the paint's; 24 + the paint's | 71; 38 (linear) |
-| A picture scaled into its rectangle (a still, a frame of an animation, a field); tiled | 8.2; 5.5 (and 7 for each 760 × 640 of a tiled picture's own pixels, and 4 for each tile call seen, however small) | 120; 180 |
+| A picture scaled into its rectangle (a still, a frame of an animation, a picture a theme or its module fills); tiled | 8.2; 5.5 (and 7 for each 760 × 640 of a tiled picture's own pixels, and 4 for each tile call seen, however small) | 120; 180 |
 | A picture's own pixels, per 760 × 640 of them: smooth and clean (`"trilinear"`); smooth or hard | 43; 16 | a 2048 × 2048 still: 2; 6 |
 | A border; a clip with rounded corners | 1.3; 0.9 (and each rounded or turned clip open adds a quarter to what is drawn inside) | |
 | `draw:shadow`: over the box and its reach | 4.3 | |
@@ -2104,10 +2124,20 @@ changing the saved choice.
   `ctx` fields can be added without changing `api`. Anything that would
   change what an existing theme looks like, or remove something, makes
   it `api = 2`, and the app keeps loading version 1 themes as before.
+- **The one exception: 0.4 removed `draw:field`, `gmnb.ramp` and
+  `gmnb.noise` at `api = 1`** (the owner's decision: no third-party theme
+  is known to use them). They were the app's only effect-specific native
+  code; a theme now ships that work as a WebAssembly module
+  ([Modules](#modules)), as Swirls and Aurora do. A theme that calls one
+  fails there, saying `removed in GMNB 0.4` and what to use instead: at the
+  top of its file it doesn't load (an edited copy of 0.3's Aurora or Swirls
+  in the themes folder is that), in a hook the hook fails. From 0.4 on,
+  removing anything means `api = 2`.
 - The base look can change between releases. A theme that returns `{}`
   follows it; that is the point.
 - Added to API 1 this way so far: animations, `gmnb.pixels`, `draw:field`
-  and ramps, sound (`sounds`, `sound`, `gmnb.synth`, `gmnb.sound`), the
+  and ramps (removed again in 0.4, above), sound (`sounds`, `sound`,
+  `gmnb.synth`, `gmnb.sound`), the
   `mode` event, `action` and `via = "assistive"` on presses,
   `draw:image`'s options, and WebAssembly modules (`gmnb.module`, its
   calls and pictures). What was left for later is listed in
@@ -2115,7 +2145,11 @@ changing the saved choice.
 
 ## What is scripted and what is built in
 
-How each of Aurora's effects is made:
+How each of Aurora's effects is made. Since 0.4 the built-in Aurora is a
+WebAssembly module alone (`theme.wasm`, built from `modules/aurora`), the
+same pixels as 0.3's Luau Aurora (whose source stays in the tests as the
+reference, `crates/gmnb-theme/tests/themes/aurora-luau`). "Scripted" below
+is the module's code, as it was the Luau's:
 
 | Effect | How | Why |
 |---|---|---|
@@ -2124,12 +2158,12 @@ How each of Aurora's effects is made:
 | Hover brightness, the press that springs back, the swap button's turn | **Declared** (states and transitions) | The toolkit animates them, and stops for reduced motion. |
 | Readable over an aurora that moves | **Scripted** (`style`), from both sides: each of a palette's lights is tempered (the same hue, as saturated, nearer the sky's lightness) until the text over it reads through the thinnest glass there is; then every ink is worked out against each pane over the sky and over each light | A curtain's hem wanders under every key in turn. A palette can be any two colours. |
 | The see-through frost and halos | **Scripted** (`style`): the frost under every surface that carries text is as strong as that palette's inks need over what the window shows at `ctx.opacity` (the desktop, black or white, through the thinned sky, and the lights over that), in sixty-fourths; and never less than two fifths of the way to solid by the time the sky is gone | A fixed tint is too much at 0.9 and, for some palette, too little at 0.1; a step that shows makes the slider jump; and what shows through may be a photograph, busy behind a key's sign in a way no contrast figure knows about. |
-| The aurora: three curtains hanging along hems that wander, bright at the hem and fading upward in rays, folds travelling along them | **Scripted field** (`background` layer, `draw:field`): how bright, as one number a point on a grid of some 9,000, three snapshots a second worked out a quarter a frame; the app glides between two of them fifteen times a second | The light is smooth, so a coarse grid holds it; its rays are 20 px wide, so the grid's cells are narrow and tall. Per pixel in Luau it would take the whole of a frame's 8 ms many times over. |
-| Its colours, by height: green at the hem, teal, violet and crimson at the crown | The field through **one ramp that is only white**, clear to opaque, drawn as a **mask** (`draw:push_mask`), and the palette's six lights showing through it, a gradient straight down the window | A theme may make eight ramps, and Freestyle makes a new palette at every step of a colour being dragged: the colours can't live in a ramp. A mask is filled with whatever colours there are. |
+| The aurora: three curtains hanging along hems that wander, bright at the hem and fading upward in rays, folds travelling along them | **Scripted field** (`background` layer), coloured by `modules/field`'s pass, compiled into the module: how bright, as one number a point on a grid of some 9,000, three snapshots a second worked out a quarter a frame; the pass glides between two of them fifteen times a second and colours every pixel of a picture as wide as the window, which the layer takes and draws (until 0.4: `draw:field`, the same pixels) | The light is smooth, so a coarse grid holds it; its rays are 20 px wide, so the grid's cells are narrow and tall. Worked out per pixel it would take the whole of a frame's 8 ms many times over. |
+| Its colours, by height: green at the hem, teal, violet and crimson at the crown | The field through **one ramp that is only white**, clear to opaque, drawn as a **mask** (`draw:push_mask`), and the palette's six lights showing through it, a gradient straight down the window | Freestyle makes a new palette at every step of a colour being dragged: the colours can't live in a ramp. A mask is filled with whatever colours there are. |
 | The sky and its stars | **Declared** (`window.background`: a gradient, top to bottom) and **scripted** (160 stars at most, small squares in one colour, a window's worth by its size) | The sky is the window's own background, so the app thins it on a see-through window and it stands if the layer ever fails. |
 | A pulse: a ray of light rising from a key, the sky lit round a result, four rays for a new palette | **Scripted**: soft ellipses drawn into the aurora's own mask | In the mask a pulse shows the palette's lights where it stands and can't be brighter than they are: what the text was proved over holds for every frame. Each key's ray is one of four heights, chosen as its note is. Thirty pictures a second while one plays: a soft light needs no more, and every picture of the background is one of the whole window. |
 | See-through: the sky clears, the lights stay | **Scripted**: the layer says `fade = false` and thins itself: its lights at seven tenths or more of their strength at any opacity, its stars and grain gone with the sky | Faded with the sky, an aurora over a desktop at opacity 0.15 is 15% of an aurora. |
-| Grain | **Scripted placement** of a **built-in** texture (`gmnb.noise`, `draw:tile`) | Filling 36 864 pixels per call is no job for a script; the recipe is specified so it never changes. It hides the banding of a dark sky's gradient. |
+| Grain | Two pictures of speckles the module fills once, by `modules/grain`'s recipe (`gmnb.noise`'s until 0.4, the same bytes), and tiles (`draw:tile`) | The recipe is specified so it never changes. It hides the banding of a dark sky's gradient. |
 | Ripples, the pointer's light on key borders | **Scripted** (`keypad` layer) | |
 | The key cascade | **Scripted** (`place`) | One small function per key per frame while it plays. |
 | The display's gradient digits, glow, typing pop, result wave and shimmer, replace drift, error shake | **Scripted** (`display` layer). The app lays the text out and fits its size. | With glyphs handed over as drawable things, per-glyph animation is forty lines of Luau, and other themes can do something else entirely. Layout, fitting and accessibility must not be a theme's to get wrong. |
@@ -2183,7 +2217,7 @@ the theme is built on that.
 
 | Effect | How | Why |
 |---|---|---|
-| The swirl | **Scripted field, coloured by the theme's own module** (`background` layer; `paint.wasm`, [Modules](#modules)): the theme works out the design's bent coordinate on a coarse grid in a Luau `buffer`, five times a second, and writes it to its paint when it changes; the paint glides between two snapshots and colours every pixel through the ramp, thirty times a second, into a picture the layer draws scaled up smoothly (`draw:image`) | The smooth part is cheap to compute coarsely and the sharp part (the bands' edges) is the paint's, per pixel. The same picture per pixel in Luau takes 62 ms a frame. The paint is the field pass that was GMNB's own (`draw:field`) until 0.4, in Rust, pixel for pixel: built from `modules/field` (see below). |
+| The swirl | **Scripted field, coloured by the theme's own module** (`background` layer; `paint.wasm`, [Modules](#modules)): the theme works out the design's bent coordinate on a coarse grid in a Luau `buffer`, five times a second, and writes it to its paint when it changes; the paint glides between two snapshots and colours every pixel through the ramp, thirty times a second, into a picture the layer draws scaled up smoothly (`draw:image`) | The smooth part is cheap to compute coarsely and the sharp part (the bands' edges) is the paint's, per pixel. The same picture per pixel in Luau takes 62 ms a frame. The paint is the field pass that was GMNB's own (`draw:field`, removed in 0.4), pixel for pixel: built from `modules/field` ([Fields through a module](theming-media.md#fields-through-a-module)). |
 | One cost at every window size | **Scripted**: the grid has about 3,600 points whatever the window's size (a point every 12 px at 760×640, every 48 px at 4K), at most 256 a side, and the paint is asked for about 160,000 pixels of picture (`quality`: half size at 760×640, less in a bigger window) | The bands grow with the window, so they are as smooth on the coarser grid, and a frame never costs more. |
 | No frame carries a whole snapshot | **Scripted**: the snapshot *after* the two the picture glides between is worked out a fifth of its rows a frame | A snapshot is 1.6 ms of sines; a fifth of one is 0.3. Only the first frame at a new window size works out a whole one. |
 | A slow machine keeps the theme | **Scripted**: that first snapshot times its first nine rows (`os.clock`). Where a whole one would take over 5 ms, the grid and the picture are made coarser by as much as brings it to 3.5; and a frame that has used 4 ms leaves the oldest disturbances for the next | A hook that overruns its 8 ms three times is switched off for good. |
@@ -2583,8 +2617,8 @@ readout). On the date page a day picked and add/subtract switched are
 | Where | What |
 |---|---|
 | `crates/gmnb-theme/src/draw.rs` | The `draw` table: every call recorded into a `DisplayList` of typed `Op`s, the caps, the push/save stack |
-| `…/path.rs`, `…/picture.rs` | Paths (tables of numbers a Luau builder writes; read when drawn) and pictures (a file's header for its size, the noise recipe; pixels made when first drawn; an animation's timeline; pictures a theme fills) |
-| `…/field.rs` | Ramps and `draw:field`: the pass (which is `gmnb-media`'s) and how often a layer's fields are coloured |
+| `…/path.rs`, `…/picture.rs` | Paths (tables of numbers a Luau builder writes; read when drawn) and pictures (a file's header for its size; pixels made when first drawn; an animation's timeline; pictures a theme or its module fills) |
+| `…/removed.rs` | What 0.4 removed (`draw:field`, `gmnb.ramp`, `gmnb.noise`): calls that say so |
 | `…/layer.rs`, `theme.rs` | The frame a hook is told, in host tables kept between frames; `Theme::draw` and `Theme::preview` |
 | `…/sched.rs`, `…/events.rs` | "Asking for the next frame" as a state machine with no clock of its own; a layer's ring of events |
 | `apps/gmnb/src/layers/mod.rs` | The runtime: an `Instance` per place a layer is drawn, the one function that arms a timer or a frame callback, `emit` |
