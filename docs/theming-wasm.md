@@ -226,7 +226,7 @@ are; colours go in as four `f64` and come out as four `f32`; text, lists and
 tables are a pointer and a length (or a frame) in the module's memory, every
 one checked against the memory before it is read.
 
-The SDK wraps each one safely; the wrapper is named below the import.
+The SDK wraps each one safely: its wrapper is in each table's last column.
 
 ### What it is told
 
@@ -240,6 +240,10 @@ The SDK wraps each one safely; the wrapper is named below the import.
 | `ctx_base_colors(out)`, `ctx_base_number(field)`, `ctx_base_family(style, i, out, cap)` | `ctx.base`: its colours and `text_scrim`, `shape`, `text` | `base::*` |
 | `clock() -> f64` | `os.clock()` | `clock()` |
 | `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `exp`, `log`, `pow` | `math.*`, `x ^ y` | `math::*` |
+
+A `sound` hook's event is event 0 of the event imports (its `pan` field 8); a
+preview's size is the frame's width and height; what a call isn't told (a
+frame's fields in `style`) is NaN.
 
 The maths are the host's own (Luau's very functions), so numbers come out bit
 for bit as Luau's. Luau computes `x ^ 2`, `^ 3` and `^ 0.5` as `x * x`,
