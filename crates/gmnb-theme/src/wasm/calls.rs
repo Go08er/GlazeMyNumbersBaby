@@ -420,8 +420,15 @@ pub(super) fn add(l: &mut Linker<Data>) -> wasmtime::Result<()> {
             let paint = paint(&mut c, what, p)?;
             let s = shared(&mut c)?;
             let mut rec = s.recorder.borrow_mut();
-            rec.push(what, Op::RoundedRect { rect, radius, paint })
-                .map_err(mlua_error)
+            rec.push(
+                what,
+                Op::RoundedRect {
+                    rect,
+                    radius,
+                    paint,
+                },
+            )
+            .map_err(mlua_error)
         },
     )?;
     // `draw:fill(path, paint, rule)`: `rule` 0 winding, 1 even-odd.
@@ -802,7 +809,11 @@ pub(super) fn add(l: &mut Linker<Data>) -> wasmtime::Result<()> {
             let s = shared(&mut c)?;
             // No picture: Luau's empty one, of no size.
             if picture == 0 {
-                return Ok(if matches!(field, 0 | 1) { 0.0 } else { f64::NAN });
+                return Ok(if matches!(field, 0 | 1) {
+                    0.0
+                } else {
+                    f64::NAN
+                });
             }
             let pictures = s.pictures.borrow();
             let id = u32::try_from(picture)
@@ -879,4 +890,43 @@ fn text_and_font(
             .map_err(|e| mlua::Error::runtime(e.to_string()))
     })
     .map_err(mlua_error)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An instance's SVG paths: the same text is the same handle; at most
+    /// `SVG_PATHS` of them and `SVG_BYTES` of text, each refused past its
+    /// cap; a handle names its path only in the instance that made it.
+    #[test]
+    fn svg_paths_are_held_to_their_caps_and_to_their_instance() {
+        let mut a = State::new();
+        let h = a.add_svg("M0 0h1").unwrap();
+        assert_eq!(a.add_svg("M0 0h1").unwrap(), h);
+        assert_eq!(a.svg(f64::from(h)).as_deref(), Some("M0 0h1"));
+        for n in [
+            0.0,
+            -1.0,
+            f64::from(h) + 0.5,
+            f64::from(h) + 1.0,
+            f64::NAN,
+            1e300,
+        ] {
+            assert_eq!(a.svg(n), None, "{n}");
+        }
+        let b = State::new();
+        assert_eq!(b.svg(f64::from(h)), None, "another instance's");
+        for i in 1..SVG_PATHS {
+            a.add_svg(&format!("M{i} 0")).unwrap();
+        }
+        let e = a.add_svg("M1 1").unwrap_err().to_string();
+        assert!(e.contains("more than 1024 SVG paths"), "{e}");
+        // (Not checked here: svg_path checks its text before it is kept.)
+        let mut c = State::new();
+        c.add_svg(&"h".repeat(SVG_BYTES - 10)).unwrap();
+        c.add_svg("M0 0h1").unwrap();
+        let e = c.add_svg("M0 0h12").unwrap_err().to_string();
+        assert!(e.contains("more than 1 MiB of SVG path data"), "{e}");
+    }
 }

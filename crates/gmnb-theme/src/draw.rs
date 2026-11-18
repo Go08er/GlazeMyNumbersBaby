@@ -1089,7 +1089,9 @@ pub(crate) fn bounded(what: &str, tree: &ThemeValue, room: usize) -> mlua::Resul
         *room -= 1;
         match v {
             ThemeValue::Array(list) => list.iter().try_for_each(|v| walk(what, v, depth + 1, room)),
-            ThemeValue::Map(map) => map.values().try_for_each(|v| walk(what, v, depth + 1, room)),
+            ThemeValue::Map(map) => map
+                .values()
+                .try_for_each(|v| walk(what, v, depth + 1, room)),
             _ => Ok(()),
         }
     }
@@ -1107,7 +1109,11 @@ fn shadow(rec: &mut Recorder, what: &str, v: &Value) -> mlua::Result<Shadow> {
 
 /// A Shadow table, as a value tree (within [`SHADOW_VALUES`]); its blur
 /// within the cap.
-pub(crate) fn shadow_tree(rec: &mut Recorder, what: &str, tree: &ThemeValue) -> mlua::Result<Shadow> {
+pub(crate) fn shadow_tree(
+    rec: &mut Recorder,
+    what: &str,
+    tree: &ThemeValue,
+) -> mlua::Result<Shadow> {
     let blur = tree.get("blur").and_then(ThemeValue::as_f64).unwrap_or(0.0);
     if blur > f64::from(rec.limits.blur) {
         return Err(rec.over(
@@ -1242,8 +1248,10 @@ pub(crate) const JOINS: [(&str, LineJoin); 3] = [
     ("round", LineJoin::Round),
     ("bevel", LineJoin::Bevel),
 ];
-pub(crate) const RULES: [(&str, FillRule); 2] =
-    [("winding", FillRule::Winding), ("even-odd", FillRule::EvenOdd)];
+pub(crate) const RULES: [(&str, FillRule); 2] = [
+    ("winding", FillRule::Winding),
+    ("even-odd", FillRule::EvenOdd),
+];
 
 /// The most lengths a stroke's dash takes.
 pub(crate) const DASHES: usize = 16;

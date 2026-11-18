@@ -472,9 +472,10 @@ pub(crate) fn declare_own(engine: &crate::Engine, list: &ThemeValue, notes: &mut
             return;
         }
     };
-    let declared = (|| -> mlua::Result<Vec<Option<i64>>> {
-        entries.iter().map(|entry| declare_one(lua, entry)).collect()
-    })();
+    let declared: mlua::Result<Vec<Option<i64>>> = entries
+        .iter()
+        .map(|entry| declare_one(lua, entry))
+        .collect();
     match declared {
         Ok(ids) => {
             for (i, id) in ids.into_iter().enumerate() {
@@ -502,8 +503,7 @@ pub(crate) fn declare_own(engine: &crate::Engine, list: &ThemeValue, notes: &mut
 /// `sound_file`).
 pub(crate) fn declare_one(lua: &Lua, entry: &ThemeValue) -> mlua::Result<Option<i64>> {
     let gmnb: Table = lua.globals().get("gmnb")?;
-    let (synth, sound): (mlua::Function, mlua::Function) =
-        (gmnb.get("synth")?, gmnb.get("sound")?);
+    let (synth, sound): (mlua::Function, mlua::Function) = (gmnb.get("synth")?, gmnb.get("sound")?);
     let made: Table = match (entry.get("synth"), entry.get("file")) {
         (Some(recipe), None) => synth.call(to_lua(lua, recipe)?)?,
         (None, Some(file)) => {
