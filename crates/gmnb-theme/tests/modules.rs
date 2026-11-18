@@ -1237,6 +1237,66 @@ fn a_draw_shows_a_picture_as_it_was_and_a_tile_has_no_allowance() {
     assert!(notes(&theme).is_empty(), "{:?}", notes(&theme));
 }
 
+/// The pixels of a list's module pictures (what a texture of them holds).
+fn pixels_of(list: &gmnb_theme::draw::DisplayList) -> Vec<gmnb_media::Bytes> {
+    list.ops
+        .iter()
+        .filter_map(|op| match op {
+            Op::Image {
+                canvas: Some(c), ..
+            } => Some(c.pixels.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A take premultiplies into the pixels of a version the picture let go
+/// once nothing holds them any more (no draw, no texture), rather than into
+/// fresh memory, whose pages would each cost a fault. Held as the app holds
+/// them (the layer's last frame while the next is drawn, and the frame
+/// before's pixels by its texture), that is from the fourth take on; let go
+/// at once, from the third. What a draw or a texture holds is never written
+/// over, and the image total is what the pictures hold.
+#[test]
+fn a_take_reuses_the_pixels_of_a_version_nothing_holds() {
+    for app in [true, false] {
+        let d = dir(&format!("reuse-{app}"));
+        let theme = tiles(&d, 4, 1, limits());
+        let now = clock(&theme, 100.0);
+        let mut shown: Option<(Drawn, u8)> = None;
+        let mut textures: Vec<(gmnb_media::Bytes, u8)> = Vec::new();
+        for n in 1..=30u32 {
+            now.set(100.0 + f64::from(n) / 30.0);
+            let frame = drawn(&theme);
+            let grey_n = (n % 256) as u8;
+            assert_eq!(grey(&frame.list), (grey_n, u64::from(n)), "{app} {n}");
+            // What the frame before draws, and its texture, are as they
+            // were drawn: every byte.
+            if let Some((before, g)) = &shown {
+                for b in pixels_of(&before.list) {
+                    assert!(b.chunks(4).all(|p| p == [*g, *g, *g, 255]), "{app} {n}");
+                }
+            }
+            for (b, g) in &textures {
+                assert!(b.chunks(4).all(|p| p == [*g, *g, *g, 255]), "{app} {n}");
+            }
+            consistent(&theme);
+            if app {
+                textures = shown
+                    .as_ref()
+                    .map(|(d, g)| pixels_of(&d.list).into_iter().map(|b| (b, *g)).collect())
+                    .unwrap_or_default();
+                shown = Some((frame, grey_n));
+            }
+        }
+        let (fresh, reused) = theme.api().pictures().take_buffers();
+        assert_eq!((fresh, reused), if app { (3, 27) } else { (2, 28) });
+        drop(shown);
+        drop(textures);
+        consistent(&theme);
+    }
+}
+
 #[test]
 fn earlier_versions_still_shown_count_against_the_image_total() {
     let d = dir("earlier");
