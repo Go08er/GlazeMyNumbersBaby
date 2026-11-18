@@ -1078,7 +1078,7 @@ source stays in the tests as the reference. Branch `phase4`, from `experiment/wa
 
   | File | Tests | Changed |
   |---|---|---|
-  | `css.rs` | `auroras_palettes_stay_readable`, `auroras_texts_read_over_every_colour_of_the_sky`, `auroras_focus_ring_reads_over_every_colour_of_the_sky`, `auroras_extreme_styles`, `every_style`, `every_focus_ring_reads`, `every_focus_ring_reads_at_every_opacity` | nothing |
+  | `css.rs` | `auroras_palettes_stay_readable`, `auroras_texts_read_over_every_colour_of_the_sky`, `auroras_focus_ring_reads_over_every_colour_of_the_sky`, `auroras_generated_palettes_read`, `auroras_page_texts_read`, `every_text_reads_on_what_is_under_it`, `every_property_the_stylesheet_reads_is_emitted`, `every_focus_ring_reads`, `every_focus_ring_reads_at_every_opacity`, `the_bits_indexes_read` (directly, or through the helpers `every_style` and `auroras_extreme_styles`) | nothing |
   | `style.rs` | `auroras_keys_keep_no_least_size_beyond_the_bases`, `the_built_in_themes_load_and_return_only_known_keys`; the discovery test's list | the list (no `aurora-wasm`) |
   | `sweep.rs` | `aurora_styles_sweep` (ignored), `aurora_layers_sweep`, `aurora_sound_sweep`, `aurora_freestyle_random_colours_read`, `aurora_under_any_accent_reads`, `options_visible_actions_and_previews`, `displays_draw_the_longest_values` | nothing |
   | `frame_budget.rs` | `aurora_frames_cost_what_they_may` (ignored) | nothing |
@@ -1088,6 +1088,11 @@ source stays in the tests as the reference. Branch `phase4`, from `experiment/wa
   | `install.rs` | `the_built_in_themes_load_from_their_folders` | the list; Aurora carries `theme.wasm`, no `light.wasm` or `grain.wasm`, and no source |
   | `module_lazy.rs` | `nothing_is_made_until_a_theme_with_modules_is_applied` | Aurora loaded: its `theme.wasm` named, not compiled; applied: one compile, instance and thread more (1, 4, 6, 4) |
   | `theme_wasm_hooks.rs` | `a_copy_missing_its_wasm_says_so_once` | `aurora-wasm`'s copy is `aurora`'s |
+  | `src/fontname.rs` | `the_built_in_fonts_are_read` (every `BUILT_IN` font) | nothing |
+  | the app: `tests/least.rs` | `aurora_keeps_the_least_window` | nothing |
+  | the app: `tests/settings.rs` | `settings_fits_a_new_window`, `settings_fits_the_least_window`, `the_light_or_dark_row_says_only_its_title_in_the_least_window`, `a_sliders_row_leaves_its_text_room_in_the_least_window`, `choosing_a_theme_leaves_no_stray_note_from_the_old_tiles` | nothing |
+  | the app: `tests/sound.rs` | `at_rest_nothing_wakes` | nothing |
+  | the app: `src/prefs.rs` | `every_built_in_credit_is_in_every_package` (every `BUILT_IN` credit) | it no longer looks for a credit file another built-in carries (that was `aurora-wasm`'s) |
 
 - **On the reference** (`tests/themes/aurora-luau`): Luau Aurora's own machinery.
   - `aurora.rs`, all 15 (the `os.clock` shims of the guard tests, the Luau heap's memory, the light's and
@@ -1100,9 +1105,8 @@ source stays in the tests as the reference. Branch `phase4`, from `experiment/wa
     `under_auroras_id_it_takes_what_was_saved_for_luau_aurora` is the shipped folder as GMNB writes it.
   - `module_lazy.rs` keeps the reference applied too: its light taken from Swirls' memory, its grain compiled
     (1, 3, 5, 3), before the built-in's.
-- **The app:** `themes_folder.rs`'s lists are 0.3's again; a restored Aurora has `theme.wasm` and no
-  `theme.luau`; the run that can't write the folder says so 3 times, not 4. `prefs.rs`'s packaging test finds
-  every credit in its own theme's folder.
+- **The app's `themes_folder.rs`:** its lists are 0.3's again; a restored Aurora has `theme.wasm` and no
+  `theme.luau`; the run that can't write the folder says so 3 times, not 4.
 
 **Users' copies** (`install.rs` unchanged; `tests/install.rs` holds it for Aurora's move)
 - **What GMNB wrote, unchanged:** a copy of 0.3's Aurora (`theme.luau` and fonts) or of phase 3's (Luau,
@@ -1117,6 +1121,13 @@ source stays in the tests as the reference. Branch `phase4`, from `experiment/wa
     `gmnb.noise`, and this branch still has all three: no "removed in GMNB 0.4" note exists here (it is in
     no commit of any branch; the removal is phase 3's, not yet done). So the test holds what is so: it
     loads with no notes and draws. When the removal lands, this test is where its note is to be held.
+- **With the real binaries** (`.scratch/p41/upgrade.sh`, on `wincalc-shot`, isolated): 0.3's binary
+  (`ref-0.4-deps`) started in a fresh profile writes Aurora's folder (v0.3.0's `theme.luau` and the fonts) and
+  records `sha256:3ab19529…`, the digest the tests make for that folder (recomputed apart, the same). This
+  branch's binary started on that profile replaces the folder with the shipped one exactly (`diff -r` against
+  `apps/gmnb/themes/aurora`: nothing), records the module's digest, and prints no `gmnb:` line. In a second
+  profile, the copy changed between the two starts (a comment appended) is left byte for byte, with no
+  `theme.wasm`, and nothing is printed.
 - **Deleted** (0.3's Aurora or the module): it stays deleted at every start; *Restore built-in themes*
   brings back the module alone.
 - **A copy missing its `theme.wasm`** (its fonts still there) is the user's folder: kept, not listed, and not
@@ -1150,8 +1161,8 @@ source stays in the tests as the reference. Branch `phase4`, from `experiment/wa
   marked busy by a hair (others 1.08 on average, 2.69 at most, no process over 20%); it came out the same as
   the quiet rerun. Every kept set: others 0.25–0.70 on average. Nothing else of this run's ran during a set;
   the owner's desktop was idle (its video wallpaper and compositor).
-- **The renderer:** every pairs shot's log says the renderer it should (`GskGLRenderer` in 176 of 176 GL shots,
-  `GskCairoRenderer` in 148 of 148 cairo shots, the three GL tiles runs counted); no shot failed.
+- **The renderer:** every pairs shot's log says the renderer it should (`GskGLRenderer` in 190 of 190 GL shots,
+  `GskCairoRenderer` in 148 of 148 cairo shots, the extra GL tiles runs counted); no shot failed.
 
 | Set | Pairs | Different |
 |---|---|---|
@@ -1161,6 +1172,7 @@ source stays in the tests as the reference. Branch `phase4`, from `experiment/wa
 | GL 760×640: the same | 28 | 0 |
 | Settings' palette tiles in place, 760×1200 (light, dark, 0.5 each, Ember, no accent, another accent); cairo | 7 | 0 |
 | the same; GL | 7 | 3 (then 2 and 6 in two more runs): the focus ring only (below) |
+| the same with no tile focused; GL | 7 | 0 |
 | the tiles at 760×640, the first tile focused; cairo | 7 | 0 |
 | the same; GL | 7 | 0 |
 | 1920×1080: 7 pages × light, dark; Standard at 0.5, light and dark; cairo | 16 | 0 |
@@ -1180,13 +1192,16 @@ source stays in the tests as the reference. Branch `phase4`, from `experiment/wa
   - 0.3 against itself across the three runs: 3, 3 and 3 of 7; this branch against itself: 3 and 6 of 7, the
     same box;
   - 0.3's tonight against its own of 11/17 (phase 4.0's, another weston build): 2 of 7, the same box.
-  So on GL the tiles, the list and everything else in place are 0.3's; the ring varies as it does for 0.3.
-  (At 760×640 the same focus showed no difference in any pair, on either renderer.)
+  - The same seven cases with no tile focused (`GMNB_FOCUS` left out; all seven tiles in view, both rows):
+    0 of 7 differ.
+  So on GL the tiles, both rows of them, the list and everything else in place are 0.3's; the ring varies as
+  it does for 0.3. (At 760×640 the same focus showed no difference in any pair, on either renderer.)
 - **So:** after the promotion, GMNB's built-in Aurora (the module) is 0.3's Aurora pixel for pixel in all 120
   pairs of the window (at 760×640, 7 pages × light, dark × opaque, see-through; at 1920×1080 and 2400×1000,
   7 pages light and dark and Standard at 0.5; on cairo and GL) and in the 110 pictures of `identity.sh`. Its
-  palette tiles in place are 0.3's in all 21 pairs on cairo and at 760×640 on GL; at 760×1200 on GL they are
-  0.3's but for the focused tile's ring, which differs between runs of 0.3 as much.
+  palette tiles in place are 0.3's in all 28 pairs on cairo, at 760×640 on GL and unfocused at 760×1200 on
+  GL; focused at 760×1200 on GL they are 0.3's but for the tile's focus ring, which differs between runs of
+  0.3 as much.
 
 **Sounds:** the shipped folder rendered as CI renders it (`gmnb-sound`'s render example on
 `apps/gmnb/themes/aurora`) passes `sound_check.py` (0 failures, 0 flags), and its 33 WAV files and `index.tsv`
@@ -1216,6 +1231,7 @@ took. Sprinkles and Swirls pass too.
 
 **The machine** while the timing-sensitive work ran (11/18, 00:34–02:14): the owner's desktop idle (niri, its
 video wallpaper, `nvidia-powerd`), load 0.2–1.3 before each identity set; nothing else of this run's during a
-set or a timing test. The shared `wincalc-shot` was down on 11/17 from 14:56 to 15:42 (the owner's session
-ending); the identity of 11/17 that ran on a weston of this run's own is superseded by 11/18's on
-`wincalc-shot` and isn't counted above.
+set or a timing test. The shared `wincalc-shot` went with the owner's session at 14:56 on 11/17 (missing
+when identity started at 15:48, still at 17:05) and was started again at 00:32 on 11/18. The identity of 11/17,
+run on a weston of this run's own with copies of the tools that differed only in the socket, is superseded by
+11/18's on `wincalc-shot` and isn't counted above.
