@@ -5,7 +5,10 @@
 //! with what it is told; held while the module compiles (no strike); a
 //! failure is a strike and three put it off. A table or a value the module
 //! can't hand over is one load error, or one strike: never a crash.
+use std::cell::Cell;
 use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::Duration;
 
 use gmnb_theme::Op;
 use gmnb_theme::events::{Event, EventKind, KeyKind, Page};
@@ -324,8 +327,9 @@ fn hooks_wat(exports: &[&str]) -> String {
         ),
         (
             "draw_overlay",
+            // (It reads its clock: what a test can make take a while.)
             "(func (export \"draw_overlay\") (result f64)
-               (drop (call $pick (i32.const 0))) (f64.const 0.5))",
+               (drop (call $pick (i32.const 0))) (drop (call $clock)) (f64.const 0.5))",
         ),
     ];
     let funcs: String = all
@@ -344,6 +348,7 @@ fn hooks_wat(exports: &[&str]) -> String {
           (import "gmnb" "value_number" (func $value_number (param i32) (result f64)))
           (import "gmnb" "paint_color" (func $paint (param f64 f64 f64 f64) (result i32)))
           (import "gmnb" "rect" (func $rect (param f64 f64 f64 f64 i32)))
+          (import "gmnb" "clock" (func $clock (result f64)))
           (memory (export "memory") 1)
           {}
           (func $pick (param $good i32) (result i32) (local $m f64)
@@ -688,6 +693,85 @@ fn a_failing_hook_is_struck_each_time_and_off_at_three() {
         ));
         assert!(matches!(t.style(&ctx(None)), Err(ThemeError::Disabled(3))));
     }
+}
+
+/// One call that runs past four times its limit turns the hook off at once,
+/// as a Luau hook's does (one library call it couldn't interrupt): not
+/// three strikes. Past its limit but not four times it, the call is one
+/// strike. The time is the tests' (`skew_spans`), moved on from inside the
+/// call (the module's clock, which its draw reads), not the machine's: the
+/// call itself takes microseconds, and nothing waits.
+#[test]
+fn one_call_past_four_times_its_limit_turns_the_hook_off_at_once() {
+    let frame = Limits::default().frame;
+    let overlay = |t: &Theme| t.draw(LayerKind::Overlay, &ctx(None), &Frame::sized(10.0, 10.0));
+    let struck = |t: &Theme| {
+        let (_, n, off) = strikes(t)
+            .into_iter()
+            .find(|(label, ..)| label.contains("overlay"))
+            .expect("the overlay's hook");
+        (n, off)
+    };
+    let (_d, mut t) = hooks_theme("fourfold", &EVERY, true);
+    let by = Rc::new(Cell::new(Duration::ZERO));
+    let read = by.clone();
+    t.set_own_clock(Some(Rc::new(move || {
+        gmnb_theme::skew_spans(read.get());
+        0.0
+    })));
+    // In time: drawn.
+    assert!(overlay(&t).is_ok());
+    assert_eq!(struck(&t), (0, false));
+    // Twice its limit: a timeout, one strike.
+    by.set(frame * 2);
+    assert_eq!(
+        overlay(&t).err(),
+        Some(Failure::Failed(ThemeError::Timeout(frame)))
+    );
+    assert_eq!(struck(&t), (1, false));
+    // Five times: a timeout, and off at once, on its second strike.
+    by.set(frame * 5);
+    assert_eq!(
+        overlay(&t).err(),
+        Some(Failure::Failed(ThemeError::Timeout(frame)))
+    );
+    assert_eq!(struck(&t), (2, true));
+    by.set(Duration::ZERO);
+    assert_eq!(overlay(&t).err(), Some(Failure::Off));
+    // The other hooks are as they were.
+    assert!(t.style(&ctx(None)).is_ok());
+}
+
+/// Reading back the value a hook handed over is the call's work too (up to
+/// some 10 ms at the caps, as reading a Luau hook's is): a reading that
+/// takes the call past its deadline is the call's timeout, one strike, and
+/// the value is not taken; past four times the limit, the hook is off at
+/// once. The reading's time is the tests' (`skew_spans_when_a_value_is_read`),
+/// not the machine's: the module's call is in time, the reading isn't.
+/// (`style_value`: the hook called each time, not the style kept for the
+/// same context.)
+#[test]
+fn reading_a_value_past_the_deadline_is_the_calls_timeout() {
+    let limit = Limits::default().style;
+    let (_d, t) = hooks_theme("reading", &EVERY, true);
+    let style = |t: &Theme| t.def.style.as_ref().map(|h| (h.strikes(), h.is_disabled()));
+    assert!(t.style_value(&ctx(None)).is_ok());
+    gmnb_theme::skew_spans_when_a_value_is_read(limit * 2);
+    assert_eq!(t.style_value(&ctx(None)), Err(ThemeError::Timeout(limit)));
+    assert_eq!(style(&t), Some((1, false)));
+    // The next reading takes no time: taken.
+    assert!(t.style_value(&ctx(None)).is_ok());
+    gmnb_theme::skew_spans_when_a_value_is_read(limit * 5);
+    assert_eq!(t.style_value(&ctx(None)), Err(ThemeError::Timeout(limit)));
+    assert_eq!(style(&t), Some((2, true)));
+    assert_eq!(t.style_value(&ctx(None)), Err(ThemeError::Disabled(2)));
+    // A draw hook hands back no value: nothing is read, nothing skewed.
+    gmnb_theme::skew_spans_when_a_value_is_read(limit * 5);
+    assert!(
+        t.draw(LayerKind::Overlay, &ctx(None), &Frame::sized(10.0, 10.0))
+            .is_ok()
+    );
+    gmnb_theme::skew_spans_when_a_value_is_read(Duration::ZERO);
 }
 
 #[test]

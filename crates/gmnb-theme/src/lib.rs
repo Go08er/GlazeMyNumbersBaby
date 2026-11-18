@@ -106,6 +106,8 @@ use std::time::Duration;
 pub use check::{Note, Notes};
 pub use draw::{DisplayList, DrawLimits, Op, TextMeasure};
 pub use engine::{Engine, HostTable, Log, Span};
+#[doc(hidden)]
+pub use engine::{skew_spans, skew_spans_when_a_value_is_read};
 pub use error::ThemeError;
 pub use style::{Resolved, Style, resolve};
 pub use tokens::{Ctx, OptionValue, Tokens};

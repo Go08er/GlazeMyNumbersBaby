@@ -421,6 +421,48 @@ pub struct Span {
     /// This thread's processor time when the span was made.
     cpu: Option<Duration>,
     limit: Duration,
+    /// The tests' skew of this thread's clocks then ([`skew_spans`]).
+    skew: Duration,
+}
+
+thread_local! {
+    /// What the tests have moved this thread's spans on by, on both
+    /// clocks ([`skew_spans`]): always nothing outside a test.
+    static SKEW: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+    /// And what the next hook's value read back moves them on by
+    /// ([`skew_spans_when_a_value_is_read`]).
+    static ON_READ: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+}
+
+/// For tests only: every span on this thread reads `by` more of both the
+/// wall's and the processor's time from now on, as if the call running had
+/// taken that long (without a sleep, and whatever the machine's speed). A
+/// hook can be made so to run past its deadline, or four times it, where no
+/// interrupt could stop it: inside one library call, an import, the
+/// reading of its value.
+#[doc(hidden)]
+pub fn skew_spans(by: Duration) {
+    SKEW.with(|s| s.set(s.get().saturating_add(by)));
+}
+
+/// For tests only: the next value a hook of a theme's own module hands
+/// back moves this thread's spans on by `by` ([`skew_spans`]) as it is
+/// read: the reading's own time, made as long as a test needs.
+#[doc(hidden)]
+pub fn skew_spans_when_a_value_is_read(by: Duration) {
+    ON_READ.with(|s| s.set(by));
+}
+
+/// A hook's value is being read back: what a test asked that to take.
+pub(crate) fn reading_a_value() {
+    let by = ON_READ.with(|s| s.replace(Duration::ZERO));
+    if !by.is_zero() {
+        skew_spans(by);
+    }
+}
+
+fn skew() -> Duration {
+    SKEW.with(Cell::get)
 }
 
 /// The processor time this thread has used so far.
@@ -445,23 +487,30 @@ impl Span {
             start: Instant::now(),
             cpu: thread_cpu(),
             limit,
+            skew: skew(),
         }
+    }
+
+    /// The tests' skew since the span was made (nothing, outside a test).
+    fn skewed(&self) -> Duration {
+        skew().saturating_sub(self.skew)
     }
 
     /// How much of the limit has been used: this thread's processor time
     /// since the span was made.
     pub fn used(&self) -> Duration {
-        match (self.cpu, thread_cpu()) {
+        let used = match (self.cpu, thread_cpu()) {
             (Some(then), Some(now)) => now.saturating_sub(then),
             _ => self.start.elapsed(),
-        }
+        };
+        used + self.skewed()
     }
 
     /// Whether more than `limit` has been used. (Processor time is never
     /// more than the time passed: the clock on the wall is asked first,
     /// and it is cheap.)
     pub(crate) fn past(&self, limit: Duration) -> bool {
-        self.start.elapsed() >= limit && self.used() >= limit
+        self.start.elapsed() + self.skewed() >= limit && self.used() >= limit
     }
 
     /// The limit it was made with.

@@ -205,6 +205,51 @@ fn every_tile_is_luau_auroras_light_and_dark() {
     assert!(tiles == 7 * 2 * 7 && pixels > tiles * 96 * 40);
 }
 
+/// A tile asked for a choice that isn't among the table's (the module is
+/// given -1; the app asks only for listed ones) is drawn as Aurora's
+/// palette, as Luau Aurora draws an id it doesn't know: light and dark, op
+/// for op Luau's and the same as Aurora's own choice's tile, three times
+/// over. No crash, and the preview hook is never struck.
+#[test]
+fn a_tile_of_a_choice_not_among_the_tables_is_auroras_palette() {
+    let (mut luau, mut wasm) = both();
+    let at = wasm
+        .def
+        .options
+        .iter()
+        .position(|o| o.id == "palette")
+        .unwrap();
+    let OptionKind::Choice {
+        choices,
+        preview: Some(hook),
+        ..
+    } = &wasm.def.options[at].kind
+    else {
+        panic!("the palette has tiles");
+    };
+    assert!(choices.iter().any(|c| c.id == "aurora"));
+    assert!(!choices.iter().any(|c| c.id == "no-such-palette"));
+    let hook = hook.clone();
+    for dark in [false, true] {
+        let c = Ctx {
+            dark,
+            options: told(&wasm, &[]),
+            ..Ctx::default()
+        };
+        style(&mut luau, &mut wasm, &c, "style");
+        for round in 0..3 {
+            let what = format!("dark {dark} {round}");
+            let unknown = tile(&luau, &wasm, at, "no-such-palette", &c, &what);
+            let own = tile(&luau, &wasm, at, "aurora", &c, &what);
+            assert!(unknown.ops.len() >= 8, "{what}: {:?}", unknown.ops);
+            if let Some(d) = ops_differ(&unknown.ops, &own.ops) {
+                panic!("{what}: not Aurora's palette: {d}");
+            }
+        }
+    }
+    assert_eq!((hook.strikes(), hook.is_disabled()), (0, false));
+}
+
 #[test]
 fn tiles_and_the_style_remember_one_palette_as_luau_does() {
     let (mut luau, mut wasm) = both();
