@@ -7,6 +7,7 @@
 //! given), the same pictures, sounds, notes and log.
 use std::path::{Path, PathBuf};
 
+use gmnb_theme::events::{Event, EventKind, KeyKind, Page};
 use gmnb_theme::layer::{Frame, LayerKind};
 use gmnb_theme::theme::{Source, Theme};
 use gmnb_theme::{Ctx, Limits};
@@ -95,7 +96,25 @@ local function background(draw, frame)
 	number(0, 92, synth.id, file.id)
 	return nil
 end
-return { api = 1, name = "Tour", layers = { background = { draw = background } } }
+return {
+	api = 1,
+	name = "Tour",
+	style = function(ctx)
+		local b = ctx.base
+		local c = b.colors
+		local lift = gmnb.mix(c.surface, gmnb.white, gmnb.luminance(c.bg))
+		return {
+			colors = { surface = lift, accent = c.series[3] },
+			shape = { radius = b.shape.radius * 2, card_radius = b.shape.card_radius + b.shape.row_radius },
+			text = { title = { size = b.text.title.size + 2, weight = b.text.strong.weight } },
+		}
+	end,
+	sound = function(event, ctx)
+		local chime = gmnb.synth({ layers = { { wave = "sine", freq = "A5" } } })
+		return { sound = chime, volume = 0.5, pan = event.pan }
+	end,
+	layers = { background = { draw = background } },
+}
 "##;
 
 struct Dir(PathBuf);
@@ -191,4 +210,31 @@ fn each_of_the_sdks_wrappers_is_luaus_call() {
     assert_eq!(sounds(&tour, &a), sounds(&luau, &b));
     assert_eq!(tour.sounds().sounds.len(), 2);
     assert_eq!(tour.take_log(), luau.take_log());
+    // Where themes use them: `ctx.base` in `style`, a sound made in `sound`.
+    for ctx in [
+        Ctx::default(),
+        Ctx {
+            dark: true,
+            accent: Some([0.8, 0.2, 0.3]),
+            opacity: 0.4,
+            ..Ctx::default()
+        },
+    ] {
+        assert_eq!(
+            tour.style_value(&ctx).unwrap(),
+            luau.style_value(&ctx).unwrap(),
+            "{ctx:?}"
+        );
+        for pan in [-0.75f32, 0.0, 0.5] {
+            let mut press = Event::at(EventKind::Press, Page::Calculator, [10.0, 20.0, 30.0, 40.0]);
+            press.key = Some((Some(5), KeyKind::Number));
+            let (x, y) = (
+                tour.sound_value(&press, pan, &ctx).unwrap().unwrap(),
+                luau.sound_value(&press, pan, &ctx).unwrap().unwrap(),
+            );
+            assert_eq!(x, y, "{ctx:?} {pan}");
+        }
+    }
+    assert_eq!(sounds(&tour, &a), sounds(&luau, &b));
+    assert_eq!(tour.sounds().sounds.len(), 3);
 }

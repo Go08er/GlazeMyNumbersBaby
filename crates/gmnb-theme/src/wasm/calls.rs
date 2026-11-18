@@ -72,7 +72,9 @@ pub(crate) const SVG_PATHS: usize = 1024;
 pub(crate) const SVG_BYTES: usize = 1 << 20;
 /// An SVG path's handle: the instance's serial × this, plus its place from 1.
 const SVG_SLOTS: u32 = 2048;
-/// Serials come round after this many instances (handles stay under 2^31).
+/// Serials go from 1 (so that no SVG path's handle is below 2049, none the
+/// number of a picture or a paint a theme has) and come round after this
+/// many instances (handles stay under 2^31).
 const SERIALS: u32 = 1 << 20;
 /// A file's path in the theme's folder, at most (`image_load`, …).
 pub(crate) const FILE_BYTES: usize = 4096;
@@ -93,7 +95,7 @@ pub(super) struct State {
 impl State {
     pub(super) fn new() -> State {
         State {
-            serial: NEXT_SERIAL.fetch_add(1, Ordering::Relaxed) % SERIALS,
+            serial: NEXT_SERIAL.fetch_add(1, Ordering::Relaxed) % (SERIALS - 1) + 1,
             svgs: Vec::new(),
             svg_bytes: 0,
             base: None,

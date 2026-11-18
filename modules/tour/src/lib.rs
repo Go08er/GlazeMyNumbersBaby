@@ -2,18 +2,92 @@
 //! the rest of what a Luau theme can call, once, with numbers a Luau twin
 //! (crates/gmnb-theme/tests/sdk_tour.rs) gives its own calls. What the
 //! host gives back is drawn (a number as a size, a colour as a paint, text
-//! as text) so the two frames compare op for op.
+//! as text) so the two frames compare op for op. A `style` reads `ctx.base`
+//! and a `sound` makes a sound, where themes do; their values compare too.
 #![no_std]
+
+use core::cell::UnsafeCell;
 
 use gmnb_sdk::base::{self, Style};
 use gmnb_sdk::drawing::{self as draw, Blend, Cap, Font, Join, Rule, Shadow, Stroke};
 use gmnb_sdk::value::Encoder;
-use gmnb_sdk::{Filter, Paint, Path, Picture, Rgba, Svg, app, colors, ease, sounds};
+use gmnb_sdk::{Filter, Paint, Path, Picture, Rgba, Svg, app, colors, ease, frame, sounds};
 
 #[allow(dead_code)]
 mod table;
 
 include!(concat!(env!("OUT_DIR"), "/theme.rs"));
+
+struct Global<T>(UnsafeCell<T>);
+// SAFETY: a module runs on one thread, one call at a time.
+unsafe impl<T> Sync for Global<T> {}
+
+static GIVEN: Global<[u8; 2048]> = Global(UnsafeCell::new([0; 2048]));
+
+fn give(write: impl FnOnce(&mut Encoder)) -> i32 {
+    // SAFETY: one call at a time; the host reads it before the next.
+    gmnb_sdk::give(unsafe { &mut *GIVEN.0.get() }, write)
+}
+
+/// `style(ctx)`, from `ctx.base`.
+#[unsafe(no_mangle)]
+pub extern "C" fn style() -> i32 {
+    let c = base::colors();
+    let lift = colors::mix(c.surface, colors::WHITE, colors::luminance(c.bg));
+    let (radius, card) = (base::radius() * 2.0, base::card_radius() + base::row_radius());
+    let (size, weight) = (base::size(Style::Title) + 2.0, base::weight(Style::Strong));
+    give(|e| {
+        e.table();
+        e.key("colors").table().key("surface");
+        draw::write_color(e, lift);
+        e.key("accent");
+        draw::write_color(e, c.series[2]);
+        e.end();
+        e.key("shape")
+            .table()
+            .key("radius")
+            .number(radius)
+            .key("card_radius")
+            .number(card)
+            .end();
+        e.key("text")
+            .table()
+            .key("title")
+            .table()
+            .key("size")
+            .number(size)
+            .key("weight")
+            .number(weight)
+            .end()
+            .end();
+        e.end();
+    })
+}
+
+/// `sound(event, ctx)`: a sound made in the hook, played at the event's
+/// place across the window.
+#[unsafe(no_mangle)]
+pub extern "C" fn sound() -> i32 {
+    let chime = sounds::synth(|e: &mut Encoder| {
+        e.table()
+            .key("layers")
+            .list()
+            .table()
+            .key("wave")
+            .str("sine")
+            .key("freq")
+            .str("A5")
+            .end()
+            .end()
+            .end();
+    });
+    let pan = frame::Event(0).pan();
+    give(|e| {
+        e.table().key("sound");
+        chime.write(e);
+        e.key("volume").number(0.5).key("pan").number(pan).end();
+    })
+}
 
 /// A rectangle at row `y`, column `x`, of size `w` × `h`: how a number
 /// the host gave is drawn.

@@ -687,6 +687,7 @@ fn handles_made_up_of_another_kind_or_from_an_earlier_start_are_refused() {
     assert_eq!(draw(&t, &Ctx::default()).unwrap().list.ops.len(), 1);
     for (name, handle) in [
         ("svg 0", "(f64.const 0)".to_string()),
+        ("svg a picture's number", "(f64.const 1)".into()),
         (
             "svg half",
             "(f64.add (f64.convert_i32_s (local.get $h)) (f64.const 0.5))".into(),
