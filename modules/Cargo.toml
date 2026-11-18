@@ -9,7 +9,7 @@
 # workspaces and locks.
 [workspace]
 resolver = "3"
-members = ["aurora", "sdk", "template"]
+members = ["aurora", "sdk", "template", "tour"]
 exclude = ["field", "grain"]
 
 [profile.release]

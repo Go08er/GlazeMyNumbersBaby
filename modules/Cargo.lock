@@ -28,3 +28,10 @@ version = "0.0.0"
 dependencies = [
  "gmnb-sdk",
 ]
+
+[[package]]
+name = "tour"
+version = "0.0.0"
+dependencies = [
+ "gmnb-sdk",
+]
