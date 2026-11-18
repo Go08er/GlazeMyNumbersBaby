@@ -451,11 +451,12 @@ impl ThemeSettings {
             .line_spacing(8)
             .margin_top(12)
             .build();
+        // (GMNB_STEPS' `press` finds the buttons by their classes.)
         let reload = gtk::Button::builder()
             .label("Reload theme")
             .tooltip_text("Run the theme's file again, after you have edited it")
+            .css_classes(["wc-reload-theme"])
             .build();
-        // (GMNB_STEPS' `press` finds the buttons by their classes.)
         let open = gtk::Button::builder()
             .label("Open themes folder")
             .tooltip_text(format!(
