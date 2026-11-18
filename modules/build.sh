@@ -11,6 +11,9 @@
 #   modules/grain  ->  crates/gmnb-theme/tests/themes/aurora-luau/grain.wasm
 #                      (the light and the grain of Luau Aurora, the
 #                      reference the module is held to, kept in the tests)
+#   modules/template -> crates/gmnb-theme/tests/themes/template/theme.wasm
+#                      (the template theme docs/theming-wasm.md walks
+#                      through: a test theme, not a built-in)
 #
 # A module two themes ship is built once and is the same bytes in each (the
 # app compiles it once).
@@ -73,7 +76,8 @@ for pair in \
   "aurora:apps/gmnb/themes/aurora/theme.wasm" \
   "field:apps/gmnb/themes/swirls/paint.wasm" \
   "field:crates/gmnb-theme/tests/themes/aurora-luau/light.wasm" \
-  "grain:crates/gmnb-theme/tests/themes/aurora-luau/grain.wasm"; do
+  "grain:crates/gmnb-theme/tests/themes/aurora-luau/grain.wasm" \
+  "template:crates/gmnb-theme/tests/themes/template/theme.wasm"; do
   crate=${pair%%:*}; dest=$root/${pair#*:}
   build "$crate"
   if [ $check = 1 ]; then
