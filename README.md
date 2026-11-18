@@ -61,6 +61,12 @@ where they are folders like any you add: delete the ones you don't want
 (Settings → Theme → *Restore built-in themes* brings them back), and drag
 in new ones (*Open themes folder* opens it in your file manager).
 
+A theme's WebAssembly modules (the built-in Aurora is one) are compiled
+the first time it is applied and kept in `~/.cache/gmnb/modules`, so that
+the next start reads them instead (16 MiB at most; safe to delete).
+Settings → Window → *Keep compiled themes on disk* turns that off, and
+removes what was kept ([`docs/theming.md`](docs/theming.md#compiled-modules-on-disk)).
+
 ## DGMNB: don't glaze my numbers
 
 <p align="center">

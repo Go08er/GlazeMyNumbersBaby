@@ -1529,7 +1529,9 @@ Settings → Appearance, top to bottom:
 3. **The chosen theme's options**, one group per `group`.
 4. **Sound**: *Theme sounds* (a switch, on by default) and Volume (50% by
    default). See [Settings](theming-media.md#settings).
-5. **Window**: Background opacity, Vulkan acceleration (as now).
+5. **Window**: Background opacity, Vulkan acceleration (as now), and
+   *Keep compiled themes on disk* (on by default: [Compiled modules on
+   disk](#compiled-modules-on-disk)).
 
 ### How options are saved
 
@@ -1674,8 +1676,9 @@ The rules:
    file a module can only be named; calling it there is an error.
    Settings' list never compiles a module. A module compiled once is kept
    in memory for the session, by its bytes, so a theme reloaded is not
-   compiled again. Nothing compiled is ever written to disk, and nothing
-   precompiled is ever loaded.
+   compiled again; and on disk, so that the next start reads it instead
+   of compiling it (the built-in Aurora's: some 93 ms to compile, under a
+   millisecond to read). See [Compiled modules on disk](#compiled-modules-on-disk).
 2. **What a module may be.** A core WebAssembly module of WebAssembly 2.0
    (bulk memory, reference types to functions, multiple results, sign
    extension, saturating conversions, SIMD): what `rustc` makes for
@@ -1768,6 +1771,40 @@ A theme's modules are run by wasmtime (the 36 LTS line) with its
 Cranelift compiler. A module is someone else's machine code, compiled on
 your machine: the limits and the sandbox above are as good as they can
 be made, and the same rule as for any theme holds: trust its author.
+
+### Compiled modules on disk
+
+Settings → Window → *Keep compiled themes on disk* (on by default; saved
+as `module_cache` in `settings.json`).
+
+- **What is kept:** each module GMNB compiles, as wasmtime compiled it,
+  one file a module (`<SHA-256 of its bytes>.cwasm`), at most 4 MiB each,
+  16 MiB in all. When a new one would pass that, the files used longest
+  ago go. GMNB's own modules take under 1 MiB (Aurora's is 522 KB).
+- **Where:** `$XDG_CACHE_HOME/gmnb/modules` (`~/.cache/gmnb/modules` by
+  default; in the Flatpak, the app's own cache folder,
+  `~/.var/app/io.github.Go08er.GlazeMyNumbersBaby/cache/gmnb/modules`).
+  The folder is made `0700`, its files `0600`.
+- **When:** a theme being applied reads its modules from there instead of
+  compiling them, on the compile thread; those it compiled are written
+  after the theme has switched in. Nothing is read or written at any
+  other time, and nothing watches the folder.
+- **What is trusted:** only a file GMNB wrote, for exactly these bytes,
+  with this GMNB and this wasmtime on this machine. Its header says which
+  (both are worked out again and compared, never taken from the file),
+  and a checksum catches a file torn by a crash or a full disk. Anything
+  else is a miss: the module is compiled as if nothing were kept, the
+  file is replaced, and the theme never knows. A folder that is a
+  symlink, isn't yours, or is open to anyone else is not used at all
+  (GMNB says so once, on stderr). Anyone who can write into the folder
+  can already run code as you, so it adds no way in.
+- **Safe to delete**, the whole folder or any file in it: the next start
+  compiles again (Aurora then reaches its first frame some 90 ms later).
+- **Off:** nothing in the folder is read, written or even looked at, and
+  turning it off removes what GMNB kept there (on a thread of its own).
+  Turned on again, it starts empty.
+
+DGMNB has no themes and no modules: it keeps nothing of the kind.
 
 ## Limits, and what happens when a theme fails
 
