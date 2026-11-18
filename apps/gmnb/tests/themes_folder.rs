@@ -1300,3 +1300,88 @@ fn a_folder_of_thousands_of_folders_is_not_watched_all() {
         "Settings watches {open} folders for 2400 in the themes folder: {err}"
     );
 }
+
+/// `wasm` with a custom section `name` holding `payload`, at its end.
+fn with_section(mut wasm: Vec<u8>, name: &str, payload: &[u8]) -> Vec<u8> {
+    let leb = |mut n: usize, out: &mut Vec<u8>| {
+        loop {
+            let b = (n & 0x7f) as u8;
+            n >>= 7;
+            if n == 0 {
+                out.push(b);
+                break;
+            }
+            out.push(b | 0x80);
+        }
+    };
+    let mut body = Vec::new();
+    leb(name.len(), &mut body);
+    body.extend_from_slice(name.as_bytes());
+    body.extend_from_slice(payload);
+    wasm.push(0);
+    leb(body.len(), &mut wasm);
+    wasm.extend(body);
+    wasm
+}
+
+/// A theme that is its `theme.wasm` alone, named `name`: a module with no
+/// hooks and its table, `{ api = 1, name = name }`, in its `gmnb.theme`
+/// section (the value encoding: docs/theming-wasm.md).
+fn module_theme(name: &str) -> Vec<u8> {
+    let mut value = vec![6];
+    value.extend(2u32.to_le_bytes());
+    value.extend(3u32.to_le_bytes());
+    value.extend(b"api");
+    value.push(3);
+    value.extend(1.0f64.to_le_bytes());
+    value.extend(4u32.to_le_bytes());
+    value.extend(b"name");
+    value.push(4);
+    value.extend((name.len() as u32).to_le_bytes());
+    value.extend(name.as_bytes());
+    let mut frame = (value.len() as u32).to_le_bytes().to_vec();
+    frame.extend(value);
+    with_section(wat::parse_str("(module)").unwrap(), "gmnb.theme", &frame)
+}
+
+/// A theme that is its `theme.wasm` alone (0.4) is watched as a Luau one is:
+/// copied in while Settings is open (its folder first, its module a moment
+/// later), it is listed; its module rebuilt (written elsewhere and moved into
+/// place, as a build writes it) with another name in its table, the list
+/// shows that name; deleted, it leaves the list. No restart.
+#[test]
+fn a_theme_that_is_its_module_alone_appears_changes_and_goes_while_settings_is_open() {
+    let display = display_or_skip!();
+    let profile = Profile::new("alone");
+    let app = Running::start(
+        &display,
+        &profile,
+        None,
+        &[
+            ("GMNB_THEME", ""),
+            ("GMNB_PREFS", "1"),
+            (
+                "GMNB_STEPS",
+                "wait:300;titles;wait:3000;titles;wait:3000;titles;wait:3000;titles;quit",
+            ),
+        ],
+    );
+    let first = app.line("titles: ", 1);
+    assert!(!first.contains("zebra="), "{first}");
+    let zebra = profile.themes().join("zebra");
+    std::fs::create_dir(&zebra).unwrap();
+    std::thread::sleep(Duration::from_millis(150));
+    std::fs::write(zebra.join("theme.wasm"), module_theme("Zebra")).unwrap();
+    let second = app.line("titles: ", 2);
+    assert!(second.contains("zebra=Zebra"), "{second}\n{}", app.stderr());
+    let next = zebra.join("theme.wasm.new");
+    std::fs::write(&next, module_theme("Okapi")).unwrap();
+    std::fs::rename(&next, zebra.join("theme.wasm")).unwrap();
+    let third = app.line("titles: ", 3);
+    assert!(third.contains("zebra=Okapi"), "{third}\n{}", app.stderr());
+    std::fs::remove_dir_all(&zebra).unwrap();
+    let fourth = app.line("titles: ", 4);
+    let err = app.finish();
+    assert!(!fourth.contains("zebra="), "{fourth}\n{err}");
+    assert!(!err.contains("panicked"), "{err}");
+}

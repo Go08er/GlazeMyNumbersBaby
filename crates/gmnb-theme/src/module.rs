@@ -450,7 +450,7 @@ fn remember(hash: u64, bytes: Arc<[u8]>, module: &wasmtime::Module) {
 /// and declare no more memory than `memory` bytes (it can't grow past them
 /// either). A theme's own module (`own`, `theme.wasm`: the experiment) may
 /// import functions of `"gmnb"`, only those the host offers
-/// ([`crate::wasm::IMPORTS`]; their types are checked when it starts).
+/// ([`crate::wasm::offers`]; their types are checked when it starts).
 pub(crate) fn precheck(bytes: &[u8], memory: usize, own: bool) -> Result<(), String> {
     use wasmparser::{Encoding, Parser, Payload, TypeRef};
     if !bytes.starts_with(b"\0asm") {
@@ -468,7 +468,7 @@ pub(crate) fn precheck(bytes: &[u8], memory: usize, own: bool) -> Result<(), Str
                     let offered = own
                         && import.module == "gmnb"
                         && matches!(import.ty, TypeRef::Func(_))
-                        && crate::wasm::IMPORTS.contains(&import.name);
+                        && crate::wasm::offers(import.name);
                     if !offered {
                         return Err(format!(
                             "imports {}.{}: {}",

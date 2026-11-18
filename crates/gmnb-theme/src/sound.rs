@@ -472,32 +472,10 @@ pub(crate) fn declare_own(engine: &crate::Engine, list: &ThemeValue, notes: &mut
             return;
         }
     };
-    let declared = (|| -> mlua::Result<Vec<Option<i64>>> {
-        let gmnb: Table = lua.globals().get("gmnb")?;
-        let (synth, sound): (mlua::Function, mlua::Function) =
-            (gmnb.get("synth")?, gmnb.get("sound")?);
-        let mut ids = Vec::with_capacity(entries.len());
-        for entry in entries {
-            let made: Table = match (entry.get("synth"), entry.get("file")) {
-                (Some(recipe), None) => synth.call(to_lua(lua, recipe)?)?,
-                (None, Some(file)) => {
-                    let options = match entry.get("gain") {
-                        Some(gain) => {
-                            let t = lua.create_table()?;
-                            t.raw_set("gain", to_lua(lua, gain)?)?;
-                            Value::Table(t)
-                        }
-                        None => Value::Nil,
-                    };
-                    sound.call((to_lua(lua, file)?, options))?
-                }
-                // Silent, with the recipe reader's note.
-                _ => synth.call(Value::Nil)?,
-            };
-            ids.push(made.raw_get::<Option<i64>>("id")?);
-        }
-        Ok(ids)
-    })();
+    let declared: mlua::Result<Vec<Option<i64>>> = entries
+        .iter()
+        .map(|entry| declare_one(lua, entry))
+        .collect();
     match declared {
         Ok(ids) => {
             for (i, id) in ids.into_iter().enumerate() {
@@ -516,6 +494,33 @@ pub(crate) fn declare_own(engine: &crate::Engine, list: &ThemeValue, notes: &mut
         }
         Err(e) => notes.push(DECLARED, format!("couldn't be declared: {e}")),
     }
+}
+
+/// Declares one sound of a theme's own module ([`DECLARED`]'s entry: `{
+/// synth = recipe }` or `{ file = name, gain = g }`) through `lua`'s own
+/// `gmnb.synth` or `gmnb.sound`, as Luau's call would: its id (`None`: the
+/// handle has none). At load, and from a hook (`sound_synth`,
+/// `sound_file`).
+pub(crate) fn declare_one(lua: &Lua, entry: &ThemeValue) -> mlua::Result<Option<i64>> {
+    let gmnb: Table = lua.globals().get("gmnb")?;
+    let (synth, sound): (mlua::Function, mlua::Function) = (gmnb.get("synth")?, gmnb.get("sound")?);
+    let made: Table = match (entry.get("synth"), entry.get("file")) {
+        (Some(recipe), None) => synth.call(to_lua(lua, recipe)?)?,
+        (None, Some(file)) => {
+            let options = match entry.get("gain") {
+                Some(gain) => {
+                    let t = lua.create_table()?;
+                    t.raw_set("gain", to_lua(lua, gain)?)?;
+                    Value::Table(t)
+                }
+                None => Value::Nil,
+            };
+            sound.call((to_lua(lua, file)?, options))?
+        }
+        // Silent, with the recipe reader's note.
+        _ => synth.call(Value::Nil)?,
+    };
+    made.raw_get::<Option<i64>>("id")
 }
 
 /// A value of a theme's own module's table, as a Luau value for the recipe

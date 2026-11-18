@@ -11,13 +11,24 @@
 #   modules/grain  ->  crates/gmnb-theme/tests/themes/aurora-luau/grain.wasm
 #                      (the light and the grain of Luau Aurora, the
 #                      reference the module is held to, kept in the tests)
+#   modules/template -> crates/gmnb-theme/tests/themes/template/theme.wasm
+#                      (the template theme docs/theming-wasm.md walks
+#                      through: a test theme, not a built-in)
+#   modules/tour   ->  crates/gmnb-theme/tests/themes/tour/theme.wasm
+#                      (a test theme calling each of the SDK's wrappers,
+#                      held to a Luau twin)
 #
 # A module two themes ship is built once and is the same bytes in each (the
 # app compiles it once).
 #
-# The same bytes on every rebuild and from any checkout: built in a
-# temporary folder from scratch, one codegen unit, no debug info, stripped,
-# with the checkout's path remapped, and with RUSTFLAGS of its own (the
+# The same bytes on every rebuild and from any checkout: built from a copy of
+# modules/ in a temporary folder, from scratch, so that every build (and every
+# --check) runs from a fresh absolute path and anything that depends on where
+# the source is fails --check at once (the SDK, outside Aurora's own
+# workspace, once did: cargo hashed its absolute path, and the link order
+# followed); one codegen unit, no debug info, stripped, the copy's path
+# remapped to the checkout's names (gmnb/modules/...), and with RUSTFLAGS of
+# its own (the
 # packages' `-C target-cpu=x86-64-v3` means nothing for wasm32): simd128,
 # and no relaxed SIMD (the app turns it off). The bytes depend on the
 # toolchain's build, not only its version, so run it in the dev shell (the
@@ -40,17 +51,23 @@ command -v wasm-ld >/dev/null || { echo "modules/build.sh: no wasm-ld; run it in
 work=$(mktemp -d "${TMPDIR:-/tmp}/gmnb-modules.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 
-# build CRATE: modules/CRATE's module, built as described, to
-# $work/CRATE.wasm (once).
+# The source, copied (without anything built in it).
+mkdir "$work/src"
+tar -C "$root" --exclude=target -cf - modules | tar -C "$work/src" -xf -
+
+# build CRATE: modules/CRATE's module, built as described from the copy, to
+# $work/CRATE.wasm (once). (Of the remappings the last that fits a path is
+# used: the copy's sources are named as in the checkout, what the build
+# writes under build/.)
 build() {
   local crate=$1
   [ -e "$work/$crate.wasm" ] && return
   (
-    cd "$root/modules/$crate"
+    cd "$work/src/modules/$crate"
     env -u CARGO_ENCODED_RUSTFLAGS -u CARGO_BUILD_RUSTFLAGS \
       -u CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS -u CARGO_BUILD_TARGET \
       CARGO_INCREMENTAL=0 CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_LINKER=wasm-ld \
-      RUSTFLAGS="-C target-feature=+simd128 --remap-path-prefix=$root=gmnb --remap-path-prefix=$work=build" \
+      RUSTFLAGS="-C target-feature=+simd128 --remap-path-prefix=$root=gmnb --remap-path-prefix=$work=build --remap-path-prefix=$work/src=gmnb" \
       cargo build --release --locked --offline --quiet --target wasm32-unknown-unknown \
       --target-dir "$work/target-$crate"
   )
@@ -62,7 +79,9 @@ for pair in \
   "aurora:apps/gmnb/themes/aurora/theme.wasm" \
   "field:apps/gmnb/themes/swirls/paint.wasm" \
   "field:crates/gmnb-theme/tests/themes/aurora-luau/light.wasm" \
-  "grain:crates/gmnb-theme/tests/themes/aurora-luau/grain.wasm"; do
+  "grain:crates/gmnb-theme/tests/themes/aurora-luau/grain.wasm" \
+  "template:crates/gmnb-theme/tests/themes/template/theme.wasm" \
+  "tour:crates/gmnb-theme/tests/themes/tour/theme.wasm"; do
   crate=${pair%%:*}; dest=$root/${pair#*:}
   build "$crate"
   if [ $check = 1 ]; then

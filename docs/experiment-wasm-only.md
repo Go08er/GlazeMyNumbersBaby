@@ -1472,3 +1472,237 @@ drop, `Span::same`; `wasm.rs` untouched)
 - `phase4` is still 31a5ce3 and `main` is in it: nothing to merge.
 - `target/`: 49 GB after the workspace run (its own build of every crate's tests, beside the single-crate
   ones); `cargo clean --profile dev` brought it to 2.3 GB (the release build).
+
+## Phase 4.3: everything a Luau theme can call, a WebAssembly theme can call (11/18)
+
+The owner's decision (11/17): Luau stays the easy route; a theme may be WebAssembly only; such a theme gets every
+Luau call first, with the same limits, documented with a template theme; no extras beyond Luau. Branch
+`phase4-parity`, from `phase4` at 31a5ce3.
+
+### Aurora's bytes, first: built the same from any checkout
+
+- **Found:** `modules/build.sh --check` on the untouched tree built Aurora as `9626c8e4…`, not the committed
+  `2def3f15…` (paint, light and grain matched). `modules/sdk` was a path dependency outside `modules/aurora`'s own
+  workspace, so cargo hashed its absolute path into its `-C metadata` (and so Aurora's: a copy of the tree elsewhere
+  gave other hashes again), and the link order followed the symbols' hashes. `--remap-path-prefix` doesn't reach
+  cargo's metadata. So `2def3f15` reproduced only in the checkout it was built in; CI's checkout would have failed.
+- **Fixed (the coordinator's choice, its own commit, 97f0e14):** a virtual workspace at `modules/Cargo.toml`
+  (members `aurora`, `sdk`, and since `template`, `tour`; `field` and `grain` keep their own workspaces and locks),
+  Aurora's release profile and its lock moved there, the root excluding `modules`. `build.sh` builds from a copy of
+  `modules/` under its temporary folder, so every build and `--check` runs from a fresh absolute path and any path
+  dependence fails `--check` at once; the copy's sources are remapped to the checkout's names (`gmnb/modules/…`).
+- **Aurora: `2def3f15…` (144,394 bytes) → `16d598be8cc4a52d…` (144,410 bytes).** The code section is the same size
+  (113,032), its 84 functions each the same size at the same index (34 byte for byte, the rest differing in data
+  addresses); the data section is 16 bytes longer: panic locations named from the workspace (`aurora/src/sort.rs`
+  was `src/sort.rs`, `sdk/src/lib.rs` was `gmnb/modules/sdk/src/lib.rs`), the build script's `OUT_DIR` hash, and
+  the strings' order. The `gmnb.theme` section is the same. Swirls' `paint.wasm`, the reference's `light.wasm`
+  (`19087828…`) and `grain.wasm` (`fec02ffc…`) are unchanged.
+- **Held:** `--check` passes from 4 checkouts (the worktree, a copy inside it, a copy at a runner-shaped path
+  `…/home/runner/work/GlazeMyNumbersBaby/GlazeMyNumbersBaby`, a copy outside the worktree), each with `TMPDIR`
+  outside and inside the checkout. The `aurora_wasm_*` oracles (19) pass on the new bytes. Identity against 0.3
+  is left to the final quiet phase on the final bytes (the coordinator).
+- From then on every SDK addition went in new files, and `--check` kept `16d598be…` after each.
+
+### 1. The inventory
+
+From what the host registers (`library::register`, `draw_table`, `path::BUILDER`, `picture::register`,
+`module::register`, `sound::register`, `Theme::write_ctx`, `layer.rs`'s writers), checked against
+`types/gmnb.d.luau`. **Present**: an import (or export, or the table section) before this phase. **Added**: this
+phase. **SDK**: no import is needed. Limits are Luau's wherever the call reaches the same code.
+
+**The `gmnb` library**
+
+| Luau | WebAssembly | Status | Limits, and differences |
+|---|---|---|---|
+| `gmnb.api` | `api() -> i32` | Added | The running app's API (1) |
+| `gmnb.white`, `black`, `transparent`, `TEXT_CONTRAST`, `UI_CONTRAST` | SDK constants | SDK | The same values |
+| `gmnb.hex(text)` | `color_hex` | Present | Text that isn't a colour gives 0 (SDK `None`) where Luau raises |
+| `gmnb.color(c)` | an SDK `Rgba`; hex through `color_hex` | SDK | |
+| `gmnb.rgb`, `hsl`, `to_hsl`, `to_hex`, `mix`, `alpha`, `over`, `complement` | `color_rgb`, `color_hsl`, `color_to_hsl`, `color_to_hex`, `color_mix`, `color_alpha`, `color_over`, `color_complement` | Present | Luau's: finite, clamped, `f32` |
+| `gmnb.luminance(c)` | `color_luminance(r, g, b, a) -> f64` | Added | Luau's |
+| `gmnb.contrast(a, b)` | `color_contrast` | Present | |
+| `gmnb.worst_contrast(c, list)` | `color_worst_contrast(r, g, b, a, list, n) -> f64` | Added | 1 to 64 colours, else Luau's error |
+| `gmnb.with_contrast`, `gradient_for_text`, `readable_gradient` | `color_with_contrast`, `color_gradient_for_text`, `color_readable_gradient` | Present | |
+| `gmnb.base(dark, accent?)` | `color_base(dark, r, g, b, a, out)` | Added | Accent all NaN for nil; writes the 13 named colours and the 6 series colours |
+| `gmnb.linear`, `radial`, `conic` | `paint_gradient(kind 0, 1, 2, …)` | Present | Radial and conic now held by an oracle (they never were) |
+| `gmnb.ease.*` | SDK `ease` | SDK | As Luau computes them (`^4` the host's `pow`) |
+| `gmnb.warn`, `print` | `print` | Present | The same log; a line cut at 1,024 bytes, 256 lines between looks (Luau: 16 KiB, 200 lines) |
+| `gmnb.note` | `note` | Present | NaN where Luau raises |
+| `gmnb.path()` | SDK `Path` (the numbers a path table holds) | Present | Read by `path::read`'s loop |
+| `gmnb.svg_path(d)` | `svg_path(d, len) -> i32`, then code 9 and the handle in a path | Added | Checked when made and drawn; mixes with builder segments; 1,024 paths and 1 MiB of text a start |
+| `gmnb.image(file)` | `image_load(file, len) -> i32` | Added | Luau's `Pictures::image`: 16 images, 4 MiB, 2048 a side, decoded when drawn; 0: none, Luau's note |
+| `gmnb.animation(file)` | `animation_load(file, len) -> i32` | Added | Luau's: 4, 8 MiB, 1024 a side, 2048 frames |
+| `gmnb.pixels(w, h)`, `:set(buffer)` | `pixels_new(w, h) -> i32`, `pixels_set(picture, from, len) -> i32` | Added | Luau's: 1 to 65,536 else its error, 512 a side and 4 (else 0, its note), 30 changes a second |
+| a picture's `width`, `height`, `frames`, `duration` | `picture_number(picture, field) -> f64` | Added | A module picture's: the layer's own version's |
+| `gmnb.module`, `module:call`, `:read`, `:write` | none | Not meaningful | (1) |
+| `module:picture()`, `:ready()`, `:take` | `picture_new`, `picture_ready`, `picture_take` | Present | |
+| `gmnb.synth`, `gmnb.sound` at the top of the file | the table's `declared` | Present | |
+| `gmnb.synth`, `gmnb.sound` in a hook | `sound_synth(recipe) -> i32`, `sound_file(file, len, gain) -> i32` | Added | Through the engine's own `gmnb.synth` and `gmnb.sound`: 32, deduped, played once rendered |
+| `gmnb.noise`, `gmnb.ramp`, `draw:field` | none | Removed in 0.4 | Phase 4.1b's removal |
+
+**`draw:*`**
+
+| Luau | WebAssembly | Status | Limits |
+|---|---|---|---|
+| `rect`, `circle`, `glyph`, `tile`, `push_clip`, `push_opacity`, `push_blur`, `push_mask`, `pop`, `save`, `restore`, `translate`, `scale` | the same names | Present | |
+| `stroke(path, width, paint)` | `stroke` | Present | Now reads SVG handles too |
+| `stroke(path, { width, cap, join, dash, dash_offset }, paint)` | `stroke_with(path, n, width, cap, join, dash, n_dash, dash_offset, paint)` | Added | 16 dash lengths, width above 0, at most 1000 |
+| `rounded_rect` | `rounded_rect(x, y, w, h, tl, tr, br, bl, paint)` | Added | |
+| `fill(path, paint, rule?)` | `fill(path, n, paint, rule)` | Added | 16,384 segments a frame |
+| `border` | `border(x, y, w, h, tl, tr, br, bl, width, r, g, b, a)` | Added | |
+| `shadow` | `shadow(x, y, w, h, tl, tr, br, bl, shadow)` | Added | The table encoded, held to Luau's 64 values, 4 deep, blur 100 |
+| `push_shadow` | `push_shadow(shadows)` | Added | 1 to 8, blur with the scales in force |
+| `push_blend` | `push_blend(mode)` | Added | |
+| `rotate` | `rotate(degrees)` | Added | |
+| `text`, `text_size` | `text(text, len, x, y, font, paint)`, `text_size(text, len, font, out)` | Added | 256 bytes (checked before reading), 64 calls, UTF-8 without NUL; the font encoded (128 values, 4 deep) |
+| `image(…, { time, loop })` | `image_with(picture, x, y, w, h, filter, time, looped)` | Added | `time` NaN: the layer's clock |
+
+**What a theme is told:** `ctx.dark`, `accent`, `opacity`, `motion`, `font`, `options`, every field of
+`frame`, `frame.events`, `frame.keys`, `frame.value`, a preview's size, a sound's event, `os.clock`, the
+transcendental maths: present. **`ctx.base`**: added (`ctx_base_colors`: its 19 colours and `text_scrim`;
+`ctx_base_number`: the shape and each text style's size and weight; `ctx_base_family`). Hooks and the table:
+present since M2.
+
+**Not meaningful, and why**
+1. `gmnb.module`, `module:call`, `:read`, `:write`: a Luau theme reaches compiled code through them; a
+   WebAssembly theme is compiled code. What a Luau theme puts in a module, it links into `theme.wasm`; "read" and
+   "write" are its own memory. `module:picture()` has a meaning and has its imports.
+2. Luau's own standard library (`string`, `table`, `buffer`, `math.floor`, `random`, …): the module's language
+   provides them. Only what must come out bit for bit as Luau's crosses to the host (the clock, the transcendental
+   maths, `x ^ y`).
+
+### 2. The imports (26)
+
+`crates/gmnb-theme/src/wasm/calls.rs`, a child of `wasm.rs` (so `wasm.rs` changes little): `api`,
+`color_luminance`, `color_worst_contrast`, `color_base`, `ctx_base_colors`, `ctx_base_number`,
+`ctx_base_family`, `rounded_rect`, `fill`, `stroke_with`, `border`, `shadow`, `push_shadow`, `push_blend`,
+`rotate`, `text`, `text_size`, `image_with`, `svg_path`, `image_load`, `animation_load`, `pixels_new`,
+`pixels_set`, `picture_number`, `sound_synth`, `sound_file`.
+
+- **One path:** each reaches the code Luau's call reaches, split where it had to be so both call it:
+  - `draw.rs`: `shadow_tree`, `shadow_count`, `push_shadows` (the shadow and `push_shadow`'s checks),
+    `bounded` (`plain`'s caps, 4 deep and its room, for a decoded tree), `text_fits` and `text_and_font_of`
+    (the byte cap before the text is read, then Luau's order: calls, UTF-8, NUL, the font last),
+    `measure_text`, the stroke's `CAPS`, `JOINS`, `RULES` and `dash_lengths`, `radius_of`, `border_width`,
+    `unit_of`, `finite_number`;
+  - `path.rs`: `read_numbers` takes what an SVG handle stands for, read by the same loop;
+  - `picture.rs`: `image`, `animation_file`, `pixels_picture` made `pub(crate)`; `pixels_side` and `set_pixels`
+    shared; `set_canvas` takes its bytes as a `Cow` (borrowed from the module's memory, copied only if taken);
+  - `sound.rs`: `declare_one` (one `declared` entry through the engine's `gmnb.synth`/`gmnb.sound`), at load and
+    from a hook; the hook reaches the engine through a `WeakLua` in the module's `Setup` (weak: the engine holds
+    what holds it).
+- **Arguments:** numbers; from memory, text (pointer and length), lists of `f64`, and tables as frames in the
+  value encoding (0 for none). Each pointer and length is checked against the memory, and each length against
+  its cap before anything is read (text 256, a file's path 4,096, SVG data 1 MiB, a dash 16, a list of colours
+  64, a path's numbers against the frame's segments).
+- **Handles:**
+  - A picture is its number among the theme's pictures, from 1 (Luau's `id`); 0 draws nothing. Pictures are the
+    theme's, kept for its life, as a Luau theme's are; asked for again (a file, a size) the same one comes back
+    at no cost, so a restarted instance gets the same handles. A number that isn't one is refused ("not a
+    picture of this theme"); one of the wrong kind is Luau's (`set` on a still: `false`; on a module's picture:
+    Luau's note).
+  - An SVG path is the instance's: its handle is the instance's serial × 2048 plus its place, so one from an
+    earlier start (the instance is let go at a trap or timeout, and its paths with it) or a made-up one is
+    refused ("not a path: its SVG data is missing", Luau's words for a path with no SVG data).
+  - Paints stay per call (M1's).
+- **`wasm.rs`'s functions touched:** `offers` (new: `IMPORTS` and `calls::IMPORTS`; `module::precheck` asks it),
+  `Setup` and `Setup::new` (the `lua` field), `Host` and `Host::new` (the `calls` field), `linker` (the old
+  `stroke`'s path read by `calls::path_at`, so it takes SVG handles; `calls::add` at its end), and `mod calls`.
+  **`module.rs`:** `precheck` only (one line, and its doc); nothing of the timer or `take`. **`theme.rs`:**
+  `Theme::load` (the `Setup`'s engine).
+
+### 3. Oracles and the hostile side
+
+- **`tests/theme_wasm_parity.rs` (8):** each import, made by a WAT module beside a Luau theme (M1's hybrid),
+  against the Luau theme's same call: the whole `Drawn` (every op, `again`, `due`, `retry`) and the notes,
+  twice; results drawn so they compare bit for bit (a number as a size, a colour as a paint, text as text).
+  Shapes and groups (rounded rectangles of one radius, four, past the cap and far out; borders and shadows of
+  every key; all 15 blends; turns), radial and conic gradients and linear's `from`/`to`, fills (both rules, far
+  shapes, empty), SVG paths alone, extended, two in one path and asked for twice, strokes of every cap, join and
+  dash, text with no font, a full one and one with what can't be read, pictures loaded in a hook (stills, a GIF
+  both ways, APNG, an animated WebP, a still as a one-frame animation; missing, escaping, not a picture) with
+  every `picture_number`, `image_with`'s time and loop and the layer's clock, pixels (set, set again, the wrong
+  size, too wide, the same size again) and the same pictures, decoded pixels, animations and canvases; `api`,
+  `luminance`, `worst_contrast`, `base`, `ctx.base` whole in four contexts; sounds made in a hook (the same
+  sounds, ids and notes); and 25 refusals, the same words from both.
+- **`tests/hostile_wasm.rs` (8)**, beside `hostile_surface.rs` (a new file: 4.1b is editing that one): pointers
+  and lengths past the memory (25 cases), text that isn't UTF-8 (7), codes that name nothing and numbers that
+  aren't finite (19), values the encoding can't hold or Luau wouldn't take (8, and a recipe that declares
+  nothing), files outside the folder (`..`, absolute, a link out, a folder, missing, not a picture, empty; Luau's
+  notes word for word), handles made up or of the wrong kind, an SVG handle from before a restart refused while
+  the pictures stay, and counts past their caps (1,025 SVG paths, a fifth canvas). Each the hook's failure and
+  the next frame the same; never a panic.
+- `wasm/calls.rs`'s own test: the SVG paths' 1,024 and 1 MiB (too much SVG data to check within a frame's 8 ms in
+  a test build) and a handle's instance.
+
+### 4. The SDK and the template
+
+- **`modules/sdk`, new files only** (`lib.rs` gains its last lines, declaring them): `imports.rs` (the 26),
+  `drawing.rs` (`draw` re-exported, and `rounded_rect`, `rounded_rect4`, `fill`, `stroke_with` with `Stroke`,
+  `border`, `shadow` and `push_shadow` with `Shadow`, `push_blend`, `rotate`, `text` and `text_size` with
+  `Font`, `image_at`), `colors.rs` (`color` re-exported, the constants, `luminance`, `worst_contrast`, `base`),
+  `base.rs` (`ctx.base`), `pictures.rs` (`Picture::image`, `animation`, `pixels`, `set`, `width` … `duration`),
+  `svg.rs` (`Svg`, `Path::svg`), `sounds.rs`, `ease.rs`, `app.rs`. Each says what it draws, its limits, and what
+  an error does. clippy (wasm32) clean.
+- **`modules/template`** (16,276 bytes, `tests/themes/template/theme.wasm`, held by `--check`): a name and an
+  accent option, `style` (the docs' Typewriter), a background, the keypad and the display. `tests/template.rs`
+  (3): it loads alone with no notes; against its Luau twin, the same style value and resolved style in 20
+  contexts, and the same frames of every layer, op for op.
+- **`modules/tour`** (20,888 bytes, `tests/themes/tour/theme.wasm`, held by `--check`): a background calling each
+  new SDK wrapper once; `tests/sdk_tour.rs`: against its Luau twin, the same frame, notes, pictures, canvases,
+  sounds and log. So every wrapper's arguments, and the tables it writes, are Luau's call's.
+
+### 5. Reload on change
+
+The watch already treated a folder of `theme.wasm` alone as a Luau one (discovery's `is_theme_folder`, and
+`theme.wasm` is one of the chosen theme's module files); only its comments said otherwise. Two app tests on the
+test display, beside the existing ones: such a theme copied in while Settings is open is listed by its name, its
+module rebuilt with another name shows that name, deleted it leaves the list (`themes_folder.rs`); chosen, its
+`theme.wasm` rebuilt reloads it and it runs the new module (`modules.rs`). `GMNB_STEPS` gains `titles`.
+
+### 6. The guide
+
+`docs/theming-wasm.md`, linked from `docs/theming.md` and `apps/gmnb/themes/README.md`: the folder, starting from
+the template and building it, the `gmnb.theme` section, the exports with their signatures and time limits, the
+value encoding, every import grouped with its Luau call, its SDK wrapper and its limits, what has no import, a
+failure, strikes and the restart (linking `theming.md`'s Modules), and other languages.
+
+### The merge of phase 4.1b (`phase4` at 6a1b0ab; 16cc60a)
+
+- One conflict, `picture.rs`: both sides kept (4.3's `pixels_side` and `set_pixels`; 4.1b's `register` doc
+  without `gmnb.noise`). `set_canvas` merged with both sides' changes (4.3's `Cow`, 4.1b's spare pixels).
+  `draw.rs`, `module.rs` (`precheck` beside 4.1b's timer), the app's tests and the docs merged cleanly.
+- `docs/theming.md`'s Modules rule 5 said the guide to WebAssembly themes was to come: it links it now. The
+  guide names rule 5 for what starts afresh and what is kept, and says `gmnb.noise`, `gmnb.ramp` and
+  `draw:field` (Luau's stubs only saying they were removed) have no import.
+
+### Gates, after the merge
+
+- **fmt and clippy:** `cargo fmt --all --check` clean; workspace clippy `-D warnings` clean. In `modules/`'s
+  workspace, fmt is clean and clippy for wasm32 is clean (the SDK, the template, the tour).
+- **The workspace's tests** (isolated, the display tests on `wincalc-shot`, at 16cc60a): 1,801 passed, 1 failed, 22
+  ignored, none skipped, no deadline tripped.
+  - The failure was the template test's own race: two tests shared one temporary folder for the Luau twin, and
+    one's clean-up took the other's file. Fixed in 8891460; that file then passed three runs of three.
+- **`modules/build.sh --check`:** the six the same; Aurora `16d598be…`.
+- **Counts from a fresh `--list`:**
+
+  | Crate | Count |
+  |---|---|
+  | gmnb-theme | 413 + 13 ignored (4.1b's 392 + 13, and 21: `theme_wasm_parity` 8, `hostile_wasm` 8, `template` 3, `sdk_tour` 1, `wasm::calls`' own 1) |
+  | gmnb | 61 + 1 ignored, and 54 on the test display (52 and 2: `themes_folder.rs`, `modules.rs`) |
+  | The workspace | 1,802 + 22 ignored (4.1b's 1,779 and these 23) |
+
+- **Goldens** (`goldens.sh … base`, the release build at 8891460, on `wincalc-shot`, in a quiet turn): 68 pictures,
+  0 failures; 30 pairs, 0 failing. `least.map`'s 4 DGMNB failures are the known ones.
+- `cargo clean --profile dev` after the runs (target/ 113 MiB exclusive).
+
+### Gates (before the merge of 4.1b)
+
+- `cargo fmt --all --check`: clean (and `cargo fmt --check` in `modules/`'s workspace).
+- The workspace's tests, isolated, the display tests on `wincalc-shot`, at e0fddf2: 1,800 passed, 0 failed, 23
+  ignored, none skipped; no deadline tripped in the parallel run.
+- `modules/build.sh --check`: the six the same (Aurora `16d598be…`, paint and light `19087828…`, grain
+  `fec02ffc…`, template `fd3635b7…`, tour `6d0c1b08…`).
+- Workspace clippy `-D warnings`: one lint in `tests/template.rs` (a struct pattern on a unit variant), fixed in
+  a1b1b8b; rerun below. The SDK, the template and the tour: clippy for wasm32 clean.

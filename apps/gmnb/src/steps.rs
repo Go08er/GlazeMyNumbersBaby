@@ -28,6 +28,9 @@
 //! - `themes`: what Settings lists, a line on stderr: `themes: ` and each
 //!   row's theme (`base` for the base look), `*` after one marked "Comes
 //!   with GMNB"; then `restore shown` or `restore hidden`;
+//! - `titles`: the same rows, a line on stderr: `titles: ` and each row's
+//!   `<theme>=<title>`, separated by `; ` (what a theme's table names it, or
+//!   its folder's name when it doesn't load);
 //! - `slide:<class>:<v>,<v>,...`: the slider with that CSS class (in
 //!   Settings: `wc-opacity-slider`) set to each value in turn, all at once,
 //!   as a drag the toolkit reports faster than the screen shows it,
@@ -67,6 +70,7 @@ enum Step {
     Switch(String, bool),
     Choose(String),
     Themes,
+    Titles,
     Tab,
     Focused,
     Sidebar,
@@ -82,6 +86,7 @@ fn parse(spec: &str) -> VecDeque<Step> {
                 "settings" => return Some(Step::Settings),
                 "close" => return Some(Step::Close),
                 "themes" => return Some(Step::Themes),
+                "titles" => return Some(Step::Titles),
                 "tab" => return Some(Step::Tab),
                 "focused" => return Some(Step::Focused),
                 "sidebar" => return Some(Step::Sidebar),
@@ -260,6 +265,20 @@ fn next(win: Rc<Window>, steps: std::cell::RefCell<VecDeque<Step>>, gap: u64) {
                 rows.join(" "),
                 if restore { "shown" } else { "hidden" }
             );
+        }
+        Step::Titles => {
+            let all = widgets(&win.widget().upcast());
+            let list = all.iter().find(|w| w.has_css_class("wc-theme-list"));
+            let rows: Vec<String> = list
+                .map(|list| {
+                    widgets(list)
+                        .into_iter()
+                        .filter_map(|w| w.downcast::<adw::ActionRow>().ok())
+                        .map(|row| format!("{}={}", row.widget_name(), row.title()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            eprintln!("titles: {}", rows.join("; "));
         }
         Step::Tab => {
             win.widget().child_focus(gtk::DirectionType::TabForward);

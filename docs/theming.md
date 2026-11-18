@@ -20,6 +20,8 @@ on it is also the specification the app is built to.
 - Animated pictures, pictures a theme computes, and sound have a chapter
   of their own, [Pictures that move, and sound](theming-media.md). Their
   limits, functions and events are also listed here.
+- A theme can instead be one WebAssembly module, `theme.wasm`, calling all
+  of this with the same limits: [Theming GMNB in WebAssembly](theming-wasm.md).
 - A theme may ship WebAssembly modules for work Luau is too slow for
   ([Modules](#modules)).
 
@@ -1725,7 +1727,8 @@ The rules:
      no restart. It should start lazily: check a flag in its memory, which
      is 0 again after a restart, and work out what it keeps (Aurora: its
      palette, noise and stars) on the first call that needs it. The guide
-     to themes that are WebAssembly alone is to come.
+     to themes that are WebAssembly alone is
+     [Theming GMNB in WebAssembly](theming-wasm.md).
    A call that is wrong (a function it doesn't export, arguments that
    aren't numbers or don't fit, an offset or a length outside its memory,
    a picture over 262 144 pixels or 16 384 a side) does nothing and returns nothing (`take`:

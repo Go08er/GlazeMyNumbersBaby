@@ -1127,3 +1127,27 @@ pub mod draw {
         unsafe { sys::tile(picture.0, x, y, w, h, filter as i32) }
     }
 }
+
+// The rest of what a Luau theme can call (docs/theming-wasm.md), in files of
+// their own, declared here at the end: nothing above moves (a built module
+// holds the panic locations of the lines above).
+#[cfg(target_arch = "wasm32")]
+pub mod app;
+#[cfg(target_arch = "wasm32")]
+pub mod base;
+#[cfg(target_arch = "wasm32")]
+pub mod colors;
+#[cfg(target_arch = "wasm32")]
+pub mod drawing;
+#[cfg(target_arch = "wasm32")]
+pub mod ease;
+#[cfg(target_arch = "wasm32")]
+pub mod imports;
+#[cfg(target_arch = "wasm32")]
+mod pictures;
+#[cfg(target_arch = "wasm32")]
+pub mod sounds;
+#[cfg(target_arch = "wasm32")]
+mod svg;
+#[cfg(target_arch = "wasm32")]
+pub use svg::Svg;

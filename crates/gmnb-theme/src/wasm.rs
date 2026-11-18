@@ -22,6 +22,8 @@ use crate::picture::ImageId;
 use crate::types::{Extent, Gradient, GradientKind, Paint, Pixels, Rgba};
 use crate::{Ctx, FunctionHandle, Limits, OptionValue, ThemeError, ThemeValue};
 
+mod calls;
+
 /// The file in a theme's folder.
 pub(crate) const FILE: &str = "theme.wasm";
 
@@ -97,6 +99,12 @@ pub(crate) const IMPORTS: &[&str] = &[
     "picture_take",
 ];
 
+/// Whether `name` is an import the host offers (the names of [`IMPORTS`],
+/// and the rest of what a Luau theme can call: `calls::IMPORTS`).
+pub(crate) fn offers(name: &str) -> bool {
+    IMPORTS.contains(&name) || calls::IMPORTS.contains(&name)
+}
+
 /// The hooks a theme's own module may export, by layer (M1: the
 /// background's).
 pub(crate) const DRAWS: &[(crate::layer::LayerKind, &str)] =
@@ -124,6 +132,10 @@ pub(crate) struct Setup {
     /// failure) is handed these again, in order, before any new one is made,
     /// as a Luau theme keeps its module pictures when a module restarts.
     pub(crate) pictures: Rc<RefCell<Vec<ImageId>>>,
+    /// The theme's Luau engine, which declares the sounds a hook makes
+    /// (`sound_synth`, `sound_file`) as Luau's `gmnb.synth` does. Weak: the
+    /// engine holds what holds this.
+    pub(crate) lua: Option<mlua::WeakLua>,
 }
 
 impl Setup {
@@ -133,6 +145,7 @@ impl Setup {
             clock: Rc::default(),
             log: Rc::default(),
             pictures: Rc::default(),
+            lua: None,
         }
     }
 }
@@ -195,6 +208,8 @@ pub(crate) struct Host {
     paints: Vec<Paint>,
     /// The pictures this instance has asked for.
     pictures_asked: usize,
+    /// What the rest of Luau's calls keep (its SVG paths, `ctx.base`).
+    calls: calls::State,
 }
 
 impl Host {
@@ -209,6 +224,7 @@ impl Host {
             ctx: Ctx::default(),
             paints: Vec::new(),
             pictures_asked: 0,
+            calls: calls::State::new(),
         }
     }
 
@@ -1965,27 +1981,7 @@ pub(crate) fn linker(engine: &Engine) -> wasmtime::Result<Linker<Data>> {
             s.recorder.borrow().ready(what).map_err(mlua_error)?;
             let stroke = draw::plain_stroke(draw::stroke_width(what, width).map_err(mlua_error)?);
             let paint = paint(&mut c, what, p)?;
-            // (A list too long for any frame's segments is refused unread.)
-            let n = n as u32 as usize;
-            let cap = s.recorder.borrow().limits().path_segments;
-            let numbers = if n / 9 > cap {
-                None
-            } else {
-                let bytes = read(&mut c, at, (n * 8) as i32)?;
-                Some(
-                    bytes
-                        .as_chunks::<8>()
-                        .0
-                        .iter()
-                        .map(|q| f64::from_le_bytes(*q))
-                        .collect::<Vec<f64>>(),
-                )
-            };
-            let path = draw::take_path_with(&s, what, |room| match &numbers {
-                Some(numbers) => crate::path::read_numbers(numbers, room),
-                None => Err(crate::path::Problem::TooLong),
-            })
-            .map_err(mlua_error)?;
+            let path = calls::path_at(&mut c, &s, what, at, n)?;
             let mut rec = s.recorder.borrow_mut();
             rec.push(
                 what,
@@ -2094,5 +2090,6 @@ pub(crate) fn linker(engine: &Engine) -> wasmtime::Result<Linker<Data>> {
             }
         },
     )?;
+    calls::add(&mut l)?;
     Ok(l)
 }
