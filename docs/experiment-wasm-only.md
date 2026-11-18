@@ -1041,3 +1041,181 @@ the dependency updates (its README), which is 0.3.0's look pixel for pixel.
   opaque and see-through, at 760×640, 1920×1080 and 2400×1000, on cairo and GL.
 - In its palette tiles (28 pairs) only the theme list differs: the radio button, and the fifth row and
   what it moves.
+
+## Phase 4.1a: the WebAssembly Aurora is the built-in Aurora (11/17–18)
+
+The owner's decision (11/17): in 0.4 the built-in Aurora is its WebAssembly version, and Luau Aurora's
+source stays in the tests as the reference. Branch `phase4`, from `experiment/wasm-only` at d2b5d07.
+
+**What changed**
+- **One Aurora.** `apps/gmnb/themes/aurora/` holds `theme.wasm` (144,394 bytes, built by `modules/build.sh`
+  from `modules/aurora`) and its fonts, the only files its table names: no `theme.luau`, `light.wasm` or
+  `grain.wasm`. `BUILT_IN`'s `aurora` carries it (`source: None`), so a profile's saved Aurora options are
+  told to it as they were to Luau Aurora (`aurora_wasm_table.rs` holds that). The `aurora-wasm` entry and
+  `tests/themes/aurora-wasm/` are gone: Settings lists one Aurora, and its rows are 0.3's again.
+- **The reference.** Luau Aurora (`theme.luau`, `light.wasm`, `grain.wasm`, fonts) moved byte for byte to
+  `crates/gmnb-theme/tests/themes/aurora-luau/` (`common::aurora_luau`, under the id `aurora`). 0.3's own
+  `theme.luau` (v0.3.0's blob 9380cd2d, byte for byte) is in `tests/themes/aurora-0.3/`, for the install tests.
+- **`modules/build.sh`:** `aurora` → the shipped `theme.wasm`; `field` → Swirls' `paint.wasm` and the
+  reference's `light.wasm` (the same bytes); `grain` → the reference's `grain.wasm` only. `--check` covers
+  the four. The module is the one phase 4.0 measured, 2def3f15…, byte for byte. (A comment re-wrapped into
+  one more line moved every line of `lib.rs` and with it the panic locations compiled into the module:
+  `--check` caught it, and the comment keeps its six lines.)
+- **What assumed a `theme.luau`:**
+  - CI: nothing broke. Its sound loop renders `apps/gmnb/themes/aurora`, and the render example loads a
+    folder of `theme.wasm` alone (below). No CI step runs luau-lsp or reads Aurora's Luau.
+  - `tools/`: nothing reads a theme's files. `goldens.sh`, `baseline.sh` and `realinput` name the theme id.
+  - Packages: the licence paths (`apps/gmnb/themes/aurora/fonts/OFL-Outfit.txt`) are unchanged. Debian's
+    copyright covers the reference's copy of Outfit. The packaging test no longer looks for a credit file
+    another built-in carries (that was `aurora-wasm`'s).
+  - Docs pointers: `docs/theming.md`'s example link goes to the reference, saying Aurora ships as a module;
+    the themes README says Aurora's folder has no `theme.luau` (start from Sprinkles, Swirls or the
+    reference); README's licences say Aurora is a module of its own. Nothing else was rewritten:
+    `docs/theming.md`'s table of how Aurora is made still says `draw:field` (stale since phase 3).
+
+**Tests: what each Aurora test runs now** (none retired; gmnb-theme 393 + 14 ignored, from 388 + 14)
+- **On the built-in, now the module** (properties of what ships; only expectations changed):
+
+  | File | Tests | Changed |
+  |---|---|---|
+  | `css.rs` | `auroras_palettes_stay_readable`, `auroras_texts_read_over_every_colour_of_the_sky`, `auroras_focus_ring_reads_over_every_colour_of_the_sky`, `auroras_extreme_styles`, `every_style`, `every_focus_ring_reads`, `every_focus_ring_reads_at_every_opacity` | nothing |
+  | `style.rs` | `auroras_keys_keep_no_least_size_beyond_the_bases`, `the_built_in_themes_load_and_return_only_known_keys`; the discovery test's list | the list (no `aurora-wasm`) |
+  | `sweep.rs` | `aurora_styles_sweep` (ignored), `aurora_layers_sweep`, `aurora_sound_sweep`, `aurora_freestyle_random_colours_read`, `aurora_under_any_accent_reads`, `options_visible_actions_and_previews`, `displays_draw_the_longest_values` | nothing |
+  | `frame_budget.rs` | `aurora_frames_cost_what_they_may` (ignored) | nothing |
+  | `draw.rs` | `auroras_layers_draw_within_their_limits` | nothing |
+  | `contract.rs` | `a_background_layer_may_thin_itself` | nothing |
+  | `aurora_sound.rs` | all 8 | its header (the module's `sound`) |
+  | `install.rs` | `the_built_in_themes_load_from_their_folders` | the list; Aurora carries `theme.wasm`, no `light.wasm` or `grain.wasm`, and no source |
+  | `module_lazy.rs` | `nothing_is_made_until_a_theme_with_modules_is_applied` | Aurora loaded: its `theme.wasm` named, not compiled; applied: one compile, instance and thread more (1, 4, 6, 4) |
+  | `theme_wasm_hooks.rs` | `a_copy_missing_its_wasm_says_so_once` | `aurora-wasm`'s copy is `aurora`'s |
+
+- **On the reference** (`tests/themes/aurora-luau`): Luau Aurora's own machinery.
+  - `aurora.rs`, all 15 (the `os.clock` shims of the guard tests, the Luau heap's memory, the light's and
+    grain's modules missing or broken, the grain filled once).
+  - `aurora_modules.rs`, all 5 (`light.wasm` and `grain.wasm` against the field pass and `gmnb.noise`).
+- **Both** (the oracles): the reference's Luau against the built-in's module.
+  - `aurora_wasm.rs` (M1: the reference's folder with the shipped `theme.wasm` beside it), `aurora_wasm_style.rs`,
+    `_sound.rs`, `_keypad.rs`, `_display.rs`, `_tiles.rs` (its clocked Luau copy from the reference), and
+    `_table.rs`. There the hybrid is the reference's files and the shipped module, and
+    `under_auroras_id_it_takes_what_was_saved_for_luau_aurora` is the shipped folder as GMNB writes it.
+  - `module_lazy.rs` keeps the reference applied too: its light taken from Swirls' memory, its grain compiled
+    (1, 3, 5, 3), before the built-in's.
+- **The app:** `themes_folder.rs`'s lists are 0.3's again; a restored Aurora has `theme.wasm` and no
+  `theme.luau`; the run that can't write the folder says so 3 times, not 4. `prefs.rs`'s packaging test finds
+  every credit in its own theme's folder.
+
+**Users' copies** (`install.rs` unchanged; `tests/install.rs` holds it for Aurora's move)
+- **What GMNB wrote, unchanged:** a copy of 0.3's Aurora (`theme.luau` and fonts) or of phase 3's (Luau,
+  `light.wasm`, `grain.wasm`), still as GMNB wrote it, is replaced at the next start by the module's folder,
+  exactly (no `theme.luau`, `light.wasm` or `grain.wasm` left, no hidden folder beside it), recorded, with no
+  note; it loads as the module. The start after does nothing. The record a real 0.3 wrote is the one these
+  tests make: `install.rs`'s reading of a folder is the same since v0.3.0 but for a theme with no
+  `theme.luau`.
+- **A copy the user changed** (either) is never written over, by a start or by *Restore built-in themes*, and
+  nothing is said; it is recorded as seen and not looked at again. It stays Luau, and loads and draws.
+  - **Not as the brief expected:** 0.3's copy draws its aurora with `draw:field`, `gmnb.ramp` and
+    `gmnb.noise`, and this branch still has all three: no "removed in GMNB 0.4" note exists here (it is in
+    no commit of any branch; the removal is phase 3's, not yet done). So the test holds what is so: it
+    loads with no notes and draws. When the removal lands, this test is where its note is to be held.
+- **Deleted** (0.3's Aurora or the module): it stays deleted at every start; *Restore built-in themes*
+  brings back the module alone.
+- **A copy missing its `theme.wasm`** (its fonts still there) is the user's folder: kept, not listed, and not
+  offered for restore (something is at its name). Loaded anyway it is one error naming `theme.wasm`. In the
+  app (`themes_folder.rs`), chosen, it is one "Theme “aurora” isn't installed", the base look, and no crash.
+  (`theme_wasm_hooks.rs` has a broken module and one whose code doesn't compile: one note each.)
+- **A folder with both `theme.luau` and `theme.wasm` loads as Luau, as before** (M1's hybrid): its table,
+  style, sounds, options, keypad, display and tiles are the Luau's; the module's draw exports that take no
+  argument (`DRAWS`: only `draw_background`) take the place of the Luau's background, and its table section
+  is ignored, with no note. So Luau Aurora's files dropped into the module's folder are Luau Aurora with the
+  module's background (the same pixels, by the oracles).
+
+**Identity against 0.3 itself** (the release build at 784f059; 11/18, 00:34–01:51; scripts in `.scratch/p41`)
+- **The binary's Aurora is the module:** `target/release/gmnb` holds the shipped `theme.wasm`'s 144,394 bytes
+  once and none of Luau Aurora (neither its file nor its `local function light_columns` and
+  `local function tile_light`); the reference's binary holds those two lines and no `theme.wasm`. So the logs,
+  which say `GMNB_THEME=aurora` on both sides, can't confuse the two.
+- **The reference re-shot first:** the date had moved to 11/18, so 0.3's binaries (`ref-0.4-deps/bin`) went
+  through `identity.sh` as committed, on `wincalc-shot` (now weston 16 from another store path). Against phase
+  4.0's re-shoot of 11/17: the 12 date goldens and 6 date stills differ (the date), every other picture is the
+  same, Swirls' and Aurora's included. The branch is held to this re-shoot: one weston build for both.
+- **`identity.sh`** (the base goldens, then Aurora, Sprinkles and Swirls still on 7 pages, light and dark, cairo
+  760×640) on `wincalc-shot`, as committed.
+- **The pairs:** `.scratch/p41/pairs.sh` (phase 4.0's `triples.sh` made two: 0.3's binary and this branch's,
+  both `GMNB_THEME=aurora`, one after the other in fresh profiles, isolated as `baseline.sh`'s stills are;
+  phase 4.0's case lists unchanged), on `wincalc-shot`; the wide sizes on a weston of this run's own (the same
+  build, 2560×1440, socket `wincalc-p41wide`, PID 94824, stopped by its PID). Compared decoded, RGBA,
+  `tobytes()` (`compare2.py`).
+- **Gated** as phase 4.0's: each set started on a quiet machine (two 20 s samples under 1.2 busy cores) and was
+  kept only if the others stayed under 1.0 cores on average and 2.5 at any 5 s. The first branch run was
+  marked busy by a hair (others 1.08 on average, 2.69 at most, no process over 20%); it came out the same as
+  the quiet rerun. Every kept set: others 0.25–0.70 on average. Nothing else of this run's ran during a set;
+  the owner's desktop was idle (its video wallpaper and compositor).
+- **The renderer:** every pairs shot's log says the renderer it should (`GskGLRenderer` in 176 of 176 GL shots,
+  `GskCairoRenderer` in 148 of 148 cairo shots, the three GL tiles runs counted); no shot failed.
+
+| Set | Pairs | Different |
+|---|---|---|
+| `identity.sh`: the base goldens (`goldens.sh base`: its own GMNB/DGMNB pairs 30, 0 failing) | 68 pictures | 0 |
+| `identity.sh`: the stills, Aurora (the module), Sprinkles, Swirls; 7 pages, light and dark; cairo 760×640 | 42 pictures | 0 |
+| cairo 760×640: 7 pages × light, dark × opacity 1 and 0.5 | 28 | 0 |
+| GL 760×640: the same | 28 | 0 |
+| Settings' palette tiles in place, 760×1200 (light, dark, 0.5 each, Ember, no accent, another accent); cairo | 7 | 0 |
+| the same; GL | 7 | 3 (then 2 and 6 in two more runs): the focus ring only (below) |
+| the tiles at 760×640, the first tile focused; cairo | 7 | 0 |
+| the same; GL | 7 | 0 |
+| 1920×1080: 7 pages × light, dark; Standard at 0.5, light and dark; cairo | 16 | 0 |
+| the same; GL | 16 | 0 |
+| 2400×1000: the same; cairo | 16 | 0 |
+| the same; GL | 16 | 0 |
+
+- **The tiles in place:** with one Aurora, Settings' theme list has 0.3's four rows again, so the tiles sit
+  where 0.3's do. On cairo every tile pair is 0 different: the list, the chosen row's radio button, the
+  header, the buttons and all seven tiles, pixel for pixel. Phase 4.0's 70 px move and radio-button swap are
+  gone.
+- **The GL tiles at 760×1200:** each differing pair differs only in the box (110, 836)–(244, 928): the focus
+  ring round the first tile, which these cases focus (`GMNB_FOCUS=wc-tile`). No differing pixel is inside the
+  tile's picture; they lie on the ring and its rounded corners. The ring is drawn brighter or dimmer from run
+  to run, whichever binary draws it (likely the ring caught at another moment of its fade-in; not proven):
+  - 0.3 against this branch, three runs: 3, 2 and 6 of 7 pairs differ, all in that box;
+  - 0.3 against itself across the three runs: 3, 3 and 3 of 7; this branch against itself: 3 and 6 of 7, the
+    same box;
+  - 0.3's tonight against its own of 11/17 (phase 4.0's, another weston build): 2 of 7, the same box.
+  So on GL the tiles, the list and everything else in place are 0.3's; the ring varies as it does for 0.3.
+  (At 760×640 the same focus showed no difference in any pair, on either renderer.)
+- **So:** after the promotion, GMNB's built-in Aurora (the module) is 0.3's Aurora pixel for pixel in all 120
+  pairs of the window (at 760×640, 7 pages × light, dark × opaque, see-through; at 1920×1080 and 2400×1000,
+  7 pages light and dark and Standard at 0.5; on cairo and GL) and in the 110 pictures of `identity.sh`. Its
+  palette tiles in place are 0.3's in all 21 pairs on cairo and at 760×640 on GL; at 760×1200 on GL they are
+  0.3's but for the focused tile's ring, which differs between runs of 0.3 as much.
+
+**Sounds:** the shipped folder rendered as CI renders it (`gmnb-sound`'s render example on
+`apps/gmnb/themes/aurora`) passes `sound_check.py` (0 failures, 0 flags), and its 33 WAV files and `index.tsv`
+are the reference's byte for byte (34 of 34); `index.txt` differs in the folder's path and the time the bank
+took. Sprinkles and Swirls pass too.
+
+**Gates** (at 784f059; the workspace's code is the same since 1e28c8a)
+- `cargo fmt --all --check`: clean. Workspace clippy `-D warnings`: clean.
+- `modules/build.sh --check`: the four modules the same bytes.
+- The workspace's tests, isolated, in two batches (the dev profile cleaned between, to keep `target/` under
+  12 GB): 1,777 passed, 0 failed, 23 ignored.
+  - The first batch (gmnb-theme, gmnb-media, gmnb-sound), run on 11/17 at 16:50, had 16 failures, every one a
+    processor-time deadline (`ran past its 32 ms deadline`, a tile's `Timeout(10ms)`) in Swirls' tests (15) and
+    media's swirl demonstration (1), which keep to the real limits. Swirls is untouched by this phase, and the
+    same tests had passed in parallel twice that afternoon. One at a time Swirls passed 21 of 21 then. On
+    11/18, on a quiet machine, they passed in parallel three times out of three (12.4 s, as in the afternoon's
+    passing run) and the whole batch passed (547).
+- The app's tests on `wincalc-shot`: 61 + 1 ignored, and 50 in `tests/` (none skipped).
+- `goldens.sh … base` (inside `identity.sh`): 30 pairs, 0 failing.
+- luau-lsp (`--platform=standard`, `types/gmnb.d.luau`): no findings in Sprinkles, Swirls, the reference, 0.3's
+  copy and the tests' demonstration themes.
+- The ignored sweeps that now run the module, in release: `sweep.rs`'s `aurora_styles_sweep` and
+  `frame_budget.rs`'s `aurora_frames_cost_what_they_may` pass (the busiest frame 25.98% of the cap at
+  760×640, the reference's figure for 0.3's Aurora).
+- README's counts from a fresh `--list`: 1,777 tests (23 more ignored); gmnb-theme 393 + 14 ignored; gmnb 61,
+  and 50 on the test display.
+
+**The machine** while the timing-sensitive work ran (11/18, 00:34–02:14): the owner's desktop idle (niri, its
+video wallpaper, `nvidia-powerd`), load 0.2–1.3 before each identity set; nothing else of this run's during a
+set or a timing test. The shared `wincalc-shot` was down on 11/17 from 14:56 to 15:42 (the owner's session
+ending); the identity of 11/17 that ran on a weston of this run's own is superseded by 11/18's on
+`wincalc-shot` and isn't counted above.
