@@ -224,9 +224,16 @@ fn a_module_kept_is_read_back_and_runs_as_compiled() {
     let kept = std::fs::read(&file).unwrap();
     assert_eq!(&kept[..8], b"GMNBcmod");
     assert!(kept.len() > kept::HEADER + 1000);
+    // Left unused for an hour, then read: used now (the last to go when
+    // room is made).
+    std::fs::File::options()
+        .write(true)
+        .open(&file)
+        .unwrap()
+        .set_modified(SystemTime::now() - Duration::from_secs(3600))
+        .unwrap();
     let (_, c) = apply(&s.theme(), &bytes);
     assert_eq!(c, READ);
-    // Read: the last to go when room is made.
     let used = std::fs::metadata(&file).unwrap().modified().unwrap();
     assert!(SystemTime::now().duration_since(used).unwrap() < Duration::from_secs(60));
     // Taken from memory in the same session, as before: nothing more.
@@ -557,15 +564,19 @@ fn the_folder_is_kept_under_its_cap_the_longest_unused_going_first() {
     ];
     expected.sort();
     assert_eq!(s.files(), expected, "the last two written");
-    // The newer of the two left unused for an hour, the older one read
-    // now: the next write removes the one used longest ago.
-    let hour_ago = SystemTime::now() - Duration::from_secs(3600);
-    std::fs::File::options()
-        .write(true)
-        .open(s.modules().join(name_of(&modules[3])))
-        .unwrap()
-        .set_modified(hour_ago)
-        .unwrap();
+    // One left unused for two hours, the other for one; then the first is
+    // read: the next write removes the other, used longest ago now (were a
+    // read not a use, the first would go).
+    let unused_for = |m: &[u8], secs: u64| {
+        std::fs::File::options()
+            .write(true)
+            .open(s.modules().join(name_of(m)))
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(secs))
+            .unwrap();
+    };
+    unused_for(&modules[2], 7200);
+    unused_for(&modules[3], 3600);
     let (_, c) = apply(&s.theme(), &modules[2]);
     assert_eq!(c, READ);
     // A write that never finished, two minutes ago, and one under way now.
