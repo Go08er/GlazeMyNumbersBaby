@@ -3,7 +3,8 @@
 # walks through. Built by `modules/build.sh` into
 # crates/gmnb-theme/tests/themes/template/theme.wasm (a test theme, not a
 # built-in), which is committed and held by --check. A member of modules/'s
-# workspace (its release profile is there), not of GMNB's.
+# workspace (its release profile is there), not of GMNB's: copied out of it,
+# it needs the lines docs/theming-wasm.md gives ("Start from the template").
 [package]
 name = "template"
 version = "0.0.0"
@@ -19,3 +20,7 @@ path = "src/lib.rs"
 
 [dependencies]
 gmnb-sdk = { path = "../sdk", features = ["panic-handler"] }
+
+# build.rs writes the table with the SDK's encoder.
+[build-dependencies]
+gmnb-sdk = { path = "../sdk" }

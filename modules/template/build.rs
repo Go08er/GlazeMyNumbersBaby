@@ -1,24 +1,19 @@
 //! The theme table (src/table.rs) is written here, on the host, with the
-//! SDK's own encoder, into `$OUT_DIR/theme.rs`: src/lib.rs includes it as
-//! the module's `gmnb.theme` section, which GMNB reads without compiling the
-//! module (Settings lists a theme by it).
+//! SDK's own encoder (the SDK is a build dependency too), into
+//! `$OUT_DIR/theme.rs`: src/lib.rs includes it as the module's `gmnb.theme`
+//! section, which GMNB reads without compiling the module (Settings lists a
+//! theme by it).
 use std::path::Path;
-
-#[path = "../sdk/src/value.rs"]
-#[allow(dead_code)]
-mod value;
 
 #[path = "src/table.rs"]
 #[allow(dead_code)]
 mod table;
 
-use value::Encoder;
+use gmnb_sdk::value::Encoder;
 
 fn main() {
     let out = std::env::var("OUT_DIR").expect("OUT_DIR");
-    for file in ["src/table.rs", "../sdk/src/value.rs"] {
-        println!("cargo:rerun-if-changed={file}");
-    }
+    println!("cargo:rerun-if-changed=src/table.rs");
     let mut buf = vec![0u8; 1 << 16];
     let mut e = Encoder::new(&mut buf);
     table::theme(&mut e);

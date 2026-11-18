@@ -38,34 +38,113 @@ the layers, options, sounds) is [theming.md](theming.md) and
 ## Start from the template
 
 `modules/template` in GMNB's source is a small, complete theme: a name and an
-option, a style, a background, the keypad and the display. Copy the folder,
-then change it.
+option, a style, a background, the keypad and the display.
 
 | File | What it is |
 |---|---|
-| `Cargo.toml` | A `cdylib` crate depending on the SDK, `modules/sdk` (`gmnb-sdk`). Outside GMNB's source, point its `path` at your copy of `modules/sdk`. |
-| `build.rs` | Runs `src/table.rs`'s `theme` on your machine and writes the table into the module (below). Copy it as it is. |
+| `Cargo.toml` | A `cdylib` crate depending on the SDK, `modules/sdk` (`gmnb-sdk`), for its code and for its build script. |
+| `build.rs` | Runs `src/table.rs`'s `theme` on your machine and writes the table into the module (below). |
 | `src/table.rs` | The theme table: what a Luau theme's file returns, less the hooks. |
 | `src/lib.rs` | The hooks, each an exported function. |
 
-Build it, and copy the module into a theme folder:
+Copy it out and make it yours:
 
-```sh
-cargo build --release --target wasm32-unknown-unknown
-cp target/wasm32-unknown-unknown/release/template.wasm \
-   ~/.local/share/gmnb/themes/mytheme/theme.wasm
-```
+1. `cp -r path/to/gmnb/modules/template mytheme`
+2. In `mytheme/src/table.rs`, give the theme its name (`.str("Template")`).
+   In `mytheme/Cargo.toml`: name the package (`name = "mytheme"`); point both
+   `path = "../sdk"` at the SDK
+   (`path = "/path/to/gmnb/modules/sdk"`); and add at the end, since the
+   template took these from the workspace it came from:
 
-- Build for release with `lto = true`, `codegen-units = 1`,
-  `panic = "abort"`, `strip = true` (the template's workspace sets them):
-  small and fast. `RUSTFLAGS="-C target-feature=+simd128"` lets the compiler
-  use SIMD. Relaxed SIMD is off in GMNB: don't enable it.
+   ```toml
+   [workspace]
+
+   [profile.release]
+   opt-level = 3
+   lto = true
+   codegen-units = 1
+   panic = "abort"
+   strip = true
+   ```
+3. Build it (Rust's `wasm32-unknown-unknown` target: `rustup target add
+   wasm32-unknown-unknown`), and copy the module into a theme folder:
+
+   ```sh
+   cd mytheme
+   cargo build --release --target wasm32-unknown-unknown
+   mkdir -p ~/.local/share/gmnb/themes/mytheme
+   cp target/wasm32-unknown-unknown/release/mytheme.wasm \
+      ~/.local/share/gmnb/themes/mytheme/theme.wasm
+   ```
+4. Choose it in Settings. While Settings is open, each build copied in
+   reloads it.
+
+- `RUSTFLAGS="-C target-feature=+simd128"` lets the compiler use SIMD.
+  Relaxed SIMD is off in GMNB: don't enable it.
 - The template builds to 16 KB; Aurora to 144 KB. A `theme.wasm` past
   256 KiB doesn't load (Settings says why), and other modules the theme
   names share those 256 KiB with it.
 - Inside GMNB's source, `nix develop -c modules/build.sh` builds the
   template and the built-in modules reproducibly (the same bytes from any
   checkout), and `--check` holds them.
+
+What the template's code does, in three pieces. Its option, in `src/table.rs`
+(Settings shows it under the theme):
+
+```rust
+e.key("options").list()
+    .table()
+    .key("id").str(ACCENT).key("type").str("color")
+    .key("label").str("Accent").key("default").str(DEFAULT_ACCENT)
+    .end()
+    .end();
+```
+
+Its `style`, in `src/lib.rs`, the docs' Typewriter
+([theming.md](theming.md#a-theme-in-twenty-lines)): the option read from
+`ctx`, the base colours for it, and a table handed back with `give`:
+
+```rust
+fn accent() -> Rgba {
+    let mut buf = [0u8; 16];
+    ctx::option_text(table::ACCENT, &mut buf)
+        .and_then(colors::hex)
+        .or_else(|| colors::hex(table::DEFAULT_ACCENT))
+        .unwrap_or(colors::WHITE)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn style() -> i32 {
+    let c = colors::base(ctx::dark(), Some(accent()));
+    give(|e| {
+        e.table();
+        e.key("colors").table();
+        // … each of c's colours, as `e.key("bg"); draw::write_color(e, c.bg);`
+        e.end();
+        e.key("shape").table().key("radius").number(8.0).end();
+        e.end();
+    })
+}
+```
+
+And a draw hook, the background, returning when to draw again (NaN for
+"until something changes"):
+
+```rust
+#[unsafe(no_mangle)]
+pub extern "C" fn draw_background() -> f64 {
+    let (w, h) = (frame::width(), frame::height());
+    let c = palette();
+    let sky = Paint::gradient(GradientKind::Linear, &[c.bg, colors::mix(c.bg, accent(), 0.2)],
+        None, &Placement { angle: 180.0, ..Placement::default() });
+    draw::rect(0.0, 0.0, w, h, sky);
+    draw::circle(math::modulo(frame::time() * 12.0, w), 40.0, 1.5, Paint::color(colors::WHITE));
+    1.0 / 15.0
+}
+```
+
+`crates/gmnb-theme/tests/template.rs` holds the template to the same theme
+written in Luau: the same style, and the same frames, op for op.
 
 ## The table
 
@@ -235,8 +314,13 @@ are kept between looks.
 - A picture is a number, from 1 (0: no picture, which draws nothing, as
   Luau's empty one). Pictures are the theme's, kept for its life: asked for
   again (the same file, the same size), a picture is the same one, at no
-  cost. Load them in the first hook that needs them, as you would at the top
-  of a Luau file.
+  cost.
+- **Where to load them.** A Luau theme loads its pictures at the top of its
+  file, within the load's 250 ms. A WebAssembly theme has no top of the file:
+  load them in `style`, which runs first and has 50 ms, rather than in a
+  frame's 8 ms (reading a file of 4 MiB and its header takes some of it).
+  Ask again in each hook that draws them: it costs nothing, and after a
+  restart the module has forgotten the numbers.
 - A file is read and its header looked at when it is asked for, inside the
   hook's time; its pixels are decoded when it is first drawn, never in a hook.
 - Luau's limits and notes: 16 images (4 MiB a file, 2048 a side), 4
@@ -289,12 +373,51 @@ once it is rendered, as in Luau.
   module follows.
 - A value GMNB can't read is one strike, without a restart.
 
+What a call refuses that Luau's has no counterpart for, and the words it says
+(the call's name first):
+
+| What | Refused with |
+|---|---|
+| A pointer and length not inside the module's memory | `N bytes at X aren't in the module's memory` (a value: `a value at X that isn't in its memory`) |
+| A frame that isn't one value within the caps | the reason: `a value of N bytes (the cap is …)`, a frame that ends inside its value, an unknown tag, a key twice, … |
+| Text that isn't UTF-8 | `text that isn't UTF-8` (SVG data: `SVG path data that isn't UTF-8`) |
+| A file's path past 4,096 bytes; SVG data past 1 MiB | `text of more than 4096 bytes`; `SVG path data of more than 1 MiB` |
+| A paint that isn't one of this call's | `not a paint of this call` |
+| A picture's number that isn't one of the theme's | `not a picture of this theme` |
+| An SVG handle this start didn't make | `not a path: its SVG data is missing` |
+| A code naming nothing (a rule, cap, join, mode, filter) | `no such rule` (`cap`, `join`, `mode`, `filter`) |
+| A flag that isn't 0 or 1 | `dark is 0 or 1`, `` `loop` is true or false `` |
+| More SVG paths than a start keeps | `more than 1024 SVG paths…`, `more than 1 MiB of SVG path data…` |
+
+## Field numbers
+
+The imports that read what a hook is told take a field's number:
+
+| Import | Fields |
+|---|---|
+| `frame_number` | 0 width, 1 height, 2 time, 3 dt, 4 motion, 5 settled, 6 active, 7 the pointer is there, 8 its x, 9 its y, 10 the device pixels to a pixel |
+| `event_number(i, field)` | 0 age, 1 x, 2 y, 3–6 rect (x, y, w, h), 7 the key's id, 8 `pan` (a sound's event), 9 an option event's value as a number (a toggle's 0 or 1) |
+| `event_word(i, field)` (−1: none) | 0 kind (press, result, error, show, option, mode), 1 page (calculator, converter, date, graphing, settings), 2 source (key, button, swap, date), 3 via (pointer, keyboard, assistive), 4 cause (equals, operator, function, digit, clear, backspace, memory, button), 5 action (clear, backspace, memory), 6 the key's kind (number, operator, func, equals, toggle, other), 7 an option event's value's kind (0 none, 1 boolean, 2 number, 3 text) |
+| `event_text(i, field, out, cap)` | 0 an option event's id, 1 its text value |
+| `ctx_number` | 0 dark, 1 opacity, 2 motion, 3 there is an accent, 4–6 its r, g, b, 7 the desktop font's size; `ctx_text` 0 its family |
+| `key_number(cell, field)` | 0 id, 1–4 rect, 5 row, 6 col, 7 radius, 8 enabled, 9 hovered, 10 pressed, 11 checked; `key_word(cell, 0)` its kind |
+| `value_number` | 0 there is a value, 1 size, 2–5 rect, 6–9 band, 10 error, 11 set against the end, 12 the change's age, 13 its first glyph (from 1), 14 glyphs, 15 the old value is there, 16 its size, 17–20 its rect, 21 its glyphs; `value_word` 0 role (calculator, converter, date), 1 the change's kind (typing, result, replace, error) |
+| `glyph_number(previous, i, field)` | 0 x, 1 y, 2 w, 3 h |
+| `ctx_base_number` | 0 radius, 1 row_radius, 2 card_radius; then each text style's size and weight: body 3, 4; strong 5, 6; small 7, 8; caption 9, 10; key 11, 12; title 13, 14 |
+| `picture_number` | 0 width, 1 height, 2 frames, 3 duration |
+| `paint_gradient`'s placement | 12 `f64`: angle, at x, y, from x, y, to x, y, center x, y, radius, radius_y, extent (closest-side, farthest-side, closest-corner, farthest-corner); NaN for one not given |
+
+A field with no answer is NaN (a word: −1). Booleans are 0 and 1. A text
+import writes the text if it fits `cap` and returns its length either way (−1:
+none).
+
 ## Other languages
 
 Any language that makes a core WebAssembly module (WebAssembly 2.0, no WASI,
 no start function, a memory exported as `memory`) can make a theme. Declare
-the imports of module `"gmnb"` with the types above (`i32` for a pointer, a
-length or a handle):
+the imports of module `"gmnb"` with their types (`i32` for a pointer, a length
+or a handle; every import is declared, with its types, in the SDK's
+`modules/sdk/src/lib.rs`, its `sys` module, and `modules/sdk/src/imports.rs`):
 
 ```c
 __attribute__((import_module("gmnb"), import_name("rect")))
