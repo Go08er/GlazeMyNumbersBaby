@@ -34,7 +34,10 @@ fn give(write: impl FnOnce(&mut Encoder)) -> i32 {
 pub extern "C" fn style() -> i32 {
     let c = base::colors();
     let lift = colors::mix(c.surface, colors::WHITE, colors::luminance(c.bg));
-    let (radius, card) = (base::radius() * 2.0, base::card_radius() + base::row_radius());
+    let (radius, card) = (
+        base::radius() * 2.0,
+        base::card_radius() + base::row_radius(),
+    );
     let (size, weight) = (base::size(Style::Title) + 2.0, base::weight(Style::Strong));
     give(|e| {
         e.table();
