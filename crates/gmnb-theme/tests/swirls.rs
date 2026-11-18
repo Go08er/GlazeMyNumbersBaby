@@ -253,7 +253,7 @@ fn table(theme: &mut Theme, c: &Ctx) -> Vec<[u8; 4]> {
     let [a, ground, b] = g.colors[..] else {
         panic!("three bands, not {}", g.colors.len());
     };
-    let ramp = gmnb_media::Ramp::new(&[a, b, ground], [0.08, 0.92], true).unwrap();
+    let ramp = gmnb_reference::Ramp::new(&[a, b, ground], [0.08, 0.92], true).unwrap();
     (0..3 * 256)
         .map(|k| ramp.at((k as f32 + 0.5) / 256.0))
         .collect()

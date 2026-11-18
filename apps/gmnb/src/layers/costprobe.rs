@@ -25,6 +25,26 @@ use gtk::{gdk, graphene, gsk};
 
 use super::replay;
 
+/// Luau that makes `pic`, a picture the theme fills of `size` (at most 512)
+/// a side: white speckles, each pixel's opacity from a 32-bit xorshift.
+fn speckles(size: usize) -> String {
+    format!(
+        r#"local pic = gmnb.pixels({n}, {n})
+do
+    local b = buffer.create({n} * {n} * 4)
+    local s = 3
+    for i = 0, {n} * {n} - 1 do
+        s = bit32.bxor(s, bit32.lshift(s, 13))
+        s = bit32.bxor(s, bit32.rshift(s, 17))
+        s = bit32.bxor(s, bit32.lshift(s, 5))
+        buffer.writeu32(b, i * 4, bit32.bor(0x00ffffff, bit32.lshift(bit32.band(s, 0xff), 24)))
+    end
+    pic:set(b)
+end"#,
+        n = size.min(512)
+    )
+}
+
 /// What the points of a frame are, in milliseconds: 1000 of them (the share
 /// 1.0) are 100 ms over 760 x 640.
 const MS_PER_SHARE: f64 = 100.0;
@@ -578,14 +598,15 @@ for k = 1, 40 do p = p:quad_to((k - 0.5) * w / 40, h / 2 + (if k % 2 == 0 then 2
     );
 
     // Pictures: scaled into a rectangle, by the picture's own size and
-    // filter; repeated.
+    // filter; repeated. (White speckles the theme fills, at most 512 a
+    // side, as `gmnb.noise`'s were until 0.4: a 2048 is a 512.)
     for (size, filter) in [
         (512, "trilinear"),
         (512, "nearest"),
         (2048, "trilinear"),
         (2048, "linear"),
     ] {
-        let pre = format!("local pic = gmnb.noise({{ size = {size}, seed = 3 }})");
+        let pre = speckles(size);
         v.push(
             case(
                 "picture",
@@ -599,7 +620,7 @@ for k = 1, 40 do p = p:quad_to((k - 0.5) * w / 40, h / 2 + (if k % 2 == 0 then 2
         v.push(case("picture", format!("{size}_small76_{filter}"), format!("for i = 1, @N@ do draw:image(pic, (i * 7) % 600, 10, 76, 64, {{ filter = \"{filter}\" }}) end")).pre(&pre));
     }
     for size in [16, 128, 512, 2048] {
-        let pre = format!("local pic = gmnb.noise({{ size = {size}, seed = 3 }})");
+        let pre = speckles(size);
         v.push(
             case(
                 "tile",

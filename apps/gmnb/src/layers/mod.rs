@@ -694,8 +694,8 @@ struct State {
 }
 
 /// Frames in a row that may be drawn because a picture was refused as
-/// too soon: enough for each of a layer's fields to have its turn, and a
-/// bound on a hook that is refused whenever it is drawn.
+/// too soon: enough for each of a layer's pictures to have its turn, and
+/// a bound on a hook that is refused whenever it is drawn.
 const OWED_IN_A_ROW: u8 = 4;
 
 /// What a frame of a keypad or a readout is told beside the common
@@ -1060,14 +1060,14 @@ impl Instance {
                     (Some(again), Some(due)) => Some(again.min(due)),
                     (again, due) => again.or(due),
                 };
-                // A picture the frame was refused as too soon (a field
-                // past its allowance): the layer is drawn once more when
+                // A picture the frame was refused as too soon (a module's
+                // picture past its allowance): the layer is drawn once more when
                 // it can be had, also when nothing may move or the hook
                 // asked for nothing, so that what stands is never out of
                 // date. If a frame is coming anyway, that one will do.
                 //
                 // A frame owed makes good what was refused: with two
-                // fields that takes two, and never many. A hook that is
+                // pictures that takes two, and never many. A hook that is
                 // refused every time it is drawn (it changes one picture
                 // twice a frame) is not drawn for ever on that account:
                 // after a few such frames in a row it waits for
@@ -1215,7 +1215,6 @@ mod tests {
     /// A theme with every layer, each drawing with a part of the draw
     /// API, so that the picture holds every operation.
     const EVERY_LAYER: &str = r##"
-local grain = gmnb.noise({ size = 16, seed = 7, color = "#ffffff", opacity = 0.5 })
 local inter = { family = "Inter Variable", size = 18, weight = 600 }
 return { api = 1, name = "Every layer", layers = {
     background = { draw = function(draw, frame)
@@ -1302,7 +1301,6 @@ return { api = 1, name = "Every layer", layers = {
     /// What the toolkit refuses if it is handed over as it is: nothing
     /// here may reach it so (the child runs with criticals fatal).
     const DEGENERATE: &str = r##"
-local grain = gmnb.noise({ size = 1 })
 return { api = 1, name = "Degenerate", layers = { background = { draw = function(draw, frame)
     local two = { "#ff0000", "#0000ff" }
     draw:rect(0, 0, 0, 0, "#ffffff")
@@ -1382,10 +1380,31 @@ end } } }
             frame: Duration::from_secs(20),
             ..Limits::default()
         };
-        match Theme::load(Source::folder("t", dir), limits) {
+        match Theme::load_ready(Source::folder("t", dir), limits) {
             Ok(theme) => theme,
             Err(e) => panic!("{e}"),
         }
+    }
+
+    /// Luau that makes `name`, a `size` × `size` picture the theme fills,
+    /// white speckles at `opacity`: the picture `gmnb.noise` made for
+    /// `size`, `seed`, white and `opacity` until 0.4 (premultiplied, its
+    /// colour is its opacity, so the same picture as one not premultiplied
+    /// in white).
+    fn speckles(name: &str, size: usize, seed: u32, opacity: f32) -> String {
+        let mut s = seed;
+        let mut bytes = String::new();
+        for _ in 0..size * size {
+            s ^= s << 13;
+            s ^= s >> 17;
+            s ^= s << 5;
+            let n = (s & 0xff) as f32 / 255.0;
+            let a = ((n * opacity) * 255.0) as u8;
+            bytes.push_str(&format!("\\xff\\xff\\xff\\x{a:02x}"));
+        }
+        format!(
+            "local {name} = gmnb.pixels({size}, {size})\n{name}:set(buffer.fromstring(\"{bytes}\"))\n"
+        )
     }
 
     /// Renders what the test's themes draw to pixels (BGRA, premultiplied,
@@ -1402,7 +1421,10 @@ end } } }
         let ctx = Ctx::default();
         let cache = replay::Cache::default();
 
-        let theme = theme_in(&dir.join("every"), EVERY_LAYER);
+        // (Its grain: the picture `gmnb.noise` made until 0.4, filled by
+        // the theme.)
+        let source = format!("{}{EVERY_LAYER}", speckles("grain", 16, 7, 0.5));
+        let theme = theme_in(&dir.join("every"), &source);
         theme
             .api()
             .set_measure(Rc::new(replay::Measure(pango.clone())));
@@ -1500,7 +1522,8 @@ end } } }
 
         // The degenerate calls, replayed into the same picture, off to
         // the side: they must reach the toolkit as nothing it refuses.
-        let odd = theme_in(&dir.join("odd"), DEGENERATE);
+        let source = format!("{}{DEGENERATE}", speckles("grain", 1, 0x9e37_79b9, 1.0));
+        let odd = theme_in(&dir.join("odd"), &source);
         let drawn = match odd.draw(LayerKind::Background, &ctx, &Frame::sized(w, h)) {
             Ok(drawn) => drawn,
             Err(e) => panic!("degenerate: {e:?}"),
@@ -1621,8 +1644,10 @@ end } } }
     }
 
     /// A theme that draws one of each kind of picture: a still from a
-    /// file, the same tiled, a picture it fills, an animation and a
-    /// field. From its second second on it fills the picture again, red.
+    /// file, the same tiled, a picture it fills, an animation and a picture
+    /// its module fills (a yellow pixel and a dark one, drawn hard-edged).
+    /// From its second second on it fills its picture again, red, and its
+    /// module's picture is the two pixels the other way round.
     const PICTURES: &str = r##"
 local still = gmnb.image("still.png")
 local moving = gmnb.animation("anim.gif")
@@ -1634,9 +1659,8 @@ canvas:set(two)
 local red = buffer.create(8)
 buffer.writeu32(red, 0, 0xff0000ff)
 buffer.writeu32(red, 4, 0xff0000ff)
-local ramp = gmnb.ramp({ colors = { "#ffcf29", "#010609" }, edge = { 0.5, 0.5 } })
-local grid = buffer.create(2 * 2 * 4)
-for i, v in { 0, 2, 0, 2 } do buffer.writef32(grid, (i - 1) * 4, v) end
+local paint = gmnb.module("paint.wasm")
+local light = paint:picture()
 return { api = 1, name = "Pictures", layers = { background = { draw = function(draw, frame)
     if frame.time >= 1 then canvas:set(red) end
     draw:rect(0, 0, frame.width, frame.height, "#000000")
@@ -1645,7 +1669,8 @@ return { api = 1, name = "Pictures", layers = { background = { draw = function(d
     draw:tile(still, 240, 0, 80, 40)
     draw:image(moving, 0, 120, 80, 60)
     draw:tile(moving, 80, 120, 80, 60)
-    draw:field(160, 120, 160, 120, { data = grid, cols = 2, rows = 2, channels = 1, ramp = ramp, scale = 0.5 + frame.time })
+    light:take(paint, if frame.time >= 1 then 8 else 0, 2, 1)
+    draw:image(light, 160, 120, 160, 120, { filter = "nearest" })
     -- Pictures that aren't there draw nothing.
     draw:image(gmnb.image("none.png"), 0, 0, 320, 240)
     draw:image(gmnb.image("cut.png"), 0, 0, 320, 240)
@@ -1670,6 +1695,13 @@ end } } }
         // Its header, and half of what should follow.
         std::fs::write(dir.join("cut.png"), &still[..still.len() / 2]).expect("a picture");
         std::fs::write(dir.join("anim.gif"), fixture("anim.gif")).expect("a picture");
+        // Two pixels, yellow then dark, and then the other way round.
+        let paint = wat::parse_str(
+            r#"(module (memory (export "memory") 1)
+                (data (i32.const 0) "\ff\cf\29\ff\01\06\09\ff\01\06\09\ff\ff\cf\29\ff"))"#,
+        )
+        .expect("the module");
+        std::fs::write(dir.join("paint.wasm"), paint).expect("a module");
         let theme = theme_in(&dir, PICTURES);
         let pango = pangocairo::FontMap::default().create_context();
         let (w, h) = (SIZE.0 as f32, SIZE.1 as f32);
@@ -1695,7 +1727,7 @@ end } } }
         let again = gtk::Snapshot::new();
         replay::replay(&again, &drawn.list, &scene);
         // The still, the picture the theme fills, the animation's first
-        // frame and the field's picture.
+        // frame and the picture its module fills.
         assert_eq!(cache.textures(), 4);
         // No frame after the first was needed: there is no media thread.
         assert_eq!(cache.media().threads, 0);
@@ -1713,8 +1745,8 @@ end } } }
             "{notes:?}"
         );
 
-        // A field that has changed is a new picture, and so is a picture
-        // the theme has filled again. Each one's texture is kept beside
+        // A picture the module filled again is a new version, and so is a
+        // picture the theme has filled again. Each one's texture is kept beside
         // the old one's while the old picture is still someone's (here:
         // the first frame's), and the old one's goes with it. (Drawn
         // where nothing may move, so that the animation asks for no
@@ -1760,7 +1792,7 @@ end } } }
 
     /// A theme's pictures reach the screen: a file decoded by the app's
     /// own decoders, a picture the theme filled from a buffer, an
-    /// animation's frame, and a field coloured through its ramp, each
+    /// animation's frame, and a picture its module filled, each
     /// where and as the theme drew it. (The toolkit's criticals are
     /// fatal, as in the test above, and the display is found the same
     /// way.)
@@ -1828,7 +1860,8 @@ end } } }
         // The animation's first frame, and the same tiled.
         near(40, 150, red);
         near(120, 170, red);
-        // The field: a hard edge down the middle of its rectangle.
+        // The module's picture: a hard edge down the middle of its
+        // rectangle.
         near(200, 180, [255, 207, 41]);
         near(238, 230, [255, 207, 41]);
         near(242, 130, [1, 6, 9]);

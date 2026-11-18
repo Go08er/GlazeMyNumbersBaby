@@ -3,9 +3,12 @@
 //! | Made by | What |
 //! |---|---|
 //! | `gmnb.image(file)` | A still: a PNG, JPEG, WebP or GIF file of the theme's folder |
-//! | `gmnb.noise(spec)` | A square of speckles, by a fixed recipe |
 //! | `gmnb.animation(file)` | A GIF, an animated PNG or an animated WebP |
 //! | `gmnb.pixels(w, h)` | A picture the theme fills from a Luau `buffer` (`:set`) |
+//! | `module:picture()` | A picture a theme's module fills (`picture:take`) |
+//!
+//! (`gmnb.noise`, a square of speckles by a fixed recipe, was removed in
+//! 0.4: [`crate::removed`].)
 //!
 //! To a script a picture is a small read-only table: its size, and the
 //! number the app knows it by. Asking for the same picture again gives
@@ -34,55 +37,12 @@ use std::sync::Arc;
 use gmnb_media::{AnimLimits, Bucket, Bytes, Rgba as Decoded, Timeline};
 use mlua::{Lua, Table, Value};
 
-use crate::check::parse_hex;
 use crate::draw::{DrawLimits, Shared};
 use crate::theme::Source;
-use crate::types::Rgba;
 
 /// Which of a theme's pictures: its place in the theme's [`Pictures`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ImageId(pub u32);
-
-/// What `gmnb.noise` was asked for.
-#[derive(Clone, Debug, PartialEq)]
-pub struct NoiseSpec {
-    /// The square's side, in pixels.
-    pub size: u32,
-    pub seed: u32,
-    pub color: Rgba,
-    pub opacity: f32,
-}
-
-/// The seed `gmnb.noise` uses when given none.
-pub const NOISE_SEED: u32 = 0x9e37_79b9;
-
-impl NoiseSpec {
-    /// The picture: `size` × `size` RGBA8, premultiplied, row by row. Per
-    /// pixel a 32-bit xorshift (`s ^= s << 13; s ^= s >> 17; s ^= s << 5`,
-    /// from `seed`) gives `n = (s & 0xff) / 255`; the pixel is `color` at
-    /// alpha `n × opacity × color's own`, each part cut down to 8 bits.
-    /// This recipe is the contract's and never changes.
-    pub fn pixels(&self) -> Vec<u8> {
-        let count = self.size as usize * self.size as usize;
-        let mut out = Vec::with_capacity(count * 4);
-        let mut s = self.seed;
-        let [r, g, b, a0] = self.color;
-        for _ in 0..count {
-            s ^= s << 13;
-            s ^= s >> 17;
-            s ^= s << 5;
-            let n = (s & 0xff) as f32 / 255.0;
-            let a = n * self.opacity * a0;
-            out.extend_from_slice(&[
-                (r * a * 255.0) as u8,
-                (g * a * 255.0) as u8,
-                (b * a * 255.0) as u8,
-                (a * 255.0) as u8,
-            ]);
-        }
-        out
-    }
-}
 
 /// Where a picture's pixels come from.
 ///
@@ -94,7 +54,6 @@ pub enum PictureKind {
     /// A PNG, JPEG, WebP or GIF file of the theme's folder, by its path
     /// in it: a still (of a file that moves, its first picture).
     File(String),
-    Noise(NoiseSpec),
     /// A GIF, animated PNG or animated WebP file of the theme's folder,
     /// and when each of its frames starts.
     Animation(String, Arc<Timeline>),
@@ -396,7 +355,6 @@ pub struct Pictures {
     /// pictures `gmnb.pixels` fills. (The rest is what module pictures
     /// hold now: [`Pictures::decoded_from_scratch`].)
     charged: u64,
-    noises: usize,
     canvases: HashMap<ImageId, CanvasState>,
     /// Versions of those pictures since changed that draws may still
     /// hold (a layer's last frame, Settings' tiles): while one is alive it
@@ -434,7 +392,6 @@ impl Pictures {
             animations_tried: 0,
             decoded: 0,
             charged: 0,
-            noises: 0,
             canvases: HashMap::new(),
             earlier: Vec::new(),
             module_pictures: 0,
@@ -490,8 +447,8 @@ impl Pictures {
     }
 
     /// A still's pixels, decoded now: an image file's (read again, and
-    /// decoded by the app's own decoders), or the noise, generated now.
-    /// `None`: not a still, or its file has gone or doesn't decode. (For
+    /// decoded by the app's own decoders). `None`: not a still, or its
+    /// file has gone or doesn't decode. (For
     /// the app, [`Pictures::still`] also notes why and doesn't try
     /// twice.)
     pub fn pixels(&self, id: ImageId) -> Option<Pixels> {
@@ -522,11 +479,6 @@ impl Pictures {
                         }
                     }),
             ),
-            PictureKind::Noise(spec) => Some(Ok(Decoded {
-                width: spec.size,
-                height: spec.size,
-                pixels: spec.pixels(),
-            })),
             _ => None,
         }
     }
@@ -1435,34 +1387,6 @@ impl Pictures {
         self.check();
         Ok(Ok(()))
     }
-
-    /// `gmnb.noise(spec)`.
-    fn noise(&mut self, spec: NoiseSpec) -> Option<ImageId> {
-        let key = format!(
-            "noise:{}:{}:{:?}:{}",
-            spec.size, spec.seed, spec.color, spec.opacity
-        );
-        if let Some(known) = self.known(&key) {
-            return known;
-        }
-        if self.noises >= self.limits.noises {
-            let note = format!(
-                "gmnb.noise: a theme may make {} noise pictures; left out",
-                self.limits.noises
-            );
-            return self.refuse(key, note);
-        }
-        self.noises += 1;
-        let size = spec.size;
-        self.add(
-            key,
-            Picture {
-                kind: PictureKind::Noise(spec),
-                width: size,
-                height: size,
-            },
-        )
-    }
 }
 
 fn bad(what: &str, problem: impl std::fmt::Display) -> mlua::Error {
@@ -1477,7 +1401,7 @@ fn number(what: &str, v: &Value) -> mlua::Result<f64> {
     }
 }
 
-/// Adds `gmnb.image`, `gmnb.noise`, `gmnb.animation` and `gmnb.pixels`.
+/// Adds `gmnb.image`, `gmnb.animation` and `gmnb.pixels`.
 /// Each picture's table is made once and kept in `tables`, a table of the
 /// registry's, by its number.
 pub(crate) fn register(lua: &Lua, gmnb: &Table, shared: &Rc<Shared>) -> mlua::Result<()> {
@@ -1603,7 +1527,7 @@ pub(crate) fn register(lua: &Lua, gmnb: &Table, shared: &Rc<Shared>) -> mlua::Re
             })?,
         )?;
     }
-    let (s, tb, h) = (shared.clone(), tables.clone(), handle.clone());
+    let (s, tb, h) = (shared.clone(), tables, handle);
     gmnb.raw_set(
         "pixels",
         lua.create_function(move |lua, (width, height): (Value, Value)| {
@@ -1626,79 +1550,6 @@ pub(crate) fn register(lua: &Lua, gmnb: &Table, shared: &Rc<Shared>) -> mlua::Re
                 None => lua.registry_value::<Table>(&no_canvas),
                 id => h(lua, &tb, &s, id),
             }
-        })?,
-    )?;
-    let (s, tb) = (shared.clone(), tables);
-    gmnb.raw_set(
-        "noise",
-        lua.create_function(move |lua, spec: Value| {
-            let what = "noise";
-            let spec = match spec {
-                Value::Table(t) => t,
-                Value::Nil => lua.create_table()?,
-                _ => return Err(bad(what, "expected { size, seed, color, opacity }")),
-            };
-            let side = s.pictures.borrow().limits.noise_side;
-            let size = match spec.raw_get::<Value>("size")? {
-                Value::Nil => 128,
-                v => {
-                    let n = number(what, &v)?;
-                    if n.fract() != 0.0 || n < 1.0 {
-                        return Err(bad(what, "`size` is a whole number of pixels, 1 or more"));
-                    }
-                    if n > f64::from(side) {
-                        let mut pictures = s.pictures.borrow_mut();
-                        let note = format!(
-                            "gmnb.noise: a noise picture is at most {side}×{side}; {n} was asked for"
-                        );
-                        if pictures.notes.len() < 32 && !pictures.notes.contains(&note) {
-                            pictures.notes.push(note);
-                        }
-                    }
-                    n.min(f64::from(side)) as u32
-                }
-            };
-            let seed = match spec.raw_get::<Value>("seed")? {
-                Value::Nil => NOISE_SEED,
-                v => {
-                    let n = number(what, &v)?;
-                    if n.fract() != 0.0 || !(0.0..=f64::from(u32::MAX)).contains(&n) {
-                        return Err(bad(what, "`seed` is a whole number from 0 to 4294967295"));
-                    }
-                    n as u32
-                }
-            };
-            let color = match spec.raw_get::<Value>("color")? {
-                Value::Nil => [1.0, 1.0, 1.0, 1.0],
-                Value::String(text) => parse_hex(&text.to_str()?)
-                    .ok_or_else(|| bad(what, "`color` is \"#rrggbb\" or { r, g, b, a }"))?,
-                Value::Table(c) => {
-                    let part = |key: &str, default: Option<f64>| -> mlua::Result<f32> {
-                        match (c.raw_get::<Value>(key)?, default) {
-                            (Value::Nil, Some(d)) => Ok(d as f32),
-                            (v, _) => Ok(number(what, &v)?.clamp(0.0, 1.0) as f32),
-                        }
-                    };
-                    [
-                        part("r", None)?,
-                        part("g", None)?,
-                        part("b", None)?,
-                        part("a", Some(1.0))?,
-                    ]
-                }
-                _ => return Err(bad(what, "`color` is \"#rrggbb\" or { r, g, b, a }")),
-            };
-            let opacity = match spec.raw_get::<Value>("opacity")? {
-                Value::Nil => 1.0,
-                v => number(what, &v)?.clamp(0.0, 1.0) as f32,
-            };
-            let id = s.pictures.borrow_mut().noise(NoiseSpec {
-                size,
-                seed,
-                color,
-                opacity,
-            });
-            handle(lua, &tb, &s, id)
         })?,
     )?;
     Ok(())

@@ -45,16 +45,14 @@ fn frame(theme: &Theme) -> (Duration, String) {
     )
 }
 
-/// A ramp the app let go of (nine were made; one is held no more) is made
-/// again from the table the theme hands in: a table the theme made up, of
-/// a ramp's number and a hundred thousand colours, is not a ramp, and is
-/// not read to say so.
+/// `draw:field` was removed in 0.4 (it was handed tables a theme makes up,
+/// a ramp's of a hundred thousand colours among them): given such a table
+/// it reads none of it, and only says it was removed.
 #[test]
-fn a_forged_ramp_table_is_not_read_to_the_end() {
+fn a_removed_call_given_a_huge_table_reads_none_of_it() {
     let theme = load(
         "ramp",
         r##"
-        for i = 1, 10 do gmnb.ramp({ colors = { gmnb.rgb(i / 12, 0, 0), "#0000ff" } }) end
         local one = { r = 0, g = 0, b = 0, a = 1 }
         local many = {}
         for i = 1, 150000 do many[i] = one end
@@ -66,7 +64,7 @@ fn a_forged_ramp_table_is_not_read_to_the_end() {
         "##,
     );
     let (took, said) = frame(&theme);
-    assert!(said.contains("not a ramp of this theme"), "{said}");
+    assert!(said.contains("draw:field: removed in GMNB 0.4"), "{said}");
     assert!(took < Duration::from_millis(100), "{took:?}");
 }
 

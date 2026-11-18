@@ -1,0 +1,13 @@
+[package]
+name = "gmnb-reference"
+description = "What GMNB drew natively until 0.4 and 0.4 removed (the field pass, gmnb.noise's recipe): the reference the modules that replace them are held to, built by tests only"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+publish = false
+
+# Nothing: plain Rust, bytes in and bytes out. Only tests depend on this
+# crate (gmnb-theme's dev-dependencies); no binary GMNB ships links it.
+[dependencies]

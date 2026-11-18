@@ -1,11 +1,12 @@
 //! Swirls' module (`apps/gmnb/themes/swirls/paint.wasm`, built from
-//! `modules/field`) against the pass it replaces, `gmnb_media::field`, the
-//! one `draw:field` and `gmnb.ramp` run: for the same snapshots, glide,
+//! `modules/field`) against the pass it replaced, the one `draw:field` and
+//! `gmnb.ramp` ran until 0.4 (`gmnb_reference::field`, kept for these
+//! tests): for the same snapshots, glide,
 //! ramp, `scale`, `offset` and size, the same picture, byte for byte, after
 //! what `picture:take` does to it (each colour clamped to its opacity). Run
 //! under wasmtime as the app sets it up (relaxed SIMD off, NaNs canonical).
 
-use gmnb_media::field::{self, Field, MAX_PIXELS, Ramp};
+use gmnb_reference::field::{self, Field, MAX_PIXELS, Ramp};
 
 const PAINT: &[u8] = include_bytes!("../../../apps/gmnb/themes/swirls/paint.wasm");
 
