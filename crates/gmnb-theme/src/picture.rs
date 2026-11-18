@@ -27,6 +27,7 @@
 //! with a note when that is found. Either way the file has used one of
 //! the count, and is not tried again.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
@@ -724,7 +725,7 @@ impl Pictures {
     }
 
     /// `gmnb.image(file)`.
-    fn image(&mut self, file: &str) -> Option<ImageId> {
+    pub(crate) fn image(&mut self, file: &str) -> Option<ImageId> {
         let key = format!("image:{file}");
         if let Some(known) = self.known(&key) {
             return known;
@@ -778,7 +779,7 @@ impl Pictures {
     }
 
     /// `gmnb.animation(file)`.
-    fn animation_file(&mut self, file: &str) -> Option<ImageId> {
+    pub(crate) fn animation_file(&mut self, file: &str) -> Option<ImageId> {
         let key = format!("animation:{file}");
         if let Some(known) = self.known(&key) {
             return known;
@@ -840,7 +841,7 @@ impl Pictures {
     }
 
     /// `gmnb.pixels(width, height)`.
-    fn pixels_picture(&mut self, width: u32, height: u32) -> Option<ImageId> {
+    pub(crate) fn pixels_picture(&mut self, width: u32, height: u32) -> Option<ImageId> {
         let key = format!("pixels:{width}x{height}");
         if let Some(known) = self.known(&key) {
             return known;
@@ -1266,7 +1267,7 @@ impl Pictures {
     fn set_canvas(
         &mut self,
         id: ImageId,
-        bytes: Vec<u8>,
+        bytes: Cow<[u8]>,
         now: f64,
     ) -> Result<Result<(), f64>, (String, bool)> {
         let Some(state) = self.canvases.get(&id) else {
@@ -1320,7 +1321,7 @@ impl Pictures {
             Canvas {
                 width,
                 height,
-                pixels: Bytes::new(bytes),
+                pixels: Bytes::new(bytes.into_owned()),
                 version,
                 premultiplied: false,
             },
@@ -1370,6 +1371,61 @@ fn number(what: &str, v: &Value) -> mlua::Result<f64> {
     }
 }
 
+/// `gmnb.pixels`'s width or height, `n`: a whole number of pixels, 1 to
+/// 65,536.
+pub(crate) fn pixels_side(n: f64) -> mlua::Result<u32> {
+    if !n.is_finite() {
+        return Err(bad("pixels", "expected a number"));
+    }
+    if n.fract() != 0.0 || !(1.0..=65_536.0).contains(&n) {
+        return Err(bad(
+            "pixels",
+            "a picture's width and height are whole numbers of pixels, 1 or more",
+        ));
+    }
+    Ok(n as u32)
+}
+
+/// `pixels:set(buffer)` of the picture numbered `id` (as the theme sees it,
+/// from 1): `bytes` become it, if they can ([`Pictures::set_canvas`]).
+/// `false`: too soon (its layer, if one is drawing, is drawn once more when
+/// it can be), or not taken (noted once).
+pub(crate) fn set_pixels(s: &Shared, id: f64, bytes: Cow<[u8]>) -> mlua::Result<bool> {
+    if id.fract() != 0.0 || id < 1.0 || id > f64::from(u32::MAX) {
+        return Err(bad(
+            "pixels",
+            "set was called on something that isn't a picture",
+        ));
+    }
+    let now = s.now();
+    let done = s
+        .pictures
+        .borrow_mut()
+        .set_canvas(ImageId(id as u32 - 1), bytes, now);
+    match done {
+        Ok(Ok(())) => Ok(true),
+        // Too soon: the old picture stays. If a hook is drawing, its
+        // layer is drawn once more when the picture can be changed.
+        Ok(Err(wait)) => {
+            if wait.is_finite() {
+                s.recorder.borrow_mut().retry(wait.max(1.0 / 60.0));
+            }
+            Ok(false)
+        }
+        // The wrong size: the call does nothing, and says so once.
+        // Earlier versions still shown taking up the image total: the
+        // same, and the layer is owed a frame (they go as frames are
+        // drawn).
+        Err((note, owed)) => {
+            s.pictures.borrow_mut().note(note);
+            if owed {
+                s.recorder.borrow_mut().retry(1.0 / 30.0);
+            }
+            Ok(false)
+        }
+    }
+}
+
 /// Adds `gmnb.image`, `gmnb.noise`, `gmnb.animation` and `gmnb.pixels`.
 /// Each picture's table is made once and kept in `tables`, a table of the
 /// registry's, by its number.
@@ -1401,39 +1457,7 @@ pub(crate) fn register(lua: &Lua, gmnb: &Table, shared: &Rc<Shared>) -> mlua::Re
             Value::Nil => return Ok(false),
             v => number(what, &v)?,
         };
-        if id.fract() != 0.0 || id < 1.0 || id > f64::from(u32::MAX) {
-            return Err(bad(
-                what,
-                "set was called on something that isn't a picture",
-            ));
-        }
-        let now = s.now();
-        let done = s
-            .pictures
-            .borrow_mut()
-            .set_canvas(ImageId(id as u32 - 1), data.to_vec(), now);
-        match done {
-            Ok(Ok(())) => Ok(true),
-            // Too soon: the old picture stays. If a hook is drawing, its
-            // layer is drawn once more when the picture can be changed.
-            Ok(Err(wait)) => {
-                if wait.is_finite() {
-                    s.recorder.borrow_mut().retry(wait.max(1.0 / 60.0));
-                }
-                Ok(false)
-            }
-            // The wrong size: the call does nothing, and says so once.
-            // Earlier versions still shown taking up the image total: the
-            // same, and the layer is owed a frame (they go as frames are
-            // drawn).
-            Err((note, owed)) => {
-                s.pictures.borrow_mut().note(note);
-                if owed {
-                    s.recorder.borrow_mut().retry(1.0 / 30.0);
-                }
-                Ok(false)
-            }
-        }
+        set_pixels(&s, id, Cow::Owned(data.to_vec()))
     })?;
     // What `gmnb.pixels` gives when it can't give a picture: no size, and
     // a `set` that takes nothing.
@@ -1501,16 +1525,7 @@ pub(crate) fn register(lua: &Lua, gmnb: &Table, shared: &Rc<Shared>) -> mlua::Re
         "pixels",
         lua.create_function(move |lua, (width, height): (Value, Value)| {
             let what = "pixels";
-            let side = |v: &Value| -> mlua::Result<u32> {
-                let n = number(what, v)?;
-                if n.fract() != 0.0 || !(1.0..=65_536.0).contains(&n) {
-                    return Err(bad(
-                        what,
-                        "a picture's width and height are whole numbers of pixels, 1 or more",
-                    ));
-                }
-                Ok(n as u32)
-            };
+            let side = |v: &Value| -> mlua::Result<u32> { pixels_side(number(what, v)?) };
             let (width, height) = (side(&width)?, side(&height)?);
             // (Asked in a statement of its own: the pictures are free
             // again before the table is made.)

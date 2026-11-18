@@ -1078,9 +1078,36 @@ fn refused(what: &str, notes: &Notes, fallback: &str) -> mlua::Error {
     }
 }
 
+/// A value tree given another way than as a Luau value (a theme's own
+/// module's argument, decoded), held to [`plain`]'s caps as Luau's would be:
+/// at most `room` values, 4 deep.
+pub(crate) fn bounded(what: &str, tree: &ThemeValue, room: usize) -> mlua::Result<()> {
+    fn walk(what: &str, v: &ThemeValue, depth: usize, room: &mut usize) -> mlua::Result<()> {
+        if *room == 0 || depth > 4 {
+            return Err(bad(what, "a table too big or too deep"));
+        }
+        *room -= 1;
+        match v {
+            ThemeValue::Array(list) => list.iter().try_for_each(|v| walk(what, v, depth + 1, room)),
+            ThemeValue::Map(map) => map.values().try_for_each(|v| walk(what, v, depth + 1, room)),
+            _ => Ok(()),
+        }
+    }
+    walk(what, tree, 0, &mut { room })
+}
+
+/// What [`shadow`] takes in a Shadow table, at most.
+pub(crate) const SHADOW_VALUES: usize = 64;
+
 /// A Shadow table; its blur within the cap.
 fn shadow(rec: &mut Recorder, what: &str, v: &Value) -> mlua::Result<Shadow> {
-    let tree = plain(what, v, 0, &mut 64)?;
+    let tree = plain(what, v, 0, &mut { SHADOW_VALUES })?;
+    shadow_tree(rec, what, &tree)
+}
+
+/// A Shadow table, as a value tree (within [`SHADOW_VALUES`]); its blur
+/// within the cap.
+pub(crate) fn shadow_tree(rec: &mut Recorder, what: &str, tree: &ThemeValue) -> mlua::Result<Shadow> {
     let blur = tree.get("blur").and_then(ThemeValue::as_f64).unwrap_or(0.0);
     if blur > f64::from(rec.limits.blur) {
         return Err(rec.over(
@@ -1089,8 +1116,81 @@ fn shadow(rec: &mut Recorder, what: &str, v: &Value) -> mlua::Result<Shadow> {
         ));
     }
     let mut notes = Notes::default();
-    check::shadow(&tree, "shadow", &mut notes)
+    check::shadow(tree, "shadow", &mut notes)
         .ok_or_else(|| refused(what, &notes, "expected a shadow { x, y, blur, color }"))
+}
+
+/// `draw:push_shadow`'s list: 1 to [`check::MAX_SHADOWS`] shadows.
+pub(crate) fn shadow_count(what: &str, n: usize) -> mlua::Result<()> {
+    if n == 0 || n > check::MAX_SHADOWS {
+        return Err(bad(
+            what,
+            format!("{n} shadows; a list takes 1 to {}", check::MAX_SHADOWS),
+        ));
+    }
+    Ok(())
+}
+
+/// `draw:push_shadow(shadows)`, its shadows read: within the blur cap with
+/// the scales in force.
+pub(crate) fn push_shadows(rec: &mut Recorder, shadows: Vec<Shadow>) -> mlua::Result<()> {
+    let what = "push_shadow";
+    // The blur cap is of the layer's pixels, with the scales in
+    // force: blurred by a million pixels or so, the shadow of
+    // anything, however small, crashed the toolkit's software
+    // renderer (at a scale of 10^4, a blur of 100; at 10^6, of 4
+    // on a screen of twice the pixels).
+    let cap = f64::from(rec.limits.blur);
+    if shadows.iter().any(|sh| f64::from(sh.blur) * rec.zoom > cap) {
+        return Err(rec.over(
+            what,
+            format!("a shadow blurred by more than {cap} px, with the scales in force"),
+        ));
+    }
+    rec.open_push(what, Op::PushShadow(shadows), 1)
+}
+
+/// `draw:text_size`'s answer for `text` in `font`: what measures text (the
+/// app's Pango; without, [`estimate`]), never negative or not finite.
+pub(crate) fn measure_text(s: &Shared, text: &str, font: &Font) -> (f64, f64) {
+    let (w, h) = match s.measure.borrow().as_ref() {
+        Some(m) => m.measure(text, font),
+        None => estimate(text, font),
+    };
+    let fin = |n: f32| {
+        if n.is_finite() {
+            f64::from(n.max(0.0))
+        } else {
+            0.0
+        }
+    };
+    (fin(w), fin(h))
+}
+
+/// A number given as a plain `f64` where Luau's call reads a Luau number:
+/// refused if it isn't finite, in the same words.
+pub(crate) fn finite_number(what: &str, n: f64) -> mlua::Result<f64> {
+    number(what, &Value::Number(n))
+}
+
+/// A colour's part given as a plain `f64`, read as a colour table's is.
+pub(crate) fn unit_of(what: &str, n: f64) -> mlua::Result<f32> {
+    unit(what, &Value::Number(n))
+}
+
+/// A radius given as its four corners (top left, top right, bottom right,
+/// bottom left), read as a Radius of four is.
+pub(crate) fn radius_of(what: &str, corners: [f64; 4]) -> mlua::Result<Radius> {
+    let mut r = [0.0; 4];
+    for (slot, n) in r.iter_mut().zip(corners) {
+        *slot = corner(what, finite_number(what, n)?)?;
+    }
+    Ok(Radius(r))
+}
+
+/// A border's width, as `draw:border` takes it: 0 to 1000.
+pub(crate) fn border_width(what: &str, n: f64) -> mlua::Result<f32> {
+    Ok(coord(what, n)?.clamp(0.0, 1000.0))
 }
 
 fn word<T: Copy>(what: &str, v: &Value, words: &[(&'static str, T)]) -> mlua::Result<T> {
@@ -1130,6 +1230,45 @@ pub(crate) fn plain_stroke(width: f32) -> Stroke {
     }
 }
 
+/// A stroke's caps, joins, and a fill's rules, by name (a theme's own
+/// module gives each by its index here).
+pub(crate) const CAPS: [(&str, LineCap); 3] = [
+    ("butt", LineCap::Butt),
+    ("round", LineCap::Round),
+    ("square", LineCap::Square),
+];
+pub(crate) const JOINS: [(&str, LineJoin); 3] = [
+    ("miter", LineJoin::Miter),
+    ("round", LineJoin::Round),
+    ("bevel", LineJoin::Bevel),
+];
+pub(crate) const RULES: [(&str, FillRule); 2] =
+    [("winding", FillRule::Winding), ("even-odd", FillRule::EvenOdd)];
+
+/// The most lengths a stroke's dash takes.
+pub(crate) const DASHES: usize = 16;
+
+/// A stroke's dash of `n` lengths, the `i`th (from 0) `length(i)`: each at
+/// least 0, and none at all if they never draw or never move on.
+pub(crate) fn dash_lengths(
+    what: &str,
+    n: usize,
+    mut length: impl FnMut(usize) -> mlua::Result<f64>,
+) -> mlua::Result<Vec<f32>> {
+    if n > DASHES {
+        return Err(bad(what, "a dash takes up to 16 lengths"));
+    }
+    let mut dash = Vec::with_capacity(n);
+    for i in 0..n {
+        dash.push(coord(what, length(i)?)?.max(0.0));
+    }
+    // GSK refuses a dash that never draws or never moves on.
+    if dash.iter().sum::<f32>() <= 0.0 {
+        dash.clear();
+    }
+    Ok(dash)
+}
+
 /// A stroke: a width, or `{ width, cap, join, dash, dash_offset }`.
 fn stroke(what: &str, v: &Value) -> mlua::Result<Stroke> {
     let mut s = plain_stroke(1.0);
@@ -1139,47 +1278,18 @@ fn stroke(what: &str, v: &Value) -> mlua::Result<Stroke> {
             s.width = width(&t.raw_get::<Value>("width")?)?;
             match t.raw_get::<Value>("cap")? {
                 Value::Nil => {}
-                v => {
-                    s.cap = word(
-                        what,
-                        &v,
-                        &[
-                            ("butt", LineCap::Butt),
-                            ("round", LineCap::Round),
-                            ("square", LineCap::Square),
-                        ],
-                    )?;
-                }
+                v => s.cap = word(what, &v, &CAPS)?,
             }
             match t.raw_get::<Value>("join")? {
                 Value::Nil => {}
-                v => {
-                    s.join = word(
-                        what,
-                        &v,
-                        &[
-                            ("miter", LineJoin::Miter),
-                            ("round", LineJoin::Round),
-                            ("bevel", LineJoin::Bevel),
-                        ],
-                    )?;
-                }
+                v => s.join = word(what, &v, &JOINS)?,
             }
             match t.raw_get::<Value>("dash")? {
                 Value::Nil => {}
                 Value::Table(list) => {
-                    let n = list.raw_len();
-                    if n > 16 {
-                        return Err(bad(what, "a dash takes up to 16 lengths"));
-                    }
-                    for i in 1..=n {
-                        let d = coord(what, number(what, &list.raw_get::<Value>(i)?)?)?;
-                        s.dash.push(d.max(0.0));
-                    }
-                    // GSK refuses a dash that never draws or never moves on.
-                    if s.dash.iter().sum::<f32>() <= 0.0 {
-                        s.dash.clear();
-                    }
+                    s.dash = dash_lengths(what, list.raw_len(), |i| {
+                        number(what, &list.raw_get::<Value>(i + 1)?)
+                    })?;
                 }
                 _ => return Err(bad(what, "a dash is a list of lengths")),
             }
@@ -1721,14 +1831,7 @@ fn draw_table(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<Table> {
             s.recorder.borrow().ready(what)?;
             let rule = match &rule {
                 Value::Nil => FillRule::Winding,
-                v => word(
-                    what,
-                    v,
-                    &[
-                        ("winding", FillRule::Winding),
-                        ("even-odd", FillRule::EvenOdd),
-                    ],
-                )?,
+                v => word(what, v, &RULES)?,
             };
             let paint = paint(&k, what, &p)?;
             let path = take_path(&s, what, &path)?;
@@ -1765,7 +1868,7 @@ fn draw_table(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<Table> {
                 let op = Op::Border {
                     rect: rect(what, x, y, w, h)?,
                     radius: radius(what, &r)?,
-                    width: coord(what, width)?.clamp(0.0, 1000.0),
+                    width: border_width(what, width)?,
                     color: color(&k, what, &c)?,
                 };
                 s.recorder.borrow_mut().push(what, op)
@@ -1820,18 +1923,7 @@ fn draw_table(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<Table> {
                 rec.ready(what)?;
                 text_and_font(&mut rec, what, &text, &font)?
             };
-            let (w, h) = match s.measure.borrow().as_ref() {
-                Some(m) => m.measure(&text, &font),
-                None => estimate(&text, &font),
-            };
-            let fin = |n: f32| {
-                if n.is_finite() {
-                    f64::from(n.max(0.0))
-                } else {
-                    0.0
-                }
-            };
-            Ok((fin(w), fin(h)))
+            Ok(measure_text(&s, &text, &font))
         })?,
     )?;
     let (s, k) = (shared.clone(), keys.clone());
@@ -1988,31 +2080,14 @@ fn draw_table(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<Table> {
                 return Err(bad(what, "expected a list of shadows"));
             };
             let n = list.raw_len();
-            if n == 0 || n > check::MAX_SHADOWS {
-                return Err(bad(
-                    what,
-                    format!("{n} shadows; a list takes 1 to {}", check::MAX_SHADOWS),
-                ));
-            }
+            shadow_count(what, n)?;
             let mut rec = s.recorder.borrow_mut();
             rec.ready(what)?;
             let mut shadows = Vec::with_capacity(n);
             for i in 1..=n {
                 shadows.push(shadow(&mut rec, what, &list.raw_get::<Value>(i)?)?);
             }
-            // The blur cap is of the layer's pixels, with the scales in
-            // force: blurred by a million pixels or so, the shadow of
-            // anything, however small, crashed the toolkit's software
-            // renderer (at a scale of 10^4, a blur of 100; at 10^6, of 4
-            // on a screen of twice the pixels).
-            let cap = f64::from(rec.limits.blur);
-            if shadows.iter().any(|sh| f64::from(sh.blur) * rec.zoom > cap) {
-                return Err(rec.over(
-                    what,
-                    format!("a shadow blurred by more than {cap} px, with the scales in force"),
-                ));
-            }
-            rec.open_push(what, Op::PushShadow(shadows), 1)
+            push_shadows(&mut rec, shadows)
         })?,
     )?;
     let s = shared.clone();
@@ -2100,26 +2175,49 @@ fn text_and_font(
     let Value::String(text) = text else {
         return Err(bad(what, "expected text"));
     };
-    let bytes = text.as_bytes();
-    if bytes.len() > rec.limits.text_bytes {
+    text_and_font_of(rec, what, &text.as_bytes(), || match font {
+        Value::Nil => Ok(None),
+        v => plain(what, v, 0, &mut { FONT_VALUES }).map(Some),
+    })
+}
+
+/// What a text call's font table holds, at most.
+pub(crate) const FONT_VALUES: usize = 128;
+
+/// A text call's text, within the cap on its bytes: what is checked before
+/// it is read at all.
+pub(crate) fn text_fits(rec: &mut Recorder, what: &str, len: usize) -> mlua::Result<()> {
+    if len > rec.limits.text_bytes {
         let cap = rec.limits.text_bytes;
         return Err(rec.over(what, format!("text of more than {cap} bytes")));
     }
+    Ok(())
+}
+
+/// [`text_and_font`] of the text's `bytes` and its font as a value tree
+/// (`None`: none given), the font read only once the text has passed:
+/// a Luau theme's, or a theme's own module's.
+pub(crate) fn text_and_font_of(
+    rec: &mut Recorder,
+    what: &str,
+    bytes: &[u8],
+    font: impl FnOnce() -> mlua::Result<Option<ThemeValue>>,
+) -> mlua::Result<(String, Font)> {
+    text_fits(rec, what, bytes.len())?;
     if rec.text_calls >= rec.limits.text_calls {
         let cap = rec.limits.text_calls;
         return Err(rec.over(what, format!("more than {cap} text calls in one frame")));
     }
     rec.text_calls += 1;
-    let Ok(text) = std::str::from_utf8(&bytes) else {
+    let Ok(text) = std::str::from_utf8(bytes) else {
         return Err(bad(what, "text that isn't UTF-8"));
     };
     if text.chars().any(|c| c == '\0') {
         return Err(bad(what, "text with a NUL in it"));
     }
-    let font = match font {
-        Value::Nil => rec.base_font.clone(),
-        v => {
-            let tree = plain(what, v, 0, &mut 128)?;
+    let font = match font()? {
+        None => rec.base_font.clone(),
+        Some(tree) => {
             let mut notes = Notes::default();
             let font = check::font(&tree, &rec.base_font, "font", &mut notes);
             for note in notes.list {

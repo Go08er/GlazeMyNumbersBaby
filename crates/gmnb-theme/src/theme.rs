@@ -1176,7 +1176,8 @@ impl Theme {
         // The theme's own module, compiled with the others (the
         // experiment: docs/experiment-wasm-only.md).
         let own = source.size(crate::wasm::FILE).is_ok().then(|| {
-            let setup = crate::wasm::Setup::new(api.shared().clone());
+            let mut setup = crate::wasm::Setup::new(api.shared().clone());
+            setup.lua = Some(engine.lua().weak());
             modules
                 .borrow_mut()
                 .name_own(crate::wasm::FILE, setup.clone());

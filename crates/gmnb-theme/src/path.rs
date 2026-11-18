@@ -182,22 +182,31 @@ pub(crate) fn read(v: &Value, room: usize) -> Result<(Path, usize), Problem> {
         .sequence_values::<Value>()
         .collect::<mlua::Result<_>>()
         .map_err(|e| Problem::Bad(e.to_string()))?;
-    read_values(&values, room)
+    read_values(&values, room, &|_| None)
 }
 
 /// Reads a path given as the numbers a path table holds (a theme's own
-/// module's: codes and their arguments, as the builder writes them; no SVG
-/// data), as [`read`] reads the table.
-pub(crate) fn read_numbers(numbers: &[f64], room: usize) -> Result<(Path, usize), Problem> {
+/// module's: codes and their arguments, as the builder writes them), as
+/// [`read`] reads the table. Where a table holds SVG data (after code 9) the
+/// numbers hold a number `svg` gives the data of (`None`: it gives none).
+pub(crate) fn read_numbers(
+    numbers: &[f64],
+    room: usize,
+    svg: &dyn Fn(f64) -> Option<Rc<str>>,
+) -> Result<(Path, usize), Problem> {
     if numbers.len() / 9 > room {
         return Err(Problem::TooLong);
     }
     let values: Vec<Value> = numbers.iter().map(|n| Value::Number(*n)).collect();
-    read_values(&values, room)
+    read_values(&values, room, svg)
 }
 
-/// A path table's values, read.
-fn read_values(values: &[Value], room: usize) -> Result<(Path, usize), Problem> {
+/// A path table's values, read (`svg`: SVG data a number stands for).
+fn read_values(
+    values: &[Value],
+    room: usize,
+    svg: &dyn Fn(f64) -> Option<Rc<str>>,
+) -> Result<(Path, usize), Problem> {
     const NOT_A_PATH: &str = "not a path: it holds something a builder didn't put there";
     let bad = |m: &str| Problem::Bad(m.to_string());
     let mut at = 0;
@@ -266,15 +275,20 @@ fn read_values(values: &[Value], room: usize) -> Result<(Path, usize), Problem> 
                 )
             }
             SVG => {
-                let Some(Value::String(d)) = values.get(at) else {
-                    return Err(bad("not a path: its SVG data is missing"));
+                let text: Rc<str> = match values.get(at) {
+                    Some(Value::String(d)) => match d.to_str() {
+                        Ok(text) => Rc::from(&*text),
+                        Err(_) => return Err(bad("SVG path data that isn't UTF-8")),
+                    },
+                    Some(Value::Number(n)) => match svg(*n) {
+                        Some(text) => text,
+                        None => return Err(bad("not a path: its SVG data is missing")),
+                    },
+                    _ => return Err(bad("not a path: its SVG data is missing")),
                 };
                 at += 1;
-                let Ok(text) = d.to_str() else {
-                    return Err(bad("SVG path data that isn't UTF-8"));
-                };
                 let cost = svg_segments(&text).map_err(Problem::Bad)?;
-                (Segment::Svg(Rc::from(&*text)), cost)
+                (Segment::Svg(text), cost)
             }
             _ => return Err(bad(NOT_A_PATH)),
         };
