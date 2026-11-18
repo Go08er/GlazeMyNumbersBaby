@@ -633,6 +633,7 @@ fn theme_config(
         sound: settings.sound,
         sound_volume: crate::settings::sound_volume(settings.sound_volume),
         built_ins,
+        module_cache: settings.module_cache,
     }
 }
 

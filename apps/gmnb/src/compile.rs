@@ -29,22 +29,21 @@ fn arrived(token: u64, done: Compiled) {
     });
 }
 
-/// Compiles `job` on a thread of its own and waits for it: GMNB starting
-/// with a theme with modules, whose window isn't shown before they are
-/// ready (no flash of another look). What it waits for is bounded by the
-/// bytes it compiles ([`gmnb_theme::Limits::module_bytes`]).
+/// Compiles `job` on a thread of its own and waits for what it made: GMNB
+/// starting with a theme with modules, whose window isn't shown before
+/// they are ready (no flash of another look). What it waits for is bounded
+/// by the bytes it compiles ([`gmnb_theme::Limits::module_bytes`]), or is
+/// a read of each from the disk if they are kept there; not the writing of
+/// those it compiled, which the thread does after handing them over (and
+/// then ends by itself).
 pub fn now(job: Job) -> Compiled {
     let (tx, rx) = std::sync::mpsc::channel();
     match job.spawn(move |done| {
         let _ = tx.send(done);
     }) {
-        Ok(thread) => {
-            let done = rx.recv();
-            let _ = thread.join();
-            // (`Job::run` refuses a module whose compile panics: the
-            // thread always hands its work over.)
-            done.expect("the compile thread hands its work over")
-        }
+        // (`Job::run` refuses a module whose compile panics: the thread
+        // always hands its work over.)
+        Ok(_thread) => rx.recv().expect("the compile thread hands its work over"),
         Err(refused) => refused,
     }
 }

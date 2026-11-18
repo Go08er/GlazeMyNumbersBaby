@@ -253,6 +253,7 @@ pub fn show(win: &Rc<Window>) {
             });
         }
         group.add(&vulkan);
+        group.add(&module_cache_row(&ctx));
         page.add(&group);
 
         page.add(&graphing_group(&ctx));
@@ -296,6 +297,46 @@ pub fn show(win: &Rc<Window>) {
     crate::window::own_keys(&dialog);
     dialog.present(Some(&win.widget()));
     fit_least_window(&dialog);
+}
+
+/// *Keep compiled themes on disk* (docs/theming.md, "Modules", rule 1):
+/// a theme's WebAssembly modules, once compiled, are read back from the
+/// cache folder the next time instead of compiled again. Off, GMNB removes
+/// what it kept there.
+fn module_cache_row(ctx: &Rc<Ctx>) -> adw::SwitchRow {
+    let row = adw::SwitchRow::builder()
+        .title("Keep compiled themes on disk")
+        .subtitle(
+            "Themes made with WebAssembly start sooner the next time. Kept in your cache folder, \
+             safe to delete; off, GMNB removes them",
+        )
+        .tooltip_text(format!(
+            "Kept in {}, at most {} MiB",
+            crate::theme::module_folder().path().display(),
+            gmnb_theme::module::kept::CAP >> 20
+        ))
+        .active(ctx.store.data.borrow().module_cache)
+        .build();
+    // (GMNB_STEPS' `switch:` finds it by this.)
+    row.add_css_class("wc-module-cache");
+    let ctx = ctx.clone();
+    row.connect_active_notify(move |r| {
+        let saved = ctx.store.data.borrow().module_cache;
+        if ctx.layers.covers(r) {
+            // Covered, Settings changes nothing (R15-M-02).
+            if r.is_active() != saved {
+                r.set_active(saved);
+            }
+            return;
+        }
+        let on = r.is_active();
+        if on != saved {
+            ctx.hub.set_module_cache(on);
+            ctx.store.data.borrow_mut().module_cache = on;
+            ctx.store.persist();
+        }
+    });
+    row
 }
 
 /// How wide the sliders of Settings' rows ask to be in the least window

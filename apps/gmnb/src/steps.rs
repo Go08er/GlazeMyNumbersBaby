@@ -20,6 +20,9 @@
 //! - `press:<css class>`: the first button with that class in the window
 //!   or its dialog pressed (activated, as a key on it would: Settings'
 //!   `wc-open-themes`, `wc-restore-themes`);
+//! - `switch:<css class>:on` (or `:off`): the first switch row with that
+//!   class in the window or its dialog set so, as a click sets it
+//!   (Settings' `wc-module-cache`), then a line `GMNB_STEPS: switched`;
 //! - `choose:<id>`: the theme's row in Settings' list chosen, as a click
 //!   on it chooses it (`base`: the base look), and saved as that is;
 //! - `themes`: what Settings lists, a line on stderr: `themes: ` and each
@@ -61,6 +64,7 @@ enum Step {
     Settings,
     Close,
     Press(String),
+    Switch(String, bool),
     Choose(String),
     Themes,
     Tab,
@@ -91,6 +95,18 @@ fn parse(spec: &str) -> VecDeque<Step> {
                 "wait" => Step::Wait(arg.trim().parse().ok()?),
                 "theme" => Step::Theme(arg.trim().to_string()),
                 "press" => Step::Press(arg.trim().to_string()),
+                "switch" => {
+                    let (class, on) = arg.split_once(':')?;
+                    let on = match on.trim() {
+                        "on" => true,
+                        "off" => false,
+                        _ => {
+                            eprintln!("GMNB_STEPS: what is {part:?}?");
+                            return None;
+                        }
+                    };
+                    Step::Switch(class.trim().to_string(), on)
+                }
                 "choose" => Step::Choose(arg.trim().to_string()),
                 "slide" => {
                     let (class, values) = arg.split_once(':')?;
@@ -175,6 +191,19 @@ fn next(win: Rc<Window>, steps: std::cell::RefCell<VecDeque<Step>>, gap: u64) {
                     button.activate();
                 }
                 None => eprintln!("GMNB_STEPS: no button with class {class}"),
+            }
+        }
+        Step::Switch(class, on) => {
+            let found = widgets(&win.widget().upcast())
+                .into_iter()
+                .find(|w| w.has_css_class(&class))
+                .and_then(|w| w.downcast::<adw::SwitchRow>().ok());
+            match found {
+                Some(row) => {
+                    row.set_active(on);
+                    eprintln!("GMNB_STEPS: switched");
+                }
+                None => eprintln!("GMNB_STEPS: no switch row with class {class}"),
             }
         }
         Step::Sidebar => eprintln!(

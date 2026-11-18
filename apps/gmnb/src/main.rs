@@ -171,6 +171,10 @@ fn main() -> glib::ExitCode {
     let (args, theme) = take_theme_arg(std::env::args().collect());
     let _ = THEME_ARG.set(theme.filter(|t| !t.is_empty()));
     let code = app.run_with_args(&args);
+    // A compiled module still being written to the disk, or what GMNB kept
+    // there being removed, is finished rather than cut short (a moment at
+    // most: one file, or the folder's few).
+    gmnb_theme::module::kept::settle(Duration::from_secs(2));
     if no_display.get() {
         glib::ExitCode::FAILURE
     } else {

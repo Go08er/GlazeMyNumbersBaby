@@ -51,6 +51,12 @@ pub struct Settings {
     /// Render with GTK's default GPU renderer (Vulkan, or GL where Vulkan
     /// isn't available); off renders in software. Read once at startup.
     pub vulkan: bool,
+    /// "Keep compiled themes on disk": a theme's WebAssembly modules,
+    /// once compiled, are kept in the cache folder
+    /// (`$XDG_CACHE_HOME/gmnb/modules`) and read from there the next time
+    /// GMNB starts with them. Off, nothing there is read, written or
+    /// looked at, and turning it off removes what GMNB kept.
+    pub module_cache: bool,
     /// Graphing: significant digits each typed number keeps ("Number
     /// precision"); older files load the default, 14.
     pub literal_digits: NumberPrecision,
@@ -77,6 +83,7 @@ impl Default for Settings {
             sound_volume: DEFAULT_SOUND_VOLUME,
             background_opacity: 1.0,
             vulkan: true,
+            module_cache: true,
             literal_digits: NumberPrecision::DEFAULT,
             mode: "standard".into(),
             width: appcore::metrics::window::DEFAULT_WIDTH,
@@ -569,6 +576,27 @@ mod tests {
             r#"{"built_in_themes":[1],"theme":"dark"}"#,
         );
         assert!(s.built_in_record().is_empty());
+        assert_eq!(s.theme, "dark");
+    }
+
+    /// "Keep compiled themes on disk": on in a new profile and in a file
+    /// from before it, saved and loaded as it was set, and a mistyped value
+    /// takes its default and costs nothing else.
+    #[test]
+    fn keeping_compiled_themes_is_saved_and_restored() {
+        assert!(Settings::default().module_cache);
+        let s = loaded("cache-old", r#"{"theme":"dark","vulkan":false}"#);
+        assert!(s.module_cache);
+        assert!(!s.vulkan);
+        let s = loaded("cache-off", r#"{"module_cache":false,"theme":"light"}"#);
+        assert!(!s.module_cache);
+        let json = serde_json::to_value(&s).unwrap();
+        assert_eq!(json["module_cache"], false);
+        let again = loaded("cache-again", &json.to_string());
+        assert!(!again.module_cache);
+        assert_eq!(again.theme, "light");
+        let s = loaded("cache-odd", r#"{"module_cache":"no","theme":"dark"}"#);
+        assert!(s.module_cache);
         assert_eq!(s.theme, "dark");
     }
 
