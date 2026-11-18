@@ -944,6 +944,58 @@ fn auroras_copy_missing_its_module_says_so_once() {
     );
 }
 
+/// A copy of 0.3's Aurora or 0.3's Swirls the user changed is theirs, and
+/// is never written over; both call what 0.4 removed (`gmnb.ramp`, at the
+/// top of their files). Chosen, GMNB starts in the base look, says the
+/// theme couldn't be loaded, and says why where Settings says it: the call
+/// removed in GMNB 0.4 and what to use instead. No crash; nothing else is
+/// said.
+#[test]
+fn an_edited_copy_of_0_3s_aurora_or_swirls_says_why_it_broke() {
+    let display = display_or_skip!();
+    let old = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/gmnb-theme/tests/themes");
+    for id in ["aurora", "swirls"] {
+        let profile = Profile::new(&format!("old-{id}"));
+        let err = Running::start(&display, &profile, None, &[("GMNB_STEPS", "quit")]).finish();
+        // The folder as 0.3 wrote it (its theme.luau; Aurora's fonts and
+        // Swirls' credit are the same), changed by its user.
+        let folder = profile.themes().join(id);
+        for module in ["theme.wasm", "paint.wasm"] {
+            let _ = std::fs::remove_file(folder.join(module));
+        }
+        let source = std::fs::read_to_string(old.join(format!("{id}-0.3/theme.luau")))
+            .unwrap_or_else(|e| panic!("{e}: {err}"));
+        let mine = format!("{source}\n-- mine\n");
+        std::fs::write(folder.join("theme.luau"), &mine).unwrap();
+        let app = Running::start(
+            &display,
+            &profile,
+            None,
+            &[("GMNB_THEME", id), ("GMNB_STEPS", "wait:300;quit")],
+        );
+        let err = app.finish();
+        let said: Vec<&str> = err.lines().filter(|l| l.starts_with("gmnb: ")).collect();
+        assert_eq!(
+            said,
+            [format!("gmnb: Theme “{id}” couldn't be loaded")],
+            "{err}"
+        );
+        let why: Vec<&str> = err.lines().filter(|l| l.starts_with("error: ")).collect();
+        assert_eq!(why.len(), 1, "{err}");
+        assert!(
+            why[0].contains("gmnb.ramp: removed in GMNB 0.4") && why[0].contains("modules/field"),
+            "{err}"
+        );
+        assert!(!err.contains("panicked"), "{err}");
+        // Theirs: as they left it.
+        assert_eq!(
+            std::fs::read_to_string(folder.join("theme.luau")).unwrap(),
+            mine
+        );
+        assert!(!folder.join("theme.wasm").exists() && !folder.join("paint.wasm").exists());
+    }
+}
+
 /// The themes folder can't be written (its place is taken by a file; a
 /// read-only home or a full disk alike): GMNB says so on stderr, once for
 /// each built-in theme, and GMNB's own copies stand in for the run, listed
