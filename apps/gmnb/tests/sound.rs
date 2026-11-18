@@ -557,3 +557,86 @@ fn at_rest_nothing_wakes() {
         "{stderr}"
     );
 }
+
+/// A theme whose `sound` takes a while for each event (1.5 ms of its 2) and
+/// whose background, told of presses, prints the ages of the last two it
+/// was told of.
+const DATED: &str = r#"
+local function busy(s)
+	local t = os.clock()
+	while os.clock() - t < s do end
+end
+local key = gmnb.synth({ gain = 0.4, layers = { { freq = "A5", env = { attack = 0.001, decay = 0.03 } } } })
+return {
+	api = 1, name = "Dated",
+	sounds = { key = key },
+	sound = function(event, ctx)
+		busy(0.0015)
+		print("SOUND")
+		return nil
+	end,
+	layers = { background = { events = { press = 4 }, draw = function(draw, frame)
+		local n = #frame.events
+		if n >= 2 then
+			print(string.format("AGES %d %.6f %.6f", n, frame.events[n - 1].age, frame.events[n].age))
+		end
+	end } },
+}"#;
+
+/// The ages the background printed last for its last two presses.
+fn last_ages(stderr: &str) -> (usize, f64, f64) {
+    let line = stderr
+        .lines()
+        .filter_map(|l| l.split_once(": AGES ").map(|(_, r)| r))
+        .next_back()
+        .unwrap_or_else(|| panic!("no ages in {stderr}"));
+    let mut p = line.split_whitespace();
+    let n = p.next().unwrap().parse().unwrap();
+    let a = p.next().unwrap().parse().unwrap();
+    let b = p.next().unwrap().parse().unwrap();
+    (n, a, b)
+}
+
+/// An event is dated when its input was taken up, not when it is handled:
+/// keys typed together (one script, as `GMNB_KEYS` types) are told to the
+/// layers with one date, though the theme's `sound` ran for each before
+/// the next was handled (as it may take its 2 ms, a slow theme's keys were
+/// dated later and later: the note's "an error's change"). Keys typed
+/// apart are dated apart, by as much.
+#[test]
+fn keys_typed_together_are_dated_together_whatever_sound_takes() {
+    let Some(display) = display() else {
+        eprintln!("GMNB_TEST_WAYLAND_DISPLAY not set; skipped");
+        return;
+    };
+    let profile = Profile::new("dated");
+    std::fs::write(profile.path("theme/theme.luau"), DATED).unwrap();
+    let env = |steps| [("GMNB_SOUND", "null"), ("GMNB_STEPS", steps)];
+    // Together: four keys in one script.
+    let stderr = run(
+        &display,
+        &profile,
+        true,
+        &env("keys:1234;wait:300;quit"),
+        60_000,
+    );
+    assert!(stderr.matches(": SOUND").count() >= 4, "{stderr}");
+    let (n, a, b) = last_ages(&stderr);
+    assert_eq!(n, 4, "{stderr}");
+    assert_eq!(a, b, "the last two keys typed together: {stderr}");
+    // Apart: two scripts a step (250 ms) apart.
+    let stderr = run(
+        &display,
+        &profile,
+        true,
+        &env("keys:1;keys:2;wait:300;quit"),
+        60_000,
+    );
+    assert!(stderr.matches(": SOUND").count() >= 2, "{stderr}");
+    let (n, a, b) = last_ages(&stderr);
+    assert_eq!(n, 2, "{stderr}");
+    assert!(
+        (0.2..0.5).contains(&(a - b)),
+        "keys a step apart: {a} {b}: {stderr}"
+    );
+}

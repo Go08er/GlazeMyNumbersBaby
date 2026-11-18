@@ -44,6 +44,17 @@ pub fn now() -> f64 {
     glib::monotonic_time() as f64 / 1.0e6
 }
 
+/// When the input being handled was taken up: the time the main loop
+/// cached as this iteration began (`g_source_get_time` of the source being
+/// dispatched), on [`now`]'s clock. Every event of one input (the keys of a
+/// script typed at once, a press and the result it brings) is dated so,
+/// whatever ran while it was handled: the theme's `sound` runs for each
+/// event before the next is handled, and a slow one would date the later
+/// ones later. Outside a dispatch, now.
+fn input_time() -> f64 {
+    glib::main_current_source().map_or_else(now, |s| s.time() as f64 / 1.0e6)
+}
+
 /// How soon after a press a result or an error is taken to be its doing.
 /// (Both happen in the same handler: the press is told first, then the
 /// calculator is pressed, then its readout shows what came of it.)
@@ -616,7 +627,7 @@ impl Layers {
             })
             .flatten();
         let motion = self.motion();
-        let at = now();
+        let at = input_time();
         if !self.draws_any() {
             return;
         }
