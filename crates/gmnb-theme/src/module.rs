@@ -17,8 +17,11 @@
 //! Compiled code checks wasmtime's epoch at every loop and call. The
 //! epoch is moved on by a timer on the calling thread's processor time
 //! (`timer_create` on `CLOCK_THREAD_CPUTIME_ID`, its signal sent to that
-//! thread), armed for what is left of the running hook's deadline when a
-//! call starts and disarmed when it returns: nothing ticks at rest. When the
+//! thread), armed for what is left of the running hook's deadline by the
+//! hook's first module call and disarmed when the hook returns (the
+//! engine's guarded call): nothing ticks at rest, and a hook's later calls
+//! only set their epoch deadline. A call arms it again only if it has
+//! fired since, or was armed for another span (a nested entry's). When the
 //! epoch moves, the store asks the running hook's [`Span`] whether its time
 //! is up: a tick from another thread's timer, or one early, lets the call
 //! go on (the timer armed again for what is left); one late is a tick late,
@@ -47,7 +50,7 @@
 //! [`Theme::prepare_modules`]: crate::theme::Theme::prepare_modules
 //! [`Theme::install_modules`]: crate::theme::Theme::install_modules
 
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 use std::io::Read;
@@ -92,6 +95,8 @@ static CALLS: AtomicU64 = AtomicU64::new(0);
 static TIMEOUTS: AtomicU64 = AtomicU64::new(0);
 static TIMERS: AtomicU64 = AtomicU64::new(0);
 static THREADS: AtomicU64 = AtomicU64::new(0);
+static ARMS: AtomicU64 = AtomicU64::new(0);
+static ALIVE: AtomicU64 = AtomicU64::new(0);
 
 /// What this process has done with modules, for the gates
 /// (`GMNB_THEME_STATS`): all 0 in the base look and in a theme without a
@@ -115,6 +120,14 @@ pub struct Stats {
     pub timers: u64,
     /// Compile threads started.
     pub threads: u64,
+    /// Times a timer was armed: once a hook that calls a module (and again
+    /// after it fires early, or under a nested entry's span), not once a
+    /// call.
+    pub arms: u64,
+    /// Modules started and not yet let go (an instance, its store and its
+    /// memory): a theme's, while it is applied, previewed or compiling
+    /// beside the one showing.
+    pub alive: u64,
 }
 
 /// What this process has done with modules.
@@ -128,6 +141,8 @@ pub fn stats() -> Stats {
         timeouts: get(&TIMEOUTS),
         timers: get(&TIMERS),
         threads: get(&THREADS),
+        arms: get(&ARMS),
+        alive: get(&ALIVE),
     }
 }
 
@@ -193,9 +208,14 @@ fn tick_signal() -> libc::c_int {
     libc::SIGRTMIN() + 3
 }
 
-/// The timer's signal: moves the engine's epoch on (one atomic add,
-/// which wasmtime documents as safe in a signal handler).
+/// Ticks of the timers' signal, on any thread: a call can tell that its
+/// thread's timer may have fired since it was armed.
+static TICKS: AtomicU64 = AtomicU64::new(0);
+
+/// The timer's signal: moves the engine's epoch on, and counts the tick
+/// (atomic adds, which wasmtime documents as safe in a signal handler).
 extern "C" fn on_tick(_: libc::c_int) {
+    TICKS.fetch_add(1, Ordering::SeqCst);
     if let Some(Ok(engine)) = ENGINE.get() {
         engine.increment_epoch();
     }
@@ -206,8 +226,9 @@ extern "C" fn on_tick(_: libc::c_int) {
 static HANDLER: OnceLock<bool> = OnceLock::new();
 
 /// A one-shot timer on this thread's processor time, its signal sent to
-/// this thread alone. Armed when a call starts, disarmed when it returns:
-/// it never fires at rest, and a thread that waits uses no processor time.
+/// this thread alone. Armed by a hook's first module call, disarmed when
+/// the hook returns: it never fires at rest, and a thread that waits uses
+/// no processor time.
 struct CpuTimer {
     id: libc::timer_t,
 }
@@ -226,6 +247,20 @@ impl CpuTimer {
             }
         });
         if !installed {
+            return None;
+        }
+        // The signal unblocked on this thread, once: a mask is inherited
+        // across `exec` and by new threads, and with the signal blocked the
+        // timer would stop nothing.
+        // SAFETY: builds a signal set on the stack and changes this
+        // thread's mask by it.
+        let unblocked = unsafe {
+            let mut set: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut set);
+            libc::sigaddset(&mut set, tick_signal());
+            libc::pthread_sigmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut()) == 0
+        };
+        if !unblocked {
             return None;
         }
         // SAFETY: makes a timer whose signal goes to this thread, written
@@ -247,20 +282,9 @@ impl CpuTimer {
 
     /// Fires after `after` more of this thread's processor time. False:
     /// it can't be (nothing would stop a call; none is made).
-    ///
-    /// The signal is unblocked on this thread first: a mask is inherited
-    /// across `exec` and by new threads, and with the signal blocked the
-    /// timer would stop nothing.
     fn arm(&self, after: Duration) -> bool {
-        // SAFETY: builds a signal set on the stack and changes this
-        // thread's mask by it.
-        let unblocked = unsafe {
-            let mut set: libc::sigset_t = std::mem::zeroed();
-            libc::sigemptyset(&mut set);
-            libc::sigaddset(&mut set, tick_signal());
-            libc::pthread_sigmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut()) == 0
-        };
-        unblocked && self.set(after.max(Duration::from_micros(1)))
+        count(&ARMS);
+        self.set(after.max(Duration::from_micros(1)))
     }
 
     fn disarm(&self) {
@@ -294,6 +318,9 @@ thread_local! {
     /// This thread's timer, made the first time it calls a module (`None`:
     /// it couldn't be made).
     static TIMER: OnceCell<Option<CpuTimer>> = const { OnceCell::new() };
+    /// What this thread's timer is armed for, while it is: the span, and
+    /// [`TICKS`] just before it was armed.
+    static ARMED: Cell<Option<(Span, u64)>> = const { Cell::new(None) };
 }
 
 /// `f` with this thread's timer, if it can have one.
@@ -301,14 +328,45 @@ fn with_timer<R>(f: impl FnOnce(&CpuTimer) -> R) -> Option<R> {
     TIMER.with(|t| t.get_or_init(CpuTimer::new).as_ref().map(f))
 }
 
+/// This thread's timer armed for what is left of `span`, now. False: it
+/// can't be (no call is made then; nothing would stop it).
+fn arm_now(span: &Span) -> bool {
+    // (Read before arming: a tick after it is then never missed.)
+    let ticks = TICKS.load(Ordering::SeqCst);
+    let armed = with_timer(|t| t.arm(span.left())) == Some(true);
+    ARMED.with(|a| a.set(armed.then_some((*span, ticks))));
+    armed
+}
+
+/// This thread's timer armed for `span`, for a module call under it: as
+/// it is, if it is armed for that span and no tick has come since (a
+/// hook's second call and after); else armed now. False: it can't be.
+fn arm_for(span: &Span) -> bool {
+    let still = ARMED
+        .with(Cell::get)
+        .is_some_and(|(armed, ticks)| armed.same(span) && ticks == TICKS.load(Ordering::SeqCst));
+    still || arm_now(span)
+}
+
 /// This thread's timer armed for `left`, for a call of a theme's own
 /// module (`theme.wasm`): false, it can't be (no call is made then).
 pub(crate) fn arm_timer(left: Duration) -> bool {
+    ARMED.with(|a| a.set(None));
     with_timer(|t| t.arm(left)) == Some(true)
 }
 
 pub(crate) fn disarm_timer() {
+    ARMED.with(|a| a.set(None));
     with_timer(CpuTimer::disarm);
+}
+
+/// A hook has returned (the engine's outermost entry ended): this thread's
+/// timer is disarmed if one of its module calls armed it. A hook that
+/// called no module costs nothing here, and makes no timer.
+pub(crate) fn hook_returned() {
+    if ARMED.with(|a| a.take()).is_some() {
+        with_timer(CpuTimer::disarm);
+    }
 }
 
 /// One more call of a module (`stats`).
@@ -452,6 +510,12 @@ pub(crate) struct Live {
     memory: Option<wasmtime::Memory>,
 }
 
+impl Drop for Live {
+    fn drop(&mut self) {
+        ALIVE.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 /// Starts `module`, its memory capped at `memory` bytes. It has no start
 /// function (checked before it was compiled), so no code of it runs. A
 /// theme's own module is given the host's imports (`setup`).
@@ -483,10 +547,8 @@ fn instantiate(
     // the call, which nothing would stop then).
     store.epoch_deadline_callback(|ctx| match ctx.data().span {
         Some(span) if span.is_over() => Err(wasmtime::Trap::Interrupt.into()),
-        Some(span) => match with_timer(|t| t.arm(span.left())) {
-            Some(true) => Ok(wasmtime::UpdateDeadline::Continue(1)),
-            _ => Err(wasmtime::Trap::Interrupt.into()),
-        },
+        Some(span) if arm_now(&span) => Ok(wasmtime::UpdateDeadline::Continue(1)),
+        Some(_) => Err(wasmtime::Trap::Interrupt.into()),
         None => Ok(wasmtime::UpdateDeadline::Continue(1)),
     });
     store.set_epoch_deadline(1);
@@ -498,6 +560,7 @@ fn instantiate(
     }
     .map_err(|e| format!("couldn't be started: {}", short(&e)))?;
     count(&INSTANCES);
+    ALIVE.fetch_add(1, Ordering::Relaxed);
     let memory = instance.get_memory(&mut store, "memory").or_else(|| {
         let exports: Vec<_> = instance.exports(&mut store).collect();
         exports.into_iter().find_map(|e| e.into_memory())
@@ -1207,15 +1270,12 @@ fn call(lua: &Lua, modules: &RefCell<Modules>, args: MultiValue) -> mlua::Result
     count(&CALLS);
     let mut out = vec![Val::I32(0); results];
     live.store.data_mut().span = Some(span);
+    // (The deadline first: a tick after it stops the call at its first
+    // check, and one before it is seen by `arm_for`, which arms again.)
     live.store.set_epoch_deadline(1);
-    let done = match with_timer(|t| t.arm(span.left())) {
-        Some(true) => {
-            let done = func.call(&mut live.store, &values, &mut out);
-            with_timer(CpuTimer::disarm);
-            Some(done)
-        }
-        _ => None,
-    };
+    // The hook's first call arms the timer; it is disarmed when the hook
+    // returns.
+    let done = arm_for(&span).then(|| func.call(&mut live.store, &values, &mut out));
     live.store.data_mut().span = None;
     match done {
         None => Err(mlua::Error::runtime(

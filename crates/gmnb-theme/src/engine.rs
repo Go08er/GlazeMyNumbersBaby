@@ -478,6 +478,12 @@ impl Span {
     pub(crate) fn left(&self) -> Duration {
         self.limit.saturating_sub(self.used())
     }
+
+    /// Whether `other` is this span (made at the same moment, with the
+    /// same limit), not merely one like it.
+    pub(crate) fn same(&self, other: &Span) -> bool {
+        self.start == other.start && self.limit == other.limit
+    }
 }
 
 impl Engine {
@@ -988,6 +994,12 @@ impl Drop for Entry<'_> {
         self.shared.span.set(self.outer.1);
         let inner = self.shared.timed_out.get();
         self.shared.timed_out.set(self.outer_timed_out || inner);
+        // The hook has returned (panics included): the timer its module
+        // calls armed is disarmed. (A nested entry leaves it: a call under
+        // the outer span arms it again for that span.)
+        if self.outer.1.is_none() {
+            crate::module::hook_returned();
+        }
     }
 }
 

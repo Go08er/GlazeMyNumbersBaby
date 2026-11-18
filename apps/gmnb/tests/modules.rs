@@ -240,7 +240,7 @@ fn module_stats(line: &str) -> &str {
 }
 
 const NONE: &str = "modules: Stats { engines: 0, compiles: 0, instances: 0, calls: 0, timeouts: 0, \
-                    timers: 0, threads: 0 }";
+                    timers: 0, threads: 0, arms: 0, alive: 0 }";
 
 /// Saved as the theme, it is shown at start with its modules ready: its
 /// first `style` (before the window is first shown) already has them.
