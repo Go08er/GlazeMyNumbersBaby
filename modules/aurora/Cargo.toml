@@ -5,10 +5,8 @@
 # build.rs into its `gmnb.theme` section) and its options' hooks, so that it
 # is a theme alone: since 0.4, the built-in Aurora. Built by
 # `modules/build.sh` into apps/gmnb/themes/aurora/theme.wasm, which is
-# committed; not part of the workspace (the root Cargo.toml excludes it).
-[workspace]
-resolver = "3"
-
+# committed; a member of modules/'s workspace (its release profile is there),
+# not of GMNB's (the root Cargo.toml excludes modules/).
 [package]
 name = "aurora"
 version = "0.0.0"
@@ -34,11 +32,3 @@ trace = []
 
 [dependencies]
 gmnb-sdk = { path = "../sdk", features = ["panic-handler"] }
-
-[profile.release]
-opt-level = 3
-lto = true
-codegen-units = 1
-panic = "abort"
-strip = true
-debug = false
