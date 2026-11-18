@@ -142,7 +142,7 @@ fn the_template_loads_alone_with_its_table_and_hooks() {
     let option = &t.def.options[0];
     assert_eq!(option.id, "accent");
     assert!(
-        matches!(option.kind, OptionKind::Color { .. }),
+        matches!(option.kind, OptionKind::Color),
         "{:?}",
         option.kind
     );
