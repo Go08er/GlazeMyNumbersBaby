@@ -23,10 +23,18 @@ mlua = { version = "0.12.2", default-features = false, features = ["luau"] }
 # measures; and the timer on it that stops a theme's module at its deadline.
 libc = "0.2"
 # A theme's WebAssembly modules (docs/theming.md, "Modules"): Cranelift, the
-# 36 LTS line. Only what is needed: no Pulley, no cache (compiled code is
-# never written to disk or loaded), no component model, no WASI, no async,
-# no parallel compilation, no GC, no threads, no profiling.
+# 36 LTS line. Only what is needed: no Pulley, no cache of wasmtime's own
+# (GMNB keeps compiled modules on disk itself: src/kept.rs), no component
+# model, no WASI, no async, no parallel compilation, no GC, no threads, no
+# profiling.
 wasmtime = { version = "36.0.20", default-features = false, features = ["cranelift", "runtime", "std"] }
+# Compiled modules kept on disk (src/kept.rs): SHA-256, for what a file is
+# of (a module's bytes, this engine) and its checksum. Already in GMNB, for
+# the converter's rates (unitconv, through rustls).
+ring = { version = "0.17.14", default-features = false }
+# The same: the folder's files opened relative to the folder itself, never
+# through a symlink. Already in GMNB, through wasmtime.
+rustix = { version = "1.1.6", default-features = false, features = ["fs", "process", "std"] }
 # Reading a module's sections before it is compiled (imports, a start
 # function, what its memories declare): the version wasmtime brings.
 wasmparser = { version = "=0.236.1", default-features = false, features = ["std"] }

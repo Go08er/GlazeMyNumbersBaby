@@ -145,6 +145,9 @@ fn nothing_is_made_until_a_theme_with_modules_is_applied() {
             threads: 1,
             arms: 1,
             alive: 1,
+            // (The library keeps nothing on disk unless it is told where.)
+            from_disk: 0,
+            to_disk: 0,
         }
     );
     assert_ne!(handler(libc::SIGRTMIN() + 3), libc::SIG_DFL, "the timer's");

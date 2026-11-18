@@ -1,0 +1,782 @@
+//! Compiled modules kept on disk (docs/theming.md, "Modules", rule 1): a
+//! module compiled once is read back the next time it is applied in a new
+//! session, instead of compiled again (Aurora's: about 93 ms to compile, a
+//! fraction of a millisecond to read).
+//!
+//! # What is kept, and where
+//!
+//! One file a module, in GMNB's own folder inside the user's cache folder
+//! (the app's: `$XDG_CACHE_HOME/gmnb/modules`, [`Folder`]), named by the
+//! SHA-256 of the module's bytes: `<64 hex digits>.cwasm`. It is a header
+//! of [`HEADER`] bytes and what wasmtime's `Module::serialize` made of the
+//! module:
+//!
+//! | Bytes | What |
+//! |---|---|
+//! | 0–7 | `GMNBcmod` |
+//! | 8–11 | the format: 1 (little-endian) |
+//! | 12–15 | 0 |
+//! | 16–47 | the engine: SHA-256 of wasmtime's `Engine::precompile_compatibility_hash` (its version, the compiler's target and settings, the features and tunables of this configuration), GMNB's version and the format |
+//! | 48–79 | the module: SHA-256 of its bytes |
+//! | 80–87 | the length of what follows (little-endian) |
+//! | 88–119 | SHA-256 of what follows |
+//! | 120– | the compiled module |
+//!
+//! The key is GMNB's own: both hashes are worked out here, for the module
+//! about to be compiled and for this engine, and a file is used only if
+//! its header holds those two. A file's name is only where to look.
+//!
+//! # What is checked
+//!
+//! - **The folder:** GMNB's folders inside the cache folder (`gmnb`,
+//!   `modules`) are made 0700 if they are missing, and opened without
+//!   following a symlink: one that is a symlink, or isn't the user's, or
+//!   (the last) is open to anyone else, is not used: nothing is read or
+//!   written there, and the session notes why once, on stderr. Every file
+//!   is then opened relative to the folder opened so (never by a path
+//!   again).
+//! - **A file:** opened without following a symlink, and used only if it
+//!   is a regular file, the user's, open to no one else (GMNB writes them
+//!   0600), no longer than [`FILE_CAP`], with the header above and its
+//!   checksum right. Anything else (missing, short, corrupt, another
+//!   engine's or another GMNB's, unreadable, or a `deserialize` that
+//!   fails) is a miss: the module is compiled as if nothing were kept, and
+//!   the bad file is removed and written again. Nothing is noted.
+//!
+//! # Writes
+//!
+//! Into a temporary file in the folder (`.<hex>.<pid>.<n>.tmp`, made
+//! 0600, never one that exists), flushed to the disk (`fsync`) and renamed
+//! over the file's name: two GMNBs writing the same module at once leave
+//! one whole file. Before it, the folder is kept under its cap
+//! ([`Folder::cap`]): the files used longest ago (each is touched when it
+//! is read) are removed until the new one fits, and a temporary file left
+//! by a write that never finished goes. A module compiled to more than
+//! [`FILE_CAP`] isn't kept.
+//!
+//! # When
+//!
+//! Only on a compile thread ([`crate::module::Job`]): a job reads each of
+//! its modules before compiling it, and writes those it compiled after
+//! handing them over (the theme switches in without waiting for the disk).
+//! The main thread never touches the folder; nothing runs at rest (no
+//! timer, no watcher, no pass outside a compile). Off ([`set`]`(None)`,
+//! the library's default), nothing of the folder is read, written or
+//! looked at. Turning it off ([`turn_off`]) removes GMNB's files there, on
+//! a thread of its own.
+
+use std::ffi::{CStr, CString, OsStr, OsString};
+use std::fs::File;
+use std::hash::{Hash, Hasher};
+use std::io::{Read, Write};
+use std::os::fd::OwnedFd;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+use std::path::{Component, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
+use std::time::{Duration, Instant, SystemTime};
+
+use ring::digest::{Context, SHA256};
+use rustix::fs::{AtFlags, Mode, OFlags};
+use rustix::io::Errno;
+
+/// What the folder may hold: GMNB's own modules (the built-in Aurora's
+/// is 522 KB compiled, Swirls' paint 73 KB) and those of a dozen or more
+/// user themes at the cap of a theme's modules (256 KiB of WebAssembly,
+/// about 1 MiB compiled: Aurora's compiles to 3.6 times its size).
+pub const CAP: u64 = 16 << 20;
+/// The most one module may take on disk: four times what a theme at the
+/// cap of its modules compiles to. A module compiled to more isn't kept.
+pub const FILE_CAP: u64 = 4 << 20;
+/// A file's header (see the module's docs).
+pub const HEADER: usize = 120;
+const MAGIC: &[u8; 8] = b"GMNBcmod";
+const FORMAT: u32 = 1;
+/// A temporary file older than this was left by a write that never
+/// finished (its GMNB ended midway): the next write's pass removes it.
+const STALE: Duration = Duration::from_secs(60);
+
+/// Where compiled modules are kept: `folder`, GMNB's own (relative, its
+/// folders made if missing and never followed if they are symlinks),
+/// inside the user's cache folder `cache` (followed: where it is, is the
+/// user's to say), held under `cap` bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Folder {
+    pub cache: PathBuf,
+    pub folder: PathBuf,
+    pub cap: u64,
+}
+
+impl Folder {
+    /// `folder` inside `cache`, held under [`CAP`].
+    pub fn new(cache: impl Into<PathBuf>, folder: impl Into<PathBuf>) -> Folder {
+        Folder {
+            cache: cache.into(),
+            folder: folder.into(),
+            cap: CAP,
+        }
+    }
+
+    /// The folder's path.
+    pub fn path(&self) -> PathBuf {
+        self.cache.join(&self.folder)
+    }
+
+    fn file_cap(&self) -> u64 {
+        FILE_CAP.min(self.cap)
+    }
+}
+
+// ---- The setting -----------------------------------------------------------------
+
+struct Setting {
+    at: Option<Arc<Folder>>,
+    /// Moved on by every change: a job reads or writes only while the
+    /// setting it started with stands.
+    generation: u64,
+}
+
+/// Held only to read or change the setting, never while the disk is used:
+/// the main thread, which changes it, never waits on the disk.
+static SETTING: Mutex<Setting> = Mutex::new(Setting {
+    at: None,
+    generation: 0,
+});
+/// Held while this process reads or writes the folder (a job, a removal):
+/// one at a time, and the setting checked under it.
+static DISK: Mutex<()> = Mutex::new(());
+/// Work on the folder under way: jobs with it on, removals.
+static BUSY: Mutex<u32> = Mutex::new(0);
+static SETTLED: Condvar = Condvar::new();
+/// What was noted this session, if anything (once at most).
+static NOTE: Mutex<Option<String>> = Mutex::new(None);
+static TEMP: AtomicU64 = AtomicU64::new(0);
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Keeps compiled modules in `at` from now on (`None`: off, the library's
+/// default: nothing of any folder is read, written or looked at). Only the
+/// setting changes: nothing is read or made until a job needs it.
+pub fn set(at: Option<Folder>) {
+    let mut setting = lock(&SETTING);
+    setting.at = at.map(Arc::new);
+    setting.generation += 1;
+}
+
+/// Where compiled modules are kept now, if they are.
+pub fn current() -> Option<Folder> {
+    lock(&SETTING).at.as_deref().cloned()
+}
+
+/// Turns it off ([`set`]`(None)`) and removes GMNB's files from the folder
+/// it was on, on a thread started for it, gone after: its handle, or
+/// `None` if it was off (or no thread could be started: the files stay).
+/// A job reading or writing as it is turned off finishes that file first;
+/// the removal comes after it, and no job reads or writes after that.
+/// Only GMNB's files go (and the folder, if nothing else is left in it),
+/// and only from a folder that passes the checks.
+pub fn turn_off() -> Option<std::thread::JoinHandle<()>> {
+    let was = {
+        let mut setting = lock(&SETTING);
+        setting.generation += 1;
+        setting.at.take()
+    }?;
+    let busy = Busy::new();
+    std::thread::Builder::new()
+        .name("gmnb-kept-off".into())
+        .spawn(move || {
+            let _busy = busy;
+            remove_all(&was);
+        })
+        .ok()
+}
+
+/// Waits for the work on the folder under way (a job's, a removal) to
+/// end, for `within` at most: whether it has. For GMNB's exit, so that a
+/// write handed over late, or a removal, isn't cut short.
+pub fn settle(within: Duration) -> bool {
+    let deadline = Instant::now() + within;
+    let mut busy = lock(&BUSY);
+    while *busy > 0 {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return false;
+        }
+        busy = SETTLED
+            .wait_timeout(busy, left)
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .0;
+    }
+    true
+}
+
+/// Why compiled modules couldn't be kept this session, if they couldn't:
+/// the folder itself couldn't be used (it was noted on stderr then, once).
+pub fn note() -> Option<String> {
+    lock(&NOTE).clone()
+}
+
+fn noted(at: &Folder, why: &str) {
+    let mut note = lock(&NOTE);
+    if note.is_none() {
+        let text = format!(
+            "compiled themes aren't kept on disk: {}: {why}",
+            at.path().display()
+        );
+        eprintln!("gmnb: {text}");
+        *note = Some(text);
+    }
+}
+
+/// Counts work on the folder under way while it lives.
+struct Busy;
+
+impl Busy {
+    fn new() -> Busy {
+        *lock(&BUSY) += 1;
+        Busy
+    }
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        let mut busy = lock(&BUSY);
+        *busy -= 1;
+        if *busy == 0 {
+            SETTLED.notify_all();
+        }
+    }
+}
+
+// ---- What a file is of ---------------------------------------------------------------
+
+/// A SHA-256.
+pub(crate) type Digest = [u8; 32];
+
+/// The SHA-256 of `bytes`.
+pub(crate) fn digest(bytes: &[u8]) -> Digest {
+    let d = ring::digest::digest(&SHA256, bytes);
+    let mut out = [0; 32];
+    out.copy_from_slice(d.as_ref());
+    out
+}
+
+/// A `Hasher` that is a SHA-256 of what it is given.
+struct Sha(Context);
+
+impl Hasher for Sha {
+    fn finish(&self) -> u64 {
+        0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        self.0.update(bytes);
+    }
+}
+
+/// What this engine compiles for: wasmtime's compatibility hash of its
+/// configuration, with GMNB's version and the format (worked out once: a
+/// process has one engine).
+fn engine_digest(engine: &wasmtime::Engine) -> Digest {
+    static DONE: OnceLock<Digest> = OnceLock::new();
+    *DONE.get_or_init(|| {
+        let mut h = Sha(Context::new(&SHA256));
+        h.write(MAGIC);
+        h.write(&FORMAT.to_le_bytes());
+        h.write(env!("CARGO_PKG_VERSION").as_bytes());
+        h.write(&[0]);
+        engine.precompile_compatibility_hash().hash(&mut h);
+        let mut out = [0; 32];
+        out.copy_from_slice(h.0.finish().as_ref());
+        out
+    })
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn file_name(module: &Digest) -> String {
+    format!("{}.cwasm", hex(module))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ours {
+    Kept,
+    Temp,
+}
+
+/// Whether `name` is one of GMNB's files: a module kept, or a temporary
+/// file of one being written.
+fn ours(name: &[u8]) -> Option<Ours> {
+    let hex64 =
+        |s: &[u8]| s.len() == 64 && s.iter().all(|&c| matches!(c, b'0'..=b'9' | b'a'..=b'f'));
+    let number = |s: &[u8]| !s.is_empty() && s.iter().all(u8::is_ascii_digit);
+    if name.strip_suffix(b".cwasm").is_some_and(hex64) {
+        return Some(Ours::Kept);
+    }
+    let rest = name.strip_prefix(b".")?.strip_suffix(b".tmp")?;
+    let mut parts = rest.split(|c| *c == b'.');
+    let temp = parts.next().is_some_and(hex64)
+        && parts.next().is_some_and(number)
+        && parts.next().is_some_and(number)
+        && parts.next().is_none();
+    temp.then_some(Ours::Temp)
+}
+
+fn header(engine: &Digest, module: &Digest, payload: &[u8]) -> [u8; HEADER] {
+    let mut h = [0u8; HEADER];
+    h[0..8].copy_from_slice(MAGIC);
+    h[8..12].copy_from_slice(&FORMAT.to_le_bytes());
+    h[16..48].copy_from_slice(engine);
+    h[48..80].copy_from_slice(module);
+    h[80..88].copy_from_slice(&(payload.len() as u64).to_le_bytes());
+    h[88..120].copy_from_slice(&digest(payload));
+    h
+}
+
+/// The compiled module in `file`, if its header is one this engine wrote
+/// for this module and the checksum of what follows is right.
+fn payload_of<'a>(file: &'a [u8], engine: &Digest, module: &Digest) -> Option<&'a [u8]> {
+    if file.len() <= HEADER {
+        return None;
+    }
+    let (h, payload) = file.split_at(HEADER);
+    let fits = h[0..8] == *MAGIC
+        && h[8..12] == FORMAT.to_le_bytes()
+        && h[12..16] == [0; 4]
+        && h[16..48] == *engine
+        && h[48..80] == *module
+        && h[80..88] == (payload.len() as u64).to_le_bytes()
+        && h[88..120] == digest(payload);
+    fits.then_some(payload)
+}
+
+// ---- The folder ---------------------------------------------------------------------------
+
+/// GMNB's folder, opened and checked; and the folder it is in, and its
+/// name there (to remove it).
+struct Opened {
+    parent: OwnedFd,
+    name: OsString,
+    dir: OwnedFd,
+}
+
+/// `at`'s folder, opened: each of GMNB's folders without following a
+/// symlink, each the user's, the last open to no one else. `create`: those
+/// missing are made (0700), and the cache folder too. `Ok(None)`: it isn't
+/// there (and wasn't to be made). `Err`: it can't be used, and why.
+fn open(at: &Folder, create: bool) -> Result<Option<Opened>, String> {
+    let names = at
+        .folder
+        .components()
+        .map(|c| match c {
+            Component::Normal(name) => Ok(name),
+            _ => Err(()),
+        })
+        .collect::<Result<Vec<&OsStr>, ()>>()
+        .ok()
+        .filter(|names| !names.is_empty())
+        .ok_or("isn't a folder inside the cache folder")?;
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+    let mut dir = match rustix::fs::open(&at.cache, flags, Mode::empty()) {
+        Ok(dir) => dir,
+        Err(Errno::NOENT) if create => {
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&at.cache)
+                .map_err(|e| format!("the cache folder can't be made ({e})"))?;
+            rustix::fs::open(&at.cache, flags, Mode::empty())
+                .map_err(|e| format!("the cache folder can't be opened ({e})"))?
+        }
+        Err(Errno::NOENT) => return Ok(None),
+        Err(e) => return Err(format!("the cache folder can't be opened ({e})")),
+    };
+    let me = rustix::process::geteuid().as_raw();
+    let mut parent = None;
+    for (i, name) in names.iter().enumerate() {
+        let shown = || {
+            names[..=i]
+                .iter()
+                .map(|n| n.to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/")
+        };
+        let flags = flags | OFlags::NOFOLLOW;
+        let opened = match rustix::fs::openat(&dir, *name, flags, Mode::empty()) {
+            Err(Errno::NOENT) if create => {
+                match rustix::fs::mkdirat(&dir, *name, Mode::RWXU) {
+                    Ok(()) | Err(Errno::EXIST) => {}
+                    Err(e) => return Err(format!("{} can't be made ({e})", shown())),
+                }
+                rustix::fs::openat(&dir, *name, flags, Mode::empty())
+            }
+            opened => opened,
+        };
+        let next = match opened {
+            Ok(next) => next,
+            Err(Errno::NOENT) => return Ok(None),
+            Err(Errno::LOOP | Errno::NOTDIR) => {
+                return Err(format!("{} is a symlink, or not a folder", shown()));
+            }
+            Err(e) => return Err(format!("{} can't be opened ({e})", shown())),
+        };
+        let st = rustix::fs::fstat(&next).map_err(|e| format!("{} ({e})", shown()))?;
+        if st.st_uid != me {
+            return Err(format!("{} isn't yours", shown()));
+        }
+        let mode = st.st_mode & 0o7777;
+        if i + 1 == names.len() && mode & 0o077 != 0 {
+            return Err(format!(
+                "{} is open to others (its mode is {mode:o}; GMNB's is 700)",
+                shown()
+            ));
+        }
+        parent = Some(std::mem::replace(&mut dir, next));
+    }
+    Ok(parent.map(|parent| Opened {
+        parent,
+        name: names[names.len() - 1].to_os_string(),
+        dir,
+    }))
+}
+
+/// GMNB's files in `dir`, each with its name and what it is.
+fn our_files(dir: &OwnedFd) -> Vec<(CString, Ours)> {
+    let Ok(entries) = rustix::fs::Dir::read_from(dir) else {
+        return Vec::new();
+    };
+    entries
+        .map_while(Result::ok)
+        .filter_map(|entry| {
+            let name: &CStr = entry.file_name();
+            ours(name.to_bytes()).map(|kind| (name.to_owned(), kind))
+        })
+        .collect()
+}
+
+/// Keeps `dir` under `cap` with `incoming` bytes more, the file `replacing`
+/// left out (it is being written again): temporary files left by writes
+/// that never finished go, then the files used longest ago until it fits.
+fn make_room(dir: &OwnedFd, replacing: &str, incoming: u64, cap: u64) {
+    let now = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default();
+    let mut kept = Vec::new();
+    for (name, kind) in our_files(dir) {
+        if name.as_bytes() == replacing.as_bytes() {
+            continue;
+        }
+        let Ok(st) = rustix::fs::statat(dir, &name, AtFlags::SYMLINK_NOFOLLOW) else {
+            continue;
+        };
+        let modified = Duration::new(
+            st.st_mtime.max(0) as u64,
+            st.st_mtime_nsec as u32 % 1_000_000_000,
+        );
+        if kind == Ours::Temp && now.saturating_sub(modified) > STALE {
+            let _ = rustix::fs::unlinkat(dir, &name, AtFlags::empty());
+            continue;
+        }
+        kept.push((modified, st.st_size.max(0) as u64, name));
+    }
+    let mut total: u64 = kept.iter().map(|(_, size, _)| size).sum();
+    kept.sort();
+    for (_, size, name) in kept {
+        if total + incoming <= cap {
+            break;
+        }
+        if rustix::fs::unlinkat(dir, &name, AtFlags::empty()).is_ok() {
+            total -= size;
+        }
+    }
+}
+
+/// Removes GMNB's files from `at`'s folder, and the folder if nothing else
+/// is left in it ([`turn_off`]). A folder that doesn't pass the checks is
+/// left as it is.
+fn remove_all(at: &Folder) {
+    let _disk = lock(&DISK);
+    let Ok(Some(opened)) = open(at, false) else {
+        return;
+    };
+    for (name, _) in our_files(&opened.dir) {
+        let _ = rustix::fs::unlinkat(&opened.dir, &name, AtFlags::empty());
+    }
+    let _ = rustix::fs::unlinkat(&opened.parent, &opened.name, AtFlags::REMOVEDIR);
+}
+
+/// What reading a module's file found.
+enum Found {
+    Module(wasmtime::Module),
+    Missing,
+    /// There, and not to be used (and so to be replaced).
+    Bad,
+}
+
+/// The module kept as `name` in `dir`, if it is this module, compiled by
+/// this engine.
+fn read_file(
+    dir: &OwnedFd,
+    name: &str,
+    cap: u64,
+    engine: &wasmtime::Engine,
+    module: &Digest,
+) -> Found {
+    let flags =
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC;
+    let mut file = match rustix::fs::openat(dir, name, flags, Mode::empty()) {
+        Ok(fd) => File::from(fd),
+        Err(Errno::NOENT) => return Found::Missing,
+        Err(_) => return Found::Bad,
+    };
+    let Ok(meta) = file.metadata() else {
+        return Found::Bad;
+    };
+    let me = rustix::process::geteuid().as_raw();
+    if !meta.file_type().is_file()
+        || meta.uid() != me
+        || meta.mode() & 0o077 != 0
+        || meta.len() <= HEADER as u64
+        || meta.len() > cap
+    {
+        return Found::Bad;
+    }
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    let read = (&mut file).take(meta.len() + 1).read_to_end(&mut bytes);
+    if read.is_err() || bytes.len() as u64 != meta.len() {
+        return Found::Bad;
+    }
+    let Some(payload) = payload_of(&bytes, &engine_digest(engine), module) else {
+        return Found::Bad;
+    };
+    // SAFETY: `deserialize` runs the machine code it is given, so it must
+    // be what wasmtime's `serialize` made, unmodified. What makes these
+    // bytes acceptable: they were read from the user's own folder, made
+    // 0700 and opened as checked above (not a symlink, the user's, open to
+    // no one else), from a file of the user's open to no one else. Anyone
+    // who can write there can already run code as the user (in their
+    // shell's startup files, say), so the folder adds no way in. The
+    // header names this module's bytes and this engine, as worked out
+    // here; the checksum is for a file torn by a crash or a full disk, or
+    // rotted on it (not for an attacker, who could write a right one).
+    // wasmtime then checks that it compiled them itself, in this version
+    // and configuration, and refuses them (an `Err`, a miss) otherwise.
+    // They are deserialized from this copy in memory, never mapped from
+    // the file, so what was checked is what runs.
+    match unsafe { wasmtime::Module::deserialize(engine, payload) } {
+        Ok(module) => {
+            // Used now: the last to go when room is made.
+            let _ = file.set_modified(SystemTime::now());
+            Found::Module(module)
+        }
+        Err(_) => Found::Bad,
+    }
+}
+
+/// Writes `head` and `payload` as `name` in `dir`: into a temporary file
+/// of its own, flushed to the disk, then renamed over it. `Err`: why it
+/// couldn't be (the folder can't be written).
+fn put(
+    dir: &OwnedFd,
+    name: &str,
+    module: &Digest,
+    head: &[u8],
+    payload: &[u8],
+) -> Result<(), String> {
+    let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let mut attempts = 0;
+    let (temp, fd) = loop {
+        let temp = format!(
+            ".{}.{}.{}.tmp",
+            hex(module),
+            std::process::id(),
+            TEMP.fetch_add(1, Ordering::Relaxed)
+        );
+        match rustix::fs::openat(dir, &temp, flags, Mode::RUSR | Mode::WUSR) {
+            Ok(fd) => break (temp, fd),
+            Err(Errno::EXIST) if attempts < 16 => attempts += 1,
+            Err(e) => return Err(format!("it can't be written ({e})")),
+        }
+    };
+    let mut file = File::from(fd);
+    let written = file
+        .write_all(head)
+        .and_then(|()| file.write_all(payload))
+        .and_then(|()| file.sync_all());
+    drop(file);
+    let done = written
+        .map_err(|e| e.to_string())
+        .and_then(|()| rustix::fs::renameat(dir, &temp, dir, name).map_err(|e| e.to_string()));
+    if done.is_err() {
+        let _ = rustix::fs::unlinkat(dir, &temp, AtFlags::empty());
+    }
+    done.map_err(|e| format!("it can't be written ({e})"))
+}
+
+// ---- A job's session ---------------------------------------------------------------------
+
+/// The folder as one job uses it: the setting it started with, and the
+/// folder opened (once, the first time it is needed).
+pub(crate) struct Session {
+    at: Arc<Folder>,
+    generation: u64,
+    opened: Option<Opened>,
+    /// Looked for already (and not there, if `opened` is `None`).
+    looked: bool,
+    /// The folder can't be used (noted).
+    unusable: bool,
+    _busy: Busy,
+}
+
+impl Session {
+    /// The folder as the setting is now: `None` when it is off (and then
+    /// nothing of any folder is looked at).
+    pub(crate) fn now() -> Option<Session> {
+        let setting = lock(&SETTING);
+        let at = setting.at.clone()?;
+        Some(Session {
+            at,
+            generation: setting.generation,
+            opened: None,
+            looked: false,
+            unusable: false,
+            _busy: Busy::new(),
+        })
+    }
+
+    /// Whether the setting this job started with still stands (asked
+    /// under [`DISK`]: a removal waits for the file read or written now).
+    fn stands(&self) -> bool {
+        lock(&SETTING).generation == self.generation
+    }
+
+    /// The folder, opened now if it hasn't been (`create`: made if it is
+    /// missing). `None`: it isn't there, or can't be used (noted).
+    fn dir(&mut self, create: bool) -> Option<&OwnedFd> {
+        if self.unusable {
+            return None;
+        }
+        if self.opened.is_none() && (!self.looked || create) {
+            self.looked = true;
+            match open(&self.at, create) {
+                Ok(opened) => self.opened = opened,
+                Err(why) => {
+                    self.unusable = true;
+                    noted(&self.at, &why);
+                }
+            }
+        }
+        self.opened.as_ref().map(|o| &o.dir)
+    }
+
+    /// The module whose bytes' SHA-256 is `module`, if it is kept, as this
+    /// engine compiled it. A bad file is removed (it is written again
+    /// once the module is compiled).
+    pub(crate) fn read(
+        &mut self,
+        engine: &wasmtime::Engine,
+        module: &Digest,
+    ) -> Option<wasmtime::Module> {
+        let _disk = lock(&DISK);
+        if !self.stands() {
+            return None;
+        }
+        let name = file_name(module);
+        let cap = self.at.file_cap();
+        let dir = self.dir(false)?;
+        match read_file(dir, &name, cap, engine, module) {
+            Found::Module(module) => Some(module),
+            Found::Missing => None,
+            Found::Bad => {
+                let _ = rustix::fs::unlinkat(dir, &name, AtFlags::empty());
+                None
+            }
+        }
+    }
+
+    /// Keeps `compiled`, the module whose bytes' SHA-256 is `module`:
+    /// whether it was written.
+    pub(crate) fn write(&mut self, module: &Digest, compiled: &wasmtime::Module) -> bool {
+        let Ok(payload) = compiled.serialize() else {
+            return false;
+        };
+        let size = (HEADER + payload.len()) as u64;
+        if size > self.at.file_cap() {
+            return false;
+        }
+        let head = header(&engine_digest(compiled.engine()), module, &payload);
+        let _disk = lock(&DISK);
+        if !self.stands() {
+            return false;
+        }
+        let name = file_name(module);
+        let (cap, at) = (self.at.cap, self.at.clone());
+        let Some(dir) = self.dir(true) else {
+            return false;
+        };
+        make_room(dir, &name, size, cap);
+        match put(dir, &name, module, &head, &payload) {
+            Ok(()) => true,
+            Err(why) => {
+                noted(&at, &why);
+                false
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_gmnbs_names_are_its_files() {
+        let hex = "0123456789abcdef".repeat(4);
+        assert!(ours(format!("{hex}.cwasm").as_bytes()) == Some(Ours::Kept));
+        assert!(ours(format!(".{hex}.12.0.tmp").as_bytes()) == Some(Ours::Temp));
+        for not in [
+            format!("{}.cwasm", hex.to_uppercase()),
+            format!("{hex}x.cwasm"),
+            format!("{}.cwasm", &hex[1..]),
+            format!("{hex}.cwasm.tmp"),
+            format!(".{hex}.12.tmp"),
+            format!(".{hex}.12.a.tmp"),
+            format!(".{hex}.1.2.3.tmp"),
+            "settings.json".into(),
+            ".".into(),
+            "..".into(),
+        ] {
+            assert!(ours(not.as_bytes()).is_none(), "{not}");
+        }
+    }
+
+    #[test]
+    fn a_header_holds_the_engine_the_module_and_a_checksum() {
+        let (engine, module) = ([1u8; 32], [2u8; 32]);
+        let payload = b"compiled".to_vec();
+        let mut file = header(&engine, &module, &payload).to_vec();
+        file.extend_from_slice(&payload);
+        assert_eq!(payload_of(&file, &engine, &module), Some(&payload[..]));
+        assert_eq!(payload_of(&file, &[3; 32], &module), None, "another engine");
+        assert_eq!(payload_of(&file, &engine, &[3; 32]), None, "another module");
+        assert_eq!(
+            payload_of(&file[..file.len() - 1], &engine, &module),
+            None,
+            "short"
+        );
+        for at in [0, 8, 12, 80, 88, HEADER, file.len() - 1] {
+            let mut bad = file.clone();
+            bad[at] ^= 1;
+            assert_eq!(payload_of(&bad, &engine, &module), None, "byte {at}");
+        }
+        assert_eq!(
+            payload_of(&file[..HEADER], &engine, &module),
+            None,
+            "nothing kept"
+        );
+    }
+}
