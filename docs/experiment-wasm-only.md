@@ -1235,3 +1235,240 @@ set or a timing test. The shared `wincalc-shot` went with the owner's session at
 when identity started at 15:48, still at 17:05) and was started again at 00:32 on 11/18. The identity of 11/17,
 run on a weston of this run's own with copies of the tools that differed only in the socket, is superseded by
 11/18's on `wincalc-shot` and isn't counted above.
+
+## Phase 4.1b: the host's two fixes, the removals, the open cases (11/18)
+
+Branch `phase4-host`, from `phase4` at 31a5ce3.
+
+### The host's two fixes ("Host costs" above)
+
+**Timer** (e127eeb; `module.rs`: `CpuTimer::new`, `CpuTimer::arm`, `on_tick`, new `arm_now`, `arm_for`,
+`hook_returned`, `arm_timer`, `disarm_timer`, `instantiate`'s epoch callback, `call`; `engine.rs`: `Entry`'s
+drop, `Span::same`; `wasm.rs` untouched)
+- The timer's signal is unblocked once a thread, when its timer is made.
+- A hook's first `module:call` arms the timer for what is left of the hook's span. Its later calls only set
+  their epoch deadline. The engine's guarded call disarms the timer when the hook returns: a drop guard on
+  its outermost entry, so panics are covered.
+- A call arms again if the timer may have fired since it was armed, or was armed for another span (a nested
+  entry's, `place`'s calls each under the shared span). "May have fired" is a tick counter the signal
+  handler bumps. A tick from another thread counts too, and costs one syscall more.
+- A hook that calls no module arms nothing and makes no timer: the base look and themes without modules
+  still make none (`module_lazy.rs`).
+- `theme.wasm`'s hooks arm once a call as before (`wasm.rs` unchanged). They skip the unblock now.
+- Stats gain `arms` and `alive` (the modules started and not let go).
+
+**Takes** (aa69c71; `picture.rs`: `take_module`, new `spare`, `keep_spare`, `unmade`, `premultiply_into`)
+- A module's picture keeps the pixels of the last two versions it let go. Once nothing else holds one (no
+  draw, no texture: judged on the bytes' `Arc`), the next take premultiplies into it, not into fresh memory.
+- Two, because in the app the version a take replaces is still shown by the layer's last frame and its
+  texture; the one before it is free by then.
+- A take refused, or of the same bytes, keeps its buffer for the next.
+- The spares sit outside the image total: at most two more of a picture's own size, never shown, gone with
+  the theme. glibc's thresholds are not touched.
+- `modules.rs` pins it by count: held as the app holds frames, the takes reuse from the fourth on (3 fresh,
+  27 reused of 30); dropped at once, from the third; nothing a draw or texture holds is written over.
+
+**Before and after** (final; release; the coordinator's quiet turn, 11/18 03:05:30–03:07:05; load average
+4.35 at the start, still falling from earlier builds, 1.78 at the end; the slice held only `wincalc-shot`,
+4.3 paused; the owner's desktop idle)
+- **How:** a scratch harness (`.scratch/p41b/harness`, copied into the tests only while built) with a probe
+  of each take's wall time and minor faults (`getrusage`), built at 31a5ce3 and at e127eeb, run interleaved,
+  every process fresh.
+  - Takes: Aurora (the built-in module, and the Luau reference with its light module), 60 s of its clock at
+    760×640 and 1600×1000, keys pressed 5–15 s and 30–45 s as M1's trace; three runs a size in each process,
+    three processes; frames held as the app holds them ("app": the layer's last frame and the frame
+    before's pixels), or dropped at once (M1's way).
+  - Calls: a background hook calling a module's empty export 0, 1 and 500 times, 300 hooks each, five
+    runs.
+- **Calls:** a call costs **3.42 µs before, 0.69 µs after** (medians of five; each run 3.41–3.43 and
+  0.69–0.69). A hook's first call still arms and disarms: a hook with one call costs 3.64 → 3.33 µs. The
+  saving is in each further call.
+- **Takes** (16,143 takes each case; "a run's frames 0–9": a fresh theme's first takes, which need memory
+  either way):
+
+| Theme, frames held | Past 0.1 ms from frame 10 on | Faulting takes from frame 10 (faults) | Past 0.1 ms in frames 0–9 |
+|---|---|---|---|
+| Luau reference, app | 68 → **1** | 87 (5,898) → **0** | 51 → 51 |
+| Luau reference, dropped | 118 → **0** | 179 (8,317) → **0** | 33 → 33 |
+| Built-in module, app | 3 → **0** | 15 (317) → **0** | 6 → 6 |
+| Built-in module, dropped | 0 → 1 (2 faults) | 0 → 2 (2) | 3 → 3 |
+
+  - The costly takes left are each fresh theme's first takes of a picture (its first one to three):
+    ~0.19 ms and ~98 faults each, as before.
+  - The built-in module Aurora barely faulted before either: the gain shows on the Luau reference, whose
+    light is taken through `module:call` and `picture:take`.
+  - Mean take: 0.0366–0.0376 → 0.0353–0.0361 ms (Luau); 0.0342–0.0343 either way (module).
+
+### The removals (b0f1411, e0f7b55, de7092e)
+
+- **What a theme is told.** `draw:field`, `gmnb.ramp` and `gmnb.noise` each fail where they are called with
+  `<call>: removed in GMNB 0.4: ...`, naming what to use instead: a WebAssembly module the theme ships
+  (GMNB's `modules/field` and `modules/grain`, and the docs' "Fields through a module" and "Grain through a
+  module"). The words are the same every time (`crate::removed`), so by the usual rules a hook failing each
+  frame is noted once and switched off after three.
+- **0.3's copies.** 0.3's Aurora and 0.3's Swirls both call `gmnb.ramp` at the top of their files, so an
+  edited copy of either doesn't load. Settings says why: "The base look is showing: ... gmnb.ramp: removed in
+  GMNB 0.4, with draw:field: ...". The stderr line is one "Theme “aurora” couldn't be loaded". Nothing
+  crashes, and the copy is left as its user left it.
+  - `install.rs`: phase 4.1a's test of a changed 0.3 copy now expects the removal, for 0.3's Aurora and for
+    0.3's Swirls (`tests/themes/swirls-0.3`: v0.3.0's `theme.luau`, blob 65a8e07d, and its credit, byte for
+    byte). Phase 3's Aurora, which made its light and grain in modules, still loads and draws.
+  - The app's `themes_folder.rs`: both copies, as 0.3 wrote them and then edited, chosen. GMNB_STEPS' `quit`
+    now prints the load error Settings shows (`error: ...`), so the test can read it.
+- **Gone from the app:**
+  - `Op::Field`;
+  - `crates/gmnb-theme/src/field.rs` (the ramps, the fields' allowance and last-picture cache);
+  - the replay arm and texture cache for fields in `apps/gmnb/src/layers/replay.rs`;
+  - the field's entry in `cost.rs`;
+  - `NoiseSpec` and `PictureKind::Noise` in `picture.rs`;
+  - the limits `noise_side`, `noises`, `fields` and `ramps`;
+  - the types `Ramp`, `RampSpec` and `FieldSpec`, and the three calls, in `types/gmnb.d.luau`.
+  - `costprobe.rs` had no field cases: only its picture sources were `gmnb.noise`, now speckles the theme
+    fills (512 a side at most, as the noise's were).
+- **The reference.** `gmnb_media::field` and the noise recipe moved to `crates/gmnb-reference`, a crate only
+  tests build (gmnb-theme's dev-dependency): what `modules/field` and `modules/grain` are held to. gmnb-media's
+  `tests/field.rs` (4) and `field.rs`'s unit tests moved with the pass.
+- **Not in the binary.** The release binary is stripped (`strip = true`), so the check was made on unstripped
+  builds (`--config profile.release.strip=false`, a target directory of their own):
+  - at 31a5ce3: `gmnb_media::field::render`, `::values`, `::output_size`, `Ramp::new`, `NoiseSpec::pixels`,
+    `Pictures::noise` and `gmnb_theme::field::*` present;
+  - at 7c23c72 (this branch's code): none of them (`gmnb_media::field` 8 symbols → 0, `gmnb_theme::field`
+    51 → 0, `NoiseSpec` 1 → 0, `Pictures::noise` 1 → 0, nothing of `gmnb_reference`), while
+    `gmnb_theme::removed`'s and `Pictures::keep_spare` are there: the names survive where code is linked.
+  - In the stripped release binaries, the panic locations `gmnb-media/src/field.rs` and
+    `gmnb-theme/src/field.rs`, and the strings ``draw:field: ` `` and `gmnb.noise: a noise picture`, are each in
+    31a5ce3's once and in this branch's not at all; `removed in GMNB 0.4` is in this branch's.
+  - The stripped binary: 28,812,240 bytes at 31a5ce3, 28,754,896 here (−57,344).
+- **Tests retargeted or retired** (each in b0f1411's message; none dropped silently):
+
+  | Test | Now |
+  |---|---|
+  | `swirls_paint.rs`, `aurora_modules.rs`, `css.rs`, `swirls.rs`, `common::swirls_ramp` | Unchanged but for the import: the reference crate's pass and recipe |
+  | gmnb-media `tests/field.rs` (4), `field.rs`'s unit tests | Moved to gmnb-reference with the pass |
+  | `draw.rs`: `noise_is_the_recipe_the_contract_gives` | gmnb-reference's `noise_is_the_recipe_the_contract_gave`: the recipe written out again and the two pinned hashes |
+  | `draw.rs`: `noise_is_capped_in_size_and_number` | Retired: the call and its caps are gone; the removal is `media.rs`'s test |
+  | `draw.rs`: `a_tile_takes_its_filter_and_nothing_else`, `every_call_records_its_operation`, `a_picture_is_sampled_as_its_options_say`, `what_a_frame_costs_to_draw_is_capped`, `what_a_call_costs_is_more_than_what_it_covers` | A still of the same size (a PNG header: only a header is read) where a noise picture was drawn: the same ops, filters and costs |
+  | `draw.rs`: `wrong_arguments_are_errors_with_the_call_named` | Its two noise rows are the removed noise and field |
+  | `media.rs`: `a_ramp_is_declared_once_and_read_back`, `a_field_from_a_buffer_is_coloured_as_the_pass_colours_it`, `a_field_of_the_wrong_shape_draws_nothing_or_fails_as_the_contract_says`, `a_layers_fields_are_coloured_thirty_times_a_second_at_most`, `a_previews_fields_are_always_coloured`, `a_forged_ramp_table_with_a_huge_colour_list_is_refused_cheaply` | Retired with the calls. The pass's bytes are held through the modules (`swirls_paint.rs`, `aurora_modules.rs`); a module picture's allowance, owed frame, unchanged bytes and tiles by `modules.rs` |
+  | `media.rs`: the swirl demonstration (`tests/themes/swirls`) and its tests (`the_swirl_demonstration_draws_the_pages_picture_from_a_coarse_field`, `the_swirl_computes_its_field_ten_times_a_second_and_glides_between`, the ignored `what_the_swirl_costs`) | Retired: the built-in Swirls is the same swirl through `modules/field`, held by `swirls.rs` and `swirls_paint.rs` |
+  | `media.rs` (new) | `the_calls_removed_in_0_4_say_so_and_what_to_use_instead` |
+  | `hostile_surface.rs`: `ramps_made_by_the_thousand_and_drawn_again_are_bounded` | `removed_calls_made_by_the_thousand_are_bounded` |
+  | `hostile_tables.rs`: `a_forged_ramp_table_is_not_read_to_the_end` | `a_removed_call_given_a_huge_table_reads_none_of_it` |
+  | `install.rs`: `a_changed_copy_of_an_older_aurora_is_never_written_over` | `a_changed_copy_of_an_older_built_in_is_never_written_over_and_says_why_it_broke` (0.3's Swirls too) |
+  | The app: `layers::tests::layers_render_as_expected` (and the degenerate theme) | The grain is `gmnb.noise`'s very picture, filled by the theme; `expected.png` holds |
+  | The app: `layers::tests::a_themes_pictures_render` | A module's picture where the field was |
+  | The app: `themes_folder.rs` (new) | `an_edited_copy_of_0_3s_aurora_or_swirls_says_why_it_broke` |
+
+- **luau-lsp** flags 0.3's two copies, and only for what was removed: Aurora's two `gmnb.noise`, one
+  `gmnb.ramp` and two `draw:field`; Swirls' two `gmnb.ramp`, four `draw:field` and five uses of the `Ramp`
+  type. Every other `.luau` theme in the tree has no findings.
+
+### Memory across reloads (95cf660)
+
+- **In a test** (`reload_memory.rs`, a process of its own): each built-in loaded 100 times as the app's
+  Reload loads it. The new one is compiled from the session's cache, started, styled and drawn before the old
+  one is let go.
+  - Compiled once each. Never more than two instances alive (`alive`), one once the old is gone, none once
+    both are.
+  - VmSize, VmData and VmRSS at the 100th reload against the 10th:
+    - Aurora: 4,433,476 KiB, 47,320, 29,880 → 4,433,476, 47,320, 29,884;
+    - Swirls: 4,433,548, 44,380, 32,020 → the same.
+  - One live module holds wasmtime's 4 GiB reservation for its memory, so one that leaked would show in
+    VmSize: the test fails past 1 GiB more, or 16 MiB more data or resident.
+- **In the app** (`.scratch/p41b/reload/app.sh`): the release build on `wincalc-shot`, cairo, isolated, Aurora
+  or Swirls saved. Settings opened, its *Reload theme* button pressed 100 times by `GMNB_STEPS` (the button
+  now has a class, `wc-reload-theme`), 300 ms apart (a button takes no second activation within 250 ms: at
+  150 ms half the presses were lost). `/proc/<pid>/status` was sampled every 0.25 s.
+
+  | | Reloads applied (`style_calls`) | Module stats after | VmData at reload 10 → 100 (MiB) | VmRSS at reload 10 → 100 (MiB) | VmRSS, reloads 10–100 |
+  |---|---|---|---|---|---|
+  | Aurora | 101 | compiles 1, instances 101, alive 1, engines 1, threads 1, timeouts 0 | 242.6 → 240.5 | 94.6 → 92.7 | 91.4–94.7 |
+  | Swirls | 101 | compiles 1, instances 101, alive 1, engines 1, threads 1, timeouts 0 | 233.6 → 233.9 | 91.4 → 91.7 | 91.1–91.7 |
+
+  - VmSize stays at 5.45 GiB (Aurora) and 5.46 GiB (Swirls). Aurora's peaks at 9.4 GiB for a moment, the
+    old and the new module both alive, and comes back.
+- **So:** bounded. The compiled-module cache serves every reload, every instance is let go, and the one
+  engine is the process's.
+
+### The open cases ("Not tested" above; 296f8d3)
+
+- **The time is the tests', not the machine's.** A doc-hidden hook, `gmnb_theme::skew_spans`, moves this
+  thread's spans on, on both clocks; a span keeps the skew it was made at and adds the difference to what it
+  reads. Outside a test the skew is zero.
+  - Within a call, the test moves it through the module's own clock: the test module's `draw_overlay` now
+    reads `clock`.
+  - A second hook (`skew_spans_when_a_value_is_read`) moves it as the next value is read
+    (`encoded::read`).
+  - No sleep, nothing that races: each test runs in milliseconds.
+- **Off after one call past four times its limit** (`theme_wasm_hooks.rs`): a call that runs past twice the
+  frame's limit is a timeout and one strike. Past five times, a timeout, and the hook is off at once, on its
+  second strike.
+- **A value's reading past the deadline** (the same): the module's call in time, the reading past the
+  style's limit, is the call's timeout, one strike, and the value is not taken. The next reading in time is
+  taken; past four times the limit, the hook is off at once. A draw hook hands back no value: nothing is read.
+- **A tile of a choice not among the table's (-1)** (`aurora_wasm_tiles.rs`): drawn as Aurora's palette, op
+  for op Luau Aurora's tile of an id it doesn't know, and the same as the `aurora` choice's tile; light and
+  dark, three times over. No strike, no crash.
+
+### Restart, and the error's change
+
+- **Restart semantics** (documented in `docs/theming.md`, Modules, rule 5; nothing changed). A module a
+  Luau theme calls starts afresh after a timeout and keeps its memory after a trap. A theme that is its module
+  alone (`theme.wasm`) starts the whole module afresh after a trap or a timeout in any of its hooks, at its
+  next call.
+  - **What starts afresh:** its memory, as on load, and everything it held: tables, a palette, a random
+    state, what the theme wrote.
+  - **What is kept:** for a Luau theme, its Luau and the module's pictures as the layers last took them. For
+    `theme.wasm`, its pictures, handed back in the order it asks for them (`picture_new`), so a restart costs
+    none of its four, and their versions stand until it takes them again. The hooks' strikes are kept too.
+    A value it can't hand over is a strike but no restart.
+  - **What a theme should expect:** to be told nothing. A flag in its memory is 0 again; initialise lazily,
+    as Aurora's module does its palette, noise and stars. A Luau theme writes again what the module needs
+    (Swirls' `forget`; `modules/field`'s `made` and `render` answering 0 say so).
+- **The error's change** ("Not pinned: moving states", M2's note), cb2ab1f.
+  - **Found:** `Layers::emit` dated each event with `now()`. The theme's `sound` hook runs synchronously in the
+    same `emit`, after the layers are told and before the next event of the same handler is handled. So a
+    script typed at once (`GMNB_KEYS`, `GMNB_STEPS`' `keys:`) dated each key, and the result or error a key
+    brings, after the `sound` hooks of the ones before it. Luau's hook is slower, so its error was younger
+    when shot. The note's cause, confirmed in the code.
+  - **The fix:** `emit` dates events by the time the main loop cached as its iteration began (`g_source_get_time`
+    of the source being dispatched; `now()` outside a dispatch). Every event of one input carries one date,
+    whatever ran while it was handled; keys typed apart are dated apart as before. `last_press` keeps its own
+    `now()`.
+  - **The test** (`apps/gmnb/tests/sound.rs`): a theme whose `sound` hook takes 1.5 ms of its 2 for each
+    event, and whose background prints its last two presses' ages.
+    - Four keys in one script: the ages are equal. On the old code they were 5.92 and 4.32 ms, the hook's time
+      apart; the test failed there first.
+    - Two keys a step apart: 0.2–0.5 s apart.
+  - **Pinned pictures can't move:** the goldens and stills are shot with `GMNB_STILL`, and `emit` tells layers
+    nothing without motion. The goldens below hold. The halfway shots of an error's change, Luau against the
+    module, were not shot again.
+
+### Gates
+- gmnb-theme at e127eeb (the host fixes alone): 397 passed, 0 failed, 14 ignored.
+- `cargo fmt --all --check`: clean. Workspace clippy `-D warnings`: clean.
+- `modules/build.sh --check`: the four modules the same bytes (no module source changed).
+- `sound_check.py`: Aurora, Sprinkles and Swirls rendered as CI renders them: 0 failures, 0 flags each.
+- luau-lsp: as above.
+- `goldens.sh … base` (the coordinator's quiet turn, 11/18 04:41:29–04:42:55, load 1.96 → 1.11, 4.3 paused,
+  no build running): 30 pairs, 0 failing. least.map's 4 DGMNB failures are the known ones.
+- The app's tests on `wincalc-shot` (before the workspace run): 61 + 1 ignored, and 52 in `tests/` (two new),
+  0 failing.
+- Test counts from a fresh `cargo test -p <crate> -- --list` (ignored apart):
+  - gmnb-theme 392 + 13 ignored (from 393 + 14);
+  - gmnb-media 53 (from 63 + 1: the pass's 10 tests and 1 ignored moved);
+  - gmnb-reference (new) 11 + 1 ignored;
+  - gmnb 61 + 1 ignored, and 52 on the test display (from 50).
+  - The workspace's total: 1,779 tests and 22 ignored (from 1,777 and 23), if the untouched crates are as
+    they were.
+- The workspace's tests, isolated, the app's display tests on `wincalc-shot` (none skipped), one run with the
+  coordinator's build token (11/18 04:43–04:57, `LIM_JOBS=6`, nothing else building): 1,780 passed, 1 failed,
+  22 ignored. No deadline test tripped. The failure was contract.rs's
+  `the_gmnb_library_is_what_the_declarations_say`: the types no longer declare `gmnb.ramp` and `gmnb.noise`,
+  which the library keeps only to say they were removed. The test now leaves those two out, after checking
+  they are there (3883ac8), and passes; the crate's other tests ran in that run on the same code.
+  - An earlier workspace run, at the same time as 4.3's, thrashed the slice's 8 GB (memory pressure "full"
+    30%) and was stopped; the coordinator's build token came of it.
+- `phase4` is still 31a5ce3 and `main` is in it: nothing to merge.
+- `target/`: 49 GB after the workspace run (its own build of every crate's tests, beside the single-crate
+  ones); `cargo clean --profile dev` brought it to 2.3 GB (the release build).
