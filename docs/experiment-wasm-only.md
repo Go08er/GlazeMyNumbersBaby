@@ -1706,3 +1706,168 @@ failure, strikes and the restart (linking `theming.md`'s Modules), and other lan
   `fec02ffc…`, template `fd3635b7…`, tour `6d0c1b08…`).
 - Workspace clippy `-D warnings`: one lint in `tests/template.rs` (a struct pattern on a unit variant), fixed in
   a1b1b8b; rerun below. The SDK, the template and the tour: clippy for wasm32 clean.
+
+## Phase 4.2: compiled modules kept on disk (11/18)
+
+The owner's decision (11/17): "Have a caching setting behind a toggle. On by default." M2 measured
+what it would save: Aurora's module compiles in ~93 ms and deserializes in 0.23 ms.
+
+**What was built** (`crates/gmnb-theme/src/module/kept.rs`; docs/theming.md, "Compiled modules on disk")
+- **The setting:** Settings → Window → *Keep compiled themes on disk*, on by default, saved as
+  `module_cache` in `settings.json`. The library's own default is off: a tool or test that doesn't
+  say where keeps nothing.
+- **Where:** `glib::user_cache_dir()/gmnb/modules` (`~/.cache/gmnb/modules`; in the Flatpak, the
+  sandbox's own cache folder).
+  - `$XDG_CACHE_HOME` is followed: where it is, is the user's choice.
+  - `gmnb` and `modules` are made 0700 if missing and opened `O_NOFOLLOW`. Each must be the user's,
+    and `modules` open to no one else.
+  - Every file after that is opened relative to the folder's descriptor (rustix `openat`).
+- **The key:** SHA-256 (ring) of the module's bytes, and SHA-256 over wasmtime's
+  `precompile_compatibility_hash`, GMNB's version and the format.
+  - The file is named by the first (`<hex>.cwasm`), so an old GMNB's or another engine's file at
+    that name is replaced in place.
+  - Both hashes are in its 120-byte header, compared with GMNB's own, never taken from the file.
+- **A file is used only if** it is regular, the user's, open to no one else, at most 4 MiB, and its
+  header and the SHA-256 of its payload are right.
+  - It is opened `O_NOFOLLOW | O_NONBLOCK`: a FIFO planted there can't hang the compile.
+  - `Module::deserialize` then runs on that copy in memory, never mapped from the file.
+  - Anything else is a miss: the module is compiled, and the bad file is unlinked and written again.
+  - `precheck` runs first, kept or not: what may be a module is this GMNB's to say.
+- **Writes:** a temporary file in the folder (`O_EXCL`, 0600), `fsync`, `renameat`.
+  - They happen after the job has handed its modules over: the theme switches in without waiting.
+  - GMNB's exit waits for one under way (2 s at most).
+- **Bounded:**
+  - The cap: 16 MiB for the folder, and 4 MiB a file: GMNB's own (Aurora 522 KB, Swirls' paint
+    73 KB) and a dozen or more themes at the 256 KiB module cap (about 1 MiB compiled each).
+  - What goes: the files used longest ago first, by mtime (a hit touches its file). A temporary
+    file over a minute old is a write that never finished, and goes too.
+  - Nothing that isn't GMNB's is counted or removed.
+- **Threads:**
+  - Reads and writes happen only on the compile thread. A process-wide lock serializes this
+    process's disk work.
+  - The setting has a generation, checked under that lock: a job never reads or writes after the
+    setting it started with has changed.
+  - The main thread takes only the setting's brief lock, never the disk's.
+- **Off:** no call that names a file. Turning it off removes GMNB's files (and the folder, if nothing
+  else is in it) on a thread started for it; on again, it starts empty.
+- **DGMNB:** no toggle. It doesn't depend on gmnb-theme and has no modules.
+- **Counters:** `module::stats()` gains `from_disk` and `to_disk`, so the `GMNB_THEME_STATS` line
+  gains them too.
+- **Crates:** ring (`default-features = false`) and rustix (`fs`, `process`, `std`) become
+  gmnb-theme's own. Both were already in GMNB (ring through unitconv → ureq → rustls; rustix 1.1.6
+  through wasmtime), and `Cargo.lock` gains no package.
+
+**Differences from the brief**
+- **Writes after the hand-over:** `Job::spawn` calls `done` before writing. `Job::run` (tests,
+  tools) still writes before it returns.
+- **`compile::now` no longer joins the compile thread,** which would wait for the write.
+- **The library defaults to off;** the app turns it on from Settings.
+- **A per-file cap of 4 MiB,** besides the folder's 16 MiB.
+- **The row is in the Window group,** beside Vulkan acceleration. A row added to the Theme group
+  lands in its list box, above the list and buttons.
+- **The folder checks:** `gmnb` may be 0755 (the fonts cache makes it so, or 0775 under umask 002).
+  Only `modules` must be open to no one else. `gmnb` must still not be a symlink and must be the
+  user's.
+- **The note goes to stderr** (`eprintln!`, once a session; `kept::note()` reads it back): the
+  library had no log.
+- **LRU is by mtime,** touched on a hit (atime is unreliable under `relatime`/`noatime`).
+- **Where the main thread waits on the disk:**
+  - **At start,** with a theme with modules: `compile::now` already waited for the compile
+    thread (the window isn't shown before the theme is ready), and that thread now reads the
+    folder first. It waits for a read instead of a compile, but not for the write.
+  - **At exit,** and at `GMNB_LAUNCH_TIMING`'s exit after its mark: `kept::settle` waits up to 2 s
+    for a write handed over late, or a removal, to end. Otherwise the main thread never touches the
+    folder.
+- **"Two processes (or threads)":** both are tested. In one process, the disk lock serializes the
+  threads' writes; across processes, the rename is what keeps the file whole.
+- **"Isn't the user's"** (a folder or a file) can't be made without root, so it isn't tested. It
+  goes through the same owner check as "open to others", which is.
+- **The oracles with the cache on:** not run as such (`load_ready` in the library keeps nothing
+  unless told where). Instead, the test above holds Aurora and Swirls read from the disk op for op
+  to the compiled ones, which the oracles hold to their references.
+- **The goldens** are the base look, which never makes an engine: they hold with the cache on (the
+  default) by construction, and were run so: 30 pairs, 0 failing.
+
+**Tests** (15 new: gmnb-theme 425 + 13, gmnb 62 + 1 and 56 on the test display; the workspace's
+1,817 passed, 22 ignored, on the tree merged with phase4 at 20287fc)
+- `crates/gmnb-theme/tests/module_cache.rs` (10). Every test keeps its modules in a folder of its
+  own; the library's default is off.
+  - **A module kept** is read back in the next session (`forget_compiled` stands in for a new
+    process) as the module it was: not compiled, not written again, its file 0600 in a folder made
+    0700, with the header.
+  - **Each bad file is a miss and is replaced,** 18 cases, each followed by a hit on what replaced
+    it. Nothing is noted for any of them.
+    - Missing, empty, only the header, cut short, a byte too long.
+    - A byte of the module wrong; the checksum, the engine, the module, the format, the magic or the
+      length wrong.
+    - wasmtime's ELF mangled under a checksum that fits it, so that `deserialize` refuses it.
+    - All zeros, open to others, unreadable (0000), a symlink to a good copy, a FIFO.
+  - **A folder not to use:** `modules` a symlink, `gmnb` a symlink, `modules` 0755, `modules` 0750,
+    `modules` a file. A good file in such a folder is not read (its mtime unchanged), nothing is
+    written there, and the folder is noted.
+  - **A read-only folder (0500):** a module kept there is read, and one that isn't is compiled and
+    not written.
+  - **Eviction:** under a cap of room for two, four modules leave the last two. Of two left
+    unused for two hours and for one, the older is read: the next write removes the other (a read
+    that didn't touch its file would fail it). A temporary file two minutes old goes, and a module
+    larger than the cap isn't kept. The user's own file there (as large as three modules) is neither counted nor
+    removed.
+  - **Six threads** compile and write the same module at once: one file, no temporary one, read
+    back.
+  - **Six processes** (the test binary, re-run) compile and write the same module at once, released
+    together: one whole file, no temporary one, read back by the parent.
+  - **Off, no call that names a file:**
+    - The test binary is re-run as a child. It loads a theme with the cache off, then puts a
+      seccomp filter on its own thread that traps the first of 40 calls naming a path (`openat`,
+      `newfstatat`, `statx`, `mkdirat`, `unlinkat`, `renameat2`, …, and x86_64's `open`, `stat`
+      and the rest).
+    - The trap writes the call's number and ends the process (97). The child then runs the job:
+      off, it compiles and lives.
+    - The same child with the cache on is ended by the filter at its first look at the folder
+      (call 2, rustix's `open` of the cache folder): the filter would catch one.
+    - Where no filter can be put in place, the test says it skipped.
+  - **Turned off:** GMNB's files (a temporary one too) go with the folder, on a thread of their own.
+    Off, nothing is kept or made, and turning it off again removes nothing. On again, nothing is
+    kept until a module is compiled. The user's own file in the folder stays, and the folder with it.
+  - **Op for op:** the built-in Aurora (its module alone) and Swirls (its paint, its `os.clock`
+    shimmed), compiled and then read from the disk, draw the same.
+    - Covered: every op, `again`, `retry`, placing, and module pictures pixel for pixel. Aurora
+      in 5 palettes light and dark (style, background at 760×640 and 360×600, the keypad
+      hovered, pressed and checked); Swirls in 3 sets of colours.
+    - 1,080 frames and 40,730 ops the same.
+    - The oracles hold the compiled modules to Luau Aurora and to the pass Swirls' paint replaced.
+- `module::kept`'s own tests (2): only GMNB's names are its files; a header and its fields.
+- `apps/gmnb/src/settings.rs` (1): `module_cache` is on in a new profile and in an older file,
+  saved and loaded, and a mistyped value takes its default.
+- `apps/gmnb/tests/modules.rs` (2, on the test display):
+  - A module compiled by one GMNB is read by the next (`compiles: 0, from_disk: 1`).
+  - Settings' switch turned off (`GMNB_STEPS` `switch:wc-module-cache:off`) removes the kept
+    module and its folder, and saves `false`. Started off, GMNB compiles and makes nothing there.
+    Turned on again it writes nothing until it compiles; the next start compiles and keeps.
+
+**Numbers**
+- **Aurora's cold first frame,** in the app, as M2 measured it. `GMNB_LAUNCH_TIMING=1`, `main` to
+  the first painted frame, cairo, 760×640, release a194b7c (phase4 at 20287fc merged).
+  - Each run is a fresh profile primed by one launch with Aurora: the built-in themes installed,
+    Aurora compiled and kept. Then: for **empty** the kept file is removed; for **off**
+    `module_cache: false` is written into settings.json, and the file is left there.
+  - 7 runs each, interleaved; ms. On wincalc-shot, under lim (nice 15) and `unshare -rn`. Nothing
+    else ran in the slice (the coordinator's quiet turn); the load was 1.30 before and 1.38 after.
+
+| | `main` → first frame | of it, the theme (load, compile or read, style) |
+|---|---|---|
+| empty | 208.1–212.6 (median 209.0) | 117.9–119.1 (118.4) |
+| off | 207.5–212.9 (209.7) | 116.8–119.0 (117.6) |
+| warm | 111.7–116.4 (113.5) | 21.6–22.8 (22.2) |
+
+  - **The proof of each arm,** from the kept file's inode and mtime before and after the timed
+    launch, 7 of 7 rounds each: empty wrote a new file (a new inode); warm read it (the same inode,
+    its mtime touched); off left it as it was.
+  - **So:** keeping the module takes ~96 ms off Aurora's start: 113.5 ms to the first frame. M2
+    measured Luau Aurora at 132.8 ms, on another day, with M2's copy of this harness. That copy
+    ran outside lim, and since then 4.3 has changed Aurora's module (16d598be…), so the two are
+    not strictly comparable.
+  - **With nothing kept** the first frame is no later than with the cache off: the write
+    (serialize, `fsync`, rename) comes after the theme is handed over.
+- **On disk:** Aurora's module is kept in 521,824 bytes (wasmtime's 521,704 and the header), and
+  Swirls' paint in 73,256: GMNB's own take 595 KB of the 16 MiB.
