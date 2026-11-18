@@ -51,7 +51,9 @@ fn fields_of(d: &str, name: &str) -> Vec<String> {
 }
 
 /// Every name `gmnb` has at run time is declared, and every declared name
-/// is there.
+/// is there; but for what 0.4 removed (`gmnb.ramp`, `gmnb.noise`), which is
+/// there only to say so when called (media.rs) and is left out of the
+/// declarations, so that luau-lsp flags a theme that still calls it.
 #[test]
 fn the_gmnb_library_is_what_the_declarations_say() {
     let (t, _d) = load(
@@ -67,6 +69,9 @@ return { api = 1, name = "T" }
     let log = t.take_log();
     let mut running: Vec<&str> = log[0].split(' ').collect();
     running.sort_unstable();
+    let removed = ["noise", "ramp"];
+    assert!(removed.iter().all(|r| running.contains(r)), "{running:?}");
+    running.retain(|n| !removed.contains(n));
     let d = declarations();
     let mut declared: Vec<String> = fields_of(&d, "Gmnb");
     declared.sort();
