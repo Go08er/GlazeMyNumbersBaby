@@ -2,14 +2,15 @@
 //! until 0.4, the reference now; the built-in compiles the same source into
 //! its theme.wasm) against what they replace, run under wasmtime as the
 //! app sets it up (relaxed SIMD off, NaNs canonical): its grain
-//! (`grain.wasm`, built from `modules/grain`)
-//! against `gmnb.noise`'s recipe, and its light (`light.wasm`, built from
-//! `modules/field`) against the field pass for the ramp and the sizes
+//! (`grain.wasm`, built from `modules/grain`) against `gmnb.noise`'s
+//! recipe, and its light (`light.wasm`, built from `modules/field`) against
+//! the field pass (both removed in 0.4, and kept for these tests in
+//! `gmnb_reference`), for the ramp and the sizes
 //! Aurora draws, byte for byte after what `picture:take` does to a
 //! picture (each colour clamped to its opacity).
 
-use gmnb_media::field::{self, Field, MAX_PIXELS, Ramp};
-use gmnb_theme::picture::NoiseSpec;
+use gmnb_reference::NoiseSpec;
+use gmnb_reference::field::{self, Field, MAX_PIXELS, Ramp};
 
 const GRAIN: &[u8] = include_bytes!("themes/aurora-luau/grain.wasm");
 const LIGHT: &[u8] = include_bytes!("themes/aurora-luau/light.wasm");

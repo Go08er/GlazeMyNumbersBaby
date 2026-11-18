@@ -143,6 +143,8 @@ fn nothing_is_made_until_a_theme_with_modules_is_applied() {
             timeouts: 0,
             timers: 1,
             threads: 1,
+            arms: 1,
+            alive: 1,
         }
     );
     assert_ne!(handler(libc::SIGRTMIN() + 3), libc::SIG_DFL, "the timer's");

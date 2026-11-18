@@ -26,7 +26,6 @@ use mlua::{Function, Lua, LuaString, Table, Value};
 
 use crate::ThemeValue;
 use crate::check::{self, Notes, parse_hex};
-use crate::field::{FieldPicture, Fields};
 use crate::path::{self, Path};
 use crate::picture::{Canvas, ImageId, PictureKind, Pictures, Taker};
 use crate::types::*;
@@ -57,10 +56,6 @@ pub struct DrawLimits {
     pub images: usize,
     /// All of a theme's images decoded (four bytes a pixel), in bytes.
     pub image_bytes: u64,
-    /// A noise picture's side.
-    pub noise_side: u32,
-    /// Noise pictures a theme may make.
-    pub noises: usize,
     /// An animation file, in bytes.
     pub animation_file: u64,
     /// An animation's canvas: its width and height.
@@ -75,17 +70,12 @@ pub struct DrawLimits {
     pub canvases: usize,
     /// Pictures a theme's modules may fill (`module:picture`).
     pub module_pictures: usize,
-    /// A module's picture, in pixels: any shape, as many as a field's
-    /// (`draw:field`'s), so that a wide window's field fits (Swirls' at
+    /// A module's picture, in pixels: any shape, as many as `draw:field`
+    /// coloured until 0.4, so that a wide window's field fits (Swirls' at
     /// 1920×1080 is 533×300; Aurora's light is as wide as the window).
     pub module_picture_pixels: u32,
     /// A module's picture: its width and height.
     pub module_picture_side: u32,
-    /// Fields per `draw`.
-    pub fields: usize,
-    /// Ramps whose colours are held at once (a theme may make any number:
-    /// one let go is made again when it is drawn again).
-    pub ramps: usize,
 }
 
 impl Default for DrawLimits {
@@ -102,8 +92,6 @@ impl Default for DrawLimits {
             image_side: 2048,
             images: 16,
             image_bytes: 32 << 20,
-            noise_side: 512,
-            noises: 8,
             animation_file: 8 << 20,
             animation_side: 1024,
             animation_frames: 2048,
@@ -113,8 +101,6 @@ impl Default for DrawLimits {
             module_pictures: 4,
             module_picture_pixels: 262_144,
             module_picture_side: 16_384,
-            fields: 2,
-            ramps: 8,
         }
     }
 }
@@ -315,11 +301,6 @@ pub enum Op {
         rect: Rect,
         filter: Filter,
     },
-    /// A field's picture scaled smoothly over `rect`.
-    Field {
-        picture: Rc<FieldPicture>,
-        rect: Rect,
-    },
     PushClip {
         rect: Rect,
         radius: Option<Radius>,
@@ -409,8 +390,6 @@ pub struct Recorder {
     still: bool,
     /// Which layer, in which place, is drawing.
     pub(crate) layer: u64,
-    /// Fields drawn so far this frame.
-    pub(crate) fields: usize,
     /// Seconds until an animation drawn this frame shows its next frame.
     due: Option<f64>,
     /// Seconds until a picture this frame was refused (a field coloured,
@@ -447,7 +426,6 @@ impl Recorder {
             motion: true,
             still: false,
             layer: 0,
-            fields: 0,
             due: None,
             retry: None,
             meter: crate::cost::Meter::default(),
@@ -455,11 +433,6 @@ impl Recorder {
             busiest: 0.0,
             offscreen: 0.0,
         }
-    }
-
-    /// A hook is drawing a still picture (a preview's tile).
-    pub(crate) fn still(&self) -> bool {
-        self.still
     }
 
     /// Who a module's picture is taken or drawn by now: the layer drawing
@@ -714,7 +687,6 @@ fn local_reach(op: &Op) -> f32 {
         | Op::Image { rect: r, .. }
         | Op::Tile { rect: r, .. }
         | Op::Animation { rect: r, .. }
-        | Op::Field { rect: r, .. }
         | Op::PushClip { rect: r, .. } => rect(r),
         Op::Border { rect: r, width, .. } => rect(r) + width,
         Op::Shadow {
@@ -1316,7 +1288,6 @@ fn stroke(what: &str, v: &Value) -> mlua::Result<Stroke> {
 pub(crate) struct Shared {
     pub(crate) recorder: RefCell<Recorder>,
     pub(crate) pictures: RefCell<Pictures>,
-    pub(crate) fields: RefCell<Fields>,
     /// Seconds on a clock that only goes forward: what the allowances of
     /// pictures that change and of fields are counted by.
     clock: RefCell<Rc<dyn Fn() -> f64>>,
@@ -1426,7 +1397,6 @@ impl Api {
         let shared = Rc::new(Shared {
             recorder: RefCell::new(Recorder::new(limits)),
             pictures: RefCell::new(pictures),
-            fields: RefCell::default(),
             clock: RefCell::new(Rc::new(monotonic)),
             slow: Cell::new(1.0),
             measure: RefCell::new(None),
@@ -1435,7 +1405,7 @@ impl Api {
         });
         path::register(lua, gmnb)?;
         crate::picture::register(lua, gmnb, &shared)?;
-        crate::field::register(lua, gmnb, &shared)?;
+        crate::removed::register(lua, gmnb)?;
         crate::module::register(lua, gmnb, &shared, modules)?;
         let table = draw_table(lua, &shared)?;
         Ok(Api { shared, table })
@@ -1505,7 +1475,6 @@ impl Api {
         rec.motion = motion;
         rec.still = still;
         rec.layer = layer;
-        rec.fields = 0;
         rec.due = None;
         rec.retry = None;
         rec.active = true;
@@ -1972,7 +1941,7 @@ fn draw_table(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<Table> {
                     let Value::Table(image) = image else {
                         return Err(bad(
                             name,
-                            "expected a picture (gmnb.image, gmnb.noise, gmnb.animation, gmnb.pixels, module:picture)",
+                            "expected a picture (gmnb.image, gmnb.animation, gmnb.pixels, module:picture)",
                         ));
                     };
                     let rect = rect(name, x, y, w, h)?;
@@ -2034,15 +2003,8 @@ fn draw_table(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<Table> {
             )?,
         )?;
     }
-    let s = shared.clone();
-    set(
-        "field",
-        lua.create_function(
-            move |_, (_, x, y, w, h, spec): (Value, f64, f64, f64, f64, Value)| {
-                crate::field::draw_field(&s, (x, y, w, h), spec)
-            },
-        )?,
-    )?;
+    // Removed in 0.4: it says so.
+    set("field", crate::removed::field(lua)?)?;
 
     // ---- Groups ----------------------------------------------------------------
     let s = shared.clone();

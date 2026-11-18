@@ -80,7 +80,6 @@ pub mod encoded;
 mod engine;
 mod error;
 pub mod events;
-pub mod field;
 pub mod focus;
 pub mod fontname;
 pub mod install;
@@ -89,6 +88,7 @@ pub mod library;
 pub mod module;
 pub mod path;
 pub mod picture;
+pub mod removed;
 pub mod sched;
 pub mod schema;
 pub mod sound;
@@ -106,14 +106,16 @@ use std::time::Duration;
 pub use check::{Note, Notes};
 pub use draw::{DisplayList, DrawLimits, Op, TextMeasure};
 pub use engine::{Engine, HostTable, Log, Span};
+#[doc(hidden)]
+pub use engine::{skew_spans, skew_spans_when_a_value_is_read};
 pub use error::ThemeError;
 pub use style::{Resolved, Style, resolve};
 pub use tokens::{Ctx, OptionValue, Tokens};
 pub use value::{FunctionHandle, ThemeValue};
 pub use writer::{Update, Writer};
 
-/// The pictures' own crate: decoders, the animation player, the field
-/// pass. The app turns what it gives into textures.
+/// The pictures' own crate: decoders and the animation player. The app
+/// turns what it gives into textures.
 pub use gmnb_media as media;
 /// The Luau binding, for the API layer's globals and argument tables.
 pub use mlua;

@@ -353,9 +353,10 @@ once it is rendered, as in Luau.
   `theme.wasm`; its memory is its own.
 - Luau's standard library (`string`, `table`, `buffer`, `math.floor`,
   `random`, …): your language's own.
-- `gmnb.noise`, `gmnb.ramp`, `draw:field`: gone in 0.4, for Luau too
-  ([theming-media.md](theming-media.md)). Make such a picture in the module
-  and hand it over with `picture_take`.
+- `gmnb.noise`, `gmnb.ramp`, `draw:field`: removed in 0.4 (in Luau they
+  only say so: [theming-media.md](theming-media.md)), and there is no import
+  for them. Make such a picture in the module and hand it over with
+  `picture_take`, as Aurora makes its grain and its light.
 
 ## When something goes wrong
 
@@ -373,8 +374,8 @@ once it is rendered, as in Luau.
   its SVG paths go with it. Write the theme so that it can start from
   nothing at any call: work things out lazily, as Aurora does. (A Luau
   theme's modules keep their memory after a trap; a theme's own module
-  doesn't.) [Modules](theming.md#modules) has the rest of the rules every
-  module follows.
+  doesn't.) Rule 5 of [Modules](theming.md#modules), "Errors, and starting
+  afresh", says what starts afresh and what is kept, for every module.
 - A value GMNB can't read is one strike, without a restart.
 
 What a call refuses that Luau's has no counterpart for, and the words it says

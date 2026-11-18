@@ -39,9 +39,11 @@
 //! - `sidebar`: a line `GMNB_STEPS: sidebar open` or `GMNB_STEPS: sidebar
 //!   closed`;
 //! - `quit`: what sound has done, a line on stderr (as `GMNB_THEME_STATS`
-//!   writes it), then a line `note: ...` for each of the theme's notes
-//!   (what Settings lists under the themes), and the window closed (its
-//!   dialogs first: a window closes its dialog rather than itself).
+//!   writes it), then a line `error: ...` if the chosen theme didn't load
+//!   (why, as Settings says it under the themes) and a line `note: ...` for
+//!   each of the theme's notes (what Settings lists there too), and the
+//!   window closed (its dialogs first: a window closes its dialog rather
+//!   than itself).
 
 use std::collections::VecDeque;
 use std::rc::Rc;
@@ -281,6 +283,9 @@ fn next(win: Rc<Window>, steps: std::cell::RefCell<VecDeque<Step>>, gap: u64) {
         }
         Step::Quit => {
             eprintln!("sound: {}", win.ctx().hub.sound_report());
+            if let Some(e) = win.ctx().hub.error() {
+                eprintln!("error: {e}");
+            }
             for note in win.ctx().hub.notes() {
                 eprintln!("note: {note}");
             }

@@ -1470,6 +1470,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "gmnb-reference"
+version = "0.3.0"
+
+[[package]]
 name = "gmnb-sound"
 version = "0.3.0"
 dependencies = [
@@ -1487,6 +1491,7 @@ version = "0.3.0"
 dependencies = [
  "appcore",
  "gmnb-media",
+ "gmnb-reference",
  "gmnb-sound",
  "libc",
  "mlua",

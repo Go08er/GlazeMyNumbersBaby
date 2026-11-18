@@ -1,8 +1,9 @@
 //! A theme's pictures (docs/theming-media.md, "Pictures" and "For
 //! implementers"): what a file is, by its first bytes; stills decoded to
-//! RGBA; animations (GIF, APNG, animated WebP) streamed frame by frame on
-//! one thread that takes a quarter of a core at most; and the field pass,
-//! which colours a coarse grid of numbers through a ramp.
+//! RGBA; and animations (GIF, APNG, animated WebP) streamed frame by frame
+//! on one thread that takes a quarter of a core at most. (The field pass,
+//! the app's until 0.4, is a theme's module now: `modules/field`; the
+//! tests keep it as it was in `crates/gmnb-reference`.)
 //!
 //! No toolkit and no script engine: bytes in, RGBA bytes out. The app
 //! turns them into textures.
@@ -20,7 +21,6 @@
 mod anim;
 pub mod bucket;
 mod cpu;
-pub mod field;
 mod player;
 mod sniff;
 mod still;
@@ -33,7 +33,6 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 pub use anim::{AnimLimits, MIN_SHOWN, Timeline, open};
 pub use bucket::Bucket;
 pub use cpu::thread_time;
-pub use field::{Field, Ramp};
 pub use player::{Frame, Player, SHARE, Source, Stats, Watch, threads_started};
 pub use sniff::{Format, Info, probe, sniff};
 pub use still::{Rgba, decode_still, premultiply};

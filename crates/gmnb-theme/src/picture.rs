@@ -3,9 +3,12 @@
 //! | Made by | What |
 //! |---|---|
 //! | `gmnb.image(file)` | A still: a PNG, JPEG, WebP or GIF file of the theme's folder |
-//! | `gmnb.noise(spec)` | A square of speckles, by a fixed recipe |
 //! | `gmnb.animation(file)` | A GIF, an animated PNG or an animated WebP |
 //! | `gmnb.pixels(w, h)` | A picture the theme fills from a Luau `buffer` (`:set`) |
+//! | `module:picture()` | A picture a theme's module fills (`picture:take`) |
+//!
+//! (`gmnb.noise`, a square of speckles by a fixed recipe, was removed in
+//! 0.4: [`crate::removed`].)
 //!
 //! To a script a picture is a small read-only table: its size, and the
 //! number the app knows it by. Asking for the same picture again gives
@@ -35,55 +38,12 @@ use std::sync::Arc;
 use gmnb_media::{AnimLimits, Bucket, Bytes, Rgba as Decoded, Timeline};
 use mlua::{Lua, Table, Value};
 
-use crate::check::parse_hex;
 use crate::draw::{DrawLimits, Shared};
 use crate::theme::Source;
-use crate::types::Rgba;
 
 /// Which of a theme's pictures: its place in the theme's [`Pictures`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ImageId(pub u32);
-
-/// What `gmnb.noise` was asked for.
-#[derive(Clone, Debug, PartialEq)]
-pub struct NoiseSpec {
-    /// The square's side, in pixels.
-    pub size: u32,
-    pub seed: u32,
-    pub color: Rgba,
-    pub opacity: f32,
-}
-
-/// The seed `gmnb.noise` uses when given none.
-pub const NOISE_SEED: u32 = 0x9e37_79b9;
-
-impl NoiseSpec {
-    /// The picture: `size` × `size` RGBA8, premultiplied, row by row. Per
-    /// pixel a 32-bit xorshift (`s ^= s << 13; s ^= s >> 17; s ^= s << 5`,
-    /// from `seed`) gives `n = (s & 0xff) / 255`; the pixel is `color` at
-    /// alpha `n × opacity × color's own`, each part cut down to 8 bits.
-    /// This recipe is the contract's and never changes.
-    pub fn pixels(&self) -> Vec<u8> {
-        let count = self.size as usize * self.size as usize;
-        let mut out = Vec::with_capacity(count * 4);
-        let mut s = self.seed;
-        let [r, g, b, a0] = self.color;
-        for _ in 0..count {
-            s ^= s << 13;
-            s ^= s >> 17;
-            s ^= s << 5;
-            let n = (s & 0xff) as f32 / 255.0;
-            let a = n * self.opacity * a0;
-            out.extend_from_slice(&[
-                (r * a * 255.0) as u8,
-                (g * a * 255.0) as u8,
-                (b * a * 255.0) as u8,
-                (a * 255.0) as u8,
-            ]);
-        }
-        out
-    }
-}
 
 /// Where a picture's pixels come from.
 ///
@@ -95,7 +55,6 @@ pub enum PictureKind {
     /// A PNG, JPEG, WebP or GIF file of the theme's folder, by its path
     /// in it: a still (of a file that moves, its first picture).
     File(String),
-    Noise(NoiseSpec),
     /// A GIF, animated PNG or animated WebP file of the theme's folder,
     /// and when each of its frames starts.
     Animation(String, Arc<Timeline>),
@@ -167,7 +126,20 @@ struct CanvasState {
     versions: u64,
     /// The clock `takers` is kept by: a tick for each take or draw.
     used: u64,
+    /// A module's picture: the pixels of the last versions it let go
+    /// ([`SPARES`] at most). Once nothing else holds one (no draw, no
+    /// texture), the next take premultiplies into it rather than into
+    /// fresh memory, whose pages would each cost a fault.
+    spares: Vec<Bytes>,
 }
+
+/// The pixels of versions let go that a module's picture keeps to
+/// premultiply its next takes into. Two: in the app the version a take
+/// replaces is still shown (the layer's last frame and its texture hold
+/// it); the one before it is free by then. They are outside the image
+/// total (a picture holds at most this many more of its own size, never
+/// shown), and go with the picture's theme.
+const SPARES: usize = 2;
 
 /// Who takes a module's picture, and so whose allowance a take spends and
 /// whose last version it sets.
@@ -220,15 +192,24 @@ pub(crate) fn module_size(limits: &DrawLimits, width: u64, height: u64) -> Resul
 /// clamped to the pixel's opacity. (A pixel at a time as one 32-bit word,
 /// red its lowest byte: the same bytes as a byte at a time, three times as
 /// quick, which a take of a window-wide picture feels.)
+#[cfg(test)]
 pub(crate) fn premultiplied(bytes: &[u8]) -> Vec<u8> {
-    let mut out = bytes.to_vec();
+    let mut out = Vec::new();
+    premultiply_into(&mut out, bytes);
+    out
+}
+
+/// [`premultiplied`], into `out` (what it held before is let go; its
+/// memory is used if it is big enough).
+pub(crate) fn premultiply_into(out: &mut Vec<u8>, bytes: &[u8]) {
+    out.clear();
+    out.extend_from_slice(bytes);
     for w in out.as_chunks_mut::<4>().0 {
         let p = u32::from_le_bytes(*w);
         let a = p >> 24;
         let part = |shift: u32| ((p >> shift) & 0xff).min(a) << shift;
         *w = (part(0) | part(8) | part(16) | (a << 24)).to_le_bytes();
     }
-    out
 }
 
 /// The versions a picture's state holds: the one standing (or a layer
@@ -375,7 +356,6 @@ pub struct Pictures {
     /// pictures `gmnb.pixels` fills. (The rest is what module pictures
     /// hold now: [`Pictures::decoded_from_scratch`].)
     charged: u64,
-    noises: usize,
     canvases: HashMap<ImageId, CanvasState>,
     /// Versions of those pictures since changed that draws may still
     /// hold (a layer's last frame, Settings' tiles): while one is alive it
@@ -384,6 +364,10 @@ pub struct Pictures {
     /// Module pictures made: Luau's modules', and a theme's own module's.
     module_pictures: usize,
     own_pictures: usize,
+    /// Takes premultiplied into fresh memory, and into the pixels of a
+    /// version let go ([`Pictures::take_buffers`]).
+    fresh_buffers: u64,
+    reused_buffers: u64,
     playheads: HashMap<ImageId, Playhead>,
     /// Pictures whose pixels turned out not to be there: not tried again.
     spoiled: Vec<ImageId>,
@@ -409,11 +393,12 @@ impl Pictures {
             animations_tried: 0,
             decoded: 0,
             charged: 0,
-            noises: 0,
             canvases: HashMap::new(),
             earlier: Vec::new(),
             module_pictures: 0,
             own_pictures: 0,
+            fresh_buffers: 0,
+            reused_buffers: 0,
             playheads: HashMap::new(),
             spoiled: Vec::new(),
             notes: Vec::new(),
@@ -463,8 +448,8 @@ impl Pictures {
     }
 
     /// A still's pixels, decoded now: an image file's (read again, and
-    /// decoded by the app's own decoders), or the noise, generated now.
-    /// `None`: not a still, or its file has gone or doesn't decode. (For
+    /// decoded by the app's own decoders). `None`: not a still, or its
+    /// file has gone or doesn't decode. (For
     /// the app, [`Pictures::still`] also notes why and doesn't try
     /// twice.)
     pub fn pixels(&self, id: ImageId) -> Option<Pixels> {
@@ -495,11 +480,6 @@ impl Pictures {
                         }
                     }),
             ),
-            PictureKind::Noise(spec) => Some(Ok(Decoded {
-                width: spec.size,
-                height: spec.size,
-                pixels: spec.pixels(),
-            })),
             _ => None,
         }
     }
@@ -889,6 +869,7 @@ impl Pictures {
                 takers: HashMap::new(),
                 versions: 0,
                 used: 0,
+                spares: Vec::new(),
             },
         );
         Some(id)
@@ -907,6 +888,58 @@ impl Pictures {
     /// pictures apart.)
     pub(crate) fn own_picture(&mut self) -> Option<ImageId> {
         self.module_picture_of(true)
+    }
+
+    /// Of the takes of module pictures so far: how many premultiplied into
+    /// fresh memory, and how many into the pixels of a version the picture
+    /// had let go and nothing held any more.
+    pub fn take_buffers(&self) -> (u64, u64) {
+        (self.fresh_buffers, self.reused_buffers)
+    }
+
+    /// A buffer for a take of `len` bytes of module picture `id`: the
+    /// pixels of a version it let go that nothing holds now, if one is big
+    /// enough, else a new one.
+    fn spare(&mut self, id: ImageId, len: usize) -> Vec<u8> {
+        let spares = self.canvases.get_mut(&id).map(|s| &mut s.spares);
+        let free = spares.and_then(|spares| {
+            let at = spares
+                .iter()
+                .position(|b| std::sync::Arc::strong_count(&b.0) == 1 && b.0.capacity() >= len)?;
+            std::sync::Arc::try_unwrap(spares.remove(at).0).ok()
+        });
+        match free {
+            Some(buffer) => {
+                self.reused_buffers += 1;
+                buffer
+            }
+            None => {
+                self.fresh_buffers += 1;
+                Vec::new()
+            }
+        }
+    }
+
+    /// Keeps `pixels`, of a version module picture `id` let go (or never
+    /// made), to take into once nothing else holds them.
+    fn keep_spare(&mut self, id: ImageId, pixels: Bytes) {
+        if pixels.0.capacity() == 0 {
+            return;
+        }
+        if let Some(state) = self.canvases.get_mut(&id) {
+            if state.spares.len() >= SPARES {
+                state.spares.remove(0);
+            }
+            state.spares.push(pixels);
+        }
+    }
+
+    /// A version made for a take that wasn't taken: its pixels kept to
+    /// take into next time.
+    fn unmade(&mut self, id: ImageId, new: Rc<Canvas>, made: bool) {
+        if made && let Ok(canvas) = Rc::try_unwrap(new) {
+            self.keep_spare(id, canvas.pixels);
+        }
     }
 
     /// Whether `id` is a picture a module fills.
@@ -954,6 +987,7 @@ impl Pictures {
                 takers: HashMap::new(),
                 versions: 0,
                 used: 0,
+                spares: Vec::new(),
             },
         );
         Some(id)
@@ -1035,27 +1069,36 @@ impl Pictures {
     ) -> Result<(), Refused> {
         module_size(&self.limits, width.into(), height.into())
             .map_err(|why| Refused::Over(format!("picture:take: {why}")))?;
-        let Some(state) = self.canvases.get_mut(&id).filter(|s| s.module) else {
+        if !self.canvases.get(&id).is_some_and(|s| s.module) {
             return Err(Refused::Over(
                 "picture:take was called on something that isn't a module's picture".into(),
             ));
-        };
+        }
+        // (Premultiplied first: then one comparison of bytes says whether
+        // they are what the taker shows, quicker than clamping as it
+        // compares. Into the pixels of a version let go, if one is free.)
+        let mut pixels = self.spare(id, bytes.len());
+        premultiply_into(&mut pixels, bytes);
+        let state = self.canvases.get_mut(&id).expect("looked up above");
         state.used += 1;
         let tick = state.used;
         let shown = match state.takers.get(&taker) {
             Some(took) => &took.last,
             None => &state.canvas,
         };
-        // (Premultiplied first: then one comparison of bytes says whether
-        // they are what the taker shows, quicker than clamping as it
-        // compares.)
-        let pixels = premultiplied(bytes);
         if (shown.width, shown.height) == (width, height) && shown.pixels[..] == pixels[..] {
             // Nothing changes and nothing is spent; a taker that hadn't
             // taken it keeps the version it shows as its own.
-            match state.takers.get_mut(&taker) {
-                Some(took) => took.used = tick,
-                None => self.add_taker(id, taker, width, height)?,
+            let added = match state.takers.get_mut(&taker) {
+                Some(took) => {
+                    took.used = tick;
+                    Ok(())
+                }
+                None => Err(()),
+            };
+            self.keep_spare(id, Bytes::new(pixels));
+            if added.is_err() {
+                self.add_taker(id, taker, width, height)?;
             }
             self.check();
             return Ok(());
@@ -1063,18 +1106,24 @@ impl Pictures {
         // (The same bytes as the version taken last elsewhere: that one,
         // held once.)
         let newest = latest(state);
-        let new = if (newest.width, newest.height) == (width, height)
+        let (new, made) = if (newest.width, newest.height) == (width, height)
             && newest.pixels[..] == pixels[..]
         {
-            newest.clone()
+            let newest = newest.clone();
+            self.keep_spare(id, Bytes::new(pixels));
+            (newest, false)
         } else {
-            Rc::new(Canvas {
-                width,
-                height,
-                pixels: Bytes::new(pixels),
-                version: state.versions + 1,
-                premultiplied: true,
-            })
+            let version = state.versions + 1;
+            (
+                Rc::new(Canvas {
+                    width,
+                    height,
+                    pixels: Bytes::new(pixels),
+                    version,
+                    premultiplied: true,
+                }),
+                true,
+            )
         };
         // What the picture would hold after, and what that frees.
         let state = &self.canvases[&id];
@@ -1117,6 +1166,7 @@ impl Pictures {
         let (gone_bytes, gone) = leaving(state, &after);
         let total = self.decoded - before + after_bytes;
         if total > self.limits.image_bytes {
+            self.unmade(id, new, made);
             return Err(Refused::Over(format!(
                 "picture:take: {width}×{height}: the theme's pictures would be over {} MiB decoded",
                 self.limits.image_bytes >> 20
@@ -1125,6 +1175,7 @@ impl Pictures {
         self.earlier.retain(|e| e.strong_count() > 0);
         let (earlier, count) = self.earlier_bytes();
         if total + earlier + gone_bytes > self.limits.image_bytes {
+            self.unmade(id, new, made);
             return Err(Refused::Full(format!(
                 "picture:take: {width}×{height}: the theme's pictures, with the earlier ones still \
                  shown, would be over {} MiB decoded",
@@ -1137,6 +1188,7 @@ impl Pictures {
         let was = count + tiles + usize::from(tile_before);
         let will = count + gone + tiles + usize::from(tile_after);
         if will > was && will > EARLIER_HELD {
+            self.unmade(id, new, made);
             return Err(too_many_earlier(width, height));
         }
         let state = self.canvases.get_mut(&id).expect("looked up above");
@@ -1145,7 +1197,9 @@ impl Pictures {
             None => Bucket::new(),
         };
         if taker != Taker::Preview && !allowance.take(now) {
-            return Err(Refused::TooSoon(allowance.wait(now)));
+            let wait = allowance.wait(now);
+            self.unmade(id, new, made);
+            return Err(Refused::TooSoon(wait));
         }
         // Taken: the picture as it stands now, the versions it let go
         // counted while draws hold them.
@@ -1171,10 +1225,15 @@ impl Pictures {
         let after = distinct(state);
         self.decoded = self.decoded - before + distinct_bytes(&after.iter().collect::<Vec<_>>());
         for v in old {
+            if after.iter().any(|a| Rc::ptr_eq(a, &v)) {
+                continue;
+            }
             // (`old` holds one; the picture none, now.)
-            if !after.iter().any(|a| Rc::ptr_eq(a, &v)) && Rc::strong_count(&v) > 1 {
+            if Rc::strong_count(&v) > 1 {
                 self.earlier.push(Rc::downgrade(&v));
             }
+            // Its pixels, to take into once nothing holds them.
+            self.keep_spare(id, v.pixels.clone());
         }
         if let Some(picture) = self.list.get_mut(id.0 as usize) {
             picture.width = fallback_w;
@@ -1329,34 +1388,6 @@ impl Pictures {
         self.check();
         Ok(Ok(()))
     }
-
-    /// `gmnb.noise(spec)`.
-    fn noise(&mut self, spec: NoiseSpec) -> Option<ImageId> {
-        let key = format!(
-            "noise:{}:{}:{:?}:{}",
-            spec.size, spec.seed, spec.color, spec.opacity
-        );
-        if let Some(known) = self.known(&key) {
-            return known;
-        }
-        if self.noises >= self.limits.noises {
-            let note = format!(
-                "gmnb.noise: a theme may make {} noise pictures; left out",
-                self.limits.noises
-            );
-            return self.refuse(key, note);
-        }
-        self.noises += 1;
-        let size = spec.size;
-        self.add(
-            key,
-            Picture {
-                kind: PictureKind::Noise(spec),
-                width: size,
-                height: size,
-            },
-        )
-    }
 }
 
 fn bad(what: &str, problem: impl std::fmt::Display) -> mlua::Error {
@@ -1426,7 +1457,7 @@ pub(crate) fn set_pixels(s: &Shared, id: f64, bytes: Cow<[u8]>) -> mlua::Result<
     }
 }
 
-/// Adds `gmnb.image`, `gmnb.noise`, `gmnb.animation` and `gmnb.pixels`.
+/// Adds `gmnb.image`, `gmnb.animation` and `gmnb.pixels`.
 /// Each picture's table is made once and kept in `tables`, a table of the
 /// registry's, by its number.
 pub(crate) fn register(lua: &Lua, gmnb: &Table, shared: &Rc<Shared>) -> mlua::Result<()> {
@@ -1520,7 +1551,7 @@ pub(crate) fn register(lua: &Lua, gmnb: &Table, shared: &Rc<Shared>) -> mlua::Re
             })?,
         )?;
     }
-    let (s, tb, h) = (shared.clone(), tables.clone(), handle.clone());
+    let (s, tb, h) = (shared.clone(), tables, handle);
     gmnb.raw_set(
         "pixels",
         lua.create_function(move |lua, (width, height): (Value, Value)| {
@@ -1534,79 +1565,6 @@ pub(crate) fn register(lua: &Lua, gmnb: &Table, shared: &Rc<Shared>) -> mlua::Re
                 None => lua.registry_value::<Table>(&no_canvas),
                 id => h(lua, &tb, &s, id),
             }
-        })?,
-    )?;
-    let (s, tb) = (shared.clone(), tables);
-    gmnb.raw_set(
-        "noise",
-        lua.create_function(move |lua, spec: Value| {
-            let what = "noise";
-            let spec = match spec {
-                Value::Table(t) => t,
-                Value::Nil => lua.create_table()?,
-                _ => return Err(bad(what, "expected { size, seed, color, opacity }")),
-            };
-            let side = s.pictures.borrow().limits.noise_side;
-            let size = match spec.raw_get::<Value>("size")? {
-                Value::Nil => 128,
-                v => {
-                    let n = number(what, &v)?;
-                    if n.fract() != 0.0 || n < 1.0 {
-                        return Err(bad(what, "`size` is a whole number of pixels, 1 or more"));
-                    }
-                    if n > f64::from(side) {
-                        let mut pictures = s.pictures.borrow_mut();
-                        let note = format!(
-                            "gmnb.noise: a noise picture is at most {side}×{side}; {n} was asked for"
-                        );
-                        if pictures.notes.len() < 32 && !pictures.notes.contains(&note) {
-                            pictures.notes.push(note);
-                        }
-                    }
-                    n.min(f64::from(side)) as u32
-                }
-            };
-            let seed = match spec.raw_get::<Value>("seed")? {
-                Value::Nil => NOISE_SEED,
-                v => {
-                    let n = number(what, &v)?;
-                    if n.fract() != 0.0 || !(0.0..=f64::from(u32::MAX)).contains(&n) {
-                        return Err(bad(what, "`seed` is a whole number from 0 to 4294967295"));
-                    }
-                    n as u32
-                }
-            };
-            let color = match spec.raw_get::<Value>("color")? {
-                Value::Nil => [1.0, 1.0, 1.0, 1.0],
-                Value::String(text) => parse_hex(&text.to_str()?)
-                    .ok_or_else(|| bad(what, "`color` is \"#rrggbb\" or { r, g, b, a }"))?,
-                Value::Table(c) => {
-                    let part = |key: &str, default: Option<f64>| -> mlua::Result<f32> {
-                        match (c.raw_get::<Value>(key)?, default) {
-                            (Value::Nil, Some(d)) => Ok(d as f32),
-                            (v, _) => Ok(number(what, &v)?.clamp(0.0, 1.0) as f32),
-                        }
-                    };
-                    [
-                        part("r", None)?,
-                        part("g", None)?,
-                        part("b", None)?,
-                        part("a", Some(1.0))?,
-                    ]
-                }
-                _ => return Err(bad(what, "`color` is \"#rrggbb\" or { r, g, b, a }")),
-            };
-            let opacity = match spec.raw_get::<Value>("opacity")? {
-                Value::Nil => 1.0,
-                v => number(what, &v)?.clamp(0.0, 1.0) as f32,
-            };
-            let id = s.pictures.borrow_mut().noise(NoiseSpec {
-                size,
-                seed,
-                color,
-                opacity,
-            });
-            handle(lua, &tb, &s, id)
         })?,
     )?;
     Ok(())

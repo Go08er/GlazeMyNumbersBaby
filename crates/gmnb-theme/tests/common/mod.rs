@@ -54,7 +54,7 @@ pub fn aurora_luau() -> gmnb_theme::theme::Source {
 /// `smooth((o − 0.5) / 0.5)`. `tests/swirls.rs` holds every pixel of the
 /// paint drawn to it at each twentieth of opacity.
 #[allow(dead_code)] // (css.rs and swirls.rs)
-pub fn swirls_ramp(bands: [[f32; 4]; 3], opacity: f32) -> gmnb_media::Ramp {
+pub fn swirls_ramp(bands: [[f32; 4]; 3], opacity: f32) -> gmnb_reference::Ramp {
     let o = (f64::from(opacity) * 64.0).ceil() / 64.0;
     let smooth = |t: f64| {
         let t = t.clamp(0.0, 1.0);
@@ -68,7 +68,7 @@ pub fn swirls_ramp(bands: [[f32; 4]; 3], opacity: f32) -> gmnb_media::Ramp {
     // (gmnb.alpha: the colour's own opacity times the one given.)
     let at = |c: [f32; 4], x: f64| [c[0], c[1], c[2], (c[3] * x as f32).clamp(0.0, 1.0)];
     let [a, b, ground] = bands;
-    gmnb_media::Ramp::new(
+    gmnb_reference::Ramp::new(
         &[at(a, bright), at(b, bright), at(ground, dark)],
         [0.08, 0.92],
         true,

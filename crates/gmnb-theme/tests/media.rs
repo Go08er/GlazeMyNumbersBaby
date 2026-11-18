@@ -1,7 +1,8 @@
-//! Pictures that move, pictures a theme fills, and fields, as a theme
-//! reaches them (docs/theming-media.md, "Pictures"): what the `gmnb` and
-//! `draw` calls record, every cap hit on purpose, an animation's frames
-//! under a clock the test holds, and the swirl demonstration.
+//! Pictures that move and pictures a theme fills, as a theme reaches them
+//! (docs/theming-media.md, "Pictures"): what the `gmnb` and `draw` calls
+//! record, every cap hit on purpose, an animation's frames under a clock
+//! the test holds; and the calls 0.4 removed (`draw:field`, `gmnb.ramp`,
+//! `gmnb.noise`), which say so.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -9,10 +10,9 @@ use std::time::Duration;
 
 use gmnb_theme::draw::{Filter, Op};
 use gmnb_theme::layer::{Drawn, Failure, Frame, LayerKind};
-use gmnb_theme::media::field as pass;
 use gmnb_theme::picture::{ImageId, PictureKind};
 use gmnb_theme::theme::{OptionKind, Source, Theme};
-use gmnb_theme::{Ctx, Limits, OptionValue, ThemeError};
+use gmnb_theme::{Ctx, Limits, ThemeError};
 
 /// Limits whose deadlines can't be what fails a test that isn't about
 /// time: the machine these run on is shared.
@@ -138,15 +138,6 @@ fn clock(theme: &Theme, start: f64) -> Rc<Cell<f64>> {
     let read = now.clone();
     theme.api().set_clock(Rc::new(move || read.get()));
     now
-}
-
-fn fnv(bytes: &[u8]) -> u64 {
-    let mut hash = 0xcbf2_9ce4_8422_2325u64;
-    for b in bytes {
-        hash ^= u64::from(*b);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    hash
 }
 
 fn close(a: Option<f64>, b: f64) -> bool {
@@ -861,722 +852,82 @@ fn pictures_to_fill_are_capped_in_size_number_and_changes() {
     );
 }
 
-// ---- Ramps and fields ----------------------------------------------------------------
+// ---- Removed in 0.4 ------------------------------------------------------------------
 
-const RAMP: &str = r##"gmnb.ramp({
-    colors = { { r = 1, g = 0.811765, b = 0.160784 }, { r = 0.054902, g = 0.839216, b = 0.941176 },
-        { r = 0.003922, g = 0.023529, b = 0.035294 } },
-    edge = { 0.08, 0.92 }, cycle = true })"##;
-
-/// The field of the media crate's stored hash, written by Luau: 9 × 7
-/// points of two numbers, each one a float holds exactly.
-const GOLDEN_FIELD: &str = r##"
-local buf = buffer.create(9 * 7 * 8)
-local o = 0
-for j = 0, 6 do
-    for i = 0, 8 do
-        buffer.writef32(buf, o, ((i * 37 + j * 11) % 17) / 4 - 2)
-        buffer.writef32(buf, o + 4, ((i * 5 + j * 29) % 13) / 8 - 0.75)
-        o += 8
-    end
-end
-"##;
-
-fn golden_values() -> Vec<f32> {
-    let mut data = Vec::new();
-    for j in 0..7 {
-        for i in 0..9 {
-            data.push(((i * 37 + j * 11) % 17) as f32 / 4.0 - 2.0);
-            data.push(((i * 5 + j * 29) % 13) as f32 / 8.0 - 0.75);
-        }
-    }
-    data
-}
-
-fn pictures(d: &Drawn) -> Vec<(u64, u32, u32, u64)> {
-    d.list
-        .ops
-        .iter()
-        .filter_map(|op| match op {
-            Op::Field { picture, .. } => Some((
-                picture.serial,
-                picture.width,
-                picture.height,
-                fnv(&picture.pixels),
-            )),
-            _ => None,
-        })
-        .collect()
-}
-
+/// `draw:field`, `gmnb.ramp` and `gmnb.noise` were removed in 0.4: each
+/// fails where it is called, saying so and what to use instead (a module
+/// the theme ships: GMNB's modules/field, modules/grain), by the usual
+/// rules. At the top of a theme's file the theme doesn't load, and says
+/// why. In a hook the hook fails, with the same words every time (the app
+/// notes it once) and is switched off after three, as any failing hook
+/// is; nothing is drawn of the frame. `pcall` catches it as any error.
+/// (What the field pass and the noise drew, the modules that replace them
+/// draw: `swirls_paint.rs`, `aurora_modules.rs`.)
 #[test]
-fn a_ramp_is_declared_once_and_read_back() {
-    let d = dir("ramps");
-    let theme = d.background(
-        r##"
-        local spec = { colors = { "#ffcf29", "#0ed6f0", gmnb.rgb(0, 0, 0, 0.5) }, edge = { 0.08, 0.92 }, cycle = true }
-        local ramp = gmnb.ramp(spec)
-        assert(#ramp.colors == 3 and ramp.cycle == true and ramp.edge[1] < 0.081 and ramp.edge[2] > 0.919)
-        assert(math.abs(ramp.colors[1].g - 207 / 255) < 1e-6 and ramp.colors[3].a == 0.5)
-        -- Asked for again, the same ramp.
-        assert(ramp == gmnb.ramp(spec))
-        assert(not pcall(function() ramp.cycle = false end))
-        assert(not pcall(function() ramp.colors[1].r = 0 end))
-        -- A gradient map by default: the whole band blends, nothing repeats.
-        local map = gmnb.ramp({ colors = { "#000000", "#ffffff" } })
-        assert(map.cycle == false and map.edge[1] == 0 and map.edge[2] == 1 and map ~= ramp)
-        -- What isn't a ramp is an error at that line.
-        for _, bad in {
-            {}, { colors = { "#000000" } }, { colors = "#000000" }, { colors = { "#000000", "red" } },
-            { colors = { "#000000", "#ffffff" }, edge = { 0.6, 0.4 } },
-            { colors = { "#000000", "#ffffff" }, edge = { 0.5 } },
-            { colors = { "#000000", "#ffffff" }, edge = "soft" },
-            { colors = { "#000000", "#ffffff" }, cycle = 1 },
-        } do
-            assert(not pcall(gmnb.ramp, bad))
-        end
-        local many = {}
-        for i = 1, 17 do many[i] = "#102030" end
-        assert(not pcall(gmnb.ramp, { colors = many }))
-        -- As many ramps as a theme likes: twelve more.
-        local made = {}
-        for i = 1, 12 do made[i] = gmnb.ramp({ colors = { gmnb.rgb(i / 12, 0, 0), "#0000ff" } }) end
-        made[13], made[14] = ramp, map
-        -- Asked for again, still the same table.
-        assert(made[1] == gmnb.ramp({ colors = { gmnb.rgb(1 / 12, 0, 0), "#0000ff" } }))
-        local buf = buffer.create(2 * 2 * 4)
-        for i = 0, 3 do buffer.writef32(buf, i * 4, i / 4) end
-        "##,
-        r##"
-        -- Frame n draws ramp n; frame 15 the first again, long after its
-        -- colours were let go.
-        local n = math.floor(frame.time)
-        draw:field(0, 0, 40, 40, { data = buf, cols = 2, rows = 2, channels = 1, ramp = made[if n == 15 then 1 else n] })
-        "##,
-    );
-    assert!(notes(&theme).is_empty());
-    let now = clock(&theme, 1.0);
-    let mut hashes = Vec::new();
-    for n in 1..=15 {
-        now.set(n as f64);
-        let pictures = pictures(&drawn(&theme, n as f64));
-        assert_eq!(pictures.len(), 1, "ramp {n}");
-        hashes.push(pictures[0].3);
-    }
-    let told = notes(&theme);
-    assert!(told.is_empty(), "{told:?}");
-    // Each ramp in its own colours; the first, made again, in the same
-    // colours as before.
-    let distinct: std::collections::HashSet<_> = hashes[..14].iter().collect();
-    assert_eq!(distinct.len(), 14, "{hashes:?}");
-    assert_eq!(hashes[14], hashes[0]);
-}
-
-#[test]
-fn a_field_from_a_buffer_is_coloured_as_the_pass_colours_it() {
-    let d = dir("field");
-    let theme = d.background(
-        &format!(
-            "local ramp = {RAMP}\n{GOLDEN_FIELD}
-            local later = buffer.create(9 * 7 * 8)
-            for o = 0, 9 * 7 * 8 - 4, 4 do buffer.writef32(later, o, buffer.readf32(buf, o) * 0.5 + 1) end"
-        ),
-        r##"
-        if frame.time == 0 then
-            draw:field(0, 0, 61, 47, { data = buf, cols = 9, rows = 7, channels = 2, ramp = ramp,
-                scale = 1.25, offset = 0.125, quality = 1 })
-        elseif frame.time == 1 then
-            -- A glide a quarter of the way to a second snapshot, at half size.
-            draw:field(10, 20, 400, 300, { data = buf, next = later, mix = 0.25, cols = 9, rows = 7,
-                channels = 2, ramp = ramp })
-        elseif frame.time == 2 then
-            -- The same numbers as one channel of twice the rows; quality
-            -- below its least.
-            draw:field(0, 0, 400, 300, { data = buf, cols = 9, rows = 14, channels = 1, ramp = ramp,
-                quality = 0.01 })
-            draw:field(0, 0, 2000, 2000, { data = buf, cols = 9, rows = 14, channels = 1, ramp = ramp,
-                quality = 1, mix = 0.7 })
-        end
-        "##,
-    );
-    let now = clock(&theme, 10.0);
-    // The same bytes as the media crate's stored hash: what a theme
-    // writes into a buffer is what the pass reads.
-    let d0 = drawn(&theme, 0.0);
-    let Some(Op::Field { picture, rect }) = d0.list.ops.first() else {
-        panic!("{:?}", d0.list.ops);
-    };
-    assert_eq!((picture.width, picture.height), (61, 47));
-    assert_eq!(*rect, [0.0, 0.0, 61.0, 47.0]);
-    assert_eq!(
-        fnv(&picture.pixels),
-        0x6604_19d7_81bb_1ab4,
-        "{:#x}",
-        fnv(&picture.pixels)
-    );
-    assert_eq!((d0.again, d0.due), (None, None));
-
-    // The glide is on the numbers, before the colours.
-    now.set(11.0);
-    let d1 = drawn(&theme, 1.0);
-    let Some(Op::Field { picture, rect }) = d1.list.ops.first() else {
-        panic!("{:?}", d1.list.ops);
-    };
-    assert_eq!((picture.width, picture.height), (200, 150));
-    assert_eq!(*rect, [10.0, 20.0, 400.0, 300.0]);
-    let a = golden_values();
-    let glided: Vec<f32> = a.iter().map(|v| v + ((v * 0.5 + 1.0) - v) * 0.25).collect();
-    let ramp = pass::Ramp::new(
-        &[
-            [1.0, 0.811765, 0.160784, 1.0],
-            [0.054902, 0.839216, 0.941176, 1.0],
-            [0.003922, 0.023529, 0.035294, 1.0],
-        ],
-        [0.08, 0.92],
-        true,
-    )
-    .unwrap();
-    let grid = pass::Field {
-        data: &glided,
-        cols: 9,
-        rows: 7,
-        channels: 2,
-    };
-    let want = pass::render(&grid, &ramp, 1.0, 0.0, 200, 150).unwrap();
-    assert!(picture.pixels[..] == want[..]);
-
-    // The size computed: quality times the rectangle, at least a tenth,
-    // and never more than 262 144 pixels.
-    now.set(12.0);
-    let sizes: Vec<(u32, u32)> = pictures(&drawn(&theme, 2.0))
-        .iter()
-        .map(|p| (p.1, p.2))
-        .collect();
-    assert_eq!(sizes, [(40, 30), (512, 512)]);
-    assert!(notes(&theme).is_empty());
-}
-
-#[test]
-fn a_field_of_the_wrong_shape_draws_nothing_or_fails_as_the_contract_says() {
-    let d = dir("fieldcaps");
-    let top = format!("local ramp = {RAMP}\nlocal buf = buffer.create(4 * 4 * 8)");
-    // A buffer of the wrong size: the call does nothing; a note, once.
-    let theme = d.background(
-        &top,
-        r##"
-        draw:field(0, 0, 40, 40, { data = buf, cols = 4, rows = 5, channels = 2, ramp = ramp })
-        draw:field(0, 0, 40, 40, { data = buf, next = buffer.create(8), cols = 4, rows = 4, channels = 2, ramp = ramp })
-        "##,
-    );
-    for _ in 0..3 {
-        assert!(drawn(&theme, 0.0).list.ops.is_empty());
-    }
-    let told = notes(&theme);
-    assert_eq!(told.len(), 2, "{told:?}");
-    assert!(
-        told[0].contains("`data` holds 128 bytes; 4 × 5 points of 2 take 160"),
-        "{told:?}"
-    );
-    assert!(told[1].contains("`next` holds 8 bytes"), "{told:?}");
-
-    // A rectangle of no size draws nothing, without a word.
-    let theme = d.background(
-        &top,
-        "draw:field(0, 0, 0, 40, { data = buf, cols = 4, rows = 4, channels = 2, ramp = ramp })",
-    );
-    assert!(drawn(&theme, 0.0).list.ops.is_empty());
-    assert!(notes(&theme).is_empty());
-
-    // Two fields a draw; a third is over the cap, and the frame is
-    // dropped whatever the hook does about the error.
-    let field =
-        "draw:field(0, 0, 40, 40, { data = buf, cols = 4, rows = 4, channels = 2, ramp = ramp })";
-    let theme = d.background(&top, &format!("{field} {field}"));
-    assert_eq!(pictures(&drawn(&theme, 0.0)).len(), 2);
-    let theme = d.background(
-        &top,
-        &format!("{field} {field} pcall(function() {field} end)"),
-    );
-    match run(&theme, &at(0.0)) {
-        Err(Failure::Failed(ThemeError::Limit(cap))) => {
-            assert!(cap.contains("more than 2 fields"), "{cap}");
-        }
-        other => panic!("{other:?}"),
-    }
-
-    // What isn't a field is an error at that line.
-    for spec in [
-        "{ data = buf, cols = 1, rows = 4, channels = 2, ramp = ramp }",
-        "{ data = buf, cols = 257, rows = 4, channels = 2, ramp = ramp }",
-        "{ data = buf, cols = 2.5, rows = 4, channels = 2, ramp = ramp }",
-        "{ data = buf, cols = 200, rows = 100, channels = 1, ramp = ramp }",
-        "{ data = buf, cols = 4, rows = 4, channels = 3, ramp = ramp }",
-        "{ data = buf, cols = 4, rows = 4, ramp = ramp }",
-        "{ data = buf, cols = 4, rows = 4, channels = 2 }",
-        "{ data = buf, cols = 4, rows = 4, channels = 2, ramp = { colors = {} , id = 99 } }",
-        "{ data = 'numbers', cols = 4, rows = 4, channels = 2, ramp = ramp }",
-        "{ data = buf, next = 7, cols = 4, rows = 4, channels = 2, ramp = ramp }",
-        "{ data = buf, cols = 4, rows = 4, channels = 2, ramp = ramp, scale = 0/0 }",
-        "{ data = buf, cols = 4, rows = 4, channels = 2, ramp = ramp, quality = 'high' }",
-        "nil",
+fn the_calls_removed_in_0_4_say_so_and_what_to_use_instead() {
+    use gmnb_theme::removed::{FIELD, NOISE, RAMP};
+    for (said, module) in [
+        (FIELD, "modules/field"),
+        (RAMP, "modules/field"),
+        (NOISE, "modules/grain"),
     ] {
-        let theme = d.background(&top, &format!("draw:field(0, 0, 40, 40, {spec})"));
-        assert!(run(&theme, &at(0.0)).is_err(), "{spec}");
-    }
-    // A rectangle that isn't made of numbers, too.
-    let theme = d.background(
-        &top,
-        "draw:field(0, 0/0, 40, 40, { data = buf, cols = 4, rows = 4, channels = 2, ramp = ramp })",
-    );
-    assert!(run(&theme, &at(0.0)).is_err());
-}
-
-#[test]
-fn a_layers_fields_are_coloured_thirty_times_a_second_at_most() {
-    let d = dir("fieldrate");
-    let top = format!(
-        "local ramp = {RAMP}\nlocal buf = buffer.create(4 * 4 * 8)
-        local function fill(v) for o = 0, 4 * 4 * 8 - 4, 4 do buffer.writef32(buf, o, v) end end"
-    );
-    let field =
-        "draw:field(0, 0, 40, 40, { data = buf, cols = 4, rows = 4, channels = 2, ramp = ramp })";
-    let theme = d.background(&top, &format!("fill(frame.time) {field}"));
-    let now = clock(&theme, 50.0);
-    let frame = |time: f64| {
-        let d = drawn(&theme, time);
-        (pictures(&d)[0].0, d.retry)
-    };
-    let serial = |time: f64| frame(time).0;
-    // Two in hand; a third pass at the same moment draws the picture the
-    // field made last, again, whatever the buffer now holds.
-    let (first, second) = (frame(0.0), frame(0.25));
-    assert_ne!(first.0, second.0);
-    assert_eq!((first.1, second.1), (None, None));
-    let second = second.0;
-    // And the layer is owed a frame a thirtieth of a second on, when
-    // there is a pass again: a picture that stands is never out of date.
-    let refused = frame(0.5);
-    assert_eq!(refused.0, second);
-    assert!(close(refused.1, 1.0 / 30.0), "{:?}", refused.1);
-    assert_eq!(serial(0.75), second);
-    now.set(50.0 + 0.5 / 30.0);
-    assert!(close(frame(0.8).1, 0.5 / 30.0));
-    // A thirtieth of a second later there is a pass again.
-    now.set(50.0 + 1.1 / 30.0);
-    let third = serial(1.0);
-    assert_ne!(third, second);
-    assert_eq!(serial(1.25), third);
-    // A steady thirty a second, the numbers new each time: a new picture
-    // every frame.
-    let mut last = third;
-    for i in 1..=60 {
-        now.set(60.0 + f64::from(i) / 30.0);
-        let next = serial(10.0 + f64::from(i));
-        assert_ne!(next, last, "frame {i}");
-        last = next;
-    }
-
-    // Two fields in one draw share the layer's thirty: they take turns,
-    // each coloured fifteen times a second, neither starved.
-    let theme = d.background(&top, &format!("fill(frame.time) {field} {field}"));
-    let now = clock(&theme, 50.0);
-    let mut fresh = [0, 0];
-    let mut last = [0, 0];
-    for i in 1..=120 {
-        now.set(50.0 + f64::from(i) / 30.0);
-        let made = pictures(&drawn(&theme, f64::from(i)));
-        assert_eq!(made.len(), 2, "frame {i}");
-        for slot in 0..2 {
-            if made[slot].0 != last[slot] {
-                fresh[slot] += 1;
-                last[slot] = made[slot].0;
-            }
-        }
-    }
-    assert!(
-        (58..=63).contains(&fresh[0]) && (58..=63).contains(&fresh[1]),
-        "{fresh:?}"
-    );
-    // A field that has no picture yet and no pass to make one draws
-    // nothing this once, and is owed a frame.
-    let theme = d.background(
-        &top,
-        &format!("fill(frame.time) {field} if frame.time > 1 then {field} end"),
-    );
-    clock(&theme, 50.0);
-    assert_eq!(pictures(&drawn(&theme, 0.0)).len(), 1);
-    assert_eq!(pictures(&drawn(&theme, 1.0)).len(), 1);
-    let short = drawn(&theme, 2.0);
-    assert_eq!(pictures(&short).len(), 1);
-    assert!(short.retry.is_some());
-
-    // A field asked for with the numbers, the ramp and the size of its
-    // last picture is that picture: nothing is coloured and nothing is
-    // spent, however often and however fast the layer is drawn.
-    let theme = d.background(
-        &top,
-        &format!("fill(math.floor(frame.time)) {field} {field}"),
-    );
-    clock(&theme, 50.0);
-    let first = drawn(&theme, 0.0);
-    let made = pictures(&first);
-    assert_eq!(made.len(), 2);
-    for _ in 0..50 {
-        let again = drawn(&theme, 0.5);
-        assert_eq!(pictures(&again), made);
-        assert_eq!(again.retry, None);
-    }
-    // Both changed, with nothing in hand: both are refused and the layer
-    // is owed a frame. A thirtieth of a second on there is one pass: the
-    // owed frame makes one field good and another frame is owed. The
-    // second makes the other good, the first field's new picture
-    // standing as it is, at no cost; and then nothing is owed.
-    let changed = drawn(&theme, 1.0);
-    assert_eq!(pictures(&changed), made);
-    assert!(changed.retry.is_some());
-    let now = clock(&theme, 50.0 + 1.01 / 30.0);
-    let owed = drawn(&theme, 1.0);
-    let half = pictures(&owed);
-    assert!(owed.retry.is_some());
-    assert!(
-        (half[0].0 != made[0].0) != (half[1].0 != made[1].0),
-        "{half:?}"
-    );
-    now.set(50.0 + 2.02 / 30.0);
-    let owed = drawn(&theme, 1.0);
-    let after = pictures(&owed);
-    assert_eq!(owed.retry, None, "{after:?}");
-    assert!(
-        after[0].0 != made[0].0 && after[1].0 != made[1].0,
-        "{after:?}"
-    );
-    assert!(after[0] == half[0] || after[1] == half[1], "{after:?}");
-    // And then it stands: no frame is owed for ever.
-    for i in 0..20 {
-        now.set(60.0 + f64::from(i));
-        let still = drawn(&theme, 1.0);
-        assert_eq!((pictures(&still), still.retry), (after.clone(), None));
-    }
-    // One of the two stops being drawn: the other has every pass again.
-    let theme = d.background(
-        &top,
-        &format!("fill(frame.time) {field} if frame.time < 30 then {field} end"),
-    );
-    let now = clock(&theme, 50.0);
-    let mut fresh = 0;
-    let mut last = 0;
-    for i in 1..=90 {
-        now.set(50.0 + f64::from(i) / 30.0);
-        let made = pictures(&drawn(&theme, f64::from(i)));
-        if i > 40 && made[0].0 != last {
-            fresh += 1;
-        }
-        last = made[0].0;
-    }
-    assert!(fresh >= 49, "{fresh} of 50 frames were coloured");
-}
-
-#[test]
-fn a_previews_fields_are_always_coloured() {
-    // Tiles are still pictures, drawn once each when Settings opens: six
-    // of them at the same moment, each with a field.
-    let d = dir("fieldtiles");
-    let theme = d.load(&format!(
-        r##"
-        local ramp = {RAMP}
-        local buf = buffer.create(2 * 2 * 4)
-        local ids = {{ "a", "b", "c", "d", "e", "f" }}
-        local choices = {{}}
-        for i, id in ids do choices[i] = {{ id = id, label = id }} end
-        return {{ api = 1, name = "T",
-            options = {{ {{ id = "o", type = "choice", label = "O", default = "a", choices = choices,
-                preview = function(draw, frame, choice)
-                    buffer.writef32(buf, 0, string.byte(choice))
-                    draw:field(0, 0, frame.width, frame.height,
-                        {{ data = buf, cols = 2, rows = 2, channels = 1, ramp = ramp, quality = 1 }})
-                end }} }} }}
-        "##
-    ));
-    clock(&theme, 3.0);
-    let option = theme.def.options[0].clone();
-    let mut seen = std::collections::HashSet::new();
-    for choice in ["a", "b", "c", "d", "e", "f"] {
-        let tile = theme.preview(&option, choice, &Ctx::default()).unwrap();
-        let [Op::Field { picture, rect }] = &tile.ops[..] else {
-            panic!("{choice}: {:?}", tile.ops);
-        };
-        assert_eq!(*rect, [0.0, 0.0, 96.0, 56.0]);
-        assert_eq!((picture.width, picture.height), (96, 56));
-        assert!(seen.insert(fnv(&picture.pixels)), "{choice} repeats a tile");
-    }
-}
-
-// ---- The swirl demonstration -----------------------------------------------------------
-
-const W: usize = 760;
-const H: usize = 640;
-
-/// The limits a theme really has when `GMNB_REAL_LIMITS` is set (run so
-/// with `--release` on a quiet machine, to hold the real budget). Otherwise
-/// four times the frame's limit: these tests run wherever the code is
-/// built (CI's runners, the packages' builders, unoptimised builds), and a
-/// slow machine there is not a slow theme. Four times still catches a
-/// frame gone badly wrong.
-fn real_limits() -> Limits {
-    let real = Limits::default();
-    if std::env::var_os("GMNB_REAL_LIMITS").is_some() {
-        real
-    } else {
-        Limits {
-            frame: real.frame * 4,
-            ..real
-        }
-    }
-}
-
-fn swirls() -> Theme {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/themes/swirls");
-    match Theme::load(Source::folder("swirls", &dir), real_limits()) {
-        Ok(theme) => theme,
-        Err(e) => panic!("{e}"),
-    }
-}
-
-fn swirl_ctx(grid: &str, place: &str) -> Ctx {
-    let mut ctx = Ctx::default();
-    ctx.options
-        .insert("grid".into(), OptionValue::Text(grid.into()));
-    ctx.options
-        .insert("where".into(), OptionValue::Text(place.into()));
-    ctx
-}
-
-fn swirl_frame(time: f64) -> Frame<'static> {
-    Frame {
-        time,
-        ..Frame::sized(W as f32, H as f32)
-    }
-}
-
-/// The ColorMix shader per pixel at time 0 (the picture the page draws),
-/// through the same ramp.
-fn exact() -> Vec<u8> {
-    let ramp = pass::Ramp::new(
-        &[
-            [1.0, 207.0 / 255.0, 41.0 / 255.0, 1.0],
-            [14.0 / 255.0, 214.0 / 255.0, 240.0 / 255.0, 1.0],
-            [1.0 / 255.0, 6.0 / 255.0, 9.0 / 255.0, 1.0],
-        ],
-        [0.08, 0.92],
-        true,
-    )
-    .unwrap();
-    let (px, py) = (1.31f32, 4.27f32);
-    let (sx, sy) = (0.825 * W as f32 / H as f32, 1.65f32);
-    let mut out = Vec::with_capacity(W * H * 4);
-    for y in 0..H {
-        let v0 = (1.0 - 2.0 * (y as f32 + 0.5) / H as f32) * sy;
-        for x in 0..W {
-            let (mut u, mut v) = ((2.0 * (x as f32 + 0.5) / W as f32 - 1.0) * sx, v0);
-            let (mut u2, mut v2) = (u + v, u + v);
-            for _ in 0..3 {
-                let len = (u * u + v * v).sqrt();
-                u2 += u + len;
-                v2 += v + len;
-                u += 0.5 * (px + v2 * 0.2).cos();
-                v += 0.5 * (py + u2).sin();
-                let d = (u + v).cos() - (u * 0.7 - v).sin();
-                u -= d;
-                v -= d;
-            }
-            out.extend_from_slice(&ramp.at((u * u + v * v).sqrt() * 1.25));
-        }
-    }
-    out
-}
-
-/// A picture scaled up smoothly to the window's size, pixel centres
-/// aligned: what drawing a smaller texture with the linear filter does.
-fn upscale(src: &[u8], sw: usize, sh: usize) -> Vec<u8> {
-    let mut out = Vec::with_capacity(W * H * 4);
-    for y in 0..H {
-        let fy = ((y as f32 + 0.5) * sh as f32 / H as f32 - 0.5).clamp(0.0, (sh - 1) as f32);
-        let j = (fy as usize).min(sh.saturating_sub(2));
-        let (ty, j1) = (fy - j as f32, (j + 1).min(sh - 1));
-        for x in 0..W {
-            let fx = ((x as f32 + 0.5) * sw as f32 / W as f32 - 0.5).clamp(0.0, (sw - 1) as f32);
-            let i = (fx as usize).min(sw.saturating_sub(2));
-            let (tx, i1) = (fx - i as f32, (i + 1).min(sw - 1));
-            for c in 0..4 {
-                let at = |i: usize, j: usize| f32::from(src[(j * sw + i) * 4 + c]);
-                let top = at(i, j) + (at(i1, j) - at(i, j)) * tx;
-                let bottom = at(i, j1) + (at(i1, j1) - at(i, j1)) * tx;
-                out.push((top + (bottom - top) * ty + 0.5) as u8);
-            }
-        }
-    }
-    out
-}
-
-/// The mean difference of a channel (of 255), and the share of pixels
-/// with a channel off by more than 32.
-fn differ(a: &[u8], b: &[u8]) -> (f64, f64) {
-    let (mut sum, mut far) = (0u64, 0u64);
-    for (p, q) in a.chunks(4).zip(b.chunks(4)) {
-        let mut worst = 0;
-        for c in 0..3 {
-            let d = p[c].abs_diff(q[c]);
-            sum += u64::from(d);
-            worst = worst.max(d);
-        }
-        far += u64::from(worst > 32);
-    }
-    let pixels = (a.len() / 4) as f64;
-    (sum as f64 / (pixels * 3.0), far as f64 * 100.0 / pixels)
-}
-
-#[test]
-fn the_swirl_demonstration_draws_the_pages_picture_from_a_coarse_field() {
-    let truth = exact();
-    for (grid, mean_most, far_most) in [("12", 1.4, 0.4), ("16", 2.3, 1.3)] {
-        let theme = swirls();
-        assert!(theme.notes.list.is_empty(), "{:?}", theme.notes.list);
-        let ctx = swirl_ctx(grid, "background");
-        let d0 = theme
-            .draw(LayerKind::Background, &ctx, &swirl_frame(0.0))
-            .unwrap_or_else(|e| panic!("{e:?}"));
-        // One field over the whole window, coloured at half its size,
-        // and asked for again thirty times a second.
-        let [Op::Field { picture, rect }] = &d0.list.ops[..] else {
-            panic!("{:?}", d0.list.ops);
-        };
-        assert_eq!(*rect, [0.0, 0.0, 760.0, 640.0]);
-        assert_eq!((picture.width, picture.height), (380, 320));
-        assert!(close(d0.again, 1.0 / 30.0));
-        // Against the shader worked out per pixel: as near as the
-        // designer measured (1.13 / 0.18% at 12 px, 1.91 / 0.87% at 16).
-        let shown = upscale(&picture.pixels, 380, 320);
-        let (mean, far) = differ(&shown, &truth);
-        eprintln!(
-            "the swirl from a field every {grid} px: mean error {mean:.2}, {far:.2}% off by more than 32"
-        );
+        assert!(said.contains(": removed in GMNB 0.4"), "{said}");
         assert!(
-            mean < mean_most && far < far_most,
-            "{grid} px: {mean:.2}, {far:.2}%"
+            said.contains(module) && said.contains("module it ships"),
+            "{said}"
         );
-        // The other place draws nothing.
-        let over = theme
-            .draw(LayerKind::Overlay, &ctx, &swirl_frame(0.0))
-            .unwrap();
-        assert!(over.list.ops.is_empty() && over.again.is_none());
-        assert!(notes(&theme).is_empty());
     }
-    // Over everything instead: the same picture from the other layer.
-    let theme = swirls();
-    let ctx = swirl_ctx("12", "overlay");
-    assert!(
-        theme
-            .draw(LayerKind::Background, &ctx, &swirl_frame(0.0))
-            .unwrap()
-            .list
-            .ops
-            .is_empty()
-    );
-    assert_eq!(
-        theme
-            .draw(LayerKind::Overlay, &ctx, &swirl_frame(0.0))
-            .unwrap()
-            .list
-            .ops
-            .len(),
-        1
-    );
-}
-
-#[test]
-fn the_swirl_computes_its_field_ten_times_a_second_and_glides_between() {
-    let theme = swirls();
-    let now = clock(&theme, 1000.0);
-    let ctx = swirl_ctx("12", "background");
-    // A second at thirty frames a second, under the limits a theme has
-    // (8 ms of processor time a frame; see `real_limits`).
-    let mut seen = std::collections::HashSet::new();
-    for i in 0..=30 {
-        now.set(1000.0 + f64::from(i) / 30.0);
-        let d = theme
-            .draw(
-                LayerKind::Background,
-                &ctx,
-                &swirl_frame(f64::from(i) / 30.0),
-            )
-            .unwrap_or_else(|e| panic!("frame {i}: {e:?}"));
-        let [Op::Field { picture, .. }] = &d.list.ops[..] else {
-            panic!("{:?}", d.list.ops);
+    let d = dir("removed");
+    // At the top of the file: the theme doesn't load, and says why.
+    for (call, said) in [
+        ("gmnb.ramp({ colors = { '#000000', '#ffffff' } })", RAMP),
+        ("gmnb.noise({ size = 192 })", NOISE),
+        ("gmnb.noise()", NOISE),
+    ] {
+        std::fs::write(
+            d.0.join("theme.luau"),
+            format!("local x = {call}\nreturn {{ api = 1, name = 'T' }}"),
+        )
+        .unwrap();
+        let error = match Theme::load(Source::folder("t", &d.0), patient()) {
+            Ok(_) => panic!("{call} loaded"),
+            Err(e) => e.to_string(),
         };
-        // Every frame is a new picture: the glide moves between field
-        // updates.
-        assert!(
-            seen.insert(fnv(&picture.pixels)),
-            "frame {i} repeats a picture"
-        );
+        assert!(error.contains(said), "{call}: {error}");
     }
-    // Reduced motion: one still picture, the same as the first frame's.
-    let still = Frame {
-        motion: false,
-        ..swirl_frame(0.0)
-    };
-    now.set(2000.0);
-    let d = theme.draw(LayerKind::Background, &ctx, &still).unwrap();
-    assert_eq!(d.again, None);
-    assert_eq!(d.list.ops.len(), 1);
-    assert_eq!(theme.hooks().iter().map(|h| h.1).sum::<u32>(), 0);
-}
-
-/// What the swirl costs a frame, in the real engine under the real
-/// limits. Not a test of anything: run it for the figures, in the release
-/// profile, on a quiet machine.
-/// `cargo test --release -p gmnb-theme --test media -- --ignored --nocapture`
-#[test]
-#[ignore = "a measurement, not a test"]
-fn what_the_swirl_costs() {
-    for grid in ["16", "12"] {
-        let theme = swirls();
-        let now = clock(&theme, 0.0);
-        let ctx = swirl_ctx(grid, "background");
-        // Thirty frames a second for twenty seconds. Every third frame a
-        // new tenth of a second begins and one snapshot of the field is
-        // computed; the other two only glide.
-        let (mut update, mut glide) = (Vec::new(), Vec::new());
-        for i in 3..600 {
-            now.set(f64::from(i) / 30.0);
-            let frame = swirl_frame(f64::from(i) / 30.0);
-            let cpu = gmnb_theme::media::thread_time().unwrap();
-            theme.draw(LayerKind::Background, &ctx, &frame).unwrap();
-            let ms = (gmnb_theme::media::thread_time().unwrap() - cpu).as_secs_f64() * 1e3;
-            if i % 3 == 0 {
-                update.push(ms)
-            } else {
-                glide.push(ms)
+    // In a hook: the hook fails, the same words each time, and after three
+    // it is off.
+    for (body, said) in [
+        (
+            "draw:field(0, 0, 40, 40, { cols = 2, rows = 2, channels = 1 })",
+            FIELD,
+        ),
+        (
+            "local r = gmnb.ramp({ colors = { '#000000', '#ffffff' } })",
+            RAMP,
+        ),
+        ("draw:tile(gmnb.noise({ size = 8 }), 0, 0, 40, 40)", NOISE),
+    ] {
+        let theme = d.background("", &format!("draw:rect(0, 0, 4, 4, '#ff0000')\n{body}"));
+        let mut errors = Vec::new();
+        for _ in 0..3 {
+            match run(&theme, &at(0.0)) {
+                Err(Failure::Failed(ThemeError::Runtime { message, .. })) => errors.push(message),
+                other => panic!("{body}: {other:?}"),
             }
         }
-        let stats = |v: &mut Vec<f64>| {
-            v.sort_by(f64::total_cmp);
-            (v[0], v[v.len() / 2], v[v.len() * 95 / 100])
-        };
-        let (u, g) = (stats(&mut update), stats(&mut glide));
-        eprintln!(
-            "a point every {grid} px, 760×640, processor ms a frame (min median p95): a frame that only \
-             glides {:.3} {:.3} {:.3}; a frame that computes a field {:.3} {:.3} {:.3}; the field itself \
-             {:.3} (median)",
-            g.0,
-            g.1,
-            g.2,
-            u.0,
-            u.1,
-            u.2,
-            u.1 - g.1
-        );
+        assert!(errors[0].contains(said), "{body}: {errors:?}");
+        assert!(errors.iter().all(|e| *e == errors[0]), "{body}: {errors:?}");
+        assert_eq!(run(&theme, &at(0.0)).err(), Some(Failure::Off), "{body}");
+        assert!(notes(&theme).is_empty(), "{body}");
     }
+    // Caught: the rest of the hook draws.
+    let theme = d.background(
+        "",
+        "local ok, why = pcall(gmnb.noise, {}) assert(not ok and string.find(tostring(why), 'removed in GMNB 0.4', 1, true))
+         draw:rect(0, 0, 4, 4, '#ff0000')",
+    );
+    assert_eq!(drawn(&theme, 0.0).list.ops.len(), 1);
 }
 
 /// What making pictures costs the call that makes them: the file read,
@@ -1630,36 +981,4 @@ fn what_making_a_picture_costs_its_call() {
             with - empty
         );
     }
-}
-
-#[test]
-fn a_forged_ramp_table_with_a_huge_colour_list_is_refused_cheaply() {
-    let d = dir("ramp-forged");
-    std::fs::write(
-        d.0.join("theme.luau"),
-        r##"
-        local buf = buffer.create(2 * 2 * 4)
-        local first = gmnb.ramp({ colors = { "#ff0000", "#0000ff" } })
-        for i = 1, 12 do gmnb.ramp({ colors = { gmnb.rgb(i / 12, 0, 0), "#0000ff" } }) end
-        local red = first.colors[1]
-        local big = {}
-        for i = 1, 250000 do big[i] = red end
-        return { api = 1, name = 'T', layers = { background = { draw = function(draw, frame)
-            -- Ramp 1's number on a table of the theme's own making.
-            local forged = { id = 1, colors = big, edge = { 0, 1 }, cycle = false }
-            pcall(function()
-                draw:field(0, 0, 40, 40, { data = buf, cols = 2, rows = 2, channels = 1, ramp = forged })
-            end)
-        end } } }
-        "##,
-    )
-    .unwrap();
-    let theme = Theme::load(Source::folder("t", &d.0), Limits::default()).unwrap();
-    let started = std::time::Instant::now();
-    let _ = run(&theme, &at(0.0));
-    assert!(
-        started.elapsed() < Duration::from_millis(100),
-        "{:?}",
-        started.elapsed()
-    );
 }

@@ -1,6 +1,6 @@
 [package]
 name = "gmnb-media"
-description = "GMNB's theme pictures: its own decoders for stills and animations, the animation player, and the field pass"
+description = "GMNB's theme pictures: its own decoders for stills and animations, and the animation player"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

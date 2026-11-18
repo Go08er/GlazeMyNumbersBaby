@@ -1,12 +1,26 @@
-//! The field pass (docs/theming-media.md, "The field pass, exactly", and
-//! test 9): the same bytes as the chapter's steps written out plainly,
-//! the same bytes on every machine (a stored hash), band edges that stay
-//! sharp where colours computed coarsely blur, and what it costs.
+//! The field pass as GMNB had it until 0.4 (`modules/field`'s contract,
+//! docs/theming-media.md): the same bytes as the contract's steps written
+//! out plainly, the same bytes on every machine (a stored hash), band
+//! edges that stay sharp where colours computed coarsely blur, and what it
+//! costs. (These were gmnb-media's tests while the pass was the app's.)
 
-mod common;
+use gmnb_reference::field::{self, Field, MAX_PIXELS, Ramp};
 
-use common::Rng;
-use gmnb_media::field::{self, Field, MAX_PIXELS, Ramp};
+/// A 32-bit xorshift: the tests' numbers, the same on every run.
+struct Rng(u32);
+
+impl Rng {
+    fn next(&mut self) -> u32 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 17;
+        self.0 ^= self.0 << 5;
+        self.0
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        self.next() as usize % n.max(1)
+    }
+}
 
 type Color = [f32; 4];
 

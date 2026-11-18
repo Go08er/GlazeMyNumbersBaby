@@ -14,7 +14,6 @@ use std::rc::{Rc, Weak};
 
 use gmnb_media::Player;
 use gmnb_theme::draw::{self, BlendMode, DisplayList, Filter, MaskMode, Op};
-use gmnb_theme::field::FieldPicture;
 use gmnb_theme::path::{Path, Segment};
 use gmnb_theme::picture::{Canvas, ImageId, PictureKind};
 use gmnb_theme::theme::Theme;
@@ -85,16 +84,18 @@ struct Frames {
 /// returned, so never on a theme's time.
 #[derive(Default)]
 pub struct Cache {
-    /// Stills and noise. `None`: the picture has no pixels to show.
+    /// Stills. `None`: the picture has no pixels to show.
     textures: RefCell<HashMap<ImageId, Option<gdk::Texture>>>,
     /// Pictures a theme fills, by picture and version: each version's
     /// texture, kept while a draw of that version is alive (a layer's
-    /// last frame, a tile in Settings), as fields' are.
+    /// last frame, a tile in Settings). A picture that moves makes a new
+    /// version every frame, and the old one's texture goes with it (no
+    /// heap of old frames); one that stands, in however many layers and
+    /// tiles, is never made a texture of twice. The texture is of the
+    /// version's own bytes, so keeping it costs no memory the picture
+    /// doesn't.
     canvases: RefCell<Vec<Version>>,
     frames: RefCell<HashMap<ImageId, Frames>>,
-    /// The textures of fields' pictures, each kept while its picture is
-    /// alive: in a layer's picture, or as the last a field made.
-    fields: RefCell<Vec<(Weak<FieldPicture>, gdk::Texture)>>,
     /// The theme's animations. Made when one is first drawn; its thread,
     /// when one first needs a frame after its first. Gone with the theme.
     player: RefCell<Option<Player>>,
@@ -107,11 +108,11 @@ type Version = (ImageId, u64, Weak<Canvas>, gdk::Texture);
 
 /// Layouts kept at once: more, and the cache starts again.
 const LAYOUTS: usize = 256;
-/// Fields' textures kept at once, should more pictures than that ever be
-/// alive (a bound no theme within its limits comes near). The oldest
-/// goes, and is made again of its picture's own bytes if it is drawn.
-/// The same holds the versions of pictures a theme fills.
-const FIELDS: usize = 64;
+/// Versions' textures of pictures a theme fills kept at once, should more
+/// than that ever be alive (a bound no theme within its limits comes
+/// near). The oldest goes, and is made again of its version's own bytes
+/// if it is drawn.
+const VERSIONS: usize = 64;
 
 /// What the animations have cost, for the gates (`GMNB_THEME_STATS`).
 #[derive(Clone, Copy, Debug, Default)]
@@ -168,7 +169,6 @@ impl Cache {
         self.textures.borrow_mut().clear();
         self.canvases.borrow_mut().clear();
         self.frames.borrow_mut().clear();
-        self.fields.borrow_mut().clear();
         self.player.replace(None);
         self.layouts.borrow_mut().clear();
     }
@@ -181,10 +181,7 @@ impl Cache {
             .values()
             .map(|f| usize::from(f.first.is_some()) + usize::from(f.shown.is_some()))
             .sum();
-        self.textures.borrow().values().flatten().count()
-            + self.canvases.borrow().len()
-            + self.fields.borrow().len()
-            + frames
+        self.textures.borrow().values().flatten().count() + self.canvases.borrow().len() + frames
     }
 
     pub fn media(&self) -> MediaStats {
@@ -243,14 +240,14 @@ impl Cache {
                     return Some(texture.clone());
                 }
                 // A `gmnb.pixels` picture as the theme wrote it, not
-                // premultiplied; a module's premultiplied, as a field's is.
+                // premultiplied; a module's premultiplied.
                 let made = texture_of(
                     canvas.width,
                     canvas.height,
                     canvas.pixels.clone(),
                     canvas.premultiplied,
                 )?;
-                if canvases.len() >= FIELDS {
+                if canvases.len() >= VERSIONS {
                     canvases.remove(0);
                 }
                 canvases.push((id, canvas.version, Rc::downgrade(&canvas), made.clone()));
@@ -317,31 +314,6 @@ impl Cache {
         }
         let made = make()?;
         kept.shown = Some((frame.index, made.clone()));
-        Some(made)
-    }
-
-    /// The texture of a field's picture.
-    ///
-    /// A texture is kept for as long as its picture is: a field that
-    /// moves makes a new picture every frame, and the old one's texture
-    /// goes with it (no heap of old frames); one that stands, in however
-    /// many layers and tiles, is never made a texture of twice. The
-    /// texture is of the picture's own bytes, so keeping it costs no
-    /// memory the picture doesn't.
-    fn field(&self, picture: &Rc<FieldPicture>) -> Option<gdk::Texture> {
-        let mut fields = self.fields.borrow_mut();
-        fields.retain(|(of, _)| of.strong_count() > 0);
-        if let Some((_, texture)) = fields
-            .iter()
-            .find(|(of, _)| std::ptr::eq(of.as_ptr(), Rc::as_ptr(picture)))
-        {
-            return Some(texture.clone());
-        }
-        let made = texture_of(picture.width, picture.height, picture.pixels.clone(), true)?;
-        if fields.len() >= FIELDS {
-            fields.remove(0);
-        }
-        fields.push((Rc::downgrade(picture), made.clone()));
         Some(made)
     }
 
@@ -762,16 +734,6 @@ pub fn replay(s: &gtk::Snapshot, list: &DisplayList, scene: &Scene) {
                     .and_then(|t| scene.cache.frame(t, *image, *frame, *still));
                 if let Some(texture) = texture {
                     scaled_texture(s, &texture, *filter, *r, scene.scale);
-                }
-            }
-            Op::Field { picture, rect: r } => {
-                if empty(*r) {
-                    continue;
-                }
-                // Coloured at less than the rectangle's size, and scaled
-                // up smoothly.
-                if let Some(texture) = scene.cache.field(picture) {
-                    s.append_scaled_texture(&texture, gsk::ScalingFilter::Linear, &rect(*r));
                 }
             }
             Op::Tile {

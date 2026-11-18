@@ -15,7 +15,7 @@ use gmnb_theme::layer::{
     Placement, Role,
 };
 use gmnb_theme::path::Segment;
-use gmnb_theme::picture::{ImageId, NoiseSpec, PictureKind, Pixels};
+use gmnb_theme::picture::ImageId;
 use gmnb_theme::theme::{OptionKind, Source, Theme};
 use gmnb_theme::types::*;
 use gmnb_theme::{Ctx, Limits, OptionValue, TextMeasure, ThemeError};
@@ -54,6 +54,16 @@ fn dir(name: &str) -> Dir {
 }
 
 fn load_in(d: &Dir, source: &str, limits: Limits) -> Theme {
+    // The stills the tests draw (`grainN.png`, N × N): headers alone, as
+    // only a header is read when a theme asks for a picture, and nothing is
+    // decoded while a hook records. (They were `gmnb.noise`'s pictures
+    // until 0.4: stills too, of the same sizes.)
+    for side in [8, 16, 512] {
+        let name = format!("grain{side}.png");
+        if source.contains(&name) {
+            std::fs::write(d.0.join(name), png_header(side, side)).unwrap();
+        }
+    }
     std::fs::write(d.0.join("theme.luau"), source).unwrap();
     Theme::load(Source::folder("t", &d.0), limits).unwrap()
 }
@@ -104,7 +114,7 @@ fn color(hex: &str) -> Paint {
 fn a_tile_takes_its_filter_and_nothing_else() {
     let (theme, _d) = background(
         "tile-filter",
-        "local grain = gmnb.noise({ size = 8 })",
+        "local grain = gmnb.image(\"grain8.png\")",
         r#"
         draw:tile(grain, 0, 0, 40, 30, { filter = "nearest", time = 3, loop = false })
         draw:tile(grain, 0, 0, 40, 30, {})
@@ -122,7 +132,7 @@ fn a_tile_takes_its_filter_and_nothing_else() {
     assert_eq!(filters, [Nearest, Linear, Linear]);
     let (theme, _d) = background(
         "tile-bad-filter",
-        "local grain = gmnb.noise({ size = 8 })",
+        "local grain = gmnb.image(\"grain8.png\")",
         r#"draw:tile(grain, 0, 0, 40, 30, { filter = "blurry" })"#,
     );
     assert!(run(&theme).is_err());
@@ -132,7 +142,7 @@ fn a_tile_takes_its_filter_and_nothing_else() {
 fn every_call_records_its_operation() {
     let (theme, _d) = background(
         "calls",
-        "local grain = gmnb.noise({ size = 8 })",
+        "local grain = gmnb.image(\"grain8.png\")",
         r##"
         draw:rect(1, 2, 30, 40, "#ff0000")
         draw:rounded_rect(1, 2, 30, 40, { 1, 2, 3, 4 }, { r = 0, g = 1, b = 0, a = 0.5 })
@@ -366,7 +376,7 @@ fn gradients_are_placed_in_pixels_or_by_fractions() {
 fn a_picture_is_sampled_as_its_options_say() {
     let (theme, _d) = background(
         "filter",
-        "local grain = gmnb.noise({ size = 8 })",
+        "local grain = gmnb.image(\"grain8.png\")",
         r##"
         draw:image(grain, 0, 0, 16, 16, { filter = "nearest" })
         draw:image(grain, 0, 0, 16, 16, { filter = "linear", time = 1.5, loop = false })
@@ -390,7 +400,7 @@ fn a_picture_is_sampled_as_its_options_say() {
     );
     let (theme, _d) = background(
         "badfilter",
-        "local grain = gmnb.noise({ size = 8 })",
+        "local grain = gmnb.image(\"grain8.png\")",
         "draw:image(grain, 0, 0, 16, 16, { filter = 'cubic' })",
     );
     assert!(message(run(&theme).unwrap_err()).contains("expected one of"));
@@ -469,8 +479,15 @@ fn wrong_arguments_are_errors_with_the_call_named() {
         ("draw:push_opacity(1) draw:restore()", "pop it first"),
         ("gmnb.path():line_to(1)", "path:line_to: expected numbers"),
         ("gmnb.svg_path('M0 0 Q1')", "gmnb.svg_path"),
-        ("gmnb.noise({ seed = -1 })", "gmnb.noise: `seed`"),
-        ("gmnb.noise({ size = 0 })", "gmnb.noise: `size`"),
+        // (Removed in 0.4: media.rs.)
+        (
+            "gmnb.noise({ seed = 1 })",
+            "gmnb.noise: removed in GMNB 0.4",
+        ),
+        (
+            "draw:field(0, 0, 1, 1, {})",
+            "draw:field: removed in GMNB 0.4",
+        ),
     ] {
         let (theme, _d) = background("args", "", call);
         let failure = message(run(&theme).unwrap_err());
@@ -1024,12 +1041,12 @@ fn what_a_frame_costs_to_draw_is_capped() {
     };
     assert!(cost(&tiny_blends(20), &window).is_ok());
     assert!(cost(&tiny_blends(21), &window).is_err());
-    // A picture costs its own pixels however small it is drawn: here the
-    // noise, 512 x 512, drawn 10 x 10 (a picture's pixels are what the
+    // A picture costs its own pixels however small it is drawn: here a
+    // still, 512 x 512, drawn 10 x 10 (a picture's pixels are what the
     // software renderer reads to scale it).
     let small_pictures = |n: u32| {
         format!(
-            "local p = gmnb.noise({{ size = 512 }}) for _ = 1, {n} do draw:image(p, 0, 0, 10, 10) end"
+            "local p = gmnb.image('grain512.png') for _ = 1, {n} do draw:image(p, 0, 0, 10, 10) end"
         )
     };
     let each = cost(&small_pictures(1), &window).unwrap();
@@ -1806,113 +1823,6 @@ fn a_path_is_read_as_it_is_when_it_is_drawn() {
 }
 
 // ---- Pictures -----------------------------------------------------------------------------
-
-/// FNV-1a, to pin pixels without keeping them.
-fn fnv(bytes: &[u8]) -> u64 {
-    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| {
-        (h ^ u64::from(*b)).wrapping_mul(0x0000_0100_0000_01b3)
-    })
-}
-
-#[test]
-fn noise_is_the_recipe_the_contract_gives() {
-    // The recipe, written out again here.
-    let reference = |size: u32, seed: u32, color: Rgba, opacity: f32| {
-        let mut s = seed;
-        let mut out = Vec::new();
-        for _ in 0..size * size {
-            s ^= s << 13;
-            s ^= s >> 17;
-            s ^= s << 5;
-            let a = (s & 0xff) as f32 / 255.0 * opacity * color[3];
-            for c in [color[0], color[1], color[2], 1.0] {
-                out.push((c * a * 255.0) as u8);
-            }
-        }
-        out
-    };
-    let (theme, _d) = load(
-        "noise",
-        r##"
-        local dark = gmnb.noise({ size = 192, seed = 0x9e3779b9, color = gmnb.white, opacity = 0.07 })
-        local same = gmnb.noise({ size = 192, color = "#ffffff", opacity = 0.07 })
-        local plain = gmnb.noise({})
-        local tinted = gmnb.noise({ size = 4, seed = 1, color = { r = 1, g = 0.5, b = 0, a = 0.5 }, opacity = 1 })
-        assert(dark == same and dark ~= plain)
-        assert(dark.width == 192 and dark.height == 192 and plain.width == 128 and tinted.width == 4)
-        assert(not pcall(function() dark.width = 1 end))
-        return { api = 1, name = "T" }
-        "##,
-    );
-    let pictures = theme.api().pictures();
-    assert_eq!(pictures.len(), 3);
-    let pixels = |i: u32| match pictures.pixels(ImageId(i)) {
-        Some(Pixels::Rgba8 {
-            width,
-            height,
-            bytes,
-        }) => {
-            assert_eq!(bytes.len(), (width * height * 4) as usize);
-            (width, bytes)
-        }
-        _ => panic!("no pixels"),
-    };
-    let (w, grain) = pixels(0);
-    assert_eq!(w, 192);
-    assert_eq!(grain, reference(192, 0x9e37_79b9, [1.0; 4], 0.07));
-    // 0.2's grain: white specks, alpha at most 17/255.
-    assert!(grain.chunks(4).all(|p| p[0] == p[3] && p[3] <= 17));
-    assert_eq!(fnv(&grain), 0x63ea_aef0_441c_93c5, "{:#x}", fnv(&grain));
-    let (_, plain) = pixels(1);
-    assert_eq!(plain, reference(128, 0x9e37_79b9, [1.0; 4], 1.0));
-    assert_eq!(fnv(&plain), 0x82de_7c9d_ba75_bf95, "{:#x}", fnv(&plain));
-    let (_, tinted) = pixels(2);
-    assert_eq!(tinted, reference(4, 1, [1.0, 0.5, 0.0, 0.5], 1.0));
-    assert_eq!(
-        pictures.get(ImageId(2)).map(|p| p.kind.clone()),
-        Some(PictureKind::Noise(NoiseSpec {
-            size: 4,
-            seed: 1,
-            color: [1.0, 0.5, 0.0, 0.5],
-            opacity: 1.0
-        }))
-    );
-}
-
-#[test]
-fn noise_is_capped_in_size_and_number() {
-    let (theme, _d) = background(
-        "noisecaps",
-        r##"
-        local big = gmnb.noise({ size = 4096 })
-        assert(big.width == 512)
-        local made = {}
-        for seed = 1, 9 do made[seed] = gmnb.noise({ size = 2, seed = seed }) end
-        -- The ninth (with `big`, the tenth asked for) is empty.
-        assert(made[7].width == 2 and made[8].width == 0 and made[9].width == 0)
-        "##,
-        "draw:tile(made[9], 0, 0, 9, 9) draw:tile(made[1], 0, 0, 9, 9)",
-    );
-    // The empty picture draws nothing.
-    let ops = ops(&theme);
-    assert_eq!(ops.len(), 1);
-    assert_eq!(theme.api().pictures().len(), 8);
-    let notes: Vec<String> = theme
-        .take_draw_notes()
-        .into_iter()
-        .map(|n| n.message)
-        .collect();
-    assert!(
-        notes.iter().any(|n| n.contains("at most 512×512")),
-        "{notes:?}"
-    );
-    assert!(
-        notes
-            .iter()
-            .any(|n| n.contains("may make 8 noise pictures")),
-        "{notes:?}"
-    );
-}
 
 /// A PNG's first bytes for a picture of this size (no pixels: only the
 /// header is looked at when a theme asks for it).
@@ -3059,7 +2969,7 @@ fn what_a_call_costs_is_more_than_what_it_covers() {
     let tiles = |side: u32, n: u32| {
         let (theme, _d) = background(
             "tiles",
-            &format!("local g = gmnb.noise({{ size = {side} }})"),
+            &format!("local g = gmnb.image('grain{side}.png')"),
             &format!("for i = 1, {n} do draw:tile(g, i % 700, 0, 10, 10) end"),
         );
         match theme.draw(LayerKind::Background, &Ctx::default(), &window) {
@@ -3075,7 +2985,7 @@ fn what_a_call_costs_is_more_than_what_it_covers() {
     let grain = {
         let (theme, _d) = background(
             "grain",
-            "local g = gmnb.noise({ size = 16 })",
+            "local g = gmnb.image('grain16.png')",
             "draw:tile(g, 0, 0, frame.width, frame.height)",
         );
         theme
@@ -3088,7 +2998,7 @@ fn what_a_call_costs_is_more_than_what_it_covers() {
     // What is not seen costs nothing.
     let (theme, _d) = background(
         "tiles_off",
-        "local g = gmnb.noise({ size = 512 })",
+        "local g = gmnb.image('grain512.png')",
         "for i = 1, 1000 do draw:tile(g, 5000, 5000, 10, 10) end",
     );
     theme

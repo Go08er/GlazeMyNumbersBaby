@@ -10,8 +10,8 @@ authors.workspace = true
 [dependencies]
 # The base colours and measurements (DGMNB's), and the colour maths.
 appcore.workspace = true
-# The app's own picture decoders, the animation player's timelines and
-# the field pass (docs/theming-media.md). No toolkit there either.
+# The app's own picture decoders and the animation player's timelines
+# (docs/theming-media.md). No toolkit there either.
 gmnb-media.workspace = true
 # What a theme's sounds are made of: recipes, the table of sounds by event
 # (the engine itself is the app's to start).
@@ -34,3 +34,6 @@ wasmparser = { version = "=0.236.1", default-features = false, features = ["std"
 [dev-dependencies]
 # The tests' modules, written as text.
 wat = "=1.236.1"
+# The field pass and gmnb.noise's recipe as GMNB had them until 0.4: what
+# the modules that replace them (modules/field, modules/grain) are held to.
+gmnb-reference.workspace = true

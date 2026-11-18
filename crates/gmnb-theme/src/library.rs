@@ -8,7 +8,7 @@
 //! table) and return `Rgba` tables.
 //!
 //! The drawing constructors (`gmnb.path`, `gmnb.svg_path`, `gmnb.image`,
-//! `gmnb.noise`) belong to the draw API ([`crate::draw`]): [`register`]
+//! `gmnb.pixels`) belong to the draw API ([`crate::draw`]): [`register`]
 //! takes the function that adds them.
 
 use appcore::color::{self, Rgb};

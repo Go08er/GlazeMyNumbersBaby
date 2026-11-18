@@ -1,5 +1,5 @@
-//! The allowance for a picture that changes, or a field that is coloured
-//! again (docs/theming-media.md, "Pixel pictures"): up to 2 tokens, 30
+//! The allowance for a picture that changes (a `gmnb.pixels` picture, or a
+//! module's: docs/theming-media.md, "Pixel pictures"): up to 2 tokens, 30
 //! gained a second, one spent each time. (A plain "not within 33 ms"
 //! would refuse every other frame of a steady 30 a second, since frames
 //! arrive a millisecond early as often as late.)

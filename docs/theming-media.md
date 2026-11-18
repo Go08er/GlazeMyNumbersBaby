@@ -17,7 +17,7 @@ What a theme gains:
 | Animated pictures: GIF, APNG, animated WebP | `gmnb.animation`, drawn with `draw:image` |
 | Silent video loops | An animated WebP, made from the video with one command |
 | Pictures the theme computes | `gmnb.pixels`: a Luau `buffer` of pixels, drawn as a picture |
-| Swirls, plasma, contour bands, gradient maps | `draw:field`: a coarse grid of numbers the theme computes, coloured per pixel by the app through a `gmnb.ramp` (Swirls itself, since 0.4: the same pass in a module it ships) |
+| Swirls, plasma, contour bands, gradient maps; grain | A WebAssembly module the theme ships: a coarse grid of numbers the theme computes, coloured per pixel by the module through a ramp (GMNB's `modules/field`, as Swirls and Aurora ship it); a grain the module fills once (`modules/grain`). Until 0.4 the app did this itself (`draw:field`, `gmnb.ramp`, `gmnb.noise`): [Fields through a module](#fields-through-a-module) |
 | Sounds for keys, results, errors | `sounds = { … }`, `sound(event)`, `gmnb.synth`, `gmnb.sound` |
 
 Not in API 1, and why: [What is in API 1 and what is deferred](#what-is-in-api-1-and-what-is-deferred).
@@ -267,18 +267,23 @@ A pixel costs about 17 ns to write and far more to compute, and a `draw`
 call has 8 ms. Measured: one plain write per pixel fills 380×320 in
 2.1 ms; a real effect worked out per pixel in Luau managed 95×80 in
 3.9 ms. So this is for small pictures, pictures that change rarely, and
-pixel art. For a whole window of smooth colour, use a field.
+pixel art. For a whole window of smooth colour, use a field
+([through a module](#fields-through-a-module)).
 
-### Fields: swirls, plasma, contours
+### Fields through a module
 
-> **Provisional.** `draw:field` and `gmnb.ramp` (and `gmnb.noise`) are the
-> app's only effect-specific native code. In 0.4 they move out of GMNB:
-> themes get WebAssembly modules for their heavy work, near native speed in
-> a sandbox like Luau's, and the field pass becomes a module a theme ships
-> in its own folder (Swirls first: its `paint.wasm`, built from
-> `modules/field`, is this pass byte for byte), so no theme gets native
-> speed another theme can't. Until then they work as described here; a
-> theme built on them will need the module in 0.4.
+> **History.** Until 0.4 the app coloured fields itself: `draw:field`
+> with a `gmnb.ramp`, and made grain with `gmnb.noise`. They were its only
+> effect-specific native code, and 0.4 removed them (API 1's one removal:
+> [Versions](theming.md#versions)). A theme that calls one fails there,
+> with an error that says `removed in GMNB 0.4` and what to use instead: at
+> the top of its file it doesn't load, and Settings says why; in a hook the
+> hook fails, as any failing hook does. The work is a WebAssembly module a
+> theme ships in its own folder ([Modules](theming.md#modules)), near
+> native speed in a sandbox like Luau's, so no theme gets native speed
+> another theme can't. GMNB's own are `modules/field` (Swirls' paint and
+> Aurora's light) and `modules/grain` (Aurora's grain): the same pass and
+> recipe as the app's were, byte for byte, and free to copy.
 >
 > **What belongs in the app.** A library or native building block is part
 > of GMNB itself only if it is general enough to serve most theme makers
@@ -293,62 +298,98 @@ smooth part can be computed coarsely. The sharp part cannot: colours
 worked out on a coarse grid and scaled up come out blurred and broken.
 
 So the two are split. The theme computes the **field**, a coarse grid of
-numbers. The app interpolates the field for every pixel it draws and only
-then looks up the colour, in a **ramp** the theme declared.
+numbers, in Luau. The module interpolates the field for every pixel of a
+picture and only then looks up the colour, in a **ramp** the theme gave it,
+and the theme takes the picture (`picture:take`) and draws it scaled up
+smoothly (`draw:image`).
 
-```lua
-local ramp = gmnb.ramp({
-	colors = { "#ffcf29", "#0ed6f0", "#010609" },
-	edge = { 0.08, 0.92 },     -- where in a band the blend to the next colour starts and ends
-	cycle = true,              -- after the last colour comes the first again
-})
-
-draw:field(0, 0, frame.width, frame.height, {
-	data = buf, cols = 65, rows = 55, channels = 2,
-	ramp = ramp, scale = 1.25,
-	quality = 0.5,
-})
-```
-
-**The field.** `data` is a buffer of 32-bit floats (`buffer.writef32`),
+**The field.** A buffer of 32-bit floats (`buffer.writef32`),
 `cols × rows × channels` of them, row by row from the top. The grid's
 corners sit on the corners of the rectangle being drawn. With one channel
 a point's **value** is the number itself. With two, it is the length of
 the pair, `√(u² + v²)`: the pair is interpolated first, so a field that
 winds around a centre keeps its rings round.
 
-**The ramp.** With `n` colours, a pixel's **position** is
+**The ramp.** With `n` colours (2 to 16), a pixel's **position** is
 `value × scale + offset`. Its whole part picks a band and so a colour; the
-fraction says how far through the band it is, and between `edge[1]` and
-`edge[2]` the colour blends smoothly into the next one.
+fraction says how far through the band it is, and between `e0` and `e1`
+the colour blends smoothly into the next one.
 
 | Ramp | Gives |
 |---|---|
-| `cycle = true`, a few colours, `edge = { 0.08, 0.92 }` | Soft repeating bands: swirls, oil on water |
-| `cycle = true`, `edge = { 0.5, 0.5 }` | Hard-edged bands: contour maps, posterised plasma |
-| `cycle = false`, `edge = { 0, 1 }` (the default) | A gradient map: position 0 is the first colour, `n − 1` the last, nothing repeats |
+| Cycling, a few colours, edges 0.08 and 0.92 | Soft repeating bands: swirls, oil on water |
+| Cycling, edges 0.5 and 0.5 | Hard-edged bands: contour maps, posterised plasma |
+| Not cycling, edges 0 and 1 | A gradient map: position 0 is the first colour, `n − 1` the last, nothing repeats |
 
-A ramp can be made at any time, in a draw hook too, and the same spec
-asked for again is the same ramp. Colours that change while the theme
-runs (the desktop's accent, colours the user picks, a look that follows
-the window's opacity) are a new ramp for each: a theme may make as many
-as it likes. The app holds the colours of eight at once; making or
-drawing another lets go of the one used longest ago, and a ramp let go
-is made again, the same, when it is next drawn.
+**`modules/field`.** Build it with GMNB's `modules/build.sh` (or copy
+Swirls' `paint.wasm`: the same bytes) and put it in your theme's folder.
+It holds eight **slots**, each a field of its own (its two snapshots, its
+ramp, the picture it last made): give each field you draw a slot.
 
-**Moving it.** Changing the field every frame is wasteful: it changes
-slowly. Compute it a few times a second and let the app glide between two
-snapshots with `next` and `mix`. The glide is done on the numbers, before
-the colours, so the bands stay sharp while they move.
+| Export | What |
+|---|---|
+| `at(slot, part)` | Where in its memory a slot's part is: 0 the snapshot, 1 the snapshot after it, 2 the ramp's colours (red, green, blue, opacity as 32-bit floats, not premultiplied), 3 the picture. |
+| `ramp(slot, n, e0, e1, cycle)` | Makes the slot's ramp of the `n` colours written at part 2 (`cycle` 1 or 0). 1, or 0 if it can't. |
+| `size(w, h, quality)` | The picture's size for a rectangle of `w × h` at `quality` (computed pixels per pixel along each side, 0.1 to 1): `width × 2²⁰ + height`. |
+| `render(slot, cols, rows, channels, glide, mix, scale, offset, width, height)` | Colours the slot's field into its picture (premultiplied RGBA at part 3): the snapshot, or with `glide` 1 the snapshot `mix` of the way to the one after it. 1; 2 for a field or size it doesn't take; **0 if the slot has no ramp**. |
+| `made(slot)` | How many colours the slot's ramp has: 0 when it has none. |
 
 ```lua
--- The ColorMix swirl (fairyglade/ly, WTFPL): the field ten times a second,
--- the picture thirty times a second.
-local COLS, ROWS = 65, 55                       -- a point every 12 px of a 760×640 window
-local a = buffer.create(COLS * ROWS * 8)
-local b = buffer.create(COLS * ROWS * 8)
-local tick = -1
+local paint = gmnb.module("paint.wasm")      -- modules/field
+local picture = paint:picture()
+local SLOT = 0
+local colours = buffer.create(3 * 16)
+for i, c in { gmnb.hex("#ffcf29"), gmnb.hex("#0ed6f0"), gmnb.hex("#010609") } do
+	for k, part in { c.r, c.g, c.b, c.a } do
+		buffer.writef32(colours, ((i - 1) * 4 + k - 1) * 4, part)
+	end
+end
+local made = false                           -- the ramp the module holds
 
+local function draw_field(draw, buf, cols, rows, w, h)
+	if not picture:ready() then              -- can't change now: the last one is drawn
+		draw:image(picture, 0, 0, w, h)
+		return
+	end
+	if not made or paint:call("made", SLOT) == 0 then
+		paint:write(paint:call("at", SLOT, 2), colours)
+		made = paint:call("ramp", SLOT, 3, 0.08, 0.92, 1) == 1
+	end
+	paint:write(paint:call("at", SLOT, 0), buf)
+	local size = paint:call("size", w, h, 0.5)
+	local width, height = size // 1048576, size % 1048576
+	if paint:call("render", SLOT, cols, rows, 2, 0, 0, 1.25, 0, width, height) == 1 then
+		picture:take(paint, paint:call("at", SLOT, 3), width, height)
+	end
+	draw:image(picture, 0, 0, w, h)          -- scaled up smoothly
+end
+```
+
+**Write only what changed, and look before you work.** Writing a buffer
+costs its bytes; a ramp's table is made once. `picture:ready()` says
+whether a take now would be taken (30 changes a second per layer, two in
+hand): when it wouldn't, skip the work and draw the picture you have, and
+the app draws the layer once more when it can. A take of the bytes the
+layer shows already costs nothing.
+
+**A module that starts afresh.** A module stopped at its hook's deadline
+starts afresh at its next call, its memory as when it was loaded
+([Modules](theming.md#modules), rule 5), and the theme isn't told. For
+`modules/field` that means its ramps are gone: `render` answering 0, or
+`made` 0 for a ramp the theme believes made, is how a theme finds out. It
+then writes everything again (every slot's ramp and snapshots) and asks
+once more. Swirls' `forget` is that.
+
+**Moving it.** Changing the field every frame is wasteful: it changes
+slowly. Compute it a few times a second, write the snapshot after it to
+part 1, and let the module glide between the two (`glide` 1, `mix` 0 to
+1). The glide is done on the numbers, before the colours, so the bands
+stay sharp while they move.
+
+```lua
+-- The ColorMix swirl (fairyglade/ly, WTFPL): the field's numbers, worked
+-- out in Luau a few times a second, a point every 12 px.
+local COLS, ROWS = 65, 55
 local function swirl(buf, width, height, time)
 	local p = (time * 0.06) % (2 * math.pi)
 	local px, py = 1.31 + p, 4.27 - p
@@ -375,53 +416,56 @@ local function swirl(buf, width, height, time)
 		end
 	end
 end
-
-draw = function(draw, frame)
-	local t = frame.time * 10
-	local now = math.floor(t)
-	if now ~= tick then
-		if tick >= 0 and now == tick + 1 then a, b = b, a else swirl(a, frame.width, frame.height, now / 10) end
-		swirl(b, frame.width, frame.height, (now + 1) / 10)
-		tick = now
-	end
-	draw:field(0, 0, frame.width, frame.height, {
-		data = a, next = b, mix = t - now,
-		cols = COLS, rows = ROWS, channels = 2, ramp = ramp, scale = 1.25,
-	})
-	return if frame.motion then 1 / 30 else nil
-end
 ```
 
-What that costs, measured for a 760×640 window in the app's own engine:
-the field takes 1.6 ms in Luau (0.9 ms with a point every 16 px) ten
-times a second, and a whole `draw` call that only glides, the app's
-colouring pass at `quality = 0.5` included, 0.5 ms thirty times a second.
-Together about 3% of one core while the window is in use, and nothing at
-rest. (Handing each picture to the graphics card and redrawing the window
-thirty times a second come on top: the whole app, with the software
-renderer, used 9 to 12% of a core, and 1 to 2 MiB of memory more than
-with the same theme standing still.) The same picture worked out per pixel on
-the processor takes 62 ms a frame.
+What it costs, measured for a 760×640 window: the field takes 1.6 ms in
+Luau (0.9 ms with a point every 16 px) ten times a second; colouring it
+at `quality` 0.5, 0.55 ms when the pass was the app's (the module is the
+same pass in WebAssembly, with SIMD). The same picture worked out per
+pixel on the processor takes 62 ms a frame.
 
 The built-in theme Swirls
 ([`apps/gmnb/themes/swirls`](../apps/gmnb/themes/swirls/theme.luau)) is
-this example grown into a theme: the same field behind glass keys, with a
-grid that keeps its number of points whatever the window's size, a clock
+this grown into a theme: the same field behind glass keys, with a grid
+that keeps its number of points whatever the window's size, a clock
 quantised to thirtieths of a second, the paint stirred where keys are
 pressed (by moving where the field is looked up), and the readout's
-figures cut out of a slice of it. Since 0.4 it colours its fields with a
-WebAssembly module it ships (`paint.wasm`, built from `modules/field`):
-this pass, step for step, in its own folder, drawn with `draw:image`
-([theming.md](theming.md#modules)).
+figures cut out of a slice of it. Read its `paint_field`, `set_ramp` and
+`forget` for how a theme drives the module. Aurora's light is the same
+module with one channel and a ramp that is only white, drawn as a mask.
 
-A field that hasn't changed isn't coloured again. Drawn with the same
-numbers, the same ramp and the same size as last time, it is the picture
-already made, at no cost: a layer that is redrawn for another reason (an
-event, the pointer) pays nothing for a background that stands still.
+### Grain through a module
 
-`quality` is how many pixels the app computes per pixel of the rectangle
-along each side (0.1 to 1; 0.5 by default). The app may use less to stay
-under its [limit](#limits). The result is scaled up smoothly.
+Film grain hides a gradient's banding and makes it feel like a material.
+`modules/grain` (Aurora's grain until it became a module itself) fills a
+square of speckles by a fixed recipe, the one `gmnb.noise` used until
+0.4:
+
+| Export | What |
+|---|---|
+| `fill(size, seed, r, g, b, a, opacity)` | Fills its picture with `size × size` speckles (1 to 512) and answers where it is, premultiplied RGBA, for `picture:take(grain, at, size, size)`; 0 for a size it doesn't make. |
+
+Per pixel a 32-bit xorshift (`s ^= s << 13; s ^= s >> 17; s ^= s << 5`,
+from `seed`) gives `n = (s & 0xff) / 255`; the pixel is the colour at the
+opacity `α = n × opacity × a`, each part cut down to a whole number of
+255ths. The picture never changes, so fill it and take it once (from the
+first frame, or a hook outside the layers), and tile it:
+
+```lua
+local grain_module = gmnb.module("grain.wasm")
+local grain = grain_module:picture()
+local taken = false
+
+-- In the background's draw:
+if not taken then
+	local at = grain_module:call("fill", 192, 0x9e3779b9, 1, 1, 1, 1, 0.05)
+	taken = at ~= 0 and grain:take(grain_module, at, 192, 192)
+end
+draw:tile(grain, 0, 0, frame.width, frame.height)
+```
+
+A picture taken stays the theme's when the module starts afresh: only an
+untaken fill has to be made again.
 
 ### `draw:image`, in full
 
@@ -431,7 +475,7 @@ draw:image(image, x, y, w, h, { filter = "linear", time = 1.5, loop = false })
 
 | Option | Meaning | Default |
 |---|---|---|
-| `filter` | `"trilinear"`: smooth, and clean when drawn much smaller. `"linear"`: smooth. `"nearest"`: hard pixels. | `"trilinear"` for `gmnb.image` and `gmnb.noise`; `"linear"` for animations and `gmnb.pixels` |
+| `filter` | `"trilinear"`: smooth, and clean when drawn much smaller. `"linear"`: smooth. `"nearest"`: hard pixels. | `"trilinear"` for `gmnb.image`; `"linear"` for animations, `gmnb.pixels` and module pictures |
 | `time` | Animations: where in the animation, in seconds. | The layer's clock |
 | `loop` | Animations, with `time`: wrap around past the end, or hold the last frame. | `true` |
 
@@ -745,7 +789,6 @@ and for sound alike:
 | `gmnb.image(file)` | A still picture (PNG, JPEG, WebP, GIF). Unchanged for themes. |
 | `gmnb.animation(file)` | An animated picture: `{ width, height, frames, duration }`. |
 | `gmnb.pixels(width, height)` | A picture the theme fills: `{ width, height }` and `:set(buffer)` → boolean. |
-| `gmnb.ramp(spec)` | A colour ramp for `draw:field`: `{ colors, edge?, cycle? }`. |
 | `gmnb.synth(recipe)` | A sound rendered from a recipe. |
 | `gmnb.sound(file, { gain }?)` | A sound from a WAV or Ogg Vorbis file. |
 | `gmnb.note(name)` | A note name's frequency in hertz: `gmnb.note("A4")` is 440. |
@@ -760,7 +803,9 @@ New draw calls:
 | Call | GtkSnapshot / GSK |
 |---|---|
 | `draw:image(image, x, y, w, h, options?)` | `append_scaled_texture` with the chosen filter |
-| `draw:field(x, y, w, h, spec)` | The app fills an RGBA picture on the processor, then `append_scaled_texture` (linear) |
+
+(`gmnb.ramp`, `draw:field` and `gmnb.noise` were removed in 0.4:
+[Fields through a module](#fields-through-a-module).)
 
 New fields of the theme table:
 
@@ -780,8 +825,7 @@ These rows join [the contract's table](theming.md#limits-and-what-happens-when-a
 | Animations: counted against "Images: total decoded" | By what playing one holds: a GIF 4¼ of its frames (4 and its largest frame at a byte a pixel, and an eighth more, if that is larger: a GIF's frames may be larger than its canvas), a WebP 5, an animated PNG 6 (a frame is width × height × 4 bytes); a file of one frame, that frame |
 | Animations: frames shown; decoding | 30 a second; a quarter of one core, all animations together |
 | Pixel pictures: size; count; changes | 512×512; 4; 30 a second each |
-| Fields: points; per `draw`; computed pixels per call; passes | 16 384, each side 2 to 256; 2; 262 144; 30 a second per layer |
-| Ramps: colours; held at once | 2 to 16; 8 (a theme may make any number: one let go is made again, the same, when it is drawn again) |
+| Module pictures: count; size; changes | 4; any shape of up to 262 144 pixels, 1 to 16 384 a side; 30 a second per layer ([Modules](theming.md#modules)) |
 | Sounds: count; length; all together | 32; 4 s; 8 MiB (43 s) |
 | Sound files: size; kinds | 1 MiB; WAV (8, 16, 24 or 32-bit, or float), Ogg Vorbis; 1 or 2 channels; 8 to 96 kHz |
 | Sound recipes: layers; effects; layer-seconds over the whole theme | 8; 4; 64 |
@@ -797,7 +841,7 @@ returned; an animation's frames on a thread of their own. What does
 happen inside the call counts against its time limit like any other work
 done on the theme's behalf: reading a file (a tenth of a millisecond for
 a picture of 2 MiB), counting an animation's frames, copying a buffer in
-`canvas:set`, and the colouring pass of `draw:field`, which is part of
+`canvas:set`, and a module's call and `picture:take`, which are part of
 drawing. All of it is bounded by the sizes above.
 
 | What goes wrong | What the user sees |
@@ -805,8 +849,9 @@ drawing. All of it is bounded by the sizes above.
 | A picture or sound file can't be read, is of another kind than its first bytes promise, or is over a limit | The theme loads without it (drawing it draws nothing; playing it plays nothing); a note. |
 | A picture's file has a sound header and its contents can't be decoded | It has its size and draws nothing; a note, when it is first drawn. An animation that fails after its first frame stands on the frame it reached. |
 | An animation is too heavy to decode in time | It plays slower. A note, once. |
-| `canvas:set` or `draw:field` is called more often than allowed | `set` returns `false`; the field's last picture is drawn again. The layer is drawn once more when there is room, so what stands is never out of date. No note. |
-| A buffer is the wrong size for its picture or field | That call does nothing; a note, once per call site. |
+| `canvas:set` or a module picture's `take` is called more often than allowed | It returns `false`; the picture's last version is drawn again. The layer is drawn once more when there is room, so what stands is never out of date. No note. |
+| A buffer is the wrong size for its picture | That call does nothing; a note, once per call site. |
+| `draw:field`, `gmnb.ramp` or `gmnb.noise` is called | An error: `removed in GMNB 0.4`, and what to use instead. At the top of the file the theme doesn't load (Settings says why); in a hook, the hook fails, a strike, the same words each time (one note). |
 | A recipe has an unknown key or a value of the wrong type | That value's default is used; a note. A number out of range is clamped; a note. |
 | A recipe has no layers, or more than the limits allow | The sound is silent; a note. |
 | `sound` fails or runs out of time | The `sounds` table decides for that event. After 3 failures the function is switched off; a toast, once. |
@@ -819,13 +864,14 @@ drawing. All of it is bounded by the sizes above.
 | Stills | PNG, JPEG, WebP, GIF, through the app's own decoders | SVG, AVIF, JPEG XL; colour profiles |
 | Animations | GIF, APNG, animated WebP, streamed | Playing backwards; several playheads on one animation |
 | Video | As animated WebP | WebM, MP4 and other video files |
-| Procedural | `gmnb.pixels`, `draw:field` with one or two channels and a ramp | Custom shaders; ramps with uneven bands; fields that warp another picture |
+| Procedural | `gmnb.pixels`; WebAssembly modules a theme ships, and the pictures they fill (`modules/field`'s fields and ramps, `modules/grain`'s grain as examples). `draw:field`, `gmnb.ramp` and `gmnb.noise` were in API 1 until 0.4, which removed them | Custom shaders |
 | Sound sources | `gmnb.synth`; WAV and Ogg Vorbis files | FLAC, Opus, MP3 |
 | Sound events | The twelve names above; `sound(event)` | Sounds for history, copy and paste, sheets and menus; looping or ambient sound; stopping a sound once started |
 | Sound output | PulseAudio's protocol (PipeWire or PulseAudio) | ALSA or JACK directly |
 
 Everything deferred can be added to API 1 later without breaking a theme
-([Versions](theming.md#versions)).
+([Versions](theming.md#versions)). (0.4's removal of the fields and the
+noise is API 1's one exception to that rule.)
 
 ### Why video files are deferred
 
@@ -855,9 +901,10 @@ proves not to be enough.
 
 | Crate | Holds | Depends on |
 |---|---|---|
-| `crates/gmnb-media` (new) | What a file is and how big (`sniff.rs`); decoding stills (`still.rs`); an animation's timeline (`anim.rs`), its frames composited (`stream.rs`), the player and its thread (`player.rs`); ramps and the field pass (`field.rs`); the allowance (`bucket.rs`). No toolkit and no Luau: bytes in, RGBA bytes out. | `png`, `zune-jpeg`, `gif`, `image-webp`; `libc` for a thread's processor time |
+| `crates/gmnb-media` (new) | What a file is and how big (`sniff.rs`); decoding stills (`still.rs`); an animation's timeline (`anim.rs`), its frames composited (`stream.rs`), the player and its thread (`player.rs`); the allowance (`bucket.rs`). No toolkit and no Luau: bytes in, RGBA bytes out. | `png`, `zune-jpeg`, `gif`, `image-webp`; `libc` for a thread's processor time |
+| `crates/gmnb-reference` (0.4) | For tests only, in no binary GMNB ships: the field pass and ramps (`field.rs`) and `gmnb.noise`'s recipe (`noise.rs`) as the app had them until 0.4, what `modules/field` and `modules/grain` are held to byte for byte | nothing |
 | `crates/gmnb-sound` (new) | The synthesiser (`synth.rs`); reading sound files (`file.rs`, `resample.rs`); the mixer (`mixer.rs`); the table of sounds by event and how an entry becomes a play (`table.rs`); the PulseAudio client (`pulse.rs`); the engine and its thread (`engine.rs`); for tests only, a stand-in sound server (`standin.rs`, the `stand-in` feature) | `crmath`, `hound`, `lewton`, `pulseaudio` |
-| `crates/gmnb-theme` | `gmnb.synth`, `gmnb.sound`, `gmnb.note`; checking the `sounds` table and what `sound` returns; an event's name, and what an event plays (`decide`: steps 1 to 4 below, which the app and the render example share) (`sound.rs`). It declares and decides; it makes no sound. And the pictures' functions: `gmnb.image`, `gmnb.animation`, `gmnb.pixels` and module pictures' canvases (`picture.rs`), `gmnb.ramp` and `draw:field` (`field.rs`), `draw:image`'s options (`draw.rs`): the caps, which frame of an animation is due, the allowances. It decodes nothing while a theme's code runs. And a theme's WebAssembly modules ([theming.md](theming.md#modules)): `gmnb.module` and its calls, the engine made when first needed, the checks before compiling, the compile job a thread of the app's runs, the timer on a thread's processor time that stops a call at its hook's deadline, the compiled modules kept for the session (`module.rs`). | `gmnb-sound`, for the types; `gmnb-media`; `wasmtime` (Cranelift, the 36 LTS line), `wasmparser` |
+| `crates/gmnb-theme` | `gmnb.synth`, `gmnb.sound`, `gmnb.note`; checking the `sounds` table and what `sound` returns; an event's name, and what an event plays (`decide`: steps 1 to 4 below, which the app and the render example share) (`sound.rs`). It declares and decides; it makes no sound. And the pictures' functions: `gmnb.image`, `gmnb.animation`, `gmnb.pixels` and module pictures' canvases (`picture.rs`), `draw:image`'s options (`draw.rs`): the caps, which frame of an animation is due, the allowances; and what 0.4 removed, which says so (`removed.rs`). It decodes nothing while a theme's code runs. And a theme's WebAssembly modules ([theming.md](theming.md#modules)): `gmnb.module` and its calls, the engine made when first needed, the checks before compiling, the compile job a thread of the app's runs, the timer on a thread's processor time that stops a call at its hook's deadline, the compiled modules kept for the session (`module.rs`). | `gmnb-sound`, for the types; `gmnb-media`; `wasmtime` (Cranelift, the 36 LTS line), `wasmparser` |
 | `apps/gmnb` | Turning bytes into `gdk::MemoryTexture`, owning the animation player, and the one place its thread reaches the main loop (`layers/replay.rs`, `layers/mod.rs`); the one sound engine, handed each theme's sounds, and every event's plays (`src/sound.rs`, held by the hub in `src/theme.rs`); a theme's modules compiled on a thread started for it, and the one place that thread reaches the main loop (`src/compile.rs`), the theme waiting for them beside the one showing (`src/theme.rs`); Settings | both |
 
 Rules these keep:
@@ -1192,7 +1239,7 @@ picture off the table it is called on; called on a module's picture,
 which changes only by its `take`, it does nothing and says so.) A draw holds
 the version it drew (`Op::Image`'s and `Op::Tile`'s `canvas`, shared, not
 copied), and the app makes a `gdk::MemoryTexture` (`R8G8B8A8`, straight
-alpha; a module's picture `R8G8B8A8_PREMULTIPLIED`, as a field's) of each
+alpha; a module's picture `R8G8B8A8_PREMULTIPLIED`) of each
 version the first time it is drawn, kept while a draw of that version is
 alive. A version no draw holds is dropped with its texture; the toolkit
 frees its copy on the graphics card with it. While draws hold earlier
@@ -1206,13 +1253,19 @@ owed a frame (the earlier versions go as frames are drawn). Bytes
 equal to the ones it holds change nothing and spend nothing. A picture
 over a limit has no size, and a `set` that returns `false`.
 
+A module picture's `take` premultiplies the module's bytes into the
+pixels of a version the picture let go once nothing holds them any more
+(no draw, no texture): each picture keeps the last two it let go, outside
+the image total, so a picture that changes every frame reuses memory
+already touched rather than fresh pages (each of which costs a fault).
+
 The allowance: each picture has up to 2 tokens, gains 30 a second, and a
 `set` spends one. (A plain "not within 33 ms" would refuse every other
 frame of a steady 30 a second, since frames arrive a millisecond early as
-often as late.) Fields use the same rule per layer.
+often as late.) A module's picture uses the same rule per layer.
 
 **A refusal doesn't leave a stale picture standing.** When a `set` or a
-field's pass is refused inside a hook, the layer is owed a frame
+module picture's `take` is refused inside a hook, the layer is owed a frame
 (`Drawn::retry`): the app draws it once more when the allowance has room,
 under reduced motion and after a hook that returned `nil` too. Four such
 frames in a row at most, so a hook that is refused every time it is drawn
@@ -1224,16 +1277,22 @@ Measured in the real engine (sandbox, heap cap, deadline interrupt on):
 380×320 in 2.1 ms. The whole ColorMix effect per pixel, colours included:
 64×54 in 1.8 ms, 95×80 in 3.9 ms, 190×160 in 15.4 ms.
 
-### The field pass, exactly
+### `modules/field`'s pass, exactly
 
-Input: `data` (and `next`), `cols`, `rows`, `channels`, a ramp of `n`
-colours with edges `e0 ≤ e1`, `scale`, `offset`, `mix`, `quality`, and
-the rectangle `w × h`. All arithmetic in 32-bit floats.
+What `modules/field` does, step for step: the field pass the app ran
+for `draw:field` until 0.4, which a theme's own module may do as it
+likes. GMNB's module is held to it byte for byte
+(`crates/gmnb-theme/tests/swirls_paint.rs` and `aurora_modules.rs`, against
+`crates/gmnb-reference`, which keeps the pass as the app had it).
+
+Input: the snapshot (and the one after it), `cols`, `rows`, `channels`, a
+ramp of `n` colours with edges `e0 ≤ e1`, `scale`, `offset`, `mix`,
+`quality`, and the rectangle `w × h`. All arithmetic in 32-bit floats.
 
 1. **Output size.** `W = max(1, round(w × quality))`, `H` likewise. If
    `W × H > 262 144`, both are multiplied by `√(262 144 / (W × H))` and
    rounded down.
-2. **The field.** If `next` is given, every value is
+2. **The field.** If it glides, every value is
    `data + (next − data) × mix`. A value that is not finite counts as 0.
 3. **Per output pixel** `(X, Y)`: `fx = (X + 0.5) / W × (cols − 1)`,
    `fy = (Y + 0.5) / H × (rows − 1)`; `i = min(floor(fx), cols − 2)`,
@@ -1254,13 +1313,13 @@ the rectangle `w × h`. All arithmetic in 32-bit floats.
    `a + (b − a) × s` on the colours' sRGB-encoded channels and opacity
    (not on linear light: that is what the shaders this imitates do).
 7. **The table.** Steps 5 and 6 are not done per pixel. When a ramp is
-   made the app fills a table of 256 entries per band, entry `k` of band
+   made the module fills a table of 256 entries per band, entry `k` of band
    `b` being the colour at `f = (k + 0.5) / 256`, stored as premultiplied
    RGBA8 (each channel `floor(c × 255 + 0.5)`). A pixel reads entry
    `min(floor(f × 256), 255)` of its band.
-8. The `W × H` picture becomes a `gdk::MemoryTexture`
-   (`R8G8B8A8_PREMULTIPLIED`), drawn with `append_scaled_texture`
-   (linear) over the rectangle.
+8. The `W × H` picture, premultiplied, is what the theme takes
+   (`picture:take`) and draws with `draw:image` (linear) over the
+   rectangle.
 
 Step 1's "rounded down" is done in whole numbers (the largest `W'` with
 `W'² × H ≤ W × 262 144`), so that no rounding of a square root decides a
@@ -1268,30 +1327,14 @@ pixel. The rest is the steps as written, in 32-bit floats, with nothing
 left to the compiler's taste: `floor` is computed in float arithmetic
 alone (adding and taking away 2²³, which is exact), with no branch and
 one conversion to a whole number a pixel, so a row is worked several
-pixels at a time. `crates/gmnb-media/tests/field.rs` holds the pass equal,
+pixels at a time. `crates/gmnb-reference/tests/field.rs` holds the pass equal,
 byte for byte, to these steps written out plainly with the library's own
 `floor` (120 fields, ramps and sizes, over a million pixels), and to a
 stored hash.
 
-The texture is of the picture's own bytes, without a copy, and the app
-keeps it for as long as the picture is alive (`layers/replay.rs`): in a
-layer's last frame, or as the last picture its field made. A field that
-moves leaves no heap of old frames behind it (the first build kept the
-last sixteen textures: 5.6 MiB for the swirl), and one that stands is
-made a texture of once, in however many layers and tiles it is drawn.
-
-**Where and how often.** The pass runs inside the `draw:field` call that
-asks for it, on that call's time. Per layer (per keypad, per readout) it
-runs 30 times a second at most, two in hand. Past that the field's last
-picture is drawn again and the layer is owed a frame (see "Pixel
-pictures"). Two fields in one `draw` take turns: the one that went
-without last time goes first. A field asked for with the numbers (after
-the glide), the ramp, `scale`, `offset` and size of its last picture *is*
-that picture: nothing is coloured and nothing spent. A preview's tile is
-drawn once and stands, so its fields are always coloured.
-
-Measured for a 760×640 rectangle, one thread, no hand-written SIMD
-(release build, the development machine under its processor cap):
+Measured for a 760×640 rectangle when the pass was the app's, one
+thread, no hand-written SIMD (release build, the development machine
+under its processor cap):
 
 | Computed pixels | As built | The first prototype's table | Blend computed per pixel |
 |---|---|---|---|
@@ -1300,10 +1343,10 @@ Measured for a 760×640 rectangle, one thread, no hand-written SIMD
 | 380×320 (`quality` 0.5) | 0.55 ms | 0.74 ms | 1.8 ms |
 | 253×213 (`quality` 1/3) | 0.25 ms | 0.33 ms | 0.8 ms |
 
-In the real engine, a whole `draw` call of the swirl demonstration at
-760×640 (`crates/gmnb-theme/tests/themes/swirls`): 0.53 ms of processor
-time when it only glides, 2.2 ms when it also computes a field every
-12 px (1.5 ms every 16 px); the Luau field itself 1.6 ms and 0.93 ms.
+In the real engine, a whole `draw` call of a swirl demonstration theme
+at 760×640 (kept in the tests until 0.4): 0.53 ms of processor time when
+it only glides, 2.2 ms when it also computes a field every 12 px (1.5 ms
+every 16 px); the Luau field itself 1.6 ms and 0.93 ms.
 
 **Does the primitive earn its place?** Against the same shader worked out
 per pixel (the picture the user's site draws), for the ColorMix swirl:
@@ -1322,10 +1365,10 @@ of the Luau time, and its errors are soft where the other's are broken
 band edges. (Stills of each were made while the design was worked out; they
 are not in the repository.)
 
-As built the same comparison is a test (`tests/field.rs`, the field
-computed in Rust; `gmnb-theme`'s `tests/media.rs`, by the demonstration
-theme's Luau in the real engine): 1.92 / 0.87% at 16 px, 1.14 / 0.18% at
-12 px, 0.66 / 0.01% at 8 px; colours 4.42 / 4.94% at 12 px. With a
+As built the same comparison is a test (`crates/gmnb-reference`'s
+`tests/field.rs`, the field computed in Rust): 1.92 / 0.87% at 16 px,
+1.14 / 0.18% at 12 px, 0.66 / 0.01% at 8 px; colours 4.42 / 4.94% at
+12 px. With a
 hard-edged ramp every pixel the pass makes is one of the ramp's colours;
 scaled up from half size 4.3% of the window's pixels sit on a softened
 edge, whatever the grid, against 19.8% for colours every 12 px.
@@ -1881,9 +1924,10 @@ field of every frame is theirs to choose:
 | `gmnb-media` `tests/stills.rs` | Each decoder with good files of every kind; truncated at every length, the wrong first byte, a header claiming 60 000×60 000 (each format), a GIF frame claiming it inside a small canvas, a WebP whose bitstream claims another size than its header, 4 400 files with a few bytes changed; a decoder that panics |
 | `gmnb-media` `tests/animations.rs` | Frame `i` against hand-written pictures for a GIF, an animated PNG (with and without a first image that is no frame) and an animated WebP, every disposal and blend; delays of 0; the loop; a GIF of 3 000 one-pixel frames; files that announce other than they hold; 1 500 animations with bytes changed. The player: order, the loop, 0 wake-ups at rest (counted), no thread under reduced motion or for a still, the thread gone with its player, a quarter of a core (processor time against the clock), too heavy, a source that fails or panics |
 | `gmnb-media` `tests/memory.rs` | Under a counting allocator: what playing each format holds against what is charged; what decoding a still holds; nothing allocated for a refused header; malformed files under a cap |
-| `gmnb-media` `tests/field.rs` | The pass against the steps written plainly, byte for byte; a stored hash; the swirl against the shader, and against colours computed coarsely; the cost (ignored: a measurement) |
-| `gmnb-theme` `tests/media.rs` | The same through a theme: the four kinds of still; hostile files through the draw path; every cap of the limits table hit on purpose; an animation's frames, loop and next frame under a clock the test holds; reduced motion, previews, tiles; "plays slower"; `gmnb.pixels` and its allowance; ramps; a field written by Luau hashing to the stored value; the allowance, the owed frame, the unchanged field; the swirl demonstration under the real limits |
-| `apps/gmnb` `layers::tests::a_themes_pictures_render` | A still, a tile, a filled picture, an animation's frame and a field through the toolkit's software renderer, colours checked at points, the toolkit's criticals fatal, no media thread started |
+| `gmnb-reference` `tests/field.rs`, `tests/noise.rs` | The field pass as the app had it until 0.4 against the steps written plainly, byte for byte; a stored hash; the swirl against the shader, and against colours computed coarsely; the cost (ignored: a measurement). `gmnb.noise`'s recipe written out again, and two of its pictures' hashes |
+| `gmnb-theme` `tests/swirls_paint.rs`, `tests/aurora_modules.rs` | `modules/field` (Swirls' paint, Luau Aurora's light) and `modules/grain` against those, byte for byte, after what `picture:take` does to a picture |
+| `gmnb-theme` `tests/media.rs` | The same through a theme: the four kinds of still; hostile files through the draw path; every cap of the limits table hit on purpose; an animation's frames, loop and next frame under a clock the test holds; reduced motion, previews, tiles; "plays slower"; `gmnb.pixels` and its allowance; the calls 0.4 removed, which say so |
+| `apps/gmnb` `layers::tests::a_themes_pictures_render` | A still, a tile, a filled picture, an animation's frame and a module's picture through the toolkit's software renderer, colours checked at points, the toolkit's criticals fatal, no media thread started |
 | `apps/gmnb` `theme::tests::theming_installs_no_sources` | The one place the media thread reaches the main loop (`wake`) |
 | The running app (`GMNB_THEME_STATS`) | Media threads ever started (0 for the base look), the thread's wake-ups, frames decoded |
 

@@ -717,7 +717,7 @@ export type Path = {
 	circle: (self: Path, cx: number, cy: number, r: number) -> Path,
 }
 
--- A picture from the theme's images folder, or generated noise.
+-- A picture from the theme's images folder.
 export type Image = { width: number, height: number }
 
 -- An animated picture (GIF, APNG, animated WebP). It always loops.
@@ -810,43 +810,6 @@ export type ImageOptions = {
 	loop: boolean?,
 }
 
--- Made by gmnb.ramp: the colours a field is drawn in.
-export type Ramp = { colors: { Rgba }, edge: { number }, cycle: boolean }
-
-export type RampSpec = {
-	-- 2 to 16.
-	colors: { Color },
-	-- Where in a band (0 to 1) the blend to the next colour starts and
-	-- ends. { 0, 1 } by default; two equal numbers give a hard edge.
-	edge: { number }?,
-	-- True: after the last colour comes the first again (repeating
-	-- bands). False (the default): a gradient map from the first colour
-	-- at position 0 to the last at position #colors - 1.
-	cycle: boolean?,
-}
-
--- A coarse grid of numbers, coloured per pixel by the app.
-export type FieldSpec = {
-	-- cols × rows × channels 32-bit floats (buffer.writef32), rows from
-	-- the top. The grid's corners sit on the rectangle's corners.
-	data: buffer,
-	cols: number,
-	rows: number,
-	-- 1: a point's value is the number. 2: the length of the pair.
-	channels: number,
-	ramp: Ramp,
-	-- position = value × scale + offset. Defaults 1 and 0.
-	scale: number?,
-	offset: number?,
-	-- A second snapshot of the same size, and how far towards it (0 to 1)
-	-- to glide. Done on the numbers, before the colours.
-	next: buffer?,
-	mix: number?,
-	-- Computed pixels per pixel of the rectangle along each side, 0.1 to
-	-- 1. Default 0.5. The app may use less.
-	quality: number?,
-}
-
 -- One character of the display's value, laid out by the app. A glyph of
 -- the value before a change (frame.value.previous) carries previous = true.
 export type Glyph = { index: number, x: number, y: number, w: number, h: number, previous: boolean? }
@@ -873,9 +836,9 @@ export type Draw = {
 	image: (self: Draw, image: Picture, x: number, y: number, w: number, h: number, options: ImageOptions?) -> (),
 	-- Of `options` only `filter` is read.
 	tile: (self: Draw, image: Picture, x: number, y: number, w: number, h: number, options: ImageOptions?) -> (),
-	-- Provisional: moves into a theme-shipped WebAssembly module in 0.4
-	-- (docs/theming-media.md, "Fields").
-	field: (self: Draw, x: number, y: number, w: number, h: number, spec: FieldSpec) -> (),
+	-- (`draw:field`, with `gmnb.ramp`, and `gmnb.noise` were removed in 0.4:
+	-- a theme's own WebAssembly module makes its fields and grain;
+	-- docs/theming-media.md, "Fields through a module".)
 	-- Groups: everything drawn until the matching pop() is affected.
 	push_clip: (self: Draw, x: number, y: number, w: number, h: number, radius: Radius?) -> (),
 	push_opacity: (self: Draw, opacity: number) -> (),
@@ -1345,14 +1308,8 @@ export type Gmnb = {
 	path: () -> Path,
 	svg_path: (d: string) -> Path,
 	image: (file: string) -> Image,
-	-- Provisional: moves into a theme-shipped WebAssembly module in 0.4.
-	noise: (spec: { size: number?, seed: number?, color: Color?, opacity: number? }) -> Image,
 	animation: (file: string) -> Animation,
 	pixels: (width: number, height: number) -> Pixels,
-	-- Provisional: moves into a theme-shipped WebAssembly module in 0.4.
-	-- Any number, at any time; the same spec again is the same ramp. The
-	-- app holds the colours of eight at once and makes again one it let go.
-	ramp: (spec: RampSpec) -> Ramp,
 	-- A WebAssembly module: a .wasm file of the theme's folder, named at
 	-- the top of the file (four at most, 256 KiB together). The same file
 	-- again is the same module.

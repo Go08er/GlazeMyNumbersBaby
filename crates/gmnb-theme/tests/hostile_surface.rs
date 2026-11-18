@@ -42,33 +42,37 @@ fn frame(theme: &Theme) -> (Duration, String) {
     )
 }
 
-/// A theme that makes ramps without end, and draws with ones the app let
-/// go of long ago (each is made again from its own table): a frame that
-/// is cut off by its limit, not one that grows or panics, however long it
-/// goes on.
+/// A theme that calls what 0.4 removed without end (`gmnb.ramp`,
+/// `draw:field`, `gmnb.noise`, thousands of times a frame, each caught with
+/// `pcall`), as it once made ramps without end: nothing grows, and a frame
+/// is still cut off by its limit, however long it goes on.
 #[test]
-fn ramps_made_by_the_thousand_and_drawn_again_are_bounded() {
+fn removed_calls_made_by_the_thousand_are_bounded() {
     let theme = load_source(
         "ramps",
         r##"
-        local kept = {}
         local buf = buffer.create(2 * 2 * 4)
         return { api = 1, name = 'T', layers = { background = { draw = function(draw, frame)
             for i = 1, 3000 do
-                local r = gmnb.ramp({ colors = { gmnb.rgb((i % 97) / 97, 0, 0), "#0000ff", gmnb.rgb(0, (i % 89) / 89, 0) }, edge = { 0.1, 0.9 }, cycle = (i % 2) == 0 })
-                kept[#kept + 1] = r
-                if #kept > 100 then table.remove(kept, 1) end
+                assert(not pcall(gmnb.ramp, { colors = { gmnb.rgb((i % 97) / 97, 0, 0), "#0000ff" } }))
+                assert(not pcall(draw.field, draw, 0, 0, 40, 40, { data = buf, cols = 2, rows = 2, channels = 1 }))
+                assert(not pcall(gmnb.noise, { size = 8, seed = i }))
             end
-            for i = 1, #kept do
-                draw:field(0, 0, 40, 40, { data = buf, cols = 2, rows = 2, channels = 1, ramp = kept[i] })
-            end
+            draw:rect(0, 0, 4, 4, "#ff0000")
         end } } }
         "##,
     );
+    let used = theme.engine().used_memory();
     for _ in 0..50 {
         let (took, said) = frame(&theme);
         assert!(took < Duration::from_millis(200), "{took:?} {said}");
+        // Drawn, cut off by its limit, or (after three) off: never worse.
+        assert!(
+            said == "drawn 1" || said.contains("Timeout") || said == "Off",
+            "{said}"
+        );
     }
+    assert!(theme.engine().used_memory() < used + (4 << 20));
 }
 
 /// `fade` is a boolean on the background layer and nothing else: any other

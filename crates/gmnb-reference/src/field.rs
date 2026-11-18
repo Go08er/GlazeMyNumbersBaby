@@ -1,8 +1,8 @@
-//! Fields (docs/theming-media.md, "The field pass, exactly"): a coarse
-//! grid of numbers a theme computed, interpolated for every pixel of a
-//! picture and only then coloured, through a ramp. The smooth part is
-//! computed coarsely and the sharp part per pixel, so band edges stay
-//! sharp.
+//! The field pass, as `draw:field` and `gmnb.ramp` ran it until 0.4
+//! (`modules/field`'s contract, docs/theming-media.md): a coarse grid of
+//! numbers a theme computed, interpolated for every pixel of a picture
+//! and only then coloured, through a ramp. The smooth part is computed
+//! coarsely and the sharp part per pixel, so band edges stay sharp.
 //!
 //! The pass is the contract's, step for step, in 32-bit floats: the same
 //! field and ramp give the same bytes on every machine. Nothing here is

@@ -101,7 +101,7 @@ fn masked(p: &Paint, turned: bool) -> f64 {
 const TEXT: f64 = 7.0;
 const TEXT_MASK: f64 = 16.0;
 /// A picture scaled into its rectangle (a still, a frame of an
-/// animation, a field's picture); a picture repeated.
+/// animation, a picture a theme or its module fills); a picture repeated.
 const IMAGE: f64 = 8.2;
 /// And for each [`REFERENCE_AREA`] of the picture's own pixels, however
 /// small it is drawn: the software renderer reads them all to scale it
@@ -801,11 +801,6 @@ impl Meter {
             }
             Op::Glyph { paint: p, .. } => (text_weight(p, turned), Some(glyphs)),
             Op::Image { rect, .. } | Op::Animation { rect, .. } => (IMAGE, Some(rect_box(rect))),
-            Op::Field { rect, picture } => {
-                let pixels = f64::from(picture.width) * f64::from(picture.height);
-                self.picture(pixels, Filter::Linear);
-                (IMAGE, Some(rect_box(rect)))
-            }
             Op::Tile { rect, .. } => {
                 // (Charged with the picture's own pixels, if it is seen.)
                 self.picture += TILE_CALL;

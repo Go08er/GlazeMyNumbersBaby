@@ -81,6 +81,7 @@ pub fn max_bytes(limits: &Limits) -> usize {
 /// and that many bytes. Refused if it isn't all inside the memory, or is
 /// longer than any value within the caps.
 pub fn read(memory: &[u8], at: u32, limits: &Limits) -> Result<Vec<u8>, ThemeError> {
+    crate::engine::reading_a_value();
     let at = at as usize;
     let outside = || ThemeError::Unsupported(format!("a value at {at} that isn't in its memory"));
     let head = at.checked_add(4).filter(|end| *end <= memory.len());

@@ -616,6 +616,18 @@ const AURORA_LUAU: BuiltIn = BuiltIn {
     ],
 };
 
+/// 0.3's Swirls as GMNB 0.3 carried it: v0.3.0's theme.luau and its
+/// credit, byte for byte (`tests/themes/swirls-0.3`). It painted with
+/// `draw:field` and `gmnb.ramp`.
+const SWIRLS_0_3: BuiltIn = BuiltIn {
+    id: "swirls",
+    source: Some(include_str!("themes/swirls-0.3/theme.luau")),
+    files: &[(
+        "credits/ColorMix.txt",
+        include_bytes!("themes/swirls-0.3/credits/ColorMix.txt"),
+    )],
+};
+
 /// The Aurora this GMNB carries: its theme.wasm and fonts.
 fn aurora() -> &'static BuiltIn {
     BUILT_IN.iter().find(|b| b.id == "aurora").unwrap()
@@ -707,29 +719,40 @@ fn a_copy_gmnb_wrote_of_an_older_aurora_becomes_its_module() {
     }
 }
 
-/// A copy of an older Aurora the user changed is theirs: no start and no
-/// *Restore built-in themes* writes over it, and nothing is said (it is
-/// recorded as seen, and not looked at again). It stays Luau: it loads and
-/// draws as it is. 0.3's draws its aurora with `draw:field`, `gmnb.ramp`
-/// and `gmnb.noise`, which this GMNB still has.
+/// A copy of an older Aurora or Swirls the user changed is theirs: no
+/// start and no *Restore built-in themes* writes over it, and nothing is
+/// said (it is recorded as seen, and not looked at again). It stays Luau,
+/// as it is. 0.3's Aurora and 0.3's Swirls call `gmnb.ramp` (and Aurora
+/// `gmnb.noise`) at the top of their files, which 0.4 removed: such a copy
+/// doesn't load, and says why, naming the call and what to use instead (a
+/// module the theme ships), not a crash. Phase 3's Aurora, which made its
+/// light and grain in modules of its own, loads and draws.
 #[test]
-fn a_changed_copy_of_an_older_aurora_is_never_written_over() {
-    for (name, old) in [("0.3", &AURORA_0_3), ("phase 3", &AURORA_LUAU)] {
-        let f = Folder::new(&format!("aurora-mine-{}", name.replace(' ', "-")));
+fn a_changed_copy_of_an_older_built_in_is_never_written_over_and_says_why_it_broke() {
+    use gmnb_theme::removed::RAMP;
+    for (name, old, broke) in [
+        ("0.3 Aurora", &AURORA_0_3, true),
+        ("phase 3 Aurora", &AURORA_LUAU, false),
+        ("0.3 Swirls", &SWIRLS_0_3, true),
+    ] {
+        let id = old.id;
+        let f = Folder::new(&format!("mine-{}", name.replace(' ', "-")));
         let then = install::install(&f.themes(), std::slice::from_ref(old), &Record::new());
-        let file = f.theme("aurora/theme.luau");
+        let file = f.theme(&format!("{id}/theme.luau"));
         let mine = format!("{}\n-- mine\n", read(&file));
         fs::write(&file, &mine).unwrap();
-        let before = install::folder_digest(&f.theme("aurora")).unwrap();
+        let before = install::folder_digest(&f.theme(id)).unwrap();
 
         let pass = install::install(&f.themes(), &BUILT_IN, &then.record);
+        let others: Vec<&str> = BUILT_IN.iter().map(|b| b.id).filter(|o| *o != id).collect();
         assert!(pass.updated.is_empty(), "{name}: {pass:?}");
-        assert_eq!(pass.written, ["sprinkles", "swirls"], "{name}: {pass:?}");
+        assert_eq!(pass.written, others, "{name}: {pass:?}");
         assert!(
             pass.failed.is_empty() && pass.embedded.is_empty(),
             "{name}: {pass:?}"
         );
-        assert_eq!(pass.record["aurora"], install::digest(aurora()), "{name}");
+        let carried = BUILT_IN.iter().find(|b| b.id == id).unwrap();
+        assert_eq!(pass.record[id], install::digest(carried), "{name}");
         let restored = install::restore(&f.themes(), &BUILT_IN, &pass.record);
         assert_eq!(
             restored,
@@ -743,18 +766,28 @@ fn a_changed_copy_of_an_older_aurora_is_never_written_over() {
             again.updated.is_empty() && again.written.is_empty() && again.failed.is_empty(),
             "{name}: {again:?}"
         );
-        assert_eq!(
-            install::folder_digest(&f.theme("aurora")),
-            Some(before),
-            "{name}"
-        );
+        assert_eq!(install::folder_digest(&f.theme(id)), Some(before), "{name}");
         assert_eq!(read(&file), mine, "{name}");
-        assert!(!f.theme("aurora/theme.wasm").exists(), "{name}");
+        // None of the module this GMNB carries was put beside it.
+        for module in ["theme.wasm", "paint.wasm"] {
+            assert!(!f.theme(&format!("{id}/{module}")).exists(), "{name}");
+        }
 
-        let (t, drawn) = load_and_draw(&f.theme("aurora"));
-        assert!(!t.is_wasm_only(), "{name}");
-        assert!(t.notes.is_empty(), "{name}: {:?}", t.notes);
-        assert!(drawn.is_ok(), "{name}: {drawn:?}");
+        if broke {
+            // Why it broke, said where a theme that doesn't load says it
+            // (Settings' list, the note when it is chosen).
+            let why = match Theme::load_ready(Source::folder(id, &f.theme(id)), roomy()) {
+                Ok(_) => panic!("{name} loaded"),
+                Err(e) => e.to_string(),
+            };
+            assert!(why.contains(RAMP), "{name}: {why}");
+            assert!(why.contains("modules/field"), "{name}: {why}");
+        } else {
+            let (t, drawn) = load_and_draw(&f.theme(id));
+            assert!(!t.is_wasm_only(), "{name}");
+            assert!(t.notes.is_empty(), "{name}: {:?}", t.notes);
+            assert!(drawn.is_ok(), "{name}: {drawn:?}");
+        }
     }
 }
 
