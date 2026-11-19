@@ -279,8 +279,6 @@ impl Layers {
     /// memory is read, and past the backstop the session is saved and the
     /// theme switched off ([`crate::memory`]). Nothing is read at rest.
     pub fn painted(&self) {
-        // The frame being painted paints the theme: the floor counts it.
-        self.floor.painted();
         if self.backstop.painted(now()) {
             self.after_frame(|| {
                 if let Some(hub) = Hub::current() {
@@ -1174,6 +1172,9 @@ pub fn paint(
         s.replays += 1;
         s.replay_ms += ms;
     });
+    // The frame being painted paints the theme: the floor counts it (the
+    // graph's frames, which the backstop also reads after, don't).
+    hub.layers().floor.painted();
     hub.layers().painted();
 }
 
