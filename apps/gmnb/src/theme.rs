@@ -249,6 +249,9 @@ pub struct Hub {
     /// The themes the frame-rate floor marked slow, and how they are saved.
     slow: RefCell<BTreeMap<String, crate::floor::Mark>>,
     keep_slow: RefCell<Option<KeepSlow>>,
+    /// The marks changed before there was a way to save them (a mark
+    /// dropped as GMNB started, its theme's files changed): saved then.
+    slow_unsaved: Cell<bool>,
 }
 
 thread_local! {
@@ -415,6 +418,7 @@ impl Hub {
             trace: std::env::var_os("GMNB_SOUND_TRACE").is_some(),
             slow: RefCell::new(config.slow),
             keep_slow: RefCell::new(None),
+            slow_unsaved: Cell::new(false),
         });
         hub.layers.set_hub(&hub);
         {
@@ -706,12 +710,16 @@ impl Hub {
     }
 
     /// How the marks of slow themes are saved ([`crate::floor`]): with the
-    /// theme the floor unselected, if it did.
+    /// theme the floor unselected, if it did. What changed before (a mark
+    /// dropped as GMNB started) is saved now.
     pub fn set_keep_slow(
         &self,
         keep: impl Fn(&BTreeMap<String, crate::floor::Mark>, Option<&str>) + 'static,
     ) {
         self.keep_slow.replace(Some(Box::new(keep)));
+        if self.slow_unsaved.take() {
+            self.persist_slow(None);
+        }
     }
 
     /// How the user is told while Settings is open (`None` once it has
@@ -1651,8 +1659,11 @@ impl Hub {
     }
 
     fn persist_slow(&self, unselected: Option<&str>) {
-        if let Some(keep) = self.keep_slow.borrow().as_ref() {
-            keep(&self.slow.borrow(), unselected);
+        match self.keep_slow.borrow().as_ref() {
+            Some(keep) => keep(&self.slow.borrow(), unselected),
+            // (Only a mark dropped as GMNB starts comes before the window:
+            // the floor counts the window's frames.)
+            None => self.slow_unsaved.set(true),
         }
     }
 

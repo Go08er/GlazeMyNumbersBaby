@@ -502,6 +502,37 @@ fn a_mark_goes_when_the_theme_is_fast_enough_or_its_files_change() {
     );
     let saved = profile.settings();
     assert!(saved["slow_themes"].get("slowpoke").is_none(), "{saved}");
+
+    // Marked once more, its file edited again, and loaded as GMNB starts
+    // (before the window can save anything): the mark goes, and is saved
+    // gone.
+    let err = run(
+        &display,
+        &profile,
+        &[
+            slow,
+            ("GMNB_THEME", "slowpoke"),
+            ("GMNB_STEPS", "wait:4000;quit"),
+        ],
+    );
+    assert_eq!(err.matches(SWITCHED_OFF).count(), 1, "{err}");
+    assert!(profile.settings()["slow_themes"]["slowpoke"].is_object());
+    std::fs::write(
+        profile.theme().join("theme.luau"),
+        format!("{SLOWPOKE}\n-- yet another version\n"),
+    )
+    .unwrap();
+    let err = run(
+        &display,
+        &profile,
+        &[("GMNB_THEME", "slowpoke"), ("GMNB_STEPS", "wait:300;quit")],
+    );
+    assert!(
+        err.contains("gmnb: theme “slowpoke”'s files changed since it was too slow"),
+        "{err}"
+    );
+    let saved = profile.settings();
+    assert!(saved["slow_themes"].get("slowpoke").is_none(), "{saved}");
 }
 
 /// Frames while Settings is open don't count (its tiles draw the theme's
@@ -584,12 +615,18 @@ fn the_marked_row_fits_the_least_window() {
     let display = display_or_skip!();
     let profile = Profile::new("least");
     profile.write_settings(r#"{"active_theme":"aurora"}"#);
+    // Keys pressed, so that frames come whatever Aurora's background does
+    // (a draw past its deadline on a busy machine asks for no next frame).
     let err = run(
         &display,
         &profile,
         &[
             ("GMNB_TEST_FRAME_SECONDS", "0.6"),
-            ("GMNB_STEPS", "wait:4000;quit"),
+            (
+                "GMNB_STEPS",
+                "wait:1500;keys:1;wait:300;keys:2;wait:300;keys:3;wait:300;keys:+;wait:300;\
+                 keys:4;wait:300;keys:=;wait:1000;quit",
+            ),
         ],
     );
     assert_eq!(
