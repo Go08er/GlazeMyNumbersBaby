@@ -9,7 +9,9 @@ the same Luau would draw, op for op. GMNB's own Aurora is such a theme.
 What you gain is speed: compiled code takes a fraction of Luau's time for the
 same work (Aurora's background takes about 0.7 ms a frame, Luau Aurora's 1.1
 to 1.2 ms, most of it now one picture's drawing), so heavier effects fit a
-frame. What it costs is a build step and a compile when the theme is
+frame. The frame-rate floor holds a module's theme as it holds a Luau one
+([The frame-rate floor](theming.md#the-frame-rate-floor)): what the window's
+frames cost to paint, whatever made them. What it costs is a build step and a compile when the theme is
 applied (Aurora's 144 KB: about 90 ms), once: GMNB keeps what it compiled
 on disk and reads it back at the next start, in a fraction of a
 millisecond, unless Settings says not to ([Compiled modules on
