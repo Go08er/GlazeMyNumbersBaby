@@ -1,5 +1,5 @@
 //! The frame-rate floor (docs/theming.md, "Limits": "The frame-rate
-//! floor"): a theme whose frames run under 10 a second over 3 s of them,
+//! floor"): a theme whose frames run under 10 a second over 10 s of them,
 //! or one of whose frames takes more than half a second, is switched off,
 //! unselected (Settings' choice becomes the base look) and marked slow,
 //! unless the user chose to use it anyway. Every theme: built-in and
@@ -38,8 +38,9 @@ use crate::theme::Hub;
 
 /// One frame past this is too slow (µs): half a second.
 pub const FRAME_LINE: i64 = 500_000;
-/// The span the rate is taken over: the latest 3 s of counted frames (µs).
-pub const RATE_SPAN: i64 = 3_000_000;
+/// The span the rate is averaged over: the latest 10 s of counted frames
+/// (µs; the owner, 11/19: "Average over 10 s").
+pub const RATE_SPAN: i64 = 10_000_000;
 /// The rate's line: a tenth of a second a frame, 10 frames a second (µs).
 pub const RATE_FRAME: i64 = 100_000;
 /// How long after a restart (the theme switched in, a restyle, a resize…)
@@ -55,18 +56,18 @@ pub const CLEAR_AFTER: u32 = 300;
 /// preference has 16 KiB, past which a save leaves every mark out).
 pub const MAX_MARKS: usize = 32;
 
-/// The latest counted frames kept: enough to find the latest 3 s whenever
+/// The latest counted frames kept: enough to find the latest 10 s whenever
 /// the rate could fire. Every frame kept is at most [`FRAME_LINE`] (one
 /// longer has fired), so the fewest latest frames that reach [`RATE_SPAN`]
-/// add up to less than 3.5 s, and fire only if they are fewer than
-/// `10 × 3.5 = 35`; when the 35 latest add up to less than 3 s, the rate
-/// over the latest 3 s is above 10 a second.
-const WINDOW: usize = 35;
+/// add up to less than 10.5 s, and fire only if they are fewer than
+/// `10 × 10.5 = 105`; when the 105 latest add up to less than 10 s, the
+/// rate over the latest 10 s is above 10 a second.
+const WINDOW: usize = 105;
 
 /// What caught a theme.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Caught {
-    /// Under 10 frames a second over the latest 3 s: the rate.
+    /// Under 10 frames a second over the latest 10 s: the rate.
     Rate(f64),
     /// One frame past half a second: its time, in seconds.
     Frame(f64),
@@ -129,8 +130,9 @@ pub struct Stats {
     pub fired: u32,
     /// The dearest counted frame (ms).
     pub worst_ms: f64,
-    /// The lowest rate over the latest 3 s of counted frames (frames a
-    /// second); `None` until 3 s of them.
+    /// The lowest rate over the latest 10 s of counted frames (frames a
+    /// second); `None` until 10 s of them, or while each 10 s held more
+    /// frames than the floor keeps (well above 10 a second).
     pub lowest_rate: Option<f64>,
     /// The longest interval between two counted frames in a row (ms, by
     /// their starts): what was shown, for comparison (not charged).
@@ -267,7 +269,7 @@ impl Floor {
         }
     }
 
-    /// The latest 3 s of counted frames: the fewest latest frames whose
+    /// The latest 10 s of counted frames: the fewest latest frames whose
     /// charges add up to [`RATE_SPAN`]. Under 10 a second of it (their
     /// total more than their count × [`RATE_FRAME`]): the rate.
     fn rate_caught(&mut self) -> Option<Caught> {
@@ -775,24 +777,30 @@ mod tests {
     }
 
     #[test]
-    fn exactly_ten_a_second_over_three_seconds_does_not_fire_and_just_under_does() {
+    fn exactly_ten_a_second_over_ten_seconds_does_not_fire_and_just_under_does() {
         let (mut floor, mut t) = settled();
-        assert_eq!(feed(&mut floor, &mut t, 300, RATE_FRAME), None);
+        assert_eq!(feed(&mut floor, &mut t, 1000, RATE_FRAME), None);
         assert_eq!(floor.stats().lowest_rate, Some(10.0));
         let (mut floor, mut t) = settled();
-        let fired = feed(&mut floor, &mut t, 300, RATE_FRAME + 1);
-        // On the 30th frame: the first 3 s of them.
+        let fired = feed(&mut floor, &mut t, 1000, RATE_FRAME + 1);
+        // On the 100th frame: the first 10 s of them.
         let (at, caught) = fired.expect("just under 10 a second fires");
-        assert_eq!(at, 29);
+        assert_eq!(at, 99);
         let Caught::Rate(rate) = caught else {
             panic!("{caught:?}")
         };
         assert!(rate < 10.0 && rate > 9.99, "{rate}");
-        // Slower still, fewer frames make the 3 s: seven of 0.45 s.
+        // Slower still, fewer frames make the 10 s: 23 of 0.45 s.
         let (mut floor, mut t) = settled();
         assert_eq!(
-            feed(&mut floor, &mut t, 20, 450_000).map(|(at, _)| at),
-            Some(6)
+            feed(&mut floor, &mut t, 40, 450_000).map(|(at, _)| at),
+            Some(22)
+        );
+        // A frame of 0.5 s is no fire by itself, and 20 of them are 10 s.
+        let (mut floor, mut t) = settled();
+        assert_eq!(
+            feed(&mut floor, &mut t, 40, FRAME_LINE).map(|(at, _)| at),
+            Some(19)
         );
     }
 
@@ -812,20 +820,27 @@ mod tests {
         assert_eq!(floor.stats().fired, 1);
     }
 
-    /// The rate is the latest 3 s, sliding: a slow spell between fast ones
-    /// fires once it fills 3 s, and fast frames after it have to make up
-    /// for it frame by frame.
+    /// The rate is the latest 10 s, sliding: a slow spell between fast
+    /// ones fires once it brings the latest 10 s under 10 a second, and
+    /// fast frames after it have to make up for it frame by frame.
     #[test]
-    fn the_rate_slides_over_the_latest_three_seconds() {
+    fn the_rate_slides_over_the_latest_ten_seconds() {
         let (mut floor, mut t) = settled();
-        assert_eq!(feed(&mut floor, &mut t, 500, 16_000), None);
-        // 0.2 s frames after them: the latest 3 s are 13 of them and 25
-        // quick ones (38 frames, no fire), then 14 and 13 quick ones (27
-        // in 3.008 s: under 10 a second).
+        assert_eq!(feed(&mut floor, &mut t, 1000, 16_000), None);
+        // 0.2 s frames after them: the latest 10 s are 45 of them and 63
+        // quick ones (108 frames, no fire), then 46 and 50 quick ones (96
+        // in 10.0 s: under 10 a second).
         assert_eq!(
-            feed(&mut floor, &mut t, 40, 200_000).map(|(at, _)| at),
-            Some(13)
+            feed(&mut floor, &mut t, 100, 200_000).map(|(at, _)| at),
+            Some(45)
         );
+        // Three seconds of them, the 3 s the floor once took, no longer
+        // fire on their own: 15 frames of 0.2 s among quick ones.
+        let (mut floor, mut t) = settled();
+        for _ in 0..20 {
+            assert_eq!(feed(&mut floor, &mut t, 300, 16_000), None);
+            assert_eq!(feed(&mut floor, &mut t, 15, 200_000), None);
+        }
         // Mixed: 0.2 s and 0.02 s alternating is 9.1 a second.
         let (mut floor, mut t) = settled();
         let mut fired = None;

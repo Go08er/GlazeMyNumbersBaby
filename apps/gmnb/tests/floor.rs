@@ -305,7 +305,7 @@ fn a_slow_theme_is_switched_off_unselected_and_marked() {
     assert_eq!(saved["slow_themes"]["slowpoke"]["frame"], 0.6, "{saved}");
 }
 
-/// Under 10 frames a second over 3 s of counted frames: switched off for
+/// Under 10 frames a second over 10 s of counted frames: switched off for
 /// its rate (here 5 a second, every counted frame charged 0.2 s).
 #[test]
 fn a_theme_under_ten_frames_a_second_is_switched_off() {
@@ -342,7 +342,7 @@ fn a_theme_under_ten_frames_a_second_is_switched_off() {
     assert!(!err.contains(SWITCHED_OFF), "{err}");
     assert!(line(&err, "theme: Stats").contains("machines: 1"), "{err}");
     assert!(
-        line(&err, "floor: ").contains("the lowest 3 s rate 10.0 a second"),
+        line(&err, "floor: ").contains("the lowest 10 s rate 10.0 a second"),
         "{err}"
     );
 }
