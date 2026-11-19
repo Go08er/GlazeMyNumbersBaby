@@ -893,7 +893,12 @@ impl ThemeSettings {
                 t.ctx.hub.set_slow_anyway(&id, sw.is_active());
             }
         });
-        let suffix = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        // The words over the switch, not beside it: beside "Comes with GMNB"
+        // they asked for 312 px of the least window's 288.
+        label.set_halign(gtk::Align::Center);
+        switch.set_halign(gtk::Align::Center);
+        let suffix = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        suffix.set_valign(gtk::Align::Center);
         suffix.append(&label);
         suffix.append(&switch);
         suffix

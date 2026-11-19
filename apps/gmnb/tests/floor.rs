@@ -573,3 +573,51 @@ fn a_screenshot_is_never_taken_after_a_switch_off() {
         std::fs::remove_file(&shot).unwrap();
     }
 }
+
+/// In the least window (300 × 400), the row of a marked built-in theme
+/// (the mark in its subtitle; "Comes with GMNB", *Use anyway* and its
+/// switch beside it) fits Settings: nothing asks for more than the window
+/// leaves, and the switch, which takes the focus (`GMNB_FOCUS`, which says
+/// where it is), lies inside the window.
+#[test]
+fn the_marked_row_fits_the_least_window() {
+    let display = display_or_skip!();
+    let profile = Profile::new("least");
+    profile.write_settings(r#"{"active_theme":"aurora"}"#);
+    let err = run(
+        &display,
+        &profile,
+        &[
+            ("GMNB_TEST_FRAME_SECONDS", "0.6"),
+            ("GMNB_STEPS", "wait:4000;quit"),
+        ],
+    );
+    assert_eq!(
+        err.matches("Theme “Aurora” was switched off: too slow on this computer")
+            .count(),
+        1,
+        "{err}"
+    );
+    assert!(profile.settings()["slow_themes"]["aurora"].is_object());
+    let err = run(
+        &display,
+        &profile,
+        &[
+            ("GMNB_SIZE", "300x400"),
+            ("GMNB_PREFS", "1"),
+            ("GMNB_FOCUS", "wc-slow-override"),
+            ("GMNB_STEPS_AFTER_MS", "2500"),
+            ("GMNB_STEPS", "quit"),
+        ],
+    );
+    assert!(!err.contains("exceeds"), "{err}");
+    let at: Vec<f64> = line(&err, "GMNB_FOCUS: wc-slow-override at ")
+        .trim_start_matches("GMNB_FOCUS: wc-slow-override at ")
+        .split_whitespace()
+        .map(|v| v.parse().unwrap())
+        .collect();
+    let [x, _, w, _] = at[..] else {
+        panic!("{at:?}")
+    };
+    assert!(x >= 0.0 && x + w <= 300.0, "the switch at {at:?}: {err}");
+}
