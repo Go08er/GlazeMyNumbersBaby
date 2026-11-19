@@ -57,6 +57,10 @@ pub struct Settings {
     /// GMNB starts with them. Off, nothing there is read, written or
     /// looked at, and turning it off removes what GMNB kept.
     pub module_cache: bool,
+    /// The themes the frame-rate floor marked slow (`crate::floor`): each
+    /// id and its mark, `{"files", "rate" or "frame", "at", "anyway"}`.
+    /// Read entry by entry: one that isn't a mark is ignored.
+    pub slow_themes: serde_json::Map<String, Value>,
     /// Graphing: significant digits each typed number keeps ("Number
     /// precision"); older files load the default, 14.
     pub literal_digits: NumberPrecision,
@@ -84,6 +88,7 @@ impl Default for Settings {
             background_opacity: 1.0,
             vulkan: true,
             module_cache: true,
+            slow_themes: Default::default(),
             literal_digits: NumberPrecision::DEFAULT,
             mode: "standard".into(),
             width: appcore::metrics::window::DEFAULT_WIDTH,
@@ -180,6 +185,22 @@ impl Settings {
         let changed = new != self.built_in_themes;
         self.built_in_themes = new;
         changed
+    }
+
+    /// The themes the frame-rate floor marked slow (`slow_themes`).
+    pub fn slow_marks(&self) -> BTreeMap<String, crate::floor::Mark> {
+        self.slow_themes
+            .iter()
+            .filter_map(|(id, mark)| Some((id.clone(), crate::floor::Mark::from_json(mark)?)))
+            .collect()
+    }
+
+    /// Keeps `marks` as the themes marked slow.
+    pub fn set_slow_marks(&mut self, marks: &BTreeMap<String, crate::floor::Mark>) {
+        self.slow_themes = marks
+            .iter()
+            .map(|(id, mark)| (id.clone(), mark.to_json()))
+            .collect();
     }
 
     /// Saves one option of `theme`.
@@ -597,6 +618,50 @@ mod tests {
         assert_eq!(again.theme, "light");
         let s = loaded("cache-odd", r#"{"module_cache":"no","theme":"dark"}"#);
         assert!(s.module_cache);
+        assert_eq!(s.theme, "dark");
+    }
+
+    /// The frame-rate floor's marks: none in a new profile or in a file
+    /// from before them; each entry loads by itself (a mistyped one costs
+    /// only itself); saved and loaded as they were, *Use anyway* too.
+    #[test]
+    fn the_slow_marks_are_saved_and_restored_entry_by_entry() {
+        use crate::floor::{Caught, Mark};
+        assert!(Settings::default().slow_marks().is_empty());
+        let s = loaded("slow-old", r#"{"theme":"dark","active_theme":"aurora"}"#);
+        assert!(s.slow_marks().is_empty());
+        assert_eq!(s.active_theme, "aurora");
+        let mut s = loaded(
+            "slow",
+            r#"{"slow_themes":{"heavy":{"files":"files:01","frame":0.62,"at":1763562000,"anyway":true},
+                "bad":{"files":"files:02","at":"today","rate":3},"odd":7,
+                "slowish":{"files":"files:03","rate":6.2,"at":1763562001}},"theme":"light"}"#,
+        );
+        assert_eq!(s.theme, "light");
+        let marks = s.slow_marks();
+        assert_eq!(
+            marks.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["heavy", "slowish"]
+        );
+        assert_eq!(
+            marks["heavy"],
+            Mark {
+                files: "files:01".into(),
+                caught: Caught::Frame(0.62),
+                at: 1_763_562_000,
+                anyway: true
+            }
+        );
+        assert!(!marks["slowish"].anyway);
+        s.set_slow_marks(&marks);
+        let json = serde_json::to_value(&s).unwrap();
+        assert_eq!(json["slow_themes"]["heavy"]["anyway"], true);
+        assert!(json["slow_themes"].get("bad").is_none());
+        let again = loaded("slow-again", &json.to_string());
+        assert_eq!(again.slow_marks(), marks);
+        // The field itself mistyped: only it is lost.
+        let s = loaded("slow-whole", r#"{"slow_themes":[1],"theme":"dark"}"#);
+        assert!(s.slow_marks().is_empty());
         assert_eq!(s.theme, "dark");
     }
 

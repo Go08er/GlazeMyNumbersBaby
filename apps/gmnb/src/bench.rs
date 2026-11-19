@@ -15,7 +15,9 @@
 //!   provider (to compare the picture with one started at 0.1);
 //! - `stay`: don't quit at the end.
 //!
-//! It prints its figures and the hub's counters to stderr, then quits.
+//! It prints its figures and the hub's counters to stderr, and a line
+//! `floor: not fired (…)` (or `floor: fired …`: the frame-rate floor
+//! switched a theme off), then quits.
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -141,6 +143,9 @@ impl Bench {
             );
         }
         eprintln!("bench: {:?}", self.win.ctx().hub.stats());
+        // What the frame-rate floor did: a figure taken after it switched
+        // a theme off is not that theme's.
+        eprintln!("floor: {}", self.win.ctx().hub.floor_report());
         if !self.stay
             && let Some(app) = self.win.widget().application()
         {

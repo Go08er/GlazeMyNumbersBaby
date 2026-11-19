@@ -55,6 +55,10 @@ type StyleCall = Box<dyn Fn(&Rc<Style>) -> bool>;
 type SoundSubscriber = Box<dyn Fn(&str) -> bool>;
 /// How the user is told something (a toast).
 type Tell = Box<dyn Fn(&str)>;
+/// How the marks of slow themes are saved: all of them, and the theme the
+/// floor has just unselected (Settings' choice, if it was that theme,
+/// becomes the base look).
+type KeepSlow = Box<dyn Fn(&BTreeMap<String, crate::floor::Mark>, Option<&str>)>;
 
 /// What the hub starts with.
 pub struct Config {
@@ -80,6 +84,8 @@ pub struct Config {
     pub built_ins: BuiltIns,
     /// Settings' *Keep compiled themes on disk* ([`module_folder`]).
     pub module_cache: bool,
+    /// The themes the frame-rate floor marked slow ([`crate::floor`]).
+    pub slow: BTreeMap<String, crate::floor::Mark>,
 }
 
 /// What GMNB has made of its built-in themes this run
@@ -127,6 +133,8 @@ pub struct Stats {
     pub textures: usize,
     /// What the theme's animations have cost: the media thread.
     pub media: crate::layers::replay::MediaStats,
+    /// What the frame-rate floor has seen.
+    pub floor: crate::floor::Stats,
     /// What the sound engine has done, and whether its thread exists.
     pub sound: gmnb_sound::Stats,
     pub sound_thread: bool,
@@ -238,6 +246,9 @@ pub struct Hub {
     told_sound_off: Cell<bool>,
     /// `GMNB_SOUND_TRACE`: a line on stderr for each event sound hears.
     trace: bool,
+    /// The themes the frame-rate floor marked slow, and how they are saved.
+    slow: RefCell<BTreeMap<String, crate::floor::Mark>>,
+    keep_slow: RefCell<Option<KeepSlow>>,
 }
 
 thread_local! {
@@ -402,6 +413,8 @@ impl Hub {
             sound_subscribers: RefCell::default(),
             told_sound_off: Cell::new(false),
             trace: std::env::var_os("GMNB_SOUND_TRACE").is_some(),
+            slow: RefCell::new(config.slow),
+            keep_slow: RefCell::new(None),
         });
         hub.layers.set_hub(&hub);
         {
@@ -692,6 +705,15 @@ impl Hub {
         self.save.replace(Some(Box::new(save)));
     }
 
+    /// How the marks of slow themes are saved ([`crate::floor`]): with the
+    /// theme the floor unselected, if it did.
+    pub fn set_keep_slow(
+        &self,
+        keep: impl Fn(&BTreeMap<String, crate::floor::Mark>, Option<&str>) + 'static,
+    ) {
+        self.keep_slow.replace(Some(Box::new(keep)));
+    }
+
     /// How the user is told while Settings is open (`None` once it has
     /// closed): what [`Hub::set_tell`] says goes there meanwhile.
     pub fn set_front_tell(&self, tell: Option<Tell>) {
@@ -807,7 +829,9 @@ impl Hub {
                     if let Some(measure) = self.measure.borrow().as_ref() {
                         theme.api().set_measure(measure.clone());
                     }
+                    let source = theme.source.clone();
                     self.theme.replace(Some(theme));
+                    self.recheck_mark(&source);
                 }
                 Some(Err(e)) => {
                     self.error.replace(Some(e.to_string()));
@@ -905,6 +929,10 @@ impl Hub {
     /// The window came on screen, or left it.
     fn on_screen(&self, shown: bool) {
         self.on_screen.set(shown.then(Instant::now));
+        if shown {
+            // The window drawn whole again: its frames settle first.
+            self.layers.floor.restart();
+        }
     }
 
     /// One event, in the window's coordinates: what it plays ("From
@@ -1190,6 +1218,8 @@ impl Hub {
         // whether or not the style did.
         if ctx_changed {
             self.layers.ctx_changed();
+            // Every layer drawn again for it: the floor lets it settle.
+            self.layers.floor.restart();
         }
         // A `style` that failed leaves the last one that worked standing
         // (the base look, if none did).
@@ -1206,6 +1236,10 @@ impl Hub {
         }
         let style = Rc::new(resolved.style);
         let changed = **self.style.borrow() != *style;
+        if changed {
+            // The window restyled: its frames settle first.
+            self.layers.floor.restart();
+        }
         self.style.replace(style.clone());
         if changed || self.stats.get().main_loads == 0 {
             self.write(&style, drag);
@@ -1276,6 +1310,18 @@ impl Hub {
         window.connect_unmap(|_| {
             if let Some(hub) = Hub::current() {
                 hub.on_screen(false);
+            }
+        });
+        // The frame-rate floor watches the window's frame clock, which
+        // exists once it is realized (while a theme is loaded).
+        window.connect_realize(|_| {
+            if let Some(hub) = Hub::current() {
+                hub.sync_floor();
+            }
+        });
+        window.connect_unrealize(|_| {
+            if let Some(hub) = Hub::current() {
+                hub.layers.floor.sync(None, false);
             }
         });
         self.sync_window(&window, &self.style());
@@ -1459,6 +1505,180 @@ impl Hub {
         self.apply(false);
     }
 
+    // ---- The frame-rate floor ------------------------------------------------------
+
+    /// Hooks the frame-rate floor on the main window's frame clock while a
+    /// theme is loaded and the window realized; unhooks it otherwise (the
+    /// base look has no handler there).
+    pub fn sync_floor(&self) {
+        let window = self.windows.borrow().iter().find_map(|w| w.upgrade());
+        let on = self.theme.try_borrow().is_ok_and(|t| t.is_some());
+        self.layers
+            .floor
+            .sync(window.as_ref().filter(|w| w.is_realized()), on);
+    }
+
+    /// The theme the floor charges a frame to: the one showing, unless one
+    /// is waiting for its modules or the user chose to use it anyway.
+    pub fn floor_watched(&self) -> Option<String> {
+        if self.pending.try_borrow().ok()?.is_some() {
+            return None;
+        }
+        let id = self.theme.try_borrow().ok()?.as_ref()?.source.id.clone();
+        let anyway = self.slow.borrow().get(&id).is_some_and(|m| m.anyway);
+        (!anyway).then_some(id)
+    }
+
+    /// The floor caught the theme showing: it is switched off (the base
+    /// look), unselected (Settings' choice is the base look, saved if the
+    /// saved choice was this theme), marked slow, and the user told.
+    pub fn floor_tripped(&self, caught: crate::floor::Caught) {
+        let Some(id) = self.floor_watched() else {
+            return;
+        };
+        let Some((name, source)) =
+            self.with_theme(|t| t.map(|t| (t.def.meta.name.clone(), t.source.clone())))
+        else {
+            return;
+        };
+        let mark = crate::floor::Mark {
+            files: crate::floor::fingerprint(&source),
+            caught,
+            at: unix_now(),
+            anyway: false,
+        };
+        {
+            let mut slow = self.slow.borrow_mut();
+            slow.insert(id.clone(), mark);
+            crate::floor::keep_newest(&mut slow);
+        }
+        // A theme waiting for its modules doesn't switch in after this.
+        self.pending.replace(None);
+        self.switch("", None);
+        self.persist_slow(Some(&id));
+        self.tell(&format!(
+            "Theme “{name}” was switched off: too slow on this computer ({})",
+            caught.said()
+        ));
+        // Settings, if it is open, lists the mark.
+        let style = self.style();
+        tell_all(&self.switch_subscribers, &style);
+    }
+
+    /// The floor watched the marked theme `id` long enough without
+    /// catching it: it is fast enough on this computer now.
+    pub fn floor_cleared(&self, id: &str) {
+        if self.floor_watched().as_deref() != Some(id) {
+            return;
+        }
+        if self.slow.borrow_mut().remove(id).is_some() {
+            eprintln!(
+                "gmnb: theme “{id}” ran {} frames above the frame-rate floor: no longer marked slow",
+                crate::floor::CLEAR_AFTER
+            );
+            self.persist_slow(None);
+        }
+    }
+
+    /// A marked theme switched in: its mark goes if its files changed.
+    fn recheck_mark(&self, source: &Source) {
+        let Some(files) = self.slow.borrow().get(&source.id).map(|m| m.files.clone()) else {
+            return;
+        };
+        if crate::floor::fingerprint(source) != files {
+            self.slow.borrow_mut().remove(&source.id);
+            eprintln!(
+                "gmnb: theme “{}”'s files changed since it was too slow: no longer marked slow",
+                source.id
+            );
+            self.persist_slow(None);
+        }
+    }
+
+    /// The mark of the theme `id`, if the floor marked it slow.
+    pub fn slow_mark(&self, id: &str) -> Option<crate::floor::Mark> {
+        self.slow.borrow().get(id).cloned()
+    }
+
+    /// Settings lists the themes: the mark of a theme no longer installed,
+    /// or whose files changed, goes.
+    pub fn check_slow_marks(&self) {
+        if self.slow.borrow().is_empty() {
+            return;
+        }
+        let sources = self.sources();
+        let stale: Vec<String> = self
+            .slow
+            .borrow()
+            .iter()
+            .filter(|(id, mark)| {
+                sources
+                    .iter()
+                    .find(|s| &s.id == *id)
+                    .is_none_or(|s| crate::floor::fingerprint(s) != mark.files)
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        if stale.is_empty() {
+            return;
+        }
+        {
+            let mut slow = self.slow.borrow_mut();
+            for id in &stale {
+                slow.remove(id);
+            }
+        }
+        self.persist_slow(None);
+    }
+
+    /// Settings' *Use anyway* for the marked theme `id`: on, the floor
+    /// never switches it off; off, it is watched afresh.
+    pub fn set_slow_anyway(&self, id: &str, on: bool) {
+        let changed = match self.slow.borrow_mut().get_mut(id) {
+            Some(mark) if mark.anyway != on => {
+                mark.anyway = on;
+                true
+            }
+            _ => false,
+        };
+        if !changed {
+            return;
+        }
+        self.persist_slow(None);
+        if !on && self.with_theme(|t| t.is_some_and(|t| t.source.id == id)) {
+            self.layers.floor.watch_afresh();
+        }
+    }
+
+    fn persist_slow(&self, unselected: Option<&str>) {
+        if let Some(keep) = self.keep_slow.borrow().as_ref() {
+            keep(&self.slow.borrow(), unselected);
+        }
+    }
+
+    /// Times the floor fired this run.
+    pub fn floor_fired(&self) -> u32 {
+        self.layers.floor.stats().fired
+    }
+
+    /// What the floor did and saw, in a line (the screenshot's, the
+    /// bench's and `GMNB_STEPS`' `quit`): `not fired (…)` or `fired N (…)`.
+    pub fn floor_report(&self) -> String {
+        let s = self.layers.floor.stats();
+        let seen = format!(
+            "counted {}, the dearest {:.1} ms, the lowest 3 s rate {}, the longest gap {:.1} ms",
+            s.counted,
+            s.worst_ms,
+            s.lowest_rate
+                .map_or_else(|| "none".to_string(), |r| format!("{r:.1} a second")),
+            s.longest_gap_ms
+        );
+        match s.last {
+            None => format!("not fired ({seen})"),
+            Some(caught) => format!("fired {} ({}; {seen})", s.fired, caught.said()),
+        }
+    }
+
     /// Each hook of the loaded theme's layers: its name, its failures and
     /// whether it was switched off.
     pub fn hooks(&self) -> Vec<(String, u32, bool)> {
@@ -1553,6 +1773,7 @@ impl Hub {
             u32::from(self.theme.borrow().is_some()) + u32::from(self.pending.borrow().is_some());
         stats.modules = gmnb_theme::module::stats();
         stats.layers = self.layers.stats();
+        stats.floor = self.layers.floor.stats();
         stats.textures = self.layers.cache.textures();
         stats.media = self.layers.cache.media();
         let voice = self.sound.borrow();
@@ -1582,6 +1803,13 @@ impl Hub {
             voice.subtitle()
         )
     }
+}
+
+/// Now, in Unix seconds.
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
 /// What the themes of `sources` (`themes::discover`'s) credit, for
@@ -1972,6 +2200,7 @@ mod tests {
                 &[("invoke", "arrived")],
             ),
             ("sound.rs", include_str!("sound.rs"), &[]),
+            ("floor.rs", include_str!("floor.rs"), &[]),
             ("layers/tile.rs", include_str!("layers/tile.rs"), &[]),
             (
                 "layers/mod.rs",

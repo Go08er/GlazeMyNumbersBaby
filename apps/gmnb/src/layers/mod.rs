@@ -205,6 +205,9 @@ pub struct Layers {
     /// The memory ceiling's backstop: what the frames that paint a theme's
     /// layer (or the graph) have read of GMNB's memory.
     pub backstop: crate::memory::Backstop,
+    /// The frame-rate floor: what the window's frames that paint the
+    /// theme cost ([`crate::floor`]).
+    pub floor: crate::floor::Watch,
 }
 
 /// The page a widget is on: the name its page has in the window's stack
@@ -247,6 +250,7 @@ impl Layers {
             key_activated: Cell::new(f64::NEG_INFINITY),
             last_press: Cell::new(None),
             backstop: crate::memory::Backstop::default(),
+            floor: crate::floor::Watch::default(),
         })
     }
 
@@ -275,6 +279,8 @@ impl Layers {
     /// memory is read, and past the backstop the session is saved and the
     /// theme switched off ([`crate::memory`]). Nothing is read at rest.
     pub fn painted(&self) {
+        // The frame being painted paints the theme: the floor counts it.
+        self.floor.painted();
         if self.backstop.painted(now()) {
             self.after_frame(|| {
                 if let Some(hub) = Hub::current() {
@@ -384,6 +390,12 @@ impl Layers {
         self.sync_drawn();
         for instance in self.live() {
             instance.reset();
+        }
+        // The floor counts the theme that is afresh, on the window's frame
+        // clock while there is one (none in the base look).
+        self.floor.reset();
+        if let Some(hub) = self.hub() {
+            hub.sync_floor();
         }
     }
 
@@ -572,6 +584,8 @@ impl Layers {
     /// The user changed page or calculator mode: `page` is the widget of
     /// the page now shown.
     pub fn mode_changed(&self, page: &gtk::Widget) {
+        // A page built and laid out: the floor lets its frames settle.
+        self.floor.restart();
         self.emit(&Happened::new(EventKind::Mode, page_of(page), Some(page)));
     }
 

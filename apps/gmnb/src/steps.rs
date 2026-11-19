@@ -28,7 +28,12 @@
 //!   on it chooses it (`base`: the base look), and saved as that is;
 //! - `themes`: what Settings lists, a line on stderr: `themes: ` and each
 //!   row's theme (`base` for the base look), `*` after one marked "Comes
-//!   with GMNB"; then `restore shown` or `restore hidden`;
+//!   with GMNB", `(slow)` after one the frame-rate floor marked slow
+//!   (`(slow, anyway)` with its *Use anyway* on); then `restore shown` or
+//!   `restore hidden`;
+//! - `anyway:<id>:on` (or `:off`): the *Use anyway* switch of that theme's
+//!   row in Settings' list set so, as a click sets it, then a line
+//!   `GMNB_STEPS: anyway`;
 //! - `titles`: the same rows, a line on stderr: `titles: ` and each row's
 //!   `<theme>=<title>`, separated by `; ` (what a theme's table names it, or
 //!   its folder's name when it doesn't load);
@@ -44,10 +49,10 @@
 //!   closed`;
 //! - `quit`: what sound has done, a line on stderr (as `GMNB_THEME_STATS`
 //!   writes it), then a line `error: ...` if the chosen theme didn't load
-//!   (why, as Settings says it under the themes) and a line `note: ...` for
-//!   each of the theme's notes (what Settings lists there too), and the
-//!   window closed (its dialogs first: a window closes its dialog rather
-//!   than itself).
+//!   (why, as Settings says it under the themes), a line `note: ...` for
+//!   each of the theme's notes (what Settings lists there too) and a line
+//!   `floor: ...` (what the frame-rate floor did), and the window closed
+//!   (its dialogs first: a window closes its dialog rather than itself).
 
 use std::collections::VecDeque;
 use std::rc::Rc;
@@ -70,6 +75,7 @@ enum Step {
     Press(String),
     Switch(String, bool),
     Choose(String),
+    Anyway(String, bool),
     Themes,
     Titles,
     Tab,
@@ -114,6 +120,18 @@ fn parse(spec: &str) -> VecDeque<Step> {
                     Step::Switch(class.trim().to_string(), on)
                 }
                 "choose" => Step::Choose(arg.trim().to_string()),
+                "anyway" => {
+                    let (id, on) = arg.split_once(':')?;
+                    let on = match on.trim() {
+                        "on" => true,
+                        "off" => false,
+                        _ => {
+                            eprintln!("GMNB_STEPS: what is {part:?}?");
+                            return None;
+                        }
+                    };
+                    Step::Anyway(id.trim().to_string(), on)
+                }
                 "slide" => {
                     let (class, values) = arg.split_once(':')?;
                     let values: Option<Vec<f64>> =
@@ -245,6 +263,31 @@ fn next(win: Rc<Window>, steps: std::cell::RefCell<VecDeque<Step>>, gap: u64) {
                 None => eprintln!("GMNB_STEPS: no theme row {id}"),
             }
         }
+        Step::Anyway(id, on) => {
+            // The switch in the row of Settings' list that names the theme.
+            let all = widgets(&win.widget().upcast());
+            let switch = all
+                .iter()
+                .find(|w| w.has_css_class("wc-theme-list"))
+                .and_then(|list| {
+                    widgets(list)
+                        .into_iter()
+                        .find(|w| w.is::<adw::ActionRow>() && w.widget_name() == id)
+                })
+                .and_then(|row| {
+                    widgets(&row)
+                        .into_iter()
+                        .find(|w| w.has_css_class("wc-slow-override"))
+                })
+                .and_then(|w| w.downcast::<gtk::Switch>().ok());
+            match switch {
+                Some(switch) => {
+                    switch.set_active(on);
+                    eprintln!("GMNB_STEPS: anyway");
+                }
+                None => eprintln!("GMNB_STEPS: no Use anyway for {id}"),
+            }
+        }
         Step::Themes => {
             let all = widgets(&win.widget().upcast());
             let list = all.iter().find(|w| w.has_css_class("wc-theme-list"));
@@ -254,10 +297,24 @@ fn next(win: Rc<Window>, steps: std::cell::RefCell<VecDeque<Step>>, gap: u64) {
                         .into_iter()
                         .filter(|w| w.is::<adw::ActionRow>())
                         .map(|row| {
-                            let marked = widgets(&row)
+                            let inside = widgets(&row);
+                            let marked = inside.iter().any(|w| w.has_css_class("wc-comes-with"));
+                            let anyway = inside
                                 .iter()
-                                .any(|w| w.has_css_class("wc-comes-with"));
-                            format!("{}{}", row.widget_name(), if marked { "*" } else { "" })
+                                .find(|w| w.has_css_class("wc-slow-override"))
+                                .and_then(|w| {
+                                    w.downcast_ref::<gtk::Switch>().map(|s| s.is_active())
+                                });
+                            format!(
+                                "{}{}{}",
+                                row.widget_name(),
+                                if marked { "*" } else { "" },
+                                match (row.has_css_class("wc-slow"), anyway) {
+                                    (false, _) => "",
+                                    (true, Some(true)) => "(slow, anyway)",
+                                    (true, _) => "(slow)",
+                                }
+                            )
                         })
                         .collect()
                 })
@@ -324,6 +381,7 @@ fn next(win: Rc<Window>, steps: std::cell::RefCell<VecDeque<Step>>, gap: u64) {
             for note in win.ctx().hub.notes() {
                 eprintln!("note: {note}");
             }
+            eprintln!("floor: {}", win.ctx().hub.floor_report());
             // (A window with a dialog open closes the dialog instead.)
             while let Some(dialog) = win.widget().visible_dialog() {
                 dialog.force_close();
