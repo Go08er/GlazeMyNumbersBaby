@@ -887,3 +887,46 @@ fn tab_stays_in_the_open_history_sheet() {
         "Tab went to the header under the sheet, or nowhere: {focus:?}"
     );
 }
+
+/// Settings' *Reload theme* is a labelled button as GTK makes one, as in
+/// 0.3: its class for `GMNB_STEPS` (`wc-reload-theme`, since 95cf660) is
+/// added to GTK's own, not put in their place. Given to the builder it
+/// replaced `text-button`, and the button lost its padding (14 px narrower,
+/// the two buttons after it moved left). `press` still finds it, and the
+/// theme's file runs again.
+#[test]
+fn reload_theme_keeps_the_padding_of_a_labelled_button() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    const THEME: &str = r#"print("loaded")
+return { api = 1, name = "Plain" }"#;
+    let err = run(
+        &display,
+        THEME,
+        &[
+            ("GMNB_STEPS_AFTER_MS", "500"),
+            (
+                "GMNB_STEPS",
+                "settings;wait:800;press:wc-reload-theme;wait:500;quit",
+            ),
+        ],
+        30_000,
+    );
+    assert!(err.contains("sound:"), "the steps did not finish: {err}");
+    let pressed = err
+        .lines()
+        .find_map(|l| l.strip_prefix("GMNB_STEPS: pressed wc-reload-theme ("))
+        .unwrap_or_else(|| panic!("Reload theme wasn't pressed: {err}"));
+    let classes: Vec<&str> = pressed.trim_end_matches(')').split(' ').collect();
+    assert!(
+        classes.contains(&"text-button") && classes.contains(&"wc-reload-theme"),
+        "{classes:?}"
+    );
+    assert_eq!(
+        err.matches("gmnb theme dev: loaded").count(),
+        2,
+        "the theme's file didn't run again: {err}"
+    );
+}

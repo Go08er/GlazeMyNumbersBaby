@@ -19,7 +19,8 @@
 //!   `GMNB_STEPS: closed`;
 //! - `press:<css class>`: the first button with that class in the window
 //!   or its dialog pressed (activated, as a key on it would: Settings'
-//!   `wc-open-themes`, `wc-restore-themes`);
+//!   `wc-reload-theme`, `wc-open-themes`, `wc-restore-themes`), after a
+//!   line `GMNB_STEPS: pressed <class> (<the button's classes>)`;
 //! - `switch:<css class>:on` (or `:off`): the first switch row with that
 //!   class in the window or its dialog set so, as a click sets it
 //!   (Settings' `wc-module-cache`), then a line `GMNB_STEPS: switched`;
@@ -193,6 +194,11 @@ fn next(win: Rc<Window>, steps: std::cell::RefCell<VecDeque<Step>>, gap: u64) {
                 .find(|w| w.is::<gtk::Button>() && w.has_css_class(&class));
             match found {
                 Some(button) => {
+                    // Its classes, GTK's own among them (a labelled
+                    // button's `text-button`, which gives it its padding).
+                    let classes: Vec<String> =
+                        button.css_classes().iter().map(|c| c.to_string()).collect();
+                    eprintln!("GMNB_STEPS: pressed {class} ({})", classes.join(" "));
                     button.activate();
                 }
                 None => eprintln!("GMNB_STEPS: no button with class {class}"),

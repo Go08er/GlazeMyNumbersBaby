@@ -496,8 +496,12 @@ impl ThemeSettings {
         let reload = gtk::Button::builder()
             .label("Reload theme")
             .tooltip_text("Run the theme's file again, after you have edited it")
-            .css_classes(["wc-reload-theme"])
             .build();
+        // Added to the classes GTK gives a labelled button, not in their
+        // place: given to the builder, it replaced `text-button`, and the
+        // button lost its padding (14 px narrower than 0.3's, the two
+        // after it moved left).
+        reload.add_css_class("wc-reload-theme");
         let open = gtk::Button::builder()
             .label("Open themes folder")
             .tooltip_text(format!(
