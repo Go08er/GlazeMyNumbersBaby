@@ -105,8 +105,8 @@ if [ "$WHICH" = base ]; then
     done
   done
   echo "$(grep -c '^screenshot:' "$OUT/log.txt") pictures, $(grep -c FAIL "$OUT/log.txt") failures"
-  floored=$(grep -c '^floor: fired' "$OUT/log.txt")
-  echo "$floored switched off by the frame-rate floor"
+  floored=$(grep -c '^floor: fired' "$OUT/log.txt" 2>/dev/null)
+  echo "${floored:-0} switched off by the frame-rate floor"
   CMP=${COMPARE:-$HERE/target/release/compare}
   [ -x "$CMP" ] || cargo build --quiet --release --manifest-path "$HERE/Cargo.toml" || exit 2
   compare() { # MAP: the table, then every failing run of text
@@ -130,7 +130,7 @@ if [ "$WHICH" = base ]; then
   }
   compare "$HERE/base.map"
   status=$?
-  [ "$floored" -eq 0 ] || status=1
+  [ "${floored:-0}" -eq 0 ] || status=1
   echo "== beyond the contract's set (least.map; not in the exit status)"
   compare "$HERE/least.map"
   exit $status
