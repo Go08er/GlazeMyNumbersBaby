@@ -1,0 +1,121 @@
+//! Round 0, area H (S0-H-2, Low): the imports that read a name or a colour out
+//! of the module's memory (`color_hex`, `note`, `ctx_option_*`) copied however
+//! many bytes the module said, up to its whole memory of 64 MiB, and checked
+//! them as UTF-8, in one call that no deadline can stop (90 ms for one
+//! `color_hex` of 64 MiB on 4e5391a, the module's own fill of it included;
+//! bounded by the memory ceiling, once a hook: it is switched off past four
+//! times its time). The length is now held to 4,096 bytes before a byte is
+//! copied, as a file's path is.
+use std::path::PathBuf;
+
+use gmnb_theme::layer::{Failure, Frame, LayerKind};
+use gmnb_theme::theme::{Source, Theme};
+use gmnb_theme::{Ctx, Limits};
+
+struct Dir(PathBuf);
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A theme (a Luau file beside) whose module's background runs `body`, its
+/// memory of `pages` pages.
+fn theme(name: &str, pages: u32, body: &str) -> (Dir, Theme) {
+    let wat = format!(
+        r#"(module
+  (import "gmnb" "color_hex" (func $color_hex (param i32 i32 i32) (result i32)))
+  (import "gmnb" "note" (func $note (param i32 i32) (result f64)))
+  (import "gmnb" "ctx_option_kind" (func $kind (param i32 i32) (result i32)))
+  (import "gmnb" "ctx_option_number" (func $number (param i32 i32) (result f64)))
+  (import "gmnb" "ctx_option_text" (func $text (param i32 i32 i32 i32) (result i32)))
+  (memory (export "memory") {pages})
+  (func (export "draw_background") (result f64)
+    {body}
+    (f64.const nan)))"#
+    );
+    let dir = std::env::temp_dir().join(format!("gmnb-hostile-text-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("theme.luau"),
+        "return { api = 1, name = 'T', layers = { background = { draw = function() end } } }",
+    )
+    .unwrap();
+    std::fs::write(dir.join("theme.wasm"), wat::parse_str(&wat).unwrap()).unwrap();
+    let t = Theme::load_ready(Source::folder("t", &dir), Limits::default())
+        .unwrap_or_else(|e| panic!("{name}: {e}"));
+    assert!(t.notes.is_empty(), "{name}: {:?}", t.notes);
+    (Dir(dir), t)
+}
+
+fn draw(t: &Theme) -> Result<(), String> {
+    match t.draw(
+        LayerKind::Background,
+        &Ctx::default(),
+        &Frame::sized(100.0, 100.0),
+    ) {
+        Ok(_) => Ok(()),
+        Err(Failure::Failed(e)) => Err(e.to_string()),
+        Err(other) => Err(format!("{other:?}")),
+    }
+}
+
+#[test]
+fn text_past_4096_bytes_is_refused_before_it_is_copied() {
+    // (4,097 bytes is inside the one page of memory: it is the length that is
+    // refused, not where it points.)
+    for (call, words) in [
+        (
+            "(drop (call $color_hex (i32.const 0) (i32.const 4097) (i32.const 8192)))",
+            "color_hex: text of more than 4096 bytes",
+        ),
+        (
+            "(drop (call $note (i32.const 0) (i32.const 4097)))",
+            "note: text of more than 4096 bytes",
+        ),
+        (
+            "(drop (call $kind (i32.const 0) (i32.const 4097)))",
+            "ctx_option: text of more than 4096 bytes",
+        ),
+        (
+            "(drop (call $number (i32.const 0) (i32.const 4097)))",
+            "ctx_option: text of more than 4096 bytes",
+        ),
+        (
+            "(drop (call $text (i32.const 0) (i32.const 4097) (i32.const 8192) (i32.const 8)))",
+            "ctx_option: text of more than 4096 bytes",
+        ),
+        // A length that is negative is a huge one, as everywhere.
+        (
+            "(drop (call $color_hex (i32.const 0) (i32.const -1) (i32.const 8192)))",
+            "color_hex: text of more than 4096 bytes",
+        ),
+    ] {
+        let (_d, t) = theme("past", 1, call);
+        for attempt in 0..2 {
+            let e = draw(&t).expect_err(call);
+            assert!(e.contains(words), "{call} ({attempt}): {e}");
+        }
+    }
+}
+
+#[test]
+fn text_of_4096_bytes_or_less_is_read_as_before() {
+    let ok = "(memory.fill (i32.const 0) (i32.const 97) (i32.const 4096))
+        (if (i32.ne (call $color_hex (i32.const 0) (i32.const 4096) (i32.const 8192)) (i32.const 0)) (then unreachable))
+        (if (f64.eq (call $note (i32.const 0) (i32.const 4096)) (call $note (i32.const 0) (i32.const 4096))) (then unreachable))
+        (if (i32.ne (call $kind (i32.const 0) (i32.const 4096)) (i32.const 0)) (then unreachable))
+        (if (i32.ne (call $text (i32.const 0) (i32.const 4096) (i32.const 8192) (i32.const 8)) (i32.const -1)) (then unreachable))";
+    let (_d, t) = theme("ok", 1, ok);
+    assert_eq!(draw(&t), Ok(()));
+    // A pointer past the memory is still the memory's refusal.
+    let (_d, t) = theme(
+        "far",
+        1,
+        "(drop (call $color_hex (i32.const 65530) (i32.const 10) (i32.const 8192)))",
+    );
+    let e = draw(&t).unwrap_err();
+    assert!(e.contains("aren't in the module's memory"), "{e}");
+}
