@@ -97,6 +97,11 @@ mod imp {
     impl WidgetImpl for Backdrop {
         fn snapshot(&self, snapshot: &gtk::Snapshot) {
             let obj = self.obj();
+            // The window's content is drawn afresh: the frame-rate floor
+            // takes it for the frame of a theme that draws no layer.
+            if let Some(hub) = Hub::current() {
+                hub.layers().floor.redrew();
+            }
             let size = (obj.width() as f32, obj.height() as f32);
             let layer = |slot: &RefCell<Option<Rc<Instance>>>| {
                 let picture = slot

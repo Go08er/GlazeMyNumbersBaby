@@ -61,6 +61,32 @@ return {
 }
 "##;
 
+/// A theme with no layer at all: only its `style`, which the toolkit draws
+/// (its shadows, gradients and filters are the toolkit's cost, and a
+/// heavy one makes every frame of the window slow).
+const STYLE_ONLY: &str = r##"
+return {
+	api = 1,
+	name = "Plain",
+	style = function(ctx)
+		return { keys = { radius = 12 } }
+	end,
+}
+"##;
+
+/// A theme whose only layer fails every time it is drawn (a press draws
+/// it) and is switched off after three: what is left is its style alone.
+const LAYER_FAILS: &str = r##"
+return {
+	api = 1,
+	name = "Failing",
+	style = function(ctx)
+		return { keys = { radius = 12 } }
+	end,
+	layers = { background = { draw = function() error("no", 0) end, events = { press = 1 } } },
+}
+"##;
+
 /// A folder of one run's own (its profile and its runtime folder), with
 /// the theme `slowpoke` in its themes folder; the runs of a test share it.
 struct Profile(PathBuf);
@@ -227,6 +253,7 @@ fn line<'a>(err: &'a str, start: &str) -> &'a str {
 }
 
 const SWITCHED_OFF: &str = "Theme “Slowpoke” was switched off: too slow on this computer";
+const SWITCHED_OFF_PLAIN: &str = "Theme “Plain” was switched off: too slow on this computer";
 
 /// A theme too slow on this computer, chosen and saved: the floor switches
 /// it off (the base look), Settings' choice becomes the base look and is
@@ -659,4 +686,106 @@ fn the_marked_row_fits_the_least_window() {
         panic!("{at:?}")
     };
     assert!(x >= 0.0 && x + w <= 300.0, "the switch at {at:?}: {err}");
+}
+
+/// Every theme is held to the floor, one with no layers too (S0-J-1): its
+/// style paints every widget, so every frame of the window is its frame.
+/// Each counted frame is charged 0.6 s here, whatever it took, so that the
+/// theme's own speed doesn't matter; before the fix none of its frames was
+/// counted (they painted no layer of it), and a style that makes every
+/// frame seconds long on a software renderer was never caught.
+#[test]
+fn a_theme_with_no_layers_is_held_to_the_floor_too() {
+    let display = display_or_skip!();
+    let profile = Profile::new("styleonly");
+    let plain = profile.path("data/gmnb/themes/plain");
+    std::fs::create_dir_all(&plain).unwrap();
+    std::fs::write(plain.join("theme.luau"), STYLE_ONLY).unwrap();
+    profile.write_settings(r#"{"active_theme":"plain"}"#);
+    let err = run(
+        &display,
+        &profile,
+        &[
+            ("GMNB_TEST_FRAME_SECONDS", "0.6"),
+            (
+                "GMNB_STEPS",
+                "wait:1500;keys:1;wait:300;keys:2;wait:300;keys:3;wait:300;keys:+;wait:300;\
+                 keys:4;wait:300;keys:=;wait:300;keys:5;wait:300;keys:6;wait:1500;quit",
+            ),
+        ],
+    );
+    assert_eq!(
+        err.matches("Theme “Plain” was switched off: too slow on this computer")
+            .count(),
+        1,
+        "{err}"
+    );
+    let saved = profile.settings();
+    assert_eq!(saved["active_theme"], "", "{saved}");
+    assert!(saved["slow_themes"]["plain"].is_object(), "{saved}");
+}
+
+/// A theme whose only layer fails and is switched off is left with its
+/// style alone, and is held to the floor from then on (a theme could
+/// otherwise get out of it by failing its own layer): its frames settle
+/// afresh, and count.
+#[test]
+fn a_theme_left_with_no_layer_is_held_to_the_floor_too() {
+    let display = display_or_skip!();
+    let profile = Profile::new("layerfails");
+    let dir = profile.path("data/gmnb/themes/failing");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("theme.luau"), LAYER_FAILS).unwrap();
+    profile.write_settings(r#"{"active_theme":"failing"}"#);
+    let mut steps = String::from("wait:1500");
+    for key in [
+        "1", "2", "3", "+", "4", "=", "5", "6", "7", "8", "9", "1", "2", "3",
+    ] {
+        steps.push_str(&format!(";keys:{key};wait:400"));
+    }
+    steps.push_str(";wait:1500;quit");
+    let err = run(
+        &display,
+        &profile,
+        &[("GMNB_TEST_FRAME_SECONDS", "0.6"), ("GMNB_STEPS", &steps)],
+    );
+    assert!(
+        err.contains("Theme “Failing”: its background drawing failed and was switched off"),
+        "{err}"
+    );
+    assert_eq!(
+        err.matches("Theme “Failing” was switched off: too slow on this computer")
+            .count(),
+        1,
+        "{err}"
+    );
+    assert!(profile.settings()["slow_themes"]["failing"].is_object());
+}
+
+/// At rest a theme with no layers is counted no more than any other: no
+/// frame is painted, so none is charged, and the theme stays on however
+/// long a frame is charged to be.
+#[test]
+fn a_theme_with_no_layers_at_rest_stays_on() {
+    let display = display_or_skip!();
+    let profile = Profile::new("styleonlyrest");
+    let plain = profile.path("data/gmnb/themes/plain");
+    std::fs::create_dir_all(&plain).unwrap();
+    std::fs::write(plain.join("theme.luau"), STYLE_ONLY).unwrap();
+    profile.write_settings(r#"{"active_theme":"plain"}"#);
+    let err = run(
+        &display,
+        &profile,
+        &[
+            ("GMNB_TEST_FRAME_SECONDS", "0.6"),
+            ("GMNB_THEME_STATS", "7000"),
+            ("GMNB_STEPS", "wait:8000;quit"),
+        ],
+    );
+    assert!(!err.contains(SWITCHED_OFF_PLAIN), "{err}");
+    assert!(line(&err, "theme: Stats").contains("machines: 1"), "{err}");
+    assert!(
+        line(&err, "floor: ").starts_with("floor: not fired"),
+        "{err}"
+    );
 }

@@ -1435,6 +1435,11 @@ impl Hub {
             Some(t) => (t.is_dead(), !t.draws(kind), t.def.meta.name.clone()),
         });
         self.layers.sync_drawn();
+        if off {
+            // What the window draws changed (a theme left with no layer is
+            // counted by its other frames): its frames settle afresh.
+            self.layers.floor.restart();
+        }
         if dead {
             self.layers.after_frame(|| {
                 if let Some(hub) = Hub::current() {
@@ -1558,7 +1563,7 @@ impl Hub {
         {
             let mut slow = self.slow.borrow_mut();
             slow.insert(id.clone(), mark);
-            crate::floor::keep_newest(&mut slow);
+            crate::floor::keep_newest(&mut slow, &id);
         }
         // A theme waiting for its modules doesn't switch in after this.
         self.pending.replace(None);

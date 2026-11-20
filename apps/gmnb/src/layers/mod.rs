@@ -397,6 +397,14 @@ impl Layers {
         }
     }
 
+    /// Whether the theme draws any layer now: none does for a theme that
+    /// defines none, nor for one whose layers were all switched off. The
+    /// frame-rate floor then counts every frame that redraws the window
+    /// ([`crate::floor`]).
+    pub fn draws_a_layer(&self) -> bool {
+        self.drawn.get().contains(&true)
+    }
+
     /// Reads from the theme which layers it draws.
     pub fn sync_drawn(&self) {
         let drawn = self.hub().map_or([false; 4], |hub| {
