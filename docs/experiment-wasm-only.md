@@ -2456,6 +2456,16 @@ frame's cost that isn't the theme's own paint is then charged to it too: the gra
 full-window background, GTK's own animations. The settling rules take the app's one-off frames out: a page
 built, a restyle, a resize.
 
+*Round 0, S0-J-1 (a theme with no window-wide layer):* a theme that draws no layer (a `style` alone), or
+only a readout's or a keypad's, or whose layers were all switched off, painted no layer in most frames, so
+those frames were never counted, and what its style makes the toolkit draw (blurred shadows on every key,
+on a software renderer: some 2.5 s a frame at 900×700 here) was never held to the floor. For a theme with
+neither a background nor an overlay every frame that redraws the window now counts (the backdrop, the
+window's content, snapshotted it; a cycle of the frame clock that paints nothing doesn't), but for a frame
+that draws the graph's plot, which is the app's, as under a layer. A theme with a background or an overlay
+counts as before (the three built-in themes among them); one whose last such layer is switched off settles
+afresh and then counts so.
+
 **2. What a frame's time is.** *This differs from the brief, which charges the interval between frames (the
 coordinator accepted it, 11/19).* In a theme author's terms: **what a frame of your theme costs GMNB, not how
 often you ask for one.** A counted frame is charged **its own paint**: `after-paint − before-paint` on the monotonic clock. That covers

@@ -2201,7 +2201,12 @@ can't be told apart from the theme's own.
 
 - **Which frames count:** the main window's frames that paint your theme,
   whether or not it asked for another. Frames that take half a second
-  under a theme at rest are a frozen window. These frames don't count:
+  under a theme at rest are a frozen window. A theme with no `background`
+  or `overlay` layer (a `style` alone, a `keypad` or `display` layer
+  alone, or one whose layers were switched off) isn't painted by every
+  frame that redraws the window: there, every frame that redraws it counts
+  (the toolkit draws its shadows, gradients and filters on every widget),
+  but for a frame that draws the graph's plot. These frames don't count:
   - anything in the base look;
   - frames while your theme's modules compile;
   - frames while Settings or About is open (a `preview` never marks a

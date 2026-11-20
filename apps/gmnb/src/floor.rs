@@ -9,7 +9,10 @@
 //!
 //! - **Which frames count** ([`Floor::frame`]): the main window's frames
 //!   (its frame clock's `before-paint` to `after-paint`) that painted the
-//!   theme, while it is the one showing, nothing waits for its modules, it
+//!   theme (one of its layers; for a theme with no background or overlay
+//!   layer, any frame that redrew the window but for one that drew the
+//!   graph's plot: its style, the toolkit's to draw, is then most of the
+//!   theme), while it is the one showing, nothing waits for its modules, it
 //!   isn't overridden, no dialog shows (Settings draws other pictures of
 //!   it: a preview never marks a theme), and the window has settled: at
 //!   least [`SETTLE`] and [`SETTLE_FRAMES`] frames since the theme switched
@@ -109,7 +112,7 @@ impl Caught {
     /// half a second within 10 s, the second 0.62 s".
     pub fn said(&self) -> String {
         match self {
-            Caught::Rate(rate) => format!("{rate:.1} frames a second"),
+            Caught::Rate(rate) => format!("{:.1} frames a second", shown_rate(*rate)),
             Caught::Frame(seconds) => {
                 format!("two frames over half a second within 10 s, the second {seconds:.2} s")
             }
@@ -409,6 +412,12 @@ pub struct Watch {
     hooked: RefCell<Option<Hooked>>,
     /// The frame being painted painted one of the theme's layers.
     painted: Cell<bool>,
+    /// The frame being painted redrew the window's content (the backdrop,
+    /// every widget's ancestor, was snapshotted), and whether it drew the
+    /// graph's plot. For a theme with no background or overlay layer these
+    /// stand for "painted the theme".
+    redrew: Cell<bool>,
+    graph: Cell<bool>,
     /// The frame being painted: when it began, and what was read then.
     begun: Cell<Option<Begun>>,
     /// `CLOCK_BOOTTIME − CLOCK_MONOTONIC` at the end of the last frame.
@@ -447,6 +456,8 @@ impl Default for Watch {
             floor: RefCell::default(),
             hooked: RefCell::new(None),
             painted: Cell::new(false),
+            redrew: Cell::new(false),
+            graph: Cell::new(false),
             begun: Cell::new(None),
             asleep: Cell::new(None),
             run_queue: RefCell::default(),
@@ -460,6 +471,16 @@ impl Watch {
     /// A theme's layer was painted (`layers::paint`).
     pub fn painted(&self) {
         self.painted.set(true);
+    }
+
+    /// The window's content was snapshotted (the backdrop's).
+    pub fn redrew(&self) {
+        self.redrew.set(true);
+    }
+
+    /// The graph's plot was drawn.
+    pub fn graph(&self) {
+        self.graph.set(true);
     }
 
     /// A theme switched in or out.
@@ -523,6 +544,8 @@ impl Watch {
 
     fn begin(&self, clock: &gdk::FrameClock) {
         self.painted.set(false);
+        self.redrew.set(false);
+        self.graph.set(false);
         self.begun.set(Some(Begun {
             start: glib::monotonic_time(),
             frame_time: clock.frame_time(),
@@ -540,7 +563,18 @@ fn after_paint(hub: &Hub) {
     let Some(begun) = watch.begun.take() else {
         return;
     };
+    // A theme with no layer under or over the whole window (none at all, a
+    // readout's or a keypad's alone, or its own switched off) isn't painted
+    // by every frame that redraws the window: its style, which the toolkit
+    // draws on every widget, is most of it, so a frame that redrew the
+    // window is its frame (S0-J-1: none was counted, and a style that makes
+    // every frame seconds long was never caught), but for one that drew the
+    // graph's plot. One with a background or an overlay counts as before:
+    // when a layer was painted.
     let painted = watch.painted.replace(false);
+    let redrew = watch.redrew.replace(false);
+    let graph = watch.graph.replace(false);
+    let painted = painted || (redrew && !graph && !hub.layers().paints_every_frame());
     let end = glib::monotonic_time();
     let asleep = asleep_us();
     let own = match (begun.waited, watch.run_queue.borrow_mut().waited()) {
@@ -711,7 +745,7 @@ impl Mark {
         let mut v = serde_json::Map::new();
         v.insert("files".into(), Value::from(self.files.as_str()));
         match self.caught {
-            Caught::Rate(rate) => v.insert("rate".into(), Value::from(round(rate, 10.0))),
+            Caught::Rate(rate) => v.insert("rate".into(), Value::from(shown_rate(rate))),
             Caught::Frame(frame) => v.insert("frame".into(), Value::from(round(frame, 1000.0))),
         };
         v.insert("at".into(), Value::from(self.at));
@@ -735,11 +769,27 @@ fn round(v: f64, by: f64) -> f64 {
     (v * by).round() / by
 }
 
-/// Keeps the [`MAX_MARKS`] newest of `marks`.
-pub fn keep_newest(marks: &mut BTreeMap<String, Mark>) {
+/// A rate as it is shown and saved: to a tenth, but never as the line
+/// itself. The floor fires under 10 a second, and 9.97 shown as "10.0 frames
+/// a second" says a theme was too slow for being on the line.
+fn shown_rate(rate: f64) -> f64 {
+    let line = 1e6 / RATE_FRAME as f64;
+    let shown = round(rate, 10.0);
+    if rate < line && shown >= line {
+        round(line - 0.1, 10.0)
+    } else {
+        shown
+    }
+}
+
+/// Keeps the [`MAX_MARKS`] newest of `marks`, and always the one of `keep`
+/// (the theme just marked: its mark is the one to be seen in Settings, with
+/// *Use anyway*, whatever the clock said when the older ones were made).
+pub fn keep_newest(marks: &mut BTreeMap<String, Mark>, keep: &str) {
     while marks.len() > MAX_MARKS {
         let oldest = marks
             .iter()
+            .filter(|(id, _)| id.as_str() != keep)
             .min_by_key(|(id, m)| (m.at, (*id).clone()))
             .map(|(id, _)| id.clone());
         match oldest {
@@ -1456,9 +1506,64 @@ mod tests {
                 )
             })
             .collect();
-        keep_newest(&mut marks);
+        keep_newest(&mut marks, "");
         assert_eq!(marks.len(), MAX_MARKS);
         assert!(!marks.contains_key("t7") && marks.contains_key("t8"));
+    }
+
+    /// The mark just made is kept, even when the clock put it before the
+    /// others (made while it was set back, or a file from another clock):
+    /// it was the oldest, and went at once, leaving the theme switched off
+    /// with no mark, no *Use anyway* and nothing in Settings to say why.
+    #[test]
+    fn the_mark_just_made_is_kept_whatever_its_time() {
+        let mark = |at| Mark {
+            files: String::new(),
+            caught: Caught::Rate(1.0),
+            at,
+            anyway: false,
+        };
+        let mut marks: BTreeMap<String, Mark> = (0..MAX_MARKS)
+            .map(|i| (format!("t{i}"), mark(9_000_000_000)))
+            .collect();
+        marks.insert("fresh".into(), mark(1_763_562_000));
+        keep_newest(&mut marks, "fresh");
+        assert_eq!(marks.len(), MAX_MARKS);
+        assert!(marks.contains_key("fresh"));
+        // The oldest of the others went.
+        assert!(!marks.contains_key("t0"));
+    }
+
+    /// A rate under the line is never shown as the line: the toast and
+    /// Settings say "9.9", not "10.0", of a theme that was too slow.
+    #[test]
+    fn a_rate_under_the_line_is_never_shown_as_the_line() {
+        for (rate, shown) in [
+            (9.97, "9.9"),
+            (9.9999, "9.9"),
+            (9.95, "9.9"),
+            (6.2, "6.2"),
+            // (One decimal always: "5.0", as the toast and the tests say.)
+            (5.0, "5.0"),
+        ] {
+            assert_eq!(
+                Caught::Rate(rate).said(),
+                format!("{shown} frames a second"),
+                "{rate}"
+            );
+        }
+        let json = Mark {
+            files: "f".into(),
+            caught: Caught::Rate(9.97),
+            at: 1,
+            anyway: false,
+        }
+        .to_json();
+        assert_eq!(json["rate"], 9.9);
+        // Real frames: 100 of 100 001 µs fire at 9.99999 a second.
+        let (mut floor, mut t) = settled();
+        let (_, caught) = feed(&mut floor, &mut t, 1000, RATE_FRAME + 1).expect("fires");
+        assert_eq!(caught.said(), "9.9 frames a second");
     }
 
     /// A theme's files changing changes its fingerprint; reading it opens
