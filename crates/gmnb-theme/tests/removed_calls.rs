@@ -306,12 +306,35 @@ return {
         layout: 1,
         cells: &cells,
     });
-    let drawn = theme.draw(LayerKind::Keypad, &ctx, &frame);
-    // However a failed `place` ends the frame's placing, it never crashes
-    // the draw; what it did is what it did in 0.3 for any error.
-    eprintln!("keypad with a failing place: {drawn:?}");
-    let _ = theme.take_draw_notes();
-    // The hooks that failed are counted as any are.
+    let drawn = theme
+        .draw(LayerKind::Keypad, &ctx, &frame)
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    // One failure ends the frame's placing (the cells stay where they are);
+    // the draw goes on.
+    assert!(drawn.places.is_empty());
+    assert_eq!(drawn.list.ops.len(), 1);
+    // The hook that failed is struck as any is.
     let hooks = theme.hooks();
-    eprintln!("hooks: {hooks:?}");
+    assert!(
+        hooks.contains(&("keypad.place".to_string(), 1, false)),
+        "{hooks:?}"
+    );
+    // `sound`: the hook fails with the message, the same each time.
+    let event = gmnb_theme::events::Event::at(
+        gmnb_theme::events::EventKind::Press,
+        gmnb_theme::events::Page::Calculator,
+        [0.0, 0.0, 10.0, 10.0],
+    );
+    let mut said = Vec::new();
+    for _ in 0..3 {
+        match theme.sound_choice(&event, 0.0, &ctx) {
+            Some(Err(ThemeError::Runtime { message, .. })) => said.push(message),
+            other => panic!("{other:?}"),
+        }
+    }
+    assert!(said[0].contains(RAMP), "{said:?}");
+    assert!(said.iter().all(|m| *m == said[0]), "{said:?}");
+    // After three, it is off.
+    assert!(theme.sound_choice(&event, 0.0, &ctx).is_none());
+    let _ = theme.take_draw_notes();
 }

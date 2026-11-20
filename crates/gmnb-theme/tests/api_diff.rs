@@ -204,6 +204,11 @@ local function results(...)
 end
 "##;
 
+/// A theme's text: the prelude at this seed, and `body`.
+fn theme_source(seed: u32, body: &str) -> String {
+    format!("{}\n{body}", PRELUDE.replace("SEED", &seed.to_string()))
+}
+
 fn frame() -> Frame<'static> {
     Frame {
         time: 0.5,
@@ -219,8 +224,12 @@ fn plain(text: String) -> String {
 }
 
 fn load(d: &Dir, source: &str) -> Result<Theme, String> {
+    load_with(d, source, patient())
+}
+
+fn load_with(d: &Dir, source: &str, limits: Limits) -> Result<Theme, String> {
     std::fs::write(d.0.join("theme.luau"), source).unwrap();
-    Theme::load(Source::folder("t", &d.0), patient()).map_err(|e| e.to_string())
+    Theme::load(Source::folder("t", &d.0), limits).map_err(|e| e.to_string())
 }
 
 fn report(out: &mut String, what: &str, theme: &Theme, run: bool) {
@@ -268,11 +277,8 @@ fn draw_methods(out: &mut String, cases: usize, seeds: &[u32]) {
     ];
     for (name, sig) in names {
         for seed in seeds {
-            let source = format!(
-                "{}\n{}",
-                PRELUDE.replace("SEED", &seed.to_string()),
-                format!(
-                    r##"
+            let body = format!(
+                r##"
 local images = {{ gmnb.image("images/a.png"), gmnb.animation("images/b.gif"), gmnb.pixels(4, 4) }}
 return {{ api = 1, name = "T", layers = {{ background = {{ draw = function(draw, frame)
 	local p = pool()
@@ -287,8 +293,8 @@ return {{ api = 1, name = "T", layers = {{ background = {{ draw = function(draw,
 	for _ = 1, 40 do pcall(draw.restore, draw) end
 	return 0.25
 end }} }} }}"##
-                )
             );
+            let source = theme_source(*seed, &body);
             match load(&d, &source) {
                 Ok(theme) => report(out, &format!("draw:{name} seed {seed}"), &theme, true),
                 Err(e) => {
@@ -363,7 +369,7 @@ end
 /// A path of real curves (a circle of `n` cubic arcs, numbers written to 15
 /// places, as a tool that exports at full precision does), filled once: how
 /// many bytes of SVG a frame of 0.3 could draw inside its other caps.
-fn big_paths(out: &mut String) {
+fn big_paths(out: &mut String, real: bool) {
     let d = dir("big");
     for n in [1000u32, 4000, 8000, 12000, 16000, 16384] {
         for uses in [1u32, 2] {
@@ -386,8 +392,16 @@ return {{ api = 1, name = "T", layers = {{ background = {{ draw = function(draw,
 	for i = 1, {uses} do draw:fill(path, "#ffffff") end
 end }} }} }}"##
             );
-            let what = format!("a circle of {n} curves, filled {uses} times");
-            match load(&d, &source) {
+            let what = format!(
+                "a circle of {n} curves, filled {uses} times, {} limits",
+                if real { "the real" } else { "patient" }
+            );
+            let loaded = if real {
+                load_with(&d, &source, Limits::default())
+            } else {
+                load(&d, &source)
+            };
+            match loaded {
                 Ok(theme) => {
                     let _ = writeln!(out, "--- {what}");
                     let result = theme.draw(LayerKind::Background, &Ctx::default(), &frame());
@@ -440,7 +454,7 @@ end } } }"##;
     match load(&d, source) {
         Ok(theme) => {
             let _ = writeln!(out, "--- the image total, exactly");
-            for _ in theme.take_log() {}
+            let _ = theme.take_log();
             let mut last = None;
             for i in 0..5 {
                 let r = theme.draw(LayerKind::Background, &Ctx::default(), &frame());
@@ -488,11 +502,8 @@ fn glyphs(out: &mut String, cases: usize, seeds: &[u32]) {
     };
     let (now, before) = (boxes(3), boxes(2));
     for seed in seeds {
-        let source = format!(
-            "{}\n{}",
-            PRELUDE.replace("SEED", &seed.to_string()),
-            format!(
-                r##"
+        let body = format!(
+            r##"
 return {{ api = 1, name = "T", layers = {{ display = {{ draw = function(draw, frame)
 	local p = pool()
 	local K = kinds()
@@ -506,8 +517,8 @@ return {{ api = 1, name = "T", layers = {{ display = {{ draw = function(draw, fr
 	end
 	return nil
 end }} }} }}"##
-            )
         );
+        let source = theme_source(*seed, &body);
         match load(&d, &source) {
             Ok(theme) => {
                 let mut f = frame();
@@ -545,11 +556,8 @@ end }} }} }}"##
 fn sequences(out: &mut String, steps: usize, seeds: &[u32]) {
     let d = dir("sequence");
     for seed in seeds {
-        let source = format!(
-            "{}\n{}",
-            PRELUDE.replace("SEED", &seed.to_string()),
-            format!(
-                r##"
+        let body = format!(
+            r##"
 local calls = {{
 	{{ "push_clip", "nnnnr" }}, {{ "push_opacity", "n" }}, {{ "push_blur", "n" }}, {{ "push_shadow", "L" }},
 	{{ "push_mask", "m" }}, {{ "push_blend", "m" }}, {{ "pop", "" }}, {{ "pop", "" }}, {{ "pop", "" }},
@@ -571,12 +579,56 @@ return {{ api = 1, name = "T", layers = {{ background = {{ draw = function(draw,
 	for _ = 1, 40 do pcall(draw.restore, draw) end
 	return nil
 end }} }} }}"##
-            )
         );
+        let source = theme_source(*seed, &body);
         match load(&d, &source) {
             Ok(theme) => report(out, &format!("sequence seed {seed}"), &theme, true),
             Err(e) => {
                 let _ = writeln!(out, "--- sequence seed {seed}\nload failed: {e}");
+            }
+        }
+    }
+}
+
+/// A path with a few commands and a long run of spaces (a tool that pads, or
+/// a theme that builds its text): the cheapest way of reaching 1 MiB of SVG
+/// data in a frame that 0.3 allowed, under the real limits.
+fn padded_paths(out: &mut String) {
+    let d = dir("padded");
+    for (kib, uses) in [
+        (512u32, 1u32),
+        (1024, 1),
+        (1025, 1),
+        (1536, 1),
+        (3072, 1),
+        (512, 2),
+        (512, 3),
+        (1024, 2),
+    ] {
+        let source = format!(
+            r##"
+local text = "M0 0 L40 0 L40 40 Z" .. string.rep(" ", {kib} * 1024 - 19)
+local path = gmnb.svg_path(text)
+return {{ api = 1, name = "T", layers = {{ background = {{ draw = function(draw, frame)
+	print("bytes", #text)
+	for i = 1, {uses} do draw:fill(path, "#ffffff") end
+end }} }} }}"##
+        );
+        let what = format!("a path of {kib} KiB, filled {uses} times, the real limits");
+        match load_with(&d, &source, Limits::default()) {
+            Ok(theme) => {
+                let _ = writeln!(out, "--- {what}");
+                let started = std::time::Instant::now();
+                let result = theme.draw(LayerKind::Background, &Ctx::default(), &frame());
+                let _ = started;
+                let summary = match &result {
+                    Ok(drawn) => format!("ok, {} ops", drawn.list.ops.len()),
+                    Err(e) => format!("{e:?}"),
+                };
+                let _ = writeln!(out, "{summary}");
+            }
+            Err(e) => {
+                let _ = writeln!(out, "--- {what}\nload failed: {e}");
             }
         }
     }
@@ -591,7 +643,9 @@ fn what_every_call_but_the_removed_ones_does() {
         .and_then(|c| c.parse().ok())
         .unwrap_or(60);
     let seeds: Vec<u32> = (1..=6).map(|n| n * 7919).collect();
-    big_paths(&mut out);
+    big_paths(&mut out, false);
+    big_paths(&mut out, true);
+    padded_paths(&mut out);
     near_the_image_total(&mut out);
     draw_methods(&mut out, cases, &seeds);
     glyphs(&mut out, cases, &seeds);

@@ -389,3 +389,130 @@ fn the_grain_example_runs_as_written_through_the_real_module() {
     );
     assert!(theme.take_draw_notes().is_empty());
 }
+
+/// A theme with a module of its own, written from "Modules" in theming.md
+/// alone: a core module that imports nothing and exports its `memory`, named
+/// at the top of the file, called, written to and read from, and filling a
+/// picture a hook takes and draws. Every claim of the call table that a theme
+/// can see is made here.
+#[test]
+fn a_theme_with_a_module_written_from_the_modules_section_alone() {
+    let d = dir("own-module");
+    // Two pixels at 1024: red at full opacity, and a green above its
+    // opacity of 0x80 (to be clamped as it is taken).
+    std::fs::write(
+        d.0.join("own.wasm"),
+        wat::parse_str(
+            r#"(module
+                (memory (export "memory") 1)
+                (data (i32.const 1024) "\ff\00\00\ff\00\ff\00\80")
+                (func (export "at") (result i32) (i32.const 1024))
+                (func (export "add") (param i32 i32) (result i32) (i32.add (local.get 0) (local.get 1)))
+                (func (export "grow") (param i64) (result i64) (i64.add (local.get 0) (i64.const 1)))
+                (func (export "half") (param f64) (result f64) (f64.mul (local.get 0) (f64.const 0.5)))
+                (func (export "two") (param i32) (result i32 i32) (local.get 0) (i32.mul (local.get 0) (i32.const 2))))"#,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let source = r##"
+local own = gmnb.module("own.wasm")
+local again = gmnb.module("own.wasm")
+local picture = own:picture()
+local other = own:picture()
+local buf = buffer.create(4)
+buffer.writeu32(buf, 0, 0x04030201)
+return { api = 1, name = 'T', layers = { background = { draw = function(draw, frame)
+	print("same module", own == again, "own pictures", picture ~= other)
+	print("size before", picture.width, picture.height)
+	-- numbers in, numbers out: an i32 takes -2^31 to 2^32 - 1, its result is signed
+	print("add", own:call("add", 4294967295, 1), own:call("add", 2147483648, 0), own:call("add", -2147483648, 0))
+	print("i64", own:call("grow", 41))
+	print("f64", own:call("half", 5), own:call("half", 1 / 0))
+	print("two", own:call("two", 21))
+	-- a call that is wrong does nothing and returns nothing
+	-- (a note is once for each line of the theme's code a wrong call is made from)
+	local nothing = select("#", own:call("nope"))
+	local nothing2 = select("#", own:call("add", 4294967296, 1))
+	local nothing3 = select("#", own:call("add", 1))
+	print("wrong", nothing, nothing2, nothing3)
+	own:write(2048, buf)
+	local back = own:read(2048, 4)
+	print("read back", buffer.readu32(back, 0), buffer.len(own:read(0, 65536)))
+	local past = own:read(65535, 2)
+	local long = own:read(0, 1048577)
+	print("read past", past, long)
+	print("ready", picture:ready())
+	local took = picture:take(own, own:call("at"), 2, 1)
+	local too_wide = picture:take(own, own:call("at"), 16385, 1)
+	print("take", took, too_wide)
+	print("size after", picture.width, picture.height)
+	draw:image(picture, 0, 0, 40, 20, { filter = "nearest" })
+	draw:tile(picture, 0, 20, 40, 20)
+end } } }"##;
+    std::fs::write(d.0.join("theme.luau"), source).unwrap();
+    let theme =
+        Theme::load_ready(Source::folder("t", &d.0), patient()).unwrap_or_else(|e| panic!("{e}"));
+    assert!(theme.notes.list.is_empty(), "{:?}", theme.notes);
+    let drawn = theme
+        .draw(LayerKind::Background, &Ctx::default(), &frame(0.0))
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    let log = theme.take_log().join("\n");
+    for line in [
+        "same module\ttrue\town pictures\ttrue",
+        "size before\t0\t0",
+        "add\t0\t-2147483648\t-2147483648",
+        "i64\t42",
+        "f64\t2.5\tinf",
+        "two\t21\t42",
+        "wrong\t0\t0\t0",
+        "read back\t67305985\t65536",
+        "read past\tnil\tnil",
+        "ready\ttrue",
+        "take\ttrue\tfalse",
+        "size after\t2\t1",
+    ] {
+        assert!(log.lines().any(|l| l == line), "{line:?} in\n{log}");
+    }
+    // The picture is premultiplied, the green clamped to its opacity: a
+    // module's picture has its colours as the module gave them, but for the
+    // clamp.
+    let mut shown = Vec::new();
+    for op in &drawn.list.ops {
+        if let Op::Image {
+            canvas: Some(c), ..
+        }
+        | Op::Tile {
+            canvas: Some(c), ..
+        } = op
+        {
+            assert!(c.premultiplied);
+            shown.push(c.pixels[..].to_vec());
+        }
+    }
+    assert_eq!(shown.len(), 2);
+    assert_eq!(shown[0], [0xff, 0, 0, 0xff, 0, 0x80, 0, 0x80]);
+    // A note for each wrong call, once for the place it is made from, and
+    // the rest of the hook went on.
+    let notes: Vec<String> = theme
+        .take_draw_notes()
+        .into_iter()
+        .map(|n| n.message)
+        .collect();
+    assert!(
+        notes.iter().any(|n| n.contains("no function \"nope\"")),
+        "{notes:?}"
+    );
+    assert!(notes.iter().any(|n| n.contains("don't fit")), "{notes:?}");
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.contains("aren't in its memory") || n.contains("at most")),
+        "{notes:?}"
+    );
+    let again = theme
+        .draw(LayerKind::Background, &Ctx::default(), &frame(1.0))
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(again.list.ops.len(), 2);
+    assert!(theme.take_draw_notes().is_empty(), "each note once");
+}
