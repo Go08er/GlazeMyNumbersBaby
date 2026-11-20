@@ -380,7 +380,8 @@ once it is rendered, as in Luau.
   same check; Settings shows it under the theme.
 - **A failure is a strike**, as for Luau: three turn the hook off, and so
   does one call past four times its time limit.
-- **A trap or a timeout starts the module afresh** at its next call: its
+- **A trap or a timeout starts the module afresh** (a call that comes back past
+  its time is a timeout too, whatever took the time) at its next call: its
   memory as when it was loaded (a call stopped halfway may have left it
   half-written). Its pictures stay the theme's (asked for again, the same
   ones; its module pictures are handed back in the order it asks), while

@@ -12,7 +12,7 @@ use gmnb_theme::layer::{
     ChangeKind, DisplayValue, Failure, Frame, GlyphBox, Glyphs, KeyCell, Keys, LayerKind, Role,
 };
 use gmnb_theme::theme::{Source, Theme};
-use gmnb_theme::{Ctx, Limits, OptionValue, ThemeValue};
+use gmnb_theme::{Ctx, Limits, OptionValue, ThemeError, ThemeValue};
 
 #[path = "../../../modules/sdk/src/value.rs"]
 #[allow(dead_code)]
@@ -316,6 +316,23 @@ fn after_a_trap_or_a_timeout_in_any_hook_the_whole_module_starts_afresh() {
             assert_eq!(counted(&t), expected, "{name}: {how}");
         }
     }
+}
+
+/// A call that comes back past its time (reading the value it handed over took
+/// the rest of it: the reading's time is the test's, `skew_spans_when_a_value_is_read`)
+/// is a timeout like the one that stops a call, and the module starts afresh
+/// (S0-H-5: it did not, and went on with its memory as the call left it).
+#[test]
+fn a_call_that_comes_back_past_its_time_starts_the_module_afresh() {
+    let (_d, t) = counting_theme("late");
+    assert_eq!(counted(&t), 1);
+    assert_eq!(counted(&t), 2);
+    gmnb_theme::skew_spans_when_a_value_is_read(Limits::default().style * 2);
+    assert_eq!(
+        t.style_value(&ctx(None)),
+        Err(ThemeError::Timeout(Limits::default().style))
+    );
+    assert_eq!(counted(&t), 1, "the count started again from 0");
 }
 
 // ---- What a draw hook may give back as `again` -----------------------------------
