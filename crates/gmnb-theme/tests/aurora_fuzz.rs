@@ -504,7 +504,6 @@ fn random_displays_are_luau_auroras() {
     let (mut luau, mut wasm) = both();
     let mut rng = Rng(0xfeed_face_cafe_beef);
     let (mut frames, mut ops) = (0usize, 0usize);
-    let mut version = 0u64;
     for n in 0..500 {
         let c = random_ctx(&mut rng, &wasm);
         luau.style(&c).unwrap();
@@ -559,7 +558,7 @@ fn random_displays_are_luau_auroras() {
                 Some((kind, age, 1 + rng.below(count + 2) as u32))
             }
         };
-        version += 1;
+        let version = n as u64 + 1;
         let value = DisplayValue {
             readout: (n % 3) as u64 + 1,
             version,
@@ -595,4 +594,27 @@ fn random_displays_are_luau_auroras() {
     }
     println!("{frames} display frames, {ops} ops");
     assert!(frames > 300);
+}
+
+/// The longest family a string may be (4 KiB): the style is the same with it
+/// as Luau Aurora's, however many bytes each character takes.
+#[test]
+fn the_longest_font_family_a_string_may_be_styles_as_luau_does() {
+    let (luau, wasm) = both();
+    for family in ["x".repeat(4096), "é".repeat(2048), "字".repeat(1365)] {
+        for dark in [false, true] {
+            let c = Ctx {
+                dark,
+                opacity: 0.6,
+                font: (family.clone(), 15.0),
+                options: told(&wasm, &[]),
+                ..Ctx::default()
+            };
+            let theirs = luau.style_value(&c).unwrap_or_else(|e| panic!("Luau: {e}"));
+            let ours = wasm.style_value(&c).unwrap_or_else(|e| panic!("wasm: {e}"));
+            if let Some(d) = differ(&ours, &theirs, "style") {
+                panic!("{} bytes, dark {dark}: {d}", family.len());
+            }
+        }
+    }
 }
