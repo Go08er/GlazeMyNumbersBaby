@@ -1895,6 +1895,186 @@ end } } }
         // Where nothing was drawn: the black behind.
         near(100, 200, [0, 0, 0]);
     }
+
+    /// A theme whose module's picture is four pixels that no premultiplied
+    /// picture can hold as they are, each colour above its opacity in the
+    /// first, third and fourth: drawn hard-edged, at native size, tiled and
+    /// from a hook other than a layer's. They are clamped as they are
+    /// taken, so that every renderer draws what the host made of them.
+    const CLAMPED: &str = r##"
+local paint = gmnb.module("paint.wasm")
+local four = paint:picture()
+return { api = 1, name = "Clamped", layers = { background = { draw = function(draw, frame)
+    four:take(paint, 0, 4, 1)
+    draw:rect(0, 0, frame.width, 80, "#000000")
+    draw:image(four, 0, 0, 160, 40, { filter = "nearest" })
+    draw:image(four, 160, 0, 160, 40, { filter = "linear" })
+    draw:rect(0, 80, frame.width, 80, "#ffffff")
+    draw:image(four, 0, 80, 160, 40, { filter = "nearest" })
+    draw:tile(four, 0, 160, 320, 40)
+    draw:rect(0, 200, frame.width, 40, "#ffffff")
+    draw:tile(four, 0, 200, 320, 40)
+end } } }
+"##;
+
+    /// The renderers this machine has: each realised for the test's
+    /// display, with the pixels it makes of `node`.
+    fn render_alike(
+        node: &gsk::RenderNode,
+        bounds: &graphene::Rect,
+    ) -> Vec<(&'static str, Vec<u8>)> {
+        let display = gdk::Display::default().expect("the test's display");
+        let mut out = Vec::new();
+        // (The Vulkan renderer is not among the toolkit bindings' own types;
+        // `GSK_RENDERER=vulkan` runs the whole app on it instead.)
+        let made: [(&str, Option<gsk::Renderer>); 2] = [
+            ("cairo", Some(gsk::CairoRenderer::new().upcast())),
+            ("gl", Some(gsk::GLRenderer::new().upcast())),
+        ];
+        for (name, renderer) in made {
+            let Some(renderer) = renderer else { continue };
+            if let Err(e) = renderer.realize_for_display(&display) {
+                eprintln!("{name}: not realised here ({e}); skipped");
+                continue;
+            }
+            let texture = renderer.render_texture(node, Some(bounds));
+            renderer.unrealize();
+            let (w, h) = (texture.width(), texture.height());
+            let mut pixels = vec![0; (w * h * 4) as usize];
+            texture.download(&mut pixels, w as usize * 4);
+            eprintln!("{name}: rendered {w}x{h}");
+            out.push((name, pixels));
+        }
+        out
+    }
+
+    /// A module's picture is what the host made of its bytes on every
+    /// renderer: premultiplied, each colour clamped to its opacity.
+    #[test]
+    fn a_modules_picture_renders_alike_on_every_renderer() {
+        let named = std::env::var_os("GMNB_TEST_WAYLAND_DISPLAY")
+            .or_else(|| std::env::var_os("DGMNB_TEST_WAYLAND_DISPLAY"));
+        let Some(display) = named else {
+            eprintln!("GMNB_TEST_WAYLAND_DISPLAY not set; skipped");
+            return;
+        };
+        let dir: PathBuf =
+            std::env::temp_dir().join(format!("gmnb-clamped-{}", std::process::id()));
+        if std::env::var_os("GMNB_RENDER_CHILD").is_none() {
+            let me = std::env::current_exe().expect("the test's own path");
+            let status = Command::new(me)
+                .args([
+                    "--exact",
+                    "layers::tests::a_modules_picture_renders_alike_on_every_renderer",
+                    "--nocapture",
+                    "--test-threads=1",
+                ])
+                .env("WAYLAND_DISPLAY", display)
+                .env("GMNB_RENDER_CHILD", &dir)
+                .env("GDK_BACKEND", "wayland")
+                .env("GTK_A11Y", "none")
+                .status()
+                .expect("the test run again");
+            let _ = std::fs::remove_dir_all(&dir);
+            assert!(status.success(), "the rendering process failed: {status}");
+            return;
+        }
+        gtk::init().expect("GTK on the test's display");
+        let dir = PathBuf::from(std::env::var_os("GMNB_RENDER_CHILD").unwrap_or_default());
+        std::fs::create_dir_all(&dir).expect("a folder for the test's theme");
+        // Red above its half opacity; green; a colour with no opacity at
+        // all; and three colours above an opacity of a quarter.
+        let paint = wat::parse_str(
+            r#"(module (memory (export "memory") 1)
+                (data (i32.const 0) "\ff\00\00\80\00\ff\00\ff\c8\64\32\00\28\c8\ff\40"))"#,
+        )
+        .expect("the module");
+        std::fs::write(dir.join("paint.wasm"), paint).expect("a module");
+        let theme = theme_in(&dir, CLAMPED);
+        let pango = pangocairo::FontMap::default().create_context();
+        let (w, h) = (SIZE.0 as f32, SIZE.1 as f32);
+        let cache = replay::Cache::default();
+        let drawn = match theme.draw(LayerKind::Background, &Ctx::default(), &Frame::sized(w, h)) {
+            Ok(drawn) => drawn,
+            Err(e) => panic!("{e:?}"),
+        };
+        let s = gtk::Snapshot::new();
+        let scene = replay::Scene {
+            cache: &cache,
+            theme: Some(&theme),
+            pango: &pango,
+            glyphs: [&[], &[]],
+            scale: 1.0,
+        };
+        replay::replay(&s, &drawn.list, &scene);
+        let node = s.to_node().expect("a picture");
+        let bounds = graphene::Rect::new(0.0, 0.0, w, h);
+        let rendered = render_alike(&node, &bounds);
+        assert!(!rendered.is_empty(), "no renderer could be had");
+        // What each of the four pixels comes to over black and over white,
+        // clamped: (128, 0, 0, 128), (0, 255, 0, 255), nothing, and
+        // (40, 64, 64, 64).
+        let black = [[128, 0, 0], [0, 255, 0], [0, 0, 0], [40, 64, 64]];
+        let white = [
+            [255, 127, 127],
+            [0, 255, 0],
+            [255, 255, 255],
+            [231, 255, 255],
+        ];
+        for (name, got) in &rendered {
+            let at = |x: i32, y: i32| {
+                let i = ((y * SIZE.0 + x) * 4) as usize;
+                [got[i + 2], got[i + 1], got[i]]
+            };
+            let near = |x: i32, y: i32, want: [u8; 3], what: &str| {
+                let got = at(x, y);
+                assert!(
+                    got.iter().zip(&want).all(|(g, w)| g.abs_diff(*w) <= 2),
+                    "{name}: {what} at ({x}, {y}): {got:?}, not {want:?}"
+                );
+            };
+            for k in 0..4 {
+                // Hard-edged: 40 pixels each, over black and over white.
+                near(20 + 40 * k, 20, black[k as usize], "nearest over black");
+                near(20 + 40 * k, 100, white[k as usize], "nearest over white");
+                // Tiled at native size: 4 pixels a tile.
+                near(4 * 20 + k, 180, black[k as usize], "tiled over nothing");
+                near(4 * 20 + k, 230, white[k as usize], "tiled over white");
+            }
+            // Smoothly scaled: near the middle of a pixel, that pixel's
+            // (the renderers sample a half pixel apart, so a few levels
+            // of its neighbour's).
+            let loose = |x: i32, y: i32, want: [u8; 3], what: &str| {
+                let got = at(x, y);
+                assert!(
+                    got.iter().zip(&want).all(|(g, w)| g.abs_diff(*w) <= 6),
+                    "{name}: {what} at ({x}, {y}): {got:?}, not {want:?}"
+                );
+            };
+            loose(160 + 20, 20, black[0], "linear, red");
+            loose(160 + 60, 20, black[1], "linear, green");
+            loose(160 + 140, 20, black[3], "linear, the last");
+        }
+        // Whatever renderer made it, the same picture, within rounding
+        // (but where it is smoothly scaled: the renderers differ a few levels
+        // there).
+        let (first, rest) = rendered.split_first().expect("one renderer");
+        for (name, got) in rest {
+            let mut worst = 0;
+            for y in 0..SIZE.1 {
+                for x in 0..SIZE.0 {
+                    if x >= 160 && y < 40 {
+                        continue;
+                    }
+                    let i = ((y * SIZE.0 + x) * 4) as usize;
+                    for c in 0..4 {
+                        worst = worst.max(got[i + c].abs_diff(first.1[i + c]));
+                    }
+                }
+            }
+            assert!(worst <= 3, "{name} differs from {} by {worst}", first.0);
+        }
+    }
 }
 
 /// The frame-cost probe (an ignored test; `tools/theming/README.md`).

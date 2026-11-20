@@ -1572,6 +1572,323 @@ pub(crate) fn register(lua: &Lua, gmnb: &Table, shared: &Rc<Shared>) -> mlua::Re
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    /// A small deterministic generator: the model test below is the same on
+    /// every run, and every seed can be run again by itself.
+    struct Rng(u64);
+
+    impl Rng {
+        fn step(&mut self) -> u64 {
+            self.0 ^= self.0 >> 12;
+            self.0 ^= self.0 << 25;
+            self.0 ^= self.0 >> 27;
+            self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
+        }
+
+        fn below(&mut self, n: usize) -> usize {
+            (self.step() % n as u64) as usize
+        }
+    }
+
+    /// A version a draw holds, and what its pixels were when it was drawn:
+    /// a few places in them, not all (a version is never changed, nor its
+    /// pixels written over to make the next).
+    struct Held(Rc<Canvas>, u64);
+
+    fn sig(c: &Canvas) -> u64 {
+        let p = &c.pixels;
+        let mut h = p.len() as u64 ^ (u64::from(c.width) << 32) ^ u64::from(c.version);
+        for i in (0..p.len())
+            .step_by(4099)
+            .chain(p.len().saturating_sub(64)..p.len())
+        {
+            h = (h ^ u64::from(p[i])).wrapping_mul(0x100_0000_01b3);
+        }
+        h
+    }
+
+    fn hold(c: Rc<Canvas>) -> Held {
+        let s = sig(&c);
+        Held(c, s)
+    }
+
+    /// Which draws hold which versions, as the app's layers and tiles do.
+    #[derive(Default)]
+    struct Holds {
+        /// A layer's last frame: what it drew of each picture.
+        layers: HashMap<u64, Vec<Held>>,
+        /// Settings' tiles, one list each.
+        tiles: Vec<Vec<Held>>,
+    }
+
+    /// What a course came to.
+    #[derive(Default, Debug)]
+    struct Stats {
+        taken: usize,
+        too_soon: usize,
+        over: usize,
+        full: usize,
+        /// The most earlier versions held at once.
+        peak: usize,
+        /// The most takers a picture kept.
+        takers: usize,
+    }
+
+    impl Stats {
+        fn took(&mut self, r: Result<(), Refused>) {
+            match r {
+                Ok(()) => self.taken += 1,
+                Err(Refused::TooSoon(_)) => self.too_soon += 1,
+                Err(Refused::Over(_)) => self.over += 1,
+                Err(Refused::Full(_)) => self.full += 1,
+            }
+        }
+    }
+
+    /// Every invariant the pictures' accounting claims, from outside: what
+    /// is alive is what the pictures count, and no more than the limits
+    /// allow.
+    fn audit(p: &Pictures, ids: &[ImageId], holds: &Holds, stats: &mut Stats, what: &str) {
+        assert_eq!(
+            p.decoded_bytes(),
+            p.decoded_from_scratch(),
+            "{what}: the count kept"
+        );
+        let mut inside: Vec<*const Canvas> = Vec::new();
+        for id in ids {
+            let state = &p.canvases[id];
+            assert!(state.takers.len() <= TAKERS, "{what}: takers");
+            stats.takers = stats.takers.max(state.takers.len());
+            for v in versions(state) {
+                if !inside.contains(&Rc::as_ptr(v)) {
+                    inside.push(Rc::as_ptr(v));
+                }
+            }
+        }
+        let mut outside: Vec<&Rc<Canvas>> = Vec::new();
+        let held = holds
+            .layers
+            .values()
+            .flatten()
+            .chain(holds.tiles.iter().flatten());
+        for Held(v, was) in held {
+            assert_eq!(sig(v), *was, "{what}: a version drawn was changed");
+            if !inside.contains(&Rc::as_ptr(v)) && !outside.iter().any(|o| Rc::ptr_eq(o, v)) {
+                outside.push(v);
+            }
+        }
+        let outside_bytes: u64 = outside.iter().map(|v| v.pixels.len() as u64).sum();
+        stats.peak = stats.peak.max(outside.len());
+        // Each version a draw holds that no picture does is an earlier one,
+        // once, and nothing else is.
+        assert_eq!(
+            p.earlier_bytes(),
+            (outside_bytes, outside.len()),
+            "{what}: the earlier versions"
+        );
+        // Everything alive, each version once, is within the image total.
+        assert!(
+            p.decoded_bytes() + outside_bytes <= p.limits.image_bytes,
+            "{what}: {} + {outside_bytes} over {}",
+            p.decoded_bytes(),
+            p.limits.image_bytes
+        );
+        // The earlier ones and the tiles' to come are within their number.
+        let tiles = p.tiles_alone(ImageId(u32::MAX));
+        assert!(
+            outside.len() + tiles <= EARLIER_HELD,
+            "{what}: {} earlier and {tiles} to come",
+            outside.len()
+        );
+    }
+
+    /// The bytes of a `w × h` picture of one colour, `grey` and its
+    /// friends, with `alpha`.
+    fn flat(w: u32, h: u32, grey: u8, alpha: u8) -> Vec<u8> {
+        (0..w * h)
+            .flat_map(|_| [grey, grey / 2, 200, alpha])
+            .collect()
+    }
+
+    /// A random course of takes, draws, tiles and let-gos over module
+    /// pictures, the pictures' accounting audited after every step. `lets`:
+    /// of ten steps, how many let draws go.
+    fn course(
+        seed: u64,
+        steps: usize,
+        image_bytes: u64,
+        shapes: &[(u32, u32)],
+        palette: usize,
+        lets: usize,
+    ) -> Stats {
+        let limits = DrawLimits {
+            image_bytes,
+            module_pictures: 3,
+            ..DrawLimits::default()
+        };
+        let mut p = Pictures::new(
+            Source::folder("model", std::path::Path::new("/nonexistent")),
+            limits,
+        );
+        let mut ids: Vec<ImageId> = (0..3).map(|_| p.module_picture().unwrap()).collect();
+        // (And a picture a theme fills beside them, whose versions are held,
+        // charged and counted the same way.)
+        let pix = p.pixels_picture(4, 4).unwrap();
+        ids.push(pix);
+        let modules = 3;
+        let mut rng = Rng(seed | 1);
+        let mut holds = Holds::default();
+        let mut stats = Stats::default();
+        let mut now = 0.0;
+        for step in 0..steps {
+            now += [0.0, 1.0 / 60.0, 1.0 / 30.0, 0.5][rng.below(4)];
+            let what = format!("seed {seed}, step {step}");
+            let case = rng.below(10);
+            match case {
+                // A layer's frame: it takes (or not) and draws what it shows.
+                _ if case < (10 - lets) * 6 / 10 => {
+                    let layer = rng.below(40) as u64;
+                    let taker = Taker::Layer(layer);
+                    let mut list = Vec::new();
+                    if rng.below(4) == 0 {
+                        let bytes = flat(4, 4, rng.below(palette) as u8, 255);
+                        let _ = p.set_canvas(pix, Cow::Owned(bytes), now);
+                        list.push(hold(p.shown(pix, taker).unwrap()));
+                    }
+                    for _ in 0..1 + rng.below(2) {
+                        let id = ids[rng.below(modules)];
+                        if rng.below(4) != 0 {
+                            let (w, h) = shapes[rng.below(shapes.len())];
+                            let bytes =
+                                flat(w, h, rng.below(palette) as u8, [255, 128, 0][rng.below(3)]);
+                            let taken = p.take_module(id, taker, w, h, &bytes, now);
+                            let ok = taken.is_ok();
+                            stats.took(taken);
+                            // A take taken is what the layer draws (a take
+                            // refused is no change: what it had).
+                            let shown = p.shown(id, taker).unwrap();
+                            if ok {
+                                assert_eq!((shown.width, shown.height), (w, h), "{what}");
+                                assert_eq!(
+                                    shown.pixels[..],
+                                    premultiplied(&bytes)[..],
+                                    "{what}: a layer draws what it took"
+                                );
+                            }
+                        }
+                        list.push(hold(p.shown(id, taker).unwrap()));
+                    }
+                    // (The layer's last frame is let go as the new one is held.)
+                    holds.layers.insert(layer, list);
+                }
+                // A tile: the last one's take is let go, this one's lasts for it.
+                _ if case < (10 - lets) => {
+                    p.let_go_of_tiles();
+                    let mut list = Vec::new();
+                    for _ in 0..1 + rng.below(2) {
+                        let id = ids[rng.below(modules)];
+                        if rng.below(3) != 0 {
+                            let (w, h) = shapes[rng.below(shapes.len())];
+                            let bytes = flat(w, h, rng.below(palette) as u8, 255);
+                            let taken = p.take_module(id, Taker::Preview, w, h, &bytes, now);
+                            stats.took(taken);
+                        }
+                        list.push(hold(p.shown(id, Taker::Preview).unwrap()));
+                    }
+                    holds.tiles.push(list);
+                }
+                // Another hook takes.
+                _ if rng.below(3) == 0 => {
+                    let id = ids[rng.below(modules)];
+                    let (w, h) = shapes[rng.below(shapes.len())];
+                    let bytes = flat(w, h, rng.below(palette) as u8, 255);
+                    let taken = p.take_module(id, Taker::Outside, w, h, &bytes, now);
+                    stats.took(taken);
+                }
+                // Draws let go.
+                _ => {
+                    for _ in 0..1 + rng.below(8) {
+                        if rng.below(2) == 0 {
+                            holds.layers.remove(&(rng.below(40) as u64));
+                        } else if !holds.tiles.is_empty() {
+                            let at = rng.below(holds.tiles.len());
+                            holds.tiles.swap_remove(at);
+                        }
+                    }
+                }
+            }
+            audit(&p, &ids, &holds, &mut stats, &what);
+        }
+        // Everything let go: nothing is counted that nothing holds.
+        holds = Holds::default();
+        p.let_go_of_tiles();
+        assert_eq!(p.earlier_bytes(), (0, 0), "seed {seed}: let go");
+        audit(
+            &p,
+            &ids,
+            &holds,
+            &mut stats,
+            &format!("seed {seed}, at the end"),
+        );
+        stats
+    }
+
+    #[test]
+    fn the_accounting_of_module_pictures_holds_over_random_courses() {
+        // A few bytes a picture, and tiles seldom let go: the earlier
+        // versions' number is reached, and held there.
+        let mut peak = 0;
+        let mut full = 0;
+        for seed in 1..=12 {
+            let s = course(seed, 6000, 32 << 20, &[(1, 1)], 256, 1);
+            peak = peak.max(s.peak);
+            full += s.full;
+        }
+        assert!(
+            peak >= EARLIER_HELD - 8 && full > 0,
+            "peak {peak}, full {full}"
+        );
+        // Pictures of a kilobyte or more in a total of a few dozen: the
+        // image total is reached.
+        let mut full = 0;
+        let mut takers = 0;
+        for seed in 1..=24 {
+            let s = course(
+                seed,
+                2000,
+                48 << 10,
+                &[(1, 1), (8, 8), (16, 16), (32, 16)],
+                6,
+                3,
+            );
+            full += s.full + s.over;
+            takers = takers.max(s.takers);
+        }
+        assert!(full > 0, "the image total was never reached");
+        assert_eq!(takers, TAKERS);
+        // Few colours, so that versions are often the same bytes.
+        for seed in 1..=24 {
+            course(seed, 2000, 1 << 20, &[(2, 2), (4, 1), (4, 2)], 2, 3);
+        }
+        // The biggest pictures, of every shape the limits allow and the
+        // sizes just past them, in the whole image total.
+        for seed in 1..=4 {
+            let shapes = [
+                (512, 512),
+                (16_384, 16),
+                (16, 16_384),
+                (1, 1),
+                (3, 5),
+                (511, 513),
+                (513, 512),
+                (16_385, 1),
+                (0, 5),
+            ];
+            let s = course(seed, 400, 32 << 20, &shapes, 3, 3);
+            assert!(s.over > 0 && s.taken > 0, "{s:?}");
+        }
+    }
     /// A pixel a word at a time is a pixel a byte at a time: every colour
     /// against every opacity, in each of a pixel's three places.
     #[test]
