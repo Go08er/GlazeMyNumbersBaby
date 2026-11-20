@@ -563,6 +563,14 @@ pub(crate) fn call(
         (Returns::Nothing, _) => Returned::Nothing,
         (Returns::Again, Val::F64(bits)) => {
             let again = f64::from_bits(*bits);
+            // (NaN is nil. Luau's converter takes no number that isn't finite:
+            // a hook that gives back `math.huge` is a failure there, and
+            // here, not a request for the next frame.)
+            if again.is_infinite() {
+                return Err(ThemeError::Unsupported(format!(
+                    "{FILE}: {export} gave back the number {again} (only finite numbers are taken)"
+                )));
+            }
             Returned::Again((!again.is_nan()).then_some(again))
         }
         (Returns::Value, Val::I32(0)) => Returned::Value(ThemeValue::Nil),
@@ -583,6 +591,10 @@ pub(crate) fn call(
         }
     };
     if span.is_over() {
+        // The call came back, but past its time (reading what it handed over
+        // took the rest of it, or the timer was a tick late): a timeout like
+        // any other, so the module starts afresh at its next call.
+        m.own_failed(at);
         return Err(ThemeError::Timeout(span.limit()));
     }
     Ok(returned)
@@ -985,7 +997,18 @@ fn read(c: &mut Caller<'_, Data>, at: i32, len: i32) -> Result<Vec<u8>> {
         .ok_or_else(|| fail(format!("{len} bytes at {at} aren't in the module's memory")))
 }
 
-fn text(c: &mut Caller<'_, Data>, at: i32, len: i32) -> Result<String> {
+/// The most bytes of text a call that reads a name or a colour takes: a
+/// colour is at most 9 bytes, a note's name 4 and an option's id 32, so
+/// nothing real comes near it. Checked before a byte is copied (a length is
+/// the module's to choose, up to its whole memory of 64 MiB).
+const TEXT_BYTES: usize = calls::FILE_BYTES;
+
+fn text(c: &mut Caller<'_, Data>, what: &str, at: i32, len: i32) -> Result<String> {
+    if len as u32 as usize > TEXT_BYTES {
+        return Err(fail(format!(
+            "{what}: text of more than {TEXT_BYTES} bytes"
+        )));
+    }
     String::from_utf8(read(c, at, len)?).map_err(|_| fail("text that isn't UTF-8"))
 }
 
@@ -1355,7 +1378,7 @@ pub(crate) fn linker(engine: &Engine) -> wasmtime::Result<Linker<Data>> {
         },
     )?;
     fn option(c: &mut Caller<'_, Data>, at: i32, len: i32) -> Result<Option<OptionValue>> {
-        let id = text(c, at, len)?;
+        let id = text(c, "ctx_option", at, len)?;
         Ok(host(c)?.ctx.options.get(&id).cloned())
     }
     l.func_wrap(
@@ -1505,7 +1528,7 @@ pub(crate) fn linker(engine: &Engine) -> wasmtime::Result<Linker<Data>> {
         G,
         "color_hex",
         |mut c: Caller<'_, Data>, at: i32, len: i32, out: i32| -> Result<i32> {
-            let text = text(&mut c, at, len)?;
+            let text = text(&mut c, "color_hex", at, len)?;
             match crate::check::parse_hex(&text) {
                 Some(color) => {
                     write_color(&mut c, out, color)?;
@@ -1721,7 +1744,7 @@ pub(crate) fn linker(engine: &Engine) -> wasmtime::Result<Linker<Data>> {
         G,
         "note",
         |mut c: Caller<'_, Data>, at: i32, len: i32| -> Result<f64> {
-            let name = text(&mut c, at, len)?;
+            let name = text(&mut c, "note", at, len)?;
             Ok(gmnb_sound::note_name(&name).unwrap_or(f64::NAN))
         },
     )?;

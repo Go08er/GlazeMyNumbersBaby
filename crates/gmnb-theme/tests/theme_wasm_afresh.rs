@@ -1,0 +1,418 @@
+//! A theme that is its `theme.wasm` alone (docs/theming-wasm.md, "When something
+//! goes wrong"): after a trap or a timeout in any one of its hooks the whole
+//! module starts afresh (its memory as on load: each hook of a counting
+//! module is called, one fails, and the next call finds the count from 0);
+//! and a draw hook's `again` is nil (NaN), a number, or a failure for a number
+//! that isn't finite, as Luau's converter has it (S0-H-3: an infinity was the
+//! next frame, for ever).
+use std::path::PathBuf;
+
+use gmnb_theme::events::{Event, EventKind, KeyKind, Page};
+use gmnb_theme::layer::{
+    ChangeKind, DisplayValue, Failure, Frame, GlyphBox, Glyphs, KeyCell, Keys, LayerKind, Role,
+};
+use gmnb_theme::theme::{Source, Theme};
+use gmnb_theme::{Ctx, Limits, OptionValue, ThemeError, ThemeValue};
+
+#[path = "../../../modules/sdk/src/value.rs"]
+#[allow(dead_code)]
+mod sdk;
+
+use sdk::Encoder;
+
+struct Dir(PathBuf);
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn encoded(write: impl FnOnce(&mut Encoder)) -> Vec<u8> {
+    let mut buf = vec![0u8; 1 << 16];
+    let mut e = Encoder::new(&mut buf);
+    write(&mut e);
+    e.finish().expect("one whole value").to_vec()
+}
+
+fn data(at: u32, bytes: &[u8]) -> String {
+    let text: String = bytes.iter().map(|b| format!("\\{b:02x}")).collect();
+    format!("(data (i32.const {at}) \"{text}\")")
+}
+
+fn with_section(mut wasm: Vec<u8>, name: &str, payload: &[u8]) -> Vec<u8> {
+    let leb = |mut n: usize, out: &mut Vec<u8>| {
+        loop {
+            let b = (n & 0x7f) as u8;
+            n >>= 7;
+            if n == 0 {
+                out.push(b);
+                break;
+            }
+            out.push(b | 0x80);
+        }
+    };
+    let mut body = Vec::new();
+    leb(name.len(), &mut body);
+    body.extend_from_slice(name.as_bytes());
+    body.extend_from_slice(payload);
+    wasm.push(0);
+    leb(body.len(), &mut wasm);
+    wasm.extend(body);
+    wasm
+}
+
+fn dir(name: &str) -> Dir {
+    let dir = std::env::temp_dir().join(format!("gmnb-wasm-afresh-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    Dir(dir)
+}
+
+// ---- A restart after each hook's trap or timeout -----------------------------------
+
+const HOOKS: [&str; 10] = [
+    "style",
+    "sound",
+    "visible",
+    "action",
+    "preview",
+    "place_keypad",
+    "draw_keypad",
+    "draw_display",
+    "draw_overlay",
+    "draw_background",
+];
+
+/// Where `style`'s `n` is in the memory.
+const STYLE_AT: u32 = 1024;
+
+/// A module whose every hook counts its calls in a global (a restart starts
+/// the count from 0), and traps (`bad` = 100 + the hook's number) or loops
+/// for ever (200 + it). `style` gives back `{ n = the count }`.
+fn counting_module() -> Vec<u8> {
+    let style = encoded(|e| {
+        e.table().key("n").number(7.0).end();
+    });
+    let seven = 7.0f64.to_le_bytes();
+    let number_at = style.windows(8).position(|w| w == seven).unwrap() as u32 + STYLE_AT;
+    let mut funcs = String::new();
+    for (id, name) in HOOKS.iter().enumerate() {
+        let tick = format!("(call $tick (i32.const {id}))");
+        funcs.push_str(&match *name {
+            "style" => format!(
+                "(func (export \"style\") (result i32) {tick}
+                   (f64.store (i32.const {number_at}) (f64.convert_i32_s (global.get $n)))
+                   (i32.const {STYLE_AT}))"
+            ),
+            "sound" => format!("(func (export \"sound\") (result i32) {tick} (i32.const 0))"),
+            "visible" => {
+                format!("(func (export \"visible\") (param i32) (result i32) {tick} (i32.const 0))")
+            }
+            "action" => format!(
+                "(func (export \"action\") (param i32 i32) (result i32) {tick} (i32.const 0))"
+            ),
+            "preview" => format!("(func (export \"preview\") (param i32 i32) {tick})"),
+            "place_keypad" => format!(
+                "(func (export \"place_keypad\") (param i32) (result i32) {tick} (i32.const 0))"
+            ),
+            "draw_keypad" | "draw_display" => format!(
+                "(func (export \"{name}\") (param i64) (result f64) {tick} (f64.const nan))"
+            ),
+            _ => format!("(func (export \"{name}\") (result f64) {tick} (f64.const nan))"),
+        });
+    }
+    let wat = format!(
+        r#"(module
+  (import "gmnb" "ctx_option_number" (func $opt (param i32 i32) (result f64)))
+  (memory (export "memory") 1)
+  {bad}
+  {style}
+  (global $n (mut i32) (i32.const 0))
+  (func $tick (param $id i32) (local $m f64)
+    (global.set $n (i32.add (global.get $n) (i32.const 1)))
+    (local.set $m (call $opt (i32.const 0) (i32.const 3)))
+    (if (f64.eq (local.get $m) (f64.convert_i32_s (i32.add (local.get $id) (i32.const 100))))
+      (then unreachable))
+    (if (f64.eq (local.get $m) (f64.convert_i32_s (i32.add (local.get $id) (i32.const 200))))
+      (then (loop $l (br $l)))))
+  {funcs})"#,
+        bad = data(0, b"bad"),
+        style = data(STYLE_AT, &style),
+    );
+    let table = encoded(|e| {
+        e.table()
+            .key("api")
+            .number(1.0)
+            .key("name")
+            .str("Counting")
+            .key("options")
+            .list()
+            .table()
+            .key("id")
+            .str("pick")
+            .key("type")
+            .str("choice")
+            .key("choices")
+            .list()
+            .table()
+            .key("id")
+            .str("a")
+            .end()
+            .table()
+            .key("id")
+            .str("b")
+            .end()
+            .end()
+            .key("preview")
+            .bool(true)
+            .key("visible")
+            .bool(true)
+            .key("actions")
+            .list()
+            .table()
+            .key("label")
+            .str("go")
+            .key("run")
+            .bool(true)
+            .end()
+            .end()
+            .end()
+            .end()
+            .end();
+    });
+    with_section(wat::parse_str(wat).unwrap(), "gmnb.theme", &table)
+}
+
+fn counting_theme(name: &str) -> (Dir, Theme) {
+    let d = dir(name);
+    std::fs::write(d.0.join("theme.wasm"), counting_module()).unwrap();
+    let t = Theme::load_ready(Source::folder("counting", &d.0), Limits::default())
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(t.notes.is_empty(), "{:?}", t.notes);
+    (d, t)
+}
+
+fn ctx(bad: Option<f64>) -> Ctx {
+    let mut c = Ctx::default();
+    if let Some(bad) = bad {
+        c.options.insert("bad".into(), OptionValue::Number(bad));
+    }
+    c
+}
+
+/// What `style` counts.
+fn counted(t: &Theme) -> i64 {
+    match t.style_value(&ctx(None)).unwrap() {
+        ThemeValue::Map(m) => match m["n"] {
+            ThemeValue::Int(n) => n,
+            ref other => panic!("{other:?}"),
+        },
+        other => panic!("{other:?}"),
+    }
+}
+
+fn cells() -> Vec<KeyCell> {
+    (0..3)
+        .map(|i| KeyCell {
+            id: Some(i),
+            kind: KeyKind::Number,
+            rect: [i as f32 * 10.0, 0.0, 10.0, 10.0],
+            row: 0,
+            col: i as i32,
+            radius: 4.0,
+            enabled: true,
+            hovered: false,
+            pressed: false,
+            checked: false,
+        })
+        .collect()
+}
+
+/// Calls hook `name` once under `c`.
+fn call(t: &Theme, name: &str, c: &Ctx) {
+    let cells = cells();
+    let glyphs = Glyphs {
+        glyphs: vec![GlyphBox {
+            x: 1.0,
+            y: 2.0,
+            w: 3.0,
+            h: 4.0,
+        }],
+        size: 32.0,
+        rect: [0.0, 0.0, 30.0, 40.0],
+    };
+    let option = t.def.options[0].clone();
+    match name {
+        "style" => {
+            let _ = t.style_value(c);
+        }
+        "sound" => {
+            let mut e = Event::at(EventKind::Press, Page::Calculator, [0.0, 0.0, 10.0, 10.0]);
+            e.key = Some((Some(1), KeyKind::Number));
+            let _ = t.sound_choice(&e, 0.0, c);
+        }
+        "visible" => {
+            let _ = t.visible(&option, c);
+        }
+        "action" => {
+            let _ = t.run_action(&option.actions[0], c);
+        }
+        "preview" => {
+            let _ = t.preview(&option, "a", c);
+        }
+        "place_keypad" | "draw_keypad" => {
+            let frame = Frame {
+                keys: Some(Keys {
+                    pad: 7,
+                    layout: 1,
+                    cells: &cells,
+                }),
+                ..Frame::sized(30.0, 10.0)
+            };
+            let _ = t.draw(LayerKind::Keypad, c, &frame);
+        }
+        "draw_display" => {
+            let frame = Frame {
+                value: Some(DisplayValue {
+                    readout: 5,
+                    version: 1,
+                    text: "8",
+                    glyphs: &glyphs,
+                    band: [0.0, 0.0, 100.0, 40.0],
+                    error: false,
+                    align_end: true,
+                    role: Role::Calculator,
+                    change: Some((ChangeKind::Typing, 0.1, 1)),
+                    previous: None,
+                }),
+                ..Frame::sized(100.0, 40.0)
+            };
+            let _ = t.draw(LayerKind::Display, c, &frame);
+        }
+        "draw_overlay" => {
+            let _ = t.draw(LayerKind::Overlay, c, &Frame::sized(10.0, 10.0));
+        }
+        "draw_background" => {
+            let _ = t.draw(LayerKind::Background, c, &Frame::sized(10.0, 10.0));
+        }
+        other => panic!("{other}"),
+    }
+}
+
+#[test]
+fn after_a_trap_or_a_timeout_in_any_hook_the_whole_module_starts_afresh() {
+    for (id, name) in HOOKS.iter().enumerate() {
+        for (how, bad) in [("trap", 100 + id), ("endless loop", 200 + id)] {
+            let (_d, t) = counting_theme(&format!("{name}-{}", how.replace(' ', "-")));
+            // Calls made, so that there is something to forget.
+            assert_eq!(counted(&t), 1);
+            assert_eq!(counted(&t), 2);
+            call(&t, name, &ctx(Some(bad as f64)));
+            // The module started again: its count from 0 (`place_keypad`
+            // failing ends the frame's placing, and `draw_keypad` then runs
+            // on the fresh module first).
+            let expected = if *name == "place_keypad" { 2 } else { 1 };
+            assert_eq!(counted(&t), expected, "{name}: {how}");
+        }
+    }
+}
+
+/// A call that comes back past its time (reading the value it handed over took
+/// the rest of it: the reading's time is the test's, `skew_spans_when_a_value_is_read`)
+/// is a timeout like the one that stops a call, and the module starts afresh
+/// (S0-H-5: it did not, and went on with its memory as the call left it).
+#[test]
+fn a_call_that_comes_back_past_its_time_starts_the_module_afresh() {
+    let (_d, t) = counting_theme("late");
+    assert_eq!(counted(&t), 1);
+    assert_eq!(counted(&t), 2);
+    gmnb_theme::skew_spans_when_a_value_is_read(Limits::default().style * 2);
+    assert_eq!(
+        t.style_value(&ctx(None)),
+        Err(ThemeError::Timeout(Limits::default().style))
+    );
+    assert_eq!(counted(&t), 1, "the count started again from 0");
+}
+
+// ---- What a draw hook may give back as `again` -----------------------------------
+
+fn alone(name: &str, body: &str) -> (Dir, Theme) {
+    let d = dir(name);
+    let wat = format!(
+        "(module (memory (export \"memory\") 1)
+           (func (export \"draw_background\") (result f64) {body}))"
+    );
+    let table = encoded(|e| {
+        e.table()
+            .key("api")
+            .number(1.0)
+            .key("name")
+            .str("Again")
+            .end();
+    });
+    std::fs::write(
+        d.0.join("theme.wasm"),
+        with_section(wat::parse_str(wat).unwrap(), "gmnb.theme", &table),
+    )
+    .unwrap();
+    let t = Theme::load_ready(Source::folder("again", &d.0), Limits::default())
+        .unwrap_or_else(|e| panic!("{e}"));
+    (d, t)
+}
+
+fn luau(name: &str, source: &str) -> (Dir, Theme) {
+    let d = dir(name);
+    std::fs::write(d.0.join("theme.luau"), source).unwrap();
+    let t = Theme::load_ready(Source::folder("again", &d.0), Limits::default())
+        .unwrap_or_else(|e| panic!("{e}"));
+    (d, t)
+}
+
+fn background(t: &Theme) -> Result<Option<f64>, String> {
+    match t.draw(
+        LayerKind::Background,
+        &Ctx::default(),
+        &Frame::sized(10.0, 10.0),
+    ) {
+        Ok(d) => Ok(d.again),
+        Err(Failure::Failed(e)) => Err(e.to_string()),
+        Err(other) => Err(format!("{other:?}")),
+    }
+}
+
+#[test]
+fn a_draw_hook_that_gives_back_infinity_fails_as_luaus_does() {
+    for (what, wat, lua) in [
+        ("+inf", "(f64.const inf)", "math.huge"),
+        ("-inf", "(f64.const -inf)", "-math.huge"),
+    ] {
+        let (_d, l) = luau(
+            &format!("luau-{what}"),
+            &format!(
+                "return {{ api = 1, name = 'T', layers = {{ background = {{ draw = function() return {lua} end }} }} }}"
+            ),
+        );
+        let luau_says = background(&l);
+        assert!(
+            luau_says
+                .as_ref()
+                .is_err_and(|e| e.contains("only finite numbers")),
+            "{what}: {luau_says:?}"
+        );
+        let (_d, w) = alone(&format!("wasm-{what}"), wat);
+        let wasm_says = background(&w);
+        assert!(
+            wasm_says
+                .as_ref()
+                .is_err_and(|e| e.contains("only finite numbers")),
+            "{what}: {wasm_says:?}"
+        );
+        // A strike, and nothing drawn; NaN is still nil, and a number a number.
+        assert_eq!(w.hooks()[0].1, 1, "{what}");
+    }
+    let (_d, w) = alone("wasm-nan", "(f64.const nan)");
+    assert_eq!(background(&w), Ok(None));
+    let (_d, w) = alone("wasm-number", "(f64.const -3.5)");
+    assert_eq!(background(&w), Ok(Some(-3.5)));
+}
