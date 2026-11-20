@@ -829,7 +829,10 @@ fn a_chosen_theme_that_failed_to_load_is_told_not_installed_when_its_folder_goes
     std::thread::sleep(Duration::from_millis(1500));
     let err = app.stderr();
     drop(app);
-    let told = err.lines().filter(|l| l.contains("isn't installed")).count();
+    let told = err
+        .lines()
+        .filter(|l| l.contains("isn't installed"))
+        .count();
     assert_eq!(told, 1, "{err}");
     assert!(!err.contains("panicked"), "{err}");
 }

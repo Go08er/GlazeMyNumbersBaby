@@ -375,7 +375,8 @@ fn next(win: Rc<Window>, steps: std::cell::RefCell<VecDeque<Step>>, gap: u64) {
         Step::FocusedRow => {
             let focus = gtk::prelude::RootExt::focus(win.widget().upcast_ref::<gtk::Window>());
             let row = std::iter::successors(focus, |w| w.parent()).find(|w| {
-                w.is::<adw::ActionRow>() && w.parent().is_some_and(|p| p.has_css_class("wc-theme-list"))
+                w.is::<adw::ActionRow>()
+                    && w.parent().is_some_and(|p| p.has_css_class("wc-theme-list"))
             });
             eprintln!(
                 "GMNB_STEPS: focus row {}",
