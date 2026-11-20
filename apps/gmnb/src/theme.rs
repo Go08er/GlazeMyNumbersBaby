@@ -1677,8 +1677,9 @@ impl Hub {
     pub fn floor_report(&self) -> String {
         let s = self.layers.floor.stats();
         let seen = format!(
-            "counted {}, the dearest {:.1} ms, the lowest 10 s rate {}, the longest gap {:.1} ms",
+            "counted {}, forgiven {}, the dearest {:.1} ms, the lowest 10 s rate {}, the longest gap {:.1} ms",
             s.counted,
+            s.forgiven,
             s.worst_ms,
             s.lowest_rate
                 .map_or_else(|| "none".to_string(), |r| format!("{r:.1} a second")),

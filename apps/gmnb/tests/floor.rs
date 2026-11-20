@@ -255,7 +255,9 @@ fn a_slow_theme_is_switched_off_unselected_and_marked() {
     // The toast, once: the theme drew no more once it was off.
     assert_eq!(err.matches(SWITCHED_OFF).count(), 1, "{err}");
     assert!(
-        err.contains(&format!("gmnb: {SWITCHED_OFF} (a frame took 0.60 s)")),
+        err.contains(&format!(
+            "gmnb: {SWITCHED_OFF} (two frames over half a second within 10 s, the second 0.60 s)"
+        )),
         "{err}"
     );
     // The base look: no theme's machine, and no error (it is the choice).

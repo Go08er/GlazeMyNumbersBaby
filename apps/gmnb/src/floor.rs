@@ -1,6 +1,7 @@
 //! The frame-rate floor (docs/theming.md, "Limits": "The frame-rate
 //! floor"): a theme whose frames run under 10 a second over 10 s of them,
-//! or one of whose frames takes more than half a second, is switched off,
+//! or two of whose frames take more than half a second within 10 s of
+//! each other (one alone is forgiven: a first use, a hiccup), is switched off,
 //! unselected (Settings' choice becomes the base look) and marked slow,
 //! unless the user chose to use it anyway. Every theme: built-in and
 //! imported, Luau and WebAssembly. A theme's own guard makes its paint
@@ -36,8 +37,14 @@ use serde_json::Value;
 
 use crate::theme::Hub;
 
-/// One frame past this is too slow (µs): half a second.
+/// A frame past this is too slow (µs): half a second. One is forgiven;
+/// a second within [`FORGIVE_SPAN`] of it fires (the owner, 11/19:
+/// "Forgive one, catch two").
 pub const FRAME_LINE: i64 = 500_000;
+/// How soon after a forgiven frame a second past [`FRAME_LINE`] fires
+/// (µs, from the start of the one's paint to the start of the other's;
+/// exactly 10 s apart fires).
+pub const FORGIVE_SPAN: i64 = 10_000_000;
 /// The span the rate is averaged over: the latest 10 s of counted frames
 /// (µs; the owner, 11/19: "Average over 10 s").
 pub const RATE_SPAN: i64 = 10_000_000;
@@ -56,29 +63,56 @@ pub const CLEAR_AFTER: u32 = 300;
 /// preference has 16 KiB, past which a save leaves every mark out).
 pub const MAX_MARKS: usize = 32;
 
-/// The latest counted frames kept: enough to find the latest 10 s whenever
-/// the rate could fire. Every frame kept is at most [`FRAME_LINE`] (one
-/// longer has fired), so the fewest latest frames that reach [`RATE_SPAN`]
-/// add up to less than 10.5 s, and fire only if they are fewer than
-/// `10 × 10.5 = 105`; when the 105 latest add up to less than 10 s, the
-/// rate over the latest 10 s is above 10 a second.
+/// The latest counted frames kept, each with its charge: enough to judge
+/// the rate whenever the frame that brings the latest frames to 10 s (the
+/// oldest of them, "the crossing frame") is at most [`FRAME_LINE`]. The
+/// frames newer than the crossing frame add up to less than 10 s, so with
+/// it, `c`, they add up to less than `10 s + c`, and fire only if they are
+/// fewer than `10 × (10 + c)` a second of it: for `c` up to 0.5 s, 105.
+/// Past the newest 105 such a crossing frame never fires.
+///
+/// A frame past [`FRAME_LINE`] may be kept too now (one is forgiven, and
+/// counts in the rate): as the crossing frame it may fire with more frames
+/// after it (a 30 s hang, then a hundred quick frames, is under 10 a
+/// second). Those frames are kept apart ([`Long`]), with where they stand
+/// among all counted frames, so that the rule is exact whatever the frames.
 const WINDOW: usize = 105;
+
+/// The most frames past [`FRAME_LINE`] kept. Only one whose newer frames
+/// add up to less than 10 s can be a crossing frame; of those kept, every
+/// one but the oldest is among the oldest's newer frames, each more than
+/// 0.5 s: fewer than 20 of them.
+const LONG_KEPT: usize = 20;
+
+/// A counted frame past [`FRAME_LINE`], kept for the rate.
+#[derive(Clone, Copy, Debug)]
+struct Long {
+    /// Its number among the frames counted since the switch-in (from 1).
+    index: u64,
+    /// The charges of the counted frames before it, added up (µs).
+    before: i64,
+    charge: i64,
+}
 
 /// What caught a theme.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Caught {
     /// Under 10 frames a second over the latest 10 s: the rate.
     Rate(f64),
-    /// One frame past half a second: its time, in seconds.
+    /// A second frame past half a second within 10 s of a forgiven one:
+    /// the second's time, in seconds.
     Frame(f64),
 }
 
 impl Caught {
-    /// As the user is told it: "6.2 frames a second", "a frame took 0.62 s".
+    /// As the user is told it: "6.2 frames a second", "two frames over
+    /// half a second within 10 s, the second 0.62 s".
     pub fn said(&self) -> String {
         match self {
             Caught::Rate(rate) => format!("{rate:.1} frames a second"),
-            Caught::Frame(seconds) => format!("a frame took {seconds:.2} s"),
+            Caught::Frame(seconds) => {
+                format!("two frames over half a second within 10 s, the second {seconds:.2} s")
+            }
         }
     }
 }
@@ -137,6 +171,8 @@ pub struct Stats {
     /// The longest interval between two counted frames in a row (ms, by
     /// their starts): what was shown, for comparison (not charged).
     pub longest_gap_ms: f64,
+    /// Frames past half a second forgiven (the first of a pair).
+    pub forgiven: u32,
     /// What caught the theme last.
     pub last: Option<Caught>,
 }
@@ -147,6 +183,15 @@ pub struct Floor {
     ring: [i64; WINDOW],
     len: usize,
     next: usize,
+    /// The frames counted since the switch-in, and their charges added up
+    /// (µs): where each [`Long`] stands.
+    counted: u64,
+    charged: i64,
+    /// The frames past [`FRAME_LINE`] that may still be a crossing frame,
+    /// oldest first.
+    longs: std::collections::VecDeque<Long>,
+    /// When the forgiven frame's paint began (µs), if one is.
+    forgiven: Option<i64>,
     /// When settling began (µs), and the frames that painted the theme
     /// since.
     settle_from: i64,
@@ -167,6 +212,10 @@ impl Default for Floor {
             ring: [0; WINDOW],
             len: 0,
             next: 0,
+            counted: 0,
+            charged: 0,
+            longs: std::collections::VecDeque::with_capacity(LONG_KEPT),
+            forgiven: None,
             settle_from: i64::MIN / 2,
             settle_frames: 0,
             size: None,
@@ -184,6 +233,9 @@ impl Floor {
     pub fn reset(&mut self, at: i64) {
         self.len = 0;
         self.next = 0;
+        self.counted = 0;
+        self.charged = 0;
+        self.longs.clear();
         self.clean = 0;
         self.last_counted = None;
         self.restart(at);
@@ -191,11 +243,14 @@ impl Floor {
 
     /// Something made the next frames dearer than the theme's own (a
     /// restyle, a page built, the window shown): they settle first. What
-    /// was counted is kept.
+    /// was counted is kept, but for the forgiven frame: after it the window
+    /// draws something new, where a first use is to be forgiven again (a
+    /// switch-in and *Use anyway* turned off forget it too: they restart).
     pub fn restart(&mut self, at: i64) {
         self.settle_from = at;
         self.settle_frames = 0;
         self.last_counted = None;
+        self.forgiven = None;
     }
 
     /// The theme's override was turned off: it is watched afresh.
@@ -242,17 +297,47 @@ impl Floor {
         self.ring[self.next] = charged;
         self.next = (self.next + 1) % WINDOW;
         self.len = (self.len + 1).min(WINDOW);
+        self.counted += 1;
+        self.charged += charged;
+        if charged > FRAME_LINE {
+            if self.longs.len() == LONG_KEPT {
+                self.longs.pop_front();
+            }
+            self.longs.push_back(Long {
+                index: self.counted,
+                before: self.charged - charged,
+                charge: charged,
+            });
+        }
+        // A frame whose newer frames add up to 10 s is no crossing frame
+        // again.
+        while self
+            .longs
+            .front()
+            .is_some_and(|l| self.charged - l.before - l.charge >= RATE_SPAN)
+        {
+            self.longs.pop_front();
+        }
         let s = &mut self.stats;
         s.counted += 1;
         s.worst_ms = s.worst_ms.max(charged as f64 / 1000.0);
         if let Some(last) = self.last_counted.replace(f.start) {
             s.longest_gap_ms = s.longest_gap_ms.max((f.start - last) as f64 / 1000.0);
         }
-        let caught = if charged > FRAME_LINE {
-            Some(Caught::Frame(charged as f64 / 1e6))
-        } else {
-            self.rate_caught()
+        // The frame line: one past it is forgiven, a second within 10 s of
+        // it fires. (The forgiven one counts in the rate.)
+        let caught = match (charged > FRAME_LINE, self.forgiven) {
+            (true, Some(then)) if f.start - then <= FORGIVE_SPAN => {
+                Some(Caught::Frame(charged as f64 / 1e6))
+            }
+            (true, _) => {
+                self.forgiven = Some(f.start);
+                self.stats.forgiven += 1;
+                None
+            }
+            (false, _) => None,
         };
+        let caught = caught.or_else(|| self.rate_caught());
         match caught {
             Some(caught) => {
                 self.stats.fired += 1;
@@ -273,17 +358,41 @@ impl Floor {
     /// charges add up to [`RATE_SPAN`]. Under 10 a second of it (their
     /// total more than their count × [`RATE_FRAME`]): the rate.
     fn rate_caught(&mut self) -> Option<Caught> {
+        // The newest frames, one by one ([`WINDOW`]).
         let (mut total, mut count) = (0i64, 0i64);
         for back in 1..=self.len {
             total += self.ring[(self.next + WINDOW - back) % WINDOW];
             count += 1;
             if total >= RATE_SPAN {
+                return self.judged(count, total);
+            }
+        }
+        // Not 10 s in the ring: the crossing frame is older. Only one past
+        // [`FRAME_LINE`] can fire from there, and those are kept.
+        if self.len < WINDOW {
+            return None;
+        }
+        let mut found = None;
+        for long in self.longs.iter().rev() {
+            let newer = self.charged - long.before - long.charge;
+            if newer >= RATE_SPAN {
+                // The crossing frame is newer than this one, and no longer
+                // than 0.5 s, past the ring: it can't fire.
+                break;
+            }
+            if newer + long.charge >= RATE_SPAN {
+                let count = i64::try_from(self.counted - long.index + 1).unwrap_or(i64::MAX);
+                found = Some((count, newer + long.charge));
                 break;
             }
         }
-        if total < RATE_SPAN {
-            return None;
-        }
+        let (count, total) = found?;
+        self.judged(count, total)
+    }
+
+    /// The latest 10 s were `count` frames of `total` µs: the rate, if it
+    /// is under the line (and the lowest kept for the stats).
+    fn judged(&mut self, count: i64, total: i64) -> Option<Caught> {
         let rate = count as f64 * 1e6 / total as f64;
         let lowest = &mut self.stats.lowest_rate;
         *lowest = Some(lowest.map_or(rate, |l: f64| l.min(rate)));
@@ -804,20 +913,243 @@ mod tests {
         );
     }
 
+    /// "Forgive one, catch two": a frame of exactly 0.5 s isn't past the
+    /// line; the first past it is forgiven; a second past it whose paint
+    /// began within 10 s of the first's (exactly 10 s too) fires; one
+    /// later than that is forgiven afresh, and a third within 10 s of it
+    /// fires.
     #[test]
-    fn half_a_second_does_not_fire_and_just_past_does() {
+    fn one_frame_past_half_a_second_is_forgiven_and_a_second_within_ten_seconds_fires() {
         let (mut floor, mut t) = settled();
-        t += 1;
+        for _ in 0..3 {
+            t += 1_000_000;
+            assert!(matches!(
+                floor.frame(&seen(t, FRAME_LINE), true, None),
+                Verdict::Counted { .. }
+            ));
+        }
+        assert_eq!(floor.stats().forgiven, 0);
+        t += 1_000_000;
+        let first = t;
         assert!(matches!(
-            floor.frame(&seen(t, FRAME_LINE), true, None),
+            floor.frame(&seen(first, FRAME_LINE + 1), true, None),
             Verdict::Counted { .. }
         ));
-        t += FRAME_LINE;
+        assert_eq!(floor.stats().forgiven, 1);
+        for _ in 0..10 {
+            t += 100_000;
+            assert!(matches!(
+                floor.frame(&seen(t, 16_000), true, None),
+                Verdict::Counted { .. }
+            ));
+        }
         assert_eq!(
-            floor.frame(&seen(t, FRAME_LINE + 1), true, None),
+            floor.frame(&seen(first + FORGIVE_SPAN, FRAME_LINE + 1), true, None),
             Verdict::Fired(Caught::Frame(0.500001))
         );
         assert_eq!(floor.stats().fired, 1);
+        // A microsecond later than 10 s: forgiven afresh; then a third 5 s
+        // after it fires.
+        let (mut floor, t) = settled();
+        let first = t + 1;
+        assert!(matches!(
+            floor.frame(&seen(first, 600_000), true, None),
+            Verdict::Counted { .. }
+        ));
+        let second = first + FORGIVE_SPAN + 1;
+        assert!(matches!(
+            floor.frame(&seen(second, 600_000), true, None),
+            Verdict::Counted { .. }
+        ));
+        assert_eq!(floor.stats().forgiven, 2);
+        assert_eq!(
+            floor.frame(&seen(second + 5_000_000, 700_000), true, None),
+            Verdict::Fired(Caught::Frame(0.7))
+        );
+    }
+
+    /// The forgiven frame is forgotten by whatever makes the window settle
+    /// (a restart: a restyle, a page, the window shown; a resize, a dialog
+    /// closed, a suspend, inside `frame`), by a switch-in, and by *Use
+    /// anyway* turned off: a long frame within 10 s after any of them is
+    /// forgiven, not fired on. Without one, it fires.
+    #[test]
+    fn the_forgiven_frame_is_forgotten_when_the_window_settles_anew() {
+        type Event = fn(&mut Floor, i64);
+        let events: [(&str, Option<Event>); 5] = [
+            ("nothing", None),
+            ("a restart", Some(|f, at| f.restart(at))),
+            ("a switch-in", Some(|f, at| f.reset(at))),
+            ("Use anyway turned off", Some(|f, at| f.watch_afresh(at))),
+            (
+                "a resize",
+                Some(|f, at| {
+                    let mut seen = seen(at, 1000);
+                    seen.size = (400, 600);
+                    assert_eq!(f.frame(&seen, true, None), Verdict::Resized);
+                }),
+            ),
+        ];
+        for (what, event) in events {
+            let (mut floor, t) = settled();
+            let first = t + 1;
+            assert!(matches!(
+                floor.frame(&seen(first, 600_000), true, None),
+                Verdict::Counted { .. }
+            ));
+            let mut at = first + 1;
+            if let Some(event) = event {
+                event(&mut floor, at);
+            }
+            // The settling frames after it (the resize's at its new size).
+            let size = if what == "a resize" {
+                (400, 600)
+            } else {
+                (360, 600)
+            };
+            for _ in 0..=SETTLE_FRAMES {
+                at += 200_000;
+                let mut f = seen(at, 1000);
+                f.size = size;
+                floor.frame(&f, true, None);
+            }
+            let mut f = seen(first + 2_500_000, 600_000);
+            f.size = size;
+            let verdict = floor.frame(&f, true, None);
+            if event.is_none() {
+                assert_eq!(verdict, Verdict::Fired(Caught::Frame(0.6)), "{what}");
+            } else {
+                assert!(
+                    matches!(verdict, Verdict::Counted { .. }),
+                    "{what}: {verdict:?}"
+                );
+            }
+        }
+    }
+
+    /// A forgiven frame counts in the rate: a single hang of 30 s, forgiven
+    /// by the frame line, is the latest 10 s by itself, one frame in 30 s,
+    /// and fires the rate at once.
+    #[test]
+    fn a_single_hang_is_caught_by_the_rate() {
+        let (mut floor, mut t) = settled();
+        assert_eq!(feed(&mut floor, &mut t, 200, 16_000), None);
+        t += 30_000_000;
+        let verdict = floor.frame(&seen(t, 30_000_000), true, None);
+        assert!(
+            matches!(verdict, Verdict::Fired(Caught::Rate(r)) if r < 0.034),
+            "{verdict:?}"
+        );
+        assert_eq!(floor.stats().forgiven, 1);
+    }
+
+    /// The rule as written, over every frame since the switch-in (no ring):
+    /// what the floor's ring and its frames past the line must give.
+    struct Reference {
+        frames: Vec<(i64, i64)>,
+        forgiven: Option<i64>,
+    }
+
+    impl Reference {
+        fn frame(&mut self, start: i64, charge: i64) -> Option<Caught> {
+            self.frames.push((start, charge));
+            if charge > FRAME_LINE {
+                match self.forgiven {
+                    Some(then) if start - then <= FORGIVE_SPAN => {
+                        return Some(Caught::Frame(charge as f64 / 1e6));
+                    }
+                    _ => self.forgiven = Some(start),
+                }
+            }
+            let (mut total, mut count) = (0i64, 0i64);
+            for (_, c) in self.frames.iter().rev() {
+                total += c;
+                count += 1;
+                if total >= RATE_SPAN {
+                    let rate = count as f64 * 1e6 / total as f64;
+                    return (total > count * RATE_FRAME).then_some(Caught::Rate(rate));
+                }
+            }
+            None
+        }
+    }
+
+    /// The floor's rate, kept in a ring of 105 frames and the frames past
+    /// the line apart, is the rule over every frame: thousands of runs of
+    /// made-up frames, frame by frame, until one fires. Three kinds: quick,
+    /// slow, past the line and hangs, mixed; a long frame followed by
+    /// hundreds of tiny ones; and two long frames 11 s apart with 179 tiny
+    /// ones between, where the second brings the first, far past the ring,
+    /// into the latest 10 s, under 10 a second.
+    #[test]
+    fn the_rate_is_the_rule_over_every_frame_whatever_the_frames() {
+        let mut seed: u64 = 0x2545_f491_4f6c_dd1d;
+        let mut next = move |n: u64| {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) % n
+        };
+        let (mut fires, mut beyond) = (0, 0);
+        for run in 0..3000 {
+            let (mut floor, mut t) = settled();
+            let mut reference = Reference {
+                frames: Vec::new(),
+                forgiven: None,
+            };
+            for n in 0..700 {
+                let charge = match (run % 3, n) {
+                    // A long frame, then tiny ones.
+                    (0, 20) => 600_000 + next(30_000_000) as i64,
+                    (0, 21..) => 500 + next(25_000) as i64,
+                    // Two long frames, tiny ones before and between.
+                    (1, 20) => 9_000_000 + next(600_000) as i64,
+                    (1, 200) => 9_000_000 + next(600_000) as i64,
+                    (1, _) => 500 + next(2_000) as i64,
+                    _ => match next(100) {
+                        0..=59 => 1_000 + next(30_000) as i64,
+                        60..=84 => 30_000 + next(120_000) as i64,
+                        85..=96 => 150_000 + next(350_001) as i64,
+                        _ => 500_001 + next(40_000_000) as i64,
+                    },
+                };
+                let gap = match (run % 3, n) {
+                    (1, 200) => 11_000_000,
+                    (1, _) => next(1_000) as i64,
+                    _ => next(50_000) as i64 + if next(20) == 0 { 11_000_000 } else { 0 },
+                };
+                t += charge + gap;
+                let ours = floor.frame(&seen(t, charge), true, None);
+                let theirs = reference.frame(t, charge);
+                match (ours, theirs) {
+                    (Verdict::Counted { .. }, None) => {}
+                    (Verdict::Fired(a), Some(b)) => {
+                        assert_eq!(a, b, "run {run}, frame {n}");
+                        fires += 1;
+                        if matches!(a, Caught::Rate(_))
+                            && reference.frames.len() > WINDOW
+                            && reference
+                                .frames
+                                .iter()
+                                .rev()
+                                .take(WINDOW)
+                                .map(|f| f.1)
+                                .sum::<i64>()
+                                < RATE_SPAN
+                        {
+                            beyond += 1;
+                        }
+                        break;
+                    }
+                    (ours, theirs) => panic!("run {run}, frame {n}: {ours:?}, the rule {theirs:?}"),
+                }
+            }
+        }
+        // Both kinds of fire, and fires the ring alone would have missed.
+        assert!(
+            fires > 1000 && beyond > 0,
+            "{fires} fires, {beyond} past the ring"
+        );
     }
 
     /// The rate is the latest 10 s, sliding: a slow spell between fast
@@ -888,6 +1220,12 @@ mod tests {
                 Verdict::Settling
             );
         }
+        // The first counted is forgiven; the second, 2 s later, fires.
+        t += 2_000_000;
+        assert!(matches!(
+            floor.frame(&seen(t, 2_000_000), true, None),
+            Verdict::Counted { .. }
+        ));
         t += 2_000_000;
         assert!(matches!(
             floor.frame(&seen(t, 2_000_000), true, None),
@@ -936,6 +1274,13 @@ mod tests {
         f.start = t;
         assert_eq!(floor.frame(&f, true, None), Verdict::Settling, "within 1 s");
         t += SETTLE;
+        f.start = t;
+        // Counted now: the first past the line forgiven, the second fires.
+        assert!(matches!(
+            floor.frame(&f, true, None),
+            Verdict::Counted { .. }
+        ));
+        t += 20_000;
         f.start = t;
         assert!(matches!(floor.frame(&f, true, None), Verdict::Fired(_)));
     }
@@ -1021,8 +1366,12 @@ mod tests {
                 Verdict::Settling
             );
         }
-        assert_eq!(
+        assert!(matches!(
             floor.frame(&seen(1_500_000, 10), true, charge),
+            Verdict::Counted { .. }
+        ));
+        assert_eq!(
+            floor.frame(&seen(1_600_000, 10), true, charge),
             Verdict::Fired(Caught::Frame(0.6))
         );
     }
