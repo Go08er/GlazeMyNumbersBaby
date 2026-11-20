@@ -565,3 +565,201 @@ fn a_theme_wasm_rebuilt_while_settings_is_open_reloads_its_theme() {
     assert!(!err.contains("still being compiled"), "{err}");
     assert!(!err.contains("panicked"), "{err}");
 }
+
+// ---- The watch follows a module that is gone and comes back; a theme that didn't load ----
+
+/// While Settings is open, the chosen theme's module deleted and put back
+/// later (a `make clean` and the build that follows, seconds apart) loads
+/// the theme again when it is back: the folder it was in stays watched
+/// while it is gone. (It was dropped with the module: the module put back
+/// was never seen.) So does a module's folder deleted and made again,
+/// whether the build writes the module at once or an edit comes later: a
+/// monitor is on a folder, and a folder made again is another.
+#[test]
+fn a_module_deleted_and_put_back_reloads_its_theme() {
+    let display = display_or_skip!();
+    let profile = Profile::new("gone");
+    let app = Running::start(
+        &display,
+        &profile,
+        &[
+            ("GMNB_THEME", "modules"),
+            ("GMNB_PREFS", "1"),
+            ("GMNB_THEME_STATS", "120000"),
+        ],
+    );
+    app.line("gmnb theme modules: style bump 1");
+    app.line("theme: Settings built");
+    let put = |step: i32| {
+        let next = profile.theme().join("modules/paint.wasm.new");
+        std::fs::write(&next, module(step)).unwrap();
+        std::fs::rename(&next, profile.module()).unwrap();
+    };
+    // Deleted: the theme goes on as it is. Put back, a second later: loaded.
+    std::fs::remove_file(profile.module()).unwrap();
+    std::thread::sleep(Duration::from_millis(1500));
+    put(300);
+    app.line("gmnb theme modules: style bump 300");
+    // The folder deleted and made again, a module written at once.
+    std::fs::remove_dir_all(profile.theme().join("modules")).unwrap();
+    std::fs::create_dir(profile.theme().join("modules")).unwrap();
+    std::fs::write(profile.module(), module(7)).unwrap();
+    app.line("gmnb theme modules: style bump 7");
+    // And edited later: the folder made again is watched, not the old one.
+    std::thread::sleep(Duration::from_millis(1500));
+    put(41);
+    app.line("gmnb theme modules: style bump 41");
+    let err = app.stderr();
+    drop(app);
+    assert!(!err.contains("still being compiled"), "{err}");
+}
+
+/// A theme that is its `theme.wasm` alone, started with that module broken
+/// (a build that failed, a copy that stopped half way), says it couldn't be
+/// loaded; the module mended while Settings is open, it is loaded. (The
+/// watch looked only for the modules of a theme that was loaded, so the
+/// mended module was never noticed.)
+#[test]
+fn a_theme_wasm_broken_and_then_mended_while_settings_is_open_loads() {
+    let display = display_or_skip!();
+    let profile = Profile::new("mend");
+    let theme = profile.path("data/gmnb/themes/alone");
+    std::fs::create_dir_all(&theme).unwrap();
+    let good = alone("alone mended");
+    // Half of it, as a copy that stopped leaves it.
+    std::fs::write(theme.join("theme.wasm"), &good[..good.len() / 2]).unwrap();
+    let app = Running::start(
+        &display,
+        &profile,
+        &[
+            ("GMNB_THEME", "alone"),
+            ("GMNB_PREFS", "1"),
+            ("GMNB_THEME_STATS", "120000"),
+        ],
+    );
+    app.line("Theme “alone” couldn't be loaded");
+    app.line("theme: Settings built");
+    std::thread::sleep(Duration::from_millis(1000));
+    let next = theme.join("theme.wasm.new");
+    std::fs::write(&next, &good).unwrap();
+    std::fs::rename(&next, theme.join("theme.wasm")).unwrap();
+    app.line("gmnb theme alone: alone mended");
+    let err = app.stderr();
+    drop(app);
+    assert!(!err.contains("panicked"), "{err}");
+}
+
+/// A theme that is its `theme.wasm` alone, deleted while Settings is open,
+/// gives way to the base look and is told of once (the module's deletion is
+/// a change of the module too, which loads the theme: not a second time),
+/// and is loaded again when the module is back.
+#[test]
+fn a_theme_wasm_deleted_is_told_once_and_loads_when_it_is_back() {
+    let display = display_or_skip!();
+    let profile = Profile::new("deleted");
+    let theme = profile.path("data/gmnb/themes/alone");
+    std::fs::create_dir_all(&theme).unwrap();
+    std::fs::write(theme.join("theme.wasm"), alone("alone first")).unwrap();
+    let app = Running::start(
+        &display,
+        &profile,
+        &[
+            ("GMNB_THEME", "alone"),
+            ("GMNB_PREFS", "1"),
+            ("GMNB_THEME_STATS", "120000"),
+        ],
+    );
+    app.line("gmnb theme alone: alone first");
+    app.line("theme: Settings built");
+    std::fs::remove_file(theme.join("theme.wasm")).unwrap();
+    app.line("isn't installed");
+    // Long enough for a second load to have said it again.
+    std::thread::sleep(Duration::from_millis(1500));
+    let told = app
+        .stderr()
+        .lines()
+        .filter(|l| l.contains("isn't installed"))
+        .count();
+    assert_eq!(told, 1, "{}", app.stderr());
+    std::fs::write(theme.join("theme.wasm"), alone("alone back")).unwrap();
+    app.line("gmnb theme alone: alone back");
+}
+
+// ---- Choosing a theme whose modules take a while to compile ----------------------------
+
+/// A module of 38,000 functions that do nothing, 228 KB: a compile of
+/// seconds, inside the limits of what a module may ask of the compiler.
+fn slow_module() -> Vec<u8> {
+    let mut wat = String::from("(module (memory (export \"memory\") 1)\n");
+    for _ in 0..38_000 {
+        wat.push_str("(func (param i32) (result i32) (local.get 0))\n");
+    }
+    wat.push(')');
+    wat::parse_str(wat).unwrap()
+}
+
+/// A theme chosen in Settings whose modules are compiling doesn't show yet:
+/// the one before it does, and Settings still lists *its* options, which
+/// act on it. What is done to them then is saved for the theme that shows
+/// them, not for the one chosen (their settings were saved under its id:
+/// the change was lost to the theme it was made to, and the other's saved
+/// options were written over, if it had an option of that name).
+#[test]
+fn an_option_used_while_the_next_theme_compiles_is_saved_for_the_theme_showing_it() {
+    let display = display_or_skip!();
+    let profile = Profile::new("while");
+    let themes = profile.path("data/gmnb/themes");
+    std::fs::create_dir_all(themes.join("alpha")).unwrap();
+    std::fs::create_dir_all(themes.join("beta/modules")).unwrap();
+    std::fs::write(
+        themes.join("alpha/theme.luau"),
+        r#"return { api = 1, name = "Alpha",
+          options = { { id = "flag", type = "toggle", label = "Flag", default = false,
+            actions = { { label = "Set", run = function(o) return { flag = true } end } } } } }"#,
+    )
+    .unwrap();
+    std::fs::write(
+        themes.join("beta/theme.luau"),
+        r#"local slow = gmnb.module("modules/slow.wasm")
+        return { api = 1, name = "Beta",
+          options = { { id = "flag", type = "toggle", label = "Flag", default = false } },
+          style = function() print("beta shows") return {} end }"#,
+    )
+    .unwrap();
+    std::fs::write(themes.join("beta/modules/slow.wasm"), slow_module()).unwrap();
+    let app = Running::start(
+        &display,
+        &profile,
+        &[
+            ("GMNB_THEME", "alpha"),
+            ("GMNB_PREFS", "1"),
+            ("GMNB_STEPS_AFTER_MS", "1500"),
+            // The button's press is carried out a quarter second after it
+            // is made (GTK's): well inside the compile.
+            ("GMNB_STEPS_GAP_MS", "60"),
+            ("GMNB_STEPS", "choose:beta;press:wc-option-action"),
+        ],
+    );
+    // Beta's first style: it has switched in, its modules compiled.
+    app.line("beta shows");
+    let err = app.stderr();
+    assert!(
+        err.contains("GMNB_STEPS: pressed wc-option-action"),
+        "{err}"
+    );
+    let pressed = err.find("GMNB_STEPS: pressed").unwrap();
+    let shows = err.find("beta shows").unwrap();
+    assert!(
+        pressed < shows,
+        "the button was pressed while beta compiled (it must take longer than that): {err}"
+    );
+    // (Settings are saved as they change.)
+    let saved = std::fs::read_to_string(profile.path("config/gmnb/settings.json")).unwrap();
+    let saved: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    assert_eq!(saved["active_theme"], "beta", "{saved}");
+    assert_eq!(saved["theme_options"]["alpha"]["flag"], true, "{saved}");
+    assert!(
+        saved["theme_options"].get("beta").is_none(),
+        "beta's options were not touched: {saved}"
+    );
+}

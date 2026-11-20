@@ -19,7 +19,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Instant;
 
@@ -175,6 +175,9 @@ pub struct Hub {
     /// The theme chosen last, while its modules compile: the one showing
     /// stays meanwhile.
     pending: RefCell<Option<Pending>>,
+    /// The chosen theme's source while it failed to load (it shows the base
+    /// look): where Settings' watch looks for its module mended.
+    failed: RefCell<Option<Source>>,
     /// The last load's number.
     loads: Cell<u64>,
     /// The theme chosen: "" for the base look. It may not be loaded (not
@@ -375,6 +378,7 @@ impl Hub {
         let hub = Rc::new(Hub {
             theme: RefCell::new(None),
             pending: RefCell::new(None),
+            failed: RefCell::new(None),
             loads: Cell::new(0),
             active: RefCell::new(String::new()),
             error: RefCell::new(None),
@@ -677,6 +681,14 @@ impl Hub {
         self.active.borrow().clone()
     }
 
+    /// The theme showing ("" for the base look): the chosen one, unless it
+    /// is still compiling its modules (the one before it shows until then)
+    /// or didn't load. The options Settings offers, and what `set_option`
+    /// changes, are this theme's.
+    pub fn shown(&self) -> String {
+        self.with_theme(|t| t.map(|t| t.source.id.clone()).unwrap_or_default())
+    }
+
     /// Why the chosen theme isn't the one showing, if it isn't.
     pub fn error(&self) -> Option<String> {
         self.error.borrow().clone()
@@ -816,6 +828,7 @@ impl Hub {
         self.notes.borrow_mut().clear();
         self.style_failed.set(false);
         self.styled.set(false);
+        self.failed.replace(None);
         // The theme showing goes before the next is shown: one machine at
         // a time but while a theme's file runs, and while its modules
         // compile.
@@ -842,6 +855,8 @@ impl Hub {
                     self.recheck_mark(&source);
                 }
                 Some(Err(e)) => {
+                    self.failed
+                        .replace(self.sources().into_iter().find(|s| s.id == id));
                     self.error.replace(Some(e.to_string()));
                     self.tell(&format!("Theme “{id}” couldn't be loaded"));
                 }
@@ -1764,19 +1779,30 @@ impl Hub {
     }
 
     /// The module files of the chosen theme (the one showing, or the one
-    /// waiting for its modules), where they are: what Settings' watch on
-    /// the themes folder looks for changes of.
-    pub fn module_files(&self) -> Vec<std::path::PathBuf> {
-        let files = |t: &Theme| -> Vec<std::path::PathBuf> {
+    /// waiting for its modules), where they are or would be: what Settings'
+    /// watch on the themes folder looks for changes of. A module that is
+    /// gone is still named (put back, it is noticed, and its folder stays
+    /// watched meanwhile); and a theme that didn't load (a `theme.wasm`
+    /// broken or half copied is one) is named by its `theme.wasm`, so that
+    /// the build that mends it loads it.
+    pub fn module_files(&self) -> Vec<PathBuf> {
+        let files = |t: &Theme| -> Vec<PathBuf> {
             t.modules()
                 .iter()
-                .filter_map(|f| t.source.path(f).ok())
+                .flat_map(|f| module_paths(&t.source, f))
                 .collect()
         };
         if let Some(p) = self.pending.borrow().as_ref() {
             return files(&p.theme);
         }
-        self.with_theme(|t| t.map(files).unwrap_or_default())
+        if let Some(files) = self.with_theme(|t| t.map(files)) {
+            return files;
+        }
+        self.failed
+            .borrow()
+            .as_ref()
+            .map(|s| module_paths(s, themes::WASM_FILE))
+            .unwrap_or_default()
     }
 
     pub fn stats(&self) -> Stats {
@@ -1815,6 +1841,47 @@ impl Hub {
             voice.subtitle()
         )
     }
+}
+
+/// Where the file `rel` of `source`'s folder is, or would be if it were
+/// there: under the folder's real path, and where it really leads if it is
+/// a link inside the folder (an event on either is a change of it). Nothing
+/// outside the folder: a path whose existing part leads out of it through a
+/// link (`modules` a link to another folder) is none.
+fn module_paths(source: &Source, rel: &str) -> Vec<PathBuf> {
+    let Some(dir) = source.dir() else {
+        return Vec::new();
+    };
+    let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let nominal = dir.join(rel);
+    let (Some(mut deepest), Some(name)) = (nominal.parent(), nominal.file_name()) else {
+        return Vec::new();
+    };
+    // The deepest folder of it that exists, as it really is; what is
+    // missing after it is put back as it was named.
+    let mut missing = PathBuf::from(name);
+    let real = loop {
+        match std::fs::canonicalize(deepest) {
+            Ok(real) => break real,
+            Err(_) => {
+                let (Some(parent), Some(name)) = (deepest.parent(), deepest.file_name()) else {
+                    return Vec::new();
+                };
+                missing = Path::new(name).join(missing);
+                deepest = parent;
+            }
+        }
+    };
+    if !real.starts_with(&dir) {
+        return Vec::new();
+    }
+    let mut paths = vec![real.join(missing)];
+    if let Ok(leads) = source.path(rel)
+        && leads != paths[0]
+    {
+        paths.push(leads);
+    }
+    paths
 }
 
 /// Now, in Unix seconds.
@@ -2306,5 +2373,69 @@ mod tests {
             }
         }
         assert!(seen > 20, "{seen} source files");
+    }
+
+    /// The paths Settings' watch looks for a module at: where it is or would
+    /// be (gone, or its folder gone, it is still named, so that it is
+    /// noticed when it is back); never anywhere outside the theme's folder
+    /// (a folder that is a link out of it isn't watched, nor what is in it).
+    #[test]
+    fn a_modules_watched_paths_are_inside_the_theme_folder() {
+        use std::os::unix::fs::symlink;
+        let root = std::env::temp_dir().join(format!("gmnb-module-paths-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (theme, outside) = (root.join("theme"), root.join("outside"));
+        std::fs::create_dir_all(theme.join("modules")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(theme.join("modules/a.wasm"), b"x").unwrap();
+        let source = Source::folder("t", &theme);
+        let real = std::fs::canonicalize(&theme).unwrap();
+
+        // There: its real path.
+        assert_eq!(
+            module_paths(&source, "modules/a.wasm"),
+            [real.join("modules/a.wasm")]
+        );
+        // Gone, and its folder gone: named where it would be.
+        std::fs::remove_file(theme.join("modules/a.wasm")).unwrap();
+        assert_eq!(
+            module_paths(&source, "modules/a.wasm"),
+            [real.join("modules/a.wasm")]
+        );
+        std::fs::remove_dir(theme.join("modules")).unwrap();
+        assert_eq!(
+            module_paths(&source, "modules/a.wasm"),
+            [real.join("modules/a.wasm")]
+        );
+        assert_eq!(
+            module_paths(&source, "x/y/z.wasm"),
+            [real.join("x/y/z.wasm")]
+        );
+        // A link inside the folder to a file in it: both names.
+        std::fs::create_dir(theme.join("modules")).unwrap();
+        std::fs::write(theme.join("modules/real.wasm"), b"x").unwrap();
+        symlink("real.wasm", theme.join("modules/a.wasm")).unwrap();
+        assert_eq!(
+            module_paths(&source, "modules/a.wasm"),
+            [real.join("modules/a.wasm"), real.join("modules/real.wasm")]
+        );
+        // The folder a link out of the theme's: nothing, there or not.
+        std::fs::remove_dir_all(theme.join("modules")).unwrap();
+        symlink(&outside, theme.join("modules")).unwrap();
+        assert!(module_paths(&source, "modules/a.wasm").is_empty());
+        std::fs::write(outside.join("a.wasm"), b"x").unwrap();
+        assert!(module_paths(&source, "modules/a.wasm").is_empty());
+        // The file itself a link out: its own name in the folder, not where
+        // it leads.
+        std::fs::remove_file(theme.join("modules")).unwrap();
+        std::fs::create_dir(theme.join("modules")).unwrap();
+        symlink(outside.join("a.wasm"), theme.join("modules/a.wasm")).unwrap();
+        assert_eq!(
+            module_paths(&source, "modules/a.wasm"),
+            [real.join("modules/a.wasm")]
+        );
+        // A built-in theme has no folder.
+        assert!(module_paths(&Source::built_in("aurora").unwrap(), "theme.wasm").is_empty());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

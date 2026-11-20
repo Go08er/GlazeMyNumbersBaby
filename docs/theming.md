@@ -219,6 +219,12 @@ yours to edit, delete or replace.
   are watched, and no more than are listed. Nothing watches the folder while
   Settings is closed: GMNB wakes for nothing at rest, and a theme deleted
   then is noticed when Settings next opens or GMNB next starts.
+- **A module rebuilt, it loads again.** While Settings is open, the chosen
+  theme is loaded again when one of its modules (or its own `theme.wasm`)
+  is written, replaced, or put back after being deleted, its folder deleted
+  and made again included; and so a theme that is its `theme.wasm` alone and
+  didn't load (a build that failed, a copy that stopped half way) loads once
+  the module is mended.
 - **The chosen theme deleted** (seen at start, while Settings is open, or
   as Settings opens): the base look, and a toast that says the theme isn't
   installed, as for any theme that is missing or fails (while Settings is
@@ -1685,6 +1691,10 @@ The rules:
    compiled again; and on disk, so that the next start reads it instead
    of compiling it (the built-in Aurora's: some 93 ms to compile, under a
    millisecond to read). See [Compiled modules on disk](#compiled-modules-on-disk).
+   A compile can't be stopped, so one still running when the theme is
+   chosen again (or reloaded) runs to its end; a load of the same bytes
+   meanwhile waits for it and takes the module from memory, rather than
+   compiling them a second time at once.
 2. **What a module may be.** A core WebAssembly module of WebAssembly 2.0
    (bulk memory, reference types to functions, multiple results, sign
    extension, saturating conversions, SIMD): what `rustc` makes for

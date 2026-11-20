@@ -123,6 +123,8 @@ pub const DEV_ID: &str = "dev";
 pub const BASE_ID: &str = "base";
 
 pub const THEME_FILE: &str = "theme.luau";
+/// A theme that is its WebAssembly module alone (`docs/theming-wasm.md`).
+pub const WASM_FILE: &str = crate::wasm::FILE;
 pub const MAX_FONTS: usize = 8;
 pub const MAX_FONT_BYTES: u64 = 16 << 20;
 pub const MAX_FONTS_BYTES: u64 = 32 << 20;

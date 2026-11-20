@@ -648,8 +648,12 @@ fn the_folder_is_kept_under_its_cap_the_longest_unused_going_first() {
     assert_eq!(std::fs::metadata(&under_way).unwrap().len(), size);
 }
 
-/// Six compiles of the same module at once, on six threads, each writing
-/// it: one whole file is left (no temporary one), and it is read back.
+/// Six jobs for the same module at once, on six threads: it is compiled
+/// once (the others wait for that compile and take the module from memory,
+/// `module_flight.rs`), and written once; one whole file is left (no
+/// temporary one), and it is read back. (Compiles of one module at once
+/// writing it are the processes' below: threads of one process never write
+/// one file at once.)
 #[test]
 fn threads_writing_the_same_module_at_once_leave_one_whole_file() {
     let _one = one();
@@ -664,7 +668,7 @@ fn threads_writing_the_same_module_at_once_leave_one_whole_file() {
         .collect();
     let jobs: Vec<module::Job> = themes
         .iter_mut()
-        .map(|t| t.prepare_modules().expect("each compiles it"))
+        .map(|t| t.prepare_modules().expect("each has a job"))
         .collect();
     let before = module::stats();
     let start = std::sync::Arc::new(std::sync::Barrier::new(jobs.len()));
@@ -686,8 +690,7 @@ fn threads_writing_the_same_module_at_once_leave_one_whole_file() {
         assert_eq!(bump(t), Some(1.0));
     }
     let c = cost(before, module::stats());
-    assert_eq!((c.compiles, c.from_disk), (6, 0));
-    assert!(c.to_disk >= 1, "{c:?}");
+    assert_eq!((c.compiles, c.from_disk, c.to_disk), (1, 0, 1), "{c:?}");
     assert_eq!(s.files(), [name_of(&bytes)]);
     let (_, c) = apply(&s.theme(), &bytes);
     assert_eq!(c, READ);
