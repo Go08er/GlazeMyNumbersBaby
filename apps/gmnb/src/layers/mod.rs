@@ -397,12 +397,15 @@ impl Layers {
         }
     }
 
-    /// Whether the theme draws any layer now: none does for a theme that
-    /// defines none, nor for one whose layers were all switched off. The
-    /// frame-rate floor then counts every frame that redraws the window
-    /// ([`crate::floor`]).
-    pub fn draws_a_layer(&self) -> bool {
-        self.drawn.get().contains(&true)
+    /// Whether the theme draws a layer under or over the whole window (a
+    /// background or an overlay): the backdrop is every widget's ancestor,
+    /// so each frame that changes anything paints it. A theme with neither
+    /// (no layer, only a readout's or a keypad's, or its own switched off)
+    /// is counted by the frame-rate floor on every frame that redraws the
+    /// window, not only on the ones that paint a layer ([`crate::floor`]).
+    pub fn paints_every_frame(&self) -> bool {
+        let drawn = self.drawn.get();
+        drawn[slot(LayerKind::Background)] || drawn[slot(LayerKind::Overlay)]
     }
 
     /// Reads from the theme which layers it draws.

@@ -87,6 +87,20 @@ return {
 }
 "##;
 
+/// A theme whose only layer is a readout's: it paints nothing under or over
+/// the window, so a key pressed that leaves the display alone is a frame
+/// that paints none of its layers.
+const DISPLAY_ONLY: &str = r##"
+return {
+	api = 1,
+	name = "Readout",
+	style = function(ctx)
+		return { keys = { radius = 12 } }
+	end,
+	layers = { display = { draw = function(draw, frame) return nil end } },
+}
+"##;
+
 /// A folder of one run's own (its profile and its runtime folder), with
 /// the theme `slowpoke` in its themes folder; the runs of a test share it.
 struct Profile(PathBuf);
@@ -786,6 +800,37 @@ fn a_theme_with_no_layers_at_rest_stays_on() {
     assert!(line(&err, "theme: Stats").contains("machines: 1"), "{err}");
     assert!(
         line(&err, "floor: ").starts_with("floor: not fired"),
+        "{err}"
+    );
+}
+
+/// A theme with a readout's layer alone has no layer that every frame
+/// paints: a key that leaves the display as it is makes a frame that paints
+/// none of its layers, and it counts all the same (the style is the
+/// toolkit's to draw).
+#[test]
+fn a_theme_with_only_a_readout_layer_is_held_to_the_floor_too() {
+    let display = display_or_skip!();
+    let profile = Profile::new("readout");
+    let dir = profile.path("data/gmnb/themes/readout");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("theme.luau"), DISPLAY_ONLY).unwrap();
+    profile.write_settings(r#"{"active_theme":"readout"}"#);
+    // Backspace on an empty display: the key is pressed, the readout stays.
+    let mut steps = String::from("wait:1500");
+    for _ in 0..12 {
+        steps.push_str(";keys:{backspace};wait:400");
+    }
+    steps.push_str(";wait:1500;quit");
+    let err = run(
+        &display,
+        &profile,
+        &[("GMNB_TEST_FRAME_SECONDS", "0.6"), ("GMNB_STEPS", &steps)],
+    );
+    assert_eq!(
+        err.matches("Theme “Readout” was switched off: too slow on this computer")
+            .count(),
+        1,
         "{err}"
     );
 }

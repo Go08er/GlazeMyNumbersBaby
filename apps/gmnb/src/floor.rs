@@ -9,10 +9,10 @@
 //!
 //! - **Which frames count** ([`Floor::frame`]): the main window's frames
 //!   (its frame clock's `before-paint` to `after-paint`) that painted the
-//!   theme (one of its layers; for a theme that draws no layer, a frame
-//!   that redrew the window but for one that drew the graph's plot: its
-//!   style, the toolkit's to draw, is then all of the theme), while it is
-//!   the one showing, nothing waits for its modules, it
+//!   theme (one of its layers; for a theme with no background or overlay
+//!   layer, any frame that redrew the window but for one that drew the
+//!   graph's plot: its style, the toolkit's to draw, is then most of the
+//!   theme), while it is the one showing, nothing waits for its modules, it
 //!   isn't overridden, no dialog shows (Settings draws other pictures of
 //!   it: a preview never marks a theme), and the window has settled: at
 //!   least [`SETTLE`] and [`SETTLE_FRAMES`] frames since the theme switched
@@ -414,8 +414,8 @@ pub struct Watch {
     painted: Cell<bool>,
     /// The frame being painted redrew the window's content (the backdrop,
     /// every widget's ancestor, was snapshotted), and whether it drew the
-    /// graph's plot. For a theme that draws no layer these stand for
-    /// "painted the theme".
+    /// graph's plot. For a theme with no background or overlay layer these
+    /// stand for "painted the theme".
     redrew: Cell<bool>,
     graph: Cell<bool>,
     /// The frame being painted: when it began, and what was read then.
@@ -563,16 +563,18 @@ fn after_paint(hub: &Hub) {
     let Some(begun) = watch.begun.take() else {
         return;
     };
-    // A theme that draws no layer has no picture to be painted: its style,
-    // which the toolkit draws on every widget, is all of it, so a frame
-    // that redrew the window is its frame (S0-J-1: none was counted, and a
-    // style that makes every frame seconds long was never caught), but for
-    // one that drew the graph's plot. One that draws a layer counts as
-    // before: when a layer was painted.
+    // A theme with no layer under or over the whole window (none at all, a
+    // readout's or a keypad's alone, or its own switched off) isn't painted
+    // by every frame that redraws the window: its style, which the toolkit
+    // draws on every widget, is most of it, so a frame that redrew the
+    // window is its frame (S0-J-1: none was counted, and a style that makes
+    // every frame seconds long was never caught), but for one that drew the
+    // graph's plot. One with a background or an overlay counts as before:
+    // when a layer was painted.
     let painted = watch.painted.replace(false);
     let redrew = watch.redrew.replace(false);
     let graph = watch.graph.replace(false);
-    let painted = painted || (redrew && !graph && !hub.layers().draws_a_layer());
+    let painted = painted || (redrew && !graph && !hub.layers().paints_every_frame());
     let end = glib::monotonic_time();
     let asleep = asleep_us();
     let own = match (begun.waited, watch.run_queue.borrow_mut().waited()) {
