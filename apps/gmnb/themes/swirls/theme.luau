@@ -1927,16 +1927,19 @@ end
 -- may be gone from, were the machine a little busier; one that takes
 -- much longer was held up by something else (the deadline is of the
 -- processor's time, which waiting doesn't use) and tells nothing.
--- (A frame past 6.5 ms. Swirls' frames take some 1.9 to 2.2 ms on an idle
--- machine, and some 2.8 to 3 ms at their worst (with keys pressed and results
--- rippling). 6.5 ms makes the paint coarser on no faster a machine than
--- 4.5 ms did when the app coloured it, before it had a module of its own:
--- about 2.4 times slower than the one this was written on at 1600 × 1000,
--- 2.3 at 760 × 640 (2.0 then). On the slowest machine that doesn't pass it,
--- the worst frames measured still took under 8 ms. So the paint stays fine
--- on as many machines as before (the owner's choice), at 1.5 ms under the
--- 8 ms deadline in place of 3.5.)
-local SLOW_FRAME, STALLED = 0.0065, 0.016
+-- (A frame past 5.8 ms, 2.2 ms under the 8 ms deadline. Swirls' frames take
+-- some 1.9 to 2.2 ms on an idle machine, and some 2.8 to 3 ms at their worst
+-- (with keys pressed and results rippling). Phase 4.4 measured the window the
+-- threshold may be in: 5.53 to 6.11 ms over 18 reps, by Swirls' own method.
+-- 5.8 ms is its middle, 0.27 ms above the largest need and 0.31 ms under the
+-- smallest cap. At it, all 36 of that method's traces keep every frame the
+-- guard sees under 8 ms, and none makes the paint coarser on a faster machine
+-- than 0.3's 4.5 ms did. In the simulation it trips 2.4 to 2.5 times slower
+-- (0.3: 2.0 to 2.3), its dearest frame before then 5.88 to 5.99 ms. The 6.5 ms
+-- before it left a single dear frame no room: 5 of the 18 reps had a cap under
+-- 6.5, and two a frame of 8.5 ms before the trip. The rest is in
+-- docs/experiment-wasm-only.md, "Phase 4.4".)
+local SLOW_FRAME, STALLED = 0.0058, 0.016
 -- How many such frames, net of the quick ones between, make the paint
 -- coarser, and by how much.
 local SLOW_FRAMES, COARSER = 3, 1.6
