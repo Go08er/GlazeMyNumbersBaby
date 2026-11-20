@@ -55,6 +55,16 @@ trap 'rm -rf "$work"' EXIT
 mkdir "$work/src"
 tar -C "$root" --exclude=target -cf - modules | tar -C "$work/src" -xf -
 
+# The builds below are --offline, and cargo then resolves every package in
+# modules/Cargo.lock from its own cache, the SDK's optional `libm` (the `libm`
+# feature, never built here) included: on a machine that never fetched it (a
+# fresh clone, an empty CARGO_HOME) that fails before anything is built. So
+# once, if resolving fails, fetch the locked packages; later runs, and CI
+# (whose workspace build has fetched `libm` already), stay offline.
+if ! (cd "$work/src/modules" && cargo metadata --offline --locked --format-version 1 >/dev/null 2>&1); then
+  (cd "$work/src/modules" && cargo fetch --locked --quiet)
+fi
+
 # build CRATE: modules/CRATE's module, built as described from the copy, to
 # $work/CRATE.wasm (once). (Of the remappings the last that fits a path is
 # used: the copy's sources are named as in the checkout, what the build
