@@ -180,7 +180,7 @@ GMNB knows which hooks a theme has from its exports:
 | Export | Called with | Gives back | Luau's |
 |---|---|---|---|
 | `style` | nothing | `i32`: a value | `style(ctx)` |
-| `draw_background`, `draw_overlay` | nothing | `f64`: `again` (NaN for nil) | `layers.*.draw` |
+| `draw_background`, `draw_overlay` | nothing | `f64`: `again` (NaN for nil; an infinity fails the call, as Luau's does) | `layers.*.draw` |
 | `draw_keypad`, `draw_display` | `i64`: which keypad, which readout | `f64`: `again` | |
 | `place_keypad` | `i32`: the cell, from 0 | `i32`: a value (`{ dx, dy, scale, opacity }`) | `layers.keypad.place` |
 | `sound` | nothing | `i32`: a value (what to play) | `sound(event, ctx)` |
@@ -270,10 +270,15 @@ for bit as Luau's. Luau computes `x ^ 2`, `^ 3` and `^ 0.5` as `x * x`,
 | `push_clip`, `push_opacity`, `push_blur`, `push_mask(mode)`, `push_blend(mode)`, `push_shadow(shadows)`, `pop` | the same | the same |
 | `save`, `restore`, `translate`, `scale(sx, sy)`, `rotate` | the same | the same |
 
+`paint_gradient`'s `colors` are `n` colours of four `f32` each (16 bytes, as
+colours come out of the host: not the four `f64` a colour goes in as), its
+`stops` `n` `f64`, and its placement 12 `f64` (below).
+
 A radius is four numbers, top left to bottom left (the SDK takes one for
 four); `push_clip` with all four NaN has none. Modes, caps, joins and filters
 are their index in Luau's list (the SDK's enums). The limits are Luau's: 4096
-calls a frame, 32 pushes and saves, 16 384 path segments, 256 bytes and 64
+calls a frame, 32 pushes and saves, 16 384 path segments, 1 MiB of SVG path
+data (each use of a path counted), 256 bytes and 64
 calls of text, blurs to 100 px, the frame's cost ([Drawing per
 frame](theming.md#drawing-per-frame)).
 
@@ -286,6 +291,9 @@ numbers (1 `move_to`, 2 `line_to`, 3 `quad_to`, 4 `curve_to`, 5 `close`, 6
 | Import | Luau | SDK |
 |---|---|---|
 | `svg_path(d, len) -> i32` | `gmnb.svg_path(d)` | `Svg::new(d)`, then `path.svg(svg)` |
+
+The SDK's `Path` holds 128 numbers (about 30 segments: another one is a trap,
+as any index past the end): a longer path is several, or SVG data.
 
 SVG data is checked when it is made and again when it is drawn, as Luau's.
 Its handle goes in a path as code 9 and the handle, before or after builder
@@ -391,7 +399,7 @@ What a call refuses that Luau's has no counterpart for, and the words it says
 | A pointer and length not inside the module's memory | `N bytes at X aren't in the module's memory` (a value: `a value at X that isn't in its memory`) |
 | A frame that isn't one value within the caps | the reason: `a value of N bytes (the cap is …)`, a frame that ends inside its value, an unknown tag, a key twice, … |
 | Text that isn't UTF-8 | `text that isn't UTF-8` (SVG data: `SVG path data that isn't UTF-8`) |
-| A file's path past 4,096 bytes; SVG data past 1 MiB | `text of more than 4096 bytes`; `SVG path data of more than 1 MiB` |
+| A file's path, a colour's text, a note's name or an option's id past 4,096 bytes; SVG data past 1 MiB | `text of more than 4096 bytes`; `SVG path data of more than 1 MiB` |
 | A paint that isn't one of this call's | `not a paint of this call` |
 | A picture's number that isn't one of the theme's | `not a picture of this theme` |
 | An SVG handle this start didn't make | `not a path: its SVG data is missing` |
