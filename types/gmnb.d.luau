@@ -737,8 +737,10 @@ export type Pixels = {
 	-- opacity (not premultiplied), rows from the top. As one number with
 	-- buffer.writeu32: 0xAABBGGRR. Returns false, changing nothing, if
 	-- the picture was changed too recently (30 times a second at most);
-	-- the layer being drawn is then drawn once more when it can be. A
-	-- draw shows the picture as it was when drawn.
+	-- the layer being drawn is then drawn once more when it can be. Also
+	-- false, with a note, if the buffer is the wrong size or the new
+	-- picture, with the version the last frame still shows, would pass the
+	-- 32 MiB image total. A draw shows the picture as it was when drawn.
 	set: (self: Pixels, data: buffer) -> boolean,
 }
 

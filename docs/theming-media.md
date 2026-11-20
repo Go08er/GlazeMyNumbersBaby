@@ -249,7 +249,10 @@ end
   the picture was changed too recently ([limits](#limits)); the old
   picture then stays, and the app draws your layer once more when the
   picture can be changed again, so a picture that stands is never left
-  out of date.
+  out of date. It is also refused (`false`, with a note) when the new
+  picture, with the version your last frame still shows, would take the
+  theme's pictures past the 32 MiB image total: a picture that changes
+  every frame needs room for a second copy of itself.
 - Setting it to the bytes it already holds changes nothing and costs
   nothing.
 - A draw shows the picture as it was when it was drawn: setting it again
