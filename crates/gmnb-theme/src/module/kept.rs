@@ -41,7 +41,9 @@
 //!   checksum right. Anything else (missing, short, corrupt, another
 //!   engine's or another GMNB's, unreadable, or a `deserialize` that
 //!   fails) is a miss: the module is compiled as if nothing were kept, and
-//!   the bad file is removed and written again. Nothing is noted.
+//!   the bad file is removed and written again (an empty folder in its
+//!   place too; one with something in it is left, and nothing is kept for
+//!   that module). Nothing is noted.
 //!
 //! # Writes
 //!
@@ -461,11 +463,15 @@ fn our_files(dir: &OwnedFd) -> Vec<(CString, Ours)> {
 /// Keeps `dir` under `cap` with `incoming` bytes more, the file `replacing`
 /// left out (it is being written again): temporary files left by writes
 /// that never finished go, then the files used longest ago until it fits.
+/// A temporary file younger than [`STALE`] is a write under way (another
+/// GMNB's: this process writes one at a time): it takes room, and is never
+/// one to remove for it.
 fn make_room(dir: &OwnedFd, replacing: &str, incoming: u64, cap: u64) {
     let now = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap_or_default();
     let mut kept = Vec::new();
+    let mut total: u64 = 0;
     for (name, kind) in our_files(dir) {
         if name.as_bytes() == replacing.as_bytes() {
             continue;
@@ -477,13 +483,18 @@ fn make_room(dir: &OwnedFd, replacing: &str, incoming: u64, cap: u64) {
             st.st_mtime.max(0) as u64,
             st.st_mtime_nsec as u32 % 1_000_000_000,
         );
-        if kind == Ours::Temp && now.saturating_sub(modified) > STALE {
-            let _ = rustix::fs::unlinkat(dir, &name, AtFlags::empty());
+        let size = st.st_size.max(0) as u64;
+        if kind == Ours::Temp {
+            if now.saturating_sub(modified) > STALE {
+                let _ = rustix::fs::unlinkat(dir, &name, AtFlags::empty());
+            } else {
+                total += size;
+            }
             continue;
         }
-        kept.push((modified, st.st_size.max(0) as u64, name));
+        total += size;
+        kept.push((modified, size, name));
     }
-    let mut total: u64 = kept.iter().map(|(_, size, _)| size).sum();
     kept.sort();
     for (_, size, name) in kept {
         if total + incoming <= cap {
@@ -577,16 +588,19 @@ fn read_file(
     }
 }
 
+/// Why a file couldn't be put in the folder.
+enum Put {
+    /// The folder isn't there any more: removed since it was opened (the
+    /// user's, or Settings' switch turned off and on while a job compiled).
+    Gone,
+    /// Anything else, and why.
+    Failed(String),
+}
+
 /// Writes `head` and `payload` as `name` in `dir`: into a temporary file
 /// of its own, flushed to the disk, then renamed over it. `Err`: why it
 /// couldn't be (the folder can't be written).
-fn put(
-    dir: &OwnedFd,
-    name: &str,
-    module: &Digest,
-    head: &[u8],
-    payload: &[u8],
-) -> Result<(), String> {
+fn put(dir: &OwnedFd, name: &str, module: &Digest, head: &[u8], payload: &[u8]) -> Result<(), Put> {
     let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     let mut attempts = 0;
     let (temp, fd) = loop {
@@ -599,7 +613,8 @@ fn put(
         match rustix::fs::openat(dir, &temp, flags, Mode::RUSR | Mode::WUSR) {
             Ok(fd) => break (temp, fd),
             Err(Errno::EXIST) if attempts < 16 => attempts += 1,
-            Err(e) => return Err(format!("it can't be written ({e})")),
+            Err(Errno::NOENT) => return Err(Put::Gone),
+            Err(e) => return Err(Put::Failed(format!("it can't be written ({e})"))),
         }
     };
     let mut file = File::from(fd);
@@ -614,7 +629,7 @@ fn put(
     if done.is_err() {
         let _ = rustix::fs::unlinkat(dir, &temp, AtFlags::empty());
     }
-    done.map_err(|e| format!("it can't be written ({e})"))
+    done.map_err(|e| Put::Failed(format!("it can't be written ({e})")))
 }
 
 // ---- A job's session ---------------------------------------------------------------------
@@ -692,7 +707,12 @@ impl Session {
             Found::Module(module) => Some(module),
             Found::Missing => None,
             Found::Bad => {
-                let _ = rustix::fs::unlinkat(dir, &name, AtFlags::empty());
+                // (A folder in its place goes if it is empty: unlinking one
+                // is `EISDIR`. One with something in it isn't GMNB's to
+                // remove.)
+                if rustix::fs::unlinkat(dir, &name, AtFlags::empty()) == Err(Errno::ISDIR) {
+                    let _ = rustix::fs::unlinkat(dir, &name, AtFlags::REMOVEDIR);
+                }
                 None
             }
         }
@@ -715,15 +735,29 @@ impl Session {
         }
         let name = file_name(module);
         let (cap, at) = (self.at.cap, self.at.clone());
-        let Some(dir) = self.dir(true) else {
-            return false;
-        };
-        make_room(dir, &name, size, cap);
-        match put(dir, &name, module, &head, &payload) {
-            Ok(()) => true,
-            Err(why) => {
-                noted(&at, &why);
-                false
+        let mut reopened = false;
+        loop {
+            let Some(dir) = self.dir(true) else {
+                return false;
+            };
+            make_room(dir, &name, size, cap);
+            match put(dir, &name, module, &head, &payload) {
+                Ok(()) => return true,
+                // The folder was removed since this job opened it (a read
+                // opened it, and the module compiled meanwhile): opened
+                // again, and made again, once.
+                Err(Put::Gone) if !reopened => {
+                    reopened = true;
+                    self.opened = None;
+                }
+                Err(Put::Gone) => {
+                    noted(&at, "it can't be written (the folder is gone)");
+                    return false;
+                }
+                Err(Put::Failed(why)) => {
+                    noted(&at, &why);
+                    return false;
+                }
             }
         }
     }

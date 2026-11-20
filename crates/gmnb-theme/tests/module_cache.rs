@@ -377,6 +377,15 @@ fn each_bad_file_is_a_miss_and_is_replaced() {
                 assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
             }),
         ),
+        (
+            // (One with something in it isn't GMNB's to remove: left, and
+            // nothing kept for that module.)
+            "an empty folder",
+            Box::new(|p| {
+                std::fs::remove_file(p).unwrap();
+                std::fs::create_dir(p).unwrap();
+            }),
+        ),
     ];
     let noted = kept::note();
     for (what, spoil) in cases {
@@ -612,6 +621,31 @@ fn the_folder_is_kept_under_its_cap_the_longest_unused_going_first() {
     assert_eq!(c, COMPILED_ONLY);
     assert_eq!(s.files(), expected);
     assert_eq!(std::fs::metadata(&theirs).unwrap().len(), size * 3);
+    // Another GMNB's write under way (a temporary file made just now, as
+    // large as a module) takes room, and is never removed for it, though
+    // it is all that is left to remove (round 0, S0-I-3): its rename would
+    // fail. Those used longest ago went.
+    kept::set(Some(kept::Folder {
+        cap: size * 3 / 2,
+        ..s.folder()
+    }));
+    let hex = &name_of(&wasm(107))[..64];
+    let under_way = s.modules().join(format!(".{hex}.99999.0.tmp"));
+    std::fs::write(&under_way, vec![0u8; size as usize]).unwrap();
+    std::fs::set_permissions(&under_way, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let (_, c) = apply(&s.theme(), &wasm(107));
+    assert_eq!(c, COMPILED);
+    assert_eq!(
+        s.files(),
+        // (In the order `files` sorts them.)
+        [
+            format!(".{hex}.99999.0.tmp"),
+            name_of(&wasm(107)),
+            "notes.txt".to_string()
+        ],
+        "the write under way stays; the files used longest ago went"
+    );
+    assert_eq!(std::fs::metadata(&under_way).unwrap().len(), size);
 }
 
 /// Six compiles of the same module at once, on six threads, each writing
@@ -1238,4 +1272,52 @@ fn the_built_in_themes_from_the_disk_draw_what_they_draw_compiled() {
     }
     println!("{frames} frames, {ops} ops the same");
     assert!(frames > 600 && ops > 5000, "{frames} {ops}");
+}
+
+// ---- The folder removed while a module compiles -----------------------------------------
+
+/// The folder removed after a job opened it (its read did) and before it
+/// writes (the module compiled meanwhile: the user's `rm`, or Settings'
+/// switch turned off and on): the write opens the folder again, makes it
+/// again, and keeps the module; nothing is noted (the folder wasn't
+/// unusable, only gone: round 0, S0-I-2).
+#[test]
+fn a_folder_removed_while_a_module_compiles_is_made_again_for_the_write() {
+    let _one = one();
+    let s = Scratch::new("stale");
+    s.on();
+    // The folder is there, with another module in it, when the job reads.
+    let other = wasm(301);
+    assert_eq!(apply(&s.theme(), &other).1, COMPILED);
+    let bytes = wasm(302);
+    std::fs::write(s.theme().join("m.wasm"), &bytes).unwrap();
+    std::fs::write(s.theme().join("theme.luau"), THEME).unwrap();
+    module::forget_compiled();
+    let noted = kept::note();
+    let before = module::stats();
+    let mut t = Theme::load(Source::folder("t", &s.theme()), common::limits()).unwrap();
+    let job = t.prepare_modules().expect("a module to compile");
+    let modules = s.modules();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let thread = job
+        .spawn(move |done| {
+            // After the read, and before the write.
+            remove(&modules);
+            let _ = tx.send(done);
+        })
+        .ok()
+        .expect("a thread");
+    let done = rx.recv().unwrap();
+    thread.join().unwrap();
+    t.install_modules(done);
+    assert!(t.modules_ready());
+    assert_eq!(
+        cost(before, module::stats()),
+        COMPILED,
+        "compiled, and written"
+    );
+    assert_eq!(s.files(), [name_of(&bytes)], "the folder made again");
+    assert_eq!(mode(&s.modules()), 0o700);
+    assert_eq!(kept::note(), noted, "a folder that is gone isn't noted");
+    assert_eq!(apply(&s.theme(), &bytes).1, READ);
 }
