@@ -45,6 +45,11 @@
 //!   line `GMNB_STEPS: focus header` when the focus is in the header bar,
 //!   `GMNB_STEPS: focus <widget type>` for another widget, `GMNB_STEPS:
 //!   focus none` otherwise;
+//! - `focusrow:<id>`: that theme's row in Settings' list given the
+//!   keyboard's focus, as Tab to it would; `focusedrow`: a line
+//!   `GMNB_STEPS: focus row <theme>` (`base` for the base look's row) when
+//!   the focus is in a row of that list, `GMNB_STEPS: focus row none`
+//!   when it is not;
 //! - `sidebar`: a line `GMNB_STEPS: sidebar open` or `GMNB_STEPS: sidebar
 //!   closed`;
 //! - `quit`: what sound has done, a line on stderr (as `GMNB_THEME_STATS`
@@ -80,6 +85,8 @@ enum Step {
     Titles,
     Tab,
     Focused,
+    FocusRow(String),
+    FocusedRow,
     Sidebar,
     Slide(String, Vec<f64>),
     Quit,
@@ -96,6 +103,7 @@ fn parse(spec: &str) -> VecDeque<Step> {
                 "titles" => return Some(Step::Titles),
                 "tab" => return Some(Step::Tab),
                 "focused" => return Some(Step::Focused),
+                "focusedrow" => return Some(Step::FocusedRow),
                 "sidebar" => return Some(Step::Sidebar),
                 _ => {}
             }
@@ -120,6 +128,7 @@ fn parse(spec: &str) -> VecDeque<Step> {
                     Step::Switch(class.trim().to_string(), on)
                 }
                 "choose" => Step::Choose(arg.trim().to_string()),
+                "focusrow" => Step::FocusRow(arg.trim().to_string()),
                 "anyway" => {
                     let (id, on) = arg.split_once(':')?;
                     let on = match on.trim() {
@@ -345,6 +354,34 @@ fn next(win: Rc<Window>, steps: std::cell::RefCell<VecDeque<Step>>, gap: u64) {
         }
         Step::Tab => {
             win.widget().child_focus(gtk::DirectionType::TabForward);
+        }
+        Step::FocusRow(id) => {
+            let all = widgets(&win.widget().upcast());
+            let row = all
+                .iter()
+                .find(|w| w.has_css_class("wc-theme-list"))
+                .and_then(|list| {
+                    widgets(list)
+                        .into_iter()
+                        .find(|w| w.is::<adw::ActionRow>() && w.widget_name() == id)
+                });
+            match row {
+                Some(row) => {
+                    row.grab_focus();
+                }
+                None => eprintln!("GMNB_STEPS: no theme row {id}"),
+            }
+        }
+        Step::FocusedRow => {
+            let focus = gtk::prelude::RootExt::focus(win.widget().upcast_ref::<gtk::Window>());
+            let row = std::iter::successors(focus, |w| w.parent()).find(|w| {
+                w.is::<adw::ActionRow>()
+                    && w.parent().is_some_and(|p| p.has_css_class("wc-theme-list"))
+            });
+            eprintln!(
+                "GMNB_STEPS: focus row {}",
+                row.map_or("none".to_string(), |r| r.widget_name().to_string())
+            );
         }
         Step::Focused => {
             let focus = gtk::prelude::RootExt::focus(win.widget().upcast_ref::<gtk::Window>());

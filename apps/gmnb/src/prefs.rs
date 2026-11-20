@@ -745,6 +745,15 @@ impl ThemeSettings {
     /// chosen one marked, and those GMNB comes with marked so; and
     /// *Restore built-in themes* while one of those has no folder.
     fn rebuild_list(self: &Rc<Self>) {
+        // The row the keyboard's focus is in, if it is in the list: the rows
+        // are made again, and the focus, with the row it was on removed,
+        // went to the first (a theme with modules switches in a moment
+        // after it is chosen, and rebuilds the list then: Space on Aurora
+        // left the focus on the base look's row).
+        let focused = self
+            .list
+            .focus_child()
+            .map(|row| row.widget_name().to_string());
         self.building.set(true);
         while let Some(row) = self.list.first_child() {
             self.list.remove(&row);
@@ -848,6 +857,16 @@ impl ThemeSettings {
         }
         self.restore.set_visible(self.ctx.hub.built_ins_missing());
         self.building.set(false);
+        if let Some(name) = focused {
+            let mut row = self.list.first_child();
+            while let Some(r) = row {
+                if r.widget_name() == name {
+                    r.grab_focus();
+                    break;
+                }
+                row = r.next_sibling();
+            }
+        }
         self.sync_report();
     }
 

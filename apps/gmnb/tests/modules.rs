@@ -763,3 +763,76 @@ fn an_option_used_while_the_next_theme_compiles_is_saved_for_the_theme_showing_i
         "beta's options were not touched: {saved}"
     );
 }
+
+// ---- Settings' list keeps the keyboard's focus; a failed theme whose folder goes ----------
+
+/// Chosen with the keyboard (the focus on its row, Space), a theme with
+/// modules switches in a moment after, and Settings' list is made again
+/// then. The keyboard's focus stays on the theme's row: it went to the
+/// first row, the base look's, with the row it was on removed (Space on
+/// Aurora, S0-G-2).
+#[test]
+fn the_keyboard_focus_stays_on_a_theme_row_when_its_modules_switch_in() {
+    let display = display_or_skip!();
+    let profile = Profile::new("focusrow");
+    let app = Running::start(
+        &display,
+        &profile,
+        &[
+            ("GMNB_PREFS", "1"),
+            (
+                "GMNB_STEPS",
+                "wait:800;focusrow:modules;focusedrow;choose:modules;wait:2500;focusedrow;quit",
+            ),
+        ],
+    );
+    let err = app.finish();
+    let rows: Vec<&str> = err
+        .lines()
+        .filter_map(|l| l.strip_prefix("GMNB_STEPS: focus row "))
+        .collect();
+    assert_eq!(rows, ["modules", "modules"], "{err}");
+    // It did switch in (its first `style` ran), and so made the list again.
+    assert!(err.contains("gmnb theme modules: style bump 1"), "{err}");
+}
+
+/// A chosen theme that failed to load, its folder then deleted while
+/// Settings is open, is told as not installed (and shows the base look,
+/// with that reason), as a theme that was showing is: it was left saying
+/// what it failed for, with no word that its folder was gone (S0-G-3).
+#[test]
+fn a_chosen_theme_that_failed_to_load_is_told_not_installed_when_its_folder_goes() {
+    let display = display_or_skip!();
+    let profile = Profile::new("failed-gone");
+    let theme = profile.path("data/gmnb/themes/broken");
+    std::fs::create_dir_all(&theme).unwrap();
+    std::fs::write(
+        theme.join("theme.luau"),
+        "error(\"this theme fails to load\")\nreturn { api = 1, name = \"Broken\" }\n",
+    )
+    .unwrap();
+    let app = Running::start(
+        &display,
+        &profile,
+        &[
+            ("GMNB_THEME", "broken"),
+            ("GMNB_PREFS", "1"),
+            ("GMNB_THEME_STATS", "120000"),
+        ],
+    );
+    app.line("Theme “broken” couldn't be loaded");
+    app.line("theme: Settings built");
+    std::thread::sleep(Duration::from_millis(1000));
+    std::fs::remove_dir_all(&theme).unwrap();
+    app.line("Theme “broken” isn't installed");
+    // Long enough for a second pass to have told it again.
+    std::thread::sleep(Duration::from_millis(1500));
+    let err = app.stderr();
+    drop(app);
+    let told = err
+        .lines()
+        .filter(|l| l.contains("isn't installed"))
+        .count();
+    assert_eq!(told, 1, "{err}");
+    assert!(!err.contains("panicked"), "{err}");
+}

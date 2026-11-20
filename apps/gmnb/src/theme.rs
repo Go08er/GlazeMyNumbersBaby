@@ -656,7 +656,10 @@ impl Hub {
             return false;
         }
         let there = self.sources().iter().any(|s| s.id == id);
-        let loaded = self.theme.borrow().is_some();
+        // Showing, or chosen and failed to load (its source is kept then):
+        // either gives way when its folder goes, and is told, with the
+        // reason now that the folder is gone, not the one it failed for.
+        let loaded = self.theme.borrow().is_some() || self.failed.borrow().is_some();
         if (loaded && !there) || (self.missing.get() && there) {
             self.load(&id, false);
             return true;
