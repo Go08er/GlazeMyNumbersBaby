@@ -1694,8 +1694,18 @@ The rules:
    (as `memory`).
 3. **Limits.** At most 4 modules and 256 KiB of them per theme, counted
    before anything is compiled (the compiler can't be stopped midway, so
-   what it is given is bounded, not how long it takes). A module's memory
-   grows to 64 MiB at most: past that, `memory.grow` returns −1.
+   what it is given is bounded, not how long it takes). Its code is
+   counted too, as it is read, for what it would ask of the compiler in
+   however few bytes: a function type (a block's too) takes or gives 64
+   values at most; a module's functions have 1,048,576 locals in all, and
+   in any one of them the deepest nesting of blocks, loops and `if`s times
+   its locals is at most 524,288, and its blocks' parameters and results
+   added up are at most 524,288; and the loops' nesting times the locals
+   squared, added up over the functions, is at most 67,108,864. A module
+   past any of them is left out, with a note saying which. Code from
+   `rustc` is nowhere near them (Aurora's, the largest GMNB ships, comes to
+   under a hundredth of each). A module's memory grows to 64 MiB at most: past
+   that, `memory.grow` returns −1.
 4. **Time.** A call runs inside the deadline of the hook that makes it,
    on the hook's own processor time: a frame's 8 ms, a `style`'s 50 ms,
    all of them together. One that runs past it is stopped, within a
@@ -1860,6 +1870,7 @@ says so beside *Open themes folder*.
 | A play: `volume`; `rate`; `pan`; `delay` | 0 to 1; 0.5 to 2; −1 to 1; 0 to 1 s |
 | Time: one `sound` call | 2 ms |
 | Modules: count; all together; a module's memory | 4; 256 KiB, counted before anything is compiled; 64 MiB, declared or grown |
+| Modules: what the code asks of the compiler | A type's values: 64; a module's locals: 1,048,576; a function's nesting × locals, and its blocks' values: 524,288 each; its loops' nesting × locals², over the functions: 67,108,864 (rule 3) |
 | Modules: time; `read` | A call runs inside its hook's deadline; 1 MiB a call |
 | Module pictures: size; count; changes | 262 144 pixels, any shape, 16 384 a side; 4; 30 a second each (counted against "Images: total decoded" at their current size) |
 
@@ -1898,7 +1909,7 @@ for a picture of 2 MiB).
 | An animation is too heavy to decode in time | It plays slower; a note, once. |
 | `sound` fails or runs out of time | The `sounds` table decides for that event. After 3 failures the function is switched off; a toast, once. |
 | There is no sound system | Silence. Settings → Sound says so. No toast. |
-| A module can't be read, is over a limit, isn't a module (by its first bytes, or isn't well-formed), imports something, has a start function, declares more than 64 MiB, doesn't compile or can't be started | The theme loads without it: its calls do nothing. A note under the theme in Settings; no toast. |
+| A module can't be read, is over a limit, isn't a module (by its first bytes, or isn't well-formed), imports something, has a start function, declares more than 64 MiB, asks too much of the compiler (rule 3), doesn't compile or can't be started | The theme loads without it: its calls do nothing. A note under the theme in Settings; no toast. |
 | A module is used at the top of the file | The file doesn't load, as for any error there. |
 | A module call is wrong (an export it hasn't, arguments that don't fit, an offset outside its memory) | That call does nothing; a note, once for each place it is made from. |
 | A module traps | An error in the hook, as a Luau error is. |

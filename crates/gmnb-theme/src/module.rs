@@ -87,6 +87,25 @@ const CACHE_SIZE: usize = 8;
 const SITES: usize = 64;
 /// The compile thread's stack: Cranelift's own, on a module of the cap.
 const COMPILE_STACK: usize = 16 << 20;
+/// What the compiler's time and memory grow with, counted before it starts
+/// (see [`precheck`]): Cranelift can't be stopped, and a few kilobytes of
+/// bytes can ask it for gigabytes or hours. Aurora, the largest module GMNB
+/// ships, comes to under a hundredth of each.
+///
+/// The values a function type (and so a block) takes or gives.
+const MAX_ARITY: usize = 64;
+/// Locals (a function's parameters among them) in all the module's functions.
+const MAX_LOCALS: u64 = 1 << 20;
+/// A function's deepest nesting of blocks, loops and ifs times its locals:
+/// the compiler keeps a table of the second for each of the first.
+const MAX_NEST_LOCALS: u64 = 1 << 19;
+/// A function's blocks' parameters and results, added up: each is a value
+/// the compiler makes and passes on.
+const MAX_BLOCK_VALUES: u64 = 1 << 19;
+/// The module's loops' nesting times locals squared, added up over its
+/// functions: the time the compiler takes over a loop grows as the square of
+/// the locals it reads, for each loop it is inside.
+const MAX_LOOP_WORK: u64 = 1 << 26;
 /// Why a theme's hooks wait.
 pub(crate) const HELD: &str = "the theme's modules are still being compiled";
 
@@ -452,12 +471,40 @@ fn remember(hash: u64, bytes: Arc<[u8]>, module: &wasmtime::Module) {
 /// import functions of `"gmnb"`, only those the host offers
 /// ([`crate::wasm::offers`]; their types are checked when it starts).
 pub(crate) fn precheck(bytes: &[u8], memory: usize, own: bool) -> Result<(), String> {
-    use wasmparser::{Encoding, Parser, Payload, TypeRef};
+    use wasmparser::{CompositeInnerType, Encoding, Parser, Payload, TypeRef};
     if !bytes.starts_with(b"\0asm") {
         return Err("is not a WebAssembly module (by its first bytes)".into());
     }
+    let mut cost = Cost::default();
     for payload in Parser::new(0).parse_all(bytes) {
         match payload.map_err(|e| format!("is not a well-formed WebAssembly module: {e}"))? {
+            Payload::TypeSection(types) => {
+                for group in types {
+                    let group = group.map_err(|e| format!("is not a well-formed module: {e}"))?;
+                    for ty in group.types() {
+                        let arity = match &ty.composite_type.inner {
+                            CompositeInnerType::Func(f) => (f.params().len(), f.results().len()),
+                            _ => (0, 0),
+                        };
+                        if arity.0 > MAX_ARITY || arity.1 > MAX_ARITY {
+                            return Err(format!(
+                                "has a function type of {} parameters and {} results; a theme's \
+                                 module may have at most {MAX_ARITY} of either in a type (a \
+                                 block's too)",
+                                arity.0, arity.1
+                            ));
+                        }
+                        cost.types.push(arity);
+                    }
+                }
+            }
+            Payload::FunctionSection(funcs) => {
+                for ty in funcs {
+                    cost.funcs
+                        .push(ty.map_err(|e| format!("is not a well-formed module: {e}"))?);
+                }
+            }
+            Payload::CodeSectionEntry(body) => cost.add(&body)?,
             Payload::Version {
                 encoding: Encoding::Component,
                 ..
@@ -510,6 +557,108 @@ pub(crate) fn precheck(bytes: &[u8], memory: usize, own: bool) -> Result<(), Str
         }
     }
     Ok(())
+}
+
+/// What a module's code asks of the compiler, counted by [`precheck`] from
+/// its functions' bodies as they are read (they are not validated here: a
+/// body that isn't well-formed is the compiler's to refuse). The compiler
+/// can't be stopped midway, so what it may be asked is bounded by these
+/// numbers, not only by the module's bytes: a function type of a thousand
+/// values, blocks nested seventy thousand deep, each carrying them, was
+/// 213 KB and made it ask for more than GMNB's 4 GiB, and some thousand
+/// loops one in another over four thousand locals, 19 KB, 48 seconds.
+#[derive(Default)]
+struct Cost {
+    /// Each type's parameters and results.
+    types: Vec<(usize, usize)>,
+    /// Each defined function's type.
+    funcs: Vec<u32>,
+    /// Defined functions read so far.
+    read: usize,
+    /// Their locals, with their parameters, added up.
+    locals: u64,
+    /// Their loops' nesting times locals squared, added up.
+    loop_work: u64,
+}
+
+impl Cost {
+    /// Counts the next function's `body`: `Err` if it, or what is counted
+    /// of the module before it, is more than the compiler is to be given.
+    fn add(&mut self, body: &wasmparser::FunctionBody) -> Result<(), String> {
+        use wasmparser::{BlockType, Operator};
+        let bad = |e: wasmparser::BinaryReaderError| format!("is not a well-formed module: {e}");
+        let (params, _) = self
+            .funcs
+            .get(self.read)
+            .and_then(|t| self.types.get(*t as usize))
+            .copied()
+            .unwrap_or_default();
+        self.read += 1;
+        let mut locals = params as u64;
+        for local in body.get_locals_reader().map_err(bad)? {
+            locals = locals.saturating_add(u64::from(local.map_err(bad)?.0));
+        }
+        self.locals = self.locals.saturating_add(locals);
+        if self.locals > MAX_LOCALS {
+            return Err(format!(
+                "declares more than {MAX_LOCALS} locals in all its functions"
+            ));
+        }
+        let arity = |ty: &BlockType| match ty {
+            BlockType::Empty => 0,
+            BlockType::Type(_) => 1,
+            BlockType::FuncType(i) => self
+                .types
+                .get(*i as usize)
+                .map_or(0, |(params, results)| (params + results) as u64),
+        };
+        // Open blocks, each whether it is a loop; and how many loops are.
+        let mut open: Vec<bool> = Vec::new();
+        let (mut loops, mut deepest, mut loops_deepest, mut values) = (0u64, 0u64, 0u64, 0u64);
+        for op in body.get_operators_reader().map_err(bad)? {
+            let (is_loop, ty) = match op.map_err(bad)? {
+                Operator::Block { blockty } | Operator::If { blockty } => (false, arity(&blockty)),
+                Operator::Loop { blockty } => (true, arity(&blockty)),
+                Operator::Try { .. } | Operator::TryTable { .. } => (false, 0),
+                Operator::End => {
+                    if open.pop() == Some(true) {
+                        loops -= 1;
+                    }
+                    continue;
+                }
+                _ => continue,
+            };
+            open.push(is_loop);
+            loops += u64::from(is_loop);
+            deepest = deepest.max(open.len() as u64);
+            loops_deepest = loops_deepest.max(loops);
+            values = values.saturating_add(ty);
+            if deepest.saturating_mul(locals) > MAX_NEST_LOCALS {
+                return Err(format!(
+                    "nests blocks {deepest} deep in a function of {locals} locals: the \
+                     compiler's memory grows with those multiplied, and may not pass \
+                     {MAX_NEST_LOCALS}"
+                ));
+            }
+            if values > MAX_BLOCK_VALUES {
+                return Err(format!(
+                    "has a function whose blocks take or give more than {MAX_BLOCK_VALUES} \
+                     values in all: the compiler's memory grows with them"
+                ));
+            }
+        }
+        self.loop_work = self
+            .loop_work
+            .saturating_add(loops_deepest.saturating_mul(locals).saturating_mul(locals));
+        if self.loop_work > MAX_LOOP_WORK {
+            return Err(format!(
+                "has loops nested {loops_deepest} deep in a function of {locals} locals: the \
+                 compiler's time grows with those, the second squared, added up over the \
+                 functions, and may not pass {MAX_LOOP_WORK}"
+            ));
+        }
+        Ok(())
+    }
 }
 
 // ---- A theme's modules ------------------------------------------------------------------
