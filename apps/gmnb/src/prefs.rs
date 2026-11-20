@@ -496,8 +496,12 @@ impl ThemeSettings {
         let reload = gtk::Button::builder()
             .label("Reload theme")
             .tooltip_text("Run the theme's file again, after you have edited it")
-            .css_classes(["wc-reload-theme"])
             .build();
+        // Added to the classes GTK gives a labelled button, not in their
+        // place: given to the builder, it replaced `text-button`, and the
+        // button lost its padding (14 px narrower than 0.3's, the two
+        // after it moved left).
+        reload.add_css_class("wc-reload-theme");
         let open = gtk::Button::builder()
             .label("Open themes folder")
             .tooltip_text(format!(
@@ -749,6 +753,9 @@ impl ThemeSettings {
         }
         let active = self.ctx.hub.active();
         let mut first: Option<gtk::CheckButton> = None;
+        // The marks of themes the frame-rate floor caught, as they are now
+        // (a theme gone, or whose files changed, has none).
+        self.ctx.hub.check_slow_marks();
         let mut listed = self.ctx.hub.list();
         // A chosen theme that isn't installed stays the choice: show it.
         let missing = !listed.iter().any(|l| l.id == active);
@@ -773,6 +780,13 @@ impl ThemeSettings {
             let subtitle = match &l.error {
                 Some(e) => format!("Doesn't load: {e}"),
                 None => l.description.clone(),
+            };
+            // A theme too slow on this computer says so first.
+            let mark = self.ctx.hub.slow_mark(&l.id);
+            let subtitle = match &mark {
+                Some(mark) if subtitle.is_empty() => mark.said(),
+                Some(mark) => format!("{}\n{subtitle}", mark.said()),
+                None => subtitle,
             };
             let row = adw::ActionRow::builder()
                 .title(gtk::glib::markup_escape_text(&l.name))
@@ -800,6 +814,11 @@ impl ThemeSettings {
                      remove it; Restore built-in themes brings it back",
                 ));
                 row.add_suffix(&mark);
+            }
+            if let Some(mark) = &mark {
+                row.add_suffix(&self.anyway_switch(&l.id, &l.name, mark.anyway));
+                // (GMNB_STEPS' `themes` marks the row by its class.)
+                row.add_css_class("wc-slow");
             }
             check.update_property(&[gtk::accessible::Property::Label(&l.name)]);
             let weak = Rc::downgrade(self);
@@ -832,6 +851,57 @@ impl ThemeSettings {
         self.restore.set_visible(self.ctx.hub.built_ins_missing());
         self.building.set(false);
         self.sync_report();
+    }
+
+    /// *Use anyway*, in the row of a theme the frame-rate floor marked
+    /// slow: on, the floor never switches it off (docs/theming.md, "The
+    /// frame-rate floor").
+    fn anyway_switch(self: &Rc<Self>, id: &str, name: &str, on: bool) -> gtk::Box {
+        let label = gtk::Label::builder()
+            .label("Use anyway")
+            .css_classes(["caption", "dim-label"])
+            .build();
+        let switch = gtk::Switch::builder()
+            .active(on)
+            .valign(gtk::Align::Center)
+            .tooltip_text(
+                "GMNB switched this theme off as too slow on this computer. On, it never does: \
+                 use it however slowly it runs",
+            )
+            .build();
+        // (GMNB_STEPS' `anyway` finds it by its class.)
+        switch.add_css_class("wc-slow-override");
+        switch.update_property(&[gtk::accessible::Property::Label(&format!(
+            "Use “{name}” anyway"
+        ))]);
+        let weak = Rc::downgrade(self);
+        let id = id.to_string();
+        switch.connect_active_notify(move |sw| {
+            let Some(t) = weak.upgrade() else { return };
+            if t.building.get() {
+                return;
+            }
+            let saved = t.ctx.hub.slow_mark(&id).is_some_and(|m| m.anyway);
+            if t.ctx.layers.covers(sw) {
+                // Covered, Settings changes nothing (R15-M-02).
+                if sw.is_active() != saved {
+                    sw.set_active(saved);
+                }
+                return;
+            }
+            if sw.is_active() != saved {
+                t.ctx.hub.set_slow_anyway(&id, sw.is_active());
+            }
+        });
+        // The words over the switch, not beside it: beside "Comes with GMNB"
+        // they asked for 312 px of the least window's 288.
+        label.set_halign(gtk::Align::Center);
+        switch.set_halign(gtk::Align::Center);
+        let suffix = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        suffix.set_valign(gtk::Align::Center);
+        suffix.append(&label);
+        suffix.append(&switch);
+        suffix
     }
 
     /// A theme that was chosen but isn't installed is listed so that it

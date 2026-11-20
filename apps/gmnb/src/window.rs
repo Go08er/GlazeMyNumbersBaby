@@ -634,6 +634,7 @@ fn theme_config(
         sound_volume: crate::settings::sound_volume(settings.sound_volume),
         built_ins,
         module_cache: settings.module_cache,
+        slow: settings.slow_marks(),
     }
 }
 
@@ -1046,6 +1047,25 @@ impl Window {
                 if let Some(w) = weak.upgrade() {
                     w.persist(&w.win);
                 }
+            });
+        }
+        {
+            // The frame-rate floor's marks are saved as they change; a
+            // theme it unselected is no longer the saved choice, if it was
+            // (a run's own choice, `--theme`, leaves the saved one as it
+            // is).
+            let store = this.ctx.store.clone();
+            this.ctx.hub.set_keep_slow(move |marks, unselected| {
+                {
+                    let mut data = store.data.borrow_mut();
+                    data.set_slow_marks(marks);
+                    if let Some(id) = unselected
+                        && data.active_theme == id
+                    {
+                        data.active_theme.clear();
+                    }
+                }
+                store.persist();
             });
         }
 

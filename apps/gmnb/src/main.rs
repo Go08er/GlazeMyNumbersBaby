@@ -1,6 +1,7 @@
 mod a11y;
 mod bench;
 mod compile;
+mod floor;
 mod inert;
 mod keymap;
 mod launch;
@@ -95,6 +96,11 @@ pub static RENDERER_FROM_ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::n
 /// renderer).
 static RENDERER_SET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// `GMNB_SCREENSHOT` took no picture because the frame-rate floor had
+/// switched the theme off: GMNB exits with a failure.
+static SCREENSHOT_REFUSED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 fn main() -> glib::ExitCode {
     launch::mark("main");
     // GMNB's memory ceiling, 4 GiB whatever the theme or the calculation:
@@ -175,7 +181,7 @@ fn main() -> glib::ExitCode {
     // there being removed, is finished rather than cut short (a moment at
     // most: one file, or the folder's few).
     gmnb_theme::module::kept::settle(Duration::from_secs(2));
-    if no_display.get() {
+    if no_display.get() || SCREENSHOT_REFUSED.load(std::sync::atomic::Ordering::Relaxed) {
         glib::ExitCode::FAILURE
     } else {
         code
@@ -426,7 +432,9 @@ fn load_static_css() {
 }
 
 /// Dev/packaging helper: `GMNB_SCREENSHOT=out.png` renders the window
-/// offscreen to a PNG once it has settled, then quits.
+/// offscreen to a PNG once it has settled, then quits. It first says what
+/// the frame-rate floor did (`floor: …`); after the floor switched the
+/// theme off it takes no picture, and GMNB exits with a failure.
 fn schedule_screenshot(win: adw::ApplicationWindow, path: PathBuf) {
     let delay = std::env::var("GMNB_SCREENSHOT_DELAY_MS")
         .ok()
@@ -446,6 +454,19 @@ const SCREENSHOT_RETRIES: u32 = 20;
 /// least-window tests failed now and then, "nothing rendered"), tries again
 /// a quarter second later, `tries` more times.
 fn take_screenshot(win: adw::ApplicationWindow, path: PathBuf, tries: u32) {
+    // What the frame-rate floor did, said in every run's log; a theme it
+    // switched off is no picture of that theme.
+    if let Some(hub) = theme::Hub::current() {
+        eprintln!("floor: {}", hub.floor_report());
+        if hub.floor_fired() > 0 {
+            eprintln!("screenshot failed: the frame-rate floor switched the theme off as too slow");
+            SCREENSHOT_REFUSED.store(true, std::sync::atomic::Ordering::Relaxed);
+            if let Some(app) = win.application() {
+                app.quit();
+            }
+            return;
+        }
+    }
     let (w, h) = (win.width(), win.height());
     let paintable = gtk::WidgetPaintable::new(Some(&win));
     let snapshot = gtk::Snapshot::new();

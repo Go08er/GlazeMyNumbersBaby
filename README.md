@@ -145,6 +145,14 @@ settings saved. NVIDIA's buffers for what is drawn are the driver's,
 shared with the card, and outside that count: the first two hold them
 ([`docs/theming.md`](docs/theming.md#the-memory-of-the-whole-of-gmnb)).
 
+Every theme is also held to a frame-rate floor on the computer it runs on:
+under 10 frames a second over 10 s of its frames, or two frames past half a
+second within 10 s of each other (one alone is forgiven: a first use, a
+hiccup); that is what the window's frames cost to paint, not how often the
+theme asks for one. GMNB then switches it off, goes back to the base look and
+marks it "Too slow on this computer" in Settings, where a switch uses it
+anyway ([`docs/theming.md`](docs/theming.md#the-frame-rate-floor)).
+
 ## Install
 
 Every release attaches all of these to its

@@ -8,6 +8,10 @@
 # for the v0.2.0 references). On a busy machine GMNB is still laying out its
 # window when the screenshot hook fires (a narrow layout, no History panel):
 # give it time, e.g. GMNB_SCREENSHOT_DELAY_MS=20000 GOLDENS_TIMEOUT=120.
+# Each GMNB shot says what the frame-rate floor did (`floor: not fired`, or
+# `floor: fired`: it switched the theme off, and that run took no picture and
+# failed). The summary counts the fires; `base` fails on any. A binary from
+# before the floor says nothing, which is no fire.
 set -u
 # The profiles go in a folder of their own (GOLDENS_TMP, or a new one);
 # the private bus is privbus.conf, beside this script.
@@ -101,6 +105,8 @@ if [ "$WHICH" = base ]; then
     done
   done
   echo "$(grep -c '^screenshot:' "$OUT/log.txt") pictures, $(grep -c FAIL "$OUT/log.txt") failures"
+  floored=$(grep -c '^floor: fired' "$OUT/log.txt" 2>/dev/null)
+  echo "${floored:-0} switched off by the frame-rate floor"
   CMP=${COMPARE:-$HERE/target/release/compare}
   [ -x "$CMP" ] || cargo build --quiet --release --manifest-path "$HERE/Cargo.toml" || exit 2
   compare() { # MAP: the table, then every failing run of text
@@ -124,6 +130,7 @@ if [ "$WHICH" = base ]; then
   }
   compare "$HERE/base.map"
   status=$?
+  [ "${floored:-0}" -eq 0 ] || status=1
   echo "== beyond the contract's set (least.map; not in the exit status)"
   compare "$HERE/least.map"
   exit $status
@@ -150,6 +157,7 @@ if [ "$WHICH" = pages ]; then
     fresh; shot_d "graphing-eqs-d$d" "${base_d[@]}" DGMNB_MODE=graphing DGMNB_DARK=$d DGMNB_EQUATIONS="$EQS"
   done
   echo "$(ls "$OUT"/*.png | wc -l) pictures, $(grep -c FAIL "$OUT/log.txt") failures"
+  echo "$(grep -c '^floor: fired' "$OUT/log.txt") switched off by the frame-rate floor"
   exit 0
 fi
 if [ "$WHICH" != dgmnb ]; then
@@ -180,3 +188,4 @@ if [ "$WHICH" != gmnb ]; then
   done
 fi
 echo "$(ls "$OUT"/*.png | wc -l) pictures, $(grep -c FAIL "$OUT/log.txt") failures"
+echo "$(grep -c '^floor: fired' "$OUT/log.txt") switched off by the frame-rate floor"
