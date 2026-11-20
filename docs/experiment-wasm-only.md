@@ -2389,3 +2389,706 @@ floor (phase 4.5) and Swirls' new slow frame (5.80 ms, from §2) have landed, wi
 `theming-work/tools/phase4/` as tried here. Its result is added to this section then. The owner said later that
 the morning's throttling came with the laptop in heavy use away from its adapter; plugged in that evening, it ran
 steady (every chunk of 2b checked).
+
+## Phase 4.5: a frame-rate floor for every theme (11/19)
+
+The owner's decision (11/19): a theme whose frames run under 10 a second over 3 s (10 s since the owner's
+second decision, 11/19: "Average over 10 s"), or one of whose frames (two within 10 s since the third,
+11/19: "Forgive one, catch two")
+takes more than 0.5 s, is unselected (Settings' choice becomes the base look, saved), marked slow, and the
+user can override it per theme. Every theme: built-in and imported, Luau and WebAssembly. The guards are
+unchanged and still make the paint coarser first; the floor is the last resort after them.
+
+Everything is in `apps/gmnb` (`floor.rs`, new; `theme.rs`, `layers/mod.rs`, `settings.rs`, `prefs.rs`,
+`steps.rs`, `main.rs`, `bench.rs`), the docs and the tests. `crates/gmnb-theme` and `modules/` are as they
+were.
+
+### The design (written before the code)
+
+**1. Which frames count.** A frame of the main window is its `GdkFrameClock`'s cycle from `before-paint` to
+`after-paint`. Popovers share that clock, and Settings and About are `AdwDialog`s inside the window. A frame
+counts when all of these hold:
+- a theme is loaded and showing;
+- the frame painted one of its layers (`layers::paint` ran: a hook's picture drawn or replayed);
+- no theme is waiting for its modules;
+- the theme's override is off;
+- no dialog is showing;
+- the window has settled.
+
+The floor's two handlers on the frame clock are connected only while a theme is loaded. The base look has
+no handler at all, so it is never counted and costs nothing.
+
+**Settling.** It starts again at any of these:
+- the theme switching in (chosen, reloaded, or after its modules compiled);
+- a restyle (`ctx` or the style changed: light or dark, the accent, an option, the opacity);
+- a page or mode change;
+- the window being mapped;
+- the window's size changing;
+- a dialog closing;
+- a suspend;
+- the override being turned off.
+
+A frame counts once **at least 1 s** has passed since the restart **and** at least **4** frames that painted
+the theme have been painted since. Both are needed: the second covers fast machines, where several frames
+fall inside the second (Aurora times a new size over a few frames). The first-frames rule covers slow ones,
+whose first frame may itself take more than a second (Aurora's cold first frame is 209 ms here).
+
+**How the floor tells each case:**
+- **A resize.** At each frame the floor compares the window's size with the last frame's. While it changes,
+  nothing counts; a drag on Wayland gives a new size every frame. Once the size has been the same for 1 s
+  and 4 frames, it has settled.
+- **Rest, and a hidden, minimised or unmapped window.** No frame is painted, so nothing is counted.
+- **A suspend.** The frame clock is `CLOCK_MONOTONIC`, which stands still while the machine sleeps. The floor
+  reads `CLOCK_BOOTTIME − CLOCK_MONOTONIC` at each frame's start and end:
+  - grown since the last frame: settling starts again, since the first frames after a resume can be slow;
+  - grown during the frame: that frame isn't counted.
+- **Settings open.** Its frames don't count: while any dialog shows, nothing is counted, and its closing
+  restarts settling. The preview tiles exist only in Settings, so **a preview never marks a theme**.
+
+A slow frame is charged to the theme that is loaded and showing in the main window, never to one compiling
+beside it. While one compiles, nothing is counted.
+
+*Where this differs from the brief:* a frame that paints the theme counts whether or not one of its layers
+asked for another. A theme at rest paints no frames. A frame that paints it, a key press under a still but
+heavy theme, is the theme's frame: half a second there is a frozen window. The backdrop is every widget's
+ancestor, so with a background or overlay layer nearly every frame of the window paints the theme. A
+frame's cost that isn't the theme's own paint is then charged to it too: the graph's plot redrawn under a
+full-window background, GTK's own animations. The settling rules take the app's one-off frames out: a page
+built, a restyle, a resize.
+
+**2. What a frame's time is.** *This differs from the brief, which charges the interval between frames (the
+coordinator accepted it, 11/19).* In a theme author's terms: **what a frame of your theme costs GMNB, not how
+often you ask for one.** A counted frame is charged **its own paint**: `after-paint − before-paint` on the monotonic clock. That covers
+layout (`place`), the snapshot (the hooks and the replay of their pictures) and the render. From it is taken
+**the time the main thread waited for a processor** during it. That is the run-queue delay in
+`/proc/thread-self/schedstat`, read with `pread` from a descriptor kept open, at the start and the end.
+
+Where that file can't be read, the paint's own time is the main thread's processor time during it
+(`CLOCK_THREAD_CPUTIME_ID`, what `gmnb_theme::Span` reads). That fallback also leaves out what the paint
+waits for the GPU. Processor time isn't the first choice because a GPU renderer's paint blocks once it has
+frames in flight, and that wait is the theme's.
+
+The interval between frames, by the frame clock, is not charged. It is logged beside the charged time, in the
+stats line and in the trace, so the measurement shows both. The reasons:
+- It holds what the theme asked to wait. A request of 1/30 s or more is a timer, and Aurora drifts at
+  0.066 s (15 a second). A theme that asks every 0.2 s (a slow pulse) or every second (a clock) would be
+  under 10 a second by its own choice, and over 0.5 s.
+- It holds waits that are no one's frame:
+  - the compositor's frame callback. A hidden, occluded or other-workspace window gets none, so the first
+    frame back would read as seconds long;
+  - other programs;
+  - the app's own event handling between frames (the calculator, the graph's analysis arriving).
+- A frame can't take less than its paint, so 1/paint bounds what the window can show. The floor then fires
+  only when the theme's frames make 10 a second impossible on this computer.
+
+The cost: the window shows a frame or so fewer than the floor counts. After its paint, a frame waits up to a
+refresh (17 ms at 60 Hz) for the compositor.
+
+**Whose lag it is.** The run-queue wait taken out is the part that is another program's: a build or a game
+holding the processors. What can't be kept apart is that a busy machine also slows the paint itself:
+- a hyper-thread sibling running a compiler;
+- caches shared with it;
+- a lower clock.
+
+That stays charged. The measurement during a parallel build decides whether it matters.
+
+*Unmeasured (the brief's measurement is cairo only):* on a GPU renderer, a stall can land **between** frames
+instead of in the paint. That happens when a compositor holds a frame's callback until the GPU has finished
+it. Such a stall isn't charged. Vulkan is on by default. A `GSK_RENDERER=gl` or Vulkan run would show
+whether the logged intervals and the charged paint part there; that is the coordinator's to schedule.
+
+**3. The two lines, exactly** (integer microseconds, so that the edge is exact). *The rate's span was 3 s
+until the owner's decision of 11/19, after the paired run: "Average over 10 s". The rest of the floor stays.*
+- **Two frames** (the owner, 11/19, after step 4: "Forgive one, catch two"; until then one frame fired).
+  A counted frame charged more than 500 000 µs is past the line; exactly 0.5 s isn't.
+  - The first past it is **forgiven**: a first use, a hiccup.
+  - A second past it whose paint began within 10 000 000 µs of the forgiven one's fires (**exactly 10 s
+    apart fires**; the times are the paints' starts, on the monotonic clock).
+  - One later than that is forgiven in its place.
+  - **What forgets the forgiven frame:**
+    - every settling event: a restart (a restyle, a page change, the window shown), and a resize, a dialog
+      closed or a suspend, seen in `frame`. After one the window draws something new, where a first use is
+      plausible again;
+    - a switch-in (and a reload);
+    - *Use anyway* turned off (watched afresh).
+
+    The rate line still catches a theme slow all along.
+  - **A forgiven frame counts in the rate.** A single hang of 10 s or more is the latest 10 s by itself (one
+    frame in 10 s or more) and fires the rate at once.
+  - **The mark records which line caught the theme, as before:** `rate`, or `frame` with the second frame's
+    time. The toast and Settings say "two frames over half a second within 10 s, the second 0.62 s".
+  - `GMNB_THEME_STATS` and the `floor:` line count the frames forgiven.
+- **The rate**, sliding over the counted frames. After each counted frame, the floor takes the fewest latest
+  counted frames whose charges add up to at least 10 000 000 µs: the latest 10 s of counted frames. It fires
+  when those frames are fewer than 10 a second of it, that is when their total is more than `count × 100 000`
+  µs.
+  - Exactly 10 a second doesn't fire: 100 frames of 100 000 µs total 10 000 000, which is not more.
+  - Just under does, at the 100th frame of 100 001 µs.
+  - Fewer than 10 s of counted frames can't fire the rate. They can fire the frame line.
+  - **What the floor keeps, and why it is exact** (redone for the forgiven frame, which may be any length).
+    - The latest frames that first reach 10 s are the frames newer than one ("the crossing frame", of time
+      `c`), which add up to less than 10 s, and that frame. They add up to less than `10 s + c`, and fire only
+      if they are fewer than `10 × (10 + c)`.
+    - **A crossing frame of at most 0.5 s** fires only within the newest 104 frames. The floor keeps the
+      newest 105 frames' times in a ring.
+    - **A longer crossing frame** (a forgiven one, a hang) may fire with more frames after it. For example,
+      two forgiven frames of 9.5 s, 11 s apart, with 179 quick ones between: at the second, the latest 10 s
+      reach back to the first, 181 frames in 19 s, which is under 10 a second.
+    - So **every frame past 0.5 s is also kept apart**, with its number among the frames counted since the
+      switch-in and the total of the times before it. The rate is then exact whatever the frames.
+    - A frame whose newer frames add up to 10 s is no crossing frame again and is let go. Each kept frame is
+      more than 0.5 s, and all but the oldest are among the oldest's newer frames (less than 10 s), so at
+      most 20 are kept.
+    - The rule: scan the ring, newest first, to 10 s. If the ring is full and adds up to less than 10 s, look
+      through the kept long frames, newest first, for the crossing frame. If the crossing frame is a frame of
+      at most 0.5 s past the ring, nothing fires.
+    - **Checked against the rule as written, over every frame** (a test keeps them all), frame by frame,
+      until a fire: in 3000 made-up runs of quick, slow and long frames and hangs, including the
+      two-long-frames case past the ring.
+
+**4. What happens.** Once the frame is done (the layers' one idle, `after_frame`):
+- **The theme is switched off,** and the base look shows at once. A theme waiting for its modules is
+  dropped too.
+- **Settings' choice becomes the base look.** `active_theme` is saved as `""` when the saved choice named
+  this theme. A run's own choice (`--theme`, `GMNB_THEME`, `GMNB_THEME_DIR`) leaves the saved choice as it
+  was.
+- **The theme is marked slow** in `settings.json`:
+
+  ```json
+  "slow_themes": { "<id>": { "files": "<its files' fingerprint>", "rate": 6.2, "at": 1763562000 } }
+  ```
+
+  It holds `"frame": 0.62` (seconds) in place of `rate` when one frame caught it, and `"at"` is Unix
+  seconds. The field is read entry by entry, as `built_in_themes` is: a mistyped entry costs only itself,
+  and an older file without the key loads as before.
+- **A toast** in Settings' voice: "Theme “Name” was switched off: too slow on this computer (6.2 frames a
+  second)", or "… (a frame took 0.62 s)".
+- **Settings** shows the mark in the theme's row: its subtitle starts with "Too slow on this computer: 6.2
+  frames a second, 19 November", and the row has a switch, **Use anyway** (named "Use “Name” anyway" for
+  assistive technology, with the same `covers()` guard as every control there).
+  - The switch is a `gtk::Switch` in the row, not a row of its own. A `SwitchRow` is an `ActionRow`, and
+    `GMNB_STEPS`' `themes`, `titles` and `choose` read every `ActionRow` of the list as a theme.
+
+**The override.** Use anyway is saved as `"anyway": true` in the theme's mark and restored with Settings.
+With it on, the floor doesn't count that theme at all, so it never switches it off.
+
+**5. The mark's life.** The mark goes when any of these happens:
+- **The theme's files change.** This is a fingerprint of its folder: each path in it, its length and its
+  modification time, from `lstat` only, at most 4096 entries, hashed with FNV-1a. GMNB's own copy of a
+  built-in theme is fingerprinted by `install::digest`. The fingerprint is checked when the theme switches
+  in and when Settings lists the themes.
+  - *Where this differs:* not the folder digest of `install.rs`. That reads every byte, and a theme may hold
+    some 200 MB of pictures, fonts, animations and sounds, which Settings would read each time it lists the
+    themes. A theme's files can't change without their times changing. A copy written again unchanged
+    (*Restore built-in themes*) clears the mark, so the theme is tried afresh.
+- **It is fast enough.** The theme has been watched, its override off, for **300 counted frames** without
+  firing: 5 s at 60 a second, 30 s at the floor's 10.
+- **The theme is no longer installed** when Settings lists the themes, or the mark is the oldest past 32.
+  That keeps the field well within a preference's 16 KiB: over it, a save would drop every mark and
+  override.
+
+**Picking a marked theme without the override tries it again.** It loads as any theme does and is watched.
+If it is still too slow it is switched off again in a few seconds, with the mark updated (its numbers, its
+date). Refusing it until overridden was the other choice. Why trying again is what a user would expect:
+- The mark is about a machine at a moment: on battery, during a build.
+- A click that does nothing looks like a broken click.
+- Settings' mark says what to expect.
+
+**6. Nothing runs at rest.** There is no timer, idle, tick callback or thread. Two signal handlers on the
+window's frame clock exist only while a theme is loaded, and run only when the window paints a frame. Per
+frame they cost:
+- a few arithmetic steps;
+- two reads of the monotonic and boot clocks;
+- two `pread`s of a 30-byte procfs file, a microsecond or two each.
+
+The switch-off goes through the layers' one idle. `theming_installs_no_sources` now holds `floor.rs` to no
+sources at all.
+
+**7. DGMNB has no themes.** It doesn't depend on `gmnb-theme`; its `theme.rs` is its light and dark
+colours. There is nothing to do there.
+
+**Test-only:** `GMNB_TEST_FRAME_SECONDS` charges every counted frame this many seconds, whatever its own
+time. It is read from the environment, as `GMNB_TEST_MEMORY_BACKSTOP` is, so no theme and no setting can
+reach it.
+
+**The harnesses.**
+- **Every `GMNB_SCREENSHOT` run** writes `floor: not fired` (or `floor: fired …`) before its picture. After
+  a switch-off it takes no picture ("screenshot failed: …") and exits non-zero. That shows as `FAIL` in the
+  logs of `goldens.sh`, `baseline.sh` and `stills44.sh` as they are.
+- **`GMNB_BENCH`** writes the line at its end.
+- **`GMNB_THEME_STATS`'** counters gain the floor's: counted, fired, the worst frame, the lowest 10 s rate,
+  and the longest interval.
+- **`goldens.sh`** counts the `floor: fired` lines. It fails on one, never on a line missing: old reference
+  binaries print none.
+- **The stills** (`GMNB_STILL`) ask for no frames, so their frames are all in the settling time and none is
+  counted.
+
+**The guard first.** The settling (1 s, 4 frames) and the 10 s window give Aurora's and Swirls' guards their
+turn:
+- they trip at their third slow frame and coarsen 1.6× each time, to 16;
+- at 5 frames a second, 10 s holds 50 frames, enough for every trip (3 s held 15, enough for five);
+- the frames while they settle are theirs, not the floor's.
+
+### As built
+
+The design above is what was built. Two things were found as it was built:
+- **Nearly every frame paints the theme** with a background or overlay layer, as expected. In a 7 s run of
+  Aurora at 760×640 (cairo, debug build, `wincalc-shot`, not timed), the floor saw 167 frames:
+  - 118 counted;
+  - 40 settling;
+  - 1 the first size;
+  - 8 that didn't paint the theme.
+
+  So 159 of the 167 painted it.
+- **Finding: a throttled paint is charged like a slow theme.** Since the machine's 11:20 reboot, every core
+  drops to 0.4–1.1 GHz for about 0.3–0.45 s every few seconds. In a 7 s run of Aurora at 760×640 (cairo,
+  debug build, `wincalc-shot`, untimed), three frames in a row at 100–112 ms came twice. They had no wait for
+  a processor; Aurora's frames there are otherwise 8–9 ms drifting and 13–15 ms pulsing. The paint itself is
+  slower (some 7–12×), and the floor can't tell that from a slow theme: this is the case item 2 says can't be
+  kept apart.
+  - **How many such frames it takes** (worked out for the 3 s span; the share is the same over 10 s, but it must
+    then hold for 10 s of frames). The rate fires when the latest 3 s of counted frames average more than
+    0.1 s. With the theme's own frames at `c` and the throttled ones at `k·c`, the throttled frames must be
+    more than `(0.1 − c) / ((k − 1) · c)` of those frames, by count. One throttled frame alone fires the
+    frame line once `k·c` is past 0.5 s.
+
+    | Aurora's own cost `c` | throttled frame (k 8–12) | share of the latest 3 s needed | one frame past 0.5 s |
+    |---|---|---|---|
+    | 8.5 ms (drifting, 760×640) | 68–102 ms | 98–100% (29 of 30 frames) | no |
+    | 14 ms (pulsing, 760×640) | 112–168 ms | 56–88% | no |
+    | 20 ms | 160–240 ms | 36–57% | no |
+    | 30 ms | 240–360 ms | 21–33% | no |
+    | 40 ms | 320–480 ms | 14–21% | no |
+    | 50 ms | 400–600 ms | 9–14% | at k 12 |
+
+  - **At 760×640 the bursts can't do it.** The bursts seen are 3 frames every ~1.6 s: about 3% of the frames
+    while keys are pressed (60 a second), 12% while Aurora drifts (15 a second). Only some 3 s of unbroken
+    throttling would fire the floor.
+  - **At 2400×1000 they might.** If Aurora's frames there cost 30–50 ms on cairo (the measurement will say),
+    12% of drifting frames throttled is near the line. At about 42 ms or more, a single 12× frame passes
+    0.5 s.
+
+  So the measurement means nothing until the throttling is fixed. A machine that throttles like this one
+  could switch off a built-in theme that is fine on the same machine at full clock.
+
+- **The graph's frames are not the theme's.** The backstop is also read after a frame that painted the graph
+  (`graph_view.rs` calls `Layers::painted`). The floor's flag is set only in `layers::paint`, the one way a
+  theme's picture reaches a frame. A graph frame then counts only when the same frame painted the theme
+  (under a background or overlay layer, the backdrop's snapshot does).
+
+- **A mark dropped as GMNB starts is saved.** `Hub::new` loads the theme, and so checks its mark, before the
+  window has said how marks are saved. A mark whose theme's files had changed was dropped in memory only, and
+  the window's save at close wrote it back. The hub now remembers an unsaved change and saves it when the
+  window sets the hook. A display test edits a marked theme's file, starts GMNB with it, and finds the mark
+  gone from `settings.json`.
+- **The least window.** In a built-in theme's row, "Use anyway" and its switch beside "Comes with GMNB" asked
+  for 312 px of the 288 the least window leaves (`AdwToolbarView exceeds AdwBreakpointBin`). The words now
+  stand over the switch. A display test marks Aurora, opens Settings at 300 × 400, and holds that nothing
+  exceeds and the switch lies inside the window.
+
+**Settings' Reload button** (d763b13, the coordinator's extra fix, in a commit of its own): 95cf660 gave it
+its class in the builder, which replaced GTK's `text-button`, and the button was some 14 px narrower than
+0.3's. The class is now added after the build. `GMNB_STEPS`' `press` says the pressed button's classes, and a
+display test holds both: it still presses, and it keeps `text-button`.
+
+### Tests
+
+- **`apps/gmnb/src/floor.rs`** (15 unit tests): fed frame times, with no display.
+  - Exactly 10 a second over 10 s doesn't fire; 100 001 µs a frame fires at the 100th. 0.45 s frames fire at
+    the 23rd, 0.5 s frames at the 20th.
+  - 0.5 s doesn't fire; 500 001 µs does.
+  - The rate slides. After quick frames, 0.2 s frames fire at the 46th (45 of them and 63 quick ones are 108
+    frames in 10 s; 46 and 50 are 96). Spells of 15 such frames, 3 s of them, between 300 quick ones never
+    fire. Alternating 0.2 and 0.02 s fires; 0.15 and 0.04 s (10.5 a second) never does in 2000
+    frames.
+  - Each exclusion:
+    - first frames: 2 s each, four settle; quick ones within the first second;
+    - a restart settling again and keeping what was counted;
+    - a resize: nothing counts while the size changes, then 1 s and four frames;
+    - rest: hour-long gaps are never charged;
+    - a frame that didn't paint the theme;
+    - a suspend;
+    - Settings open, and its closing settling;
+    - no theme to charge: the base look, one compiling, one used anyway.
+  - The injected time charged to counted frames only.
+  - Clean frames counted for the mark.
+  - A `schedstat` line read, this thread's too.
+  - A mark round-trips, and eight mistyped ones are none.
+  - The 32 newest marks kept.
+  - The fingerprint follows a file's change and a file added, doesn't follow a link's target, and GMNB's own
+    copy has one of its own.
+- **`apps/gmnb/src/settings.rs`** (1): `slow_themes` round-trips entry by entry. None in a new profile or an
+  older file. A mistyped entry, and a mistyped field, cost only themselves.
+- **`apps/gmnb/src/theme.rs`**: `theming_installs_no_sources` now holds `floor.rs` to no timeout, idle, tick
+  callback, invoke or monitor.
+- **`apps/gmnb/tests/floor.rs`** (7, on the test display), every counted frame charged by
+  `GMNB_TEST_FRAME_SECONDS`:
+  - **The switch-off.** A chosen theme charged 0.6 s a frame gives:
+    - the base look (`machines: 0`, no error);
+    - `active_theme` saved as `""`;
+    - the mark saved (`frame: 0.6`, `files:…`, `at` now, `anyway: false`);
+    - the toast, once;
+    - Settings showing `slowpoke(slow)` at the next start.
+
+    A run's own `GMNB_THEME` leaves the saved `aurora` as it was.
+  - **The rate.** 0.2 s a frame is switched off at "5.0 frames a second" (saved `rate: 5.0`). 0.1 s, the
+    line, stays on, its lowest 10 s rate 10.0.
+  - **Use anyway.** The switch turned on in Settings keeps the theme on through 6 s of 0.6 s frames
+    (`slowpoke(slow, anyway)`, saved `anyway: true`), and again in the next run, restored with the settings.
+    Turned off, the theme is switched off again, its mark renewed.
+  - **The mark's life.** Picked again while still slow, it is switched off again. Picked again and fast, the
+    mark goes after 300 counted frames ("ran 300 frames above the frame-rate floor"), and `active_theme`
+    stays `slowpoke`. Marked again, then its file edited, Settings lists it unmarked and the mark is no
+    longer saved.
+  - **Settings open.** Open from start, nothing is counted (`counted 0`), and the theme stays on.
+  - **The harnesses.** A screenshot after a switch-off takes no picture, says `screenshot failed: the
+    frame-rate floor…` and exits with a failure. One of the base look and one of a theme left on are taken,
+    each saying `floor: not fired`.
+  - **The least window.** A marked Aurora's row fits Settings at 300 × 400.
+- **`apps/gmnb/tests/settings.rs`** (1): *Reload theme* keeps `text-button` and `press` still finds it.
+
+### A run on the throttling machine (11/19, 14:06–14:10): **throttled, not quiet**
+
+*(The owner, 11/19 evening: the laptop was in heavy use, off its adapter. Every number taken before its 19:13
+reboot on mains is throttled, not quiet.)*
+
+The coordinator asked for this run on purpose, while the machine throttles: step 2 of the plan alone.
+- **Setup:** Aurora, Sprinkles and Swirls on cairo at 2400×1000, on my own pixman weston (PID 129660, started
+  and stopped by its PID), release `gmnb` at 90fc3ca, a minute each with a key every 250 ms (`run.sh`).
+- **The clock:** the fastest core's `scaling_cur_freq` every 0.5 s, beside each run.
+- **What else ran:** nothing of the project's but the coordinator's `wincalc-shot`; load 1.2–1.8.
+- **Reading:** `analyze.py`, and `lowest.py`, which is the floor's own rate rule over the whole run, with no
+  ring limit.
+
+| throttled, not quiet | Aurora | Sprinkles | Swirls |
+|---|---|---|---|
+| samples with every core under 1.2 GHz | 16 of 136 | 15 of 128 | 8 of 131 |
+| counted frames | 80 (then switched off) | 2,675 | 1,974 |
+| charged: median, p99, worst (ms) | 41.1, 319.2, 319.2 | 8.3, 92.1, 172.6 | 17.1, 96.6, 263.1 |
+| waited for a processor, taken out (whole run) | 6.0 ms | 117.8 ms | 64.9 ms |
+| the lowest 3 s rate (by the floor's rule) | **9.65 a second** | 70.9 a second | 33.7 a second |
+| the floor | **fired, the rate line**, 7.5 s after the first frame | not fired | not fired |
+| shown: the interval's median, worst (ms) | 62.9, 333.3 | 16.7, 198.1 | 31.7, 281.4 |
+
+- **Aurora is switched off, by the throttling.** The 3 s it fired on held 29 frames. Eight of them were over
+  three times the median (123–319 ms) and made up 1.91 s of its 3.01 s. The other 21 averaged some 52 ms,
+  about 19 a second. Its frames at 2400×1000 cost 41 ms at the median, inside the 30–50 ms band where the
+  note's table said bursts could tip a built-in theme over. No frame passed 0.5 s.
+- **Swirls' background was switched off by its own limit, not the floor,** some 2 s in: three draws past
+  their 8 ms deadline ("its background drawing failed and was switched off"). Its 41 counted frames before
+  that had a median of 22.6 ms and a worst of 189 ms. The rest of its minute is Swirls without its
+  background's hook, so its row understates what the whole theme costs.
+- **Sprinkles never came near the floor.**
+- **The frame line** (one frame past 0.5 s) wasn't reached by any of them: the worst frames were 319, 263 and
+  173 ms.
+- **The machine samples aren't timed against the frames,** so which burst made which slow frame isn't shown.
+  The wait for a processor taken out was 6–118 ms over a whole minute: the throttling is not a wait for a
+  processor, and it is charged, as item 2 says.
+
+So, on the owner's laptop as it is today, the floor would switch Aurora off at 2400×1000 on cairo within
+seconds.
+
+### 0.3 against the final, paired (11/19, 14:14–14:24): **throttled, not quiet**
+
+The coordinator asked for this: is Swirls' strike new, and are Aurora's frame costs new?
+- **Builds:** 0.3 is `theming-work/ref-0.4-deps/bin/gmnb` (0.3.0's look with the dependency updates, GTK 4.24);
+  the final is release `gmnb` at 90fc3ca.
+- **Setup:** cairo, 2400×1000, my pixman weston (PID 134091, started and stopped by its PID), a minute each
+  with a key every 250 ms. The fastest core was sampled every 0.5 s. Nothing else of the project's ran but
+  `wincalc-shot`.
+- **Order:** Swirls 0.3, Swirls final, Aurora 0.3, Aurora final, then the four in reverse.
+- **How the frames are timed:** 0.3 has no floor, so both builds' frames are timed by **GTK's own frame
+  timings** (`GDK_DEBUG=frames`): `frame_end − layout_start`, after the floor's settling (the first second
+  and four frames). On the final build the floor's own number is beside it (the paint less the wait for a
+  processor).
+  - In a probe run of the final, the two matched frame for frame: GTK's span was a median 1.5 ms longer (p10
+    −0.7, p90 +2.75 ms) on frames of about 20 ms. GTK's frame end comes after the after-paint commit.
+  - In the paired runs the medians agree within 1.6 ms and the worst frames within 5 ms, but for one (242.5
+    against 270.5 ms).
+- **The final ran with `GMNB_TEST_FRAME_SECONDS=0`,** so that the floor couldn't switch Aurora off mid-run and
+  both builds ran the whole minute. The floor's rule was applied to the same frames afterwards (`pair.py`).
+- **The strikes:** 0.3 writes them to stderr as 0.4 does; each is timed from the first frame.
+
+| # | run | the background's strikes (from the first frame) | GTK span median / p99 / worst (ms) | the floor's own (ms) | lowest 3 s rate: GTK; the floor's own | the floor's rule | every core under 1.2 GHz |
+|---|---|---|---|---|---|---|---|
+| 1 | Swirls 0.3 | 2.8, 3.3, 4.6 s: **off at 4.8 s** | 17.7 / 174.0 / 226.6 | | 32.8 | (would not fire) | 9 of 131 |
+| 2 | Swirls final | 0.1, 2.0, 5.5 s: **off at 5.5 s** | 19.4 / 180.1 / 226.8 | 17.8 / 179.6 / 227.0 | 18.8; 18.9 | would not fire | 11 of 132 |
+| 3 | Aurora 0.3 | 4.1, 9.3, 20.6 s: **off at 20.7 s** | 12.9 / 128.2 / 337.8 | | 17.1 | (would not fire) | 18 of 131 |
+| 4 | Aurora final | none | 45.2 / 304.3 / 466.8 | 44.4 / 303.2 / 464.0 | 14.0; 14.1 | would not fire | 13 of 140 |
+| 5 | Aurora final | one, at 43.3 s (not off) | 45.7 / 318.9 / 420.1 | 45.8 / 312.8 / 415.4 | **9.9; 9.6** | **would fire over 3 s** (the rate line, frame 986, 69 s into a run of 71 s: the key steps' timers ran late on the busy main thread); **not over 10 s** | 23 of 140 |
+| 6 | Aurora 0.3 | 1.6, 2.0, 4.7 s: **off at 4.9 s** | 13.5 / 135.3 / 287.4 | | 18.0 | (would not fire) | 18 of 129 |
+| 7 | Swirls final | 0.7, 2.1, 2.3 s, and its display at 2.1 and 2.3 s: **background off at 2.5 s** | 17.8 / 181.9 / 242.5 | 17.3 / 181.1 / 270.5 | 24.5; 24.7 | would not fire | 19 of 132 |
+| 8 | Swirls 0.3 | 1.9, 2.5, 3.8 s: **off at 4.0 s** | 17.7 / 185.1 / 239.4 | | 27.9 | (would not fire) | 15 of 133 |
+
+**While both still drew their background** (`before.py`: each run's frames before its background went off,
+and the stretch every run of a theme shares, from settling to the earliest switch-off):
+
+| | before its switch-off: frames, median (ms) | the common stretch: median (ms) |
+|---|---|---|
+| Aurora 0.3, runs 3 and 6 | 323 to 20.7 s, 45.9; 55 to 4.9 s, 40.8 | 33.0; 40.8 |
+| Aurora final, runs 4 and 5 | never off: 1091, 45.2; 1005, 45.7 | 37.5; 33.5 |
+| Swirls 0.3, runs 1 and 8 | 106, 22.1; 71, 23.1 | 21.9; 23.4 |
+| Swirls final, runs 2 and 7 | 128, 24.7; 34, 20.6 | 18.7; 20.6 |
+
+**What this says (throttled, not quiet):**
+- **Swirls' strike is not new.** 0.3 strikes Swirls' background off too, in both its runs, at the same pace:
+  off at 4.0–4.8 s in 0.3, 2.5–5.5 s in the final. Its frames cost the same in both builds, before and
+  after.
+- **Aurora's frame costs are not new.** While it draws its background, 0.3's Aurora costs the same as the
+  final's: 41–46 ms a frame at the median, 33–41 ms over the common first seconds.
+- **What is new is that the final's Aurora keeps its background.**
+  - 0.3's Luau background ran past its 8 ms deadline three times and was switched off, at 20.7 s and at
+    4.9 s. Its frames then fell to some 13 ms for the rest of the minute.
+  - The final's module drew within its deadline: one strike in two minutes, never off.
+  - So the final shows Aurora's full cost through every throttling burst, where 0.3 dropped its background.
+- **The floor and Aurora.** On the 3 s rule the final's Aurora would fire in one of its two runs (run 5: 9.6
+  a second by the floor's own time, 9.9 by GTK's, 69 s into its 71 s). In the other its lowest was 14.0.
+  0.3's Aurora (17.1, 18.0) was measured mostly after its background was gone; while drawing it, it ran 5
+  and 20 s instead of a minute, so the two builds weren't exposed to the throttling alike.
+- **The frame line** was reached by no run: the worst was 467 ms (the final's Aurora).
+
+### The rate over 10 s (the owner, 11/19: "Average over 10 s"), applied to the throttled runs
+
+This is analysis only, of the same logs (`rule10.py`): the floor's own time of each counted frame where the
+build has the floor, and GTK's span for 0.3. The final's paired runs charged 0 (`GMNB_TEST_FRAME_SECONDS=0`),
+and their own times are what the rule is applied to. **Throttled, not quiet.**
+
+| run | frames, their time | lowest over 3 s; fires? | lowest over 10 s; fires? |
+|---|---|---|---|
+| Aurora final, floor on (cut short by its switch-off) | 80, 5.1 s | 9.65; **fired at 7.5 s** | none (5.1 s of frames, too few for 10 s); no fire |
+| Sprinkles final, floor on | 2,675, 29.5 s | 70.9; no | 85.7; no |
+| Swirls final, floor on | 1,974, 39.3 s | 33.7; no | 44.7; no |
+| 1 Swirls 0.3 | 1,964, 41.4 s | 32.8; no | 38.3; no |
+| 2 Swirls final | 1,878, 41.7 s | 18.9; no | 35.8; no |
+| 3 Aurora 0.3 | 2,268, 46.8 s | 17.1; no | 19.2; no |
+| 4 Aurora final | 1,092, 55.0 s | 14.1; no | 17.9; no |
+| **5 Aurora final** | 1,006, 56.8 s | **9.62; fires at 69.2 s** | **13.05; no fire** |
+| 6 Aurora 0.3 | 2,615, 45.5 s | 18.0; no | 43.4; no |
+| 7 Swirls final | 1,853, 42.0 s | 24.7; no | 33.8; no |
+| 8 Swirls 0.3 | 1,883, 42.4 s | 27.9; no | 38.5; no |
+
+**Over 10 s no run fires, run 5 included** (its lowest is 13.05 a second). The first floor-on Aurora run fired
+over 3 s at 7.5 s and was cut there. Its 80 frames add up to 5.1 s, so the 10 s rule can't be judged on it;
+the paired runs, a minute of Aurora each, stay at 13.05 and 17.9. On this throttling machine, the throttled
+bursts that a 3 s span can't absorb are absorbed by 10 s.
+
+### The quiet turn (11/19, 19:17–19:45): steps 1–3
+
+**The machine:**
+- The laptop, rebooted at 19:13, on mains, the battery full.
+- The coordinator's check at 19:16 had 0 of 60 all-core drops.
+- I was the only one running. `wincalc-shot` is PID 4483, the coordinator's.
+- Release `gmnb` at 8190047 (the rate over 10 s), built at 19:17; `dgmnb` and `compare` are the 13:41 builds.
+- Every run's clock was sampled every 0.5 s (the fastest core; an all-core drop is every core under 1.2 GHz).
+  **Every run had 0 all-core drops**, so none was repeated.
+
+**Step 1, the goldens** (`goldens.sh base`, on `wincalc-shot`):
+- 68 pictures, 0 failures.
+- **30 pairs, 0 failing.**
+- least.map: its 4 DGMNB failures are the known ones.
+- **0 switched off by the frame-rate floor:** all 34 GMNB shots say `floor: not fired`.
+- 173 clock samples, 0 drops.
+
+**Steps 2 and 3:** at 2400×1000, a minute each, a key every 250 ms (`quiet.sh`).
+- **cairo** on my pixman weston (PID 9736).
+- **GL and Vulkan** on my `--renderer=gl` weston (PID 15475).
+  - GL ran on NVIDIA (weston's device, renderD129).
+  - Vulkan used device 0, the NVIDIA GeForce RTX 3070 Laptop GPU, MAILBOX, with dmabuf.
+- **The stress theme** charged 0 (`GMNB_TEST_FRAME_SECONDS=0`), so that it ran its whole minute; the floor's
+  rule was applied to its own times afterwards. Every weston was stopped by its PID.
+
+| quiet | charged median / p99 / worst (ms) | interval median / worst (ms) | lowest 10 s rate (`rule10.py`) | the floor |
+|---|---|---|---|---|
+| cairo Aurora | 42.8 / 52.9 / 55.2 | 52.5 / 83.3 | 22.6 | not fired |
+| cairo Sprinkles | 7.9 / 13.7 / 15.2 | 16.7 / 133.3 | 122.9 | not fired |
+| cairo Swirls | 23.1 / 30.0 / 32.6 | 35.0 / 49.8 | 42.2 | not fired |
+| cairo stress | 410.5 / 418.9 / 420.0 | 420.0 / 433.4 | **2.42** | would fire (12.4 s in) |
+| GL Aurora | 5.3 / 11.8 / **323.6** | 16.7 / 333.5 | 166.4 | not fired |
+| GL Sprinkles | 2.3 / 8.3 / 23.6 | 16.7 / 133.3 | over 10 a second (its frames never added up to 10 s) | not fired |
+| GL Swirls | 5.0 / 12.2 / 36.9 | 16.7 / 49.7 | 193.0 | not fired |
+| GL stress | 25.0 / 31.6 / 36.0 | 34.3 / 50.0 | 39.7 | would not fire |
+| Vulkan Aurora | 9.9 / 16.8 / **219.0** | 16.7 / 226.7 | 90.3 | not fired |
+| Vulkan Sprinkles | 1.6 / 7.3 / 24.1 | 16.7 / 133.3 | over 10 a second (its frames never added up to 10 s) | not fired |
+| Vulkan Swirls | 5.4 / 12.3 / 118.2 | 16.7 / 131.7 | 183.8 | not fired |
+| Vulkan stress | 105.9 / 114.7 / 117.7 | 116.5 / 133.1 | **9.38** | would fire (12.0 s in) |
+
+(Charged and interval figures from `analyze.py`; the interval is a counted frame's from the one before by the
+frame clock. The floor's own lines are in `out/quiet.out`.)
+
+- **The stop rule:** the floor fired for no built-in theme. Aurora on cairo at 2400×1000, quiet, has its
+  lowest 10 s rate at 22.6 a second; over 3 s it would be 22.3. The throttled runs had 9.6 and 13.05.
+- **Where a GPU stall lands: in the charged paint.**
+  - On the RTX 3070 the stress theme isn't bound by the GPU. On Vulkan, GMNB's main thread used 8.72 s of
+    processor time in 15 s and the GPU was 35% busy; on GL, 9.98 s and 70%. Its time is in the paint (the
+    gap between one frame's paint and the next is ~10 ms throughout), but that is mostly processor work.
+  - So the same theme was run on the integrated **AMD Radeon 680M**: a weston on Mesa's EGL (renderD128,
+    radeonsi), with GSK's Vulkan device 0 there and GL through Mesa. **It is bound by the GPU there:** the
+    GPU was 93% (Vulkan) and 99% (GL) busy, the main thread at 0.95 and 0.74 s of processor time in 15 s.
+  - Its charged paint is 45.4 ms (Vulkan, p90 84.3) and 41.6 ms (GL) at the median, against intervals of
+    50.3 and 51.6 ms. **The gap between paints stays 10.0 ms** (p90 14.0 and 10.3): the wait for the GPU is
+    inside the paint phase (a fence or an image), charged, and nothing lands between frames.
+  - Its lowest 10 s rates there were 22.5 and 24.0 a second, so the floor wouldn't fire.
+  - The logs are `out/q-amd-*` and `out/q-gpucheck-*`, from `gpucheck.sh` and `gpucheck-amd.sh`.
+- **Finding: a first use is charged.** The dearest built-in frames on the GPU renderers are one frame each,
+  about 2 s after the first frame: just past the settling, at the first key press, the first pulse. They were
+  Aurora's 323.6 ms on GL and 219.0 ms on Vulkan (then 97, 89 and 110 ms frames within the next second), and
+  Swirls' 118.2 ms on Vulkan at 1.0 s. That is most likely GSK compiling the programs for an effect the first
+  time it is drawn. It is under 0.5 s here, but on a slower GPU or driver one such frame could pass it: the
+  settling covers a theme's first frames, not the first use of each effect it draws later. **Not fired here;
+  for the owner and the coordinator to weigh.**
+
+### Step 4: steps 2–3 again under a parallel build (11/19, 19:44–20:06)
+
+**The coordinator's builds** (each `LIM_JOBS=8`, in another worktree):
+- **build 1**, 19:43:18–19:50:29: the workspace's debug test binaries, from clean;
+- **build 2**, from 19:51 to 19:56:47: the same, its debuginfo line tables;
+- **build 3**, from about 19:57 to 20:00:31: a release build of the workspace, thin LTO, in a scratch target;
+- **a build loop** from about 20:01: release builds from clean, back to back.
+
+**Setup:**
+- My watcher, PID 35991, stopped by its PID, logged every 2 s whether the build's processes ran
+  (`out/b-build-watch.log`). Each run is marked by the build it ran under, from the watcher and the trace's
+  times.
+- Every run had 0 all-core drops; the load during the runs was 6–12.
+- Release `gmnb` at 8190047. The stress theme charged 0 (its rule applied afterwards).
+- The floor's stop was off for step 4, on the coordinator's word: measurement only.
+- Westons, each stopped by its PID: 36295 (pixman), 52039, 58937 and 90770 (gl).
+- `btable.py` gives the table, `firstpulse.py` the first key's frame. The outputs are `out/step4-table.txt`,
+  `out/quiet-b.out`, `out/step4-gpu.out` and `out/step4-more.out`.
+
+| build | run | charged median / p99 / worst (ms) | run-queue wait taken out: median, worst, sum (ms) | lowest 10 s rate | the floor | quiet, for comparison: charged median, lowest 10 s |
+|---|---|---|---|---|---|---|
+| 1 | cairo Aurora | 62.7 / 89.5 / 96.3 | 0.03, 7.7, 90 | 14.8 | not fired | 42.8, 22.6 |
+| 1 | cairo Sprinkles | 15.7 / 27.9 / 32.1 | 0.02, 4.8, 120 | 62.9 | not fired | 7.9, 122.9 |
+| 1 | cairo Swirls | 40.1 / 56.2 / 65.6 | 0.01, 8.5, 90 | 24.8 | not fired | 23.1, 42.2 |
+| 1 | cairo stress | 531.3 / 675.0 / 687.4 | 0.18, 19.9, 260 | 1.7 | would fire | 410.5, 2.4 |
+| 1 | **GL Aurora** | 3.5 / 641.6 / 641.6 | 0.00, 1.1, 0 | (7 frames) | **fired: a frame of 0.64 s** | 5.3, 166 |
+| 2 | **GL Aurora** | 3.4 / 567.3 / 567.3 | 0.00, 0.6, 0 | (12 frames) | **fired: a frame of 0.57 s** | 5.3, 166 |
+| 2 | GL Sprinkles | 3.5 / 15.2 / 44.7 | 0.00, 18.9, 70 | 258.8 | not fired | 2.3, over 10 |
+| 2 | GL Swirls | 7.0 / 20.4 / 59.3 | 0.00, 27.1, 630 | 102.9 | not fired | 5.0, 193 |
+| 3 | GL stress | 27.4 / 41.5 / 47.5 | 0.01, 7.8, 80 | 35.0 | would not fire | 25.0, 39.7 |
+| 2 | **Vulkan Aurora** | 9.8 / 518.4 / 518.4 | 0.01, 0.0, 0 | (9 frames) | **fired: a frame of 0.52 s** | 9.9, 90 |
+| 2  43%, 3 27% | Vulkan Sprinkles | 1.8 / 7.9 / 32.5 | 0.00, 7.9, 80 | over 10 | not fired | 1.6, over 10 |
+| 3 | Vulkan Swirls | 6.9 / 23.5 / 74.2 | 0.00, 6.0, 90 | 86.7 | not fired | 5.4, 184 |
+| 3 69%, loop 7% | Vulkan stress | 129.5 / 172.2 / 179.4 | 0.41, 5.9, 240 | 6.3 | would fire | 105.9, 9.4 |
+| loop | GL Aurora | 10.1 / 25.1 / **498.2** | 0.00, 10.1, 80 | 75.4 | not fired, by 1.8 ms | 5.3, 166 |
+| loop | Vulkan Aurora | 14.2 / 28.7 / 433.5 | 0.03, 10.1, 110 | 56.4 | not fired | 9.9, 90 |
+| loop | Vulkan Sprinkles | 1.8 / 14.4 / 24.0 | 0.00, 2.9, 10 | over 10 | not fired | 1.6, over 10 |
+| loop | Vulkan stress | 157.1 / 180.8 / 189.5 | 0.47, 4.0, 270 | 6.2 | would fire | 105.9, 9.4 |
+
+(The runs that fired ended within seconds: their lowest 10 s rate never had 10 s of frames. "Over 10": the
+frames never added up to 10 s, so the rate could not fire.)
+
+**Each fire:** the same frame each time, Aurora's first key. GMNB_STEPS presses its first key 2.0 s after
+the first frame, and this is the first pulse, the first time its effect is drawn.
+
+| run | the frame | charged | run-queue wait | the same frame, quiet |
+|---|---|---|---|---|
+| GL Aurora, build 1 | frame 12, 2.00 s after the first frame (7 counted frames in) | **641.6 ms** | 1.1 ms | frame 22 at 2.00 s, 323.6 ms |
+| GL Aurora, build 2 | frame 17, 2.00 s | **567.3 ms** | 0.6 ms | 323.6 ms |
+| GL Aurora, build loop (no fire) | frame 19, 2.01 s | 498.2 ms | 1.7 ms | 323.6 ms |
+| Vulkan Aurora, build 2 | frame 14, 2.00 s | **518.4 ms** | 0.0 ms | frame 22 at 2.00 s, 219.0 ms |
+| Vulkan Aurora, build loop (no fire) | frame 14, 2.00 s | 433.5 ms | 0.0 ms | 219.0 ms |
+| (cairo Aurora, for comparison) | build 1: frame 39 at 2.40 s, 45.3 ms | | 0.7 ms | frame 42 at 2.27 s, 28.3 ms |
+
+**What step 4 says ("a busy machine doesn't mark a theme slow"):**
+- **The rate line holds under the builds.** No built-in theme's lowest 10 s rate fell under 10:
+  - Aurora on cairo, its dearest case, reached 14.8 (quiet 22.6);
+  - Swirls on cairo 24.8;
+  - the rest far above.
+- **The run-queue wait taken out is small.** It was at most 0.63 s of a minute in any run, and 0–1.7 ms in
+  each firing frame. With the build at 8 jobs on 16 threads, GMNB's main thread was rarely kept waiting for
+  a processor. What the build costs is the paint itself, which item 2 said couldn't be kept apart: on cairo
+  1.5–2× (Aurora 42.8 → 62.7 ms, Sprinkles 7.9 → 15.7, Swirls 23.1 → 40.1).
+- **The frame line fires for Aurora on the GPU renderers, at its first pulse.** That one frame costs 219–324
+  ms quiet and 433–642 ms under a build. It went past 0.5 s in 3 of 5 runs (GL under builds 1 and 2, Vulkan
+  under build 2); the other two reached 498.2 and 433.5 ms.
+  - It has no wait for a processor on the main thread.
+  - cairo has no such frame (28 → 45 ms).
+  - So it is most likely GSK and the driver preparing the effect's GPU programs the first time it is drawn,
+    on threads of their own or in the driver, slowed by the build.
+  - The run-queue subtraction can't see that wait, and the settling (1 s and 4 frames after a switch-in)
+    is over by 2.0 s.
+  - **Whether a busy machine marks Aurora slow on the GPU renderers comes down to this one first-use
+    frame.** That is the owner's to decide, and **the floor is unchanged.**
+
+### "Forgive one, catch two" (the owner, 11/19, after step 4), and every run again under it
+
+**The change** is 1dd8093 (the code and its tests) and 7b04fad (the docs and README): `FORGIVE_SPAN`, `Long`,
+`LONG_KEPT`, and `Floor::rate_caught` and `judged` in `floor.rs`; the wording; the forgiven count in the
+floor's line. Item 3 above has the design.
+
+**Gates, in the coordinator's slot (11/19, evening):**
+- fmt clean; workspace clippy `-D warnings` clean.
+- `cargo test -p gmnb`, all passed: 81 unit tests (+1 ignored) and 64 on `wincalc-shot`, the floor's 7
+  included. The forgiveness tests, the hang and the reference comparison (3000 runs) passed.
+- `modules/build.sh --check`: Aurora `16d598be8cc4a52d…`.
+
+**The tests** (`floor.rs`; to be run in the slot):
+- **The edges:** three frames of exactly 0.5 s, none forgiven. 500 001 µs is forgiven; a second exactly 10 s
+  after it fires. A microsecond later than 10 s is forgiven afresh, and a third 5 s after it fires.
+- **What forgets the forgiven frame:** a restart, a switch-in, *Use anyway* turned off and a resize each make
+  a long frame 2.5 s later forgiven; without one, it fires.
+- **A single hang of 30 s** after quick frames fires the rate at once (1/30 a second), forgiven by the frame
+  line.
+- **The floor against the rule written over every frame** (`Reference`), in 3000 runs. The run must have more
+  than 1000 fires, and some past the ring that the ring alone would miss.
+- **The tests that assumed one frame fires** (first frames, a resize, the injected time) now forgive the first
+  and fire on the second. The display test's toast reads "two frames over half a second within 10 s, the
+  second 0.60 s".
+
+**Every run again under the decided rule** (`rule_final.py`, analysis only; the floor's own times, GTK's spans
+for 0.3):
+- **The three that fired (Aurora's first pulse, under builds 1 and 2):** none fires now. Each run ended at the
+  old fire, when its theme was switched off, so only its frames up to it can be judged:
+
+  | run | frames recorded | frames forgiven | fires under the new rule? |
+  |---|---|---|---|
+  | GL Aurora, build 1 (b-gl-aurora-1, 641.6 ms) | 7, over 2.0 s | 1 | no |
+  | GL Aurora, build 2 (b2-gl-aurora-1, 567.3 ms) | 12, over 2.0 s | 1 | no |
+  | Vulkan Aurora, build 2 (b2-vulkan-aurora-1, 518.4 ms) | 9, over 2.0 s | 1 | no |
+
+  The full minutes of Aurora under the build loop (GL, Vulkan) had no frame past 0.5 s at all; their dearest
+  were 498.2 and 433.5 ms, and nothing else came near (p99 25.1 and 28.7 ms). A second frame past 0.5 s
+  within 10 s of the first pulse is far from anything seen.
+- **The old throttled Aurora run** (3 s rule, fired at 7.5 s): its 80 frames add up to 5.1 s, too few for
+  10 s, and none is past 0.5 s. No fire on the frames recorded. **Throttled, not quiet.**
+- **Every other run of a built-in theme, no fire:**
+  - the quiet runs (cairo, GL, Vulkan);
+  - step 4 under builds 1, 2, 3 and the loop;
+  - the GPU checks;
+  - the throttled runs and the paired 0.3/final runs.
+
+  The lowest 10 s rate was 13.1 (the throttled paired Aurora, run 5); under a build it was 14.8 (cairo
+  Aurora), and quiet 22.6.
+- **Only the stress theme fires** (it is no built-in):
+  - quiet: on the rate line, on cairo (2.4 a second) and on Vulkan on the RTX (9.5);
+  - under the builds: on Vulkan (8.5, 6.6), and on cairo under build 1, on the frame line (a second frame of
+    523 ms, 0.5 s after the forgiven one).
+
+### Swirls' slow frame: 5.8 ms (f7b31ec), in the same slot
+
+- **The value:** phase 4.4's, by the rule it fixed before the run: the middle of the pooled 18-rep window,
+  paired, 5.527–6.107 ms, rounded to 0.05 ms. The line is `local SLOW_FRAME, STALLED = 0.0058, 0.016` in
+  `apps/gmnb/themes/swirls/theme.luau`.
+- **The comment** names 4.4's figures and points to "Phase 4.4":
+  - the window, 5.53–6.11 ms, by Swirls' own method;
+  - 0.27 ms above the largest need and 0.31 ms under the smallest cap;
+  - all 36 traces under 8 ms, and no trip on a faster machine than 0.3's;
+  - the simulation's trip at 2.4–2.5× (0.3: 2.0–2.3×), its dearest frame before it 5.88–5.99 ms;
+  - why not 6.5 ms;
+  - 2.2 ms under the 8 ms deadline.
+- **Nothing else names Swirls' 6.5 ms.** The other 6.5s and `SLOW_FRAME`s are Aurora's 4.5 ms, 0.3's copies,
+  a gradient's cost and the note's history.
+- **Passed:**
+  - `gmnb-theme`'s `swirls` (21, +1 ignored), `swirls_paint` (4, +1), `swirls_restart` (1) and
+    `swirls_sound` (8), and the readability tests in `css.rs` (32, +1);
+  - luau-lsp on the file;
+  - `sound_check.py` on Swirls' rendered sounds: 0 failures, 0 flags.
+  - the other tests that load the built-in Swirls: `gmnb-theme`'s `contract` (7), `install` (16), `style`
+    (17) and `sweep` (15, +3 ignored); `frame_budget`'s 3 are ignored by default (`--release -- --ignored`)
+    and weren't run. The app's `least` (4) and `themes_folder` (11) passed on `wincalc-shot`.
+- **The machine:** these ran under the slice's new 480% cap (the owner using the machine, 11/19 evening). No timing is
+  claimed of them.
+- **The pictures:** on a fast machine the guard doesn't trip, so they don't change. The goldens draw the
+  base look; Swirls' stills are for the quiet machine.
