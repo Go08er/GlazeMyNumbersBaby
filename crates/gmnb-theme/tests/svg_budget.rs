@@ -30,7 +30,14 @@ fn folder(name: &str, luau: &str, wasm: Option<String>) -> (Dir, Theme) {
     if let Some(wat) = wasm {
         std::fs::write(dir.join("theme.wasm"), wat::parse_str(&wat).unwrap()).unwrap();
     }
-    let t = Theme::load_ready(Source::folder("t", &dir), Limits::default())
+    // (A frame's 8 ms is not what these tests are about: a megabyte of SVG
+    // is some 4 ms of reading in a build of this crate at opt-level 1, and a
+    // loaded machine would show the timeout where the budget's words belong.)
+    let limits = Limits {
+        frame: std::time::Duration::from_secs(5),
+        ..Limits::default()
+    };
+    let t = Theme::load_ready(Source::folder("t", &dir), limits)
         .unwrap_or_else(|e| panic!("{name}: {e}"));
     assert!(t.notes.is_empty(), "{name}: {:?}", t.notes);
     (Dir(dir), t)
