@@ -2378,9 +2378,9 @@ same bytes from any checkout; `--check` rebuilds it elsewhere and
 compares, and CI runs that. The bytes follow the toolchain's build, so a
 nixpkgs or Rust update must rebuild the modules in the same commit.
 `crates/gmnb-theme/tests/swirls_paint.rs` holds its pictures to the field
-pass it came from (`gmnb_media::field`), byte for byte. GMNB carries the
-file with the theme's other files, and writes it into the theme's folder
-with them.
+pass it came from (`gmnb_reference::field`, kept for the tests), byte for
+byte. GMNB carries the file with the theme's other files, and writes it into
+the theme's folder with them.
 
 Measured (release build, a 760×640 window on the private headless
 compositor, the machine under a processor cap and shared with other
