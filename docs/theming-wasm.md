@@ -320,8 +320,9 @@ are kept between looks.
 | `picture_number(picture, field) -> f64` | a picture's `width`, `height`, `frames`, `duration` | `width` … `duration` |
 | `picture_new`, `picture_ready`, `picture_take` | `module:picture()`, `:ready()`, `:take(…)` | `Picture::new`, `ready`, `take` |
 
-- A picture is a number, from 1 (0: no picture, which draws nothing, as
-  Luau's empty one). Pictures are the theme's, kept for its life: asked for
+- A picture is a number, from 1 (0: no picture, which draws nothing, takes
+  nothing and is never ready, as Luau's empty one: `picture_take(0, …)` and
+  `picture_ready(0)` answer 0 and do not trap). Pictures are the theme's, kept for its life: asked for
   again (the same file, the same size), a picture is the same one, at no
   cost.
 - **Where to load them.** A Luau theme loads its pictures at the top of its

@@ -2042,6 +2042,11 @@ pub(crate) fn linker(engine: &Engine) -> wasmtime::Result<Linker<Data>> {
         G,
         "picture_ready",
         |mut c: Caller<'_, Data>, picture: i32| -> Result<i32> {
+            // No picture (a fifth `picture_new` made none): never ready, as
+            // Luau's picture with no id.
+            if picture == 0 {
+                return Ok(0);
+            }
             let s = shared(&mut c)?;
             let id = own_picture(&s, "picture_ready", picture)?;
             Ok(i32::from(module::picture_ready(&s, id)))
@@ -2057,6 +2062,11 @@ pub(crate) fn linker(engine: &Engine) -> wasmtime::Result<Linker<Data>> {
          height: i32|
          -> Result<i32> {
             let what = "picture_take";
+            // No picture (a fifth `picture_new` made none): it takes
+            // nothing, as Luau's picture with no id.
+            if picture == 0 {
+                return Ok(0);
+            }
             let s = shared(&mut c)?;
             let id = own_picture(&s, what, picture)?;
             let (width, height) = (width as u32 as usize, height as u32 as usize);
