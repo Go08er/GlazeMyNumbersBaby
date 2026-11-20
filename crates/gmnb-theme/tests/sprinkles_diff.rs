@@ -397,3 +397,66 @@ fn what_sprinkles_does() {
         None => println!("{out}"),
     }
 }
+
+/// A picture one layer sets and another draws, the drawing layer's list
+/// standing (it asked for nothing more): what that list shows once the other
+/// layer sets the picture again. v0.3.0's replay looked the picture up when
+/// the list was painted (the latest); here the list carries the version it
+/// drew.
+#[test]
+#[ignore = "run for the file it writes, on two builds"]
+fn what_a_standing_list_shows() {
+    let dir = std::env::temp_dir().join(format!("gmnb-standing-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("theme.luau"),
+        r#"
+local c = gmnb.pixels(2, 1)
+local a, b = buffer.create(8), buffer.create(8)
+buffer.writeu32(a, 0, 0xff0000ff) buffer.writeu32(a, 4, 0xff0000ff)
+buffer.writeu32(b, 0, 0xff00ff00) buffer.writeu32(b, 4, 0xff00ff00)
+local sets = 0
+return { api = 1, name = 'T', layers = {
+	overlay = { draw = function(draw, frame)
+		sets += 1
+		print("set", sets, c:set(if sets == 1 then a else b))
+	end },
+	background = { draw = function(draw, frame)
+		draw:image(c, 0, 0, 20, 10, { filter = "nearest" })
+	end },
+} }"#,
+    )
+    .unwrap();
+    let theme = Theme::load(
+        Source::folder("t", &dir),
+        Limits {
+            frame: Duration::from_secs(60),
+            ..Limits::default()
+        },
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let clock = Rc::new(Cell::new(0.0));
+    let held = clock.clone();
+    theme.api().set_clock(Rc::new(move || held.get()));
+    let ctx = Ctx::default();
+    let frame = Frame::sized(40.0, 40.0);
+    let mut out = String::new();
+    clock.set(1.0);
+    let _ = theme.draw(LayerKind::Overlay, &ctx, &frame);
+    let standing = theme.draw(LayerKind::Background, &ctx, &frame);
+    // The background's list stands; the overlay sets the picture again.
+    clock.set(2.0);
+    let _ = theme.draw(LayerKind::Overlay, &ctx, &frame);
+    let _ = writeln!(out, "{:?}", theme.take_log());
+    if let Ok(d) = &standing {
+        for op in &d.list.ops {
+            let _ = writeln!(out, "the standing list shows {:?}", shown(&theme, op));
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    match std::env::var_os("GMNB_STANDING_OUT") {
+        Some(path) => std::fs::write(path, out).unwrap(),
+        None => println!("{out}"),
+    }
+}

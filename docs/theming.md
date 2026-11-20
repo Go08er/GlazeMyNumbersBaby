@@ -142,7 +142,8 @@ message in Settings rather than a broken window.
 
 ```
 mytheme/
-  theme.luau        the theme (required)
+  theme.luau        the theme (required, unless the folder holds a theme.wasm alone)
+  *.wasm            modules it names with gmnb.module (Modules, below)
   fonts/            font files it names in `fonts`
   images/           pictures it loads with gmnb.image
   sounds/           sound files it loads with gmnb.sound
@@ -2255,7 +2256,10 @@ can't be told apart from the theme's own.
   fails there, saying `removed in GMNB 0.4` and what to use instead: at the
   top of its file it doesn't load (an edited copy of 0.3's Aurora or Swirls
   in the themes folder is that), in a hook the hook fails. From 0.4 on,
-  removing anything means `api = 2`.
+  removing anything means `api = 2`. The three are still there to say so,
+  so a theme that tests for one (`if gmnb.ramp then`) finds it and goes the
+  way that fails; a theme that must run on 0.3 and on 0.4 tests for
+  `gmnb.module` instead.
 - The base look can change between releases. A theme that returns `{}`
   follows it; that is the point.
 - Added to API 1 this way so far: animations, `gmnb.pixels`, `draw:field`
@@ -2378,7 +2382,7 @@ same bytes from any checkout; `--check` rebuilds it elsewhere and
 compares, and CI runs that. The bytes follow the toolchain's build, so a
 nixpkgs or Rust update must rebuild the modules in the same commit.
 `crates/gmnb-theme/tests/swirls_paint.rs` holds its pictures to the field
-pass it came from (`gmnb_media::field`), byte for byte. GMNB carries the
+pass it came from (`gmnb_reference::field`, kept for the tests), byte for byte. GMNB carries the
 file with the theme's other files, and writes it into the theme's folder
 with them.
 
