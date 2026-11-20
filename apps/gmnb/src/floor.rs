@@ -112,7 +112,7 @@ impl Caught {
     /// half a second within 10 s, the second 0.62 s".
     pub fn said(&self) -> String {
         match self {
-            Caught::Rate(rate) => format!("{} frames a second", shown_rate(*rate)),
+            Caught::Rate(rate) => format!("{:.1} frames a second", shown_rate(*rate)),
             Caught::Frame(seconds) => {
                 format!("two frames over half a second within 10 s, the second {seconds:.2} s")
             }
@@ -1538,7 +1538,14 @@ mod tests {
     /// Settings say "9.9", not "10.0", of a theme that was too slow.
     #[test]
     fn a_rate_under_the_line_is_never_shown_as_the_line() {
-        for (rate, shown) in [(9.97, "9.9"), (9.9999, "9.9"), (9.95, "9.9"), (6.2, "6.2")] {
+        for (rate, shown) in [
+            (9.97, "9.9"),
+            (9.9999, "9.9"),
+            (9.95, "9.9"),
+            (6.2, "6.2"),
+            // (One decimal always: "5.0", as the toast and the tests say.)
+            (5.0, "5.0"),
+        ] {
             assert_eq!(
                 Caught::Rate(rate).said(),
                 format!("{shown} frames a second"),

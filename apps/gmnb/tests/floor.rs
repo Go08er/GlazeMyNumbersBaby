@@ -834,3 +834,35 @@ fn a_theme_with_only_a_readout_layer_is_held_to_the_floor_too() {
         "{err}"
     );
 }
+
+/// At rest a theme with a readout's layer alone is counted no more than any
+/// other: no frame is painted, so none is charged, and it stays on however
+/// long a frame is charged to be (the widening of S0-J-1 doesn't make rest
+/// a frame).
+#[test]
+fn a_theme_with_only_a_readout_layer_at_rest_stays_on() {
+    let display = display_or_skip!();
+    let profile = Profile::new("readoutrest");
+    let dir = profile.path("data/gmnb/themes/readout");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("theme.luau"), DISPLAY_ONLY).unwrap();
+    profile.write_settings(r#"{"active_theme":"readout"}"#);
+    let err = run(
+        &display,
+        &profile,
+        &[
+            ("GMNB_TEST_FRAME_SECONDS", "0.6"),
+            ("GMNB_THEME_STATS", "7000"),
+            ("GMNB_STEPS", "wait:8000;quit"),
+        ],
+    );
+    assert!(
+        !err.contains("Theme “Readout” was switched off: too slow on this computer"),
+        "{err}"
+    );
+    assert!(line(&err, "theme: Stats").contains("machines: 1"), "{err}");
+    assert!(
+        line(&err, "floor: ").starts_with("floor: not fired"),
+        "{err}"
+    );
+}
