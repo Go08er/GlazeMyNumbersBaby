@@ -70,12 +70,13 @@ rustPlatform.buildRustPackage {
     homepage = "https://github.com/Go08er/GlazeMyNumbersBaby";
     # MIT code; the embedded Inter, Noto subsets, Outfit and Jersey 10 are OFL-1.1; Swirls' swirl is
     # adapted from ly's ColorMix (WTFPL); the rest are the crates compiled in
-    # (THIRD-PARTY-LICENSES.txt).
+    # (THIRD-PARTY-LICENSES.txt), wasmtime's and Cranelift's under Apache-2.0 WITH LLVM-exception.
     license = with lib.licenses; [
       mit
       ofl
       wtfpl
       asl20
+      llvm-exception
       bsd3
       isc
       unicode-30
