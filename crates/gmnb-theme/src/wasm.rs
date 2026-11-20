@@ -593,8 +593,10 @@ pub(crate) fn call(
     if span.is_over() {
         // The call came back, but past its time (reading what it handed over
         // took the rest of it, or the timer was a tick late): a timeout like
-        // any other, so the module starts afresh at its next call.
+        // any other, so the module starts afresh at its next call, and is
+        // counted as one.
         m.own_failed(at);
+        module::count_timeout();
         return Err(ThemeError::Timeout(span.limit()));
     }
     Ok(returned)
