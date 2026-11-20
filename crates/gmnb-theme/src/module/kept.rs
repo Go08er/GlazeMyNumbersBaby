@@ -579,16 +579,19 @@ fn read_file(
     }
 }
 
+/// Why a file couldn't be put in the folder.
+enum Put {
+    /// The folder isn't there any more: removed since it was opened (the
+    /// user's, or Settings' switch turned off and on while a job compiled).
+    Gone,
+    /// Anything else, and why.
+    Failed(String),
+}
+
 /// Writes `head` and `payload` as `name` in `dir`: into a temporary file
 /// of its own, flushed to the disk, then renamed over it. `Err`: why it
 /// couldn't be (the folder can't be written).
-fn put(
-    dir: &OwnedFd,
-    name: &str,
-    module: &Digest,
-    head: &[u8],
-    payload: &[u8],
-) -> Result<(), String> {
+fn put(dir: &OwnedFd, name: &str, module: &Digest, head: &[u8], payload: &[u8]) -> Result<(), Put> {
     let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     let mut attempts = 0;
     let (temp, fd) = loop {
@@ -601,7 +604,8 @@ fn put(
         match rustix::fs::openat(dir, &temp, flags, Mode::RUSR | Mode::WUSR) {
             Ok(fd) => break (temp, fd),
             Err(Errno::EXIST) if attempts < 16 => attempts += 1,
-            Err(e) => return Err(format!("it can't be written ({e})")),
+            Err(Errno::NOENT) => return Err(Put::Gone),
+            Err(e) => return Err(Put::Failed(format!("it can't be written ({e})"))),
         }
     };
     let mut file = File::from(fd);
@@ -616,7 +620,7 @@ fn put(
     if done.is_err() {
         let _ = rustix::fs::unlinkat(dir, &temp, AtFlags::empty());
     }
-    done.map_err(|e| format!("it can't be written ({e})"))
+    done.map_err(|e| Put::Failed(format!("it can't be written ({e})")))
 }
 
 // ---- A job's session ---------------------------------------------------------------------
@@ -722,15 +726,29 @@ impl Session {
         }
         let name = file_name(module);
         let (cap, at) = (self.at.cap, self.at.clone());
-        let Some(dir) = self.dir(true) else {
-            return false;
-        };
-        make_room(dir, &name, size, cap);
-        match put(dir, &name, module, &head, &payload) {
-            Ok(()) => true,
-            Err(why) => {
-                noted(&at, &why);
-                false
+        let mut reopened = false;
+        loop {
+            let Some(dir) = self.dir(true) else {
+                return false;
+            };
+            make_room(dir, &name, size, cap);
+            match put(dir, &name, module, &head, &payload) {
+                Ok(()) => return true,
+                // The folder was removed since this job opened it (a read
+                // opened it, and the module compiled meanwhile): opened
+                // again, and made again, once.
+                Err(Put::Gone) if !reopened => {
+                    reopened = true;
+                    self.opened = None;
+                }
+                Err(Put::Gone) => {
+                    noted(&at, "it can't be written (the folder is gone)");
+                    return false;
+                }
+                Err(Put::Failed(why)) => {
+                    noted(&at, &why);
+                    return false;
+                }
             }
         }
     }

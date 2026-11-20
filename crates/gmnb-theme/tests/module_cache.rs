@@ -1248,3 +1248,51 @@ fn the_built_in_themes_from_the_disk_draw_what_they_draw_compiled() {
     println!("{frames} frames, {ops} ops the same");
     assert!(frames > 600 && ops > 5000, "{frames} {ops}");
 }
+
+// ---- The folder removed while a module compiles -----------------------------------------
+
+/// The folder removed after a job opened it (its read did) and before it
+/// writes (the module compiled meanwhile: the user's `rm`, or Settings'
+/// switch turned off and on): the write opens the folder again, makes it
+/// again, and keeps the module; nothing is noted (the folder wasn't
+/// unusable, only gone: round 0, S0-I-2).
+#[test]
+fn a_folder_removed_while_a_module_compiles_is_made_again_for_the_write() {
+    let _one = one();
+    let s = Scratch::new("stale");
+    s.on();
+    // The folder is there, with another module in it, when the job reads.
+    let other = wasm(301);
+    assert_eq!(apply(&s.theme(), &other).1, COMPILED);
+    let bytes = wasm(302);
+    std::fs::write(s.theme().join("m.wasm"), &bytes).unwrap();
+    std::fs::write(s.theme().join("theme.luau"), THEME).unwrap();
+    module::forget_compiled();
+    let noted = kept::note();
+    let before = module::stats();
+    let mut t = Theme::load(Source::folder("t", &s.theme()), common::limits()).unwrap();
+    let job = t.prepare_modules().expect("a module to compile");
+    let modules = s.modules();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let thread = job
+        .spawn(move |done| {
+            // After the read, and before the write.
+            remove(&modules);
+            let _ = tx.send(done);
+        })
+        .ok()
+        .expect("a thread");
+    let done = rx.recv().unwrap();
+    thread.join().unwrap();
+    t.install_modules(done);
+    assert!(t.modules_ready());
+    assert_eq!(
+        cost(before, module::stats()),
+        COMPILED,
+        "compiled, and written"
+    );
+    assert_eq!(s.files(), [name_of(&bytes)], "the folder made again");
+    assert_eq!(mode(&s.modules()), 0o700);
+    assert_eq!(kept::note(), noted, "a folder that is gone isn't noted");
+    assert_eq!(apply(&s.theme(), &bytes).1, READ);
+}
