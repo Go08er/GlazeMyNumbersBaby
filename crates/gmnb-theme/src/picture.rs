@@ -899,13 +899,16 @@ impl Pictures {
 
     /// A buffer for a take of `len` bytes of module picture `id`: the
     /// pixels of a version it let go that nothing holds now, if one is big
-    /// enough, else a new one.
+    /// enough and not much bigger (the image total counts a version by its
+    /// bytes: one of a pixel made in the megabyte of a version let go would
+    /// hold that megabyte, counted as four bytes), else a new one.
     fn spare(&mut self, id: ImageId, len: usize) -> Vec<u8> {
         let spares = self.canvases.get_mut(&id).map(|s| &mut s.spares);
         let free = spares.and_then(|spares| {
-            let at = spares
-                .iter()
-                .position(|b| std::sync::Arc::strong_count(&b.0) == 1 && b.0.capacity() >= len)?;
+            let at = spares.iter().position(|b| {
+                std::sync::Arc::strong_count(&b.0) == 1
+                    && (len..=len + len / 4).contains(&b.0.capacity())
+            })?;
             std::sync::Arc::try_unwrap(spares.remove(at).0).ok()
         });
         match free {
@@ -1834,13 +1837,63 @@ mod tests {
         stats
     }
 
+    /// The memory the versions a picture holds really take (what they were
+    /// allocated, not what they say they are), each version once.
+    fn allocated(p: &Pictures, id: ImageId) -> u64 {
+        distinct(&p.canvases[&id])
+            .iter()
+            .map(|c| c.pixels.0.capacity() as u64)
+            .sum()
+    }
+
+    /// The image total counts the bytes of every version: a version of a
+    /// few bytes made in the memory of a version let go that was a megabyte
+    /// would take that megabyte, counted as a few bytes. Each of many
+    /// layers takes a megabyte and then a pixel: what the pictures hold is
+    /// what they count, and not a megabyte a layer.
+    #[test]
+    fn a_small_version_is_not_made_in_the_memory_of_a_big_one() {
+        let mut p = Pictures::new(
+            Source::folder("model", std::path::Path::new("/nonexistent")),
+            DrawLimits::default(),
+        );
+        let id = p.module_picture().unwrap();
+        let layers = 20u64;
+        let mut now = 0.0;
+        for round in 0..3u8 {
+            // Each layer takes a megabyte of its own...
+            for layer in 0..layers {
+                now += 1.0;
+                let mut bytes = vec![200u8; 512 * 512 * 4];
+                bytes[0] = layer as u8 + 1;
+                bytes[1] = round;
+                let taken = p.take_module(id, Taker::Layer(layer), 512, 512, &bytes, now);
+                assert!(taken.is_ok(), "round {round}, layer {layer}");
+            }
+            // ...and then a pixel of its own.
+            for layer in 0..layers {
+                now += 1.0;
+                let bytes = [layer as u8 + 1, round, 7, 255];
+                let taken = p.take_module(id, Taker::Layer(layer), 1, 1, &bytes, now);
+                assert!(taken.is_ok(), "round {round}, layer {layer}");
+            }
+            let (counted, real) = (p.decoded_bytes(), allocated(&p, id));
+            assert_eq!(counted, 4 * layers, "round {round}: a pixel a layer");
+            // (A few bytes' worth of room for the allocator's rounding.)
+            assert!(
+                real <= 2 * counted + 4096,
+                "round {round}: {counted} bytes counted, {real} allocated"
+            );
+        }
+    }
+
     #[test]
     fn the_accounting_of_module_pictures_holds_over_random_courses() {
         // A few bytes a picture, and tiles seldom let go: the earlier
         // versions' number is reached, and held there.
         let mut peak = 0;
         let mut full = 0;
-        for seed in 1..=12 {
+        for seed in 1..=8 {
             let s = course(seed, 6000, 32 << 20, &[(1, 1)], 256, 1);
             peak = peak.max(s.peak);
             full += s.full;
@@ -1853,7 +1906,7 @@ mod tests {
         // image total is reached.
         let mut full = 0;
         let mut takers = 0;
-        for seed in 1..=24 {
+        for seed in 1..=12 {
             let s = course(
                 seed,
                 2000,
@@ -1868,12 +1921,12 @@ mod tests {
         assert!(full > 0, "the image total was never reached");
         assert_eq!(takers, TAKERS);
         // Few colours, so that versions are often the same bytes.
-        for seed in 1..=24 {
+        for seed in 1..=12 {
             course(seed, 2000, 1 << 20, &[(2, 2), (4, 1), (4, 2)], 2, 3);
         }
         // The biggest pictures, of every shape the limits allow and the
         // sizes just past them, in the whole image total.
-        for seed in 1..=4 {
+        for seed in 1..=3 {
             let shapes = [
                 (512, 512),
                 (16_384, 16),

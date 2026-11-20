@@ -1257,7 +1257,10 @@ A module picture's `take` premultiplies the module's bytes into the
 pixels of a version the picture let go once nothing holds them any more
 (no draw, no texture): each picture keeps the last two it let go, outside
 the image total, so a picture that changes every frame reuses memory
-already touched rather than fresh pages (each of which costs a fault).
+already touched rather than fresh pages (each of which costs a fault). Only
+for a take of about the same size (the memory held is at most a quarter more
+than the bytes taken): a version never holds a megabyte it is counted as a few
+bytes of.
 
 The allowance: each picture has up to 2 tokens, gains 30 a second, and a
 `set` spends one. (A plain "not within 33 ms" would refuse every other
