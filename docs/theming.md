@@ -1860,7 +1860,7 @@ says so beside *Open themes folder*.
 | What the window's frames cost (the frame-rate floor) | 10 frames a second over 10 s of the theme's frames, and no two frames past 0.5 s within 10 s of each other (one alone is forgiven): what each frame of the window costs to paint, not how often the theme asks for one. Under it the theme is switched off, unselected and marked slow; the user can use it anyway ([The frame-rate floor](#the-frame-rate-floor)) |
 | Open pushes / saves at once | 32 each |
 | Path segments per frame | 16 384 |
-| SVG path data per frame | 1 MiB, each use of a path counted: a path is read, measured and drawn again at each use, so one long text used again and again costs as much as the text each time |
+| SVG path data per frame | 4 MiB, each use of a path counted: a path is read, measured and drawn again at each use, so one long text used again and again costs as much as the text each time |
 | Text per `draw:text` call; text calls per frame | 256 bytes; 64 |
 | Blur radius; shadow blur | 100 px (a `push_shadow`'s, of the layer's pixels with the scales in force) |
 | Images: file; decoded size; count; total decoded | 4 MiB; 2048×2048; 16; 32 MiB |

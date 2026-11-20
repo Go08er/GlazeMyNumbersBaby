@@ -44,10 +44,11 @@ pub struct DrawLimits {
     pub path_segments: usize,
     /// SVG path data per frame, in bytes, over all paths filled or stroked,
     /// every use of it counted: each use is read, measured and drawn again,
-    /// so a path used 16,384 times costs 16,384 times its text. 1 MiB is
-    /// what a module may keep of it in all (`wasm::calls::SVG_BYTES`), and
-    /// 1.7 ms of reading, measuring and costing a use (a build of this crate
-    /// at opt-level 1); an icon is a few hundred bytes.
+    /// so a path used 16,384 times costs 16,384 times its text. 4 MiB (the
+    /// owner's choice, raised from 1 MiB in the first 0.4 review round): four
+    /// times what a module may keep of it in all (`wasm::calls::SVG_BYTES`),
+    /// and some 7 ms of reading, measuring and costing (1.7 ms a MiB in a
+    /// build of this crate at opt-level 1); an icon is a few hundred bytes.
     pub svg_bytes: usize,
     /// Text per `draw:text` or `draw:text_size` call, in bytes.
     pub text_bytes: usize,
@@ -92,7 +93,7 @@ impl Default for DrawLimits {
             pushes: 32,
             saves: 32,
             path_segments: 16_384,
-            svg_bytes: 1 << 20,
+            svg_bytes: 4 << 20,
             text_bytes: 256,
             text_calls: 64,
             blur: 100,

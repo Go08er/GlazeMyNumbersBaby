@@ -3,8 +3,9 @@
 //! 1 MiB text (a theme's module can have one that long, and Luau's
 //! `{ 9, d, 9, d, … }` the same: one `fill` took 25.9 s on 4e5391a in the dev
 //! profile, in a single call of the host, which no deadline can stop). A
-//! frame now has 1 MiB of SVG path data for all its uses, counted before a
-//! use is read; Luau's `draw:fill` and a module's `fill` are held to it alike.
+//! frame now has 4 MiB of SVG path data for all its uses (the owner raised it
+//! from 1 MiB), counted before a use is read; Luau's `draw:fill` and a
+//! module's `fill` are held to it alike.
 use std::path::PathBuf;
 
 use gmnb_theme::layer::{Failure, Frame, LayerKind};
@@ -19,8 +20,8 @@ impl Drop for Dir {
     }
 }
 
-const BUDGET: usize = 1 << 20;
-const WORDS: &str = "more than 1024 KiB of SVG path data in one frame";
+const BUDGET: usize = 4 << 20;
+const WORDS: &str = "more than 4096 KiB of SVG path data in one frame";
 
 fn folder(name: &str, luau: &str, wasm: Option<String>) -> (Dir, Theme) {
     let dir = std::env::temp_dir().join(format!("gmnb-svg-budget-{}-{name}", std::process::id()));
@@ -107,7 +108,7 @@ fn peak_kib() -> u64 {
 #[test]
 fn a_modules_uses_of_svg_path_data_are_counted_by_the_frame_not_by_the_path() {
     let part = 256 << 10;
-    // 4 uses of 256 KiB are the whole budget; one more is refused unread.
+    // 16 uses of 256 KiB are the whole budget; one more is refused unread.
     let at_most = BUDGET / part;
     let (_d, t) = folder(
         "wasm-ok",
@@ -124,11 +125,11 @@ fn a_modules_uses_of_svg_path_data_are_counted_by_the_frame_not_by_the_path() {
     );
     let e = draw(&t).unwrap_err();
     assert!(e.contains(WORDS), "{e}");
-    // The budget runs across a frame's calls: 3 uses and 3 uses.
+    // The budget runs across a frame's calls: 9 uses and 9 uses.
     let (_d, t) = folder(
         "wasm-two",
         "return { api = 1, name = 'T', layers = { background = { draw = function() end } } }",
-        Some(module(part, 2, 3)),
+        Some(module(part, 2, 9)),
     );
     let e = draw(&t).unwrap_err();
     assert!(e.contains(WORDS), "{e}");
@@ -145,17 +146,17 @@ fn luaus_uses_of_svg_path_data_are_counted_the_same() {
             (256 << 10) - 4
         )
     };
-    let (_d, t) = folder("luau-ok", &luau(4), None);
+    let (_d, t) = folder("luau-ok", &luau(16), None);
     assert_eq!(draw(&t), Ok(()));
     assert_eq!(draw(&t), Ok(()));
-    let (_d, t) = folder("luau-over", &luau(5), None);
+    let (_d, t) = folder("luau-over", &luau(17), None);
     let e = draw(&t).unwrap_err();
     assert!(e.contains(WORDS), "{e}");
 }
 
 #[test]
 fn small_paths_used_often_are_as_free_as_they_were() {
-    // A hundred uses of a 12-byte path: 1.2 KiB of the 1,024.
+    // A hundred uses of a 12-byte path: 1.2 KiB of the 4,096.
     let (_d, t) = folder(
         "small",
         "local d = gmnb.svg_path('M6 12.5h12')
@@ -168,9 +169,9 @@ fn small_paths_used_often_are_as_free_as_they_were() {
 }
 
 /// The call that took 36 s on 4e5391a (release profile, a loaded machine): 16,384
-/// uses of one 1 MiB text from a module, in one `fill`.
+/// uses of one 1 MiB text from a module, in one `fill`: four uses fit.
 #[test]
-fn sixteen_thousand_uses_of_a_megabyte_from_a_module_are_refused_at_the_second() {
+fn sixteen_thousand_uses_of_a_megabyte_from_a_module_are_refused_at_the_fifth() {
     let (_d, t) = folder(
         "wasm-cap",
         "return { api = 1, name = 'T', layers = { background = { draw = function() end } } }",
@@ -182,7 +183,7 @@ fn sixteen_thousand_uses_of_a_megabyte_from_a_module_are_refused_at_the_second()
 
 /// The same from Luau, where each use was also a copy of the text, kept until
 /// the path was let go: 16 GiB at the cap, and the allocator's abort at the
-/// 4 GiB ceiling (a megabyte a use, measured). Now one copy more than the
+/// 4 GiB ceiling (a megabyte a use, measured). Now no copy more than the
 /// budget holds.
 #[test]
 fn sixteen_thousand_uses_of_a_megabyte_from_luau_are_refused_without_the_copies() {

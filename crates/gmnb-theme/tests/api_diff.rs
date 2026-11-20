@@ -591,8 +591,9 @@ end }} }} }}"##
 }
 
 /// A path with a few commands and a long run of spaces (a tool that pads, or
-/// a theme that builds its text): the cheapest way of reaching 1 MiB of SVG
-/// data in a frame that 0.3 allowed, under the real limits.
+/// a theme that builds its text): the cheapest way of reaching 4 MiB of SVG
+/// data in a frame (0.4's budget, raised from 1 MiB) that 0.3 allowed, under
+/// the real limits.
 fn padded_paths(out: &mut String) {
     let d = dir("padded");
     for (kib, uses) in [
@@ -604,6 +605,8 @@ fn padded_paths(out: &mut String) {
         (512, 2),
         (512, 3),
         (1024, 2),
+        (4097, 1),
+        (2048, 3),
     ] {
         let source = format!(
             r##"
