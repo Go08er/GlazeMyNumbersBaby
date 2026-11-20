@@ -781,8 +781,7 @@ same binary. Nothing was changed for these runs: they only build, run and measur
 **The cap:** theme.wasm is 144,394 bytes, 55% of the modules' 256 KiB (117,750 bytes left). The
 whole theme fits. M1 projected 110–160 KB and 90–130 ms cold; it is 144 KB and 93 ms.
 
-**The machine while timing:** the owner's desktop (niri, its shell, Xwayland, PipeWire,
-`nvidia-powerd`, two Claude Code sessions), nothing busy in `top`. The load was 0.4–0.7 before
+**The machine while timing:** the owner's desktop, idle, nothing busy in `top`. The load was 0.4–0.7 before
 each block, and 3.1 before memory (the harness's build just ended).
 
 ## Phase 4.0: the premise (11/17, measure only)
@@ -838,10 +837,9 @@ here changes what a theme, the host or the app does. The harnesses and scripts a
   - While it ran, the machine was sampled every 5 s. A chunk was run again if the others averaged over 1
     core or passed 2.5 in any sample, and was kept only if quiet. The others are the busy cores less the
     harness's one thread, or for the later queues those outside `wincalc.slice`.
-  - On the machine: an AMD Ryzen 7 6800H (8 cores, 16 threads), the owner's desktop (niri, Xwayland, a
-    browser, FileZilla, two Claude Code sessions) and a load logger of this run's.
+  - On the machine: an AMD Ryzen 7 6800H (8 cores, 16 threads), the owner's desktop and a load logger of this run's.
   - In the 30 kept chunks the others used 0.07–0.85 cores on average (peaks 0.13–1.78).
-  - The owner's Minecraft (2.5–5.5 cores) came and went from 10:45 to 11:52:
+  - Another program (2.5–5.5 cores) came and went from 10:45 to 11:52:
     - Two chunks it overlapped were thrown away and run again.
     - A second pass was stopped when it started.
     - The first whole Sim B pass, made under it before the gate existed, is kept apart (below).
@@ -940,7 +938,7 @@ trips)
   - Its 8 ms-safe bound is lower (4.75–7.4 ms against 5.5–6.5) in some reps. That bound is set by single
     hiccup frames; this pass has twice M1's grid and every layer.
   - M1's Sim A frame of 8.33 ms before a trip didn't recur: the worst before a 4.5 ms trip was 7.4 ms.
-- **Under load** (the owner's Minecraft at 2.5–5.5 cores; one whole pass, Sim B, the same harness):
+- **Under load** (another program at 2.5–5.5 cores; one whole pass, Sim B, the same harness):
   - 0.3 tripped at 4.75–7.0× and aurora-wasm at 6.75–9.5×. In one rep aurora-wasm tripped first (6.75× against
     7.0×, 1600×1000).
   - The 8 ms-safe bound was 5.45–6.5 ms and the same-machines threshold 2.15–5.4 ms.
@@ -970,8 +968,8 @@ the dependency updates (its README), which is 0.3.0's look pixel for pixel.
 - **Every log** names the renderer it should (cairo 222 of 222 shots, GL 222 of 222) and the binary and theme
   it should (148 shots of each side).
 - **Gated as part 1:** each set ran on a quiet machine, the others' use measured outside `wincalc.slice`.
-  - Every set was quiet (others 0.07–0.49 cores on average) but one: the branch's first stills, during a
-    browser's burst (0.84, peaks 3.0). That set was run again quiet.
+  - Every set was quiet (others 0.07–0.49 cores on average) but one: the branch's first stills, during another
+    program's burst (0.84, peaks 3.0). That set was run again quiet.
 - **The wide sizes** on a headless weston of this run's own (2560×1440, `wincalc-p40wide`), stopped by its PID
   after them.
 
@@ -989,7 +987,7 @@ the dependency updates (its README), which is 0.3.0's look pixel for pixel.
 | The base goldens (`goldens.sh base`; its own GMNB/DGMNB pairs: 30, 0 failing; least.map's known 4) | 68 | 0 |
 | The stills: Aurora (Luau), Sprinkles, Swirls; 7 pages, light and dark; cairo, 760×640 | 42 | 0 |
 
-- **The busy run:** in the first stills run, during the browser's burst, Swirls' graphing page in the dark
+- **The busy run:** in the first stills run, during that burst, Swirls' graphing page in the dark
   differed in 29% of its pixels (max 51, mean 1.8, over the whole window): its guard's coarser paint. The quiet
   run is 42 of 42.
 
@@ -1229,8 +1227,7 @@ took. Sprinkles and Swirls pass too.
 - README's counts from a fresh `--list`: 1,777 tests (23 more ignored); gmnb-theme 393 + 14 ignored; gmnb 61,
   and 50 on the test display.
 
-**The machine** while the timing-sensitive work ran (11/18, 00:34–02:14): the owner's desktop idle (niri, its
-video wallpaper, `nvidia-powerd`), load 0.2–1.3 before each identity set; nothing else of this run's during a
+**The machine** while the timing-sensitive work ran (11/18, 00:34–02:14): the owner's desktop idle, load 0.2–1.3 before each identity set; nothing else of this run's during a
 set or a timing test. The shared `wincalc-shot` went with the owner's session at 14:56 on 11/17 (missing
 when identity started at 15:48, still at 17:05) and was started again at 00:32 on 11/18. The identity of 11/17,
 run on a weston of this run's own with copies of the tools that differed only in the socket, is superseded by
@@ -1871,3 +1868,524 @@ what it would save: Aurora's module compiles in ~93 ms and deserializes in 0.23 
     (serialize, `fsync`, rename) comes after the theme is handed over.
 - **On disk:** Aurora's module is kept in 521,824 bytes (wasmtime's 521,704 and the header), and
   Swirls' paint in 73,256: GMNB's own take 595 KB of the 16 MiB.
+
+## Phase 4.4: the final quiet measurements, on the final bytes (11/18, measure only)
+
+`phase4` at 6f51ad3 (0.4 as it will be reviewed). Nothing here changes what a theme, the host or the app does.
+Paused on 11/18 at 09:27 (the owner's "wrap up for now"), resumed on 11/19; the last section says where it stands. The scripts are in
+`theming-work/tools/phase4/` (`guard/` as it ran, `identity/` written and untried; its README says how to run
+each); their outputs are in `.scratch/p44`.
+
+### What was built, and the one change of method
+
+- **The release build** at 6f51ad3 (`cargo build --release --locked -p gmnb -p dgmnb`; gmnb rebuilt, dgmnb
+  fresh: nothing it is built from changed since it was). `target/release/gmnb` holds the shipped `theme.wasm`
+  (`16d598be…`, 144,410 bytes) once, and Swirls' `paint.wasm` once; the reference's binary holds no `theme.wasm`
+  and Luau Aurora's `local function light_columns` and `tile_light`.
+- **Aurora's trace build** (`buildtrace.sh`): `modules/build.sh`'s method as it is today (a copy of `modules/` in
+  a fresh temporary folder, the three `--remap-path-prefix`, simd128, the modules' workspace profile), with
+  `--features trace`: 167,171 bytes (phase 4.0's of `2def3f15…` was 167,163). **Proof of method:** the same
+  script without the feature builds the committed `theme.wasm` byte for byte (`16d598be8cc4a52d…`).
+- **0.3's themes run on e127eeb's host, not 6f51ad3's.** 0.3's Aurora and 0.3's Swirls call `gmnb.ramp` at the
+  top of their files, removed in 0.4 (b0f1411): on the final host neither loads (the harness at 6f51ad3, told to
+  load 0.3's Aurora: `gmnb.ramp: removed in GMNB 0.4, with draw:field: …`). So each harness is built twice, with
+  `--no-run` before any timing (no chunk compiles):
+  - **0.3's side** at e127eeb (`git archive` into `.scratch/p44/host-e127eeb`, its own target folder, this
+    worktree's dev shell, the same flake): b0f1411's parent, the last commit whose host has `draw:field`,
+    `gmnb.ramp` and `gmnb.noise`. It already has 4.1b's two host fixes (the timer, the takes); 0.3's themes call
+    no module and take no module picture, so neither touches them. Both 0.3 themes load there with no notes.
+  - **The final side** at 6f51ad3, in this worktree (the harness copied into `crates/gmnb-theme/tests` only while
+    it was built).
+  - **Paired as before:** a chunk (a set, a rep and a size) runs 0.3's process and the final theme's back to
+    back, 0.3 first in even reps and the final first in odd ones, under one gate verdict. Phase 4.0 ran both in
+    one process; its 0.3 ran on 246ee21's host (the control below).
+- **The harness** (`zz_p44_ksim.rs`) is phase 4.0's `zz_p40_ksim.rs`, unchanged for Aurora (it now also asserts
+  that the Luau theme loads with no notes), with `KSIM_KIND=swirls` for Swirls (below). Each process gets its own
+  `TMPDIR` and XDG folders, no display, no bus, `GMNB_SOUND=null`. The library's disk cache is off by default and
+  the harness doesn't turn it on: compiled at load, which no frame sees.
+
+### 1. Aurora's guard on the final module
+
+**How** (phase 4.0's method, unchanged but for the two hosts)
+- **The grid:** k from 1 to 16 by 0.25, both sizes, every layer as the app draws it, 60 s of the theme's clock.
+- **The sets** (each rep a fresh process a side; the counts fixed before the first run):
+  - threshold-free traces (1000 ms), Sim B and Sim A (with first frames and resizes), 3 reps;
+  - direct runs, Sim B and Sim A, reps 0–2: 0.3 at its 4.5 ms, the final module at 4.35, 4.5 and 4.75 ms;
+  - the extra reps 3–5, Sim B and Sim A: 0.3 at 4.5 ms, the module at 4.35 and 4.75 ms.
+  - So 0.3 has 9 runs a size and scenario at 4.5 ms (3 traced, 6 direct); the module 6 at 4.5 ms (3 traced, 3
+    direct) and 6 direct at each of 4.35 and 4.75 ms.
+- **Gated** (`gated2.sh`, phase 4.0's): each chunk waited for two 20 s samples under 1.2 busy cores and was kept
+  only if the others (the busy cores less `wincalc.slice`'s) averaged at most 1.0 core and never passed 2.5 in a
+  5 s sample. **All 36 chunks were quiet the first time** (06:54–08:22): the others used 0.22–0.37 cores on
+  average, peaks 0.26–1.32; the load average was 0.47–0.97 at the chunks' starts.
+- **What else ran:** the owner's idle desktop (about a quarter of a core in all), this Claude session (up to 20% of a core), this run's load logger
+  (under lim), btrfs's commits (once 41% for a moment, 08:15) and, once, someone's `nix` and `nix-daemon` for a
+  moment (07:22:37, 8% and 12%; not this run's). Of this run's own, nothing built or was analysed during a chunk;
+  what did run then was light: the gate's status read by `grep`/`tail` every 15 s, two one-line `lim` tests of how
+  systemd-run passes `$`, one `awk` over rep 0's four summary files (07:17, under a second) and text edits of
+  these scripts and this note.
+- **The control:** 0.3's figures land in phase 4.0's: its Sim B trips 5.0–7.25× (4.0: 5.0–7.5×), its `keep` from
+  1.75× and 1.5× (the same), its Sim A guard never by 16× (the same), its first frames from 3.75×, its keeps after
+  a calm spell from 3.75–4.0× (the same). The frames cost what they did: the median background frame the guard
+  sees at 1× is 0.428–0.436 ms for the module and 0.587–0.589 ms for 0.3, against phase 4.0's 0.427–0.432 and
+  0.583–0.585 (k ≤ 4, 52,689 frames each).
+
+**The table** (quiet; ranges over the reps; replay of the threshold-free traces, and direct runs)
+
+| | 760×640 | 1600×1000 |
+|---|---|---|
+| **Sim B** (busy after the first frame) | | |
+| 0.3's paint first made coarser (its pulse cut; first by any route): direct; traces | 2.75–3.0×; 3.0× | 2.5–3.0×; 2.75× |
+| 0.3's guard trips at (4.5 ms): replay; direct | 5.5–7.25×; 5.0–7.25× | 5.25–7.25×; 5.75–7.25× |
+| the module at 4.5 ms: paint first made coarser (its cut), direct | 6.25–6.5× | 5.75–6.5× |
+| the module at 4.5 ms: guard trips at: replay; direct | 7.25–9.25×; 7.0–9.75× | 8.25–10.0×; 10.0–10.25× |
+| its worst guard-seen frame before the trip: replay; direct | 5.25–7.47 ms; 4.90–5.98 ms; none past 8 | 5.43–7.20 ms; 5.77–7.55 ms; none past 8 |
+| the threshold that trips on the same machines as 0.3 (guard against guard) | 2.45–3.1 ms | 2.3–3.15 ms |
+| the same, against 0.3's latest trip of all nine runs (7.25×) | 3.1–4.1 ms | 3.15–3.7 ms |
+| the least threshold whose paint is first made coarser no earlier than 0.3's (any route) | 1.25–1.3 ms | 1.2–1.4 ms |
+| the highest 8 ms-safe threshold (trips at) | 6.0–6.75 ms (10.5–12×) | 5.45–6.35 ms (9.0–14.25×) |
+| a guard-seen frame first passes 8 ms (no guard): 0.3; the module | 6.0–6.25×; 11.5–12.25× | 4.75–5.75×; 10.5–14.25× |
+| **Sim A** (slow from the start) | | |
+| 0.3's guard trips at (4.5 ms, direct, 6 runs) | never by 16× | never by 16× |
+| 0.3's `keep` coarsens a new size from (its cut from the same k; first by any route) | 1.75× | 1.5× |
+| the module at 4.5 ms: paint first made coarser (its cut), direct | 4.5–6.25× | 4.75–6.25× |
+| the module at 4.5 ms: guard trips at: direct; replay | 7.25–10.25×; 10.25× | 8.5–9.25×; 8.75–10.0× (rep 0 can't tell)¹ |
+| its worst guard-seen frame before the trip (direct) | 5.49–6.44 ms, none past 8 | 5.92–6.43 ms, none past 8 |
+| the module's `keep` coarsens a new size from | 12.25–12.5× | 10.25–10.75× |
+| the highest 8 ms-safe threshold (replay; trips at) | 5.1–5.5 ms (11.5–12.25×) | at least 4.45–4.9 ms (8.75–10×)¹ |
+| first frames (the style first) pass 8 ms from: 0.3; the module | 3.75×; 7.5–7.75× | 3.75×; 6.0–6.5× |
+| keeps after a calm spell pass 8 ms from (4.5 ms): 0.3; the module | 4.0× (14.8–15.9 ms); 11.25–11.75× (9.1–10.0 ms) | 3.75× (15.1–16.8 ms); 10.5–11.75× (8.8–10.7 ms) |
+| resize frames pass 8 ms from: 0.3; the module | 6.5×, 8.75×, 15.5×; 10.5–11.5× | 7.0×, 15.0×, never; 9.75–10.0× |
+
+¹ At 1600×1000 the replay can't tell above 4.45, 4.9 and 4.55 ms (reps 0, 1, 2): the trip moves past the k
+(10.25–10.5×) from which the module's `keep` makes a frame anew after a calm spell, and the trace is no longer the
+threshold's. Rep 0's direct run at 4.5 ms trips at 8.5× with no guard-seen frame past 8 ms.
+
+**The direct runs held to the rule, rep for rep** (each against the same chunk's 0.3 run at 4.5 ms)
+
+| | runs | guard trips no earlier than 0.3's | paint first made coarser no earlier than 0.3's | no guard-seen frame past 8 ms before the trip |
+|---|---|---|---|---|
+| Sim B, 4.35 ms | 12 | 12 | 12 | 11 (760×640 rep 0: 8.73 ms at 8.0×, its trip) |
+| Sim B, 4.5 ms | 6 | 6 (760×640 rep 0 at equality: 7.0× and 7.0×) | 6 | 6 |
+| Sim B, 4.75 ms | 12 | 12 | 12 | 11 (760×640 rep 2: 8.02 ms at 10.0×) |
+| Sim A, 4.35 ms | 12 | 0 (0.3's never trips) | 12 | 12 |
+| Sim A, 4.5 ms | 6 | 0 (the same) | 6 | 6 |
+| Sim A, 4.75 ms | 12 | 0 (the same) | 12 | 8 (8.17–8.53 ms, at 10.75–11.0×: 1600×1000 reps 0, 3, 4; 760×640 rep 4) |
+
+- **Keypad and display:** one call of each passed 8 ms in all the quiet runs: the module's keypad once (8.26 ms at
+  11.25×, Sim A, 4.75 ms, 760×640 rep 1; a hiccup: its keypad's worst is otherwise 1.9–2.6 ms over the traces), and
+  0.3's display once (10.0 ms at 14×).
+- **The first frames cost more than in phase 4.0** at 1600×1000: the module's first background frame (the style
+  first) is 1.26 ms at 1× (median over k ≤ 6; max 1.54), against 1.07 ms (max 1.15) in phase 4.0's runs; at
+  760×640 1.06 against 1.02 ms. 0.3's are as they were (2.24 and 2.13 against 2.22 and 2.06). So they pass 8 ms
+  from 6.0–6.5× where phase 4.0 had 7.25–8.0×, still far later than 0.3's 3.75×. A resize's worst frame is dearer
+  there too: 0.753 ms at 1× (the median over runs with k ≤ 9.5; max 1.065) against phase 4.0's 0.621 (0.929),
+  while its median resize frame is as it was (0.597 against 0.600 ms). That is what brings the module's resize
+  frames past 8 ms from 9.75–10.0× at 1600×1000, where phase 4.0 had 11–15.75×: a dearer new-size frame since
+  phase 4.0, not hiccups. At 760×640 neither moved (first frame 1.06 against 1.02 ms; resize worst 0.619 against
+  0.610). The cause is not looked into (measure only).
+
+**The verdict on the rule** (the PAINT reading: the paint made coarser, by a pulse cut, `keep` or the guard, on
+no faster a machine than 0.3's, and no frame the guard sees past 8 ms before the guard trips)
+- **4.5 ms is inside the window, and meets both halves in every quiet run**, by replay and directly, in both
+  scenarios and at both sizes (12 direct runs; 6 replays in Sim B, and 5 of 6 in Sim A, where 1600×1000 rep 0's
+  replay can't tell at 4.5 ms and its direct run meets both). The stop rule doesn't fire.
+- **The first half, paint against paint, has a wide margin.** 0.3's paint is first made coarser by its pulse cut
+  at 2.5–3.0× in Sim B (its guard later, at 5.0–7.25×), and by its `keep` at 1.5–1.75× in Sim A. The module's is
+  first made coarser by its cut, at 4.5–6.5× at 4.5 ms (4.25–6.75× over all its runs), in every run of both
+  scenarios. (Phase 4.0's table had no row for the cut; its scripts counted it.) Any threshold from about 1.4 ms meets this half rep for rep.
+- **Guard against guard** (phase 4.0's Sim B row, the stricter): rep for rep the module trips no earlier than 0.3
+  at 4.5 ms in every run, once at equality (7.0× and 7.0×, 760×640, direct, rep 0).
+  - Unpaired, at 760×640 the module's earliest trip at 4.5 ms in any run is 7.0× (that run), against 0.3's
+    latest 7.25× (a trace and a direct run): **the 0.75× gap phase 4.0 found is gone, −0.25×**. By replay alone
+    the earliest is 7.25×, at equality. At 1600×1000: 8.25× against 7.25×.
+- **The window** (thresholds meeting both halves, replayed rep for rep):
+  - Sim B, guard against guard: **3.15–5.45 ms** paired; held against 0.3's latest trip of each size,
+    **4.10–5.45 ms**. Paint against paint: 1.4–5.45 ms.
+  - Sim A, paint against paint: up to at least 4.45 ms in every rep (5.1–5.5 ms at 760×640; at 1600×1000 the
+    replay can't tell above 4.45, 4.9 and 4.55 ms); the direct runs at 4.5 ms meet it in all 6.
+  - Taken together: **from 3.15 ms (4.10 unpaired) to at least 4.5 ms**, and 4.5 ms is in it: it met both halves
+    in every run, where 4.75 ms missed the 8 ms half in 5 of 24 direct runs.
+- **The upper edge is set by single frames × k, and it is close:** at 4.75 ms 5 of 24 direct runs had a
+  guard-seen frame of 8.02–8.53 ms before the trip (4 of 12 in Sim A), at 4.35 ms 1 of 24 (8.73 ms), at 4.5 ms 0 of
+  12. Such a frame is a hiccup × k (8.73 ms at 8.0× is a 1.09 ms frame where the median is 0.43), and it comes at
+  different frames in each run. So 4.5 ms meets the 8 ms half in every run measured, but a run at 4.35 ms shows that
+  a threshold this close to the edge can miss it by one frame. The margin is thinner than phase 4.0's on both
+  sides.
+- **Not guarded** (the rule: a failure only where they fail where 0.3 only grew coarser):
+  - **First frames:** the module's pass 8 ms from 6.0–7.75×, 0.3's from 3.75×: never where 0.3's didn't.
+  - **Keeps after a calm spell:** the module's from 10.5–11.75×, 0.3's from 3.75–4.0×: the same.
+  - **Resize frames: they do, on a band of machines.** The module's pass 8 ms from 9.75–11.5× in every rep, in
+    the band just below where its `keep` starts making a new size coarser (10.25–12.5×): at 1600×1000 they are
+    8.2–9.3 ms at 9.75–10.5× and under 8 ms from 10.75× (but for single frames, up to 9.0 ms at 16×); at 760×640,
+    8.3–10.5 ms at 10.5–12.0× and under 8 ms from 12.25× (but for single frames). 0.3's `keep` has made its new sizes coarser since 1.5–1.75×, and its resize frames pass 8 ms only
+    as single frames (from 6.5×, 7.0×, 8.75×, 15.0×, 15.5× or never). Rep for rep, the module's pass 8 ms first in
+    3 of 6 (760×640 rep 2: 10.5× against 15.5×; 1600×1000 rep 0: 10.0× against 15.0×; rep 1: 9.75× against never).
+    So on machines about 10–12× slower than this one, 0.3 only grew coarser where the module's resize frames pass
+    8 ms. Phase 4.0 had this row as the one where the module did worse at 760×640 (7.75–11× against 9.75× or
+    never). It is independent of the guard's threshold (`keep` alone decides a new size) and is not the stop rule's
+    (which is about the threshold); reported here for the owner's call.
+  - **Phase 4.0's test of that row, rep for rep on these frames (11/19, analysis only, `resizetest44.py`): it
+    holds in all 6.** At every k where the module's resize frames pass 8 ms (760×640: 11.5–12×, 15.25×;
+    10.75–11.75×; 10.5–12.75×, 15×. 1600×1000: 10–10.25×; 9.75×, 10.5×; 9.75×, 16×), 0.3's first frame at that k
+    passes 8 ms too (12.8–19.9 ms), and 0.3's keeps after a calm spell passed 8 ms from 4.0× (760×640) and 3.75×
+    (1600×1000), in the same rep. No k where neither is so. By the reading phase 4.0 took (no new failure where 0.3
+    had already passed 8 ms on those machines), the resize row is no new failure.
+
+### 2. Swirls' guard
+
+**How:** both methods, Swirls' own as the primary (it is the one that set 6.5 ms), phase 4.0's as the check of
+what the own method can't see (`keep`, the stirs' cut, the clock-driven decisions).
+- **0.3's Swirls** is v0.3.0's `theme.luau` (blob 65a8e07d) and its credit (`tests/themes/swirls-0.3`), on
+  e127eeb's host, as 0.3's Aurora (it calls `gmnb.ramp` too). **The final Swirls** is `apps/gmnb/themes/swirls` at
+  6f51ad3 (`theme.luau`, `paint.wasm`), on the final host. Both have the same guard (3 net slow frames, ×1.6
+  coarser, 300 calm frames let go), 0.3's at 4.5 ms and the final's at 6.5 ms, and the same `keep` (2.5 ms a
+  whole snapshot, 1.8 afforded) and stirs' cut (the events past 2.5 ms of the frame are dropped, "what is left is
+  older").
+- **Swirls' own method** (a426f5f; `theming-work/tools/guard_harness.rs` and `guardsim.py`): every background
+  frame's wall and processor time, 60 s at each size with keys pressed and results (1800 frames), and a resize
+  of 120 frames; the guard replayed on the wall times scaled by k (by 0.002) for its trip; the 8 ms half on the
+  processor times scaled. Here `zz_p44_guard.rs` (the harness with `GUARD_WHO` and `REP0`, so each side runs on
+  its host; on the final host without its `Op::Field` arm, the op being gone) and `guardsim44.py` (the
+  thresholds as given, the window by bisection). 6 reps, each a chunk of 0.3's process and the final's back to
+  back.
+- **Phase 4.0's method** (`zz_p44_ksim.rs`, `KSIM_KIND=swirls`): the same patches at Swirls' own lines (its
+  `SLOW_FRAME` line, TRIP, the stirs' cut as CUT, `keep`'s KEEP, SEEN), Swirls' theme id, and the events its
+  table says its layers keep (the background presses 1.3 s and results 2.5 s; the keypad `show` 1.6 s from the
+  start and no presses, its keys' states still changing with them). k from 1 to 4 by 0.1 (Swirls trips at 2–3×
+  where Aurora trips at 5–10×; a step of 0.1 there is about phase 4.0's relative step); the same sets as
+  Aurora's main set (traces in Sim B and Sim A with first frames and resizes, direct runs: 0.3 at 4.5 ms, the
+  final at 6.5 ms), 3 reps.
+
+**Run** (11/18, 08:27–09:27, gated as Aurora's): Swirls' own method, 6 reps; the simulation's first 18 of its 24
+chunks (the owner's "wrap up" came then; the last 6, rep 2's direct runs at 760×640 and all of rep 2 at 1600×1000,
+ran on the 11/19 evening, with 2b below). Every chunk was quiet the first time: the others used
+0.22–0.71 cores on average (0.71 in one chunk, sw-A-tr-r1-1600x1000, while the owner's bar `noctalia` took ~60% of
+a core for half a minute), peaks 0.28–1.26; btrfs's write-back once (09:01, 60% for a moment). Of this run's own,
+during the queue: the status read every 15 s, text edits of this note, and one Python check of Aurora's Sim A
+replays (a few seconds of one core, at about 08:28:40–08:29:20: after sw-own-r1 ended at 08:28:40 and before
+sw-own-r2 started at 08:29:21, so most likely in the gate's 40 s wait; it may have overlapped r1's last seconds).
+Swirls' own method was named the primary in this section's method paragraph (written at 08:29) before any Swirls
+result was analysed (09:28).
+
+**Swirls' own method** (6 reps; the processor and wall time of every frame, scaled)
+
+| | 760×640 | 1600×1000 |
+|---|---|---|
+| 0.3's guard trips at (4.5 ms) | 1.98–2.02× | 2.36–2.38× |
+| the final Swirls' guard trips at (6.5 ms) | 2.51–2.61× | 2.85–2.88× |
+| its worst guard-seen frame before the trip (processor time × k) | 6.54–7.23 ms | 6.48–6.95 ms |
+| the threshold that trips on the same machines as 0.3: paired; against 0.3's latest trip | 4.98–5.13; 5.05–5.23 ms | 5.36–5.42; 5.37–5.43 ms |
+| the 8 ms cap (the highest threshold under which no guard-seen frame passes 8 ms before the trip), per rep | 7.85, 7.19, 7.94, 7.90, **6.25**, 7.32 ms | 7.46, 7.88, 7.84, 7.99, 7.99, 7.92 ms |
+| background frames (processor time): mean; p99; worst, the final (0.3) | 1.49–1.51; 2.47–2.51; 2.53–3.21 ms (1.23–1.24; 2.21–2.25; 2.39–2.99) | 1.64–1.66; 2.23–2.26; 2.28–2.44 ms (1.28–1.29; 1.88–1.94; 2.04–2.24) |
+
+- **The control:** 0.3's trips are a426f5f's (2.02–2.04× and 2.39–2.45× there). The final's trips at 6.5 ms are
+  later than a426f5f's (about 2.3× and 2.38×): phase 3 sped Swirls' paint up (mean 1.49–1.66 ms here, 1.8–2.1 ms
+  then).
+- **The window:** paired **5.42–6.25 ms**, unpaired 5.43–6.25 ms. **6.5 ms is outside it.**
+  - The first half holds with room: the same machines need 4.98–5.42 ms.
+  - The 8 ms half fails in 1 of 12 traces: 760×640 rep 4, where one frame of 3.21 ms processor time (that
+    trace's p99 is 2.50 ms) passes 8 ms from 2.49×, on machines its guard, tripping at 2.59×, doesn't yet catch.
+    The other 11 traces cap at 7.19–7.99 ms; a426f5f's three put the worst frame at 7.0 ms on the slowest machine
+    that didn't trip it.
+  - **That trace's machine:** its chunk (`08:31:08 start sw-own-r4 (quiet: 0.37 0.36 cores; load 0.43 0.53 0.74)`,
+    `08:31:21 end sw-own-r4 rc 0: QUIET others mean 0.36 peak 0.39 cores over 2 samples`) lasted 13 s, as every
+    own-method chunk does, so its quiet verdict rests on two 5 s samples. The load log at 08:30:51, 08:31:22 and
+    08:31:53: 0.58, 0.77 and 0.36 busy cores in all, the idle desktop about a quarter of a core, nothing
+    else past 2%. Reps 3–5 ran while only this run's wait on the status file ran. The rep is kept, as every quiet
+    rep is.
+- **What the scaled traces can't see** (`keep` and the stirs' cut decide by the clock, which the traces don't
+  scale): the first frame and resize frames, taken unscaled, pass 8 ms from 1.94–2.39× and 2.17–2.46× for the
+  final (0.3: 2.34–2.83× and 2.65–2.71×) at 760×640, 2.02–2.19× and 2.20–2.25× (0.3: 2.50–2.58×, 2.44–2.55×) at
+  1600×1000. The simulation below, which runs `keep`, says neither passes 8 ms by 4× for either theme.
+
+**2a. 0.3's Swirls held to the same 8 ms half** (11/19, analysis only, `guardsim44_old.py`, the same 12 traces;
+read as written before it ran: 0.3 meets the half at its own 4.5 ms where 8 ms is reached no earlier than its
+trip, its cap at least 4.5 ms)
+
+| rep | 760×640: 0.3 trips at (4.5 ms); its worst guard-seen frame; 8 ms reached at; its cap | the final's cap | 1600×1000: 0.3 trips at; worst; 8 ms at; its cap | the final's cap |
+|---|---|---|---|---|
+| 0 | 1.98×; 2.99 ms; 2.68×; 6.07 ms | 7.85 ms | 2.36×; 2.24 ms; 3.58×; 6.83 ms | 7.46 ms |
+| 1 | 1.99×; 2.41 ms; 3.32×; 7.52 ms | 7.19 ms | 2.37×; 2.05 ms; 3.91×; 7.42 ms | 7.88 ms |
+| 2 | 1.98×; 2.48 ms; 3.23×; 7.34 ms | 7.94 ms | 2.38×; 2.14 ms; 3.73×; 7.07 ms | 7.84 ms |
+| 3 | 2.00×; 2.81 ms; 2.85×; 6.41 ms | 7.90 ms | 2.36×; 2.04 ms; 3.93×; 7.48 ms | 7.99 ms |
+| 4 | 2.02×; 2.39 ms; 3.34×; 7.44 ms | **6.25 ms** | 2.38×; 2.09 ms; 3.83×; 7.23 ms | 7.99 ms |
+| 5 | 2.02×; 2.42 ms; 3.30×; 7.34 ms | 7.32 ms | 2.38×; 2.10 ms; 3.80×; 7.20 ms | 7.92 ms |
+
+- **0.3 meets the half in all 12**: its worst guard-seen frame reaches 8 ms only from 2.68–3.93×, against its
+  trips at 1.98–2.38×, and before its trip its frames stay at 4.6–5.9 ms (× k). Its own caps are 6.07–7.52 ms,
+  1.6–3.0 ms above its 4.5 ms. The final's 6.5 ms sits 0.69–1.49 ms under its caps but for rep 4 (0.25 ms over).
+- 0.3's caps are lower than the final's in 9 of 12 (higher at 760×640 in reps 1, 4 and 5): 0.3 met the half by
+  its threshold's room, not by steadier frames. Its worst frames (2.04–2.99 ms) are like the final's (2.28–3.21 ms).
+
+**2b. Twelve more reps (6–17), 11/19 evening, and Swirls' new value**
+
+The frequency rule and the reading were written before the run (`plan-1119b.md`).
+- **The machine:** rebooted at 19:13, on mains with a full battery, `performance`.
+- **The pre-check:** a busy core for 120 s (20:39:45–20:41:45), 234 samples. None had every core under 1.2 GHz, and
+  the busy core never fell under 4,342 MHz: clean.
+- **The run:** 20:42–21:10, one gated queue after one pre-check (`q-1119b.txt`: the 12 reps, then the simulation's
+  last 6 chunks),
+  with `STOP_ON_FAIL=1` and the coordinator's frequency rule (`FREQ_RULE=1`: every core sampled every 0.5 s; a chunk
+  with any sample where every core is under 1.2 GHz counts as busy).
+  - **All 18 chunks were quiet the first time.** None failed, none was requeued, and none had a frequency drop.
+  - The others' load: 0.18–0.62 cores on average, peaks 0.19–0.98. The desktop was idle (about an eighth of a core, with this session).
+  - **The frequency record per chunk** (samples; with every core under 1.2 GHz; lowest all-core maximum; mean
+    busiest core, MHz):
+
+    | chunk | samples | drops | lowest all-core max | mean busiest |
+    |---|---|---|---|---|
+    | sw-own-r6 … r17 (each) | 24–25 | 0 | 4,349–4,392 | 4,400–4,428 |
+    | sw-B-d-r2-760x640 | 250 | 0 | 4,390 | 4,421 |
+    | sw-A-d-r2-760x640 | 219 | 0 | 4,368 | 4,426 |
+    | sw-B-tr-r2-1600x1000 | 396 | 0 | 4,316 | 4,430 |
+    | sw-A-tr-r2-1600x1000 | 259 | 0 | 4,390 | 4,429 |
+    | sw-B-d-r2-1600x1000 | 295 | 0 | 4,391 | 4,430 |
+    | sw-A-d-r2-1600x1000 | 234 | 0 | 4,142 | 4,427 |
+
+    The own-method reps one by one: r6 4,373/4,428; r7 4,392/4,420; r8 4,349/4,400; r9 4,392/4,412; r10
+    4,366/4,418; r11 4,392/4,414; r12 4,373/4,420; r13 4,380/4,412; r14 4,392/4,417; r15 4,391/4,412; r16
+    4,392/4,421; r17 4,392/4,414 (the lowest all-core maximum and the mean busiest core, MHz). Files:
+    `out/gated-1119b.status`, `out/freq/`.
+- **The checks before pooling:**
+  - Every own-method trace is whole: 36 files, each 1,800 steady and 120 resize rows a size.
+  - The frames cost what they did on 11/18. 0.3's mean frame is 1.21–1.25 ms at 760×640 and 1.27–1.29 ms at
+    1600×1000 (11/18: 1.23–1.24 and 1.28–1.29); the final's 1.48–1.50 and 1.63–1.64 ms (11/18: 1.49–1.51 and
+    1.64–1.66); the p99s are the same.
+  - **The control written before the run fails on 0.3's trips:** they spread wider over these 12 reps, 1.82–2.05×
+    and 2.31–2.43×, against 11/18's 1.98–2.02× and 2.36–2.38×. The worst frames are dearer at 1600×1000 on 11/19
+    (the final's up to 3.00 ms against 2.44; 0.3's 2.57 against 2.24), and caps under 6.5 ms there are 4 of 12
+    against 0 of 6.
+    - Both window edges come from 11/19's 1600×1000 reps: the need from rep 17, whose 0.3 tripped latest of all
+      18 (2.430×), the cap from rep 16.
+    - **What sets them is single frames, not runs** (the check run on 11/18's traces, over reps 6–17):
+      - The caps' frames (1600×1000 reps 6, 11, 12, 16) are 2.87–3.00 ms beside neighbours of 1.6–2.6 ms, in the
+        typing.
+      - 0.3's that trip it latest (rep 17) and earliest (760×640 rep 12) are 2.58 and 2.98 ms (wall) beside 1.4–2.7.
+      - No 1600×1000 trace has a run over twice the median longer than 2 frames. The runs at 760×640 are the typing
+        stretches, as on 11/18 (5–8 for the final, 17 for 0.3).
+      - No frame anywhere near ten times its neighbours, and no frequency drop.
+    - So the spread is the reps' own single dear frames, more of them over 12 reps. No rep is dropped.
+  - The four harness binaries are 11/18's, byte for byte (sha256 `d15afe50…`, `71e976d3…`, `819f460f…`,
+    `d3a05d49…`), although someone built in this worktree at 19:50 (`target/debug`).
+
+**Each rep's need and cap** (the need: the least threshold at which the final trips no earlier than that rep's
+0.3; the cap: the highest at which no guard-seen frame passes 8 ms before the trip; ms)
+
+| rep | 760×640 need | cap | 1600×1000 need | cap |
+|---|---|---|---|---|
+| 0 | 5.132 | 7.851 | 5.375 | 7.461 |
+| 1 | 5.032 | 7.191 | 5.384 | 7.877 |
+| 2 | 4.979 | 7.944 | 5.357 | 7.836 |
+| 3 | 4.988 | 7.900 | 5.381 | 7.988 |
+| 4 | 5.079 | **6.251** | 5.416 | 7.991 |
+| 5 | 5.100 | 7.320 | 5.396 | 7.921 |
+| 6 | 5.023 | 7.868 | 5.469 | **6.397** |
+| 7 | 5.132 | 7.344 | 5.460 | 7.229 |
+| 8 | 5.056 | 7.780 | 5.305 | 6.550 |
+| 9 | 5.231 | 7.168 | 5.387 | 7.895 |
+| 10 | 5.038 | 7.449 | 5.390 | 6.638 |
+| 11 | 5.073 | 6.740 | 5.445 | **6.122** |
+| 12 | 4.522 | 7.845 | 5.363 | **6.151** |
+| 13 | 5.003 | 6.986 | 5.255 | 7.845 |
+| 14 | 5.015 | 7.827 | 5.428 | 7.054 |
+| 15 | 4.959 | 7.751 | 5.343 | 7.042 |
+| 16 | 4.924 | 6.937 | 5.144 | **6.107** |
+| 17 | 5.085 | 7.247 | **5.527** | 6.729 |
+
+**The windows** (paired, each rep against its own 0.3; the unpaired lower end, against 0.3's latest trip of the
+size, beside it)
+
+| | paired | unpaired |
+|---|---|---|
+| **all 18 reps (rep 4 kept)** | **5.53–6.11 ms** (5.527, 1600×1000 rep 17; 6.107, 1600×1000 rep 16) | 5.57–6.11 ms |
+| reps 0–5 (11/18) | 5.42–6.25 ms | 5.43–6.25 ms |
+| reps 6–17 (11/19) | 5.53–6.11 ms | 5.57–6.11 ms |
+
+- **How often a frame like rep 4's comes:** a cap under 6.5 ms, a guard-seen frame passing 8 ms below the final's
+  trip at 6.5 ms. It came in 1 of the first 6 reps and **4 of the new 12** (reps 6, 11, 12 and 16, all at
+  1600×1000). Pooled, 5 of 18 reps (5 of 36 traces). By the reading written before the run (3 or more of 12:
+  common), **common**. At 1600×1000, reps 11 and 16 put a guard-seen frame at 8.49 and 8.51 ms before the trip at
+  6.5 ms.
+- **Swirls' new value, by the coordinator's rule** (fixed before the run: the midpoint of the pooled 18-rep window,
+  rounded to 0.05 ms; no value if the window is empty or narrower than 0.3 ms):
+  - The window is 5.527–6.107 ms, 0.580 ms wide. Its midpoint is 5.817 ms, which rounds to **5.80 ms** (with the
+    bisection's 0.005 ms either side, still 5.80).
+  - **5.80 ms checked directly, not only by the bisection:** in all 36 own-method traces the final at 5.8 ms meets
+    the 8 ms half and trips no earlier than its own 0.3 (`guardsim44_old.py` with `NEW_T=5.8`). In the simulation's
+    6 Sim B traces at 5.8 ms it trips at 2.4–2.5× against 0.3's 2.0–2.3×, its worst guard-seen frame before the trip
+    5.88–5.99 ms (`replay44.py`). It is 0.27 ms above the largest need and 0.31 ms under the smallest cap.
+  - It is inside the simulation's window too (5.30–6.90 ms, below).
+  - The coordinator's rule didn't say paired or unpaired. I fixed the paired one before the run (`plan-1119b.md`;
+    the window this note has reported since 11/18). The unpaired window (5.574–6.107 ms) would give 5.84, rounded
+    5.85 ms.
+  - Reported, not applied: the theme is unchanged.
+- **2a over all 18 reps:** 0.3 at its own 4.5 ms meets the 8 ms half in all 36 traces (its caps 5.76–7.73 ms). The
+  final at 6.5 ms misses it in 5 of 36.
+
+**Phase 4.0's method** (the simulation; all 24 chunks: 3 reps of Sim B and Sim A traces and of direct runs, both
+sizes; rep 2's last 6 chunks ran on the 11/19 evening, quiet, no frequency drop)
+
+| | 760×640 | 1600×1000 |
+|---|---|---|
+| **Sim B** | | |
+| 0.3's guard trips at (4.5 ms): replay; direct | 2.0–2.1×; 1.9–2.1× | 2.2–2.3×; 2.2–2.3× |
+| 0.3's paint first made coarser (by its guard; no cut before it) | 1.9–2.1× | 2.2–2.3× |
+| the final at 6.5 ms: guard trips at: replay; direct | 2.6–2.7×; 2.6–2.7× | 2.8×; 2.7–2.8× |
+| the final's paint first made coarser (direct; by its stirs' cut at 760×640, its guard at 1600×1000) | 2.2–2.5× | 2.7–2.8× |
+| its worst guard-seen frame before the trip: replay; direct | 6.61–7.05; 6.89–7.23 ms; none past 8 | 6.70–6.80; 6.97–7.57 ms; none past 8 |
+| the threshold that trips on the same machines as 0.3 | 4.65–5.0 ms | 5.05–5.3 ms |
+| the highest 8 ms-safe threshold (trips at) | 7.15–7.55 ms (2.9–3.1×) | 6.9–7.8 ms (2.9–3.3×) |
+| a guard-seen frame first passes 8 ms (no guard): 0.3; the final | 3.0–3.5×; 2.9–3.1× | 3.3–3.7×; 2.9–3.3× |
+| **Sim A** | | |
+| both guards (direct, at their thresholds) | never by 4× | never by 4× |
+| `keep` coarsens a new size from (both; the paint's first coarsening, the cut at the same k) | 1.6× | 1.5× |
+| the same from the snapshot's own timing (2.5 ms / the whole snapshot at 1×): the final; 0.3 | 1.51×; 1.53× | 1.44×; 1.44× |
+| first frames and resize frames past 8 ms (both) | never by 4× (worst first frame 7.0–7.2 ms; 0.3 5.9) | never by 4× (7.3–7.4; 0.3 6.1–6.8) |
+
+- **The window with all 24 chunks (Sim B, paired and unpaired): 5.30–6.90 ms** (18 chunks: 5.10–7.15). 6.5 ms is
+  inside it, and 5.80 ms too: rep for rep the final trips at 2.6–2.8× at 6.5 ms against 0.3's 1.9–2.3×, with no
+  guard-seen frame past 8 ms before it. The direct runs at 6.5 ms meet both halves in all 6 of each scenario.
+- **The paint's first coarsening, Sim A:** both themes' `keep` and cut from 1.5× (1600×1000) and 1.6× (760×640) in
+  the direct runs. In one threshold-free trace of six (1600×1000 rep 2) the final's stirs' cut came at 1.4×,
+  against 0.3's 1.5×. This doesn't depend on the guard's threshold. It sits with the 1% the final's `keep` comes
+  earlier (below): a tie within what this can tell, and one trace a grid step earlier.
+- **Sim A:** both `keep`s make a new size coarser from the same k on the grid (1.5× and 1.6×). Timed from the
+  snapshot itself (all 24 chunks): at 1600×1000 the same, 1.44× and 1.44× (the whole snapshot 1.740 against
+  1.738 ms); at 760×640 the final's about 1% sooner, 1.51× against 1.53× (1.653 against 1.639 ms). Medians; the
+  ranges overlap (1.697–1.771 against 1.710–1.773; 1.629–1.689 against 1.591–1.665). A tie within what this can
+  tell.
+- Keypad and display: none past 8 ms (the display's worst 4.3 ms, 0.3's the same).
+
+**The verdict on the rule for Swirls (11/18): the stop rule fired.** (11/19: the 18-rep window and the new value
+are above.) By Swirls' own method, the one that set 6.5 ms and
+the brief's first, 6.5 ms is outside the window (5.42–6.25 ms): it passes the first half in every trace and the
+8 ms half in 11 of 12, failing in one on a single frame. By phase 4.0's method, as far as it ran, 6.5 ms is inside
+(on 11/18's 18 chunks 5.10–7.15 ms; with all 24, 5.30–6.90 ms), in fewer and different runs (its runs had no such
+frame). Per the brief, phase 4.4 stops here for
+Swirls (the owner's "wrap up" came at the same time): the guard is not changed and the rule not relaxed; the
+owner's call.
+
+### 3. Identity against 0.3: tried, not run in full
+
+The owner's decision (11/19): the full set is shot on the final bytes after the frame-rate floor lands, which
+changes the app's binary. Here each untried script was tried on a line or two, fixed where it failed, and left
+ready (`theming-work/tools/phase4/identity/`, `q-id.txt` and `q-id-p44shot.txt`). On a throttling machine, and on
+a weston of my own: the tries test the scripts, not identity, though what they compared is reported.
+- **The weston.** `wincalc-shot.service` was inactive after the reboot, and its weston (`b22bl06…`, the flake's
+  nixpkgs weston) had left the store: `nix shell --inputs-from <worktree> nixpkgs#weston -c true` fetched the same
+  path back from cache.nixos.org. I didn't start the coordinator's service or use its socket. Two westons of my
+  own: `wincalc-p44shot` (1600×1200, standing in for it; PID 35524) and `wincalc-p44wide` (2560×1440; PID 35526),
+  both stopped by PID after the tries.
+- **The socket copies** (`sock/`): `identity.sh`, `goldens.sh` and `baseline.sh` differing only in the socket
+  (`${SOCK:-wincalc-shot}`) and the absolute paths a copy needs (`sock-diffs.txt`).
+  - `goldens.sh` copy, one pair (`ONLY='^nav-d0$'`, 0.3's binaries): 2 pictures, 1 pair, 0 failing.
+  - `identity-run44.sh` with `SOCK`, its stills half on 0.3's binaries: 42 stills, 0 failures. Against 4.1a's 11/18
+    re-shoot only the 6 date stills differ (each theme, light and dark): another day. Aurora's and Swirls' stills
+    are the same, the throttle notwithstanding.
+- **`shot44.sh` had a bug, fixed:** it made its profile folder under `.scratch/p44/id/tmp`, which didn't exist;
+  `mktemp` failed, and the first tries' shots ran with `XDG_CONFIG_HOME=/config` and the like (unwritable: nothing
+  of the owner's was touched, and its `rm -rf ""` did nothing). It now makes the folder and stops if it can't. Those
+  shots were thrown away and shot again.
+- **`pairs44.sh`:** a page on cairo (Standard, light): 0 different. A 1920×1080 page on the wide weston: 0 different.
+  A focused tile on GL at 760×1200, `TRIPLE=1`: 0.3 against itself the same, **0.3 against the build 5,363 pixels in
+  (114, 718)–(586, 752)**, not the focus ring's box:
+  - **The "Reload theme" button is about 14 px narrower in the build**, and "Open themes folder" and "Restore
+    built-in themes" after it sit 14 px further left (`crop.py`'s picture, `id/try/band.png`).
+  - 95cf660 (4.1b) gave that button a class through the builder (`.css_classes(["wc-reload-theme"])`, for
+    `GMNB_STEPS`' `press`). In v0.3.0 the other two buttons were already given classes so and are the narrow kind;
+    Reload had none and was wider. So setting the list most likely drops the class GTK gives a labelled button,
+    with its padding (not proven).
+  - Not a theme's: it will show in every pair where that row is in view (the tiles at 760×1200, cairo and GL,
+    focused and unfocused; at 760×640 if the row is in view). Reported, not fixed.
+- **`stills44.sh`, the cache states, had a second fault, fixed:**
+  - A `GMNB_SCREENSHOT` run uses an ephemeral store of defaults unless `GMNB_REAL_STORE` is set, and never reads
+    `settings.json`. So `{"module_cache":false}` written there left the cache on: a primed off start read the
+    module from the disk (GMNB's counters: `compiles: 0, from_disk: 1`, the file's mtime moved; without
+    `GMNB_STILL` the same).
+  - Now the warm and off shots run with `GMNB_REAL_STORE=1` and a `settings.json` holding only `module_cache` (true,
+    false). Their built-in themes are then installed into the shot's data folder (the same bytes) rather than used
+    from GMNB's own copy.
+  - **The warm hit, proven** (Aurora and Swirls, Standard, light): the module's file (Aurora's `16d598be….cwasm`,
+    521,824 bytes; Swirls' paint, 73,256 bytes) is in the shot's cache folder before the shot, has the same inode
+    after it, and its mtime moved forward 3.3–3.7 s: `READ` 2 of 2. With the cache off the same file is left as it
+    was (inode, size, mtime): `UNTOUCHED` 2 of 2.
+  - On, warm and off draw the same pixels (Aurora and Swirls: 2 pictures each, 0 different).
+- **Not tried by itself:** the full queue (its lines are the tried scripts, in the order the resume list gives).
+
+### 4. The MSRV and the lock
+
+- **MSRV:** `cargo check --workspace --all-targets --locked` with the official Rust 1.92.0 (`rustup toolchain
+  install 1.92.0 --profile minimal --no-self-update` from nixpkgs' rustup, `RUSTUP_HOME` and the target folder
+  under `.scratch/p44`; the dev shell for the C compiler and system libraries, as CI's `msrv` job): **passes**,
+  0 warnings (`rustc 1.92.0 (ded5c06cf 2025-12-08)`, 1m21s). CI's second step, `check -p graphing --all-targets
+  --features mpfr-oracle --locked`, passes too. `~/.rustup` doesn't exist before or after; in `~/.cargo` only
+  cargo's `.global-cache` (its record of the registry it read) changed.
+- **`git diff main phase4 -- Cargo.lock`:** one package added, `gmnb-reference` (a workspace crate, no source or
+  checksum; tests only, gmnb-theme's dev-dependency), and three dependencies of gmnb-theme: `gmnb-reference`,
+  `ring` and `rustix 1.1.6`. Both were already in the lock at those versions (ring through ureq/rustls, rustix
+  1.1.6 through wasmtime). No third-party package is added, removed or changes version.
+- **Licences:** `THIRD-PARTY-LICENSES.txt` is unchanged since main and lists `ring 0.17.14` (its LICENSE and
+  LICENSE-BoringSSL, whole) and `rustix 1.1.6`. Regenerated from 6f51ad3's lock with
+  `packaging/licences/generate.sh`'s own commands (cargo-about 0.9.0 `--frozen`, `render.py`; in a `git archive`
+  copy, offline, so nothing was fetched): **byte for byte the committed file.** `packaging/licences/` needs
+  nothing new (no new crate, so no supplement or clarification). `packaging/debian/copyright` gains the second
+  copy of Outfit (Luau Aurora's, in the tests).
+- **`packaging/flatpak/cargo-sources.json`:** in step with the lock. All 438 registry packages of `Cargo.lock`
+  are there with the lock's sha256, and nothing else (877 entries: 438 archives, their 438 checksum files and the
+  config); `gmnb-reference` is a path crate and needs none. The file is unchanged since main, as the registry
+  set is.
+- **The modules' own lock** (`modules/Cargo.lock`, new in 4.3): one third-party crate, `libm 0.2.16`, behind
+  `gmnb-sdk`'s optional `libm` feature, which no shipped module enables: `cargo tree` of `modules/aurora` (for
+  wasm32), `modules/field` and `modules/grain` shows no third-party crate. It is the same version and checksum as
+  the root lock's `libm`, already in `THIRD-PARTY-LICENSES.txt`.
+
+### 11/19: resumed; the machine throttled
+
+Resumed at 11:48 ("you can continue"). The machine had rebooted (up since 11:20), `wincalc-shot.service` was
+inactive, and another program on the owner's desktop used 0.1–1.9 cores in bursts.
+- **What happened:** the first 6 processes of the resumed queue (Swirls' rep 2, direct runs at 760×640, both
+  sides; 11:51:49–11:52:37 and 11:54:57–11:55:00) each failed within 0.5–2.3 s with the host's `Timeout(8ms)` at k 1.
+  Each had background frames of 4.6–7.7 ms of processor time at 1× before one passed 8 ms; on 11/18 the worst at
+  k 1 in Swirls' traces was 2.36–3.12 ms. The gate took each for busy (it had no 5 s sample yet) and queued it
+  again; I stopped it twice by PID (18053, 19445). Their outputs are kept (`out/*.fail1.*`, `out/*.busy1.*`).
+  Direct runs of the same configurations passed at 11:53:04–11:53:59 (about 29 s of harness; worst frame
+  3.50 ms), and failed again at 12:01:08–12:01:10.
+- **Why** (`diag.sh`, and a busy loop pinned to one core, sampled every 0.071 s):
+  - The slice wasn't throttled (`nr_throttled` 0, `memory.events` high 0, no CPU or memory pressure).
+    Temperatures were normal (k10temp 67 °C).
+  - **The platform throttles the CPU now and then.** The busy core runs at 4.1–4.4 GHz. In clusters about every
+    1.6 s, 2–3 samples 0.14 s apart read 399 MHz, the minimum, with an unthrottled sample between them. Samples under
+    2 GHz: 33 of 278 (20 s, 12:01), 15 of 222 (15 s, 12:04), 39 of 278 (20 s, 12:07), 134 of 801 (60 s, 12:11).
+    During the failed direct run the mean of all 16 cores' frequencies once read 617 MHz.
+  - The stronger evidence is the harness's own: frames of 4.6–7.7 ms of processor time where 11/18's worst was
+    3.1 ms.
+  - The machine: the laptop, reporting mains and charging at 95–97% (2.3–3.1 W),
+    `amd-pstate` active, governor, EPP and platform profile `performance`. The kernel log since boot shows no
+    thermal or throttle event. The cause is not visible from here (an adapter or EC power limit is plausible, not
+    shown); I changed no system setting.
+  - **11/18 shows no such thing:** in its 12 own-method traces, 1 frame of 1,799 × 12 passes 3 ms (rep 4's 3.21 ms,
+    frame 916, among neighbours of 2.16–2.60 ms, in the typing); the longer runs of frames over twice the median
+    are the typing stretches, the same length in every rep (5 for the final, 17–23 for 0.3 at 760×640); no run of
+    frames anywhere near ten times their neighbours.
+- **So, not run that morning** (they ran that evening on a steady machine: 2b above): Swirls' last 6 simulation
+  chunks and 2b's 12 reps. Any timing run would carry the
+  platform's ~10× frames: 2b's caps would come out too low, the wrong number to set a threshold by.
+- **Done today:** 2a and 3 (analysis only); the identity tries (§3).
+- **Fixes to the tools for the resume:**
+  - `gated2.sh` gains `STOP_ON_FAIL=1`: a crash stops the queue instead of being queued again as busy, which would
+    silently drop exactly the frames 2b counts.
+  - Each chunk's two sides are now joined by `&&` (in `q-guard-1119.txt` and `mkq.sh`), so the gate sees a first
+    side's crash. Before, a line ran `A; B`, and a crash of A followed by a pass of B would have been kept as quiet
+    with a cut-short file.
+  - `RENAME` must pass its arguments (`'bash .../rename.sh "$1" "$2"'`). On 11/18 no chunk was busy, so nothing was
+    lost.
+  - `shot44.sh`'s profile folder and `stills44.sh`'s store (§3).
+
+### Left for after the frame-rate floor
+
+The owner's decision (11/19): identity against 0.3 (§3) runs in full on the final bytes, after the frame-rate
+floor (phase 4.5) and Swirls' new slow frame (5.80 ms, from §2) have landed, with the tools in
+`theming-work/tools/phase4/` as tried here. Its result is added to this section then. The owner said later that
+the morning's throttling came with the laptop in heavy use away from its adapter; plugged in that evening, it ran
+steady (every chunk of 2b checked).
