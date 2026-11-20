@@ -42,6 +42,13 @@ pub struct DrawLimits {
     pub saves: usize,
     /// Path segments per frame, over all paths filled or stroked.
     pub path_segments: usize,
+    /// SVG path data per frame, in bytes, over all paths filled or stroked,
+    /// every use of it counted: each use is read, measured and drawn again,
+    /// so a path used 16,384 times costs 16,384 times its text. 1 MiB is
+    /// what a module may keep of it in all (`wasm::calls::SVG_BYTES`), and
+    /// 1.7 ms of reading, measuring and costing a use (a build of this crate
+    /// at opt-level 1); an icon is a few hundred bytes.
+    pub svg_bytes: usize,
     /// Text per `draw:text` or `draw:text_size` call, in bytes.
     pub text_bytes: usize,
     /// Text calls per frame.
@@ -85,6 +92,7 @@ impl Default for DrawLimits {
             pushes: 32,
             saves: 32,
             path_segments: 16_384,
+            svg_bytes: 1 << 20,
             text_bytes: 256,
             text_calls: 64,
             blur: 100,
@@ -374,6 +382,7 @@ pub struct Recorder {
     pushes: usize,
     saves: usize,
     segments: usize,
+    svg_bytes: usize,
     text_calls: usize,
     /// The cap this frame went over: the frame is dropped.
     over: Option<String>,
@@ -417,6 +426,7 @@ impl Recorder {
             pushes: 0,
             saves: 0,
             segments: 0,
+            svg_bytes: 0,
             text_calls: 0,
             over: None,
             glyphs: [0, 0],
@@ -1484,6 +1494,7 @@ impl Api {
         rec.pushes = 0;
         rec.saves = 0;
         rec.segments = 0;
+        rec.svg_bytes = 0;
         rec.text_calls = 0;
         rec.over = None;
         rec.glyphs = glyphs;
@@ -2214,21 +2225,45 @@ fn take_path(shared: &Shared, what: &str, v: &Value) -> mlua::Result<Rc<Path>> {
 pub(crate) fn take_path_with(
     shared: &Shared,
     what: &str,
-    read: impl FnOnce(usize) -> Result<(Path, usize), path::Problem>,
+    read: impl FnOnce(path::Room) -> Result<(Path, usize), path::Problem>,
 ) -> mlua::Result<Rc<Path>> {
     let room = {
         let rec = shared.recorder.borrow();
-        rec.limits.path_segments.saturating_sub(rec.segments)
+        path::Room {
+            segments: rec.limits.path_segments.saturating_sub(rec.segments),
+            svg_bytes: rec.limits.svg_bytes.saturating_sub(rec.svg_bytes),
+        }
     };
     match read(room) {
         Ok((path, segments)) => {
-            shared.recorder.borrow_mut().segments += segments;
+            let svg: usize = path
+                .segments
+                .iter()
+                .map(|s| match s {
+                    path::Segment::Svg(d) => d.len(),
+                    _ => 0,
+                })
+                .sum();
+            let mut rec = shared.recorder.borrow_mut();
+            rec.segments += segments;
+            rec.svg_bytes += svg;
             Ok(Rc::new(path))
         }
         Err(path::Problem::TooLong) => {
             let mut rec = shared.recorder.borrow_mut();
             let cap = rec.limits.path_segments;
             Err(rec.over(what, format!("more than {cap} path segments in one frame")))
+        }
+        Err(path::Problem::TooMuchSvg) => {
+            let mut rec = shared.recorder.borrow_mut();
+            let cap = rec.limits.svg_bytes;
+            Err(rec.over(
+                what,
+                format!(
+                    "more than {} KiB of SVG path data in one frame (each use of a path counts)",
+                    cap >> 10
+                ),
+            ))
         }
         Err(path::Problem::Bad(message)) => Err(bad(what, message)),
     }

@@ -163,19 +163,31 @@ pub(crate) fn register(lua: &Lua, gmnb: &Table) -> mlua::Result<()> {
 pub(crate) enum Problem {
     /// More segments than the frame has room for.
     TooLong,
+    /// More SVG path data (every use of it counted) than the frame has room
+    /// for: refused before it is read.
+    TooMuchSvg,
     Bad(String),
+}
+
+/// What a frame has left for the paths it fills and strokes.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Room {
+    /// Segments.
+    pub(crate) segments: usize,
+    /// Bytes of SVG path data.
+    pub(crate) svg_bytes: usize,
 }
 
 /// Reads a path table of at most `room` segments: the path, and how many
 /// segments it counts for (SVG data counts for each of its commands).
-pub(crate) fn read(v: &Value, room: usize) -> Result<(Path, usize), Problem> {
+pub(crate) fn read(v: &Value, room: Room) -> Result<(Path, usize), Problem> {
     let Value::Table(t) = v else {
         return Err(Problem::Bad(
             "expected a path (gmnb.path(), gmnb.svg_path())".into(),
         ));
     };
     // A segment is at most nine numbers: a longer table can't fit.
-    if t.raw_len() / 9 > room {
+    if t.raw_len() / 9 > room.segments {
         return Err(Problem::TooLong);
     }
     let values: Vec<Value> = t
@@ -191,10 +203,10 @@ pub(crate) fn read(v: &Value, room: usize) -> Result<(Path, usize), Problem> {
 /// numbers hold a number `svg` gives the data of (`None`: it gives none).
 pub(crate) fn read_numbers(
     numbers: &[f64],
-    room: usize,
+    room: Room,
     svg: &dyn Fn(f64) -> Option<Rc<str>>,
 ) -> Result<(Path, usize), Problem> {
-    if numbers.len() / 9 > room {
+    if numbers.len() / 9 > room.segments {
         return Err(Problem::TooLong);
     }
     let values: Vec<Value> = numbers.iter().map(|n| Value::Number(*n)).collect();
@@ -204,7 +216,7 @@ pub(crate) fn read_numbers(
 /// A path table's values, read (`svg`: SVG data a number stands for).
 fn read_values(
     values: &[Value],
-    room: usize,
+    room: Room,
     svg: &dyn Fn(f64) -> Option<Rc<str>>,
 ) -> Result<(Path, usize), Problem> {
     const NOT_A_PATH: &str = "not a path: it holds something a builder didn't put there";
@@ -212,6 +224,7 @@ fn read_values(
     let mut at = 0;
     let mut segments = Vec::new();
     let mut used = 0usize;
+    let mut svg_used = 0usize;
     while at < values.len() {
         let code = match &values[at] {
             Value::Integer(i) => *i,
@@ -287,6 +300,12 @@ fn read_values(
                     _ => return Err(bad("not a path: its SVG data is missing")),
                 };
                 at += 1;
+                // (Every use counts, and before the text is read: a long one
+                // used again and again is read, measured and drawn each time.)
+                svg_used = svg_used.saturating_add(text.len());
+                if svg_used > room.svg_bytes {
+                    return Err(Problem::TooMuchSvg);
+                }
                 let cost = svg_segments(&text).map_err(Problem::Bad)?;
                 (Segment::Svg(text), cost)
             }
@@ -311,7 +330,7 @@ fn read_values(
             Err(curves) => curves.len(),
         };
         used += cost;
-        if used > room {
+        if used > room.segments {
             return Err(Problem::TooLong);
         }
         match segment {
