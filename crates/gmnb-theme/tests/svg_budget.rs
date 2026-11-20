@@ -183,8 +183,8 @@ fn sixteen_thousand_uses_of_a_megabyte_from_luau_are_refused_without_the_copies(
         "luau-cap",
         "local d = gmnb.svg_path('M0 0' .. string.rep(' ', 1048572))[2]
          return { api = 1, name = 'T', layers = { background = { draw = function(draw)
-           local t = {}
-           for i = 1, 16384 do t[2 * i - 1] = 9 t[2 * i] = d end
+           local t = { 9, d }
+           for i = 1, 14 do table.move(t, 1, #t, #t + 1) end
            draw:fill(t, '#ffffff')
          end } } }",
         None,
