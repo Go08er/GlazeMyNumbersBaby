@@ -490,6 +490,132 @@ fn what_the_module_refuses_and_a_fresh_one_has_no_ramp() {
     assert_eq!(paint.at(0, 4), 0);
 }
 
+/// A size whose pixel count is more than a picture holds is refused (2),
+/// however a 32-bit product of it would wrap: 16,384 × 262,144 is 2³² and
+/// 3 × 0x5555_5556 is 2 more.
+///
+/// Ignored: `modules/field`'s `render` takes these sizes now (answers 1, and
+/// paints at most a row nothing reads: no theme reaches it, `size` never
+/// answers a height past 262,144 and `picture:take` bounds the product
+/// again). The fix is one line (`(1..=MAX_PIXELS / width).contains(&height)`
+/// for `height >= 1 && width * height <= MAX_PIXELS`) and changes the bytes
+/// of `paint.wasm`, `light.wasm` and Aurora's `theme.wasm`, so it waits for
+/// a decision with Swirls' measurements: run with `--ignored` to see it
+/// fail, and take the `ignore` off with the fix.
+#[test]
+#[ignore = "S0-E-1: the field module wraps width x height in 32 bits (fix changes paint.wasm)"]
+fn a_size_whose_pixel_count_wraps_is_refused() {
+    let mut paint = Paint::new();
+    let ink = [[0.0, 0.0, 0.0, 1.0], [1.0, 1.0, 1.0, 1.0]];
+    assert_eq!(paint.set_ramp(0, &ink, [0.0, 1.0], false), 1);
+    let render = |paint: &mut Paint, width: u32, height: u32| -> u32 {
+        paint
+            .render
+            .call(
+                &mut paint.store,
+                (0, 2, 2, 1, 0, 0.0f32, 1.0f32, 0.0f32, width, height),
+            )
+            .unwrap()
+    };
+    for (width, height, want) in [
+        (512, 512, 1),
+        (16_384, 16, 1),
+        (1, 262_144, 1),
+        (16_384, 17, 2),
+        (1, 262_145, 2),
+        (16_384, 262_144, 2),
+        (2, 0x8000_0000, 2),
+        (2, 0x8000_0001, 2),
+        (3, 0x5555_5556, 2),
+        (16_384, u32::MAX, 2),
+        (65_536, 65_536, 2),
+    ] {
+        assert_eq!(
+            render(&mut paint, width, height),
+            want,
+            "{width} x {height}"
+        );
+    }
+}
+
+/// Numbers no theme writes (not finite, or at the ends of what a float
+/// holds) in a field, its glide, its scale and its offset: the pass colours
+/// them as the reference does (a number that isn't finite counts as 0,
+/// everything else is the same arithmetic), whichever of the module's rows
+/// it takes (four pixels at a time, or one).
+#[test]
+fn extreme_numbers_are_the_references_too() {
+    let mut paint = Paint::new();
+    let mut rng = Rng(0x1234_5678_9abc_def1);
+    let extremes = [
+        0.0,
+        -0.0,
+        1.0e-30,
+        -1.0e-30,
+        1.0e30,
+        -1.0e30,
+        f32::MAX,
+        -f32::MAX,
+        f32::MIN_POSITIVE,
+        8_388_608.0,
+        -8_388_608.0,
+        16_777_216.0,
+        1.0e10,
+        -1.0e10,
+        f32::NAN,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+    ];
+    let mut ramps = swirls_ramps();
+    for i in 0..12 {
+        ramps.push(random_ramp(&mut rng, i % 2 == 0));
+    }
+    let mut pixels = 0usize;
+    for n in 0..300 {
+        let (colors, edge, cycle) = &ramps[n % ramps.len()];
+        let native_ramp = Ramp::new(colors, *edge, *cycle).unwrap();
+        let slot = (n % 8) as u32;
+        assert_eq!(paint.set_ramp(slot, colors, *edge, *cycle), 1);
+        let (cols, rows) = (2 + rng.below(12), 2 + rng.below(12));
+        let channels = 1 + rng.below(2);
+        let mut case = Case::random(&mut rng, cols, rows, channels);
+        let pick = |rng: &mut Rng| extremes[rng.below(extremes.len())];
+        // Now and then a number of the extremes among the field's.
+        for v in case.data.iter_mut() {
+            if rng.below(9) == 0 {
+                *v = pick(&mut rng);
+            }
+        }
+        if let Some(next) = case.next.as_mut() {
+            for v in next.iter_mut() {
+                if rng.below(9) == 0 {
+                    *v = pick(&mut rng);
+                }
+            }
+        }
+        if rng.below(2) == 0 {
+            case.scale = pick(&mut rng);
+        }
+        if rng.below(2) == 0 {
+            case.offset = pick(&mut rng);
+        }
+        if rng.below(3) == 0 {
+            case.mix = pick(&mut rng);
+        }
+        // Widths that are and aren't a multiple of four.
+        let (width, height) = (1 + rng.below(40) as u32, 1 + rng.below(6) as u32);
+        let made = taken(paint.render(slot, &case, width, height).unwrap());
+        let want = taken(case.native(&native_ramp, width, height));
+        assert_eq!(
+            made, want,
+            "#{n}: {cols} x {rows} x {} -> {width} x {height}, scale {} offset {} mix {}",
+            case.channels, case.scale, case.offset, case.mix
+        );
+        pixels += (width * height) as usize;
+    }
+    println!("{pixels} pixels, the same");
+}
+
 /// This thread's processor time, in milliseconds: what a hook's deadline
 /// is of.
 fn cpu_ms() -> f64 {
