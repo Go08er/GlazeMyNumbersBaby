@@ -677,6 +677,14 @@ impl Hub {
         self.active.borrow().clone()
     }
 
+    /// The theme showing ("" for the base look): the chosen one, unless it
+    /// is still compiling its modules (the one before it shows until then)
+    /// or didn't load. The options Settings offers, and what `set_option`
+    /// changes, are this theme's.
+    pub fn shown(&self) -> String {
+        self.with_theme(|t| t.map(|t| t.source.id.clone()).unwrap_or_default())
+    }
+
     /// Why the chosen theme isn't the one showing, if it isn't.
     pub fn error(&self) -> Option<String> {
         self.error.borrow().clone()
@@ -1764,19 +1772,34 @@ impl Hub {
     }
 
     /// The module files of the chosen theme (the one showing, or the one
-    /// waiting for its modules), where they are: what Settings' watch on
-    /// the themes folder looks for changes of.
-    pub fn module_files(&self) -> Vec<std::path::PathBuf> {
-        let files = |t: &Theme| -> Vec<std::path::PathBuf> {
+    /// waiting for its modules), where they are or would be: what Settings'
+    /// watch on the themes folder looks for changes of. A module that is
+    /// gone is still named (put back, it is noticed, and its folder stays
+    /// watched meanwhile); and a theme that didn't load (a `theme.wasm`
+    /// broken or half copied is one) is named by its `theme.wasm`, so that
+    /// the build that mends it loads it.
+    pub fn module_files(&self) -> Vec<PathBuf> {
+        let files = |t: &Theme| -> Vec<PathBuf> {
             t.modules()
                 .iter()
-                .filter_map(|f| t.source.path(f).ok())
+                .flat_map(|f| module_paths(&t.source, f))
                 .collect()
         };
         if let Some(p) = self.pending.borrow().as_ref() {
             return files(&p.theme);
         }
-        self.with_theme(|t| t.map(files).unwrap_or_default())
+        if let Some(files) = self.with_theme(|t| t.map(files)) {
+            return files;
+        }
+        let id = self.active();
+        if id.is_empty() {
+            return Vec::new();
+        }
+        self.sources()
+            .into_iter()
+            .find(|s| s.id == id)
+            .map(|s| module_paths(&s, themes::WASM_FILE))
+            .unwrap_or_default()
     }
 
     pub fn stats(&self) -> Stats {
@@ -1815,6 +1838,23 @@ impl Hub {
             voice.subtitle()
         )
     }
+}
+
+/// Where the file `rel` of `source`'s folder is, or would be if it were
+/// there: under the folder's real path, and where it really leads if it is
+/// a link inside the folder (an event on either is a change of it).
+fn module_paths(source: &Source, rel: &str) -> Vec<PathBuf> {
+    let Some(dir) = source.dir() else {
+        return Vec::new();
+    };
+    let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let mut paths = vec![dir.join(rel)];
+    if let Ok(real) = source.path(rel)
+        && real != paths[0]
+    {
+        paths.push(real);
+    }
+    paths
 }
 
 /// Now, in Unix seconds.

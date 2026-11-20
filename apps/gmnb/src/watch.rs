@@ -27,7 +27,7 @@ const PENDING: usize = 16;
 
 pub struct Watch {
     dir: PathBuf,
-    on_change: Box<dyn Fn()>,
+    on_change: Box<dyn Fn() -> bool>,
     /// The chosen theme's id, as it is when the folder is read.
     chosen: Box<dyn Fn() -> String>,
     /// The chosen theme's module files (real paths), and what to do when
@@ -38,8 +38,11 @@ pub struct Watch {
     module_changed: std::cell::Cell<bool>,
     /// A monitor on the themes folder, and one on each folder in it (a
     /// theme's file arrives after its folder, and a monitor on a
-    /// folder sees only what is directly in it).
-    monitors: RefCell<BTreeMap<PathBuf, gio::FileMonitor>>,
+    /// folder sees only what is directly in it), each with the folder's
+    /// identity when it was put on it: a folder deleted and made again at
+    /// the same path (a rebuild that clears its output first) is another
+    /// one, which the old monitor doesn't see.
+    monitors: RefCell<BTreeMap<PathBuf, (gio::FileMonitor, Option<Identity>)>>,
     /// The read the last change asked for, waiting for the folder to
     /// settle.
     pending: RefCell<Option<glib::SourceId>>,
@@ -56,7 +59,7 @@ impl Watch {
         dir: &Path,
         chosen: impl Fn() -> String + 'static,
         modules: impl Fn() -> Vec<PathBuf> + 'static,
-        on_change: impl Fn() + 'static,
+        on_change: impl Fn() -> bool + 'static,
         on_modules: impl Fn() + 'static,
     ) -> Rc<Watch> {
         let _ = std::fs::create_dir_all(dir);
@@ -105,18 +108,26 @@ impl Watch {
         want.extend(pending);
         // The folders of the chosen theme's modules (four at most), a
         // module in a folder of its theme's among them.
+        let mut module_dirs: Vec<PathBuf> = Vec::new();
         for file in (self.modules)() {
-            if let Some(parent) = file.parent()
-                && !want.iter().any(|w| w == parent)
-            {
-                want.push(parent.to_path_buf());
+            if let Some(parent) = file.parent() {
+                module_dirs.push(parent.to_path_buf());
+                if !want.iter().any(|w| w == parent) {
+                    want.push(parent.to_path_buf());
+                }
             }
         }
         let mut monitors = self.monitors.borrow_mut();
-        monitors.retain(|path, monitor| {
-            let keep = want.contains(path);
+        monitors.retain(|path, (monitor, put_on)| {
+            let replaced = identity(path) != *put_on;
+            let keep = want.contains(path) && !replaced;
             if !keep {
                 monitor.cancel();
+            }
+            // A module's folder deleted and made again (its modules with
+            // it) is a change of them, whether or not an event said so.
+            if replaced && module_dirs.contains(path) {
+                self.module_changed.set(true);
             }
             keep
         });
@@ -135,7 +146,8 @@ impl Watch {
                     watch.changed(file, other);
                 }
             });
-            monitors.insert(path, monitor);
+            let put_on = identity(&path);
+            monitors.insert(path, (monitor, put_on));
         }
     }
 
@@ -160,8 +172,11 @@ impl Watch {
             let Some(watch) = weak.upgrade() else { return };
             watch.pending.borrow_mut().take();
             watch.sync();
-            (watch.on_change)();
-            if watch.module_changed.replace(false) {
+            // (`on_change` says whether it loaded the chosen theme: one that
+            // went, or came back. Its module changed with it: it isn't
+            // loaded a second time.)
+            let loaded = (watch.on_change)();
+            if watch.module_changed.replace(false) && !loaded {
                 (watch.on_modules)();
             }
         });
@@ -174,10 +189,18 @@ impl Watch {
         if let Some(id) = self.pending.borrow_mut().take() {
             id.remove();
         }
-        for (_, monitor) in std::mem::take(&mut *self.monitors.borrow_mut()) {
+        for (_, (monitor, _)) in std::mem::take(&mut *self.monitors.borrow_mut()) {
             monitor.cancel();
         }
     }
+}
+
+/// A folder's identity: its device and inode (`None`: it isn't there).
+type Identity = (u64, u64);
+
+fn identity(path: &Path) -> Option<Identity> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
 }
 
 /// `path` as its folder's real path and its name (the file itself may be
@@ -218,7 +241,7 @@ mod tests {
             theme(&format!("t{i:02}"));
         }
         theme("zz-chosen");
-        let watch = Watch::start(&dir, || "zz-chosen".to_string(), Vec::new, || {}, || {});
+        let watch = Watch::start(&dir, || "zz-chosen".to_string(), Vec::new, || false, || {});
         let watched: Vec<PathBuf> = watch.monitors.borrow().keys().cloned().collect();
         watch.stop();
         let _ = std::fs::remove_dir_all(&dir);

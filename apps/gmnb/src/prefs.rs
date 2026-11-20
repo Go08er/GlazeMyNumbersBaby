@@ -704,11 +704,7 @@ impl ThemeSettings {
                 let hub = Rc::downgrade(&self.ctx.hub);
                 move || hub.upgrade().map(|h| h.module_files()).unwrap_or_default()
             },
-            move || {
-                if let Some(t) = weak.upgrade() {
-                    t.refresh();
-                }
-            },
+            move || weak.upgrade().is_some_and(|t| t.refresh()),
             {
                 // One of the chosen theme's modules changed: the theme is
                 // loaded again, as Reload loads it.
@@ -735,12 +731,14 @@ impl ThemeSettings {
     /// The themes folder changed: the list as it is now; and a chosen
     /// theme whose folder went gives way to the base look (with a toast),
     /// one that came back is loaded, and the options follow.
-    fn refresh(self: &Rc<Self>) {
+    /// Whether it loaded the chosen theme (it went, or came back).
+    fn refresh(self: &Rc<Self>) -> bool {
         let changed = self.ctx.hub.sync_installed();
         self.rebuild_list();
         if changed {
             self.rebuild_options();
         }
+        changed
     }
 
     /// The installed themes, the base look first: one row each, the
@@ -942,7 +940,14 @@ impl ThemeSettings {
     /// One option changed: tell the theme, save it, and show or hide the
     /// options as their `visible` now says.
     fn changed(self: &Rc<Self>, id: &str, value: OptionValue, drag: bool) {
-        let theme = self.ctx.hub.active();
+        // The theme showing, whose options these are: not the one chosen
+        // last, while its modules compile (the rows are still the showing
+        // theme's, and `set_option` changes its).
+        let theme = self.ctx.hub.shown();
+        if theme.is_empty() {
+            // (The theme went since the rows were made: nothing to change.)
+            return;
+        }
         // Whether each row is shown is asked again, before the option is
         // set: a style that changes with it asks for the tiles, and the
         // rows go first in that same pass, not in one of their own.
@@ -1419,7 +1424,8 @@ impl ThemeSettings {
                     if t.ctx.layers.covers(b) {
                         return;
                     }
-                    let theme = t.ctx.hub.active();
+                    // (The showing theme's: the action is one of its.)
+                    let theme = t.ctx.hub.shown();
                     // A batch: the tiles are drawn once, as the options
                     // are built again below, not for each option set.
                     t.building.set(true);

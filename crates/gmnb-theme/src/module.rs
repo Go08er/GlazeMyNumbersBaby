@@ -58,7 +58,7 @@ use std::hash::{Hash, Hasher};
 use std::io::Read;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
 use mlua::{Lua, MultiValue, Table, Value};
@@ -460,6 +460,40 @@ fn remember(hash: u64, bytes: Arc<[u8]>, module: &wasmtime::Module) {
         bytes,
         module: module.clone(),
     });
+}
+
+/// The modules being compiled now, by their bytes' hash. A compile can't
+/// be stopped, so a theme loaded again while its modules compile (Reload,
+/// the folder's watch) started a second compiler on the same bytes, and a
+/// third: N loads in a few seconds were N compilers at once, each with its
+/// own memory. A job whose bytes are being compiled waits for that compile
+/// and takes the module from memory ([`flight`]).
+static FLIGHTS: (Mutex<Vec<u64>>, Condvar) = (Mutex::new(Vec::new()), Condvar::new());
+
+/// One compile of the bytes of this hash, held until it is dropped.
+struct Flight(u64);
+
+/// Waits until no job is compiling bytes of this hash, then is the one that
+/// does.
+fn flight(hash: u64) -> Flight {
+    let (flights, done) = &FLIGHTS;
+    let mut flights = flights.lock().unwrap_or_else(|p| p.into_inner());
+    while flights.contains(&hash) {
+        flights = done.wait(flights).unwrap_or_else(|p| p.into_inner());
+    }
+    flights.push(hash);
+    Flight(hash)
+}
+
+impl Drop for Flight {
+    fn drop(&mut self) {
+        let (flights, done) = &FLIGHTS;
+        flights
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .retain(|h| *h != self.0);
+        done.notify_all();
+    }
 }
 
 // ---- Before compiling: what a module may be ----------------------------------------
@@ -1206,6 +1240,14 @@ impl Job {
                     // Checked first, kept or not: what may be a module is
                     // this GMNB's to say.
                     precheck(&item.bytes, self.memory, item.own)?;
+                    // One compile of these bytes at a time: one that was
+                    // under way when this job was made has put its module in
+                    // memory by now (and a theme's two modules of the same
+                    // bytes are compiled once).
+                    let _flight = flight(item.hash);
+                    if let Some(module) = cached(item.hash, &item.bytes) {
+                        return Ok(module);
+                    }
                     if let Some(session) = session.as_mut() {
                         let d = kept::digest(&item.bytes);
                         // (A panic reading it is a miss.)
@@ -1214,13 +1256,18 @@ impl Job {
                         }));
                         if let Ok(Some(module)) = found {
                             count(&FROM_DISK);
+                            remember(item.hash, item.bytes.clone(), &module);
                             return Ok(module);
                         }
                         digest = Some(d);
                     }
                     count(&COMPILES);
-                    wasmtime::Module::new(self.engine, &item.bytes)
-                        .map_err(|e| format!("doesn't compile: {}", short(&e)))
+                    let module = wasmtime::Module::new(self.engine, &item.bytes)
+                        .map_err(|e| format!("doesn't compile: {}", short(&e)))?;
+                    // Before the flight ends: the job waiting for it finds
+                    // the module in memory.
+                    remember(item.hash, item.bytes.clone(), &module);
+                    Ok(module)
                 }));
                 let result = compiled
                     .unwrap_or_else(|_| Err("couldn't be compiled (the compiler failed)".into()));
