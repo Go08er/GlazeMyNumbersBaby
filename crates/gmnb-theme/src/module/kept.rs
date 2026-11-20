@@ -41,7 +41,9 @@
 //!   checksum right. Anything else (missing, short, corrupt, another
 //!   engine's or another GMNB's, unreadable, or a `deserialize` that
 //!   fails) is a miss: the module is compiled as if nothing were kept, and
-//!   the bad file is removed and written again. Nothing is noted.
+//!   the bad file is removed and written again (an empty folder in its
+//!   place too; one with something in it is left, and nothing is kept for
+//!   that module). Nothing is noted.
 //!
 //! # Writes
 //!
@@ -692,7 +694,12 @@ impl Session {
             Found::Module(module) => Some(module),
             Found::Missing => None,
             Found::Bad => {
-                let _ = rustix::fs::unlinkat(dir, &name, AtFlags::empty());
+                // (A folder in its place goes if it is empty: unlinking one
+                // is `EISDIR`. One with something in it isn't GMNB's to
+                // remove.)
+                if rustix::fs::unlinkat(dir, &name, AtFlags::empty()) == Err(Errno::ISDIR) {
+                    let _ = rustix::fs::unlinkat(dir, &name, AtFlags::REMOVEDIR);
+                }
                 None
             }
         }

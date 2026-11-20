@@ -377,6 +377,15 @@ fn each_bad_file_is_a_miss_and_is_replaced() {
                 assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
             }),
         ),
+        (
+            // (One with something in it isn't GMNB's to remove: left, and
+            // nothing kept for that module.)
+            "an empty folder",
+            Box::new(|p| {
+                std::fs::remove_file(p).unwrap();
+                std::fs::create_dir(p).unwrap();
+            }),
+        ),
     ];
     let noted = kept::note();
     for (what, spoil) in cases {
