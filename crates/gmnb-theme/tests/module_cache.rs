@@ -621,6 +621,31 @@ fn the_folder_is_kept_under_its_cap_the_longest_unused_going_first() {
     assert_eq!(c, COMPILED_ONLY);
     assert_eq!(s.files(), expected);
     assert_eq!(std::fs::metadata(&theirs).unwrap().len(), size * 3);
+    // Another GMNB's write under way (a temporary file made just now, as
+    // large as a module) takes room, and is never removed for it, though
+    // it is all that is left to remove (round 0, S0-I-3): its rename would
+    // fail. Those used longest ago went.
+    kept::set(Some(kept::Folder {
+        cap: size * 3 / 2,
+        ..s.folder()
+    }));
+    let hex = &name_of(&wasm(107))[..64];
+    let under_way = s.modules().join(format!(".{hex}.99999.0.tmp"));
+    std::fs::write(&under_way, vec![0u8; size as usize]).unwrap();
+    std::fs::set_permissions(&under_way, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let (_, c) = apply(&s.theme(), &wasm(107));
+    assert_eq!(c, COMPILED);
+    assert_eq!(
+        s.files(),
+        // (In the order `files` sorts them.)
+        [
+            format!(".{hex}.99999.0.tmp"),
+            name_of(&wasm(107)),
+            "notes.txt".to_string()
+        ],
+        "the write under way stays; the files used longest ago went"
+    );
+    assert_eq!(std::fs::metadata(&under_way).unwrap().len(), size);
 }
 
 /// Six compiles of the same module at once, on six threads, each writing
