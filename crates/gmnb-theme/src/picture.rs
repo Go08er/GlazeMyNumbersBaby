@@ -1601,7 +1601,7 @@ mod tests {
 
     fn sig(c: &Canvas) -> u64 {
         let p = &c.pixels;
-        let mut h = p.len() as u64 ^ (u64::from(c.width) << 32) ^ u64::from(c.version);
+        let mut h = p.len() as u64 ^ (u64::from(c.width) << 32) ^ c.version;
         for i in (0..p.len())
             .step_by(4099)
             .chain(p.len().saturating_sub(64)..p.len())
