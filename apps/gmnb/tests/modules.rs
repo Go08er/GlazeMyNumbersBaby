@@ -737,23 +737,23 @@ fn an_option_used_while_the_next_theme_compiles_is_saved_for_the_theme_showing_i
             // The button's press is carried out a quarter second after it
             // is made (GTK's): well inside the compile.
             ("GMNB_STEPS_GAP_MS", "60"),
-            (
-                "GMNB_STEPS",
-                "choose:beta;press:wc-option-action;wait:7000;quit",
-            ),
+            ("GMNB_STEPS", "choose:beta;press:wc-option-action"),
         ],
     );
-    let err = app.finish();
+    // Beta's first style: it has switched in, its modules compiled.
+    app.line("beta shows");
+    let err = app.stderr();
     assert!(
         err.contains("GMNB_STEPS: pressed wc-option-action"),
         "{err}"
     );
     let pressed = err.find("GMNB_STEPS: pressed").unwrap();
-    let shows = err.find("beta shows").unwrap_or_else(|| panic!("{err}"));
+    let shows = err.find("beta shows").unwrap();
     assert!(
         pressed < shows,
         "the button was pressed while beta compiled (it must take longer than that): {err}"
     );
+    // (Settings are saved as they change.)
     let saved = std::fs::read_to_string(profile.path("config/gmnb/settings.json")).unwrap();
     let saved: serde_json::Value = serde_json::from_str(&saved).unwrap();
     assert_eq!(saved["active_theme"], "beta", "{saved}");
