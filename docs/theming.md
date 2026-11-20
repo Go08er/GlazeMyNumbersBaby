@@ -1836,7 +1836,7 @@ says so beside *Open themes folder*.
 | What a frame costs to draw | 1000 points for each 760 × 640 of what the layer is charged over (a keypad's or a readout's, the window too), and never fewer than 1000 ([Drawing per frame](#drawing-per-frame)) |
 | What the window's layers hold off-screen | 768 MiB for all the layers on screen together (a preview tile, 512 KiB of its own), whatever the window's size: the masks GL makes of what is filled, and the surfaces the effects are drawn into, by the window's device pixels ([What the layers hold off-screen](#what-the-layers-hold-off-screen)) |
 | The memory of the whole of GMNB | 4 GiB, whatever the theme or the calculation (the kernel's `RLIMIT_DATA`); past 3.5 GiB the session is saved and the theme switched off ([The memory of the whole of GMNB](#the-memory-of-the-whole-of-gmnb)) |
-| What the window's frames cost (the frame-rate floor) | 10 frames a second over 10 s of the theme's frames, and no frame past 0.5 s: what each frame of the window costs to paint, not how often the theme asks for one. Under it the theme is switched off, unselected and marked slow; the user can use it anyway ([The frame-rate floor](#the-frame-rate-floor)) |
+| What the window's frames cost (the frame-rate floor) | 10 frames a second over 10 s of the theme's frames, and no two frames past 0.5 s within 10 s of each other (one alone is forgiven): what each frame of the window costs to paint, not how often the theme asks for one. Under it the theme is switched off, unselected and marked slow; the user can use it anyway ([The frame-rate floor](#the-frame-rate-floor)) |
 | Open pushes / saves at once | 32 each |
 | Path segments per frame | 16 384 |
 | Text per `draw:text` call; text calls per frame | 256 bytes; 64 |
@@ -1890,7 +1890,7 @@ for a picture of 2 MiB).
 | The memory limit is hit | The theme is unloaded: the base look, and a toast. |
 | A frame would have the renderer hold more off-screen than the window's other layers leave it | As past any cap: nothing is drawn for that layer that frame, and its note says how much it would have held. After 3, the hook is switched off. |
 | GMNB's memory passes 3.5 GiB, read after a frame that drew a theme's layer or the graph | The session (History, Memory, the equations, the window's size) is saved at once, and the theme switched off: the base look, a toast ("Theme ‘Name’ was switched off: GMNB's memory reached 3.6 GB"), and Settings says why. The theme stays chosen: the next start loads it again. |
-| The window's frames run under 10 a second over 10 s of them, or one takes more than 0.5 s, on this computer (the frame-rate floor) | The theme is switched off (the base look) and unselected: Settings' choice is the base look, saved. A toast ("Theme ‘Name’ was switched off: too slow on this computer (6.2 frames a second)"), and Settings marks the theme "Too slow on this computer", with a switch to use it anyway. |
+| The window's frames run under 10 a second over 10 s of them, or two take more than 0.5 s within 10 s of each other, on this computer (the frame-rate floor) | The theme is switched off (the base look) and unselected: Settings' choice is the base look, saved. A toast ("Theme ‘Name’ was switched off: too slow on this computer (6.2 frames a second)"), and Settings marks the theme "Too slow on this computer", with a switch to use it anyway. |
 | GMNB's memory reaches 4 GiB all the same | An allocation fails, and GMNB exits (Rust and GLib end the program when they can't allocate; on the software renderer, what can't be drawn for want of memory is left out, with a warning, until then). The settings were saved as they changed, and the session when the backstop tripped. |
 | A font or image can't be read or is too big | The theme loads without it; a note. |
 | An animation or sound can't be read, is too big, or isn't what its first bytes promise | The same: drawing it draws nothing, playing it plays nothing; a note. |
@@ -2162,8 +2162,8 @@ changing the saved choice.
 ### The frame-rate floor
 
 Every theme, built-in or imported, Luau or WebAssembly, is held to a floor
-on this computer: **10 frames a second over 10 s of its frames, and no frame
-past half a second.** What is measured is **what a frame of your theme
+on this computer: **10 frames a second over 10 s of its frames, and no two
+frames past half a second within 10 s of each other.** What is measured is **what a frame of your theme
 costs GMNB, not how often you ask for one.** It is the time the window's
 frame takes to paint: laying it out (your `place`), your hooks, the replay
 of what they drew, and the renderer drawing it. From that GMNB takes the
@@ -2177,8 +2177,8 @@ slows down for it (another program on the same core, a lower clock): that
 can't be told apart from the theme's own.
 
 - **Which frames count:** the main window's frames that paint your theme,
-  whether or not it asked for another. A frame that takes half a second
-  under a theme at rest is a frozen window. These frames don't count:
+  whether or not it asked for another. Frames that take half a second
+  under a theme at rest are a frozen window. These frames don't count:
   - anything in the base look;
   - frames while your theme's modules compile;
   - frames while Settings or About is open (a `preview` never marks a
@@ -2194,8 +2194,15 @@ can't be told apart from the theme's own.
     add up to 10 s are taken. Under 10 a second of it (their time more than
     a tenth of a second for each of them), the floor fires. Exactly 10 a
     second doesn't.
-  - **A frame:** one counted frame past 0.5 s fires it at once. Exactly
-    0.5 s doesn't.
+  - **Two frames:** the first counted frame past 0.5 s is forgiven: a
+    first use (an effect drawn for the first time, which the toolkit and
+    the graphics driver may take a while to prepare), a hiccup. A second
+    one whose paint begins within 10 s of the forgiven one's (exactly 10 s
+    too) fires. One later than that is forgiven in its place. Exactly 0.5 s
+    isn't past the line. Whatever settles the window (above), a switch-in
+    and turning *Use anyway* off forget the forgiven frame. A forgiven
+    frame still counts in the rate: a single hang of 10 s or more is the
+    latest 10 s by itself, and fires the rate at once.
 - **What happens:** the theme is switched off (the base look at once) and
   unselected: Settings' choice becomes the base look, and is saved (a choice
   made for one run, `--theme`, leaves the saved one as it was). It is marked
@@ -2206,7 +2213,7 @@ can't be told apart from the theme's own.
 - **The mark's life:**
   - Choosing a marked theme again tries it again. If it is still too slow,
     it is switched off again once its counted frames' times add up to 10 s
-    (at once for a frame past 0.5 s), and the mark renewed.
+    (or at its second frame past 0.5 s within 10 s), and the mark renewed.
   - After 300 counted frames above the floor (5 s at 60 a second) the mark
     goes.
   - The mark goes when the theme's files change: any of its files'
@@ -2665,7 +2672,7 @@ keyboard is (`a_ring_that_would_hide_the_focus_is_the_base_looks`).
 | `GMNB_SCREENSHOT=<file.png>` | Render the window to a picture once it has settled, then quit; first a line `floor: not fired (…)`. After the frame-rate floor has switched the theme off, no picture is taken (`screenshot failed: the frame-rate floor …`) and GMNB exits with a failure. |
 | `GMNB_FLOOR_TRACE` | A line for each frame of the window the frame-rate floor sees: when it began, the frame clock's time, its paint, its own time (the paint less the thread's wait for a processor) and what the floor made of it. |
 | `GMNB_TEST_FRAME_SECONDS=<s>` | Tests only: every frame the frame-rate floor counts is charged this many seconds, whatever it took. |
-| `GMNB_THEME_STATS` | Print the hub's counters once the window has settled, after 1.2 s or after as many milliseconds as its value: Luau machines, `style` calls, provider loads and their property counts; and for the layers the frames drawn by kind, the milliseconds their hooks and their replay took, the timers and frame callbacks ever armed and alive now, and each hook's failures; and for a theme's animations the media threads ever started (0 in the base look), the thread's wake-ups, the frames it decoded and the processor time they took; and Settings' calls into the theme (made, the passes they were made in, the longest pass in processor time), with a line `Settings has its answers` whenever it has made them all, and the processor time Settings took to open (`GMNB_PREFS=1`); and the frame-rate floor's frames counted, its fires, the dearest counted frame, the lowest rate over 10 s of them and the longest interval between two in a row. |
+| `GMNB_THEME_STATS` | Print the hub's counters once the window has settled, after 1.2 s or after as many milliseconds as its value: Luau machines, `style` calls, provider loads and their property counts; and for the layers the frames drawn by kind, the milliseconds their hooks and their replay took, the timers and frame callbacks ever armed and alive now, and each hook's failures; and for a theme's animations the media threads ever started (0 in the base look), the thread's wake-ups, the frames it decoded and the processor time they took; and Settings' calls into the theme (made, the passes they were made in, the longest pass in processor time), with a line `Settings has its answers` whenever it has made them all, and the processor time Settings took to open (`GMNB_PREFS=1`); and the frame-rate floor's frames counted, the frames past half a second it forgave, its fires, the dearest counted frame, the lowest rate over 10 s of them and the longest interval between two in a row. |
 | `GMNB_SOUND=0` | No sound for the run; nothing sound-related is created. `null`: the mixer runs with no sound server, for tests. |
 | `GMNB_SOUND_DUMP=<folder>` | Every sound the theme makes is written there as a WAV file. |
 | `GMNB_DATE_TO=YYYY-MM-DD` | The date page's "To" date (the comparison's "Date with a result"). |
