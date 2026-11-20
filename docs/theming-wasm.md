@@ -35,7 +35,10 @@ the layers, options, sounds) is [theming.md](theming.md) and
 - Files are named by their path in the folder, as in Luau: never outside it
   (no `..`, no absolute paths, no link leading out).
 - `theme.wasm` counts as one of the theme's modules: 4 at most and 256 KiB
-  together, its memory 64 MiB at most ([Modules](theming.md#modules)).
+  together, its memory 64 MiB at most, and its code within what it may ask
+  of the compiler (types of at most 64 values, and bounds on locals and
+  nesting that `rustc`'s code never comes near:
+  [Modules](theming.md#modules), rule 3).
 - While Settings is open, a folder dragged in, changed or deleted shows in
   the list at once; when the chosen theme's `theme.wasm` is rebuilt, the
   theme is loaded again. Build into the folder and look.
