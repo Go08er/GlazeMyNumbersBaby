@@ -2183,21 +2183,29 @@ impl Hub {
 /// there: under the folder's real path, and where it really leads if it is
 /// a link inside the folder (an event on either is a change of it). Nothing
 /// outside the folder: a path whose existing part leads out of it through a
-/// link (`modules` a link to another folder) is none.
+/// link (`modules` a link to another folder) is none, but the links on its
+/// way inside the folder are named still.
 fn module_paths(source: &Source, rel: &str) -> Vec<PathBuf> {
     let Some(dir) = source.dir() else {
         return Vec::new();
     };
     let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-    let Some(named) = within(&dir, &dir.join(rel)) else {
-        return Vec::new();
-    };
-    let mut paths = vec![named];
     // The links to folders on its way, inside the folder (`modules →
     // build-a`): named too, so that one pointed at another folder is noticed
-    // (Astra's sixth review, item 3: the folder it led to alone was named).
-    let mut links = 16;
-    links_on_way(&dir, &dir, Path::new(rel), false, &mut paths, &mut links);
+    // (Astra's sixth review, item 3: the folder it led to alone was named);
+    // and one pointed out of the folder, whose module is named no more
+    // (Astra's eighth, item 2: nothing was, the change went unseen, and the
+    // module of the folder it had led to ran on; loaded again, the theme
+    // leaves it out, as Reload would).
+    let mut links = Vec::new();
+    let mut left = 16;
+    links_on_way(&dir, &dir, Path::new(rel), false, &mut links, &mut left);
+    let Some(named) = within(&dir, &dir.join(rel)) else {
+        return links;
+    };
+    let mut paths = vec![named];
+    paths.extend(links);
+    let mut links = left;
     // A link in the folder: each link it leads through, and where it leads
     // or would lead, named while each step stays inside the folder; a link
     // met again, or the eighth, ends it. So a target that is gone (a build's
@@ -2897,12 +2905,20 @@ mod tests {
             module_paths(&source, "modules/a.wasm"),
             [real.join("modules/a.wasm"), real.join("modules/real.wasm")]
         );
-        // The folder a link out of the theme's: nothing, there or not.
+        // The folder a link out of the theme's: nothing out there, there or
+        // not; the link itself, in the folder (Astra's eighth review, item
+        // 2: so that pointing it out is noticed).
         std::fs::remove_dir_all(theme.join("modules")).unwrap();
         symlink(&outside, theme.join("modules")).unwrap();
-        assert!(module_paths(&source, "modules/a.wasm").is_empty());
+        assert_eq!(
+            module_paths(&source, "modules/a.wasm"),
+            [real.join("modules")]
+        );
         std::fs::write(outside.join("a.wasm"), b"x").unwrap();
-        assert!(module_paths(&source, "modules/a.wasm").is_empty());
+        assert_eq!(
+            module_paths(&source, "modules/a.wasm"),
+            [real.join("modules")]
+        );
         // The file itself a link out: its own name in the folder, not where
         // it leads.
         std::fs::remove_file(theme.join("modules")).unwrap();
@@ -3008,6 +3024,32 @@ mod tests {
         assert!(
             named.contains(&real.join("release-a/paint.wasm")),
             "{named:?}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A link to a folder on a module's way pointed out of the theme's
+    /// folder (`modules → ../outside`): the module is none of the paths any
+    /// more, but the link still is, so that the change is noticed (the theme
+    /// is loaded again, and refuses the module, as Reload would). Astra's
+    /// eighth review, item 2: nothing was named, and the module of the folder
+    /// it had led to ran on.
+    #[test]
+    fn a_link_on_a_modules_way_pointed_out_of_the_folder_is_still_named() {
+        use std::os::unix::fs::symlink;
+        let root = std::env::temp_dir().join(format!("gmnb-linkout-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let theme = root.join("theme");
+        std::fs::create_dir_all(theme.join("build-a")).unwrap();
+        std::fs::create_dir_all(root.join("outside")).unwrap();
+        std::fs::write(theme.join("build-a/paint.wasm"), b"x").unwrap();
+        std::fs::write(root.join("outside/paint.wasm"), b"x").unwrap();
+        symlink("../outside", theme.join("modules")).unwrap();
+        let source = Source::folder("t", &theme);
+        let real = std::fs::canonicalize(&theme).unwrap();
+        assert_eq!(
+            module_paths(&source, "modules/paint.wasm"),
+            [real.join("modules")]
         );
         let _ = std::fs::remove_dir_all(&root);
     }

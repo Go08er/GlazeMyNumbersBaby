@@ -812,6 +812,43 @@ fn a_link_to_a_modules_folder_pointed_elsewhere_reloads_its_theme() {
     assert!(!err.contains("panicked"), "{err}");
 }
 
+/// The same link pointed out of the theme's folder, at a folder there
+/// with a module in it (`modules → ../outside`): the theme is loaded again,
+/// and leaves the module out, as Reload would (Astra's eighth review, item
+/// 2: the link was no longer named, the change went unseen, and the module
+/// of `build-a` ran on).
+#[test]
+fn a_link_to_a_modules_folder_pointed_out_of_the_theme_reloads_it() {
+    let display = display_or_skip!();
+    let profile = Profile::new("dirlinkout");
+    let theme = profile.theme();
+    std::fs::remove_dir_all(theme.join("modules")).unwrap();
+    std::fs::create_dir_all(theme.join("build-a")).unwrap();
+    std::fs::write(theme.join("build-a/paint.wasm"), module(1)).unwrap();
+    let outside = profile.path("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("paint.wasm"), module(100)).unwrap();
+    std::os::unix::fs::symlink("build-a", theme.join("modules")).unwrap();
+    let app = Running::start(
+        &display,
+        &profile,
+        &[
+            ("GMNB_THEME", "modules"),
+            ("GMNB_PREFS", "1"),
+            ("GMNB_THEME_STATS", "60000"),
+        ],
+    );
+    app.line("gmnb theme modules: style bump 1");
+    app.line("theme: Settings built");
+    std::os::unix::fs::symlink(&outside, theme.join("modules.new")).unwrap();
+    std::fs::rename(theme.join("modules.new"), theme.join("modules")).unwrap();
+    app.line("leads outside the theme's folder");
+    let err = app.stderr();
+    drop(app);
+    assert!(!err.contains("style bump 100"), "{err}");
+    assert!(!err.contains("panicked"), "{err}");
+}
+
 /// Settings' Reload of a theme that now names a module in a folder not
 /// made yet (a build's output to come), loaded at once (no compile): that
 /// folder is watched from then, and the module appearing loads the theme
