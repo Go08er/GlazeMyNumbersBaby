@@ -2681,7 +2681,7 @@ mod tests {
     /// a height on the other side of `keys.short.below` (a resize, never
     /// at rest). The themes folder is watched by Settings alone, while it
     /// is open (`watch.rs`: its monitors made in `sync`, and its one timer
-    /// the moment it lets the folder settle after a change, in `changed`);
+    /// the moment it lets the folder settle after a change, in `settle`);
     /// nothing else watches a folder.
     /// Settings paces its own work in one idle, `go`, which runs
     /// only while Settings has calls into the theme left to make and is
@@ -2737,7 +2737,7 @@ mod tests {
             (
                 "watch.rs",
                 include_str!("watch.rs"),
-                &[("monitor_directory", "sync"), ("timeout_add", "changed")],
+                &[("monitor_directory", "sync"), ("timeout_add", "settle")],
             ),
             (
                 "paced.rs",

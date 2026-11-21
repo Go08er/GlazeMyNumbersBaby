@@ -86,8 +86,10 @@ impl Watch {
     }
 
     /// A monitor for the folder and for each folder in it now; none for
-    /// one that has gone.
-    /// (Settings asks again when the chosen theme changes.)
+    /// one that has gone. A module's folder found replaced is a change of
+    /// its modules, read once the folder settles.
+    /// (Settings asks again when the chosen theme changes, and after each
+    /// load of it, which may name other modules.)
     pub fn sync(self: &Rc<Self>) {
         let mut want = vec![self.dir.clone()];
         // The folders Settings lists (the built-in themes', the chosen
@@ -126,6 +128,7 @@ impl Watch {
             }
         }
         let mut monitors = self.monitors.borrow_mut();
+        let mut replaced_modules = false;
         monitors.retain(|path, (monitor, put_on)| {
             let replaced = identity(path) != *put_on;
             let keep = want.contains(path) && !replaced;
@@ -136,6 +139,7 @@ impl Watch {
             // it) is a change of them, whether or not an event said so.
             if replaced && module_dirs.contains(path) {
                 self.module_changed.replace(Some((self.chosen)()));
+                replaced_modules = true;
             }
             keep
         });
@@ -157,6 +161,14 @@ impl Watch {
             let put_on = identity(&path);
             monitors.insert(path, (monitor, put_on));
         }
+        drop(monitors);
+        // Found so outside a read the folder's settling asked for (Settings
+        // after a load, or after another choice), nothing read it: the
+        // theme wasn't loaded again until the next change (Astra's seventh
+        // review, item 2).
+        if replaced_modules && self.pending.borrow().is_none() {
+            self.settle();
+        }
     }
 
     /// Something in the folder changed (`file`, or `other` it was moved
@@ -177,14 +189,23 @@ impl Watch {
                 self.module_changed.replace(Some(now));
             }
         }
+        self.settle();
+    }
+
+    /// The folder read again once it has settled for [`SETTLE`] after the
+    /// last change, and the chosen theme loaded again if one of its modules
+    /// was one.
+    fn settle(self: &Rc<Self>) {
         if let Some(id) = self.pending.borrow_mut().take() {
             id.remove();
         }
         let weak = Rc::downgrade(self);
         let id = glib::timeout_add_local_once(SETTLE, move || {
             let Some(watch) = weak.upgrade() else { return };
-            watch.pending.borrow_mut().take();
+            // (Synced while this read is still the one asked for: a module's
+            // folder found replaced is read now, not again.)
             watch.sync();
+            watch.pending.borrow_mut().take();
             // (`on_change` says whether it loaded the chosen theme: one that
             // went, or came back. Its module changed with it: it isn't
             // loaded a second time.) A module changed for another choice
@@ -236,6 +257,15 @@ impl Drop for Watch {
 mod tests {
     use super::*;
 
+    /// The main loop's default context, held by one test at a time: a
+    /// test's timer and monitors are its thread's, and another test's thread
+    /// running that context would run them.
+    fn main_loop() -> std::sync::MutexGuard<'static, ()> {
+        static MAIN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        MAIN.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     /// What is watched is what Settings lists, and the chosen theme's
     /// folder wherever it falls: folders that are no theme (yet) sorted
     /// before the themes never take a listed theme's place, and only the
@@ -244,6 +274,7 @@ mod tests {
     /// late was not).
     #[test]
     fn the_folders_watched_are_those_listed_and_the_chosen_one() {
+        let _main = main_loop();
         let dir = std::env::temp_dir().join(format!("gmnb-watch-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let theme = |id: &str| {
@@ -282,6 +313,51 @@ mod tests {
         assert_eq!(watched.len(), 1 + 1 + theme::MAX_USER_FOLDERS + PENDING);
     }
 
+    /// A module's folder that a sync Settings asks for (after a load of the
+    /// theme, or another choice) finds made since it was watched, with no
+    /// event for it (made in a folder nothing watches), is read once the
+    /// folder settles: the theme is loaded again (Astra's seventh review,
+    /// item 2: it was noted, and read at the next change, if one came).
+    #[test]
+    fn a_modules_folder_a_sync_finds_made_is_read() {
+        use std::cell::Cell;
+        let _main = main_loop();
+        let dir = std::env::temp_dir().join(format!("gmnb-watch-synced-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("a/build")).unwrap();
+        std::fs::write(dir.join("a").join(theme::THEME_FILE), "return {}").unwrap();
+        let module = std::fs::canonicalize(dir.join("a/build"))
+            .unwrap()
+            .join("out/paint.wasm");
+        let reloads = Rc::new(Cell::new(0));
+        let watch = Watch::start(
+            &dir,
+            || ("a".to_string(), 1),
+            {
+                let module = module.clone();
+                move || vec![module.clone()]
+            },
+            || false,
+            {
+                let reloads = reloads.clone();
+                move || reloads.set(reloads.get() + 1)
+            },
+        );
+        std::fs::create_dir_all(dir.join("a/build/out")).unwrap();
+        std::fs::write(dir.join("a/build/out/paint.wasm"), "").unwrap();
+        watch.sync();
+        let context = glib::MainContext::default();
+        let until = std::time::Instant::now() + SETTLE + Duration::from_millis(200);
+        while std::time::Instant::now() < until {
+            while context.iteration(false) {}
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        while context.iteration(false) {}
+        watch.stop();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(reloads.get(), 1, "the module's folder made wasn't read");
+    }
+
     /// A change of the chosen theme's module is a change for that load of
     /// that theme (A5, the peer review). Another theme chosen before the
     /// folder settles isn't loaded again for it (it was: the change was
@@ -292,6 +368,7 @@ mod tests {
     #[test]
     fn a_module_change_reloads_only_the_theme_it_was_seen_for() {
         use std::cell::{Cell, RefCell};
+        let _main = main_loop();
         let dir = std::env::temp_dir().join(format!("gmnb-watch-modules-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("a/modules")).unwrap();
