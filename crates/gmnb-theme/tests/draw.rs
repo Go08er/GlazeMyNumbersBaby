@@ -3887,3 +3887,71 @@ fn an_empty_clip_lets_nothing_through() {
     let swatch = at("swatch").unwrap();
     assert_eq!(at("clipped"), Ok(swatch));
 }
+
+/// Gemini's seventh review, item 6: the reach of 10^8 pixels counts where
+/// the transforms in force have moved the origin to, and a glyph's place.
+/// A rect at some 10^14 inside a shadow (a scale and a translate of 10^7
+/// each), 1,001 translates of 10^7 with no scale, and a glyph under two
+/// scales of 10^7 all got through, charged nothing.
+#[test]
+fn the_reach_counts_where_the_origin_has_been_moved() {
+    let words = "drawn more than 10^8 pixels from the layer's origin";
+    for (name, body) in [
+        (
+            "far-in-a-shadow",
+            "draw:push_shadow({ { x = 0, y = 0, blur = 1, color = '#000000' } }) \
+             draw:rect(0, 0, 10, 10, '#ffffff') draw:scale(1e7, 1e7) draw:translate(1e7, 1e7) \
+             draw:rect(0, 0, 1, 1, '#ffffff') draw:pop()",
+        ),
+        (
+            "far-by-translates",
+            "for _ = 1, 1001 do draw:translate(1e7, 0) end draw:rect(0, 0, 1, 1, '#ffffff')",
+        ),
+    ] {
+        let (t, _d) = background(name, "", body);
+        let e = run(&t).err().map(message);
+        assert!(
+            e.as_deref().is_some_and(|m| m.contains(words)),
+            "{name}: {e:?}"
+        );
+    }
+    // A 0.3-shaped move is drawn as before.
+    let (t, _d) = background(
+        "near",
+        "",
+        "draw:translate(1e6, 1e6) draw:scale(10, 10) draw:rect(-1e5, -1e5, 10, 10, '#ffffff')",
+    );
+    assert!(run(&t).is_ok());
+    // A glyph under two scales of 10^7.
+    let (theme, _d) = load(
+        "far-glyph",
+        "return { api = 1, name = 'T', layers = { display = { draw = function(draw, frame)
+            draw:scale(1e7, 1e7) draw:scale(1e7, 1e7)
+            draw:glyph(frame.value.glyphs[1], '#ffffff')
+        end } } }",
+    );
+    let now = glyphs(3, 100.0);
+    let f = Frame {
+        value: Some(DisplayValue {
+            readout: 5,
+            version: 1,
+            text: "123",
+            glyphs: &now,
+            band: [0.0, 26.0, 400.0, 48.0],
+            error: false,
+            align_end: true,
+            role: Role::Calculator,
+            change: None,
+            previous: None,
+        }),
+        ..frame()
+    };
+    let e = theme
+        .draw(LayerKind::Display, &Ctx::default(), &f)
+        .err()
+        .map(message);
+    assert!(
+        e.as_deref().is_some_and(|m| m.contains(words)),
+        "glyph: {e:?}"
+    );
+}

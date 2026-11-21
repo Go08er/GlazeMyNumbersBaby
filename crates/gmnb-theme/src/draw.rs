@@ -516,13 +516,26 @@ impl Recorder {
             ));
         }
         // How far from the layer's origin it is drawn, at most, with the
-        // scales in force: past `DEVICE_REACH` the toolkit's software
+        // scales in force, from where the transforms in force have moved
+        // its own origin to: past `DEVICE_REACH` the toolkit's software
         // renderer crashed (a shadow of a picture 10^11 pixels across).
-        if f64::from(local_reach(&op)) * self.zoom > DEVICE_REACH {
+        // (Gemini's seventh review, item 6: where they had moved it was
+        // counted for nothing, nor were a glyph's coordinates, and a rect
+        // 10^14 pixels off, inside a shadow, got through.)
+        let local = match &op {
+            Op::Glyph { .. } => self.meter.glyphs_reach(),
+            op => f64::from(local_reach(op)),
+        };
+        let moved = if draws(&op) {
+            self.meter.origin_reach()
+        } else {
+            0.0
+        };
+        if moved + local * self.zoom > DEVICE_REACH {
             self.meter.forget_picture();
             return Err(bad(
                 what,
-                "drawn more than 10^8 pixels from the layer's origin, with the scales in force",
+                "drawn more than 10^8 pixels from the layer's origin, with the transforms in force",
             ));
         }
         // What it costs to draw: past the frame's allowance, the frame
@@ -783,6 +796,25 @@ fn local_reach(op: &Op) -> f32 {
             .fold(0.0, f32::max),
         _ => 0.0,
     }
+}
+
+/// Whether `op` draws something where it stands (a shape, a picture, text,
+/// a clip, a shadow): not a transform, a save, a pop, or an effect that
+/// draws only what is drawn inside it.
+fn draws(op: &Op) -> bool {
+    !matches!(
+        op,
+        Op::Translate(..)
+            | Op::Scale(..)
+            | Op::Rotate(_)
+            | Op::Save
+            | Op::Restore
+            | Op::Pop
+            | Op::PushOpacity(_)
+            | Op::PushBlur(_)
+            | Op::PushMask(_)
+            | Op::PushBlend(_)
+    )
 }
 
 /// The most the scales in force at once that enlarge may multiply sizes

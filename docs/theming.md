@@ -1386,7 +1386,10 @@ What a call does with what it is given:
   made since. And whatever the scales, a call that would draw more than
   10^8 pixels from the layer's origin is refused (an error at that line):
   a text by its position and its bytes at its font's size, a path by its
-  furthest point, a shadow with its offset and blur. (Given a picture
+  furthest point, a shadow with its offset and blur, a glyph by where the
+  readout's glyphs are; each with the scales in force, from where the
+  transforms in force have moved the origin to (since 0.4: `translate`
+  counts, so a theme that moves by 10^8 pixels or more is refused there). (Given a picture
   10^11 pixels across to shadow, a scale of 10^4 and a rectangle of 10^7,
   the software renderer crashed.)
 - `draw:text`'s font is laid onto `text.body` of the style; `nil` is that
