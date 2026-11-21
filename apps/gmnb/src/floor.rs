@@ -452,12 +452,56 @@ struct Hooked {
 
 #[derive(Clone, Copy)]
 struct Begun {
-    start: i64,
+    edge: Edge,
     /// The frame clock's time for the frame (µs).
     frame_time: i64,
-    waited: Option<u64>,
     cpu: i64,
     asleep: i64,
+}
+
+/// An edge of a frame, as the floor reads it: when (µs, monotonic), and
+/// the main thread's wait for a processor until then (ns; `None` where it
+/// can't be read).
+#[derive(Clone, Copy, Debug)]
+struct Edge {
+    at: i64,
+    waited: Option<u64>,
+}
+
+impl Edge {
+    /// A frame's start: the wait, then the clock. (The clock first, a wait
+    /// for a processor between the two reads was in the frame's time and in
+    /// this reading of the wait already, so it was charged to the theme:
+    /// the third review, item 1. This way round, and the end's, a wait
+    /// between an edge's reads is left out of the frame, never put in.)
+    fn start(clock: impl FnOnce() -> i64, waited: impl FnOnce() -> Option<u64>) -> Edge {
+        let waited = waited();
+        Edge {
+            at: clock(),
+            waited,
+        }
+    }
+
+    /// Its end: the clock, then the wait (a wait between them is in the
+    /// frame's reading of the wait, not in its time).
+    fn end(clock: impl FnOnce() -> i64, waited: impl FnOnce() -> Option<u64>) -> Edge {
+        let at = clock();
+        Edge {
+            at,
+            waited: waited(),
+        }
+    }
+
+    /// What the frame from this edge to `end` took of its own: its time
+    /// less the thread's wait for a processor meanwhile (`None` without
+    /// the waits).
+    fn own(self, end: Edge) -> Option<i64> {
+        let (Some(before), Some(after)) = (self.waited, end.waited) else {
+            return None;
+        };
+        let waited = i64::try_from(after.saturating_sub(before) / 1000).unwrap_or(i64::MAX);
+        Some((end.at - self.at).saturating_sub(waited))
+    }
 }
 
 impl Default for Watch {
@@ -561,10 +605,12 @@ impl Watch {
         self.painted.set(false);
         self.redrew.set(false);
         self.graph.set(false);
+        let edge = Edge::start(glib::monotonic_time, || {
+            self.run_queue.borrow_mut().waited()
+        });
         self.begun.set(Some(Begun {
-            start: glib::monotonic_time(),
+            edge,
             frame_time: clock.frame_time(),
-            waited: self.run_queue.borrow_mut().waited(),
             cpu: thread_cpu_us(),
             asleep: asleep_us(),
         }));
@@ -590,16 +636,15 @@ fn after_paint(hub: &Hub) {
     let redrew = watch.redrew.replace(false);
     let graph = watch.graph.replace(false);
     let painted = painted || (redrew && !graph && !hub.layers().paints_every_frame());
-    let end = glib::monotonic_time();
+    let end = Edge::end(glib::monotonic_time, || {
+        watch.run_queue.borrow_mut().waited()
+    });
     let asleep = asleep_us();
-    let own = match (begun.waited, watch.run_queue.borrow_mut().waited()) {
-        (Some(before), Some(after)) => {
-            let waited = i64::try_from(after.saturating_sub(before) / 1000).unwrap_or(i64::MAX);
-            (end - begun.start).saturating_sub(waited)
-        }
-        // No run queue to read: the thread's processor time.
-        _ => thread_cpu_us() - begun.cpu,
-    };
+    // No run queue to read: the thread's processor time.
+    let own = begun
+        .edge
+        .own(end)
+        .unwrap_or_else(|| thread_cpu_us() - begun.cpu);
     // Slept during the frame, or since the one before (the boot clock ran
     // on while the monotonic clock stood still).
     let before = watch.asleep.replace(Some(asleep));
@@ -617,7 +662,7 @@ fn after_paint(hub: &Hub) {
         .downcast_ref::<adw::ApplicationWindow>()
         .is_some_and(|w| adw::prelude::AdwApplicationWindowExt::visible_dialog(w).is_some());
     let seen = Seen {
-        start: begun.start,
+        start: begun.edge.at,
         own,
         slept,
         size: (window.width(), window.height()),
@@ -632,9 +677,9 @@ fn after_paint(hub: &Hub) {
     if watch.trace {
         eprintln!(
             "floor: frame at {} clock {} paint {} own {} {:?}",
-            begun.start,
+            begun.edge.at,
             begun.frame_time,
-            end - begun.start,
+            end.at - begun.edge.at,
             own,
             verdict
         );
@@ -1518,6 +1563,56 @@ mod tests {
         floor.watch_afresh(t);
         floor.reset(t);
         assert_eq!(floor.clean, 0);
+    }
+
+    /// A frame's own time never holds the thread's wait for a processor,
+    /// wherever the wait falls: during the paint, or between the two reads
+    /// at either edge of the frame (the third review, item 1). The clock read
+    /// before the wait at the start, a wait between the two was in the
+    /// frame's time and in the start's reading of the wait already, and
+    /// charged to the theme. (A wait between an edge's reads can make the
+    /// frame look shorter than its paint, never longer.)
+    #[test]
+    fn a_wait_for_a_processor_is_never_charged_wherever_it_falls() {
+        const PAINT: i64 = 20_000;
+        const WAIT: i64 = 300_000;
+        // The reads: the start's two, then the end's two; 4: none of them,
+        // the wait falls in the paint.
+        for at in 0..=4 {
+            let time = Cell::new(1_000_000i64);
+            let wait = Cell::new(5_000_000_000u64);
+            let reads = Cell::new(0);
+            let waits = || {
+                time.set(time.get() + WAIT);
+                wait.set(wait.get() + WAIT as u64 * 1000);
+            };
+            let read = || {
+                if reads.get() == at {
+                    waits();
+                }
+                reads.set(reads.get() + 1);
+            };
+            let clock = || {
+                read();
+                time.get()
+            };
+            let waited = || {
+                read();
+                Some(wait.get())
+            };
+            let start = Edge::start(clock, waited);
+            time.set(time.get() + PAINT);
+            if at == 4 {
+                waits();
+            }
+            let end = Edge::end(clock, waited);
+            let own = start.own(end).expect("both waits read");
+            assert!(
+                own <= PAINT,
+                "a wait before read {at} charged: {own} µs for a paint of {PAINT}"
+            );
+            assert!(own >= PAINT - WAIT, "read {at}: {own} µs");
+        }
     }
 
     #[test]

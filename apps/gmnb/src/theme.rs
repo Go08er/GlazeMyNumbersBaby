@@ -827,27 +827,28 @@ impl Hub {
             "" => None,
             id => self.sources().into_iter().find(|s| s.id == id),
         };
-        // Its files before any of them is read: what runs is of them, or
-        // of files newer still (a mark of it then goes when it is next
-        // loaded: never one the theme ran its frames from is lost).
-        let files = source
-            .as_ref()
-            .filter(|s| s.dir().is_some())
-            .map(crate::floor::fingerprint);
-        let mut loaded = source.map(|source| Theme::load(source, Limits::default()));
-        if let Some(Ok(theme)) = &mut loaded
-            && let Some(job) = theme.prepare_modules()
-        {
+        let (mut loaded, job, files) = match source {
+            None => (None, None, None),
+            Some(source) => {
+                let (loaded, job, files) = read_theme(&source);
+                (Some(loaded), job, files)
+            }
+        };
+        if let Some(job) = job {
             let refused = if wait {
                 Some(crate::compile::now(job))
             } else {
                 crate::compile::start(job, token)
             };
             match refused {
-                Some(done) => theme.install_modules(done),
+                Some(done) => {
+                    if let Some(Ok(theme)) = &mut loaded {
+                        theme.install_modules(done);
+                    }
+                }
                 None => {
                     let Some(Ok(theme)) = loaded else {
-                        unreachable!("matched above")
+                        unreachable!("a job is a loaded theme's")
                     };
                     self.pending.replace(Some(Pending {
                         token,
@@ -1923,11 +1924,21 @@ impl Hub {
         if let Some(files) = self.with_theme(|t| t.map(files)) {
             return files;
         }
-        self.failed
-            .borrow()
-            .as_ref()
-            .map(|s| module_paths(s, themes::WASM_FILE))
-            .unwrap_or_default()
+        if let Some(failed) = self.failed.borrow().as_ref() {
+            return module_paths(failed, themes::WASM_FILE);
+        }
+        // A chosen theme that isn't installed (one that is its `theme.wasm`
+        // alone, a link whose target is gone, is one): its folder's
+        // `theme.wasm`, and where it would lead, so that it is noticed when
+        // it is back (the third review, item 3).
+        let id = self.active();
+        if self.missing.get() && themes::valid_id(&id) && id != themes::DEV_ID {
+            return module_paths(
+                &Source::folder(&id, &user_dir().join(&id)),
+                themes::WASM_FILE,
+            );
+        }
+        Vec::new()
     }
 
     pub fn stats(&self) -> Stats {
@@ -1978,35 +1989,95 @@ fn module_paths(source: &Source, rel: &str) -> Vec<PathBuf> {
         return Vec::new();
     };
     let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-    let nominal = dir.join(rel);
-    let (Some(mut deepest), Some(name)) = (nominal.parent(), nominal.file_name()) else {
+    let Some(named) = within(&dir, &dir.join(rel)) else {
         return Vec::new();
     };
-    // The deepest folder of it that exists, as it really is; what is
-    // missing after it is put back as it was named.
+    let mut paths = vec![named];
+    match source.path(rel) {
+        Ok(leads) => {
+            if leads != paths[0] {
+                paths.push(leads);
+            }
+        }
+        // A link in the folder whose target is gone (a build's clean):
+        // where it would lead too, while that is inside the folder, so that
+        // the target put back is noticed (the third review, item 3: the
+        // link alone was named, and its target's folder went unwatched).
+        Err(_) => {
+            let would = std::fs::read_link(&paths[0])
+                .ok()
+                .zip(paths[0].parent())
+                .and_then(|(target, at)| within(&dir, &at.join(target)));
+            if let Some(would) = would
+                && would != paths[0]
+            {
+                paths.push(would);
+            }
+        }
+    }
+    paths
+}
+
+/// Where `nominal` is, or would be: its deepest folder that exists, as it
+/// really is, and what is missing after it, as it was named. `None` if that
+/// isn't inside `dir`, or the missing part isn't plain names (a `..` in it
+/// could climb out).
+fn within(dir: &Path, nominal: &Path) -> Option<PathBuf> {
+    let (mut deepest, name) = (nominal.parent()?, nominal.file_name()?);
     let mut missing = PathBuf::from(name);
     let real = loop {
         match std::fs::canonicalize(deepest) {
             Ok(real) => break real,
             Err(_) => {
-                let (Some(parent), Some(name)) = (deepest.parent(), deepest.file_name()) else {
-                    return Vec::new();
-                };
-                missing = Path::new(name).join(missing);
-                deepest = parent;
+                missing = Path::new(deepest.file_name()?).join(missing);
+                deepest = deepest.parent()?;
             }
         }
     };
-    if !real.starts_with(&dir) {
-        return Vec::new();
+    let plain = missing
+        .components()
+        .all(|c| matches!(c, std::path::Component::Normal(_)));
+    (real.starts_with(dir) && plain).then(|| real.join(missing))
+}
+
+/// Loads the theme of `source` and reads its modules (`Theme::load`,
+/// `Theme::prepare_modules`), with what its files were as they were read
+/// ([`crate::floor::fingerprint`]; `None` for GMNB's own copy of a built-in
+/// theme): their fingerprint before and after. If those differ (a build
+/// under way: its modules are read after its file has run), it is read again,
+/// twice at most, so that the files named are those it runs (the third
+/// review, item 2: the files before the read were named, and the mark of the
+/// theme that ran went when Settings looked). Still changing, the files before
+/// the last read are named: the mark then goes when the theme is next looked
+/// at, and a mark is never kept for files the theme didn't run.
+fn read_theme(
+    source: &Source,
+) -> (
+    Result<Theme, themes::LoadError>,
+    Option<gmnb_theme::module::Job>,
+    Option<String>,
+) {
+    let files = || {
+        source
+            .dir()
+            .is_some()
+            .then(|| crate::floor::fingerprint(source))
+    };
+    let mut before = files();
+    let mut reads = 0;
+    loop {
+        reads += 1;
+        let mut loaded = Theme::load(source.clone(), Limits::default());
+        let job = match &mut loaded {
+            Ok(theme) => theme.prepare_modules(),
+            Err(_) => None,
+        };
+        let after = files();
+        if after == before || reads == 3 {
+            return (loaded, job, before);
+        }
+        before = after;
     }
-    let mut paths = vec![real.join(missing)];
-    if let Ok(leads) = source.path(rel)
-        && leads != paths[0]
-    {
-        paths.push(leads);
-    }
-    paths
 }
 
 /// What the files of the installed theme `id` are now
@@ -2580,6 +2651,53 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// A module that is a link inside the theme's folder, its target gone
+    /// (a build's clean): named where the link leads too, so that the target
+    /// put back is noticed (the third review, item 3: the link alone was
+    /// named, its target's folder went unwatched). Still nothing outside the
+    /// folder: not a target there, nor one whose missing part climbs out.
+    #[test]
+    fn a_dangling_links_target_is_named_while_it_is_inside_the_folder() {
+        use std::os::unix::fs::symlink;
+        let root = std::env::temp_dir().join(format!("gmnb-dangling-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (theme, outside) = (root.join("theme"), root.join("outside"));
+        std::fs::create_dir_all(theme.join("build/out")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let source = Source::folder("t", &theme);
+        let real = std::fs::canonicalize(&theme).unwrap();
+        // The target there: both names, as before.
+        std::fs::write(theme.join("build/out/theme.wasm"), b"x").unwrap();
+        symlink("build/out/theme.wasm", theme.join("theme.wasm")).unwrap();
+        let both = [real.join("theme.wasm"), real.join("build/out/theme.wasm")];
+        assert_eq!(module_paths(&source, "theme.wasm"), both);
+        // Gone: both still.
+        std::fs::remove_file(theme.join("build/out/theme.wasm")).unwrap();
+        assert_eq!(module_paths(&source, "theme.wasm"), both);
+        // Its folder gone too: where it would be.
+        std::fs::remove_dir(theme.join("build/out")).unwrap();
+        assert_eq!(module_paths(&source, "theme.wasm"), both);
+        // A link out of the folder, its target gone: its own name alone.
+        std::fs::remove_file(theme.join("theme.wasm")).unwrap();
+        symlink(outside.join("gone.wasm"), theme.join("theme.wasm")).unwrap();
+        assert_eq!(
+            module_paths(&source, "theme.wasm"),
+            [real.join("theme.wasm")]
+        );
+        // Nor one whose missing part climbs out of it.
+        std::fs::remove_file(theme.join("theme.wasm")).unwrap();
+        symlink(
+            "build/gone/../../../outside/x.wasm",
+            theme.join("theme.wasm"),
+        )
+        .unwrap();
+        assert_eq!(
+            module_paths(&source, "theme.wasm"),
+            [real.join("theme.wasm")]
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     // ---- The hub itself ------------------------------------------------------------
 
     /// A test of the hub itself, `theme::tests::<name>`: the hub needs GTK,
@@ -2749,6 +2867,125 @@ mod tests {
                 assert_eq!(hub.shown(), "");
                 assert!(hub.slow_mark("a").is_some());
                 assert_eq!(*unselected.borrow(), [Some("b".to_string()), None]);
+            },
+        );
+    }
+
+    /// Runs `then` on a thread of its own as soon as `file` in `dir` is next
+    /// opened (inotify): what a test does while GMNB reads a theme.
+    fn on_open(
+        dir: &Path,
+        file: &'static str,
+        then: impl FnOnce() + Send + 'static,
+    ) -> std::thread::JoinHandle<()> {
+        use std::os::unix::ffi::OsStrExt;
+        let path = std::ffi::CString::new(dir.as_os_str().as_bytes()).expect("a path");
+        // SAFETY: a new descriptor; `path` is a C string.
+        let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC) };
+        assert!(fd >= 0, "inotify");
+        // SAFETY: as above.
+        let wd = unsafe { libc::inotify_add_watch(fd, path.as_ptr(), libc::IN_OPEN) };
+        assert!(wd >= 0, "inotify on {}", dir.display());
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            'wait: loop {
+                // SAFETY: a read into `buf`, of its length.
+                let n = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
+                assert!(n > 0, "inotify read");
+                // Each event: wd, mask, cookie, len (4 bytes each), then
+                // `len` bytes of name, padded with nuls.
+                let mut at = 0;
+                while at + 16 <= n as usize {
+                    let len = u32::from_ne_bytes(buf[at + 12..at + 16].try_into().unwrap());
+                    let name = &buf[at + 16..at + 16 + len as usize];
+                    if name.split(|b| *b == 0).next() == Some(file.as_bytes()) {
+                        break 'wait;
+                    }
+                    at += 16 + len as usize;
+                }
+            }
+            then();
+            // SAFETY: the descriptor made above, closed once.
+            unsafe { libc::close(fd) };
+        })
+    }
+
+    /// A mark is of the files the theme that ran was read from (the third
+    /// review, item 2). The theme's module rebuilt while its file runs as it
+    /// loads (its modules are read after), the theme runs the rebuilt
+    /// module; caught, its mark stays when Settings looks at the folder. (The
+    /// mark was of the files before the load, and went: the theme that ran
+    /// was let off.) Which module ran is what the theme's `style` says: a
+    /// build held up past the load, the theme ran the module before, and its
+    /// mark rightly goes.
+    #[test]
+    fn a_mark_is_of_the_files_a_theme_rebuilt_as_it_loaded_runs() {
+        hub_test(
+            "a_mark_is_of_the_files_a_theme_rebuilt_as_it_loaded_runs",
+            |themes| {
+                let dir = themes.join("a");
+                std::fs::create_dir_all(&dir).expect("a theme's folder");
+                std::fs::write(
+                    dir.join(themes::THEME_FILE),
+                    "local t = os.clock()\nwhile os.clock() - t < 0.05 do end\n\
+                     local paint = gmnb.module(\"paint.wasm\")\nreturn { api = 1, name = \"a\",\n\
+                     style = function() print(\"module \" .. tostring(paint:call(\"which\"))) \
+                     return {} end }",
+                )
+                .expect("a theme");
+                // Module `n` answers `which` with `n` (and is `n` bytes of
+                // data long: the two differ in length).
+                let module = |n: usize| {
+                    let data = "x".repeat(n);
+                    wat::parse_str(format!(
+                        r#"(module (memory (export "memory") 1) (data (i32.const 0) "{data}")
+                             (func (export "which") (result i32) (i32.const {n})))"#
+                    ))
+                    .expect("a module")
+                };
+                std::fs::write(dir.join("paint.wasm"), module(1)).expect("a module");
+                let hub = hub_with(themes, &[], "");
+                let rebuilt = module(2);
+                let built = dir.clone();
+                let writer = on_open(&dir, themes::THEME_FILE, move || {
+                    std::fs::write(built.join("paint.wasm.new"), rebuilt).expect("a build");
+                    std::fs::rename(built.join("paint.wasm.new"), built.join("paint.wasm"))
+                        .expect("a build");
+                });
+                hub.set_theme("a");
+                writer.join().expect("the build");
+                let until = Instant::now() + std::time::Duration::from_secs(20);
+                while hub.pending.borrow().is_some() {
+                    assert!(Instant::now() < until, "its modules never compiled");
+                    glib::MainContext::default().iteration(false);
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                assert_eq!(hub.shown(), "a");
+                let ran = hub
+                    .notes()
+                    .iter()
+                    .rev()
+                    .find_map(|n| n.message.strip_prefix("module ").map(str::to_string))
+                    .expect("its style said which module it ran");
+                let watched = hub.floor_watched().expect("a watched");
+                hub.floor_caught(watched, crate::floor::Caught::Frame(0.6));
+                run_waiting();
+                assert!(hub.slow_mark("a").is_some(), "a was caught");
+                hub.check_slow_marks();
+                if ran == "2" {
+                    assert!(
+                        hub.slow_mark("a").is_some(),
+                        "the mark of the theme that ran went as Settings looked"
+                    );
+                } else {
+                    // (The build came after the load: nothing shown this run.)
+                    eprintln!("the build came after the load; the module before ran");
+                    assert_eq!(ran, "1");
+                    assert!(
+                        hub.slow_mark("a").is_none(),
+                        "a mark of files that didn't run"
+                    );
+                }
             },
         );
     }
