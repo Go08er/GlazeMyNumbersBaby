@@ -1291,12 +1291,6 @@ impl Meter {
         };
     }
 
-    /// How far from the layer's origin a readout's glyphs lie, at most, in
-    /// the layer's pixels before the transform in force.
-    pub(crate) fn glyphs_reach(&self) -> f64 {
-        self.glyphs.iter().fold(0.0, |m, v| m.max(v.abs()))
-    }
-
     /// The device pixels to one of the layer's, through the transform in
     /// force (its scales and turns, saved and restored with it) and the
     /// window's scale.

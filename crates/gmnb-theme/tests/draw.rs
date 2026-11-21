@@ -3890,8 +3890,9 @@ fn an_empty_clip_lets_nothing_through() {
 
 /// Gemini's seventh review, item 6, and Astra's eleventh, item 1: the reach
 /// of 10^8 pixels is 0.3's, an op's own coordinates with the scales in
-/// force, and a glyph's are where the readout's glyphs are (it counted for
-/// nothing: a glyph under two scales of 10^7 got through). Where the
+/// force; a glyph is not counted, as in 0.3 (Astra's fourteenth review,
+/// item 2: counted by where the whole readout's glyphs are, from round 11,
+/// one near the origin was refused for the others). Where the
 /// translations in force have moved the origin doesn't count, as in 0.3:
 /// counted, sign or no sign, it refused a rect moved one way and drawn the
 /// other, at the origin; and drawn far off (a rect at 10^14 and 10^21
@@ -3899,8 +3900,7 @@ fn an_empty_clip_lets_nothing_through() {
 /// drew nothing there, on cairo and on GL, in a quarter of a second and no
 /// more memory, and the meter charges nothing for it.
 #[test]
-fn the_reach_is_an_ops_own_coordinates_and_a_glyphs_place() {
-    let words = "drawn more than 10^8 pixels from the layer's origin";
+fn the_reach_is_an_ops_own_coordinates_and_no_glyphs() {
     for (name, body) in [
         (
             "far-in-a-shadow",
@@ -3924,7 +3924,7 @@ fn the_reach_is_an_ops_own_coordinates_and_a_glyphs_place() {
         let (t, _d) = background(name, "", body);
         assert!(run(&t).is_ok(), "{name}: {:?}", run(&t).err().map(message));
     }
-    // A glyph under two scales of 10^7.
+    // A glyph under two scales of 10^7: drawn, as in 0.3.
     let (theme, _d) = load(
         "far-glyph",
         "return { api = 1, name = 'T', layers = { display = { draw = function(draw, frame)
@@ -3948,14 +3948,10 @@ fn the_reach_is_an_ops_own_coordinates_and_a_glyphs_place() {
         }),
         ..frame()
     };
-    let e = theme
+    let r = theme
         .draw(LayerKind::Display, &Ctx::default(), &f)
-        .err()
-        .map(message);
-    assert!(
-        e.as_deref().is_some_and(|m| m.contains(words)),
-        "glyph: {e:?}"
-    );
+        .map_err(message);
+    assert!(r.is_ok(), "glyph: {:?}", r.err());
 }
 
 /// Astra's eleventh review, item 2: a clip of no width is empty, turned or

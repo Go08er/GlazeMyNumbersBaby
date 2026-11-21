@@ -516,20 +516,19 @@ impl Recorder {
             ));
         }
         // How far from the layer's origin it is drawn, at most, its own
-        // coordinates with the scales in force, as 0.3 had it (a glyph by
-        // where the readout's glyphs are: Gemini's seventh review, item 6,
-        // it counted for nothing): past `DEVICE_REACH` the toolkit's
-        // software renderer crashed (a shadow of a picture 10^11 pixels
-        // across). Where the translations in force have moved the origin
-        // doesn't count, as in 0.3 (Astra's eleventh review, item 1: it
-        // refused what lands near the origin; drawn far off, 10^14 and
-        // 10^21 pixels inside a shadow, the renderers drew nothing there,
-        // in a quarter of a second and no more memory, and the meter
-        // charges nothing for it).
-        let local = match &op {
-            Op::Glyph { .. } => self.meter.glyphs_reach(),
-            op => f64::from(local_reach(op)),
-        };
+        // coordinates with the scales in force, as 0.3 had it: past
+        // `DEVICE_REACH` the toolkit's software renderer crashed (a shadow
+        // of a picture 10^11 pixels across). Where the translations in
+        // force have moved the origin doesn't count, as in 0.3 (Astra's
+        // eleventh review, item 1: it refused what lands near the origin;
+        // drawn far off, 10^14 and 10^21 pixels inside a shadow, the
+        // renderers drew nothing there, in a quarter of a second and no
+        // more memory, and the meter charges nothing for it). A glyph is
+        // not counted, as in 0.3 (Astra's fourteenth review, item 2: by
+        // where the whole readout's glyphs are, round 11's, one near the
+        // origin was refused for the others; no harm of a far glyph was
+        // ever measured).
+        let local = f64::from(local_reach(&op));
         if local * self.zoom > DEVICE_REACH {
             self.meter.forget_picture();
             return Err(bad(
