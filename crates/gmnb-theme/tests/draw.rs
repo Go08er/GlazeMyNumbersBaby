@@ -4224,3 +4224,80 @@ fn a_blend_carried_onto_the_window_is_charged() {
         );
     }
 }
+
+/// Astra's thirteenth review, item 1: an SVG path's box is what it draws,
+/// not where the pen was before its first moveto. `M10 20 H30` was a box
+/// from the origin, 30 x 20, where GTK sees a flat line and skips the
+/// gradient fill of it; inside two blurs of 100 in a tile, its surfaces were
+/// past the tile's 1 MiB, and the tile, its swatch too, was refused.
+#[test]
+fn an_svg_paths_box_is_what_it_draws() {
+    let (theme, _d) = load(
+        "svg-flat",
+        "return { api = 1, name = 'T', options = {
+            { id = 'p', type = 'choice', choices = { { id = 'swatch' }, { id = 'flat' } },
+              preview = function(draw, frame, choice)
+                  draw:rect(0, 0, 96, 56, '#000000')
+                  draw:push_blur(100) draw:push_blur(100)
+                  if choice == 'flat' then
+                      draw:fill(gmnb.svg_path('M10 20 H30'), gmnb.linear({
+                          from = { 0, 0 }, to = { 30, 0 }, colors = { '#ffffff', '#000000' } }))
+                  end
+                  draw:pop() draw:pop()
+              end } } }",
+    );
+    let option = &theme.def.options[0];
+    let at = |choice: &str| {
+        theme
+            .preview_at(option, choice, &Ctx::default(), 1.0)
+            .map(|_| (theme.api().frame_cost(), theme.api().frame_offscreen()))
+            .map_err(|e| e.to_string())
+    };
+    let swatch = at("swatch");
+    assert!(swatch.is_ok(), "{swatch:?}");
+    assert_eq!(at("flat"), swatch);
+    // Its box: its points, a moveto's further pairs (linetos) and a lone
+    // moveto's point too, as a path made by `move_to` has it.
+    for (d, b) in [
+        ("M10 20 H30", [10.0, 20.0, 30.0, 20.0]),
+        ("M10 20 M40 50 L60 70", [10.0, 20.0, 60.0, 70.0]),
+        ("M10 20 30 40", [10.0, 20.0, 30.0, 40.0]),
+        ("M10 20", [10.0, 20.0, 10.0, 20.0]),
+        ("M10 20 Z", [10.0, 20.0, 10.0, 20.0]),
+    ] {
+        let path = gmnb_theme::path::Path {
+            segments: vec![Segment::Svg(d.into())],
+        };
+        assert_eq!(gmnb_theme::path::bounds(&path), Some(b), "{d}");
+    }
+    // A round-capped stroke of a lone moveto (a dot) is charged as one of
+    // `move_to`'s.
+    let dot = |path: &str| {
+        charged(
+            "svg-dot",
+            &format!("draw:stroke({path}, {{ width = 40, cap = 'round' }}, '#fff')"),
+            760.0,
+            640.0,
+        )
+        .unwrap()
+    };
+    let built = dot("gmnb.path():move_to(380, 320):close()");
+    assert!(built.0 > 0.0);
+    assert_eq!(dot("gmnb.svg_path('M380 320 Z')"), built);
+}
+
+/// Astra's thirteenth review, item 4: text of no characters is laid out by
+/// nothing, so its font costs nothing. 31 of them at sizes of their own
+/// were charged 23 fonts past the free ones, and the frame was refused.
+/// What text is measured in is charged as before.
+#[test]
+fn text_of_no_characters_costs_no_font() {
+    let texts = |call: &str| format!("for i = 1, 31 do {call} end draw:rect(0, 0, 10, 10, '#fff')");
+    let empty = texts("draw:text('', 0, 0, { size = 10 + i }, '#fff')");
+    let (cost, _) = charged("empty-text", &empty, 760.0, 640.0).unwrap();
+    let (rect, _) = charged("empty-text-none", &texts(""), 760.0, 640.0).unwrap();
+    assert_eq!(cost, rect);
+    let measured = texts("draw:text_size('', { size = 10 + i })");
+    let e = charged("empty-measured", &measured, 760.0, 640.0).unwrap_err();
+    assert!(e.contains("a frame that would cost"), "{e}");
+}

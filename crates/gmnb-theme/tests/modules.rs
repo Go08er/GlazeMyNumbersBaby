@@ -2079,3 +2079,37 @@ fn the_test_theme_that_uses_the_api_draws_and_previews() {
     }
     assert!(notes(&theme).is_empty(), "{:?}", notes(&theme));
 }
+
+/// Gemini's tenth review: a module compiled this session is checked as it
+/// is to be used now. The same bytes under a smaller cap were taken from
+/// memory unchecked, and failed as they were started, saying less.
+#[test]
+fn a_module_compiled_before_is_checked_as_it_is_used_now() {
+    let d = dir("checked-again");
+    d.wat(
+        "cap.wasm",
+        r#"(module (memory (export "memory") 1024) (func (export "size") (result i32) memory.size))"#,
+    );
+    let theme = d.background(
+        r#"local cap = gmnb.module("cap.wasm")"#,
+        r#"assert(cap:call("size") == 1024)"#,
+    );
+    drawn(&theme);
+    std::fs::write(
+        d.0.join("theme.luau"),
+        "local cap = gmnb.module('cap.wasm') \
+         return { api = 1, name = 'T', layers = { background = { draw = function() end } } }",
+    )
+    .unwrap();
+    let mut smaller = limits();
+    smaller.module_memory = 32 << 20;
+    let mut theme = Theme::load(Source::folder("t", &d.0), smaller).unwrap();
+    ready(&mut theme);
+    assert!(
+        theme.notes.list.iter().any(|n| n.path == "cap.wasm"
+            && n.message
+                .contains("declares 64 MiB of memory; a module's memory is at most 32 MiB")),
+        "{:?}",
+        theme.notes.list
+    );
+}

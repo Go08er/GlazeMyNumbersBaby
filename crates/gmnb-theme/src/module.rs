@@ -456,6 +456,9 @@ struct Cached {
     hash: u64,
     bytes: Arc<[u8]>,
     module: wasmtime::Module,
+    /// The [`precheck`]s it has passed: under which memory cap, as a
+    /// theme's own module or not.
+    passed: Vec<(usize, bool)>,
 }
 
 /// The modules compiled this session, the most recently used last: a
@@ -469,15 +472,33 @@ fn hash(bytes: &[u8]) -> u64 {
     h.finish()
 }
 
-fn cached(hash: u64, bytes: &[u8]) -> Option<wasmtime::Module> {
+/// The module of `bytes` compiled this session, if it was: checked as it
+/// is to be used now (`memory`, `own`), if it hasn't been so (Gemini's
+/// tenth review: the same bytes compiled as a theme's own module, then
+/// named by `gmnb.module`, or under a smaller cap, skipped the check, and
+/// failed as they were instantiated, saying less).
+fn cached(
+    hash: u64,
+    bytes: &[u8],
+    memory: usize,
+    own: bool,
+) -> Option<Result<wasmtime::Module, String>> {
     let mut cache = CACHE.lock().ok()?;
     let at = cache
         .iter()
         .position(|c| c.hash == hash && *c.bytes == *bytes)?;
-    let entry = cache.remove(at);
+    let mut entry = cache.remove(at);
+    let checked = if entry.passed.contains(&(memory, own)) {
+        Ok(())
+    } else {
+        precheck(bytes, memory, own)
+    };
+    if checked.is_ok() && !entry.passed.contains(&(memory, own)) {
+        entry.passed.push((memory, own));
+    }
     let module = entry.module.clone();
     cache.push(entry);
-    Some(module)
+    Some(checked.map(|()| module))
 }
 
 /// Lets go of the modules kept in memory this session: the next theme
@@ -489,7 +510,8 @@ pub fn forget_compiled() {
     }
 }
 
-fn remember(hash: u64, bytes: Arc<[u8]>, module: &wasmtime::Module) {
+/// `module`, compiled of `bytes`, which passed [`precheck`] as `passed`.
+fn remember(hash: u64, bytes: Arc<[u8]>, module: &wasmtime::Module, passed: (usize, bool)) {
     let Ok(mut cache) = CACHE.lock() else { return };
     cache.retain(|c| !(c.hash == hash && c.bytes == bytes));
     if cache.len() >= CACHE_SIZE {
@@ -499,6 +521,7 @@ fn remember(hash: u64, bytes: Arc<[u8]>, module: &wasmtime::Module) {
         hash,
         bytes,
         module: module.clone(),
+        passed: vec![passed],
     });
 }
 
@@ -1304,10 +1327,11 @@ impl Modules {
             // looked at. The second review's item 4.)
             total += bytes.len() as u64;
             let hash = hash(&bytes);
-            match cached(hash, &bytes) {
-                Some(module) => {
+            match cached(hash, &bytes, self.memory, self.slots[at].own) {
+                Some(Ok(module)) => {
                     self.slots[at].state = State::Ready { module, live: None };
                 }
+                Some(Err(why)) => self.refuse(at, why),
                 None => {
                     self.slots[at].state = State::Compiling;
                     items.push(Item {
@@ -1532,6 +1556,7 @@ impl Job {
             .into_iter()
             .map(|item| {
                 let mut digest = None;
+                let passed = (self.memory, item.own);
                 // A panic in the checks or the compiler is the module
                 // refused, never a compile that doesn't come back.
                 let compiled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1543,8 +1568,8 @@ impl Job {
                     // memory by now (and a theme's two modules of the same
                     // bytes are compiled once).
                     let _flight = flight(item.hash);
-                    if let Some(module) = cached(item.hash, &item.bytes) {
-                        return Ok(module);
+                    if let Some(module) = cached(item.hash, &item.bytes, self.memory, item.own) {
+                        return module;
                     }
                     if let Some(session) = session.as_mut() {
                         let d = kept::digest(&item.bytes);
@@ -1554,7 +1579,7 @@ impl Job {
                         }));
                         if let Ok(Some(module)) = found {
                             count(&FROM_DISK);
-                            remember(item.hash, item.bytes.clone(), &module);
+                            remember(item.hash, item.bytes.clone(), &module, passed);
                             return Ok(module);
                         }
                         digest = Some(d);
@@ -1564,13 +1589,13 @@ impl Job {
                         .map_err(|e| format!("doesn't compile: {}", short(&e)))?;
                     // Before the flight ends: the job waiting for it finds
                     // the module in memory.
-                    remember(item.hash, item.bytes.clone(), &module);
+                    remember(item.hash, item.bytes.clone(), &module, passed);
                     Ok(module)
                 }));
                 let result = compiled
                     .unwrap_or_else(|_| Err("couldn't be compiled (the compiler failed)".into()));
                 if let Ok(module) = &result {
-                    remember(item.hash, item.bytes.clone(), module);
+                    remember(item.hash, item.bytes.clone(), module, passed);
                     if let Some(digest) = digest {
                         modules.push((digest, module.clone()));
                     }

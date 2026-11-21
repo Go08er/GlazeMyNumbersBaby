@@ -357,7 +357,13 @@ are kept between looks.
   decoded in all. A file outside the folder, missing, or not a picture is no
   picture, with Luau's note in Settings.
 - `picture_take` and `pixels_set` take bytes of the module's own memory:
-  premultiplied for a module picture, not for one from `pixels_new`.
+  premultiplied for a module picture, not for one from `pixels_new`. A
+  `picture_take` whose bytes aren't all in the memory, or whose size a module
+  picture can't be, takes nothing and doesn't trap: it answers 0, and Settings
+  shows the note (`picture_take: W×H at X isn't in the module's memory`), as
+  Luau's `:take` answers false. `pixels_set`'s bytes outside the memory trap;
+  of a still or an animation, it answers 0 with a note, as Luau's `set`
+  answers false.
 
 ### Sounds made in a hook
 
@@ -386,9 +392,10 @@ once it is rendered, as in Luau.
 
 - **A call GMNB refuses** (a number that isn't finite, a cap passed, a
   pointer outside the memory, text that isn't UTF-8, a handle that isn't
-  one) **traps**: it is the hook's failure, and the frame is not drawn.
-  The message says which call and why, in Luau's words where Luau has the
-  same check; Settings shows it under the theme.
+  one; but not `picture_take`'s bytes, above) **traps**: it is the hook's
+  failure, and the frame is not drawn. The message says which call and why,
+  in Luau's words where Luau has the same check; Settings shows it under the
+  theme.
 - **A failure is a strike**, as for Luau: three turn the hook off, and so
   does one call past four times its time limit.
 - **A trap or a timeout starts the module afresh** (a call that comes back past
@@ -409,7 +416,7 @@ What a call refuses that Luau's has no counterpart for, and the words it says
 
 | What | Refused with |
 |---|---|
-| A pointer and length not inside the module's memory | `N bytes at X aren't in the module's memory` (a value: `a value at X that isn't in its memory`) |
+| A pointer and length not inside the module's memory (but `picture_take`'s pixels: noted, and 0) | `N bytes at X aren't in the module's memory` (a value: `a value at X that isn't in its memory`) |
 | A frame that isn't one value within the caps (a call's value is read to four times the values its Luau call takes, a recipe to 1,024, and refused past them before any is made) | the reason: `a value of N bytes (the cap is …)`, `more than N values in all`, a frame that ends inside its value, an unknown tag, a key twice, … |
 | Text that isn't UTF-8 | `text that isn't UTF-8` (SVG data: `SVG path data that isn't UTF-8`) |
 | A file's path, a colour's text, a note's name or an option's id past 4,096 bytes; SVG data past 1 MiB | `text of more than 4096 bytes`; `SVG path data of more than 1 MiB` |

@@ -840,14 +840,28 @@ pub(super) fn add(l: &mut Linker<Data>) -> wasmtime::Result<()> {
         |mut c: Caller<'_, Data>, picture: i32, from: i32, len: i32| -> Result<i32> {
             let what = "pixels_set";
             let s = shared(&mut c)?;
-            // No picture (one over a limit) takes nothing; a number that
-            // isn't one of the theme's pictures is refused, as the ABI says
-            // (Astra's twelfth review, item 3: it was false).
+            // No picture (one over a limit) takes nothing; any other number
+            // that isn't one of the theme's pictures is refused, as the ABI
+            // says, before the memory is read (Astra's twelfth review, item
+            // 3: one past them was false; the thirteenth's item 6: one below
+            // 0 was refused only once the memory had been read). Below 0, in
+            // Luau's words for its `set` on what isn't a picture (the parity
+            // tests hold them).
             if picture == 0 {
                 return Ok(0);
             }
-            let known = |i: i32| s.pictures.borrow().get(ImageId(i as u32 - 1)).is_some();
-            if picture > 0 && !known(picture) {
+            if picture < 0 {
+                return crate::picture::set_pixels(&s, f64::from(picture), Cow::Borrowed(&[]))
+                    .map(i32::from)
+                    .map_err(mlua_error);
+            }
+            // (A still's or an animation's is false with a note, as Luau's
+            // set on one: Gemini's tenth review.)
+            let known = u32::try_from(picture)
+                .ok()
+                .and_then(|p| p.checked_sub(1))
+                .is_some_and(|i| s.pictures.borrow().get(ImageId(i)).is_some());
+            if !known {
                 return Err(fail(format!("{what}: not a picture of this theme")));
             }
             let memory = host(&mut c)?
