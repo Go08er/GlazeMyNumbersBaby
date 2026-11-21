@@ -28,7 +28,9 @@
 //! - **Nothing at rest:** no timer, idle or thread. Two handlers on the
 //!   window's frame clock exist while a theme is loaded (none in the base
 //!   look), and run only when the window paints a frame; what the floor
-//!   decides is done once the frame is done (`Layers::after_frame`).
+//!   decides is done once the frame is done (`Layers::after_frame`), and
+//!   only to the theme the frame was charged to, as it was loaded then
+//!   (`Hub::floor_caught`).
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -625,21 +627,13 @@ fn after_paint(hub: &Hub) {
             verdict
         );
     }
-    // What it decided is done once the frame is done.
-    match verdict {
-        Verdict::Fired(caught) => hub.layers().after_frame(move || {
-            if let Some(hub) = Hub::current() {
-                hub.floor_tripped(caught);
-            }
-        }),
-        Verdict::Counted { clean, .. } if clean == CLEAR_AFTER => {
-            if let Some(id) = watched {
-                hub.layers().after_frame(move || {
-                    if let Some(hub) = Hub::current() {
-                        hub.floor_cleared(&id);
-                    }
-                });
-            }
+    // What it decided is done once the frame is done, to the theme the frame
+    // was charged to, as it was loaded then (A1: it was done to whatever
+    // showed by then).
+    match (verdict, watched) {
+        (Verdict::Fired(caught), Some(watched)) => hub.floor_caught(watched, caught),
+        (Verdict::Counted { clean, .. }, Some(watched)) if clean == CLEAR_AFTER => {
+            hub.floor_clean(watched);
         }
         _ => {}
     }

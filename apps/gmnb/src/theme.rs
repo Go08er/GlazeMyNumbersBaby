@@ -173,6 +173,16 @@ struct Pending {
     theme: Theme,
 }
 
+/// The theme the frame-rate floor charges a frame to ([`Hub::floor_watched`]):
+/// its id and the load it shows from. What the floor decides of a frame is
+/// done once the frame is done, and only if the same load of the same theme
+/// is the one watched then.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Watched {
+    id: String,
+    load: u64,
+}
+
 pub struct Hub {
     theme: RefCell<Option<Theme>>,
     /// The theme chosen last, while its modules compile: the one showing
@@ -1567,24 +1577,54 @@ impl Hub {
             .sync(window.as_ref().filter(|w| w.is_realized()), on);
     }
 
-    /// The theme the floor charges a frame to: the one showing, unless one
-    /// is waiting for its modules or the user chose to use it anyway.
-    pub fn floor_watched(&self) -> Option<String> {
+    /// The theme the floor charges a frame to: the one showing, as it was
+    /// loaded, unless one is waiting for its modules or the user chose to
+    /// use it anyway.
+    pub fn floor_watched(&self) -> Option<Watched> {
         if self.pending.try_borrow().ok()?.is_some() {
             return None;
         }
         let id = self.theme.try_borrow().ok()?.as_ref()?.source.id.clone();
         let anyway = self.slow.borrow().get(&id).is_some_and(|m| m.anyway);
-        (!anyway).then_some(id)
+        (!anyway).then(|| Watched {
+            id,
+            load: self.loads.get(),
+        })
     }
 
-    /// The floor caught the theme showing: it is switched off (the base
-    /// look), unselected (Settings' choice is the base look, saved if the
-    /// saved choice was this theme), marked slow, and the user told.
-    pub fn floor_tripped(&self, caught: crate::floor::Caught) {
-        let Some(id) = self.floor_watched() else {
+    /// The floor fired on a frame charged to `watched`: once the frame is
+    /// done, that theme is caught ([`Hub::floor_tripped`]), if it is still
+    /// the one watched, as it was loaded then.
+    pub fn floor_caught(&self, watched: Watched, caught: crate::floor::Caught) {
+        self.layers.after_frame(move || {
+            if let Some(hub) = Hub::current() {
+                hub.floor_tripped(&watched, caught);
+            }
+        });
+    }
+
+    /// The floor counted [`crate::floor::CLEAR_AFTER`] frames charged to
+    /// `watched` without firing: once the frame is done, its mark goes
+    /// ([`Hub::floor_cleared`]), on the same terms.
+    pub fn floor_clean(&self, watched: Watched) {
+        self.layers.after_frame(move || {
+            if let Some(hub) = Hub::current() {
+                hub.floor_cleared(&watched);
+            }
+        });
+    }
+
+    /// The floor caught `watched`, the theme showing: it is switched off
+    /// (the base look), unselected (Settings' choice is the base look, saved
+    /// if the saved choice was this theme, but for a run's own choice),
+    /// marked slow, and the user told. Nothing, if another theme, or
+    /// another load of it, is watched now (one chosen, or the one showing
+    /// loaded again, before the frame's verdict came to be done).
+    fn floor_tripped(&self, watched: &Watched, caught: crate::floor::Caught) {
+        if self.floor_watched().as_ref() != Some(watched) {
             return;
-        };
+        }
+        let id = watched.id.clone();
         let Some((name, source)) =
             self.with_theme(|t| t.map(|t| (t.def.meta.name.clone(), t.source.clone())))
         else {
@@ -1615,12 +1655,14 @@ impl Hub {
         tell_all(&self.switch_subscribers, &style);
     }
 
-    /// The floor watched the marked theme `id` long enough without
-    /// catching it: it is fast enough on this computer now.
-    pub fn floor_cleared(&self, id: &str) {
-        if self.floor_watched().as_deref() != Some(id) {
+    /// The floor watched the marked theme `watched` long enough without
+    /// catching it: it is fast enough on this computer now (if it is still
+    /// the one watched, as it was loaded then).
+    fn floor_cleared(&self, watched: &Watched) {
+        if self.floor_watched().as_ref() != Some(watched) {
             return;
         }
+        let id = watched.id.as_str();
         if self.slow.borrow_mut().remove(id).is_some() {
             eprintln!(
                 "gmnb: theme “{id}” ran {} frames above the frame-rate floor: no longer marked slow",
@@ -2480,5 +2522,178 @@ mod tests {
         // A built-in theme has no folder.
         assert!(module_paths(&Source::built_in("aurora").unwrap(), "theme.wasm").is_empty());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // ---- The hub itself ------------------------------------------------------------
+
+    /// A test of the hub itself, `theme::tests::<name>`: the hub needs GTK,
+    /// set up once on one thread and on a display, so it runs in a child
+    /// run of the tests of its own (that test alone, on one thread) on the
+    /// test's display (`GMNB_TEST_WAYLAND_DISPLAY`; without one it is
+    /// skipped), with folders of its own for all that XDG names, no session
+    /// bus and no sound. `body` is handed the themes folder, empty.
+    fn hub_test(name: &str, body: impl FnOnce(&Path)) {
+        let Some(root) = std::env::var_os("GMNB_HUB_CHILD") else {
+            let named = std::env::var_os("GMNB_TEST_WAYLAND_DISPLAY")
+                .or_else(|| std::env::var_os("DGMNB_TEST_WAYLAND_DISPLAY"));
+            let Some(display) = named else {
+                eprintln!("GMNB_TEST_WAYLAND_DISPLAY not set; skipped");
+                return;
+            };
+            let root = std::env::temp_dir().join(format!("gmnb-hub-{}-{name}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            for sub in ["config", "data", "cache", "state"] {
+                std::fs::create_dir_all(root.join(sub)).expect("the test's folders");
+            }
+            let mut cmd = std::process::Command::new(std::env::current_exe().expect("the tests"));
+            cmd.args([
+                "--exact",
+                &format!("theme::tests::{name}"),
+                "--nocapture",
+                "--test-threads=1",
+            ]);
+            for (var, _) in std::env::vars_os() {
+                let var = var.to_string_lossy().to_string();
+                if var.starts_with("GMNB_") || var.starts_with("PULSE_") {
+                    cmd.env_remove(&var);
+                }
+            }
+            for var in [
+                "DISPLAY",
+                "WAYLAND_SOCKET",
+                "DBUS_SESSION_BUS_ADDRESS",
+                "AT_SPI_BUS_ADDRESS",
+            ] {
+                cmd.env_remove(var);
+            }
+            let status = cmd
+                .env("WAYLAND_DISPLAY", display)
+                .env("GMNB_HUB_CHILD", &root)
+                .env("XDG_CONFIG_HOME", root.join("config"))
+                .env("XDG_DATA_HOME", root.join("data"))
+                .env("XDG_CACHE_HOME", root.join("cache"))
+                .env("XDG_STATE_HOME", root.join("state"))
+                .env("GDK_BACKEND", "wayland")
+                .env("GSK_RENDERER", "cairo")
+                .env("GTK_A11Y", "none")
+                .env("NO_AT_BRIDGE", "1")
+                .env("GSETTINGS_BACKEND", "memory")
+                .env("GMNB_SOUND", "null")
+                .status()
+                .expect("the test run again");
+            let _ = std::fs::remove_dir_all(&root);
+            assert!(status.success(), "the hub's run failed: {status}");
+            return;
+        };
+        gtk::init().expect("GTK on the test's display");
+        adw::init().expect("libadwaita");
+        let themes = user_dir();
+        assert!(
+            themes.starts_with(&root),
+            "{} is not the test's own",
+            themes.display()
+        );
+        std::fs::create_dir_all(&themes).expect("the themes folder");
+        body(&themes);
+    }
+
+    /// A hub showing `chosen`, with a theme of no layers for each of `ids`
+    /// in the themes folder.
+    fn hub_with(themes: &Path, ids: &[&str], chosen: &str) -> Rc<Hub> {
+        for id in ids {
+            let dir = themes.join(id);
+            std::fs::create_dir_all(&dir).expect("a theme's folder");
+            std::fs::write(
+                dir.join(themes::THEME_FILE),
+                format!("return {{ api = 1, name = \"{id}\" }}"),
+            )
+            .expect("a theme");
+        }
+        Hub::new(Config {
+            theme: chosen.to_string(),
+            saved_options: BTreeMap::new(),
+            run_options: Vec::new(),
+            opacity: 1.0,
+            system_accent: false,
+            accent: Some(None),
+            dev_dir: None,
+            sound: false,
+            sound_volume: 0.5,
+            built_ins: BuiltIns::default(),
+            module_cache: false,
+            slow: BTreeMap::new(),
+            run_choice: false,
+        })
+    }
+
+    /// Runs all the main loop has waiting: what a frame left for after it.
+    fn run_waiting() {
+        let context = glib::MainContext::default();
+        for _ in 0..10_000 {
+            if !context.iteration(false) {
+                break;
+            }
+        }
+    }
+
+    /// A frame the floor fired on is charged to the theme it was the frame
+    /// of, as it was loaded then (A1, the peer review): what the floor does
+    /// waits for the frame to be done, and a theme chosen, or the one
+    /// showing loaded again, before that is not switched off, unselected or
+    /// marked for it. With nothing in between, the theme is (but for a
+    /// run's own choice, which leaves the saved choice as it is).
+    #[test]
+    fn a_trip_left_for_after_the_frame_never_charges_another_theme() {
+        hub_test(
+            "a_trip_left_for_after_the_frame_never_charges_another_theme",
+            |themes| {
+                let hub = hub_with(themes, &["a", "b"], "a");
+                let unselected = Rc::new(RefCell::new(Vec::new()));
+                {
+                    let unselected = unselected.clone();
+                    hub.set_keep_slow(move |_, id| {
+                        unselected.borrow_mut().push(id.map(str::to_string));
+                    });
+                }
+                let caught = crate::floor::Caught::Frame(0.6);
+                // What `floor::after_paint` does with a frame that fired:
+                // the theme it charged the frame to, read as the frame is
+                // done, and what it leaves for after the frame.
+                let fired = |hub: &Hub| {
+                    let watched = hub.floor_watched().expect("a theme watched");
+                    hub.floor_caught(watched, caught);
+                };
+                assert_eq!(hub.shown(), "a");
+                // A frame of a's fired; b is chosen before what it left ran.
+                fired(&hub);
+                hub.set_theme("b");
+                run_waiting();
+                assert_eq!(hub.shown(), "b", "b was switched off for a's frame");
+                assert!(hub.slow_mark("b").is_none(), "b was marked for a's frame");
+                assert!(hub.slow_mark("a").is_none());
+                // A frame of b's fired; b is loaded again before it ran.
+                fired(&hub);
+                hub.reload();
+                run_waiting();
+                assert_eq!(hub.shown(), "b", "b was switched off for its last load");
+                assert!(hub.slow_mark("b").is_none());
+                assert!(unselected.borrow().is_empty(), "{:?}", unselected.borrow());
+                // Nothing in between: b is switched off, unselected, marked.
+                fired(&hub);
+                run_waiting();
+                assert_eq!(hub.shown(), "");
+                assert_eq!(hub.active(), "");
+                assert!(hub.slow_mark("b").is_some());
+                assert_eq!(*unselected.borrow(), [Some("b".to_string())]);
+                // A run's own choice (as `--theme` makes it): caught, it
+                // leaves the saved choice as it is (A4).
+                hub.set_run_theme("a");
+                fired(&hub);
+                run_waiting();
+                assert_eq!(hub.shown(), "");
+                assert!(hub.slow_mark("a").is_some());
+                assert_eq!(*unselected.borrow(), [Some("b".to_string()), None]);
+            },
+        );
     }
 }
