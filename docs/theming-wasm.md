@@ -394,7 +394,8 @@ once it is rendered, as in Luau.
   theme's modules keep their memory after a trap; a theme's own module
   doesn't.) Rule 5 of [Modules](theming.md#modules), "Errors, and starting
   afresh", says what starts afresh and what is kept, for every module.
-- A value GMNB can't read is one strike, without a restart.
+- A value GMNB can't read is one strike, without a restart, if the call came
+  back in time. Past its time the call is a timeout, whatever it gave back.
 
 What a call refuses that Luau's has no counterpart for, and the words it says
 (the call's name first):

@@ -499,8 +499,9 @@ impl Returned {
 /// out of its memory and read (within `limits`' caps) inside the span: a
 /// call it takes past the deadline is the call's timeout, as reading back
 /// a Luau hook's value is. A trap or a timeout starts the module afresh at
-/// its next call; a value it can't hand over doesn't (its memory is as the
-/// call left it). Holding, a strike, switching off: the caller's.
+/// its next call; a value it can't hand over in time doesn't (its memory is
+/// as the call left it), and past its time is a timeout whatever it handed
+/// over. Holding, a strike, switching off: the caller's.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn call(
     modules: &RefCell<Modules>,
@@ -560,46 +561,45 @@ pub(crate) fn call(
         };
     }
     let returned = match (returns, &results[0]) {
-        (Returns::Nothing, _) => Returned::Nothing,
+        (Returns::Nothing, _) => Ok(Returned::Nothing),
         (Returns::Again, Val::F64(bits)) => {
             let again = f64::from_bits(*bits);
             // (NaN is nil. Luau's converter takes no number that isn't finite:
             // a hook that gives back `math.huge` is a failure there, and
             // here, not a request for the next frame.)
             if again.is_infinite() {
-                return Err(ThemeError::Unsupported(format!(
+                Err(ThemeError::Unsupported(format!(
                     "{FILE}: {export} gave back the number {again} (only finite numbers are taken)"
-                )));
+                )))
+            } else {
+                Ok(Returned::Again((!again.is_nan()).then_some(again)))
             }
-            Returned::Again((!again.is_nan()).then_some(again))
         }
-        (Returns::Value, Val::I32(0)) => Returned::Value(ThemeValue::Nil),
-        (Returns::Value, Val::I32(at)) => {
-            let Some(memory) = memory else {
-                return Err(ThemeError::Unsupported(format!(
-                    "{FILE}: {export} gave back a value, and the module has no memory"
-                )));
-            };
-            let read = crate::encoded::read(memory.data(&live.store), *at as u32, limits)
-                .and_then(|frame| crate::encoded::decode(&frame, limits));
-            Returned::Value(read.map_err(|e| about(e, &format!("{FILE}: {export}")))?)
-        }
-        _ => {
-            return Err(ThemeError::Unsupported(format!(
-                "{FILE}: {export} gave back a value of the wrong type"
-            )));
-        }
+        (Returns::Value, Val::I32(0)) => Ok(Returned::Value(ThemeValue::Nil)),
+        (Returns::Value, Val::I32(at)) => match memory {
+            None => Err(ThemeError::Unsupported(format!(
+                "{FILE}: {export} gave back a value, and the module has no memory"
+            ))),
+            Some(memory) => crate::encoded::read(memory.data(&live.store), *at as u32, limits)
+                .and_then(|frame| crate::encoded::decode(&frame, limits))
+                .map(Returned::Value)
+                .map_err(|e| about(e, &format!("{FILE}: {export}"))),
+        },
+        _ => Err(ThemeError::Unsupported(format!(
+            "{FILE}: {export} gave back a value of the wrong type"
+        ))),
     };
     if span.is_over() {
         // The call came back, but past its time (reading what it handed over
         // took the rest of it, or the timer was a tick late): a timeout like
         // any other, so the module starts afresh at its next call, and is
-        // counted as one.
+        // counted as one. Judged before what it handed over: a value it
+        // can't hand over doesn't hide the timeout (the peer review's L2).
         m.own_failed(at);
         module::count_timeout();
         return Err(ThemeError::Timeout(span.limit()));
     }
-    Ok(returned)
+    returned
 }
 
 /// `e`, saying what it is about.
