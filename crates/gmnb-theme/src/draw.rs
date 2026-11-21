@@ -504,6 +504,17 @@ impl Recorder {
                 format!("more than {} draw calls in one frame", self.limits.ops),
             ));
         }
+        // A blur's radius on screen, through the transform in force and the
+        // window's scale: within what the software renderer can blur.
+        if let Some((blur, most, kind)) = screen_blur(&op)
+            && f64::from(blur) * self.meter.screen_scale() > most
+        {
+            self.meter.forget_picture();
+            return Err(self.over(
+                what,
+                format!("{kind} more than {most} pixels on screen, with the transform in force"),
+            ));
+        }
         // How far from the layer's origin it is drawn, at most, with the
         // scales in force: past `DEVICE_REACH` the toolkit's software
         // renderer crashed (a shadow of a picture 10^11 pixels across).
@@ -575,18 +586,16 @@ impl Recorder {
     }
 
     /// `draw:push_blur(r)`, `r` as taken (`coord`, at least 0): within the
-    /// blur cap, of the layer's pixels with the scales in force, as a
-    /// shadow's is (Gemini's fourth review, item 3: unscaled, a blur of 100
-    /// under a scale of 10^10 was one of 10^12 device pixels).
+    /// blur cap as written, as 0.3 had it (Astra's eighth review, item 1:
+    /// held to it with the scales that enlarge, a blur 0.3 drew under a
+    /// scale and its inverse was refused), and on screen within
+    /// [`MAX_SCREEN_BLUR`] ([`Recorder::push`]).
     pub(crate) fn push_blur(&mut self, r: f32) -> mlua::Result<()> {
         let what = "push_blur";
         self.ready(what)?;
-        if f64::from(r) * self.zoom > f64::from(self.limits.blur) {
+        if r > self.limits.blur as f32 {
             let cap = self.limits.blur;
-            return Err(self.over(
-                what,
-                format!("a blur of more than {cap} px, with the scales in force"),
-            ));
+            return Err(self.over(what, format!("a blur of more than {cap} px")));
         }
         self.open_push(what, Op::PushBlur(r), 1)
     }
@@ -690,6 +699,34 @@ fn too_much_offscreen(held: f64, limit: f64) -> String {
         held / 1.0e6,
         limit / 1.0e6
     )
+}
+
+/// The most a `push_blur`'s radius may be on screen, in device pixels (its
+/// radius through the transform in force, scales and turns, and the
+/// window's scale): new in 0.4 (Astra's eighth review, item 1). The
+/// software renderer blurs a surface of what is seen grown by about twice
+/// the radius on every side: a blur of 2,000 over one pixel took it some
+/// 240 MB and 2 s, one of 5,000 1.5 GB and 16 s, and one of 10,000 crashed
+/// it; GL drew them all.
+pub(crate) const MAX_SCREEN_BLUR: f64 = 1000.0;
+
+/// The most a `draw:shadow`'s blur may be on screen, in the same pixels: a
+/// sanity cap (the renderers draw a box shadow's blur cheaply, one of
+/// 30,000 among those measured; what it costs bounds it well before this).
+pub(crate) const MAX_SCREEN_SHADOW_BLUR: f64 = 1.0e6;
+
+/// A blur `op` makes that is held on screen ([`Recorder::push`]): its
+/// radius as written, the most it may be on screen, and what it is called.
+/// (`push_shadow`'s are held to 100 with the scales that enlarge, as 0.3
+/// held them: [`push_shadows`].)
+fn screen_blur(op: &Op) -> Option<(f32, f64, &'static str)> {
+    match op {
+        Op::PushBlur(r) => Some((*r, MAX_SCREEN_BLUR, "a blur of")),
+        Op::Shadow { shadow, .. } => {
+            Some((shadow.blur, MAX_SCREEN_SHADOW_BLUR, "a shadow blurred by"))
+        }
+        _ => None,
+    }
 }
 
 /// How far from a layer's origin, in its pixels, anything may be drawn,
@@ -1522,6 +1559,23 @@ impl Api {
     /// closed; or the cap it went over (the frame is dropped). Either way
     /// the recorder takes no more calls.
     pub fn finish(&self) -> Result<DisplayList, String> {
+        let done = self.finish_frame();
+        self.end_tile();
+        done
+    }
+
+    /// A preview's tile is drawn, or abandoned: what it took of each
+    /// module's picture is let go (Astra's eighth review, item 3: it was
+    /// held till the next tile began, so the last tile's version stayed
+    /// with the picture, charged, after Settings had closed). A version its
+    /// list still shows is counted, as an earlier one, while it does.
+    fn end_tile(&self) {
+        if self.shared.recorder.borrow().still {
+            self.shared.pictures.borrow_mut().let_go_of_tiles();
+        }
+    }
+
+    fn finish_frame(&self) -> Result<DisplayList, String> {
         let mut rec = self.shared.recorder.borrow_mut();
         rec.active = false;
         if let Some(cap) = rec.over.take() {
@@ -1580,13 +1634,16 @@ impl Api {
 
     /// Abandons a frame (the hook failed): nothing is kept.
     pub fn abandon(&self) {
-        let mut rec = self.shared.recorder.borrow_mut();
-        rec.active = false;
-        rec.due = None;
-        rec.retry = None;
-        rec.over = None;
-        rec.ops.clear();
-        rec.open.clear();
+        {
+            let mut rec = self.shared.recorder.borrow_mut();
+            rec.active = false;
+            rec.due = None;
+            rec.retry = None;
+            rec.over = None;
+            rec.ops.clear();
+            rec.open.clear();
+        }
+        self.end_tile();
     }
 
     /// What the last finished frame costs to draw, as a share of what a

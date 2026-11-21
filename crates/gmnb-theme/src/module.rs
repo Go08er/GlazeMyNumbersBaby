@@ -783,10 +783,15 @@ impl Cost {
                     _ => None,
                 };
                 if let Some(ty) = callee {
+                    // A `call_indirect` takes the index into its table too,
+                    // no value kept across it (Astra's eighth review, item
+                    // 5: it was counted as one).
+                    let selector = u64::from(matches!(op, Operator::CallIndirect { .. }));
                     let params = ty
                         .and_then(|t| self.types.get(t as usize))
                         .map_or(0, |(params, _)| *params as u64);
-                    let across = u64::from(v.operand_stack_height()).saturating_sub(params);
+                    let across =
+                        u64::from(v.operand_stack_height()).saturating_sub(params + selector);
                     self.across_calls = self.across_calls.saturating_add(across);
                     if self.across_calls > MAX_ACROSS_CALLS {
                         return Err(format!(

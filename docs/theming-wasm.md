@@ -283,7 +283,7 @@ four); `push_clip` with all four NaN has none. Modes, caps, joins and filters
 are their index in Luau's list (the SDK's enums). The limits are Luau's: 4096
 calls a frame, 32 pushes and saves, 16 384 path segments, 4 MiB of SVG path
 data a frame (each use of a path counted), 256 bytes and 64
-calls of text, blurs to 100 px, the frame's cost ([Drawing per
+calls of text, blurs to 100 px (and 1,000 on screen), the frame's cost ([Drawing per
 frame](theming.md#drawing-per-frame)).
 
 ### Paths
@@ -404,10 +404,11 @@ What a call refuses that Luau's has no counterpart for, and the words it says
 | What | Refused with |
 |---|---|
 | A pointer and length not inside the module's memory | `N bytes at X aren't in the module's memory` (a value: `a value at X that isn't in its memory`) |
-| A frame that isn't one value within the caps | the reason: `a value of N bytes (the cap is …)`, a frame that ends inside its value, an unknown tag, a key twice, … |
+| A frame that isn't one value within the caps (a call's value is read to four times the values its Luau call takes, a recipe to 1,024, and refused past them before any is made) | the reason: `a value of N bytes (the cap is …)`, `more than N values in all`, a frame that ends inside its value, an unknown tag, a key twice, … |
 | Text that isn't UTF-8 | `text that isn't UTF-8` (SVG data: `SVG path data that isn't UTF-8`) |
 | A file's path, a colour's text, a note's name or an option's id past 4,096 bytes; SVG data past 1 MiB | `text of more than 4096 bytes`; `SVG path data of more than 1 MiB` |
 | A paint that isn't one of this call's | `not a paint of this call` |
+| A paint once every number has been given (2,147,483,647 while the theme is loaded: none is given twice) | `the module has made 2147483647 paints, all it may while its theme is loaded (load the theme again to make more)` |
 | A picture's number that isn't one of the theme's | `not a picture of this theme` |
 | An SVG handle this start didn't make | `not a path: its SVG data is missing` |
 | A code naming nothing (a rule, cap, join, mode, filter) | `no such rule` (`cap`, `join`, `mode`, `filter`) |

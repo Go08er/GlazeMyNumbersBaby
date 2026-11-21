@@ -329,14 +329,10 @@ impl Host {
     }
 
     /// The call's paints are no longer its: the next call's are numbered on
-    /// from them (from 1 again only once the numbers would pass `i32`'s,
-    /// some two thousand million paints later).
+    /// from them, never from 1 again while the theme is loaded ([`handle`]).
     fn forget_paints(&mut self) {
         let before = &self.setup.paints_before;
-        before.set(before.get() + self.paints.len());
-        if before.get() > i32::MAX as usize - PAINTS {
-            before.set(0);
-        }
+        before.set(before.get().saturating_add(self.paints.len()));
         self.paints.clear();
     }
 }
@@ -1159,9 +1155,7 @@ fn mlua_error(e: mlua::Error) -> wasmtime::Error {
 
 fn paint(c: &mut Caller<'_, Data>, what: &str, handle: i32) -> Result<Paint> {
     let h = host(c)?;
-    usize::try_from(handle)
-        .ok()
-        .and_then(|n| n.checked_sub(h.setup.paints_before.get() + 1))
+    paint_index(h.setup.paints_before.get(), handle)
         .and_then(|i| h.paints.get(i))
         .cloned()
         .ok_or_else(|| fail(format!("{what}: not a paint of this call")))
@@ -1172,8 +1166,38 @@ fn add_paint(c: &mut Caller<'_, Data>, p: Paint) -> Result<i32> {
     if h.paints.len() >= PAINTS {
         return Err(fail(format!("more than {PAINTS} paints in one call")));
     }
+    let made = h.setup.paints_before.get() + h.paints.len();
+    let Some(number) = handle(made) else {
+        return Err(fail(all_paints_made()));
+    };
     h.paints.push(p);
-    Ok((h.setup.paints_before.get() + h.paints.len()) as i32)
+    Ok(number)
+}
+
+/// The number the paint made after `made` others (the theme's module's,
+/// earlier calls' and this one's) is given: from 1 to `i32`'s largest, each
+/// once while the theme is loaded. Past them none is (Astra's eighth
+/// review, item 6: the numbers began at 1 again, and a number kept from a
+/// call long before was a paint of the call again).
+fn handle(made: usize) -> Option<i32> {
+    made.checked_add(1).and_then(|n| i32::try_from(n).ok())
+}
+
+/// Where a call's paint `handle` is in its list, if it is one of the
+/// call's: `before` paints were made before the call.
+fn paint_index(before: usize, handle: i32) -> Option<usize> {
+    usize::try_from(handle)
+        .ok()?
+        .checked_sub(before.checked_add(1)?)
+}
+
+/// What a paint is refused with once every number has been given.
+fn all_paints_made() -> String {
+    format!(
+        "the module has made {} paints, all it may while its theme is loaded (load the theme \
+         again to make more)",
+        i32::MAX
+    )
 }
 
 fn own_picture(s: &Shared, what: &str, handle: i32) -> Result<ImageId> {
@@ -2187,4 +2211,82 @@ pub(crate) fn linker(engine: &Engine) -> wasmtime::Result<Linker<Data>> {
     )?;
     calls::add(&mut l)?;
     Ok(l)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::layer::{Failure, Frame, LayerKind};
+    use crate::theme::{Source, Theme};
+    use crate::{Ctx, Limits};
+
+    /// Astra's eighth review, item 6: a paint's number is given once while
+    /// its theme is loaded. Past `i32`'s largest less a call's most, the
+    /// numbers began at 1 again, and a number the module kept from its
+    /// first call was a paint of a call again. Past them all, no paint is
+    /// made, saying why.
+    #[test]
+    fn a_paints_number_is_never_given_again_while_its_theme_is_loaded() {
+        // Each frame makes a paint; the first keeps its number, the third
+        // draws with the number kept.
+        let wat = r#"(module
+  (import "gmnb" "paint_color" (func $paint_color (param f64 f64 f64 f64) (result i32)))
+  (import "gmnb" "rect" (func $rect (param f64 f64 f64 f64 i32)))
+  (memory (export "memory") 1)
+  (func (export "draw_background") (result f64)
+    (local $p i32) (local $n i32)
+    (local.set $n (i32.load (i32.const 4)))
+    (i32.store (i32.const 4) (i32.add (local.get $n) (i32.const 1)))
+    (local.set $p (call $paint_color (f64.const 1) (f64.const 0) (f64.const 0) (f64.const 1)))
+    (if (i32.eqz (local.get $n)) (then (i32.store (i32.const 0) (local.get $p))))
+    (if (i32.eq (local.get $n) (i32.const 2))
+      (then (call $rect (f64.const 0) (f64.const 0) (f64.const 1) (f64.const 1)
+        (i32.load (i32.const 0)))))
+    (f64.const nan)))"#;
+        let dir = std::env::temp_dir().join(format!("gmnb-paint-numbers-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("theme.luau"),
+            "return { api = 1, name = 'T', layers = { background = { draw = function() end } } }",
+        )
+        .unwrap();
+        std::fs::write(dir.join("theme.wasm"), wat::parse_str(wat).unwrap()).unwrap();
+        let theme = Theme::load_ready(Source::folder("t", &dir), Limits::default()).unwrap();
+        let draw = || {
+            theme
+                .draw(
+                    LayerKind::Background,
+                    &Ctx::default(),
+                    &Frame::sized(10.0, 10.0),
+                )
+                .map(|_| ())
+                .map_err(|e| match e {
+                    Failure::Failed(e) => e.to_string(),
+                    other => format!("{other:?}"),
+                })
+        };
+        let made = theme.own_setup().unwrap().paints_before.clone();
+        // The first frame's paint is number 1, kept.
+        assert_eq!(draw(), Ok(()));
+        assert_eq!(made.get(), 1);
+        // The numbers near their end: the second frame's paint is among the
+        // last, and the third's, given 1 again, was the paint kept.
+        made.set(i32::MAX as usize - super::PAINTS);
+        assert_eq!(draw(), Ok(()));
+        let kept = draw();
+        assert!(
+            kept.as_ref()
+                .is_err_and(|e| e.contains("not a paint of this call")),
+            "the number kept from the first frame drew: {kept:?}"
+        );
+        // Every number given: no paint is made, saying why.
+        made.set(i32::MAX as usize);
+        let none = draw();
+        assert!(
+            none.as_ref()
+                .is_err_and(|e| e.contains("all it may while its theme is loaded")),
+            "{none:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

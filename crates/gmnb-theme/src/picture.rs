@@ -149,8 +149,8 @@ pub(crate) enum Taker {
     /// keypad's): the draw's own `layer`, as fields' are kept by.
     Layer(u64),
     /// A preview's tile: no allowance, and nothing it takes changes what a
-    /// window layer draws. Held for that tile only: let go as the next
-    /// tile is begun ([`Pictures::let_go_of_tiles`]).
+    /// window layer draws. Held for that tile's draw only: let go as it
+    /// ends ([`Pictures::let_go_of_tiles`]).
     Preview,
     /// Any other hook (`style`, `sound`, an action...): an allowance of its
     /// own, and, as a layer's take does, the version a layer that has
@@ -167,8 +167,24 @@ struct Took {
     used: u64,
 }
 
-/// Takers of a module's picture kept at once (as `Fields` keeps layers).
+/// Takers of a module's picture kept at once (as `Fields` keeps layers),
+/// besides a preview's tile.
 pub const TAKERS: usize = 32;
+
+/// The taker a picture lets go of for `taker` to take it, if one: the one
+/// used longest ago, if `taker` hasn't taken it and the picture keeps
+/// [`TAKERS`] already. A preview's tile is none of them: it neither lets
+/// one go nor is let go of so (Astra's eighth review, item 4: at 32 a
+/// tile's take let go of the layer used longest ago, which then drew the
+/// version another layer took, its allowance whole again). Its version is
+/// counted as every taker's is.
+fn evicted(state: &CanvasState, taker: Taker) -> Option<Taker> {
+    let kept = || state.takers.iter().filter(|(k, _)| **k != Taker::Preview);
+    if taker == Taker::Preview || state.takers.contains_key(&taker) || kept().count() < TAKERS {
+        return None;
+    }
+    kept().min_by_key(|(_, t)| t.used).map(|(k, _)| *k)
+}
 
 /// Why a module's picture can't be `width × height`, if it can't: 1 to
 /// [`DrawLimits::module_picture_side`] a side, and no more than
@@ -281,7 +297,7 @@ fn leaving(state: &CanvasState, after: &[&Rc<Canvas>]) -> (u64, usize) {
 
 /// Whether, of a picture's state (or what it would be: `fallback` and
 /// `takers`), the tile's version is held by the tile alone: an earlier
-/// version once the next tile is begun, if a draw holds it then, and so
+/// version once the tile is drawn, if its list holds it then, and so
 /// counted as one already (`Pictures::tiles_alone`).
 fn tile_alone<'a>(
     fallback: &Rc<Canvas>,
@@ -1078,11 +1094,12 @@ impl Pictures {
             .count()
     }
 
-    /// A preview's tile is about to be drawn: each module picture lets go
-    /// of the version the last tile took, so that a tile draws what it
-    /// takes itself, or, taking nothing, what a layer that never took the
-    /// picture draws; never another tile's. A version the last tile's draw
-    /// still holds is counted as an earlier one while it does (it was
+    /// A preview's tile has been drawn (or abandoned), or one is about to
+    /// be: each module picture lets go of the version the tile took, so
+    /// that a tile draws what it takes itself, or, taking nothing, what a
+    /// layer that never took the picture draws; never another tile's, and
+    /// nothing is kept for a tile once it is drawn. A version the tile's
+    /// list still holds is counted as an earlier one while it does (it was
     /// counted as one to come: see [`Pictures::tiles_alone`]).
     pub(crate) fn let_go_of_tiles(&mut self) {
         let ids: Vec<ImageId> = self
@@ -1187,15 +1204,7 @@ impl Pictures {
         };
         // What the picture would hold after, and what that frees.
         let state = &self.canvases[&id];
-        let evict = (!state.takers.contains_key(&taker) && state.takers.len() >= TAKERS)
-            .then(|| {
-                state
-                    .takers
-                    .iter()
-                    .min_by_key(|(_, t)| t.used)
-                    .map(|(k, _)| *k)
-            })
-            .flatten();
+        let evict = evicted(state, taker);
         let before = held(state);
         let mut after: Vec<&Rc<Canvas>> = state
             .takers
@@ -1322,15 +1331,7 @@ impl Pictures {
         let Some(state) = self.canvases.get(&id) else {
             return Ok(());
         };
-        let evict = (state.takers.len() >= TAKERS)
-            .then(|| {
-                state
-                    .takers
-                    .iter()
-                    .min_by_key(|(_, t)| t.used)
-                    .map(|(k, _)| *k)
-            })
-            .flatten();
+        let evict = evicted(state, taker);
         let kept = || {
             state
                 .takers
@@ -1729,8 +1730,13 @@ mod tests {
         let mut inside: Vec<*const Canvas> = Vec::new();
         for id in ids {
             let state = &p.canvases[id];
-            assert!(state.takers.len() <= TAKERS, "{what}: takers");
-            stats.takers = stats.takers.max(state.takers.len());
+            let kept = state
+                .takers
+                .keys()
+                .filter(|k| **k != Taker::Preview)
+                .count();
+            assert!(kept <= TAKERS, "{what}: takers");
+            stats.takers = stats.takers.max(kept);
             for v in versions(state) {
                 if !inside.contains(&Rc::as_ptr(v)) {
                     inside.push(Rc::as_ptr(v));
@@ -1868,6 +1874,8 @@ mod tests {
                         list.push(hold(p.shown(id, Taker::Preview).unwrap()));
                     }
                     holds.tiles.push(list);
+                    // (And let go as its draw ends.)
+                    p.let_go_of_tiles();
                 }
                 // Another hook takes.
                 _ if rng.below(3) == 0 => {
@@ -2010,6 +2018,66 @@ mod tests {
             assert!(s.over > 0 && s.taken > 0, "{s:?}");
         }
     }
+    /// Astra's eighth review, item 4: a tile is none of the takers a
+    /// picture keeps. At 32 layers a tile's take let go of the layer used
+    /// longest ago, by either way in (bytes of its own, or the ones it
+    /// shows already), and that layer, which took red last, drew the
+    /// picture's latest (blue), its allowance whole again.
+    #[test]
+    fn a_tiles_take_lets_no_layer_go() {
+        let mut p = Pictures::new(
+            Source::folder("model", std::path::Path::new("/nonexistent")),
+            DrawLimits::default(),
+        );
+        let id = p.module_picture().unwrap();
+        let px = |r: u8, g: u8, b: u8| [r, g, b, 255];
+        // Layer 0 takes twice at once, red last: its two in hand spent.
+        assert!(
+            p.take_module(id, Taker::Layer(0), 1, 1, &px(9, 9, 9), 0.0)
+                .is_ok()
+        );
+        assert!(
+            p.take_module(id, Taker::Layer(0), 1, 1, &px(255, 0, 0), 0.0)
+                .is_ok()
+        );
+        let wait = p.module_wait(id, Taker::Layer(0), 0.0);
+        assert!(wait > 0.0);
+        // Layers 1 to 31 take, blue last: the picture keeps 32 takers.
+        for layer in 1..TAKERS as u64 {
+            let bytes = px(0, 0, layer as u8);
+            assert!(
+                p.take_module(id, Taker::Layer(layer), 1, 1, &bytes, 0.0)
+                    .is_ok()
+            );
+        }
+        let blue = px(0, 0, (TAKERS - 1) as u8);
+        let red = |p: &Pictures| {
+            p.canvases[&id]
+                .takers
+                .get(&Taker::Layer(0))
+                .is_some_and(|t| t.last.pixels[..] == px(255, 0, 0))
+        };
+        // A tile takes what it shows (the fallback), then a colour of its
+        // own: layer 0 keeps its red and its allowance.
+        assert!(p.take_module(id, Taker::Preview, 1, 1, &blue, 0.0).is_ok());
+        assert!(red(&p), "a tile's take of what it shows let layer 0 go");
+        p.let_go_of_tiles();
+        assert!(
+            p.take_module(id, Taker::Preview, 1, 1, &px(0, 255, 0), 0.0)
+                .is_ok()
+        );
+        assert!(red(&p), "a tile's take of its own let layer 0 go");
+        assert_eq!(p.module_wait(id, Taker::Layer(0), 0.0), wait);
+        // A 33rd layer still lets the one used longest ago go, never the
+        // tile.
+        let layer = Taker::Layer(TAKERS as u64);
+        assert!(p.take_module(id, layer, 1, 1, &px(1, 2, 3), 0.0).is_ok());
+        let takers = &p.canvases[&id].takers;
+        assert!(!takers.contains_key(&Taker::Layer(0)));
+        assert!(takers.contains_key(&Taker::Preview) && takers.len() == TAKERS + 1);
+        assert_eq!(p.decoded_bytes(), p.decoded_from_scratch());
+    }
+
     /// A pixel a word at a time is a pixel a byte at a time: every colour
     /// against every opacity, in each of a pixel's three places.
     #[test]

@@ -1220,10 +1220,12 @@ fn a_draw_shows_a_picture_as_it_was_and_a_tile_has_no_allowance() {
     // changed since: the tiles in Settings stand as they were drawn.
     assert_eq!(held(&a), (3, 3));
     assert_eq!(held(&b), (6, 6));
-    assert_eq!(theme.api().canvas(ImageId(0)).unwrap().version, 6);
-    // The earlier version a tile still shows is counted (the versions
+    // (Each tile's take is let go as it is drawn: the picture holds none of
+    // them.)
+    assert_eq!(theme.api().canvas(ImageId(0)).unwrap().version, 0);
+    // The earlier versions the tiles still show are counted (the versions
     // taken over within a hook, which nothing drew, are not).
-    assert_eq!(theme.api().pictures().earlier_bytes(), (16, 1));
+    assert_eq!(theme.api().pictures().earlier_bytes(), (32, 2));
     // The tiles spent nothing of the allowance: at the same moment a
     // frame has its two in hand, and is refused the third.
     let frames: Vec<_> = (0..3).map(|_| drawn(&theme)).collect();
@@ -1236,10 +1238,12 @@ fn a_draw_shows_a_picture_as_it_was_and_a_tile_has_no_allowance() {
     drop(frames);
     // What the picture holds, each version once, is charged to the image
     // total: the frame's last take (which a layer that never took it
-    // draws) and the tiles' last; no earlier one is drawn any more.
-    assert_eq!(theme.api().pictures().decoded_bytes(), 2 * 16);
-    assert_eq!(theme.api().pictures().earlier_bytes(), (0, 0));
+    // draws); and the earlier version the last tile still shows.
+    assert_eq!(theme.api().pictures().decoded_bytes(), 16);
+    assert_eq!(theme.api().pictures().earlier_bytes(), (16, 1));
     assert_eq!(held(&b), (6, 6));
+    drop(b);
+    assert_eq!(theme.api().pictures().earlier_bytes(), (0, 0));
     assert!(notes(&theme).is_empty(), "{:?}", notes(&theme));
 }
 
@@ -1314,8 +1318,8 @@ fn earlier_versions_still_shown_count_against_the_image_total() {
     let mut kept = Vec::new();
     for k in 1..=4u64 {
         kept.push(theme.preview(&option, "a", &Ctx::default()).unwrap());
-        // Four fit: the one the tile took, and the three earlier ones the
-        // tiles before hold (each let go as the next tile was begun).
+        // Four fit: each tile's, an earlier one its list holds once it is
+        // drawn.
         assert_eq!(drew(&kept[k as usize - 1]), (k, 256, 256), "tile {k}");
     }
     // The fifth would hold 1.25 MiB: refused, and the tile draws what a
@@ -1340,25 +1344,22 @@ fn at_most_so_many_earlier_versions_are_held() {
     let d = dir("held");
     let theme = tiles(&d, 1, 1, limits());
     let option = theme.def.options[0].clone();
-    // Every tile kept: the version each took is an earlier one once the
-    // next is begun (and counted as one to come till then).
+    // Every tile kept: the version each took is an earlier one once it is
+    // drawn (and counted as one to come while it is).
     let mut kept = Vec::new();
     for k in 0..EARLIER_HELD {
         kept.push(theme.preview(&option, "a", &Ctx::default()).unwrap());
-        assert!(
-            theme.api().pictures().earlier_bytes().1 < EARLIER_HELD,
-            "tile {k}"
-        );
+        assert_eq!(theme.api().pictures().earlier_bytes().1, k + 1, "tile {k}");
     }
     let last = EARLIER_HELD as u64;
     assert_eq!(held(&kept[EARLIER_HELD - 1]).0, last);
     assert_eq!(
         theme.api().pictures().earlier_bytes(),
-        (4 * (last - 1), EARLIER_HELD - 1)
+        (4 * last, EARLIER_HELD)
     );
-    // The next tile: the last one's version is the EARLIER_HELD-th earlier
-    // one, and this one's take is refused. It draws what a layer that
-    // never took the picture draws (none has: no size).
+    // The next tile: EARLIER_HELD earlier versions are held, and this
+    // one's take is refused. It draws what a layer that never took the
+    // picture draws (none has: no size).
     let refused = theme.preview(&option, "a", &Ctx::default()).unwrap();
     consistent(&theme);
     assert_eq!(
@@ -1375,7 +1376,7 @@ fn at_most_so_many_earlier_versions_are_held() {
     drop(refused);
     let taken = theme.preview(&option, "a", &Ctx::default()).unwrap();
     assert_eq!(held(&taken).0, last + 1);
-    assert_eq!(theme.api().pictures().earlier_bytes(), (0, 0));
+    assert_eq!(theme.api().pictures().earlier_bytes(), (4, 1));
     consistent(&theme);
 }
 
@@ -1575,9 +1576,10 @@ fn a_tiles_take_lasts_for_that_tile_only() {
     };
     // Tile 1 takes 77 and draws it; tile 2 draws it taking nothing: what a
     // layer that never took the picture draws (none has: no size), not
-    // tile 1's.
+    // tile 1's. (Tile 1's take is let go as it is drawn: its version is an
+    // earlier one its list holds.)
     let one = theme.preview(&option, "77", &Ctx::default()).unwrap();
-    assert_eq!(p(&theme), (16, (0, 0)));
+    assert_eq!(p(&theme), (0, (16, 1)));
     let two = theme.preview(&option, "none", &Ctx::default()).unwrap();
     assert_eq!((grey(&one).0, drew(&two)), (77, (0, 0, 0)));
     // Tile 1's version, which its draw still holds, is an earlier one.
@@ -1597,6 +1599,42 @@ fn a_tiles_take_lasts_for_that_tile_only() {
     assert_eq!(p(&theme), (16, (0, 0)));
     assert_eq!(grey(&drawn(&theme).list).0, 40);
     assert!(notes(&theme).is_empty(), "{:?}", notes(&theme));
+}
+
+/// Astra's eighth review, item 3: a tile's take is let go as its draw
+/// ends, or is abandoned. While its list is held its version is counted, an
+/// earlier one; once the list goes, nothing is, though no tile has begun
+/// since. The picture held the last tile's version until the next tile
+/// began, or the theme went: charged after Settings had closed, its texture
+/// kept.
+#[test]
+fn the_last_tiles_take_goes_with_its_tile() {
+    let d = dir("lasttile");
+    d.wat("paint.wasm", GREYS);
+    let source = PER_LAYER.replace("ALWAYS_HERE", "true").replace(
+        r#"if choice == "none" then"#,
+        r#"if choice == "fail" then
+                show(draw, 99)
+                error("after its take")
+            elseif choice == "none" then"#,
+    );
+    let mut theme = d.load(&source);
+    ready(&mut theme);
+    let _now = clock(&theme, 10.0);
+    let option = theme.def.options[0].clone();
+    let p = |theme: &Theme| {
+        consistent(theme);
+        let pictures = theme.api().pictures();
+        (pictures.decoded_bytes(), pictures.earlier_bytes())
+    };
+    let tile = theme.preview(&option, "77", &Ctx::default()).unwrap();
+    assert_eq!(p(&theme), (0, (16, 1)), "counted while the tile shows it");
+    assert_eq!(grey(&tile).0, 77);
+    drop(tile);
+    assert_eq!(p(&theme), (0, (0, 0)), "nothing kept once the tile is gone");
+    // A tile whose draw fails after its take keeps nothing either.
+    assert!(theme.preview(&option, "fail", &Ctx::default()).is_err());
+    assert_eq!(p(&theme), (0, (0, 0)), "an abandoned tile's take kept");
 }
 
 #[test]
@@ -2026,14 +2064,16 @@ fn the_test_theme_that_uses_the_api_draws_and_previews() {
     let option = theme.def.options[0].clone();
     for (choice, rgb) in [("warm", [255, 128, 0]), ("cool", [0, 128, 255])] {
         let list = theme.preview(&option, choice, &Ctx::default()).unwrap();
-        assert!(matches!(
-            list.ops[0],
-            Op::Image {
-                image: ImageId(1),
-                ..
-            }
-        ));
-        let tile = theme.api().canvas(ImageId(1)).unwrap();
+        // (What the tile took, as its list holds it: the picture lets go of
+        // it as the tile is drawn.)
+        let Op::Image {
+            image: ImageId(1),
+            canvas: Some(tile),
+            ..
+        } = &list.ops[0]
+        else {
+            panic!("{:?}", list.ops[0]);
+        };
         assert_eq!((tile.width, tile.height), (16, 16));
         assert_eq!(&tile.pixels[..4], &[rgb[0], rgb[1], rgb[2], 255]);
     }

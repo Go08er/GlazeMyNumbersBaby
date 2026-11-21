@@ -969,20 +969,31 @@ fn what_a_frame_costs_to_draw_is_capped() {
     .unwrap();
     assert!(small < 0.1, "{small}");
     // An effect is charged for what is drawn inside it (a blur's grown by
-    // three times its radius): blurring a small picture a little is cheap;
-    // inside a small clip, a large one is too.
+    // three times its radius, and the surface it blurs, what is seen of
+    // it grown by 1.41 times its radius): blurring a small picture a
+    // little is cheap; inside a small clip a large one costs that clip's
+    // surface (Astra's eighth review: it was charged as the clip, as
+    // cheap). Forty of 100 in a clip of a hundredth of the window took the
+    // software renderer 86 ms on the frame-cost probe's faster run (whose
+    // blur of 100 over the window took 26 ms, against 42 on the slower,
+    // where they would take some 138 ms): at or past a frame's 100.
     let blurred_small = cost(
         "for _ = 1, 40 do draw:push_blur(4) draw:rect(10, 10, 40, 40, '#fff') draw:pop() end",
         &window,
     )
     .unwrap();
     assert!(blurred_small < 0.5, "{blurred_small}");
-    let clipped = cost(
-        "draw:push_clip(0, 0, 76, 64) for _ = 1, 40 do draw:push_blur(100) draw:rect(0, 0, 760, 640, '#fff') draw:pop() end draw:pop()",
-        &window,
-    )
-    .unwrap();
-    assert!(clipped < 0.5, "{clipped}");
+    let clipped = |n: u32| {
+        cost(
+            &format!(
+                "draw:push_clip(0, 0, 76, 64) for _ = 1, {n} do draw:push_blur(100) draw:rect(0, 0, 760, 640, '#fff') draw:pop() end draw:pop()"
+            ),
+            &window,
+        )
+    };
+    let four = clipped(4).unwrap();
+    assert!(four < 0.3, "{four}");
+    assert!(clipped(40).is_err());
     // Through the transforms in force: a tenth of the window scaled by
     // ten is the window, and a blur of 10 there is one of 100 (its cap and
     // its charge are of the layer's pixels: Gemini's fourth review, item 3).
@@ -1042,6 +1053,8 @@ fn what_a_frame_costs_to_draw_is_capped() {
             "for _ = 1, {n} do draw:push_blur(100) draw:rect(frame.width + 1, 0, frame.width, frame.height, '#fff') draw:pop() end"
         )
     };
+    // (Each blurs a surface of what it brings into view, as far as its
+    // blur reaches, grown by that again: 0.4 megapixels.)
     assert!(cost(&off_blur(8), &window).is_ok());
     assert!(cost(&off_blur(1365), &window).is_err());
     let off_shadow = "for _ = 1, 10 do draw:push_shadow({ { x = -1000, blur = 100, color = '#000' } }) draw:rect(frame.width + 1, 0, frame.width, frame.height, '#fff') draw:pop() end";
@@ -1069,9 +1082,11 @@ fn what_a_frame_costs_to_draw_is_capped() {
     // A keypad's or a readout's layer is charged where the window shows
     // what it draws, beyond itself too, and has points for the window it
     // can draw over (here 2320 x 1380, about six and a half windows of
-    // 760 x 640): blurs beyond the keypad but in the window cost each about
-    // a whole window's worth of points; five are drawn, eight are not; the
-    // same eight off the window cost nothing.
+    // 760 x 640): blurs beyond the keypad but in the window cost each the
+    // surface they blur, some three windows' worth at 152 points (a tenth
+    // of what a frame there may); nine are drawn, ten are not; the same ten
+    // off the window cost nothing. (Charged by what they brought into view,
+    // at 300, five were drawn and eight were not.)
     let pad = Frame {
         window: Some([-400.0, -300.0, 1920.0, 1080.0]),
         ..Frame::sized(355.0, 355.0)
@@ -1081,7 +1096,7 @@ fn what_a_frame_costs_to_draw_is_capped() {
             "return {{ api = 1, name = 'T', layers = {{ keypad = {{ draw = function(draw, frame) for _ = 1, {n} do draw:push_blur(100) draw:rect({x}, 0, 700, 700, '#fff') draw:pop() end end }} }} }}"
         )
     };
-    for (n, x, drawn) in [(5, 800, true), (8, 800, false), (8, 4000, true)] {
+    for (n, x, drawn) in [(9, 800, true), (10, 800, false), (10, 4000, true)] {
         let (theme, _d) = load("cost-pad", &keypad_blurs(n, x));
         let result = theme.draw(LayerKind::Keypad, &Ctx::default(), &pad);
         assert_eq!(
@@ -1261,7 +1276,9 @@ fn what_the_layers_hold_off_screen_is_capped_whatever_the_size() {
          draw:push_mask() draw:rect(0, 0, w, h, '#fff') draw:pop() draw:rect(0, 0, w, h, '#f00') draw:pop()",
     )
     .unwrap();
-    assert!(glassy > 0.0 && glassy < 0.5 * 512.0 * 1024.0, "{glassy}");
+    // (Within half of it and a tenth: the circle's mask is held as far as
+    // the blur reaches beyond the tile, which it blurs onto it.)
+    assert!(glassy > 0.0 && glassy < 0.6 * 512.0 * 1024.0, "{glassy}");
 }
 
 /// A path that crosses itself is charged by its crossings (R5-D-2): the
@@ -3346,42 +3363,256 @@ fn a_refused_picture_draw_charges_nothing_to_the_next() {
     assert_eq!(after, plain, "the refused picture's cost, paid by the rect");
 }
 
-/// Gemini's fourth review, item 3: a blur's cap is of the layer's pixels,
-/// with the scales in force, as a shadow's is. Its radius was checked
-/// unscaled, so a blur of 100 under a scale of 10^10 sent the toolkit one
-/// of some 10^12 device pixels (a shadow blurred by a million or so crashed
-/// its software renderer).
+/// Astra's eighth review, item 1: a blur is held to 100 as written, as 0.3
+/// held it, and on screen (its radius through the transform in force, and
+/// the window's scale) to 1,000 pixels. Round 7 held it to 100 with the
+/// scales that enlarge, and so refused blurs 0.3 drew: one of 60 under a
+/// scale of 2 and its inverse (60 on screen), and one of 60 under a scale
+/// of 2 (120). Past 1,000 the software renderer's surface grew to hundreds
+/// of megabytes, and at 10,000 it crashed. Shadows keep 0.3's rule.
 #[test]
-fn a_blur_is_bounded_with_the_scales_in_force() {
-    let failed = |name: &str, body: &str| {
+fn a_blur_is_held_to_100_as_written_and_to_1000_on_screen() {
+    let failed_at = |name: &str, body: &str, density: f32| {
         let (t, _d) = background(name, "", body);
-        run(&t).err().map(message)
+        let frame = Frame { density, ..frame() };
+        t.draw(LayerKind::Background, &Ctx::default(), &frame)
+            .err()
+            .map(message)
     };
-    let refused = failed(
-        "blur-scaled",
-        "draw:push_clip(0, 0, 1, 1) draw:scale(1e10, 1e10) draw:push_blur(100) \
-         draw:rect(0, 0, 1e-10, 1e-10, '#ffffff') draw:pop() draw:pop()",
+    let failed = |name: &str, body: &str| failed_at(name, body, 1.0);
+    let blur = |r: &str| {
+        format!(
+            "draw:push_clip(0, 0, 1, 1) draw:push_blur({r}) draw:rect(0, 0, 1e-3, 1e-3, '#ffffff') \
+             draw:pop() draw:pop()"
+        )
+    };
+    // As 0.3 drew them.
+    for (name, before) in [
+        ("blur-inverse", "draw:scale(2, 2) draw:scale(0.5, 0.5)"),
+        ("blur-two", "draw:scale(2, 2)"),
+        ("blur-four", "draw:scale(4, 4)"),
+        (
+            "blur-saved",
+            "draw:save() draw:scale(50, 50) draw:restore()",
+        ),
+        (
+            "blur-pushed",
+            "draw:push_opacity(0.5) draw:scale(50, 50) draw:pop()",
+        ),
+    ] {
+        assert_eq!(
+            failed(name, &format!("{before} {}", blur("60"))),
+            None,
+            "{name}"
+        );
+    }
+    // 1,000 on screen is drawn, where the frame's allowance holds its
+    // surface (some 16 megapixels: a window of 3840 × 2160).
+    let ten = format!("draw:scale(10, 10) {}", blur("100"));
+    assert!(charged("blur-ten", &ten, 3840.0, 2160.0).is_ok());
+    // Over 100 as written, whatever the scales.
+    let over = failed(
+        "blur-written",
+        &format!("draw:scale(0.5, 0.5) {}", blur("101")),
     );
     assert!(
-        refused
-            .as_deref()
-            .is_some_and(|m| m.contains("a blur of more than 100 px, with the scales in force")),
+        over.as_deref()
+            .is_some_and(|m| m.contains("draw:push_blur: a blur of more than 100 px")),
+        "{over:?}"
+    );
+    // Over 1,000 on screen: just past it, turned, at a window's scale of
+    // 2, and Gemini's fourth review's 10^12 (which the frame's cost alone
+    // refused too).
+    let words =
+        "draw:push_blur: a blur of more than 1000 pixels on screen, with the transform in force";
+    for (name, before, density) in [
+        ("screen-past", "draw:scale(10.01, 10.01)", 1.0),
+        ("screen-turned", "draw:scale(20, 20) draw:rotate(45)", 1.0),
+        ("screen-dense", "draw:scale(6, 6)", 2.0),
+        ("screen-far", "draw:scale(1e10, 1e10)", 1.0),
+    ] {
+        let r = if name == "screen-turned" { "60" } else { "100" };
+        let refused = failed_at(name, &format!("{before} {}", blur(r)), density);
+        assert!(
+            refused.as_deref().is_some_and(|m| m.contains(words)),
+            "{name}: {refused:?}"
+        );
+    }
+    // A shadow's blur is held as 0.3 held it: to 100 with the scales that
+    // enlarge, a smaller one taking nothing back.
+    for (name, before) in [
+        ("shadow-two", "draw:scale(2, 2)"),
+        ("shadow-inverse", "draw:scale(2, 2) draw:scale(0.5, 0.5)"),
+    ] {
+        let refused = failed(
+            name,
+            &format!(
+                "{before} draw:push_shadow({{ {{ x = 0, y = 0, blur = 60, color = '#000000' }} }}) \
+                 draw:rect(0, 0, 1, 1, '#ffffff') draw:pop()"
+            ),
+        );
+        assert!(
+            refused.as_deref().is_some_and(|m| m.contains(
+                "draw:push_shadow: a shadow blurred by more than 100 px, with the scales in force"
+            )),
+            "{name}: {refused:?}"
+        );
+    }
+    // Gemini's fifth review, item 8: a box shadow's blur, held to 100 as
+    // written as 0.3 held it, drawn at 14,000 on screen (cheaply); held on
+    // screen to 10^6, a sanity cap.
+    let shadow = |scale: &str, w: &str| {
+        format!(
+            "draw:scale({scale}, {scale}) draw:shadow(0, 0, {w}, {w}, 0, {{ blur = 100, color = '#000000' }})"
+        )
+    };
+    assert_eq!(failed("box-shadow", &shadow("140", "1000")), None);
+    let refused = failed("box-shadow-far", &shadow("20000", "1e-4"));
+    assert!(
+        refused.as_deref().is_some_and(|m| m.contains(
+            "draw:shadow: a shadow blurred by more than 1000000 pixels on screen, with the transform in force"
+        )),
         "{refused:?}"
     );
-    assert!(
-        failed(
-            "blur-four",
-            "draw:scale(4, 4) draw:push_blur(30) draw:rect(0, 0, 1, 1, '#ffffff') draw:pop()"
+}
+
+/// A frame's cost and what it holds off-screen, drawn in a `w × h` window
+/// (a background), or why it was refused.
+fn charged(name: &str, body: &str, w: f32, h: f32) -> Result<(f64, f64), String> {
+    let (theme, _d) = background(name, "", body);
+    let frame = Frame::sized(w, h);
+    theme
+        .draw(LayerKind::Background, &Ctx::default(), &frame)
+        .map(|_| (theme.api().frame_cost(), theme.api().frame_offscreen()))
+        .map_err(message)
+}
+
+/// Astra's eighth review (a finding of item 1's measurement): a blur is
+/// charged over the surface the software renderer blurs, what is seen of
+/// what was drawn in it grown by 1.41 times its radius on screen on every
+/// side, not over what is seen of it. 800 blurs of 100, each over a pixel and
+/// clipped to it, took the renderer 3.0 s of a frame, and 100 of 300 on
+/// screen 5.4 s: each was charged as a pixel, the frame some 0.05% of its
+/// allowance. A shadow's blurs too: 800 blurred by 100 over a pixel, 2.8 s.
+/// (In the app: the renderer's own share, the frame-cost probe's, is some
+/// half of it.)
+/// What 0.3 drew at a usual cost is charged as before: a blur of 100 over
+/// the window, 300 points.
+#[test]
+fn a_blur_is_charged_over_the_surface_it_blurs() {
+    let tiny = |n: u32, scale: f64, open: &str| {
+        let side = 1.0 / scale;
+        format!(
+            "draw:scale({scale}, {scale}) for _ = 1, {n} do draw:push_clip(0, 0, {side}, {side}) {open} \
+             draw:rect(0, 0, {side}, {side}, '#ff0000') draw:pop() draw:pop() end"
         )
-        .is_some(),
-        "120 px with the scale"
-    );
-    assert_eq!(
-        failed(
-            "blur-two",
-            "draw:scale(2, 2) draw:push_blur(30) draw:rect(0, 0, 1, 1, '#ffffff') draw:pop()"
-        ),
-        None,
-        "60 px with the scale"
-    );
+    };
+    let blur = "draw:push_blur(100)";
+    let shadow = "draw:push_shadow({ { x = 0, y = 0, blur = 100, color = '#000000' } })";
+    for (name, n, scale, open) in [
+        ("tiny-blurs", 800, 1.0, blur),
+        ("tiny-blurs-300", 100, 3.0, blur),
+        ("tiny-shadows", 800, 1.0, shadow),
+    ] {
+        let e = charged(name, &tiny(n, scale, open), 760.0, 640.0).unwrap_err();
+        assert!(e.contains("a frame that would cost"), "{name}: {e}");
+    }
+    // Each is charged about what it took: against a blur of 100 over the
+    // window (300 points), 0.064 of it, and 0.66 at 300.
+    let (one, _) = charged("tiny-blur", &tiny(1, 1.0, blur), 760.0, 640.0).unwrap();
+    let (one_300, _) = charged("tiny-blur-300", &tiny(1, 3.0, blur), 760.0, 640.0).unwrap();
+    assert!((0.019..0.03).contains(&one), "{one}");
+    assert!((0.19..0.3).contains(&one_300), "{one_300}");
+    // A blur of 100 over the window: 300 points and the rect's, as before.
+    let window =
+        "draw:push_blur(100) draw:rect(0, 0, frame.width, frame.height, '#ffffff') draw:pop()";
+    let (full, _) = charged("full-blur", window, 760.0, 640.0).unwrap();
+    assert!((0.30..0.305).contains(&full), "{full}");
+}
+
+/// Gemini's fifth review, item 7: what an open shadow's offset carries onto
+/// the window from beside it is charged, clipped or not. A clip was met
+/// with what can be seen alone, so a clip left of the window inside a
+/// shadow moved 960 px right was nothing, and 2,000 circles in it (all of
+/// them shown, moved onto the window) were charged nothing, and held
+/// nothing off-screen; without the clip, nothing off-screen.
+#[test]
+fn what_a_shadow_moves_onto_the_window_is_charged() {
+    let circles =
+        |n: u32, x: f64| format!("for _ = 1, {n} do draw:circle({x}, 270, 500, '#ff0000') end");
+    let moved = |inside: &str| {
+        format!(
+            "draw:scale(4, 4) draw:push_shadow({{ {{ x = 960, y = 0, blur = 0, color = '#000000' }} }}) \
+             {inside} draw:pop()"
+        )
+    };
+    let (w, h) = (3840.0, 2160.0);
+    // Two circles: moved onto the window, clipped or not, they cost and
+    // hold at least what they do drawn there.
+    let straight = charged(
+        "straight",
+        &format!("draw:scale(4, 4) {}", circles(2, 480.0)),
+        w,
+        h,
+    )
+    .unwrap();
+    let clipped = charged(
+        "clipped",
+        &moved(&format!(
+            "draw:push_clip(-960, 0, 960, 540) {} draw:pop()",
+            circles(2, -480.0)
+        )),
+        w,
+        h,
+    )
+    .unwrap();
+    let unclipped = charged("unclipped", &moved(&circles(2, -480.0)), w, h).unwrap();
+    for (name, (cost, held)) in [("clipped", clipped), ("unclipped", unclipped)] {
+        assert!(cost >= straight.0, "{name}: {cost} against {}", straight.0);
+        assert!(
+            held >= straight.1,
+            "{name}: {held} bytes against {}",
+            straight.1
+        );
+    }
+    // Gemini's shape, 2,000 of them: refused.
+    let e = charged(
+        "hostile",
+        &moved(&format!(
+            "draw:push_clip(-960, 0, 960, 540) {} draw:pop()",
+            circles(2000, -480.0)
+        )),
+        w,
+        h,
+    )
+    .unwrap_err();
+    assert!(e.contains("a frame that would"), "{e}");
+}
+
+/// Gemini's fifth review, item 10: a shadow's blur is charged at its blur
+/// on screen. 8 shadows of 0.1 under a scale of 1,000 (100 on screen each)
+/// over the window took 152 ms, and were charged as shadows of 0.1. (Here
+/// 0.125 under 800: 100 exactly, within the blur cap with the scales.)
+#[test]
+fn a_shadows_blur_is_charged_on_screen() {
+    let shadows = |scale: f64, blur: f64| {
+        let side = |d: f64| d / scale;
+        format!(
+            "draw:scale({scale}, {scale}) for _ = 1, 8 do draw:push_shadow({{ {{ x = 0, y = 0, blur = {blur}, color = '#000000c0' }} }}) \
+             draw:rect(0, 0, {}, {}, '#336699') draw:pop() end",
+            side(760.0),
+            side(640.0)
+        )
+    };
+    let scaled = charged("scaled", &shadows(800.0, 0.125), 760.0, 640.0);
+    let drawn = charged("drawn", &shadows(1.0, 100.0), 760.0, 640.0);
+    // The same on screen: charged the same (or both refused alike).
+    match (scaled, drawn) {
+        (Ok((a, _)), Ok((b, _))) => assert!((a - b).abs() < 0.01, "{a} against {b}"),
+        (Err(a), Err(b)) => assert_eq!(a, b),
+        (a, b) => panic!("{a:?} against {b:?}"),
+    }
+    // And at least what they took (152 ms: 1.5 of a frame).
+    let e = charged("dear", &shadows(800.0, 0.125), 760.0, 640.0).unwrap_err();
+    assert!(e.contains("a frame that would cost"), "{e}");
 }

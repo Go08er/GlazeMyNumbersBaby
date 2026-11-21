@@ -585,8 +585,11 @@ fn across_calls(bytes: &[u8]) -> u64 {
                     Operator::CallIndirect { type_index, .. } => Some(*type_index),
                     _ => None,
                 };
+                // (A `call_indirect` takes its table's index besides.)
+                let selector = u64::from(matches!(op, Operator::CallIndirect { .. }));
                 if let Some(ty) = ty {
-                    total += u64::from(f.operand_stack_height()).saturating_sub(types[ty as usize]);
+                    total += u64::from(f.operand_stack_height())
+                        .saturating_sub(types[ty as usize] + selector);
                 }
                 f.op(offset, &op).unwrap();
             }
@@ -795,6 +798,25 @@ fn ifs_and_values_across_calls_are_counted_before_compiling() {
         &one_value(80_000),
         "values live across its calls",
     );
+    // Astra's eighth review, item 5: a `call_indirect`'s table index is no
+    // value kept across it, and was counted as one: calls by either way
+    // count the same, the cap between 1,448 calls of one value (1,047,628
+    // kept) and 1,449 (1,049,076).
+    for indirect in [false, true] {
+        let name = |n: usize| {
+            format!(
+                "calls-of-one-{n}-{}",
+                ["direct", "indirect"][usize::from(indirect)]
+            )
+        };
+        assert_eq!(across_calls(&calls_of_one(1448, indirect)), 1_047_628);
+        compiles(&name(1448), &calls_of_one(1448, indirect));
+        refused(
+            &name(1449),
+            &calls_of_one(1449, indirect),
+            "values live across its calls",
+        );
+    }
     // Just inside: compiled.
     compiles("if-else-fit", &if_else_locals(50_000, 40, 38_000, true));
     compiles("calls-fit", &calls_values(170));
@@ -976,6 +998,58 @@ fn calls_values(calls: usize) -> Vec<u8> {
     )
 }
 
+/// A function calling `calls` times a helper giving one value, keeping
+/// them, then adding them up: by `call`, or (`indirect`) by `call_indirect`
+/// through a table holding the helper, its index pushed before each call.
+fn calls_of_one(calls: usize, indirect: bool) -> Vec<u8> {
+    let mut body = vec![0];
+    for _ in 0..calls {
+        if indirect {
+            body.extend([0x41, 0, 0x11, 1, 0]);
+        } else {
+            body.extend([0x10, 1]);
+        }
+    }
+    body.extend(std::iter::repeat_n(0x6a, calls - 1));
+    body.extend([0x1a, 0x0b]);
+    let mut out = b"\0asm\x01\0\0\0".to_vec();
+    // Types: () -> (), () -> i32.
+    section(1, &[2, 0x60, 0, 0, 0x60, 0, 1, 0x7f], &mut out);
+    section(3, &[2, 0, 1], &mut out);
+    // A table of one function, and the helper in it.
+    section(4, &[1, 0x70, 0, 1], &mut out);
+    section(7, &[1, 1, b'f', 0, 0], &mut out);
+    section(9, &[1, 0, 0x41, 0, 0x0b, 1, 1], &mut out);
+    let mut c = vec![2];
+    leb(body.len() as u64, &mut c);
+    c.extend_from_slice(&body);
+    c.extend([4, 0, 0x41, 0, 0x0b]);
+    section(10, &c, &mut out);
+    out
+}
+
+/// `GMNB_VALUES`, for [`measure_shape`]'s shapes that take it.
+fn values() -> usize {
+    std::env::var("GMNB_VALUES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(12_000)
+}
+
+/// A function of 2 locals that leaves `values` values on the operand stack,
+/// then runs `blocks` of `block` (code taking and leaving nothing), then
+/// adds the values up.
+fn stack_across(values: usize, blocks: usize, block: &[u8]) -> Vec<u8> {
+    let mut body = vec![1, 2, 0x7f];
+    body.extend(std::iter::repeat_n([0x20, 0], values).flatten());
+    for _ in 0..blocks {
+        body.extend_from_slice(block);
+    }
+    body.extend(std::iter::repeat_n(0x6a, values - 1));
+    body.extend([0x1a, 0x0b]);
+    one(body)
+}
+
 /// [`calls_values`] with the values kept in locals: `calls` calls of a
 /// helper giving `values` values, each set to locals of its own, all read
 /// and added up after the last call.
@@ -1060,6 +1134,12 @@ fn measure_shape() {
                 &[(0, body), (1, vec![0, 0x41, 0, 0x0b])],
             )
         }
+        // Gemini's fifth review, item 11: values left on the stack across
+        // control flow (`GMNB_VALUES` of them, 12,000 by default).
+        "stack-loops" => stack_across(values(), count, &[0x03, 0x40, 0x0b]),
+        "stack-loops-back" => stack_across(values(), count, &[0x03, 0x40, 0x20, 0, 0x0d, 0, 0x0b]),
+        "stack-ifs" => stack_across(values(), count, &[0x20, 0, 0x04, 0x40, 0x05, 0x0b]),
+        "stack-brif" => stack_across(values(), count, &[0x02, 0x40, 0x20, 0, 0x0d, 0, 0x0b]),
         // The same, the values kept in locals rather than on the stack.
         "calls-locals" => calls_locals(count, 64),
         "calls1-locals" => calls_locals(count, 1),
@@ -1080,4 +1160,20 @@ fn measure_shape() {
         peak_kib() / 1024,
         before / 1024
     );
+}
+
+/// Gemini's fifth review, item 11, measured as item 4's shapes are (each
+/// alone, under 1 GiB): values left on the operand stack across control
+/// flow, where every count stays low, cost the compiler little. Within 256
+/// KiB: 12,000 values across 35,000 if/elses, 0.33 s and 152 MiB; 30,000
+/// across 25,000, 0.25 s and 119 MiB; 30,000 across 20,000 blocks each
+/// with a `br_if`, 0.18 s and 91 MiB; 60,000 across 1,000 loops each
+/// branching back, 0.23 s and 42 MiB; 80,000 across 1,000 loops, 0.12 s.
+/// Nothing is counted for them, and they compile.
+#[test]
+fn values_left_on_the_stack_across_blocks_compile() {
+    let ifs = [0x20, 0, 0x04, 0x40, 0x05, 0x0b];
+    let loops_back = [0x03, 0x40, 0x20, 0, 0x0d, 0, 0x0b];
+    compiles("stack-ifs", &stack_across(30_000, 25_000, &ifs));
+    compiles("stack-loops-back", &stack_across(60_000, 1000, &loops_back));
 }

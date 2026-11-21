@@ -1804,9 +1804,11 @@ The rules:
    - In a preview (a tile in Settings, drawn once) there is no allowance:
      `take` is always taken and `ready()` is true. A tile's take is the
      tile's alone: it changes nothing a window layer draws, and costs it
-     nothing; and it lasts for that tile only. Another tile draws what it
-     takes itself, or, if it takes nothing, what a layer that has never
-     taken the picture draws, never the tile drawn before it.
+     nothing; and it lasts for that tile only, let go as the tile is
+     drawn (its picture is counted while the tile shows it, and no longer
+     once it is gone). Another tile draws what it takes itself, or, if it
+     takes nothing, what a layer that has never taken the picture draws,
+     never the tile drawn before it.
    - 4 module pictures per theme, each any shape of up to 262 144 pixels
      (16 384 a side). Every version a layer or tile holds is
      counted against the image total, once however many hold it, and
@@ -1814,7 +1816,8 @@ The rules:
      [Pixel pictures](theming-media.md#pixel-pictures)); the layers kept
      per picture are at most 32, and past that the one used longest ago
      is let go (it draws the picture's latest version until it takes it
-     again, its allowance whole).
+     again, its allowance whole). A tile is none of the 32: its take
+     never lets a layer go.
 7. **The same everywhere.** Relaxed SIMD is off, NaNs are made canonical
    and there are no threads: a module computes the same bytes on every
    machine.
@@ -1857,9 +1860,13 @@ as `module_cache` in `settings.json`).
   compiles again (Aurora then reaches its first frame some 95 ms later:
   209 ms from GMNB's start, against 114 ms with its module kept).
 - **Off:** nothing in the folder is read, written or even looked at, and
-  turning it off removes what GMNB kept there (on a thread of its own; if
-  another GMNB is writing there just then, nothing goes till the next
-  turn-off). Turned on again, it starts empty;
+  turning it off removes what GMNB kept there as it was turned off (on a
+  thread of its own, the folder locked from that moment till it is done,
+  so no GMNB writes there meanwhile; if another GMNB, or a write of this
+  one's, holds the lock just then, nothing goes till the next turn-off).
+  No write of this GMNB's lands after it: one waiting for the lock writes
+  nothing, and one under way removes its file. Turned on again, it starts
+  empty;
   turned on again before that removal has run, it keeps what was there.
 
 DGMNB has no themes and no modules: it keeps nothing of the kind.
@@ -1892,7 +1899,7 @@ says so beside *Open themes folder*.
 | Path segments per frame | 16 384 |
 | SVG path data per frame | 4 MiB, each use of a path counted: a path is read, measured and drawn again at each use, so one long text used again and again costs as much as the text each time |
 | Text per `draw:text` call; text calls per frame | 256 bytes; 64 |
-| Blur radius; shadow blur | 100 px, of the layer's pixels with the scales in force (`push_blur`'s and `push_shadow`'s alike) |
+| Blur radius; shadow blur | 100 px as written (a `push_shadow`'s with the scales that enlarge in force, as in 0.3). New in 0.4: a `push_blur`'s radius on screen (through the transform in force, scales and turns, and the window's scale) is at most 1,000 device pixels, as past it the software renderer took hundreds of megabytes and seconds (from 2,000), gigabytes (from 5,000), and crashed (at 10,000); a `draw:shadow`'s blur on screen at most 1,000,000 (a sanity cap: what it costs to draw bounds it well before) |
 | Images: file; decoded size; count; total decoded | 4 MiB; 2048×2048; 16; 32 MiB |
 | Fonts: file; count; total | 16 MiB; 8; 32 MiB |
 | Any string the theme returns or passes to the app | 4 KiB (longer: refused); a line of `print` or `gmnb.warn` is cut short at 16 KiB instead, and the log keeps no more than its last 200 lines and 16 KiB. A NUL character (`"\0"`) in any text GMNB shows (the theme's name, description, author, version and licence, its labels and credits, what it prints, its notes and errors) is shown as `�`; in a name, description, label or title, with a note |
@@ -2062,8 +2069,8 @@ itself, takes seconds a frame at the cap for blurs and shadows.)
 | `push_opacity`; `push_mask`; `push_blend` (all that can be seen; 190 for hue, saturation, color and luminosity, 100 for color-dodge, color-burn and soft-light; a mask of `"inverted-alpha"`, 190) | 13; 26; 48 | 76; 38 (5 inverted); 20 |
 | A dash of a dashed `draw:stroke` (an on-interval of the pattern, however little of the layer it covers; the pattern's length over the path's: a path's points and control points joined, a circle or arc as its whole) | 0.015 a unit (a butt-capped dash is 1, another cap's 3) up to 262 144 units a frame, 0.2 a dash past them, and 0.01 more for each pixel of width of a round or square cap; not by area | 66 000 butt-capped; 15 000 round at 2 px, 1000 at 100 px |
 | A filled or stroked path's lines (a curve's control points joined) that lie across each other: each pair whose boxes meet (a stroke's grown by half its width; a line and the one it is joined to are no pair), and four for each pair that crosses; not by area | 0.002 a unit stroked; 0.00035 filled | 500 000; 2 800 000 units |
-| `push_blur(r)` | 140 + 1.6 r, `r` in the layer's pixels as drawn (0 for no blur) | 3 at 100, 7 at 1 |
-| `push_shadow`: each shadow of blur b | 71 + 0.87 b; 13 unblurred | 6 at 100 |
+| `push_blur(r)`: over the surface it blurs (what is seen of what is drawn in it, as far as the blur reaches, 1.41 r, grown again by 1.41 r on every side, however little of it is seen; `r` in the layer's pixels as drawn), and for each seen at all, not by area (0 for no blur) | 152; 0.2 | 3 at 100, 6 at 1; over one pixel, 39 at 100, 4 at 300 |
+| `push_shadow`: each shadow over what is seen; and each blurred one over its surface, as a blur's (what is drawn moved by its offset and grown by its spread), at its blur in the layer's pixels, and 0.2 | 13; 79 | 5 at 100 |
 
 The built-in themes' busiest frames, at rest and mid-animation (their
 tests assert it, Swirls' at every size from 300 × 400 to 3840 × 2160):
@@ -2311,6 +2318,16 @@ can't be told apart from the theme's own.
   so a theme that tests for one (`if gmnb.ramp then`) finds it and goes the
   way that fails; a theme that must run on 0.3 and on 0.4 tests for
   `gmnb.module` instead.
+- 0.4 also holds a `push_blur` to 1,000 pixels on screen
+  ([Limits](#limits-and-what-happens-when-a-theme-fails)), where 0.3 held
+  only its radius as written: at the scales that took it past that, the
+  software renderer took hundreds of megabytes and seconds (from 2,000),
+  gigabytes (from 5,000), and crashed (at 10,000).
+- And 0.4 charges a blur, and a shadow's blur, by the surface the
+  renderer blurs ([Drawing per frame](#drawing-per-frame)), not by what is
+  seen of it: many blurs inside small clips can cost more than 0.3
+  charged them (40 of 100 in a clip of a hundredth of the window, about
+  12% then, are past a frame's allowance now, as they are in time).
 - The base look can change between releases. A theme that returns `{}`
   follows it; that is the point.
 - Added to API 1 this way so far: animations, `gmnb.pixels`, `draw:field`

@@ -983,3 +983,61 @@ fn a_number_past_a_floats_range_is_the_largest_to_the_colour_imports() {
         refused(name, body, "", "a number that isn't finite");
     }
 }
+
+/// Gemini's fifth review, item 12: a call's value is read to what the call
+/// takes, and refused past it as it is read, before any of it is made. A
+/// shadow's table was read to a hook's caps (20,000 values, 1 MiB of text)
+/// and then held to 64; a recipe of 20,000 values was made into a Luau
+/// table, where no deadline can stop it. Within four times what a shadow
+/// takes it is refused in Luau's words, as before.
+#[test]
+fn a_calls_value_is_read_to_what_the_call_takes() {
+    let shadow = |at: u32| {
+        format!(
+            "(call $shadow (f64.const 0) (f64.const 0) (f64.const 9) (f64.const 9) (f64.const 0) (f64.const 0) (f64.const 0) (f64.const 0) (i32.const {at}))"
+        )
+    };
+    let list = |n: usize| {
+        encoded(|e| {
+            e.table().key("color").str("#000000").key("x").list();
+            for _ in 0..n {
+                e.bool(true);
+            }
+            e.end().end();
+        })
+    };
+    refused(
+        "shadow 1000",
+        &shadow(16),
+        &data(16, &list(1000)),
+        "more than 256 values in all",
+    );
+    refused(
+        "shadow 100",
+        &shadow(16),
+        &data(16, &list(100)),
+        "a table too big or too deep",
+    );
+    // A recipe of 2,000 values: the hook fails, nothing is declared.
+    let recipe = encoded(|e| {
+        e.table().key("layers").list();
+        for _ in 0..2000 {
+            e.bool(true);
+        }
+        e.end().end();
+    });
+    let (_d, t) = theme(
+        "recipe 2000",
+        "(drop (call $sound_synth (i32.const 16)))",
+        &data(16, &recipe),
+        &[],
+    );
+    match draw(&t, &Ctx::default()) {
+        Err(Failure::Failed(e)) => {
+            let text = format!("{e:?}");
+            assert!(text.contains("more than 1024 values in all"), "{text}");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(t.sounds_declared(), 0);
+}
