@@ -751,12 +751,12 @@ pub(super) fn add(l: &mut Linker<Data>) -> wasmtime::Result<()> {
                 let what = if animated { "animation" } else { "image" };
                 let file = utf8(&mut c, what, at, len, FILE_BYTES)?;
                 let s = shared(&mut c)?;
-                let mut pictures = s.pictures.borrow_mut();
                 let id = if animated {
-                    pictures.animation_file(&file)
+                    s.pictures.borrow_mut().animation_file(&file)
                 } else {
-                    pictures.image(&file)
+                    s.pictures.borrow_mut().image(&file)
                 };
+                crate::picture::owe_a_frame(&s);
                 Ok(id.map_or(0, |id| id.0 as i32 + 1))
             },
         )?;
@@ -769,6 +769,7 @@ pub(super) fn add(l: &mut Linker<Data>) -> wasmtime::Result<()> {
             let height = crate::picture::pixels_side(height).map_err(mlua_error)?;
             let s = shared(&mut c)?;
             let id = s.pictures.borrow_mut().pixels_picture(width, height);
+            crate::picture::owe_a_frame(&s);
             Ok(id.map_or(0, |id| id.0 as i32 + 1))
         },
     )?;

@@ -1018,7 +1018,10 @@ decoder ask for up to 16 MiB that it never touches, for a moment
 it is the same empty picture at no cost and with no second attempt, until
 the theme is reloaded. It has also used one of the count (16 images, 4
 animations, 32 sounds), so a theme can make the app try at most that many
-files, good or bad, however its hooks are written.
+files, good or bad, however its hooks are written. (A picture that only
+the earlier versions frames still show leave no room for is not a file
+that fails: it is refused for now, and made once they have gone; see
+[Pixel pictures](#pixel-pictures).)
 
 Measured, 2048×2048, in the configuration above: PNG 31 ms (a detailed
 picture) to 45 ms (film grain, 9.7 MiB, over the size limit); JPEG 34 ms.
@@ -1252,7 +1255,12 @@ version a layer or the tile being drawn last took, once however many
 hold it: a tile's is let go as the next tile is begun, and counted as an
 earlier one to come till then), and at most 1024 of them are held: a
 `set` or a `take` past either is refused, with a note, and the layer
-owed a frame (the earlier versions go as frames are drawn). Bytes
+owed a frame (the earlier versions go as frames are drawn). So is a new
+picture (`gmnb.image`, `gmnb.animation`, `gmnb.pixels`) that only the
+earlier versions leave no room for: it is refused for now, not for good,
+and isn't one of the files a theme may try; asked for again once they
+have gone, it is made. One past the total with the pictures as they
+stand is refused for good, as before. Bytes
 equal to the ones it holds change nothing and spend nothing. A picture
 over a limit has no size, and a `set` that returns `false`.
 
