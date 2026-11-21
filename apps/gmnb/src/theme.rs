@@ -831,7 +831,7 @@ impl Hub {
             "" => None,
             id => self.sources().into_iter().find(|s| s.id == id),
         };
-        let (mut loaded, job, files) = match source {
+        let (loaded, job, files) = match source {
             None => (None, None, None),
             Some(source) => {
                 let (loaded, job, files) = read_theme(&source);
@@ -846,9 +846,11 @@ impl Hub {
             };
             match refused {
                 Some(done) => {
-                    if let Some(Ok(theme)) = &mut loaded {
-                        theme.install_modules(done);
-                    }
+                    let Some(Ok(theme)) = loaded else {
+                        unreachable!("a job is a loaded theme's")
+                    };
+                    self.switch_compiled(id, theme, done, files);
+                    return;
                 }
                 None => {
                     let Some(Ok(theme)) = loaded else {
@@ -872,29 +874,38 @@ impl Hub {
     pub fn compiled(&self, token: u64, done: gmnb_theme::module::Compiled) {
         let pending = self.pending.borrow_mut().take_if(|p| p.token == token);
         let Some(Pending {
-            id,
-            mut theme,
-            files,
-            ..
+            id, theme, files, ..
         }) = pending
         else {
             return;
         };
-        // Its folder gone meanwhile (moved away, deleted): it isn't
-        // installed, as Settings' watch would find a moment later, or never
-        // if Settings closed first (Astra's fifth review, item 3).
+        self.switch_compiled(&id, theme, done, files);
+        let style = self.style();
+        tell_all(&self.switch_subscribers, &style);
+    }
+
+    /// The theme `id`, loaded, its modules compiled (`done`), switches in;
+    /// but if its folder went meanwhile (moved away, deleted), it isn't
+    /// installed, as Settings' watch would find a moment later, or never if
+    /// Settings closed first (Astra's fifth review, item 3), or as GMNB
+    /// starts, which waits for its compile (the sixth, item 2).
+    fn switch_compiled(
+        &self,
+        id: &str,
+        mut theme: Theme,
+        done: gmnb_theme::module::Compiled,
+        files: Option<String>,
+    ) {
         if theme
             .source
             .dir()
             .is_some_and(|dir| !themes::is_theme_folder(dir))
         {
-            self.switch(&id, None, None);
+            self.switch(id, None, None);
         } else {
             theme.install_modules(done);
-            self.switch(&id, Some(Ok(theme)), files);
+            self.switch(id, Some(Ok(theme)), files);
         }
-        let style = self.style();
-        tell_all(&self.switch_subscribers, &style);
     }
 
     /// Shows the theme loaded for `id` (`None`: it isn't installed), the
@@ -1321,8 +1332,7 @@ impl Hub {
         self.stats.set(stats);
         if let Some(why) = unload {
             // The memory limit: the theme is unloaded.
-            let name = self.active();
-            self.theme.replace(None);
+            let name = self.take_unloaded();
             self.error.replace(Some(why));
             self.layers.theme_changed();
             self.sounds_changed();
@@ -1552,12 +1562,19 @@ impl Hub {
             .try_borrow_mut()
             .ok()
             .and_then(|mut voice| voice.sync(theme));
-        // Its first sound gave it a bank: what it noted, and events heard.
+        // Its first sound gave it a bank: what it noted, and events heard
+        // once the frame is done (a draw runs inside a widget's snapshot,
+        // and Settings' sound row was changed there, the theme still
+        // borrowed: Gemini's third review, item 1).
         if let Some(notes) = banked {
             for note in notes {
                 self.note(&note.path, note.message);
             }
-            self.sound_changed();
+            self.layers.after_frame(|| {
+                if let Some(hub) = Hub::current() {
+                    hub.sound_changed();
+                }
+            });
         }
     }
 
@@ -1640,13 +1657,28 @@ impl Hub {
         // Once the next frame is drawn (the base look's, if a theme is
         // switched off), what the allocator holds free is given back.
         self.layers.after_frame(crate::memory::give_back);
-        // A theme waiting for its modules doesn't switch in after this.
-        self.pending.replace(None);
+        // A theme waiting for its modules doesn't switch in after this; why
+        // is said of that choice, and Settings told, as for a theme showing
+        // (Astra's sixth review, item 4: it was let go silently).
+        let waited = self.pending.replace(None).is_some();
         if self.with_theme(|t| t.is_none()) {
+            if waited {
+                let why = format!(
+                    "GMNB's memory reached {used} while this theme waited for its modules, near \
+                     the {} GMNB may use: it wasn't switched in",
+                    crate::memory::gigabytes(crate::memory::CEILING)
+                );
+                self.note("memory", why.clone());
+                self.error.replace(Some(why));
+                self.tell(&format!(
+                    "Theme “{}” wasn't switched in: GMNB's memory reached {used}",
+                    self.active()
+                ));
+                self.unloaded();
+            }
             return;
         }
-        let name = self.with_theme(|t| t.map(|t| t.def.meta.name.clone()).unwrap_or_default());
-        self.theme.replace(None);
+        let name = self.take_unloaded();
         let why = format!(
             "GMNB's memory reached {used} while this theme was on, near the {} GMNB may use: \
              the theme was switched off",
@@ -1668,8 +1700,7 @@ impl Hub {
         if !self.with_theme(|t| t.is_some_and(|t| t.is_dead())) {
             return;
         }
-        let name = self.active();
-        self.theme.replace(None);
+        let name = self.take_unloaded();
         self.error
             .replace(Some("the theme ran out of memory".into()));
         self.layers.theme_changed();
@@ -1679,6 +1710,22 @@ impl Hub {
         ));
         self.apply(false);
         self.unloaded();
+    }
+
+    /// The theme showing taken out, to be unloaded (its memory, GMNB's): its
+    /// source kept as that of a theme that failed, so that its folder going
+    /// is told as for one that didn't load, and its `theme.wasm` watched
+    /// meanwhile; its name, which the user is told (Gemini's third review,
+    /// item 2: nothing was kept, the stale error stayed when its folder went,
+    /// and the toast named its id).
+    fn take_unloaded(&self) -> String {
+        let theme = self.theme.replace(None);
+        let name = theme
+            .as_ref()
+            .map(|t| t.def.meta.name.clone())
+            .unwrap_or_default();
+        self.failed.replace(theme.map(|t| t.source.clone()));
+        name
     }
 
     /// A theme was unloaded (its memory, GMNB's): what was good for it (its
@@ -2097,6 +2144,20 @@ fn module_paths(source: &Source, rel: &str) -> Vec<PathBuf> {
         return Vec::new();
     };
     let mut paths = vec![named];
+    // The links to folders on its way, inside the folder (`modules →
+    // build-a`): named too, so that one pointed at another folder is noticed
+    // (Astra's sixth review, item 3: the folder it led to alone was named).
+    let parts: Vec<_> = Path::new(rel).components().collect();
+    let mut way = PathBuf::new();
+    for part in &parts[..parts.len().saturating_sub(1)] {
+        way.push(part);
+        if let Some(link) = within(&dir, &dir.join(&way))
+            && std::fs::symlink_metadata(&link).is_ok_and(|m| m.file_type().is_symlink())
+            && !paths.contains(&link)
+        {
+            paths.push(link);
+        }
+    }
     // A link in the folder: each link it leads through, and where it leads
     // or would lead, named while each step stays inside the folder; a link
     // met again, or the eighth, ends it. So a target that is gone (a build's
@@ -2821,6 +2882,28 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// A module reached through a link to a folder (`modules → build-a`):
+    /// the link is named too, so that pointing it at another folder is
+    /// noticed (Astra's sixth review, item 3: the folder it led to alone was
+    /// named).
+    #[test]
+    fn a_link_to_a_folder_on_a_modules_way_is_named() {
+        use std::os::unix::fs::symlink;
+        let root = std::env::temp_dir().join(format!("gmnb-dirlink-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let theme = root.join("theme");
+        std::fs::create_dir_all(theme.join("build-a")).unwrap();
+        std::fs::write(theme.join("build-a/paint.wasm"), b"x").unwrap();
+        symlink("build-a", theme.join("modules")).unwrap();
+        let source = Source::folder("t", &theme);
+        let real = std::fs::canonicalize(&theme).unwrap();
+        assert_eq!(
+            module_paths(&source, "modules/paint.wasm"),
+            [real.join("build-a/paint.wasm"), real.join("modules")]
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// A module behind two links in the folder, its target there: the link
     /// between is named too, so that one put in its place (the build
     /// pointing it at another file) is noticed (Astra's fifth review, item
@@ -2890,6 +2973,11 @@ mod tests {
     /// skipped), with folders of its own for all that XDG names, no session
     /// bus and no sound. `body` is handed the themes folder, empty.
     fn hub_test(name: &str, body: impl FnOnce(&Path)) {
+        hub_test_with(name, &[], body);
+    }
+
+    /// [`hub_test`], with `env` set for the child run too.
+    fn hub_test_with(name: &str, env: &[(&str, &str)], body: impl FnOnce(&Path)) {
         let Some(root) = std::env::var_os("GMNB_HUB_CHILD") else {
             let named = std::env::var_os("GMNB_TEST_WAYLAND_DISPLAY")
                 .or_else(|| std::env::var_os("DGMNB_TEST_WAYLAND_DISPLAY"));
@@ -2936,6 +3024,7 @@ mod tests {
                 .env("NO_AT_BRIDGE", "1")
                 .env("GSETTINGS_BACKEND", "memory")
                 .env("GMNB_SOUND", "null")
+                .envs(env.iter().copied())
                 .status()
                 .expect("the test run again");
             let _ = std::fs::remove_dir_all(&root);
@@ -3431,6 +3520,210 @@ mod tests {
                 assert_eq!(
                     hub.error().as_deref(),
                     Some("The theme “b” isn't installed")
+                );
+            },
+        );
+    }
+
+    /// A module whose compile takes a while (38,000 small functions): a
+    /// second or so here.
+    fn slow_module() -> Vec<u8> {
+        let mut wat = String::from("(module (memory (export \"memory\") 1)\n");
+        for _ in 0..38_000 {
+            wat.push_str("(func (param i32) (result i32) (local.get 0))\n");
+        }
+        wat.push(')');
+        wat::parse_str(wat).expect("a module")
+    }
+
+    /// The compile threads alive in this process now.
+    fn compile_threads() -> usize {
+        std::fs::read_dir("/proc/self/task")
+            .map(|tasks| {
+                tasks
+                    .flatten()
+                    .filter(|t| {
+                        std::fs::read_to_string(t.path().join("comm"))
+                            .is_ok_and(|name| name.trim() == "gmnb-compile")
+                    })
+                    .count()
+            })
+            .unwrap_or(0)
+    }
+
+    /// A theme `id` in `themes` whose module compiles slowly.
+    fn slow_theme(themes: &Path, id: &str) -> PathBuf {
+        let dir = themes.join(id);
+        std::fs::create_dir_all(&dir).expect("a theme's folder");
+        std::fs::write(
+            dir.join(themes::THEME_FILE),
+            format!(
+                "local slow = gmnb.module(\"slow.wasm\")\nreturn {{ api = 1, name = \"{id}\" }}"
+            ),
+        )
+        .expect("a theme");
+        std::fs::write(dir.join("slow.wasm"), slow_module()).expect("a module");
+        dir
+    }
+
+    /// Reloads (or other choices) while a theme's modules compile start no
+    /// compile of their own while that one runs: one at a time, the latest
+    /// asked waiting for it (Astra's sixth review, item 1: each started a
+    /// thread of its own, a 16 MiB stack and a compiler's memory, and none
+    /// was stopped). The latest still switches in.
+    #[test]
+    fn reloads_while_a_theme_compiles_start_one_compile_at_a_time() {
+        hub_test(
+            "reloads_while_a_theme_compiles_start_one_compile_at_a_time",
+            |themes| {
+                slow_theme(themes, "beta");
+                let hub = hub_with(themes, &[], "");
+                hub.set_theme("beta");
+                let mut most = compile_threads();
+                for _ in 0..20 {
+                    hub.reload();
+                    most = most.max(compile_threads());
+                }
+                assert!(most <= 2, "{most} compile threads at once");
+                compiled(&hub);
+                assert_eq!(hub.shown(), "beta");
+            },
+        );
+    }
+
+    /// A theme whose folder goes as GMNB starts, while its modules compile
+    /// (GMNB waits for them then): it doesn't switch in, and is told it isn't
+    /// installed, as when it was chosen later (Astra's sixth review, item 2:
+    /// the start's compile switched it in from a folder that was gone).
+    #[test]
+    fn a_theme_whose_folder_goes_as_gmnb_starts_never_switches_in() {
+        hub_test(
+            "a_theme_whose_folder_goes_as_gmnb_starts_never_switches_in",
+            |themes| {
+                let dir = slow_theme(themes, "b");
+                // Once its compile has started (its files read), the folder
+                // goes.
+                let gone = themes.join("..").join("b-gone");
+                let mover = std::thread::spawn(move || {
+                    let until = Instant::now() + std::time::Duration::from_secs(20);
+                    while compile_threads() == 0 {
+                        assert!(Instant::now() < until, "no compile started");
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
+                    std::fs::rename(&dir, &gone).expect("moved away");
+                });
+                let hub = hub_with(themes, &[], "b");
+                mover.join().expect("moved");
+                assert_eq!(hub.shown(), "", "b switched in from a folder that was gone");
+                assert_eq!(hub.active(), "b", "still the choice");
+                assert_eq!(
+                    hub.error().as_deref(),
+                    Some("The theme “b” isn't installed")
+                );
+            },
+        );
+    }
+
+    /// The memory backstop, reached while a theme chosen waits for its
+    /// modules (the base look showing): that theme doesn't switch in, and
+    /// why is told, and said in Settings, which is told (Astra's sixth
+    /// review, item 4: it was let go silently).
+    #[test]
+    fn the_memory_backstop_tells_why_a_theme_waiting_for_its_modules_went() {
+        hub_test_with(
+            "the_memory_backstop_tells_why_a_theme_waiting_for_its_modules_went",
+            &[("GMNB_TEST_MEMORY_BACKSTOP", "1")],
+            |themes| {
+                slow_theme(themes, "b");
+                let hub = hub_with(themes, &[], "");
+                let told = Rc::new(Cell::new(0));
+                let settings = gtk::Label::new(None);
+                {
+                    let told = told.clone();
+                    hub.subscribe_switch(&settings, move |_| told.set(told.get() + 1));
+                }
+                hub.set_theme("b");
+                assert!(hub.pending.borrow().is_some(), "b waits for its modules");
+                hub.check_memory();
+                assert!(hub.pending.borrow().is_none());
+                let why = hub.error().unwrap_or_default();
+                assert!(why.contains("GMNB's memory reached"), "{why:?}");
+                run_waiting();
+                assert_eq!(told.get(), 1, "Settings wasn't told");
+                compiled(&hub);
+                assert_eq!(hub.shown(), "");
+            },
+        );
+    }
+
+    /// A theme's first sound made in a draw gives it its sounds' bank, and
+    /// what Settings says of sound is told once the frame is done, not
+    /// within it: a draw runs inside a widget's snapshot, and Settings' row
+    /// was changed there, the theme still borrowed (Gemini's third review,
+    /// item 1).
+    #[test]
+    fn a_first_sound_made_in_a_draw_is_told_after_the_frame() {
+        hub_test(
+            "a_first_sound_made_in_a_draw_is_told_after_the_frame",
+            |themes| {
+                let dir = themes.join("a");
+                std::fs::create_dir_all(&dir).expect("a theme's folder");
+                std::fs::write(
+                    dir.join(themes::THEME_FILE),
+                    "return { api = 1, name = \"a\", layers = { background = { draw = \
+                 function(draw, frame) gmnb.synth({ layers = { { freq = 440 } } }) end } } }",
+                )
+                .expect("a theme");
+                let hub = hub_with(themes, &[], "a");
+                let told = Rc::new(Cell::new(0));
+                let row = gtk::Label::new(None);
+                {
+                    let told = told.clone();
+                    hub.subscribe_sound(&row, move |_, _| told.set(told.get() + 1));
+                }
+                let before = told.get();
+                let _ = hub.draw_layer(LayerKind::Background, &Frame::sized(100.0, 100.0));
+                assert_eq!(told.get(), before, "told within the frame");
+                run_waiting();
+                assert!(told.get() > before, "never told");
+            },
+        );
+    }
+
+    /// A theme unloaded for running out of its memory is kept as one that
+    /// failed: its folder going then gives way to "isn't installed" (its
+    /// modules watched meanwhile, as for one that failed to load), and its
+    /// toast names it by its name (Gemini's third review, item 2: nothing
+    /// was kept, the stale error stayed, and the toast gave its id).
+    #[test]
+    fn a_theme_unloaded_for_its_memory_is_kept_as_one_that_failed() {
+        hub_test(
+            "a_theme_unloaded_for_its_memory_is_kept_as_one_that_failed",
+            |themes| {
+                let dir = themes.join("a");
+                std::fs::create_dir_all(&dir).expect("a theme's folder");
+                std::fs::write(
+                    dir.join(themes::THEME_FILE),
+                    "return { api = 1, name = \"Alpha\", style = function(ctx)\n\
+                     if ctx.opacity < 1 then local s = string.rep(\"x\", 16777216) end\n\
+                     return {} end }",
+                )
+                .expect("a theme");
+                let hub = hub_with(themes, &[], "a");
+                hub.set_opacity(0.5, false);
+                assert_eq!(hub.shown(), "", "a was unloaded");
+                assert!(hub.failed.borrow().is_some(), "its source wasn't kept");
+                let told = hub.untold.borrow().clone();
+                assert!(
+                    told.iter()
+                        .any(|m| m.contains("Theme “Alpha” was unloaded")),
+                    "{told:?}"
+                );
+                std::fs::remove_dir_all(&dir).expect("removed");
+                assert!(hub.sync_installed(), "its folder going went unseen");
+                assert_eq!(
+                    hub.error().as_deref(),
+                    Some("The theme “a” isn't installed")
                 );
             },
         );

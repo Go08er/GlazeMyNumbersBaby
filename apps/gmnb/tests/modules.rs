@@ -777,6 +777,41 @@ fn a_link_between_a_module_and_its_target_pointed_elsewhere_reloads_its_theme() 
     assert!(!err.contains("panicked"), "{err}");
 }
 
+/// The chosen theme's module reached through a link to a folder
+/// (`modules → build-a`), and the link pointed at another folder while
+/// Settings is open (`modules → build-b`): the theme loads that folder's
+/// module (Astra's sixth review, item 3: the folder it led to alone was
+/// watched for).
+#[test]
+fn a_link_to_a_modules_folder_pointed_elsewhere_reloads_its_theme() {
+    let display = display_or_skip!();
+    let profile = Profile::new("dirlink");
+    let theme = profile.theme();
+    std::fs::remove_dir_all(theme.join("modules")).unwrap();
+    for (dir, step) in [("build-a", 1), ("build-b", 100)] {
+        std::fs::create_dir_all(theme.join(dir)).unwrap();
+        std::fs::write(theme.join(dir).join("paint.wasm"), module(step)).unwrap();
+    }
+    std::os::unix::fs::symlink("build-a", theme.join("modules")).unwrap();
+    let app = Running::start(
+        &display,
+        &profile,
+        &[
+            ("GMNB_THEME", "modules"),
+            ("GMNB_PREFS", "1"),
+            ("GMNB_THEME_STATS", "60000"),
+        ],
+    );
+    app.line("gmnb theme modules: style bump 1");
+    app.line("theme: Settings built");
+    std::os::unix::fs::symlink("build-b", theme.join("modules.new")).unwrap();
+    std::fs::rename(theme.join("modules.new"), theme.join("modules")).unwrap();
+    app.line("gmnb theme modules: style bump 100");
+    let err = app.stderr();
+    drop(app);
+    assert!(!err.contains("panicked"), "{err}");
+}
+
 /// The chosen theme's module a link to a file in a build folder, the whole
 /// folder deleted (a clean that removes its output folder) and then made
 /// again with the file in it at once: the theme is loaded with it (Astra's

@@ -1075,3 +1075,32 @@ fn a_theme_out_of_memory_in_a_preview_is_unloaded() {
         "{err}"
     );
 }
+
+/// A theme whose first sound is made in its background's draw, with Settings
+/// open: GTK says nothing of the window changed as it was drawn (Gemini's
+/// third review, item 1: Settings' sound row was changed within the frame).
+#[test]
+fn a_first_sound_made_in_a_draw_with_settings_open_draws_cleanly() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    const THEME: &str = r#"return { api = 1, name = "Drawn", layers = { background = { draw =
+	function(draw, frame) gmnb.synth({ layers = { { freq = 440 } } }) return 0 end } } }"#;
+    let err = run(
+        &display,
+        THEME,
+        &[
+            ("GMNB_PREFS", "1"),
+            ("GMNB_ACTIVE", "1"),
+            ("GMNB_STEPS_AFTER_MS", "2000"),
+            ("GMNB_STEPS", "quit"),
+        ],
+        30_000,
+    );
+    assert!(err.contains("floor: "), "the steps didn't finish: {err}");
+    assert!(
+        !err.contains("Gtk-CRITICAL") && !err.contains("Gtk-WARNING"),
+        "{err}"
+    );
+}
