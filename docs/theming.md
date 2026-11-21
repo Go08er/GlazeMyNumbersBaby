@@ -1690,7 +1690,9 @@ The rules:
 1. **When modules compile.** When a theme is applied (chosen in
    Settings, at start, on *Reload*), its modules are compiled on a thread
    of their own, and the theme switches in when they are ready; the theme
-   showing stays meanwhile (some 30 ms for 22 KB). At start the window
+   showing stays meanwhile (some 30 ms for 22 KB). One compile runs at a
+   time: a theme applied while one runs waits for it, and only the latest
+   applied does. At start the window
    waits for them, so that it shows no other look first. **No hook of a
    theme runs before its modules are ready**, and in a hook a module is
    always ready: there is nothing to wait for or test. At the top of the

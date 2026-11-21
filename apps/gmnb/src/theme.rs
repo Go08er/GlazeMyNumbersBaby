@@ -3436,6 +3436,72 @@ mod tests {
         );
     }
 
+    /// A module whose compile takes a while (38,000 small functions): a
+    /// second or so here.
+    fn slow_module() -> Vec<u8> {
+        let mut wat = String::from("(module (memory (export \"memory\") 1)\n");
+        for _ in 0..38_000 {
+            wat.push_str("(func (param i32) (result i32) (local.get 0))\n");
+        }
+        wat.push(')');
+        wat::parse_str(wat).expect("a module")
+    }
+
+    /// The compile threads alive in this process now.
+    fn compile_threads() -> usize {
+        std::fs::read_dir("/proc/self/task")
+            .map(|tasks| {
+                tasks
+                    .flatten()
+                    .filter(|t| {
+                        std::fs::read_to_string(t.path().join("comm"))
+                            .is_ok_and(|name| name.trim() == "gmnb-compile")
+                    })
+                    .count()
+            })
+            .unwrap_or(0)
+    }
+
+    /// A theme `id` in `themes` whose module compiles slowly.
+    fn slow_theme(themes: &Path, id: &str) -> PathBuf {
+        let dir = themes.join(id);
+        std::fs::create_dir_all(&dir).expect("a theme's folder");
+        std::fs::write(
+            dir.join(themes::THEME_FILE),
+            format!(
+                "local slow = gmnb.module(\"slow.wasm\")\nreturn {{ api = 1, name = \"{id}\" }}"
+            ),
+        )
+        .expect("a theme");
+        std::fs::write(dir.join("slow.wasm"), slow_module()).expect("a module");
+        dir
+    }
+
+    /// Reloads (or other choices) while a theme's modules compile start no
+    /// compile of their own while that one runs: one at a time, the latest
+    /// asked waiting for it (Astra's sixth review, item 1: each started a
+    /// thread of its own, a 16 MiB stack and a compiler's memory, and none
+    /// was stopped). The latest still switches in.
+    #[test]
+    fn reloads_while_a_theme_compiles_start_one_compile_at_a_time() {
+        hub_test(
+            "reloads_while_a_theme_compiles_start_one_compile_at_a_time",
+            |themes| {
+                slow_theme(themes, "beta");
+                let hub = hub_with(themes, &[], "");
+                hub.set_theme("beta");
+                let mut most = compile_threads();
+                for _ in 0..20 {
+                    hub.reload();
+                    most = most.max(compile_threads());
+                }
+                assert!(most <= 2, "{most} compile threads at once");
+                compiled(&hub);
+                assert_eq!(hub.shown(), "beta");
+            },
+        );
+    }
+
     /// A theme chosen whose modules are still compiling, its folder moved
     /// away before they are ready (Settings saw the folder go): it gives
     /// way, told it isn't installed, and never switches in when its

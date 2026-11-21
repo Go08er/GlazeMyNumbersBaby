@@ -1,30 +1,74 @@
 //! A theme's WebAssembly modules compiled for the hub (docs/theming.md,
-//! "Modules"): on a thread started for the compile and gone after it.
-//! What it made reaches the main loop in one place, [`arrived`], once per
-//! theme applied; nothing waits or ticks meanwhile, and at rest there is
-//! no such thread. The base look and themes without modules never come
-//! here.
+//! "Modules"): on a thread started for the compile and gone after it, one
+//! at a time. What it made reaches the main loop in one place, [`arrived`],
+//! once per theme applied; nothing waits or ticks meanwhile, and at rest
+//! there is no such thread. The base look and themes without modules never
+//! come here.
+
+use std::cell::RefCell;
 
 use gmnb_theme::module::{Compiled, Job};
 use gtk::glib;
 
 use crate::theme::Hub;
 
-/// Compiles `job` on a thread of its own: the hub is handed what it made,
-/// with `token`, on the main loop ([`Hub::compiled`]). `Some`: no thread
-/// could be started, and every module of the job is refused (the caller
-/// installs that at once).
-pub fn start(job: Job, token: u64) -> Option<Compiled> {
-    // The thread is left to end by itself, once it has handed its work
-    // over.
-    job.spawn(move |done| arrived(token, done)).err()
+thread_local! {
+    /// The main loop's compiles: whether one is running, and the latest
+    /// asked for meanwhile, which starts when it ends.
+    static FLIGHT: RefCell<Flight> = const { RefCell::new(Flight { running: false, next: None }) };
 }
 
-/// What a compile thread made, handed to the main loop.
+struct Flight {
+    running: bool,
+    next: Option<(Job, u64)>,
+}
+
+/// Compiles `job` on a thread of its own: the hub is handed what it made,
+/// with `token`, on the main loop ([`Hub::compiled`]). One compile at a
+/// time: asked while one runs, it waits for that one to end, and is let go
+/// for one asked after it (Astra's sixth review, item 1: each Reload, each
+/// other choice, during a long compile started a thread of its own, a
+/// 16 MiB stack and a compiler's memory, while the ones it superseded went
+/// on, without bound). A compile let go was one the hub had given up (a
+/// later load's `token` came). `Some`: no thread could be started, and
+/// every module of the job is refused (the caller installs that at once).
+pub fn start(job: Job, token: u64) -> Option<Compiled> {
+    let waits = FLIGHT.with(|flight| {
+        let mut flight = flight.borrow_mut();
+        if flight.running {
+            flight.next = Some((job, token));
+            return None;
+        }
+        flight.running = true;
+        Some(job)
+    });
+    let job = waits?;
+    // The thread is left to end by itself, once it has handed its work
+    // over.
+    let refused = job.spawn(move |done| arrived(token, done)).err();
+    if refused.is_some() {
+        FLIGHT.with(|flight| flight.borrow_mut().running = false);
+    }
+    refused
+}
+
+/// What a compile thread made, handed to the main loop; then the compile
+/// that waited for it, if one did, starts.
 fn arrived(token: u64, done: Compiled) {
     glib::MainContext::default().invoke(move || {
         if let Some(hub) = Hub::current() {
             hub.compiled(token, done);
+        }
+        let next = FLIGHT.with(|flight| {
+            let mut flight = flight.borrow_mut();
+            flight.running = false;
+            flight.next.take()
+        });
+        if let Some((job, token)) = next
+            && let Some(refused) = start(job, token)
+            && let Some(hub) = Hub::current()
+        {
+            hub.compiled(token, refused);
         }
     });
 }
