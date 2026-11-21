@@ -4165,6 +4165,68 @@ fn what_replay_skips_costs_nothing() {
     }
 }
 
+/// Astra's fourteenth review, item 1: what GTK draws nothing of costs
+/// nothing. A module's picture not yet taken (0 x 0: replay makes no
+/// texture of it), under two blurs of 100 in a Settings tile, was charged,
+/// both blurs' surfaces past the tile's 1 MiB, and the whole preview, the
+/// swatch outside the blurs too, was refused.
+#[test]
+fn what_gtk_draws_nothing_of_costs_nothing_in_a_tile() {
+    let cases = [
+        (
+            "an untaken module picture",
+            "draw:image(picture, 0, 0, 96, 56)".to_string(),
+        ),
+        (
+            "an untaken module picture tiled",
+            "draw:tile(picture, 0, 0, 96, 56)".to_string(),
+        ),
+    ];
+    // A theme of its own for each (three refusals switch a hook off).
+    let at = |body: &str, choice: &str| {
+        let d = dir("gtk-draws-nothing");
+        std::fs::write(
+            d.0.join("paint.wasm"),
+            wat::parse_str("(module (memory (export \"memory\") 1))").unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            d.0.join("theme.luau"),
+            format!(
+                "local paint = gmnb.module('paint.wasm')
+local picture = paint:picture()
+return {{ api = 1, name = 'T', options = {{
+    {{ id = 'p', type = 'choice', choices = {{ {{ id = 'swatch' }}, {{ id = 'shape' }} }},
+      preview = function(draw, frame, choice)
+          draw:rect(0, 0, 96, 56, '#000000')
+          draw:push_blur(100) draw:push_blur(100)
+          if choice == 'shape' then {body} end
+          draw:pop() draw:pop()
+      end }} }} }}"
+            ),
+        )
+        .unwrap();
+        let theme = Theme::load_ready(Source::folder("t", &d.0), patient()).unwrap();
+        theme
+            .preview_at(&theme.def.options[0], choice, &Ctx::default(), 1.0)
+            .map(|_| (theme.api().frame_cost(), theme.api().frame_offscreen()))
+            .map_err(|e| e.to_string())
+    };
+    let swatch = at("", "swatch");
+    assert!(swatch.is_ok(), "{swatch:?}");
+    let wrong: Vec<String> = cases
+        .iter()
+        .map(|(name, body)| (name, at(body, "shape")))
+        .filter(|(_, got)| *got != swatch)
+        .map(|(name, got)| format!("{name}: {got:?}"))
+        .collect();
+    assert!(
+        wrong.is_empty(),
+        "the swatch alone {swatch:?}:\n{}",
+        wrong.join("\n")
+    );
+}
+
 /// Gemini's ninth review: a blend in a clip off the window, a blur or a
 /// shadow around carrying it on, is charged its weight over what it
 /// reaches. It was charged over what can be seen through the clip:

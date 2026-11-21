@@ -492,18 +492,26 @@ fn reach_of<'a>(levels: impl Iterator<Item = &'a Level>) -> Reach {
 /// What the app's replay skips (`apps/gmnb/src/layers/replay.rs`), as it
 /// tells: a rect, a rounded one, a picture (an image, an animation, a
 /// tile) or a box shadow over no area as written (a width or a height of 0;
-/// a negative one is recorded as 0), a border over none or of no width, a
+/// a negative one is recorded as 0), a picture the theme fills of no
+/// pixels yet, a border over none or of no width, a
 /// circle of no radius, text of no characters, and a fill painted with a
 /// gradient whose path has no area. (A stroke of a path of no area is still
 /// drawn: its width and caps are.)
 fn drawn_nothing(op: &Op) -> bool {
     let empty = |r: &Rect| r[2] <= 0.0 || r[3] <= 0.0;
     match op {
+        // A picture the theme fills, of no pixels yet (a module's before
+        // its first take): replay makes no texture of it and draws nothing
+        // (Astra's fourteenth review, item 1).
+        Op::Image { rect, canvas, .. } | Op::Tile { rect, canvas, .. } => {
+            empty(rect)
+                || canvas
+                    .as_ref()
+                    .is_some_and(|c| c.width == 0 || c.height == 0)
+        }
         Op::Rect { rect, .. }
         | Op::RoundedRect { rect, .. }
-        | Op::Image { rect, .. }
         | Op::Animation { rect, .. }
-        | Op::Tile { rect, .. }
         | Op::Shadow { rect, .. } => empty(rect),
         Op::Border { rect, width, .. } => empty(rect) || *width <= 0.0,
         Op::Circle { radius, .. } => *radius <= 0.0,
