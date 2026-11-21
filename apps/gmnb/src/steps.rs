@@ -60,6 +60,8 @@
 //!   then a line `GMNB_STEPS: held colour set (in a window: true|false)`;
 //! - `windows`: the windows showing, by type, on a line `GMNB_STEPS:
 //!   windows …`;
+//! - `report`: what Settings' theme section says of the theme (its notes),
+//!   on a line `GMNB_STEPS: report …`, its lines joined by ` | `;
 //! - `quit`: what sound has done, a line on stderr (as `GMNB_THEME_STATS`
 //!   writes it), then a line `error: ...` if the chosen theme didn't load
 //!   (why, as Settings says it under the themes), a line `note: ...` for
@@ -101,6 +103,7 @@ enum Step {
     OpenHeld,
     SetHeld(String),
     Windows,
+    Report,
     Quit,
 }
 
@@ -120,6 +123,7 @@ fn parse(spec: &str) -> VecDeque<Step> {
                 "holdcolour" => return Some(Step::HoldColour),
                 "openheld" => return Some(Step::OpenHeld),
                 "windows" => return Some(Step::Windows),
+                "report" => return Some(Step::Report),
                 _ => {}
             }
             let (what, arg) = part.trim().split_once(':')?;
@@ -472,6 +476,18 @@ fn next(win: Rc<Window>, steps: std::cell::RefCell<VecDeque<Step>>, gap: u64) {
                 .map(|w| w.type_().name().to_string())
                 .collect();
             eprintln!("GMNB_STEPS: windows {}", shown.join(" "));
+        }
+        Step::Report => {
+            let report = find(&win.widget().upcast(), |w| {
+                w.has_css_class("wc-theme-report")
+            })
+            .and_then(|w| w.downcast::<gtk::Label>().ok());
+            match report {
+                Some(report) => {
+                    eprintln!("GMNB_STEPS: report {}", report.text().replace('\n', " | "))
+                }
+                None => eprintln!("GMNB_STEPS: no report"),
+            }
         }
         Step::Quit => {
             eprintln!("sound: {}", win.ctx().hub.sound_report());

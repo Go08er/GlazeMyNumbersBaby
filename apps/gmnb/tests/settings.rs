@@ -1008,3 +1008,38 @@ fn a_slider_too_fine_for_a_hundredth_opens_settings() {
     assert!(err.contains("floor: "), "the steps didn't finish: {err}");
 }
 
+/// What a theme's option hooks note in the passes Settings makes after its
+/// first (each pass has 10 ms; these `visible`s take 3 ms each) is in
+/// Settings' report once the last pass is done (Astra's fifth review, item
+/// 6: the report was made after the first pass alone).
+#[test]
+fn what_the_last_pass_of_option_hooks_notes_is_in_the_report() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    const THEME: &str = r#"
+local options = {}
+for i = 1, 20 do
+	options[#options + 1] = { id = "o" .. i, type = "toggle", label = "O" .. i, default = true,
+		visible = function(o, ctx)
+			local t = os.clock()
+			while os.clock() - t < 0.003 do end
+			if i == 20 then print("the last visible") end
+			return true
+		end }
+end
+return { api = 1, name = "Passes", options = options }"#;
+    let err = run(
+        &display,
+        THEME,
+        &[("GMNB_STEPS", "settings;wait:2000;report;close;quit")],
+        30_000,
+    );
+    let report = err
+        .lines()
+        .find(|l| l.starts_with("GMNB_STEPS: report"))
+        .unwrap_or_else(|| panic!("no report: {err}"));
+    assert!(report.contains("the last visible"), "{err}");
+}
+

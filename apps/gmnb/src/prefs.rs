@@ -482,7 +482,8 @@ impl ThemeSettings {
             .selectable(true)
             .margin_top(10)
             .visible(false)
-            .css_classes(["caption", "dim-label"])
+            // (GMNB_STEPS' `report` reads it by its class.)
+            .css_classes(["caption", "dim-label", "wc-theme-report"])
             .build();
         group.add(&report);
         // The buttons wrap to a second line rather than widen Settings (three
@@ -1036,11 +1037,20 @@ impl ThemeSettings {
             return;
         }
         let weak = Rc::downgrade(self);
-        self.turns.go(Rc::new(move |ask| {
-            if let Some(t) = weak.upgrade() {
-                t.answer(ask);
-            }
-        }));
+        let done = Rc::downgrade(self);
+        self.turns.go(
+            Rc::new(move |ask| {
+                if let Some(t) = weak.upgrade() {
+                    t.answer(ask);
+                }
+            }),
+            // What the theme noted in the passes after the first: shown.
+            Rc::new(move || {
+                if let Some(t) = done.upgrade() {
+                    t.sync_report();
+                }
+            }),
+        );
     }
 
     /// One call into the theme, and its answer shown.
