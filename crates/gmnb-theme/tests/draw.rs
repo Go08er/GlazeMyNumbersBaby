@@ -4161,13 +4161,15 @@ fn what_replay_skips_costs_nothing() {
     }
 }
 
-/// Astra's fourteenth review, item 1: what GTK draws nothing of costs
-/// nothing. A module's picture not yet taken (0 x 0: replay makes no
-/// texture of it), under two blurs of 100 in a Settings tile, was charged,
-/// both blurs' surfaces past the tile's 1 MiB, and the whole preview, the
-/// swatch outside the blurs too, was refused.
+/// Astra's fourteenth review, items 1 and 3: what GTK draws nothing of
+/// costs nothing. A module's picture not yet taken (0 x 0: replay makes no
+/// texture of it) and a border beside a clip (drawn inside its box; it was
+/// grown by its width), under two blurs of 100 in a Settings tile, were
+/// charged, both blurs' surfaces past the tile's 1 MiB, and the whole
+/// preview, the swatch outside the blurs too, was refused.
 #[test]
 fn what_gtk_draws_nothing_of_costs_nothing_in_a_tile() {
+    let beside = |s: &str| format!("draw:push_clip(0, 0, 40, 56) {s} draw:pop()");
     let cases = [
         (
             "an untaken module picture",
@@ -4176,6 +4178,10 @@ fn what_gtk_draws_nothing_of_costs_nothing_in_a_tile() {
         (
             "an untaken module picture tiled",
             "draw:tile(picture, 0, 0, 96, 56)".to_string(),
+        ),
+        (
+            "a border beside a clip",
+            beside("draw:border(41, 10, 30, 30, 0, 8, '#ffffff')"),
         ),
     ];
     // A theme of its own for each (three refusals switch a hook off).

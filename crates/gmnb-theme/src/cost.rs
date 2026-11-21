@@ -939,9 +939,10 @@ impl Meter {
                         .map(|b| grow(b.map(f64::from), f64::from(stroke.width))),
                 )
             }
-            Op::Border { rect, width, .. } => {
-                (BORDER, Some(grow(rect_box(rect), f64::from(*width))))
-            }
+            // (Drawn inside its box, as GTK draws a border: Astra's
+            // fourteenth review, item 3. It was grown by its width, and met
+            // a clip beside it.)
+            Op::Border { rect, .. } => (BORDER, Some(rect_box(rect))),
             Op::Shadow {
                 rect,
                 radius,
