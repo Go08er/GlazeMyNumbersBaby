@@ -575,13 +575,18 @@ impl Recorder {
     }
 
     /// `draw:push_blur(r)`, `r` as taken (`coord`, at least 0): within the
-    /// blur cap.
+    /// blur cap, of the layer's pixels with the scales in force, as a
+    /// shadow's is (Gemini's fourth review, item 3: unscaled, a blur of 100
+    /// under a scale of 10^10 was one of 10^12 device pixels).
     pub(crate) fn push_blur(&mut self, r: f32) -> mlua::Result<()> {
         let what = "push_blur";
         self.ready(what)?;
-        if r > self.limits.blur as f32 {
+        if f64::from(r) * self.zoom > f64::from(self.limits.blur) {
             let cap = self.limits.blur;
-            return Err(self.over(what, format!("a blur of more than {cap} px")));
+            return Err(self.over(
+                what,
+                format!("a blur of more than {cap} px, with the scales in force"),
+            ));
         }
         self.open_push(what, Op::PushBlur(r), 1)
     }

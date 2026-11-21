@@ -327,9 +327,12 @@ fn blend_weight(mode: BlendMode) -> f64 {
 
 /// `push_blur`: the software renderer's blur costs about the same whatever
 /// its radius (14 ms for the window at 1, 30 at 100); GL's grows with it.
-fn blur(radius: f32) -> f64 {
+/// Whether it blurs at all is told by the `radius` written (one scaled down
+/// to nothing in a float is a layer blurred still), the cost by `device`,
+/// it in the layer's pixels.
+fn blur(radius: f32, device: f64) -> f64 {
     if radius > 0.0 {
-        140.0 + 1.6 * f64::from(radius)
+        140.0 + 1.6 * device
     } else {
         0.0
     }
@@ -682,8 +685,9 @@ impl Meter {
                 return Ok(());
             }
             Op::PushBlur(r) => {
-                let reach = 3.0 * f64::from(*r) * self.m.magnitude();
-                self.open(blur(*r), reach, None, false);
+                // Charged at its radius in the layer's pixels, as drawn.
+                let device = f64::from(*r) * self.m.magnitude();
+                self.open(blur(*r, device), 3.0 * device, None, false);
                 return Ok(());
             }
             Op::PushShadow(list) => {
