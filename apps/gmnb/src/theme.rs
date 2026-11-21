@@ -683,10 +683,14 @@ impl Hub {
             return false;
         }
         let there = self.sources().iter().any(|s| s.id == id);
-        // Showing, or chosen and failed to load (its source is kept then):
-        // either gives way when its folder goes, and is told, with the
-        // reason now that the folder is gone, not the one it failed for.
-        let loaded = self.theme.borrow().is_some() || self.failed.borrow().is_some();
+        // Showing, chosen and failed to load (its source is kept then), or
+        // waiting for its modules: each gives way when its folder goes, and
+        // is told, with the reason now that the folder is gone, not the one
+        // it failed for. (The one waiting switched in when its modules were
+        // ready, from a folder that had gone: the third and fourth reviews.)
+        let loaded = self.theme.borrow().is_some()
+            || self.failed.borrow().is_some()
+            || self.pending.borrow().is_some();
         if (loaded && !there) || (self.missing.get() && there) {
             self.load(&id, false);
             return true;
@@ -3038,6 +3042,51 @@ mod tests {
                         "a mark of files that didn't run"
                     );
                 }
+            },
+        );
+    }
+
+    /// A theme chosen whose modules are still compiling, its folder moved
+    /// away before they are ready (Settings saw the folder go): it gives
+    /// way, told it isn't installed, and never switches in when its
+    /// compile comes back (the third and fourth reviews: the theme waiting
+    /// for its modules wasn't counted as loaded, and with the base look
+    /// showing it switched in from a folder that was gone).
+    #[test]
+    fn a_theme_whose_folder_goes_while_it_compiles_never_switches_in() {
+        hub_test(
+            "a_theme_whose_folder_goes_while_it_compiles_never_switches_in",
+            |themes| {
+                let dir = themes.join("b");
+                std::fs::create_dir_all(&dir).expect("a theme's folder");
+                std::fs::write(
+                    dir.join(themes::THEME_FILE),
+                    "local paint = gmnb.module(\"paint.wasm\")\nreturn { api = 1, name = \"b\" }",
+                )
+                .expect("a theme");
+                let module = wat::parse_str(
+                    r#"(module (memory (export "memory") 1) (data (i32.const 0) "compiles"))"#,
+                )
+                .expect("a module");
+                std::fs::write(dir.join("paint.wasm"), module).expect("a module");
+                let hub = hub_with(themes, &[], "");
+                hub.set_theme("b");
+                assert!(hub.pending.borrow().is_some(), "b waits for its modules");
+                // Moved away; Settings sees it before the compile is back
+                // (which reaches the main loop only when it next runs).
+                std::fs::rename(&dir, themes.join("..").join("b-moved")).expect("moved away");
+                hub.sync_installed();
+                let until = Instant::now() + std::time::Duration::from_secs(5);
+                while Instant::now() < until {
+                    glib::MainContext::default().iteration(false);
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                assert_eq!(hub.shown(), "", "b switched in from a folder that was gone");
+                assert_eq!(hub.active(), "b", "still the choice");
+                assert_eq!(
+                    hub.error().as_deref(),
+                    Some("The theme “b” isn't installed")
+                );
             },
         );
     }
