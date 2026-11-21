@@ -2,16 +2,18 @@
 //! Astra's eleventh review): every kind of level, alone and nested two and
 //! three deep, around a small square drawn on the window, within a blur's
 //! reach of it, beyond any reach, moved onto it by a shadow (its shadows
-//! moving it right, left, down or up), or at the origin, under seven
-//! transforms. The model knows nothing of the meter: it
-//! walks the levels outward as the app hands them to GTK (each a node
-//! around what is drawn in it), with exact shapes (a square or a clip
-//! turned is a turned polygon), a clip cutting in its own place, a shadow
-//! adding its copy where its offset puts it, and a blur growing what it
-//! holds by its reach. It says a case is seen when even the least the
-//! renderer could reach puts some of it on the window, and nothing when
-//! even the most puts none there; between, it says nothing (counted, and
-//! kept few).
+//! moving it right, left, down or up), or at the origin, under eight
+//! transforms (one of them turning what is drawn inside the levels). The
+//! model knows nothing of the meter: it walks the levels outward as the app
+//! hands them to GTK (each a node around what is drawn in it), with exact
+//! shapes (a square or a clip turned is a turned polygon), a clip cutting
+//! in its own place, a shadow adding its copy where its offset puts it, and
+//! a blur growing what it holds by its reach. It says a case is seen when
+//! even the least the renderer could reach puts some of it on the window,
+//! and nothing when even the most puts none there; between, it says
+//! nothing (counted, and kept few). In place of the square, each shape of
+//! no size the app's replay skips (Astra's twelfth review, item 1), in
+//! every level and two deep: nothing.
 //!
 //! Each case is drawn with the square and without it. Seen as drawn (or
 //! moved there by a shadow): the square costs something. Seen only blurred
@@ -20,8 +22,9 @@
 //! costs nothing, in points and in what the renderer holds off-screen,
 //! unless the meter's own simplifications reach the window (a mask cuts
 //! nothing it holds, and its own drawing counts as drawn; a shadow's copy
-//! and what it copies are one box): those are counted, not failed. And scaled by 4 and back before anything, every
-//! case costs what it does untransformed.
+//! and what it copies are one box): those are counted, not failed. And
+//! scaled by 4 and back before anything, every case costs what it does
+//! untransformed.
 //!
 //! What it found, before the fixes: on 08028f0, a clip of no width under a
 //! turn let through what was drawn in it (418 cases; with a blur inside,
@@ -32,7 +35,10 @@
 //! shadows around it were charged for what is drawn nowhere near the window
 //! (445 cases), three levels of them refused (67 frames of one 4-px square
 //! at 101% to 109% of the allowance). Within the simplifications, after the
-//! fix: 395 cases (381 masks, 14 copies).
+//! fix: 395 cases (381 masks, 14 copies). On 6597f6f, the shapes of no
+//! size were charged (12,009 cases: every kind but a circle, which boxes to
+//! a point; a rect of no width turned inside two blurs of 100, 33% of the
+//! allowance and 7.3 MB).
 
 use std::fmt::Write as _;
 use std::time::Duration;
@@ -368,7 +374,63 @@ fn transforms() -> Vec<Transform> {
             levels: vec![Step::Scale(8.0, 8.0)],
             content: vec![Step::Scale(0.125, 0.125)],
         },
+        // The levels as they are, what is drawn in them turned.
+        Transform {
+            name: "turned inside",
+            levels: vec![],
+            content: vec![
+                Step::Translate(c.0, c.1),
+                Step::Rotate(45.0),
+                Step::Translate(-c.0, -c.1),
+            ],
+        },
     ]
+}
+
+/// Shapes of no size, each a kind the app's replay skips (Astra's twelfth
+/// review, item 1): drawn in place of the square, at its place and size.
+const NOTHING_DRAWN: [&str; 12] = [
+    "a rect of no width",
+    "a rect of no height",
+    "a rounded rect of no width",
+    "a circle of no radius",
+    "an image of no width",
+    "an animation of no height",
+    "a tile of no width",
+    "text of no characters",
+    "a border of no width",
+    "a border over nothing",
+    "a box shadow over nothing",
+    "a gradient fill of a flat path",
+];
+
+/// One of [`NOTHING_DRAWN`] at the square `[x, y, w, h]`.
+fn nothing_drawn(shape: &str, [x, y, w, h]: [f64; 4]) -> String {
+    let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+    match shape {
+        "a rect of no width" => format!("draw:rect({x}, {y}, 0, {h}, '#ff0000')"),
+        "a rect of no height" => format!("draw:rect({x}, {y}, {w}, 0, '#ff0000')"),
+        "a rounded rect of no width" => {
+            format!("draw:rounded_rect({x}, {y}, 0, {h}, 1, '#ff0000')")
+        }
+        "a circle of no radius" => format!("draw:circle({cx}, {cy}, 0, '#ff0000')"),
+        "an image of no width" => format!("draw:image(IMAGE, {x}, {y}, 0, {h})"),
+        "an animation of no height" => format!("draw:image(ANIMATION, {x}, {y}, {w}, 0)"),
+        "a tile of no width" => format!("draw:tile(IMAGE, {x}, {y}, 0, {h})"),
+        "text of no characters" => format!("draw:text('', {x}, {y}, {{ size = {h} }}, '#ff0000')"),
+        "a border of no width" => format!("draw:border({x}, {y}, {w}, {h}, 0, 0, '#ff0000')"),
+        "a border over nothing" => format!("draw:border({x}, {y}, 0, {h}, 0, 1, '#ff0000')"),
+        "a box shadow over nothing" => {
+            format!("draw:shadow({x}, {y}, 0, {h}, 0, {{ blur = 4, color = '#000000' }})")
+        }
+        "a gradient fill of a flat path" => format!(
+            "draw:fill(gmnb.path():move_to({x}, {cy}):line_to({}, {cy}), \
+             gmnb.linear({{ from = {{ {x}, 0 }}, to = {{ {}, 0 }}, colors = {{ '#ff0000', '#0000ff' }} }}))",
+            x + w,
+            x + w
+        ),
+        other => unreachable!("{other}"),
+    }
 }
 
 fn steps(list: &[Step]) -> Aff {
@@ -390,6 +452,8 @@ struct Case {
     kinds: Vec<Kind>,
     /// Which way its shadows move what they copy, on screen.
     way: &'static str,
+    /// The square, or one of [`NOTHING_DRAWN`].
+    shape: &'static str,
     place: Place,
     lua: String,
     verdict: Verdict,
@@ -509,6 +573,7 @@ fn case(
     kinds: &[Kind],
     place: Place,
     (way, dir): (&'static str, [f64; 2]),
+    shape: &'static str,
 ) -> Option<Case> {
     let ml = steps(&t.levels);
     let mc = ml.then(steps(&t.content));
@@ -664,14 +729,18 @@ fn case(
     for s in &t.content {
         lua.push_str(&s.lua());
     }
-    let _ = write!(
-        lua,
-        "draw:rect({}, {}, {}, {}, '#ff0000') end ",
-        num(square[0]),
-        num(square[1]),
-        num(square[2]),
-        num(square[3])
-    );
+    if shape == "square" {
+        let _ = write!(
+            lua,
+            "draw:rect({}, {}, {}, {}, '#ff0000') end ",
+            num(square[0]),
+            num(square[1]),
+            num(square[2]),
+            num(square[3])
+        );
+    } else {
+        let _ = write!(lua, "{} end ", nothing_drawn(shape, square));
+    }
     for c in close.iter().rev() {
         lua.push_str(c);
     }
@@ -693,7 +762,9 @@ fn case(
             !most,
         )
     };
-    let verdict = if run(false, false, false, false) {
+    let verdict = if shape != "square" {
+        Verdict::Nothing
+    } else if run(false, false, false, false) {
         Verdict::Seen
     } else if run(false, true, false, false) {
         Verdict::Blurred
@@ -702,7 +773,7 @@ fn case(
     } else {
         Verdict::Unsure
     };
-    let simplified = if verdict != Verdict::Nothing {
+    let simplified = if verdict != Verdict::Nothing || shape != "square" {
         None
     } else if run(true, true, true, false) {
         Some("a mask cuts nothing")
@@ -717,6 +788,7 @@ fn case(
         transform: t.name,
         kinds: kinds.to_vec(),
         way,
+        shape,
         place,
         lua,
         verdict,
@@ -776,9 +848,20 @@ fn draw_all(name: &str, cases: &[Case]) -> Vec<(Drawn, Drawn)> {
     let dir = Dir(std::env::temp_dir().join(format!("gmnb-matrix-{}-{name}", std::process::id())));
     let _ = std::fs::remove_dir_all(&dir.0);
     std::fs::create_dir_all(&dir.0).unwrap();
+    // The pictures the shapes of no size draw: a still's header, and an
+    // animation.
+    let mut png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR".to_vec();
+    png.extend(8u32.to_be_bytes());
+    png.extend(8u32.to_be_bytes());
+    png.extend([8, 6, 0, 0, 0, 0, 0, 0, 0]);
+    std::fs::write(dir.0.join("still.png"), png).unwrap();
+    let gif = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../gmnb-media/tests/fixtures/anim.gif");
+    std::fs::copy(gif, dir.0.join("anim.gif")).unwrap();
     let load = |start: usize| {
         let source = format!(
-            "local n = {start}\n{list}return {{ api = 1, name = 'T', layers = {{ background = {{ draw = function(draw, frame)\n\
+            "local IMAGE, ANIMATION = gmnb.image('still.png'), gmnb.animation('anim.gif')\n\
+             local n = {start}\n{list}return {{ api = 1, name = 'T', layers = {{ background = {{ draw = function(draw, frame)\n\
              n = n + 1 CASES[(n + 1) // 2](draw, n % 2 == 0)\nend }} }} }}"
         );
         std::fs::write(dir.0.join("theme.luau"), source).unwrap();
@@ -833,8 +916,25 @@ fn the_meter_charges_what_the_model_sees_and_nothing_else() {
                     Place::MovedOn,
                     Place::AtOrigin,
                 ] {
-                    if let Some(c) = case(&t, &kinds, place, way) {
+                    if let Some(c) = case(&t, &kinds, place, way, "square") {
                         cases.push(c);
+                    }
+                }
+            }
+        }
+        // The shapes of no size, in each level and two deep: nothing.
+        for kinds in stacks().into_iter().filter(|k| k.len() <= 2) {
+            let ways = if kinds.contains(&Kind::Shadow) {
+                &WAYS[..]
+            } else {
+                &WAYS[..1]
+            };
+            for &way in ways {
+                for place in [Place::On, Place::WithinReach, Place::AtOrigin] {
+                    for shape in NOTHING_DRAWN {
+                        if let Some(c) = case(&t, &kinds, place, way, shape) {
+                            cases.push(c);
+                        }
                     }
                 }
             }
@@ -859,7 +959,7 @@ fn the_meter_charges_what_the_model_sees_and_nothing_else() {
         let on: std::collections::HashMap<String, f64> = cases
             .iter()
             .zip(&drawn)
-            .filter(|(c, _)| c.place == Place::On)
+            .filter(|(c, _)| c.place == Place::On && c.shape == "square")
             .filter_map(|(c, (without, with))| {
                 let (Ok(a), Ok(b)) = (without, with) else {
                     return None;
@@ -868,7 +968,10 @@ fn the_meter_charges_what_the_model_sees_and_nothing_else() {
             })
             .collect();
         for (c, (without, with)) in cases.iter().zip(&drawn) {
-            let what = format!("{} {:?} {} {:?}", c.transform, c.kinds, c.way, c.place);
+            let what = format!(
+                "{} {:?} {} {:?} {}",
+                c.transform, c.kinds, c.way, c.place, c.shape
+            );
             let ((a, ab), (b, bb)) = match (without, with) {
                 (Ok(a), Ok(b)) => (*a, *b),
                 (a, b) => {

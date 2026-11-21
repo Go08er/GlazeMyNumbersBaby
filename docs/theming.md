@@ -1981,7 +1981,8 @@ the GL renderer, which makes a window-sized mask for each. So each call is
 also charged what drawing it costs: its kind's points below, for each
 760 × 640 of the layer it covers (its box, through the transforms in
 force, cut to the clips open and to what can be seen, or brought into
-view by a blur or a shadow open around it). An effect (`push_opacity`,
+view by a blur or a shadow open around it; a shape of no size, which the
+app draws nothing of, costs nothing however it is turned). An effect (`push_opacity`,
 `push_mask`, `push_blur`, `push_shadow`) is charged for the box around
 what was drawn inside it (a blur's grown by its reach, 1.41 times its
 radius, a shadow's as far as its offset moves what is drawn, that way, and its

@@ -489,6 +489,34 @@ fn reach_of<'a>(levels: impl Iterator<Item = &'a Level>) -> Reach {
     })
 }
 
+/// What the app's replay skips (`apps/gmnb/src/layers/replay.rs`), as it
+/// tells: a rect, a rounded one, a picture (an image, an animation, a
+/// tile) or a box shadow over no area as written (a width or a height of 0;
+/// a negative one is recorded as 0), a border over none or of no width, a
+/// circle of no radius, text of no characters, and a fill painted with a
+/// gradient whose path has no area. (A stroke of a path of no area is still
+/// drawn: its width and caps are.)
+fn drawn_nothing(op: &Op) -> bool {
+    let empty = |r: &Rect| r[2] <= 0.0 || r[3] <= 0.0;
+    match op {
+        Op::Rect { rect, .. }
+        | Op::RoundedRect { rect, .. }
+        | Op::Image { rect, .. }
+        | Op::Animation { rect, .. }
+        | Op::Tile { rect, .. }
+        | Op::Shadow { rect, .. } => empty(rect),
+        Op::Border { rect, width, .. } => empty(rect) || *width <= 0.0,
+        Op::Circle { radius, .. } => *radius <= 0.0,
+        Op::Text { text, .. } => text.is_empty(),
+        Op::Fill {
+            path,
+            paint: Paint::Gradient(_),
+            ..
+        } => crate::path::bounds(path).is_none_or(|b| b[2] <= b[0] || b[3] <= b[1]),
+        _ => false,
+    }
+}
+
 /// A rectangle `(x, y, w, h)` as a box.
 fn rect_box(r: &Rect) -> [f64; 4] {
     let [x, y, w, h] = r.map(f64::from);
@@ -716,6 +744,16 @@ impl Meter {
     /// closes. `Err`: the frame is past its allowance (by that share).
     pub(crate) fn take(&mut self, op: &Op) -> Result<(), f64> {
         self.offscreen_opens(op);
+        // What the app hands the toolkit nothing of costs nothing: a shape
+        // of no size as written, which replay skips before any transform,
+        // whatever box a turn would make of its corners (Astra's twelfth
+        // review, item 1: a rect of no width turned under two blurs was a
+        // box of 14 px, and both blurs' surfaces were charged for it, past
+        // a Settings tile's 1 MiB; the tile, its swatch too, was refused).
+        if drawn_nothing(op) {
+            self.picture = 0.0;
+            return Ok(());
+        }
         let glyphs = self.glyphs;
         // A turn or slant in force: a gradient drawn under it runs across
         // the axes whatever its own angle.
@@ -863,10 +901,9 @@ impl Meter {
             }
             Op::Fill { path, paint: p, .. } => {
                 self.cross(path, 0.0, STRAIN_FILL)?;
-                (
-                    masked(p, turned),
-                    crate::path::bounds(path).map(|b| b.map(f64::from)),
-                )
+                // (A path of no area fills nothing, however it is turned.)
+                let bounds = crate::path::bounds(path).filter(|b| b[2] > b[0] && b[3] > b[1]);
+                (masked(p, turned), bounds.map(|b| b.map(f64::from)))
             }
             Op::Stroke {
                 path,

@@ -4108,3 +4108,59 @@ fn a_shadow_reaches_only_the_way_it_moves() {
     let (with, without) = (above("draw:rect(100, -200, 4, 4, '#ff0000')"), above(""));
     assert_eq!(with, without);
 }
+
+/// Astra's twelfth review, item 1: what replay skips (a shape of no size as
+/// written) costs nothing, however a turn would box its corners. A rect of
+/// no width turned under two blurs of 100 was a box of 14 px, and both
+/// blurs' surfaces were charged for it, past a tile's 1 MiB: the preview,
+/// its black too, was refused, where 0.3 drew it.
+#[test]
+fn what_replay_skips_costs_nothing() {
+    let (theme, _d) = load(
+        "skipped-shape",
+        "return { api = 1, name = 'T', options = {
+            { id = 'p', type = 'choice', choices = { { id = 'swatch' }, { id = 'zero' } },
+              preview = function(draw, frame, choice)
+                  draw:rect(0, 0, 96, 56, '#000000')
+                  draw:push_blur(100) draw:push_blur(100)
+                  draw:translate(48, 20) draw:rotate(45)
+                  if choice == 'zero' then draw:rect(0, 0, 0, 20, '#ffffff') end
+                  draw:pop() draw:pop()
+              end } } }",
+    );
+    let option = &theme.def.options[0];
+    let at = |choice: &str| {
+        theme
+            .preview_at(option, choice, &Ctx::default(), 1.0)
+            .map(|_| (theme.api().frame_cost(), theme.api().frame_offscreen()))
+            .map_err(|e| e.to_string())
+    };
+    let swatch = at("swatch");
+    assert!(swatch.is_ok(), "{swatch:?}");
+    assert_eq!(at("zero"), swatch);
+    // Each kind replay skips, turned under a blur on the window: as if not
+    // drawn.
+    let skipped = [
+        "draw:rect(0, 0, 0, 20, '#fff')",
+        "draw:rect(0, 0, 20, 0, '#fff')",
+        "draw:rect(0, 0, -5, 20, '#fff')",
+        "draw:rounded_rect(0, 0, 0, 20, 4, '#fff')",
+        "draw:circle(0, 0, 0, '#fff')",
+        "draw:border(0, 0, 0, 20, 2, 2, '#fff')",
+        "draw:border(0, 0, 20, 20, 2, 0, '#fff')",
+        "draw:shadow(0, 0, 0, 20, 2, { blur = 10, color = '#000' })",
+        "draw:text('', 0, 0, { size = 20 }, '#fff')",
+        "draw:fill(gmnb.path():move_to(0, 0):line_to(20, 0), gmnb.linear({ from = { 0, 0 }, to = { 20, 0 }, colors = { '#fff', '#000' } }))",
+        "draw:fill(gmnb.path():move_to(0, 0):line_to(20, 0), '#fff')",
+    ];
+    for shape in skipped {
+        let body = |s: &str| {
+            format!("draw:push_blur(100) draw:translate(380, 320) draw:rotate(30) {s} draw:pop()")
+        };
+        assert_eq!(
+            charged("skipped", &body(shape), 760.0, 640.0),
+            charged("skipped", &body(""), 760.0, 640.0),
+            "{shape}"
+        );
+    }
+}
