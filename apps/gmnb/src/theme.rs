@@ -1563,12 +1563,19 @@ impl Hub {
             .try_borrow_mut()
             .ok()
             .and_then(|mut voice| voice.sync(theme));
-        // Its first sound gave it a bank: what it noted, and events heard.
+        // Its first sound gave it a bank: what it noted, and events heard
+        // once the frame is done (a draw runs inside a widget's snapshot,
+        // and Settings' sound row was changed there, the theme still
+        // borrowed: Gemini's third review, item 1).
         if let Some(notes) = banked {
             for note in notes {
                 self.note(&note.path, note.message);
             }
-            self.sound_changed();
+            self.layers.after_frame(|| {
+                if let Some(hub) = Hub::current() {
+                    hub.sound_changed();
+                }
+            });
         }
     }
 
@@ -3632,6 +3639,40 @@ mod tests {
                 assert_eq!(told.get(), 1, "Settings wasn't told");
                 compiled(&hub);
                 assert_eq!(hub.shown(), "");
+            },
+        );
+    }
+
+    /// A theme's first sound made in a draw gives it its sounds' bank, and
+    /// what Settings says of sound is told once the frame is done, not
+    /// within it: a draw runs inside a widget's snapshot, and Settings' row
+    /// was changed there, the theme still borrowed (Gemini's third review,
+    /// item 1).
+    #[test]
+    fn a_first_sound_made_in_a_draw_is_told_after_the_frame() {
+        hub_test(
+            "a_first_sound_made_in_a_draw_is_told_after_the_frame",
+            |themes| {
+                let dir = themes.join("a");
+                std::fs::create_dir_all(&dir).expect("a theme's folder");
+                std::fs::write(
+                    dir.join(themes::THEME_FILE),
+                    "return { api = 1, name = \"a\", layers = { background = { draw = \
+                 function(draw, frame) gmnb.synth({ layers = { { freq = 440 } } }) end } } }",
+                )
+                .expect("a theme");
+                let hub = hub_with(themes, &[], "a");
+                let told = Rc::new(Cell::new(0));
+                let row = gtk::Label::new(None);
+                {
+                    let told = told.clone();
+                    hub.subscribe_sound(&row, move |_, _| told.set(told.get() + 1));
+                }
+                let before = told.get();
+                let _ = hub.draw_layer(LayerKind::Background, &Frame::sized(100.0, 100.0));
+                assert_eq!(told.get(), before, "told within the frame");
+                run_waiting();
+                assert!(told.get() > before, "never told");
             },
         );
     }
