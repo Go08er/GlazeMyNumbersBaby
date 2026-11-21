@@ -4161,14 +4161,22 @@ fn what_replay_skips_costs_nothing() {
     }
 }
 
-/// Astra's fourteenth review, items 1 and 3: what GTK draws nothing of
-/// costs nothing. A module's picture not yet taken (0 x 0: replay makes no
-/// texture of it) and a border beside a clip (drawn inside its box; it was
-/// grown by its width), under two blurs of 100 in a Settings tile, were
-/// charged, both blurs' surfaces past the tile's 1 MiB, and the whole
-/// preview, the swatch outside the blurs too, was refused.
+/// Astra's fourteenth review, items 1 and 3, and its sweep of every kind's
+/// box against GTK's (`replay.rs` against GTK 4.24's nodes): what GTK draws
+/// nothing of costs nothing. Under two blurs of 100 in a Settings tile, a
+/// module's picture not yet taken (0 x 0: replay makes no texture of it), a
+/// border beside a clip (drawn inside its box; it was grown by its width),
+/// box shadows (an inset one inside its box; an outset one where its offset
+/// carries it, not every way), an SVG half disc (its box GTK's, not twice
+/// its radius round its ends), a rect of a colour of no alpha (replay skips
+/// it), arcs of no radius or whose ends meet (a line, nothing), and a
+/// stroke of a circle of no radius (replay leaves it out) were charged,
+/// both blurs' surfaces past the tile's 1 MiB, and the whole preview, the
+/// swatch outside the blurs too, was refused.
 #[test]
 fn what_gtk_draws_nothing_of_costs_nothing_in_a_tile() {
+    let gradient =
+        "gmnb.linear({ from = { 0, 0 }, to = { 96, 0 }, colors = { '#ffffff', '#000000' } })";
     let beside = |s: &str| format!("draw:push_clip(0, 0, 40, 56) {s} draw:pop()");
     let cases = [
         (
@@ -4182,6 +4190,40 @@ fn what_gtk_draws_nothing_of_costs_nothing_in_a_tile() {
         (
             "a border beside a clip",
             beside("draw:border(41, 10, 30, 30, 0, 8, '#ffffff')"),
+        ),
+        (
+            "an inset shadow beside a clip",
+            beside(
+                "draw:shadow(41, 10, 30, 30, 0, { inset = true, x = 4, y = 0, blur = 4, spread = 2, color = '#000000' })",
+            ),
+        ),
+        (
+            "an outset shadow moved from a clip",
+            beside("draw:shadow(41, 10, 30, 30, 0, { x = 30, y = 0, color = '#000000' })"),
+        ),
+        (
+            "an SVG half disc beside a clip",
+            beside("draw:fill(gmnb.svg_path('M41 30 A15 15 0 0 1 71 30 Z'), '#ffffff')"),
+        ),
+        (
+            "a transparent rect",
+            "draw:rect(0, 0, 96, 56, '#ffffff00')".to_string(),
+        ),
+        (
+            "a transparent rounded rect",
+            "draw:rounded_rect(0, 0, 96, 56, 8, '#ffffff00')".to_string(),
+        ),
+        (
+            "an SVG arc of no radius",
+            format!("draw:fill(gmnb.svg_path('M10 30 A0 20 0 0 1 80 30'), {gradient})"),
+        ),
+        (
+            "an SVG arc whose ends meet",
+            format!("draw:fill(gmnb.svg_path('M10 30 A20 20 0 0 1 10 30'), {gradient})"),
+        ),
+        (
+            "a stroke of a circle of no radius",
+            "draw:stroke(gmnb.path():circle(48, 28, 0), { width = 4 }, '#ffffff')".to_string(),
         ),
     ];
     // A theme of its own for each (three refusals switch a hook off).
@@ -4227,6 +4269,113 @@ return {{ api = 1, name = 'T', options = {{
         "the swatch alone {swatch:?}:\n{}",
         wrong.join("\n")
     );
+}
+
+/// What `body` costs drawn in a clip at `clip` (`x, y, w, h`), beside what
+/// it costs in one far off the window: what is charged whatever is seen (a
+/// path's strain, a text's font) is in both.
+fn seen_in(name: &str, clip: &str, body: &str) -> (f64, f64) {
+    let at = |clip: &str| {
+        charged(
+            name,
+            &format!("draw:push_clip({clip}) {body} draw:pop()"),
+            400.0,
+            300.0,
+        )
+        .unwrap()
+        .0
+    };
+    (at(clip), at("5000, 5000, 30, 30"))
+}
+
+/// The sweep of Astra's fourteenth review (its Low: multi-line text in the
+/// meter one line tall, as in 0.3): a text's box counts its lines, as Pango
+/// lays them out (line feeds, carriage returns, the separators), so what
+/// its later lines draw in a clip below the first is charged. It was not.
+#[test]
+fn a_texts_later_lines_are_charged() {
+    let seen = |t: &str| {
+        seen_in(
+            "text-lines",
+            "0, 30, 400, 30",
+            &format!("draw:text('{t}', 0, 0, {{ size = 10 }}, '#ffffff')"),
+        )
+    };
+    // One line: nothing of it reaches the clip, as before.
+    let (near, far) = seen("a");
+    assert_eq!(near, far);
+    for lines in [
+        "a\\nb\\nc\\nd\\ne\\nf",
+        "a\\rb\\rc\\rd\\re\\rf",
+        "a\\r\\nb\\r\\nc\\r\\nd\\r\\ne\\r\\nf",
+    ] {
+        let (near, far) = seen(lines);
+        assert!(near > far, "{lines}: {near} <= {far}");
+    }
+}
+
+/// The sweep of Astra's fourteenth review: a stroke's box is GTK's where
+/// that is no further than its ink. A sharp mitre's tip past the stroke's
+/// width (a V of 40°: its tip 29.2 px from its corner, at a width of 20) is
+/// drawn, and charged in a clip there; it was charged nothing. A V past
+/// GTK's mitre limit is bevelled, and a round join reaches less: nothing
+/// there. A rectangle's stroke reaches half its width, as GTK's box has
+/// it: it was charged in a clip beyond that.
+#[test]
+fn a_strokes_box_reaches_its_sharpest_mitre_and_no_further_than_gtks() {
+    let v = |half: f64| {
+        let x = 100.0 * half.to_radians().tan();
+        format!(
+            "gmnb.path():move_to(0, 150):line_to({x}, 50):line_to({}, 150)",
+            2.0 * x
+        )
+    };
+    let stroke = |path: &str, join: &str| {
+        seen_in(
+            "mitre",
+            "20, 22, 30, 6",
+            &format!("draw:stroke({path}, {{ width = 20{join} }}, '#ffffff')"),
+        )
+    };
+    let (near, far) = stroke(&v(20.0), "");
+    assert!(near > far, "the mitre's tip: {near} <= {far}");
+    for (what, path, join) in [
+        ("round", v(20.0), ", join = 'round'"),
+        ("bevelled", v(20.0), ", join = 'bevel'"),
+        ("past the limit", v(10.0), ""),
+    ] {
+        let (near, far) = stroke(&path, join);
+        assert_eq!(near, far, "{what}");
+    }
+    // A rectangle's stroke of 20 reaches 10 px past it; the clip is 15 to
+    // 30 px to its left.
+    let (near, far) = seen_in(
+        "stroked-rect",
+        "70, 100, 15, 50",
+        "draw:stroke(gmnb.path():rect(100, 100, 50, 50), { width = 20 }, '#ffffff')",
+    );
+    assert_eq!(near, far);
+}
+
+/// The sweep of Astra's fourteenth review: an outset box shadow reaches as
+/// far as GTK's blur does (`gsk_cairo_blur_compute_pixels` of half its
+/// blur, rounded up: 28 px for a blur of 20), past its box moved by its
+/// offset; it is charged in a clip there, and not on the side its offset
+/// moves it from.
+#[test]
+fn an_outset_shadow_reaches_as_far_as_gtks_blur_and_only_where_it_is_moved() {
+    let blurred =
+        "draw:shadow(100, 100, 20, 20, 0, { x = 0, y = 0, blur = 20, color = '#000000' })";
+    // 21 to 27 px past its right side: within GTK's 28.
+    let (near, far) = seen_in("outset", "141, 100, 6, 20", blurred);
+    assert!(near > far, "{near} <= {far}");
+    // Moved 30 px right, with no blur: nothing to its left, some to the
+    // right of its box.
+    let moved = "draw:shadow(100, 100, 20, 20, 0, { x = 30, y = 0, color = '#000000' })";
+    let (near, far) = seen_in("outset", "70, 100, 25, 20", moved);
+    assert_eq!(near, far);
+    let (near, far) = seen_in("outset", "145, 100, 5, 20", moved);
+    assert!(near > far, "{near} <= {far}");
 }
 
 /// Gemini's ninth review: a blend in a clip off the window, a blur or a

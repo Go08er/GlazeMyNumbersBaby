@@ -21,7 +21,7 @@
 //! of the whole window at that size costs at most about 100 ms or 256 MB;
 //! a larger window, more.
 
-use crate::draw::{BlendMode, Filter, LineCap, MaskMode, Op, Rect, Stroke};
+use crate::draw::{BlendMode, Filter, LineCap, LineJoin, MaskMode, Op, Rect, Stroke};
 use crate::types::{GradientKind, Paint, Shadow};
 
 /// The area the weights are of: the window they were measured in.
@@ -493,7 +493,8 @@ fn reach_of<'a>(levels: impl Iterator<Item = &'a Level>) -> Reach {
 /// tells: a rect, a rounded one, a picture (an image, an animation, a
 /// tile) or a box shadow over no area as written (a width or a height of 0;
 /// a negative one is recorded as 0), a picture the theme fills of no
-/// pixels yet, a border over none or of no width, a
+/// pixels yet, a rect or a rounded one of a colour wholly transparent, a
+/// border over none or of no width, a
 /// circle of no radius, text of no characters, and a fill painted with a
 /// gradient whose path has no area. (A stroke of a path of no area is still
 /// drawn: its width and caps are.)
@@ -509,10 +510,12 @@ fn drawn_nothing(op: &Op) -> bool {
                     .as_ref()
                     .is_some_and(|c| c.width == 0 || c.height == 0)
         }
-        Op::Rect { rect, .. }
-        | Op::RoundedRect { rect, .. }
-        | Op::Animation { rect, .. }
-        | Op::Shadow { rect, .. } => empty(rect),
+        // (Replay hands GTK no node of a colour of no alpha: the round of
+        // fourteenth fixes' sweep of what it hands GTK.)
+        Op::Rect { rect, paint } | Op::RoundedRect { rect, paint, .. } => {
+            empty(rect) || matches!(paint, Paint::Color(c) if c[3] <= 0.0)
+        }
+        Op::Animation { rect, .. } | Op::Shadow { rect, .. } => empty(rect),
         Op::Border { rect, width, .. } => empty(rect) || *width <= 0.0,
         Op::Circle { radius, .. } => *radius <= 0.0,
         Op::Text { text, .. } => text.is_empty(),
@@ -523,6 +526,61 @@ fn drawn_nothing(op: &Op) -> bool {
         } => crate::path::bounds(path).is_none_or(|b| b[2] <= b[0] || b[3] <= b[1]),
         _ => false,
     }
+}
+
+/// `gsk_cairo_blur_compute_pixels` (GTK 4.24): how far GTK's blur of
+/// `radius` reaches, in whole pixels.
+fn gtk_blur_reach(radius: f64) -> f64 {
+    (radius * 3.0 * std::f64::consts::TAU.sqrt() / 4.0 * 1.5 + 0.5).floor()
+}
+
+/// GTK's box of a box shadow (`gsk_outset_shadow_node_new` and
+/// `gsk_inset_shadow_node_new`, GTK 4.24): an inset one, its box; an outset
+/// one, its box grown on each side as far as its spread and its blur's
+/// reach (`gsk_cairo_blur_compute_pixels` of half its blur, rounded up)
+/// carry what its offset moves past it there, rounded up
+/// (`gsk_outset_shadow_node_get_extents`). (It was its box grown every way
+/// by the offset's larger part, the spread and three blurs: past GTK's box
+/// on the sides the offset moves it from.) Public for the app's test of it
+/// against GTK's own.
+pub fn box_shadow_bounds(rect: &Rect, s: &Shadow) -> [f64; 4] {
+    let b = rect_box(rect);
+    if s.inset {
+        return b;
+    }
+    let reach = gtk_blur_reach((f64::from(s.blur.max(0.0)) / 2.0).ceil());
+    let side = |by: f64| (reach + f64::from(s.spread) + by).ceil().max(0.0);
+    let (dx, dy) = (f64::from(s.x), f64::from(s.y));
+    [
+        b[0] - side(-dx),
+        b[1] - side(-dy),
+        b[2] + side(dx),
+        b[3] + side(dy),
+    ]
+}
+
+/// The lines Pango lays `text` out in, as the app's layouts have it (no
+/// width, so no wrapping; `pango_layout_set_text`), and how many sizes
+/// wide the widest is, at most: a character of ASCII one, any other two (a
+/// wide one: an ideograph, an emoji), never more than its bytes, which 0.3
+/// counted. A line ends at a line feed, a carriage return (with the feed
+/// after it, if any), a paragraph separator or a line separator.
+fn text_lines(text: &str) -> (usize, usize) {
+    let (mut lines, mut widest, mut chars) = (1, 0, 0);
+    let mut after_return = false;
+    for c in text.chars() {
+        match c {
+            '\n' if after_return => {}
+            '\n' | '\r' | '\u{2028}' | '\u{2029}' => {
+                widest = widest.max(chars);
+                chars = 0;
+                lines += 1;
+            }
+            c => chars += if c.is_ascii() { 1 } else { 2 },
+        }
+        after_return = c == '\r';
+    }
+    (lines, widest.max(chars))
 }
 
 /// A rectangle `(x, y, w, h)` as a box.
@@ -935,8 +993,13 @@ impl Meter {
                 self.cross(path, f64::from(stroke.width) / 2.0, STRAIN_STROKE)?;
                 (
                     masked(p, turned),
-                    crate::path::bounds(path)
-                        .map(|b| grow(b.map(f64::from), f64::from(stroke.width))),
+                    // GTK's box of it, short of a mitre's four widths
+                    // where its joins don't reach that far.
+                    crate::path::stroke_bounds(
+                        path,
+                        f64::from(stroke.width.max(0.01)),
+                        matches!(stroke.join, LineJoin::Miter),
+                    ),
                 )
             }
             // (Drawn inside its box, as GTK draws a border: Astra's
@@ -948,10 +1011,7 @@ impl Meter {
                 radius,
                 shadow: s,
             } => {
-                let b = grow(
-                    rect_box(rect),
-                    f64::from(s.x.abs().max(s.y.abs()) + s.spread.abs() + 3.0 * s.blur),
-                );
+                let b = box_shadow_bounds(rect, s);
                 // Its blur, and its corners', in the layer's pixels, if it
                 // is seen at all.
                 if self.seen(b).is_some() {
@@ -979,11 +1039,14 @@ impl Meter {
             } => {
                 let [x, y] = at.map(f64::from);
                 let size = f64::from(font.size);
-                let w = size * (text.len() as f64 + 1.0);
-                (
-                    text_weight(p, turned),
-                    Some([x, y - size, x + w, y + 2.0 * size]),
-                )
+                // As wide as its widest line ([`text_lines`]) and a size
+                // more, and its lines, laid out down from where it is, two
+                // sizes each and one above (Astra's fourteenth review: its
+                // lines past the first were not counted).
+                let (lines, widest) = text_lines(text);
+                let w = size * (widest as f64 + 1.0);
+                let down = 2.0 * size * lines as f64;
+                (text_weight(p, turned), Some([x, y - size, x + w, y + down]))
             }
             Op::Glyph { paint: p, .. } => (text_weight(p, turned), Some(glyphs)),
             Op::Image { rect, .. } | Op::Animation { rect, .. } => (IMAGE, Some(rect_box(rect))),
