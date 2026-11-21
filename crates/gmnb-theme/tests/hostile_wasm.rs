@@ -698,6 +698,13 @@ fn handles_made_up_of_another_kind_or_from_an_earlier_start_are_refused() {
             "(drop (call $pixels_set (i32.const -1) (i32.const 0) (i32.const 4)))".into(),
             "set was called on something that isn't a picture",
         ),
+        // Astra's twelfth review, item 3: false, though the ABI says
+        // refused.
+        (
+            "set of no picture",
+            "(drop (call $pixels_set (i32.const 999) (i32.const 0) (i32.const 4)))".into(),
+            "pixels_set: not a picture of this theme",
+        ),
     ] {
         let (_d, t) = theme(
             &name.replace(' ', "-").replace(',', ""),
@@ -717,14 +724,13 @@ fn handles_made_up_of_another_kind_or_from_an_earlier_start_are_refused() {
         &format!(
             "{load} \
              (call $rect (f64.const 0) (f64.const 0) (f64.convert_i32_s (call $pixels_set (local.get $h) (i32.const 0) (i32.const 4))) (f64.const 1) (local.get $red)) \
-             (call $rect (f64.const 0) (f64.const 0) (f64.convert_i32_s (call $pixels_set (call $picture_new) (i32.const 0) (i32.const 4))) (f64.const 1) (local.get $red)) \
-             (call $rect (f64.const 0) (f64.const 0) (f64.convert_i32_s (call $pixels_set (i32.const 999) (i32.const 0) (i32.const 4))) (f64.const 1) (local.get $red))"
+             (call $rect (f64.const 0) (f64.const 0) (f64.convert_i32_s (call $pixels_set (call $picture_new) (i32.const 0) (i32.const 4))) (f64.const 1) (local.get $red))"
         ),
         &still,
         &[("still.png", &png)],
     );
     let drawn = draw(&t, &Ctx::default()).unwrap();
-    assert_eq!(drawn.list.ops.len(), 3);
+    assert_eq!(drawn.list.ops.len(), 2);
     for op in &drawn.list.ops {
         assert!(format!("{op:?}").contains("0.0, 1.0]"), "{op:?}");
     }

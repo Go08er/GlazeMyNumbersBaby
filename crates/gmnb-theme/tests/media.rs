@@ -982,3 +982,26 @@ fn what_making_a_picture_costs_its_call() {
         );
     }
 }
+
+/// Astra's twelfth review, item 2: an animation drawn over no area shows
+/// nothing, and asks for no next frame (it did, in 0.3 too); nor does one
+/// whose call is refused.
+#[test]
+fn an_animation_over_no_area_asks_for_no_frame() {
+    let d = dir("no-area");
+    d.put("a.gif", &fixture("anim.gif"));
+    for body in [
+        "draw:image(a, 0, 0, 0, 6)",
+        "draw:image(a, 0, 0, 8, 0)",
+        // Refused (drawn past 10^8 px with the scale), the refusal caught.
+        "draw:scale(100) pcall(function() draw:image(a, 2e6, 0, 8, 6) end)",
+    ] {
+        let theme = d.background(r#"local a = gmnb.animation("a.gif")"#, body);
+        assert_eq!(drawn(&theme, 0.0).due, None, "{body}");
+    }
+    let theme = d.background(
+        r#"local a = gmnb.animation("a.gif")"#,
+        "draw:image(a, 0, 0, 8, 6)",
+    );
+    assert!(close(drawn(&theme, 0.0).due, 0.1));
+}
