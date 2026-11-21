@@ -30,6 +30,7 @@ fn theme(name: &str, pages: u32, body: &str) -> (Dir, Theme) {
   (import "gmnb" "ctx_option_kind" (func $kind (param i32 i32) (result i32)))
   (import "gmnb" "ctx_option_number" (func $number (param i32 i32) (result f64)))
   (import "gmnb" "ctx_option_text" (func $text (param i32 i32 i32 i32) (result i32)))
+  (import "gmnb" "print" (func $print (param i32 i32)))
   (memory (export "memory") {pages})
   (func (export "draw_background") (result f64)
     {body}
@@ -118,4 +119,59 @@ fn text_of_4096_bytes_or_less_is_read_as_before() {
     );
     let e = draw(&t).unwrap_err();
     assert!(e.contains("aren't in the module's memory"), "{e}");
+}
+
+/// Gemini's eleventh review: `print`'s bytes are in the module's memory, as
+/// every call's are ("N bytes at X aren't in the module's memory"), and the
+/// line is then cut at 1,024 bytes. Its length was cut as a signed number
+/// first: one past 2^31 (a negative i32) printed an empty line, and one past
+/// the memory's end a line of its first 1,024 bytes.
+#[test]
+fn print_reads_only_what_is_in_the_memory_then_cuts_the_line() {
+    for (call, words) in [
+        (
+            "(call $print (i32.const 0) (i32.const -1))",
+            "4294967295 bytes at 0",
+        ),
+        (
+            "(call $print (i32.const 0) (i32.const 65537))",
+            "65537 bytes at 0",
+        ),
+        (
+            "(call $print (i32.const 65530) (i32.const 10))",
+            "10 bytes at 65530",
+        ),
+        (
+            "(call $print (i32.const -1) (i32.const 2))",
+            "2 bytes at 4294967295",
+        ),
+    ] {
+        let (_d, t) = theme("print-past", 1, call);
+        let e = draw(&t).expect_err(call);
+        assert!(
+            e.contains(&format!("{words} aren't in the module's memory")),
+            "{call}: {e}"
+        );
+        assert!(t.take_log().is_empty(), "{call}");
+    }
+    // Within it: the line, cut at 1,024 bytes; the whole memory too.
+    let (_d, t) = theme(
+        "print-in",
+        1,
+        "(memory.fill (i32.const 0) (i32.const 97) (i32.const 65536))
+         (call $print (i32.const 0) (i32.const 5))
+         (call $print (i32.const 0) (i32.const 65536))
+         (call $print (i32.const 65535) (i32.const 1))
+         (call $print (i32.const 65536) (i32.const 0))",
+    );
+    assert_eq!(draw(&t), Ok(()));
+    assert_eq!(
+        t.take_log(),
+        [
+            "aaaaa".to_string(),
+            "a".repeat(1024),
+            "a".into(),
+            String::new()
+        ]
+    );
 }

@@ -1344,8 +1344,24 @@ pub(crate) fn linker(engine: &Engine) -> wasmtime::Result<Linker<Data>> {
         G,
         "print",
         |mut c: Caller<'_, Data>, at: i32, len: i32| -> Result<()> {
-            let len = len.clamp(0, LOG_LINE_BYTES as i32);
-            let line = String::from_utf8_lossy(&read(&mut c, at, len)?).into_owned();
+            // Its bytes are in the module's memory, as every call's are,
+            // and then the line is cut (Gemini's eleventh review: the length
+            // was cut as a signed number first, so one past 2^31 printed
+            // nothing and one past the memory's end a line of its start).
+            let memory = host(&mut c)?
+                .memory
+                .ok_or_else(|| fail("the module has no memory"))?;
+            let (start, n) = (at as u32 as usize, len as u32 as usize);
+            if start
+                .checked_add(n)
+                .is_none_or(|end| end > memory.data_size(&c))
+            {
+                return Err(fail(format!(
+                    "{n} bytes at {start} aren't in the module's memory"
+                )));
+            }
+            let cut = n.min(LOG_LINE_BYTES) as i32;
+            let line = String::from_utf8_lossy(&read(&mut c, at, cut)?).into_owned();
             let log = host(&mut c)?.setup.log.clone();
             let mut log = log.borrow_mut();
             if log.len() < LOG_LINES {
