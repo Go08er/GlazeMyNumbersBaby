@@ -6,7 +6,7 @@
 
 use std::time::{Duration, Instant};
 
-use gmnb_theme::layer::{Frame, LayerKind};
+use gmnb_theme::layer::{Failure, Frame, LayerKind};
 use gmnb_theme::theme::{Source, Theme};
 use gmnb_theme::{Ctx, Limits};
 
@@ -84,4 +84,99 @@ fn a_gradient_with_a_hundred_thousand_stops_is_refused_unread() {
     let (took, said) = frame(&theme);
     assert!(said.contains("stops"), "{said}");
     assert!(took < Duration::from_millis(100), "{took:?}");
+}
+
+/// No text of `theme` that GMNB shows has a NUL character in it.
+fn nul_free(what: &str, text: &str) {
+    assert!(!text.contains('\0'), "{what}: {text:?}");
+}
+
+/// The third outside review's item 1: a NUL character in any of a theme's
+/// texts GMNB shows (its name, description, author, version and licence;
+/// an option's label, description and group; a choice's label, or its id
+/// when it has none; an action's label and tooltip; its notes, its
+/// printed lines and its errors) is shown as U+FFFD. Settings hands these
+/// to glib, whose conversion to C text unwraps an interior NUL check in a
+/// debug build: a panic. Luau's strings may hold one ("\0").
+#[test]
+fn a_nul_in_a_luau_themes_texts_is_never_shown() {
+    let dir = std::env::temp_dir().join(format!("gmnb-hostile-{}-nul", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("theme.luau"),
+        r#"
+print("printed\0here")
+return {
+    api = 1,
+    name = "Na\0me",
+    description = "Desc\0ription",
+    author = "Au\0thor",
+    version = "1\0",
+    license = "Li\0cence",
+    ["un\0known"] = true,
+    options = { {
+        id = "o",
+        type = "choice",
+        label = "La\0bel",
+        description = "Op\0tion",
+        group = "Gr\0oup",
+        choices = { { id = "a", label = "Ch\0oice" }, { id = "b\0c" } },
+        actions = { { label = "Ac\0tion", tooltip = "Ti\0p", run = function() end } },
+    } },
+    layers = { background = { draw = function(draw, frame)
+        print("drawn\0here")
+        draw:image(gmnb.image("no\0such.png"), 0, 0, 1, 1)
+        error("dr\0aw")
+    end } },
+}"#,
+    )
+    .unwrap();
+    let theme =
+        Theme::load(Source::folder("t", &dir), Limits::default()).unwrap_or_else(|e| panic!("{e}"));
+    let meta = &theme.def.meta;
+    for (what, text) in [
+        ("name", Some(&meta.name)),
+        ("description", meta.description.as_ref()),
+        ("author", meta.author.as_ref()),
+        ("version", meta.version.as_ref()),
+        ("licence", meta.license.as_ref()),
+    ] {
+        let text = text.expect(what);
+        nul_free(what, text);
+        assert!(text.contains('\u{FFFD}'), "{what}: {text:?}");
+    }
+    // (A choice's id is its value, never shown: it stays as the theme gave
+    // it, and its label, which GMNB shows in its place, is shown.)
+    let shown = format!("{:?}", theme.def.options).replace(r#"id: "b\0c""#, "");
+    assert!(!shown.contains("\\0"), "the options: {shown}");
+    assert!(
+        shown.contains("La\u{FFFD}bel") && shown.contains("b\u{FFFD}c"),
+        "{shown}"
+    );
+    for n in &theme.notes.list {
+        nul_free("a load note", &n.to_string());
+    }
+    let r = theme.draw(
+        LayerKind::Background,
+        &Ctx::default(),
+        &Frame::sized(10.0, 10.0),
+    );
+    match r {
+        Err(Failure::Failed(e)) => nul_free("the draw's error", &e.to_string()),
+        other => panic!("{other:?}"),
+    }
+    for line in theme.take_log() {
+        nul_free("a printed line", &line);
+    }
+    for n in theme.take_draw_notes() {
+        nul_free("a draw note", &n.to_string());
+    }
+    // A theme whose file fails: its error.
+    std::fs::write(dir.join("theme.luau"), r#"error("lo\0ad")"#).unwrap();
+    let e = Theme::load(Source::folder("t", &dir), Limits::default())
+        .err()
+        .expect("fails");
+    nul_free("the load's error", &e.to_string());
+    let _ = std::fs::remove_dir_all(&dir);
 }

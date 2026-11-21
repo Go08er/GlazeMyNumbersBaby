@@ -40,22 +40,25 @@ impl ThemeError {
 }
 
 impl fmt::Display for ThemeError {
+    /// As GMNB shows it: a NUL character the theme's text put in it as
+    /// U+FFFD ([`crate::check::shown`]).
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            ThemeError::Syntax(m) => write!(f, "syntax error: {m}"),
+        let text = match self {
+            ThemeError::Syntax(m) => format!("syntax error: {m}"),
             ThemeError::Runtime { message, traceback } if traceback.is_empty() => {
-                write!(f, "error: {message}")
+                format!("error: {message}")
             }
             ThemeError::Runtime { message, traceback } => {
-                write!(f, "error: {message}\n{traceback}")
+                format!("error: {message}\n{traceback}")
             }
-            ThemeError::Timeout(d) => write!(f, "ran past its {} ms deadline", d.as_millis()),
-            ThemeError::Memory(cap) => write!(f, "ran out of memory (the cap is {cap} bytes)"),
-            ThemeError::Limit(m) => write!(f, "too big: {m}"),
-            ThemeError::Unsupported(m) => write!(f, "not supported: {m}"),
-            ThemeError::Disabled(n) => write!(f, "disabled after failing {n} times"),
-            ThemeError::Internal(m) => write!(f, "internal error (not the theme's): {m}"),
-        }
+            ThemeError::Timeout(d) => format!("ran past its {} ms deadline", d.as_millis()),
+            ThemeError::Memory(cap) => format!("ran out of memory (the cap is {cap} bytes)"),
+            ThemeError::Limit(m) => format!("too big: {m}"),
+            ThemeError::Unsupported(m) => format!("not supported: {m}"),
+            ThemeError::Disabled(n) => format!("disabled after failing {n} times"),
+            ThemeError::Internal(m) => format!("internal error (not the theme's): {m}"),
+        };
+        f.write_str(&crate::check::shown(text))
     }
 }
 

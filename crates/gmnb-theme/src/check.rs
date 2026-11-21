@@ -21,6 +21,21 @@ pub struct Note {
     pub message: String,
 }
 
+/// `text` as GMNB may show it: each NUL character as U+FFFD (the third
+/// outside review's item 1). A theme's Luau string, its module's value or
+/// a file of its folder may hold one; a toolkit's text can't. glib's
+/// conversion to C text panics on it in a debug build, and a release
+/// build's text ends there. What the library hands the app to show passes
+/// through this: a theme's names, descriptions, labels, credits, notes,
+/// printed lines and errors.
+pub fn shown(text: String) -> String {
+    if text.contains('\0') {
+        text.replace('\0', "\u{FFFD}")
+    } else {
+        text
+    }
+}
+
 impl std::fmt::Display for Note {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}: {}", self.path, self.message)
@@ -45,8 +60,8 @@ impl Notes {
             return;
         }
         self.list.push(Note {
-            path: path.to_string(),
-            message: message.into(),
+            path: shown(path.to_string()),
+            message: shown(message.into()),
         });
     }
 
