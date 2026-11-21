@@ -70,7 +70,9 @@
 //! timer, no watcher, no pass outside a compile). Off ([`set`]`(None)`,
 //! the library's default), nothing of the folder is read, written or
 //! looked at. Turning it off ([`turn_off`]) removes GMNB's files there, on
-//! a thread of its own.
+//! a thread of its own: unless it is turned on again first, and never
+//! another GMNB's write under way. A bad file is removed only if it is still
+//! the one that was looked at.
 
 use std::ffi::{CStr, CString, OsStr, OsString};
 use std::fs::File;
@@ -185,17 +187,17 @@ pub fn current() -> Option<Folder> {
 /// Only GMNB's files go (and the folder, if nothing else is left in it),
 /// and only from a folder that passes the checks.
 pub fn turn_off() -> Option<std::thread::JoinHandle<()>> {
-    let was = {
+    let (was, generation) = {
         let mut setting = lock(&SETTING);
         setting.generation += 1;
-        setting.at.take()
-    }?;
+        (setting.at.take()?, setting.generation)
+    };
     let busy = Busy::new();
     std::thread::Builder::new()
         .name("gmnb-kept-off".into())
         .spawn(move || {
             let _busy = busy;
-            remove_all(&was);
+            remove_all(&was, generation);
         })
         .ok()
 }
@@ -552,11 +554,16 @@ const LOCK_WAIT: Duration = Duration::from_secs(1);
 /// could pass the cap together; the second review's item 5), and nothing
 /// is to be written.
 fn lock_folder(dir: &OwnedFd) -> bool {
+    lock_folder_within(dir, LOCK_WAIT)
+}
+
+/// [`lock_folder`], waiting `wait` at most for another GMNB's.
+fn lock_folder_within(dir: &OwnedFd, wait: Duration) -> bool {
     let start = Instant::now();
     loop {
         match rustix::fs::flock(dir, FlockOperation::NonBlockingLockExclusive) {
             Err(Errno::WOULDBLOCK | Errno::INTR) => {
-                if start.elapsed() >= LOCK_WAIT {
+                if start.elapsed() >= wait {
                     return false;
                 }
                 std::thread::sleep(Duration::from_millis(5));
@@ -568,15 +575,41 @@ fn lock_folder(dir: &OwnedFd) -> bool {
 }
 
 /// Removes GMNB's files from `at`'s folder, and the folder if nothing else
-/// is left in it ([`turn_off`]). A folder that doesn't pass the checks is
-/// left as it is.
-fn remove_all(at: &Folder) {
+/// is left in it ([`turn_off`], of the setting's `generation`). A folder
+/// that doesn't pass the checks is left as it is. Nothing goes if the
+/// setting has changed since (turned on again, its jobs may have written
+/// there already), and nothing of another GMNB's write under way: under the
+/// folder's lock no write is, and without it a fresh temporary file stays
+/// (the fourth review's item 1: both went).
+fn remove_all(at: &Folder, generation: u64) {
     let _disk = lock(&DISK);
+    if lock(&SETTING).generation != generation {
+        return;
+    }
     let Ok(Some(opened)) = open(at, false) else {
         return;
     };
-    for (name, _) in our_files(&opened.dir).0 {
+    let locked = lock_folder(&opened.dir);
+    let now = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default();
+    for (name, kind) in our_files(&opened.dir).0 {
+        if kind == Ours::Temp && !locked {
+            let Ok(st) = rustix::fs::statat(&opened.dir, &name, AtFlags::SYMLINK_NOFOLLOW) else {
+                continue;
+            };
+            let modified = Duration::new(
+                st.st_mtime.max(0) as u64,
+                st.st_mtime_nsec as u32 % 1_000_000_000,
+            );
+            if now.saturating_sub(modified) <= STALE {
+                continue;
+            }
+        }
         let _ = rustix::fs::unlinkat(&opened.dir, &name, AtFlags::empty());
+    }
+    if locked {
+        let _ = rustix::fs::flock(&opened.dir, FlockOperation::Unlock);
     }
     let _ = rustix::fs::unlinkat(&opened.parent, &opened.name, AtFlags::REMOVEDIR);
 }
@@ -585,8 +618,20 @@ fn remove_all(at: &Folder) {
 enum Found {
     Module(wasmtime::Module),
     Missing,
-    /// There, and not to be used (and so to be replaced).
-    Bad,
+    /// There, and not to be used (and so to be replaced): the entry looked
+    /// at, if it could be told (removed only if it is still that one).
+    Bad(Option<Entry>),
+}
+
+/// An entry of the folder, as one file is told from another: its device
+/// and inode.
+type Entry = (u64, u64);
+
+/// The entry `name` in `dir` is now, if there is one.
+fn entry(dir: &OwnedFd, name: &str) -> Option<Entry> {
+    rustix::fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)
+        .ok()
+        .map(|st| (st.st_dev, st.st_ino))
 }
 
 /// The module kept as `name` in `dir`, if it is this module, compiled by
@@ -603,11 +648,13 @@ fn read_file(
     let mut file = match rustix::fs::openat(dir, name, flags, Mode::empty()) {
         Ok(fd) => File::from(fd),
         Err(Errno::NOENT) => return Found::Missing,
-        Err(_) => return Found::Bad,
+        // (What couldn't be opened, a symlink say: as it is now.)
+        Err(_) => return Found::Bad(entry(dir, name)),
     };
     let Ok(meta) = file.metadata() else {
-        return Found::Bad;
+        return Found::Bad(None);
     };
+    let seen = Some((meta.dev(), meta.ino()));
     let me = rustix::process::geteuid().as_raw();
     if !meta.file_type().is_file()
         || meta.uid() != me
@@ -615,15 +662,15 @@ fn read_file(
         || meta.len() <= HEADER as u64
         || meta.len() > cap
     {
-        return Found::Bad;
+        return Found::Bad(seen);
     }
     let mut bytes = Vec::with_capacity(meta.len() as usize);
     let read = (&mut file).take(meta.len() + 1).read_to_end(&mut bytes);
     if read.is_err() || bytes.len() as u64 != meta.len() {
-        return Found::Bad;
+        return Found::Bad(seen);
     }
     let Some(payload) = payload_of(&bytes, &engine_digest(engine), module) else {
-        return Found::Bad;
+        return Found::Bad(seen);
     };
     // SAFETY: `deserialize` runs the machine code it is given, so it must
     // be what wasmtime's `serialize` made, unmodified. What makes these
@@ -645,8 +692,27 @@ fn read_file(
             let _ = file.set_modified(SystemTime::now());
             Found::Module(module)
         }
-        Err(_) => Found::Bad,
+        Err(_) => Found::Bad(seen),
     }
+}
+
+/// Removes `name`, a bad file of `dir` found as `seen`: only under the
+/// folder's lock, taken at once or not at all (a read doesn't wait), and only
+/// if it is still that entry. Another GMNB may have written a good one in its
+/// place since it was looked at (Astra's fourth review: it was removed by
+/// name). Left, it is written over when this module's file is.
+fn remove_bad(dir: &OwnedFd, name: &str, seen: Option<Entry>) {
+    if seen.is_none() || !lock_folder_within(dir, Duration::ZERO) {
+        return;
+    }
+    if entry(dir, name) == seen {
+        // (A folder in its place goes if it is empty: unlinking one is
+        // `EISDIR`. One with something in it isn't GMNB's to remove.)
+        if rustix::fs::unlinkat(dir, name, AtFlags::empty()) == Err(Errno::ISDIR) {
+            let _ = rustix::fs::unlinkat(dir, name, AtFlags::REMOVEDIR);
+        }
+    }
+    let _ = rustix::fs::flock(dir, FlockOperation::Unlock);
 }
 
 /// Why a file couldn't be put in the folder.
@@ -767,13 +833,12 @@ impl Session {
         match read_file(dir, &name, cap, engine, module) {
             Found::Module(module) => Some(module),
             Found::Missing => None,
-            Found::Bad => {
-                // (A folder in its place goes if it is empty: unlinking one
-                // is `EISDIR`. One with something in it isn't GMNB's to
-                // remove.)
-                if rustix::fs::unlinkat(dir, &name, AtFlags::empty()) == Err(Errno::ISDIR) {
-                    let _ = rustix::fs::unlinkat(dir, &name, AtFlags::REMOVEDIR);
+            Found::Bad(seen) => {
+                #[cfg(test)]
+                if let Some(meanwhile) = tests::AFTER_LOOK.with(std::cell::Cell::take) {
+                    meanwhile();
                 }
+                remove_bad(dir, &name, seen);
                 None
             }
         }
@@ -837,6 +902,19 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    thread_local! {
+        /// For the tests: what happens between a bad file's look and its
+        /// removal (another GMNB's write, say).
+        pub(super) static AFTER_LOOK: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+            const { std::cell::Cell::new(None) };
+    }
+
+    /// The setting is the process's: the tests that change it take turns.
+    fn setting() -> MutexGuard<'static, ()> {
+        static ONE: Mutex<()> = Mutex::new(());
+        lock(&ONE)
+    }
 
     #[test]
     fn only_gmnbs_names_are_its_files() {
@@ -959,6 +1037,82 @@ mod tests {
         std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
         assert!(temp.exists(), "it couldn't be removed");
         assert!(!room, "it counts till it is gone");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// The fourth review's item 1: a removal ([`turn_off`]) that comes
+    /// after the folder was turned on again removes nothing, so what jobs
+    /// of the new setting wrote stays. It removed them: here the removal
+    /// waits for a job of the old setting (this test holds [`DISK`] as one
+    /// does), and meanwhile the folder is on again and a file written.
+    #[test]
+    fn a_removal_after_the_folder_is_on_again_removes_nothing() {
+        let _turn = setting();
+        let (base, _opened) = scratch("toggle");
+        let folder = Folder::new(&base, "gmnb/modules");
+        let file = base
+            .join("gmnb/modules")
+            .join(format!("{}.cwasm", "c".repeat(64)));
+        set(Some(folder.clone()));
+        let disk = lock(&DISK);
+        let removal = turn_off().expect("a removal");
+        set(Some(folder));
+        std::fs::write(&file, b"kept").unwrap();
+        drop(disk);
+        removal.join().unwrap();
+        set(None);
+        assert!(file.exists(), "a file of the setting on again was removed");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// The same review's item 1: a removal leaves another GMNB's write under
+    /// way (its temporary file, made just now, while it holds the folder's
+    /// lock): unlinked, its rename failed, and that GMNB noted the folder
+    /// as one it can't write. GMNB's kept files go all the same.
+    #[test]
+    fn a_removal_leaves_another_gmnbs_write_under_way() {
+        let _turn = setting();
+        let (base, _opened) = scratch("under-way");
+        let folder = base.join("gmnb/modules");
+        let kept_file = folder.join(format!("{}.cwasm", "d".repeat(64)));
+        let temp = folder.join(format!(".{}.99999.0.tmp", "e".repeat(64)));
+        std::fs::write(&kept_file, b"kept").unwrap();
+        std::fs::write(&temp, b"half").unwrap();
+        let other = File::open(&folder).unwrap();
+        rustix::fs::flock(&other, FlockOperation::LockExclusive).unwrap();
+        let generation = lock(&SETTING).generation;
+        remove_all(&Folder::new(&base, "gmnb/modules"), generation);
+        assert!(temp.exists(), "another GMNB's write under way stays");
+        assert!(!kept_file.exists(), "the files kept go");
+        drop(other);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Astra's fourth review: a bad file is removed only if it is still the
+    /// one looked at. Another GMNB may have written a good one in its place
+    /// meanwhile (here, between the look and the removal), and it was
+    /// removed by name.
+    #[test]
+    fn a_bad_file_replaced_since_it_was_looked_at_stays() {
+        let _turn = setting();
+        let (base, _opened) = scratch("replaced");
+        let folder = base.join("gmnb/modules");
+        let module = [7u8; 32];
+        let path = folder.join(file_name(&module));
+        std::fs::write(&path, b"not a module").unwrap();
+        set(Some(Folder::new(&base, "gmnb/modules")));
+        let (good, at) = (folder.join("good"), path.clone());
+        std::fs::write(&good, b"another GMNB's").unwrap();
+        AFTER_LOOK.with(|h| h.set(Some(Box::new(move || std::fs::rename(&good, &at).unwrap()))));
+        let engine = wasmtime::Engine::default();
+        let read = Session::now().expect("on").read(&engine, &module);
+        set(None);
+        assert!(read.is_none());
+        assert_eq!(
+            std::fs::read(&path).ok().as_deref(),
+            Some(&b"another GMNB's"[..]),
+            "the file written in its place stays"
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
 
