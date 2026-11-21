@@ -125,9 +125,6 @@ pub fn show(win: &Rc<Window>) {
     group.add(&accent);
     page.add(&group);
 
-    // Its tiles hold nothing yet (what they may hold together is counted
-    // while it is open).
-    crate::layers::tile::begin_session();
     // Theme, and the chosen theme's options.
     let themes = ThemeSettings::new(&ctx, &win.widget(), &dialog);
     page.add(&themes.group);
@@ -1160,16 +1157,22 @@ impl ThemeSettings {
                 if let Some((tile, option, choice)) = tile {
                     let window = self.window.upgrade();
                     let density = tile.density(window.as_ref().map(|w| w.upcast_ref()));
-                    // A tile not drawn yet, once the tiles hold their most
-                    // together, keeps its place (Astra's tenth review,
-                    // item 3); one drawn already is drawn again.
+                    // What the tiles may hold together (Astra's tenth review,
+                    // item 3): a tile whose drawing would take them past it
+                    // keeps what it shows, its place or the picture before,
+                    // the drawing let go (the eleventh, item 2: one drawn
+                    // again, holding more, was shown whatever it took). One
+                    // that holds no more than before is always shown.
                     let most =
                         crate::layers::tile::TILES_OFFSCREEN_BYTES * f64::from(density).powi(2);
-                    if tile.drawn_at() == 0.0 && crate::layers::tile::held() >= most {
+                    let held = crate::layers::tile::held();
+                    let drawn = self.ctx.hub.preview(&option, &choice, density);
+                    let grows = drawn.as_ref().map_or(0.0, |(_, holds)| holds - tile.held());
+                    if grows > 0.0 && held + grows > most {
                         self.tiles_full.set(true);
                         return;
                     }
-                    tile.set_list(self.ctx.hub.preview(&option, &choice, density), density);
+                    tile.set_list(drawn, density);
                 }
             }
         }
@@ -1190,6 +1193,13 @@ impl ThemeSettings {
         }
         self.rows.borrow_mut().clear();
         self.tiles.borrow_mut().clear();
+        // The tiles of these rows hold nothing yet: what they may hold
+        // together is counted for each theme's rows (a choice, a reload, an
+        // action's), while Settings is open (Gemini's eighth review: counted
+        // until Settings closed, a theme's tiles after another's that had
+        // filled it were none drawn, and the base look said so).
+        crate::layers::tile::begin_session();
+        self.tiles_full.set(false);
         // What was asked of the rows that were is forgotten.
         self.turns.stop();
         self.tiles_ctx.replace(None);

@@ -120,30 +120,34 @@ thread_local! {
     );
 }
 
-/// What Settings' tiles may hold off-screen together while it is open, at
-/// a scale of 1 (bytes; at another, as much for each device pixel: times
-/// its square): 128 tiles at their whole allowance, eight options of 16.
-/// The tiles not drawn yet past it aren't drawn. Each tile is a picture of
-/// its own, and on GL and Vulkan GTK's renderer keeps what it held after it
-/// was drawn, after it was scrolled away and after Settings closed (Astra's
-/// tenth review, item 3: 0.65 MB for each heavy tile drawn, measured on
-/// llvmpipe and lavapipe; 384 of them, 250 MB more, every time Settings was
-/// opened and scrolled through, until it leveled off near 900 MB).
+/// What the tiles of one build of Settings' rows may hold off-screen
+/// together (bytes, at a scale of 1; at another, as much for each device
+/// pixel: times its square): 128 tiles at their whole allowance, eight
+/// options of 16. Each build (a theme's rows, built again for another, a
+/// reload, an action's change) counts afresh. A tile whose drawing would
+/// take them past it keeps what it shows; one that holds no more than
+/// before always shows. Each tile is a picture of its own, and on GL and
+/// Vulkan GTK's renderer keeps what it held after it was drawn and scrolled
+/// away (Astra's tenth review, item 3: 0.65 MB for each heavy tile, measured
+/// on llvmpipe and lavapipe; 384 of them, 250 MB more every time Settings
+/// was opened and scrolled through, until it leveled off near 900 MB; with
+/// the bound, five reloads of a heavy theme leveled off near 690 MB).
 pub const TILES_OFFSCREEN_BYTES: f64 = 64.0 * 1024.0 * 1024.0;
 
 thread_local! {
-    /// What the tiles drawn since Settings opened hold off-screen, each at
-    /// its most ([`TILES_OFFSCREEN_BYTES`]).
+    /// What the tiles of Settings' rows hold off-screen, each at its most
+    /// ([`TILES_OFFSCREEN_BYTES`]), since the rows were built.
     static HELD: Cell<f64> = const { Cell::new(0.0) };
 }
 
-/// Settings opened: its tiles hold nothing yet.
+/// Settings' rows built (for a theme, again after a reload or an action):
+/// their tiles hold nothing yet.
 pub fn begin_session() {
     HELD.set(0.0);
 }
 
-/// What the tiles drawn since Settings opened hold off-screen together
-/// (bytes), each at its most.
+/// What the tiles of Settings' rows hold off-screen together (bytes),
+/// each at its most, since the rows were built.
 pub fn held() -> f64 {
     HELD.get()
 }
@@ -231,6 +235,11 @@ impl Tile {
     /// The density it was last drawn at (0: not drawn yet).
     pub fn drawn_at(&self) -> f32 {
         self.imp().drawn_at.get()
+    }
+
+    /// The most it has held off-screen since Settings opened (bytes).
+    pub fn held(&self) -> f64 {
+        self.imp().held.get()
     }
 
     /// What the tile shows, drawn at `density` ([`Tile::density`]), and
