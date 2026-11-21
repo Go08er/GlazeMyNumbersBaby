@@ -43,8 +43,14 @@ impl Drop for Dir {
     }
 }
 
+/// A test's own folder: named by the process, a number of its own and
+/// `name`. (Two tests here once took the same name, and the one that
+/// finished first removed the other's theme as it ran.)
 fn dir(name: &str) -> Dir {
-    let dir = std::env::temp_dir().join(format!("gmnb-modules-{}-{name}", std::process::id()));
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("gmnb-modules-{}-{n}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     Dir(dir)
