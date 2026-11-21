@@ -20,8 +20,8 @@ mod imp {
         pub pending: Cell<bool>,
         /// The density it was last drawn at (0: not drawn yet).
         pub drawn_at: Cell<f32>,
-        /// The most it has held off-screen (bytes), counted in the
-        /// session's [`super::held`].
+        /// The most it has held off-screen (bytes): Settings counts its
+        /// tiles' together.
         pub held: Cell<f64>,
     }
 
@@ -134,22 +134,22 @@ thread_local! {
 /// the bound, five reloads of a heavy theme leveled off near 690 MB).
 pub const TILES_OFFSCREEN_BYTES: f64 = 64.0 * 1024.0 * 1024.0;
 
-thread_local! {
-    /// What the tiles of Settings' rows hold off-screen, each at its most
-    /// ([`TILES_OFFSCREEN_BYTES`]), since the rows were built.
-    static HELD: Cell<f64> = const { Cell::new(0.0) };
-}
-
-/// Settings' rows built (for a theme, again after a reload or an action):
-/// their tiles hold nothing yet.
-pub fn begin_session() {
-    HELD.set(0.0);
-}
-
-/// What the tiles of Settings' rows hold off-screen together (bytes),
-/// each at its most, since the rows were built.
-pub fn held() -> f64 {
-    HELD.get()
+/// What the tiles in `root` hold off-screen together (bytes), each at its
+/// most: what `GMNB_STEPS`' `tiles` says (Settings counts its own).
+pub fn held_in(root: &gtk::Widget) -> f64 {
+    let mut held = 0.0;
+    let mut todo = vec![root.clone()];
+    while let Some(w) = todo.pop() {
+        if let Some(tile) = w.downcast_ref::<Tile>() {
+            held += tile.held();
+        }
+        let mut child = w.first_child();
+        while let Some(c) = child {
+            child = c.next_sibling();
+            todo.push(c);
+        }
+    }
+    held
 }
 
 /// The scale `widget` is shown at: its scale factor (a whole number), or
@@ -237,22 +237,21 @@ impl Tile {
         self.imp().drawn_at.get()
     }
 
-    /// The most it has held off-screen since Settings opened (bytes).
+    /// The most it has held off-screen (bytes), since it was made.
     pub fn held(&self) -> f64 {
         self.imp().held.get()
     }
 
     /// What the tile shows, drawn at `density` ([`Tile::density`]), and
     /// what it holds off-screen; `None`: nothing (the preview failed). What
-    /// it holds counts toward what Settings' tiles hold together
-    /// ([`held`]), at its most.
+    /// it holds counts toward what Settings' tiles hold together, at its
+    /// most ([`Tile::held`]).
     pub fn set_list(&self, drawn: Option<(DisplayList, f64)>, density: f32) {
         let imp = self.imp();
         imp.pending.set(false);
         imp.drawn_at.set(density);
         let (list, holds) = drawn.map_or((None, 0.0), |(list, holds)| (Some(list), holds));
         if holds > imp.held.get() {
-            HELD.set(HELD.get() + holds - imp.held.get());
             imp.held.set(holds);
         }
         imp.list.replace(list.map(Rc::new));

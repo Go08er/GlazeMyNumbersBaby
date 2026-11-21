@@ -1417,6 +1417,49 @@ return { api = 1, name = "Noting", options = {
     assert!(report.contains("tile at opacity 0.5"), "{report}");
 }
 
+/// Settings closed, and opened again, before what an action of the first
+/// asked for (its rows built again) has run: that runs on nothing closed,
+/// and what the tiles of the one open hold stays as it was (Gemini's ninth
+/// review: the closed one built its rows again, and set the tiles' total of
+/// the one open to nothing).
+#[test]
+fn a_closed_settings_builds_nothing_again_under_the_one_open() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    const THEME: &str = r#"
+local choices = {}
+for j = 1, 7 do choices[j] = { id = "c" .. j } end
+return { api = 1, name = "Acts", options = {
+    { id = "flag", type = "toggle", label = "Flag", default = false,
+      actions = { { label = "Set", run = function(o) return { flag = true } end } } },
+    { id = "p", type = "choice", label = "P", choices = choices,
+      preview = function(draw, frame, choice)
+          for _ = 1, 5 do draw:circle(frame.width / 2, frame.height / 2, frame.width, '#336699') end
+      end },
+} }"#;
+    let err = run(
+        &display,
+        THEME,
+        &[(
+            "GMNB_STEPS",
+            "settings;wait:2000;tiles;pressreopen:wc-option-action;wait:2000;tiles;close;quit",
+        )],
+        30_000,
+    );
+    assert!(
+        err.contains("GMNB_STEPS: pressed wc-option-action, and reopened"),
+        "{err}"
+    );
+    let held: Vec<f64> = err
+        .lines()
+        .filter_map(|l| l.strip_prefix("GMNB_STEPS: tiles hold "))
+        .filter_map(|l| l.strip_suffix(" bytes")?.parse().ok())
+        .collect();
+    assert_eq!(held, [7.0 * 215_040.0, 7.0 * 215_040.0], "{err}");
+}
+
 /// The built-in themes' tiles, all of them, hold far less than Settings'
 /// tiles may together: none of them is ever left undrawn.
 #[test]
