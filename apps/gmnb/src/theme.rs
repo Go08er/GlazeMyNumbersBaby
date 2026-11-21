@@ -831,7 +831,7 @@ impl Hub {
             "" => None,
             id => self.sources().into_iter().find(|s| s.id == id),
         };
-        let (mut loaded, job, files) = match source {
+        let (loaded, job, files) = match source {
             None => (None, None, None),
             Some(source) => {
                 let (loaded, job, files) = read_theme(&source);
@@ -846,9 +846,11 @@ impl Hub {
             };
             match refused {
                 Some(done) => {
-                    if let Some(Ok(theme)) = &mut loaded {
-                        theme.install_modules(done);
-                    }
+                    let Some(Ok(theme)) = loaded else {
+                        unreachable!("a job is a loaded theme's")
+                    };
+                    self.switch_compiled(id, theme, done, files);
+                    return;
                 }
                 None => {
                     let Some(Ok(theme)) = loaded else {
@@ -872,29 +874,38 @@ impl Hub {
     pub fn compiled(&self, token: u64, done: gmnb_theme::module::Compiled) {
         let pending = self.pending.borrow_mut().take_if(|p| p.token == token);
         let Some(Pending {
-            id,
-            mut theme,
-            files,
-            ..
+            id, theme, files, ..
         }) = pending
         else {
             return;
         };
-        // Its folder gone meanwhile (moved away, deleted): it isn't
-        // installed, as Settings' watch would find a moment later, or never
-        // if Settings closed first (Astra's fifth review, item 3).
+        self.switch_compiled(&id, theme, done, files);
+        let style = self.style();
+        tell_all(&self.switch_subscribers, &style);
+    }
+
+    /// The theme `id`, loaded, its modules compiled (`done`), switches in;
+    /// but if its folder went meanwhile (moved away, deleted), it isn't
+    /// installed, as Settings' watch would find a moment later, or never if
+    /// Settings closed first (Astra's fifth review, item 3), or as GMNB
+    /// starts, which waits for its compile (the sixth, item 2).
+    fn switch_compiled(
+        &self,
+        id: &str,
+        mut theme: Theme,
+        done: gmnb_theme::module::Compiled,
+        files: Option<String>,
+    ) {
         if theme
             .source
             .dir()
             .is_some_and(|dir| !themes::is_theme_folder(dir))
         {
-            self.switch(&id, None, None);
+            self.switch(id, None, None);
         } else {
             theme.install_modules(done);
-            self.switch(&id, Some(Ok(theme)), files);
+            self.switch(id, Some(Ok(theme)), files);
         }
-        let style = self.style();
-        tell_all(&self.switch_subscribers, &style);
     }
 
     /// Shows the theme loaded for `id` (`None`: it isn't installed), the
@@ -3498,6 +3509,39 @@ mod tests {
                 assert!(most <= 2, "{most} compile threads at once");
                 compiled(&hub);
                 assert_eq!(hub.shown(), "beta");
+            },
+        );
+    }
+
+    /// A theme whose folder goes as GMNB starts, while its modules compile
+    /// (GMNB waits for them then): it doesn't switch in, and is told it isn't
+    /// installed, as when it was chosen later (Astra's sixth review, item 2:
+    /// the start's compile switched it in from a folder that was gone).
+    #[test]
+    fn a_theme_whose_folder_goes_as_gmnb_starts_never_switches_in() {
+        hub_test(
+            "a_theme_whose_folder_goes_as_gmnb_starts_never_switches_in",
+            |themes| {
+                let dir = slow_theme(themes, "b");
+                // Once its compile has started (its files read), the folder
+                // goes.
+                let gone = themes.join("..").join("b-gone");
+                let mover = std::thread::spawn(move || {
+                    let until = Instant::now() + std::time::Duration::from_secs(20);
+                    while compile_threads() == 0 {
+                        assert!(Instant::now() < until, "no compile started");
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
+                    std::fs::rename(&dir, &gone).expect("moved away");
+                });
+                let hub = hub_with(themes, &[], "b");
+                mover.join().expect("moved");
+                assert_eq!(hub.shown(), "", "b switched in from a folder that was gone");
+                assert_eq!(hub.active(), "b", "still the choice");
+                assert_eq!(
+                    hub.error().as_deref(),
+                    Some("The theme “b” isn't installed")
+                );
             },
         );
     }
