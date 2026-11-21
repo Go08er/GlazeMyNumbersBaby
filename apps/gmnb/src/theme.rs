@@ -827,6 +827,7 @@ impl Hub {
         let token = self.loads.get() + 1;
         self.loads.set(token);
         self.pending.replace(None);
+        crate::compile::let_go();
         let source = match id {
             "" => None,
             id => self.sources().into_iter().find(|s| s.id == id),
@@ -867,6 +868,15 @@ impl Hub {
             }
         }
         self.switch(id, loaded, files);
+    }
+
+    /// Whether the theme of the load `token` waits for its modules still
+    /// (a compile waiting for the one running starts only then).
+    pub fn waits_for(&self, token: u64) -> bool {
+        self.pending
+            .borrow()
+            .as_ref()
+            .is_some_and(|p| p.token == token)
     }
 
     /// A theme's modules were compiled ([`crate::compile`]): if it is still
@@ -1657,10 +1667,12 @@ impl Hub {
         // Once the next frame is drawn (the base look's, if a theme is
         // switched off), what the allocator holds free is given back.
         self.layers.after_frame(crate::memory::give_back);
-        // A theme waiting for its modules doesn't switch in after this; why
-        // is said of that choice, and Settings told, as for a theme showing
-        // (Astra's sixth review, item 4: it was let go silently).
+        // A theme waiting for its modules doesn't switch in after this, nor
+        // is its compile started; why is said of that choice, and Settings
+        // told, as for a theme showing (Astra's sixth review, item 4: it was
+        // let go silently).
         let waited = self.pending.replace(None).is_some();
+        crate::compile::let_go();
         if self.with_theme(|t| t.is_none()) {
             if waited {
                 let why = format!(
@@ -1821,8 +1833,10 @@ impl Hub {
             slow.insert(id.clone(), mark);
             crate::floor::keep_newest(&mut slow, &id);
         }
-        // A theme waiting for its modules doesn't switch in after this.
+        // A theme waiting for its modules doesn't switch in after this, nor
+        // is its compile started.
         self.pending.replace(None);
+        crate::compile::let_go();
         self.switch("", None, None);
         // (A run's own choice of the saved theme leaves it saved, A4.)
         self.persist_slow((!self.run_choice.get()).then_some(id.as_str()));
@@ -3651,6 +3665,49 @@ mod tests {
                 run_waiting();
                 assert_eq!(told.get(), 1, "Settings wasn't told");
                 compiled(&hub);
+                assert_eq!(hub.shown(), "");
+            },
+        );
+    }
+
+    /// A compile waiting for the one running is let go when the base look
+    /// is chosen: it never starts (the seventh reviews, item 3: only the
+    /// hub's load waiting was let go; the compile, queued, ran once the first
+    /// had ended, maybe wrote to the disk, and a later choice waited for it).
+    #[test]
+    fn a_compile_waiting_is_let_go_when_the_base_look_is_chosen() {
+        hub_test(
+            "a_compile_waiting_is_let_go_when_the_base_look_is_chosen",
+            |themes| {
+                slow_theme(themes, "a");
+                // b's module unlike a's: a compile of its own.
+                let b = slow_theme(themes, "b");
+                let mut other = slow_module();
+                // (A custom section, `more`, empty.)
+                other.extend_from_slice(&[0, 5, 4, b'm', b'o', b'r', b'e']);
+                std::fs::write(b.join("slow.wasm"), other).expect("b's module");
+                let hub = hub_with(themes, &[], "");
+                let started = gmnb_theme::module::stats().threads;
+                hub.set_theme("a");
+                hub.set_theme("b");
+                hub.set_theme("");
+                // a's compile ends; what was waiting would start then.
+                let until = Instant::now() + std::time::Duration::from_secs(30);
+                while compile_threads() > 0 {
+                    assert!(Instant::now() < until, "a's compile never ended");
+                    glib::MainContext::default().iteration(false);
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                let then = Instant::now() + std::time::Duration::from_secs(1);
+                while Instant::now() < then {
+                    glib::MainContext::default().iteration(false);
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                assert_eq!(
+                    gmnb_theme::module::stats().threads - started,
+                    1,
+                    "b's compile started after the base look was chosen"
+                );
                 assert_eq!(hub.shown(), "");
             },
         );

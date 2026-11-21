@@ -52,8 +52,17 @@ pub fn start(job: Job, token: u64) -> Option<Compiled> {
     refused
 }
 
+/// The compile waiting for the one running, if one is, let go: the hub gave
+/// its theme up (another load, the base look chosen, the memory backstop,
+/// the frame-rate floor). Left, it started when the one running ended, a
+/// thread and a compiler's memory for nothing (Astra's seventh review, item
+/// 3).
+pub fn let_go() {
+    FLIGHT.with(|flight| flight.borrow_mut().next = None);
+}
+
 /// What a compile thread made, handed to the main loop; then the compile
-/// that waited for it, if one did, starts.
+/// that waited for it, if one did and the hub still waits for it, starts.
 fn arrived(token: u64, done: Compiled) {
     glib::MainContext::default().invoke(move || {
         if let Some(hub) = Hub::current() {
@@ -65,6 +74,7 @@ fn arrived(token: u64, done: Compiled) {
             flight.next.take()
         });
         if let Some((job, token)) = next
+            && Hub::current().is_some_and(|hub| hub.waits_for(token))
             && let Some(refused) = start(job, token)
             && let Some(hub) = Hub::current()
         {
