@@ -1202,8 +1202,8 @@ return { api = 1, name = "Seven", options = {
 /// report says why, once; opened again, it counts afresh (Astra's tenth
 /// review, item 3: GL and Vulkan keep what each tile held, after Settings
 /// closes too, and nothing bounded Settings as a whole). 144 tiles of
-/// twelve circles over the whole of each, 516,096 bytes: 131 are drawn
-/// (the 131st, begun under the total, takes it past).
+/// twelve circles over the whole of each, 516,096 bytes: 130 are drawn
+/// (the 131st's drawing would take them past it: let go).
 #[test]
 fn tiles_past_what_they_may_hold_together_keep_their_place() {
     let Some(display) = display() else {
@@ -1242,7 +1242,7 @@ return { api = 1, name = "Full", options = options }"#;
     for (n, at) in tiles.iter().enumerate() {
         assert_eq!(at.len(), 144, "opened {n}: {err}");
         let drawn = at.iter().filter(|a| **a != "-").count();
-        assert_eq!(drawn, 131, "opened {n}: {at:?}");
+        assert_eq!(drawn, 130, "opened {n}: {at:?}");
     }
     let reports: Vec<&str> = err
         .lines()
@@ -1258,6 +1258,163 @@ return { api = 1, name = "Full", options = options }"#;
     }
     // Opened again, its first tiles are drawn again.
     assert!(err.contains("tile drawn 132"), "{err}");
+    let held: Vec<f64> = err
+        .lines()
+        .filter_map(|l| l.strip_prefix("GMNB_STEPS: tiles hold "))
+        .filter_map(|l| l.strip_suffix(" bytes")?.parse().ok())
+        .collect();
+    assert!(
+        held.iter().all(|h| *h <= 64.0 * 1024.0 * 1024.0),
+        "{held:?}"
+    );
+}
+
+/// The same 144 tiles drawn flat, then each made to hold 516,096 bytes by
+/// an option changed while Settings stays open: drawn again, they hold no
+/// more than 64 MiB together either; the tiles whose drawing would take
+/// them past it keep their picture before, and the report says why, once
+/// (Astra's eleventh review, item 2: drawn again, a tile was shown whatever
+/// it held, 70.875 MiB together, and nothing was said).
+#[test]
+fn tiles_drawn_again_holding_more_keep_within_what_they_may_hold_together() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    const THEME: &str = r#"
+local options = { { id = "heavy", type = "toggle", label = "Heavy", default = false } }
+for i = 1, 9 do
+	local choices = {}
+	for j = 1, 16 do choices[j] = { id = "c" .. j } end
+	options[#options + 1] = { id = "o" .. i, type = "choice", label = "O" .. i, choices = choices,
+		preview = function(draw, frame, choice)
+			if frame.ctx.options.heavy then
+				for _ = 1, 12 do draw:circle(frame.width / 2, frame.height / 2, frame.width, '#336699') end
+			end
+		end }
+end
+return { api = 1, name = "Growing", options = options }"#;
+    let err = run(
+        &display,
+        THEME,
+        &[(
+            "GMNB_STEPS",
+            "settings;wait:3000;tiles;report;switch:wc-option-toggle:on;wait:4000;tiles;report;close;quit",
+        )],
+        60_000,
+    );
+    let held: Vec<f64> = err
+        .lines()
+        .filter_map(|l| l.strip_prefix("GMNB_STEPS: tiles hold "))
+        .filter_map(|l| l.strip_suffix(" bytes")?.parse().ok())
+        .collect();
+    assert_eq!(held.len(), 2, "{err}");
+    assert_eq!(held[0], 0.0, "{err}");
+    assert_eq!(held[1], 130.0 * 516_096.0, "{err}");
+    let reports: Vec<&str> = err
+        .lines()
+        .filter(|l| l.starts_with("GMNB_STEPS: report"))
+        .collect();
+    assert_eq!(reports.len(), 2, "{err}");
+    assert!(!reports[0].contains("the rest aren't drawn"), "{err}");
+    assert_eq!(
+        reports[1].matches("the rest aren't drawn").count(),
+        1,
+        "{err}"
+    );
+}
+
+/// What a theme's tiles may hold together is counted for each theme's rows
+/// while Settings is open: after a theme whose tiles filled it, the next
+/// theme's tiles, which hold nothing, are all drawn, and nothing is said;
+/// nor in the base look (Gemini's eighth review: counted until Settings
+/// closed, every tile of the next theme kept its place, and the base look
+/// said the tiles were full).
+#[test]
+fn what_tiles_may_hold_is_counted_for_each_themes_rows() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    const THEME: &str = r#"
+local options = {}
+for i = 1, 9 do
+	local choices = {}
+	for j = 1, 16 do choices[j] = { id = "c" .. j } end
+	options[i] = { id = "o" .. i, type = "choice", label = "O" .. i, choices = choices,
+		preview = function(draw, frame, choice)
+			for _ = 1, 12 do draw:circle(frame.width / 2, frame.height / 2, frame.width, '#336699') end
+		end }
+end
+return { api = 1, name = "Full", options = options }"#;
+    let err = run(
+        &display,
+        THEME,
+        &[(
+            "GMNB_STEPS",
+            "settings;wait:4000;report;choose:sprinkles;wait:3000;tiles;report;\
+             choose:base;wait:1500;report;close;quit",
+        )],
+        60_000,
+    );
+    let reports: Vec<&str> = err
+        .lines()
+        .filter(|l| l.starts_with("GMNB_STEPS: report"))
+        .collect();
+    assert_eq!(reports.len(), 3, "{err}");
+    assert!(reports[0].contains("the rest aren't drawn"), "{err}");
+    assert!(
+        !reports[1].contains("the rest aren't drawn"),
+        "sprinkles: {err}"
+    );
+    assert!(
+        !reports[2].contains("the rest aren't drawn"),
+        "the base look: {err}"
+    );
+    let at: Vec<&str> = err
+        .lines()
+        .find_map(|l| l.strip_prefix("GMNB_STEPS: tiles drawn at "))
+        .unwrap_or_default()
+        .split_whitespace()
+        .collect();
+    assert_eq!(at, ["1"; 7], "sprinkles' tiles: {err}");
+}
+
+/// What a tile notes as it is drawn again for a change of `ctx` (the
+/// opacity, the accent, the light or the dark) is shown in Settings' report
+/// when the first pass draws them all (Gemini's eighth review, item 3: the
+/// passes said what they noted only when there was more than one).
+#[test]
+fn what_tiles_note_drawn_again_in_one_pass_is_reported() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    const THEME: &str = r#"
+return { api = 1, name = "Noting", options = {
+    { id = "p", type = "choice", label = "P", choices = { { id = "a" } },
+      preview = function(draw, frame, choice)
+          print("tile at opacity " .. tostring(frame.ctx.opacity))
+      end },
+} }"#;
+    let err = run(
+        &display,
+        THEME,
+        &[(
+            "GMNB_STEPS",
+            "settings;wait:2000;slide:wc-opacity-slider:0.5;wait:1500;report;close;quit",
+        )],
+        30_000,
+    );
+    let report = err
+        .lines()
+        .find(|l| l.starts_with("GMNB_STEPS: report"))
+        .unwrap_or_else(|| panic!("no report: {err}"));
+    assert!(
+        err.contains("tile at opacity 0.5"),
+        "not drawn again: {err}"
+    );
+    assert!(report.contains("tile at opacity 0.5"), "{report}");
 }
 
 /// The built-in themes' tiles, all of them, hold far less than Settings'
@@ -1299,12 +1456,12 @@ fn the_built_in_themes_tiles_hold_far_less_than_they_may_together() {
 }
 
 /// An action of a theme's in Settings, pressed after the theme was loaded
-/// again without Settings building its rows again (a load for the run,
-/// `GMNB_STEPS`' `theme:`; Settings' own loads build them again at once):
-/// it isn't run in the theme loaded since, whose functions it isn't one of
-/// (a theme's hooks run only in it: pf-lib's tenth round, item 4); the rows
-/// are built again, and the action pressed then runs. It was handed to the
-/// new theme, which refused it ("a function from another theme").
+/// again for the run (`GMNB_STEPS`' `theme:`): Settings has built its rows
+/// again, of the theme loaded, and the action pressed is that theme's, and
+/// runs, each time (it was the theme before's, handed to the new theme,
+/// which refused it, "a function from another theme": a theme's hooks run
+/// only in it, pf-lib's tenth round, item 4; and Astra's eleventh review,
+/// item 1, Settings wasn't told of the load).
 #[test]
 fn an_action_of_a_theme_loaded_again_since_isnt_run_in_the_new_one() {
     let Some(display) = display() else {
@@ -1331,7 +1488,7 @@ return { api = 1, name = "Acts", options = {
         err.lines()
             .filter(|l| l.contains("gmnb theme dev: the action ran"))
             .count(),
-        1,
+        2,
         "{err}"
     );
 }

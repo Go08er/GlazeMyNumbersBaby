@@ -2126,16 +2126,23 @@ holds counted in those pixels too; it is drawn at its scale factor (as
 Settings is built, before it is shown, at its window's), and drawn again
 when that changes (every tile's at once, as the window goes to another
 screen, in Settings' passes, as their first drawing was), but not when it
-was drawn at that scale already. Settings' tiles together may hold **64 MiB**
-off-screen while it is open (at a scale of 1; at another, as much for
-each device pixel, so 256 MiB at 2), 128 tiles at their whole allowance,
-each counted at its most: past it, the tiles not drawn yet keep their
-place, and Settings says so under the list, once; opened again, it counts
-afresh. On GL and Vulkan GTK's renderer keeps what each tile held after it
-was drawn, scrolled away, and after Settings closed: measured on llvmpipe
-and lavapipe, 0.65 MB for each tile of a blur and four circles, 250 MB
-more for 384 of them, every time Settings was opened and scrolled through,
-until it leveled off near 900 MB (on cairo, nothing). The built-in themes'
+was drawn at that scale already. The tiles of one build of Settings'
+rows may hold **64 MiB** off-screen together (at a scale of 1; at
+another, as much for each device pixel, so 256 MiB at 2), 128 tiles at
+their whole allowance, each counted at its most. A tile whose drawing
+would take them past it, drawn for the first time or again (an option
+changed), keeps what it shows, its place or its picture before (a tile
+that holds no more than before always shows), and Settings says so under
+the list, once. The rows built again (another theme, a reload, an
+action's change), it counts afresh: it bounds one theme's set of tiles
+for each build, not all Settings draws while it is open. Why: on GL and
+Vulkan GTK's renderer keeps what each tile held after it was drawn and
+scrolled away. Measured on llvmpipe and lavapipe, a tile of a blur and
+four circles is 0.65 MB; 384 of them, no bound, 250 MB more each time
+Settings was opened and scrolled through, until it leveled off near
+900 MB. Bounded (201 of them fit), a heavy theme loaded again five times
+with Settings open, scrolled through each time: 317 MB, then 447, 578,
+645, 685, 685 and 689 MB (on cairo, nothing is kept). The built-in themes'
 tiles hold half a megabyte together (Aurora's) or nothing.
 
 Each kind holds, for each device pixel of what it covers (its box, as

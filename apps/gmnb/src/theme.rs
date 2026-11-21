@@ -800,9 +800,18 @@ impl Hub {
     /// The same for this run alone (`GMNB_STEPS`' `theme:`, the bench), as
     /// `--theme` chooses: the saved choice is left as it is, also by the
     /// floor ([`Hub::floor_tripped`]).
+    /// Settings, which didn't load it, is told once it shows (as when a
+    /// theme switches in after its compile), and builds its rows again
+    /// (Astra's eleventh review, item 1: the rows of the theme before stayed,
+    /// and wrote to the theme loaded). Settings' own loads (a choice, Reload,
+    /// a module changed, a theme gone or back) build them again themselves.
     pub fn set_run_theme(&self, id: &str) {
         self.run_choice.set(true);
         self.load(id, false);
+        if self.pending.borrow().is_none() {
+            let style = self.style();
+            tell_all(&self.switch_subscribers, &style);
+        }
     }
 
     /// Which load of a theme this is: one more for each choice and each

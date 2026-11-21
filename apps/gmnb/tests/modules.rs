@@ -1438,6 +1438,58 @@ fn an_option_used_while_the_next_theme_compiles_is_saved_for_the_theme_showing_i
     );
 }
 
+/// A theme loaded for the run while Settings is open (`GMNB_STEPS`'
+/// `theme:`, the bench): Settings is told, and builds its rows again, of
+/// that theme; and a toggle of the rows before, turned then, writes nothing
+/// to it (Astra's eleventh review, item 1: alpha's rows stayed, and turning
+/// its `flag` wrote `true` to beta's settings, and saved them).
+#[test]
+fn a_toggle_of_the_theme_before_writes_nothing_to_the_one_loaded_for_the_run() {
+    let display = display_or_skip!();
+    let profile = Profile::new("stale");
+    let themes = profile.path("data/gmnb/themes");
+    for (id, name) in [("alpha", "Alpha"), ("beta", "Beta")] {
+        std::fs::create_dir_all(themes.join(id)).unwrap();
+        std::fs::write(
+            themes.join(id).join("theme.luau"),
+            format!(
+                "return {{ api = 1, name = \"{name}\", options = {{ {{ id = \"flag\", \
+                 type = \"toggle\", label = \"{name} flag\", default = false }} }} }}"
+            ),
+        )
+        .unwrap();
+    }
+    let app = Running::start(
+        &display,
+        &profile,
+        &[
+            ("GMNB_THEME", "alpha"),
+            ("GMNB_PREFS", "1"),
+            ("GMNB_STEPS_AFTER_MS", "1500"),
+            (
+                "GMNB_STEPS",
+                "holdswitch:wc-option-toggle;theme:beta;wait:500;options;\
+                 setheldswitch:on;wait:800;quit",
+            ),
+        ],
+    );
+    let err = app.finish();
+    assert!(err.contains("GMNB_STEPS: holding a switch row"), "{err}");
+    assert!(err.contains("GMNB_STEPS: held switch set"), "{err}");
+    let saved =
+        std::fs::read_to_string(profile.path("config/gmnb/settings.json")).unwrap_or_default();
+    let saved: serde_json::Value = serde_json::from_str(&saved).unwrap_or_default();
+    assert!(
+        saved["theme_options"]["beta"]["flag"].as_bool() != Some(true),
+        "alpha's toggle wrote to beta: {saved}"
+    );
+    assert!(
+        err.lines().any(|l| l == "GMNB_STEPS: options Beta flag"),
+        "Settings kept alpha's rows: {err}"
+    );
+    assert!(!err.contains("panicked"), "{err}");
+}
+
 // ---- Settings' list keeps the keyboard's focus; a failed theme whose folder goes ----------
 
 /// Chosen with the keyboard (the focus on its row, Space), a theme with

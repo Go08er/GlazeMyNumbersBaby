@@ -125,9 +125,6 @@ pub fn show(win: &Rc<Window>) {
     group.add(&accent);
     page.add(&group);
 
-    // Its tiles hold nothing yet (what they may hold together is counted
-    // while it is open).
-    crate::layers::tile::begin_session();
     // Theme, and the chosen theme's options.
     let themes = ThemeSettings::new(&ctx, &win.widget(), &dialog);
     page.add(&themes.group);
@@ -459,6 +456,8 @@ struct ThemeSettings {
     building: std::cell::Cell<bool>,
     /// Settings has closed.
     closed: std::cell::Cell<bool>,
+    /// The options are to be built again ([`ThemeSettings::rebuild_soon`]).
+    rebuild_asked: std::cell::Cell<bool>,
     /// Tiles were left undrawn, past what they may hold together
     /// ([`crate::layers::tile::TILES_OFFSCREEN_BYTES`]): the report says so.
     tiles_full: std::cell::Cell<bool>,
@@ -551,6 +550,7 @@ impl ThemeSettings {
             building: std::cell::Cell::new(false),
             closed: std::cell::Cell::new(false),
             tiles_full: std::cell::Cell::new(false),
+            rebuild_asked: std::cell::Cell::new(false),
             pending: Rc::default(),
         });
         {
@@ -991,8 +991,17 @@ impl ThemeSettings {
     }
 
     /// One option changed: tell the theme, save it, and show or hide the
-    /// options as their `visible` now says.
-    fn changed(self: &Rc<Self>, id: &str, value: OptionValue, drag: bool) {
+    /// options as their `visible` now says. `built`: the load of the theme
+    /// the control's rows were built for ([`Hub::epoch`]); a control of
+    /// rows built for another than the one showing (it was loaded since,
+    /// and they weren't built again) writes nothing, and the rows are built
+    /// again, of the theme now (Astra's eleventh review, item 1: a toggle of
+    /// theme A's rows wrote its `flag` to theme B's settings, and saved it).
+    fn changed(self: &Rc<Self>, built: u64, id: &str, value: OptionValue, drag: bool) {
+        if built != self.ctx.hub.epoch() {
+            self.rebuild_soon();
+            return;
+        }
         // The theme showing, whose options these are: not the one chosen
         // last, while its modules compile (the rows are still the showing
         // theme's, and `set_option` changes its).
@@ -1019,6 +1028,24 @@ impl ThemeSettings {
         self.want_tiles();
         self.ask();
         self.sync_report();
+    }
+
+    /// The options built again, of the theme now, once the main loop has
+    /// its turn (a control of rows built for a load before it was used:
+    /// [`ThemeSettings::changed`]); once, however many such come first.
+    fn rebuild_soon(self: &Rc<Self>) {
+        if self.rebuild_asked.replace(true) {
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        gtk::glib::idle_add_local_once(move || {
+            if let Some(t) = weak.upgrade() {
+                t.rebuild_asked.set(false);
+                if !t.closed.get() {
+                    t.rebuild_options();
+                }
+            }
+        });
     }
 
     /// Has the theme draw every tile again (still pictures, for the
@@ -1130,16 +1157,22 @@ impl ThemeSettings {
                 if let Some((tile, option, choice)) = tile {
                     let window = self.window.upgrade();
                     let density = tile.density(window.as_ref().map(|w| w.upcast_ref()));
-                    // A tile not drawn yet, once the tiles hold their most
-                    // together, keeps its place (Astra's tenth review,
-                    // item 3); one drawn already is drawn again.
+                    // What the tiles may hold together (Astra's tenth review,
+                    // item 3): a tile whose drawing would take them past it
+                    // keeps what it shows, its place or the picture before,
+                    // the drawing let go (the eleventh, item 2: one drawn
+                    // again, holding more, was shown whatever it took). One
+                    // that holds no more than before is always shown.
                     let most =
                         crate::layers::tile::TILES_OFFSCREEN_BYTES * f64::from(density).powi(2);
-                    if tile.drawn_at() == 0.0 && crate::layers::tile::held() >= most {
+                    let held = crate::layers::tile::held();
+                    let drawn = self.ctx.hub.preview(&option, &choice, density);
+                    let grows = drawn.as_ref().map_or(0.0, |(_, holds)| holds - tile.held());
+                    if grows > 0.0 && held + grows > most {
                         self.tiles_full.set(true);
                         return;
                     }
-                    tile.set_list(self.ctx.hub.preview(&option, &choice, density), density);
+                    tile.set_list(drawn, density);
                 }
             }
         }
@@ -1160,6 +1193,13 @@ impl ThemeSettings {
         }
         self.rows.borrow_mut().clear();
         self.tiles.borrow_mut().clear();
+        // The tiles of these rows hold nothing yet: what they may hold
+        // together is counted for each theme's rows (a choice, a reload, an
+        // action's), while Settings is open (Gemini's eighth review: counted
+        // until Settings closed, a theme's tiles after another's that had
+        // filled it were none drawn, and the base look said so).
+        crate::layers::tile::begin_session();
+        self.tiles_full.set(false);
         // What was asked of the rows that were is forgotten.
         self.turns.stop();
         self.tiles_ctx.replace(None);
@@ -1202,6 +1242,10 @@ impl ThemeSettings {
         let subtitle = gtk::glib::markup_escape_text(def.description.as_deref().unwrap_or(""));
         let weak = Rc::downgrade(self);
         let id = def.id.clone();
+        // The load of the theme these rows are built for: a control of them
+        // used once it has been loaded again writes nothing
+        // ([`ThemeSettings::changed`]).
+        let built = self.ctx.hub.epoch();
         // Whether a control's change is the user's to apply: not while the
         // rows are being built, and not while Settings is covered
         // (R15-M-02: the caller then puts the control back).
@@ -1223,6 +1267,7 @@ impl ThemeSettings {
                     .title(title)
                     .subtitle(subtitle)
                     .active(on)
+                    .css_classes(["wc-option-toggle"])
                     .build();
                 row.connect_active_notify(move |r| {
                     let Some(t) = weak.upgrade() else { return };
@@ -1240,7 +1285,7 @@ impl ThemeSettings {
                         return;
                     }
                     if r.is_active() != saved {
-                        t.changed(&id, OptionValue::Bool(r.is_active()), false);
+                        t.changed(built, &id, OptionValue::Bool(r.is_active()), false);
                     }
                 });
                 row.upcast()
@@ -1333,7 +1378,7 @@ impl ThemeSettings {
                         return;
                     };
                     if saved != Some(at) {
-                        t.changed(&id, OptionValue::Text(ids[at].clone()), false);
+                        t.changed(built, &id, OptionValue::Text(ids[at].clone()), false);
                     }
                 });
                 // (The tiles follow `ctx`: `ThemeSettings::new`.)
@@ -1382,7 +1427,7 @@ impl ThemeSettings {
                         return;
                     }
                     if let Some(choice) = ids.get(chosen).filter(|_| saved != Some(chosen)) {
-                        t.changed(&id, OptionValue::Text(choice.clone()), false);
+                        t.changed(built, &id, OptionValue::Text(choice.clone()), false);
                     }
                 });
                 row.upcast()
@@ -1426,7 +1471,7 @@ impl ThemeSettings {
                     let c = b.rgba();
                     let hex = to_hex([c.red(), c.green(), c.blue()]);
                     // A colour being dragged in the chooser: a step of many.
-                    t.changed(&id, OptionValue::Text(hex), true);
+                    t.changed(built, &id, OptionValue::Text(hex), true);
                 });
                 let row = adw::ActionRow::builder()
                     .title(title)
@@ -1509,7 +1554,7 @@ impl ThemeSettings {
                         shown.set_text(&show(v));
                         s.update_property(&[gtk::accessible::Property::ValueText(&show(v))]);
                         if v != saved {
-                            t.changed(&id, OptionValue::Number(v), true);
+                            t.changed(built, &id, OptionValue::Number(v), true);
                         }
                     });
                 }
@@ -1547,14 +1592,12 @@ impl ThemeSettings {
                     if t.ctx.layers.covers(b) {
                         return;
                     }
-                    // Of a theme loaded again since the rows were built
-                    // (a load for the run, which doesn't tell Settings):
-                    // not handed to the theme now, whose functions it isn't
-                    // one of (a theme's hooks run only in it). The rows are
+                    // Of a theme loaded again since the rows were built: not
+                    // handed to the theme now, whose functions it isn't one
+                    // of (a theme's hooks run only in it). The rows are
                     // built again, of the theme now.
-                    if t.tiles_epoch.get() != t.ctx.hub.epoch() {
-                        let t2 = t.clone();
-                        gtk::glib::idle_add_local_once(move || t2.rebuild_options());
+                    if built != t.ctx.hub.epoch() {
+                        t.rebuild_soon();
                         return;
                     }
                     // (The showing theme's: the action is one of its.)
@@ -1578,6 +1621,8 @@ impl ThemeSettings {
                 action_row.add_suffix(&button);
             }
         }
+        // (`GMNB_STEPS`' `options` lists the rows by it.)
+        row.add_css_class("wc-option-row");
         row
     }
 }
