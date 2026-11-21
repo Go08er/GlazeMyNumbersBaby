@@ -537,6 +537,38 @@ return { api = 1, name = 'T', layers = { background = { draw = function() end } 
     assert!(took < std::time::Duration::from_millis(250), "{took:?}");
 }
 
+/// The peer review's L5: a paint is its call's (docs/theming-wasm.md, "not a
+/// paint of this call"). Each call numbered its paints from 1 again, so a
+/// handle kept in the module's memory from an earlier call named the paint
+/// made at its place in this one, and drew with it. After the failure the
+/// module starts afresh (its memory too) and draws again.
+#[test]
+fn a_paint_kept_from_an_earlier_call_is_refused() {
+    let body = "(if (i32.eqz (i32.load (i32.const 1024))) \
+                  (then \
+                    (i32.store (i32.const 1024) (call $paint_color (f64.const 0) (f64.const 1) (f64.const 0) (f64.const 1))) \
+                    (call $rect (f64.const 0) (f64.const 0) (f64.const 1) (f64.const 1) (i32.load (i32.const 1024)))) \
+                  (else \
+                    (drop (call $paint_color (f64.const 0) (f64.const 0) (f64.const 1) (f64.const 1))) \
+                    (call $rect (f64.const 0) (f64.const 0) (f64.const 1) (f64.const 1) (i32.load (i32.const 1024)))))";
+    let (_d, t) = theme("paint-kept", body, "", &[]);
+    let first = draw(&t, &Ctx::default()).expect("its own paint");
+    assert_eq!(first.list.ops.len(), 1);
+    let green = format!("{:?}", first.list.ops[0]);
+    match draw(&t, &Ctx::default()) {
+        Err(Failure::Failed(e)) => {
+            assert!(
+                format!("{e:?}").contains("not a paint of this call"),
+                "{e:?}"
+            )
+        }
+        other => panic!("the first call's paint, drawn in the second: {other:?}"),
+    }
+    // Started afresh: the first call's draw again.
+    let again = draw(&t, &Ctx::default()).expect("afresh");
+    assert_eq!(format!("{:?}", again.list.ops[0]), green);
+}
+
 #[test]
 fn files_outside_the_folder_or_not_pictures_are_luaus_refusals() {
     let outside =
