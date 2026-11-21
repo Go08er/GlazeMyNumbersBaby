@@ -842,6 +842,11 @@ pub(crate) struct Modules {
     /// What the theme's own module is given (named with
     /// [`Modules::name_own`]).
     setup: Option<crate::wasm::Setup>,
+    /// The theme's own module's bytes, if they were read already: those its
+    /// table was read from (a theme that is its module alone), compiled so
+    /// rather than read again (the second review's item 3: a file rebuilt
+    /// in between paired one revision's table with another's code).
+    own_bytes: Option<Arc<[u8]>>,
 }
 
 impl Modules {
@@ -860,16 +865,24 @@ impl Modules {
             notes: Vec::new(),
             sites: HashSet::new(),
             setup: None,
+            own_bytes: None,
         }
     }
 
     /// Names the theme's own module, `file` (the experiment's
     /// `theme.wasm`), given `setup`: compiled with the others, counted with
-    /// them, started with the host's imports. `None`: refused (noted).
-    pub(crate) fn name_own(&mut self, file: &str, setup: crate::wasm::Setup) -> Option<usize> {
+    /// them, started with the host's imports; compiled from `bytes` if they
+    /// were read already (its table's). `None`: refused (noted).
+    pub(crate) fn name_own(
+        &mut self,
+        file: &str,
+        setup: crate::wasm::Setup,
+        bytes: Option<Arc<[u8]>>,
+    ) -> Option<usize> {
         let at = self.name(file)?;
         self.slots[at].own = true;
         self.setup = Some(setup);
+        self.own_bytes = bytes;
         Some(at)
     }
 
@@ -982,12 +995,16 @@ impl Modules {
                 continue;
             }
             let file = self.slots[at].file.clone();
-            let size = match self.source.size(&file) {
-                Ok(size) => size,
-                Err(e) => {
-                    self.refuse(at, e);
-                    continue;
-                }
+            let read = self.slots[at].own.then(|| self.own_bytes.take()).flatten();
+            let size = match &read {
+                Some(bytes) => bytes.len() as u64,
+                None => match self.source.size(&file) {
+                    Ok(size) => size,
+                    Err(e) => {
+                        self.refuse(at, e);
+                        continue;
+                    }
+                },
             };
             if total + size > self.bytes {
                 let why = format!(
@@ -997,14 +1014,19 @@ impl Modules {
                 self.refuse(at, why);
                 continue;
             }
-            let bytes = match self.source.read(&file, self.bytes - total) {
-                Ok(bytes) => bytes,
-                Err(e) => {
-                    self.refuse(at, e);
-                    continue;
-                }
+            let bytes: Arc<[u8]> = match read {
+                Some(bytes) => bytes,
+                None => match self.source.read(&file, self.bytes - total) {
+                    Ok(bytes) => bytes.into(),
+                    Err(e) => {
+                        self.refuse(at, e);
+                        continue;
+                    }
+                },
             };
-            total += size;
+            // (What was read: the file may have changed since its size was
+            // looked at. The second review's item 4.)
+            total += bytes.len() as u64;
             let hash = hash(&bytes);
             match cached(hash, &bytes) {
                 Some(module) => {
@@ -1014,7 +1036,7 @@ impl Modules {
                     self.slots[at].state = State::Compiling;
                     items.push(Item {
                         slot: at,
-                        bytes: bytes.into(),
+                        bytes,
                         hash,
                         own: self.slots[at].own,
                     });
@@ -1548,6 +1570,11 @@ fn call(lua: &Lua, modules: &RefCell<Modules>, args: MultiValue) -> mlua::Result
     count(&CALLS);
     let mut out = vec![Val::I32(0); results];
     live.store.data_mut().span = Some(span);
+    // (A theme's own module, called from its Luau: its call's paints are
+    // its own, as a hook call's are.)
+    if let Some(host) = live.store.data_mut().host.as_mut() {
+        host.begin_call();
+    }
     // (The deadline first: a tick after it stops the call at its first
     // check, and one before it is seen by `arm_for`, which arms again.)
     live.store.set_epoch_deadline(1);
@@ -1555,14 +1582,20 @@ fn call(lua: &Lua, modules: &RefCell<Modules>, args: MultiValue) -> mlua::Result
     // returns.
     let done = arm_for(&span).then(|| func.call(&mut live.store, &values, &mut out));
     live.store.data_mut().span = None;
+    if let Some(host) = live.store.data_mut().host.as_mut() {
+        host.end_call();
+    }
     match done {
         None => Err(mlua::Error::runtime(
             "module:call: this system can't time a module's call, so none is made",
         )),
+        // Judged by the span, however the call ended: the timer may be a
+        // tick late, or another thread's, and a call that came back past
+        // the deadline without a trap is the hook's timeout too, the module
+        // started afresh (the second review's item 2: it went on with its
+        // memory as the late call left it).
+        Some(_) if span.is_over() => timeout(&mut m),
         Some(Ok(())) => Ok(out.iter().map(result).collect()),
-        // Judged by the span: the timer may be a tick late, or another
-        // thread's.
-        Some(Err(_)) if span.is_over() => timeout(&mut m),
         Some(Err(e)) => Err(mlua::Error::runtime(format!(
             "module:call: {file}: {name}: {}",
             short(&e)

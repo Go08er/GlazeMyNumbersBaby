@@ -58,7 +58,8 @@
 //! the rename, and waiting up to a second for another's. A module compiled
 //! to more than [`FILE_CAP`] isn't kept, nor one that other GMNBs' writes
 //! under way leave no room for (then no file kept goes), nor one whose
-//! write waited a second for the lock in vain.
+//! write waited a second for the lock in vain, nor any in a folder that
+//! can't be locked (a file system without `flock`).
 //!
 //! # When
 //!
@@ -464,15 +465,18 @@ fn our_files(dir: &OwnedFd) -> Vec<(CString, Ours)> {
         .collect()
 }
 
-/// Keeps `dir` under `cap` with `incoming` bytes more, the file `replacing`
-/// left out (it is being written again): temporary files left by writes
-/// that never finished go, then the files used longest ago until it fits.
+/// Keeps `dir` under `cap` with `incoming` bytes more: temporary files left
+/// by writes that never finished go, then the files used longest ago until
+/// it fits. A file of the module being written (another GMNB's, written
+/// while this one compiled it) is counted with the rest: it stays till the
+/// rename (the second review's item 5: it was left out, and the folder held
+/// the cap and a file more meanwhile).
 /// A temporary file younger than [`STALE`] is a write under way (another
 /// GMNB's: this process writes one at a time): it takes room, and is never
 /// one to remove for it. Whether it fits now: if those writes under way
 /// leave no room for it, whatever went, no file kept goes, and nothing is
 /// to be written (the peer review's L4: it was written all the same).
-fn make_room(dir: &OwnedFd, replacing: &str, incoming: u64, cap: u64) -> bool {
+fn make_room(dir: &OwnedFd, incoming: u64, cap: u64) -> bool {
     let now = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap_or_default();
@@ -480,9 +484,6 @@ fn make_room(dir: &OwnedFd, replacing: &str, incoming: u64, cap: u64) -> bool {
     let mut total: u64 = 0;
     let mut under_way: u64 = 0;
     for (name, kind) in our_files(dir) {
-        if name.as_bytes() == replacing.as_bytes() {
-            continue;
-        }
         let Ok(st) = rustix::fs::statat(dir, &name, AtFlags::SYMLINK_NOFOLLOW) else {
             continue;
         };
@@ -527,9 +528,10 @@ const LOCK_WAIT: Duration = Duration::from_secs(1);
 /// together they keep it under its cap: two that each counted room for
 /// their own before either had written could pass it (the peer review's
 /// L4). This process's writes are one at a time already ([`DISK`]).
-/// `false`: another held it all that time, and nothing is to be written.
-/// A file system without such locks (any other error) is written without
-/// one, as before.
+/// `false`: another held it all that time, or it can't be taken (a file
+/// system without such locks, any other error: written unlocked, writes
+/// could pass the cap together; the second review's item 5), and nothing
+/// is to be written.
 fn lock_folder(dir: &OwnedFd) -> bool {
     let start = Instant::now();
     loop {
@@ -540,7 +542,8 @@ fn lock_folder(dir: &OwnedFd) -> bool {
                 }
                 std::thread::sleep(Duration::from_millis(5));
             }
-            _ => return true,
+            Ok(()) => return true,
+            Err(_) => return false,
         }
     }
 }
@@ -784,8 +787,7 @@ impl Session {
             if !lock_folder(dir) {
                 return false;
             }
-            let done =
-                make_room(dir, &name, size, cap).then(|| put(dir, &name, module, &head, &payload));
+            let done = make_room(dir, size, cap).then(|| put(dir, &name, module, &head, &payload));
             let _ = rustix::fs::flock(dir, FlockOperation::Unlock);
             let Some(done) = done else {
                 // No room for it now: not kept this time.
@@ -836,6 +838,67 @@ mod tests {
         ] {
             assert!(ours(not.as_bytes()).is_none(), "{not}");
         }
+    }
+
+    /// A folder of the test's own, `name`, opened as GMNB opens its folder.
+    fn scratch(name: &str) -> (PathBuf, Opened) {
+        let base =
+            std::env::temp_dir().join(format!("gmnb-kept-unit-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let opened = open(&Folder::new(&base, "gmnb/modules"), true)
+            .unwrap()
+            .unwrap();
+        (base, opened)
+    }
+
+    /// A second outside review's item 5: a folder whose lock `flock`
+    /// refuses (as a file system without such locks does; here an opening
+    /// of it that can't be locked) is not written: its writes would not
+    /// take turns, and could pass the cap together. It was written
+    /// unlocked.
+    #[test]
+    fn a_folder_that_cant_be_locked_is_not_written() {
+        let (base, _opened) = scratch("lock");
+        let path = base.join("gmnb/modules");
+        let fd = rustix::fs::open(
+            &path,
+            OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .unwrap();
+        assert!(
+            rustix::fs::flock(&fd, FlockOperation::NonBlockingLockExclusive).is_err(),
+            "an O_PATH opening can't be locked"
+        );
+        assert!(!lock_folder(&fd));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// The same review's item 5: a module's file another GMNB wrote while
+    /// this one compiled it is counted while this one's is written over it
+    /// (the two are in the folder till the rename): the folder stays under
+    /// its cap. It was left out of the count, and the folder held the cap
+    /// and a file more.
+    #[test]
+    fn a_file_written_again_is_counted_till_its_new_one_is_in_place() {
+        let (base, opened) = scratch("again");
+        let folder = base.join("gmnb/modules");
+        let name = |c: &str| format!("{}.cwasm", c.repeat(64));
+        let size: u64 = 1000;
+        let cap = 2 * size;
+        std::fs::write(folder.join(name("a")), vec![0u8; size as usize]).unwrap();
+        std::fs::write(folder.join(name("b")), vec![0u8; size as usize]).unwrap();
+        assert!(make_room(&opened.dir, size, cap));
+        let held: u64 = std::fs::read_dir(&folder)
+            .unwrap()
+            .map(|e| e.unwrap().metadata().unwrap().len())
+            .sum();
+        assert!(
+            held + size <= cap,
+            "{held} bytes held and {size} being written, under a cap of {cap}"
+        );
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

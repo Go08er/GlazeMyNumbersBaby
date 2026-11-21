@@ -1728,7 +1728,8 @@ The rules:
 5. **Errors, and starting afresh.** A trap (`unreachable`, a division by
    zero, memory out of bounds, a stack too deep) is an error in the hook,
    as a Luau error is: `pcall` catches it; uncaught, it is a strike. After
-   a timeout the module starts afresh at its next use, its memory as when
+   a timeout (a call that comes back past the hook's deadline is one, however
+   it ended) the module starts afresh at its next use, its memory as when
    it was loaded (it may have been stopped halfway through writing it);
    after a trap it keeps its memory.
    - **What starts afresh:** the module's memory, and with it everything
@@ -1810,8 +1811,9 @@ as `module_cache` in `settings.json`).
   one file a module (`<SHA-256 of its bytes>.cwasm`), at most 4 MiB each,
   16 MiB in all. When a new one would pass that, the files used longest
   ago go (two GMNBs writing at once take turns; one that other GMNBs'
-  writes under way leave no room for isn't kept that time). GMNB's own
-  modules take under 1 MiB (Aurora's is 522 KB).
+  writes under way leave no room for isn't kept that time, and on a file
+  system that can't lock the folder nothing is kept). GMNB's own modules
+  take under 1 MiB (Aurora's is 522 KB).
 - **Where:** `$XDG_CACHE_HOME/gmnb/modules` (`~/.cache/gmnb/modules` by
   default; in the Flatpak, the app's own cache folder,
   `~/.var/app/io.github.Go08er.GlazeMyNumbersBaby/cache/gmnb/modules`).

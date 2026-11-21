@@ -487,3 +487,41 @@ fn a_draw_hook_that_gives_back_infinity_fails_as_luaus_does() {
     let (_d, w) = alone("wasm-number", "(f64.const -3.5)");
     assert_eq!(background(&w), Ok(Some(-3.5)));
 }
+
+// ---- What is compiled is what the table was read from -----------------------------
+
+/// A second outside review's item 3: a theme that is its theme.wasm alone is
+/// compiled from the bytes its table was read from. A file rebuilt between
+/// the theme's load and its compile paired the first revision's table with
+/// the second's code.
+#[test]
+fn a_module_rebuilt_after_its_table_was_read_isnt_what_runs() {
+    let revision = |n: f64, name: &str| {
+        let style = encoded(|e| {
+            e.table().key("n").number(n).end();
+        });
+        let wat = format!(
+            "(module (memory (export \"memory\") 1) {}
+               (func (export \"style\") (result i32) (i32.const {STYLE_AT})))",
+            data(STYLE_AT, &style)
+        );
+        let table = encoded(|e| {
+            e.table().key("api").number(1.0).key("name").str(name).end();
+        });
+        with_section(wat::parse_str(wat).unwrap(), "gmnb.theme", &table)
+    };
+    let d = dir("rebuilt");
+    std::fs::write(d.0.join("theme.wasm"), revision(1.0, "First")).unwrap();
+    let mut t = Theme::load(Source::folder("rebuilt", &d.0), Limits::default())
+        .unwrap_or_else(|e| panic!("{e}"));
+    std::fs::write(d.0.join("theme.wasm"), revision(2.0, "Second")).unwrap();
+    t.compile_modules_now();
+    assert!(t.modules_ready());
+    assert_eq!(t.def.meta.name, "First");
+    match t.style_value(&ctx(None)) {
+        Ok(ThemeValue::Map(m)) => {
+            assert_eq!(m["n"], ThemeValue::Int(1), "the first revision's code")
+        }
+        other => panic!("{other:?}"),
+    }
+}

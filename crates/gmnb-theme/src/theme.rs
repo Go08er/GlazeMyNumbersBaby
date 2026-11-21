@@ -345,11 +345,17 @@ impl Source {
     }
 
     /// The bytes of `rel`, a file of the theme's folder of at most `max`
-    /// bytes.
+    /// bytes. Read through one opening of it, and never more than `max`: a
+    /// file that grows as it is read (a module being rebuilt) is refused
+    /// (the second review's item 4: it was read whole, past the cap its size
+    /// had been checked against).
     pub fn read(&self, rel: &str, max: u64) -> Result<Vec<u8>, String> {
-        let size = self.size(rel)?;
-        if size > max {
-            return Err(format!("{rel} is {size} bytes (the cap is {max})"));
+        let over = |size: u64| format!("{rel} is {size} bytes (the cap is {max})");
+        if self.built().is_some() {
+            let size = self.size(rel)?;
+            if size > max {
+                return Err(over(size));
+            }
         }
         match self.built() {
             Some(b) => Ok(b
@@ -358,7 +364,28 @@ impl Source {
                 .find(|(name, _)| *name == rel)
                 .map(|(_, bytes)| bytes.to_vec())
                 .unwrap_or_default()),
-            None => std::fs::read(self.path(rel)?).map_err(|e| format!("{rel}: {e}")),
+            None => {
+                use std::io::Read;
+                let file =
+                    std::fs::File::open(self.path(rel)?).map_err(|e| format!("{rel}: {e}"))?;
+                let size = file
+                    .metadata()
+                    .map(|m| m.len())
+                    .map_err(|e| format!("{rel}: {e}"))?;
+                if size > max {
+                    return Err(over(size));
+                }
+                let mut bytes = Vec::with_capacity(size as usize);
+                file.take(max.saturating_add(1))
+                    .read_to_end(&mut bytes)
+                    .map_err(|e| format!("{rel}: {e}"))?;
+                if bytes.len() as u64 > max {
+                    return Err(format!(
+                        "{rel} grew past {max} bytes (the cap) as it was read"
+                    ));
+                }
+                Ok(bytes)
+            }
         }
     }
 
@@ -1124,6 +1151,9 @@ impl Theme {
     /// `gmnb.sound` declare them. Its Luau engine is there, and runs
     /// nothing.
     pub fn load(source: Source, limits: Limits) -> Result<Theme, LoadError> {
+        // (A theme that is its module alone: the bytes its table is read
+        // from are the ones compiled.)
+        let mut own_bytes = None;
         let table = match source.written(&limits)? {
             Written::Luau(text) => TableFrom::Luau(text),
             Written::Wasm(bytes) => {
@@ -1133,6 +1163,7 @@ impl Theme {
                 let value = crate::encoded::decode(&carried.table, &limits).map_err(|e| {
                     LoadError::Script(crate::wasm::about(e, &format!("{FILE}'s {SECTION}")))
                 })?;
+                own_bytes = Some(std::sync::Arc::<[u8]>::from(bytes));
                 TableFrom::Own(value, carried.exports)
             }
         };
@@ -1177,12 +1208,12 @@ impl Theme {
         };
         // The theme's own module, compiled with the others (the
         // experiment: docs/experiment-wasm-only.md).
-        let own = source.size(crate::wasm::FILE).is_ok().then(|| {
+        let own = (own_bytes.is_some() || source.size(crate::wasm::FILE).is_ok()).then(|| {
             let mut setup = crate::wasm::Setup::new(api.shared().clone());
             setup.lua = Some(engine.lua().weak());
             modules
                 .borrow_mut()
-                .name_own(crate::wasm::FILE, setup.clone());
+                .name_own(crate::wasm::FILE, setup.clone(), own_bytes);
             setup
         });
         // A theme with modules runs no hook until they are compiled
