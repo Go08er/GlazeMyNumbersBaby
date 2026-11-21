@@ -994,21 +994,26 @@ impl Meter {
             self.surfaces_held(level.inner_held);
             return Ok(());
         };
-        let reached = if level.whole {
-            Some(self.visible)
-        } else {
-            meet(grow(content, level.reach), self.reachable())
-        };
-        let reached = match reached {
-            Some(b) => self.seen_clip(b),
-            None => None,
-        };
+        // What it holds that is seen, which counts as drawn in the level
+        // around it: what was drawn in it, grown by its reach. A blend's
+        // too, though it is charged for all that can be seen (Gemini's
+        // eighth review, item 5: as 0.3 had it, it counted all that can be
+        // seen as drawn, which a clip off the window, or a shadow's offset
+        // around it, then left nothing of, and the blurs around it were
+        // charged nothing).
+        let reached =
+            meet(grow(content, level.reach), self.reachable()).and_then(|b| self.seen_clip(b));
         if let Some(b) = reached
             && let Some(outer) = self.levels.last_mut()
         {
             outer.content = Some(union(outer.content, b));
         }
-        self.charge(level.weight, reached)?;
+        let charged = if level.whole {
+            self.seen_clip(self.visible)
+        } else {
+            reached
+        };
+        self.charge(level.weight, charged)?;
         // Each surface it blurs, made and blurred whole however little of
         // it is seen: what is seen of what was drawn in it as far as the
         // renderer's blur reaches (its own reach: round 8's three radii

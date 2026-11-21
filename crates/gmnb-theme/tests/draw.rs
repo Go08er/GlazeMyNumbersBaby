@@ -4028,3 +4028,54 @@ fn a_tile_with_one_blur_of_100_is_drawn() {
         }
     }
 }
+
+/// Gemini's eighth review, item 5: a blend passes on what was drawn in it
+/// to the levels around it, though it is charged for all that can be seen.
+/// As in 0.3 it passed on all that can be seen: a clip just off the window
+/// around it, or a shadow's offset outside it, then left nothing of it,
+/// and the blurs and shadows around it were charged nothing, though they
+/// blur and move what was drawn onto the window.
+#[test]
+fn a_blend_passes_on_what_was_drawn_in_it() {
+    let blend = |x: f64, w: f64| {
+        format!(
+            "draw:push_blend('screen') draw:rect({x}, 0, {w}, 640, '#336699') draw:pop() \
+             draw:rect({x}, 0, {w}, 640, '#993366') draw:pop()"
+        )
+    };
+    // A blur of 1,000 on screen around a clip of one pixel, off the window
+    // or on it, and a blend in the clip.
+    let blurred = |x: f64| {
+        format!(
+            "draw:scale(10, 10) draw:push_blur(100) draw:push_clip({x}, 0, 1, 1) {} draw:pop() draw:pop()",
+            blend(x, 1.0)
+        )
+    };
+    let (w, h) = (3840.0, 2160.0);
+    let (off, _) = charged("blend-off", &blurred(-10.0), w, h).unwrap();
+    let (on, _) = charged("blend-on", &blurred(5.0), w, h).unwrap();
+    assert!(off >= 0.5 * on && on > 0.1, "{off} against {on}");
+    // Eight shadows moved 1,200 px, blurred by 100, around a blend beside
+    // the window: what they move onto it costs as on it.
+    let shadows = |dx: f64| {
+        let list: Vec<String> = (0..8)
+            .map(|_| format!("{{ x = {dx}, y = 0, blur = 100, color = '#00000060' }}"))
+            .collect();
+        format!(
+            "draw:push_shadow({{ {} }}) {} draw:pop()",
+            list.join(", "),
+            blend(-dx, 760.0)
+        )
+    };
+    let moved = charged("blend-moved", &shadows(1200.0), 760.0, 640.0);
+    let still = charged("blend-still", &shadows(0.0), 760.0, 640.0);
+    match (moved, still) {
+        (Err(a), Err(_)) => assert!(a.contains("a frame that would"), "{a}"),
+        (Ok((a, _)), Ok((b, _))) => assert!(a >= 0.9 * b, "{a} against {b}"),
+        (a, b) => panic!("{a:?} against {b:?}"),
+    }
+    // A blend on the window costs what it did: 48 points over it, and its
+    // two rects'.
+    let (plain, _) = charged("blend-plain", &blend(0.0, 760.0), 760.0, 640.0).unwrap();
+    assert!((plain - 0.0506).abs() < 1e-4, "{plain}");
+}
