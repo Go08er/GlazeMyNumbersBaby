@@ -155,9 +155,11 @@ struct Setting {
 }
 
 /// Held only to read or change the setting, never while the disk is used,
-/// but for a job making the folder (a `mkdir` or two, once): so that a
-/// turn-off either finds the folder made or comes first, and it isn't
-/// ([`Session::dir`]). The main thread, which changes the setting, waits on
+/// but for a job making the folder (a `mkdir` or two, once), and a write's
+/// last look through letting go of the folder's lock (an `unlink` at most):
+/// so that a turn-off either finds the folder made, and its lock free, or
+/// comes first ([`Session::dir`], [`Session::write`]). Taken last: what
+/// holds it waits for no lock. The main thread, which changes the setting, waits on
 /// nothing else of the disk (as it turns it off it opens the folder and asks
 /// for its lock, outside this, and doesn't wait for it).
 static SETTING: Mutex<Setting> = Mutex::new(Setting {
@@ -982,14 +984,26 @@ impl Session {
             let done = make_room(dir, size, cap).then(|| put(dir, &name, module, &head, &payload));
             // Turned off as it wrote: the turn-off found the lock held and
             // removed nothing, so the file it wrote goes now, under the lock
-            // (no GMNB can have replaced it).
+            // (no GMNB can have replaced it). The setting is held from this
+            // look till the lock is let go, so that a turn-off either came
+            // first (and the file goes here) or comes after and finds the
+            // lock free (Astra's eleventh review, item 3: let go before the
+            // lock, a turn-off in between found it held, and the file
+            // stayed). (The folder's lock, DISK, then the setting: what
+            // holds the setting waits for nothing else.)
             let written = matches!(done, Some(Ok(())));
-            if written && !stands() {
+            let setting = lock(&SETTING);
+            #[cfg(test)]
+            if let Some(meanwhile) = tests::AFTER_LAST_LOOK.with(std::cell::Cell::take) {
+                meanwhile();
+            }
+            if written && setting.generation != generation {
                 let _ = rustix::fs::unlinkat(dir, name.as_str(), AtFlags::empty());
                 let _ = rustix::fs::flock(dir, FlockOperation::Unlock);
                 return false;
             }
             let _ = rustix::fs::flock(dir, FlockOperation::Unlock);
+            drop(setting);
             let Some(done) = done else {
                 // No room for it now: not kept this time.
                 return false;
@@ -1046,6 +1060,10 @@ mod tests {
             const { std::cell::Cell::new(None) };
         /// And what happens before a missing folder is made.
         pub(super) static BEFORE_MAKE: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+            const { std::cell::Cell::new(None) };
+        /// And what happens after a write's last look at the setting,
+        /// before it lets go of the folder's lock.
+        pub(super) static AFTER_LAST_LOOK: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
             const { std::cell::Cell::new(None) };
     }
 
@@ -1366,6 +1384,41 @@ mod tests {
             !base.join("gmnb/modules").exists(),
             "the folder made after the turn-off"
         );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Astra's eleventh review, item 3: a write that has published and
+    /// looked at the setting holds it till it lets go of the folder's
+    /// lock. It let go of the setting first, and a turn-off in between
+    /// found the lock held, removed nothing and returned: the file stayed,
+    /// the cache off.
+    #[test]
+    fn a_turn_off_after_a_writes_last_look_finds_the_lock_free() {
+        let _turn = setting();
+        let (base, _opened) = scratch("last-look");
+        let module = [2u8; 32];
+        let path = base.join("gmnb/modules").join(file_name(&module));
+        set(Some(Folder::new(&base, "gmnb/modules")));
+        let engine = wasmtime::Engine::default();
+        let compiled = wasmtime::Module::new(&engine, b"\0asm\x01\0\0\0").unwrap();
+        let mut session = Session::now().expect("on");
+        let off = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let mine = off.clone();
+        AFTER_LAST_LOOK.with(|h| {
+            h.set(Some(Box::new(move || {
+                *mine.borrow_mut() = Some(std::thread::spawn(turn_off));
+                std::thread::sleep(Duration::from_millis(150));
+            })))
+        });
+        assert!(
+            session.write(&module, &compiled),
+            "written before the turn-off"
+        );
+        let removal = off.borrow_mut().take().unwrap().join().unwrap();
+        if let Some(removal) = removal {
+            removal.join().unwrap();
+        }
+        assert!(!path.exists(), "the file stayed, the cache off");
         let _ = std::fs::remove_dir_all(&base);
     }
 
