@@ -2059,33 +2059,30 @@ fn module_paths(source: &Source, rel: &str) -> Vec<PathBuf> {
         return Vec::new();
     };
     let mut paths = vec![named];
-    match source.path(rel) {
-        Ok(leads) => {
-            if leads != paths[0] {
-                paths.push(leads);
-            }
-        }
-        // A link in the folder whose target is gone (a build's clean):
-        // where it would lead too, while that is inside the folder, so that
-        // the target put back is noticed (the third review, item 3: the
-        // link alone was named, and its target's folder went unwatched).
-        // Link by link (Astra's fourth review, item 3: only the first was
-        // followed), each step named, as long as it stays inside the folder;
-        // a link met again, or the eighth, ends it.
-        Err(_) => {
-            let mut at = paths[0].clone();
-            for _ in 0..8 {
-                let would = std::fs::read_link(&at)
-                    .ok()
-                    .zip(at.parent())
-                    .and_then(|(target, from)| within(&dir, &from.join(target)));
-                let Some(would) = would.filter(|w| !paths.contains(w)) else {
-                    break;
-                };
-                paths.push(would.clone());
-                at = would;
-            }
-        }
+    // A link in the folder: each link it leads through, and where it leads
+    // or would lead, named while each step stays inside the folder; a link
+    // met again, or the eighth, ends it. So a target that is gone (a build's
+    // clean) is noticed when it is back (the third review, item 3, and
+    // Astra's fourth, item 3: the first link alone was followed), and a link
+    // between pointed at another file when it is (Astra's fifth, item 4: the
+    // ends alone were named while the target was there).
+    let mut at = paths[0].clone();
+    for _ in 0..8 {
+        let would = std::fs::read_link(&at)
+            .ok()
+            .zip(at.parent())
+            .and_then(|(target, from)| within(&dir, &from.join(target)));
+        let Some(would) = would.filter(|w| !paths.contains(w)) else {
+            break;
+        };
+        paths.push(would.clone());
+        at = would;
+    }
+    // Where it really leads, if that is a file inside the folder.
+    if let Ok(leads) = source.path(rel)
+        && !paths.contains(&leads)
+    {
+        paths.push(leads);
     }
     paths
 }
@@ -2782,6 +2779,33 @@ mod tests {
         assert_eq!(
             module_paths(&source, "theme.wasm"),
             [real.join("theme.wasm")]
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A module behind two links in the folder, its target there: the link
+    /// between is named too, so that one put in its place (the build
+    /// pointing it at another file) is noticed (Astra's fifth review, item
+    /// 4: the ends alone were named).
+    #[test]
+    fn a_link_between_a_module_and_its_target_is_named() {
+        use std::os::unix::fs::symlink;
+        let root = std::env::temp_dir().join(format!("gmnb-between-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let theme = root.join("theme");
+        std::fs::create_dir_all(&theme).unwrap();
+        let source = Source::folder("t", &theme);
+        let real = std::fs::canonicalize(&theme).unwrap();
+        std::fs::write(theme.join("a.wasm"), b"x").unwrap();
+        symlink("a.wasm", theme.join("current.wasm")).unwrap();
+        symlink("current.wasm", theme.join("theme.wasm")).unwrap();
+        assert_eq!(
+            module_paths(&source, "theme.wasm"),
+            [
+                real.join("theme.wasm"),
+                real.join("current.wasm"),
+                real.join("a.wasm")
+            ]
         );
         let _ = std::fs::remove_dir_all(&root);
     }

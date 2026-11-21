@@ -738,6 +738,45 @@ fn a_modules_target_behind_two_links_deleted_and_put_back_reloads_its_theme() {
     assert!(!err.contains("panicked"), "{err}");
 }
 
+/// The chosen theme's module a link to a link to a module (`paint.wasm →
+/// current.wasm → a.wasm`), and the link between pointed at another module
+/// while Settings is open (a build that keeps its outputs and moves the
+/// link): the theme loads that module (Astra's fifth review, item 4: the
+/// ends alone were watched for).
+#[test]
+fn a_link_between_a_module_and_its_target_pointed_elsewhere_reloads_its_theme() {
+    let display = display_or_skip!();
+    let profile = Profile::new("retarget");
+    let modules = profile.theme().join("modules");
+    std::fs::remove_file(profile.module()).unwrap();
+    std::fs::write(modules.join("a.wasm"), module(1)).unwrap();
+    std::fs::write(modules.join("b.wasm"), module(100)).unwrap();
+    std::os::unix::fs::symlink("a.wasm", modules.join("current.wasm")).unwrap();
+    std::os::unix::fs::symlink("current.wasm", profile.module()).unwrap();
+    let app = Running::start(
+        &display,
+        &profile,
+        &[
+            ("GMNB_THEME", "modules"),
+            ("GMNB_PREFS", "1"),
+            ("GMNB_THEME_STATS", "60000"),
+        ],
+    );
+    app.line("gmnb theme modules: style bump 1");
+    app.line("theme: Settings built");
+    // Pointed at b.wasm: a new link moved into the old one's place.
+    std::os::unix::fs::symlink("b.wasm", modules.join("current.wasm.new")).unwrap();
+    std::fs::rename(
+        modules.join("current.wasm.new"),
+        modules.join("current.wasm"),
+    )
+    .unwrap();
+    app.line("gmnb theme modules: style bump 100");
+    let err = app.stderr();
+    drop(app);
+    assert!(!err.contains("panicked"), "{err}");
+}
+
 /// The chosen theme's module a link to a file in a build folder, the whole
 /// folder deleted (a clean that removes its output folder) and then made
 /// again with the file in it at once: the theme is loaded with it (Astra's
