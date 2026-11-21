@@ -1332,8 +1332,7 @@ impl Hub {
         self.stats.set(stats);
         if let Some(why) = unload {
             // The memory limit: the theme is unloaded.
-            let name = self.active();
-            self.theme.replace(None);
+            let name = self.take_unloaded();
             self.error.replace(Some(why));
             self.layers.theme_changed();
             self.sounds_changed();
@@ -1679,8 +1678,7 @@ impl Hub {
             }
             return;
         }
-        let name = self.with_theme(|t| t.map(|t| t.def.meta.name.clone()).unwrap_or_default());
-        self.theme.replace(None);
+        let name = self.take_unloaded();
         let why = format!(
             "GMNB's memory reached {used} while this theme was on, near the {} GMNB may use: \
              the theme was switched off",
@@ -1702,8 +1700,7 @@ impl Hub {
         if !self.with_theme(|t| t.is_some_and(|t| t.is_dead())) {
             return;
         }
-        let name = self.active();
-        self.theme.replace(None);
+        let name = self.take_unloaded();
         self.error
             .replace(Some("the theme ran out of memory".into()));
         self.layers.theme_changed();
@@ -1713,6 +1710,22 @@ impl Hub {
         ));
         self.apply(false);
         self.unloaded();
+    }
+
+    /// The theme showing taken out, to be unloaded (its memory, GMNB's): its
+    /// source kept as that of a theme that failed, so that its folder going
+    /// is told as for one that didn't load, and its `theme.wasm` watched
+    /// meanwhile; its name, which the user is told (Gemini's third review,
+    /// item 2: nothing was kept, the stale error stayed when its folder went,
+    /// and the toast named its id).
+    fn take_unloaded(&self) -> String {
+        let theme = self.theme.replace(None);
+        let name = theme
+            .as_ref()
+            .map(|t| t.def.meta.name.clone())
+            .unwrap_or_default();
+        self.failed.replace(theme.map(|t| t.source.clone()));
+        name
     }
 
     /// A theme was unloaded (its memory, GMNB's): what was good for it (its
@@ -3673,6 +3686,45 @@ mod tests {
                 assert_eq!(told.get(), before, "told within the frame");
                 run_waiting();
                 assert!(told.get() > before, "never told");
+            },
+        );
+    }
+
+    /// A theme unloaded for running out of its memory is kept as one that
+    /// failed: its folder going then gives way to "isn't installed" (its
+    /// modules watched meanwhile, as for one that failed to load), and its
+    /// toast names it by its name (Gemini's third review, item 2: nothing
+    /// was kept, the stale error stayed, and the toast gave its id).
+    #[test]
+    fn a_theme_unloaded_for_its_memory_is_kept_as_one_that_failed() {
+        hub_test(
+            "a_theme_unloaded_for_its_memory_is_kept_as_one_that_failed",
+            |themes| {
+                let dir = themes.join("a");
+                std::fs::create_dir_all(&dir).expect("a theme's folder");
+                std::fs::write(
+                    dir.join(themes::THEME_FILE),
+                    "return { api = 1, name = \"Alpha\", style = function(ctx)\n\
+                     if ctx.opacity < 1 then local s = string.rep(\"x\", 16777216) end\n\
+                     return {} end }",
+                )
+                .expect("a theme");
+                let hub = hub_with(themes, &[], "a");
+                hub.set_opacity(0.5, false);
+                assert_eq!(hub.shown(), "", "a was unloaded");
+                assert!(hub.failed.borrow().is_some(), "its source wasn't kept");
+                let told = hub.untold.borrow().clone();
+                assert!(
+                    told.iter()
+                        .any(|m| m.contains("Theme “Alpha” was unloaded")),
+                    "{told:?}"
+                );
+                std::fs::remove_dir_all(&dir).expect("removed");
+                assert!(hub.sync_installed(), "its folder going went unseen");
+                assert_eq!(
+                    hub.error().as_deref(),
+                    Some("The theme “a” isn't installed")
+                );
             },
         );
     }
