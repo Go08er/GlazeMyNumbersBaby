@@ -855,25 +855,14 @@ pub(super) fn add(l: &mut Linker<Data>) -> wasmtime::Result<()> {
                     .map(i32::from)
                     .map_err(mlua_error);
             }
-            // (And one that isn't a picture to fill: an image's or an
-            // animation's is its file's. Gemini's tenth review: it was 0.)
-            let fills = u32::try_from(picture)
+            // (A still's or an animation's is false with a note, as Luau's
+            // set on one: Gemini's tenth review.)
+            let known = u32::try_from(picture)
                 .ok()
                 .and_then(|p| p.checked_sub(1))
-                .and_then(|i| {
-                    let pictures = s.pictures.borrow();
-                    let p = pictures.get(ImageId(i))?;
-                    Some(matches!(p.kind, PictureKind::Canvas))
-                });
-            match fills {
-                None => return Err(fail(format!("{what}: not a picture of this theme"))),
-                Some(false) => {
-                    return Err(fail(format!(
-                        "{what}: not a gmnb.pixels picture (an image's or an animation's \
-                         pixels are its file's)"
-                    )));
-                }
-                Some(true) => {}
+                .is_some_and(|i| s.pictures.borrow().get(ImageId(i)).is_some());
+            if !known {
+                return Err(fail(format!("{what}: not a picture of this theme")));
             }
             let memory = host(&mut c)?
                 .memory

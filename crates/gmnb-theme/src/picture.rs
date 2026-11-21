@@ -1391,7 +1391,17 @@ impl Pictures {
         now: f64,
     ) -> Result<Result<(), f64>, (String, bool)> {
         let Some(state) = self.canvases.get(&id) else {
-            return Ok(Err(f64::INFINITY));
+            // A still's or an animation's: false, as ever, and now said
+            // (Gemini's tenth review: it said nothing).
+            let what = match self.get(id).map(|p| &p.kind) {
+                Some(PictureKind::File(_)) => "a still",
+                Some(PictureKind::Animation(..)) => "an animation",
+                _ => return Ok(Err(f64::INFINITY)),
+            };
+            return Err((
+                format!("gmnb.pixels: set was called on {what}, not a gmnb.pixels picture"),
+                false,
+            ));
         };
         // (`set` reads the picture off the table it is called on.) A
         // module's picture changes only by `take`: per layer, clamped,

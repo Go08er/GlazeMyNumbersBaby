@@ -658,9 +658,9 @@ fn handles_made_up_of_another_kind_or_from_an_earlier_start_are_refused() {
     .unwrap();
     let still = data(0, b"still.png");
     let load = "(local.set $h (call $image_load (i32.const 0) (i32.const 9)))";
-    // Pictures: one that isn't the theme's; a still's number given to set
-    // (not a picture to fill), a number below 0; and a module's picture
-    // given to set (Luau's note, below).
+    // Pictures: one that isn't the theme's; a number below 0; and (below) a
+    // still's number given to set and a module's picture given to set
+    // (false, as Luau's, with its note).
     for (name, body, words) in [
         (
             "picture made up",
@@ -711,12 +711,6 @@ fn handles_made_up_of_another_kind_or_from_an_earlier_start_are_refused() {
         ),
         // Astra's twelfth review, item 3: false, though the ABI says
         // refused.
-        // (A still's: Gemini's tenth review; it was 0.)
-        (
-            "set of a still",
-            format!("{load} (drop (call $pixels_set (local.get $h) (i32.const 0) (i32.const 4)))"),
-            "pixels_set: not a gmnb.pixels picture",
-        ),
         (
             "set of no picture",
             "(drop (call $pixels_set (i32.const 999) (i32.const 0) (i32.const 4)))".into(),
@@ -734,26 +728,35 @@ fn handles_made_up_of_another_kind_or_from_an_earlier_start_are_refused() {
             other => panic!("{name}: {other:?}"),
         }
     }
-    // Set on a module's picture: false, with Luau's note.
+    // Set on what isn't a canvas: false, as Luau's, now with a note
+    // (Gemini's tenth review: none); on a module's picture, Luau's note
+    // too.
     let (_d, t) = theme(
         "set-wrong-kind",
         &format!(
             "{load} \
+             (call $rect (f64.const 0) (f64.const 0) (f64.convert_i32_s (call $pixels_set (local.get $h) (i32.const 0) (i32.const 4))) (f64.const 1) (local.get $red)) \
              (call $rect (f64.const 0) (f64.const 0) (f64.convert_i32_s (call $pixels_set (call $picture_new) (i32.const 0) (i32.const 4))) (f64.const 1) (local.get $red))"
         ),
         &still,
         &[("still.png", &png)],
     );
     let drawn = draw(&t, &Ctx::default()).unwrap();
-    assert_eq!(drawn.list.ops.len(), 1);
+    assert_eq!(drawn.list.ops.len(), 2);
     for op in &drawn.list.ops {
         assert!(format!("{op:?}").contains("0.0, 1.0]"), "{op:?}");
     }
+    let told = notes(&t);
     assert!(
-        notes(&t)
-            .iter()
+        told.iter()
             .any(|n| n.contains("set was called on a module's picture")),
-        "Luau's note"
+        "Luau's note: {told:?}"
+    );
+    assert!(
+        told.iter().any(
+            |n| n.contains("gmnb.pixels: set was called on a still, not a gmnb.pixels picture")
+        ),
+        "the still's note: {told:?}"
     );
     // Paints of another call, made up, or 0.
     for (name, paint) in [
