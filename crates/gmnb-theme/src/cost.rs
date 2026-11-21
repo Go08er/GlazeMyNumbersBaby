@@ -461,6 +461,34 @@ fn grow(b: [f64; 4], by: f64) -> [f64; 4] {
     [b[0] - by, b[1] - by, b[2] + by, b[3] + by]
 }
 
+/// How far past what is drawn in a level it reaches, on each side: left,
+/// top, right, bottom (in the layer's pixels, none less than 0).
+type Reach = [f64; 4];
+
+/// `b`, grown as far as `r` reaches past it.
+fn reach_out(b: [f64; 4], r: Reach) -> [f64; 4] {
+    [b[0] - r[0], b[1] - r[1], b[2] + r[2], b[3] + r[3]]
+}
+
+/// Where what reaches `b` by `r` may lie: `b`, grown on each side by how
+/// far `r` reaches toward it (what lies to its left, by how far it reaches
+/// to the right).
+fn reach_in(b: [f64; 4], r: Reach) -> [f64; 4] {
+    [b[0] - r[2], b[1] - r[3], b[2] + r[0], b[3] + r[1]]
+}
+
+/// How far the levels reach together.
+fn reach_of<'a>(levels: impl Iterator<Item = &'a Level>) -> Reach {
+    levels.fold([0.0; 4], |t, l| {
+        [
+            t[0] + l.reach[0],
+            t[1] + l.reach[1],
+            t[2] + l.reach[2],
+            t[3] + l.reach[3],
+        ]
+    })
+}
+
 /// A rectangle `(x, y, w, h)` as a box.
 fn rect_box(r: &Rect) -> [f64; 4] {
     let [x, y, w, h] = r.map(f64::from);
@@ -474,9 +502,10 @@ struct Level {
     m: Affine,
     /// Points for each [`REFERENCE_AREA`] of what is drawn inside it.
     weight: f64,
-    /// How much further than what is drawn inside it it reaches (a
-    /// shadow's offset and blur).
-    reach: f64,
+    /// How much further than what is drawn inside it it reaches, on each
+    /// side: a blur's reach all round, a shadow's as far as its offsets
+    /// move what is drawn and its blur's reach beyond.
+    reach: Reach,
     /// Charged for the whole of what can be seen, whatever is drawn in it
     /// (a blend: the software renderer blends whole layers).
     whole: bool,
@@ -670,8 +699,7 @@ impl Meter {
     /// were met with what can be seen alone, so what a shadow's offset
     /// carries onto the window from beside it was charged nothing).
     fn reachable(&self) -> [f64; 4] {
-        let reach: f64 = self.levels.iter().map(|l| l.reach).sum();
-        grow(self.visible, reach)
+        reach_in(self.visible, reach_of(self.levels.iter()))
     }
 
     fn charge(&mut self, weight: f64, b: Option<[f64; 4]>) -> Result<(), f64> {
@@ -708,7 +736,7 @@ impl Meter {
                 return Ok(());
             }
             Op::Save => {
-                self.open(0.0, 0.0, None, false);
+                self.open(0.0, [0.0; 4], None, false);
                 return Ok(());
             }
             Op::Restore | Op::Pop => return self.close(),
@@ -727,14 +755,14 @@ impl Meter {
                 // costs its own area.
                 self.charge(weight, clip.and_then(|c| self.seen_clip(c)))?;
                 let mask = radius.is_some() || self.m.turned();
-                self.open(0.0, 0.0, Some(clip), false);
+                self.open(0.0, [0.0; 4], Some(clip), false);
                 if let Some(level) = self.levels.last_mut() {
                     level.mask = mask;
                 }
                 return Ok(());
             }
             Op::PushOpacity(_) => {
-                self.open(OPACITY, 0.0, None, false);
+                self.open(OPACITY, [0.0; 4], None, false);
                 return Ok(());
             }
             Op::PushBlur(r) => {
@@ -744,7 +772,7 @@ impl Meter {
                 // (It reaches as far as the renderer's blur does: GTK's
                 // reach, [`SURFACE_GROWTH`]; three radii made a clip outside
                 // it let through twice what the renderer draws in it.)
-                self.open(0.0, SURFACE_GROWTH * device, None, false);
+                self.open(0.0, [SURFACE_GROWTH * device; 4], None, false);
                 if *r > 0.0 {
                     self.blurs(std::iter::once(Surface {
                         weight: BLUR_SURFACE,
@@ -767,13 +795,22 @@ impl Meter {
                 let m = self.m;
                 let by = m.magnitude();
                 let shift = |s: &Shadow| m.shift(f64::from(s.x), f64::from(s.y));
-                let reach = list
-                    .iter()
-                    .map(|s| {
-                        let [dx, dy] = shift(s);
-                        dx.abs().max(dy.abs()) + SURFACE_GROWTH * f64::from(s.blur) * by
-                    })
-                    .fold(0.0, f64::max);
+                // (Each way only as far as it moves it, that way: as far
+                // every way, a shadow moving its copy 600 px to the right
+                // reached 600 px to the left too, and blurs around it were
+                // charged for a window's worth of what is drawn nowhere
+                // near it; the meter's matrix test.) What is drawn is
+                // drawn where it is too.
+                let reach = list.iter().fold([0.0; 4], |r: Reach, s| {
+                    let [dx, dy] = shift(s);
+                    let g = SURFACE_GROWTH * f64::from(s.blur) * by;
+                    [
+                        r[0].max(g - dx),
+                        r[1].max(g - dy),
+                        r[2].max(g + dx),
+                        r[3].max(g + dy),
+                    ]
+                });
                 self.open(SHADOW_DRAWN * list.len() as f64, reach, None, false);
                 // Each blurred one over its surface, at its blur in the
                 // layer's pixels (Gemini's fifth review, item 10: charged
@@ -800,8 +837,8 @@ impl Meter {
                     Op::PushMask(mode) => mask_weight(*mode),
                     _ => 0.0,
                 };
-                self.open(weight, 0.0, None, blend);
-                self.open(0.0, 0.0, None, false);
+                self.open(weight, [0.0; 4], None, blend);
+                self.open(0.0, [0.0; 4], None, false);
                 return Ok(());
             }
             Op::Rect { rect, paint: p } => (paint(p, turned), Some(rect_box(rect))),
@@ -951,17 +988,15 @@ impl Meter {
     /// shadow, what the shadow moved into the clip was dropped).
     fn seen_clip(&self, clip: [f64; 4]) -> Option<[f64; 4]> {
         let mut b = clip;
-        let mut inside: f64 = self.levels.iter().map(|l| l.reach).sum();
-        for level in &self.levels {
-            inside -= level.reach;
+        for (i, level) in self.levels.iter().enumerate() {
             if let Some(c) = level.clip {
-                b = meet(b, grow(c?, inside.max(0.0)))?;
+                b = meet(b, reach_in(c?, reach_of(self.levels[i + 1..].iter())))?;
             }
         }
         Some(b)
     }
 
-    fn open(&mut self, weight: f64, reach: f64, clip: Option<Option<[f64; 4]>>, whole: bool) {
+    fn open(&mut self, weight: f64, reach: Reach, clip: Option<Option<[f64; 4]>>, whole: bool) {
         self.levels.push(Level {
             m: self.m,
             weight,
@@ -1002,7 +1037,7 @@ impl Meter {
         // around it, then left nothing of, and the blurs around it were
         // charged nothing).
         let reached =
-            meet(grow(content, level.reach), self.reachable()).and_then(|b| self.seen_clip(b));
+            meet(reach_out(content, level.reach), self.reachable()).and_then(|b| self.seen_clip(b));
         if let Some(b) = reached
             && let Some(outer) = self.levels.last_mut()
         {
@@ -1232,8 +1267,8 @@ impl Meter {
     /// Bytes for the device pixels of `b` (layer pixels), at `per` a pixel.
     fn offscreen_hold(&mut self, per: f64, b: Option<[f64; 4]>) {
         let d = self.offscreen.density;
-        let reach: f64 = self.levels.iter().map(|l| l.reach).sum();
-        let b = b.and_then(|b| meet(b, grow(self.offscreen.surface, reach)));
+        let reach = reach_of(self.levels.iter());
+        let b = b.and_then(|b| meet(b, reach_in(self.offscreen.surface, reach)));
         self.offscreen.held += per * area(b) * d * d;
     }
 
@@ -1298,7 +1333,7 @@ impl Meter {
         }
         let b = level
             .content
-            .and_then(|c| meet(grow(c, level.reach), self.reachable()))
+            .and_then(|c| meet(reach_out(c, level.reach), self.reachable()))
             .and_then(|b| self.seen_clip(b));
         self.offscreen_hold(per, b);
     }

@@ -4079,3 +4079,32 @@ fn a_blend_passes_on_what_was_drawn_in_it() {
     let (plain, _) = charged("blend-plain", &blend(0.0, 760.0), 760.0, 640.0).unwrap();
     assert!((plain - 0.0506).abs() < 1e-4, "{plain}");
 }
+
+/// The meter's matrix test (`meter_matrix.rs`): a shadow reaches only the
+/// way its offset moves what is drawn (and by its blur's reach every way).
+/// It reached as far every way: a square in the middle of the window, a
+/// shadow moving its copy 600 px to the right, a blur of 100 around it and
+/// such a shadow around that was refused at 109% of the allowance; and a
+/// square above the window, its copy moved along above it, was charged
+/// for a box reaching 600 px down into it.
+#[test]
+fn a_shadow_reaches_only_the_way_it_moves() {
+    let shadow = "draw:push_shadow({ { x = 600, y = 0, blur = 20, color = '#00000080' } })";
+    let nested = format!(
+        "{shadow} draw:push_blur(100) {shadow} draw:rect(378, 318, 4, 4, '#ff0000') \
+         draw:pop() draw:pop() draw:pop()"
+    );
+    let (cost, _) = charged("shadow-nested", &nested, 760.0, 640.0).unwrap();
+    assert!(cost < 0.5, "{cost}");
+    let above = |square: &str| {
+        charged(
+            "shadow-above",
+            &format!("draw:push_blur(10) {shadow} {square} draw:pop() draw:pop()"),
+            760.0,
+            640.0,
+        )
+        .unwrap()
+    };
+    let (with, without) = (above("draw:rect(100, -200, 4, 4, '#ff0000')"), above(""));
+    assert_eq!(with, without);
+}

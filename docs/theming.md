@@ -1984,7 +1984,8 @@ force, cut to the clips open and to what can be seen, or brought into
 view by a blur or a shadow open around it). An effect (`push_opacity`,
 `push_mask`, `push_blur`, `push_shadow`) is charged for the box around
 what was drawn inside it (a blur's grown by its reach, 1.41 times its
-radius, a shadow's by its offset and its blur's reach) when it is popped, and a
+radius, a shadow's as far as its offset moves what is drawn, that way, and its
+blur's reach) when it is popped, and a
 `push_blend` for all that can be seen (the software renderer blends whole
 layers, whatever is in them); what is drawn inside is charged as well. A
 picture drawn at all is also charged its own pixels, however small it is
