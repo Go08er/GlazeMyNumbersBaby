@@ -217,9 +217,20 @@ fn shared(lua: &Lua) -> Option<Shared> {
     lua.app_data_ref::<Shared>().map(|s| s.clone())
 }
 
+#[cfg(test)]
+thread_local! {
+    /// For the tests: the next handle made fails, as one does when the
+    /// theme's heap is full.
+    static FAIL_NEXT_HANDLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// The Sound a script holds: `{ kind = "sound", id = n }`, read-only.
 /// `id` 0 is the sound that plays nothing.
 fn handle(lua: &Lua, id: usize) -> mlua::Result<Table> {
+    #[cfg(test)]
+    if FAIL_NEXT_HANDLE.with(|f| f.replace(false)) {
+        return Err(mlua::Error::runtime("not enough memory (the test's)"));
+    }
     let t = lua.create_table_with_capacity(0, 2)?;
     t.raw_set("kind", "sound")?;
     t.raw_set("id", id as i64)?;
@@ -264,13 +275,17 @@ pub fn register(lua: &Lua, gmnb: &Table) -> mlua::Result<()> {
                 }
                 return Ok(handles[0].clone());
             }
+            // Its handle first: if that can't be made (the heap full), the
+            // sound isn't declared, and the list and the handles stay one
+            // for one (the third outside review's item 4: it was listed
+            // first, and declared again took a handle past those made).
+            let id = sounds.list.len() + 1;
+            let h = handle(lua, id)?;
             sounds.list.push(what);
-            let id = sounds.list.len();
             for note in notes.list {
                 let path = format!("sound[{id}]{}", note.path);
                 sounds.notes.push(&path, note.message);
             }
-            let h = handle(lua, id)?;
             handles.push(h.clone());
             Ok(h)
         }
@@ -1377,5 +1392,38 @@ pub fn parse_choice(v: &ThemeValue, notes: &mut Notes) -> Choice {
             Some(play) => Choice::Plays(vec![play]),
             None => Choice::Table,
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+
+    /// The third outside review's item 4: a sound whose handle can't be made
+    /// (the theme's heap full: here the test's fault) isn't declared, and
+    /// declared again it is made then. It was put in the list before its
+    /// handle was made; the same sound declared again then found it there
+    /// and took a handle past those made: a panic. (A module's `sound_synth`
+    /// and `sound_file` reach this with the engine left running: the failure
+    /// is the module's trap, not a fatal error of the engine.)
+    #[test]
+    fn a_sound_whose_handle_cant_be_made_is_not_declared() {
+        let lua = Lua::new();
+        let gmnb = lua.create_table().unwrap();
+        register(&lua, &gmnb).unwrap();
+        let entry = ThemeValue::Map(BTreeMap::from([(
+            "file".to_string(),
+            ThemeValue::String("tick.wav".into()),
+        )]));
+        FAIL_NEXT_HANDLE.with(|f| f.set(true));
+        assert!(declare_one(&lua, &entry).is_err());
+        assert_eq!(declare_one(&lua, &entry).unwrap(), Some(1));
+        assert_eq!(
+            declare_one(&lua, &entry).unwrap(),
+            Some(1),
+            "the same sound"
+        );
     }
 }

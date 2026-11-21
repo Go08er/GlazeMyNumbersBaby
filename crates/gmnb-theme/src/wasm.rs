@@ -136,6 +136,12 @@ pub(crate) struct Setup {
     /// (`sound_synth`, `sound_file`) as Luau's `gmnb.synth` does. Weak: the
     /// engine holds what holds this.
     pub(crate) lua: Option<mlua::WeakLua>,
+    /// The paints the module's calls have made so far, whichever instance
+    /// made them: a call's are numbered on from these ([`Host::paints`]).
+    /// The theme's, not an instance's: a number its Luau kept from a call
+    /// before the module started afresh is none of the new start's (the
+    /// third outside review's item 2: each start numbered from 1 again).
+    pub(crate) paints_before: Rc<Cell<usize>>,
 }
 
 impl Setup {
@@ -146,6 +152,7 @@ impl Setup {
             log: Rc::default(),
             pictures: Rc::default(),
             lua: None,
+            paints_before: Rc::default(),
         }
     }
 }
@@ -206,12 +213,11 @@ pub(crate) struct Host {
     readout: Option<Readout>,
     ctx: Ctx,
     /// This call's paints. The first is numbered one more than
-    /// `paints_before`, the paints this instance's earlier calls made, so
-    /// that a handle kept from an earlier call is none of this call's (the
-    /// peer review's L5: each call numbered its own from 1, and a kept
-    /// handle drew with the paint made at its place).
+    /// [`Setup::paints_before`], the paints earlier calls made, so that a
+    /// handle kept from an earlier call is none of this call's (the peer
+    /// review's L5: each call numbered its own from 1, and a kept handle
+    /// drew with the paint made at its place).
     paints: Vec<Paint>,
-    paints_before: usize,
     /// The pictures this instance has asked for.
     pictures_asked: usize,
     /// What the rest of Luau's calls keep (its SVG paths, `ctx.base`).
@@ -229,7 +235,6 @@ impl Host {
             readout: None,
             ctx: Ctx::default(),
             paints: Vec::new(),
-            paints_before: 0,
             pictures_asked: 0,
             calls: calls::State::new(),
         }
@@ -316,9 +321,10 @@ impl Host {
     /// from them (from 1 again only once the numbers would pass `i32`'s,
     /// some two thousand million paints later).
     fn forget_paints(&mut self) {
-        self.paints_before += self.paints.len();
-        if self.paints_before > i32::MAX as usize - PAINTS {
-            self.paints_before = 0;
+        let before = &self.setup.paints_before;
+        before.set(before.get() + self.paints.len());
+        if before.get() > i32::MAX as usize - PAINTS {
+            before.set(0);
         }
         self.paints.clear();
     }
@@ -1140,7 +1146,7 @@ fn paint(c: &mut Caller<'_, Data>, what: &str, handle: i32) -> Result<Paint> {
     let h = host(c)?;
     usize::try_from(handle)
         .ok()
-        .and_then(|n| n.checked_sub(h.paints_before + 1))
+        .and_then(|n| n.checked_sub(h.setup.paints_before.get() + 1))
         .and_then(|i| h.paints.get(i))
         .cloned()
         .ok_or_else(|| fail(format!("{what}: not a paint of this call")))
@@ -1152,7 +1158,7 @@ fn add_paint(c: &mut Caller<'_, Data>, p: Paint) -> Result<i32> {
         return Err(fail(format!("more than {PAINTS} paints in one call")));
     }
     h.paints.push(p);
-    Ok((h.paints_before + h.paints.len()) as i32)
+    Ok((h.setup.paints_before.get() + h.paints.len()) as i32)
 }
 
 fn own_picture(s: &Shared, what: &str, handle: i32) -> Result<ImageId> {

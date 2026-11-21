@@ -451,18 +451,24 @@ fn open(at: &Folder, create: bool) -> Result<Option<Opened>, String> {
     }))
 }
 
-/// GMNB's files in `dir`, each with its name and what it is.
-fn our_files(dir: &OwnedFd) -> Vec<(CString, Ours)> {
+/// GMNB's files in `dir`, each with its name and what it is; and whether
+/// that is all of them (`false`: the folder couldn't be read, or its
+/// listing failed partway).
+fn our_files(dir: &OwnedFd) -> (Vec<(CString, Ours)>, bool) {
     let Ok(entries) = rustix::fs::Dir::read_from(dir) else {
-        return Vec::new();
+        return (Vec::new(), false);
     };
-    entries
-        .map_while(Result::ok)
-        .filter_map(|entry| {
-            let name: &CStr = entry.file_name();
-            ours(name.to_bytes()).map(|kind| (name.to_owned(), kind))
-        })
-        .collect()
+    let mut out = Vec::new();
+    for entry in entries {
+        let Ok(entry) = entry else {
+            return (out, false);
+        };
+        let name: &CStr = entry.file_name();
+        if let Some(kind) = ours(name.to_bytes()) {
+            out.push((name.to_owned(), kind));
+        }
+    }
+    (out, true)
 }
 
 /// Keeps `dir` under `cap` with `incoming` bytes more: temporary files left
@@ -476,6 +482,10 @@ fn our_files(dir: &OwnedFd) -> Vec<(CString, Ours)> {
 /// one to remove for it. Whether it fits now: if those writes under way
 /// leave no room for it, whatever went, no file kept goes, and nothing is
 /// to be written (the peer review's L4: it was written all the same).
+/// Nor is anything if what the folder holds can't be told: its listing or
+/// a file's size failing (a file gone meanwhile holds nothing), and a
+/// stale temporary file that couldn't be removed counts, and stays (the
+/// third outside review's item 3: each was counted as nothing).
 fn make_room(dir: &OwnedFd, incoming: u64, cap: u64) -> bool {
     let now = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
@@ -483,9 +493,15 @@ fn make_room(dir: &OwnedFd, incoming: u64, cap: u64) -> bool {
     let mut kept = Vec::new();
     let mut total: u64 = 0;
     let mut under_way: u64 = 0;
-    for (name, kind) in our_files(dir) {
-        let Ok(st) = rustix::fs::statat(dir, &name, AtFlags::SYMLINK_NOFOLLOW) else {
-            continue;
+    let (files, all) = our_files(dir);
+    if !all {
+        return false;
+    }
+    for (name, kind) in files {
+        let st = match rustix::fs::statat(dir, &name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(st) => st,
+            Err(Errno::NOENT) => continue,
+            Err(_) => return false,
         };
         let modified = Duration::new(
             st.st_mtime.max(0) as u64,
@@ -493,9 +509,12 @@ fn make_room(dir: &OwnedFd, incoming: u64, cap: u64) -> bool {
         );
         let size = st.st_size.max(0) as u64;
         if kind == Ours::Temp {
-            if now.saturating_sub(modified) > STALE {
-                let _ = rustix::fs::unlinkat(dir, &name, AtFlags::empty());
-            } else {
+            let gone = now.saturating_sub(modified) > STALE
+                && matches!(
+                    rustix::fs::unlinkat(dir, &name, AtFlags::empty()),
+                    Ok(()) | Err(Errno::NOENT)
+                );
+            if !gone {
                 total += size;
                 under_way += size;
             }
@@ -556,7 +575,7 @@ fn remove_all(at: &Folder) {
     let Ok(Some(opened)) = open(at, false) else {
         return;
     };
-    for (name, _) in our_files(&opened.dir) {
+    for (name, _) in our_files(&opened.dir).0 {
         let _ = rustix::fs::unlinkat(&opened.dir, &name, AtFlags::empty());
     }
     let _ = rustix::fs::unlinkat(&opened.parent, &opened.name, AtFlags::REMOVEDIR);
@@ -898,6 +917,48 @@ mod tests {
             held + size <= cap,
             "{held} bytes held and {size} being written, under a cap of {cap}"
         );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// The third outside review's item 3: a folder that can't be listed
+    /// (here an opening of it that can't be read) is not written. It was
+    /// counted as empty, and the write approved.
+    #[test]
+    fn a_folder_that_cant_be_listed_is_not_written() {
+        let (base, _opened) = scratch("unlisted");
+        let path = base.join("gmnb/modules");
+        let fd = rustix::fs::open(
+            &path,
+            OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .unwrap();
+        assert!(!make_room(&fd, 1, 1 << 20));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// The same: a temporary file left by a write that never finished
+    /// counts until it is gone. One that couldn't be removed (here the
+    /// folder is read-only) counted nothing.
+    #[test]
+    fn a_stale_temporary_file_that_cant_be_removed_is_counted() {
+        use std::os::unix::fs::PermissionsExt;
+        let (base, opened) = scratch("stale");
+        let folder = base.join("gmnb/modules");
+        let size: u64 = 1000;
+        let temp = folder.join(format!(".{}.1.0.tmp", "a".repeat(64)));
+        std::fs::write(&temp, vec![0u8; size as usize]).unwrap();
+        File::options()
+            .write(true)
+            .open(&temp)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(120))
+            .unwrap();
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let room = make_room(&opened.dir, size, size * 3 / 2);
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(temp.exists(), "it couldn't be removed");
+        assert!(!room, "it counts till it is gone");
         let _ = std::fs::remove_dir_all(&base);
     }
 

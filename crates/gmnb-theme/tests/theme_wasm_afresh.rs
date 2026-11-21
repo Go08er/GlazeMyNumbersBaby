@@ -525,3 +525,47 @@ fn a_module_rebuilt_after_its_table_was_read_isnt_what_runs() {
         other => panic!("{other:?}"),
     }
 }
+
+/// The third outside review's item 1, of a theme that is its theme.wasm
+/// alone: the value encoding takes a NUL in a string as UTF-8, and its
+/// name, description and an option's label are shown as U+FFFD there, as a
+/// Luau theme's are (`hostile_tables.rs`).
+#[test]
+fn a_nul_in_a_module_themes_texts_is_never_shown() {
+    let d = dir("nul");
+    let table = encoded(|e| {
+        e.table()
+            .key("api")
+            .number(1.0)
+            .key("name")
+            .str("Na\0me")
+            .key("description")
+            .str("Desc\0ription")
+            .key("options")
+            .list()
+            .table()
+            .key("id")
+            .str("o")
+            .key("type")
+            .str("toggle")
+            .key("label")
+            .str("La\0bel")
+            .end()
+            .end()
+            .end();
+    });
+    let wat = "(module (memory (export \"memory\") 1))";
+    std::fs::write(
+        d.0.join("theme.wasm"),
+        with_section(wat::parse_str(wat).unwrap(), "gmnb.theme", &table),
+    )
+    .unwrap();
+    let t = Theme::load_ready(Source::folder("nul", &d.0), Limits::default())
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(t.def.meta.name, "Na\u{FFFD}me");
+    assert_eq!(
+        t.def.meta.description.as_deref(),
+        Some("Desc\u{FFFD}ription")
+    );
+    assert_eq!(t.def.options[0].label, "La\u{FFFD}bel");
+}
