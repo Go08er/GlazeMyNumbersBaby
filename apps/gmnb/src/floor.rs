@@ -620,6 +620,11 @@ impl Watch {
 /// After a frame of the window: what it cost, and what the floor makes
 /// of it; once the frame is done, what it decided.
 fn after_paint(hub: &Hub) {
+    // The frame done, the textures of filled pictures' versions no draw
+    // holds any more go (`replay::Cache::prune`: Astra's sixth review, item
+    // 4): this handler is there while a theme is loaded, and runs only for a
+    // frame painted, so nothing at rest.
+    hub.layers().cache.prune();
     let watch = &hub.layers().floor;
     let Some(begun) = watch.begun.take() else {
         return;

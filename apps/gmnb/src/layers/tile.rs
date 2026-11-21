@@ -32,7 +32,21 @@ mod imp {
         }
     }
 
-    impl ObjectImpl for Tile {}
+    impl ObjectImpl for Tile {
+        /// Its picture let go, and the textures no draw holds any more with
+        /// it (a tile drawn only in Settings kept its filled pictures'
+        /// textures, of their own pixels, until the theme changed: Astra's
+        /// sixth review, item 4).
+        fn dispose(&self) {
+            // (Let go of first, in a statement of its own: held to the end
+            // of the `if`, its versions were still alive as the cache was
+            // pruned.)
+            let had = self.list.take().is_some();
+            if had && let Some(hub) = crate::theme::Hub::current() {
+                hub.layers().cache.prune();
+            }
+        }
+    }
 
     impl WidgetImpl for Tile {
         fn measure(&self, orientation: gtk::Orientation, _for_size: i32) -> (i32, i32, i32, i32) {

@@ -173,6 +173,18 @@ impl Cache {
         self.layouts.borrow_mut().clear();
     }
 
+    /// Lets go of the textures of filled pictures' versions that no draw
+    /// holds any more (a layer's frame drawn anew, a tile gone): each is of
+    /// its version's own pixels, and kept them past their charge until the
+    /// cache next looked up a filled picture or the theme changed (Astra's
+    /// sixth review, item 4). After each frame of the window, and as a tile
+    /// goes.
+    pub fn prune(&self) {
+        if let Ok(mut canvases) = self.canvases.try_borrow_mut() {
+            canvases.retain(|(_, _, of, _)| of.strong_count() > 0);
+        }
+    }
+
     /// How many textures are held (for the gates).
     pub fn textures(&self) -> usize {
         let frames: usize = self
