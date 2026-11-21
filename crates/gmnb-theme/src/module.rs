@@ -842,6 +842,11 @@ pub(crate) struct Modules {
     /// What the theme's own module is given (named with
     /// [`Modules::name_own`]).
     setup: Option<crate::wasm::Setup>,
+    /// The theme's own module's bytes, if they were read already: those its
+    /// table was read from (a theme that is its module alone), compiled so
+    /// rather than read again (the second review's item 3: a file rebuilt
+    /// in between paired one revision's table with another's code).
+    own_bytes: Option<Arc<[u8]>>,
 }
 
 impl Modules {
@@ -860,16 +865,24 @@ impl Modules {
             notes: Vec::new(),
             sites: HashSet::new(),
             setup: None,
+            own_bytes: None,
         }
     }
 
     /// Names the theme's own module, `file` (the experiment's
     /// `theme.wasm`), given `setup`: compiled with the others, counted with
-    /// them, started with the host's imports. `None`: refused (noted).
-    pub(crate) fn name_own(&mut self, file: &str, setup: crate::wasm::Setup) -> Option<usize> {
+    /// them, started with the host's imports; compiled from `bytes` if they
+    /// were read already (its table's). `None`: refused (noted).
+    pub(crate) fn name_own(
+        &mut self,
+        file: &str,
+        setup: crate::wasm::Setup,
+        bytes: Option<Arc<[u8]>>,
+    ) -> Option<usize> {
         let at = self.name(file)?;
         self.slots[at].own = true;
         self.setup = Some(setup);
+        self.own_bytes = bytes;
         Some(at)
     }
 
@@ -982,12 +995,16 @@ impl Modules {
                 continue;
             }
             let file = self.slots[at].file.clone();
-            let size = match self.source.size(&file) {
-                Ok(size) => size,
-                Err(e) => {
-                    self.refuse(at, e);
-                    continue;
-                }
+            let read = self.slots[at].own.then(|| self.own_bytes.take()).flatten();
+            let size = match &read {
+                Some(bytes) => bytes.len() as u64,
+                None => match self.source.size(&file) {
+                    Ok(size) => size,
+                    Err(e) => {
+                        self.refuse(at, e);
+                        continue;
+                    }
+                },
             };
             if total + size > self.bytes {
                 let why = format!(
@@ -997,14 +1014,19 @@ impl Modules {
                 self.refuse(at, why);
                 continue;
             }
-            let bytes = match self.source.read(&file, self.bytes - total) {
-                Ok(bytes) => bytes,
-                Err(e) => {
-                    self.refuse(at, e);
-                    continue;
-                }
+            let bytes: Arc<[u8]> = match read {
+                Some(bytes) => bytes,
+                None => match self.source.read(&file, self.bytes - total) {
+                    Ok(bytes) => bytes.into(),
+                    Err(e) => {
+                        self.refuse(at, e);
+                        continue;
+                    }
+                },
             };
-            total += size;
+            // (What was read: the file may have changed since its size was
+            // looked at. The second review's item 4.)
+            total += bytes.len() as u64;
             let hash = hash(&bytes);
             match cached(hash, &bytes) {
                 Some(module) => {
@@ -1014,7 +1036,7 @@ impl Modules {
                     self.slots[at].state = State::Compiling;
                     items.push(Item {
                         slot: at,
-                        bytes: bytes.into(),
+                        bytes,
                         hash,
                         own: self.slots[at].own,
                     });

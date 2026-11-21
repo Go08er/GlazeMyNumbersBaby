@@ -306,3 +306,39 @@ end } } }"#;
     assert_eq!(count(&t).as_deref(), Some("1"), "the module started afresh");
 }
 
+/// A second outside review's item 4: a theme's file is read through one
+/// opening of it, and never more than its cap. One that grows as it is read
+/// (a module being rebuilt) was read whole, past the cap its size had been
+/// checked against. Here a thread appends to it while it is read, again and
+/// again.
+#[test]
+fn a_file_growing_as_it_is_read_is_never_handed_over_past_its_cap() {
+    use std::io::Write;
+    let dir = std::env::temp_dir().join(format!("gmnb-theme-wasm-{}-growing", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let _d = Dir(dir.clone());
+    let path = dir.join("theme.wasm");
+    let source = Source::folder("t", &dir);
+    let cap: u64 = 1 << 20;
+    let mut over = Vec::new();
+    for trial in 0..40 {
+        std::fs::write(&path, b"").unwrap();
+        let p = path.clone();
+        let writer = std::thread::spawn(move || {
+            let mut f = std::fs::OpenOptions::new().append(true).open(&p).unwrap();
+            for _ in 0..512 {
+                f.write_all(&[0u8; 4096]).unwrap();
+            }
+        });
+        while !writer.is_finished() {
+            if let Ok(bytes) = source.read("theme.wasm", cap)
+                && bytes.len() as u64 > cap
+            {
+                over.push((trial, bytes.len()));
+            }
+        }
+        writer.join().unwrap();
+    }
+    assert!(over.is_empty(), "read past a cap of {cap}: {over:?}");
+}
