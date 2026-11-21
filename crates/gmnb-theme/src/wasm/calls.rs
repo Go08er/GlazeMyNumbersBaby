@@ -840,15 +840,40 @@ pub(super) fn add(l: &mut Linker<Data>) -> wasmtime::Result<()> {
         |mut c: Caller<'_, Data>, picture: i32, from: i32, len: i32| -> Result<i32> {
             let what = "pixels_set";
             let s = shared(&mut c)?;
-            // No picture (one over a limit) takes nothing; a number that
-            // isn't one of the theme's pictures is refused, as the ABI says
-            // (Astra's twelfth review, item 3: it was false).
+            // No picture (one over a limit) takes nothing; any other number
+            // that isn't one of the theme's pictures is refused, as the ABI
+            // says, before the memory is read (Astra's twelfth review, item
+            // 3: one past them was false; the thirteenth's item 6: one below
+            // 0 was refused only once the memory had been read). Below 0, in
+            // Luau's words for its `set` on what isn't a picture (the parity
+            // tests hold them).
             if picture == 0 {
                 return Ok(0);
             }
-            let known = |i: i32| s.pictures.borrow().get(ImageId(i as u32 - 1)).is_some();
-            if picture > 0 && !known(picture) {
-                return Err(fail(format!("{what}: not a picture of this theme")));
+            if picture < 0 {
+                return crate::picture::set_pixels(&s, f64::from(picture), Cow::Borrowed(&[]))
+                    .map(i32::from)
+                    .map_err(mlua_error);
+            }
+            // (And one that isn't a picture to fill: an image's or an
+            // animation's is its file's. Gemini's tenth review: it was 0.)
+            let fills = u32::try_from(picture)
+                .ok()
+                .and_then(|p| p.checked_sub(1))
+                .and_then(|i| {
+                    let pictures = s.pictures.borrow();
+                    let p = pictures.get(ImageId(i))?;
+                    Some(matches!(p.kind, PictureKind::Canvas))
+                });
+            match fills {
+                None => return Err(fail(format!("{what}: not a picture of this theme"))),
+                Some(false) => {
+                    return Err(fail(format!(
+                        "{what}: not a gmnb.pixels picture (an image's or an animation's \
+                         pixels are its file's)"
+                    )));
+                }
+                Some(true) => {}
             }
             let memory = host(&mut c)?
                 .memory
