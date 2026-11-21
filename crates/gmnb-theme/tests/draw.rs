@@ -3813,3 +3813,40 @@ fn a_blurs_surface_is_held_while_it_is_blurred() {
     assert_eq!(many, one);
     assert!(inside > 3.9 * one, "{inside} against {one}");
 }
+
+/// The surface charge holds its ratio to the renderer's time up to the
+/// 1,000-px bound (round 9, measured for main's ruling on Astra's ninth
+/// review's finding): the frame-cost probe on cairo, a 3840 × 2160 layer,
+/// thread CPU of one render, blurs in a clip of one pixel unless said:
+///
+/// | Blur on screen | Real ms | Charged ms | Real / charged |
+/// |---|---|---|---|
+/// | 100 over the window (the calibration case) | 501 | 425 | 1.18 |
+/// | 300, one | 27.8 | 22.5 | 1.24 |
+/// | 500, one | 73.5 | 62.2 | 1.18 |
+/// | 700, one | 142 | 122 | 1.17 |
+/// | 1,000, one | 283 | 249 | 1.14 |
+/// | 1,000, four one after another | 1,155 | 995 | 1.16 |
+///
+/// (Charged ms: 1,000 points are 100 ms.) Real over charged is read against
+/// the calibration case's own, the machine's speed apart: up to 1,000 the
+/// charge follows the surface as the time does. Each here is charged at
+/// least 0.85 of its time, so read.
+#[test]
+fn a_large_blur_is_charged_as_the_renderer_takes_it() {
+    let (w, h) = (3840.0, 2160.0);
+    let calibration = "draw:push_blur(100) draw:rect(0, 0, frame.width, frame.height, \
+         gmnb.linear({ angle = 30, colors = { '#336699cc', '#cc9933cc' } })) draw:pop()";
+    let tiny = |n: u32| {
+        format!(
+            "draw:push_clip(0, 0, 1, 1) draw:scale(10, 10) for _ = 1, {n} do draw:push_blur(100) \
+             draw:rect(0, 0, 0.1, 0.1, '#ff0000') draw:pop() end draw:pop()"
+        )
+    };
+    let (base, _) = charged("calibration", calibration, w, h).unwrap();
+    for (n, real) in [(1, 283.38), (4, 1155.36)] {
+        let (cost, _) = charged("large", &tiny(n), w, h).unwrap();
+        let against = (cost / base) / (real / 501.12);
+        assert!(against >= 0.85, "{n} of 1,000 px: {against:.2} of its time");
+    }
+}
