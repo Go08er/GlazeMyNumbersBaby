@@ -1245,7 +1245,7 @@ fn what_the_layers_hold_off_screen_is_capped_whatever_the_size() {
     let uhd = at(&glass, 3840.0, 2160.0, LIMIT, 1.0).unwrap();
     assert!(hd < uhd && uhd < 0.75 * LIMIT, "{hd} {uhd}");
 
-    // A preview tile is no layer of the window's, and has 512 KiB of its
+    // A preview tile is no layer of the window's, and has 1 MiB of its
     // own: tile-sized circles, as many as a tile's points buy, are refused;
     // a blur and a mask over it all are drawn.
     let tile = |body: &str| {
@@ -1265,12 +1265,12 @@ fn what_the_layers_hold_off_screen_is_capped_whatever_the_size() {
             .map(|_| theme.api().frame_offscreen())
             .map_err(|e| e.to_string())
     };
-    assert_eq!(gmnb_theme::cost::PREVIEW_OFFSCREEN_BYTES, 512.0 * 1024.0);
+    assert_eq!(gmnb_theme::cost::PREVIEW_OFFSCREEN_BYTES, 1024.0 * 1024.0);
     // (Said as a tile's, in kB: pf-app's report, the tile's 860 kB and its
     // 524 kB both read "1 MB", and the window's layers were named.)
-    let e = tile("for i = 1, 13 do draw:circle(w / 2, h / 2, w, '#336699') end").unwrap_err();
+    let e = tile("for i = 1, 25 do draw:circle(w / 2, h / 2, w, '#336699') end").unwrap_err();
     assert!(
-        e.contains("hold 559 kB off-screen, past the 524 kB a Settings tile may"),
+        e.contains("hold 1.1 MB off-screen, past the 1.0 MB a Settings tile may"),
         "{e}"
     );
     let glassy = tile(
@@ -1278,9 +1278,9 @@ fn what_the_layers_hold_off_screen_is_capped_whatever_the_size() {
          draw:push_mask() draw:rect(0, 0, w, h, '#fff') draw:pop() draw:rect(0, 0, w, h, '#f00') draw:pop()",
     )
     .unwrap();
-    // (Within half of it and a tenth: the circle's mask is held as far as
+    // (Within three tenths of it: the circle's mask is held as far as
     // the blur reaches beyond the tile, which it blurs onto it.)
-    assert!(glassy > 0.0 && glassy < 0.6 * 512.0 * 1024.0, "{glassy}");
+    assert!(glassy > 0.0 && glassy < 0.3 * 1024.0 * 1024.0, "{glassy}");
 }
 
 /// A path that crosses itself is charged by its crossings (R5-D-2): the
@@ -3956,4 +3956,75 @@ fn the_reach_is_an_ops_own_coordinates_and_a_glyphs_place() {
         e.as_deref().is_some_and(|m| m.contains(words)),
         "glyph: {e:?}"
     );
+}
+
+/// Astra's eleventh review, item 2: a clip of no width is empty, turned or
+/// not. Under a turn of 45 degrees its box was 28 px square, and a blur of
+/// 100 inside it was charged a surface of some 557 KB, past a tile's 512
+/// KiB: the tile, its swatch too, was refused, where 0.3 drew it.
+#[test]
+fn a_turned_clip_of_no_width_is_empty() {
+    let (theme, _d) = load(
+        "turned-empty-clip",
+        "return { api = 1, name = 'T', options = {
+            { id = 'p', type = 'choice', choices = { { id = 'swatch' }, { id = 'clipped' } },
+              preview = function(draw, frame, choice)
+                  draw:rect(0, 0, frame.width, frame.height, '#336699')
+                  if choice == 'clipped' then
+                      draw:translate(48, 28) draw:rotate(45)
+                      draw:push_clip(0, -20, 0, 40)
+                      draw:push_blur(100)
+                      draw:rect(0, 0, 1, 1, '#ff0000')
+                      draw:pop()
+                      draw:pop()
+                  end
+              end } } }",
+    );
+    let option = &theme.def.options[0];
+    let at = |choice: &str| {
+        theme
+            .preview(option, choice, &Ctx::default())
+            .map(|_| (theme.api().frame_cost(), theme.api().frame_offscreen()))
+            .map_err(|e| e.to_string())
+    };
+    let swatch = at("swatch").unwrap();
+    assert_eq!(at("clipped"), Ok(swatch));
+}
+
+/// Astra's eleventh review, item 2 (main's follow-up): a tile with one blur
+/// of 100, over something small, the whole tile, or in a thin turned clip,
+/// is drawn as 0.3 drew it, at its scale. The surface the software renderer
+/// holds as it blurs (the tile grown by the blur's reach and that again,
+/// 894 kB at a scale of 1) was past the tile's 512 KiB; the tile has 1 MiB.
+#[test]
+fn a_tile_with_one_blur_of_100_is_drawn() {
+    let (theme, _d) = load(
+        "tile-one-blur",
+        "return { api = 1, name = 'T', options = {
+            { id = 'p', type = 'choice', choices = { { id = 'small' }, { id = 'whole' }, { id = 'thin' } },
+              preview = function(draw, frame, choice)
+                  draw:rect(0, 0, frame.width, frame.height, '#336699')
+                  if choice == 'thin' then
+                      draw:translate(48, 28) draw:rotate(45) draw:push_clip(0, -20, 0.5, 40)
+                  end
+                  draw:push_blur(100)
+                  if choice == 'whole' then
+                      draw:rect(0, 0, frame.width, frame.height, '#ff0000')
+                  else
+                      draw:rect(10, 10, 10, 10, '#ff0000')
+                  end
+                  draw:pop()
+                  if choice == 'thin' then draw:pop() end
+              end } } }",
+    );
+    let option = &theme.def.options[0];
+    for choice in ["small", "whole", "thin"] {
+        for density in [1.0, 2.0] {
+            let r = theme
+                .preview_at(option, choice, &Ctx::default(), density)
+                .map(|_| theme.api().frame_offscreen())
+                .map_err(|e| e.to_string());
+            assert!(r.is_ok(), "{choice} at {density}: {r:?}");
+        }
+    }
 }

@@ -721,7 +721,7 @@ fn too_much_offscreen(held: f64, limit: f64, tile: bool) -> String {
 
 /// `n` bytes as told: in kB under a megabyte, and to a tenth under ten, so
 /// that two amounts that differ read differently (a tile's 860 kB against
-/// its 524 kB both read "1 MB").
+/// its 524 kB allowance, both read "1 MB").
 fn bytes(n: f64) -> String {
     if n < 1.0e6 {
         format!("{:.0} kB", n / 1.0e3)

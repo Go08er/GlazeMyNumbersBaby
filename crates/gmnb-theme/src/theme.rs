@@ -2124,7 +2124,7 @@ impl Theme {
 /// hold off-screen: [`crate::cost::PREVIEW_OFFSCREEN_BYTES`] for each of
 /// its pixels at a scale of 1, so as much again for each device pixel
 /// (Astra's ninth review, item 2: at the tile's scale, Aurora's tiles held
-/// 315 KB at 2 and 709 KB at 3, past 512 KiB).
+/// 315 KB at 2 and 709 KB at 3, past what a tile was allowed at 1).
 fn tile_offscreen(density: f32) -> f64 {
     let d = if density.is_finite() && density > 0.0 {
         f64::from(density)
