@@ -1387,10 +1387,8 @@ What a call does with what it is given:
   made since. And whatever the scales, a call that would draw more than
   10^8 pixels from the layer's origin is refused (an error at that line):
   a text by its position and its bytes at its font's size, a path by its
-  furthest point, a shadow with its offset and blur, a glyph by where the
-  readout's glyphs are; each with the scales in force, from where the
-  transforms in force have moved the origin to (since 0.4: `translate`
-  counts, so a theme that moves by 10^8 pixels or more is refused there). (Given a picture
+  furthest point, a shadow with its offset and blur, and (since 0.4) a
+  glyph by where the readout's glyphs are. (Given a picture
   10^11 pixels across to shadow, a scale of 10^4 and a rectangle of 10^7,
   the software renderer crashed.)
 - `draw:text`'s font is laid onto `text.body` of the style; `nil` is that
@@ -1902,7 +1900,7 @@ says so beside *Open themes folder*.
 | One library call's own work, which the time limit can't stop midway: a plain search (`string.find` with `plain` or a pattern of no magic characters, `string.split`); a pattern search (`find`, `match`, `gmatch`, `gsub`); `table.move` | 2^30 bytes (string × pattern); 2^26 (string bytes × the pattern's longest `[set]`); 2^20 elements. Past them the call is an error. |
 | Draw calls per `draw` | 4096 |
 | What a frame costs to draw | 1000 points for each 760 × 640 of what the layer is charged over (a keypad's or a readout's, the window too), and never fewer than 1000 ([Drawing per frame](#drawing-per-frame)) |
-| What the window's layers hold off-screen | 768 MiB for all the layers on screen together (a preview tile, 512 KiB of its own at a scale of 1, a hundred bytes a device pixel), whatever the window's size: the masks GL makes of what is filled, and the surfaces the effects are drawn into, by the window's device pixels ([What the layers hold off-screen](#what-the-layers-hold-off-screen)) |
+| What the window's layers hold off-screen | 768 MiB for all the layers on screen together (a preview tile, 1 MiB of its own at a scale of 1, some two hundred bytes a device pixel), whatever the window's size: the masks GL makes of what is filled, and the surfaces the effects are drawn into, by the window's device pixels ([What the layers hold off-screen](#what-the-layers-hold-off-screen)) |
 | The memory of the whole of GMNB | 4 GiB, whatever the theme or the calculation (the kernel's `RLIMIT_DATA`); past 3.5 GiB the session is saved and the theme switched off ([The memory of the whole of GMNB](#the-memory-of-the-whole-of-gmnb)) |
 | What the window's frames cost (the frame-rate floor) | 10 frames a second over 10 s of the theme's frames, and no two frames past 0.5 s within 10 s of each other (one alone is forgiven): what each frame of the window costs to paint, not how often the theme asks for one. Under it the theme is switched off, unselected and marked slow; the user can use it anyway ([The frame-rate floor](#the-frame-rate-floor)) |
 | Open pushes / saves at once | 32 each |
@@ -1986,7 +1984,8 @@ force, cut to the clips open and to what can be seen, or brought into
 view by a blur or a shadow open around it). An effect (`push_opacity`,
 `push_mask`, `push_blur`, `push_shadow`) is charged for the box around
 what was drawn inside it (a blur's grown by its reach, 1.41 times its
-radius, a shadow's by its offset and its blur's reach) when it is popped, and a
+radius, a shadow's as far as its offset moves what is drawn, that way, and its
+blur's reach) when it is popped, and a
 `push_blend` for all that can be seen (the software renderer blends whole
 layers, whatever is in them); what is drawn inside is charged as well. A
 picture drawn at all is also charged its own pixels, however small it is
@@ -2117,10 +2116,12 @@ again) is drawn again, within what is left; so is one drawn at another
 scale (the window moved to a screen of another scale, its size the same),
 and until it is, a picture drawn at the old scale counts in the new one's
 pixels. A preview tile in Settings
-is no layer of the window's, and Settings may show many: each has 512 KiB
-of its own at a scale of 1 (a hundred bytes for each of its pixels: a
-blur, a mask and a few circles over the whole of it), and as much for each
-of its device pixels at the scale it is shown at (2 MiB at 2), what it
+is no layer of the window's, and Settings may show many: each has 1 MiB
+of its own at a scale of 1 (some two hundred bytes for each of its
+pixels: one blur of 100 over anything in it, whose surface the software
+renderer holds as it blurs, or a blur, a mask and a few circles over the
+whole of it), and as much for each of its device pixels at the scale it
+is shown at (4 MiB at 2), what it
 holds counted in those pixels too; it is drawn at its scale factor (as
 Settings is built, before it is shown, at its window's), and drawn again
 when that changes (every tile's at once, as the window goes to another

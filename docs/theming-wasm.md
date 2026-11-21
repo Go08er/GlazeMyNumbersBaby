@@ -254,7 +254,9 @@ The SDK wraps each one safely: its wrapper is in each table's last column.
 
 A `sound` hook's event is event 0 of the event imports (its `pan` field 8); a
 preview's size is the frame's width and height; what a call isn't told (a
-frame's fields in `style`) is NaN.
+frame's fields in `style`) is NaN. `ctx_option_number` (and the SDK's
+`ctx::option_number`) gives a number option, a toggle as 0 or 1, and NaN for
+anything else; `ctx_option_kind` tells a number from a toggle.
 
 The maths are the host's own (Luau's very functions), so numbers come out bit
 for bit as Luau's. Luau computes `x ^ 2`, `^ 3` and `^ 0.5` as `x * x`,

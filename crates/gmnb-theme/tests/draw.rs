@@ -1245,7 +1245,7 @@ fn what_the_layers_hold_off_screen_is_capped_whatever_the_size() {
     let uhd = at(&glass, 3840.0, 2160.0, LIMIT, 1.0).unwrap();
     assert!(hd < uhd && uhd < 0.75 * LIMIT, "{hd} {uhd}");
 
-    // A preview tile is no layer of the window's, and has 512 KiB of its
+    // A preview tile is no layer of the window's, and has 1 MiB of its
     // own: tile-sized circles, as many as a tile's points buy, are refused;
     // a blur and a mask over it all are drawn.
     let tile = |body: &str| {
@@ -1265,12 +1265,12 @@ fn what_the_layers_hold_off_screen_is_capped_whatever_the_size() {
             .map(|_| theme.api().frame_offscreen())
             .map_err(|e| e.to_string())
     };
-    assert_eq!(gmnb_theme::cost::PREVIEW_OFFSCREEN_BYTES, 512.0 * 1024.0);
+    assert_eq!(gmnb_theme::cost::PREVIEW_OFFSCREEN_BYTES, 1024.0 * 1024.0);
     // (Said as a tile's, in kB: pf-app's report, the tile's 860 kB and its
     // 524 kB both read "1 MB", and the window's layers were named.)
-    let e = tile("for i = 1, 13 do draw:circle(w / 2, h / 2, w, '#336699') end").unwrap_err();
+    let e = tile("for i = 1, 25 do draw:circle(w / 2, h / 2, w, '#336699') end").unwrap_err();
     assert!(
-        e.contains("hold 559 kB off-screen, past the 524 kB a Settings tile may"),
+        e.contains("hold 1.1 MB off-screen, past the 1.0 MB a Settings tile may"),
         "{e}"
     );
     let glassy = tile(
@@ -1278,9 +1278,9 @@ fn what_the_layers_hold_off_screen_is_capped_whatever_the_size() {
          draw:push_mask() draw:rect(0, 0, w, h, '#fff') draw:pop() draw:rect(0, 0, w, h, '#f00') draw:pop()",
     )
     .unwrap();
-    // (Within half of it and a tenth: the circle's mask is held as far as
+    // (Within three tenths of it: the circle's mask is held as far as
     // the blur reaches beyond the tile, which it blurs onto it.)
-    assert!(glassy > 0.0 && glassy < 0.6 * 512.0 * 1024.0, "{glassy}");
+    assert!(glassy > 0.0 && glassy < 0.3 * 1024.0 * 1024.0, "{glassy}");
 }
 
 /// A path that crosses itself is charged by its crossings (R5-D-2): the
@@ -3888,13 +3888,18 @@ fn an_empty_clip_lets_nothing_through() {
     assert_eq!(at("clipped"), Ok(swatch));
 }
 
-/// Gemini's seventh review, item 6: the reach of 10^8 pixels counts where
-/// the transforms in force have moved the origin to, and a glyph's place.
-/// A rect at some 10^14 inside a shadow (a scale and a translate of 10^7
-/// each), 1,001 translates of 10^7 with no scale, and a glyph under two
-/// scales of 10^7 all got through, charged nothing.
+/// Gemini's seventh review, item 6, and Astra's eleventh, item 1: the reach
+/// of 10^8 pixels is 0.3's, an op's own coordinates with the scales in
+/// force, and a glyph's are where the readout's glyphs are (it counted for
+/// nothing: a glyph under two scales of 10^7 got through). Where the
+/// translations in force have moved the origin doesn't count, as in 0.3:
+/// counted, sign or no sign, it refused a rect moved one way and drawn the
+/// other, at the origin; and drawn far off (a rect at 10^14 and 10^21
+/// inside a shadow, one at 10^10 after 1,001 translates), the renderers
+/// drew nothing there, on cairo and on GL, in a quarter of a second and no
+/// more memory, and the meter charges nothing for it.
 #[test]
-fn the_reach_counts_where_the_origin_has_been_moved() {
+fn the_reach_is_an_ops_own_coordinates_and_a_glyphs_place() {
     let words = "drawn more than 10^8 pixels from the layer's origin";
     for (name, body) in [
         (
@@ -3907,21 +3912,18 @@ fn the_reach_counts_where_the_origin_has_been_moved() {
             "far-by-translates",
             "for _ = 1, 1001 do draw:translate(1e7, 0) end draw:rect(0, 0, 1, 1, '#ffffff')",
         ),
+        (
+            "near",
+            "draw:translate(1e6, 1e6) draw:scale(10, 10) draw:rect(-1e5, -1e5, 10, 10, '#ffffff')",
+        ),
+        (
+            "back",
+            "draw:scale(8192, 8192) draw:translate(8192, 0) draw:rect(-8192, 0, 1 / 128, 1 / 128, '#ffffff')",
+        ),
     ] {
         let (t, _d) = background(name, "", body);
-        let e = run(&t).err().map(message);
-        assert!(
-            e.as_deref().is_some_and(|m| m.contains(words)),
-            "{name}: {e:?}"
-        );
+        assert!(run(&t).is_ok(), "{name}: {:?}", run(&t).err().map(message));
     }
-    // A 0.3-shaped move is drawn as before.
-    let (t, _d) = background(
-        "near",
-        "",
-        "draw:translate(1e6, 1e6) draw:scale(10, 10) draw:rect(-1e5, -1e5, 10, 10, '#ffffff')",
-    );
-    assert!(run(&t).is_ok());
     // A glyph under two scales of 10^7.
     let (theme, _d) = load(
         "far-glyph",
@@ -3954,4 +3956,155 @@ fn the_reach_counts_where_the_origin_has_been_moved() {
         e.as_deref().is_some_and(|m| m.contains(words)),
         "glyph: {e:?}"
     );
+}
+
+/// Astra's eleventh review, item 2: a clip of no width is empty, turned or
+/// not. Under a turn of 45 degrees its box was 28 px square, and a blur of
+/// 100 inside it was charged a surface of some 557 KB, past a tile's 512
+/// KiB: the tile, its swatch too, was refused, where 0.3 drew it.
+#[test]
+fn a_turned_clip_of_no_width_is_empty() {
+    let (theme, _d) = load(
+        "turned-empty-clip",
+        "return { api = 1, name = 'T', options = {
+            { id = 'p', type = 'choice', choices = { { id = 'swatch' }, { id = 'clipped' } },
+              preview = function(draw, frame, choice)
+                  draw:rect(0, 0, frame.width, frame.height, '#336699')
+                  if choice == 'clipped' then
+                      draw:translate(48, 28) draw:rotate(45)
+                      draw:push_clip(0, -20, 0, 40)
+                      draw:push_blur(100)
+                      draw:rect(0, 0, 1, 1, '#ff0000')
+                      draw:pop()
+                      draw:pop()
+                  end
+              end } } }",
+    );
+    let option = &theme.def.options[0];
+    let at = |choice: &str| {
+        theme
+            .preview(option, choice, &Ctx::default())
+            .map(|_| (theme.api().frame_cost(), theme.api().frame_offscreen()))
+            .map_err(|e| e.to_string())
+    };
+    let swatch = at("swatch").unwrap();
+    assert_eq!(at("clipped"), Ok(swatch));
+}
+
+/// Astra's eleventh review, item 2 (main's follow-up): a tile with one blur
+/// of 100, over something small, the whole tile, or in a thin turned clip,
+/// is drawn as 0.3 drew it, at its scale. The surface the software renderer
+/// holds as it blurs (the tile grown by the blur's reach and that again,
+/// 894 kB at a scale of 1) was past the tile's 512 KiB; the tile has 1 MiB.
+#[test]
+fn a_tile_with_one_blur_of_100_is_drawn() {
+    let (theme, _d) = load(
+        "tile-one-blur",
+        "return { api = 1, name = 'T', options = {
+            { id = 'p', type = 'choice', choices = { { id = 'small' }, { id = 'whole' }, { id = 'thin' } },
+              preview = function(draw, frame, choice)
+                  draw:rect(0, 0, frame.width, frame.height, '#336699')
+                  if choice == 'thin' then
+                      draw:translate(48, 28) draw:rotate(45) draw:push_clip(0, -20, 0.5, 40)
+                  end
+                  draw:push_blur(100)
+                  if choice == 'whole' then
+                      draw:rect(0, 0, frame.width, frame.height, '#ff0000')
+                  else
+                      draw:rect(10, 10, 10, 10, '#ff0000')
+                  end
+                  draw:pop()
+                  if choice == 'thin' then draw:pop() end
+              end } } }",
+    );
+    let option = &theme.def.options[0];
+    for choice in ["small", "whole", "thin"] {
+        for density in [1.0, 2.0] {
+            let r = theme
+                .preview_at(option, choice, &Ctx::default(), density)
+                .map(|_| theme.api().frame_offscreen())
+                .map_err(|e| e.to_string());
+            assert!(r.is_ok(), "{choice} at {density}: {r:?}");
+        }
+    }
+}
+
+/// Gemini's eighth review, item 5: a blend passes on what was drawn in it
+/// to the levels around it, though it is charged for all that can be seen.
+/// As in 0.3 it passed on all that can be seen: a clip just off the window
+/// around it, or a shadow's offset outside it, then left nothing of it,
+/// and the blurs and shadows around it were charged nothing, though they
+/// blur and move what was drawn onto the window.
+#[test]
+fn a_blend_passes_on_what_was_drawn_in_it() {
+    let blend = |x: f64, w: f64| {
+        format!(
+            "draw:push_blend('screen') draw:rect({x}, 0, {w}, 640, '#336699') draw:pop() \
+             draw:rect({x}, 0, {w}, 640, '#993366') draw:pop()"
+        )
+    };
+    // A blur of 1,000 on screen around a clip of one pixel, off the window
+    // or on it, and a blend in the clip.
+    let blurred = |x: f64| {
+        format!(
+            "draw:scale(10, 10) draw:push_blur(100) draw:push_clip({x}, 0, 1, 1) {} draw:pop() draw:pop()",
+            blend(x, 1.0)
+        )
+    };
+    let (w, h) = (3840.0, 2160.0);
+    let (off, _) = charged("blend-off", &blurred(-10.0), w, h).unwrap();
+    let (on, _) = charged("blend-on", &blurred(5.0), w, h).unwrap();
+    assert!(off >= 0.5 * on && on > 0.1, "{off} against {on}");
+    // Eight shadows moved 1,200 px, blurred by 100, around a blend beside
+    // the window: what they move onto it costs as on it.
+    let shadows = |dx: f64| {
+        let list: Vec<String> = (0..8)
+            .map(|_| format!("{{ x = {dx}, y = 0, blur = 100, color = '#00000060' }}"))
+            .collect();
+        format!(
+            "draw:push_shadow({{ {} }}) {} draw:pop()",
+            list.join(", "),
+            blend(-dx, 760.0)
+        )
+    };
+    let moved = charged("blend-moved", &shadows(1200.0), 760.0, 640.0);
+    let still = charged("blend-still", &shadows(0.0), 760.0, 640.0);
+    match (moved, still) {
+        (Err(a), Err(_)) => assert!(a.contains("a frame that would"), "{a}"),
+        (Ok((a, _)), Ok((b, _))) => assert!(a >= 0.9 * b, "{a} against {b}"),
+        (a, b) => panic!("{a:?} against {b:?}"),
+    }
+    // A blend on the window costs what it did: 48 points over it, and its
+    // two rects'.
+    let (plain, _) = charged("blend-plain", &blend(0.0, 760.0), 760.0, 640.0).unwrap();
+    assert!((plain - 0.0506).abs() < 1e-4, "{plain}");
+}
+
+/// The meter's matrix test (`meter_matrix.rs`): a shadow reaches only the
+/// way its offset moves what is drawn (and by its blur's reach every way).
+/// It reached as far every way: a square in the middle of the window, a
+/// shadow moving its copy 600 px to the right, a blur of 100 around it and
+/// such a shadow around that was refused at 109% of the allowance; and a
+/// square above the window, its copy moved along above it, was charged
+/// for a box reaching 600 px down into it.
+#[test]
+fn a_shadow_reaches_only_the_way_it_moves() {
+    let shadow = "draw:push_shadow({ { x = 600, y = 0, blur = 20, color = '#00000080' } })";
+    let nested = format!(
+        "{shadow} draw:push_blur(100) {shadow} draw:rect(378, 318, 4, 4, '#ff0000') \
+         draw:pop() draw:pop() draw:pop()"
+    );
+    let (cost, _) = charged("shadow-nested", &nested, 760.0, 640.0).unwrap();
+    assert!(cost < 0.5, "{cost}");
+    let above = |square: &str| {
+        charged(
+            "shadow-above",
+            &format!("draw:push_blur(10) {shadow} {square} draw:pop() draw:pop()"),
+            760.0,
+            640.0,
+        )
+        .unwrap()
+    };
+    let (with, without) = (above("draw:rect(100, -200, 4, 4, '#ff0000')"), above(""));
+    assert_eq!(with, without);
 }

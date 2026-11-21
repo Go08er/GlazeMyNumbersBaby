@@ -515,27 +515,26 @@ impl Recorder {
                 format!("{kind} more than {most} pixels on screen, with the transform in force"),
             ));
         }
-        // How far from the layer's origin it is drawn, at most, with the
-        // scales in force, from where the transforms in force have moved
-        // its own origin to: past `DEVICE_REACH` the toolkit's software
-        // renderer crashed (a shadow of a picture 10^11 pixels across).
-        // (Gemini's seventh review, item 6: where they had moved it was
-        // counted for nothing, nor were a glyph's coordinates, and a rect
-        // 10^14 pixels off, inside a shadow, got through.)
+        // How far from the layer's origin it is drawn, at most, its own
+        // coordinates with the scales in force, as 0.3 had it (a glyph by
+        // where the readout's glyphs are: Gemini's seventh review, item 6,
+        // it counted for nothing): past `DEVICE_REACH` the toolkit's
+        // software renderer crashed (a shadow of a picture 10^11 pixels
+        // across). Where the translations in force have moved the origin
+        // doesn't count, as in 0.3 (Astra's eleventh review, item 1: it
+        // refused what lands near the origin; drawn far off, 10^14 and
+        // 10^21 pixels inside a shadow, the renderers drew nothing there,
+        // in a quarter of a second and no more memory, and the meter
+        // charges nothing for it).
         let local = match &op {
             Op::Glyph { .. } => self.meter.glyphs_reach(),
             op => f64::from(local_reach(op)),
         };
-        let moved = if draws(&op) {
-            self.meter.origin_reach()
-        } else {
-            0.0
-        };
-        if moved + local * self.zoom > DEVICE_REACH {
+        if local * self.zoom > DEVICE_REACH {
             self.meter.forget_picture();
             return Err(bad(
                 what,
-                "drawn more than 10^8 pixels from the layer's origin, with the transforms in force",
+                "drawn more than 10^8 pixels from the layer's origin, with the scales in force",
             ));
         }
         // What it costs to draw: past the frame's allowance, the frame
@@ -722,7 +721,7 @@ fn too_much_offscreen(held: f64, limit: f64, tile: bool) -> String {
 
 /// `n` bytes as told: in kB under a megabyte, and to a tenth under ten, so
 /// that two amounts that differ read differently (a tile's 860 kB against
-/// its 524 kB both read "1 MB").
+/// its 524 kB allowance, both read "1 MB").
 fn bytes(n: f64) -> String {
     if n < 1.0e6 {
         format!("{:.0} kB", n / 1.0e3)
@@ -796,25 +795,6 @@ fn local_reach(op: &Op) -> f32 {
             .fold(0.0, f32::max),
         _ => 0.0,
     }
-}
-
-/// Whether `op` draws something where it stands (a shape, a picture, text,
-/// a clip, a shadow): not a transform, a save, a pop, or an effect that
-/// draws only what is drawn inside it.
-fn draws(op: &Op) -> bool {
-    !matches!(
-        op,
-        Op::Translate(..)
-            | Op::Scale(..)
-            | Op::Rotate(_)
-            | Op::Save
-            | Op::Restore
-            | Op::Pop
-            | Op::PushOpacity(_)
-            | Op::PushBlur(_)
-            | Op::PushMask(_)
-            | Op::PushBlend(_)
-    )
 }
 
 /// The most the scales in force at once that enlarge may multiply sizes
