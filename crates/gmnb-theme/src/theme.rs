@@ -1960,12 +1960,28 @@ impl Theme {
     }
 
     /// Draws the tile of one choice of a `choice` option with a
-    /// `preview`: a still picture of [`layer::PREVIEW_SIZE`].
+    /// `preview`: a still picture of [`layer::PREVIEW_SIZE`], on a screen
+    /// of one device pixel to the tile's ([`Theme::preview_at`]).
     pub fn preview(
         &self,
         option: &OptionDef,
         choice: &str,
         ctx: &Ctx,
+    ) -> Result<DisplayList, ThemeError> {
+        self.preview_at(option, choice, ctx, 1.0)
+    }
+
+    /// [`Theme::preview`], the tile shown at `density` device pixels to
+    /// its own, each way (its widget's scale): what it holds off-screen,
+    /// and its blurs on screen, are of those pixels (Astra's ninth review,
+    /// item 2: metered at 1 on a screen of 2, a tile held four times what
+    /// it was counted).
+    pub fn preview_at(
+        &self,
+        option: &OptionDef,
+        choice: &str,
+        ctx: &Ctx,
+        density: f32,
     ) -> Result<DisplayList, ThemeError> {
         let OptionKind::Choice {
             preview: Some(hook),
@@ -1982,7 +1998,8 @@ impl Theme {
                 layer: u64::MAX,
                 size: [w, h],
                 whole: true,
-                offscreen: crate::cost::PREVIEW_OFFSCREEN_BYTES,
+                offscreen: tile_offscreen(density),
+                density,
                 ..draw::Begin::default()
             });
             let picked = export.choices.iter().position(|c| c == choice);
@@ -2015,7 +2032,8 @@ impl Theme {
             layer: u64::MAX,
             size: [w, h],
             whole: true,
-            offscreen: crate::cost::PREVIEW_OFFSCREEN_BYTES,
+            offscreen: tile_offscreen(density),
+            density,
             ..draw::Begin::default()
         });
         let result = self.engine.call(
@@ -2081,6 +2099,20 @@ impl Theme {
 }
 
 /// What the recorder is begun with for a frame of `kind`.
+/// What a preview tile shown at `density` device pixels to its own may
+/// hold off-screen: [`crate::cost::PREVIEW_OFFSCREEN_BYTES`] for each of
+/// its pixels at a scale of 1, so as much again for each device pixel
+/// (Astra's ninth review, item 2: at the tile's scale, Aurora's tiles held
+/// 315 KB at 2 and 709 KB at 3, past 512 KiB).
+fn tile_offscreen(density: f32) -> f64 {
+    let d = if density.is_finite() && density > 0.0 {
+        f64::from(density)
+    } else {
+        1.0
+    };
+    crate::cost::PREVIEW_OFFSCREEN_BYTES * d * d
+}
+
 fn begin(kind: LayerKind, frame: &Frame) -> draw::Begin {
     let glyphs = frame.value.as_ref().map_or([0, 0], |v| {
         [

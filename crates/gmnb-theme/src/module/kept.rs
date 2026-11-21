@@ -573,26 +573,26 @@ fn make_room(dir: &OwnedFd, incoming: u64, cap: u64) -> bool {
 const LOCK_WAIT: Duration = Duration::from_secs(1);
 
 /// Takes the folder's lock (an exclusive `flock` on `dir`), waiting up to
-/// [`LOCK_WAIT`] while another GMNB holds it. GMNBs make room in the folder
-/// and write it one at a time ([`make_room`] to the rename), so that
-/// together they keep it under its cap: two that each counted room for
-/// their own before either had written could pass it (the peer review's
-/// L4). This process's writes are one at a time already ([`DISK`]).
-/// `false`: another held it all that time, or it can't be taken (a file
-/// system without such locks, any other error: written unlocked, writes
-/// could pass the cap together; the second review's item 5), and nothing
-/// is to be written.
-fn lock_folder(dir: &OwnedFd) -> bool {
-    lock_folder_within(dir, LOCK_WAIT)
+/// `wait` while another GMNB holds it (a write, [`LOCK_WAIT`]). GMNBs make
+/// room in the folder and write it one at a time ([`make_room`] to the
+/// rename), so that together they keep it under its cap: two that each
+/// counted room for their own before either had written could pass it (the
+/// peer review's L4). This process's writes are one at a time already
+/// ([`DISK`]). `false`: another held it all that time, or it can't be taken
+/// (a file system without such locks, any other error: written unlocked,
+/// writes could pass the cap together; the second review's item 5), and
+/// nothing is to be written.
+fn lock_folder_within(dir: &OwnedFd, wait: Duration) -> bool {
+    lock_folder_while(dir, wait, || true)
 }
 
-/// [`lock_folder`], waiting `wait` at most for another GMNB's.
-fn lock_folder_within(dir: &OwnedFd, wait: Duration) -> bool {
+/// [`lock_folder_within`], the wait ended as soon as `keep` says no.
+fn lock_folder_while(dir: &OwnedFd, wait: Duration, keep: impl Fn() -> bool) -> bool {
     let start = Instant::now();
     loop {
         match rustix::fs::flock(dir, FlockOperation::NonBlockingLockExclusive) {
             Err(Errno::WOULDBLOCK | Errno::INTR) => {
-                if start.elapsed() >= wait {
+                if start.elapsed() >= wait || !keep() {
                     return false;
                 }
                 std::thread::sleep(Duration::from_millis(5));
@@ -626,6 +626,15 @@ fn remove_all(opened: Opened) {
         unlock(&opened);
         return;
     }
+    #[cfg(test)]
+    {
+        let meanwhile = lock(&tests::AFTER_CHECK).take();
+        if let Some(meanwhile) = meanwhile {
+            meanwhile();
+        }
+    }
+    // (The folder's lock, then DISK: a write lets DISK go while it waits
+    // for the lock.)
     let _disk = lock(&DISK);
     if on() {
         unlock(&opened);
@@ -902,7 +911,7 @@ impl Session {
             return false;
         }
         let head = header(&engine_digest(compiled.engine()), module, &payload);
-        let _disk = lock(&DISK);
+        let mut disk = Some(lock(&DISK));
         if !self.stands() {
             return false;
         }
@@ -919,10 +928,23 @@ impl Session {
             let Some(dir) = self.dir(true) else {
                 return false;
             };
+            #[cfg(test)]
+            if let Some(meanwhile) = tests::BEFORE_LOCK.with(std::cell::Cell::take) {
+                meanwhile();
+            }
             // (Taken on the folder as opened now: it is opened again when
-            // it has gone.)
-            if !lock_folder(dir) {
-                return false;
+            // it has gone.) The folder's lock, then DISK, as a removal
+            // takes them: held by another, DISK is let go while this waits,
+            // and the wait ends once the setting no longer stands (Gemini's
+            // sixth review, item 7: holding DISK, it waited a second for a
+            // removal that held the lock and waited for DISK, and then
+            // wrote nothing, though the cache was on again).
+            if !lock_folder_within(dir, Duration::ZERO) {
+                drop(disk.take());
+                if !lock_folder_while(dir, LOCK_WAIT, stands) {
+                    return false;
+                }
+                disk = Some(lock(&DISK));
             }
             // Turned off while it waited for the lock: nothing is written
             // (Gemini's fifth review, item 9: it was, and a turn-off that
@@ -976,6 +998,11 @@ impl Session {
 mod tests {
     use super::*;
 
+    /// What a removal does after it has looked at the setting, before it
+    /// waits for DISK (any thread's).
+    #[allow(clippy::type_complexity)]
+    pub(super) static AFTER_CHECK: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
+
     thread_local! {
         /// For the tests: what happens between a bad file's look and its
         /// removal (another GMNB's write, say).
@@ -990,8 +1017,10 @@ mod tests {
         pub(super) static AFTER_FAILED_OPEN: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
             const { std::cell::Cell::new(None) };
         /// And what happens once a write holds the folder's lock, before it
-        /// writes.
+        /// writes; and before it asks for the lock.
         pub(super) static AFTER_LOCK: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+            const { std::cell::Cell::new(None) };
+        pub(super) static BEFORE_LOCK: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
             const { std::cell::Cell::new(None) };
     }
 
@@ -1053,7 +1082,7 @@ mod tests {
             rustix::fs::flock(&fd, FlockOperation::NonBlockingLockExclusive).is_err(),
             "an O_PATH opening can't be locked"
         );
-        assert!(!lock_folder(&fd));
+        assert!(!lock_folder_within(&fd, LOCK_WAIT));
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -1283,6 +1312,96 @@ mod tests {
         drop(disk);
         first.join().unwrap();
         assert!(!kept_file.exists(), "off, with GMNB's file left");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Gemini's sixth review, item 7: the folder's lock, then DISK, both
+    /// ways. A write holding DISK (here as it is about to ask for the lock)
+    /// as the cache is turned off waited a second for the lock the turn-off
+    /// took, holding DISK, while the removal waited for DISK: both waited
+    /// the second. The write lets DISK go while it waits, and stops waiting
+    /// once the setting no longer stands.
+    #[test]
+    fn a_turn_off_during_a_write_waits_for_neither() {
+        let _turn = setting();
+        let (base, _opened) = scratch("off-during-write");
+        let at = Folder::new(&base, "gmnb/modules");
+        let kept_file = base
+            .join("gmnb/modules")
+            .join(format!("{}.cwasm", "8".repeat(64)));
+        std::fs::write(&kept_file, b"kept").unwrap();
+        set(Some(at));
+        let (to_main, from_writer) = std::sync::mpsc::channel();
+        let (to_writer, from_main) = std::sync::mpsc::channel::<()>();
+        let writer = std::thread::spawn(move || {
+            let engine = wasmtime::Engine::default();
+            let compiled = wasmtime::Module::new(&engine, b"\0asm\x01\0\0\0").unwrap();
+            BEFORE_LOCK.with(|h| {
+                h.set(Some(Box::new(move || {
+                    to_main.send(()).unwrap();
+                    from_main.recv().unwrap();
+                })))
+            });
+            let mut session = Session::now().expect("on");
+            let start = Instant::now();
+            let wrote = session.write(&[6u8; 32], &compiled);
+            (wrote, start.elapsed())
+        });
+        from_writer.recv().unwrap();
+        let start = Instant::now();
+        let removal = turn_off().expect("the lock is free: a removal");
+        to_writer.send(()).unwrap();
+        let (wrote, took) = writer.join().unwrap();
+        removal.join().unwrap();
+        let off = start.elapsed();
+        assert!(!wrote, "written after the turn-off");
+        let quick = Duration::from_millis(500);
+        assert!(
+            took < quick && off < quick,
+            "the write {took:?}, the turn-off {off:?}"
+        );
+        assert!(!kept_file.exists(), "the removal removed nothing");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// The other way round: turned off and on again, with a write as the
+    /// removal (holding the lock) is about to take DISK. The write held
+    /// DISK and waited for the lock, the removal waited for DISK, and after
+    /// a second the write gave up, though the cache was on and no other
+    /// GMNB held the lock.
+    #[test]
+    fn a_write_while_a_removal_waits_is_kept() {
+        let _turn = setting();
+        let (base, _opened) = scratch("write-while-removal");
+        let at = Folder::new(&base, "gmnb/modules");
+        let module = [4u8; 32];
+        let path = base.join("gmnb/modules").join(file_name(&module));
+        set(Some(at.clone()));
+        let (to_main, from_removal) = std::sync::mpsc::channel();
+        let (to_removal, from_main) = std::sync::mpsc::channel::<()>();
+        *lock(&AFTER_CHECK) = Some(Box::new(move || {
+            to_main.send(()).unwrap();
+            from_main.recv().unwrap();
+        }));
+        let removal = turn_off().expect("a removal");
+        from_removal.recv().unwrap();
+        set(Some(at));
+        let writer = std::thread::spawn(move || {
+            let engine = wasmtime::Engine::default();
+            let compiled = wasmtime::Module::new(&engine, b"\0asm\x01\0\0\0").unwrap();
+            let mut session = Session::now().expect("on");
+            let start = Instant::now();
+            let wrote = session.write(&module, &compiled);
+            (wrote, start.elapsed())
+        });
+        // (The write has DISK, and finds the lock held.)
+        std::thread::sleep(Duration::from_millis(150));
+        to_removal.send(()).unwrap();
+        removal.join().unwrap();
+        let (wrote, took) = writer.join().unwrap();
+        assert!(wrote && path.exists(), "dropped, the cache on ({took:?})");
+        assert!(took < Duration::from_millis(900), "{took:?}");
+        set(None);
         let _ = std::fs::remove_dir_all(&base);
     }
 

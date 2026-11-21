@@ -969,7 +969,7 @@ fn what_a_frame_costs_to_draw_is_capped() {
     .unwrap();
     assert!(small < 0.1, "{small}");
     // An effect is charged for what is drawn inside it (a blur's grown by
-    // three times its radius, and the surface it blurs, what is seen of
+    // its reach, and the surface it blurs, what is seen of
     // it grown by 1.41 times its radius): blurring a small picture a
     // little is cheap; inside a small clip a large one costs that clip's
     // surface (Astra's eighth review: it was charged as the clip, as
@@ -1266,9 +1266,11 @@ fn what_the_layers_hold_off_screen_is_capped_whatever_the_size() {
             .map_err(|e| e.to_string())
     };
     assert_eq!(gmnb_theme::cost::PREVIEW_OFFSCREEN_BYTES, 512.0 * 1024.0);
-    let e = tile("for i = 1, 4000 do draw:circle(w / 2, h / 2, w, '#336699') end").unwrap_err();
+    // (Said as a tile's, in kB: pf-app's report, the tile's 860 kB and its
+    // 524 kB both read "1 MB", and the window's layers were named.)
+    let e = tile("for i = 1, 13 do draw:circle(w / 2, h / 2, w, '#336699') end").unwrap_err();
     assert!(
-        e.contains("off-screen") && e.contains("past the 1 MB"),
+        e.contains("hold 559 kB off-screen, past the 524 kB a Settings tile may"),
         "{e}"
     );
     let glassy = tile(
@@ -3615,4 +3617,238 @@ fn a_shadows_blur_is_charged_on_screen() {
     // And at least what they took (152 ms: 1.5 of a frame).
     let e = charged("dear", &shadows(800.0, 0.125), 760.0, 640.0).unwrap_err();
     assert!(e.contains("a frame that would cost"), "{e}");
+}
+
+/// Astra's ninth review, item 1: a `push_shadow`'s spread is drawn by
+/// nothing (the app gives GTK a shadow of a colour, an offset and a blur),
+/// and is charged as nothing. Round 8 grew each blurred shadow's surface by
+/// it: twelve 1-px rects, each under a shadow blurred by 1 and spread by
+/// 1,000, which 0.3 charged 86%, were past a frame, though they are the
+/// same work as at a spread of 0.
+#[test]
+fn a_push_shadows_spread_is_charged_as_nothing() {
+    let rects = |spread: u32| {
+        format!(
+            "for i = 0, 11 do draw:push_shadow({{ {{ x = 0, y = 0, blur = 1, spread = {spread}, color = '#000000' }} }}) \
+             draw:rect(60 * i + 20, 50 * i + 20, 1, 1, '#ff0000') draw:pop() end"
+        )
+    };
+    let spread = charged("spread", &rects(1000), 760.0, 640.0);
+    let none = charged("no-spread", &rects(0), 760.0, 640.0).unwrap();
+    assert_eq!(
+        spread.map(|(c, h)| ((c * 1e6).round(), h)),
+        Ok(((none.0 * 1e6).round(), none.1))
+    );
+    // A shadow 0.3 would draw with a spread is charged no more than 0.3
+    // charged it: 71 + 0.87 × 30 over the rect grown by its reach (4 + 20 +
+    // 90), 36.6 points, and the rect's 0.1.
+    let (shadow, _) = charged(
+        "spread-0.3",
+        "draw:push_shadow({ { x = 2, y = 4, blur = 30, spread = 20, color = '#000000c0' } }) \
+         draw:rect(100, 100, 200, 200, '#336699') draw:pop()",
+        760.0,
+        640.0,
+    )
+    .unwrap();
+    assert!(shadow <= 0.0367, "{shadow}");
+}
+
+/// Astra's ninth review, item 3: a clip outside a shadow cuts the shadow,
+/// not what is drawn in it. Under a clip over x 48 to 112, a rect at 28 to
+/// 36 inside a shadow moved 32 px right shows at 60 to 68, in the clip; it
+/// was met with the clip first, dropped, and the shadow charged nothing.
+#[test]
+fn a_clip_outside_a_shadow_cuts_the_shadow_not_what_it_moves() {
+    let clipped = |inside: &str| format!("draw:push_clip(48, 0, 64, 640) {inside} draw:pop()");
+    let moved = clipped(
+        "draw:push_shadow({ { x = 32, y = 0, blur = 0, color = '#000000' } }) \
+         for _ = 1, 50 do draw:circle(32, 320, 4, '#ff0000') end draw:pop()",
+    );
+    let straight = clipped("for _ = 1, 50 do draw:circle(64, 320, 4, '#ff0000') end");
+    let (moved, held) = charged("moved", &moved, 760.0, 640.0).unwrap();
+    let (straight, straight_held) = charged("straight", &straight, 760.0, 640.0).unwrap();
+    assert!(
+        moved >= straight && straight > 0.0,
+        "{moved} against {straight}"
+    );
+    assert!(
+        held >= straight_held && straight_held > 0.0,
+        "{held} against {straight_held}"
+    );
+}
+
+/// Astra's ninth review, item 4: how far a transform stretches is its
+/// largest singular value, not its longer column. Under scale(12, 1) and a
+/// turn of 45 degrees both columns are 8.5 long, the stretch 12: a blur of
+/// 90 is 1,080 pixels on screen, and was held to the bound as 766.
+#[test]
+fn a_turned_stretch_is_as_long_as_its_longest_way() {
+    let blur = |r: u32| {
+        format!(
+            "draw:push_clip(0, 0, 1, 1) draw:scale(12, 1) draw:rotate(45) draw:push_blur({r}) \
+             draw:rect(0, 0, 0.01, 0.01, '#ffffff') draw:pop() draw:pop()"
+        )
+    };
+    let e = charged("stretched", &blur(90), 3840.0, 2160.0).unwrap_err();
+    assert!(
+        e.contains("a blur of more than 1000 pixels on screen"),
+        "{e}"
+    );
+    assert!(charged("stretched-80", &blur(80), 3840.0, 2160.0).is_ok());
+}
+
+/// Gemini's sixth review, item 5: a shadow reaches as far as its offset
+/// moves what is drawn on the layer. Its reach was its offset's larger part
+/// times the stretch: under a turn of 45 degrees the shift is larger by
+/// √2, and by up to twice with a scale that isn't the same both ways
+/// before the turn; what it moved onto the window from beyond was charged
+/// nothing. Here 14,142 px right, both ways, onto a 3840 × 2160 window.
+#[test]
+fn a_turned_shadow_reaches_as_far_as_it_moves() {
+    let circles =
+        |n: u32, x: f64| format!("for _ = 1, {n} do draw:circle({x}, 1080, 1500, '#ff0000') end");
+    let (w, h) = (3840.0, 2160.0);
+    let straight = charged("turned-straight", &circles(2, 1920.0), w, h).unwrap();
+    for (name, into, out) in [
+        (
+            "turned",
+            "draw:rotate(45) draw:scale(10, 10)",
+            "draw:scale(0.1, 0.1) draw:rotate(-45)",
+        ),
+        (
+            "stretched",
+            "draw:scale(10, 1) draw:rotate(45)",
+            "draw:rotate(-45) draw:scale(0.1, 1)",
+        ),
+    ] {
+        let moved = |n: u32| {
+            format!(
+                "{into} draw:push_shadow({{ {{ x = 1000, y = -1000, blur = 0, color = '#000000' }} }}) \
+                 {out} {} draw:pop()",
+                circles(n, -14142.0 + 1920.0)
+            )
+        };
+        let (cost, held) = charged(name, &moved(2), w, h).unwrap();
+        assert!(cost >= straight.0, "{name}: {cost} against {}", straight.0);
+        assert!(held >= straight.1, "{name}: {held} against {}", straight.1);
+        let e = charged(name, &moved(2000), w, h).unwrap_err();
+        assert!(e.contains("a frame that would"), "{name}: {e}");
+    }
+}
+
+/// Astra's ninth review, item 2: a preview tile is metered at its widget's
+/// scale. Both preview paths took a density of 1, and on a screen of twice
+/// the pixels a tile holds four times what it was counted: five circles
+/// over a 96 × 56 tile hold 215,040 bytes at 1, and 860,160 at 2, past the
+/// tile's 512 KiB; its allowance is now as many bytes a device pixel.
+#[test]
+fn a_tile_is_metered_at_its_scale() {
+    let (theme, _d) = load(
+        "tile-density",
+        "return { api = 1, name = 'T', options = {
+            { id = 'p', type = 'choice', choices = { { id = 'a' } },
+              preview = function(draw, frame, choice)
+                  for _ = 1, 5 do draw:circle(frame.width / 2, frame.height / 2, frame.width, '#336699') end
+              end } } }",
+    );
+    let option = &theme.def.options[0];
+    let at = |density: f32| {
+        theme
+            .preview_at(option, "a", &Ctx::default(), density)
+            .map(|_| theme.api().frame_offscreen())
+            .map_err(|e| e.to_string())
+    };
+    assert_eq!(at(1.0), Ok(215_040.0));
+    // Its allowance is as many bytes a device pixel: at 2 and 3 it holds
+    // four and nine times as much, and is drawn; past it, refused.
+    assert_eq!(at(2.0), Ok(860_160.0));
+    assert_eq!(at(3.0), Ok(1_935_360.0));
+    // `preview` is a density of 1.
+    assert!(theme.preview(option, "a", &Ctx::default()).is_ok());
+}
+
+/// Gemini's sixth review, item 6: what the software renderer holds while
+/// it blurs, a surface of what is seen grown by the blur's reach and that
+/// again, is counted toward what a frame holds off-screen: some 7 bytes a
+/// device pixel of it, for each blur open at once (one after another, one
+/// at a time). A tile's blur of 500 on screen over one pixel held some 15
+/// MB, and was counted 68 KiB, within the tile's 512 KiB.
+#[test]
+fn a_blurs_surface_is_held_while_it_is_blurred() {
+    let (theme, _d) = load(
+        "tile-blur",
+        "return { api = 1, name = 'T', options = {
+            { id = 'p', type = 'choice', choices = { { id = 'a' }, { id = 'b' } },
+              preview = function(draw, frame, choice)
+                  if choice == 'b' then draw:push_clip(0, 0, 1, 1) end
+                  draw:scale(5, 5) draw:push_blur(100) draw:rect(0, 0, 0.2, 0.2, '#ffffff') draw:pop()
+              end } } }",
+    );
+    for choice in ["a", "b"] {
+        let e = theme
+            .preview(&theme.def.options[0], choice, &Ctx::default())
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("off-screen"), "{choice}: {e}");
+    }
+    // In a window, each in a clip of one pixel: 27 such blurs one after
+    // another hold what one does, as the software renderer did; four inside
+    // one another, four times that.
+    let tiny = "draw:push_blur(100) draw:rect(0, 0, 0.2, 0.2, '#ffffff') draw:pop()";
+    let (w, h) = (3840.0, 2160.0);
+    let clipped =
+        |inside: &str| format!("draw:push_clip(0, 0, 1, 1) draw:scale(5, 5) {inside} draw:pop()");
+    let (_, one) = charged("one", &clipped(tiny), w, h).unwrap();
+    let (_, many) = charged(
+        "after-another",
+        &clipped(&format!("for _ = 1, 27 do {tiny} end")),
+        w,
+        h,
+    )
+    .unwrap();
+    let nested = clipped(&format!(
+        "draw:push_blur(100) draw:push_blur(100) draw:push_blur(100) {tiny} \
+         draw:pop() draw:pop() draw:pop()"
+    ));
+    let (_, inside) = charged("inside", &nested, w, h).unwrap();
+    assert!((1.3e7..1.7e7).contains(&one), "{one}");
+    assert_eq!(many, one);
+    assert!(inside > 3.9 * one, "{inside} against {one}");
+}
+
+/// The surface charge holds its ratio to the renderer's time up to the
+/// 1,000-px bound (round 9, measured for main's ruling on Astra's ninth
+/// review's finding): the frame-cost probe on cairo, a 3840 × 2160 layer,
+/// thread CPU of one render, blurs in a clip of one pixel unless said:
+///
+/// | Blur on screen | Real ms | Charged ms | Real / charged |
+/// |---|---|---|---|
+/// | 100 over the window (the calibration case) | 501 | 425 | 1.18 |
+/// | 300, one | 27.8 | 22.5 | 1.24 |
+/// | 500, one | 73.5 | 62.2 | 1.18 |
+/// | 700, one | 142 | 122 | 1.17 |
+/// | 1,000, one | 283 | 249 | 1.14 |
+/// | 1,000, four one after another | 1,155 | 995 | 1.16 |
+///
+/// (Charged ms: 1,000 points are 100 ms.) Real over charged is read against
+/// the calibration case's own, the machine's speed apart: up to 1,000 the
+/// charge follows the surface as the time does. Each here is charged at
+/// least 0.85 of its time, so read.
+#[test]
+fn a_large_blur_is_charged_as_the_renderer_takes_it() {
+    let (w, h) = (3840.0, 2160.0);
+    let calibration = "draw:push_blur(100) draw:rect(0, 0, frame.width, frame.height, \
+         gmnb.linear({ angle = 30, colors = { '#336699cc', '#cc9933cc' } })) draw:pop()";
+    let tiny = |n: u32| {
+        format!(
+            "draw:push_clip(0, 0, 1, 1) draw:scale(10, 10) for _ = 1, {n} do draw:push_blur(100) \
+             draw:rect(0, 0, 0.1, 0.1, '#ff0000') draw:pop() end draw:pop()"
+        )
+    };
+    let (base, _) = charged("calibration", calibration, w, h).unwrap();
+    for (n, real) in [(1, 283.38), (4, 1155.36)] {
+        let (cost, _) = charged("large", &tiny(n), w, h).unwrap();
+        let against = (cost / base) / (real / 501.12);
+        assert!(against >= 0.85, "{n} of 1,000 px: {against:.2} of its time");
+    }
 }

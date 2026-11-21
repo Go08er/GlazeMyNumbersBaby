@@ -22,7 +22,7 @@
 //! a larger window, more.
 
 use crate::draw::{BlendMode, Filter, LineCap, MaskMode, Op, Rect, Stroke};
-use crate::types::{GradientKind, Paint};
+use crate::types::{GradientKind, Paint, Shadow};
 
 /// The area the weights are of: the window they were measured in.
 pub const REFERENCE_AREA: f64 = 760.0 * 640.0;
@@ -347,6 +347,13 @@ fn blend_weight(mode: BlendMode) -> f64 {
 const BLUR_SURFACE: f64 = 152.0;
 const SHADOW_SURFACE: f64 = 79.0;
 const BLUR_CALL: f64 = 0.2;
+/// How far the renderer's blur reaches beyond what it blurs, on every
+/// side, for each pixel of its radius on screen: GTK's
+/// `gsk_cairo_blur_compute_pixels(radius / 2)`, which is `floor(radius / 2
+/// × 3√(2π)/4 × 1.5 + 0.5)`, 1.41 times the radius (its blur node takes
+/// half its radius as the deviation, and reaches one and a half times the
+/// width of its three box blurs). It fits what cairo held: a blur of 1,000
+/// over one pixel, 59 MB, (2 × 1,410)² pixels at 7.4 bytes each.
 const SURFACE_GROWTH: f64 = 1.41;
 
 /// `push_shadow`: each of its shadows, besides its blur's surface: what it
@@ -391,11 +398,20 @@ impl Affine {
         !((small(b, a) && small(c, d)) || (small(a, b) && small(d, c)))
     }
 
-    /// How much it enlarges, at most: a blur's radius in the layer's
-    /// pixels is its own times this.
+    /// How much it enlarges, at most: its linear part's largest singular
+    /// value (a blur's radius in the layer's pixels is its own times this).
+    /// Never less than its longer column, which it was (Astra's ninth
+    /// review, item 4: under scale(12, 1) and a turn of 45 degrees both
+    /// columns are 8.5 long, and the stretch is 12).
     fn magnitude(&self) -> f64 {
         let [a, b, c, d, ..] = self.0;
-        a.hypot(b).max(c.hypot(d))
+        ((a + d).hypot(c - b) + (a - d).hypot(b + c)) / 2.0
+    }
+
+    /// `(x, y)` moved by its linear part: a shadow's offset on the layer.
+    fn shift(&self, x: f64, y: f64) -> [f64; 2] {
+        let [a, b, c, d, ..] = self.0;
+        [a * x + c * y, b * x + d * y]
     }
 
     /// The box around a box `(x0, y0, x1, y1)`, mapped.
@@ -473,18 +489,20 @@ struct Level {
     content: Option<[f64; 4]>,
     /// The surfaces it blurs (a blur's, a shadow's blurred ones).
     surfaces: Vec<Surface>,
+    /// The bytes the surfaces of the levels inside it held at once, at
+    /// most ([`SURFACE_HELD`]).
+    inner_held: f64,
 }
 
 /// A surface a level blurs: points for each [`REFERENCE_AREA`] of it; how
 /// far the renderer's blur reaches, on every side; and where what it blurs
-/// is drawn, from what was drawn in the level (a shadow's offset and
-/// spread, in the layer's pixels).
+/// is drawn, from what was drawn in the level (a shadow's offset, in the
+/// layer's pixels).
 #[derive(Clone, Copy, Debug)]
 struct Surface {
     weight: f64,
     growth: f64,
     shift: [f64; 2],
-    spread: f64,
 }
 
 /// One frame's account.
@@ -637,13 +655,8 @@ impl Meter {
     /// `local`, through the transform in force, cut to what the levels
     /// open let through and to what can be seen: the box, if any is left.
     fn seen(&self, local: [f64; 4]) -> Option<[f64; 4]> {
-        let mut b = meet(self.m.bound(local), self.reachable())?;
-        for level in &self.levels {
-            if let Some(clip) = level.clip {
-                b = meet(b, clip)?;
-            }
-        }
-        Some(b)
+        let b = meet(self.m.bound(local), self.reachable())?;
+        self.seen_clip(b)
     }
 
     /// What can be seen, grown by the reach of the blurs and shadows open:
@@ -715,40 +728,51 @@ impl Meter {
                 // Charged over its surface, at its radius in the layer's
                 // pixels, as drawn.
                 let device = f64::from(*r) * self.m.magnitude();
-                self.open(0.0, 3.0 * device, None, false);
+                // (It reaches as far as the renderer's blur does: GTK's
+                // reach, [`SURFACE_GROWTH`]; three radii made a clip outside
+                // it let through twice what the renderer draws in it.)
+                self.open(0.0, SURFACE_GROWTH * device, None, false);
                 if *r > 0.0 {
                     self.blurs(std::iter::once(Surface {
                         weight: BLUR_SURFACE,
                         growth: SURFACE_GROWTH * device,
                         shift: [0.0, 0.0],
-                        spread: 0.0,
                     }));
                 }
                 return Ok(());
             }
             Op::PushShadow(list) => {
-                let by = self.m.magnitude();
+                // Each shadow reaches as far as its offset moves what is
+                // drawn on the layer, and its blur's reach beyond
+                // (Gemini's sixth review, item 5: its offset's larger part
+                // times the stretch, under a turn the shift was larger by
+                // up to twice, and what it moved onto the window from
+                // beyond was charged nothing). Its spread is drawn by
+                // nothing, and counts for nothing (Astra's ninth review,
+                // item 1: the app hands GTK a shadow's colour, offset and
+                // blur alone).
+                let m = self.m;
+                let by = m.magnitude();
+                let shift = |s: &Shadow| m.shift(f64::from(s.x), f64::from(s.y));
                 let reach = list
                     .iter()
-                    .map(|s| f64::from(s.x.abs().max(s.y.abs()) + s.spread.abs() + 3.0 * s.blur))
+                    .map(|s| {
+                        let [dx, dy] = shift(s);
+                        dx.abs().max(dy.abs()) + SURFACE_GROWTH * f64::from(s.blur) * by
+                    })
                     .fold(0.0, f64::max);
-                self.open(SHADOW_DRAWN * list.len() as f64, reach * by, None, false);
+                self.open(SHADOW_DRAWN * list.len() as f64, reach, None, false);
                 // Each blurred one over its surface, at its blur in the
                 // layer's pixels (Gemini's fifth review, item 10: charged
                 // at its blur as written, a shadow of 0.1 under a scale of
                 // 1,000 was one of 0.1).
-                let [a, b, c, d, ..] = self.m.0;
                 let blurred: Vec<Surface> = list
                     .iter()
                     .filter(|s| s.blur > 0.0)
-                    .map(|s| {
-                        let (x, y) = (f64::from(s.x), f64::from(s.y));
-                        Surface {
-                            weight: SHADOW_SURFACE,
-                            growth: SURFACE_GROWTH * f64::from(s.blur) * by,
-                            shift: [a * x + c * y, b * x + d * y],
-                            spread: f64::from(s.spread.abs()) * by,
-                        }
+                    .map(|s| Surface {
+                        weight: SHADOW_SURFACE,
+                        growth: SURFACE_GROWTH * f64::from(s.blur) * by,
+                        shift: shift(s),
                     })
                     .collect();
                 self.blurs(blurred.into_iter());
@@ -908,11 +932,17 @@ impl Meter {
     }
 
     /// A clip's box, cut to the clips already open.
+    /// `b`, cut to the clips open. A clip cuts what the blurs and shadows
+    /// inside it make, so it lets through what lies within their reach of
+    /// it (Astra's ninth review, item 3: met first with a clip outside a
+    /// shadow, what the shadow moved into the clip was dropped).
     fn seen_clip(&self, clip: [f64; 4]) -> Option<[f64; 4]> {
         let mut b = clip;
+        let mut inside: f64 = self.levels.iter().map(|l| l.reach).sum();
         for level in &self.levels {
+            inside -= level.reach;
             if let Some(c) = level.clip {
-                b = meet(b, c)?;
+                b = meet(b, grow(c, inside.max(0.0)))?;
             }
         }
         Some(b)
@@ -928,6 +958,7 @@ impl Meter {
             mask: false,
             content: None,
             surfaces: Vec::new(),
+            inner_held: 0.0,
         });
     }
 
@@ -947,6 +978,7 @@ impl Meter {
         self.offscreen_closes(&level);
         self.m = level.m;
         let Some(content) = level.content else {
+            self.surfaces_held(level.inner_held);
             return Ok(());
         };
         let reached = if level.whole {
@@ -966,21 +998,37 @@ impl Meter {
         self.charge(level.weight, reached)?;
         // Each surface it blurs, made and blurred whole however little of
         // it is seen: what is seen of what was drawn in it as far as the
-        // renderer's blur reaches (its own reach, not the level's three
-        // radii: a blur of what lies just off the layer was charged twice
-        // what it took so), grown by that again.
+        // renderer's blur reaches (its own reach: round 8's three radii
+        // charged a blur of what lies just off the layer twice what it
+        // took), grown by that again.
+        let d = self.offscreen.density;
+        let mut held: f64 = 0.0;
         for s in &level.surfaces {
             let [x0, y0, x1, y1] = content;
             let [dx, dy] = s.shift;
             let drawn = [x0 + dx, y0 + dy, x1 + dx, y1 + dy];
-            let seen = meet(grow(drawn, s.spread + s.growth), self.reachable())
-                .and_then(|b| self.seen_clip(b));
+            let seen =
+                meet(grow(drawn, s.growth), self.reachable()).and_then(|b| self.seen_clip(b));
             if let Some(b) = seen {
+                let surface = grow(b, s.growth);
+                // (A shadow's blurs are made one after another.)
+                held = held.max(SURFACE_HELD * area(Some(surface)) * d * d);
                 self.spent += BLUR_CALL;
-                self.charge(s.weight, Some(grow(b, s.growth)))?;
+                self.charge(s.weight, Some(surface))?;
             }
         }
+        self.surfaces_held(held + level.inner_held);
         Ok(())
+    }
+
+    /// A level closing held `bytes` of surfaces at once, its own and those
+    /// of the levels inside it: what the level around it holds while it
+    /// is open too, or, the outermost, what the frame holds at once.
+    fn surfaces_held(&mut self, bytes: f64) {
+        match self.levels.last_mut() {
+            Some(outer) => outer.inner_held = outer.inner_held.max(bytes),
+            None => self.offscreen.surfaces = self.offscreen.surfaces.max(bytes),
+        }
     }
 
     /// The frame is done: what is still open is closed.
@@ -1047,6 +1095,9 @@ struct Offscreen {
     /// For each level open, the bytes it holds for each device pixel of
     /// what is drawn in it.
     levels: Vec<f64>,
+    /// The most the surfaces the software renderer blurs held at once
+    /// ([`SURFACE_HELD`]).
+    surfaces: f64,
 }
 
 /// What the layers on screen may have the renderer hold off-screen, in all:
@@ -1057,12 +1108,14 @@ struct Offscreen {
 /// base look on GL on llvmpipe (opacity groups, blurs and circles) and 2.0
 /// GB on NVIDIA (circles), so a quarter less is allowed. A frosted-glass
 /// theme (five window-sized radial lights blurred behind three to six
-/// panes) asks for two thirds of it, 500 to 550 MB.
+/// panes) asks for some seven tenths of it, 550 to 580 MB.
 pub const OFFSCREEN_BYTES: f64 = (768u64 << 20) as f64;
 
 /// What one of Settings' preview tiles may have the renderer hold
-/// off-screen: 512 KiB, a hundred bytes for each of its 96 × 56 pixels (a
-/// blur, a mask and a few circles over the whole of it). A tile is no layer
+/// off-screen at a scale of 1: 512 KiB, a hundred bytes for each of its 96
+/// × 56 pixels (a blur, a mask and a few circles over the whole of it); at
+/// another, as much for each device pixel (times the scale squared:
+/// [`crate::theme::Theme::preview_at`]). A tile is no layer
 /// of the window's, and Settings may show many: 4096 tile-sized circles,
 /// within a tile's points, would count 176 MB each.
 pub const PREVIEW_OFFSCREEN_BYTES: f64 = (512u64 << 10) as f64;
@@ -1084,6 +1137,18 @@ const HELD_BLUR: f64 = 13.0;
 /// And each shadow of a `push_shadow` that is blurred: 15 to 16.4 in all
 /// for one.
 const HELD_SHADOW_BLUR: f64 = 9.0;
+/// What the software renderer holds for each device pixel of a surface it
+/// blurs (a `push_blur`'s, a blurred shadow's: [`BLUR_SURFACE`]), while it
+/// blurs it, and the surfaces of the blurs around it with it: a blur of
+/// 1,000 over one pixel took 59 MB, one of 300 over the window 16 MB (7.4
+/// and 6.7 bytes a pixel); four of them one after another, as much as one;
+/// four inside one another, 4.5 times as much. GL held none of them (on
+/// llvmpipe: no more than a frame without them). What the frame has the
+/// renderer hold is the more of this and what GL holds (Gemini's sixth
+/// review, item 6: a tile's blur of 500 on screen over one pixel held 15
+/// MB, and was counted 68 KiB).
+const SURFACE_HELD: f64 = 7.0;
+
 /// `push_mask` and `push_blend`, two surfaces (13.1 to 13.6), as text in a
 /// gradient (drawn through itself as a mask). A clip, rounded or turned,
 /// held 0.5 to 1.5 however many were open: nothing.
@@ -1129,12 +1194,12 @@ impl Meter {
 
     /// What the frame has the renderer hold off-screen so far, in bytes.
     pub(crate) fn offscreen(&self) -> f64 {
-        self.offscreen.held
+        self.offscreen.held.max(self.offscreen.surfaces)
     }
 
     /// The bytes it may hold, if it holds more.
     pub(crate) fn offscreen_over(&self) -> Option<f64> {
-        (self.offscreen.held > self.offscreen.limit).then_some(self.offscreen.limit)
+        (self.offscreen() > self.offscreen.limit).then_some(self.offscreen.limit)
     }
 
     /// Bytes for the device pixels of `b` (layer pixels), at `per` a pixel.
