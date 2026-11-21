@@ -1087,6 +1087,50 @@ return { api = 1, name = "Dense", options = {
     );
 }
 
+/// What the tiles hold together is counted at a density of 1, whatever each
+/// was drawn at, and the cap (64 MiB at 1) with it (Gemini's eleventh
+/// review: each tile kept its most in the bytes of the density it was drawn
+/// at, so after a change of scale the total mixed them: from 1 to 2 and
+/// back, four times what they held).
+#[test]
+fn what_tiles_hold_is_counted_at_a_density_of_one() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    const THEME: &str = r#"
+return { api = 1, name = "Held", options = {
+    { id = "p", type = "choice", label = "P", choices = { { id = "a" }, { id = "b" }, { id = "c" }, { id = "d" } },
+      preview = function(draw, frame, choice)
+          for _ = 1, 12 do draw:circle(frame.width / 2, frame.height / 2, frame.width, '#336699') end
+      end },
+} }"#;
+    let err = run(
+        &display,
+        THEME,
+        &[(
+            "GMNB_STEPS",
+            "settings;wait:2000;tiles;tilescale:2;wait:3000;tiles;tilescale:1;wait:3000;tiles;close;quit",
+        )],
+        40_000,
+    );
+    let at: Vec<&str> = err
+        .lines()
+        .filter_map(|l| l.strip_prefix("GMNB_STEPS: tiles drawn at "))
+        .collect();
+    assert_eq!(at, ["1 1 1 1", "2 2 2 2", "1 1 1 1"], "{err}");
+    let held: Vec<f64> = err
+        .lines()
+        .filter_map(|l| l.strip_prefix("GMNB_STEPS: tiles hold "))
+        .filter_map(|l| l.strip_suffix(" bytes")?.parse().ok())
+        .collect();
+    assert_eq!(held.len(), 3, "{err}");
+    assert!(held[0] > 0.0, "{held:?}");
+    for h in &held[1..] {
+        assert!((h / held[0] - 1.0).abs() < 0.02, "{held:?}");
+    }
+}
+
 /// Every tile's scale changing at once (the window on a screen of another
 /// scale) draws them again in Settings' passes, a pass's budget at a time,
 /// not each at once with a budget of its own: none is drawn before the
