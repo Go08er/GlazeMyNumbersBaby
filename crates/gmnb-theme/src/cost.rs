@@ -347,6 +347,13 @@ fn blend_weight(mode: BlendMode) -> f64 {
 const BLUR_SURFACE: f64 = 152.0;
 const SHADOW_SURFACE: f64 = 79.0;
 const BLUR_CALL: f64 = 0.2;
+/// How far the renderer's blur reaches beyond what it blurs, on every
+/// side, for each pixel of its radius on screen: GTK's
+/// `gsk_cairo_blur_compute_pixels(radius / 2)`, which is `floor(radius / 2
+/// × 3√(2π)/4 × 1.5 + 0.5)`, 1.41 times the radius (its blur node takes
+/// half its radius as the deviation, and reaches one and a half times the
+/// width of its three box blurs). It fits what cairo held: a blur of 1,000
+/// over one pixel, 59 MB, (2 × 1,410)² pixels at 7.4 bytes each.
 const SURFACE_GROWTH: f64 = 1.41;
 
 /// `push_shadow`: each of its shadows, besides its blur's surface: what it
@@ -645,13 +652,8 @@ impl Meter {
     /// `local`, through the transform in force, cut to what the levels
     /// open let through and to what can be seen: the box, if any is left.
     fn seen(&self, local: [f64; 4]) -> Option<[f64; 4]> {
-        let mut b = meet(self.m.bound(local), self.reachable())?;
-        for level in &self.levels {
-            if let Some(clip) = level.clip {
-                b = meet(b, clip)?;
-            }
-        }
-        Some(b)
+        let b = meet(self.m.bound(local), self.reachable())?;
+        self.seen_clip(b)
     }
 
     /// What can be seen, grown by the reach of the blurs and shadows open:
@@ -723,7 +725,10 @@ impl Meter {
                 // Charged over its surface, at its radius in the layer's
                 // pixels, as drawn.
                 let device = f64::from(*r) * self.m.magnitude();
-                self.open(0.0, 3.0 * device, None, false);
+                // (It reaches as far as the renderer's blur does: GTK's
+                // reach, [`SURFACE_GROWTH`]; three radii made a clip outside
+                // it let through twice what the renderer draws in it.)
+                self.open(0.0, SURFACE_GROWTH * device, None, false);
                 if *r > 0.0 {
                     self.blurs(std::iter::once(Surface {
                         weight: BLUR_SURFACE,
@@ -924,11 +929,17 @@ impl Meter {
     }
 
     /// A clip's box, cut to the clips already open.
+    /// `b`, cut to the clips open. A clip cuts what the blurs and shadows
+    /// inside it make, so it lets through what lies within their reach of
+    /// it (Astra's ninth review, item 3: met first with a clip outside a
+    /// shadow, what the shadow moved into the clip was dropped).
     fn seen_clip(&self, clip: [f64; 4]) -> Option<[f64; 4]> {
         let mut b = clip;
+        let mut inside: f64 = self.levels.iter().map(|l| l.reach).sum();
         for level in &self.levels {
+            inside -= level.reach;
             if let Some(c) = level.clip {
-                b = meet(b, c)?;
+                b = meet(b, grow(c, inside.max(0.0)))?;
             }
         }
         Some(b)
@@ -982,9 +993,9 @@ impl Meter {
         self.charge(level.weight, reached)?;
         // Each surface it blurs, made and blurred whole however little of
         // it is seen: what is seen of what was drawn in it as far as the
-        // renderer's blur reaches (its own reach, not the level's three
-        // radii: a blur of what lies just off the layer was charged twice
-        // what it took so), grown by that again.
+        // renderer's blur reaches (its own reach: round 8's three radii
+        // charged a blur of what lies just off the layer twice what it
+        // took), grown by that again.
         for s in &level.surfaces {
             let [x0, y0, x1, y1] = content;
             let [dx, dy] = s.shift;
@@ -1073,7 +1084,7 @@ struct Offscreen {
 /// base look on GL on llvmpipe (opacity groups, blurs and circles) and 2.0
 /// GB on NVIDIA (circles), so a quarter less is allowed. A frosted-glass
 /// theme (five window-sized radial lights blurred behind three to six
-/// panes) asks for two thirds of it, 500 to 550 MB.
+/// panes) asks for some seven tenths of it, 550 to 580 MB.
 pub const OFFSCREEN_BYTES: f64 = (768u64 << 20) as f64;
 
 /// What one of Settings' preview tiles may have the renderer hold

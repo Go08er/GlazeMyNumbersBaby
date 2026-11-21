@@ -969,7 +969,7 @@ fn what_a_frame_costs_to_draw_is_capped() {
     .unwrap();
     assert!(small < 0.1, "{small}");
     // An effect is charged for what is drawn inside it (a blur's grown by
-    // three times its radius, and the surface it blurs, what is seen of
+    // its reach, and the surface it blurs, what is seen of
     // it grown by 1.41 times its radius): blurring a small picture a
     // little is cheap; inside a small clip a large one costs that clip's
     // surface (Astra's eighth review: it was charged as the clip, as
@@ -3649,6 +3649,30 @@ fn a_push_shadows_spread_is_charged_as_nothing() {
     )
     .unwrap();
     assert!(shadow <= 0.0367, "{shadow}");
+}
+
+/// Astra's ninth review, item 3: a clip outside a shadow cuts the shadow,
+/// not what is drawn in it. Under a clip over x 48 to 112, a rect at 28 to
+/// 36 inside a shadow moved 32 px right shows at 60 to 68, in the clip; it
+/// was met with the clip first, dropped, and the shadow charged nothing.
+#[test]
+fn a_clip_outside_a_shadow_cuts_the_shadow_not_what_it_moves() {
+    let clipped = |inside: &str| format!("draw:push_clip(48, 0, 64, 640) {inside} draw:pop()");
+    let moved = clipped(
+        "draw:push_shadow({ { x = 32, y = 0, blur = 0, color = '#000000' } }) \
+         for _ = 1, 50 do draw:circle(32, 320, 4, '#ff0000') end draw:pop()",
+    );
+    let straight = clipped("for _ = 1, 50 do draw:circle(64, 320, 4, '#ff0000') end");
+    let (moved, held) = charged("moved", &moved, 760.0, 640.0).unwrap();
+    let (straight, straight_held) = charged("straight", &straight, 760.0, 640.0).unwrap();
+    assert!(
+        moved >= straight && straight > 0.0,
+        "{moved} against {straight}"
+    );
+    assert!(
+        held >= straight_held && straight_held > 0.0,
+        "{held} against {straight_held}"
+    );
 }
 
 /// Astra's ninth review, item 4: how far a transform stretches is its

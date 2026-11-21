@@ -1979,8 +1979,8 @@ also charged what drawing it costs: its kind's points below, for each
 force, cut to the clips open and to what can be seen, or brought into
 view by a blur or a shadow open around it). An effect (`push_opacity`,
 `push_mask`, `push_blur`, `push_shadow`) is charged for the box around
-what was drawn inside it (a blur's grown by three times its radius, a
-shadow's by its offset and three times its blur) when it is popped, and a
+what was drawn inside it (a blur's grown by its reach, 1.41 times its
+radius, a shadow's by its offset and its blur's reach) when it is popped, and a
 `push_blend` for all that can be seen (the software renderer blends whole
 layers, whatever is in them); what is drawn inside is charged as well. A
 picture drawn at all is also charged its own pixels, however small it is
@@ -2155,8 +2155,8 @@ switched off: each layer drawn takes what the others leave, the others are
 refused and struck, and as pictures come and go each takes its turn being
 refused, until each has its three strikes. A
 frosted-glass theme (five lights as large as the window, blurred behind
-three to six panes of glass) holds 500 to 550 MB by this count, two
-thirds of what may be held, and drew at 1920 × 1080 and 3840 × 2160 with
+three to six panes of glass) holds 550 to 580 MB by this count, some
+seven tenths of what may be held, and drew at 1920 × 1080 and 3840 × 2160 with
 nothing refused (at 3840 × 2160, 1.2 GB in all on llvmpipe and on NVIDIA,
 180 MB on the software renderer). The built-in themes hold little of it:
 every layer at its dearest together, over the frame-cost sweep's windows
