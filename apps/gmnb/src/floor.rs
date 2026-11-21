@@ -719,13 +719,19 @@ impl RunQueue {
 }
 
 /// The run-queue delay of a `schedstat` line: "cpu_ns wait_ns slices".
+/// `None` for a line of zeros: a kernel that doesn't account the waits
+/// (before 5.14, built with delay accounting and without
+/// `CONFIG_SCHEDSTATS`, booted with `nodelayacct`) prints "0 0 0", and the
+/// thread reading it has run, so its own time where it does is never 0
+/// (Astra's fifth review, item 7: taken for a wait of 0, every wait was
+/// charged to the theme; the thread's processor time stands in then).
 fn schedstat_wait(line: &[u8]) -> Option<u64> {
-    std::str::from_utf8(line)
-        .ok()?
-        .split_ascii_whitespace()
-        .nth(1)?
-        .parse()
-        .ok()
+    let mut fields = std::str::from_utf8(line).ok()?.split_ascii_whitespace();
+    let ran: u64 = fields.next()?.parse().ok()?;
+    if ran == 0 {
+        return None;
+    }
+    fields.next()?.parse().ok()
 }
 
 fn clock_us(clock: libc::clockid_t) -> i64 {
@@ -1753,6 +1759,19 @@ mod tests {
             );
             assert!(own >= PAINT - WAIT, "read {at}: {own} µs");
         }
+    }
+
+    /// A `schedstat` line of zeros is no reading: a kernel that doesn't
+    /// account a thread's waits prints "0 0 0" (before 5.14, built with
+    /// delay accounting and without `CONFIG_SCHEDSTATS`, booted with
+    /// `nodelayacct`), and the thread reading it has run, so its own time
+    /// is never 0 where it does (Astra's fifth review, item 7: taken for a
+    /// wait of 0, every wait was charged to the theme). A wait of 0 where
+    /// the thread's time isn't is one.
+    #[test]
+    fn a_schedstat_line_of_zeros_is_no_reading() {
+        assert_eq!(schedstat_wait(b"0 0 0\n"), None);
+        assert_eq!(schedstat_wait(b"12345 0 10\n"), Some(0));
     }
 
     #[test]
