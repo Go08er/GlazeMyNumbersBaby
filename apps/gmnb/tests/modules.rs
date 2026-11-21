@@ -868,6 +868,92 @@ fn slow_module() -> Vec<u8> {
     wat::parse_str(wat).unwrap()
 }
 
+/// A colour chooser open over the options of the theme showing when the
+/// next theme, its modules compiled, switches in (the Gemini review, item
+/// 1). The options' rows are made again for it, and the chooser closes:
+/// GTK cancels the chooser of a colour button taken out of its window,
+/// whose colour then never changes. A colour given to that button all the
+/// same, as the chooser's answer would set it, goes nowhere: neither theme
+/// has it saved.
+#[test]
+fn a_colour_chooser_open_as_the_next_theme_switches_in_saves_nothing() {
+    let display = display_or_skip!();
+    let profile = Profile::new("tint");
+    let themes = profile.path("data/gmnb/themes");
+    std::fs::create_dir_all(themes.join("alpha")).unwrap();
+    std::fs::create_dir_all(themes.join("beta/modules")).unwrap();
+    let tint =
+        r##"options = { { id = "tint", type = "color", label = "Tint", default = "#336699" } }"##;
+    std::fs::write(
+        themes.join("alpha/theme.luau"),
+        format!("return {{ api = 1, name = \"Alpha\", {tint} }}"),
+    )
+    .unwrap();
+    std::fs::write(
+        themes.join("beta/theme.luau"),
+        format!(
+            "local slow = gmnb.module(\"modules/slow.wasm\")\nreturn {{ api = 1, name = \"Beta\", \
+             {tint}, style = function() print(\"beta shows\") return {{}} end }}"
+        ),
+    )
+    .unwrap();
+    std::fs::write(themes.join("beta/modules/slow.wasm"), slow_module()).unwrap();
+    let app = Running::start(
+        &display,
+        &profile,
+        &[
+            ("GMNB_THEME", "alpha"),
+            ("GMNB_PREFS", "1"),
+            ("GMNB_STEPS_AFTER_MS", "1500"),
+            ("GMNB_STEPS_GAP_MS", "60"),
+            (
+                "GMNB_STEPS",
+                "choose:beta;holdcolour;openheld;wait:200;windows;wait:10000;windows;\
+                 setheld:#ff0000;wait:500;quit",
+            ),
+        ],
+    );
+    let err = app.finish();
+    let at = |what: &str| {
+        err.lines()
+            .position(|l| l.contains(what))
+            .unwrap_or_else(|| panic!("no {what:?}: {err}"))
+    };
+    let windows: Vec<&str> = err
+        .lines()
+        .filter(|l| l.starts_with("GMNB_STEPS: windows"))
+        .collect();
+    assert!(err.contains("GMNB_STEPS: holding a colour button"), "{err}");
+    assert!(
+        windows.len() == 2 && windows[0].contains("GtkColorChooserDialog"),
+        "the chooser didn't open: {err}"
+    );
+    // Beta switched in while it was open, and it closed.
+    assert!(
+        at("beta shows")
+            < err
+                .lines()
+                .collect::<Vec<_>>()
+                .iter()
+                .rposition(|l| l.starts_with("GMNB_STEPS: windows"))
+                .unwrap(),
+        "beta's compile came after the wait: {err}"
+    );
+    assert!(!windows[1].contains("GtkColorChooserDialog"), "{err}");
+    assert!(
+        err.contains("GMNB_STEPS: held colour set (in a window: false)"),
+        "{err}"
+    );
+    let text = std::fs::read_to_string(profile.path("config/gmnb/settings.json")).unwrap();
+    let saved: serde_json::Value = serde_json::from_str(&text).unwrap();
+    for theme in ["alpha", "beta"] {
+        assert!(
+            saved["theme_options"][theme].get("tint").is_none(),
+            "{theme} has the colour: {saved}"
+        );
+    }
+}
+
 /// A theme chosen in Settings whose modules are compiling doesn't show yet:
 /// the one before it does, and Settings still lists *its* options, which
 /// act on it. What is done to them then is saved for the theme that shows
