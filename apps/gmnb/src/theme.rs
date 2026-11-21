@@ -86,6 +86,9 @@ pub struct Config {
     pub module_cache: bool,
     /// The themes the frame-rate floor marked slow ([`crate::floor`]).
     pub slow: BTreeMap<String, crate::floor::Mark>,
+    /// `theme` is this run's own choice (`--theme`, `GMNB_THEME`,
+    /// `GMNB_THEME_DIR`, `GMNB_PALETTE`), not the saved one.
+    pub run_choice: bool,
 }
 
 /// What GMNB has made of its built-in themes this run
@@ -183,6 +186,10 @@ pub struct Hub {
     /// The theme chosen: "" for the base look. It may not be loaded (not
     /// installed, or failed).
     active: RefCell<String>,
+    /// The theme chosen is this run's own (`--theme`, `GMNB_THEME`…,
+    /// [`Hub::set_run_theme`]), not Settings' saved one: the floor
+    /// unselecting it leaves the saved choice as it is.
+    run_choice: Cell<bool>,
     /// Why the chosen theme isn't the one showing.
     error: RefCell<Option<String>>,
     /// What the theme's author should know, latest last.
@@ -381,6 +388,7 @@ impl Hub {
             failed: RefCell::new(None),
             loads: Cell::new(0),
             active: RefCell::new(String::new()),
+            run_choice: Cell::new(config.run_choice),
             error: RefCell::new(None),
             notes: RefCell::default(),
             style_failed: Cell::new(false),
@@ -755,8 +763,18 @@ impl Hub {
         }
     }
 
-    /// Chooses a theme ("" or "base": the base look) and shows it.
+    /// Chooses a theme ("" or "base": the base look) and shows it: Settings'
+    /// choice, which it saves.
     pub fn set_theme(&self, id: &str) {
+        self.run_choice.set(false);
+        self.load(id, false);
+    }
+
+    /// The same for this run alone (`GMNB_STEPS`' `theme:`, the bench), as
+    /// `--theme` chooses: the saved choice is left as it is, also by the
+    /// floor ([`Hub::floor_tripped`]).
+    pub fn set_run_theme(&self, id: &str) {
+        self.run_choice.set(true);
         self.load(id, false);
     }
 
@@ -1586,7 +1604,8 @@ impl Hub {
         // A theme waiting for its modules doesn't switch in after this.
         self.pending.replace(None);
         self.switch("", None);
-        self.persist_slow(Some(&id));
+        // (A run's own choice of the saved theme leaves it saved, A4.)
+        self.persist_slow((!self.run_choice.get()).then_some(id.as_str()));
         self.tell(&format!(
             "Theme “{name}” was switched off: too slow on this computer ({})",
             caught.said()

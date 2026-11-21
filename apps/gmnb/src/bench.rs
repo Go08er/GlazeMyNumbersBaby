@@ -84,7 +84,7 @@ impl Bench {
         let t0 = Instant::now();
         let label = match &step {
             Step::Theme(id) => {
-                ctx.hub.set_theme(id);
+                ctx.hub.set_run_theme(id);
                 format!("theme {id}")
             }
             Step::Opacity(a) => {

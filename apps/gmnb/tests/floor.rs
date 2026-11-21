@@ -348,6 +348,47 @@ fn a_slow_theme_is_switched_off_unselected_and_marked() {
     assert_eq!(saved["slow_themes"]["slowpoke"]["frame"], 0.6, "{saved}");
 }
 
+/// A run's own choice of the theme that is also the saved one (`GMNB_THEME`,
+/// as `--theme`; A4, the peer review): caught, the theme is switched off and
+/// marked, and the saved choice is left as it was (it was cleared, the
+/// run's choice taken for Settings'). Chosen in Settings in such a run, it is
+/// Settings' choice, and caught it is unselected.
+#[test]
+fn a_runs_own_choice_of_the_saved_theme_leaves_the_saved_choice() {
+    let display = display_or_skip!();
+    let profile = Profile::new("ownsaved");
+    profile.write_settings(r#"{"active_theme":"slowpoke"}"#);
+    let err = run(
+        &display,
+        &profile,
+        &[
+            ("GMNB_THEME", "slowpoke"),
+            ("GMNB_TEST_FRAME_SECONDS", "0.6"),
+            ("GMNB_STEPS", "wait:4000;quit"),
+        ],
+    );
+    assert_eq!(err.matches(SWITCHED_OFF).count(), 1, "{err}");
+    let saved = profile.settings();
+    assert_eq!(saved["active_theme"], "slowpoke", "{saved}");
+    assert_eq!(saved["slow_themes"]["slowpoke"]["frame"], 0.6, "{saved}");
+
+    let err = run(
+        &display,
+        &profile,
+        &[
+            ("GMNB_THEME", "base"),
+            ("GMNB_TEST_FRAME_SECONDS", "0.6"),
+            (
+                "GMNB_STEPS",
+                "settings;wait:300;choose:slowpoke;close;wait:4000;quit",
+            ),
+        ],
+    );
+    assert_eq!(err.matches(SWITCHED_OFF).count(), 1, "{err}");
+    let saved = profile.settings();
+    assert_eq!(saved["active_theme"], "", "{saved}");
+}
+
 /// A theme's mark is judged by its own folder (A3, the peer review):
 /// Settings lists the first 64 theme folders by id (and the built-in themes'
 /// and the chosen one), and a marked theme past them lost its mark, and its
