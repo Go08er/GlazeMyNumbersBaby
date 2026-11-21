@@ -754,7 +754,8 @@ fn asleep_us() -> i64 {
 /// A theme marked slow: saved in `settings.json`'s `slow_themes`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Mark {
-    /// Its files when it was caught ([`fingerprint`]).
+    /// Its files as it loaded, the run it was caught in ([`with_code`]; a
+    /// mark of 0.4 before that, [`fingerprint`] alone; see [`still`]).
     pub files: String,
     pub caught: Caught,
     /// When (Unix seconds).
@@ -867,6 +868,108 @@ pub fn fingerprint(source: &gmnb_theme::theme::Source) -> String {
                 |b| format!("built-in:{}", gmnb_theme::install::digest(b)),
             ),
     }
+}
+
+/// What a theme's files were as they were read, when they changed while
+/// they were read three times running (a build that never stopped): it
+/// never matches, and no mark of them is kept (Astra's fourth review, item
+/// 2: the files before the last read were named, though they were seen to
+/// change after it).
+pub const UNSTABLE: &str = "unstable";
+
+/// Between the folder's [`fingerprint`] and the theme's [`code`] in what a
+/// theme's files were as it loaded.
+const CODE: &str = ";code:";
+
+/// The most bytes read for a theme's [`code`].
+const MAX_CODE_BYTES: u64 = 64 << 20;
+
+/// What the code a theme runs is: its `theme.luau`, its `theme.wasm` and
+/// each module it names (`modules`), read by their paths in its folder
+/// whatever else the folder holds, hashed (FNV-1a), with the folder's
+/// [`fingerprint`] before it. The fingerprint reads at most 4,096 entries:
+/// past them, a module edited in place, its length and its time kept,
+/// changed nothing it read, and a mark outlived it (Astra's fourth review,
+/// item 2).
+///
+/// (A known Low left for later: the code is read here, after the library
+/// read it for the theme. A build that rewrites a module between the two
+/// reads names the code that came after; closing that is for the library
+/// to hand back what it read.)
+pub fn with_code(shape: String, source: &gmnb_theme::theme::Source, modules: &[String]) -> String {
+    use gmnb_theme::theme::{THEME_FILE, WASM_FILE};
+    let mut h = Fnv::default();
+    let mut left = MAX_CODE_BYTES;
+    let mut files: Vec<&str> = vec![THEME_FILE, WASM_FILE];
+    files.extend(
+        modules
+            .iter()
+            .map(String::as_str)
+            .filter(|m| *m != WASM_FILE),
+    );
+    for rel in files {
+        h.write(rel.as_bytes());
+        match source
+            .path(rel)
+            .ok()
+            .and_then(|path| read_regular(&path, left))
+        {
+            Some(bytes) => {
+                left -= bytes.len() as u64;
+                h.write(&[1]);
+                h.write(&(bytes.len() as u64).to_le_bytes());
+                h.write(&bytes);
+            }
+            None => h.write(&[0]),
+        }
+    }
+    format!("{shape}{CODE}{:016x}", h.0)
+}
+
+/// The folder's part of what a theme's files were, and its code's if that
+/// is known ([`with_code`]).
+pub fn parts(files: &str) -> (&str, Option<&str>) {
+    match files.split_once(CODE) {
+        Some((shape, code)) => (shape, Some(code)),
+        None => (files, None),
+    }
+}
+
+/// Whether a mark made of a theme's files `marked` still holds for files
+/// that are `now` ([`with_code`] as the theme loads; the folder's
+/// [`fingerprint`] alone in Settings, which knows no theme's modules). Its
+/// folder the same, and its code where both know it: a mark from before
+/// the code was kept is judged by its folder alone. Files that changed as
+/// they were read ([`UNSTABLE`]) never hold.
+pub fn still(marked: &str, now: &str) -> bool {
+    if marked == UNSTABLE || now == UNSTABLE {
+        return false;
+    }
+    let ((marked, marked_code), (now, now_code)) = (parts(marked), parts(now));
+    marked == now
+        && match (marked_code, now_code) {
+            (Some(a), Some(b)) => a == b,
+            _ => true,
+        }
+}
+
+/// The bytes of the regular file at `path`, if it is one of at most `max`
+/// bytes: opened without following a link or waiting (a pipe is no file).
+fn read_regular(path: &Path, max: u64) -> Option<Vec<u8>> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > max {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    file.take(max).read_to_end(&mut bytes).ok()?;
+    Some(bytes)
 }
 
 /// The most entries of a theme's folder that are read for its

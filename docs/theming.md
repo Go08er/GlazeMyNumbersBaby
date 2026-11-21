@@ -2253,7 +2253,9 @@ can't be told apart from the theme's own.
   - After 300 counted frames above the floor (5 s at 60 a second) the mark
     goes.
   - The mark goes when the theme's files change: any of its files'
-    lengths or times, or a file added or removed.
+    lengths or times, or a file added or removed; and, when the theme is
+    next loaded, when the code it runs changed (its `theme.luau`,
+    `theme.wasm` and modules, read whatever else its folder holds).
   - It goes when the theme is no longer installed (its folder gone, whether
     or not Settings lists it).
   - Turning *Use anyway* off watches it afresh, as if it had just been
