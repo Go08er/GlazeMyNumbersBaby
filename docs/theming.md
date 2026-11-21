@@ -1871,7 +1871,7 @@ says so beside *Open themes folder*.
 | Blur radius; shadow blur | 100 px (a `push_shadow`'s, of the layer's pixels with the scales in force) |
 | Images: file; decoded size; count; total decoded | 4 MiB; 2048×2048; 16; 32 MiB |
 | Fonts: file; count; total | 16 MiB; 8; 32 MiB |
-| Any string the theme returns or passes to the app | 4 KiB (longer: refused); a line of `print` or `gmnb.warn` is cut short at 16 KiB instead, and the log keeps no more than its last 200 lines and 16 KiB |
+| Any string the theme returns or passes to the app | 4 KiB (longer: refused); a line of `print` or `gmnb.warn` is cut short at 16 KiB instead, and the log keeps no more than its last 200 lines and 16 KiB. A NUL character (`"\0"`) in any text GMNB shows (the theme's name, description, author, version and licence, its labels and credits, what it prints, its notes and errors) is shown as `�`; in a name, description, label or title, with a note |
 | A `credits` text file; entries | 64 KiB; 8 |
 | Options: per theme; actions on one; family names in one font | 24; 4; 8 |
 | Events kept per layer; longest kept | 32; 5 s |

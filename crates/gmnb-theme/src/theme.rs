@@ -454,7 +454,7 @@ pub enum LoadError {
 impl fmt::Display for LoadError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            LoadError::Read(m) => write!(f, "{m}"),
+            LoadError::Read(m) => write!(f, "{}", crate::check::shown(m.clone())),
             LoadError::Script(e) => write!(f, "{e}"),
             LoadError::NotATable => write!(f, "theme.luau must return a table"),
             LoadError::NoApi => write!(f, "the theme doesn't say which API it is for (api = 1)"),
@@ -634,23 +634,31 @@ fn text_field(
     max: usize,
     notes: &mut Notes,
 ) -> Option<String> {
-    match m.get(key)? {
-        ThemeValue::String(s) if s.chars().count() <= max => Some(s.clone()),
+    let text = match m.get(key)? {
+        ThemeValue::String(s) if s.chars().count() <= max => s.clone(),
         ThemeValue::String(s) => {
             notes.push(
                 &format!("{path}{key}"),
                 format!("longer than {max} characters; cut short"),
             );
-            Some(s.chars().take(max).collect())
+            s.chars().take(max).collect()
         }
         other => {
             notes.push(
                 &format!("{path}{key}"),
                 format!("expected text, got {}", other.type_name()),
             );
-            None
+            return None;
         }
+    };
+    // Shown by GMNB: a NUL character in it as U+FFFD.
+    if text.contains('\0') {
+        notes.push(
+            &format!("{path}{key}"),
+            "holds a NUL character; shown as \u{FFFD}",
+        );
     }
+    Some(crate::check::shown(text))
 }
 
 fn function_field(
@@ -742,7 +750,7 @@ fn parse_option(v: &ThemeValue, path: &str, notes: &mut Notes) -> Option<OptionD
                         // nothing says the name of can't be heard.
                         let label = text_field(c, "label", &cpath, MAX_LABEL, notes)
                             .filter(|l| !l.trim().is_empty())
-                            .unwrap_or_else(|| cid.to_string());
+                            .unwrap_or_else(|| crate::check::shown(cid.to_string()));
                         choices.push(Choice {
                             id: cid.to_string(),
                             label,
@@ -1480,7 +1488,7 @@ impl Theme {
                 let bytes = self.source.read(&c.file, MAX_CREDIT_BYTES).ok()?;
                 Some((
                     c.title.clone(),
-                    String::from_utf8_lossy(&bytes).into_owned(),
+                    crate::check::shown(String::from_utf8_lossy(&bytes).into_owned()),
                 ))
             })
             .collect()
@@ -1502,7 +1510,7 @@ impl Theme {
         if let Some(own) = &self.own {
             lines.append(&mut own.log.borrow_mut());
         }
-        lines
+        lines.into_iter().map(crate::check::shown).collect()
     }
 
     /// `ctx` as the theme sees it: refilled in place when it changed,
@@ -1981,7 +1989,7 @@ impl Theme {
             .into_iter()
             .map(|message| Note {
                 path: "draw".into(),
-                message,
+                message: crate::check::shown(message),
             })
             .collect();
         notes.extend(
@@ -1991,7 +1999,7 @@ impl Theme {
                 .into_iter()
                 .map(|message| Note {
                     path: "modules".into(),
-                    message,
+                    message: crate::check::shown(message),
                 }),
         );
         notes
