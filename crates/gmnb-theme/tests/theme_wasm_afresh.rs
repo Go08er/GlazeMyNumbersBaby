@@ -715,3 +715,52 @@ fn a_modules_declared_sounds_have_their_places_ids() {
         .collect();
     assert_eq!(names, ["sounds/a.wav", "sounds/a.wav", "sounds/b.wav"]);
 }
+
+/// Astra's fifth review, item 3: a theme's module may export 4,096 things,
+/// of every kind, whatever their order. Only its functions were counted,
+/// as they came: 4,096 functions and a memory were refused with the memory
+/// last, and taken with it first.
+#[test]
+fn a_modules_exports_are_counted_whatever_their_kind_and_order() {
+    let table = encoded(|e| {
+        e.table()
+            .key("api")
+            .number(1.0)
+            .key("name")
+            .str("Exports")
+            .end();
+    });
+    let load = |name: &str, functions: usize, memory_first: bool| {
+        let funcs: String = (0..functions)
+            .map(|i| format!("(func (export \"f{i}\"))"))
+            .collect();
+        let memory = "(memory (export \"memory\") 1)";
+        let wat = if memory_first {
+            format!("(module {memory} {funcs})")
+        } else {
+            format!("(module {funcs} {memory})")
+        };
+        let d = dir(name);
+        std::fs::write(
+            d.0.join("theme.wasm"),
+            with_section(wat::parse_str(wat).unwrap(), "gmnb.theme", &table),
+        )
+        .unwrap();
+        let loaded = Theme::load(Source::folder(name, &d.0), Limits::default());
+        loaded.err().map(|e| e.to_string())
+    };
+    for memory_first in [false, true] {
+        let refused = load("exports-over", 4096, memory_first);
+        assert!(
+            refused
+                .as_deref()
+                .is_some_and(|e| e.contains("exports more than 4096")),
+            "memory first: {memory_first}: {refused:?}"
+        );
+        assert_eq!(
+            load("exports-fit", 4095, memory_first),
+            None,
+            "memory first: {memory_first}"
+        );
+    }
+}
