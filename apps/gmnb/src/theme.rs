@@ -880,8 +880,19 @@ impl Hub {
         else {
             return;
         };
-        theme.install_modules(done);
-        self.switch(&id, Some(Ok(theme)), files);
+        // Its folder gone meanwhile (moved away, deleted): it isn't
+        // installed, as Settings' watch would find a moment later, or never
+        // if Settings closed first (Astra's fifth review, item 3).
+        if theme
+            .source
+            .dir()
+            .is_some_and(|dir| !themes::is_theme_folder(dir))
+        {
+            self.switch(&id, None, None);
+        } else {
+            theme.install_modules(done);
+            self.switch(&id, Some(Ok(theme)), files);
+        }
         let style = self.style();
         tell_all(&self.switch_subscribers, &style);
     }
@@ -3292,6 +3303,39 @@ mod tests {
                 }
                 let kept = hub.notes.borrow().len();
                 assert!(kept <= 200, "{kept} notes");
+            },
+        );
+    }
+
+    /// A theme chosen whose modules compile, its folder moved away, and its
+    /// compile done before Settings' watch looked again: it doesn't switch
+    /// in, and is told it isn't installed (Astra's fifth review, item 3:
+    /// only the watch's look gave it way, 300 ms on, and none if Settings
+    /// closed first).
+    #[test]
+    fn a_theme_whose_folder_went_before_its_compile_was_done_never_switches_in() {
+        hub_test(
+            "a_theme_whose_folder_went_before_its_compile_was_done_never_switches_in",
+            |themes| {
+                let dir = themes.join("b");
+                std::fs::create_dir_all(&dir).expect("a theme's folder");
+                std::fs::write(
+                    dir.join(themes::THEME_FILE),
+                    "local paint = gmnb.module(\"paint.wasm\")\nreturn { api = 1, name = \"b\" }",
+                )
+                .expect("a theme");
+                std::fs::write(dir.join("paint.wasm"), sized_module(7)).expect("a module");
+                let hub = hub_with(themes, &[], "");
+                hub.set_theme("b");
+                assert!(hub.pending.borrow().is_some(), "b waits for its modules");
+                std::fs::rename(&dir, themes.join("..").join("b-gone")).expect("moved away");
+                compiled(&hub);
+                assert_eq!(hub.shown(), "", "b switched in from a folder that was gone");
+                assert_eq!(hub.active(), "b", "still the choice");
+                assert_eq!(
+                    hub.error().as_deref(),
+                    Some("The theme “b” isn't installed")
+                );
             },
         );
     }
