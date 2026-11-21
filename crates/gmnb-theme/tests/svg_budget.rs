@@ -206,3 +206,51 @@ fn sixteen_thousand_uses_of_a_megabyte_from_luau_are_refused_without_the_copies(
         "the peak grew {grown} KiB (a megabyte a use before)"
     );
 }
+
+/// A theme drawing `body` as its background, after `top`.
+fn drawing(name: &str, top: &str, body: &str) -> (Dir, Theme) {
+    folder(
+        name,
+        &format!(
+            "{top}\nreturn {{ api = 1, name = 'T', layers = {{ background = {{ draw = function(draw)\n{body}\nend }} }} }}"
+        ),
+        None,
+    )
+}
+
+/// Gemini's fourth review, item 1: in SVG path data every pair after a
+/// moveto's first is a lineto, drawn as one, and is charged as one. They
+/// added nothing to a path's length (a dashed stroke's dashes) or its edges
+/// (a fill's crossings), so a dashed stroke of some 8 × 10^8 pixels of
+/// dashes, and a star of 8,000 crossing corners, passed every cap charged
+/// almost nothing. Each is charged written with the implicit pairs as with
+/// `L`s, and the dashed one is refused.
+#[test]
+fn a_movetos_further_pairs_are_charged_as_the_lines_they_are() {
+    for (name, l) in [("implicit", ""), ("explicit", "L ")] {
+        let (_d, t) = drawing(
+            &format!("dashes-{name}"),
+            &format!(r#"local p = gmnb.svg_path("M 0 0" .. string.rep(" {l}1e5 0 {l}0 1", 4000))"#),
+            r##"draw:stroke(p, { width = 2, cap = "round", dash = { 0.5, 0.5 } }, "#ffffff")"##,
+        );
+        let e = draw(&t).expect_err(name);
+        assert!(e.contains("a frame that would cost"), "{name}: {e}");
+    }
+    let star = |l: &str| {
+        format!(
+            r#"local parts = {{}}
+for k = 0, 7999 do
+	local a = k * 2 * math.pi * 3779 / 8000
+	parts[#parts + 1] = string.format("%.3f %.3f", 100 * math.cos(a), 100 * math.sin(a))
+end
+local p = gmnb.svg_path("M " .. parts[1] .. " {l}" .. table.concat(parts, " {l}", 2))"#
+        )
+    };
+    let cost = |name: &str, l: &str| {
+        let (_d, t) = drawing(name, &star(l), r##"draw:fill(p, "#ffffff")"##);
+        let drawn = draw(&t);
+        (drawn.is_ok(), t.api().frame_cost())
+    };
+    let (implicit, explicit) = (cost("star-implicit", ""), cost("star-explicit", "L "));
+    assert_eq!(implicit, explicit, "the star, written either way");
+}

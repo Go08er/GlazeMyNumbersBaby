@@ -486,6 +486,11 @@ impl Pen {
                 let p = pt(v[0], v[1]);
                 if first_of_move {
                     self.start = p;
+                } else {
+                    // A moveto's further pairs are linetos (SVG's grammar),
+                    // drawn as lines and charged as them (Gemini's fourth
+                    // review, item 1: they were charged nothing).
+                    self.run(&[], p);
                 }
                 p
             }
