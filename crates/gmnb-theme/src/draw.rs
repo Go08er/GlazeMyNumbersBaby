@@ -2329,8 +2329,12 @@ pub(crate) fn text_and_font_of(
             font
         }
     };
-    // Its font, which the toolkit may have to make, and its characters.
-    if let Err(share) = rec.meter.text(&font, text) {
+    // Its font, which the toolkit may have to make, and its characters;
+    // for text drawn, only if there is any (replay lays out nothing of
+    // none: Astra's thirteenth review, item 4). Text measured is.
+    if (what != "text" || !text.is_empty())
+        && let Err(share) = rec.meter.text(&font, text)
+    {
         return Err(rec.over(what, too_dear(share)));
     }
     Ok((text.to_string(), font))

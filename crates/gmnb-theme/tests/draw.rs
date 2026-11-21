@@ -4285,3 +4285,19 @@ fn an_svg_paths_box_is_what_it_draws() {
     assert!(built.0 > 0.0);
     assert_eq!(dot("gmnb.svg_path('M380 320 Z')"), built);
 }
+
+/// Astra's thirteenth review, item 4: text of no characters is laid out by
+/// nothing, so its font costs nothing. 31 of them at sizes of their own
+/// were charged 23 fonts past the free ones, and the frame was refused.
+/// What text is measured in is charged as before.
+#[test]
+fn text_of_no_characters_costs_no_font() {
+    let texts = |call: &str| format!("for i = 1, 31 do {call} end draw:rect(0, 0, 10, 10, '#fff')");
+    let empty = texts("draw:text('', 0, 0, { size = 10 + i }, '#fff')");
+    let (cost, _) = charged("empty-text", &empty, 760.0, 640.0).unwrap();
+    let (rect, _) = charged("empty-text-none", &texts(""), 760.0, 640.0).unwrap();
+    assert_eq!(cost, rect);
+    let measured = texts("draw:text_size('', { size = 10 + i })");
+    let e = charged("empty-measured", &measured, 760.0, 640.0).unwrap_err();
+    assert!(e.contains("a frame that would cost"), "{e}");
+}
