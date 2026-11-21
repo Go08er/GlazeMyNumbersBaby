@@ -100,6 +100,9 @@ enum Step {
     Sidebar,
     Slide(String, Vec<f64>),
     TileScale(f32),
+    HoldSwitch(String),
+    SetHeldSwitch(bool),
+    Options,
     Tiles,
     HoldColour,
     OpenHeld,
@@ -127,6 +130,7 @@ fn parse(spec: &str) -> VecDeque<Step> {
                 "windows" => return Some(Step::Windows),
                 "report" => return Some(Step::Report),
                 "tiles" => return Some(Step::Tiles),
+                "options" => return Some(Step::Options),
                 _ => {}
             }
             let (what, arg) = part.trim().split_once(':')?;
@@ -151,6 +155,8 @@ fn parse(spec: &str) -> VecDeque<Step> {
                 }
                 "choose" => Step::Choose(arg.trim().to_string()),
                 "setheld" => Step::SetHeld(arg.trim().to_string()),
+                "holdswitch" => Step::HoldSwitch(arg.trim().to_string()),
+                "setheldswitch" => Step::SetHeldSwitch(arg.trim() == "on"),
                 "tilescale" => Step::TileScale(arg.trim().parse().ok()?),
                 "focusrow" => Step::FocusRow(arg.trim().to_string()),
                 "anyway" => {
@@ -473,6 +479,40 @@ fn next(win: Rc<Window>, steps: std::cell::RefCell<VecDeque<Step>>, gap: u64) {
                 _ => eprintln!("GMNB_STEPS: no colour button held, or no colour {hex:?}"),
             }
         }
+        Step::HoldSwitch(class) => {
+            let found = widgets(&win.widget().upcast())
+                .into_iter()
+                .find(|w| w.has_css_class(&class))
+                .and_then(|w| w.downcast::<adw::SwitchRow>().ok());
+            eprintln!(
+                "GMNB_STEPS: {}",
+                if found.is_some() {
+                    "holding a switch row"
+                } else {
+                    "no switch row"
+                }
+            );
+            HELD_SWITCH.with(|held| held.replace(found));
+        }
+        Step::SetHeldSwitch(on) => match HELD_SWITCH.with(|held| held.borrow().clone()) {
+            Some(row) => {
+                row.set_active(on);
+                eprintln!(
+                    "GMNB_STEPS: held switch set (in a window: {})",
+                    row.root().is_some()
+                );
+            }
+            None => eprintln!("GMNB_STEPS: no switch row held"),
+        },
+        Step::Options => {
+            let titles: Vec<String> = widgets(&win.widget().upcast())
+                .into_iter()
+                .filter(|w| w.has_css_class("wc-option-row"))
+                .filter_map(|w| w.downcast::<adw::PreferencesRow>().ok())
+                .map(|row| row.title().to_string())
+                .collect();
+            eprintln!("GMNB_STEPS: options {}", titles.join("; "));
+        }
         Step::TileScale(scale) => {
             crate::layers::tile::show_at(win.widget().upcast_ref(), scale);
             // (What the tiles' change ran before the main loop had its
@@ -531,6 +571,9 @@ fn next(win: Rc<Window>, steps: std::cell::RefCell<VecDeque<Step>>, gap: u64) {
 }
 
 thread_local! {
+    /// The switch row `holdswitch` holds, rows made again or not.
+    static HELD_SWITCH: std::cell::RefCell<Option<adw::SwitchRow>> =
+        const { std::cell::RefCell::new(None) };
     /// The colour button `holdcolour` holds, rows made again or not.
     static HELD: std::cell::RefCell<Option<gtk::ColorDialogButton>> =
         const { std::cell::RefCell::new(None) };
