@@ -2122,7 +2122,17 @@ holds counted in those pixels too; it is drawn at its scale factor (as
 Settings is built, before it is shown, at its window's), and drawn again
 when that changes (every tile's at once, as the window goes to another
 screen, in Settings' passes, as their first drawing was), but not when it
-was drawn at that scale already.
+was drawn at that scale already. Settings' tiles together may hold **64 MiB**
+off-screen while it is open (at a scale of 1; at another, as much for
+each device pixel, so 256 MiB at 2), 128 tiles at their whole allowance,
+each counted at its most: past it, the tiles not drawn yet keep their
+place, and Settings says so under the list, once; opened again, it counts
+afresh. On GL and Vulkan GTK's renderer keeps what each tile held after it
+was drawn, scrolled away, and after Settings closed: measured on llvmpipe
+and lavapipe, 0.65 MB for each tile of a blur and four circles, 250 MB
+more for 384 of them, every time Settings was opened and scrolled through,
+until it leveled off near 900 MB (on cairo, nothing). The built-in themes'
+tiles hold half a megabyte together (Aurora's) or nothing.
 
 Each kind holds, for each device pixel of what it covers (its box, as
 [Drawing per frame](#drawing-per-frame) counts it: cut to the clips open

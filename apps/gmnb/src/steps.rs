@@ -485,6 +485,10 @@ fn next(win: Rc<Window>, steps: std::cell::RefCell<VecDeque<Step>>, gap: u64) {
                 .map(|at| at.map_or_else(|| "-".to_string(), |at| at.to_string()))
                 .collect();
             eprintln!("GMNB_STEPS: tiles drawn at {}", at.join(" "));
+            eprintln!(
+                "GMNB_STEPS: tiles hold {} bytes",
+                crate::layers::tile::held()
+            );
         }
         Step::Windows => {
             let shown: Vec<String> = gtk::Window::list_toplevels()

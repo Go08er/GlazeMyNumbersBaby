@@ -125,6 +125,9 @@ pub fn show(win: &Rc<Window>) {
     group.add(&accent);
     page.add(&group);
 
+    // Its tiles hold nothing yet (what they may hold together is counted
+    // while it is open).
+    crate::layers::tile::begin_session();
     // Theme, and the chosen theme's options.
     let themes = ThemeSettings::new(&ctx, &win.widget(), &dialog);
     page.add(&themes.group);
@@ -456,6 +459,9 @@ struct ThemeSettings {
     building: std::cell::Cell<bool>,
     /// Settings has closed.
     closed: std::cell::Cell<bool>,
+    /// Tiles were left undrawn, past what they may hold together
+    /// ([`crate::layers::tile::TILES_OFFSCREEN_BYTES`]): the report says so.
+    tiles_full: std::cell::Cell<bool>,
     pending: Rc<RefCell<Option<gtk::glib::SourceId>>>,
 }
 
@@ -544,6 +550,7 @@ impl ThemeSettings {
             tiles_epoch: std::cell::Cell::new(0),
             building: std::cell::Cell::new(false),
             closed: std::cell::Cell::new(false),
+            tiles_full: std::cell::Cell::new(false),
             pending: Rc::default(),
         });
         {
@@ -972,6 +979,13 @@ impl ThemeSettings {
             lines.push(format!("The base look is showing: {e}"));
         }
         lines.extend(hub.notes().iter().map(|n| n.to_string()));
+        if self.tiles_full.get() {
+            lines.push(format!(
+                "Settings: the tiles hold {:.0} MiB off-screen together, their most while \
+                 Settings is open; the rest aren't drawn",
+                crate::layers::tile::held() / 1024.0 / 1024.0
+            ));
+        }
         self.report.set_text(&lines.join("\n"));
         self.report.set_visible(!lines.is_empty());
     }
@@ -1116,6 +1130,15 @@ impl ThemeSettings {
                 if let Some((tile, option, choice)) = tile {
                     let window = self.window.upgrade();
                     let density = tile.density(window.as_ref().map(|w| w.upcast_ref()));
+                    // A tile not drawn yet, once the tiles hold their most
+                    // together, keeps its place (Astra's tenth review,
+                    // item 3); one drawn already is drawn again.
+                    let most =
+                        crate::layers::tile::TILES_OFFSCREEN_BYTES * f64::from(density).powi(2);
+                    if tile.drawn_at() == 0.0 && crate::layers::tile::held() >= most {
+                        self.tiles_full.set(true);
+                        return;
+                    }
                     tile.set_list(self.ctx.hub.preview(&option, &choice, density), density);
                 }
             }

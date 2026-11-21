@@ -20,6 +20,9 @@ mod imp {
         pub pending: Cell<bool>,
         /// The density it was last drawn at (0: not drawn yet).
         pub drawn_at: Cell<f32>,
+        /// The most it has held off-screen (bytes), counted in the
+        /// session's [`super::held`].
+        pub held: Cell<f64>,
     }
 
     #[glib::object_subclass]
@@ -117,6 +120,34 @@ thread_local! {
     );
 }
 
+/// What Settings' tiles may hold off-screen together while it is open, at
+/// a scale of 1 (bytes; at another, as much for each device pixel: times
+/// its square): 128 tiles at their whole allowance, eight options of 16.
+/// The tiles not drawn yet past it aren't drawn. Each tile is a picture of
+/// its own, and on GL and Vulkan GTK's renderer keeps what it held after it
+/// was drawn, after it was scrolled away and after Settings closed (Astra's
+/// tenth review, item 3: 0.65 MB for each heavy tile drawn, measured on
+/// llvmpipe and lavapipe; 384 of them, 250 MB more, every time Settings was
+/// opened and scrolled through, until it leveled off near 900 MB).
+pub const TILES_OFFSCREEN_BYTES: f64 = 64.0 * 1024.0 * 1024.0;
+
+thread_local! {
+    /// What the tiles drawn since Settings opened hold off-screen, each at
+    /// its most ([`TILES_OFFSCREEN_BYTES`]).
+    static HELD: Cell<f64> = const { Cell::new(0.0) };
+}
+
+/// Settings opened: its tiles hold nothing yet.
+pub fn begin_session() {
+    HELD.set(0.0);
+}
+
+/// What the tiles drawn since Settings opened hold off-screen together
+/// (bytes), each at its most.
+pub fn held() -> f64 {
+    HELD.get()
+}
+
 /// The scale `widget` is shown at: its scale factor (a whole number), or
 /// the test's screen's ([`SHOWN_AT`]) once it is on one; a widget not on
 /// a screen yet is at 1, as GTK has it.
@@ -202,12 +233,20 @@ impl Tile {
         self.imp().drawn_at.get()
     }
 
-    /// What the tile shows, drawn at `density` ([`Tile::density`]);
-    /// `None`: nothing (the preview failed).
-    pub fn set_list(&self, list: Option<DisplayList>, density: f32) {
-        self.imp().pending.set(false);
-        self.imp().drawn_at.set(density);
-        self.imp().list.replace(list.map(Rc::new));
+    /// What the tile shows, drawn at `density` ([`Tile::density`]), and
+    /// what it holds off-screen; `None`: nothing (the preview failed). What
+    /// it holds counts toward what Settings' tiles hold together
+    /// ([`held`]), at its most.
+    pub fn set_list(&self, drawn: Option<(DisplayList, f64)>, density: f32) {
+        let imp = self.imp();
+        imp.pending.set(false);
+        imp.drawn_at.set(density);
+        let (list, holds) = drawn.map_or((None, 0.0), |(list, holds)| (Some(list), holds));
+        if holds > imp.held.get() {
+            HELD.set(HELD.get() + holds - imp.held.get());
+            imp.held.set(holds);
+        }
+        imp.list.replace(list.map(Rc::new));
         self.queue_draw();
     }
 }

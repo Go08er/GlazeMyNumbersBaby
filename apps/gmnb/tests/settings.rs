@@ -1197,6 +1197,107 @@ return { api = 1, name = "Seven", options = {
     assert_eq!(at, ["2"; 7], "{err}");
 }
 
+/// Settings' tiles together hold no more off-screen than 64 MiB while it
+/// is open: past it, the tiles not drawn yet keep their place, and the
+/// report says why, once; opened again, it counts afresh (Astra's tenth
+/// review, item 3: GL and Vulkan keep what each tile held, after Settings
+/// closes too, and nothing bounded Settings as a whole). 144 tiles of
+/// twelve circles over the whole of each, 516,096 bytes: 131 are drawn
+/// (the 131st, begun under the total, takes it past).
+#[test]
+fn tiles_past_what_they_may_hold_together_keep_their_place() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    const THEME: &str = r#"
+local drawn = 0
+local options = {}
+for i = 1, 9 do
+	local choices = {}
+	for j = 1, 16 do choices[j] = { id = "c" .. j } end
+	options[i] = { id = "o" .. i, type = "choice", label = "O" .. i, choices = choices,
+		preview = function(draw, frame, choice)
+			drawn += 1
+			print("tile drawn " .. drawn)
+			for _ = 1, 12 do draw:circle(frame.width / 2, frame.height / 2, frame.width, '#336699') end
+		end }
+end
+return { api = 1, name = "Full", options = options }"#;
+    let err = run(
+        &display,
+        THEME,
+        &[(
+            "GMNB_STEPS",
+            "settings;wait:4000;tiles;report;close;wait:500;settings;wait:4000;tiles;report;close;quit",
+        )],
+        60_000,
+    );
+    let tiles: Vec<Vec<&str>> = err
+        .lines()
+        .filter_map(|l| l.strip_prefix("GMNB_STEPS: tiles drawn at "))
+        .map(|l| l.split_whitespace().collect())
+        .collect();
+    assert_eq!(tiles.len(), 2, "{err}");
+    for (n, at) in tiles.iter().enumerate() {
+        assert_eq!(at.len(), 144, "opened {n}: {err}");
+        let drawn = at.iter().filter(|a| **a != "-").count();
+        assert_eq!(drawn, 131, "opened {n}: {at:?}");
+    }
+    let reports: Vec<&str> = err
+        .lines()
+        .filter(|l| l.starts_with("GMNB_STEPS: report"))
+        .collect();
+    assert_eq!(reports.len(), 2, "{err}");
+    for report in &reports {
+        assert_eq!(
+            report.matches("the rest aren't drawn").count(),
+            1,
+            "{report}"
+        );
+    }
+    // Opened again, its first tiles are drawn again.
+    assert!(err.contains("tile drawn 132"), "{err}");
+}
+
+/// The built-in themes' tiles, all of them, hold far less than Settings'
+/// tiles may together: none of them is ever left undrawn.
+#[test]
+fn the_built_in_themes_tiles_hold_far_less_than_they_may_together() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    const THEME: &str = r#"return { api = 1, name = "Plain" }"#;
+    for theme in ["aurora", "sprinkles", "swirls"] {
+        let err = run(
+            &display,
+            THEME,
+            &[
+                ("GMNB_THEME", theme),
+                ("GMNB_STEPS", "settings;wait:4000;tiles;close;quit"),
+            ],
+            40_000,
+        );
+        let held: f64 = err
+            .lines()
+            .find_map(|l| l.strip_prefix("GMNB_STEPS: tiles hold "))
+            .and_then(|l| l.strip_suffix(" bytes"))
+            .and_then(|n| n.parse().ok())
+            .unwrap_or_else(|| panic!("{theme}: {err}"));
+        let at = err
+            .lines()
+            .find_map(|l| l.strip_prefix("GMNB_STEPS: tiles drawn at "))
+            .unwrap_or_default();
+        eprintln!("{theme}: {held} bytes, tiles {at}");
+        assert!(!at.split_whitespace().any(|a| a == "-"), "{theme}: {at}");
+        assert!(
+            held < 64.0 * 1024.0 * 1024.0 / 16.0,
+            "{theme}: {held} bytes"
+        );
+    }
+}
+
 /// A theme with no layers that runs out of its memory drawing an option's
 /// preview (only Settings asks it) is unloaded and told, as one that runs
 /// out in `visible` or an action is (Gemini's second review, item 2).
