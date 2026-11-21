@@ -586,10 +586,19 @@ fn theme_config(
     settings: &crate::settings::Settings,
     built_ins: crate::theme::BuiltIns,
 ) -> crate::theme::Config {
-    use gmnb_theme::theme::{BUILT_IN, DEV_ID};
+    use gmnb_theme::theme::{BASE_ID, BUILT_IN, DEV_ID, valid_id};
     let env = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
     let mut run_options = Vec::new();
     let mut theme = settings.active_theme.clone();
+    // A saved id no theme can have (the settings are the user's file: a NUL
+    // in it went into a toast and a widget's name, which stops GTK; Astra's
+    // fourth review, item 1) is no theme for this run, and said so. The saved
+    // value is left as it is; a valid id of a theme missing now stays the
+    // choice.
+    if !theme.is_empty() && theme != BASE_ID && !valid_id(&theme) {
+        eprintln!("gmnb: the saved theme {theme:?} is no theme's id: the base look");
+        theme.clear();
+    }
     // Whether the theme is this run's own choice, whatever it is (the saved
     // one too: A4).
     let mut run_choice = false;

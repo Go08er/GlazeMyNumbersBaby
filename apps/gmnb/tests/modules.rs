@@ -701,6 +701,81 @@ fn a_linked_modules_target_deleted_and_put_back_reloads_its_theme() {
     assert!(!err.contains("panicked"), "{err}");
 }
 
+/// The chosen theme's module behind two links in its folder (Astra's
+/// fourth review, item 3): the file deleted and put back loads the theme
+/// with it. (The first link was followed alone: the target's folder went
+/// unwatched.)
+#[test]
+fn a_modules_target_behind_two_links_deleted_and_put_back_reloads_its_theme() {
+    let display = display_or_skip!();
+    let profile = Profile::new("twolinks");
+    let theme = profile.theme();
+    std::fs::create_dir_all(theme.join("links")).unwrap();
+    std::fs::create_dir_all(theme.join("build")).unwrap();
+    std::fs::remove_file(profile.module()).unwrap();
+    std::fs::write(theme.join("build/paint.wasm"), module(1)).unwrap();
+    std::os::unix::fs::symlink("../links/paint.wasm", profile.module()).unwrap();
+    std::os::unix::fs::symlink("../build/paint.wasm", theme.join("links/paint.wasm")).unwrap();
+    let app = Running::start(
+        &display,
+        &profile,
+        &[
+            ("GMNB_THEME", "modules"),
+            ("GMNB_PREFS", "1"),
+            ("GMNB_THEME_STATS", "60000"),
+        ],
+    );
+    app.line("gmnb theme modules: style bump 1");
+    app.line("theme: Settings built");
+    std::fs::remove_file(theme.join("build/paint.wasm")).unwrap();
+    std::thread::sleep(Duration::from_millis(1500));
+    let next = theme.join("build/paint.wasm.new");
+    std::fs::write(&next, module(100)).unwrap();
+    std::fs::rename(&next, theme.join("build/paint.wasm")).unwrap();
+    app.line("gmnb theme modules: style bump 100");
+    let err = app.stderr();
+    drop(app);
+    assert!(!err.contains("panicked"), "{err}");
+}
+
+/// The chosen theme's module a link to a file in a build folder, the whole
+/// folder deleted (a clean that removes its output folder) and then made
+/// again with the file in it at once: the theme is loaded with it (Astra's
+/// fourth review, item 3: the folder that was gone is watched by its
+/// nearest folder there).
+#[test]
+fn a_linked_modules_folder_deleted_and_made_again_with_it_reloads_its_theme() {
+    let display = display_or_skip!();
+    let profile = Profile::new("linkedfolder");
+    let out = profile.theme().join("build/out");
+    std::fs::create_dir_all(&out).unwrap();
+    std::fs::remove_file(profile.module()).unwrap();
+    std::fs::write(out.join("paint.wasm"), module(1)).unwrap();
+    std::os::unix::fs::symlink("../build/out/paint.wasm", profile.module()).unwrap();
+    let app = Running::start(
+        &display,
+        &profile,
+        &[
+            ("GMNB_THEME", "modules"),
+            ("GMNB_PREFS", "1"),
+            ("GMNB_THEME_STATS", "60000"),
+        ],
+    );
+    app.line("gmnb theme modules: style bump 1");
+    app.line("theme: Settings built");
+    std::fs::remove_dir_all(&out).unwrap();
+    std::thread::sleep(Duration::from_millis(1500));
+    // Made elsewhere and moved into place, the file in it.
+    let made = profile.theme().join("build/out.new");
+    std::fs::create_dir_all(&made).unwrap();
+    std::fs::write(made.join("paint.wasm"), module(100)).unwrap();
+    std::fs::rename(&made, &out).unwrap();
+    app.line("gmnb theme modules: style bump 100");
+    let err = app.stderr();
+    drop(app);
+    assert!(!err.contains("panicked"), "{err}");
+}
+
 /// The same for a theme that is its `theme.wasm` alone, a link to a file in
 /// a build folder: the file deleted, the theme isn't installed (told); put
 /// back, it is loaded again.
@@ -866,6 +941,92 @@ fn slow_module() -> Vec<u8> {
     }
     wat.push(')');
     wat::parse_str(wat).unwrap()
+}
+
+/// A colour chooser open over the options of the theme showing when the
+/// next theme, its modules compiled, switches in (the Gemini review, item
+/// 1). The options' rows are made again for it, and the chooser closes:
+/// GTK cancels the chooser of a colour button taken out of its window,
+/// whose colour then never changes. A colour given to that button all the
+/// same, as the chooser's answer would set it, goes nowhere: neither theme
+/// has it saved.
+#[test]
+fn a_colour_chooser_open_as_the_next_theme_switches_in_saves_nothing() {
+    let display = display_or_skip!();
+    let profile = Profile::new("tint");
+    let themes = profile.path("data/gmnb/themes");
+    std::fs::create_dir_all(themes.join("alpha")).unwrap();
+    std::fs::create_dir_all(themes.join("beta/modules")).unwrap();
+    let tint =
+        r##"options = { { id = "tint", type = "color", label = "Tint", default = "#336699" } }"##;
+    std::fs::write(
+        themes.join("alpha/theme.luau"),
+        format!("return {{ api = 1, name = \"Alpha\", {tint} }}"),
+    )
+    .unwrap();
+    std::fs::write(
+        themes.join("beta/theme.luau"),
+        format!(
+            "local slow = gmnb.module(\"modules/slow.wasm\")\nreturn {{ api = 1, name = \"Beta\", \
+             {tint}, style = function() print(\"beta shows\") return {{}} end }}"
+        ),
+    )
+    .unwrap();
+    std::fs::write(themes.join("beta/modules/slow.wasm"), slow_module()).unwrap();
+    let app = Running::start(
+        &display,
+        &profile,
+        &[
+            ("GMNB_THEME", "alpha"),
+            ("GMNB_PREFS", "1"),
+            ("GMNB_STEPS_AFTER_MS", "1500"),
+            ("GMNB_STEPS_GAP_MS", "60"),
+            (
+                "GMNB_STEPS",
+                "choose:beta;holdcolour;openheld;wait:200;windows;wait:10000;windows;\
+                 setheld:#ff0000;wait:500;quit",
+            ),
+        ],
+    );
+    let err = app.finish();
+    let at = |what: &str| {
+        err.lines()
+            .position(|l| l.contains(what))
+            .unwrap_or_else(|| panic!("no {what:?}: {err}"))
+    };
+    let windows: Vec<&str> = err
+        .lines()
+        .filter(|l| l.starts_with("GMNB_STEPS: windows"))
+        .collect();
+    assert!(err.contains("GMNB_STEPS: holding a colour button"), "{err}");
+    assert!(
+        windows.len() == 2 && windows[0].contains("GtkColorChooserDialog"),
+        "the chooser didn't open: {err}"
+    );
+    // Beta switched in while it was open, and it closed.
+    assert!(
+        at("beta shows")
+            < err
+                .lines()
+                .collect::<Vec<_>>()
+                .iter()
+                .rposition(|l| l.starts_with("GMNB_STEPS: windows"))
+                .unwrap(),
+        "beta's compile came after the wait: {err}"
+    );
+    assert!(!windows[1].contains("GtkColorChooserDialog"), "{err}");
+    assert!(
+        err.contains("GMNB_STEPS: held colour set (in a window: false)"),
+        "{err}"
+    );
+    let text = std::fs::read_to_string(profile.path("config/gmnb/settings.json")).unwrap();
+    let saved: serde_json::Value = serde_json::from_str(&text).unwrap();
+    for theme in ["alpha", "beta"] {
+        assert!(
+            saved["theme_options"][theme].get("tint").is_none(),
+            "{theme} has the colour: {saved}"
+        );
+    }
 }
 
 /// A theme chosen in Settings whose modules are compiling doesn't show yet:

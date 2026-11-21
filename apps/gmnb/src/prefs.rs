@@ -1324,7 +1324,11 @@ impl ThemeSettings {
                 // until it has closed. Covered, the button itself refuses.
                 button.connect_rgba_notify(move |b| {
                     let Some(t) = weak.upgrade() else { return };
-                    if t.building.get() {
+                    // Nor once it is out of the window (its rows made again
+                    // for the next theme): GTK closes its chooser then, and a
+                    // colour it was given after would go to that theme (the
+                    // Gemini review, item 1).
+                    if t.building.get() || b.root().is_none() {
                         return;
                     }
                     let c = b.rgba();

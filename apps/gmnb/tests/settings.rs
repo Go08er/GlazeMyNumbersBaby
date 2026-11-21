@@ -930,3 +930,58 @@ return { api = 1, name = "Plain" }"#;
         "the theme's file didn't run again: {err}"
     );
 }
+
+/// A theme with no layers that runs out of its memory in an option's
+/// `visible` (only Settings asks it), or in an action that changes nothing
+/// then, is unloaded and told, as one that runs out in its `style` or a
+/// draw is (the Gemini review, item 2: it stayed loaded, its machine at its
+/// limit, until something restyled it).
+#[test]
+fn a_theme_out_of_memory_in_visible_or_an_action_is_unloaded() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    const OUT: &str = "” was unloaded: it ran out of memory";
+    const VISIBLE: &str = r#"return { api = 1, name = "Greedy", options = {
+	{ id = "big", type = "toggle", label = "Big", default = true,
+	  visible = function(o, ctx) local s = string.rep("x", 16777216) return #s > 0 end } } }"#;
+    let err = run(
+        &display,
+        VISIBLE,
+        &[
+            ("GMNB_PREFS", "1"),
+            ("GMNB_STEPS_AFTER_MS", "2500"),
+            ("GMNB_STEPS", "quit"),
+        ],
+        30_000,
+    );
+    assert!(err.contains("floor: "), "the steps didn't finish: {err}");
+    assert!(err.contains(OUT), "{err}");
+    assert!(
+        err.contains("\nerror: the theme ran out of memory"),
+        "{err}"
+    );
+    const ACTION: &str = r#"return { api = 1, name = "Greedy", options = {
+	{ id = "big", type = "toggle", label = "Big", default = true,
+	  actions = { { label = "Grow", run = function(o)
+		local s = string.rep("x", 16777216) return { big = #s > 0 } end } } } } }"#;
+    let err = run(
+        &display,
+        ACTION,
+        &[(
+            "GMNB_STEPS",
+            "settings;wait:500;press:wc-option-action;wait:800;quit",
+        )],
+        30_000,
+    );
+    assert!(
+        err.contains("GMNB_STEPS: pressed wc-option-action"),
+        "{err}"
+    );
+    assert!(err.contains(OUT), "{err}");
+    assert!(
+        err.contains("\nerror: the theme ran out of memory"),
+        "{err}"
+    );
+}

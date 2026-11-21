@@ -640,3 +640,88 @@ fn keys_typed_together_are_dated_together_whatever_sound_takes() {
         "keys a step apart: {a} {b}: {stderr}"
     );
 }
+
+/// A theme that makes its sound in `style` (not at the top of its file)
+/// and plays it from its `sound` function: the first press plays it (the
+/// Gemini review, item 2). The sound reached the engine only at the first
+/// event that asked for it, after it was decided, and that event found it
+/// not yet made (as in 0.3).
+#[test]
+fn a_sound_made_in_style_plays_at_the_first_press() {
+    let Some(display) = display() else {
+        eprintln!("GMNB_TEST_WAYLAND_DISPLAY not set; skipped");
+        return;
+    };
+    let profile = Profile::new("styled");
+    std::fs::write(
+        profile.path("theme/theme.luau"),
+        r#"
+local made
+return {
+	api = 1, name = "Styled",
+	style = function(ctx)
+		made = gmnb.synth({ gain = 0.4, layers = { { freq = "A5", env = { attack = 0.001, decay = 0.03 } } } })
+		return {}
+	end,
+	sound = function(event, ctx)
+		if event.kind == "press" then return made end
+		return nil
+	end,
+}"#,
+    )
+    .unwrap();
+    let stderr = run(
+        &display,
+        &profile,
+        true,
+        &[
+            ("GMNB_SOUND", "null"),
+            ("GMNB_STEPS", "keys:7;wait:600;quit"),
+        ],
+        30_000,
+    );
+    let lines = traced(&stderr);
+    let (_, typed) = line(&lines, 0, &format!("sound: press (keyboard) key {SEVEN}"));
+    assert!(played(typed).is_some(), "{typed}");
+}
+
+/// What the theme's `style` noted of a sound it made (a recipe's unknown
+/// key) is among its notes, which Settings shows, though no sound event
+/// came (no key is pressed here): it waited for one (the Gemini review, item 2).
+#[test]
+fn what_style_notes_of_a_sound_it_makes_is_among_the_notes() {
+    let Some(display) = display() else {
+        eprintln!("GMNB_TEST_WAYLAND_DISPLAY not set; skipped");
+        return;
+    };
+    let profile = Profile::new("noted");
+    std::fs::write(
+        profile.path("theme/theme.luau"),
+        r#"
+return {
+	api = 1, name = "Noted",
+	style = function(ctx)
+		gmnb.synth({ layers = { { freq = 440, bogus = 1 } } })
+		return {}
+	end,
+}"#,
+    )
+    .unwrap();
+    let stderr = run(
+        &display,
+        &profile,
+        true,
+        &[("GMNB_SOUND", "null"), ("GMNB_STEPS", "wait:300;quit")],
+        30_000,
+    );
+    assert!(
+        stderr.contains("floor: "),
+        "the steps didn't finish: {stderr}"
+    );
+    assert!(
+        stderr
+            .lines()
+            .any(|l| l.starts_with("note: ") && l.contains("bogus")),
+        "{stderr}"
+    );
+}

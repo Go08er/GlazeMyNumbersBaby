@@ -683,10 +683,14 @@ impl Hub {
             return false;
         }
         let there = self.sources().iter().any(|s| s.id == id);
-        // Showing, or chosen and failed to load (its source is kept then):
-        // either gives way when its folder goes, and is told, with the
-        // reason now that the folder is gone, not the one it failed for.
-        let loaded = self.theme.borrow().is_some() || self.failed.borrow().is_some();
+        // Showing, chosen and failed to load (its source is kept then), or
+        // waiting for its modules: each gives way when its folder goes, and
+        // is told, with the reason now that the folder is gone, not the one
+        // it failed for. (The one waiting switched in when its modules were
+        // ready, from a folder that had gone: the third and fourth reviews.)
+        let loaded = self.theme.borrow().is_some()
+            || self.failed.borrow().is_some()
+            || self.pending.borrow().is_some();
         if (loaded && !there) || (self.missing.get() && there) {
             self.load(&id, false);
             return true;
@@ -1219,14 +1223,22 @@ impl Hub {
     /// Whether Settings shows `option` now.
     pub fn option_visible(&self, option: &OptionDef) -> bool {
         let ctx = self.ctx();
-        self.with_theme(|t| t.is_none_or(|t| t.visible(option, &ctx)))
+        let shown = self.with_theme(|t| t.is_none_or(|t| t.visible(option, &ctx)));
+        self.after_settings_hook();
+        shown
     }
 
-    /// Runs an option's action: the options it changes.
+    /// Runs an option's action: the options it changes. One that fails
+    /// changes nothing, and its author is told why.
     pub fn run_action(&self, action: &Action) -> BTreeMap<String, OptionValue> {
         let ctx = self.ctx();
-        self.with_theme(|t| t.and_then(|t| t.run_action(action, &ctx).ok()))
-            .unwrap_or_default()
+        let ran = self.with_theme(|t| t.map(|t| t.run_action(action, &ctx)));
+        if let Some(Err(e)) = &ran {
+            eprintln!("gmnb: an action of the theme's failed: {e}");
+            self.note("action", e.to_string());
+        }
+        self.after_settings_hook();
+        ran.and_then(Result::ok).unwrap_or_default()
     }
 
     // ---- The style --------------------------------------------------------------
@@ -1262,6 +1274,7 @@ impl Hub {
                             message: line,
                         });
                     }
+                    self.hear_made(theme);
                     match result {
                         Ok(resolved) => {
                             self.styled.set(true);
@@ -1494,15 +1507,54 @@ impl Hub {
         notes.drain(..extra);
     }
 
-    /// Takes in what the theme printed and what its drawing noted.
+    /// Takes in what the theme printed, what its drawing and its sounds
+    /// noted, and the sounds it made, after any of its hooks (a draw, its
+    /// `style`, an option's `visible`, an action): the Gemini review, item 2,
+    /// as `style`, `visible` and actions left them for a later draw or sound
+    /// event, which a theme with no layers and sound off never had.
     fn hear(&self, theme: &Theme) {
         for line in theme.take_log() {
             eprintln!("gmnb theme {}: {line}", theme.source.id);
             self.note("print", line);
         }
-        for note in theme.take_draw_notes() {
+        self.hear_made(theme);
+    }
+
+    /// What the theme's drawing and its sounds noted, and the sounds it
+    /// made, after a hook ([`Hub::hear`]; `style` takes its prints in
+    /// itself).
+    fn hear_made(&self, theme: &Theme) {
+        for note in theme
+            .take_draw_notes()
+            .into_iter()
+            .chain(theme.take_sound_notes())
+        {
             eprintln!("gmnb theme {}: {note}", theme.source.id);
             self.note(&note.path, note.message);
+        }
+        if let Ok(mut voice) = self.sound.try_borrow_mut() {
+            voice.sync(theme);
+        }
+    }
+
+    /// After a hook of the theme's that Settings called (an option's
+    /// `visible`, an action): what it printed, noted and made taken in, and,
+    /// if it ran out of its memory there, the theme unloaded once Settings'
+    /// pass is done, as after a draw (the Gemini review, item 2: a theme with
+    /// no layers stayed loaded, at its limit, until something restyled it).
+    fn after_settings_hook(&self) {
+        let dead = self.with_theme(|t| {
+            t.is_some_and(|t| {
+                self.hear(t);
+                t.is_dead()
+            })
+        });
+        if dead {
+            self.layers.after_frame(|| {
+                if let Some(hub) = Hub::current() {
+                    hub.unload_dead();
+                }
+            });
         }
     }
 
@@ -1601,6 +1653,10 @@ impl Hub {
             "Theme “{name}” was unloaded: it ran out of memory"
         ));
         self.apply(false);
+        // Settings, if it is open, shows the options there are now (it
+        // showed the unloaded theme's).
+        let style = self.style();
+        tell_all(&self.switch_subscribers, &style);
     }
 
     // ---- The frame-rate floor ------------------------------------------------------
@@ -1726,7 +1782,7 @@ impl Hub {
         let Some(files) = self.slow.borrow().get(&source.id).map(|m| m.files.clone()) else {
             return;
         };
-        if self.files_shown(source) != files {
+        if !crate::floor::still(&files, &self.files_shown(source)) {
             self.slow.borrow_mut().remove(&source.id);
             eprintln!(
                 "gmnb: theme “{}”'s files changed since it was too slow: no longer marked slow",
@@ -1756,7 +1812,8 @@ impl Hub {
             .borrow()
             .iter()
             .filter(|(id, mark)| {
-                installed_files(id, &sources).is_none_or(|files| files != mark.files)
+                installed_files(id, &sources)
+                    .is_none_or(|now| !crate::floor::still(&mark.files, &now))
             })
             .map(|(id, _)| id.clone())
             .collect();
@@ -2003,15 +2060,21 @@ fn module_paths(source: &Source, rel: &str) -> Vec<PathBuf> {
         // where it would lead too, while that is inside the folder, so that
         // the target put back is noticed (the third review, item 3: the
         // link alone was named, and its target's folder went unwatched).
+        // Link by link (Astra's fourth review, item 3: only the first was
+        // followed), each step named, as long as it stays inside the folder;
+        // a link met again, or the eighth, ends it.
         Err(_) => {
-            let would = std::fs::read_link(&paths[0])
-                .ok()
-                .zip(paths[0].parent())
-                .and_then(|(target, at)| within(&dir, &at.join(target)));
-            if let Some(would) = would
-                && would != paths[0]
-            {
-                paths.push(would);
+            let mut at = paths[0].clone();
+            for _ in 0..8 {
+                let would = std::fs::read_link(&at)
+                    .ok()
+                    .zip(at.parent())
+                    .and_then(|(target, from)| within(&dir, &from.join(target)));
+                let Some(would) = would.filter(|w| !paths.contains(w)) else {
+                    break;
+                };
+                paths.push(would.clone());
+                at = would;
             }
         }
     }
@@ -2047,9 +2110,9 @@ fn within(dir: &Path, nominal: &Path) -> Option<PathBuf> {
 /// under way: its modules are read after its file has run), it is read again,
 /// twice at most, so that the files named are those it runs (the third
 /// review, item 2: the files before the read were named, and the mark of the
-/// theme that ran went when Settings looked). Still changing, the files before
-/// the last read are named: the mark then goes when the theme is next looked
-/// at, and a mark is never kept for files the theme didn't run.
+/// theme that ran went when Settings looked), with the code it runs
+/// ([`crate::floor::with_code`]). Still changing, they are named
+/// [`crate::floor::UNSTABLE`]: no mark of them is kept.
 fn read_theme(
     source: &Source,
 ) -> (
@@ -2073,8 +2136,24 @@ fn read_theme(
             Err(_) => None,
         };
         let after = files();
-        if after == before || reads == 3 {
-            return (loaded, job, before);
+        if after == before {
+            // And the code it runs, whatever the folder holds (Astra's
+            // fourth review, item 2; `crate::floor::with_code`).
+            let files = match (&loaded, before) {
+                (Ok(theme), Some(shape)) => Some(crate::floor::with_code(
+                    shape,
+                    source,
+                    &theme.modules(),
+                    &Limits::default(),
+                )),
+                (_, before) => before,
+            };
+            return (loaded, job, files);
+        }
+        if reads == 3 {
+            // Still changing: files no mark is kept of (Astra's fourth
+            // review: those before the last read were named).
+            return (loaded, job, Some(crate::floor::UNSTABLE.to_string()));
         }
         before = after;
     }
@@ -2698,6 +2777,39 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// A module behind two links in the folder, its target gone: each link
+    /// is named, and where the last would lead (Astra's fourth review, item
+    /// 3: the first link was followed alone). Links that lead round in a
+    /// circle are named as far as they go, and nothing hangs.
+    #[test]
+    fn a_chain_of_links_is_followed_to_its_target_inside_the_folder() {
+        use std::os::unix::fs::symlink;
+        let root = std::env::temp_dir().join(format!("gmnb-chain-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let theme = root.join("theme");
+        std::fs::create_dir_all(theme.join("links")).unwrap();
+        std::fs::create_dir_all(theme.join("build/out")).unwrap();
+        let source = Source::folder("t", &theme);
+        let real = std::fs::canonicalize(&theme).unwrap();
+        symlink("links/second.wasm", theme.join("theme.wasm")).unwrap();
+        symlink("../build/out/theme.wasm", theme.join("links/second.wasm")).unwrap();
+        let all = [
+            real.join("theme.wasm"),
+            real.join("links/second.wasm"),
+            real.join("build/out/theme.wasm"),
+        ];
+        // Its target gone: every name on the way.
+        assert_eq!(module_paths(&source, "theme.wasm"), all);
+        // Its target's folder gone too: where it would be.
+        std::fs::remove_dir(theme.join("build/out")).unwrap();
+        assert_eq!(module_paths(&source, "theme.wasm"), all);
+        // A circle: as far as it goes.
+        std::fs::remove_file(theme.join("links/second.wasm")).unwrap();
+        symlink("../theme.wasm", theme.join("links/second.wasm")).unwrap();
+        assert_eq!(module_paths(&source, "theme.wasm"), all[..2]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     // ---- The hub itself ------------------------------------------------------------
 
     /// A test of the hub itself, `theme::tests::<name>`: the hub needs GTK,
@@ -2986,6 +3098,218 @@ mod tests {
                         "a mark of files that didn't run"
                     );
                 }
+            },
+        );
+    }
+
+    /// Runs `then(n)` on a thread of its own each time `file` in `dir` is
+    /// opened, the first `times` times (inotify).
+    fn on_opens(
+        dir: &Path,
+        file: &'static str,
+        times: usize,
+        mut then: impl FnMut(usize) + Send + 'static,
+    ) -> std::thread::JoinHandle<()> {
+        use std::os::unix::ffi::OsStrExt;
+        let path = std::ffi::CString::new(dir.as_os_str().as_bytes()).expect("a path");
+        // SAFETY: a new descriptor; `path` is a C string.
+        let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC) };
+        assert!(fd >= 0, "inotify");
+        // SAFETY: as above.
+        let wd = unsafe { libc::inotify_add_watch(fd, path.as_ptr(), libc::IN_OPEN) };
+        assert!(wd >= 0, "inotify on {}", dir.display());
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            let mut seen = 0;
+            while seen < times {
+                // SAFETY: a read into `buf`, of its length.
+                let n = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
+                assert!(n > 0, "inotify read");
+                let mut at = 0;
+                while at + 16 <= n as usize {
+                    let len = u32::from_ne_bytes(buf[at + 12..at + 16].try_into().unwrap());
+                    let name = &buf[at + 16..at + 16 + len as usize];
+                    if seen < times && name.split(|b| *b == 0).next() == Some(file.as_bytes()) {
+                        then(seen);
+                        seen += 1;
+                    }
+                    at += 16 + len as usize;
+                }
+            }
+            // SAFETY: the descriptor made above, closed once.
+            unsafe { libc::close(fd) };
+        })
+    }
+
+    /// Waits for the theme chosen to switch in, its modules compiled.
+    fn compiled(hub: &Hub) {
+        let until = Instant::now() + std::time::Duration::from_secs(20);
+        while hub.pending.borrow().is_some() {
+            assert!(Instant::now() < until, "its modules never compiled");
+            glib::MainContext::default().iteration(false);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    /// A module, `n` long in data.
+    fn sized_module(n: usize) -> Vec<u8> {
+        let data = "x".repeat(n);
+        wat::parse_str(format!(
+            r#"(module (memory (export "memory") 1) (data (i32.const 0) "{data}"))"#
+        ))
+        .expect("a module")
+    }
+
+    /// A mark is of the code its theme ran, whatever its folder holds
+    /// (Astra's fourth review, item 2). The folder's fingerprint reads at
+    /// most 4,096 entries; past them, a module edited in place, its length
+    /// and its time kept, changed nothing it read, and the mark stayed when
+    /// the theme was next loaded. Now it goes then. In Settings, which knows
+    /// no theme's modules, the folder alone is judged, and it stays.
+    #[test]
+    fn a_mark_goes_when_a_module_past_the_folders_first_entries_changes() {
+        hub_test(
+            "a_mark_goes_when_a_module_past_the_folders_first_entries_changes",
+            |themes| {
+                let dir = themes.join("a");
+                std::fs::create_dir_all(dir.join("m")).expect("a theme's folder");
+                for i in 0..4096 {
+                    std::fs::write(dir.join(format!("f{i:04}")), "").expect("a file");
+                }
+                std::fs::write(
+                    dir.join(themes::THEME_FILE),
+                    "local paint = gmnb.module(\"m/x.wasm\")\nreturn { api = 1, name = \"a\" }",
+                )
+                .expect("a theme");
+                let module = dir.join("m/x.wasm");
+                std::fs::write(&module, sized_module(4)).expect("a module");
+                let hub = hub_with(themes, &[], "");
+                hub.set_theme("a");
+                compiled(&hub);
+                let watched = hub.floor_watched().expect("a watched");
+                hub.floor_caught(watched, crate::floor::Caught::Frame(0.6));
+                run_waiting();
+                assert!(hub.slow_mark("a").is_some(), "a was caught");
+                // Edited in place: as long, its time put back.
+                let time = std::fs::metadata(&module).unwrap().modified().unwrap();
+                let mut edited = sized_module(4);
+                let last = edited.len() - 1;
+                edited[last - 1] ^= 0x01;
+                std::fs::write(&module, &edited).expect("edited");
+                std::fs::File::options()
+                    .write(true)
+                    .open(&module)
+                    .and_then(|f| f.set_modified(time))
+                    .expect("its time put back");
+                hub.check_slow_marks();
+                assert!(
+                    hub.slow_mark("a").is_some(),
+                    "Settings judges the folder alone"
+                );
+                hub.set_theme("a");
+                compiled(&hub);
+                assert!(
+                    hub.slow_mark("a").is_none(),
+                    "the mark outlived a change to the module the theme runs"
+                );
+            },
+        );
+    }
+
+    /// Files that changed as they were read, three reads running (a build
+    /// that never stops), are named so that no mark of them is kept (Astra's
+    /// fourth review, item 2: the files before the last read were named,
+    /// though they were seen to change after it).
+    #[test]
+    fn files_that_changed_three_reads_running_keep_no_mark() {
+        hub_test(
+            "files_that_changed_three_reads_running_keep_no_mark",
+            |themes| {
+                let dir = themes.join("a");
+                std::fs::create_dir_all(&dir).expect("a theme's folder");
+                std::fs::write(
+                    dir.join(themes::THEME_FILE),
+                    "local t = os.clock()\nwhile os.clock() - t < 0.05 do end\n\
+                     local paint = gmnb.module(\"paint.wasm\")\nreturn { api = 1, name = \"a\" }",
+                )
+                .expect("a theme");
+                std::fs::write(dir.join("paint.wasm"), sized_module(1)).expect("a module");
+                let hub = hub_with(themes, &[], "");
+                let built = dir.clone();
+                let writer = on_opens(&dir, themes::THEME_FILE, 3, move |n| {
+                    std::fs::write(built.join("paint.wasm.new"), sized_module(n + 2))
+                        .expect("a build");
+                    std::fs::rename(built.join("paint.wasm.new"), built.join("paint.wasm"))
+                        .expect("a build");
+                });
+                hub.set_theme("a");
+                writer.join().expect("the build");
+                compiled(&hub);
+                assert_eq!(hub.shown(), "a");
+                // A build held up past one of the three reads made that one
+                // stable: nothing is shown this run (as the theme named the
+                // files it then read, rightly).
+                let unstable = hub.shown_files.borrow().as_deref() == Some("unstable");
+                if !unstable {
+                    eprintln!("a build came after a read; the files it read named");
+                    let named = hub.shown_files.borrow().clone().expect("a folder's");
+                    assert!(named.starts_with("files:"), "{named}");
+                    return;
+                }
+                let watched = hub.floor_watched().expect("a watched");
+                hub.floor_caught(watched, crate::floor::Caught::Frame(0.6));
+                run_waiting();
+                assert!(hub.slow_mark("a").is_some(), "a was caught");
+                hub.check_slow_marks();
+                assert!(
+                    hub.slow_mark("a").is_none(),
+                    "a mark of files that never held still"
+                );
+            },
+        );
+    }
+
+    /// A theme chosen whose modules are still compiling, its folder moved
+    /// away before they are ready (Settings saw the folder go): it gives
+    /// way, told it isn't installed, and never switches in when its
+    /// compile comes back (the third and fourth reviews: the theme waiting
+    /// for its modules wasn't counted as loaded, and with the base look
+    /// showing it switched in from a folder that was gone).
+    #[test]
+    fn a_theme_whose_folder_goes_while_it_compiles_never_switches_in() {
+        hub_test(
+            "a_theme_whose_folder_goes_while_it_compiles_never_switches_in",
+            |themes| {
+                let dir = themes.join("b");
+                std::fs::create_dir_all(&dir).expect("a theme's folder");
+                std::fs::write(
+                    dir.join(themes::THEME_FILE),
+                    "local paint = gmnb.module(\"paint.wasm\")\nreturn { api = 1, name = \"b\" }",
+                )
+                .expect("a theme");
+                let module = wat::parse_str(
+                    r#"(module (memory (export "memory") 1) (data (i32.const 0) "compiles"))"#,
+                )
+                .expect("a module");
+                std::fs::write(dir.join("paint.wasm"), module).expect("a module");
+                let hub = hub_with(themes, &[], "");
+                hub.set_theme("b");
+                assert!(hub.pending.borrow().is_some(), "b waits for its modules");
+                // Moved away; Settings sees it before the compile is back
+                // (which reaches the main loop only when it next runs).
+                std::fs::rename(&dir, themes.join("..").join("b-moved")).expect("moved away");
+                hub.sync_installed();
+                let until = Instant::now() + std::time::Duration::from_secs(5);
+                while Instant::now() < until {
+                    glib::MainContext::default().iteration(false);
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                assert_eq!(hub.shown(), "", "b switched in from a folder that was gone");
+                assert_eq!(hub.active(), "b", "still the choice");
+                assert_eq!(
+                    hub.error().as_deref(),
+                    Some("The theme “b” isn't installed")
+                );
             },
         );
     }

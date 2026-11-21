@@ -227,7 +227,8 @@ yours to edit, delete or replace.
   the module is mended, and a theme with a `theme.luau` too, loaded without
   its `theme.wasm` while that was gone, is loaded with it when it is back.
   A module that is a link to a file in the theme's folder (a build's output
-  folder) is followed while its file is gone, too. Another theme chosen before the folder has been
+  folder), or a link to such a link, is followed while its file is gone, too,
+  and while that file's folder is gone. Another theme chosen before the folder has been
   still for 300 ms isn't loaded again for it.
 - **The chosen theme deleted** (seen at start, while Settings is open, or
   as Settings opens): the base look, and a toast that says the theme isn't
@@ -2253,7 +2254,10 @@ can't be told apart from the theme's own.
   - After 300 counted frames above the floor (5 s at 60 a second) the mark
     goes.
   - The mark goes when the theme's files change: any of its files'
-    lengths or times, or a file added or removed.
+    lengths or times, or a file added or removed; and, when the theme is
+    next loaded, when the code it runs changed (its `theme.luau`,
+    `theme.wasm` and modules, read whatever else its folder holds; code
+    past what GMNB reads of a theme counts as changed).
   - It goes when the theme is no longer installed (its folder gone, whether
     or not Settings lists it).
   - Turning *Use anyway* off watches it afresh, as if it had just been

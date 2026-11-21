@@ -53,6 +53,13 @@
 //!   when it is not;
 //! - `sidebar`: a line `GMNB_STEPS: sidebar open` or `GMNB_STEPS: sidebar
 //!   closed`;
+//! - `holdcolour`: the first colour button in the window or its dialog
+//!   held (a line `GMNB_STEPS: holding a colour button`), whatever comes of
+//!   its row after; `openheld`: its chooser opened, as a click opens it;
+//!   `setheld:<#rrggbb>`: its colour set, as the chooser's answer sets it,
+//!   then a line `GMNB_STEPS: held colour set (in a window: true|false)`;
+//! - `windows`: the windows showing, by type, on a line `GMNB_STEPS:
+//!   windows …`;
 //! - `quit`: what sound has done, a line on stderr (as `GMNB_THEME_STATS`
 //!   writes it), then a line `error: ...` if the chosen theme didn't load
 //!   (why, as Settings says it under the themes), a line `note: ...` for
@@ -90,6 +97,10 @@ enum Step {
     FocusedRow,
     Sidebar,
     Slide(String, Vec<f64>),
+    HoldColour,
+    OpenHeld,
+    SetHeld(String),
+    Windows,
     Quit,
 }
 
@@ -106,6 +117,9 @@ fn parse(spec: &str) -> VecDeque<Step> {
                 "focused" => return Some(Step::Focused),
                 "focusedrow" => return Some(Step::FocusedRow),
                 "sidebar" => return Some(Step::Sidebar),
+                "holdcolour" => return Some(Step::HoldColour),
+                "openheld" => return Some(Step::OpenHeld),
+                "windows" => return Some(Step::Windows),
                 _ => {}
             }
             let (what, arg) = part.trim().split_once(':')?;
@@ -129,6 +143,7 @@ fn parse(spec: &str) -> VecDeque<Step> {
                     Step::Switch(class.trim().to_string(), on)
                 }
                 "choose" => Step::Choose(arg.trim().to_string()),
+                "setheld" => Step::SetHeld(arg.trim().to_string()),
                 "focusrow" => Step::FocusRow(arg.trim().to_string()),
                 "anyway" => {
                     let (id, on) = arg.split_once(':')?;
@@ -411,6 +426,53 @@ fn next(win: Rc<Window>, steps: std::cell::RefCell<VecDeque<Step>>, gap: u64) {
                 None => eprintln!("GMNB_STEPS: no slider with class {class}"),
             }
         }
+        Step::HoldColour => {
+            let found = find(&win.widget().upcast(), |w| w.is::<gtk::ColorDialogButton>())
+                .and_then(|w| w.downcast::<gtk::ColorDialogButton>().ok());
+            eprintln!(
+                "GMNB_STEPS: {}",
+                if found.is_some() {
+                    "holding a colour button"
+                } else {
+                    "no colour button"
+                }
+            );
+            HELD.with(|held| held.replace(found));
+        }
+        Step::OpenHeld => {
+            let button = HELD.with(|held| held.borrow().clone());
+            let inner = button.and_then(|b| find(b.upcast_ref(), |w| w.is::<gtk::Button>()));
+            match inner.and_then(|w| w.downcast::<gtk::Button>().ok()) {
+                Some(inner) => {
+                    inner.emit_clicked();
+                    eprintln!("GMNB_STEPS: opened the held colour button");
+                }
+                None => eprintln!("GMNB_STEPS: no colour button held"),
+            }
+        }
+        Step::SetHeld(hex) => {
+            let button = HELD.with(|held| held.borrow().clone());
+            let colour = gtk::gdk::RGBA::parse(hex.as_str()).ok();
+            match (button, colour) {
+                (Some(button), Some(colour)) => {
+                    // As the chooser's answer sets it.
+                    button.set_rgba(&colour);
+                    eprintln!(
+                        "GMNB_STEPS: held colour set (in a window: {})",
+                        button.root().is_some()
+                    );
+                }
+                _ => eprintln!("GMNB_STEPS: no colour button held, or no colour {hex:?}"),
+            }
+        }
+        Step::Windows => {
+            let shown: Vec<String> = gtk::Window::list_toplevels()
+                .iter()
+                .filter(|w| w.is_visible())
+                .map(|w| w.type_().name().to_string())
+                .collect();
+            eprintln!("GMNB_STEPS: windows {}", shown.join(" "));
+        }
         Step::Quit => {
             eprintln!("sound: {}", win.ctx().hub.sound_report());
             if let Some(e) = win.ctx().hub.error() {
@@ -429,6 +491,12 @@ fn next(win: Rc<Window>, steps: std::cell::RefCell<VecDeque<Step>>, gap: u64) {
         }
     }
     glib::timeout_add_local_once(Duration::from_millis(pause), move || next(win, steps, gap));
+}
+
+thread_local! {
+    /// The colour button `holdcolour` holds, rows made again or not.
+    static HELD: std::cell::RefCell<Option<gtk::ColorDialogButton>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// `root` and every widget in it, parents first.
