@@ -1810,8 +1810,9 @@ as `module_cache` in `settings.json`).
   one file a module (`<SHA-256 of its bytes>.cwasm`), at most 4 MiB each,
   16 MiB in all. When a new one would pass that, the files used longest
   ago go (two GMNBs writing at once take turns; one that other GMNBs'
-  writes under way leave no room for isn't kept that time). GMNB's own
-  modules take under 1 MiB (Aurora's is 522 KB).
+  writes under way leave no room for isn't kept that time, and on a file
+  system that can't lock the folder nothing is kept). GMNB's own modules
+  take under 1 MiB (Aurora's is 522 KB).
 - **Where:** `$XDG_CACHE_HOME/gmnb/modules` (`~/.cache/gmnb/modules` by
   default; in the Flatpak, the app's own cache folder,
   `~/.var/app/io.github.Go08er.GlazeMyNumbersBaby/cache/gmnb/modules`).
