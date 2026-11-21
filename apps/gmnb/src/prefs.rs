@@ -1547,6 +1547,16 @@ impl ThemeSettings {
                     if t.ctx.layers.covers(b) {
                         return;
                     }
+                    // Of a theme loaded again since the rows were built
+                    // (a load for the run, which doesn't tell Settings):
+                    // not handed to the theme now, whose functions it isn't
+                    // one of (a theme's hooks run only in it). The rows are
+                    // built again, of the theme now.
+                    if t.tiles_epoch.get() != t.ctx.hub.epoch() {
+                        let t2 = t.clone();
+                        gtk::glib::idle_add_local_once(move || t2.rebuild_options());
+                        return;
+                    }
                     // (The showing theme's: the action is one of its.)
                     let theme = t.ctx.hub.shown();
                     // A batch: the tiles are drawn once, as the options

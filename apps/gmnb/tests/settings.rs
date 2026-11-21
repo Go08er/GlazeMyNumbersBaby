@@ -1298,6 +1298,44 @@ fn the_built_in_themes_tiles_hold_far_less_than_they_may_together() {
     }
 }
 
+/// An action of a theme's in Settings, pressed after the theme was loaded
+/// again without Settings building its rows again (a load for the run,
+/// `GMNB_STEPS`' `theme:`; Settings' own loads build them again at once):
+/// it isn't run in the theme loaded since, whose functions it isn't one of
+/// (a theme's hooks run only in it: pf-lib's tenth round, item 4); the rows
+/// are built again, and the action pressed then runs. It was handed to the
+/// new theme, which refused it ("a function from another theme").
+#[test]
+fn an_action_of_a_theme_loaded_again_since_isnt_run_in_the_new_one() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    const THEME: &str = r#"
+return { api = 1, name = "Acts", options = {
+    { id = "flag", type = "toggle", label = "Flag", default = false,
+      actions = { { label = "Set", run = function(o) print("the action ran") return { flag = true } end } } },
+} }"#;
+    let err = run(
+        &display,
+        THEME,
+        &[(
+            "GMNB_STEPS",
+            "settings;wait:2000;theme:dev;wait:300;press:wc-option-action;wait:1500;\
+             press:wc-option-action;wait:1500;report;close;quit",
+        )],
+        30_000,
+    );
+    assert!(!err.contains("another theme"), "{err}");
+    assert_eq!(
+        err.lines()
+            .filter(|l| l.contains("gmnb theme dev: the action ran"))
+            .count(),
+        1,
+        "{err}"
+    );
+}
+
 /// A theme with no layers that runs out of its memory drawing an option's
 /// preview (only Settings asks it) is unloaded and told, as one that runs
 /// out in `visible` or an action is (Gemini's second review, item 2).
