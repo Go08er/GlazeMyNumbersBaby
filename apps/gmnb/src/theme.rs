@@ -1797,10 +1797,19 @@ impl Hub {
 
     /// A marked theme switched in: its mark goes if its files changed.
     fn recheck_mark(&self, source: &Source) {
-        let Some(files) = self.slow.borrow().get(&source.id).map(|m| m.files.clone()) else {
+        let Some((files, anyway)) = self
+            .slow
+            .borrow()
+            .get(&source.id)
+            .map(|m| (m.files.clone(), m.anyway))
+        else {
             return;
         };
-        if !crate::floor::still(&files, &self.files_shown(source)) {
+        let now = self.files_shown(source);
+        // Its code past what is read of it can't be judged: used anyway, the
+        // mark and its *Use anyway* stay (Gemini's second review, item 1).
+        let unjudged = anyway && crate::floor::parts(&now).1 == Some(crate::floor::OVER);
+        if !unjudged && !crate::floor::still(&files, &now) {
             self.slow.borrow_mut().remove(&source.id);
             eprintln!(
                 "gmnb: theme “{}”'s files changed since it was too slow: no longer marked slow",
