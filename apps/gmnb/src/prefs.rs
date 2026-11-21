@@ -772,6 +772,11 @@ impl ThemeSettings {
     /// chosen one marked, and those GMNB comes with marked so; and
     /// *Restore built-in themes* while one of those has no folder.
     fn rebuild_list(self: &Rc<Self>) {
+        // Closed, nothing is built again (a switch-in it was told of while
+        // its dialog wasn't gone yet: Gemini's ninth review).
+        if self.closed.get() {
+            return;
+        }
         // The row the keyboard's focus is in, if it is in the list: the rows
         // are made again, and the focus, with the row it was on removed,
         // went to the first (a theme with modules switches in a moment
@@ -983,7 +988,7 @@ impl ThemeSettings {
             lines.push(format!(
                 "Settings: the tiles hold {:.0} MiB off-screen together, their most while \
                  Settings is open; the rest aren't drawn",
-                crate::layers::tile::held() / 1024.0 / 1024.0
+                self.tiles_held() / 1024.0 / 1024.0
             ));
         }
         self.report.set_text(&lines.join("\n"));
@@ -1028,6 +1033,18 @@ impl ThemeSettings {
         self.want_tiles();
         self.ask();
         self.sync_report();
+    }
+
+    /// What the tiles of these rows hold off-screen together (bytes), each
+    /// at its most since they were built: Settings' own, as are its tiles
+    /// (it was a global, which a closed Settings could set to nothing under
+    /// the one open: Gemini's ninth review).
+    fn tiles_held(&self) -> f64 {
+        self.tiles
+            .borrow()
+            .iter()
+            .map(|(tile, ..)| tile.held())
+            .sum()
     }
 
     /// The options built again, of the theme now, once the main loop has
@@ -1165,7 +1182,7 @@ impl ThemeSettings {
                     // that holds no more than before is always shown.
                     let most =
                         crate::layers::tile::TILES_OFFSCREEN_BYTES * f64::from(density).powi(2);
-                    let held = crate::layers::tile::held();
+                    let held = self.tiles_held();
                     let drawn = self.ctx.hub.preview(&option, &choice, density);
                     let grows = drawn.as_ref().map_or(0.0, |(_, holds)| holds - tile.held());
                     if grows > 0.0 && held + grows > most {
@@ -1187,18 +1204,23 @@ impl ThemeSettings {
     /// The chosen theme's options, rendered from its option list: one
     /// group per `group`, in the order given.
     fn rebuild_options(self: &Rc<Self>) {
+        // Closed, nothing is built again (an action's, or a switch-in, after
+        // it closed: Gemini's ninth review, it built its rows again under a
+        // Settings opened since).
+        if self.closed.get() {
+            return;
+        }
         self.building.set(true);
         while let Some(child) = self.options_box.first_child() {
             self.options_box.remove(&child);
         }
         self.rows.borrow_mut().clear();
-        self.tiles.borrow_mut().clear();
         // The tiles of these rows hold nothing yet: what they may hold
         // together is counted for each theme's rows (a choice, a reload, an
         // action's), while Settings is open (Gemini's eighth review: counted
         // until Settings closed, a theme's tiles after another's that had
         // filled it were none drawn, and the base look said so).
-        crate::layers::tile::begin_session();
+        self.tiles.borrow_mut().clear();
         self.tiles_full.set(false);
         // What was asked of the rows that were is forgotten.
         self.turns.stop();
@@ -1615,8 +1637,7 @@ impl ThemeSettings {
                     t.building.set(false);
                     t.ctx.store.persist();
                     // The rows show the new values.
-                    let t2 = t.clone();
-                    gtk::glib::idle_add_local_once(move || t2.rebuild_options());
+                    t.rebuild_soon();
                 });
                 action_row.add_suffix(&button);
             }

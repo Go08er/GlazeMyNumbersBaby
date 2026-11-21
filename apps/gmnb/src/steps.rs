@@ -87,6 +87,7 @@ enum Step {
     Theme(String),
     Settings,
     Close,
+    PressReopen(String),
     Press(String),
     Switch(String, bool),
     Choose(String),
@@ -144,6 +145,7 @@ fn parse(spec: &str) -> VecDeque<Step> {
                 "wait" => Step::Wait(arg.trim().parse().ok()?),
                 "theme" => Step::Theme(arg.trim().to_string()),
                 "press" => Step::Press(arg.trim().to_string()),
+                "pressreopen" => Step::PressReopen(arg.trim().to_string()),
                 "switch" => {
                     let (class, on) = arg.split_once(':')?;
                     let on = match on.trim() {
@@ -248,6 +250,23 @@ fn next(win: Rc<Window>, steps: std::cell::RefCell<VecDeque<Step>>, gap: u64) {
                 let _ = dialog.close();
             }
             eprintln!("GMNB_STEPS: closed");
+        }
+        Step::PressReopen(class) => {
+            // The button pressed, and Settings closed and opened again, in
+            // one turn of the main loop: what the press left waiting runs
+            // under the one opened.
+            use adw::prelude::*;
+            let found = widgets(&win.widget().upcast())
+                .into_iter()
+                .find(|w| w.is::<gtk::Button>() && w.has_css_class(&class));
+            if let Some(button) = found {
+                button.activate();
+            }
+            if let Some(dialog) = win.widget().visible_dialog() {
+                let _ = dialog.close();
+            }
+            crate::prefs::show(&win);
+            eprintln!("GMNB_STEPS: pressed {class}, and reopened");
         }
         Step::Press(class) => {
             let found = widgets(&win.widget().upcast())
@@ -545,7 +564,7 @@ fn next(win: Rc<Window>, steps: std::cell::RefCell<VecDeque<Step>>, gap: u64) {
             eprintln!("GMNB_STEPS: tiles drawn at {}", at.join(" "));
             eprintln!(
                 "GMNB_STEPS: tiles hold {} bytes",
-                crate::layers::tile::held()
+                crate::layers::tile::held_in(win.widget().upcast_ref())
             );
         }
         Step::Windows => {
