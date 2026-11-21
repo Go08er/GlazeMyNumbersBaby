@@ -461,6 +461,9 @@ struct ThemeSettings {
     /// Tiles were left undrawn, past what they may hold together
     /// ([`crate::layers::tile::TILES_OFFSCREEN_BYTES`]): the report says so.
     tiles_full: std::cell::Cell<bool>,
+    /// The density the tiles were last drawn at: what the report counts
+    /// what they hold at (they keep it at a density of 1).
+    tiles_density: std::cell::Cell<f32>,
     pending: Rc<RefCell<Option<gtk::glib::SourceId>>>,
 }
 
@@ -550,6 +553,7 @@ impl ThemeSettings {
             building: std::cell::Cell::new(false),
             closed: std::cell::Cell::new(false),
             tiles_full: std::cell::Cell::new(false),
+            tiles_density: std::cell::Cell::new(1.0),
             rebuild_asked: std::cell::Cell::new(false),
             pending: Rc::default(),
         });
@@ -988,7 +992,7 @@ impl ThemeSettings {
             lines.push(format!(
                 "Settings: the tiles hold {:.0} MiB off-screen together, their most while \
                  Settings is open; the rest aren't drawn",
-                self.tiles_held() / 1024.0 / 1024.0
+                self.tiles_held() * f64::from(self.tiles_density.get()).powi(2) / 1024.0 / 1024.0
             ));
         }
         self.report.set_text(&lines.join("\n"));
@@ -1035,10 +1039,11 @@ impl ThemeSettings {
         self.sync_report();
     }
 
-    /// What the tiles of these rows hold off-screen together (bytes), each
-    /// at its most since they were built: Settings' own, as are its tiles
-    /// (it was a global, which a closed Settings could set to nothing under
-    /// the one open: Gemini's ninth review).
+    /// What the tiles of these rows hold off-screen together (bytes at a
+    /// density of 1, [`crate::layers::tile::Tile::held`]), each at its most
+    /// since they were built: Settings' own, as are its tiles (it was a
+    /// global, which a closed Settings could set to nothing under the one
+    /// open: Gemini's ninth review).
     fn tiles_held(&self) -> f64 {
         self.tiles
             .borrow()
@@ -1179,16 +1184,21 @@ impl ThemeSettings {
                     // keeps what it shows, its place or the picture before,
                     // the drawing let go (the eleventh, item 2: one drawn
                     // again, holding more, was shown whatever it took). One
-                    // that holds no more than before is always shown.
-                    let most =
-                        crate::layers::tile::TILES_OFFSCREEN_BYTES * f64::from(density).powi(2);
+                    // that holds no more than before is always shown. All
+                    // counted at a density of 1, whatever each was drawn at
+                    // (Gemini's eleventh review: kept in the bytes of the
+                    // density each was drawn at, after a change of scale the
+                    // total mixed scales).
                     let held = self.tiles_held();
                     let drawn = self.ctx.hub.preview(&option, &choice, density);
-                    let grows = drawn.as_ref().map_or(0.0, |(_, holds)| holds - tile.held());
-                    if grows > 0.0 && held + grows > most {
+                    let grows = drawn.as_ref().map_or(0.0, |(_, holds)| {
+                        crate::layers::tile::at_one(*holds, density) - tile.held()
+                    });
+                    if grows > 0.0 && held + grows > crate::layers::tile::TILES_OFFSCREEN_BYTES {
                         self.tiles_full.set(true);
                         return;
                     }
+                    self.tiles_density.set(density);
                     tile.set_list(drawn, density);
                 }
             }
@@ -2273,6 +2283,62 @@ mod tests {
             }
         }
         assert!(missing.is_empty(), "{}", missing.join("\n"));
+    }
+
+    /// Every credit and font file of a theme folder in the source (the
+    /// built-in themes, and the tests' copies of 0.3's) is in a stanza of
+    /// debian/copyright of its own, not only the catch-all's: the source
+    /// package ships them all (Gemini's eleventh review: Swirls' 0.3 copy,
+    /// ly's ColorMix credit under the WTFPL, was in none, as Luau Aurora's
+    /// fonts once were).
+    #[test]
+    fn every_theme_folders_credits_and_fonts_are_in_debian_copyright() {
+        let debian = include_str!("../../../packaging/debian/copyright");
+        // Each stanza's globs (its Files line and the lines that go on
+        // with it), the catch-all's left out.
+        let globs: Vec<&str> = debian
+            .split("\n\n")
+            .filter_map(|stanza| stanza.strip_prefix("Files: "))
+            .flat_map(|files| {
+                let mut lines = files.lines();
+                let first = lines.next().into_iter();
+                first.chain(lines.take_while(|l| l.starts_with(' ')).map(str::trim))
+            })
+            .filter(|glob| *glob != "*")
+            .collect();
+        let covered = |path: &str| {
+            globs.iter().any(|glob| match glob.strip_suffix('*') {
+                Some(folder) => path.starts_with(folder),
+                None => path == *glob,
+            })
+        };
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut missing = Vec::new();
+        let mut seen = 0;
+        for themes in ["apps/gmnb/themes", "crates/gmnb-theme/tests/themes"] {
+            for theme in std::fs::read_dir(root.join(themes)).unwrap() {
+                let theme = theme.unwrap().path();
+                for part in ["credits", "fonts"] {
+                    let Ok(files) = std::fs::read_dir(theme.join(part)) else {
+                        continue;
+                    };
+                    for file in files {
+                        let path = file.unwrap().path();
+                        let path = path
+                            .strip_prefix(&root)
+                            .unwrap()
+                            .to_string_lossy()
+                            .into_owned();
+                        seen += 1;
+                        if !covered(&path) {
+                            missing.push(path);
+                        }
+                    }
+                }
+            }
+        }
+        assert!(seen >= 6, "{seen} credit and font files?");
+        assert!(missing.is_empty(), "not in debian/copyright: {missing:#?}");
     }
 
     /// THIRD-PARTY-LICENSES.txt names the crates at the versions Cargo.lock

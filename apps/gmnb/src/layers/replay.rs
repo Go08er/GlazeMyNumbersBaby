@@ -835,3 +835,119 @@ pub fn replay(s: &gtk::Snapshot, list: &DisplayList, scene: &Scene) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{rgba, rounded, to_path, to_stroke};
+    use gmnb_theme::draw::{LineCap, LineJoin, Stroke};
+    use gmnb_theme::path::{self, Path, Segment};
+    use gmnb_theme::types::{Radius, Shadow};
+    use gtk::{graphene, gsk};
+
+    fn svg(d: &str) -> Path {
+        Path {
+            segments: vec![Segment::Svg(d.into())],
+        }
+    }
+
+    fn corners(r: &graphene::Rect) -> [f64; 4] {
+        [r.x(), r.y(), r.x() + r.width(), r.y() + r.height()].map(f64::from)
+    }
+
+    /// The cost meter's boxes of what replay hands GTK (Astra's fourteenth
+    /// review: the meter saw content where GTK draws none) against GTK's
+    /// own: a path's box (SVG arcs among them) is GTK's; a stroke's lies
+    /// within GTK's, around its path's box by half its width at least; an
+    /// outset box shadow's is GTK's.
+    #[test]
+    fn the_meters_boxes_are_gtks() {
+        let paths = [
+            svg("M0 50 A50 50 0 0 1 100 50"),
+            svg("M70.71068 -70.71068 A100 100 0 0 1 70.71068 70.71068"),
+            svg("M10 20 A30 10 25 1 0 80 -40"),
+            svg("M-5 3 a12 40 -60 0 1 30 20 A7 7 0 1 1 0 0 Z"),
+            svg("M0 0 A1 1 0 0 0 100 0"),
+            svg("M0 0 C10 -30 40 30 50 0 Q60 20 70 0 L70 40 Z"),
+            Path {
+                segments: vec![
+                    Segment::MoveTo(0.0, 100.0),
+                    Segment::LineTo(36.4, 0.0),
+                    Segment::LineTo(72.8, 100.0),
+                    Segment::Rect(100.0, 0.0, 20.0, 30.0),
+                    Segment::Circle(200.0, 50.0, 25.0),
+                    Segment::RoundedRect(0.0, 200.0, 40.0, 30.0, Radius::all(6.0)),
+                ],
+            },
+        ];
+        for p in &paths {
+            let gtk = to_path(p);
+            let ours = path::bounds(p).map(|b| b.map(f64::from));
+            let theirs = gtk.bounds().map(|r| corners(&r));
+            let close =
+                |a: [f64; 4], b: [f64; 4]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-2);
+            assert!(
+                ours.zip(theirs).is_some_and(|(a, b)| close(a, b)),
+                "{p:?}: ours {ours:?}, GTK's {theirs:?}"
+            );
+            for (cap, join) in [
+                (LineCap::Butt, LineJoin::Miter),
+                (LineCap::Round, LineJoin::Round),
+                (LineCap::Square, LineJoin::Bevel),
+            ] {
+                let stroke = Stroke {
+                    width: 6.0,
+                    cap,
+                    join,
+                    dash: Vec::new(),
+                    dash_offset: 0.0,
+                };
+                let ours = path::stroke_bounds(p, 6.0, matches!(join, LineJoin::Miter)).unwrap();
+                let theirs = corners(&gtk.stroke_bounds(&to_stroke(&stroke)).unwrap());
+                let inner = path::bounds(p).unwrap().map(f64::from);
+                let within = ours[0] >= theirs[0] - 1e-2
+                    && ours[1] >= theirs[1] - 1e-2
+                    && ours[2] <= theirs[2] + 1e-2
+                    && ours[3] <= theirs[3] + 1e-2;
+                let around = ours[0] <= inner[0] - 3.0
+                    && ours[1] <= inner[1] - 3.0
+                    && ours[2] >= inner[2] + 3.0
+                    && ours[3] >= inner[3] + 3.0;
+                assert!(
+                    within && around,
+                    "{p:?} {cap:?} {join:?}: ours {ours:?}, GTK's {theirs:?}"
+                );
+            }
+        }
+        for (x, y, spread, blur) in [
+            (0.0, 0.0, 0.0, 0.0),
+            (30.0, 0.0, 0.0, 0.0),
+            (-12.5, 7.25, 3.0, 20.0),
+            (4.0, -60.0, -2.0, 7.5),
+            (0.3, 0.6, 0.0, 0.5),
+        ] {
+            let rect = [10.0, 20.0, 40.0, 30.0];
+            let shadow = Shadow {
+                x,
+                y,
+                blur,
+                spread,
+                color: [0.0, 0.0, 0.0, 1.0],
+                inset: false,
+            };
+            let node = gsk::OutsetShadowNode::new(
+                &rounded(rect, &Radius::all(4.0)),
+                &rgba(shadow.color),
+                x,
+                y,
+                spread,
+                blur,
+            );
+            let theirs = corners(&node.bounds());
+            let ours = gmnb_theme::cost::box_shadow_bounds(&rect, &shadow);
+            assert!(
+                ours.iter().zip(theirs).all(|(a, b)| (a - b).abs() < 1e-3),
+                "{shadow:?}: ours {ours:?}, GTK's {theirs:?}"
+            );
+        }
+    }
+}

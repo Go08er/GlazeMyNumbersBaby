@@ -22,7 +22,8 @@
 //! costs nothing, in points and in what the renderer holds off-screen,
 //! unless the meter's own simplifications reach the window (a mask cuts
 //! nothing it holds, and its own drawing counts as drawn; a shadow's copy
-//! and what it copies are one box): those are counted, not failed. A blend
+//! and what it copies are one box; a turned clip is its box): those are
+//! counted, not failed. A blend
 //! right around a square that is seen costs something beside the same
 //! levels without it. And scaled by 4 and back before anything, every case
 //! costs what it does untransformed.
@@ -41,7 +42,15 @@
 //! a point; a rect of no width turned inside two blurs of 100, 33% of the
 //! allowance and 7.3 MB), and a blend in a clip off the window, a blur or
 //! a shadow carrying it on, cost nothing beside the same levels without it
-//! (81).
+//! (81). On 8c87dbd, with GTK's own boxes in the model and a clip beside
+//! each shape half a pixel short of it (Astra's fourteenth review and its
+//! sweep), 12,048: shapes GTK draws nothing of were charged (a gradient
+//! fill of an SVG arc of no radius, 2,345, or of one whose ends meet, 2,345;
+//! a stroke of a circle of no radius, 2,181; a rect and a rounded rect of a
+//! colour of no alpha, 2,127 each: up to 35% of the allowance and 7.7 MB
+//! in two blurs of 100), and boxes past GTK's met a clip beside them (a
+//! border, an inset box shadow, an SVG half disc, 242 each; an outset box
+//! shadow moved away from it, 197: up to 10.5% and 2.3 MB).
 
 use std::fmt::Write as _;
 use std::time::Duration;
@@ -224,6 +233,30 @@ fn grow(p: &Poly, r: f64, outer: bool) -> Poly {
     hull(pts)
 }
 
+/// The box around `points`, on the window, as a polygon.
+fn boxed(points: impl Iterator<Item = [f64; 2]>) -> Poly {
+    let b = points.fold(
+        [
+            f64::INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NEG_INFINITY,
+        ],
+        |b, p| {
+            [
+                b[0].min(p[0]),
+                b[1].min(p[1]),
+                b[2].max(p[0]),
+                b[3].max(p[1]),
+            ]
+        },
+    );
+    if !(b[0] < b[2] && b[1] < b[3]) {
+        return Vec::new();
+    }
+    hull(vec![[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]])
+}
+
 fn shift(p: &Poly, [dx, dy]: [f64; 2]) -> Poly {
     p.iter().map(|v| [v[0] + dx, v[1] + dy]).collect()
 }
@@ -252,7 +285,7 @@ fn window(margin: f64) -> Poly {
 
 /// The least and the most a blur of `r` (in the coordinates of `m`) can
 /// reach on the window. GTK's blur node grows what it holds by
-/// `gsk_cairo_blur_compute_pixels(r / 2)` (0.94 r) in its own coordinates,
+/// `gsk_cairo_blur_compute_pixels(r / 2)` (1.41 r) in its own coordinates,
 /// and the renderers draw within it; the least is under that along the
 /// axis `m` shrinks most, the most well over it along the one it
 /// stretches most (and round a turned square's corner).
@@ -266,6 +299,8 @@ fn reach(m: Aff, r: f64) -> (f64, f64) {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Kind {
     Clip,
+    /// A clip beside what is drawn, just short of where GTK draws it.
+    ClipBeside,
     ZeroClip,
     ThinClip,
     OffClip,
@@ -278,8 +313,9 @@ enum Kind {
     Save,
 }
 
-const KINDS: [Kind; 11] = [
+const KINDS: [Kind; 12] = [
     Kind::Clip,
+    Kind::ClipBeside,
     Kind::ZeroClip,
     Kind::ThinClip,
     Kind::OffClip,
@@ -390,9 +426,138 @@ fn transforms() -> Vec<Transform> {
     ]
 }
 
+/// Shapes drawn in place of the square (it first), each with what GTK draws
+/// of it, the least and the most, in its own coordinates (Astra's
+/// fourteenth review: the meter's box of each kind against GTK's). The
+/// least is ink GTK surely draws; the most, GTK's own box of the node the
+/// app's replay hands it (GTK 4.24's `gsk_*_node_new`), which its renderers
+/// cull by and make their blurs' surfaces of, and which its ink never
+/// passes. Between them, the meter's box may be anywhere.
+const SHAPES: [&str; 12] = [
+    "square",
+    "a rounded rect",
+    "a circle",
+    "a border",
+    "an outset box shadow",
+    "an inset box shadow",
+    "an image",
+    "a tile",
+    "an animation",
+    "a filled triangle",
+    "a stroked line",
+    "an SVG half disc",
+];
+
+/// One of [`SHAPES`] at the square `[x, y, w, h]`: its call, and the least
+/// and the most of what GTK draws of it (points, in its own coordinates).
+fn shape(name: &str, [x, y, w, h]: [f64; 4]) -> (String, Vec<[f64; 2]>, Vec<[f64; 2]>) {
+    let rect =
+        |x: f64, y: f64, w: f64, h: f64| vec![[x, y], [x + w, y], [x + w, y + h], [x, y + h]];
+    let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+    let all = rect(x, y, w, h);
+    match name {
+        "square" => (
+            format!("draw:rect({x}, {y}, {w}, {h}, '#ff0000')"),
+            all.clone(),
+            all,
+        ),
+        "a rounded rect" => (
+            format!(
+                "draw:rounded_rect({x}, {y}, {w}, {h}, {}, '#ff0000')",
+                w / 4.0
+            ),
+            rect(x + w / 4.0, y + h / 4.0, w / 2.0, h / 2.0),
+            all,
+        ),
+        "a circle" => (
+            format!("draw:circle({cx}, {cy}, {}, '#ff0000')", w / 2.0),
+            rect(cx - 0.35 * w, cy - 0.35 * h, 0.7 * w, 0.7 * h),
+            all,
+        ),
+        // Drawn inside its box.
+        "a border" => (
+            format!("draw:border({x}, {y}, {w}, {h}, 0, {}, '#ff0000')", w / 4.0),
+            rect(x, y, w / 4.0, h),
+            all,
+        ),
+        // Its box moved (the box is cut out of it); GTK's node, the box
+        // grown as far as the offset carries it, rounded up
+        // (`gsk_outset_shadow_node_get_extents`, with no blur or spread).
+        "an outset box shadow" => (
+            format!(
+                "draw:shadow({x}, {y}, {w}, {h}, 0, {{ x = {}, y = 0, color = '#000000' }})",
+                1.5 * w
+            ),
+            rect(x + 1.5 * w, y, w, h),
+            rect(x, y, w + (1.5 * w).ceil(), h),
+        ),
+        // Inside its box, where the box moved doesn't cover it.
+        "an inset box shadow" => (
+            format!(
+                "draw:shadow({x}, {y}, {w}, {h}, 0, {{ inset = true, x = {}, y = 0, color = '#000000' }})",
+                w / 4.0
+            ),
+            rect(x, y, w / 4.0, h),
+            all,
+        ),
+        "an image" => (
+            format!("draw:image(IMAGE, {x}, {y}, {w}, {h})"),
+            all.clone(),
+            all,
+        ),
+        "a tile" => (
+            format!("draw:tile(IMAGE, {x}, {y}, {w}, {h})"),
+            all.clone(),
+            all,
+        ),
+        "an animation" => (
+            format!("draw:image(ANIMATION, {x}, {y}, {w}, {h})"),
+            all.clone(),
+            all,
+        ),
+        // Its path's box, as GTK's.
+        "a filled triangle" => (
+            format!(
+                "draw:fill(gmnb.path():move_to({x}, {}):line_to({cx}, {y}):line_to({}, {}):close(), '#ff0000')",
+                y + h,
+                x + w,
+                y + h
+            ),
+            vec![[x, y + h], [cx, y], [x + w, y + h]],
+            all,
+        ),
+        // Round caps a quarter of its height past its ends; GTK's node, its
+        // path's box grown by its width (`gsk_path_get_stroke_bounds`: a
+        // line's joins and caps, round, the width at most).
+        "a stroked line" => (
+            format!(
+                "draw:stroke(gmnb.path():move_to({x}, {cy}):line_to({}, {cy}), \
+                 {{ width = {}, cap = 'round', join = 'round' }}, '#ff0000')",
+                x + w,
+                h / 2.0
+            ),
+            rect(x, cy - h / 4.0, w, h / 2.0),
+            rect(x - h / 2.0, cy - h / 2.0, w + h, h),
+        ),
+        // The top half of the disc in the square (from its left, sweeping
+        // the way angles grow: up the screen first).
+        "an SVG half disc" => (
+            format!(
+                "draw:fill(gmnb.svg_path('M{x} {cy} A{} {} 0 0 1 {} {cy} Z'), '#ff0000')",
+                w / 2.0,
+                w / 2.0,
+                x + w
+            ),
+            vec![[x, cy], [cx, cy - 0.45 * w], [x + w, cy]],
+            rect(x, cy - w / 2.0, w, w / 2.0),
+        ),
+        other => unreachable!("{other}"),
+    }
+}
+
 /// Shapes of no size, each a kind the app's replay skips (Astra's twelfth
 /// review, item 1): drawn in place of the square, at its place and size.
-const NOTHING_DRAWN: [&str; 14] = [
+const NOTHING_DRAWN: [&str; 19] = [
     "a rect of no width",
     "a rect of no height",
     "a rounded rect of no width",
@@ -409,6 +574,15 @@ const NOTHING_DRAWN: [&str; 14] = [
     // reached back to where the pen was before its first moveto).
     "a gradient fill of a flat SVG path",
     "a gradient fill of an SVG path of no size",
+    // An arc of no radius is a line, and one whose ends meet is none (SVG
+    // F.6.2): it was its radius twice round its ends.
+    "a gradient fill of an SVG arc of no radius",
+    "a gradient fill of an SVG arc whose ends meet",
+    // Replay hands GTK no node of a rect of a colour of no alpha, nor a
+    // circle of no radius in a path (the round of fourteenth fixes' sweep).
+    "a transparent rect",
+    "a transparent rounded rect",
+    "a stroke of a circle of no radius",
 ];
 
 /// One of [`NOTHING_DRAWN`] at the square `[x, y, w, h]`.
@@ -444,6 +618,24 @@ fn nothing_drawn(shape: &str, [x, y, w, h]: [f64; 4]) -> String {
         ),
         "a gradient fill of an SVG path of no size" => format!(
             "draw:fill(gmnb.svg_path('M{x} {y} l0 0 Z'), \
+             gmnb.linear({{ from = {{ {x}, 0 }}, to = {{ {}, 0 }}, colors = {{ '#ff0000', '#0000ff' }} }}))",
+            x + w
+        ),
+        "a gradient fill of an SVG arc of no radius" => format!(
+            "draw:fill(gmnb.svg_path('M{x} {cy} A0 {h} 0 0 1 {} {cy}'), \
+             gmnb.linear({{ from = {{ {x}, 0 }}, to = {{ {}, 0 }}, colors = {{ '#ff0000', '#0000ff' }} }}))",
+            x + w,
+            x + w
+        ),
+        "a transparent rect" => format!("draw:rect({x}, {y}, {w}, {h}, '#ff000000')"),
+        "a transparent rounded rect" => {
+            format!("draw:rounded_rect({x}, {y}, {w}, {h}, 1, '#ff000000')")
+        }
+        "a stroke of a circle of no radius" => {
+            format!("draw:stroke(gmnb.path():circle({cx}, {cy}, 0), {{ width = {w} }}, '#ff0000')")
+        }
+        "a gradient fill of an SVG arc whose ends meet" => format!(
+            "draw:fill(gmnb.svg_path('M{x} {cy} A{w} {w} 0 0 1 {x} {cy}'), \
              gmnb.linear({{ from = {{ {x}, 0 }}, to = {{ {}, 0 }}, colors = {{ '#ff0000', '#0000ff' }} }}))",
             x + w
         ),
@@ -513,8 +705,11 @@ struct Run {
     /// The meter's simplifications, as it makes them (a model of the
     /// meter's bounds, not of GTK): a mask cuts nothing ...
     masks_pass: bool,
-    /// ... and a shadow's copy is one shape with what it copies.
+    /// ... a shadow's copy is one box with what it copies, on the
+    /// window (as GTK's own box of a shadow node is, in its coordinates) ...
     copies_joined: bool,
+    /// ... and a turned clip is its box on the window.
+    clips_boxed: bool,
 }
 
 /// Where what is drawn (`drawn`, on screen) ends up, through `levels`.
@@ -525,7 +720,12 @@ fn region(levels: &[Level], drawn: &Poly, run: Run) -> Vec<Poly> {
             Level::Clip { mask: true, .. } if run.masks_pass => {}
             Level::Clip { lo, hi, .. } => {
                 let c = if run.most { hi } else { lo };
-                pieces = pieces.iter().map(|p| cut(p, c)).collect();
+                let c = if run.clips_boxed {
+                    boxed(c.iter().copied())
+                } else {
+                    c.clone()
+                };
+                pieces = pieces.iter().map(|p| cut(p, &c)).collect();
             }
             Level::Grow { lo, hi } => {
                 let r = if !run.blurs {
@@ -553,7 +753,7 @@ fn region(levels: &[Level], drawn: &Poly, run: Run) -> Vec<Poly> {
                     pieces = pieces
                         .iter()
                         .zip(copies)
-                        .map(|(p, c)| hull(p.iter().chain(c.iter()).copied().collect()))
+                        .map(|(p, c)| boxed(p.iter().chain(c.iter()).copied()))
                         .collect();
                 } else {
                     pieces.extend(copies);
@@ -636,6 +836,23 @@ fn case(
             ([l[0] - half, l[1] - half, 2.0 * half, 2.0 * half], p)
         }
     };
+    // What is drawn: the call, and the least and the most of what GTK
+    // draws of it, on screen.
+    let drawn_shape = SHAPES.contains(&shape);
+    let (call, lo, hi) = if drawn_shape {
+        let (call, lo, hi) = self::shape(shape, square);
+        let on_screen = |p: Vec<[f64; 2]>| hull(p.into_iter().map(|p| mc.apply(p)).collect());
+        (call, on_screen(lo), on_screen(hi))
+    } else {
+        (nothing_drawn(shape, square), Vec::new(), Vec::new())
+    };
+    // Where GTK draws it furthest left, at most, on screen.
+    // (A shape of no size: where the square's would be.)
+    let leftmost = if hi.is_empty() {
+        centre[0] - SQUARE_HALF * 2.0
+    } else {
+        hi.iter().map(|p| p[0]).fold(f64::INFINITY, f64::min)
+    };
     let num = |v: f64| format!("{v}");
     let mut open = String::new();
     let mut close = Vec::new();
@@ -646,9 +863,25 @@ fn case(
     };
     for kind in kinds {
         match kind {
-            Kind::Clip | Kind::ZeroClip | Kind::ThinClip | Kind::OffClip | Kind::RoundClip => {
+            Kind::Clip
+            | Kind::ClipBeside
+            | Kind::ZeroClip
+            | Kind::ThinClip
+            | Kind::OffClip
+            | Kind::RoundClip => {
                 let side = CLIP_HALF / least;
                 let (at, hw, radius) = match kind {
+                    // Half a pixel short of it, on its left, whatever
+                    // the turn.
+                    Kind::ClipBeside => {
+                        // Its right side (its rightmost corner, turned or
+                        // not), half a pixel short.
+                        let right = [[1.0, 1.0], [1.0, -1.0], [-1.0, 1.0], [-1.0, -1.0]]
+                            .into_iter()
+                            .map(|[a, b]| ml.linear([a * side, b * side])[0])
+                            .fold(f64::NEG_INFINITY, f64::max);
+                        ([leftmost - 0.5 - right, centre[1]], side, None)
+                    }
                     Kind::ZeroClip => (centre, 0.0, None),
                     Kind::ThinClip => (centre, 0.25, None),
                     Kind::OffClip => ([W + 20000.0, H / 2.0], side, None),
@@ -747,58 +980,50 @@ fn case(
     for s in &t.content {
         lua.push_str(&s.lua());
     }
-    if shape == "square" {
-        let _ = write!(
-            lua,
-            "draw:rect({}, {}, {}, {}, '#ff0000') end ",
-            num(square[0]),
-            num(square[1]),
-            num(square[2]),
-            num(square[3])
-        );
-    } else {
-        let _ = write!(lua, "{} end ", nothing_drawn(shape, square));
-    }
+    let _ = write!(lua, "{call} end ");
     for c in close.iter().rev() {
         lua.push_str(c);
     }
     lua.push_str("end");
-    // The model: from the square outward.
-    let drawn = placed(mc, square);
-    let run = |most, blurs, masks_pass, copies_joined| {
+    // The model: from what is drawn outward.
+    let run = |most: bool, blurs, [masks_pass, copies_joined, clips_boxed]: [bool; 3]| {
         on_window(
             &region(
                 &levels,
-                &drawn,
+                if most { &hi } else { &lo },
                 Run {
                     most,
                     blurs,
                     masks_pass,
                     copies_joined,
+                    clips_boxed,
                 },
             ),
             !most,
         )
     };
-    let verdict = if shape != "square" {
+    const GTK: [bool; 3] = [false; 3];
+    let verdict = if !drawn_shape {
         Verdict::Nothing
-    } else if run(false, false, false, false) {
+    } else if run(false, false, GTK) {
         Verdict::Seen
-    } else if run(false, true, false, false) {
+    } else if run(false, true, GTK) {
         Verdict::Blurred
-    } else if !run(true, true, false, false) {
+    } else if !run(true, true, GTK) {
         Verdict::Nothing
     } else {
         Verdict::Unsure
     };
-    let simplified = if verdict != Verdict::Nothing || shape != "square" {
+    let simplified = if verdict != Verdict::Nothing || !drawn_shape {
         None
-    } else if run(true, true, true, false) {
+    } else if run(true, true, [true, false, false]) {
         Some("a mask cuts nothing")
-    } else if run(true, true, false, true) {
+    } else if run(true, true, [false, true, false]) {
         Some("a shadow's copy is one box with what it copies")
-    } else if run(true, true, true, true) {
-        Some("both")
+    } else if run(true, true, [false, false, true]) {
+        Some("a turned clip is its box")
+    } else if run(true, true, [true, true, true]) {
+        Some("more than one of them")
     } else {
         None
     };
@@ -914,7 +1139,8 @@ fn the_meter_charges_what_the_model_sees_and_nothing_else() {
     let mut unsure = 0;
     // Charged though nothing is seen, within the meter's simplifications
     // (Known): a mask cuts nothing it holds (and its own drawing counts as
-    // drawn); a shadow's copy and what it copies are one box.
+    // drawn); a shadow's copy and what it copies are one box; a turned clip
+    // is its box.
     let mut simplified = Vec::new();
     let mut counted = [0usize; 2];
     let mut identity: Vec<(Drawn, Drawn)> = Vec::new();
@@ -936,6 +1162,29 @@ fn the_meter_charges_what_the_model_sees_and_nothing_else() {
                 ] {
                     if let Some(c) = case(&t, &kinds, place, way, "square") {
                         cases.push(c);
+                    }
+                }
+            }
+        }
+        // The other shapes, in each level and two deep, at each place.
+        for kinds in stacks().into_iter().filter(|k| k.len() <= 2) {
+            let ways = if kinds.contains(&Kind::Shadow) {
+                &WAYS[..]
+            } else {
+                &WAYS[..1]
+            };
+            for &way in ways {
+                for place in [
+                    Place::On,
+                    Place::WithinReach,
+                    Place::BeyondReach,
+                    Place::MovedOn,
+                    Place::AtOrigin,
+                ] {
+                    for shape in &SHAPES[1..] {
+                        if let Some(c) = case(&t, &kinds, place, way, shape) {
+                            cases.push(c);
+                        }
                     }
                 }
             }
@@ -977,12 +1226,12 @@ fn the_meter_charges_what_the_model_sees_and_nothing_else() {
         let on: std::collections::HashMap<String, f64> = cases
             .iter()
             .zip(&drawn)
-            .filter(|(c, _)| c.place == Place::On && c.shape == "square")
+            .filter(|(c, _)| c.place == Place::On)
             .filter_map(|(c, (without, with))| {
                 let (Ok(a), Ok(b)) = (without, with) else {
                     return None;
                 };
-                Some((format!("{:?} {}", c.kinds, c.way), b.0 - a.0))
+                Some((format!("{:?} {} {}", c.kinds, c.way, c.shape), b.0 - a.0))
             })
             .collect();
         // A blend right around the square, the square seen: the blend is
@@ -1027,7 +1276,7 @@ fn the_meter_charges_what_the_model_sees_and_nothing_else() {
             };
             let cost = b - a;
             let on = on
-                .get(&format!("{:?} {}", c.kinds, c.way))
+                .get(&format!("{:?} {} {}", c.kinds, c.way, c.shape))
                 .copied()
                 .unwrap_or(0.0);
             match c.verdict {

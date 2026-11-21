@@ -1387,8 +1387,8 @@ What a call does with what it is given:
   made since. And whatever the scales, a call that would draw more than
   10^8 pixels from the layer's origin is refused (an error at that line):
   a text by its position and its bytes at its font's size, a path by its
-  furthest point, a shadow with its offset and blur, and (since 0.4) a
-  glyph by where the readout's glyphs are. (Given a picture
+  furthest point, a shadow with its offset and blur (a glyph is not
+  counted). (Given a picture
   10^11 pixels across to shadow, a scale of 10^4 and a rectangle of 10^7,
   the software renderer crashed.)
 - `draw:text`'s font is laid onto `text.body` of the style; `nil` is that
@@ -1979,10 +1979,13 @@ of seconds or gigabytes: 1365 blurs of the whole window took the software
 renderer over ten seconds a frame, and 2000 circles over it held 4 GB on
 the GL renderer, which makes a window-sized mask for each. So each call is
 also charged what drawing it costs: its kind's points below, for each
-760 × 640 of the layer it covers (its box, through the transforms in
-force, cut to the clips open and to what can be seen, or brought into
-view by a blur or a shadow open around it; a shape of no size, which the
-app draws nothing of, costs nothing however it is turned). An effect (`push_opacity`,
+760 × 640 of the layer it covers (its box, GTK's box of what the app
+hands it where that is no further than what GTK draws, through the
+transforms in force, cut to the clips open and to what can be seen, or
+brought into view by a blur or a shadow open around it; what the app
+draws nothing of, a shape of no size, a rectangle of a colour wholly
+transparent, a module's picture before its first `take`, costs nothing
+however it is turned). An effect (`push_opacity`,
 `push_mask`, `push_blur`, `push_shadow`) is charged for the box around
 what was drawn inside it (a blur's grown by its reach, 1.41 times its
 radius, a shadow's as far as its offset moves what is drawn, that way, and its
@@ -2068,14 +2071,14 @@ itself, takes seconds a frame at the cap for blurs and shadows.)
 |---|---|---|
 | A rectangle in a colour; a linear gradient of 2 stops (each stop past 2, 2.5 more; at least 65 if it runs across the axes, at an angle not a multiple of 90, and 5 along them with a colour that isn't opaque); a radial gradient; a conic one | 1.3; 2.2; 52; 130 | 770; 450 (15 across the axes); 19; 7 |
 | A rounded rectangle | its paint's + 0.3, and 0.02 a pixel of its radius (not by area) | |
-| A path filled or stroked, a circle (a mask on GL): in a colour; with a gradient | 12.7 + the paint's; 24 + the paint's | 71; 38 (linear) |
+| A path filled or stroked, a circle (a mask on GL): in a colour; with a gradient (a fill's box: its points and control points, an SVG arc's the curves GTK makes of it; a stroke's, GTK's: a rectangle's or a circle's grown by half its width, the rest by its width, or as far as its sharpest mitre reaches, two widths at most) | 12.7 + the paint's; 24 + the paint's | 71; 38 (linear) |
 | A picture scaled into its rectangle (a still, a frame of an animation, a picture a theme or its module fills); tiled | 8.2; 5.5 (and 7 for each 760 × 640 of a tiled picture's own pixels, and 4 for each tile call seen, however small) | 120; 180 |
 | A picture's own pixels, per 760 × 640 of them: smooth and clean (`"trilinear"`); smooth or hard | 43; 16 | a 2048 × 2048 still: 2; 6 |
 | A border; a clip with rounded corners | 1.3; 0.9 (and each rounded or turned clip open adds a quarter to what is drawn inside) | |
-| `draw:shadow`: over the box and its reach | 4.3 | |
+| `draw:shadow`: over GTK's box of it (an inset one's, its box; an outset one's, its box grown on each side as far as its spread and its blur's reach, 2.82 times half its blur rounded up, carry what its offset moves past it) | 4.3 | |
 | And for each one seen at all, not by area, by its blur, from `box_shadow` in `cost.rs` (blurred by 3 or more; 0.3 below it): inset, or outset with the blur and corners swallowing the box | 0.15; 0.5 + 0.035 × blur^1.75 (inset in a box smaller than twice the blur: down to 0.15 of it); 0.001 × the radius squared; outset also 0.00013 a pixel of its box | 400 at 10; 70 at 30; 9 at 100 |
 | And an outset shadow with room for its corners | 1 + 0.022 × the radius + 0.07 × the blur | 300 at 30; 130 at 100 |
-| Text and glyphs (their box: the font's size by the text's bytes, three sizes tall; a glyph, the readout's whole value); with a gradient | 7; 23 + the paint's | |
+| Text and glyphs (their box: the font's size by the characters of its widest line and one more, a character outside ASCII two, and three sizes tall for its first line and two for each line more; a glyph, the readout's whole value); with a gradient | 7; 23 + the paint's | |
 | A font past the frame's first 8 (`draw:text`, `draw:text_size`; not by area) | 45 each | 21 more |
 | A character a font has not had yet in the frame, at each scale and turn; a script with a font of its own, in a font (not by area) | 0.35; 20 | |
 | `push_opacity`; `push_mask`; `push_blend` (all that can be seen; 190 for hue, saturation, color and luminosity, 100 for color-dodge, color-burn and soft-light; a mask of `"inverted-alpha"`, 190) | 13; 26; 48 | 76; 38 (5 inverted); 20 |

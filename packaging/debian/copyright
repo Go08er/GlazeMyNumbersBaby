@@ -40,11 +40,14 @@ License: OFL-1.1
 Comment: Jersey 10, as its upstream ships it (commit d8446c4c, fonts/ttf/Jersey10-Regular.ttf).
 
 Files: apps/gmnb/themes/swirls/*
+ crates/gmnb-theme/tests/themes/swirls-0.3/*
 Copyright: 2026 GMNB contributors
 License: MIT and WTFPL
 Comment: The swirl the Swirls theme draws is adapted from the ColorMix
  animation of ly (src/animations/ColorMix.zig, https://github.com/fairyglade/ly),
  released under the WTFPL, version 2. credits/ColorMix.txt says what was taken.
+ The second folder is Swirls as 0.3 drew it in Luau, the reference the
+ built-in Swirls is held to in the tests; it carries the same credit.
 
 Files: apps/dgmnb/assets/fonts/*
 Copyright: 2016 The Inter Project Authors (https://github.com/rsms/inter)

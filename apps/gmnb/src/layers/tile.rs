@@ -20,8 +20,8 @@ mod imp {
         pub pending: Cell<bool>,
         /// The density it was last drawn at (0: not drawn yet).
         pub drawn_at: Cell<f32>,
-        /// The most it has held off-screen (bytes): Settings counts its
-        /// tiles' together.
+        /// The most it has held off-screen, in bytes at a density of 1
+        /// ([`super::at_one`]): Settings counts its tiles' together.
         pub held: Cell<f64>,
     }
 
@@ -134,8 +134,21 @@ thread_local! {
 /// the bound, five reloads of a heavy theme leveled off near 690 MB).
 pub const TILES_OFFSCREEN_BYTES: f64 = 64.0 * 1024.0 * 1024.0;
 
-/// What the tiles in `root` hold off-screen together (bytes), each at its
-/// most: what `GMNB_STEPS`' `tiles` says (Settings counts its own).
+/// `bytes` held off-screen by a tile drawn at `density`, as at a density of
+/// 1: what the tiles hold is kept and counted so, as a window's layers are
+/// ([`TILES_OFFSCREEN_BYTES`] is at 1; Gemini's eleventh review: kept in
+/// each density's own bytes, a total after a change of scale mixed them).
+pub fn at_one(bytes: f64, density: f32) -> f64 {
+    if density > 0.0 {
+        bytes / f64::from(density).powi(2)
+    } else {
+        bytes
+    }
+}
+
+/// What the tiles in `root` hold off-screen together (bytes at a density
+/// of 1), each at its most: what `GMNB_STEPS`' `tiles` says (Settings
+/// counts its own).
 pub fn held_in(root: &gtk::Widget) -> f64 {
     let mut held = 0.0;
     let mut todo = vec![root.clone()];
@@ -237,7 +250,8 @@ impl Tile {
         self.imp().drawn_at.get()
     }
 
-    /// The most it has held off-screen (bytes), since it was made.
+    /// The most it has held off-screen since it was made, in bytes at a
+    /// density of 1 ([`at_one`]), whatever densities it was drawn at.
     pub fn held(&self) -> f64 {
         self.imp().held.get()
     }
@@ -251,6 +265,7 @@ impl Tile {
         imp.pending.set(false);
         imp.drawn_at.set(density);
         let (list, holds) = drawn.map_or((None, 0.0), |(list, holds)| (Some(list), holds));
+        let holds = at_one(holds, density);
         if holds > imp.held.get() {
             imp.held.set(holds);
         }
