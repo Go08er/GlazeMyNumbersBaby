@@ -843,7 +843,7 @@ pub mod ctx {
         option_kind(id) == Kind::Bool
             && unsafe { sys::ctx_option_number(id.as_ptr(), id.len()) } != 0.0
     }
-    /// A number option (NaN if it isn't one).
+    /// A number option, a toggle's as 0 or 1 (`option_kind` tells them apart), NaN for anything else.
     pub fn option_number(id: &str) -> f64 {
         unsafe { sys::ctx_option_number(id.as_ptr(), id.len()) }
     }
