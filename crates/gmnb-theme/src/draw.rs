@@ -534,7 +534,8 @@ impl Recorder {
         // window's layers on screen leave the frame.
         if let Some(limit) = self.meter.offscreen_over() {
             let held = self.meter.offscreen();
-            return Err(self.over(what, too_much_offscreen(held, limit)));
+            let tile = self.still;
+            return Err(self.over(what, too_much_offscreen(held, limit, tile)));
         }
         self.ops.push(op);
         Ok(())
@@ -690,15 +691,33 @@ fn too_dear(share: f64) -> String {
 }
 
 /// The cap on what a frame has the renderer hold off-screen, as the call
-/// that passed it is told (`held` and `limit` in bytes).
-fn too_much_offscreen(held: f64, limit: f64) -> String {
+/// that passed it is told (`held` and `limit` in bytes; `tile`: a preview's
+/// tile, which has an allowance of its own).
+fn too_much_offscreen(held: f64, limit: f64, tile: bool) -> String {
+    let whose = if tile {
+        "a Settings tile may"
+    } else {
+        "the window's layers on screen leave it"
+    };
     format!(
-        "a frame that would have the renderer hold {:.0} MB off-screen, past the {:.0} MB the \
-         window's layers on screen leave it (masks, effects: see \"What the layers hold \
-         off-screen\")",
-        held / 1.0e6,
-        limit / 1.0e6
+        "a frame that would have the renderer hold {} off-screen, past the {} {whose} (masks, \
+         effects: see \"What the layers hold off-screen\")",
+        bytes(held),
+        bytes(limit)
     )
+}
+
+/// `n` bytes as told: in kB under a megabyte, and to a tenth under ten, so
+/// that two amounts that differ read differently (a tile's 860 kB against
+/// its 524 kB both read "1 MB").
+fn bytes(n: f64) -> String {
+    if n < 1.0e6 {
+        format!("{:.0} kB", n / 1.0e3)
+    } else if n < 1.0e7 {
+        format!("{:.1} MB", n / 1.0e6)
+    } else {
+        format!("{:.0} MB", n / 1.0e6)
+    }
 }
 
 /// The most a `push_blur`'s radius may be on screen, in device pixels (its
@@ -1598,7 +1617,8 @@ impl Api {
             let held = rec.meter.offscreen();
             rec.ops.clear();
             rec.open.clear();
-            return Err(format!("draw: {}", too_much_offscreen(held, limit)));
+            let tile = rec.still;
+            return Err(format!("draw: {}", too_much_offscreen(held, limit, tile)));
         }
         rec.cost = rec.meter.share();
         rec.offscreen = rec.meter.offscreen();

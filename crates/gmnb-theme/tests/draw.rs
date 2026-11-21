@@ -1266,9 +1266,11 @@ fn what_the_layers_hold_off_screen_is_capped_whatever_the_size() {
             .map_err(|e| e.to_string())
     };
     assert_eq!(gmnb_theme::cost::PREVIEW_OFFSCREEN_BYTES, 512.0 * 1024.0);
-    let e = tile("for i = 1, 4000 do draw:circle(w / 2, h / 2, w, '#336699') end").unwrap_err();
+    // (Said as a tile's, in kB: pf-app's report, the tile's 860 kB and its
+    // 524 kB both read "1 MB", and the window's layers were named.)
+    let e = tile("for i = 1, 13 do draw:circle(w / 2, h / 2, w, '#336699') end").unwrap_err();
     assert!(
-        e.contains("off-screen") && e.contains("past the 1 MB"),
+        e.contains("hold 559 kB off-screen, past the 524 kB a Settings tile may"),
         "{e}"
     );
     let glassy = tile(
