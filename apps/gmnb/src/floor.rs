@@ -116,7 +116,18 @@ impl Caught {
         match self {
             Caught::Rate(rate) => format!("{:.1} frames a second", shown_rate(*rate)),
             Caught::Frame(seconds) => {
-                format!("two frames over half a second within 10 s, the second {seconds:.2} s")
+                // Shown to a hundredth, one just past the line read as the
+                // line: said so (Astra's seventh review, item 5).
+                let shown = format!("{seconds:.2}");
+                let shown = if shown
+                    .parse::<f64>()
+                    .is_ok_and(|s| s * 1e6 <= FRAME_LINE as f64)
+                {
+                    "just over 0.50".into()
+                } else {
+                    shown
+                };
+                format!("two frames over half a second within 10 s, the second {shown} s")
             }
         }
     }
@@ -810,7 +821,9 @@ impl Mark {
         v.insert("files".into(), Value::from(self.files.as_str()));
         match self.caught {
             Caught::Rate(rate) => v.insert("rate".into(), Value::from(shown_rate(rate))),
-            Caught::Frame(frame) => v.insert("frame".into(), Value::from(round(frame, 1000.0))),
+            // To the microsecond, as it was charged: to the thousandth, one
+            // just past the line was saved as the line (the seventh review).
+            Caught::Frame(frame) => v.insert("frame".into(), Value::from(round(frame, 1e6))),
         };
         v.insert("at".into(), Value::from(self.at));
         v.insert("anyway".into(), Value::from(self.anyway));
@@ -1766,6 +1779,29 @@ mod tests {
             );
             assert!(own >= PAINT - WAIT, "read {at}: {own} µs");
         }
+    }
+
+    /// A frame just past half a second (0.500001 s) that catches a theme is
+    /// said to be just over 0.50 s, never "0.50 s", and its mark keeps it to
+    /// the microsecond, never 0.5 (Astra's seventh review, item 5).
+    #[test]
+    fn a_frame_just_past_the_line_is_said_and_kept_past_it() {
+        let caught = Caught::Frame(0.500001);
+        assert!(
+            caught.said().contains("just over 0.50 s"),
+            "{}",
+            caught.said()
+        );
+        let mark = Mark {
+            files: "f".into(),
+            caught,
+            at: 1,
+            anyway: false,
+        };
+        assert_eq!(mark.to_json()["frame"], 0.500001);
+        assert_eq!(Mark::from_json(&mark.to_json()), Some(mark));
+        // One plainly past it is said as it is.
+        assert!(Caught::Frame(0.62).said().ends_with("the second 0.62 s"));
     }
 
     /// A `schedstat` line of zeros is no reading: a kernel that doesn't
