@@ -1167,3 +1167,64 @@ fn an_action_of_one_theme_isnt_run_by_another() {
     // Its own theme runs it.
     assert!(a.run_action(action, &ctx(None)).is_ok());
 }
+
+/// Astra's tenth review, item 3: a choice option whose preview export is
+/// of the wrong type is an option without a preview: one note, and the
+/// ordinary selector (it kept its preview, every tile refused, and
+/// Settings showed a grid of blank tiles).
+#[test]
+fn a_preview_of_the_wrong_type_leaves_an_ordinary_selector() {
+    let (_d, t) = load_module(
+        "preview-mistyped",
+        with_section(
+            wat::parse_str(
+                "(module (memory (export \"memory\") 1)
+                   (func (export \"preview\") (result i32) (i32.const 0)))",
+            )
+            .unwrap(),
+            "gmnb.theme",
+            &encoded(|e| {
+                e.table()
+                    .key("api")
+                    .number(1.0)
+                    .key("name")
+                    .str("T")
+                    .key("options")
+                    .list();
+                e.table()
+                    .key("id")
+                    .str("pick")
+                    .key("type")
+                    .str("choice")
+                    .key("choices")
+                    .list()
+                    .table()
+                    .key("id")
+                    .str("a")
+                    .end()
+                    .end()
+                    .key("preview")
+                    .bool(true)
+                    .end();
+                e.end().end();
+            }),
+        ),
+    );
+    let t = t.unwrap();
+    let notes: Vec<String> = t
+        .notes
+        .list
+        .iter()
+        .map(|n| format!("{}: {}", n.path, n.message))
+        .collect();
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].contains("preview"), "{notes:?}");
+    assert!(
+        matches!(
+            &t.def.options[0].kind,
+            OptionKind::Choice { preview: None, .. }
+        ),
+        "{:?}",
+        t.def.options[0].kind
+    );
+}

@@ -197,7 +197,9 @@ GMNB knows which hooks a theme has from its exports:
 - Each runs within its hook's time, as Luau's: `style` 50 ms, a frame 8 ms,
   a keypad's `place` calls 2 ms together, a preview, `visible` or action
   10 ms, `sound` 2 ms ([Limits](theming.md#limits-and-what-happens-when-a-theme-fails)).
-- Exported functions of other types are noted and left out.
+- Exported functions of other types are noted and left out (an option
+  whose `preview` is one is an option without a preview: Settings shows
+  its ordinary selector).
 
 ## Values
 
