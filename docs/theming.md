@@ -231,7 +231,10 @@ yours to edit, delete or replace.
   and while that file's folder is gone; a link to a folder on the way
   (`current → release-a`) is watched too, also on a link's target's way,
   and pointed out of the theme's folder it loads the theme again (which
-  leaves that module out, as Reload does). The modules a load names are watched from that load on (Reload, or a
+  leaves that module out, as Reload does); and where such a link's target
+  would be made while it isn't there (`current → target/release`, the build
+  cleaned) is watched, so that the build making it again loads the theme
+  at once. The modules a load names are watched from that load on (Reload, or a
   module changed, naming one in a folder not made yet). Another theme chosen
   before the folder has been still for 300 ms isn't loaded again for it.
 - **The chosen theme deleted** (seen at start, while Settings is open, or

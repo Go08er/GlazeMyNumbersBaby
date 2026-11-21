@@ -2272,8 +2272,32 @@ fn links_on_way(
         paths.push(link.clone());
         if let Some((target, from)) = std::fs::read_link(&link).ok().zip(link.parent()) {
             links_on_way(dir, from, &target, true, paths, left);
+            // Where it would lead, while that isn't there (a build's output,
+            // cleaned): the first of it that is missing, so that the folder
+            // it would be made in is watched, and its coming is seen as it
+            // comes (Astra's eighth review, item 4, and Gemini's fifth: the
+            // folder wasn't; GIO's own look, every 4 s, at the link that led
+            // nowhere saw it, seconds later).
+            if let Some(gone) = first_missing(dir, &from.join(&target))
+                && !paths.contains(&gone)
+            {
+                paths.push(gone);
+            }
         }
     }
+}
+
+/// The first part of `nominal` that isn't there, inside the theme's folder
+/// `dir` ([`within`]); `None` if it is all there.
+fn first_missing(dir: &Path, nominal: &Path) -> Option<PathBuf> {
+    let mut gone = within(dir, nominal)?;
+    if gone.exists() {
+        return None;
+    }
+    while let Some(up) = gone.parent().filter(|up| !up.exists()) {
+        gone = up.to_path_buf();
+    }
+    Some(gone)
 }
 
 /// Where `nominal` is, or would be: its deepest folder that exists, as it
@@ -3051,6 +3075,37 @@ mod tests {
             module_paths(&source, "modules/paint.wasm"),
             [real.join("modules")]
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A module behind a link to a folder whose target isn't there (`current
+    /// → target/release`, `target` there and its `release` cleaned): where
+    /// the target would be is named too, so that the folder it would be made
+    /// in is watched (Astra's eighth review, item 4, and Gemini's fifth: the
+    /// link alone was, and the folder it would be made in wasn't).
+    #[test]
+    fn a_folder_links_target_not_there_is_named_where_it_would_be() {
+        use std::os::unix::fs::symlink;
+        let root = std::env::temp_dir().join(format!("gmnb-cleaned-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let theme = root.join("theme");
+        std::fs::create_dir_all(theme.join("target")).unwrap();
+        symlink("target/release", theme.join("current")).unwrap();
+        let source = Source::folder("t", &theme);
+        let real = std::fs::canonicalize(&theme).unwrap();
+        let named = module_paths(&source, "current/paint.wasm");
+        assert!(named.contains(&real.join("current")), "{named:?}");
+        assert!(named.contains(&real.join("target/release")), "{named:?}");
+        // The module a link through it (`theme.wasm → current/paint.wasm`).
+        symlink("current/paint.wasm", theme.join("theme.wasm")).unwrap();
+        let named = module_paths(&source, "theme.wasm");
+        assert!(named.contains(&real.join("current")), "{named:?}");
+        assert!(named.contains(&real.join("target/release")), "{named:?}");
+        // Two parts missing: the first.
+        std::fs::remove_file(theme.join("current")).unwrap();
+        symlink("target/x/release", theme.join("current")).unwrap();
+        let named = module_paths(&source, "current/paint.wasm");
+        assert!(named.contains(&real.join("target/x")), "{named:?}");
         let _ = std::fs::remove_dir_all(&root);
     }
 

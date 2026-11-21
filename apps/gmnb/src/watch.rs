@@ -43,6 +43,13 @@ pub struct Watch {
     /// that choice then (A5: another theme chosen meanwhile was loaded
     /// again for it).
     module_changed: RefCell<Option<Chosen>>,
+    /// The chosen theme's module files as they were when the folder was
+    /// last synced, and the theme's id: a change is matched against them as
+    /// well as against those named now, which the change itself may have
+    /// made others (a folder made where one would be, a link pointed
+    /// elsewhere: Astra's eighth review, item 4, and Gemini's fifth, the
+    /// folder made was named only while it wasn't there).
+    synced: RefCell<(String, Vec<PathBuf>)>,
     /// A monitor on the themes folder, and one on each folder in it (a
     /// theme's file arrives after its folder, and a monitor on a
     /// folder sees only what is directly in it), each with the folder's
@@ -78,6 +85,7 @@ impl Watch {
             modules: Box::new(modules),
             on_modules: Box::new(on_modules),
             module_changed: RefCell::new(None),
+            synced: RefCell::default(),
             monitors: RefCell::default(),
             pending: RefCell::default(),
         });
@@ -119,7 +127,8 @@ impl Watch {
         // The folders of the chosen theme's modules (four at most), a
         // module in a folder of its theme's among them.
         let mut module_dirs: Vec<PathBuf> = Vec::new();
-        for file in (self.modules)() {
+        let files = (self.modules)();
+        for file in &files {
             if let Some(parent) = file.parent() {
                 module_dirs.push(parent.to_path_buf());
                 if !want.iter().any(|w| w == parent) {
@@ -162,6 +171,7 @@ impl Watch {
             monitors.insert(path, (monitor, put_on));
         }
         drop(monitors);
+        *self.synced.borrow_mut() = ((self.chosen)().0, files);
         // Found so outside a read the folder's settling asked for (Settings
         // after a load, or after another choice), nothing read it: the
         // theme wasn't loaded again until the next change (Astra's seventh
@@ -180,10 +190,16 @@ impl Watch {
         let now = (self.chosen)();
         if self.module_changed.borrow().as_ref() != Some(&now) {
             let modules = (self.modules)();
+            let synced = self.synced.borrow();
+            let before = if synced.0 == now.0 {
+                &synced.1[..]
+            } else {
+                &[]
+            };
             let named = |f: &gio::File| {
                 f.path()
                     .and_then(|p| real(&p))
-                    .is_some_and(|p| modules.contains(&p))
+                    .is_some_and(|p| modules.contains(&p) || before.contains(&p))
             };
             if named(file) || other.is_some_and(named) {
                 self.module_changed.replace(Some(now));
