@@ -391,11 +391,14 @@ impl Affine {
         !((small(b, a) && small(c, d)) || (small(a, b) && small(d, c)))
     }
 
-    /// How much it enlarges, at most: a blur's radius in the layer's
-    /// pixels is its own times this.
+    /// How much it enlarges, at most: its linear part's largest singular
+    /// value (a blur's radius in the layer's pixels is its own times this).
+    /// Never less than its longer column, which it was (Astra's ninth
+    /// review, item 4: under scale(12, 1) and a turn of 45 degrees both
+    /// columns are 8.5 long, and the stretch is 12).
     fn magnitude(&self) -> f64 {
         let [a, b, c, d, ..] = self.0;
-        a.hypot(b).max(c.hypot(d))
+        ((a + d).hypot(c - b) + (a - d).hypot(b + c)) / 2.0
     }
 
     /// The box around a box `(x0, y0, x1, y1)`, mapped.

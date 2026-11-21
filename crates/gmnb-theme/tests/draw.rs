@@ -3616,3 +3616,23 @@ fn a_shadows_blur_is_charged_on_screen() {
     let e = charged("dear", &shadows(800.0, 0.125), 760.0, 640.0).unwrap_err();
     assert!(e.contains("a frame that would cost"), "{e}");
 }
+
+/// Astra's ninth review, item 4: how far a transform stretches is its
+/// largest singular value, not its longer column. Under scale(12, 1) and a
+/// turn of 45 degrees both columns are 8.5 long, the stretch 12: a blur of
+/// 90 is 1,080 pixels on screen, and was held to the bound as 766.
+#[test]
+fn a_turned_stretch_is_as_long_as_its_longest_way() {
+    let blur = |r: u32| {
+        format!(
+            "draw:push_clip(0, 0, 1, 1) draw:scale(12, 1) draw:rotate(45) draw:push_blur({r}) \
+             draw:rect(0, 0, 0.01, 0.01, '#ffffff') draw:pop() draw:pop()"
+        )
+    };
+    let e = charged("stretched", &blur(90), 3840.0, 2160.0).unwrap_err();
+    assert!(
+        e.contains("a blur of more than 1000 pixels on screen"),
+        "{e}"
+    );
+    assert!(charged("stretched-80", &blur(80), 3840.0, 2160.0).is_ok());
+}
