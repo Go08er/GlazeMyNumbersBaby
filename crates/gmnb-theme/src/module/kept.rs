@@ -643,10 +643,36 @@ fn remove_all(opened: Opened) {
     let unlock = |o: &Opened| {
         let _ = rustix::fs::flock(&o.dir, FlockOperation::Unlock);
     };
-    let on = || lock(&SETTING).at.is_some();
-    // (Asked before waiting for this GMNB's job under way, and after.)
-    if on() {
-        unlock(&opened);
+    // On again: it goes, removing nothing, and lets go of the folder's lock
+    // with the setting held, so that a turn-off after its look waits for
+    // it and then finds the lock free (Astra's thirteenth review, item 3:
+    // let go of first, a turn-off in between found the lock held and
+    // removed nothing, and the files stayed, the cache off). (Asked before
+    // waiting for this GMNB's job under way, and after.)
+    let on_again = |o: &Opened| {
+        let setting = lock(&SETTING);
+        if setting.at.is_none() {
+            return false;
+        }
+        #[cfg(test)]
+        {
+            let meanwhile = lock(&tests::FOUND_ON).take();
+            if let Some(meanwhile) = meanwhile {
+                meanwhile();
+            }
+        }
+        unlock(o);
+        drop(setting);
+        true
+    };
+    #[cfg(test)]
+    {
+        let meanwhile = lock(&tests::BEFORE_LOOK).take();
+        if let Some(meanwhile) = meanwhile {
+            meanwhile();
+        }
+    }
+    if on_again(&opened) {
         return;
     }
     #[cfg(test)]
@@ -659,8 +685,7 @@ fn remove_all(opened: Opened) {
     // (The folder's lock, then DISK: a write lets DISK go while it waits
     // for the lock.)
     let _disk = lock(&DISK);
-    if on() {
-        unlock(&opened);
+    if on_again(&opened) {
         return;
     }
     let listed: Vec<(CString, Option<Entry>)> = our_files(&opened.dir)
@@ -1067,6 +1092,13 @@ mod tests {
     /// And after it has listed the folder, before it removes what it listed.
     #[allow(clippy::type_complexity)]
     pub(super) static AFTER_LIST: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
+    /// What happens as a removal starts, before its first look.
+    #[allow(clippy::type_complexity)]
+    pub(super) static BEFORE_LOOK: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
+    /// And after a look of a removal's found the cache on again, before it
+    /// lets go of the folder's lock.
+    #[allow(clippy::type_complexity)]
+    pub(super) static FOUND_ON: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
 
     thread_local! {
         /// For the tests: what happens between a bad file's look and its
@@ -1671,6 +1703,47 @@ mod tests {
                 set(None);
                 let _ = std::fs::remove_dir_all(&base);
             }
+        }
+        // Off, on and off: the removal finds the cache on (at its first
+        // look, or after DISK), and the last turn-off comes as it does. The
+        // cache is off, so what was there goes, by one or the other.
+        for seam in ["found on at its look", "found on after DISK"] {
+            let what = format!("removal {seam}, off again");
+            let base =
+                std::env::temp_dir().join(format!("gmnb-kept-unit-{}-seams", std::process::id()));
+            let _ = std::fs::remove_dir_all(&base);
+            std::fs::create_dir_all(&base).unwrap();
+            let at = Folder::new(&base, "gmnb/modules");
+            let folder = base.join("gmnb/modules");
+            open(&at, true).unwrap().unwrap();
+            let kept_file = folder.join(format!("{}.cwasm", "d".repeat(64)));
+            std::fs::write(&kept_file, b"kept").unwrap();
+            set(Some(at.clone()));
+            let on: Box<dyn FnOnce() + Send> = {
+                let at = at.clone();
+                Box::new(move || set(Some(at)))
+            };
+            if seam == "found on at its look" {
+                *lock(&BEFORE_LOOK) = Some(on);
+            } else {
+                *lock(&AFTER_CHECK) = Some(on);
+            }
+            let last = std::sync::Arc::new(Mutex::new(None));
+            let mine = last.clone();
+            *lock(&FOUND_ON) = Some(Box::new(move || {
+                *lock(&mine) = Some(std::thread::spawn(turn_off));
+                std::thread::sleep(Duration::from_millis(100));
+            }));
+            let start = Instant::now();
+            turn_off().expect(&what).join().unwrap();
+            let second = lock(&last).take().expect(&what).join().unwrap();
+            if let Some(second) = second {
+                second.join().unwrap();
+            }
+            assert!(start.elapsed() < quick, "{what}: {:?}", start.elapsed());
+            assert!(!kept_file.exists(), "{what}: left, the cache off");
+            set(None);
+            let _ = std::fs::remove_dir_all(&base);
         }
     }
 
