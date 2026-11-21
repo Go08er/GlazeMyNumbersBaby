@@ -2275,6 +2275,62 @@ mod tests {
         assert!(missing.is_empty(), "{}", missing.join("\n"));
     }
 
+    /// Every credit and font file of a theme folder in the source (the
+    /// built-in themes, and the tests' copies of 0.3's) is in a stanza of
+    /// debian/copyright of its own, not only the catch-all's: the source
+    /// package ships them all (Gemini's eleventh review: Swirls' 0.3 copy,
+    /// ly's ColorMix credit under the WTFPL, was in none, as Luau Aurora's
+    /// fonts once were).
+    #[test]
+    fn every_theme_folders_credits_and_fonts_are_in_debian_copyright() {
+        let debian = include_str!("../../../packaging/debian/copyright");
+        // Each stanza's globs (its Files line and the lines that go on
+        // with it), the catch-all's left out.
+        let globs: Vec<&str> = debian
+            .split("\n\n")
+            .filter_map(|stanza| stanza.strip_prefix("Files: "))
+            .flat_map(|files| {
+                let mut lines = files.lines();
+                let first = lines.next().into_iter();
+                first.chain(lines.take_while(|l| l.starts_with(' ')).map(str::trim))
+            })
+            .filter(|glob| *glob != "*")
+            .collect();
+        let covered = |path: &str| {
+            globs.iter().any(|glob| match glob.strip_suffix('*') {
+                Some(folder) => path.starts_with(folder),
+                None => path == *glob,
+            })
+        };
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut missing = Vec::new();
+        let mut seen = 0;
+        for themes in ["apps/gmnb/themes", "crates/gmnb-theme/tests/themes"] {
+            for theme in std::fs::read_dir(root.join(themes)).unwrap() {
+                let theme = theme.unwrap().path();
+                for part in ["credits", "fonts"] {
+                    let Ok(files) = std::fs::read_dir(theme.join(part)) else {
+                        continue;
+                    };
+                    for file in files {
+                        let path = file.unwrap().path();
+                        let path = path
+                            .strip_prefix(&root)
+                            .unwrap()
+                            .to_string_lossy()
+                            .into_owned();
+                        seen += 1;
+                        if !covered(&path) {
+                            missing.push(path);
+                        }
+                    }
+                }
+            }
+        }
+        assert!(seen >= 6, "{seen} credit and font files?");
+        assert!(missing.is_empty(), "not in debian/copyright: {missing:#?}");
+    }
+
     /// THIRD-PARTY-LICENSES.txt names the crates at the versions Cargo.lock
     /// has: it is generated from the lock (`packaging/licences/generate.sh`),
     /// and a dependency update that doesn't regenerate it leaves it naming
