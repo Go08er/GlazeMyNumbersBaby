@@ -2139,6 +2139,15 @@ in flight holds up to twice what one frame counts. The limit is set for
 that: with 1 GiB, the frames below that ask for all of it held 2.0 GB in
 all on llvmpipe and 2.3 GB on NVIDIA.
 
+The software renderer holds none of these as long, but while it blurs it
+holds a surface of what is seen of what the blur draws, as far as the blur
+reaches and that again on every side ([Drawing per
+frame](#drawing-per-frame)): 7 bytes for each device pixel of it (6.7 to
+7.4 measured: a blur of 1,000 over one pixel, 59 MB), for each blur open
+at once (blurs one after another hold one at a time; four inside one
+another, four times as much; a `push_shadow`'s blurred shadows, one at a
+time). GL held none of them. What a frame holds is the more of the two.
+
 An opacity of 1 and a blur of 0 are drawn straight through, and hold
 nothing. What a frame holds is
 `Api::frame_offscreen` (in `gmnb-theme`), in bytes.
@@ -2331,7 +2340,10 @@ can't be told apart from the theme's own.
   renderer blurs ([Drawing per frame](#drawing-per-frame)), not by what is
   seen of it: many blurs inside small clips can cost more than 0.3
   charged them (40 of 100 in a clip of a hundredth of the window, about
-  12% then, are past a frame's allowance now, as they are in time).
+  12% then, are past a frame's allowance now, as they are in time). What
+  the software renderer holds while it blurs that surface counts toward
+  what a frame holds off-screen too ([What the layers hold
+  off-screen](#what-the-layers-hold-off-screen)).
 - The base look can change between releases. A theme that returns `{}`
   follows it; that is the point.
 - Added to API 1 this way so far: animations, `gmnb.pixels`, `draw:field`

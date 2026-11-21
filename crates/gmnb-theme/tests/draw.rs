@@ -3733,3 +3733,52 @@ fn a_turned_shadow_reaches_as_far_as_it_moves() {
         assert!(e.contains("a frame that would"), "{name}: {e}");
     }
 }
+
+/// Gemini's sixth review, item 6: what the software renderer holds while
+/// it blurs, a surface of what is seen grown by the blur's reach and that
+/// again, is counted toward what a frame holds off-screen: some 7 bytes a
+/// device pixel of it, for each blur open at once (one after another, one
+/// at a time). A tile's blur of 500 on screen over one pixel held some 15
+/// MB, and was counted 68 KiB, within the tile's 512 KiB.
+#[test]
+fn a_blurs_surface_is_held_while_it_is_blurred() {
+    let (theme, _d) = load(
+        "tile-blur",
+        "return { api = 1, name = 'T', options = {
+            { id = 'p', type = 'choice', choices = { { id = 'a' }, { id = 'b' } },
+              preview = function(draw, frame, choice)
+                  if choice == 'b' then draw:push_clip(0, 0, 1, 1) end
+                  draw:scale(5, 5) draw:push_blur(100) draw:rect(0, 0, 0.2, 0.2, '#ffffff') draw:pop()
+              end } } }",
+    );
+    for choice in ["a", "b"] {
+        let e = theme
+            .preview(&theme.def.options[0], choice, &Ctx::default())
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("off-screen"), "{choice}: {e}");
+    }
+    // In a window, each in a clip of one pixel: 27 such blurs one after
+    // another hold what one does, as the software renderer did; four inside
+    // one another, four times that.
+    let tiny = "draw:push_blur(100) draw:rect(0, 0, 0.2, 0.2, '#ffffff') draw:pop()";
+    let (w, h) = (3840.0, 2160.0);
+    let clipped =
+        |inside: &str| format!("draw:push_clip(0, 0, 1, 1) draw:scale(5, 5) {inside} draw:pop()");
+    let (_, one) = charged("one", &clipped(tiny), w, h).unwrap();
+    let (_, many) = charged(
+        "after-another",
+        &clipped(&format!("for _ = 1, 27 do {tiny} end")),
+        w,
+        h,
+    )
+    .unwrap();
+    let nested = clipped(&format!(
+        "draw:push_blur(100) draw:push_blur(100) draw:push_blur(100) {tiny} \
+         draw:pop() draw:pop() draw:pop()"
+    ));
+    let (_, inside) = charged("inside", &nested, w, h).unwrap();
+    assert!((1.3e7..1.7e7).contains(&one), "{one}");
+    assert_eq!(many, one);
+    assert!(inside > 3.9 * one, "{inside} against {one}");
+}

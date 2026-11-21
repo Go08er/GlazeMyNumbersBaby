@@ -489,6 +489,9 @@ struct Level {
     content: Option<[f64; 4]>,
     /// The surfaces it blurs (a blur's, a shadow's blurred ones).
     surfaces: Vec<Surface>,
+    /// The bytes the surfaces of the levels inside it held at once, at
+    /// most ([`SURFACE_HELD`]).
+    inner_held: f64,
 }
 
 /// A surface a level blurs: points for each [`REFERENCE_AREA`] of it; how
@@ -955,6 +958,7 @@ impl Meter {
             mask: false,
             content: None,
             surfaces: Vec::new(),
+            inner_held: 0.0,
         });
     }
 
@@ -974,6 +978,7 @@ impl Meter {
         self.offscreen_closes(&level);
         self.m = level.m;
         let Some(content) = level.content else {
+            self.surfaces_held(level.inner_held);
             return Ok(());
         };
         let reached = if level.whole {
@@ -996,6 +1001,8 @@ impl Meter {
         // renderer's blur reaches (its own reach: round 8's three radii
         // charged a blur of what lies just off the layer twice what it
         // took), grown by that again.
+        let d = self.offscreen.density;
+        let mut held: f64 = 0.0;
         for s in &level.surfaces {
             let [x0, y0, x1, y1] = content;
             let [dx, dy] = s.shift;
@@ -1003,11 +1010,25 @@ impl Meter {
             let seen =
                 meet(grow(drawn, s.growth), self.reachable()).and_then(|b| self.seen_clip(b));
             if let Some(b) = seen {
+                let surface = grow(b, s.growth);
+                // (A shadow's blurs are made one after another.)
+                held = held.max(SURFACE_HELD * area(Some(surface)) * d * d);
                 self.spent += BLUR_CALL;
-                self.charge(s.weight, Some(grow(b, s.growth)))?;
+                self.charge(s.weight, Some(surface))?;
             }
         }
+        self.surfaces_held(held + level.inner_held);
         Ok(())
+    }
+
+    /// A level closing held `bytes` of surfaces at once, its own and those
+    /// of the levels inside it: what the level around it holds while it
+    /// is open too, or, the outermost, what the frame holds at once.
+    fn surfaces_held(&mut self, bytes: f64) {
+        match self.levels.last_mut() {
+            Some(outer) => outer.inner_held = outer.inner_held.max(bytes),
+            None => self.offscreen.surfaces = self.offscreen.surfaces.max(bytes),
+        }
     }
 
     /// The frame is done: what is still open is closed.
@@ -1074,6 +1095,9 @@ struct Offscreen {
     /// For each level open, the bytes it holds for each device pixel of
     /// what is drawn in it.
     levels: Vec<f64>,
+    /// The most the surfaces the software renderer blurs held at once
+    /// ([`SURFACE_HELD`]).
+    surfaces: f64,
 }
 
 /// What the layers on screen may have the renderer hold off-screen, in all:
@@ -1111,6 +1135,18 @@ const HELD_BLUR: f64 = 13.0;
 /// And each shadow of a `push_shadow` that is blurred: 15 to 16.4 in all
 /// for one.
 const HELD_SHADOW_BLUR: f64 = 9.0;
+/// What the software renderer holds for each device pixel of a surface it
+/// blurs (a `push_blur`'s, a blurred shadow's: [`BLUR_SURFACE`]), while it
+/// blurs it, and the surfaces of the blurs around it with it: a blur of
+/// 1,000 over one pixel took 59 MB, one of 300 over the window 16 MB (7.4
+/// and 6.7 bytes a pixel); four of them one after another, as much as one;
+/// four inside one another, 4.5 times as much. GL held none of them (on
+/// llvmpipe: no more than a frame without them). What the frame has the
+/// renderer hold is the more of this and what GL holds (Gemini's sixth
+/// review, item 6: a tile's blur of 500 on screen over one pixel held 15
+/// MB, and was counted 68 KiB).
+const SURFACE_HELD: f64 = 7.0;
+
 /// `push_mask` and `push_blend`, two surfaces (13.1 to 13.6), as text in a
 /// gradient (drawn through itself as a mask). A clip, rounded or turned,
 /// held 0.5 to 1.5 however many were open: nothing.
@@ -1156,12 +1192,12 @@ impl Meter {
 
     /// What the frame has the renderer hold off-screen so far, in bytes.
     pub(crate) fn offscreen(&self) -> f64 {
-        self.offscreen.held
+        self.offscreen.held.max(self.offscreen.surfaces)
     }
 
     /// The bytes it may hold, if it holds more.
     pub(crate) fn offscreen_over(&self) -> Option<f64> {
-        (self.offscreen.held > self.offscreen.limit).then_some(self.offscreen.limit)
+        (self.offscreen() > self.offscreen.limit).then_some(self.offscreen.limit)
     }
 
     /// Bytes for the device pixels of `b` (layer pixels), at `per` a pixel.
