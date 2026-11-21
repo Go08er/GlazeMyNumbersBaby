@@ -154,3 +154,101 @@ fn after_a_trap_the_module_starts_afresh_and_keeps_its_pictures() {
         assert_eq!(draw(&t, 100.0).unwrap(), Some(3.0), "round {round}");
     }
 }
+
+// ---- A theme with both files whose Luau calls its own module ----------------------
+
+/// A theme of `luau` and `wat` (its theme.wasm, which exports no draw hook:
+/// its Luau's draws stand, and call it through `gmnb.module("theme.wasm")`).
+fn hybrid(name: &str, luau: &str, wat: &str) -> (Dir, Theme) {
+    let dir = std::env::temp_dir().join(format!("gmnb-theme-wasm-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("theme.luau"), luau).unwrap();
+    std::fs::write(dir.join("theme.wasm"), wat::parse_str(wat).unwrap()).unwrap();
+    let theme = Theme::load_ready(Source::folder("t", &dir), Limits::default())
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(theme.notes.is_empty(), "{:?}", theme.notes);
+    (Dir(dir), theme)
+}
+
+const PAINTS_WAT: &str = r#"(module
+  (import "gmnb" "paint_color" (func $paint_color (param f64 f64 f64 f64) (result i32)))
+  (import "gmnb" "rect" (func $rect (param f64 f64 f64 f64 i32)))
+  (memory (export "memory") 1)
+  ;; A green paint of its own, drawn, its handle kept at 1024.
+  (func (export "keep") (result i32)
+    (i32.store (i32.const 1024) (call $paint_color (f64.const 0) (f64.const 1) (f64.const 0) (f64.const 1)))
+    (call $rect (f64.const 0) (f64.const 0) (f64.const 1) (f64.const 1) (i32.load (i32.const 1024)))
+    (i32.load (i32.const 1024)))
+  ;; The kept handle, drawn again.
+  (func (export "again") (result i32)
+    (call $rect (f64.const 0) (f64.const 0) (f64.const 1) (f64.const 1) (i32.load (i32.const 1024)))
+    (i32.const 0))
+  ;; A thousand paints, the last drawn.
+  (func (export "many") (result i32) (local $i i32) (local $p i32)
+    (loop $more
+      (local.set $p (call $paint_color (f64.const 1) (f64.const 0) (f64.const 0) (f64.const 1)))
+      (local.set $i (i32.add (local.get $i) (i32.const 1)))
+      (br_if $more (i32.lt_u (local.get $i) (i32.const 1000))))
+    (call $rect (f64.const 0) (f64.const 0) (f64.const 1) (f64.const 1) (local.get $p))
+    (local.get $p)))"#;
+
+/// A second outside review's item 1: a theme with both files whose Luau
+/// calls its own module (`gmnb.module("theme.wasm")`, the slot its module
+/// takes) has each such call's paints its own, as a hook call of the module
+/// has: a handle kept from one Luau draw is refused in the next, and the
+/// paints of many draws are never counted as one call's (they were: the
+/// call skipped the host's bookkeeping, and the 66th draw of a thousand
+/// paints failed with "more than 65536 paints in one call").
+#[test]
+fn a_hybrids_luau_calls_of_its_own_module_have_their_own_paints() {
+    let luau = r#"
+local m = gmnb.module("theme.wasm")
+local n = 0
+return { api = 1, name = 'T', layers = { background = { draw = function(draw)
+	n += 1
+	if n == 1 then m:call("keep") else m:call("again") end
+end } } }"#;
+    let (_d, t) = hybrid("hybrid-kept", luau, PAINTS_WAT);
+    let drawn = t
+        .draw(
+            LayerKind::Background,
+            &Ctx::default(),
+            &Frame::sized(10.0, 10.0),
+        )
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(drawn.list.ops.len(), 1);
+    match t.draw(
+        LayerKind::Background,
+        &Ctx::default(),
+        &Frame::sized(10.0, 10.0),
+    ) {
+        Err(Failure::Failed(e)) => {
+            assert!(
+                format!("{e:?}").contains("not a paint of this call"),
+                "{e:?}"
+            )
+        }
+        other => panic!("the first draw's paint, drawn in the second: {other:?}"),
+    }
+}
+
+/// The same: the paints of many Luau draws are never counted as one call's.
+#[test]
+fn a_hybrids_luau_calls_of_its_own_module_never_run_out_of_paints() {
+    let luau = r#"
+local m = gmnb.module("theme.wasm")
+return { api = 1, name = 'T', layers = { background = { draw = function(draw)
+	m:call("many")
+end } } }"#;
+    let (_d, t) = hybrid("hybrid-many", luau, PAINTS_WAT);
+    for k in 0..70 {
+        t.draw(
+            LayerKind::Background,
+            &Ctx::default(),
+            &Frame::sized(10.0, 10.0),
+        )
+        .unwrap_or_else(|e| panic!("draw {k}: {e:?}"));
+    }
+}
+

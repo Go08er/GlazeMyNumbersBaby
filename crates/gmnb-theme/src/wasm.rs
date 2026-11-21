@@ -242,6 +242,31 @@ impl Host {
 
     /// A hook call begins: what it is told.
     fn begin(&mut self, told: &Told, ctx: &Ctx) {
+        self.tell(told);
+        if self.ctx != *ctx {
+            self.ctx = ctx.clone();
+        }
+        self.forget_paints();
+    }
+
+    /// A call of the module from its theme's Luau begins (`module:call`,
+    /// in a theme with both files whose Luau names `theme.wasm`): told
+    /// nothing, its paints its own, as a hook call's are (the second
+    /// review's item 1: such calls skipped this, a handle from one Luau
+    /// draw was good in the next, and the paints of 66 draws were counted
+    /// as one call's). Its context is the last hook's.
+    pub(crate) fn begin_call(&mut self) {
+        self.tell(&Told::Nothing);
+        self.forget_paints();
+    }
+
+    /// It ended.
+    pub(crate) fn end_call(&mut self) {
+        self.end();
+    }
+
+    /// What a call is told.
+    fn tell(&mut self, told: &Told) {
         self.frame = [f64::NAN; 11];
         self.events.clear();
         self.keys.clear();
@@ -280,10 +305,6 @@ impl Host {
                 self.events.push(h);
             }
         }
-        if self.ctx != *ctx {
-            self.ctx = ctx.clone();
-        }
-        self.forget_paints();
     }
 
     /// It ended.

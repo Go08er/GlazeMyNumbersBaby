@@ -1548,6 +1548,11 @@ fn call(lua: &Lua, modules: &RefCell<Modules>, args: MultiValue) -> mlua::Result
     count(&CALLS);
     let mut out = vec![Val::I32(0); results];
     live.store.data_mut().span = Some(span);
+    // (A theme's own module, called from its Luau: its call's paints are
+    // its own, as a hook call's are.)
+    if let Some(host) = live.store.data_mut().host.as_mut() {
+        host.begin_call();
+    }
     // (The deadline first: a tick after it stops the call at its first
     // check, and one before it is seen by `arm_for`, which arms again.)
     live.store.set_epoch_deadline(1);
@@ -1555,6 +1560,9 @@ fn call(lua: &Lua, modules: &RefCell<Modules>, args: MultiValue) -> mlua::Result
     // returns.
     let done = arm_for(&span).then(|| func.call(&mut live.store, &values, &mut out));
     live.store.data_mut().span = None;
+    if let Some(host) = live.store.data_mut().host.as_mut() {
+        host.end_call();
+    }
     match done {
         None => Err(mlua::Error::runtime(
             "module:call: this system can't time a module's call, so none is made",
