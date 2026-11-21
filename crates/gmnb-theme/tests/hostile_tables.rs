@@ -180,3 +180,63 @@ return {
     nul_free("the load's error", &e.to_string());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The fourth review's item 3: a finite number past what a 32-bit float
+/// holds (1e300) is the largest of its sign to Luau's colour calls. It
+/// became an infinity, and `gmnb.hsl`, `gmnb.mix` and `gmnb.alpha` gave
+/// back colours whose parts weren't numbers (NaN); where a call clamps it
+/// gives 0.3's colour still; a number that isn't finite is an error, as it
+/// was.
+#[test]
+fn a_number_past_a_floats_range_is_the_largest_to_the_colour_calls() {
+    let printed = |name: &str, body: &str| -> Vec<String> {
+        let theme = load(name, "", body);
+        let (_, drawn) = frame(&theme);
+        assert!(drawn.starts_with("drawn"), "{name}: {drawn}");
+        theme.take_log()
+    };
+    // What was NaN: finite now (a hue; a mix past `b`, its parts the
+    // largest float, clamped to 1 where they are drawn; no opacity).
+    for (what, call) in [
+        ("hsl", "gmnb.hsl(1e300, 0.5, 0.5)"),
+        ("mix", "gmnb.mix('#000000', '#ffffff', 1e300)"),
+        ("alpha", "gmnb.alpha('#ff000000', 1e300)"),
+    ] {
+        let lines = printed(
+            &format!("huge-{what}"),
+            &format!(
+                "local c = {call} for _, k in {{ 'r', 'g', 'b', 'a' }} do \
+                 local v = c[k] print(k, v == v and v ~= math.huge and v ~= -math.huge) end"
+            ),
+        );
+        assert_eq!(
+            lines,
+            ["r\ttrue", "g\ttrue", "b\ttrue", "a\ttrue"],
+            "{what}"
+        );
+    }
+    // What 0.3 clamped, as it did: an opaque colour's opacity at 1e300 is 1,
+    // a contrast target is 21's, a colour's part is 1.
+    let lines = printed(
+        "huge-as-0-3",
+        "print(gmnb.alpha('#ff0000', 1e300).a) \
+         local a, b = gmnb.with_contrast('#777777', '#ffffff', 1e300), gmnb.with_contrast('#777777', '#ffffff', 21) \
+         print(a.r == b.r and a.g == b.g and a.b == b.b) \
+         local c, d = gmnb.hsl(0, 1e300, 0.5), gmnb.hsl(0, 1, 0.5) \
+         print(c.r == d.r and c.g == d.g and c.b == d.b)",
+    );
+    assert_eq!(lines, ["1", "true", "true"]);
+    // What isn't finite is an error, as before.
+    for (what, call) in [
+        ("hsl", "gmnb.hsl(math.huge, 0.5, 0.5)"),
+        ("mix", "gmnb.mix('#000000', '#ffffff', 0/0)"),
+        ("alpha", "gmnb.alpha('#ff0000', -math.huge)"),
+    ] {
+        let theme = load(&format!("inf-{what}"), "", &format!("local c = {call}"));
+        let (_, drawn) = frame(&theme);
+        assert!(
+            drawn.contains(&format!("gmnb.{what}: a number that isn't finite")),
+            "{what}: {drawn}"
+        );
+    }
+}

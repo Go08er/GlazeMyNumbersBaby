@@ -14,8 +14,9 @@
 //! the docs name) are accepted, and anything the reader can't fully
 //! account for is refused rather than guessed at: a collection of more
 //! than [`MOST_FONTS`] fonts, a `name` table with more than
-//! [`MOST_NAMES`] records or two `name` tables in one font, a font with no
-//! family name, a family name in an encoding that isn't read here.
+//! [`MOST_NAMES`] records or two `name` tables in one font, family names of
+//! more than [`MOST_NAME_BYTES`] in all, a font with no family name, a
+//! family name in an encoding that isn't read here.
 
 use std::collections::HashSet;
 
@@ -26,6 +27,13 @@ const FAMILY_IDS: [u16; 3] = [1, 16, 21];
 /// The most fonts of a collection, and records of a `name` table, read.
 pub const MOST_FONTS: usize = 64;
 pub const MOST_NAMES: usize = 4096;
+/// The most bytes of family names a file's fonts may hold together, counted
+/// before each is decoded. Records and fonts may all point at the same
+/// string, so the counts above don't bound what reading them costs: 64
+/// fonts of 4096 records naming one string of 64 KiB, a file of some
+/// 115 KB, asked for 8.6 GB at once (Astra's fourth review). A family name
+/// is a few dozen bytes.
+pub const MOST_NAME_BYTES: usize = 1 << 20;
 
 fn u16_at(b: &[u8], at: usize) -> Option<u16> {
     Some(u16::from_be_bytes(
@@ -70,8 +78,9 @@ pub fn families(bytes: &[u8]) -> Option<Vec<String>> {
         _ => return None,
     }
     let mut out = Vec::new();
+    let mut left = MOST_NAME_BYTES;
     for start in starts {
-        names_of(bytes, start, &mut out)?;
+        names_of(bytes, start, &mut out, &mut left)?;
     }
     out.sort();
     out.dedup();
@@ -79,8 +88,9 @@ pub fn families(bytes: &[u8]) -> Option<Vec<String>> {
 }
 
 /// Adds the family names of the font whose table directory starts at
-/// `start`; `None` if there are none, or any can't be read.
-fn names_of(b: &[u8], start: usize, out: &mut Vec<String>) -> Option<()> {
+/// `start`, counting their bytes against `left`; `None` if there are none,
+/// or any can't be read, or they are more than is left.
+fn names_of(b: &[u8], start: usize, out: &mut Vec<String>, left: &mut usize) -> Option<()> {
     let tables = usize::from(u16_at(b, start.checked_add(4)?)?);
     let mut name = None;
     for i in 0..tables {
@@ -113,6 +123,8 @@ fn names_of(b: &[u8], start: usize, out: &mut Vec<String>) -> Option<()> {
         );
         let from = strings.checked_add(off)?;
         let raw = t.get(from..from.checked_add(len)?)?;
+        // (Counted before anything is made of it.)
+        *left = left.checked_sub(raw.len())?;
         let text = match (platform, encoding) {
             // Unicode, Windows (symbol or Unicode): UTF-16 big-endian.
             (0, _) | (3, 0 | 1) => {

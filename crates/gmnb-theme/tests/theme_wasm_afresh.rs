@@ -569,3 +569,149 @@ fn a_nul_in_a_module_themes_texts_is_never_shown() {
     );
     assert_eq!(t.def.options[0].label, "La\u{FFFD}bel");
 }
+
+// ---- A keypad's `place` without its `draw` ----------------------------------------------
+
+/// What the theme was told when it loaded, as text.
+fn load_notes(t: &Theme) -> Vec<String> {
+    t.notes.list.iter().map(|n| n.to_string()).collect()
+}
+
+/// The fourth review's item 2: a keypad layer with a `place` and no
+/// `draw` runs neither (as in v0.3.0: `place` moves the keys of the keypad
+/// its `draw` draws), and the theme is now told so when it loads. It was
+/// told nothing. Of Luau, and of a module that exports `place_keypad` but
+/// no `draw_keypad`.
+#[test]
+fn a_keypads_place_without_its_draw_is_noted() {
+    let (_d, t) = luau(
+        "place-alone",
+        "return { api = 1, name = 'T', layers = { keypad = { place = function() return { dx = 1 } end } } }",
+    );
+    let notes = load_notes(&t);
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.starts_with("layers.keypad.place:") && n.contains("draw")),
+        "{notes:?}"
+    );
+
+    let d = dir("place-alone-module");
+    let wat = "(module (memory (export \"memory\") 1)
+       (func (export \"place_keypad\") (param i32) (result i32) (i32.const 0)))";
+    let table = encoded(|e| {
+        e.table()
+            .key("api")
+            .number(1.0)
+            .key("name")
+            .str("Place")
+            .end();
+    });
+    std::fs::write(
+        d.0.join("theme.wasm"),
+        with_section(wat::parse_str(wat).unwrap(), "gmnb.theme", &table),
+    )
+    .unwrap();
+    let t = Theme::load_ready(Source::folder("place", &d.0), Limits::default())
+        .unwrap_or_else(|e| panic!("{e}"));
+    let notes = load_notes(&t);
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.starts_with("layers.keypad.place:") && n.contains("draw")),
+        "{notes:?}"
+    );
+}
+
+/// The same review's item 2, disproved: a theme with both files whose
+/// theme.wasm exports `draw_keypad` doesn't skip its Luau keypad's `place`.
+/// Only `draw_background` of such a module takes the place of its Luau's
+/// (`wasm::DRAWS`), so the keypad is Luau's: its `place` and its `draw` run.
+#[test]
+fn a_hybrids_module_draw_keypad_leaves_its_luau_place_and_draw() {
+    let d = dir("hybrid-keypad");
+    std::fs::write(
+        d.0.join("theme.luau"),
+        "return { api = 1, name = 'T', layers = { keypad = {
+            draw = function(draw, frame) draw:rect(0, 0, 1, 1, '#ff0000') end,
+            place = function(key, frame) return { dx = 1 } end,
+        } } }",
+    )
+    .unwrap();
+    std::fs::write(
+        d.0.join("theme.wasm"),
+        wat::parse_str(
+            "(module (memory (export \"memory\") 1)
+               (func (export \"draw_keypad\") (param i64) (result f64) (f64.const nan)))",
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let t = Theme::load_ready(Source::folder("hybrid", &d.0), Limits::default())
+        .unwrap_or_else(|e| panic!("{e}"));
+    let cells = cells();
+    let frame = Frame {
+        keys: Some(Keys {
+            pad: 7,
+            layout: 1,
+            cells: &cells,
+        }),
+        ..Frame::sized(30.0, 10.0)
+    };
+    let drawn = t
+        .draw(LayerKind::Keypad, &ctx(None), &frame)
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(drawn.list.ops.len(), 1, "Luau's draw");
+    assert_eq!(
+        drawn.places.len(),
+        cells.len(),
+        "Luau's place, for each key"
+    );
+    assert!(
+        drawn.places.iter().all(Option::is_some),
+        "{:?}",
+        drawn.places
+    );
+}
+
+/// Astra's fourth review: a theme that is its module alone gives its `n`th
+/// declared sound the id `n` (docs/theming-wasm.md), whatever came before
+/// it. The same sound declared twice took one id, and every sound after it
+/// one less than its place (only noted): declared `A, A, B`, id 2 played B
+/// and id 3 nothing. Each declaration now has its place; the same sound
+/// twice is made once (`gmnb-sound` shares what it rendered).
+#[test]
+fn a_modules_declared_sounds_have_their_places_ids() {
+    let d = dir("declared-twice");
+    let table = encoded(|e| {
+        e.table().key("api").number(1.0).key("name").str("Sounds");
+        e.key("declared").list();
+        for file in ["sounds/a.wav", "sounds/a.wav", "sounds/b.wav"] {
+            e.table().key("file").str(file).end();
+        }
+        e.end().end();
+    });
+    let wat = "(module (memory (export \"memory\") 1))";
+    std::fs::write(
+        d.0.join("theme.wasm"),
+        with_section(wat::parse_str(wat).unwrap(), "gmnb.theme", &table),
+    )
+    .unwrap();
+    let t = Theme::load_ready(Source::folder("sounds", &d.0), Limits::default())
+        .unwrap_or_else(|e| panic!("{e}"));
+    let notes: Vec<String> = t.notes.list.iter().map(|n| n.to_string()).collect();
+    assert!(
+        !notes.iter().any(|n| n.contains("this sound has id")),
+        "{notes:?}"
+    );
+    let names: Vec<String> = t
+        .sounds()
+        .sounds
+        .iter()
+        .map(|s| match s {
+            gmnb_sound::SoundSource::File { name, .. } => name.clone(),
+            other => format!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(names, ["sounds/a.wav", "sounds/a.wav", "sounds/b.wav"]);
+}

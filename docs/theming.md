@@ -256,7 +256,7 @@ What `theme.luau` returns:
 | `api` | number, required | The API version the theme is written for: `1`. |
 | `name` | string, required | Shown in Settings. |
 | `description`, `author`, `version`, `license` | string | Shown in Settings. |
-| `fonts` | list of file paths | Font files (TrueType or OpenType) in the theme's folder. They become available to this app only, under the family names inside them. A font whose family name the app already has (the base look's, the desktop's, an earlier theme's) is left out with a note, for a font stays in the app until it quits and would take the place of the one it is named after, whichever theme is chosen next; so is a file that is not a TrueType or OpenType font. |
+| `fonts` | list of file paths | Font files (TrueType or OpenType) in the theme's folder. They become available to this app only, under the family names inside them. A font whose family name the app already has (the base look's, the desktop's, an earlier theme's) is left out with a note, for a font stays in the app until it quits and would take the place of the one it is named after, whichever theme is chosen next; so is a file that is not a TrueType or OpenType font, or whose family names come to more than 1 MiB together. |
 | `credits` | list of `{ title, file }` | Shown in About → Legal while the theme is installed: a heading, and a text file from the theme's folder. For font licences. |
 | `options` | list | What Settings offers. See [Options](#options). |
 | `style` | function | `style(ctx)` → the style table. See the [reference](#reference-tokens). |
@@ -1427,7 +1427,9 @@ end
 
 `draw` must return `0` while `place` is still moving keys; the app does
 not guess. If `place` fails, or its calls together run past their limit,
-no key is moved that frame.
+no key is moved that frame. `place` runs only beside the layer's `draw`:
+a keypad layer with a `place` and no `draw` moves nothing, and the theme
+is told so when it loads.
 
 - The cells listed are the ones on screen, by row and column.
 - `pressed` is also true for the 110 ms a key typed on the keyboard is
@@ -1598,7 +1600,9 @@ The existing test becomes: `{"theme":"dark","palette":"ember"}` loads with
 ## The `gmnb` library
 
 Colour maths is `appcore::color`, the same code both apps use, done in
-32-bit floats. Functions take any Color and return `Rgba`.
+32-bit floats. Functions take any Color and return `Rgba`. A number past a
+32-bit float's range (±3.4 × 10³⁸) is taken as the largest of its sign; one
+that isn't finite (NaN, `math.huge`) is an error.
 
 | Function | Returns |
 |---|---|
@@ -1716,11 +1720,13 @@ The rules:
    values at most; a module's functions have 1,048,576 locals in all, and
    in any one of them the deepest nesting of blocks, loops and `if`s times
    its locals is at most 524,288, and its blocks' parameters and results
-   added up are at most 524,288; and the loops' nesting times the locals
-   squared, added up over the functions, is at most 67,108,864. A module
+   added up are at most 524,288; the loops' nesting times the locals
+   squared, added up over the functions, is at most 67,108,864; and a
+   function's loops nest 256 deep at most, their depths cubed, added up over
+   the functions, at most 67,108,864 (whatever the locals). A module
    past any of them is left out, with a note saying which. Code from
    `rustc` is nowhere near them (Aurora's, the largest GMNB ships, comes to
-   under a hundredth of each). A module's memory grows to 64 MiB at most: past
+   under a hundredth of each, and nests its loops 4 deep). A module's memory grows to 64 MiB at most: past
    that, `memory.grow` returns −1.
 4. **Time.** A call runs inside the deadline of the hook that makes it,
    on the hook's own processor time: a frame's 8 ms, a `style`'s 50 ms,
@@ -1838,8 +1844,9 @@ as `module_cache` in `settings.json`).
   compiles again (Aurora then reaches its first frame some 95 ms later:
   209 ms from GMNB's start, against 114 ms with its module kept).
 - **Off:** nothing in the folder is read, written or even looked at, and
-  turning it off removes what GMNB kept there (on a thread of its own).
-  Turned on again, it starts empty.
+  turning it off removes what GMNB kept there (on a thread of its own;
+  another GMNB's write under way stays). Turned on again, it starts empty;
+  turned on again before that removal has run, it keeps what was there.
 
 DGMNB has no themes and no modules: it keeps nothing of the kind.
 
@@ -1891,7 +1898,7 @@ says so beside *Open themes folder*.
 | A play: `volume`; `rate`; `pan`; `delay` | 0 to 1; 0.5 to 2; −1 to 1; 0 to 1 s |
 | Time: one `sound` call | 2 ms |
 | Modules: count; all together; a module's memory | 4; 256 KiB, counted before anything is compiled; 64 MiB, declared or grown |
-| Modules: what the code asks of the compiler | A type's values: 64; a module's locals: 1,048,576; a function's nesting × locals, and its blocks' values: 524,288 each; its loops' nesting × locals², over the functions: 67,108,864 (rule 3) |
+| Modules: what the code asks of the compiler | A type's values: 64; a module's locals: 1,048,576; a function's nesting × locals, and its blocks' values: 524,288 each; its loops' nesting × locals², over the functions: 67,108,864; a function's loops nested: 256, cubed over the functions: 67,108,864 (rule 3) |
 | Modules: time; `read` | A call runs inside its hook's deadline; 1 MiB a call |
 | Module pictures: size; count; changes | 262 144 pixels, any shape, 16 384 a side; 4; 30 a second each (counted against "Images: total decoded" at their current size) |
 

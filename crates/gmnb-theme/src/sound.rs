@@ -209,6 +209,11 @@ struct Sounds {
     notes: Notes,
     /// Whether "more than 32 sounds" has been said.
     full: bool,
+    /// Declaring a module's list ([`declare_own`]): each declaration takes
+    /// its place's id, the same sound again too (Astra's fourth review: it
+    /// took the earlier one's, and every sound after one less than its
+    /// place). The sound engine makes the same sound once.
+    positional: bool,
 }
 
 type Shared = Rc<RefCell<Sounds>>;
@@ -261,6 +266,7 @@ pub fn register(lua: &Lua, gmnb: &Table) -> mlua::Result<()> {
             let mut sounds = sounds.borrow_mut();
             let mut handles = handles.borrow_mut();
             if what != Declared::Silent
+                && !sounds.positional
                 && let Some(at) = sounds.list.iter().position(|d| *d == what)
             {
                 return Ok(handles[at + 1].clone());
@@ -480,8 +486,8 @@ pub(crate) const DECLARED: &str = "declared";
 /// Luau's calls would: each `{ synth = recipe }` through `gmnb.synth`, each
 /// `{ file = name, gain = g }` through `gmnb.sound`, in `engine`. Anything
 /// else is declared as a silent sound (so that the ids after it stay
-/// theirs), with a sound note. A sound that doesn't get its place's id (the
-/// same recipe as an earlier one, or one past the 32) is noted in `notes`.
+/// theirs), with a sound note. Each takes its place's id, the same sound as
+/// an earlier one too; one that can't (past the 32) is noted in `notes`.
 pub(crate) fn declare_own(engine: &crate::Engine, list: &ThemeValue, notes: &mut Notes) {
     let lua = engine.lua();
     let entries: &[ThemeValue] = match list {
@@ -492,10 +498,17 @@ pub(crate) fn declare_own(engine: &crate::Engine, list: &ThemeValue, notes: &mut
             return;
         }
     };
+    let positional = |on: bool| {
+        if let Some(s) = shared(lua) {
+            s.borrow_mut().positional = on;
+        }
+    };
+    positional(true);
     let declared: mlua::Result<Vec<Option<i64>>> = entries
         .iter()
         .map(|entry| declare_one(lua, entry))
         .collect();
+    positional(false);
     match declared {
         Ok(ids) => {
             for (i, id) in ids.into_iter().enumerate() {
@@ -504,7 +517,7 @@ pub(crate) fn declare_own(engine: &crate::Engine, list: &ThemeValue, notes: &mut
                     notes.push(
                         &format!("{DECLARED}[{place}]"),
                         format!(
-                            "this sound has id {}, not {place}: it is an earlier one again, or one past the {}",
+                            "this sound has id {}, not {place}: it is one past the {}",
                             id.unwrap_or(0),
                             limits::SOUNDS
                         ),

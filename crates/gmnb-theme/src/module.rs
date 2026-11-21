@@ -106,6 +106,14 @@ const MAX_BLOCK_VALUES: u64 = 1 << 19;
 /// functions: the time the compiler takes over a loop grows as the square of
 /// the locals it reads, for each loop it is inside.
 const MAX_LOOP_WORK: u64 = 1 << 26;
+/// A function's loops nested in one another, whatever its locals; and their
+/// depths cubed, added up over the module's functions. The compiler's time
+/// over loops that each branch back from the innermost grows as about the
+/// cube of their depth, locals or none (the fourth review's item 4: with no
+/// locals every cap above counted them as nothing, and 16,000 of them, a
+/// module of 128 KiB, took the compiler past ten minutes; 2,000 took 9 s).
+const MAX_LOOP_DEPTH: u64 = 256;
+const MAX_LOOP_DEPTHS: u64 = 1 << 26;
 /// Why a theme's hooks wait.
 pub(crate) const HELD: &str = "the theme's modules are still being compiled";
 
@@ -613,6 +621,8 @@ struct Cost {
     locals: u64,
     /// Their loops' nesting times locals squared, added up.
     loop_work: u64,
+    /// Their loops' nesting cubed, added up.
+    loop_depths: u64,
 }
 
 impl Cost {
@@ -664,6 +674,12 @@ impl Cost {
             };
             open.push(is_loop);
             loops += u64::from(is_loop);
+            if loops > MAX_LOOP_DEPTH {
+                return Err(format!(
+                    "nests loops more than {MAX_LOOP_DEPTH} deep in a function: the \
+                     compiler's time grows with that depth, cubed"
+                ));
+            }
             deepest = deepest.max(open.len() as u64);
             loops_deepest = loops_deepest.max(loops);
             values = values.saturating_add(ty);
@@ -684,6 +700,16 @@ impl Cost {
         self.loop_work = self
             .loop_work
             .saturating_add(loops_deepest.saturating_mul(locals).saturating_mul(locals));
+        self.loop_depths = self
+            .loop_depths
+            .saturating_add(loops_deepest.saturating_pow(3));
+        if self.loop_depths > MAX_LOOP_DEPTHS {
+            return Err(format!(
+                "has loops nested {loops_deepest} deep: the compiler's time grows with the \
+                 depth of each function's, cubed, added up over the functions, and may not \
+                 pass {MAX_LOOP_DEPTHS}"
+            ));
+        }
         if self.loop_work > MAX_LOOP_WORK {
             return Err(format!(
                 "has loops nested {loops_deepest} deep in a function of {locals} locals: the \
@@ -1596,10 +1622,19 @@ fn call(lua: &Lua, modules: &RefCell<Modules>, args: MultiValue) -> mlua::Result
         // memory as the late call left it).
         Some(_) if span.is_over() => timeout(&mut m),
         Some(Ok(())) => Ok(out.iter().map(result).collect()),
-        Some(Err(e)) => Err(mlua::Error::runtime(format!(
-            "module:call: {file}: {name}: {}",
-            short(&e)
-        ))),
+        Some(Err(e)) => {
+            // A trap: the theme's own module (a theme with both files whose
+            // Luau calls it) starts afresh, as after a trap in any of its
+            // hooks; a Luau theme's other modules keep their memory (the
+            // fourth review's item 5: the own one kept it too).
+            if m.slots[at].own {
+                m.own_failed(at);
+            }
+            Err(mlua::Error::runtime(format!(
+                "module:call: {file}: {name}: {}",
+                short(&e)
+            )))
+        }
     }
 }
 

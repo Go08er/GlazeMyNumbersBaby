@@ -303,3 +303,144 @@ fn modules_inside_the_limits_compile() {
     wide_frame.extend([0x7f, 0x0b]);
     compiles("wide-frame", &one(wide_frame));
 }
+
+/// `depth` loops inside one another over `locals` locals (0 or 1), and in
+/// the innermost a `br_if` back to each of them: every loop has a back-edge
+/// from the innermost (the fourth review's item 4: with no locals, every
+/// cap that multiplies by them counts this as nothing).
+fn back_edges(depth: usize, locals: usize) -> Vec<u8> {
+    one(back_edge_body(depth, locals))
+}
+
+/// The function of [`back_edges`].
+fn back_edge_body(depth: usize, locals: usize) -> Vec<u8> {
+    let mut body = Vec::new();
+    if locals == 0 {
+        body.push(0);
+    } else {
+        body.push(1);
+        leb(locals as u64, &mut body);
+        body.push(0x7f);
+    }
+    for _ in 0..depth {
+        body.extend([0x03, 0x40]);
+    }
+    for k in 0..depth {
+        if locals == 0 {
+            body.extend([0x41, 0]);
+        } else {
+            body.extend([0x20, 0]);
+        }
+        body.push(0x0d);
+        leb(k as u64, &mut body);
+    }
+    body.extend(std::iter::repeat_n(0x0b, depth + 1));
+    body
+}
+
+/// The process's peak resident memory so far, in KiB.
+fn peak_kib() -> i64 {
+    // SAFETY: a zeroed rusage to read into.
+    unsafe {
+        let mut usage: libc::rusage = std::mem::zeroed();
+        assert_eq!(libc::getrusage(libc::RUSAGE_SELF, &mut usage), 0);
+        usage.ru_maxrss
+    }
+}
+
+/// The fourth review's item 4, measured: what compiling the most such loops
+/// a module of 128 KiB holds takes, alone in its process (run it by name,
+/// `--ignored --exact`, with `GMNB_LOCALS` 0 or 1 and, if wanted,
+/// `GMNB_DEPTH`).
+#[test]
+#[ignore = "a measurement, run alone"]
+fn measure_loops_with_back_edges() {
+    let locals: usize = std::env::var("GMNB_LOCALS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    let depth: usize = std::env::var("GMNB_DEPTH")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(16_000);
+    let bytes = back_edges(depth, locals);
+    let before = peak_kib();
+    let (notes, took, drew) = compile(&format!("back-edges-{locals}"), &bytes);
+    eprintln!(
+        "back edges: depth {depth}, {locals} locals, {} bytes: {took:?}, peak {} MiB (before {} MiB), drew {drew}, notes {notes:?}",
+        bytes.len(),
+        peak_kib() / 1024,
+        before / 1024
+    );
+}
+
+/// The deepest nesting of loops in any function of `bytes`, and the depths
+/// cubed, added up over the functions.
+fn loop_depths(bytes: &[u8]) -> (u64, u64) {
+    use wasmparser::{Operator, Parser, Payload};
+    let (mut deepest, mut cubes) = (0u64, 0u64);
+    for payload in Parser::new(0).parse_all(bytes) {
+        let Payload::CodeSectionEntry(body) = payload.unwrap() else {
+            continue;
+        };
+        let (mut open, mut loops, mut most) = (Vec::new(), 0u64, 0u64);
+        for op in body.get_operators_reader().unwrap() {
+            match op.unwrap() {
+                Operator::Loop { .. } => {
+                    open.push(true);
+                    loops += 1;
+                    most = most.max(loops);
+                }
+                Operator::Block { .. }
+                | Operator::If { .. }
+                | Operator::Try { .. }
+                | Operator::TryTable { .. } => open.push(false),
+                Operator::End => loops -= u64::from(open.pop() == Some(true)),
+                _ => {}
+            }
+        }
+        deepest = deepest.max(most);
+        cubes += most.pow(3);
+    }
+    (deepest, cubes)
+}
+
+/// The fourth review's item 4: loops nested deep, each branching back from
+/// the innermost, are refused before they are compiled, locals or none (one
+/// function of 16,000 of them, 128 KiB, took the compiler past ten minutes;
+/// 2,000, 9 s). Just inside the cap they compile in a few hundredths of a
+/// second; and the modules GMNB ships nest theirs a few deep.
+#[test]
+fn loops_nested_deep_are_refused_before_they_are_compiled() {
+    refused(
+        "back-edges",
+        &back_edges(16_000, 0),
+        "nests loops more than 256 deep",
+    );
+    refused(
+        "back-edges-local",
+        &back_edges(16_000, 1),
+        "nests loops more than 256 deep",
+    );
+    // Five functions just inside the cap: their depths cubed, added up.
+    refused(
+        "back-edges-five",
+        &module(&[nothing()], &vec![(0, back_edge_body(256, 0)); 5]),
+        "has loops nested 256 deep",
+    );
+    compiles("back-edges-fit", &back_edges(256, 0));
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for file in [
+        "apps/gmnb/themes/aurora/theme.wasm",
+        "apps/gmnb/themes/swirls/paint.wasm",
+        "crates/gmnb-theme/tests/themes/aurora-luau/grain.wasm",
+        "crates/gmnb-theme/tests/themes/aurora-luau/light.wasm",
+        "crates/gmnb-theme/tests/themes/template/theme.wasm",
+        "crates/gmnb-theme/tests/themes/tour/theme.wasm",
+    ] {
+        let (deepest, cubes) = loop_depths(&std::fs::read(root.join(file)).unwrap());
+        eprintln!("{file}: loops {deepest} deep, cubes {cubes}");
+        assert!(deepest <= 256 / 10, "{file}: {deepest}");
+        assert!(cubes <= (1 << 26) / 100, "{file}: {cubes}");
+    }
+}

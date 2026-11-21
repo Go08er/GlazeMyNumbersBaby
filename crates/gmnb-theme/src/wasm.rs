@@ -142,6 +142,10 @@ pub(crate) struct Setup {
     /// before the module started afresh is none of the new start's (the
     /// third outside review's item 2: each start numbered from 1 again).
     pub(crate) paints_before: Rc<Cell<usize>>,
+    /// The context of the theme's Luau hook that runs now, or ran last
+    /// (`Theme`'s `fill_ctx`): what a call of the module from that Luau is
+    /// told ([`Host::begin_call`]).
+    pub(crate) ctx: Rc<RefCell<Ctx>>,
 }
 
 impl Setup {
@@ -153,6 +157,7 @@ impl Setup {
             pictures: Rc::default(),
             lua: None,
             paints_before: Rc::default(),
+            ctx: Rc::default(),
         }
     }
 }
@@ -259,9 +264,15 @@ impl Host {
     /// nothing, its paints its own, as a hook call's are (the second
     /// review's item 1: such calls skipped this, a handle from one Luau
     /// draw was good in the next, and the paints of 66 draws were counted
-    /// as one call's). Its context is the last hook's.
+    /// as one call's). Its context is that of the Luau hook it is made from
+    /// (the fourth review's item 5: it was the module's last hook's).
     pub(crate) fn begin_call(&mut self) {
         self.tell(&Told::Nothing);
+        let ctx = self.setup.ctx.borrow();
+        if self.ctx != *ctx {
+            self.ctx = ctx.clone();
+        }
+        drop(ctx);
         self.forget_paints();
     }
 
@@ -1115,10 +1126,11 @@ fn write_text(c: &mut Caller<'_, Data>, out: i32, cap: i32, text: &str) -> Resul
     Ok(i32::try_from(text.len()).unwrap_or(i32::MAX))
 }
 
-/// A number as `gmnb.*` take one: finite, as `f32`.
+/// A number as `gmnb.*` take one: finite, as `f32` (one past its range the
+/// largest of its sign, as Luau's `finite` has it).
 fn finite(what: &str, n: f64) -> Result<f32> {
     if n.is_finite() {
-        Ok(n as f32)
+        Ok(n.clamp(-f64::from(f32::MAX), f64::from(f32::MAX)) as f32)
     } else {
         Err(fail(format!("{what}: a number that isn't finite")))
     }

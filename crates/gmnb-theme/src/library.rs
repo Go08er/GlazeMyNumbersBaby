@@ -25,9 +25,14 @@ fn bad(what: &str, problem: impl std::fmt::Display) -> mlua::Error {
     mlua::Error::runtime(format!("gmnb.{what}: {problem}"))
 }
 
+/// `n` as a 32-bit float: a finite number past its range (`1e300`) is the
+/// largest of its sign, so that what a call clamps comes out as 0.3's did,
+/// and nothing becomes NaN (the fourth review's item 3: it became an
+/// infinity, and `hsl`'s, `mix`'s and `alpha`'s parts NaN). A number that
+/// isn't finite (NaN, `math.huge`) is an error.
 fn finite(what: &str, n: f64) -> mlua::Result<f32> {
     if n.is_finite() {
-        Ok(n as f32)
+        Ok(n.clamp(-f64::from(f32::MAX), f64::from(f32::MAX)) as f32)
     } else {
         Err(bad(what, "a number that isn't finite"))
     }
