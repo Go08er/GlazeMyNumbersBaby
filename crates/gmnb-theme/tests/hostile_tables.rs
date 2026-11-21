@@ -180,3 +180,28 @@ return {
     nul_free("the load's error", &e.to_string());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The fourth review's item 3: a number past what a 32-bit float holds
+/// (1e300) is a number that isn't finite to Luau's colour calls, as
+/// `math.huge` is. It became an infinity, and `gmnb.hsl`, `gmnb.mix` and
+/// `gmnb.alpha` gave back colours whose parts weren't numbers (NaN).
+#[test]
+fn a_number_past_a_floats_range_is_not_finite_to_the_colour_calls() {
+    for (what, call) in [
+        ("hsl", "gmnb.hsl(1e300, 0.5, 0.5)"),
+        ("mix", "gmnb.mix('#000000', '#ffffff', 1e300)"),
+        ("alpha", "gmnb.alpha('#ff000000', 1e300)"),
+    ] {
+        let theme = load(
+            &format!("huge-{what}"),
+            "",
+            &format!("local c = {call} print(c.r, c.g, c.b, c.a)"),
+        );
+        let (_, drawn) = frame(&theme);
+        assert!(
+            drawn.contains(&format!("gmnb.{what}: a number that isn't finite")),
+            "{what}: {drawn} {:?}",
+            theme.take_log()
+        );
+    }
+}

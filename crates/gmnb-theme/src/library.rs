@@ -25,9 +25,13 @@ fn bad(what: &str, problem: impl std::fmt::Display) -> mlua::Error {
     mlua::Error::runtime(format!("gmnb.{what}: {problem}"))
 }
 
+/// `n` as a 32-bit float, if it is finite as one: a number past its range
+/// (`1e300`) is one that isn't, as `math.huge` is (the fourth review's item
+/// 3: it became an infinity, and a colour's parts NaN).
 fn finite(what: &str, n: f64) -> mlua::Result<f32> {
-    if n.is_finite() {
-        Ok(n as f32)
+    let x = n as f32;
+    if x.is_finite() {
+        Ok(x)
     } else {
         Err(bad(what, "a number that isn't finite"))
     }

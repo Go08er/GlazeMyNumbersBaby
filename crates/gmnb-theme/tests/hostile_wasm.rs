@@ -59,7 +59,10 @@ const IMPORTS: &str = r#"(import "gmnb" "paint_color" (func $paint_color (param 
   (import "gmnb" "pixels_set" (func $pixels_set (param i32 i32 i32) (result i32)))
   (import "gmnb" "picture_number" (func $picture_number (param i32 i32) (result f64)))
   (import "gmnb" "sound_synth" (func $sound_synth (param i32) (result i32)))
-  (import "gmnb" "sound_file" (func $sound_file (param i32 i32 f64) (result i32)))"#;
+  (import "gmnb" "sound_file" (func $sound_file (param i32 i32 f64) (result i32)))
+  (import "gmnb" "color_hsl" (func $color_hsl (param f64 f64 f64 f64 i32)))
+  (import "gmnb" "color_mix" (func $color_mix (param f64 f64 f64 f64 f64 f64 f64 f64 f64 i32)))
+  (import "gmnb" "color_alpha" (func $color_alpha (param f64 f64 f64 f64 f64 i32)))"#;
 
 /// The module's memory: one page (64 KiB).
 const PAGE: i64 = 65_536;
@@ -908,4 +911,27 @@ fn counts_past_their_caps_are_refused() {
             .any(|n| n.contains("a theme may make 4 pictures to fill")),
         "Luau's note"
     );
+}
+
+/// The fourth review's item 3, of a module: a number past what a 32-bit
+/// float holds (1e300) is a number that isn't finite to the colour imports,
+/// as an infinity is. It became one, and the colour written was NaN.
+#[test]
+fn a_number_past_a_floats_range_is_not_finite_to_the_colour_imports() {
+    for (name, body) in [
+        (
+            "hsl huge",
+            "(call $color_hsl (f64.const 1e300) (f64.const 0.5) (f64.const 0.5) (f64.const 1) (i32.const 64))",
+        ),
+        (
+            "mix huge",
+            "(call $color_mix (f64.const 0) (f64.const 0) (f64.const 0) (f64.const 1) (f64.const 1) (f64.const 1) (f64.const 1) (f64.const 1) (f64.const 1e300) (i32.const 64))",
+        ),
+        (
+            "alpha huge",
+            "(call $color_alpha (f64.const 1) (f64.const 0) (f64.const 0) (f64.const 0) (f64.const 1e300) (i32.const 64))",
+        ),
+    ] {
+        refused(name, body, "", "a number that isn't finite");
+    }
 }
