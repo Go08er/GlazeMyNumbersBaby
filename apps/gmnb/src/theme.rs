@@ -171,6 +171,8 @@ struct Pending {
     token: u64,
     id: String,
     theme: Theme,
+    /// Its files as they were loaded ([`Hub::shown_files`]).
+    files: Option<String>,
 }
 
 /// The theme the frame-rate floor charges a frame to ([`Hub::floor_watched`]):
@@ -188,6 +190,12 @@ pub struct Hub {
     /// The theme chosen last, while its modules compile: the one showing
     /// stays meanwhile.
     pending: RefCell<Option<Pending>>,
+    /// The files of the theme showing as they were loaded
+    /// ([`crate::floor::fingerprint`], taken before its file ran; `None`
+    /// for GMNB's own copy of a built-in theme, whose files never change):
+    /// what its mark is of. (Its folder as it was when the floor caught it
+    /// marked the replacement of files replaced while the theme ran.)
+    shown_files: RefCell<Option<String>>,
     /// The chosen theme's source while it failed to load (it shows the base
     /// look): where Settings' watch looks for its module mended.
     failed: RefCell<Option<Source>>,
@@ -395,6 +403,7 @@ impl Hub {
         let hub = Rc::new(Hub {
             theme: RefCell::new(None),
             pending: RefCell::new(None),
+            shown_files: RefCell::new(None),
             failed: RefCell::new(None),
             loads: Cell::new(0),
             active: RefCell::new(String::new()),
@@ -818,6 +827,13 @@ impl Hub {
             "" => None,
             id => self.sources().into_iter().find(|s| s.id == id),
         };
+        // Its files before any of them is read: what runs is of them, or
+        // of files newer still (a mark of it then goes when it is next
+        // loaded: never one the theme ran its frames from is lost).
+        let files = source
+            .as_ref()
+            .filter(|s| s.dir().is_some())
+            .map(crate::floor::fingerprint);
         let mut loaded = source.map(|source| Theme::load(source, Limits::default()));
         if let Some(Ok(theme)) = &mut loaded
             && let Some(job) = theme.prepare_modules()
@@ -837,30 +853,42 @@ impl Hub {
                         token,
                         id: id.to_string(),
                         theme,
+                        files,
                     }));
                     return;
                 }
             }
         }
-        self.switch(id, loaded);
+        self.switch(id, loaded, files);
     }
 
     /// A theme's modules were compiled ([`crate::compile`]): if it is still
     /// the one chosen last, it is started and switches in now.
     pub fn compiled(&self, token: u64, done: gmnb_theme::module::Compiled) {
         let pending = self.pending.borrow_mut().take_if(|p| p.token == token);
-        let Some(Pending { id, mut theme, .. }) = pending else {
+        let Some(Pending {
+            id,
+            mut theme,
+            files,
+            ..
+        }) = pending
+        else {
             return;
         };
         theme.install_modules(done);
-        self.switch(&id, Some(Ok(theme)));
+        self.switch(&id, Some(Ok(theme)), files);
         let style = self.style();
         tell_all(&self.switch_subscribers, &style);
     }
 
     /// Shows the theme loaded for `id` (`None`: it isn't installed), the
-    /// one showing let go.
-    fn switch(&self, id: &str, loaded: Option<Result<Theme, themes::LoadError>>) {
+    /// one showing let go. `files`: its files as they were loaded.
+    fn switch(
+        &self,
+        id: &str,
+        loaded: Option<Result<Theme, themes::LoadError>>,
+        files: Option<String>,
+    ) {
         *self.active.borrow_mut() = id.to_string();
         self.error.replace(None);
         self.missing.set(false);
@@ -872,6 +900,7 @@ impl Hub {
         // a time but while a theme's file runs, and while its modules
         // compile.
         self.theme.replace(None);
+        self.shown_files.replace(None);
         self.epoch.set(self.epoch.get() + 1);
         if !id.is_empty() {
             match loaded {
@@ -891,6 +920,7 @@ impl Hub {
                     }
                     let source = theme.source.clone();
                     self.theme.replace(Some(theme));
+                    self.shown_files.replace(files);
                     self.recheck_mark(&source);
                 }
                 Some(Err(e)) => {
@@ -1639,7 +1669,7 @@ impl Hub {
             return;
         };
         let mark = crate::floor::Mark {
-            files: crate::floor::fingerprint(&source),
+            files: self.files_shown(&source),
             caught,
             at: unix_now(),
             anyway: false,
@@ -1651,7 +1681,7 @@ impl Hub {
         }
         // A theme waiting for its modules doesn't switch in after this.
         self.pending.replace(None);
-        self.switch("", None);
+        self.switch("", None, None);
         // (A run's own choice of the saved theme leaves it saved, A4.)
         self.persist_slow((!self.run_choice.get()).then_some(id.as_str()));
         self.tell(&format!(
@@ -1680,12 +1710,22 @@ impl Hub {
         }
     }
 
+    /// The files of the theme showing, `source`, as they were loaded
+    /// ([`Hub::shown_files`]; GMNB's own copy of a built-in theme, what it
+    /// carries).
+    fn files_shown(&self, source: &Source) -> String {
+        self.shown_files
+            .borrow()
+            .clone()
+            .unwrap_or_else(|| crate::floor::fingerprint(source))
+    }
+
     /// A marked theme switched in: its mark goes if its files changed.
     fn recheck_mark(&self, source: &Source) {
         let Some(files) = self.slow.borrow().get(&source.id).map(|m| m.files.clone()) else {
             return;
         };
-        if crate::floor::fingerprint(source) != files {
+        if self.files_shown(source) != files {
             self.slow.borrow_mut().remove(&source.id);
             eprintln!(
                 "gmnb: theme “{}”'s files changed since it was too slow: no longer marked slow",
@@ -1861,10 +1901,18 @@ impl Hub {
     /// gone is still named (put back, it is noticed, and its folder stays
     /// watched meanwhile); and a theme that didn't load (a `theme.wasm`
     /// broken or half copied is one) is named by its `theme.wasm`, so that
-    /// the build that mends it loads it.
+    /// the build that mends it loads it. A theme's own `theme.wasm` is
+    /// named whether or not it was there as it loaded: a theme with a
+    /// `theme.luau` loads without it while it is gone (a build's clean),
+    /// and it is noticed when it is back (the second review, item 2: it
+    /// wasn't, as the load without it named it no more).
     pub fn module_files(&self) -> Vec<PathBuf> {
         let files = |t: &Theme| -> Vec<PathBuf> {
-            t.modules()
+            let mut named = t.modules();
+            if !named.iter().any(|f| f == themes::WASM_FILE) {
+                named.push(themes::WASM_FILE.to_string());
+            }
+            named
                 .iter()
                 .flat_map(|f| module_paths(&t.source, f))
                 .collect()
@@ -2701,6 +2749,46 @@ mod tests {
                 assert_eq!(hub.shown(), "");
                 assert!(hub.slow_mark("a").is_some());
                 assert_eq!(*unselected.borrow(), [Some("b".to_string()), None]);
+            },
+        );
+    }
+
+    /// A mark is of the files the theme caught was loaded from (the second
+    /// review, item 1). Caught as it was loaded, it stays marked when it is
+    /// chosen again. Its files replaced while it runs (Settings closed) and
+    /// then caught, the replacement, chosen next, is not marked: it never
+    /// ran. (It was: the mark took the folder's files as they were when the
+    /// floor caught the theme, and the replacement's matched.)
+    #[test]
+    fn a_mark_is_of_the_files_the_theme_caught_was_loaded_from() {
+        hub_test(
+            "a_mark_is_of_the_files_the_theme_caught_was_loaded_from",
+            |themes| {
+                let hub = hub_with(themes, &["a"], "a");
+                let caught = |hub: &Hub| {
+                    let watched = hub.floor_watched().expect("a watched");
+                    hub.floor_caught(watched, crate::floor::Caught::Frame(0.6));
+                    run_waiting();
+                    assert_eq!(hub.shown(), "", "a was caught");
+                };
+                caught(&hub);
+                hub.set_theme("a");
+                assert!(
+                    hub.slow_mark("a").is_some(),
+                    "the same files lost their mark"
+                );
+                std::fs::write(
+                    themes.join("a").join(themes::THEME_FILE),
+                    "return { api = 1, name = \"a, replaced\" }",
+                )
+                .expect("the replacement");
+                caught(&hub);
+                assert!(hub.slow_mark("a").is_some());
+                hub.set_theme("a");
+                assert!(
+                    hub.slow_mark("a").is_none(),
+                    "the replacement was marked for the theme it replaced"
+                );
             },
         );
     }

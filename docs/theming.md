@@ -224,7 +224,8 @@ yours to edit, delete or replace.
   is written, replaced, or put back after being deleted, its folder deleted
   and made again included; and so a theme that is its `theme.wasm` alone and
   didn't load (a build that failed, a copy that stopped half way) loads once
-  the module is mended. Another theme chosen before the folder has been
+  the module is mended, and a theme with a `theme.luau` too, loaded without
+  its `theme.wasm` while that was gone, is loaded with it when it is back. Another theme chosen before the folder has been
   still for 300 ms isn't loaded again for it.
 - **The chosen theme deleted** (seen at start, while Settings is open, or
   as Settings opens): the base look, and a toast that says the theme isn't
