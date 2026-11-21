@@ -985,3 +985,26 @@ fn a_theme_out_of_memory_in_visible_or_an_action_is_unloaded() {
         "{err}"
     );
 }
+
+/// A slider whose range is so small that a hundredth of it is 0 (no step
+/// given: Settings steps by a hundredth): Settings opens, and the slider
+/// steps by the whole range (Astra's fifth review, item 1: GTK refuses a
+/// step of 0, and GMNB stopped; as in 0.3).
+#[test]
+fn a_slider_too_fine_for_a_hundredth_opens_settings() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    const THEME: &str = r#"return { api = 1, name = "Fine", options = {
+	{ id = "fine", type = "slider", label = "Fine", min = 0, max = 1e-323 } } }"#;
+    let err = run(
+        &display,
+        THEME,
+        &[("GMNB_STEPS", "settings;wait:500;close;quit")],
+        30_000,
+    );
+    assert!(!err.contains("panicked"), "{err}");
+    assert!(err.contains("floor: "), "the steps didn't finish: {err}");
+}
+

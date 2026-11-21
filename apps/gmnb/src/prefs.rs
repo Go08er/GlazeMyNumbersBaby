@@ -1350,10 +1350,14 @@ impl ThemeSettings {
                 percent,
             } => {
                 let (min, max, percent) = (*min, *max, *percent);
-                let step = if *step > 0.0 {
-                    *step
-                } else {
-                    (max - min) / 100.0
+                // A hundredth of the range without one, or the whole range
+                // where a hundredth of it is 0 (a range of a few of the
+                // smallest numbers there are): GTK refuses a step of 0, and
+                // GMNB stopped (Astra's fifth review, item 1; as in 0.3).
+                let step = match (*step, (max - min) / 100.0) {
+                    (step, _) if step > 0.0 => step,
+                    (_, hundredth) if hundredth > 0.0 => hundredth,
+                    _ => max - min,
                 };
                 let now = match value {
                     Some(OptionValue::Number(n)) => *n,
