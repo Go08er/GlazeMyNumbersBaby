@@ -140,11 +140,14 @@ impl Turns {
     }
 
     /// One pass now, and if anything is left, the rest in passes to come,
-    /// each in an idle callback of its own. `answer` makes one call.
+    /// each in an idle callback of its own. `answer` makes one call; `done`
+    /// is called once the last of the passes to come is done (what they
+    /// made is shown then: Astra's fifth review, item 6, as the caller
+    /// showed what the first pass made alone).
     /// While a pass is waiting already, what was asked waits for it:
     /// however many changes come in one turn of the main loop, they cost
     /// one pass's budget there.
-    pub fn go(self: &Rc<Self>, answer: Rc<dyn Fn(Ask)>) {
+    pub fn go(self: &Rc<Self>, answer: Rc<dyn Fn(Ask)>, done: Rc<dyn Fn()>) {
         if self.idle.borrow().is_some() || !self.run(&*answer) {
             return;
         }
@@ -158,6 +161,7 @@ impl Turns {
             }
             // Done: the source goes as this returns.
             turns.idle.borrow_mut().take();
+            done();
             glib::ControlFlow::Break
         });
         *self.idle.borrow_mut() = Some(id);

@@ -985,3 +985,93 @@ fn a_theme_out_of_memory_in_visible_or_an_action_is_unloaded() {
         "{err}"
     );
 }
+
+/// A slider whose range is so small that a hundredth of it is 0 (no step
+/// given: Settings steps by a hundredth): Settings opens, and the slider
+/// steps by the whole range (Astra's fifth review, item 1: GTK refuses a
+/// step of 0, and GMNB stopped; as in 0.3).
+#[test]
+fn a_slider_too_fine_for_a_hundredth_opens_settings() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    const THEME: &str = r#"return { api = 1, name = "Fine", options = {
+	{ id = "fine", type = "slider", label = "Fine", min = 0, max = 1e-323 } } }"#;
+    let err = run(
+        &display,
+        THEME,
+        &[("GMNB_STEPS", "settings;wait:500;close;quit")],
+        30_000,
+    );
+    assert!(!err.contains("panicked"), "{err}");
+    assert!(err.contains("floor: "), "the steps didn't finish: {err}");
+}
+
+/// What a theme's option hooks note in the passes Settings makes after its
+/// first (each pass has 10 ms; these `visible`s take 3 ms each) is in
+/// Settings' report once the last pass is done (Astra's fifth review, item
+/// 6: the report was made after the first pass alone).
+#[test]
+fn what_the_last_pass_of_option_hooks_notes_is_in_the_report() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    const THEME: &str = r#"
+local options = {}
+for i = 1, 20 do
+	options[#options + 1] = { id = "o" .. i, type = "toggle", label = "O" .. i, default = true,
+		visible = function(o, ctx)
+			local t = os.clock()
+			while os.clock() - t < 0.003 do end
+			if i == 20 then print("the last visible") end
+			return true
+		end }
+end
+return { api = 1, name = "Passes", options = options }"#;
+    let err = run(
+        &display,
+        THEME,
+        &[("GMNB_STEPS", "settings;wait:2000;report;close;quit")],
+        30_000,
+    );
+    let report = err
+        .lines()
+        .find(|l| l.starts_with("GMNB_STEPS: report"))
+        .unwrap_or_else(|| panic!("no report: {err}"));
+    assert!(report.contains("the last visible"), "{err}");
+}
+
+/// A theme with no layers that runs out of its memory drawing an option's
+/// preview (only Settings asks it) is unloaded and told, as one that runs
+/// out in `visible` or an action is (Gemini's second review, item 2).
+#[test]
+fn a_theme_out_of_memory_in_a_preview_is_unloaded() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    const THEME: &str = r#"return { api = 1, name = "Greedy", options = {
+	{ id = "pick", type = "choice", label = "Pick", choices = { { id = "a" }, { id = "b" } },
+	  preview = function(draw, frame, choice) local s = string.rep("x", 16777216) end } } }"#;
+    let err = run(
+        &display,
+        THEME,
+        &[
+            ("GMNB_PREFS", "1"),
+            ("GMNB_STEPS_AFTER_MS", "2500"),
+            ("GMNB_STEPS", "quit"),
+        ],
+        30_000,
+    );
+    assert!(err.contains("floor: "), "the steps didn't finish: {err}");
+    assert!(
+        err.contains("” was unloaded: it ran out of memory"),
+        "{err}"
+    );
+    assert!(
+        err.contains("\nerror: the theme ran out of memory"),
+        "{err}"
+    );
+}

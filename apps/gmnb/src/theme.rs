@@ -880,8 +880,19 @@ impl Hub {
         else {
             return;
         };
-        theme.install_modules(done);
-        self.switch(&id, Some(Ok(theme)), files);
+        // Its folder gone meanwhile (moved away, deleted): it isn't
+        // installed, as Settings' watch would find a moment later, or never
+        // if Settings closed first (Astra's fifth review, item 3).
+        if theme
+            .source
+            .dir()
+            .is_some_and(|dir| !themes::is_theme_folder(dir))
+        {
+            self.switch(&id, None, None);
+        } else {
+            theme.install_modules(done);
+            self.switch(&id, Some(Ok(theme)), files);
+        }
         let style = self.style();
         tell_all(&self.switch_subscribers, &style);
     }
@@ -1067,14 +1078,16 @@ impl Hub {
         if matches!(heard, Heard::NotAnswered | Heard::Silent(_)) {
             return;
         }
-        // What the theme's `sound` noted, did wrong, or came to.
-        let (notes, name, dead) = self.with_theme(|t| match t {
-            Some(t) => (t.take_sound_notes(), t.def.meta.name.clone(), t.is_dead()),
-            None => (Vec::new(), String::new(), false),
+        // What the theme's `sound` printed, noted, made, did wrong, or came
+        // to (its prints waited for a draw or a style, which a theme with no
+        // layers at rest never had: Gemini's second review, item 5).
+        let (name, dead) = self.with_theme(|t| match t {
+            Some(t) => {
+                self.hear(t);
+                (t.def.meta.name.clone(), t.is_dead())
+            }
+            None => (String::new(), false),
         });
-        for note in notes {
-            self.note(&note.path, note.message);
-        }
         if let Some(e) = &asked.failed {
             eprintln!("gmnb: sound: {e}");
             self.note("sound", e.clone());
@@ -1267,12 +1280,13 @@ impl Hub {
                 Some(theme) => {
                     stats.style_calls += 1;
                     let result = theme.style(&ctx).cloned();
+                    // Through the notes' bound, as every note: a `style`
+                    // that fails on every restyle once it has worked left
+                    // one more each time, before the trim (Astra's fifth
+                    // review, item 2).
                     for line in theme.take_log() {
                         eprintln!("gmnb theme {}: {line}", theme.source.id);
-                        self.notes.borrow_mut().push(Note {
-                            path: "print".into(),
-                            message: line,
-                        });
+                        self.note("print", line);
                     }
                     self.hear_made(theme);
                     match result {
@@ -1284,10 +1298,7 @@ impl Hub {
                             if theme.is_dead() {
                                 unload = Some(e.to_string());
                             } else {
-                                self.notes.borrow_mut().push(Note {
-                                    path: "style".into(),
-                                    message: e.to_string(),
-                                });
+                                self.note("style", e.to_string());
                                 if !self.style_failed.replace(true) {
                                     self.tell(&format!(
                                         "Theme “{}” has a problem: {e}",
@@ -1318,6 +1329,7 @@ impl Hub {
             self.tell(&format!(
                 "Theme “{name}” was unloaded: it ran out of memory"
             ));
+            self.unloaded();
             return self.apply(false);
         }
         // Frames are told `ctx` too: one that changed redraws the layers,
@@ -1461,11 +1473,14 @@ impl Hub {
 
     /// The tile of one choice of an option with a `preview`.
     pub fn preview(&self, option: &OptionDef, choice: &str) -> Option<DisplayList> {
-        let ctx = self.frame_ctx.borrow();
-        let theme = self.theme.borrow();
-        let theme = theme.as_ref()?;
-        let result = theme.preview(option, choice, &ctx);
-        self.hear(theme);
+        let result = {
+            let ctx = self.frame_ctx.borrow();
+            let theme = self.theme.borrow();
+            theme.as_ref()?.preview(option, choice, &ctx)
+        };
+        // As after `visible`: a theme that ran out of its memory drawing it
+        // is unloaded (Gemini's second review, item 2).
+        self.after_settings_hook();
         match result {
             Ok(list) => Some(list),
             Err(e) => {
@@ -1532,8 +1547,17 @@ impl Hub {
             eprintln!("gmnb theme {}: {note}", theme.source.id);
             self.note(&note.path, note.message);
         }
-        if let Ok(mut voice) = self.sound.try_borrow_mut() {
-            voice.sync(theme);
+        let banked = self
+            .sound
+            .try_borrow_mut()
+            .ok()
+            .and_then(|mut voice| voice.sync(theme));
+        // Its first sound gave it a bank: what it noted, and events heard.
+        if let Some(notes) = banked {
+            for note in notes {
+                self.note(&note.path, note.message);
+            }
+            self.sound_changed();
         }
     }
 
@@ -1635,6 +1659,7 @@ impl Hub {
         self.tell(&format!(
             "Theme “{name}” was switched off: GMNB's memory reached {used}"
         ));
+        self.unloaded();
         self.apply(false);
     }
 
@@ -1653,10 +1678,23 @@ impl Hub {
             "Theme “{name}” was unloaded: it ran out of memory"
         ));
         self.apply(false);
-        // Settings, if it is open, shows the options there are now (it
-        // showed the unloaded theme's).
-        let style = self.style();
-        tell_all(&self.switch_subscribers, &style);
+        self.unloaded();
+    }
+
+    /// A theme was unloaded (its memory, GMNB's): what was good for it (its
+    /// hooks' handles, Settings' tiles) lasts no longer, and Settings, if it
+    /// is open, shows the options there are now, once what unloaded it is
+    /// done (its handlers not within it). It showed the unloaded theme's
+    /// options, and their tiles asked it still (Gemini's second review,
+    /// item 3).
+    fn unloaded(&self) {
+        self.epoch.set(self.epoch.get() + 1);
+        self.layers.after_frame(|| {
+            if let Some(hub) = Hub::current() {
+                let style = hub.style();
+                tell_all(&hub.switch_subscribers, &style);
+            }
+        });
     }
 
     // ---- The frame-rate floor ------------------------------------------------------
@@ -1779,10 +1817,19 @@ impl Hub {
 
     /// A marked theme switched in: its mark goes if its files changed.
     fn recheck_mark(&self, source: &Source) {
-        let Some(files) = self.slow.borrow().get(&source.id).map(|m| m.files.clone()) else {
+        let Some((files, anyway)) = self
+            .slow
+            .borrow()
+            .get(&source.id)
+            .map(|m| (m.files.clone(), m.anyway))
+        else {
             return;
         };
-        if !crate::floor::still(&files, &self.files_shown(source)) {
+        let now = self.files_shown(source);
+        // Its code past what is read of it can't be judged: used anyway, the
+        // mark and its *Use anyway* stay (Gemini's second review, item 1).
+        let unjudged = anyway && crate::floor::parts(&now).1 == Some(crate::floor::OVER);
+        if !unjudged && !crate::floor::still(&files, &now) {
             self.slow.borrow_mut().remove(&source.id);
             eprintln!(
                 "gmnb: theme “{}”'s files changed since it was too slow: no longer marked slow",
@@ -2050,33 +2097,30 @@ fn module_paths(source: &Source, rel: &str) -> Vec<PathBuf> {
         return Vec::new();
     };
     let mut paths = vec![named];
-    match source.path(rel) {
-        Ok(leads) => {
-            if leads != paths[0] {
-                paths.push(leads);
-            }
-        }
-        // A link in the folder whose target is gone (a build's clean):
-        // where it would lead too, while that is inside the folder, so that
-        // the target put back is noticed (the third review, item 3: the
-        // link alone was named, and its target's folder went unwatched).
-        // Link by link (Astra's fourth review, item 3: only the first was
-        // followed), each step named, as long as it stays inside the folder;
-        // a link met again, or the eighth, ends it.
-        Err(_) => {
-            let mut at = paths[0].clone();
-            for _ in 0..8 {
-                let would = std::fs::read_link(&at)
-                    .ok()
-                    .zip(at.parent())
-                    .and_then(|(target, from)| within(&dir, &from.join(target)));
-                let Some(would) = would.filter(|w| !paths.contains(w)) else {
-                    break;
-                };
-                paths.push(would.clone());
-                at = would;
-            }
-        }
+    // A link in the folder: each link it leads through, and where it leads
+    // or would lead, named while each step stays inside the folder; a link
+    // met again, or the eighth, ends it. So a target that is gone (a build's
+    // clean) is noticed when it is back (the third review, item 3, and
+    // Astra's fourth, item 3: the first link alone was followed), and a link
+    // between pointed at another file when it is (Astra's fifth, item 4: the
+    // ends alone were named while the target was there).
+    let mut at = paths[0].clone();
+    for _ in 0..8 {
+        let would = std::fs::read_link(&at)
+            .ok()
+            .zip(at.parent())
+            .and_then(|(target, from)| within(&dir, &from.join(target)));
+        let Some(would) = would.filter(|w| !paths.contains(w)) else {
+            break;
+        };
+        paths.push(would.clone());
+        at = would;
+    }
+    // Where it really leads, if that is a file inside the folder.
+    if let Ok(leads) = source.path(rel)
+        && !paths.contains(&leads)
+    {
+        paths.push(leads);
     }
     paths
 }
@@ -2777,6 +2821,33 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// A module behind two links in the folder, its target there: the link
+    /// between is named too, so that one put in its place (the build
+    /// pointing it at another file) is noticed (Astra's fifth review, item
+    /// 4: the ends alone were named).
+    #[test]
+    fn a_link_between_a_module_and_its_target_is_named() {
+        use std::os::unix::fs::symlink;
+        let root = std::env::temp_dir().join(format!("gmnb-between-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let theme = root.join("theme");
+        std::fs::create_dir_all(&theme).unwrap();
+        let source = Source::folder("t", &theme);
+        let real = std::fs::canonicalize(&theme).unwrap();
+        std::fs::write(theme.join("a.wasm"), b"x").unwrap();
+        symlink("a.wasm", theme.join("current.wasm")).unwrap();
+        symlink("current.wasm", theme.join("theme.wasm")).unwrap();
+        assert_eq!(
+            module_paths(&source, "theme.wasm"),
+            [
+                real.join("theme.wasm"),
+                real.join("current.wasm"),
+                real.join("a.wasm")
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// A module behind two links in the folder, its target gone: each link
     /// is named, and where the last would lead (Astra's fourth review, item
     /// 3: the first link was followed alone). Links that lead round in a
@@ -3264,6 +3335,102 @@ mod tests {
                 assert!(
                     hub.slow_mark("a").is_none(),
                     "a mark of files that never held still"
+                );
+            },
+        );
+    }
+
+    /// A theme whose `style` runs out of its memory on a restyle is
+    /// unloaded, and Settings is told, after the restyle (its handlers not
+    /// within it), with a new epoch: it showed the unloaded theme's options,
+    /// and their tiles asked it still (Gemini's second review, item 3).
+    #[test]
+    fn a_theme_unloaded_as_it_restyles_tells_settings() {
+        hub_test("a_theme_unloaded_as_it_restyles_tells_settings", |themes| {
+            let dir = themes.join("a");
+            std::fs::create_dir_all(&dir).expect("a theme's folder");
+            std::fs::write(
+                dir.join(themes::THEME_FILE),
+                "return { api = 1, name = \"a\", style = function(ctx)\n\
+                 if ctx.opacity < 1 then local s = string.rep(\"x\", 16777216) end\n\
+                 return {} end }",
+            )
+            .expect("a theme");
+            let hub = hub_with(themes, &[], "a");
+            assert_eq!(hub.shown(), "a");
+            let told = Rc::new(Cell::new(0));
+            let settings = gtk::Label::new(None);
+            {
+                let told = told.clone();
+                hub.subscribe_switch(&settings, move |_| told.set(told.get() + 1));
+            }
+            let epoch = hub.epoch();
+            hub.set_opacity(0.5, false);
+            assert_eq!(hub.shown(), "", "a was unloaded");
+            assert_eq!(told.get(), 0, "told within the restyle");
+            run_waiting();
+            assert_eq!(told.get(), 1, "Settings wasn't told");
+            assert!(hub.epoch() > epoch, "the same epoch");
+        });
+    }
+
+    /// A theme whose `style` worked once and then fails on every restyle
+    /// (an option, the opacity) keeps its notes within their bound, each
+    /// failure noted once (Astra's fifth review, item 2: each appended one
+    /// more, past the trim, without end).
+    #[test]
+    fn a_style_that_keeps_failing_keeps_its_notes_bounded() {
+        hub_test(
+            "a_style_that_keeps_failing_keeps_its_notes_bounded",
+            |themes| {
+                let dir = themes.join("a");
+                std::fs::create_dir_all(&dir).expect("a theme's folder");
+                std::fs::write(
+                    dir.join(themes::THEME_FILE),
+                    "return { api = 1, name = \"a\", style = function(ctx)\n\
+                 if ctx.opacity < 1 then print(\"failing\") error(\"no\", 0) end\n\
+                 return {} end }",
+                )
+                .expect("a theme");
+                let hub = hub_with(themes, &[], "a");
+                assert_eq!(hub.shown(), "a");
+                for i in 0..400 {
+                    hub.set_opacity(0.5 + (i % 2) as f32 * 0.1, false);
+                }
+                let kept = hub.notes.borrow().len();
+                assert!(kept <= 200, "{kept} notes");
+            },
+        );
+    }
+
+    /// A theme chosen whose modules compile, its folder moved away, and its
+    /// compile done before Settings' watch looked again: it doesn't switch
+    /// in, and is told it isn't installed (Astra's fifth review, item 3:
+    /// only the watch's look gave it way, 300 ms on, and none if Settings
+    /// closed first).
+    #[test]
+    fn a_theme_whose_folder_went_before_its_compile_was_done_never_switches_in() {
+        hub_test(
+            "a_theme_whose_folder_went_before_its_compile_was_done_never_switches_in",
+            |themes| {
+                let dir = themes.join("b");
+                std::fs::create_dir_all(&dir).expect("a theme's folder");
+                std::fs::write(
+                    dir.join(themes::THEME_FILE),
+                    "local paint = gmnb.module(\"paint.wasm\")\nreturn { api = 1, name = \"b\" }",
+                )
+                .expect("a theme");
+                std::fs::write(dir.join("paint.wasm"), sized_module(7)).expect("a module");
+                let hub = hub_with(themes, &[], "");
+                hub.set_theme("b");
+                assert!(hub.pending.borrow().is_some(), "b waits for its modules");
+                std::fs::rename(&dir, themes.join("..").join("b-gone")).expect("moved away");
+                compiled(&hub);
+                assert_eq!(hub.shown(), "", "b switched in from a folder that was gone");
+                assert_eq!(hub.active(), "b", "still the choice");
+                assert_eq!(
+                    hub.error().as_deref(),
+                    Some("The theme “b” isn't installed")
                 );
             },
         );

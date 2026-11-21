@@ -482,7 +482,8 @@ impl ThemeSettings {
             .selectable(true)
             .margin_top(10)
             .visible(false)
-            .css_classes(["caption", "dim-label"])
+            // (GMNB_STEPS' `report` reads it by its class.)
+            .css_classes(["caption", "dim-label", "wc-theme-report"])
             .build();
         group.add(&report);
         // The buttons wrap to a second line rather than widen Settings (three
@@ -1036,11 +1037,20 @@ impl ThemeSettings {
             return;
         }
         let weak = Rc::downgrade(self);
-        self.turns.go(Rc::new(move |ask| {
-            if let Some(t) = weak.upgrade() {
-                t.answer(ask);
-            }
-        }));
+        let done = Rc::downgrade(self);
+        self.turns.go(
+            Rc::new(move |ask| {
+                if let Some(t) = weak.upgrade() {
+                    t.answer(ask);
+                }
+            }),
+            // What the theme noted in the passes after the first: shown.
+            Rc::new(move || {
+                if let Some(t) = done.upgrade() {
+                    t.sync_report();
+                }
+            }),
+        );
     }
 
     /// One call into the theme, and its answer shown.
@@ -1350,10 +1360,14 @@ impl ThemeSettings {
                 percent,
             } => {
                 let (min, max, percent) = (*min, *max, *percent);
-                let step = if *step > 0.0 {
-                    *step
-                } else {
-                    (max - min) / 100.0
+                // A hundredth of the range without one, or the whole range
+                // where a hundredth of it is 0 (a range of a few of the
+                // smallest numbers there are): GTK refuses a step of 0, and
+                // GMNB stopped (Astra's fifth review, item 1; as in 0.3).
+                let step = match (*step, (max - min) / 100.0) {
+                    (step, _) if step > 0.0 => step,
+                    (_, hundredth) if hundredth > 0.0 => hundredth,
+                    _ => max - min,
                 };
                 let now = match value {
                     Some(OptionValue::Number(n)) => *n,

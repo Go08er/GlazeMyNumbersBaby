@@ -719,13 +719,19 @@ impl RunQueue {
 }
 
 /// The run-queue delay of a `schedstat` line: "cpu_ns wait_ns slices".
+/// `None` for a line of zeros: a kernel that doesn't account the waits
+/// (before 5.14, built with delay accounting and without
+/// `CONFIG_SCHEDSTATS`, booted with `nodelayacct`) prints "0 0 0", and the
+/// thread reading it has run, so its own time where it does is never 0
+/// (Astra's fifth review, item 7: taken for a wait of 0, every wait was
+/// charged to the theme; the thread's processor time stands in then).
 fn schedstat_wait(line: &[u8]) -> Option<u64> {
-    std::str::from_utf8(line)
-        .ok()?
-        .split_ascii_whitespace()
-        .nth(1)?
-        .parse()
-        .ok()
+    let mut fields = std::str::from_utf8(line).ok()?.split_ascii_whitespace();
+    let ran: u64 = fields.next()?.parse().ok()?;
+    if ran == 0 {
+        return None;
+    }
+    fields.next()?.parse().ok()
 }
 
 fn clock_us(clock: libc::clockid_t) -> i64 {
@@ -881,21 +887,26 @@ pub const UNSTABLE: &str = "unstable";
 /// ([`with_code`]) in what a theme's files were as it loaded.
 const CODE: &str = ";code:";
 
-/// The code part of what a theme's files were when some of its code is past
-/// what the library reads (its file's cap, or all its modules' together):
-/// it never matches, so a mark of it goes when the theme next loads; and it
-/// is never a long read.
-const OVER: &str = "over";
+/// The code part of what a theme's files were when its `theme.luau` is past
+/// the library's cap for it (it doesn't load): it never matches, and is
+/// never a long read.
+pub const OVER: &str = "over";
 
-/// What the code a theme runs is: its `theme.luau`, its `theme.wasm` and
-/// each module it names (`modules`), read by their paths in its folder
-/// whatever else the folder holds, hashed (FNV-1a), with the folder's
+/// What the code a theme runs is: its `theme.luau` and the modules it names
+/// (`modules`: [`gmnb_theme::theme::Theme::modules`], those its file names,
+/// then its own `theme.wasm`), read by their paths in its folder whatever
+/// else the folder holds, hashed (FNV-1a), with the folder's
 /// [`fingerprint`] before it. The fingerprint reads at most 4,096 entries:
 /// past them, a module edited in place, its length and its time kept,
 /// changed nothing it read, and a mark outlived it (Astra's fourth review,
-/// item 2). No more is read than the library reads under `limits`: the
-/// theme's file to its cap, its modules (its `theme.wasm` among them) to
-/// their cap together; past either, the code is [`OVER`].
+/// item 2).
+///
+/// It is read as the library reads it under `limits`: the theme's file to
+/// its cap (past it, [`OVER`]); the modules in that order, each to what is
+/// left of their cap together, one past it left out as the library leaves
+/// it out, which is a tag of its own here (Gemini's second review, item 1:
+/// `theme.wasm` was read first, and a module left out made the code [`OVER`],
+/// so the mark of a theme that loads went at each load).
 ///
 /// (A known Low left for later: the code is read here, after the library
 /// read it for the theme. A build that rewrites a module between the two
@@ -907,38 +918,35 @@ pub fn with_code(
     modules: &[String],
     limits: &gmnb_theme::Limits,
 ) -> String {
-    use gmnb_theme::theme::{THEME_FILE, WASM_FILE};
+    use gmnb_theme::theme::THEME_FILE;
+    let read = |rel: &str, cap: u64| match source.path(rel) {
+        Ok(path) => read_regular(&path, cap),
+        Err(_) => Read::Gone,
+    };
     let mut h = Fnv::default();
-    let mut modules_left = limits.module_bytes;
-    let mut files: Vec<&str> = vec![THEME_FILE, WASM_FILE];
-    files.extend(
-        modules
-            .iter()
-            .map(String::as_str)
-            .filter(|m| *m != WASM_FILE),
-    );
-    for rel in files {
-        let cap = if rel == THEME_FILE {
-            limits.source_bytes as u64
-        } else {
-            modules_left
-        };
+    h.write(THEME_FILE.as_bytes());
+    match read(THEME_FILE, limits.source_bytes as u64) {
+        Read::Bytes(bytes) => {
+            h.write(&[1]);
+            h.write(&(bytes.len() as u64).to_le_bytes());
+            h.write(&bytes);
+        }
+        Read::Gone => h.write(&[0]),
+        Read::Over => return format!("{shape}{CODE}{OVER}"),
+    }
+    let mut left = limits.module_bytes;
+    for rel in modules {
         h.write(rel.as_bytes());
-        let read = match source.path(rel) {
-            Ok(path) => read_regular(&path, cap),
-            Err(_) => Read::Gone,
-        };
-        match read {
+        match read(rel, left) {
             Read::Bytes(bytes) => {
-                if rel != THEME_FILE {
-                    modules_left -= bytes.len() as u64;
-                }
+                left -= bytes.len() as u64;
                 h.write(&[1]);
                 h.write(&(bytes.len() as u64).to_le_bytes());
                 h.write(&bytes);
             }
             Read::Gone => h.write(&[0]),
-            Read::Over => return format!("{shape}{CODE}{OVER}"),
+            // Left out by the library: the theme runs without it.
+            Read::Over => h.write(&[2]),
         }
     }
     format!("{shape}{CODE}{:016x}", h.0)
@@ -1755,6 +1763,19 @@ mod tests {
         }
     }
 
+    /// A `schedstat` line of zeros is no reading: a kernel that doesn't
+    /// account a thread's waits prints "0 0 0" (before 5.14, built with
+    /// delay accounting and without `CONFIG_SCHEDSTATS`, booted with
+    /// `nodelayacct`), and the thread reading it has run, so its own time
+    /// is never 0 where it does (Astra's fifth review, item 7: taken for a
+    /// wait of 0, every wait was charged to the theme). A wait of 0 where
+    /// the thread's time isn't is one.
+    #[test]
+    fn a_schedstat_line_of_zeros_is_no_reading() {
+        assert_eq!(schedstat_wait(b"0 0 0\n"), None);
+        assert_eq!(schedstat_wait(b"12345 0 10\n"), Some(0));
+    }
+
     #[test]
     fn a_schedstat_line_reads() {
         assert_eq!(schedstat_wait(b"12345 6789 10\n"), Some(6789));
@@ -1876,14 +1897,17 @@ mod tests {
         assert_eq!(caught.said(), "9.9 frames a second");
     }
 
-    /// A mark's code is read no further than the library reads a theme: its
-    /// `theme.luau` to its cap, its modules to their cap together (Astra's
-    /// fourth review, item 2, then main: it read up to 64 MiB). Past either,
-    /// the code never matches as the theme loads, so the mark goes; in
-    /// Settings the folder alone is judged. A file far past its cap (a
-    /// gigabyte, all hole) isn't read at all.
+    /// A mark's code is read as the library reads a theme (Astra's fourth
+    /// review, item 2, then main; Gemini's second review, item 1): its
+    /// `theme.luau` to its cap, past which the theme doesn't load and the
+    /// code never matches; its modules in the library's order (those its file
+    /// names, then its own `theme.wasm`), each to what is left of their cap
+    /// together, one past it left out (it isn't read, and the theme runs
+    /// without it), so that a theme that loads keeps its mark. In Settings
+    /// the folder alone is judged. A module far past the cap (a gigabyte,
+    /// all hole) isn't read at all.
     #[test]
-    fn a_marks_code_is_read_no_further_than_the_library_reads() {
+    fn a_marks_code_is_read_as_the_library_reads_a_theme() {
         let limits = gmnb_theme::Limits::default();
         let dir = std::env::temp_dir().join(format!("gmnb-code-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -1897,23 +1921,37 @@ mod tests {
             let file = std::fs::File::create(dir.join(name)).unwrap();
             file.set_len(len).unwrap();
         };
-        let modules_cap = limits.module_bytes;
+        let cap = limits.module_bytes;
         sized("theme.luau", 100);
         // Within the caps: the same files match, as the theme loads.
-        sized("a.wasm", modules_cap / 2);
-        sized("b.wasm", modules_cap / 2);
+        sized("a.wasm", cap / 2);
+        sized("b.wasm", cap / 2);
         let within = code(&["a.wasm", "b.wasm"]);
         assert!(still(&within, &code(&["a.wasm", "b.wasm"])), "{within}");
-        // A module past the modules' cap by itself, and two that are past it
-        // together: never a match as the theme loads, the folder's in Settings.
-        sized("big.wasm", modules_cap + 1);
-        sized("b.wasm", modules_cap / 2 + 1);
+        // A module past the cap by itself, and the second of two past it
+        // together, are left out: the theme loads without them, and its mark
+        // holds (it never matched, and went at each load).
+        sized("big.wasm", cap + 1);
+        sized("b.wasm", cap / 2 + 1);
         for modules in [&["big.wasm"][..], &["a.wasm", "b.wasm"][..]] {
-            let over = code(modules);
-            assert!(!still(&over, &code(modules)), "{modules:?}: {over}");
-            assert!(still(&over, "files:1"), "{modules:?}: Settings");
+            let left_out = code(modules);
+            assert!(still(&left_out, &code(modules)), "{modules:?}: {left_out}");
+            assert!(still(&left_out, "files:1"), "{modules:?}: Settings");
         }
-        // The theme's file past its cap.
+        // The library's order: the modules its file names, then its own
+        // `theme.wasm`, which is left out past their cap (it was read first,
+        // and the module named before it was past the cap: no match).
+        sized("a.wasm", cap / 3);
+        sized("theme.wasm", cap * 3 / 4);
+        let hybrid = code(&["a.wasm", "theme.wasm"]);
+        assert!(still(&hybrid, &code(&["a.wasm", "theme.wasm"])), "{hybrid}");
+        // What is left out changing what fits is a change: the second of two
+        // that fitted and now doesn't.
+        sized("b.wasm", cap / 2);
+        let fits = code(&["a.wasm", "b.wasm"]);
+        sized("a.wasm", cap / 2 + 1);
+        assert!(!still(&fits, &code(&["a.wasm", "b.wasm"])));
+        // The theme's file past its cap: never a match.
         sized("theme.luau", limits.source_bytes as u64 + 1);
         assert!(!still(&code(&[]), &code(&[])));
         // A gigabyte (all hole): not read.
@@ -1921,7 +1959,7 @@ mod tests {
         sized("huge.wasm", 1 << 30);
         let start = std::time::Instant::now();
         let huge = code(&["huge.wasm"]);
-        assert!(!still(&huge, &huge));
+        assert!(still(&huge, &code(&["huge.wasm"])));
         assert!(start.elapsed() < std::time::Duration::from_secs(1), "read");
         let _ = std::fs::remove_dir_all(&dir);
     }
