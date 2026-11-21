@@ -861,6 +861,13 @@ impl Hub {
                     let Some(Ok(theme)) = loaded else {
                         unreachable!("a job is a loaded theme's")
                     };
+                    // Installed, if it wasn't: a theme back (its folder
+                    // restored) waits for its modules as any other does
+                    // (Astra's eighth review, item 1: still taken as
+                    // missing, the next change of the folder loaded it
+                    // again, its load waiting dropped, and after the memory
+                    // backstop had let it go, started it again).
+                    self.missing.set(false);
                     self.pending.replace(Some(Pending {
                         token,
                         id: id.to_string(),
@@ -3840,6 +3847,69 @@ mod tests {
                 );
             },
         );
+    }
+
+    /// A chosen theme that wasn't installed, back (its folder restored)
+    /// while Settings is open, with modules to compile: the memory backstop
+    /// trips while it waits, and the next change of the folder doesn't start
+    /// it again (Astra's eighth review, item 1: still taken as missing, it
+    /// was loaded again, its compile with it, by the next change that came).
+    #[test]
+    fn a_theme_back_and_failed_by_the_backstop_isnt_started_by_the_next_change() {
+        hub_test_with(
+            "a_theme_back_and_failed_by_the_backstop_isnt_started_by_the_next_change",
+            &[("GMNB_TEST_MEMORY_BACKSTOP", "1")],
+            |themes| {
+                let hub = hub_with(themes, &[], "b");
+                assert_eq!(
+                    hub.error().as_deref(),
+                    Some("The theme “b” isn't installed")
+                );
+                slow_theme(themes, "b");
+                assert!(hub.sync_installed(), "b, back, wasn't loaded");
+                assert!(hub.pending.borrow().is_some(), "b waits for its modules");
+                hub.check_memory();
+                assert!(hub.pending.borrow().is_none());
+                assert!(!hub.sync_installed(), "b was loaded again");
+                assert!(
+                    hub.pending.borrow().is_none(),
+                    "b's compile was asked again"
+                );
+                wait_for_compiles();
+            },
+        );
+    }
+
+    /// The same theme, back and waiting for its modules: the next change of
+    /// the folder neither drops its load nor asks for it again (the same
+    /// review: it did both).
+    #[test]
+    fn a_theme_back_and_waiting_for_its_modules_isnt_loaded_again_by_the_next_change() {
+        hub_test(
+            "a_theme_back_and_waiting_for_its_modules_isnt_loaded_again_by_the_next_change",
+            |themes| {
+                let hub = hub_with(themes, &[], "b");
+                slow_theme(themes, "b");
+                assert!(hub.sync_installed(), "b, back, wasn't loaded");
+                let token = hub.pending.borrow().as_ref().map(|p| p.token);
+                assert!(token.is_some(), "b waits for its modules");
+                assert!(!hub.sync_installed(), "b was loaded again");
+                assert_eq!(hub.pending.borrow().as_ref().map(|p| p.token), token);
+                compiled(&hub);
+                assert_eq!(hub.shown(), "b");
+            },
+        );
+    }
+
+    /// Until no compile runs: the main loop turned meanwhile.
+    fn wait_for_compiles() {
+        let until = Instant::now() + std::time::Duration::from_secs(30);
+        while compile_threads() > 0 {
+            assert!(Instant::now() < until, "a compile never ended");
+            glib::MainContext::default().iteration(false);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        run_waiting();
     }
 
     /// A compile waiting for the one running is let go when the base look
