@@ -256,10 +256,11 @@ impl Floor {
         self.forgiven = None;
     }
 
-    /// The theme's override was turned off: it is watched afresh.
+    /// The theme's override was turned off: it is watched afresh, as if it
+    /// had just switched in. Nothing counted before stays: frames from
+    /// before the override, with fresh ones, were judged as one span.
     pub fn watch_afresh(&mut self, at: i64) {
-        self.clean = 0;
-        self.restart(at);
+        self.reset(at);
     }
 
     pub fn stats(&self) -> Stats {
@@ -1424,6 +1425,42 @@ mod tests {
             floor.frame(&seen(1_600_000, 10), true, charge),
             Verdict::Fired(Caught::Frame(0.6))
         );
+    }
+
+    /// *Use anyway* turned off watches the theme afresh: nothing counted
+    /// before it stays. 49 frames of 0.2 s (9.8 s, no fire), then *Use
+    /// anyway* on (its frames aren't counted) and off again, then 20 fresh
+    /// frames of 10 ms: the fresh frames run at 100 a second, and nothing
+    /// fires. (The ring, the frames' time and the long frames were kept:
+    /// 69 frames in 10 s, 6.9 a second, fired.)
+    #[test]
+    fn use_anyway_turned_off_forgets_the_frames_before() {
+        let (mut floor, mut t) = settled();
+        assert_eq!(feed(&mut floor, &mut t, 49, 200_000), None);
+        // On: the theme isn't watched.
+        for _ in 0..10 {
+            t += 16_000;
+            assert_eq!(floor.frame(&seen(t, 200_000), false, None), Verdict::Off);
+        }
+        // Off: watched afresh, its frames settle first.
+        floor.watch_afresh(t);
+        for _ in 0..=SETTLE_FRAMES {
+            t += 10_000;
+            assert_eq!(floor.frame(&seen(t, 10_000), true, None), Verdict::Settling);
+        }
+        t += SETTLE;
+        assert_eq!(feed(&mut floor, &mut t, 20, 10_000), None);
+        // A long frame from before is forgotten too (forgiven, 9.9 s): it
+        // and 10 fresh frames of 10 ms were 11 frames in 10 s.
+        let (mut floor, mut t) = settled();
+        assert_eq!(feed(&mut floor, &mut t, 1, 9_900_000), None);
+        floor.watch_afresh(t);
+        for _ in 0..=SETTLE_FRAMES {
+            t += 10_000;
+            floor.frame(&seen(t, 10_000), true, None);
+        }
+        t += SETTLE;
+        assert_eq!(feed(&mut floor, &mut t, 110, 10_000), None);
     }
 
     /// Counted frames without firing are counted, for the mark to clear.

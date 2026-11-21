@@ -2247,7 +2247,8 @@ can't be told apart from the theme's own.
   - The mark goes when the theme's files change: any of its files'
     lengths or times, or a file added or removed.
   - It goes when the theme is no longer installed.
-  - Turning *Use anyway* off watches it afresh.
+  - Turning *Use anyway* off watches it afresh, as if it had just been
+    chosen: none of its frames from before counts.
 - **Your guard first:** a theme that makes its own paint coarser on a slow
   machine (as Aurora and Swirls do) has the settling time and 10 s of frames
   to do it before the floor decides.
