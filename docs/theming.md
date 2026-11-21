@@ -2250,7 +2250,8 @@ can't be told apart from the theme's own.
   - It goes when the theme is no longer installed (its folder gone, whether
     or not Settings lists it).
   - Turning *Use anyway* off watches it afresh, as if it had just been
-    chosen: none of its frames from before counts.
+    chosen: none of its frames from before counts. So does its mark going
+    while *Use anyway* is on.
 - **Your guard first:** a theme that makes its own paint coarser on a slow
   machine (as Aurora and Swirls do) has the settling time and 10 s of frames
   to do it before the floor decides.
