@@ -305,7 +305,9 @@ SVG data is checked when it is made and again when it is drawn, as Luau's.
 Its handle goes in a path as code 9 and the handle, before or after builder
 segments, as in Luau. A module keeps 1,024 SVG paths and 1 MiB of their text
 per start (the same text is the same path); a handle from an earlier start is
-refused.
+refused, and no handle is given twice while GMNB runs: past 1,048,575 starts
+of the themes' modules in all, `svg_path` is refused until GMNB is started
+again.
 
 ### Colours and the library
 
