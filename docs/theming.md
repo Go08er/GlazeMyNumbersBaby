@@ -2117,8 +2117,11 @@ is no layer of the window's, and Settings may show many: each has 512 KiB
 of its own at a scale of 1 (a hundred bytes for each of its pixels: a
 blur, a mask and a few circles over the whole of it), and as much for each
 of its device pixels at the scale it is shown at (2 MiB at 2), what it
-holds counted in those pixels too; it is drawn at its scale factor, and
-drawn again when that changes.
+holds counted in those pixels too; it is drawn at its scale factor (as
+Settings is built, before it is shown, at its window's), and drawn again
+when that changes (every tile's at once, as the window goes to another
+screen, in Settings' passes, as their first drawing was), but not when it
+was drawn at that scale already.
 
 Each kind holds, for each device pixel of what it covers (its box, as
 [Drawing per frame](#drawing-per-frame) counts it: cut to the clips open

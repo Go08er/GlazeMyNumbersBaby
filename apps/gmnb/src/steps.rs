@@ -475,6 +475,9 @@ fn next(win: Rc<Window>, steps: std::cell::RefCell<VecDeque<Step>>, gap: u64) {
         }
         Step::TileScale(scale) => {
             crate::layers::tile::show_at(win.widget().upcast_ref(), scale);
+            // (What the tiles' change ran before the main loop had its
+            // turn is said before this.)
+            eprintln!("GMNB_STEPS: tiles told their scale is {scale}");
         }
         Step::Tiles => {
             let at: Vec<String> = crate::layers::tile::drawn_at(win.widget().upcast_ref())

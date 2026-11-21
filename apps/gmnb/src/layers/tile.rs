@@ -51,6 +51,20 @@ mod imp {
     }
 
     impl WidgetImpl for Tile {
+        /// On a screen: as GTK tells a widget whose scale that changes, a
+        /// test's screen of another scale (`GMNB_TEST_TILE_SCALE`) tells
+        /// the tile.
+        fn root(&self) {
+            self.parent_root();
+            let obj = self.obj();
+            if super::SHOWN_AT
+                .get()
+                .is_some_and(|s| s != obj.scale_factor().max(1) as f32)
+            {
+                obj.notify("scale-factor");
+            }
+        }
+
         fn measure(&self, orientation: gtk::Orientation, _for_size: i32) -> (i32, i32, i32, i32) {
             let (w, h) = self.size.get();
             let n = if orientation == gtk::Orientation::Horizontal {
@@ -92,8 +106,25 @@ mod imp {
 }
 
 thread_local! {
-    /// The scale the tiles are shown at, as a test asks ([`show_at`]).
-    static SHOWN_AT: Cell<Option<f32>> = const { Cell::new(None) };
+    /// The scale of the screen the window is on, as a test asks (the test
+    /// compositor has one): `GMNB_TEST_TILE_SCALE` from the start, or
+    /// [`show_at`].
+    static SHOWN_AT: Cell<Option<f32>> = Cell::new(
+        std::env::var("GMNB_TEST_TILE_SCALE")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .filter(|s: &f32| *s > 0.0),
+    );
+}
+
+/// The scale `widget` is shown at: its scale factor (a whole number), or
+/// the test's screen's ([`SHOWN_AT`]) once it is on one; a widget not on
+/// a screen yet is at 1, as GTK has it.
+fn scale_of(widget: &gtk::Widget) -> f32 {
+    match SHOWN_AT.get() {
+        Some(scale) if widget.root().is_some() => scale,
+        _ => widget.scale_factor().max(1) as f32,
+    }
 }
 
 /// The density each tile in `root` was last drawn at, in order (`None`:
@@ -154,12 +185,21 @@ impl Tile {
     /// How many device pixels it is shown at to each of its own, each way:
     /// its scale factor (on a screen of fractional scale, the whole number
     /// above, which counts it at no less than it is drawn at), or, as a
-    /// test asks (`GMNB_STEPS`' `tilescale`), as a screen of that scale
-    /// would show it.
-    pub fn density(&self) -> f32 {
-        SHOWN_AT
-            .get()
-            .unwrap_or_else(|| self.scale_factor().max(1) as f32)
+    /// test asks, as a screen of that scale would show it. Not on a screen
+    /// yet, that of `window`, which it is to be shown in: Settings builds
+    /// its tiles before it is presented, and a tile there is at 1 (Gemini's
+    /// seventh review: drawn at 1 on a screen of 2, every tile was drawn
+    /// again as Settings was shown).
+    pub fn density(&self, window: Option<&gtk::Widget>) -> f32 {
+        match window {
+            Some(window) if self.root().is_none() => scale_of(window),
+            _ => scale_of(self.upcast_ref()),
+        }
+    }
+
+    /// The density it was last drawn at (0: not drawn yet).
+    pub fn drawn_at(&self) -> f32 {
+        self.imp().drawn_at.get()
     }
 
     /// What the tile shows, drawn at `density` ([`Tile::density`]);
