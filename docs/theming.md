@@ -1857,9 +1857,13 @@ as `module_cache` in `settings.json`).
   compiles again (Aurora then reaches its first frame some 95 ms later:
   209 ms from GMNB's start, against 114 ms with its module kept).
 - **Off:** nothing in the folder is read, written or even looked at, and
-  turning it off removes what GMNB kept there (on a thread of its own; if
-  another GMNB is writing there just then, nothing goes till the next
-  turn-off). Turned on again, it starts empty;
+  turning it off removes what GMNB kept there as it was turned off (on a
+  thread of its own, the folder locked from that moment till it is done,
+  so no GMNB writes there meanwhile; if another GMNB, or a write of this
+  one's, holds the lock just then, nothing goes till the next turn-off).
+  No write of this GMNB's lands after it: one waiting for the lock writes
+  nothing, and one under way removes its file. Turned on again, it starts
+  empty;
   turned on again before that removal has run, it keeps what was there.
 
 DGMNB has no themes and no modules: it keeps nothing of the kind.

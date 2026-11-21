@@ -67,14 +67,21 @@
 //! Only on a compile thread ([`crate::module::Job`]): a job reads each of
 //! its modules before compiling it, and writes those it compiled after
 //! handing them over (the theme switches in without waiting for the disk).
-//! The main thread never touches the folder; nothing runs at rest (no
-//! timer, no watcher, no pass outside a compile). Off ([`set`]`(None)`,
+//! The main thread touches the folder only as it is turned off (below:
+//! it opens it and asks for its lock, without waiting); nothing runs at
+//! rest (no timer, no watcher, no pass outside a compile). Off ([`set`]`(None)`,
 //! the library's default), nothing of the folder is read, written or
-//! looked at. Turning it off ([`turn_off`]) removes GMNB's files there, on
-//! a thread of its own: unless it is turned on again first, or another GMNB
-//! holds the folder's lock just then (one try: then nothing goes, till the
-//! next turn-off), and each file only if it is still the one listed. A bad
-//! file is removed only if it is still the one that was looked at.
+//! looked at. Turning it off ([`turn_off`])
+//! removes GMNB's files there, on a thread of its own, what the folder held
+//! as it was turned off: its lock is taken then, with one try that doesn't
+//! wait (the folder opened, and nothing else of the disk), and held till
+//! the removal is done, so no GMNB writes there meanwhile. Nothing goes if
+//! the lock is held just then (by another GMNB, or a write of this one's:
+//! till the next turn-off) or if it is turned on again first, and each file
+//! only if it is still the one listed. No write of this GMNB's lands after
+//! the turn-off: one waiting for the lock writes nothing, and one under way
+//! removes the file it wrote. A bad file is removed only if it is still the
+//! one that was looked at.
 
 use std::ffi::{CStr, CString, OsStr, OsString};
 use std::fs::File;
@@ -148,7 +155,9 @@ struct Setting {
 }
 
 /// Held only to read or change the setting, never while the disk is used:
-/// the main thread, which changes it, never waits on the disk.
+/// the main thread, which changes it, never waits on the disk (as it turns
+/// it off it opens the folder and asks for its lock, outside this, and
+/// doesn't wait for it).
 static SETTING: Mutex<Setting> = Mutex::new(Setting {
     at: None,
     generation: 0,
@@ -183,25 +192,43 @@ pub fn current() -> Option<Folder> {
 
 /// Turns it off ([`set`]`(None)`) and removes GMNB's files from the folder
 /// it was on, on a thread started for it, gone after: its handle, or
-/// `None` if it was off (or no thread could be started: the files stay).
-/// A job reading or writing as it is turned off finishes that file first;
-/// the removal comes after it, and no job reads or writes after that.
-/// Only GMNB's files go (and the folder, if nothing else is left in it),
-/// and only from a folder that passes the checks.
+/// `None` if nothing is to go (it was off; the folder isn't there, can't be
+/// used, or its lock is held just then; no thread could be started).
+///
+/// What goes is what the folder held as it was turned off: the folder's
+/// lock is taken here, with one try that doesn't wait (the folder opened,
+/// and nothing else of the disk), and held by the removal till it is done,
+/// so no GMNB writes there in between (Astra's eighth review, item 2:
+/// taken by the thread, once it ran, a file another GMNB published in
+/// between was listed and removed). Held just then, by another GMNB or by a
+/// write of this one's, nothing goes, till the next turn-off; a write of
+/// this one's under way removes the file it wrote itself, as the setting
+/// it wrote for no longer stands ([`Session::write`]). A job reading as it
+/// is turned off finishes that file first. Only GMNB's files go (and the
+/// folder, if nothing else is left in it), and only from a folder that
+/// passes the checks.
 pub fn turn_off() -> Option<std::thread::JoinHandle<()>> {
-    let (was, generation) = {
+    let was = {
         let mut setting = lock(&SETTING);
         setting.generation += 1;
-        (setting.at.take()?, setting.generation)
+        setting.at.take()?
     };
+    let held = locked(&was)?;
     let busy = Busy::new();
     std::thread::Builder::new()
         .name("gmnb-kept-off".into())
         .spawn(move || {
             let _busy = busy;
-            remove_all(&was, generation);
+            remove_all(held);
         })
         .ok()
+}
+
+/// `at`'s folder, opened, with its lock taken at one try: `None` if it
+/// isn't there, can't be used, or is locked just then.
+fn locked(at: &Folder) -> Option<Opened> {
+    let opened = open(at, false).ok()??;
+    lock_folder_within(&opened.dir, Duration::ZERO).then_some(opened)
 }
 
 /// Waits for the work on the folder under way (a job's, a removal) to
@@ -576,32 +603,32 @@ fn lock_folder_within(dir: &OwnedFd, wait: Duration) -> bool {
     }
 }
 
-/// Removes GMNB's files from `at`'s folder, and the folder if nothing else
-/// is left in it ([`turn_off`], of the setting's `generation`). A folder
-/// that doesn't pass the checks is left as it is. Nothing goes if the
-/// setting has changed since (turned on again, its jobs may have written
-/// there already), and nothing without the folder's lock: another GMNB may
-/// be writing a file, or renaming one over a name listed (the fourth
-/// review's item 1, Astra's fifth's item 2 and sixth's item 1: each went).
-/// The folder is left for the next turn-off. Under the lock, each file goes
-/// only if it is still the entry listed.
-fn remove_all(at: &Folder, generation: u64) {
-    let _disk = lock(&DISK);
-    if lock(&SETTING).generation != generation {
-        return;
-    }
-    let Ok(Some(opened)) = open(at, false) else {
-        return;
+/// Removes GMNB's files from `opened`, a folder [`locked`] as it was turned
+/// off, and the folder if nothing else is left in it ([`turn_off`]); its
+/// lock is let go after. Nothing goes if it is on again (its jobs may have
+/// read what is there; none can have written, the lock held). Off still,
+/// it goes ahead though the setting has changed meanwhile: off, on and off
+/// again, the second turn-off found the folder locked by this removal, and
+/// removed nothing (asked by the setting's changes, neither did this one).
+/// Without the folder's lock nothing would: another GMNB
+/// may be writing a file, or renaming one over a name listed (the fourth
+/// review's item 1, Astra's fifth's item 2 and sixth's item 1: each went),
+/// or have published one since the turn-off (Gemini's fourth review, item
+/// 2, Astra's eighth's item 2). Under the lock, each file goes only if it
+/// is still the entry listed.
+fn remove_all(opened: Opened) {
+    let unlock = |o: &Opened| {
+        let _ = rustix::fs::flock(&o.dir, FlockOperation::Unlock);
     };
-    // One try at the lock: waiting for it, a write another GMNB published
-    // meanwhile was listed and removed (Gemini's fourth review, item 2).
-    // Without it the folder is left for the next turn-off; with it, the
-    // setting is asked again, as it may have changed in the meantime.
-    if !lock_folder_within(&opened.dir, Duration::ZERO) {
+    let on = || lock(&SETTING).at.is_some();
+    // (Asked before waiting for this GMNB's job under way, and after.)
+    if on() {
+        unlock(&opened);
         return;
     }
-    if lock(&SETTING).generation != generation {
-        let _ = rustix::fs::flock(&opened.dir, FlockOperation::Unlock);
+    let _disk = lock(&DISK);
+    if on() {
+        unlock(&opened);
         return;
     }
     let listed: Vec<(CString, Option<Entry>)> = our_files(&opened.dir)
@@ -621,7 +648,7 @@ fn remove_all(at: &Folder, generation: u64) {
             let _ = rustix::fs::unlinkat(&opened.dir, &name, AtFlags::empty());
         }
     }
-    let _ = rustix::fs::flock(&opened.dir, FlockOperation::Unlock);
+    unlock(&opened);
     let _ = rustix::fs::unlinkat(&opened.parent, &opened.name, AtFlags::REMOVEDIR);
 }
 
@@ -881,8 +908,14 @@ impl Session {
         }
         let name = file_name(module);
         let (cap, at) = (self.at.cap, self.at.clone());
+        let generation = self.generation;
+        let stands = move || lock(&SETTING).generation == generation;
         let mut reopened = false;
         loop {
+            // (Asked again before the folder is made again.)
+            if !stands() {
+                return false;
+            }
             let Some(dir) = self.dir(true) else {
                 return false;
             };
@@ -891,7 +924,27 @@ impl Session {
             if !lock_folder(dir) {
                 return false;
             }
+            // Turned off while it waited for the lock: nothing is written
+            // (Gemini's fifth review, item 9: it was, and a turn-off that
+            // found the lock held removed nothing).
+            if !stands() {
+                let _ = rustix::fs::flock(dir, FlockOperation::Unlock);
+                return false;
+            }
+            #[cfg(test)]
+            if let Some(meanwhile) = tests::AFTER_LOCK.with(std::cell::Cell::take) {
+                meanwhile();
+            }
             let done = make_room(dir, size, cap).then(|| put(dir, &name, module, &head, &payload));
+            // Turned off as it wrote: the turn-off found the lock held and
+            // removed nothing, so the file it wrote goes now, under the lock
+            // (no GMNB can have replaced it).
+            let written = matches!(done, Some(Ok(())));
+            if written && !stands() {
+                let _ = rustix::fs::unlinkat(dir, name.as_str(), AtFlags::empty());
+                let _ = rustix::fs::flock(dir, FlockOperation::Unlock);
+                return false;
+            }
             let _ = rustix::fs::flock(dir, FlockOperation::Unlock);
             let Some(done) = done else {
                 // No room for it now: not kept this time.
@@ -935,6 +988,10 @@ mod tests {
         /// And what happens after an open that failed, before what is there
         /// is looked up.
         pub(super) static AFTER_FAILED_OPEN: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+            const { std::cell::Cell::new(None) };
+        /// And what happens once a write holds the folder's lock, before it
+        /// writes.
+        pub(super) static AFTER_LOCK: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
             const { std::cell::Cell::new(None) };
     }
 
@@ -1108,8 +1165,8 @@ mod tests {
         std::fs::write(&temp, b"half").unwrap();
         let other = File::open(&folder).unwrap();
         rustix::fs::flock(&other, FlockOperation::LockExclusive).unwrap();
-        let generation = lock(&SETTING).generation;
-        remove_all(&Folder::new(&base, "gmnb/modules"), generation);
+        set(Some(Folder::new(&base, "gmnb/modules")));
+        assert!(turn_off().is_none(), "nothing to go: the lock is held");
         assert!(temp.exists(), "another GMNB's write under way stays");
         // Astra's sixth review, item 1: without the lock nothing goes, the
         // files kept neither (another GMNB may be renaming a new one over
@@ -1140,13 +1197,144 @@ mod tests {
             std::fs::rename(&temp, &at).unwrap();
             rustix::fs::flock(&other, FlockOperation::Unlock).unwrap();
         });
-        let generation = lock(&SETTING).generation;
-        remove_all(&Folder::new(&base, "gmnb/modules"), generation);
+        set(Some(Folder::new(&base, "gmnb/modules")));
+        if let Some(removal) = turn_off() {
+            removal.join().unwrap();
+        }
         writer.join().unwrap();
         assert_eq!(
             std::fs::read(&new).ok().as_deref(),
             Some(&b"published"[..]),
             "the file published as the removal would have waited stays"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Astra's eighth review, item 2: what goes is what the folder held as
+    /// it was turned off. Another GMNB that held the lock then, and
+    /// published a file and let go of it before the removal ran (here held
+    /// up by a job of this GMNB's), kept its file: it was listed and
+    /// removed, the lock being free by then. And with the lock free at the
+    /// turn-off, it is the removal's from then: no other GMNB can publish
+    /// before the removal has run.
+    #[test]
+    fn what_goes_is_what_the_folder_held_as_it_was_turned_off() {
+        let _turn = setting();
+        let (base, _opened) = scratch("cutoff");
+        let folder = base.join("gmnb/modules");
+        let at = Folder::new(&base, "gmnb/modules");
+        // Locked by another GMNB at the turn-off; published before the
+        // removal could run.
+        let new = folder.join(format!("{}.cwasm", "a".repeat(64)));
+        let temp = folder.join(format!(".{}.99999.2.tmp", "a".repeat(64)));
+        std::fs::write(&temp, b"published").unwrap();
+        let other = File::open(&folder).unwrap();
+        rustix::fs::flock(&other, FlockOperation::LockExclusive).unwrap();
+        set(Some(at.clone()));
+        let disk = lock(&DISK);
+        let removal = turn_off();
+        std::fs::rename(&temp, &new).unwrap();
+        rustix::fs::flock(&other, FlockOperation::Unlock).unwrap();
+        drop(disk);
+        if let Some(removal) = removal {
+            removal.join().unwrap();
+        }
+        assert_eq!(
+            std::fs::read(&new).ok().as_deref(),
+            Some(&b"published"[..]),
+            "a file published after the turn-off stays"
+        );
+        // Free at the turn-off: taken then, and held till the removal is
+        // done, which removes what was there.
+        set(Some(at));
+        let disk = lock(&DISK);
+        let removal = turn_off().expect("a removal");
+        assert_eq!(
+            rustix::fs::flock(&other, FlockOperation::NonBlockingLockExclusive),
+            Err(Errno::WOULDBLOCK),
+            "the lock is the removal's from the turn-off"
+        );
+        drop(disk);
+        removal.join().unwrap();
+        assert!(!new.exists(), "what was there as it was turned off goes");
+        drop(other);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// The lock held from the turn-off: turned off, on and off again before
+    /// the first removal ran, the second found the folder locked by the
+    /// first, which then saw the setting changed and removed nothing too,
+    /// though the cache was off. A removal goes ahead unless the cache is
+    /// on again.
+    #[test]
+    fn off_on_and_off_again_before_the_removal_runs_removes() {
+        let _turn = setting();
+        let (base, _opened) = scratch("off-on-off");
+        let at = Folder::new(&base, "gmnb/modules");
+        let kept_file = base
+            .join("gmnb/modules")
+            .join(format!("{}.cwasm", "9".repeat(64)));
+        std::fs::write(&kept_file, b"kept").unwrap();
+        set(Some(at.clone()));
+        let disk = lock(&DISK);
+        let first = turn_off().expect("a removal");
+        set(Some(at));
+        assert!(turn_off().is_none(), "the first removal holds the lock");
+        drop(disk);
+        first.join().unwrap();
+        assert!(!kept_file.exists(), "off, with GMNB's file left");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Gemini's fifth review, item 9: no write of this GMNB's lands after
+    /// the turn-off. One waiting for the lock as it is turned off (another
+    /// GMNB holding it, so that the turn-off removes nothing) writes nothing
+    /// once it has the lock: it wrote, and its file stayed. One that has the
+    /// lock as it is turned off (the turn-off finding it held) removes the
+    /// file it wrote.
+    #[test]
+    fn no_write_lands_after_the_turn_off() {
+        let _turn = setting();
+        let (base, _opened) = scratch("late-write");
+        let folder = base.join("gmnb/modules");
+        let at = Folder::new(&base, "gmnb/modules");
+        let engine = wasmtime::Engine::default();
+        let compiled = wasmtime::Module::new(&engine, b"\0asm\x01\0\0\0").unwrap();
+        let module = [5u8; 32];
+        let path = folder.join(file_name(&module));
+        // Waiting for the lock: turned off 100 ms in, the lock let go of at
+        // 200.
+        set(Some(at.clone()));
+        let other = File::open(&folder).unwrap();
+        rustix::fs::flock(&other, FlockOperation::LockExclusive).unwrap();
+        let mut session = Session::now().expect("on");
+        let off = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            let removal = turn_off();
+            std::thread::sleep(Duration::from_millis(100));
+            rustix::fs::flock(&other, FlockOperation::Unlock).unwrap();
+            removal
+        });
+        let wrote = session.write(&module, &compiled);
+        let removal = off.join().unwrap();
+        let removed = removal.map(|r| r.join().unwrap()).is_some();
+        assert!(!wrote && !path.exists(), "written after the turn-off");
+        assert!(!removed, "the lock was held: nothing was to go");
+        // Holding the lock as it is turned off: its own file goes.
+        set(Some(at));
+        let mut session = Session::now().expect("on");
+        AFTER_LOCK.with(|h| {
+            h.set(Some(Box::new(|| {
+                assert!(
+                    turn_off().is_none(),
+                    "the write holds the lock: nothing goes"
+                );
+            })))
+        });
+        let wrote = session.write(&module, &compiled);
+        assert!(
+            !wrote && !path.exists(),
+            "the write under way as it was turned off stayed"
         );
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -1168,8 +1356,8 @@ mod tests {
         let (new, at) = (folder.join("new"), a.clone());
         std::fs::write(&new, b"written since").unwrap();
         AFTER_LIST.with(|h| h.set(Some(Box::new(move || std::fs::rename(&new, &at).unwrap()))));
-        let generation = lock(&SETTING).generation;
-        remove_all(&Folder::new(&base, "gmnb/modules"), generation);
+        let held = locked(&Folder::new(&base, "gmnb/modules")).expect("the lock");
+        remove_all(held);
         assert_eq!(
             std::fs::read(&a).ok().as_deref(),
             Some(&b"written since"[..]),
@@ -1257,8 +1445,8 @@ mod tests {
             .unwrap();
         let other = File::open(&folder).unwrap();
         rustix::fs::flock(&other, FlockOperation::LockExclusive).unwrap();
-        let generation = lock(&SETTING).generation;
-        remove_all(&Folder::new(&base, "gmnb/modules"), generation);
+        set(Some(Folder::new(&base, "gmnb/modules")));
+        assert!(turn_off().is_none(), "nothing to go: the lock is held");
         assert!(temp.exists(), "a paused write's file stays");
         drop(other);
         let _ = std::fs::remove_dir_all(&base);
