@@ -342,6 +342,8 @@ mod tests {
                 while context.iteration(false) {}
                 std::thread::sleep(Duration::from_millis(5));
             }
+            // (A thread held up past the end has its timer due now.)
+            while context.iteration(false) {}
         };
 
         // Seen for a; b chosen before the folder settles.
