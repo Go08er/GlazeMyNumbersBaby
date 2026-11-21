@@ -149,8 +149,8 @@ pub(crate) enum Taker {
     /// keypad's): the draw's own `layer`, as fields' are kept by.
     Layer(u64),
     /// A preview's tile: no allowance, and nothing it takes changes what a
-    /// window layer draws. Held for that tile only: let go as the next
-    /// tile is begun ([`Pictures::let_go_of_tiles`]).
+    /// window layer draws. Held for that tile's draw only: let go as it
+    /// ends ([`Pictures::let_go_of_tiles`]).
     Preview,
     /// Any other hook (`style`, `sound`, an action...): an allowance of its
     /// own, and, as a layer's take does, the version a layer that has
@@ -281,7 +281,7 @@ fn leaving(state: &CanvasState, after: &[&Rc<Canvas>]) -> (u64, usize) {
 
 /// Whether, of a picture's state (or what it would be: `fallback` and
 /// `takers`), the tile's version is held by the tile alone: an earlier
-/// version once the next tile is begun, if a draw holds it then, and so
+/// version once the tile is drawn, if its list holds it then, and so
 /// counted as one already (`Pictures::tiles_alone`).
 fn tile_alone<'a>(
     fallback: &Rc<Canvas>,
@@ -1078,11 +1078,12 @@ impl Pictures {
             .count()
     }
 
-    /// A preview's tile is about to be drawn: each module picture lets go
-    /// of the version the last tile took, so that a tile draws what it
-    /// takes itself, or, taking nothing, what a layer that never took the
-    /// picture draws; never another tile's. A version the last tile's draw
-    /// still holds is counted as an earlier one while it does (it was
+    /// A preview's tile has been drawn (or abandoned), or one is about to
+    /// be: each module picture lets go of the version the tile took, so
+    /// that a tile draws what it takes itself, or, taking nothing, what a
+    /// layer that never took the picture draws; never another tile's, and
+    /// nothing is kept for a tile once it is drawn. A version the tile's
+    /// list still holds is counted as an earlier one while it does (it was
     /// counted as one to come: see [`Pictures::tiles_alone`]).
     pub(crate) fn let_go_of_tiles(&mut self) {
         let ids: Vec<ImageId> = self
@@ -1868,6 +1869,8 @@ mod tests {
                         list.push(hold(p.shown(id, Taker::Preview).unwrap()));
                     }
                     holds.tiles.push(list);
+                    // (And let go as its draw ends.)
+                    p.let_go_of_tiles();
                 }
                 // Another hook takes.
                 _ if rng.below(3) == 0 => {

@@ -1522,6 +1522,23 @@ impl Api {
     /// closed; or the cap it went over (the frame is dropped). Either way
     /// the recorder takes no more calls.
     pub fn finish(&self) -> Result<DisplayList, String> {
+        let done = self.finish_frame();
+        self.end_tile();
+        done
+    }
+
+    /// A preview's tile is drawn, or abandoned: what it took of each
+    /// module's picture is let go (Astra's eighth review, item 3: it was
+    /// held till the next tile began, so the last tile's version stayed
+    /// with the picture, charged, after Settings had closed). A version its
+    /// list still shows is counted, as an earlier one, while it does.
+    fn end_tile(&self) {
+        if self.shared.recorder.borrow().still {
+            self.shared.pictures.borrow_mut().let_go_of_tiles();
+        }
+    }
+
+    fn finish_frame(&self) -> Result<DisplayList, String> {
         let mut rec = self.shared.recorder.borrow_mut();
         rec.active = false;
         if let Some(cap) = rec.over.take() {
@@ -1580,13 +1597,16 @@ impl Api {
 
     /// Abandons a frame (the hook failed): nothing is kept.
     pub fn abandon(&self) {
-        let mut rec = self.shared.recorder.borrow_mut();
-        rec.active = false;
-        rec.due = None;
-        rec.retry = None;
-        rec.over = None;
-        rec.ops.clear();
-        rec.open.clear();
+        {
+            let mut rec = self.shared.recorder.borrow_mut();
+            rec.active = false;
+            rec.due = None;
+            rec.retry = None;
+            rec.over = None;
+            rec.ops.clear();
+            rec.open.clear();
+        }
+        self.end_tile();
     }
 
     /// What the last finished frame costs to draw, as a share of what a
