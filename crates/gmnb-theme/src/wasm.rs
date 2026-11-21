@@ -817,11 +817,14 @@ pub(crate) fn carried(bytes: &[u8]) -> std::result::Result<Carried, String> {
                 table = Some(c.data().to_vec());
             }
             Payload::ExportSection(reader) => {
+                // Every export, of every kind, before any is read (Astra's
+                // fifth review, item 3: only functions were counted, as they
+                // came, and the order of the entries decided at the edge).
+                if reader.count() as usize > MAX_EXPORTS {
+                    return Err(format!("exports more than {MAX_EXPORTS} things"));
+                }
                 for export in reader {
                     let export = export.map_err(|e| format!("is not a well-formed module: {e}"))?;
-                    if exports.len() >= MAX_EXPORTS {
-                        return Err(format!("exports more than {MAX_EXPORTS} things"));
-                    }
                     if export.kind == ExternalKind::Func {
                         exports.insert(export.name.to_string());
                     }

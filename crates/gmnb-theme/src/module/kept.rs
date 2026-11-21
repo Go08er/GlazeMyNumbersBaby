@@ -41,9 +41,10 @@
 //!   checksum right. Anything else (missing, short, corrupt, another
 //!   engine's or another GMNB's, unreadable, or a `deserialize` that
 //!   fails) is a miss: the module is compiled as if nothing were kept, and
-//!   the bad file is removed and written again (an empty folder in its
-//!   place too; one with something in it is left, and nothing is kept for
-//!   that module). Nothing is noted.
+//!   the bad file is written over when it is (one that was opened and found
+//!   bad is removed first, an empty folder in its place too; one with
+//!   something in it is left, and nothing is kept for that module).
+//!   Nothing is noted.
 //!
 //! # Writes
 //!
@@ -579,8 +580,8 @@ fn lock_folder_within(dir: &OwnedFd, wait: Duration) -> bool {
 /// that doesn't pass the checks is left as it is. Nothing goes if the
 /// setting has changed since (turned on again, its jobs may have written
 /// there already), and nothing of another GMNB's write under way: under the
-/// folder's lock no write is, and without it a fresh temporary file stays
-/// (the fourth review's item 1: both went).
+/// folder's lock no write is, and without it no temporary file goes (the
+/// fourth review's item 1: both went).
 fn remove_all(at: &Folder, generation: u64) {
     let _disk = lock(&DISK);
     if lock(&SETTING).generation != generation {
@@ -590,21 +591,12 @@ fn remove_all(at: &Folder, generation: u64) {
         return;
     };
     let locked = lock_folder(&opened.dir);
-    let now = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .unwrap_or_default();
     for (name, kind) in our_files(&opened.dir).0 {
+        // Without the lock no temporary file goes, a stale one neither: a
+        // write paused past [`STALE`] may still hold the lock and need it
+        // (Astra's fifth review, item 2).
         if kind == Ours::Temp && !locked {
-            let Ok(st) = rustix::fs::statat(&opened.dir, &name, AtFlags::SYMLINK_NOFOLLOW) else {
-                continue;
-            };
-            let modified = Duration::new(
-                st.st_mtime.max(0) as u64,
-                st.st_mtime_nsec as u32 % 1_000_000_000,
-            );
-            if now.saturating_sub(modified) <= STALE {
-                continue;
-            }
+            continue;
         }
         let _ = rustix::fs::unlinkat(&opened.dir, &name, AtFlags::empty());
     }
@@ -648,8 +640,17 @@ fn read_file(
     let mut file = match rustix::fs::openat(dir, name, flags, Mode::empty()) {
         Ok(fd) => File::from(fd),
         Err(Errno::NOENT) => return Found::Missing,
-        // (What couldn't be opened, a symlink say: as it is now.)
-        Err(_) => return Found::Bad(entry(dir, name)),
+        // What couldn't be opened (a symlink, say) is a miss, and nothing is
+        // removed for it: looked up again, it may be a good file another
+        // GMNB has published since (Astra's fifth review, item 1). Writing
+        // this module's file replaces whatever is there.
+        Err(_) => {
+            #[cfg(test)]
+            if let Some(meanwhile) = tests::AFTER_FAILED_OPEN.with(std::cell::Cell::take) {
+                meanwhile();
+            }
+            return Found::Bad(None);
+        }
     };
     let Ok(meta) = file.metadata() else {
         return Found::Bad(None);
@@ -908,6 +909,10 @@ mod tests {
         /// removal (another GMNB's write, say).
         pub(super) static AFTER_LOOK: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
             const { std::cell::Cell::new(None) };
+        /// And what happens after an open that failed, before what is there
+        /// is looked up.
+        pub(super) static AFTER_FAILED_OPEN: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+            const { std::cell::Cell::new(None) };
     }
 
     /// The setting is the process's: the tests that change it take turns.
@@ -1113,6 +1118,63 @@ mod tests {
             Some(&b"another GMNB's"[..]),
             "the file written in its place stays"
         );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Astra's fifth review, item 1: an entry that couldn't be opened (here
+    /// a symlink) is a miss, and nothing is removed for it: what the folder
+    /// holds by then may be a good file another GMNB published since the
+    /// open failed (here, between the failure and the look that took its
+    /// identity), and it was removed. Writing this module's file replaces
+    /// whatever is there.
+    #[test]
+    fn an_entry_that_couldnt_be_opened_is_never_removed() {
+        let _turn = setting();
+        let (base, _opened) = scratch("unopened");
+        let folder = base.join("gmnb/modules");
+        let module = [9u8; 32];
+        let path = folder.join(file_name(&module));
+        std::os::unix::fs::symlink("nowhere", &path).unwrap();
+        set(Some(Folder::new(&base, "gmnb/modules")));
+        let (good, at) = (folder.join("good"), path.clone());
+        std::fs::write(&good, b"another GMNB's").unwrap();
+        AFTER_FAILED_OPEN
+            .with(|h| h.set(Some(Box::new(move || std::fs::rename(&good, &at).unwrap()))));
+        let engine = wasmtime::Engine::default();
+        let read = Session::now().expect("on").read(&engine, &module);
+        set(None);
+        assert!(read.is_none());
+        assert_eq!(
+            std::fs::read(&path).ok().as_deref(),
+            Some(&b"another GMNB's"[..]),
+            "the file published meanwhile stays"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Astra's fifth review, item 2: a removal that couldn't take the
+    /// folder's lock removes no temporary file at all, a stale one neither:
+    /// a write paused past [`STALE`] may still hold the lock and need it. A
+    /// temporary file older than that was removed.
+    #[test]
+    fn a_removal_without_the_lock_removes_no_temporary_file() {
+        let _turn = setting();
+        let (base, _opened) = scratch("stalled");
+        let folder = base.join("gmnb/modules");
+        let temp = folder.join(format!(".{}.99999.0.tmp", "f".repeat(64)));
+        std::fs::write(&temp, b"half").unwrap();
+        File::options()
+            .write(true)
+            .open(&temp)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(120))
+            .unwrap();
+        let other = File::open(&folder).unwrap();
+        rustix::fs::flock(&other, FlockOperation::LockExclusive).unwrap();
+        let generation = lock(&SETTING).generation;
+        remove_all(&Folder::new(&base, "gmnb/modules"), generation);
+        assert!(temp.exists(), "a paused write's file stays");
+        drop(other);
         let _ = std::fs::remove_dir_all(&base);
     }
 
