@@ -812,6 +812,121 @@ fn a_link_to_a_modules_folder_pointed_elsewhere_reloads_its_theme() {
     assert!(!err.contains("panicked"), "{err}");
 }
 
+/// The same link pointed out of the theme's folder, at a folder there
+/// with a module in it (`modules → ../outside`): the theme is loaded again,
+/// and leaves the module out, as Reload would (Astra's eighth review, item
+/// 2: the link was no longer named, the change went unseen, and the module
+/// of `build-a` ran on).
+#[test]
+fn a_link_to_a_modules_folder_pointed_out_of_the_theme_reloads_it() {
+    let display = display_or_skip!();
+    let profile = Profile::new("dirlinkout");
+    let theme = profile.theme();
+    std::fs::remove_dir_all(theme.join("modules")).unwrap();
+    std::fs::create_dir_all(theme.join("build-a")).unwrap();
+    std::fs::write(theme.join("build-a/paint.wasm"), module(1)).unwrap();
+    let outside = profile.path("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("paint.wasm"), module(100)).unwrap();
+    std::os::unix::fs::symlink("build-a", theme.join("modules")).unwrap();
+    let app = Running::start(
+        &display,
+        &profile,
+        &[
+            ("GMNB_THEME", "modules"),
+            ("GMNB_PREFS", "1"),
+            ("GMNB_THEME_STATS", "60000"),
+        ],
+    );
+    app.line("gmnb theme modules: style bump 1");
+    app.line("theme: Settings built");
+    std::os::unix::fs::symlink(&outside, theme.join("modules.new")).unwrap();
+    std::fs::rename(theme.join("modules.new"), theme.join("modules")).unwrap();
+    app.line("leads outside the theme's folder");
+    let err = app.stderr();
+    drop(app);
+    assert!(!err.contains("style bump 100"), "{err}");
+    assert!(!err.contains("panicked"), "{err}");
+}
+
+/// The chosen theme's module reached through a link to a folder of the
+/// theme's not made yet (`modules → builds/active`, `builds` there): a build
+/// making it, the module in it, loads the theme (Astra's eighth review, item
+/// 4, suspected: the link was named, but the folder it would lead to, or
+/// the one it would be made in, maybe not watched).
+#[test]
+fn a_link_to_a_modules_folder_not_made_yet_is_watched_for() {
+    let display = display_or_skip!();
+    let profile = Profile::new("dirlinkdangling");
+    let theme = profile.theme();
+    std::fs::remove_dir_all(theme.join("modules")).unwrap();
+    std::fs::create_dir_all(theme.join("builds")).unwrap();
+    std::os::unix::fs::symlink("builds/active", theme.join("modules")).unwrap();
+    let app = Running::start(
+        &display,
+        &profile,
+        &[
+            ("GMNB_THEME", "modules"),
+            ("GMNB_PREFS", "1"),
+            ("GMNB_THEME_STATS", "60000"),
+        ],
+    );
+    app.line("theme: Settings built");
+    std::thread::sleep(Duration::from_millis(1000));
+    // The build makes the folder, and writes its module there.
+    let active = theme.join("builds/active");
+    std::fs::create_dir_all(&active).unwrap();
+    std::fs::write(active.join("paint.wasm"), module(100)).unwrap();
+    app.line("gmnb theme modules: style bump 100");
+    let err = app.stderr();
+    drop(app);
+    assert!(!err.contains("panicked"), "{err}");
+}
+
+/// The same as the build Gemini's fifth review gives: the module through
+/// a link to a folder (`current/paint.wasm`, `current → target/release`),
+/// `target` there and its `release` cleaned, then built again, its module
+/// written a second after its folder.
+#[test]
+fn a_link_to_a_cleaned_build_folder_is_watched_for() {
+    let display = display_or_skip!();
+    let profile = Profile::new("cleaned");
+    let theme = profile.theme();
+    std::fs::remove_dir_all(theme.join("modules")).unwrap();
+    std::fs::write(
+        theme.join("theme.luau"),
+        THEME.replace("modules/paint.wasm", "current/paint.wasm"),
+    )
+    .unwrap();
+    std::fs::create_dir_all(theme.join("target")).unwrap();
+    std::os::unix::fs::symlink("target/release", theme.join("current")).unwrap();
+    let app = Running::start(
+        &display,
+        &profile,
+        &[
+            ("GMNB_THEME", "modules"),
+            ("GMNB_PREFS", "1"),
+            ("GMNB_THEME_STATS", "60000"),
+        ],
+    );
+    app.line("theme: Settings built");
+    std::thread::sleep(Duration::from_millis(1000));
+    // The build makes the folder, and a while later (past the moment the
+    // folder is left to settle) writes its module there: loaded again for
+    // the folder, the theme leaves the module out, and loads it once it is
+    // written.
+    let release = theme.join("target/release");
+    std::fs::create_dir_all(&release).unwrap();
+    std::thread::sleep(Duration::from_millis(1000));
+    std::fs::write(release.join("paint.wasm"), module(100)).unwrap();
+    let built = Instant::now();
+    app.line("gmnb theme modules: style bump 100");
+    eprintln!("loaded {:?} after the build", built.elapsed());
+    let err = app.stderr();
+    drop(app);
+    assert!(!err.contains("panicked"), "{err}");
+}
+
 /// Settings' Reload of a theme that now names a module in a folder not
 /// made yet (a build's output to come), loaded at once (no compile): that
 /// folder is watched from then, and the module appearing loads the theme

@@ -229,8 +229,12 @@ yours to edit, delete or replace.
   A module that is a link to a file in the theme's folder (a build's output
   folder), or a link to such a link, is followed while its file is gone, too,
   and while that file's folder is gone; a link to a folder on the way
-  (`current → release-a`) is watched too, also on a link's target's way.
-  The modules a load names are watched from that load on (Reload, or a
+  (`current → release-a`) is watched too, also on a link's target's way,
+  and pointed out of the theme's folder it loads the theme again (which
+  leaves that module out, as Reload does); and where such a link's target
+  would be made while it isn't there (`current → target/release`, the build
+  cleaned) is watched, so that the build making it again loads the theme
+  at once. The modules a load names are watched from that load on (Reload, or a
   module changed, naming one in a folder not made yet). Another theme chosen
   before the folder has been still for 300 ms isn't loaded again for it.
 - **The chosen theme deleted** (seen at start, while Settings is open, or
@@ -2762,7 +2766,7 @@ keyboard is (`a_ring_that_would_hide_the_focus_is_the_base_looks`).
 | `GMNB_DATE_TO=YYYY-MM-DD` | The date page's "To" date (the comparison's "Date with a result"). |
 | `GMNB_DATE_ADD` | Open the date page on "Add or subtract days". |
 | `GMNB_PREFS=about` | Open About, as `GMNB_PREFS=1` opens Settings. |
-| `GMNB_FOCUS=<css class>` | Give the keyboard's focus, its ring shown, to the first focusable widget with that class (`wc-conv-value`: the converter's first value; `wc-tile`: Settings' first tile), as Tab to it would, and say where it is in the window (`GMNB_FOCUS: <class> at x y w h`), once it has settled there (Settings opening grows or slides it into place). |
+| `GMNB_FOCUS=<css class>` | Give the keyboard's focus, its ring shown, to the first focusable widget with that class (`wc-conv-value`: the converter's first value; `wc-tile`: Settings' first tile), as Tab to it would, and say where it is in the window (`GMNB_FOCUS: <class> at x y w h`), once it has settled there (Settings opening grows or slides it into place); one that hasn't after 5 s is said so instead (`GMNB_FOCUS: <class> didn't settle (last seen x y w h)`). |
 
 `GMNB_DARK`, `GMNB_OPACITY`, `GMNB_SIZE`, `GMNB_MODE`, `GMNB_KEYS` and the
 rest keep working.

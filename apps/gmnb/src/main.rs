@@ -335,24 +335,16 @@ fn focus_now(win: adw::ApplicationWindow, class: String, tries: u32, last: Optio
                 // Drawn at its own size in the window (nothing on its way
                 // scales it), and where it was at the try before.
                 let own = w.compute_bounds(&w).map(|b| [b.width(), b.height()]);
-                let scaled = match (at, own) {
-                    (Some(at), Some(own)) => {
-                        (at[2] - own[0]).abs() > 0.01 || (at[3] - own[1]).abs() > 0.01
-                    }
-                    _ => true,
-                };
-                if tries > 0 && (scaled || at != last) {
+                let Some(said) = focus_said(&class, at, own, last, tries) else {
                     glib::timeout_add_local_once(Duration::from_millis(100), move || {
                         focus_now(win, class, tries - 1, at);
                     });
                     return;
-                }
+                };
                 win.set_focus_visible(true);
                 // Where it is in the window, for the tests that look at
                 // its ring.
-                if let Some([x, y, width, height]) = at {
-                    eprintln!("GMNB_FOCUS: {class} at {x} {y} {width} {height}");
-                }
+                eprintln!("{said}");
                 return;
             }
             let mut child = w.last_child();
@@ -362,6 +354,38 @@ fn focus_now(win: adw::ApplicationWindow, class: String, tries: u32, last: Optio
             }
         }
         eprintln!("GMNB_FOCUS: nothing focusable with class {class}");
+    }
+}
+
+/// What [`focus_now`] makes of the widget that took the focus, `at` in the
+/// window and `own` in itself, `last` where it was at the try before, with
+/// `tries` left: `None`, to look again a moment later; or what it says.
+/// Settled (drawn at its own size, where it was), where it is; not settled
+/// when its tries have run out, that it didn't, and where it was last seen,
+/// in words no reader of the first takes for it (Astra's eighth review,
+/// item 3: where it was last seen was said as where it is).
+fn focus_said(
+    class: &str,
+    at: Option<[f32; 4]>,
+    own: Option<[f32; 2]>,
+    last: Option<[f32; 4]>,
+    tries: u32,
+) -> Option<String> {
+    let settled = match (at, own) {
+        (Some(at), Some(own)) => {
+            (at[2] - own[0]).abs() <= 0.01 && (at[3] - own[1]).abs() <= 0.01 && last == Some(at)
+        }
+        _ => false,
+    };
+    match at {
+        Some([x, y, width, height]) if settled => {
+            Some(format!("GMNB_FOCUS: {class} at {x} {y} {width} {height}"))
+        }
+        _ if tries > 0 => None,
+        Some([x, y, width, height]) => Some(format!(
+            "GMNB_FOCUS: {class} didn't settle (last seen {x} {y} {width} {height})"
+        )),
+        None => Some(format!("GMNB_FOCUS: {class} didn't settle (not laid out)")),
     }
 }
 
@@ -517,6 +541,38 @@ fn take_screenshot(win: adw::ApplicationWindow, path: PathBuf, tries: u32) {
 
 #[cfg(test)]
 mod tests {
+    /// A widget given the focus that hasn't settled when its tries run out
+    /// (still scaled, or still moving) is said so, never said to be where
+    /// it was last seen as though it had settled there (Astra's eighth
+    /// review, item 3); one that settled is said where it is.
+    #[test]
+    fn a_focus_that_never_settles_is_said_so_not_where_it_is() {
+        use super::focus_said;
+        let own = Some([160.0, 34.0]);
+        let scaled = Some([10.0, 20.0, 128.0, 27.2]);
+        assert_eq!(
+            focus_said("c", scaled, own, scaled, 3),
+            None,
+            "looked at again"
+        );
+        for (at, last) in [
+            (scaled, scaled),
+            (None, None),
+            (Some([0.0, 0.0, 160.0, 34.0]), Some([0.0, 5.0, 160.0, 34.0])),
+        ] {
+            let said = focus_said("c", at, own, last, 0).unwrap_or_default();
+            assert!(said.starts_with("GMNB_FOCUS: c "), "{said:?}");
+            assert!(!said.contains("c at "), "{said:?}");
+        }
+        let at = Some([1.0, 2.0, 160.0, 34.0]);
+        for tries in [3, 0] {
+            assert_eq!(
+                focus_said("c", at, own, at, tries).as_deref(),
+                Some("GMNB_FOCUS: c at 1 2 160 34")
+            );
+        }
+    }
+
     #[test]
     fn the_theme_argument_is_taken_out() {
         let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();

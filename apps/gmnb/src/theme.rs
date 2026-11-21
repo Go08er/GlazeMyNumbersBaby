@@ -861,6 +861,13 @@ impl Hub {
                     let Some(Ok(theme)) = loaded else {
                         unreachable!("a job is a loaded theme's")
                     };
+                    // Installed, if it wasn't: a theme back (its folder
+                    // restored) waits for its modules as any other does
+                    // (Astra's eighth review, item 1: still taken as
+                    // missing, the next change of the folder loaded it
+                    // again, its load waiting dropped, and after the memory
+                    // backstop had let it go, started it again).
+                    self.missing.set(false);
                     self.pending.replace(Some(Pending {
                         token,
                         id: id.to_string(),
@@ -2176,21 +2183,29 @@ impl Hub {
 /// there: under the folder's real path, and where it really leads if it is
 /// a link inside the folder (an event on either is a change of it). Nothing
 /// outside the folder: a path whose existing part leads out of it through a
-/// link (`modules` a link to another folder) is none.
+/// link (`modules` a link to another folder) is none, but the links on its
+/// way inside the folder are named still.
 fn module_paths(source: &Source, rel: &str) -> Vec<PathBuf> {
     let Some(dir) = source.dir() else {
         return Vec::new();
     };
     let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-    let Some(named) = within(&dir, &dir.join(rel)) else {
-        return Vec::new();
-    };
-    let mut paths = vec![named];
     // The links to folders on its way, inside the folder (`modules →
     // build-a`): named too, so that one pointed at another folder is noticed
-    // (Astra's sixth review, item 3: the folder it led to alone was named).
-    let mut links = 16;
-    links_on_way(&dir, &dir, Path::new(rel), false, &mut paths, &mut links);
+    // (Astra's sixth review, item 3: the folder it led to alone was named);
+    // and one pointed out of the folder, whose module is named no more
+    // (Astra's eighth, item 2: nothing was, the change went unseen, and the
+    // module of the folder it had led to ran on; loaded again, the theme
+    // leaves it out, as Reload would).
+    let mut links = Vec::new();
+    let mut left = 16;
+    links_on_way(&dir, &dir, Path::new(rel), false, &mut links, &mut left);
+    let Some(named) = within(&dir, &dir.join(rel)) else {
+        return links;
+    };
+    let mut paths = vec![named];
+    paths.extend(links);
+    let mut links = left;
     // A link in the folder: each link it leads through, and where it leads
     // or would lead, named while each step stays inside the folder; a link
     // met again, or the eighth, ends it. So a target that is gone (a build's
@@ -2257,8 +2272,32 @@ fn links_on_way(
         paths.push(link.clone());
         if let Some((target, from)) = std::fs::read_link(&link).ok().zip(link.parent()) {
             links_on_way(dir, from, &target, true, paths, left);
+            // Where it would lead, while that isn't there (a build's output,
+            // cleaned): the first of it that is missing, so that the folder
+            // it would be made in is watched, and its coming is seen as it
+            // comes (Astra's eighth review, item 4, and Gemini's fifth: the
+            // folder wasn't; GIO's own look, every 4 s, at the link that led
+            // nowhere saw it, seconds later).
+            if let Some(gone) = first_missing(dir, &from.join(&target))
+                && !paths.contains(&gone)
+            {
+                paths.push(gone);
+            }
         }
     }
+}
+
+/// The first part of `nominal` that isn't there, inside the theme's folder
+/// `dir` ([`within`]); `None` if it is all there.
+fn first_missing(dir: &Path, nominal: &Path) -> Option<PathBuf> {
+    let mut gone = within(dir, nominal)?;
+    if gone.exists() {
+        return None;
+    }
+    while let Some(up) = gone.parent().filter(|up| !up.exists()) {
+        gone = up.to_path_buf();
+    }
+    Some(gone)
 }
 
 /// Where `nominal` is, or would be: its deepest folder that exists, as it
@@ -2890,12 +2929,20 @@ mod tests {
             module_paths(&source, "modules/a.wasm"),
             [real.join("modules/a.wasm"), real.join("modules/real.wasm")]
         );
-        // The folder a link out of the theme's: nothing, there or not.
+        // The folder a link out of the theme's: nothing out there, there or
+        // not; the link itself, in the folder (Astra's eighth review, item
+        // 2: so that pointing it out is noticed).
         std::fs::remove_dir_all(theme.join("modules")).unwrap();
         symlink(&outside, theme.join("modules")).unwrap();
-        assert!(module_paths(&source, "modules/a.wasm").is_empty());
+        assert_eq!(
+            module_paths(&source, "modules/a.wasm"),
+            [real.join("modules")]
+        );
         std::fs::write(outside.join("a.wasm"), b"x").unwrap();
-        assert!(module_paths(&source, "modules/a.wasm").is_empty());
+        assert_eq!(
+            module_paths(&source, "modules/a.wasm"),
+            [real.join("modules")]
+        );
         // The file itself a link out: its own name in the folder, not where
         // it leads.
         std::fs::remove_file(theme.join("modules")).unwrap();
@@ -3002,6 +3049,63 @@ mod tests {
             named.contains(&real.join("release-a/paint.wasm")),
             "{named:?}"
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A link to a folder on a module's way pointed out of the theme's
+    /// folder (`modules → ../outside`): the module is none of the paths any
+    /// more, but the link still is, so that the change is noticed (the theme
+    /// is loaded again, and refuses the module, as Reload would). Astra's
+    /// eighth review, item 2: nothing was named, and the module of the folder
+    /// it had led to ran on.
+    #[test]
+    fn a_link_on_a_modules_way_pointed_out_of_the_folder_is_still_named() {
+        use std::os::unix::fs::symlink;
+        let root = std::env::temp_dir().join(format!("gmnb-linkout-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let theme = root.join("theme");
+        std::fs::create_dir_all(theme.join("build-a")).unwrap();
+        std::fs::create_dir_all(root.join("outside")).unwrap();
+        std::fs::write(theme.join("build-a/paint.wasm"), b"x").unwrap();
+        std::fs::write(root.join("outside/paint.wasm"), b"x").unwrap();
+        symlink("../outside", theme.join("modules")).unwrap();
+        let source = Source::folder("t", &theme);
+        let real = std::fs::canonicalize(&theme).unwrap();
+        assert_eq!(
+            module_paths(&source, "modules/paint.wasm"),
+            [real.join("modules")]
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A module behind a link to a folder whose target isn't there (`current
+    /// → target/release`, `target` there and its `release` cleaned): where
+    /// the target would be is named too, so that the folder it would be made
+    /// in is watched (Astra's eighth review, item 4, and Gemini's fifth: the
+    /// link alone was, and the folder it would be made in wasn't).
+    #[test]
+    fn a_folder_links_target_not_there_is_named_where_it_would_be() {
+        use std::os::unix::fs::symlink;
+        let root = std::env::temp_dir().join(format!("gmnb-cleaned-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let theme = root.join("theme");
+        std::fs::create_dir_all(theme.join("target")).unwrap();
+        symlink("target/release", theme.join("current")).unwrap();
+        let source = Source::folder("t", &theme);
+        let real = std::fs::canonicalize(&theme).unwrap();
+        let named = module_paths(&source, "current/paint.wasm");
+        assert!(named.contains(&real.join("current")), "{named:?}");
+        assert!(named.contains(&real.join("target/release")), "{named:?}");
+        // The module a link through it (`theme.wasm → current/paint.wasm`).
+        symlink("current/paint.wasm", theme.join("theme.wasm")).unwrap();
+        let named = module_paths(&source, "theme.wasm");
+        assert!(named.contains(&real.join("current")), "{named:?}");
+        assert!(named.contains(&real.join("target/release")), "{named:?}");
+        // Two parts missing: the first.
+        std::fs::remove_file(theme.join("current")).unwrap();
+        symlink("target/x/release", theme.join("current")).unwrap();
+        let named = module_paths(&source, "current/paint.wasm");
+        assert!(named.contains(&real.join("target/x")), "{named:?}");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -3840,6 +3944,69 @@ mod tests {
                 );
             },
         );
+    }
+
+    /// A chosen theme that wasn't installed, back (its folder restored)
+    /// while Settings is open, with modules to compile: the memory backstop
+    /// trips while it waits, and the next change of the folder doesn't start
+    /// it again (Astra's eighth review, item 1: still taken as missing, it
+    /// was loaded again, its compile with it, by the next change that came).
+    #[test]
+    fn a_theme_back_and_failed_by_the_backstop_isnt_started_by_the_next_change() {
+        hub_test_with(
+            "a_theme_back_and_failed_by_the_backstop_isnt_started_by_the_next_change",
+            &[("GMNB_TEST_MEMORY_BACKSTOP", "1")],
+            |themes| {
+                let hub = hub_with(themes, &[], "b");
+                assert_eq!(
+                    hub.error().as_deref(),
+                    Some("The theme “b” isn't installed")
+                );
+                slow_theme(themes, "b");
+                assert!(hub.sync_installed(), "b, back, wasn't loaded");
+                assert!(hub.pending.borrow().is_some(), "b waits for its modules");
+                hub.check_memory();
+                assert!(hub.pending.borrow().is_none());
+                assert!(!hub.sync_installed(), "b was loaded again");
+                assert!(
+                    hub.pending.borrow().is_none(),
+                    "b's compile was asked again"
+                );
+                wait_for_compiles();
+            },
+        );
+    }
+
+    /// The same theme, back and waiting for its modules: the next change of
+    /// the folder neither drops its load nor asks for it again (the same
+    /// review: it did both).
+    #[test]
+    fn a_theme_back_and_waiting_for_its_modules_isnt_loaded_again_by_the_next_change() {
+        hub_test(
+            "a_theme_back_and_waiting_for_its_modules_isnt_loaded_again_by_the_next_change",
+            |themes| {
+                let hub = hub_with(themes, &[], "b");
+                slow_theme(themes, "b");
+                assert!(hub.sync_installed(), "b, back, wasn't loaded");
+                let token = hub.pending.borrow().as_ref().map(|p| p.token);
+                assert!(token.is_some(), "b waits for its modules");
+                assert!(!hub.sync_installed(), "b was loaded again");
+                assert_eq!(hub.pending.borrow().as_ref().map(|p| p.token), token);
+                compiled(&hub);
+                assert_eq!(hub.shown(), "b");
+            },
+        );
+    }
+
+    /// Until no compile runs: the main loop turned meanwhile.
+    fn wait_for_compiles() {
+        let until = Instant::now() + std::time::Duration::from_secs(30);
+        while compile_threads() > 0 {
+            assert!(Instant::now() < until, "a compile never ended");
+            glib::MainContext::default().iteration(false);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        run_waiting();
     }
 
     /// A compile waiting for the one running is let go when the base look
