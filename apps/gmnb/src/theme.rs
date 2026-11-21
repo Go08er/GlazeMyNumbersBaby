@@ -1651,9 +1651,25 @@ impl Hub {
         // Once the next frame is drawn (the base look's, if a theme is
         // switched off), what the allocator holds free is given back.
         self.layers.after_frame(crate::memory::give_back);
-        // A theme waiting for its modules doesn't switch in after this.
-        self.pending.replace(None);
+        // A theme waiting for its modules doesn't switch in after this; why
+        // is said of that choice, and Settings told, as for a theme showing
+        // (Astra's sixth review, item 4: it was let go silently).
+        let waited = self.pending.replace(None).is_some();
         if self.with_theme(|t| t.is_none()) {
+            if waited {
+                let why = format!(
+                    "GMNB's memory reached {used} while this theme waited for its modules, near \
+                     the {} GMNB may use: it wasn't switched in",
+                    crate::memory::gigabytes(crate::memory::CEILING)
+                );
+                self.note("memory", why.clone());
+                self.error.replace(Some(why));
+                self.tell(&format!(
+                    "Theme “{}” wasn't switched in: GMNB's memory reached {used}",
+                    self.active()
+                ));
+                self.unloaded();
+            }
             return;
         }
         let name = self.with_theme(|t| t.map(|t| t.def.meta.name.clone()).unwrap_or_default());
@@ -2937,6 +2953,11 @@ mod tests {
     /// skipped), with folders of its own for all that XDG names, no session
     /// bus and no sound. `body` is handed the themes folder, empty.
     fn hub_test(name: &str, body: impl FnOnce(&Path)) {
+        hub_test_with(name, &[], body);
+    }
+
+    /// [`hub_test`], with `env` set for the child run too.
+    fn hub_test_with(name: &str, env: &[(&str, &str)], body: impl FnOnce(&Path)) {
         let Some(root) = std::env::var_os("GMNB_HUB_CHILD") else {
             let named = std::env::var_os("GMNB_TEST_WAYLAND_DISPLAY")
                 .or_else(|| std::env::var_os("DGMNB_TEST_WAYLAND_DISPLAY"));
@@ -2983,6 +3004,7 @@ mod tests {
                 .env("NO_AT_BRIDGE", "1")
                 .env("GSETTINGS_BACKEND", "memory")
                 .env("GMNB_SOUND", "null")
+                .envs(env.iter().copied())
                 .status()
                 .expect("the test run again");
             let _ = std::fs::remove_dir_all(&root);
@@ -3578,6 +3600,38 @@ mod tests {
                     hub.error().as_deref(),
                     Some("The theme “b” isn't installed")
                 );
+            },
+        );
+    }
+
+    /// The memory backstop, reached while a theme chosen waits for its
+    /// modules (the base look showing): that theme doesn't switch in, and
+    /// why is told, and said in Settings, which is told (Astra's sixth
+    /// review, item 4: it was let go silently).
+    #[test]
+    fn the_memory_backstop_tells_why_a_theme_waiting_for_its_modules_went() {
+        hub_test_with(
+            "the_memory_backstop_tells_why_a_theme_waiting_for_its_modules_went",
+            &[("GMNB_TEST_MEMORY_BACKSTOP", "1")],
+            |themes| {
+                slow_theme(themes, "b");
+                let hub = hub_with(themes, &[], "");
+                let told = Rc::new(Cell::new(0));
+                let settings = gtk::Label::new(None);
+                {
+                    let told = told.clone();
+                    hub.subscribe_switch(&settings, move |_| told.set(told.get() + 1));
+                }
+                hub.set_theme("b");
+                assert!(hub.pending.borrow().is_some(), "b waits for its modules");
+                hub.check_memory();
+                assert!(hub.pending.borrow().is_none());
+                let why = hub.error().unwrap_or_default();
+                assert!(why.contains("GMNB's memory reached"), "{why:?}");
+                run_waiting();
+                assert_eq!(told.get(), 1, "Settings wasn't told");
+                compiled(&hub);
+                assert_eq!(hub.shown(), "");
             },
         );
     }
