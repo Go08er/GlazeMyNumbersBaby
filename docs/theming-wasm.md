@@ -169,7 +169,8 @@ table holds: `api`, `name`, `description`, `author`, `license`, `fonts`,
 - **Sounds made at the top of a Luau file** are a list under `declared`, in
   order: `{ synth = recipe }` or `{ file = "sounds/tick.wav", gain = 0.5 }`.
   The `n`th has id `n`, which a Sound `{ kind = "sound", id = n }` names in
-  `sounds` and in what `sound` returns.
+  `sounds` and in what `sound` returns. The same sound declared twice is
+  two ids (made once).
 
 The template's `build.rs` writes the section with the SDK's encoder (the
 format is below) into a `static` with `#[unsafe(link_section = "gmnb.theme")]`,

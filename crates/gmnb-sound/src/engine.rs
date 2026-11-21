@@ -831,6 +831,9 @@ struct Run {
     bank: Option<Bank>,
     /// The bank's sounds, ready to mix; `None` where one is not (yet).
     pcm: Vec<Option<Arc<[i16]>>>,
+    /// What each of `pcm` was made of: a sound listed again (a module's
+    /// declarations each have their own id) shares its samples.
+    made: Vec<Option<SoundSource>>,
     /// Sounds still to make: their place in the bank, and what they are.
     jobs: VecDeque<(usize, SoundSource)>,
     budget: Budget,
@@ -860,6 +863,7 @@ impl Run {
             out: Out::None,
             bank: None,
             pcm: Vec::new(),
+            made: Vec::new(),
             jobs: VecDeque::new(),
             budget: Budget::default(),
             want_connect: false,
@@ -909,6 +913,7 @@ impl Run {
                     // sounding fades out, and everything is made anew.
                     self.shared.mixer().stop();
                     self.pcm.clear();
+                    self.made.clear();
                     self.jobs.clear();
                     self.budget = Budget::default();
                     self.bank = Some(bank);
@@ -1030,15 +1035,34 @@ impl Run {
             return;
         };
         let id = SoundId(index as u32 + 1);
+        if self.pcm.len() <= index {
+            self.pcm.resize(index + 1, None);
+            self.made.resize(index + 1, None);
+        }
+        // The same sound as one made already: its samples, shared, neither
+        // made again nor counted again against the theme's limits (Astra's
+        // fourth review: a module's sound declared twice took its place's
+        // id only once listed twice, and was then made twice).
+        let same = self
+            .made
+            .iter()
+            .position(|m| m.as_ref() == Some(source))
+            .and_then(|at| self.pcm.get(at).cloned().flatten());
+        if let Some(samples) = same {
+            if let Some(dir) = &self.settings.dump {
+                self.dump(dir, index + 1, source, &samples);
+            }
+            self.pcm[index] = Some(samples);
+            self.made[index] = Some(source.clone());
+            self.settle(&bank, index, READY);
+            return;
+        }
         // A decoder that panics is caught inside; so is anything else
         // here, rather than end the thread.
         let budget = &mut self.budget;
         let made =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| prepare(source, budget)))
                 .unwrap_or_else(|_| Err("the sound could not be made".into()));
-        if self.pcm.len() <= index {
-            self.pcm.resize(index + 1, None);
-        }
         match made {
             Ok(samples) => {
                 if let Some(dir) = &self.settings.dump {
@@ -1046,6 +1070,9 @@ impl Run {
                 }
                 let playable = samples.len() >= 2;
                 self.pcm[index] = playable.then(|| samples.into());
+                if playable {
+                    self.made[index] = Some(source.clone());
+                }
                 self.settle(&bank, index, if playable { READY } else { REFUSED });
             }
             Err(note) => {

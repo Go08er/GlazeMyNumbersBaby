@@ -674,3 +674,44 @@ fn a_hybrids_module_draw_keypad_leaves_its_luau_place_and_draw() {
     );
 }
 
+/// Astra's fourth review: a theme that is its module alone gives its `n`th
+/// declared sound the id `n` (docs/theming-wasm.md), whatever came before
+/// it. The same sound declared twice took one id, and every sound after it
+/// one less than its place (only noted): declared `A, A, B`, id 2 played B
+/// and id 3 nothing. Each declaration now has its place; the same sound
+/// twice is made once (`gmnb-sound` shares what it rendered).
+#[test]
+fn a_modules_declared_sounds_have_their_places_ids() {
+    let d = dir("declared-twice");
+    let table = encoded(|e| {
+        e.table().key("api").number(1.0).key("name").str("Sounds");
+        e.key("declared").list();
+        for file in ["sounds/a.wav", "sounds/a.wav", "sounds/b.wav"] {
+            e.table().key("file").str(file).end();
+        }
+        e.end().end();
+    });
+    let wat = "(module (memory (export \"memory\") 1))";
+    std::fs::write(
+        d.0.join("theme.wasm"),
+        with_section(wat::parse_str(wat).unwrap(), "gmnb.theme", &table),
+    )
+    .unwrap();
+    let t = Theme::load_ready(Source::folder("sounds", &d.0), Limits::default())
+        .unwrap_or_else(|e| panic!("{e}"));
+    let notes: Vec<String> = t.notes.list.iter().map(|n| n.to_string()).collect();
+    assert!(
+        !notes.iter().any(|n| n.contains("this sound has id")),
+        "{notes:?}"
+    );
+    let names: Vec<String> = t
+        .sounds()
+        .sounds
+        .iter()
+        .map(|s| match s {
+            gmnb_sound::SoundSource::File { name, .. } => name.clone(),
+            other => format!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(names, ["sounds/a.wav", "sounds/a.wav", "sounds/b.wav"]);
+}

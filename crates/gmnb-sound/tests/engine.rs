@@ -987,3 +987,17 @@ fn a_server_that_greets_a_byte_at_a_time_does_not_hold_the_engine() {
     serving.join().unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Astra's fourth review: the same sound listed twice (a module's
+/// declarations, each its own id) is rendered once, and counted once
+/// against the theme's 8 MiB: twelve tones of 4 s are one tone's samples.
+/// Rendered each, the eleventh and twelfth were over the 8 MiB and refused.
+#[test]
+fn the_same_sound_listed_again_is_rendered_once() {
+    let mut engine = SoundEngine::new(null());
+    let bank = loaded(&mut engine, vec![tone(4.0); 12]);
+    for id in 1..=12 {
+        assert_eq!(bank.state(SoundId(id)), SoundState::Ready, "sound {id}");
+    }
+    assert!(bank.take_notes().is_empty());
+}
