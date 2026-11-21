@@ -665,6 +665,77 @@ fn a_hybrids_theme_wasm_put_back_after_it_went_reloads_the_theme() {
     assert!(!err.contains("panicked"), "{err}");
 }
 
+/// The chosen theme's module a link to a file in a build folder of its own
+/// (the third review, item 3): with Settings open, the file deleted (a
+/// build's clean) and put back a moment later loads the theme with it. (The
+/// link left dangling named only itself, its target's folder went
+/// unwatched, and the module put back was never seen.)
+#[test]
+fn a_linked_modules_target_deleted_and_put_back_reloads_its_theme() {
+    let display = display_or_skip!();
+    let profile = Profile::new("linked");
+    let build = profile.theme().join("build");
+    std::fs::create_dir_all(&build).unwrap();
+    std::fs::remove_file(profile.module()).unwrap();
+    std::fs::write(build.join("paint.wasm"), module(1)).unwrap();
+    std::os::unix::fs::symlink("../build/paint.wasm", profile.module()).unwrap();
+    let app = Running::start(
+        &display,
+        &profile,
+        &[
+            ("GMNB_THEME", "modules"),
+            ("GMNB_PREFS", "1"),
+            ("GMNB_THEME_STATS", "60000"),
+        ],
+    );
+    app.line("gmnb theme modules: style bump 1");
+    app.line("theme: Settings built");
+    std::fs::remove_file(build.join("paint.wasm")).unwrap();
+    std::thread::sleep(Duration::from_millis(1500));
+    let next = build.join("paint.wasm.new");
+    std::fs::write(&next, module(100)).unwrap();
+    std::fs::rename(&next, build.join("paint.wasm")).unwrap();
+    app.line("gmnb theme modules: style bump 100");
+    let err = app.stderr();
+    drop(app);
+    assert!(!err.contains("panicked"), "{err}");
+}
+
+/// The same for a theme that is its `theme.wasm` alone, a link to a file in
+/// a build folder: the file deleted, the theme isn't installed (told); put
+/// back, it is loaded again.
+#[test]
+fn a_linked_theme_wasms_target_deleted_and_put_back_loads_its_theme() {
+    let display = display_or_skip!();
+    let profile = Profile::new("linkedalone");
+    let theme = profile.path("data/gmnb/themes/alone");
+    let build = theme.join("build");
+    std::fs::create_dir_all(&build).unwrap();
+    std::fs::write(build.join("theme.wasm"), alone("alone style 1")).unwrap();
+    std::os::unix::fs::symlink("build/theme.wasm", theme.join("theme.wasm")).unwrap();
+    let app = Running::start(
+        &display,
+        &profile,
+        &[
+            ("GMNB_THEME", "alone"),
+            ("GMNB_PREFS", "1"),
+            ("GMNB_THEME_STATS", "60000"),
+        ],
+    );
+    app.line("gmnb theme alone: alone style 1");
+    app.line("theme: Settings built");
+    std::fs::remove_file(build.join("theme.wasm")).unwrap();
+    app.line("Theme “alone” isn't installed");
+    std::thread::sleep(Duration::from_millis(1000));
+    let next = build.join("theme.wasm.new");
+    std::fs::write(&next, alone("alone style 2")).unwrap();
+    std::fs::rename(&next, build.join("theme.wasm")).unwrap();
+    app.line("gmnb theme alone: alone style 2");
+    let err = app.stderr();
+    drop(app);
+    assert!(!err.contains("panicked"), "{err}");
+}
+
 // ---- The watch follows a module that is gone and comes back; a theme that didn't load ----
 
 /// While Settings is open, the chosen theme's module deleted and put back

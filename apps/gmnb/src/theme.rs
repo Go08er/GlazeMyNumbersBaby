@@ -1924,11 +1924,21 @@ impl Hub {
         if let Some(files) = self.with_theme(|t| t.map(files)) {
             return files;
         }
-        self.failed
-            .borrow()
-            .as_ref()
-            .map(|s| module_paths(s, themes::WASM_FILE))
-            .unwrap_or_default()
+        if let Some(failed) = self.failed.borrow().as_ref() {
+            return module_paths(failed, themes::WASM_FILE);
+        }
+        // A chosen theme that isn't installed (one that is its `theme.wasm`
+        // alone, a link whose target is gone, is one): its folder's
+        // `theme.wasm`, and where it would lead, so that it is noticed when
+        // it is back (the third review, item 3).
+        let id = self.active();
+        if self.missing.get() && themes::valid_id(&id) && id != themes::DEV_ID {
+            return module_paths(
+                &Source::folder(&id, &user_dir().join(&id)),
+                themes::WASM_FILE,
+            );
+        }
+        Vec::new()
     }
 
     pub fn stats(&self) -> Stats {
@@ -1979,35 +1989,55 @@ fn module_paths(source: &Source, rel: &str) -> Vec<PathBuf> {
         return Vec::new();
     };
     let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-    let nominal = dir.join(rel);
-    let (Some(mut deepest), Some(name)) = (nominal.parent(), nominal.file_name()) else {
+    let Some(named) = within(&dir, &dir.join(rel)) else {
         return Vec::new();
     };
-    // The deepest folder of it that exists, as it really is; what is
-    // missing after it is put back as it was named.
+    let mut paths = vec![named];
+    match source.path(rel) {
+        Ok(leads) => {
+            if leads != paths[0] {
+                paths.push(leads);
+            }
+        }
+        // A link in the folder whose target is gone (a build's clean):
+        // where it would lead too, while that is inside the folder, so that
+        // the target put back is noticed (the third review, item 3: the
+        // link alone was named, and its target's folder went unwatched).
+        Err(_) => {
+            let would = std::fs::read_link(&paths[0])
+                .ok()
+                .zip(paths[0].parent())
+                .and_then(|(target, at)| within(&dir, &at.join(target)));
+            if let Some(would) = would
+                && would != paths[0]
+            {
+                paths.push(would);
+            }
+        }
+    }
+    paths
+}
+
+/// Where `nominal` is, or would be: its deepest folder that exists, as it
+/// really is, and what is missing after it, as it was named. `None` if that
+/// isn't inside `dir`, or the missing part isn't plain names (a `..` in it
+/// could climb out).
+fn within(dir: &Path, nominal: &Path) -> Option<PathBuf> {
+    let (mut deepest, name) = (nominal.parent()?, nominal.file_name()?);
     let mut missing = PathBuf::from(name);
     let real = loop {
         match std::fs::canonicalize(deepest) {
             Ok(real) => break real,
             Err(_) => {
-                let (Some(parent), Some(name)) = (deepest.parent(), deepest.file_name()) else {
-                    return Vec::new();
-                };
-                missing = Path::new(name).join(missing);
-                deepest = parent;
+                missing = Path::new(deepest.file_name()?).join(missing);
+                deepest = deepest.parent()?;
             }
         }
     };
-    if !real.starts_with(&dir) {
-        return Vec::new();
-    }
-    let mut paths = vec![real.join(missing)];
-    if let Ok(leads) = source.path(rel)
-        && leads != paths[0]
-    {
-        paths.push(leads);
-    }
-    paths
+    let plain = missing
+        .components()
+        .all(|c| matches!(c, std::path::Component::Normal(_)));
+    (real.starts_with(dir) && plain).then(|| real.join(missing))
 }
 
 /// Loads the theme of `source` and reads its modules (`Theme::load`,
@@ -2618,6 +2648,53 @@ mod tests {
         );
         // A built-in theme has no folder.
         assert!(module_paths(&Source::built_in("aurora").unwrap(), "theme.wasm").is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A module that is a link inside the theme's folder, its target gone
+    /// (a build's clean): named where the link leads too, so that the target
+    /// put back is noticed (the third review, item 3: the link alone was
+    /// named, its target's folder went unwatched). Still nothing outside the
+    /// folder: not a target there, nor one whose missing part climbs out.
+    #[test]
+    fn a_dangling_links_target_is_named_while_it_is_inside_the_folder() {
+        use std::os::unix::fs::symlink;
+        let root = std::env::temp_dir().join(format!("gmnb-dangling-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (theme, outside) = (root.join("theme"), root.join("outside"));
+        std::fs::create_dir_all(theme.join("build/out")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let source = Source::folder("t", &theme);
+        let real = std::fs::canonicalize(&theme).unwrap();
+        // The target there: both names, as before.
+        std::fs::write(theme.join("build/out/theme.wasm"), b"x").unwrap();
+        symlink("build/out/theme.wasm", theme.join("theme.wasm")).unwrap();
+        let both = [real.join("theme.wasm"), real.join("build/out/theme.wasm")];
+        assert_eq!(module_paths(&source, "theme.wasm"), both);
+        // Gone: both still.
+        std::fs::remove_file(theme.join("build/out/theme.wasm")).unwrap();
+        assert_eq!(module_paths(&source, "theme.wasm"), both);
+        // Its folder gone too: where it would be.
+        std::fs::remove_dir(theme.join("build/out")).unwrap();
+        assert_eq!(module_paths(&source, "theme.wasm"), both);
+        // A link out of the folder, its target gone: its own name alone.
+        std::fs::remove_file(theme.join("theme.wasm")).unwrap();
+        symlink(outside.join("gone.wasm"), theme.join("theme.wasm")).unwrap();
+        assert_eq!(
+            module_paths(&source, "theme.wasm"),
+            [real.join("theme.wasm")]
+        );
+        // Nor one whose missing part climbs out of it.
+        std::fs::remove_file(theme.join("theme.wasm")).unwrap();
+        symlink(
+            "build/gone/../../../outside/x.wasm",
+            theme.join("theme.wasm"),
+        )
+        .unwrap();
+        assert_eq!(
+            module_paths(&source, "theme.wasm"),
+            [real.join("theme.wasm")]
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
