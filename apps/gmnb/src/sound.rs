@@ -143,6 +143,22 @@ impl Voice {
         notes
     }
 
+    /// The sounds the theme made since it was handed over (in a hook: its
+    /// `style`, an action, a draw) are handed to the engine now, to be made
+    /// before an event asks for one (the Gemini review, item 2: they reached
+    /// it at the first event that asked, after it was decided, and that
+    /// event found them not made; as in 0.3).
+    pub fn sync(&mut self, theme: &Theme) {
+        let Some(loaded) = self.loaded.as_mut() else {
+            return;
+        };
+        let declared = theme.sounds_declared();
+        if declared > loaded.declared {
+            self.engine.extend(&loaded.bank, &theme.sounds().sounds);
+            loaded.declared = declared;
+        }
+    }
+
     /// Whether events are wanted: a theme with sounds is loaded and sound
     /// is on.
     pub fn listening(&self) -> bool {

@@ -1219,14 +1219,22 @@ impl Hub {
     /// Whether Settings shows `option` now.
     pub fn option_visible(&self, option: &OptionDef) -> bool {
         let ctx = self.ctx();
-        self.with_theme(|t| t.is_none_or(|t| t.visible(option, &ctx)))
+        let shown = self.with_theme(|t| t.is_none_or(|t| t.visible(option, &ctx)));
+        self.after_settings_hook();
+        shown
     }
 
-    /// Runs an option's action: the options it changes.
+    /// Runs an option's action: the options it changes. One that fails
+    /// changes nothing, and its author is told why.
     pub fn run_action(&self, action: &Action) -> BTreeMap<String, OptionValue> {
         let ctx = self.ctx();
-        self.with_theme(|t| t.and_then(|t| t.run_action(action, &ctx).ok()))
-            .unwrap_or_default()
+        let ran = self.with_theme(|t| t.map(|t| t.run_action(action, &ctx)));
+        if let Some(Err(e)) = &ran {
+            eprintln!("gmnb: an action of the theme's failed: {e}");
+            self.note("action", e.to_string());
+        }
+        self.after_settings_hook();
+        ran.and_then(Result::ok).unwrap_or_default()
     }
 
     // ---- The style --------------------------------------------------------------
@@ -1262,6 +1270,7 @@ impl Hub {
                             message: line,
                         });
                     }
+                    self.hear_made(theme);
                     match result {
                         Ok(resolved) => {
                             self.styled.set(true);
@@ -1494,15 +1503,54 @@ impl Hub {
         notes.drain(..extra);
     }
 
-    /// Takes in what the theme printed and what its drawing noted.
+    /// Takes in what the theme printed, what its drawing and its sounds
+    /// noted, and the sounds it made, after any of its hooks (a draw, its
+    /// `style`, an option's `visible`, an action): the Gemini review, item 2,
+    /// as `style`, `visible` and actions left them for a later draw or sound
+    /// event, which a theme with no layers and sound off never had.
     fn hear(&self, theme: &Theme) {
         for line in theme.take_log() {
             eprintln!("gmnb theme {}: {line}", theme.source.id);
             self.note("print", line);
         }
-        for note in theme.take_draw_notes() {
+        self.hear_made(theme);
+    }
+
+    /// What the theme's drawing and its sounds noted, and the sounds it
+    /// made, after a hook ([`Hub::hear`]; `style` takes its prints in
+    /// itself).
+    fn hear_made(&self, theme: &Theme) {
+        for note in theme
+            .take_draw_notes()
+            .into_iter()
+            .chain(theme.take_sound_notes())
+        {
             eprintln!("gmnb theme {}: {note}", theme.source.id);
             self.note(&note.path, note.message);
+        }
+        if let Ok(mut voice) = self.sound.try_borrow_mut() {
+            voice.sync(theme);
+        }
+    }
+
+    /// After a hook of the theme's that Settings called (an option's
+    /// `visible`, an action): what it printed, noted and made taken in, and,
+    /// if it ran out of its memory there, the theme unloaded once Settings'
+    /// pass is done, as after a draw (the Gemini review, item 2: a theme with
+    /// no layers stayed loaded, at its limit, until something restyled it).
+    fn after_settings_hook(&self) {
+        let dead = self.with_theme(|t| {
+            t.is_some_and(|t| {
+                self.hear(t);
+                t.is_dead()
+            })
+        });
+        if dead {
+            self.layers.after_frame(|| {
+                if let Some(hub) = Hub::current() {
+                    hub.unload_dead();
+                }
+            });
         }
     }
 
@@ -1601,6 +1649,10 @@ impl Hub {
             "Theme “{name}” was unloaded: it ran out of memory"
         ));
         self.apply(false);
+        // Settings, if it is open, shows the options there are now (it
+        // showed the unloaded theme's).
+        let style = self.style();
+        tell_all(&self.switch_subscribers, &style);
     }
 
     // ---- The frame-rate floor ------------------------------------------------------
