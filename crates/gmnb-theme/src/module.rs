@@ -510,10 +510,18 @@ pub fn forget_compiled() {
     }
 }
 
-/// `module`, compiled of `bytes`, which passed [`precheck`] as `passed`.
+/// `module`, compiled of `bytes`, which passed [`precheck`] as `passed`
+/// (kept beside the checks it had passed if it is kept already).
 fn remember(hash: u64, bytes: Arc<[u8]>, module: &wasmtime::Module, passed: (usize, bool)) {
     let Ok(mut cache) = CACHE.lock() else { return };
-    cache.retain(|c| !(c.hash == hash && c.bytes == bytes));
+    let mut checks = vec![passed];
+    if let Some(at) = cache
+        .iter()
+        .position(|c| c.hash == hash && c.bytes == bytes)
+    {
+        let kept = cache.remove(at);
+        checks.extend(kept.passed.into_iter().filter(|p| *p != passed));
+    }
     if cache.len() >= CACHE_SIZE {
         cache.remove(0);
     }
@@ -521,7 +529,7 @@ fn remember(hash: u64, bytes: Arc<[u8]>, module: &wasmtime::Module, passed: (usi
         hash,
         bytes,
         module: module.clone(),
-        passed: vec![passed],
+        passed: checks,
     });
 }
 
@@ -1594,11 +1602,12 @@ impl Job {
                 }));
                 let result = compiled
                     .unwrap_or_else(|_| Err("couldn't be compiled (the compiler failed)".into()));
-                if let Ok(module) = &result {
-                    remember(item.hash, item.bytes.clone(), module, passed);
-                    if let Some(digest) = digest {
-                        modules.push((digest, module.clone()));
-                    }
+                // (Kept in memory as it was made: from memory, the disk or
+                // the compiler.)
+                if let Ok(module) = &result
+                    && let Some(digest) = digest
+                {
+                    modules.push((digest, module.clone()));
                 }
                 (item.slot, result)
             })
