@@ -126,6 +126,22 @@ const MAX_LOOPS_SQUARED: u64 = 1 << 22;
 /// take, give or carry (30,000 blocks with a branch out of each took the
 /// compiler 2.3 s; 4,096, 0.08 s).
 const MAX_NESTING: u64 = 4096;
+/// Branch tables' entries, in a function and in the module; and every
+/// branch edge times its function's locals, added up over the module: the
+/// compiler gives each edge an argument for each local a loop or a join
+/// carries (Gemini's third review: 6,000 locals and 50,000 branches back to
+/// a loop, 8,192 locals and two tables of 65,520 back to it, and tables to
+/// 128 blocks of 64 values each passed 1 GiB, each within 256 KiB).
+const MAX_TABLE_ENTRIES: u64 = 1 << 14;
+const MAX_TABLE_ENTRIES_ALL: u64 = 1 << 16;
+const MAX_EDGE_WORK: u64 = 1 << 24;
+/// The values branches carry to their targets (a block's results, a loop's
+/// parameters), in a function and in the module: the compiler's time grows
+/// with them about squared (one table to 128 blocks of 64 values, 8,256 of
+/// them, took 0.3 s; 16 tables, 26 s; 60, 329 s). Code from `rustc` carries
+/// none (its blocks have no values).
+const MAX_BRANCH_VALUES: u64 = 1 << 12;
+const MAX_BRANCH_VALUES_ALL: u64 = 1 << 14;
 /// Why a theme's hooks wait.
 pub(crate) const HELD: &str = "the theme's modules are still being compiled";
 
@@ -637,6 +653,12 @@ struct Cost {
     loop_depths: u64,
     /// Each function's loops, squared, added up.
     loops_squared: u64,
+    /// Branch tables' entries, and branch edges times their function's
+    /// locals, added up.
+    table_entries: u64,
+    edge_work: u64,
+    /// The values branches carry, added up.
+    branch_values: u64,
 }
 
 impl Cost {
@@ -645,7 +667,7 @@ impl Cost {
     fn add(&mut self, body: &wasmparser::FunctionBody) -> Result<(), String> {
         use wasmparser::{BlockType, Operator};
         let bad = |e: wasmparser::BinaryReaderError| format!("is not a well-formed module: {e}");
-        let (params, _) = self
+        let (params, results) = self
             .funcs
             .get(self.read)
             .and_then(|t| self.types.get(*t as usize))
@@ -670,25 +692,107 @@ impl Cost {
                 .get(*i as usize)
                 .map_or(0, |(params, results)| (params + results) as u64),
         };
+        // The values a branch to a block carries: a loop's parameters, a
+        // block's or an if's results.
+        let carried =
+            |ty: &BlockType, is_loop: bool| match ty {
+                BlockType::Empty => 0,
+                BlockType::Type(_) => u64::from(!is_loop),
+                BlockType::FuncType(i) => self.types.get(*i as usize).map_or(
+                    0,
+                    |(params, results)| {
+                        if is_loop { *params } else { *results }
+                    },
+                ) as u64,
+            };
         // Open blocks, each whether it is a loop; and how many loops are.
-        let mut open: Vec<bool> = Vec::new();
+        // Open blocks: each whether it is a loop, and the values a branch
+        // to it carries.
+        let mut open: Vec<(bool, u64)> = Vec::new();
         // Loops open now, the deepest nesting so far, the values blocks
-        // take and give, and the loops of the function so far.
+        // take and give (and branches carry), the loops of the function so
+        // far, and its tables' entries.
         let (mut loops, mut deepest, mut values, mut in_function) = (0u64, 0u64, 0u64, 0u64);
+        let (mut entries, mut branched) = (0u64, 0u64);
         for op in body.get_operators_reader().map_err(bad)? {
-            let (is_loop, ty) = match op.map_err(bad)? {
-                Operator::Block { blockty } | Operator::If { blockty } => (false, arity(&blockty)),
-                Operator::Loop { blockty } => (true, arity(&blockty)),
-                Operator::Try { .. } | Operator::TryTable { .. } => (false, 0),
+            // Branches (Gemini's third review: none was counted). Each edge
+            // carries its target's values, and the compiler gives it an
+            // argument for each local it carries too: counted toward the
+            // block values and the module's edges times locals; a table's
+            // entries are counted, a function's and the module's.
+            let targets: Option<Vec<u32>> = match op.map_err(bad)? {
+                Operator::Br { relative_depth } | Operator::BrIf { relative_depth } => {
+                    Some(vec![relative_depth])
+                }
+                Operator::BrTable { targets } => {
+                    let n = u64::from(targets.len()) + 1;
+                    entries = entries.saturating_add(n);
+                    self.table_entries = self.table_entries.saturating_add(n);
+                    if entries > MAX_TABLE_ENTRIES || self.table_entries > MAX_TABLE_ENTRIES_ALL {
+                        return Err(format!(
+                            "has more than {MAX_TABLE_ENTRIES} branch table entries in a \
+                             function, or {MAX_TABLE_ENTRIES_ALL} in all: the compiler makes \
+                             an edge of each"
+                        ));
+                    }
+                    let mut all = Vec::with_capacity(n as usize);
+                    for t in targets.targets() {
+                        all.push(t.map_err(bad)?);
+                    }
+                    all.push(targets.default());
+                    Some(all)
+                }
+                Operator::Block { blockty } | Operator::If { blockty } => {
+                    open.push((false, carried(&blockty, false)));
+                    values = values.saturating_add(arity(&blockty));
+                    None
+                }
+                Operator::Loop { blockty } => {
+                    open.push((true, carried(&blockty, true)));
+                    values = values.saturating_add(arity(&blockty));
+                    None
+                }
+                Operator::Try { .. } | Operator::TryTable { .. } => {
+                    open.push((false, 0));
+                    None
+                }
                 Operator::End => {
-                    if open.pop() == Some(true) {
+                    if open.pop().is_some_and(|(is_loop, _)| is_loop) {
                         loops -= 1;
                     }
                     continue;
                 }
                 _ => continue,
             };
-            open.push(is_loop);
+            if let Some(targets) = targets {
+                for depth in targets {
+                    // (Past the open blocks: the function's own, its
+                    // results.)
+                    let to = (open.len() as u64)
+                        .checked_sub(u64::from(depth) + 1)
+                        .and_then(|at| open.get(at as usize))
+                        .map_or(results as u64, |(_, carried)| *carried);
+                    branched = branched.saturating_add(to);
+                    self.branch_values = self.branch_values.saturating_add(to);
+                    self.edge_work = self.edge_work.saturating_add(locals);
+                }
+                if branched > MAX_BRANCH_VALUES || self.branch_values > MAX_BRANCH_VALUES_ALL {
+                    return Err(format!(
+                        "has branches that carry more than {MAX_BRANCH_VALUES} values in a \
+                         function, or {MAX_BRANCH_VALUES_ALL} in all: the compiler's time grows \
+                         with them, squared"
+                    ));
+                }
+                if self.edge_work > MAX_EDGE_WORK {
+                    return Err(format!(
+                        "has branches in a function of {locals} locals: the compiler gives each \
+                         branch a value for each local, and they may not pass {MAX_EDGE_WORK} \
+                         added up over the module"
+                    ));
+                }
+                continue;
+            }
+            let is_loop = open.last().is_some_and(|(is_loop, _)| *is_loop);
             loops += u64::from(is_loop);
             if loops > MAX_LOOP_DEPTH {
                 return Err(format!(
@@ -697,7 +801,6 @@ impl Cost {
                 ));
             }
             deepest = deepest.max(open.len() as u64);
-            values = values.saturating_add(ty);
             if deepest.saturating_mul(locals) > MAX_NEST_LOCALS {
                 return Err(format!(
                     "nests blocks {deepest} deep in a function of {locals} locals: the \

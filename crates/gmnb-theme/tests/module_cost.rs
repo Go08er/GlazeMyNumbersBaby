@@ -394,11 +394,31 @@ struct Shape {
     /// squared, added up.
     depth_squares: u64,
     local_squares: u64,
+    /// The most branch table entries in a function, and in all; every
+    /// branch edge times its function's locals, added up; and the most
+    /// values a function's blocks take and give and its branches carry.
+    entries: u64,
+    entries_all: u64,
+    edge_work: u64,
+    values: u64,
+}
+
+/// What branches to `depths` from inside `open` carry: their targets' values
+/// (`results`: the function's own), and an argument for each of `locals`.
+fn edges(depths: &[u32], open: &[(bool, u64)], results: u64, locals: u64) -> (u64, u64) {
+    let mut values = 0;
+    for d in depths {
+        values += (open.len() as u64)
+            .checked_sub(u64::from(*d) + 1)
+            .map_or(results, |at| open[at as usize].1);
+    }
+    (values, depths.len() as u64 * locals)
 }
 
 fn shape_of(bytes: &[u8]) -> Shape {
     use wasmparser::{Operator, Parser, Payload};
     let mut params: Vec<u64> = Vec::new();
+    let mut types: Vec<(u64, u64)> = Vec::new();
     let mut funcs: Vec<u32> = Vec::new();
     let mut code = 0usize;
     let mut out = Shape::default();
@@ -407,8 +427,9 @@ fn shape_of(bytes: &[u8]) -> Shape {
             Payload::TypeSection(r) => {
                 for group in r {
                     for ty in group.unwrap().into_types() {
-                        let n = ty.unwrap_func().params().len() as u64;
-                        params.push(n);
+                        let f = ty.unwrap_func();
+                        params.push(f.params().len() as u64);
+                        types.push((f.params().len() as u64, f.results().len() as u64));
                     }
                 }
             }
@@ -427,21 +448,58 @@ fn shape_of(bytes: &[u8]) -> Shape {
                 for l in body.get_locals_reader().unwrap() {
                     locals += u64::from(l.unwrap().0);
                 }
+                let results = funcs
+                    .get(code - 1)
+                    .and_then(|t| types.get(*t as usize))
+                    .map_or(0, |t| t.1);
+                let block = |ty: &wasmparser::BlockType, is_loop: bool| -> (u64, u64) {
+                    match ty {
+                        wasmparser::BlockType::Empty => (0, 0),
+                        wasmparser::BlockType::Type(_) => (1, u64::from(!is_loop)),
+                        wasmparser::BlockType::FuncType(i) => {
+                            let (p, r) = types[*i as usize];
+                            (p + r, if is_loop { p } else { r })
+                        }
+                    }
+                };
                 let (mut open, mut deep, mut loops) = (Vec::new(), 0u64, 0u64);
+                let (mut entries, mut values) = (0u64, 0u64);
                 for op in body.get_operators_reader().unwrap() {
-                    let is_loop = match op.unwrap() {
-                        Operator::Loop { .. } => true,
-                        Operator::Block { .. }
-                        | Operator::If { .. }
-                        | Operator::Try { .. }
-                        | Operator::TryTable { .. } => false,
+                    let (is_loop, carried) = match op.unwrap() {
+                        Operator::Loop { blockty } => {
+                            let (a, c) = block(&blockty, true);
+                            values += a;
+                            (true, c)
+                        }
+                        Operator::Block { blockty } | Operator::If { blockty } => {
+                            let (a, c) = block(&blockty, false);
+                            values += a;
+                            (false, c)
+                        }
+                        Operator::Try { .. } | Operator::TryTable { .. } => (false, 0),
+                        Operator::Br { relative_depth } | Operator::BrIf { relative_depth } => {
+                            let (v, w) = edges(&[relative_depth], &open, results, locals);
+                            values += v;
+                            out.edge_work += w;
+                            continue;
+                        }
+                        Operator::BrTable { targets } => {
+                            let mut all: Vec<u32> = targets.targets().map(Result::unwrap).collect();
+                            all.push(targets.default());
+                            entries += all.len() as u64;
+                            out.entries_all += all.len() as u64;
+                            let (v, w) = edges(&all, &open, results, locals);
+                            values += v;
+                            out.edge_work += w;
+                            continue;
+                        }
                         Operator::End => {
-                            deep -= u64::from(open.pop() == Some(true));
+                            deep -= u64::from(open.pop().is_some_and(|(l, _)| l));
                             continue;
                         }
                         _ => continue,
                     };
-                    open.push(is_loop);
+                    open.push((is_loop, carried));
                     out.nesting = out.nesting.max(open.len() as u64);
                     if is_loop {
                         deep += 1;
@@ -453,6 +511,8 @@ fn shape_of(bytes: &[u8]) -> Shape {
                 }
                 out.loops = out.loops.max(loops);
                 out.loops_squared += loops * loops;
+                out.entries = out.entries.max(entries);
+                out.values = out.values.max(values);
             }
             _ => {}
         }
@@ -556,7 +616,64 @@ fn loops_nested_deep_are_refused_before_they_are_compiled() {
         assert!(shape.loops_squared <= (1 << 22) / 10, "{file}: {shape:?}");
         assert!(shape.depth_squares <= (1 << 26) / 10, "{file}: {shape:?}");
         assert!(shape.local_squares <= (1 << 26) / 10, "{file}: {shape:?}");
+        assert!(shape.entries <= (1 << 14) / 10, "{file}: {shape:?}");
+        assert!(shape.entries_all <= (1 << 16) / 10, "{file}: {shape:?}");
+        assert!(shape.edge_work <= (1 << 24) / 10, "{file}: {shape:?}");
+        assert!(shape.values <= (1 << 19) / 10, "{file}: {shape:?}");
     }
+}
+
+/// Gemini's third review: branches are counted. Each of its three shapes,
+/// within 256 KiB, passed 1 GiB in the compiler (measured here alone in a
+/// process under that limit): 8,192 locals carried through a loop and two
+/// tables of 65,520 entries back to it; 6,000 locals and 50,000 `br_if`s
+/// back to a loop; 128 blocks of 64 values each and 1,800 tables to all of
+/// them. Now a function's tables have 16,384 entries at most, the module's
+/// 65,536; the values branches carry are 4,096 at most in a function and
+/// 16,384 in the module (the time grows with them, squared: one table to
+/// 128 blocks of 64 took 0.3 s, 16 tables 26 s); and each branch edge
+/// counts its function's locals toward the module's 16,777,216 (2,700
+/// branches over 6,000 locals: 1 s, 100 MiB).
+#[test]
+fn branches_are_counted_before_they_are_compiled() {
+    refused(
+        "table-back-edges",
+        &table_back_edges(8192, 2, 65_520),
+        "branch table entries",
+    );
+    refused(
+        "br-if-back-edges",
+        &br_if_back_edges(6000, 50_000),
+        "has branches in a function of 6000 locals",
+    );
+    refused(
+        "multi-value-tables",
+        &multi_value_tables(128, 1800),
+        "branches that carry more than 4096 values",
+    );
+    // One table to 128 blocks of 64 values (0.3 s); and functions of
+    // tables to 128 blocks of 31, each just inside, five of them past the
+    // module's.
+    refused(
+        "multi-value-one",
+        &multi_value_tables(128, 1),
+        "branches that carry more than 4096 values",
+    );
+    refused(
+        "multi-value-functions",
+        &multi_value_module(128, 31, 1, 5),
+        "16384 in all",
+    );
+    // Fewer tables, of plain blocks: their entries.
+    refused(
+        "many-entries",
+        &table_back_edges(1, 1, 20_000),
+        "branch table entries",
+    );
+    // Just inside: compiled.
+    compiles("br-if-fit", &br_if_back_edges(6000, 2700));
+    compiles("table-fit", &table_back_edges(64, 1, 16_383));
+    compiles("multi-value-fit", &multi_value_module(128, 31, 1, 4));
 }
 
 /// Gemini's second review: `towers` towers one after another in one
@@ -611,6 +728,82 @@ fn blocks_out(depth: usize) -> Vec<u8> {
     one(body)
 }
 
+/// Gemini's third review: branches, counted by nothing. `tables` `if`s in a
+/// loop that carries `locals` locals (each read and set), each holding a
+/// `br_table` of `entries` targets, all back to the loop.
+fn table_back_edges(locals: usize, tables: usize, entries: usize) -> Vec<u8> {
+    let mut body = vec![1];
+    leb(locals as u64, &mut body);
+    body.push(0x7f);
+    body.extend([0x03, 0x40]);
+    for i in 0..locals as u64 {
+        body.push(0x20);
+        leb(i, &mut body);
+        body.extend([0x41, 1, 0x6a, 0x21]);
+        leb(i, &mut body);
+    }
+    for _ in 0..tables {
+        body.extend([0x41, 0, 0x04, 0x40, 0x41, 0, 0x0e]);
+        leb(entries as u64, &mut body);
+        body.extend(std::iter::repeat_n(1u8, entries + 1));
+        body.push(0x0b);
+    }
+    body.extend([0x0b, 0x0b]);
+    one(body)
+}
+
+/// The same with `edges` `br_if 0`s back to the loop.
+fn br_if_back_edges(locals: usize, edges: usize) -> Vec<u8> {
+    let mut body = vec![1];
+    leb(locals as u64, &mut body);
+    body.push(0x7f);
+    body.extend([0x03, 0x40]);
+    for i in 0..locals as u64 {
+        body.push(0x20);
+        leb(i, &mut body);
+        body.push(0x21);
+        leb(i, &mut body);
+    }
+    for _ in 0..edges {
+        body.extend([0x41, 0, 0x0d, 0]);
+    }
+    body.extend([0x0b, 0x0b]);
+    one(body)
+}
+
+/// `depth` blocks inside one another, each giving 64 values, and in the
+/// innermost `tables` `if`s, each holding a `br_table` to all of them, its
+/// 64 values from a call (so that each is reached).
+fn multi_value_tables(depth: usize, tables: usize) -> Vec<u8> {
+    multi_value_module(depth, 64, tables, 1)
+}
+
+/// The same, each block giving `arity` values, in `functions` functions.
+fn multi_value_module(depth: usize, arity: usize, tables: usize, functions: usize) -> Vec<u8> {
+    let call = functions as u8;
+    let mut body = vec![0];
+    body.extend(std::iter::repeat_n([0x02, 0x01], depth).flatten());
+    for _ in 0..tables {
+        body.extend([0x41, 0, 0x04, 0x40, 0x10, call, 0x41, 0, 0x0e]);
+        leb(depth as u64, &mut body);
+        for label in 1..=depth as u64 {
+            leb(label, &mut body);
+        }
+        body.push(1);
+        body.push(0x0b);
+    }
+    body.extend([0x10, call]);
+    body.extend(std::iter::repeat_n(0x0b, depth));
+    body.extend(std::iter::repeat_n(0x1a, arity));
+    body.push(0x0b);
+    let mut values = vec![0u8];
+    values.extend(std::iter::repeat_n([0x41, 0], arity).flatten());
+    values.push(0x0b);
+    let mut funcs = vec![(0, body); functions];
+    funcs.push((1, values));
+    module(&[nothing(), (vec![], vec![0x7f; arity])], &funcs)
+}
+
 /// Gemini's second review, measured as [`measure_loops_with_back_edges`]
 /// is: `GMNB_SHAPE` one of `towers` (`GMNB_COUNT` towers of 256 loops, no
 /// locals), `wide` (`GMNB_COUNT` towers of 64 loops over 1,024 locals, each
@@ -644,6 +837,13 @@ fn measure_shape() {
         }
         "ifs" => ifs(count, 0),
         "out" => blocks_out(count),
+        // Gemini's third review (`GMNB_COUNT` unused).
+        "table" => table_back_edges(8192, 2, 65_520),
+        "brif" => br_if_back_edges(6000, 50_000),
+        "multi" => multi_value_tables(128, 1800),
+        "brif-fit" => br_if_back_edges(6000, count),
+        "table-fit" => table_back_edges(64, 1, count),
+        "multi-fit" => multi_value_tables(128, count),
         other => panic!("no shape {other:?}"),
     };
     let before = peak_kib();

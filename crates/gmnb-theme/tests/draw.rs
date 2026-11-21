@@ -3307,3 +3307,27 @@ fn large_corners_are_charged_by_their_radius() {
     let keys = cost(&rounded(100, 60, 8, "'#336699'")).unwrap();
     assert!(keys < 0.1, "{keys}");
 }
+
+/// Gemini's third review, item 2: a picture's draw refused at its reach
+/// (drawn past 10^8 pixels from the layer's origin; caught by `pcall`)
+/// charges nothing. Its picture's cost was left for the next draw to pay.
+#[test]
+fn a_refused_picture_draw_charges_nothing_to_the_next() {
+    let cost = |name: &str, body: &str| {
+        let (t, _d) = background(name, "local p = gmnb.pixels(512, 512)", body);
+        run(&t).unwrap_or_else(|e| panic!("{e:?}"));
+        t.api().frame_cost()
+    };
+    // (Under a scale of 100: a coordinate is 10^7 at most.)
+    let plain = cost(
+        "charge-plain",
+        "draw:save() draw:scale(100, 100) draw:restore() draw:rect(0, 0, 10, 10, '#ffffff')",
+    );
+    let after = cost(
+        "charge-after",
+        "draw:save() draw:scale(100, 100) \
+         local ok = pcall(function() draw:image(p, 1e7, 0, 10, 10) end) \
+         draw:restore() assert(not ok) draw:rect(0, 0, 10, 10, '#ffffff')",
+    );
+    assert_eq!(after, plain, "the refused picture's cost, paid by the rect");
+}

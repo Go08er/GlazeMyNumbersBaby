@@ -1724,9 +1724,13 @@ The rules:
    its locals is at most 524,288, and its blocks' parameters and results
    added up are at most 524,288; its blocks, loops and `if`s nest 4,096
    deep at most, and its loops 256 deep; it has 1,024 loops at most, and
-   each function's loops squared, added up, are at most 4,194,304; and over
+   each function's loops squared, added up, are at most 4,194,304; over
    every loop of the module, its function's locals squared and its own
-   depth squared, each added up, are at most 67,108,864. A module
+   depth squared, each added up, are at most 67,108,864; its branch tables
+   have 16,384 entries at most (65,536 in the module), the values its
+   branches carry are 4,096 at most (16,384 in the module), and over every
+   branch of the module, its function's locals, added up, are at most
+   16,777,216. A module
    past any of them is left out, with a note saying which. Code from
    `rustc` is nowhere near them (Aurora's, the largest GMNB ships, comes to
    under a fiftieth of each: its loops nest 4 deep, 13 in a function at
@@ -1848,8 +1852,9 @@ as `module_cache` in `settings.json`).
   compiles again (Aurora then reaches its first frame some 95 ms later:
   209 ms from GMNB's start, against 114 ms with its module kept).
 - **Off:** nothing in the folder is read, written or even looked at, and
-  turning it off removes what GMNB kept there (on a thread of its own;
-  another GMNB's write under way stays). Turned on again, it starts empty;
+  turning it off removes what GMNB kept there (on a thread of its own; if
+  another GMNB is writing there just then, nothing goes till the next
+  turn-off). Turned on again, it starts empty;
   turned on again before that removal has run, it keeps what was there.
 
 DGMNB has no themes and no modules: it keeps nothing of the kind.
@@ -1902,7 +1907,7 @@ says so beside *Open themes folder*.
 | A play: `volume`; `rate`; `pan`; `delay` | 0 to 1; 0.5 to 2; −1 to 1; 0 to 1 s |
 | Time: one `sound` call | 2 ms |
 | Modules: count; all together; a module's memory | 4; 256 KiB, counted before anything is compiled; 64 MiB, declared or grown |
-| Modules: what the code asks of the compiler | A type's values: 64; a module's locals: 1,048,576; a function's nesting × locals, and its blocks' values: 524,288 each; a function's nesting: 4,096, its loops nested: 256, its loops: 1,024, squared over the functions: 4,194,304; each loop's locals², and its depth², over the module: 67,108,864 each (rule 3) |
+| Modules: what the code asks of the compiler | A type's values: 64; a module's locals: 1,048,576; a function's nesting × locals, and its blocks' values: 524,288 each; a function's nesting: 4,096, its loops nested: 256, its loops: 1,024, squared over the functions: 4,194,304; each loop's locals², and its depth², over the module: 67,108,864 each; branch table entries: 16,384, over the module 65,536; values branches carry: 4,096, over the module 16,384; each branch's locals, over the module: 16,777,216 (rule 3) |
 | Modules: time; `read` | A call runs inside its hook's deadline; 1 MiB a call |
 | Module pictures: size; count; changes | 262 144 pixels, any shape, 16 384 a side; 4; 30 a second each (counted against "Images: total decoded" at their current size) |
 

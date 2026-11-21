@@ -491,8 +491,14 @@ impl Recorder {
     }
 
     pub(crate) fn push(&mut self, what: &str, op: Op) -> mlua::Result<()> {
-        self.ready(what)?;
+        // (Refused before it is charged: what a picture's draw set for the
+        // meter goes with it.)
+        if let Err(e) = self.ready(what) {
+            self.meter.forget_picture();
+            return Err(e);
+        }
         if self.ops.len() >= self.limits.ops {
+            self.meter.forget_picture();
             return Err(self.over(
                 what,
                 format!("more than {} draw calls in one frame", self.limits.ops),
@@ -502,6 +508,7 @@ impl Recorder {
         // scales in force: past `DEVICE_REACH` the toolkit's software
         // renderer crashed (a shadow of a picture 10^11 pixels across).
         if f64::from(local_reach(&op)) * self.zoom > DEVICE_REACH {
+            self.meter.forget_picture();
             return Err(bad(
                 what,
                 "drawn more than 10^8 pixels from the layer's origin, with the scales in force",

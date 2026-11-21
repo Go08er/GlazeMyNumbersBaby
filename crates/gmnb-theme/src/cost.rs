@@ -599,6 +599,13 @@ impl Meter {
         self.picture = TILE_SOURCE * pixels / REFERENCE_AREA;
     }
 
+    /// The next operation wasn't drawn (refused before it was charged): its
+    /// picture's cost goes with it, not to the operation after (Gemini's
+    /// third review, item 2).
+    pub(crate) fn forget_picture(&mut self) {
+        self.picture = 0.0;
+    }
+
     /// What the frame has spent, as a share of its allowance.
     pub(crate) fn share(&self) -> f64 {
         self.spent / self.allowance

@@ -71,9 +71,10 @@
 //! timer, no watcher, no pass outside a compile). Off ([`set`]`(None)`,
 //! the library's default), nothing of the folder is read, written or
 //! looked at. Turning it off ([`turn_off`]) removes GMNB's files there, on
-//! a thread of its own: unless it is turned on again first, and never
-//! another GMNB's write under way. A bad file is removed only if it is still
-//! the one that was looked at.
+//! a thread of its own: unless it is turned on again first, or another GMNB
+//! holds the folder's lock past a second's wait (then nothing goes, till the
+//! next turn-off), and each file only if it is still the one listed. A bad
+//! file is removed only if it is still the one that was looked at.
 
 use std::ffi::{CStr, CString, OsStr, OsString};
 use std::fs::File;
@@ -579,9 +580,11 @@ fn lock_folder_within(dir: &OwnedFd, wait: Duration) -> bool {
 /// is left in it ([`turn_off`], of the setting's `generation`). A folder
 /// that doesn't pass the checks is left as it is. Nothing goes if the
 /// setting has changed since (turned on again, its jobs may have written
-/// there already), and nothing of another GMNB's write under way: under the
-/// folder's lock no write is, and without it no temporary file goes (the
-/// fourth review's item 1: both went).
+/// there already), and nothing without the folder's lock: another GMNB may
+/// be writing a file, or renaming one over a name listed (the fourth
+/// review's item 1, Astra's fifth's item 2 and sixth's item 1: each went).
+/// The folder is left for the next turn-off. Under the lock, each file goes
+/// only if it is still the entry listed.
 fn remove_all(at: &Folder, generation: u64) {
     let _disk = lock(&DISK);
     if lock(&SETTING).generation != generation {
@@ -590,19 +593,27 @@ fn remove_all(at: &Folder, generation: u64) {
     let Ok(Some(opened)) = open(at, false) else {
         return;
     };
-    let locked = lock_folder(&opened.dir);
-    for (name, kind) in our_files(&opened.dir).0 {
-        // Without the lock no temporary file goes, a stale one neither: a
-        // write paused past [`STALE`] may still hold the lock and need it
-        // (Astra's fifth review, item 2).
-        if kind == Ours::Temp && !locked {
-            continue;
+    if !lock_folder(&opened.dir) {
+        return;
+    }
+    let listed: Vec<(CString, Option<Entry>)> = our_files(&opened.dir)
+        .0
+        .into_iter()
+        .map(|(name, _)| {
+            let seen = entry(&opened.dir, name.as_c_str());
+            (name, seen)
+        })
+        .collect();
+    #[cfg(test)]
+    if let Some(meanwhile) = tests::AFTER_LIST.with(std::cell::Cell::take) {
+        meanwhile();
+    }
+    for (name, seen) in listed {
+        if seen.is_some() && entry(&opened.dir, name.as_c_str()) == seen {
+            let _ = rustix::fs::unlinkat(&opened.dir, &name, AtFlags::empty());
         }
-        let _ = rustix::fs::unlinkat(&opened.dir, &name, AtFlags::empty());
     }
-    if locked {
-        let _ = rustix::fs::flock(&opened.dir, FlockOperation::Unlock);
-    }
+    let _ = rustix::fs::flock(&opened.dir, FlockOperation::Unlock);
     let _ = rustix::fs::unlinkat(&opened.parent, &opened.name, AtFlags::REMOVEDIR);
 }
 
@@ -620,7 +631,7 @@ enum Found {
 type Entry = (u64, u64);
 
 /// The entry `name` in `dir` is now, if there is one.
-fn entry(dir: &OwnedFd, name: &str) -> Option<Entry> {
+fn entry<P: rustix::path::Arg>(dir: &OwnedFd, name: P) -> Option<Entry> {
     rustix::fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)
         .ok()
         .map(|st| (st.st_dev, st.st_ino))
@@ -909,6 +920,10 @@ mod tests {
         /// removal (another GMNB's write, say).
         pub(super) static AFTER_LOOK: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
             const { std::cell::Cell::new(None) };
+        /// What happens after a removal has listed the folder, before it
+        /// removes what it listed.
+        pub(super) static AFTER_LIST: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+            const { std::cell::Cell::new(None) };
         /// And what happens after an open that failed, before what is there
         /// is looked up.
         pub(super) static AFTER_FAILED_OPEN: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
@@ -1088,8 +1103,39 @@ mod tests {
         let generation = lock(&SETTING).generation;
         remove_all(&Folder::new(&base, "gmnb/modules"), generation);
         assert!(temp.exists(), "another GMNB's write under way stays");
-        assert!(!kept_file.exists(), "the files kept go");
+        // Astra's sixth review, item 1: without the lock nothing goes, the
+        // files kept neither (another GMNB may be renaming a new one over
+        // one of them). They went.
+        assert!(kept_file.exists(), "the files kept stay without the lock");
         drop(other);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Astra's sixth review, item 1: under the lock a removal removes each
+    /// file only if it is still the one it listed (here one is replaced
+    /// between the listing and the removals); the others go.
+    #[test]
+    fn a_removal_leaves_a_file_replaced_since_it_was_listed() {
+        let _turn = setting();
+        let (base, _opened) = scratch("relisted");
+        let folder = base.join("gmnb/modules");
+        let (a, b) = (
+            folder.join(format!("{}.cwasm", "a".repeat(64))),
+            folder.join(format!("{}.cwasm", "b".repeat(64))),
+        );
+        std::fs::write(&a, b"listed").unwrap();
+        std::fs::write(&b, b"listed").unwrap();
+        let (new, at) = (folder.join("new"), a.clone());
+        std::fs::write(&new, b"written since").unwrap();
+        AFTER_LIST.with(|h| h.set(Some(Box::new(move || std::fs::rename(&new, &at).unwrap()))));
+        let generation = lock(&SETTING).generation;
+        remove_all(&Folder::new(&base, "gmnb/modules"), generation);
+        assert_eq!(
+            std::fs::read(&a).ok().as_deref(),
+            Some(&b"written since"[..]),
+            "the file written since it was listed stays"
+        );
+        assert!(!b.exists(), "the one listed goes");
         let _ = std::fs::remove_dir_all(&base);
     }
 
