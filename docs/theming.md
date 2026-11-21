@@ -1816,7 +1816,8 @@ The rules:
      [Pixel pictures](theming-media.md#pixel-pictures)); the layers kept
      per picture are at most 32, and past that the one used longest ago
      is let go (it draws the picture's latest version until it takes it
-     again, its allowance whole).
+     again, its allowance whole). A tile is none of the 32: its take
+     never lets a layer go.
 7. **The same everywhere.** Relaxed SIMD is off, NaNs are made canonical
    and there are no threads: a module computes the same bytes on every
    machine.
