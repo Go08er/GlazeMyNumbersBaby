@@ -1043,3 +1043,35 @@ return { api = 1, name = "Passes", options = options }"#;
     assert!(report.contains("the last visible"), "{err}");
 }
 
+/// A theme with no layers that runs out of its memory drawing an option's
+/// preview (only Settings asks it) is unloaded and told, as one that runs
+/// out in `visible` or an action is (Gemini's second review, item 2).
+#[test]
+fn a_theme_out_of_memory_in_a_preview_is_unloaded() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    const THEME: &str = r#"return { api = 1, name = "Greedy", options = {
+	{ id = "pick", type = "choice", label = "Pick", choices = { { id = "a" }, { id = "b" } },
+	  preview = function(draw, frame, choice) local s = string.rep("x", 16777216) end } } }"#;
+    let err = run(
+        &display,
+        THEME,
+        &[
+            ("GMNB_PREFS", "1"),
+            ("GMNB_STEPS_AFTER_MS", "2500"),
+            ("GMNB_STEPS", "quit"),
+        ],
+        30_000,
+    );
+    assert!(err.contains("floor: "), "the steps didn't finish: {err}");
+    assert!(
+        err.contains("” was unloaded: it ran out of memory"),
+        "{err}"
+    );
+    assert!(
+        err.contains("\nerror: the theme ran out of memory"),
+        "{err}"
+    );
+}

@@ -1470,11 +1470,14 @@ impl Hub {
 
     /// The tile of one choice of an option with a `preview`.
     pub fn preview(&self, option: &OptionDef, choice: &str) -> Option<DisplayList> {
-        let ctx = self.frame_ctx.borrow();
-        let theme = self.theme.borrow();
-        let theme = theme.as_ref()?;
-        let result = theme.preview(option, choice, &ctx);
-        self.hear(theme);
+        let result = {
+            let ctx = self.frame_ctx.borrow();
+            let theme = self.theme.borrow();
+            theme.as_ref()?.preview(option, choice, &ctx)
+        };
+        // As after `visible`: a theme that ran out of its memory drawing it
+        // is unloaded (Gemini's second review, item 2).
+        self.after_settings_hook();
         match result {
             Ok(list) => Some(list),
             Err(e) => {
