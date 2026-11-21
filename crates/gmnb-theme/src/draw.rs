@@ -1797,6 +1797,9 @@ pub(crate) fn picture_op(s: &Shared, how: &PictureDraw, id: f64, rect: Rect) -> 
         Some(PictureKind::Canvas) => pictures.shown(image, rec.taker()),
         _ => None,
     };
+    // When the layer is to be drawn again for the next frame of an
+    // animation drawn on its clock: told once the call is taken.
+    let mut due_next = None;
     let pixels = match &canvas {
         Some(c) => f64::from(c.width) * f64::from(c.height),
         None => pictures
@@ -1832,10 +1835,7 @@ pub(crate) fn picture_op(s: &Shared, how: &PictureDraw, id: f64, rect: Rect) -> 
                     // (Else it would wait a thirtieth of
                     // a second more.)
                     let frame = timeline.frame_at(position + EARLY, true);
-                    if let Some(due) = timeline.due_after(frame, position) {
-                        let due = due * slow;
-                        rec.due = Some(rec.due.map_or(due, |d| d.min(due)));
-                    }
+                    due_next = timeline.due_after(frame, position).map(|due| due * slow);
                     frame
                 }
             };
@@ -1869,7 +1869,16 @@ pub(crate) fn picture_op(s: &Shared, how: &PictureDraw, id: f64, rect: Rect) -> 
     } else if let Op::Tile { .. } = &op {
         rec.meter.tiled(pixels);
     }
-    rec.push(name, op)
+    rec.push(name, op)?;
+    // (Not for one refused, nor one over no area, which nothing shows:
+    // Astra's twelfth review, item 2.)
+    if let Some(due) = due_next
+        && rect[2] > 0.0
+        && rect[3] > 0.0
+    {
+        rec.due = Some(rec.due.map_or(due, |d| d.min(due)));
+    }
+    Ok(())
 }
 
 fn draw_table(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<Table> {
