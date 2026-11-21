@@ -404,7 +404,7 @@ What a call refuses that Luau's has no counterpart for, and the words it says
 | What | Refused with |
 |---|---|
 | A pointer and length not inside the module's memory | `N bytes at X aren't in the module's memory` (a value: `a value at X that isn't in its memory`) |
-| A frame that isn't one value within the caps | the reason: `a value of N bytes (the cap is …)`, a frame that ends inside its value, an unknown tag, a key twice, … |
+| A frame that isn't one value within the caps (a call's value is read to four times the values its Luau call takes, a recipe to 1,024, and refused past them before any is made) | the reason: `a value of N bytes (the cap is …)`, `more than N values in all`, a frame that ends inside its value, an unknown tag, a key twice, … |
 | Text that isn't UTF-8 | `text that isn't UTF-8` (SVG data: `SVG path data that isn't UTF-8`) |
 | A file's path, a colour's text, a note's name or an option's id past 4,096 bytes; SVG data past 1 MiB | `text of more than 4096 bytes`; `SVG path data of more than 1 MiB` |
 | A paint that isn't one of this call's | `not a paint of this call` |
