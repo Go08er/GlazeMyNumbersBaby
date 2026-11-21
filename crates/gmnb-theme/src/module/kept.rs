@@ -62,6 +62,25 @@
 //! write waited a second for the lock in vain, nor any in a folder that
 //! can't be locked (a file system without `flock`).
 //!
+//! # Turning it off: what holds
+//!
+//! - Once [`turn_off`] has returned, nothing in this process makes the
+//!   folder or writes in it: a write that hasn't the lock yet writes
+//!   nothing ([`Session::write`] asks again once it has it), one under way
+//!   removes the file it wrote, and a missing folder is made only while
+//!   the setting stands (under the setting, which the turn-off takes).
+//! - A turn-off never removes a file another GMNB published after it: it
+//!   takes the folder's lock as it turns the cache off and holds it till
+//!   its removal is done, and finding it held, removes nothing.
+//! - No turn-off, turn-on, read or write waits on another part of this
+//!   GMNB for long: one order of locks everywhere (the folder's, DISK, the
+//!   setting), a write lets DISK go while it waits for the folder's lock,
+//!   and stops waiting once its setting no longer stands; only another
+//!   GMNB's lock is waited for, a second at most.
+//!
+//! The tests drive a turn-off, a turn-on and another GMNB's write through
+//! every seam of a write and of a removal (`every_seam_keeps_what_holds`).
+//!
 //! # When
 //!
 //! Only on a compile thread ([`crate::module::Job`]): a job reads each of
@@ -653,8 +672,11 @@ fn remove_all(opened: Opened) {
         })
         .collect();
     #[cfg(test)]
-    if let Some(meanwhile) = tests::AFTER_LIST.with(std::cell::Cell::take) {
-        meanwhile();
+    {
+        let meanwhile = lock(&tests::AFTER_LIST).take();
+        if let Some(meanwhile) = meanwhile {
+            meanwhile();
+        }
     }
     for (name, seen) in listed {
         if seen.is_some() && entry(&opened.dir, name.as_c_str()) == seen {
@@ -970,6 +992,10 @@ impl Session {
                 }
                 disk = Some(lock(&DISK));
             }
+            #[cfg(test)]
+            if let Some(meanwhile) = tests::GOT_LOCK.with(std::cell::Cell::take) {
+                meanwhile();
+            }
             // Turned off while it waited for the lock: nothing is written
             // (Gemini's fifth review, item 9: it was, and a turn-off that
             // found the lock held removed nothing).
@@ -1038,15 +1064,14 @@ mod tests {
     /// waits for DISK (any thread's).
     #[allow(clippy::type_complexity)]
     pub(super) static AFTER_CHECK: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
+    /// And after it has listed the folder, before it removes what it listed.
+    #[allow(clippy::type_complexity)]
+    pub(super) static AFTER_LIST: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
 
     thread_local! {
         /// For the tests: what happens between a bad file's look and its
         /// removal (another GMNB's write, say).
         pub(super) static AFTER_LOOK: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
-            const { std::cell::Cell::new(None) };
-        /// What happens after a removal has listed the folder, before it
-        /// removes what it listed.
-        pub(super) static AFTER_LIST: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
             const { std::cell::Cell::new(None) };
         /// And what happens after an open that failed, before what is there
         /// is looked up.
@@ -1060,6 +1085,10 @@ mod tests {
             const { std::cell::Cell::new(None) };
         /// And what happens before a missing folder is made.
         pub(super) static BEFORE_MAKE: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+            const { std::cell::Cell::new(None) };
+        /// What happens as a write has the folder's lock, before it asks
+        /// again whether the setting stands.
+        pub(super) static GOT_LOCK: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
             const { std::cell::Cell::new(None) };
         /// And what happens after a write's last look at the setting,
         /// before it lets go of the folder's lock.
@@ -1422,6 +1451,229 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    /// Another GMNB publishing `name` in `folder`: it waits for the folder's
+    /// lock (two seconds at most, a failure past them), writes, renames
+    /// and lets go; the folder removed as it waited, it makes it again and
+    /// starts over, as a write of GMNB's does (`Put::Gone`).
+    fn foreign_publish(folder: PathBuf, name: String) -> std::thread::JoinHandle<bool> {
+        std::thread::spawn(move || {
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_secs(2) {
+                std::fs::create_dir_all(&folder).unwrap();
+                let Ok(fd) = File::open(&folder) else {
+                    continue;
+                };
+                while rustix::fs::flock(&fd, FlockOperation::NonBlockingLockExclusive).is_err() {
+                    if start.elapsed() > Duration::from_secs(2) {
+                        return false;
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                let temp = folder.join(format!(".{}.99999.7.tmp", &name[..64]));
+                let published = std::fs::write(&temp, b"foreign").is_ok()
+                    && std::fs::rename(&temp, folder.join(&name)).is_ok();
+                rustix::fs::flock(&fd, FlockOperation::Unlock).unwrap();
+                if published {
+                    return true;
+                }
+            }
+            false
+        })
+    }
+
+    /// What holds as the cache is turned off (the module's header), driven
+    /// through every seam: a turn-off, a turn-off and a turn-on, and a
+    /// turn-off and another GMNB's publish, at each seam of a write (before
+    /// the folder is made, before the lock is asked for, as it has it and
+    /// before it asks again, with the lock, after the last look at the
+    /// setting); and a turn-on, another GMNB's
+    /// publish and a second turn-off at each seam of a removal (after its
+    /// look at the setting, after its listing). After each: once the
+    /// turn-off had returned nothing of this GMNB's was made or written,
+    /// another GMNB's file published after it stayed, and nothing took
+    /// 0.6 s (each event comes at its seam, which then waits 100 ms for
+    /// it).
+    #[test]
+    fn every_seam_keeps_what_holds() {
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Event {
+            Off,
+            OffOn,
+            OffForeign,
+        }
+        let _turn = setting();
+        let foreign_name = format!("{}.cwasm", "e".repeat(64));
+        let engine = wasmtime::Engine::default();
+        let compiled = wasmtime::Module::new(&engine, b"\0asm\x01\0\0\0").unwrap();
+        let module = [9u8; 32];
+        let quick = Duration::from_millis(600);
+        for seam in [
+            "before make",
+            "before lock",
+            "as it takes the lock",
+            "with the lock",
+            "after the last look",
+        ] {
+            for event in [Event::Off, Event::OffOn, Event::OffForeign] {
+                if seam == "before make" && event == Event::OffForeign {
+                    // (No folder yet for another GMNB to write in.)
+                    continue;
+                }
+                let what = format!("{seam}, {event:?}");
+                let base = std::env::temp_dir()
+                    .join(format!("gmnb-kept-unit-{}-seams", std::process::id()));
+                let _ = std::fs::remove_dir_all(&base);
+                std::fs::create_dir_all(&base).unwrap();
+                let at = Folder::new(&base, "gmnb/modules");
+                let folder = base.join("gmnb/modules");
+                if seam != "before make" {
+                    open(&at, true).unwrap().unwrap();
+                }
+                set(Some(at.clone()));
+                let mut session = Session::now().expect("on");
+                let events = std::rc::Rc::new(std::cell::RefCell::new(None));
+                let mine = events.clone();
+                let (at2, folder2, name2) = (at.clone(), folder.clone(), foreign_name.clone());
+                let hook: Box<dyn FnOnce()> = Box::new(move || {
+                    let t = std::thread::spawn(move || {
+                        let start = Instant::now();
+                        let removal = turn_off();
+                        let took = start.elapsed();
+                        if event == Event::OffOn {
+                            set(Some(at2));
+                        }
+                        let foreign =
+                            (event == Event::OffForeign).then(|| foreign_publish(folder2, name2));
+                        (removal, foreign, took)
+                    });
+                    *mine.borrow_mut() = Some(t);
+                    std::thread::sleep(Duration::from_millis(100));
+                });
+                match seam {
+                    "before make" => BEFORE_MAKE.with(|h| h.set(Some(hook))),
+                    "before lock" => BEFORE_LOCK.with(|h| h.set(Some(hook))),
+                    "as it takes the lock" => GOT_LOCK.with(|h| h.set(Some(hook))),
+                    "with the lock" => AFTER_LOCK.with(|h| h.set(Some(hook))),
+                    _ => AFTER_LAST_LOOK.with(|h| h.set(Some(hook))),
+                }
+                // Turned off as it takes the lock: it writes nothing at all
+                // (it asks again once it has it), so never comes to its last
+                // look.
+                let looked = std::rc::Rc::new(std::cell::Cell::new(false));
+                if seam == "as it takes the lock" {
+                    let looked = looked.clone();
+                    AFTER_LAST_LOOK.with(|h| h.set(Some(Box::new(move || looked.set(true)))));
+                }
+                let start = Instant::now();
+                let wrote = session.write(&module, &compiled);
+                let took = start.elapsed();
+                let (removal, foreign, off_took) =
+                    events.borrow_mut().take().expect(&what).join().unwrap();
+                if let Some(removal) = removal {
+                    removal.join().unwrap();
+                }
+                let published = foreign.map(|f| f.join().unwrap());
+                let ours = folder.join(file_name(&module));
+                AFTER_LAST_LOOK.with(std::cell::Cell::take);
+                assert!(!looked.get(), "{what}: written, then removed");
+                assert!(
+                    took < quick && off_took < quick,
+                    "{what}: {took:?}, {off_took:?}"
+                );
+                // Written before the turn-off (after the last look), a file
+                // may stay with the cache on again; nothing else of ours.
+                if !(seam == "after the last look" && event == Event::OffOn) {
+                    assert!(!ours.exists(), "{what}: our file, written {wrote}");
+                }
+                if seam == "before make" {
+                    assert!(!folder.exists(), "{what}: the folder made");
+                }
+                if let Some(published) = published {
+                    assert!(published, "{what}: the other GMNB never had the lock");
+                    assert!(
+                        folder.join(&foreign_name).exists(),
+                        "{what}: its file removed"
+                    );
+                }
+                set(None);
+                let _ = std::fs::remove_dir_all(&base);
+            }
+        }
+        // The removal's seams.
+        for seam in ["after its look", "after its listing"] {
+            for event in ["on", "foreign", "off again"] {
+                let what = format!("removal {seam}, {event}");
+                let base = std::env::temp_dir()
+                    .join(format!("gmnb-kept-unit-{}-seams", std::process::id()));
+                let _ = std::fs::remove_dir_all(&base);
+                std::fs::create_dir_all(&base).unwrap();
+                let at = Folder::new(&base, "gmnb/modules");
+                let folder = base.join("gmnb/modules");
+                open(&at, true).unwrap().unwrap();
+                let kept_file = folder.join(format!("{}.cwasm", "d".repeat(64)));
+                std::fs::write(&kept_file, b"kept").unwrap();
+                set(Some(at.clone()));
+                let threads = std::sync::Arc::new(Mutex::new(Vec::new()));
+                let mine = threads.clone();
+                let (at2, folder2, name2) = (at.clone(), folder.clone(), foreign_name.clone());
+                let hook: Box<dyn FnOnce() + Send> = Box::new(move || {
+                    let t = std::thread::spawn(move || match event {
+                        "on" => {
+                            set(Some(at2));
+                            (None, None)
+                        }
+                        "foreign" => (None, Some(foreign_publish(folder2, name2))),
+                        _ => {
+                            set(Some(at2));
+                            (turn_off(), None)
+                        }
+                    });
+                    lock(&mine).push(t);
+                    std::thread::sleep(Duration::from_millis(100));
+                });
+                if seam == "after its look" {
+                    *lock(&AFTER_CHECK) = Some(hook);
+                } else {
+                    *lock(&AFTER_LIST) = Some(hook);
+                }
+                let start = Instant::now();
+                let removal = turn_off().expect(&what);
+                removal.join().unwrap();
+                let took = start.elapsed();
+                let mut published = None;
+                for t in std::mem::take(&mut *lock(&threads)) {
+                    let (second, foreign) = t.join().unwrap();
+                    assert!(
+                        second.is_none(),
+                        "{what}: a second removal while one held the lock"
+                    );
+                    published = foreign.map(|f| f.join().unwrap());
+                }
+                assert!(took < quick, "{what}: {took:?}");
+                if let Some(published) = published {
+                    assert!(published, "{what}: the other GMNB never had the lock");
+                    assert!(
+                        folder.join(&foreign_name).exists(),
+                        "{what}: its file removed"
+                    );
+                }
+                match (seam, event) {
+                    // Turned on again before it took DISK: what was there
+                    // stays.
+                    ("after its look", "on") => assert!(kept_file.exists(), "{what}"),
+                    // Listed before it was turned on: it goes, as it would
+                    // have a moment before.
+                    (_, "on") => {}
+                    // Off at the end: what was there as it was turned off
+                    // goes.
+                    _ => assert!(!kept_file.exists(), "{what}: left, the cache off"),
+                }
+                set(None);
+                let _ = std::fs::remove_dir_all(&base);
+            }
+        }
+    }
+
     /// Gemini's sixth review, item 7: the folder's lock, then DISK, both
     /// ways. A write holding DISK (here as it is about to ask for the lock)
     /// as the cache is turned off waited a second for the lock the turn-off
@@ -1581,7 +1833,7 @@ mod tests {
         std::fs::write(&b, b"listed").unwrap();
         let (new, at) = (folder.join("new"), a.clone());
         std::fs::write(&new, b"written since").unwrap();
-        AFTER_LIST.with(|h| h.set(Some(Box::new(move || std::fs::rename(&new, &at).unwrap()))));
+        *lock(&AFTER_LIST) = Some(Box::new(move || std::fs::rename(&new, &at).unwrap()));
         let held = locked(&Folder::new(&base, "gmnb/modules")).expect("the lock");
         remove_all(held);
         assert_eq!(
