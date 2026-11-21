@@ -275,3 +275,39 @@ return { api = 1, name = "T", layers = {
     assert_eq!(t.def.layers["background"].events["press"], 5.0);
     assert_eq!(t.def.layers["background"].events["show"], 2.0);
 }
+
+/// Astra's sixth review, item 3: a slider's value is snapped to its step
+/// only where that can be worked out. A valid step so small that the value
+/// over it is past any number (min 0, max 1e10, step 1e-300) left the
+/// quotient infinite, and the value became the maximum: its default, a
+/// saved value and an action's alike. The value stays as given (clamped).
+#[test]
+fn a_slider_with_a_tiny_step_keeps_its_value() {
+    let (t, _d) = load(
+        "tiny-step",
+        r#"
+return { api = 1, name = "T", options = { {
+  id = "s", type = "slider", label = "S", min = 0, max = 1e10, step = 1e-300, default = 1e9,
+} } }
+"#,
+    );
+    let option = &t.def.options[0];
+    assert_eq!(option.default, Some(gmnb_theme::OptionValue::Number(1e9)));
+    assert_eq!(
+        option.accept(&gmnb_theme::OptionValue::Number(5e8)),
+        Some(gmnb_theme::OptionValue::Number(5e8))
+    );
+    // A step that can be worked out snaps as before.
+    let (t, _d) = load(
+        "step",
+        r#"
+return { api = 1, name = "T", options = { {
+  id = "s", type = "slider", label = "S", min = 0, max = 10, step = 0.5, default = 3.3,
+} } }
+"#,
+    );
+    assert_eq!(
+        t.def.options[0].default,
+        Some(gmnb_theme::OptionValue::Number(3.5))
+    );
+}

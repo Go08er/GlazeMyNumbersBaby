@@ -550,8 +550,13 @@ impl OptionDef {
                     return None;
                 }
                 let n = n.clamp(*min, *max);
-                let n = if *step > 0.0 {
-                    (min + ((n - min) / step).round() * step).clamp(*min, *max)
+                // Snapped to the step where that can be worked out: a step so
+                // small that the value over it is past any number keeps the
+                // value as it is (Astra's sixth review, item 3: it became
+                // the maximum).
+                let q = (n - min) / step;
+                let n = if *step > 0.0 && q.is_finite() {
+                    (min + q.round() * step).clamp(*min, *max)
                 } else {
                     n
                 };
