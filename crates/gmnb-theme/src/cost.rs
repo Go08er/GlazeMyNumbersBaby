@@ -617,16 +617,23 @@ impl Meter {
     /// `local`, through the transform in force, cut to what the levels
     /// open let through and to what can be seen: the box, if any is left.
     fn seen(&self, local: [f64; 4]) -> Option<[f64; 4]> {
-        // What lies within an open blur's or shadow's reach of what can be
-        // seen is seen once blurred or moved.
-        let reach: f64 = self.levels.iter().map(|l| l.reach).sum();
-        let mut b = meet(self.m.bound(local), grow(self.visible, reach))?;
+        let mut b = meet(self.m.bound(local), self.reachable())?;
         for level in &self.levels {
             if let Some(clip) = level.clip {
                 b = meet(b, clip)?;
             }
         }
         Some(b)
+    }
+
+    /// What can be seen, grown by the reach of the blurs and shadows open:
+    /// what lies within it is seen once blurred or moved (Gemini's fifth
+    /// review, item 7: a clip, a level closing and what the renderer holds
+    /// were met with what can be seen alone, so what a shadow's offset
+    /// carries onto the window from beside it was charged nothing).
+    fn reachable(&self) -> [f64; 4] {
+        let reach: f64 = self.levels.iter().map(|l| l.reach).sum();
+        grow(self.visible, reach)
     }
 
     fn charge(&mut self, weight: f64, b: Option<[f64; 4]>) -> Result<(), f64> {
@@ -668,7 +675,7 @@ impl Meter {
             }
             Op::Restore | Op::Pop => return self.close(),
             Op::PushClip { rect, radius } => {
-                let clip = meet(self.m.bound(rect_box(rect)), self.visible);
+                let clip = meet(self.m.bound(rect_box(rect)), self.reachable());
                 let weight = if radius.is_some() { ROUNDED_CLIP } else { 0.0 };
                 // Nothing drawn inside reaches past it; a rounded one
                 // costs its own area.
@@ -889,7 +896,7 @@ impl Meter {
         let reached = if level.whole {
             Some(self.visible)
         } else {
-            meet(grow(content, level.reach), self.visible)
+            meet(grow(content, level.reach), self.reachable())
         };
         let reached = match reached {
             Some(b) => self.seen_clip(b),
@@ -1060,7 +1067,8 @@ impl Meter {
     /// Bytes for the device pixels of `b` (layer pixels), at `per` a pixel.
     fn offscreen_hold(&mut self, per: f64, b: Option<[f64; 4]>) {
         let d = self.offscreen.density;
-        let b = b.and_then(|b| meet(b, self.offscreen.surface));
+        let reach: f64 = self.levels.iter().map(|l| l.reach).sum();
+        let b = b.and_then(|b| meet(b, grow(self.offscreen.surface, reach)));
         self.offscreen.held += per * area(b) * d * d;
     }
 
@@ -1125,7 +1133,7 @@ impl Meter {
         }
         let b = level
             .content
-            .and_then(|c| meet(grow(c, level.reach), self.visible))
+            .and_then(|c| meet(grow(c, level.reach), self.reachable()))
             .and_then(|b| self.seen_clip(b));
         self.offscreen_hold(per, b);
     }

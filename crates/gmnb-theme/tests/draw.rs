@@ -1261,7 +1261,9 @@ fn what_the_layers_hold_off_screen_is_capped_whatever_the_size() {
          draw:push_mask() draw:rect(0, 0, w, h, '#fff') draw:pop() draw:rect(0, 0, w, h, '#f00') draw:pop()",
     )
     .unwrap();
-    assert!(glassy > 0.0 && glassy < 0.5 * 512.0 * 1024.0, "{glassy}");
+    // (Within half of it and a tenth: the circle's mask is held as far as
+    // the blur reaches beyond the tile, which it blurs onto it.)
+    assert!(glassy > 0.0 && glassy < 0.6 * 512.0 * 1024.0, "{glassy}");
 }
 
 /// A path that crosses itself is charged by its crossings (R5-D-2): the
@@ -3470,5 +3472,64 @@ fn charged(name: &str, body: &str, w: f32, h: f32) -> Result<(f64, f64), String>
         .map_err(message)
 }
 
+
+/// Gemini's fifth review, item 7: what an open shadow's offset carries onto
+/// the window from beside it is charged, clipped or not. A clip was met
+/// with what can be seen alone, so a clip left of the window inside a
+/// shadow moved 960 px right was nothing, and 2,000 circles in it (all of
+/// them shown, moved onto the window) were charged nothing, and held
+/// nothing off-screen; without the clip, nothing off-screen.
+#[test]
+fn what_a_shadow_moves_onto_the_window_is_charged() {
+    let circles =
+        |n: u32, x: f64| format!("for _ = 1, {n} do draw:circle({x}, 270, 500, '#ff0000') end");
+    let moved = |inside: &str| {
+        format!(
+            "draw:scale(4, 4) draw:push_shadow({{ {{ x = 960, y = 0, blur = 0, color = '#000000' }} }}) \
+             {inside} draw:pop()"
+        )
+    };
+    let (w, h) = (3840.0, 2160.0);
+    // Two circles: moved onto the window, clipped or not, they cost and
+    // hold at least what they do drawn there.
+    let straight = charged(
+        "straight",
+        &format!("draw:scale(4, 4) {}", circles(2, 480.0)),
+        w,
+        h,
+    )
+    .unwrap();
+    let clipped = charged(
+        "clipped",
+        &moved(&format!(
+            "draw:push_clip(-960, 0, 960, 540) {} draw:pop()",
+            circles(2, -480.0)
+        )),
+        w,
+        h,
+    )
+    .unwrap();
+    let unclipped = charged("unclipped", &moved(&circles(2, -480.0)), w, h).unwrap();
+    for (name, (cost, held)) in [("clipped", clipped), ("unclipped", unclipped)] {
+        assert!(cost >= straight.0, "{name}: {cost} against {}", straight.0);
+        assert!(
+            held >= straight.1,
+            "{name}: {held} bytes against {}",
+            straight.1
+        );
+    }
+    // Gemini's shape, 2,000 of them: refused.
+    let e = charged(
+        "hostile",
+        &moved(&format!(
+            "draw:push_clip(-960, 0, 960, 540) {} draw:pop()",
+            circles(2000, -480.0)
+        )),
+        w,
+        h,
+    )
+    .unwrap_err();
+    assert!(e.contains("a frame that would"), "{e}");
+}
         )
 }
