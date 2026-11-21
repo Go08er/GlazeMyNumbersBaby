@@ -3,9 +3,10 @@
 //! fails"):
 //!
 //! - [`Turns`]: the theme's `visible` and `preview` calls, in passes that
-//!   share one budget ([`Limits::settings`]). The first pass runs at once;
-//!   what doesn't fit waits for the next, an idle callback, after the
-//!   window has drawn and taken its input. Whether rows are shown is asked
+//!   share one budget ([`Limits::settings`]). The first pass runs at once
+//!   (but for what comes many at a time from outside Settings: a tile's
+//!   scale changing); what doesn't fit waits for the next, an idle
+//!   callback, after the window has drawn and taken its input. Whether rows are shown is asked
 //!   first, then the tiles, each in order.
 //! - [`OnceAFrame`]: the latest value of something that changes faster
 //!   than the screen (the Background opacity being dragged), applied once
@@ -146,9 +147,22 @@ impl Turns {
     /// showed what the first pass made alone).
     /// While a pass is waiting already, what was asked waits for it:
     /// however many changes come in one turn of the main loop, they cost
-    /// one pass's budget there.
-    pub fn go(self: &Rc<Self>, answer: Rc<dyn Fn(Ask)>, done: Rc<dyn Fn()>) {
-        if self.idle.borrow().is_some() || !self.run(&*answer) {
+    /// one pass's budget there. Not `now`, the first pass waits too: for
+    /// what comes many at a time from outside Settings in one turn (each
+    /// tile's scale changing as the window goes to another screen), each of
+    /// which would else find the queue empty after its own pass, and run
+    /// the next with a budget of its own (Astra's tenth review, item 1: 16
+    /// tiles of 6 ms held the window 96 ms).
+    pub fn go(self: &Rc<Self>, now: bool, answer: Rc<dyn Fn(Ask)>, done: Rc<dyn Fn()>) {
+        if self.idle.borrow().is_some() {
+            return;
+        }
+        let waits = if now {
+            self.run(&*answer)
+        } else {
+            !self.queue.borrow().is_empty()
+        };
+        if !waits {
             return;
         }
         let weak = Rc::downgrade(self);

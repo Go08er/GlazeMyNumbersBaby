@@ -227,7 +227,8 @@ yours to edit, delete or replace.
   the module is mended, and a theme with a `theme.luau` too, loaded without
   its `theme.wasm` while that was gone, is loaded with it when it is back.
   A module that is a link to a file in the theme's folder (a build's output
-  folder), or a link to such a link, is followed while its file is gone, too,
+  folder), or a chain of such links (each of the 40 the loader follows), is
+  followed while its file is gone, too,
   and while that file's folder is gone; a link to a folder on the way
   (`current → release-a`) is watched too, also on a link's target's way,
   and pointed out of the theme's folder it loads the theme again (which
@@ -2120,8 +2121,21 @@ is no layer of the window's, and Settings may show many: each has 512 KiB
 of its own at a scale of 1 (a hundred bytes for each of its pixels: a
 blur, a mask and a few circles over the whole of it), and as much for each
 of its device pixels at the scale it is shown at (2 MiB at 2), what it
-holds counted in those pixels too; it is drawn at its scale factor, and
-drawn again when that changes.
+holds counted in those pixels too; it is drawn at its scale factor (as
+Settings is built, before it is shown, at its window's), and drawn again
+when that changes (every tile's at once, as the window goes to another
+screen, in Settings' passes, as their first drawing was), but not when it
+was drawn at that scale already. Settings' tiles together may hold **64 MiB**
+off-screen while it is open (at a scale of 1; at another, as much for
+each device pixel, so 256 MiB at 2), 128 tiles at their whole allowance,
+each counted at its most: past it, the tiles not drawn yet keep their
+place, and Settings says so under the list, once; opened again, it counts
+afresh. On GL and Vulkan GTK's renderer keeps what each tile held after it
+was drawn, scrolled away, and after Settings closed: measured on llvmpipe
+and lavapipe, 0.65 MB for each tile of a blur and four circles, 250 MB
+more for 384 of them, every time Settings was opened and scrolled through,
+until it leveled off near 900 MB (on cairo, nothing). The built-in themes'
+tiles hold half a megabyte together (Aurora's) or nothing.
 
 Each kind holds, for each device pixel of what it covers (its box, as
 [Drawing per frame](#drawing-per-frame) counts it: cut to the clips open

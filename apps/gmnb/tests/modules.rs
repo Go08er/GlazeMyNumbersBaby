@@ -999,6 +999,50 @@ fn a_module_in_a_build_folder_not_made_yet_loads_when_it_is() {
     assert!(!err.contains("panicked"), "{err}");
 }
 
+/// The chosen theme's module behind a chain of twelve links in its folder,
+/// and the eleventh pointed at another module while Settings is open: the
+/// theme loads it (Astra's tenth review, item 2: eight links were followed,
+/// and the change was of none named).
+#[test]
+fn a_link_far_down_a_long_chain_pointed_elsewhere_reloads_its_theme() {
+    let display = display_or_skip!();
+    let profile = Profile::new("longchain");
+    let modules = profile.theme().join("modules");
+    std::fs::remove_file(profile.module()).unwrap();
+    std::fs::write(modules.join("a.wasm"), module(1)).unwrap();
+    std::fs::write(modules.join("b.wasm"), module(100)).unwrap();
+    for i in 1..=12 {
+        let to = if i == 12 {
+            "a.wasm".to_string()
+        } else {
+            format!("l{}.wasm", i + 1)
+        };
+        let name = if i == 1 {
+            "paint.wasm".to_string()
+        } else {
+            format!("l{i}.wasm")
+        };
+        std::os::unix::fs::symlink(&to, modules.join(name)).unwrap();
+    }
+    let app = Running::start(
+        &display,
+        &profile,
+        &[
+            ("GMNB_THEME", "modules"),
+            ("GMNB_PREFS", "1"),
+            ("GMNB_THEME_STATS", "60000"),
+        ],
+    );
+    app.line("gmnb theme modules: style bump 1");
+    app.line("theme: Settings built");
+    std::os::unix::fs::symlink("b.wasm", modules.join("l11.new")).unwrap();
+    std::fs::rename(modules.join("l11.new"), modules.join("l11.wasm")).unwrap();
+    app.line("gmnb theme modules: style bump 100");
+    let err = app.stderr();
+    drop(app);
+    assert!(!err.contains("panicked"), "{err}");
+}
+
 /// Settings' Reload of a theme that now names a module in a folder not
 /// made yet (a build's output to come), loaded at once (no compile): that
 /// folder is watched from then, and the module appearing loads the theme
