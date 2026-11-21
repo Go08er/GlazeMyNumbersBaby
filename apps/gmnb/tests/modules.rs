@@ -347,6 +347,46 @@ fn a_module_rebuilt_while_settings_is_open_reloads_its_theme() {
     assert!(!err.contains("still being compiled"), "{err}");
 }
 
+/// The chosen theme's module rebuilt, and another theme chosen before the
+/// folder has settled (A5, the peer review): the other theme is loaded once,
+/// when it is chosen. (The change was remembered as a flag, and the theme
+/// chosen when the folder settled was loaded again for it.) The module is
+/// written as soon as Settings has listed its themes; the choice is the next
+/// step, 250 ms later, and the folder settles 300 ms after the change.
+#[test]
+fn a_module_rebuilt_for_the_theme_left_doesnt_load_the_next_one_again() {
+    let display = display_or_skip!();
+    let profile = Profile::new("left");
+    let other = profile.path("data/gmnb/themes/other");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(
+        other.join("theme.luau"),
+        "print(\"other loaded\")\nreturn { api = 1, name = \"Other\" }",
+    )
+    .unwrap();
+    let app = Running::start(
+        &display,
+        &profile,
+        &[
+            ("GMNB_THEME", "modules"),
+            ("GMNB_PREFS", "1"),
+            ("GMNB_STEPS", "themes;choose:other;wait:1500;quit"),
+        ],
+    );
+    app.line("gmnb theme modules: style bump 1");
+    app.line("themes: ");
+    let next = profile.theme().join("modules/paint.wasm.new");
+    std::fs::write(&next, module(100)).unwrap();
+    std::fs::rename(&next, profile.module()).unwrap();
+    let err = app.finish();
+    assert!(err.contains("floor: "), "the steps did not finish: {err}");
+    assert_eq!(
+        err.matches("gmnb theme other: other loaded").count(),
+        1,
+        "{err}"
+    );
+}
+
 // ---- Settings' "Keep compiled themes on disk" ----------------------------------------
 
 /// The modules GMNB keeps in `profile`'s cache folder (`gmnb/modules`):

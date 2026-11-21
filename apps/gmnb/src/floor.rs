@@ -28,7 +28,9 @@
 //! - **Nothing at rest:** no timer, idle or thread. Two handlers on the
 //!   window's frame clock exist while a theme is loaded (none in the base
 //!   look), and run only when the window paints a frame; what the floor
-//!   decides is done once the frame is done (`Layers::after_frame`).
+//!   decides is done once the frame is done (`Layers::after_frame`), and
+//!   only to the theme the frame was charged to, as it was loaded then
+//!   (`Hub::floor_caught`).
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -201,6 +203,9 @@ pub struct Floor {
     settle_frames: u32,
     size: Option<(i32, i32)>,
     dialog: bool,
+    /// The last frame had no theme to charge (none showing, one
+    /// compiling, or overridden): the next that has starts afresh.
+    off: bool,
     /// Frames counted since the theme switched in (or its override was
     /// turned off), none of which fired.
     clean: u32,
@@ -223,6 +228,7 @@ impl Default for Floor {
             settle_frames: 0,
             size: None,
             dialog: false,
+            off: false,
             clean: 0,
             last_counted: None,
             stats: Stats::default(),
@@ -256,22 +262,31 @@ impl Floor {
         self.forgiven = None;
     }
 
-    /// The theme's override was turned off: it is watched afresh.
+    /// The theme's override was turned off: it is watched afresh, as if it
+    /// had just switched in. Nothing counted before stays: frames from
+    /// before the override, with fresh ones, were judged as one span.
     pub fn watch_afresh(&mut self, at: i64) {
-        self.clean = 0;
-        self.restart(at);
+        self.reset(at);
     }
 
     pub fn stats(&self) -> Stats {
         self.stats
     }
 
-    /// One frame of the window. `watched`: there is a theme to charge.
+    /// One frame of the window. `watched`: there is a theme to charge; the
+    /// first frame that has one after frames that hadn't starts afresh, as
+    /// a switch-in does, however the theme came to be watched again (its
+    /// mark gone while it was used anyway: what was counted before *Use
+    /// anyway* was turned on was judged with the fresh frames, as in A2).
     /// `charge`: what every counted frame is charged instead of its own
     /// time (the tests' `GMNB_TEST_FRAME_SECONDS`).
     pub fn frame(&mut self, f: &Seen, watched: bool, charge: Option<i64>) -> Verdict {
         if !watched {
+            self.off = true;
             return Verdict::Off;
+        }
+        if std::mem::take(&mut self.off) {
+            self.reset(f.start);
         }
         if f.slept {
             self.restart(f.start);
@@ -624,21 +639,13 @@ fn after_paint(hub: &Hub) {
             verdict
         );
     }
-    // What it decided is done once the frame is done.
-    match verdict {
-        Verdict::Fired(caught) => hub.layers().after_frame(move || {
-            if let Some(hub) = Hub::current() {
-                hub.floor_tripped(caught);
-            }
-        }),
-        Verdict::Counted { clean, .. } if clean == CLEAR_AFTER => {
-            if let Some(id) = watched {
-                hub.layers().after_frame(move || {
-                    if let Some(hub) = Hub::current() {
-                        hub.floor_cleared(&id);
-                    }
-                });
-            }
+    // What it decided is done once the frame is done, to the theme the frame
+    // was charged to, as it was loaded then (A1: it was done to whatever
+    // showed by then).
+    match (verdict, watched) {
+        (Verdict::Fired(caught), Some(watched)) => hub.floor_caught(watched, caught),
+        (Verdict::Counted { clean, .. }, Some(watched)) if clean == CLEAR_AFTER => {
+            hub.floor_clean(watched);
         }
         _ => {}
     }
@@ -1424,6 +1431,74 @@ mod tests {
             floor.frame(&seen(1_600_000, 10), true, charge),
             Verdict::Fired(Caught::Frame(0.6))
         );
+    }
+
+    /// *Use anyway* turned off watches the theme afresh: nothing counted
+    /// before it stays. 49 frames of 0.2 s (9.8 s, no fire), then *Use
+    /// anyway* on (its frames aren't counted) and off again, then 20 fresh
+    /// frames of 10 ms: the fresh frames run at 100 a second, and nothing
+    /// fires. (The ring, the frames' time and the long frames were kept:
+    /// 69 frames in 10 s, 6.9 a second, fired.)
+    #[test]
+    fn use_anyway_turned_off_forgets_the_frames_before() {
+        let (mut floor, mut t) = settled();
+        assert_eq!(feed(&mut floor, &mut t, 49, 200_000), None);
+        // On: the theme isn't watched.
+        for _ in 0..10 {
+            t += 16_000;
+            assert_eq!(floor.frame(&seen(t, 200_000), false, None), Verdict::Off);
+        }
+        // Off: watched afresh, its frames settle first.
+        floor.watch_afresh(t);
+        for _ in 0..=SETTLE_FRAMES {
+            t += 10_000;
+            assert_eq!(floor.frame(&seen(t, 10_000), true, None), Verdict::Settling);
+        }
+        t += SETTLE;
+        assert_eq!(feed(&mut floor, &mut t, 20, 10_000), None);
+        // A long frame from before is forgotten too (forgiven, 9.9 s): it
+        // and 10 fresh frames of 10 ms were 11 frames in 10 s.
+        let (mut floor, mut t) = settled();
+        assert_eq!(feed(&mut floor, &mut t, 1, 9_900_000), None);
+        floor.watch_afresh(t);
+        for _ in 0..=SETTLE_FRAMES {
+            t += 10_000;
+            floor.frame(&seen(t, 10_000), true, None);
+        }
+        t += SETTLE;
+        assert_eq!(feed(&mut floor, &mut t, 110, 10_000), None);
+    }
+
+    /// A theme watched again after frames that weren't is watched afresh,
+    /// however its override went: here its mark went as Settings opened
+    /// (its files changed while it was used anyway), with no *Use anyway*
+    /// turned off. As in A2, 49 frames of 0.2 s from before and 20 fresh
+    /// ones of 10 ms were judged as one span: 6.9 a second, and it fired.
+    #[test]
+    fn a_theme_watched_again_after_frames_that_were_not_is_watched_afresh() {
+        let (mut floor, mut t) = settled();
+        assert_eq!(feed(&mut floor, &mut t, 49, 200_000), None);
+        // Used anyway: not watched.
+        for _ in 0..10 {
+            t += 16_000;
+            assert_eq!(floor.frame(&seen(t, 200_000), false, None), Verdict::Off);
+        }
+        // Settings opened, and the mark went: watched again, but nothing
+        // counts while Settings shows.
+        let mut f = seen(t, 10_000);
+        f.dialog = true;
+        for _ in 0..5 {
+            t += 10_000;
+            f.start = t;
+            assert_eq!(floor.frame(&f, true, None), Verdict::Dialog);
+        }
+        // Settings closed: the frames settle, then count.
+        for _ in 0..=SETTLE_FRAMES {
+            t += 10_000;
+            assert_eq!(floor.frame(&seen(t, 10_000), true, None), Verdict::Settling);
+        }
+        t += SETTLE;
+        assert_eq!(feed(&mut floor, &mut t, 20, 10_000), None);
     }
 
     /// Counted frames without firing are counted, for the mark to clear.

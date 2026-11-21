@@ -224,7 +224,8 @@ yours to edit, delete or replace.
   is written, replaced, or put back after being deleted, its folder deleted
   and made again included; and so a theme that is its `theme.wasm` alone and
   didn't load (a build that failed, a copy that stopped half way) loads once
-  the module is mended.
+  the module is mended. Another theme chosen before the folder has been
+  still for 300 ms isn't loaded again for it.
 - **The chosen theme deleted** (seen at start, while Settings is open, or
   as Settings opens): the base look, and a toast that says the theme isn't
   installed, as for any theme that is missing or fails (while Settings is
@@ -2248,8 +2249,11 @@ can't be told apart from the theme's own.
     goes.
   - The mark goes when the theme's files change: any of its files'
     lengths or times, or a file added or removed.
-  - It goes when the theme is no longer installed.
-  - Turning *Use anyway* off watches it afresh.
+  - It goes when the theme is no longer installed (its folder gone, whether
+    or not Settings lists it).
+  - Turning *Use anyway* off watches it afresh, as if it had just been
+    chosen: none of its frames from before counts. So does its mark going
+    while *Use anyway* is on.
 - **Your guard first:** a theme that makes its own paint coarser on a slow
   machine (as Aurora and Swirls do) has the settling time and 10 s of frames
   to do it before the floor decides.

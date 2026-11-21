@@ -12,8 +12,9 @@
 //! - `activate:<id>`: the same key activated as assistive technology
 //!   activates it (no pointer, no key);
 //! - `wait:<ms>`: a longer pause;
-//! - `theme:<id>`: that theme chosen, as Settings' list chooses it (`base`:
-//!   the base look), without saving the choice;
+//! - `theme:<id>`: that theme chosen for the run, as `--theme` chooses it
+//!   (`base`: the base look): the saved choice is left as it is, also by
+//!   the frame-rate floor;
 //! - `settings`: Settings opened, as its menu item opens it; `close`: the
 //!   dialog showing (Settings, About) closed, then a line
 //!   `GMNB_STEPS: closed`;
@@ -206,7 +207,7 @@ fn next(win: Rc<Window>, steps: std::cell::RefCell<VecDeque<Step>>, gap: u64) {
             }
         }
         Step::Wait(ms) => pause = ms,
-        Step::Theme(id) => win.ctx().hub.set_theme(&id),
+        Step::Theme(id) => win.ctx().hub.set_run_theme(&id),
         Step::Settings => crate::prefs::show(&win),
         Step::Close => {
             use adw::prelude::*;

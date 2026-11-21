@@ -348,6 +348,110 @@ fn a_slow_theme_is_switched_off_unselected_and_marked() {
     assert_eq!(saved["slow_themes"]["slowpoke"]["frame"], 0.6, "{saved}");
 }
 
+/// A run's own choice of the theme that is also the saved one (`GMNB_THEME`,
+/// as `--theme`; A4, the peer review): caught, the theme is switched off and
+/// marked, and the saved choice is left as it was (it was cleared, the
+/// run's choice taken for Settings'). Chosen in Settings in such a run, it is
+/// Settings' choice, and caught it is unselected.
+#[test]
+fn a_runs_own_choice_of_the_saved_theme_leaves_the_saved_choice() {
+    let display = display_or_skip!();
+    let profile = Profile::new("ownsaved");
+    profile.write_settings(r#"{"active_theme":"slowpoke"}"#);
+    let err = run(
+        &display,
+        &profile,
+        &[
+            ("GMNB_THEME", "slowpoke"),
+            ("GMNB_TEST_FRAME_SECONDS", "0.6"),
+            ("GMNB_STEPS", "wait:4000;quit"),
+        ],
+    );
+    assert_eq!(err.matches(SWITCHED_OFF).count(), 1, "{err}");
+    let saved = profile.settings();
+    assert_eq!(saved["active_theme"], "slowpoke", "{saved}");
+    assert_eq!(saved["slow_themes"]["slowpoke"]["frame"], 0.6, "{saved}");
+
+    let err = run(
+        &display,
+        &profile,
+        &[
+            ("GMNB_THEME", "base"),
+            ("GMNB_TEST_FRAME_SECONDS", "0.6"),
+            (
+                "GMNB_STEPS",
+                "settings;wait:300;choose:slowpoke;close;wait:4000;quit",
+            ),
+        ],
+    );
+    assert_eq!(err.matches(SWITCHED_OFF).count(), 1, "{err}");
+    let saved = profile.settings();
+    assert_eq!(saved["active_theme"], "", "{saved}");
+}
+
+/// A theme's mark is judged by its own folder (A3, the peer review):
+/// Settings lists the first 64 theme folders by id (and the built-in themes'
+/// and the chosen one), and a marked theme past them lost its mark, and its
+/// *Use anyway*, as Settings opened. It keeps them as they were; and the
+/// mark goes when its files change, or its folder goes.
+#[test]
+fn a_marked_theme_past_those_settings_lists_keeps_its_mark() {
+    let display = display_or_skip!();
+    let profile = Profile::new("pastlisted");
+    // 64 themes whose ids come before slowpoke's.
+    for i in 0..64 {
+        let dir = profile.path(&format!("data/gmnb/themes/a{i:02}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("theme.luau"),
+            format!("return {{ api = 1, name = \"A{i:02}\" }}"),
+        )
+        .unwrap();
+    }
+    let slow = [
+        ("GMNB_THEME", "slowpoke"),
+        ("GMNB_TEST_FRAME_SECONDS", "0.6"),
+        ("GMNB_STEPS", "wait:4000;quit"),
+    ];
+    let listed = [("GMNB_STEPS", "settings;wait:300;themes;close;quit")];
+    // Marked (a run's own choice is never left out), and used anyway, as
+    // Settings saves it.
+    let err = run(&display, &profile, &slow);
+    assert_eq!(err.matches(SWITCHED_OFF).count(), 1, "{err}");
+    let mut saved = profile.settings();
+    saved["slow_themes"]["slowpoke"]["anyway"] = serde_json::Value::Bool(true);
+    let mark = saved["slow_themes"]["slowpoke"].clone();
+    profile.write_settings(&saved.to_string());
+
+    let err = run(&display, &profile, &listed);
+    let themes = line(&err, "themes: ");
+    assert!(
+        themes.contains(" a63") && !themes.contains(" slowpoke"),
+        "slowpoke past those listed: {err}"
+    );
+    let saved = profile.settings();
+    assert_eq!(saved["slow_themes"]["slowpoke"], mark, "{saved}");
+
+    // Its file edited: the mark goes.
+    std::fs::write(
+        profile.theme().join("theme.luau"),
+        format!("{SLOWPOKE}\n-- a new version\n"),
+    )
+    .unwrap();
+    run(&display, &profile, &listed);
+    let saved = profile.settings();
+    assert!(saved["slow_themes"].get("slowpoke").is_none(), "{saved}");
+
+    // Marked again, then its folder gone: the mark goes.
+    let err = run(&display, &profile, &slow);
+    assert_eq!(err.matches(SWITCHED_OFF).count(), 1, "{err}");
+    assert!(profile.settings()["slow_themes"]["slowpoke"].is_object());
+    std::fs::remove_dir_all(profile.theme()).unwrap();
+    run(&display, &profile, &listed);
+    let saved = profile.settings();
+    assert!(saved["slow_themes"].get("slowpoke").is_none(), "{saved}");
+}
+
 /// Under 10 frames a second over 10 s of counted frames: switched off for
 /// its rate (here 5 a second, every counted frame charged 0.2 s).
 #[test]

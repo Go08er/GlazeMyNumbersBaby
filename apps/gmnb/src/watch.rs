@@ -4,7 +4,8 @@
 //! module alone, `theme.wasm`) changes shows in its list without a restart,
 //! a moment after the last change; and when one of the chosen theme's
 //! WebAssembly modules changes (a `.wasm` file it names, or its own
-//! `theme.wasm`, rebuilt), the theme is loaded again. Nothing watches the
+//! `theme.wasm`, rebuilt), the theme is loaded again, if it is still the
+//! one chosen, as it was loaded, when the folder settles. Nothing watches the
 //! folder while Settings is closed: GMNB wakes for nothing at rest.
 
 use std::cell::RefCell;
@@ -25,17 +26,23 @@ const SETTLE: Duration = Duration::from_millis(300);
 /// Settings lists: themes being copied in, whose file arrives after them.
 const PENDING: usize = 16;
 
+/// A choice of theme: its id, and which load of it (`Hub::load_number`).
+pub type Chosen = (String, u64);
+
 pub struct Watch {
     dir: PathBuf,
     on_change: Box<dyn Fn() -> bool>,
-    /// The chosen theme's id, as it is when the folder is read.
-    chosen: Box<dyn Fn() -> String>,
+    /// The chosen theme's id and its load, as they are now.
+    chosen: Box<dyn Fn() -> Chosen>,
     /// The chosen theme's module files (real paths), and what to do when
     /// one of them changed.
     modules: Box<dyn Fn() -> Vec<PathBuf>>,
     on_modules: Box<dyn Fn()>,
-    /// One of them changed since the folder last settled.
-    module_changed: std::cell::Cell<bool>,
+    /// The choice one of its modules was last seen changing for since the
+    /// folder last settled: the theme is loaded again only if it is still
+    /// that choice then (A5: another theme chosen meanwhile was loaded
+    /// again for it).
+    module_changed: RefCell<Option<Chosen>>,
     /// A monitor on the themes folder, and one on each folder in it (a
     /// theme's file arrives after its folder, and a monitor on a
     /// folder sees only what is directly in it), each with the folder's
@@ -53,11 +60,12 @@ impl Watch {
     /// moment after anything in it changed, until [`Watch::stop`], and
     /// then `on_modules` too if one of the files `modules` names (the
     /// chosen theme's modules, whose folders are watched as well) was one
-    /// of them. `chosen`: the chosen theme's id, whose folder is always
-    /// watched.
+    /// of them, and that theme, as it was loaded then, is still the choice.
+    /// `chosen`: the chosen theme's id, whose folder is always watched, and
+    /// its load.
     pub fn start(
         dir: &Path,
-        chosen: impl Fn() -> String + 'static,
+        chosen: impl Fn() -> Chosen + 'static,
         modules: impl Fn() -> Vec<PathBuf> + 'static,
         on_change: impl Fn() -> bool + 'static,
         on_modules: impl Fn() + 'static,
@@ -69,7 +77,7 @@ impl Watch {
             chosen: Box::new(chosen),
             modules: Box::new(modules),
             on_modules: Box::new(on_modules),
-            module_changed: std::cell::Cell::new(false),
+            module_changed: RefCell::new(None),
             monitors: RefCell::default(),
             pending: RefCell::default(),
         });
@@ -88,7 +96,7 @@ impl Watch {
         // thousands), and the first few that are not themes yet (a theme
         // being copied in: its file arrives after its folder). A
         // folder that is no theme never takes a listed theme's place.
-        let listed = theme::discover_keeping(Some(&self.dir), &[], None, &(self.chosen)());
+        let listed = theme::discover_keeping(Some(&self.dir), &[], None, &(self.chosen)().0);
         want.extend(listed.iter().filter_map(|s| s.dir().map(Path::to_path_buf)));
         let mut pending: Vec<PathBuf> = Vec::new();
         if let Ok(entries) = std::fs::read_dir(&self.dir) {
@@ -127,7 +135,7 @@ impl Watch {
             // A module's folder deleted and made again (its modules with
             // it) is a change of them, whether or not an event said so.
             if replaced && module_dirs.contains(path) {
-                self.module_changed.set(true);
+                self.module_changed.replace(Some((self.chosen)()));
             }
             keep
         });
@@ -154,15 +162,20 @@ impl Watch {
     /// Something in the folder changed (`file`, or `other` it was moved
     /// to or from): it is read again once it has settled for [`SETTLE`].
     fn changed(self: &Rc<Self>, file: &gio::File, other: Option<&gio::File>) {
-        if !self.module_changed.get() {
+        // A module of the theme chosen now: changed for this load of it,
+        // whatever was seen for another before (that one was chosen again,
+        // or loaded again, since; this is the change to load).
+        let now = (self.chosen)();
+        if self.module_changed.borrow().as_ref() != Some(&now) {
             let modules = (self.modules)();
             let named = |f: &gio::File| {
                 f.path()
                     .and_then(|p| real(&p))
                     .is_some_and(|p| modules.contains(&p))
             };
-            self.module_changed
-                .set(named(file) || other.is_some_and(named));
+            if named(file) || other.is_some_and(named) {
+                self.module_changed.replace(Some(now));
+            }
         }
         if let Some(id) = self.pending.borrow_mut().take() {
             id.remove();
@@ -174,9 +187,12 @@ impl Watch {
             watch.sync();
             // (`on_change` says whether it loaded the chosen theme: one that
             // went, or came back. Its module changed with it: it isn't
-            // loaded a second time.)
+            // loaded a second time.) A module changed for another choice
+            // than the one now, another theme or another load of it, is
+            // the one now's no longer: that was loaded since.
             let loaded = (watch.on_change)();
-            if watch.module_changed.replace(false) && !loaded {
+            let seen = watch.module_changed.take();
+            if !loaded && seen.is_some_and(|seen| seen == (watch.chosen)()) {
                 (watch.on_modules)();
             }
         });
@@ -241,7 +257,13 @@ mod tests {
             theme(&format!("t{i:02}"));
         }
         theme("zz-chosen");
-        let watch = Watch::start(&dir, || "zz-chosen".to_string(), Vec::new, || false, || {});
+        let watch = Watch::start(
+            &dir,
+            || ("zz-chosen".to_string(), 0),
+            Vec::new,
+            || false,
+            || {},
+        );
         let watched: Vec<PathBuf> = watch.monitors.borrow().keys().cloned().collect();
         watch.stop();
         let _ = std::fs::remove_dir_all(&dir);
@@ -258,5 +280,107 @@ mod tests {
         let pending = (0..20).filter(|i| has(&format!("a{i:02}"))).count();
         assert_eq!(pending, PENDING);
         assert_eq!(watched.len(), 1 + 1 + theme::MAX_USER_FOLDERS + PENDING);
+    }
+
+    /// A change of the chosen theme's module is a change for that load of
+    /// that theme (A5, the peer review). Another theme chosen before the
+    /// folder settles isn't loaded again for it (it was: the change was
+    /// remembered as a flag, and whatever was chosen when the folder
+    /// settled was loaded again). The theme still chosen is, once; and a
+    /// change seen again after a Reload, while a build writes the module
+    /// bit by bit, loads it again once the folder settles.
+    #[test]
+    fn a_module_change_reloads_only_the_theme_it_was_seen_for() {
+        use std::cell::{Cell, RefCell};
+        let dir = std::env::temp_dir().join(format!("gmnb-watch-modules-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("a/modules")).unwrap();
+        std::fs::create_dir_all(dir.join("b")).unwrap();
+        std::fs::write(dir.join("a").join(theme::THEME_FILE), "return {}").unwrap();
+        std::fs::write(dir.join("a/modules/paint.wasm"), "").unwrap();
+        std::fs::write(dir.join("b").join(theme::THEME_FILE), "return {}").unwrap();
+        // As the hub names a module: by its folder's real path.
+        let module = std::fs::canonicalize(dir.join("a/modules"))
+            .unwrap()
+            .join("paint.wasm");
+        // The choice, and its load, as the hub says them.
+        let chosen = Rc::new(RefCell::new(("a".to_string(), 1)));
+        let modules = Rc::new(RefCell::new(vec![module.clone()]));
+        let reloads = Rc::new(Cell::new(0));
+        let watch = Watch::start(
+            &dir,
+            {
+                let chosen = chosen.clone();
+                move || chosen.borrow().clone()
+            },
+            {
+                let modules = modules.clone();
+                move || modules.borrow().clone()
+            },
+            || false,
+            {
+                let reloads = reloads.clone();
+                move || reloads.set(reloads.get() + 1)
+            },
+        );
+        // A theme chosen, or the one chosen loaded again: its next load.
+        let choose = |id: &str| {
+            let load = chosen.borrow().1 + 1;
+            *chosen.borrow_mut() = (id.to_string(), load);
+            *modules.borrow_mut() = if id == "a" {
+                vec![module.clone()]
+            } else {
+                Vec::new()
+            };
+        };
+        let changed = || watch.changed(&gio::File::for_path(&module), None);
+        // Until the folder has settled after the last change, and a little.
+        let settle = || {
+            let context = glib::MainContext::default();
+            let until = std::time::Instant::now() + SETTLE + Duration::from_millis(200);
+            while std::time::Instant::now() < until {
+                while context.iteration(false) {}
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            // (A thread held up past the end has its timer due now.)
+            while context.iteration(false) {}
+        };
+
+        // Seen for a; b chosen before the folder settles.
+        changed();
+        choose("b");
+        settle();
+        assert_eq!(reloads.get(), 0, "b was loaded again for a's module");
+        // a chosen again, and its module changed: loaded again, once (a
+        // theme whose modules compile is shown by the load that chose it:
+        // a change seen meanwhile is that load's too).
+        choose("a");
+        changed();
+        settle();
+        assert_eq!(reloads.get(), 1);
+        // Changed, then Reload pressed before the folder settles: the
+        // Reload read the module; nothing more.
+        changed();
+        choose("a");
+        settle();
+        assert_eq!(
+            reloads.get(),
+            1,
+            "loaded again for a change its Reload read"
+        );
+        // Changed, Reload pressed, and changed again (a build that writes
+        // the module bit by bit): the last change is loaded, once.
+        changed();
+        choose("a");
+        changed();
+        settle();
+        assert_eq!(
+            reloads.get(),
+            2,
+            "the last write of the build wasn't loaded"
+        );
+
+        watch.stop();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
