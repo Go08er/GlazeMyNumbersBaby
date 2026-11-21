@@ -234,7 +234,9 @@ yours to edit, delete or replace.
   leaves that module out, as Reload does); and where such a link's target
   would be made while it isn't there (`current → target/release`, the build
   cleaned) is watched, so that the build making it again loads the theme
-  at once. The modules a load names are watched from that load on (Reload, or a
+  at once; and so is where a module, or a link's target, would be made two
+  folders or more deep (`build/release/paint.wasm`, `build` there). The
+  modules a load names are watched from that load on (Reload, or a
   module changed, naming one in a folder not made yet). Another theme chosen
   before the folder has been still for 300 ms isn't loaded again for it.
 - **The chosen theme deleted** (seen at start, while Settings is open, or
@@ -2107,12 +2109,16 @@ pictures stand, and are drawn again with every frame of the window); a
 call that takes it past that is an error, and the frame is dropped, as
 past any cap, its note saying how much it would have held. A picture that
 holds more than the others leave it once they hold more (a page shown
-again) is drawn again, within what is left. A preview tile in Settings
+again) is drawn again, within what is left; so is one drawn at another
+scale (the window moved to a screen of another scale, its size the same),
+and until it is, a picture drawn at the old scale counts in the new one's
+pixels. A preview tile in Settings
 is no layer of the window's, and Settings may show many: each has 512 KiB
 of its own at a scale of 1 (a hundred bytes for each of its pixels: a
 blur, a mask and a few circles over the whole of it), and as much for each
 of its device pixels at the scale it is shown at (2 MiB at 2), what it
-holds counted in those pixels too.
+holds counted in those pixels too; it is drawn at its scale factor, and
+drawn again when that changes.
 
 Each kind holds, for each device pixel of what it covers (its box, as
 [Drawing per frame](#drawing-per-frame) counts it: cut to the clips open

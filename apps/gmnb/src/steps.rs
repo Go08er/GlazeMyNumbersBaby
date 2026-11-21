@@ -99,6 +99,8 @@ enum Step {
     FocusedRow,
     Sidebar,
     Slide(String, Vec<f64>),
+    TileScale(f32),
+    Tiles,
     HoldColour,
     OpenHeld,
     SetHeld(String),
@@ -124,6 +126,7 @@ fn parse(spec: &str) -> VecDeque<Step> {
                 "openheld" => return Some(Step::OpenHeld),
                 "windows" => return Some(Step::Windows),
                 "report" => return Some(Step::Report),
+                "tiles" => return Some(Step::Tiles),
                 _ => {}
             }
             let (what, arg) = part.trim().split_once(':')?;
@@ -148,6 +151,7 @@ fn parse(spec: &str) -> VecDeque<Step> {
                 }
                 "choose" => Step::Choose(arg.trim().to_string()),
                 "setheld" => Step::SetHeld(arg.trim().to_string()),
+                "tilescale" => Step::TileScale(arg.trim().parse().ok()?),
                 "focusrow" => Step::FocusRow(arg.trim().to_string()),
                 "anyway" => {
                     let (id, on) = arg.split_once(':')?;
@@ -468,6 +472,16 @@ fn next(win: Rc<Window>, steps: std::cell::RefCell<VecDeque<Step>>, gap: u64) {
                 }
                 _ => eprintln!("GMNB_STEPS: no colour button held, or no colour {hex:?}"),
             }
+        }
+        Step::TileScale(scale) => {
+            crate::layers::tile::show_at(win.widget().upcast_ref(), scale);
+        }
+        Step::Tiles => {
+            let at: Vec<String> = crate::layers::tile::drawn_at(win.widget().upcast_ref())
+                .iter()
+                .map(|at| at.map_or_else(|| "-".to_string(), |at| at.to_string()))
+                .collect();
+            eprintln!("GMNB_STEPS: tiles drawn at {}", at.join(" "));
         }
         Step::Windows => {
             let shown: Vec<String> = gtk::Window::list_toplevels()

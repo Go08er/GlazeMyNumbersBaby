@@ -927,6 +927,78 @@ fn a_link_to_a_cleaned_build_folder_is_watched_for() {
     assert!(!err.contains("panicked"), "{err}");
 }
 
+/// The chosen theme its `theme.wasm` alone, a link into a build folder not
+/// made yet, two deep (`theme.wasm → build/release/paint.wasm`, `build`
+/// there and `release` not, as Settings opens): the build making it loads
+/// the theme at once (Astra's ninth review, item 2: the missing folder was
+/// watched for, not `build`, where it is made; GIO's own look, every 4 s,
+/// found it).
+#[test]
+fn a_theme_wasm_linked_into_a_build_folder_not_made_yet_loads_when_it_is() {
+    let display = display_or_skip!();
+    let profile = Profile::new("twodeepalone");
+    let theme = profile.path("data/gmnb/themes/alone");
+    std::fs::create_dir_all(theme.join("build")).unwrap();
+    std::os::unix::fs::symlink("build/release/paint.wasm", theme.join("theme.wasm")).unwrap();
+    let app = Running::start(
+        &display,
+        &profile,
+        &[
+            ("GMNB_THEME", "alone"),
+            ("GMNB_PREFS", "1"),
+            ("GMNB_THEME_STATS", "60000"),
+        ],
+    );
+    app.line("Theme “alone” isn't installed");
+    app.line("theme: Settings built");
+    std::thread::sleep(Duration::from_millis(1000));
+    let release = theme.join("build/release");
+    std::fs::create_dir_all(&release).unwrap();
+    std::fs::write(release.join("paint.wasm"), alone("alone style 2")).unwrap();
+    let built = Instant::now();
+    app.line("gmnb theme alone: alone style 2");
+    eprintln!("loaded {:?} after the build", built.elapsed());
+    let err = app.stderr();
+    drop(app);
+    assert!(!err.contains("panicked"), "{err}");
+}
+
+/// The same for a module a theme names there itself
+/// (`build/release/paint.wasm`).
+#[test]
+fn a_module_in_a_build_folder_not_made_yet_loads_when_it_is() {
+    let display = display_or_skip!();
+    let profile = Profile::new("twodeep");
+    let theme = profile.theme();
+    std::fs::remove_dir_all(theme.join("modules")).unwrap();
+    std::fs::write(
+        theme.join("theme.luau"),
+        THEME.replace("modules/paint.wasm", "build/release/paint.wasm"),
+    )
+    .unwrap();
+    std::fs::create_dir_all(theme.join("build")).unwrap();
+    let app = Running::start(
+        &display,
+        &profile,
+        &[
+            ("GMNB_THEME", "modules"),
+            ("GMNB_PREFS", "1"),
+            ("GMNB_THEME_STATS", "60000"),
+        ],
+    );
+    app.line("theme: Settings built");
+    std::thread::sleep(Duration::from_millis(1000));
+    let release = theme.join("build/release");
+    std::fs::create_dir_all(&release).unwrap();
+    std::fs::write(release.join("paint.wasm"), module(100)).unwrap();
+    let built = Instant::now();
+    app.line("gmnb theme modules: style bump 100");
+    eprintln!("loaded {:?} after the build", built.elapsed());
+    let err = app.stderr();
+    drop(app);
+    assert!(!err.contains("panicked"), "{err}");
+}
+
 /// Settings' Reload of a theme that now names a module in a folder not
 /// made yet (a build's output to come), loaded at once (no compile): that
 /// folder is watched from then, and the module appearing loads the theme

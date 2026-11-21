@@ -1503,12 +1503,15 @@ impl Hub {
         result
     }
 
-    /// The tile of one choice of an option with a `preview`.
-    pub fn preview(&self, option: &OptionDef, choice: &str) -> Option<DisplayList> {
+    /// The tile of one choice of an option with a `preview`, shown at
+    /// `density` device pixels to each of its own (its scale): what it
+    /// holds off-screen, and its blurs, are counted in those (Astra's ninth
+    /// review, item 2: at 1, whatever the screen).
+    pub fn preview(&self, option: &OptionDef, choice: &str, density: f32) -> Option<DisplayList> {
         let result = {
             let ctx = self.frame_ctx.borrow();
             let theme = self.theme.borrow();
-            theme.as_ref()?.preview(option, choice, &ctx)
+            theme.as_ref()?.preview_at(option, choice, &ctx, density)
         };
         // As after `visible`: a theme that ran out of its memory drawing it
         // is unloaded (Gemini's second review, item 2).
@@ -2235,6 +2238,22 @@ fn module_paths(source: &Source, rel: &str) -> Vec<PathBuf> {
     {
         paths.push(leads);
     }
+    // Of each that isn't there, in a folder that isn't either, the first
+    // folder missing on its way (`build/release` of `build/release/paint.wasm`,
+    // `build` there): named too, so that the folder it would be made in,
+    // which is there, is watched, and its making seen as it is made (Astra's
+    // ninth review, item 2: the folder missing alone was watched for, a
+    // module's own or a link's target's, and GIO's own look at it, every
+    // 4 s, saw it made).
+    let missing: Vec<PathBuf> = paths
+        .iter()
+        .filter_map(|p| first_missing(&dir, p).filter(|gone| gone != p))
+        .collect();
+    for gone in missing {
+        if !paths.contains(&gone) {
+            paths.push(gone);
+        }
+    }
     paths
 }
 
@@ -2912,14 +2931,16 @@ mod tests {
             module_paths(&source, "modules/a.wasm"),
             [real.join("modules/a.wasm")]
         );
+        // (Its folder too, the first missing on its way: Astra's ninth
+        // review, item 2.)
         std::fs::remove_dir(theme.join("modules")).unwrap();
         assert_eq!(
             module_paths(&source, "modules/a.wasm"),
-            [real.join("modules/a.wasm")]
+            [real.join("modules/a.wasm"), real.join("modules")]
         );
         assert_eq!(
             module_paths(&source, "x/y/z.wasm"),
-            [real.join("x/y/z.wasm")]
+            [real.join("x/y/z.wasm"), real.join("x")]
         );
         // A link inside the folder to a file in it: both names.
         std::fs::create_dir(theme.join("modules")).unwrap();
@@ -2980,9 +3001,13 @@ mod tests {
         // Gone: both still.
         std::fs::remove_file(theme.join("build/out/theme.wasm")).unwrap();
         assert_eq!(module_paths(&source, "theme.wasm"), both);
-        // Its folder gone too: where it would be.
+        // Its folder gone too: where it would be, and that folder, which
+        // would be made in one that is there (Astra's ninth review, item 2).
         std::fs::remove_dir(theme.join("build/out")).unwrap();
-        assert_eq!(module_paths(&source, "theme.wasm"), both);
+        assert_eq!(
+            module_paths(&source, "theme.wasm"),
+            [&both[..], &[real.join("build/out")]].concat()
+        );
         // A link out of the folder, its target gone: its own name alone.
         std::fs::remove_file(theme.join("theme.wasm")).unwrap();
         symlink(outside.join("gone.wasm"), theme.join("theme.wasm")).unwrap();
@@ -3109,6 +3134,30 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// A module, or a link's target, in a folder not made yet, two deep
+    /// (`theme.wasm → build/release/paint.wasm`, `build` there and `release`
+    /// not): the first folder missing is named too, so that the one it would
+    /// be made in, which is there, is watched (Astra's ninth review, item 2:
+    /// the missing folder alone was, and its making was seen when GIO looked
+    /// again, every 4 s).
+    #[test]
+    fn the_first_folder_missing_on_a_modules_way_is_named() {
+        use std::os::unix::fs::symlink;
+        let root = std::env::temp_dir().join(format!("gmnb-twodeep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let theme = root.join("theme");
+        std::fs::create_dir_all(theme.join("build")).unwrap();
+        symlink("build/release/paint.wasm", theme.join("theme.wasm")).unwrap();
+        let source = Source::folder("t", &theme);
+        let real = std::fs::canonicalize(&theme).unwrap();
+        let named = module_paths(&source, "theme.wasm");
+        assert!(named.contains(&real.join("build/release")), "{named:?}");
+        // A module named there itself, the same.
+        let named = module_paths(&source, "build/release/paint.wasm");
+        assert!(named.contains(&real.join("build/release")), "{named:?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// A module behind two links in the folder, its target there: the link
     /// between is named too, so that one put in its place (the build
     /// pointing it at another file) is noticed (Astra's fifth review, item
@@ -3159,9 +3208,13 @@ mod tests {
         ];
         // Its target gone: every name on the way.
         assert_eq!(module_paths(&source, "theme.wasm"), all);
-        // Its target's folder gone too: where it would be.
+        // Its target's folder gone too: where it would be, and that folder
+        // (Astra's ninth review, item 2).
         std::fs::remove_dir(theme.join("build/out")).unwrap();
-        assert_eq!(module_paths(&source, "theme.wasm"), all);
+        assert_eq!(
+            module_paths(&source, "theme.wasm"),
+            [&all[..], &[real.join("build/out")]].concat()
+        );
         // A circle: as far as it goes.
         std::fs::remove_file(theme.join("links/second.wasm")).unwrap();
         symlink("../theme.wasm", theme.join("links/second.wasm")).unwrap();
