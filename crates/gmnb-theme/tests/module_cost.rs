@@ -585,8 +585,11 @@ fn across_calls(bytes: &[u8]) -> u64 {
                     Operator::CallIndirect { type_index, .. } => Some(*type_index),
                     _ => None,
                 };
+                // (A `call_indirect` takes its table's index besides.)
+                let selector = u64::from(matches!(op, Operator::CallIndirect { .. }));
                 if let Some(ty) = ty {
-                    total += u64::from(f.operand_stack_height()).saturating_sub(types[ty as usize]);
+                    total += u64::from(f.operand_stack_height())
+                        .saturating_sub(types[ty as usize] + selector);
                 }
                 f.op(offset, &op).unwrap();
             }
@@ -795,6 +798,25 @@ fn ifs_and_values_across_calls_are_counted_before_compiling() {
         &one_value(80_000),
         "values live across its calls",
     );
+    // Astra's eighth review, item 5: a `call_indirect`'s table index is no
+    // value kept across it, and was counted as one: calls by either way
+    // count the same, the cap between 1,448 calls of one value (1,047,628
+    // kept) and 1,449 (1,049,076).
+    for indirect in [false, true] {
+        let name = |n: usize| {
+            format!(
+                "calls-of-one-{n}-{}",
+                ["direct", "indirect"][usize::from(indirect)]
+            )
+        };
+        assert_eq!(across_calls(&calls_of_one(1448, indirect)), 1_047_628);
+        compiles(&name(1448), &calls_of_one(1448, indirect));
+        refused(
+            &name(1449),
+            &calls_of_one(1449, indirect),
+            "values live across its calls",
+        );
+    }
     // Just inside: compiled.
     compiles("if-else-fit", &if_else_locals(50_000, 40, 38_000, true));
     compiles("calls-fit", &calls_values(170));
@@ -974,6 +996,36 @@ fn calls_values(calls: usize) -> Vec<u8> {
         &[nothing(), (vec![], vec![0x7f; 64])],
         &[(0, body), (1, values)],
     )
+}
+
+/// A function calling `calls` times a helper giving one value, keeping
+/// them, then adding them up: by `call`, or (`indirect`) by `call_indirect`
+/// through a table holding the helper, its index pushed before each call.
+fn calls_of_one(calls: usize, indirect: bool) -> Vec<u8> {
+    let mut body = vec![0];
+    for _ in 0..calls {
+        if indirect {
+            body.extend([0x41, 0, 0x11, 1, 0]);
+        } else {
+            body.extend([0x10, 1]);
+        }
+    }
+    body.extend(std::iter::repeat_n(0x6a, calls - 1));
+    body.extend([0x1a, 0x0b]);
+    let mut out = b"\0asm\x01\0\0\0".to_vec();
+    // Types: () -> (), () -> i32.
+    section(1, &[2, 0x60, 0, 0, 0x60, 0, 1, 0x7f], &mut out);
+    section(3, &[2, 0, 1], &mut out);
+    // A table of one function, and the helper in it.
+    section(4, &[1, 0x70, 0, 1], &mut out);
+    section(7, &[1, 1, b'f', 0, 0], &mut out);
+    section(9, &[1, 0, 0x41, 0, 0x0b, 1, 1], &mut out);
+    let mut c = vec![2];
+    leb(body.len() as u64, &mut c);
+    c.extend_from_slice(&body);
+    c.extend([4, 0, 0x41, 0, 0x0b]);
+    section(10, &c, &mut out);
+    out
 }
 
 /// [`calls_values`] with the values kept in locals: `calls` calls of a
