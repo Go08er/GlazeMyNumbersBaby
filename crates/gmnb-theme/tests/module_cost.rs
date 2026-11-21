@@ -401,6 +401,9 @@ struct Shape {
     entries_all: u64,
     edge_work: u64,
     values: u64,
+    /// Over every call, the values on the operand stack below its
+    /// arguments, added up (told by wasmparser's validator).
+    across_calls: u64,
 }
 
 /// What branches to `depths` from inside `open` carry: their targets' values
@@ -471,9 +474,15 @@ fn shape_of(bytes: &[u8]) -> Shape {
                             values += a;
                             (true, c)
                         }
-                        Operator::Block { blockty } | Operator::If { blockty } => {
+                        Operator::Block { blockty } => {
                             let (a, c) = block(&blockty, false);
                             values += a;
+                            (false, c)
+                        }
+                        Operator::If { blockty } => {
+                            let (a, c) = block(&blockty, false);
+                            values += a;
+                            out.edge_work += 2 * locals;
                             (false, c)
                         }
                         Operator::Try { .. } | Operator::TryTable { .. } => (false, 0),
@@ -517,7 +526,73 @@ fn shape_of(bytes: &[u8]) -> Shape {
             _ => {}
         }
     }
+    out.across_calls = across_calls(bytes);
     out
+}
+
+/// Over every call of `bytes`, the values on the operand stack below its
+/// arguments, added up.
+fn across_calls(bytes: &[u8]) -> u64 {
+    use wasmparser::{Operator, Parser, Payload, TypeRef, ValidPayload, Validator, WasmFeatures};
+    let mut v = Validator::new_with_features(WasmFeatures::all());
+    let (mut types, mut imported, mut funcs) = (Vec::new(), Vec::new(), Vec::new());
+    let mut total = 0u64;
+    for payload in Parser::new(0).parse_all(bytes) {
+        let payload = payload.unwrap();
+        match &payload {
+            Payload::TypeSection(r) => {
+                for group in r.clone() {
+                    for ty in group.unwrap().into_types() {
+                        types.push(ty.unwrap_func().params().len() as u64);
+                    }
+                }
+            }
+            Payload::ImportSection(r) => {
+                for import in r.clone() {
+                    if let TypeRef::Func(t) = import.unwrap().ty {
+                        imported.push(t);
+                    }
+                }
+            }
+            Payload::FunctionSection(r) => {
+                for f in r.clone() {
+                    funcs.push(f.unwrap());
+                }
+            }
+            _ => {}
+        }
+        if let ValidPayload::Func(f, body) = v.payload(&payload).unwrap() {
+            let mut f = f.into_validator(Default::default());
+            for local in body.get_locals_reader().unwrap() {
+                let (count, ty) = local.unwrap();
+                f.define_locals(0, count, ty).unwrap();
+            }
+            for op in body
+                .get_operators_reader()
+                .unwrap()
+                .into_iter_with_offsets()
+            {
+                let (op, offset) = op.unwrap();
+                let ty = match &op {
+                    Operator::Call { function_index } => {
+                        let at = *function_index as usize;
+                        Some(if at < imported.len() {
+                            imported[at]
+                        } else {
+                            funcs[at - imported.len()]
+                        })
+                    }
+                    Operator::CallIndirect { type_index, .. } => Some(*type_index),
+                    _ => None,
+                };
+                if let Some(ty) = ty {
+                    total += u64::from(f.operand_stack_height()).saturating_sub(types[ty as usize]);
+                }
+                f.op(offset, &op).unwrap();
+            }
+        }
+    }
+    total
 }
 
 /// The fourth review's item 4 and Gemini's second: what the compiler takes
@@ -618,7 +693,8 @@ fn loops_nested_deep_are_refused_before_they_are_compiled() {
         assert!(shape.local_squares <= (1 << 26) / 10, "{file}: {shape:?}");
         assert!(shape.entries <= (1 << 14) / 10, "{file}: {shape:?}");
         assert!(shape.entries_all <= (1 << 16) / 10, "{file}: {shape:?}");
-        assert!(shape.edge_work <= (1 << 24) / 10, "{file}: {shape:?}");
+        assert!(shape.edge_work <= (1 << 22) / 10, "{file}: {shape:?}");
+        assert!(shape.across_calls <= (1 << 20) / 10, "{file}: {shape:?}");
         assert!(shape.values <= (1 << 19) / 10, "{file}: {shape:?}");
     }
 }
@@ -632,8 +708,8 @@ fn loops_nested_deep_are_refused_before_they_are_compiled() {
 /// 65,536; the values branches carry are 4,096 at most in a function and
 /// 16,384 in the module (the time grows with them, squared: one table to
 /// 128 blocks of 64 took 0.3 s, 16 tables 26 s); and each branch edge
-/// counts its function's locals toward the module's 16,777,216 (2,700
-/// branches over 6,000 locals: 1 s, 100 MiB).
+/// counts its function's locals toward the module's 4,194,304 (2,700
+/// branches over 6,000 locals: 1 s, 100 MiB; now 690 of them).
 #[test]
 fn branches_are_counted_before_they_are_compiled() {
     refused(
@@ -671,9 +747,58 @@ fn branches_are_counted_before_they_are_compiled() {
         "branch table entries",
     );
     // Just inside: compiled.
-    compiles("br-if-fit", &br_if_back_edges(6000, 2700));
+    compiles("br-if-fit", &br_if_back_edges(6000, 690));
     compiles("table-fit", &table_back_edges(64, 1, 16_383));
     compiles("multi-value-fit", &multi_value_module(128, 31, 1, 4));
+}
+
+/// Gemini's fourth review, item 4, measured alone in a process under 1 GiB:
+/// (a) 4,000 `if`/`else`s one after another over 50,000 locals, no loops and
+/// no branches, the locals read after them, passed 1 GiB (400, each setting
+/// one, asked for 1.6 GB at once; 40, 0.58 s and 117 MiB): each `if`'s two
+/// ways meet, and the compiler gives each edge an argument for each local.
+/// (b) A function of no locals, loops or branches calling a helper of 64
+/// values 1,500 times and keeping them took 6.7 s and 441 MiB; 80,000 calls
+/// of one value, 9.5 s; 80,000 constants kept with no call, 0.19 s. So each
+/// `if` counts two edges toward the module's edges times locals (now
+/// 4,194,304), and the values kept live across each call (on the operand
+/// stack below its arguments, told by a validator) are added up toward
+/// 1,048,576. The same values kept in locals instead cost the compiler
+/// about as their bytes do (`calls-locals`: 500 calls of 64, 256 KB, 0.86 s
+/// and 126 MiB; `calls1-locals`: 25,000 of one, 242 KB, 0.82 s), so locals
+/// are not counted at calls.
+#[test]
+fn ifs_and_values_across_calls_are_counted_before_compiling() {
+    refused(
+        "if-else",
+        &if_else_locals(50_000, 4000, 44_000, false),
+        "has ifs and branches in a function of 50000 locals",
+    );
+    refused(
+        "if-else-set",
+        &if_else_locals(50_000, 400, 38_000, true),
+        "has ifs and branches in a function of 50000 locals",
+    );
+    refused("calls", &calls_values(1500), "values live across its calls");
+    let one_value = |calls: usize| {
+        let mut body = vec![0];
+        body.extend(std::iter::repeat_n([0x10, 1], calls).flatten());
+        body.extend(std::iter::repeat_n(0x6a, calls - 1));
+        body.extend([0x1a, 0x0b]);
+        module(
+            &[nothing(), (vec![], vec![0x7f])],
+            &[(0, body), (1, vec![0, 0x41, 0, 0x0b])],
+        )
+    };
+    refused(
+        "calls-of-one",
+        &one_value(80_000),
+        "values live across its calls",
+    );
+    // Just inside: compiled.
+    compiles("if-else-fit", &if_else_locals(50_000, 40, 38_000, true));
+    compiles("calls-fit", &calls_values(170));
+    compiles("calls-of-one-fit", &one_value(1400));
 }
 
 /// Gemini's second review: `towers` towers one after another in one
@@ -804,6 +929,83 @@ fn multi_value_module(depth: usize, arity: usize, tables: usize, functions: usiz
     module(&[nothing(), (vec![], vec![0x7f; arity])], &funcs)
 }
 
+/// Gemini's fourth review, item 4 (a): `ifs` `if`/`else`/`end`s one after
+/// another in a function of `locals` locals, no loops and no branches,
+/// each arm setting one of them if `set`; then `reads` of them (each kept
+/// live across the joins to its end).
+fn if_else_locals(locals: usize, ifs: usize, reads: usize, set: bool) -> Vec<u8> {
+    let mut body = vec![1];
+    leb(locals as u64, &mut body);
+    body.push(0x7f);
+    for k in 0..ifs as u64 {
+        body.extend([0x20, 0, 0x04, 0x40]);
+        if set {
+            body.extend([0x41, 1, 0x21]);
+            leb(k % locals as u64, &mut body);
+        }
+        body.push(0x05);
+        if set {
+            body.extend([0x41, 2, 0x21]);
+            leb(k % locals as u64, &mut body);
+        }
+        body.push(0x0b);
+    }
+    for i in 0..reads as u64 {
+        body.push(0x20);
+        leb(i, &mut body);
+        body.push(0x1a);
+    }
+    body.push(0x0b);
+    one(body)
+}
+
+/// The same review's item 4 (b): a function of no locals, loops or branches
+/// that calls a helper giving 64 values `calls` times, then adds them all
+/// up: some 64 × `calls` values live at once.
+fn calls_values(calls: usize) -> Vec<u8> {
+    let mut body = vec![0];
+    body.extend(std::iter::repeat_n([0x10, 1], calls).flatten());
+    body.extend(std::iter::repeat_n(0x6a, 64 * calls - 1));
+    body.extend([0x1a, 0x0b]);
+    let mut values = vec![0u8];
+    values.extend(std::iter::repeat_n([0x41, 0], 64).flatten());
+    values.push(0x0b);
+    module(
+        &[nothing(), (vec![], vec![0x7f; 64])],
+        &[(0, body), (1, values)],
+    )
+}
+
+/// [`calls_values`] with the values kept in locals: `calls` calls of a
+/// helper giving `values` values, each set to locals of its own, all read
+/// and added up after the last call.
+fn calls_locals(calls: usize, values: usize) -> Vec<u8> {
+    let locals = (calls * values) as u64;
+    let mut body = vec![1];
+    leb(locals, &mut body);
+    body.push(0x7f);
+    for k in 0..calls as u64 {
+        body.extend([0x10, 1]);
+        for j in (0..values as u64).rev() {
+            body.push(0x21);
+            leb(k * values as u64 + j, &mut body);
+        }
+    }
+    for i in 0..locals {
+        body.push(0x20);
+        leb(i, &mut body);
+    }
+    body.extend(std::iter::repeat_n(0x6a, locals as usize - 1));
+    body.extend([0x1a, 0x0b]);
+    let mut helper = vec![0u8];
+    helper.extend(std::iter::repeat_n([0x41, 0], values).flatten());
+    helper.push(0x0b);
+    module(
+        &[nothing(), (vec![], vec![0x7f; values])],
+        &[(0, body), (1, helper)],
+    )
+}
+
 /// Gemini's second review, measured as [`measure_loops_with_back_edges`]
 /// is: `GMNB_SHAPE` one of `towers` (`GMNB_COUNT` towers of 256 loops, no
 /// locals), `wide` (`GMNB_COUNT` towers of 64 loops over 1,024 locals, each
@@ -844,6 +1046,30 @@ fn measure_shape() {
         "brif-fit" => br_if_back_edges(6000, count),
         "table-fit" => table_back_edges(64, 1, count),
         "multi-fit" => multi_value_tables(128, count),
+        // Gemini's fourth review, item 4.
+        "if-else" => if_else_locals(50_000, 4000, 44_000, false),
+        "if-else-set" => if_else_locals(50_000, count, 38_000, true),
+        "calls" => calls_values(count),
+        "calls1" => {
+            let mut body = vec![0];
+            body.extend(std::iter::repeat_n([0x10, 1], count).flatten());
+            body.extend(std::iter::repeat_n(0x6a, count - 1));
+            body.extend([0x1a, 0x0b]);
+            module(
+                &[nothing(), (vec![], vec![0x7f])],
+                &[(0, body), (1, vec![0, 0x41, 0, 0x0b])],
+            )
+        }
+        // The same, the values kept in locals rather than on the stack.
+        "calls-locals" => calls_locals(count, 64),
+        "calls1-locals" => calls_locals(count, 1),
+        "consts" => {
+            let mut body = vec![0];
+            body.extend(std::iter::repeat_n([0x41, 0], count).flatten());
+            body.extend(std::iter::repeat_n(0x6a, count - 1));
+            body.extend([0x1a, 0x0b]);
+            one(body)
+        }
         other => panic!("no shape {other:?}"),
     };
     let before = peak_kib();

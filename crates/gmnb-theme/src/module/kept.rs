@@ -72,7 +72,7 @@
 //! the library's default), nothing of the folder is read, written or
 //! looked at. Turning it off ([`turn_off`]) removes GMNB's files there, on
 //! a thread of its own: unless it is turned on again first, or another GMNB
-//! holds the folder's lock past a second's wait (then nothing goes, till the
+//! holds the folder's lock just then (one try: then nothing goes, till the
 //! next turn-off), and each file only if it is still the one listed. A bad
 //! file is removed only if it is still the one that was looked at.
 
@@ -593,7 +593,15 @@ fn remove_all(at: &Folder, generation: u64) {
     let Ok(Some(opened)) = open(at, false) else {
         return;
     };
-    if !lock_folder(&opened.dir) {
+    // One try at the lock: waiting for it, a write another GMNB published
+    // meanwhile was listed and removed (Gemini's fourth review, item 2).
+    // Without it the folder is left for the next turn-off; with it, the
+    // setting is asked again, as it may have changed in the meantime.
+    if !lock_folder_within(&opened.dir, Duration::ZERO) {
+        return;
+    }
+    if lock(&SETTING).generation != generation {
+        let _ = rustix::fs::flock(&opened.dir, FlockOperation::Unlock);
         return;
     }
     let listed: Vec<(CString, Option<Entry>)> = our_files(&opened.dir)
@@ -1108,6 +1116,38 @@ mod tests {
         // one of them). They went.
         assert!(kept_file.exists(), "the files kept stay without the lock");
         drop(other);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Gemini's fourth review, item 2: a removal tries the folder's lock
+    /// once, and without it leaves the folder (as the docs say: till the
+    /// next turn-off). It waited up to a second, and a write another GMNB
+    /// published and let go of in that time (here 100 ms in) was listed and
+    /// removed, its identity what was listed.
+    #[test]
+    fn a_removal_leaves_a_file_published_as_it_would_have_waited() {
+        let _turn = setting();
+        let (base, _opened) = scratch("published");
+        let folder = base.join("gmnb/modules");
+        let new = folder.join(format!("{}.cwasm", "c".repeat(64)));
+        let temp = folder.join(format!(".{}.99999.1.tmp", "c".repeat(64)));
+        std::fs::write(&temp, b"published").unwrap();
+        let other = File::open(&folder).unwrap();
+        rustix::fs::flock(&other, FlockOperation::LockExclusive).unwrap();
+        let at = new.clone();
+        let writer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            std::fs::rename(&temp, &at).unwrap();
+            rustix::fs::flock(&other, FlockOperation::Unlock).unwrap();
+        });
+        let generation = lock(&SETTING).generation;
+        remove_all(&Folder::new(&base, "gmnb/modules"), generation);
+        writer.join().unwrap();
+        assert_eq!(
+            std::fs::read(&new).ok().as_deref(),
+            Some(&b"published"[..]),
+            "the file published as the removal would have waited stays"
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
 

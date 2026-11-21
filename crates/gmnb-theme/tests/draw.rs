@@ -984,12 +984,26 @@ fn what_a_frame_costs_to_draw_is_capped() {
     .unwrap();
     assert!(clipped < 0.5, "{clipped}");
     // Through the transforms in force: a tenth of the window scaled by
-    // ten is the window.
+    // ten is the window, and a blur of 10 there is one of 100 (its cap and
+    // its charge are of the layer's pixels: Gemini's fourth review, item 3).
     assert_eq!(
-        cost("draw:scale(10) for _ = 1, 3 do draw:push_blur(100) draw:rect(0, 0, 76, 64, '#fff') draw:pop() end", &window)
+        cost("draw:scale(10) for _ = 1, 3 do draw:push_blur(10) draw:rect(0, 0, 76, 64, '#fff') draw:pop() end", &window)
             .map(|c| (c * 100.0).round()),
         cost(&blurs(3), &window).map(|c| (c * 100.0).round())
     );
+    // And a blur scaled down to nothing (in a float) is a layer blurred
+    // still: charged as the least blur is, not as none.
+    let least = |r: &str| {
+        cost(
+            &format!(
+                "draw:scale(0.1) for _ = 1, 3 do draw:push_blur({r}) draw:rect(0, 0, 7600, 6400, '#fff') draw:pop() end"
+            ),
+            &window,
+        )
+        .map(|c| (c * 100.0).round())
+    };
+    assert_eq!(least("1e-45"), least("1e-30"));
+    assert!(least("1e-45").unwrap() > least("0").unwrap());
     assert!(
         cost("draw:scale(10) for _ = 1, 4 do draw:push_blur(100) draw:rect(0, 0, 76, 64, '#fff') draw:pop() end", &window)
             .is_err()
@@ -3330,4 +3344,44 @@ fn a_refused_picture_draw_charges_nothing_to_the_next() {
          draw:restore() assert(not ok) draw:rect(0, 0, 10, 10, '#ffffff')",
     );
     assert_eq!(after, plain, "the refused picture's cost, paid by the rect");
+}
+
+/// Gemini's fourth review, item 3: a blur's cap is of the layer's pixels,
+/// with the scales in force, as a shadow's is. Its radius was checked
+/// unscaled, so a blur of 100 under a scale of 10^10 sent the toolkit one
+/// of some 10^12 device pixels (a shadow blurred by a million or so crashed
+/// its software renderer).
+#[test]
+fn a_blur_is_bounded_with_the_scales_in_force() {
+    let failed = |name: &str, body: &str| {
+        let (t, _d) = background(name, "", body);
+        run(&t).err().map(message)
+    };
+    let refused = failed(
+        "blur-scaled",
+        "draw:push_clip(0, 0, 1, 1) draw:scale(1e10, 1e10) draw:push_blur(100) \
+         draw:rect(0, 0, 1e-10, 1e-10, '#ffffff') draw:pop() draw:pop()",
+    );
+    assert!(
+        refused
+            .as_deref()
+            .is_some_and(|m| m.contains("a blur of more than 100 px, with the scales in force")),
+        "{refused:?}"
+    );
+    assert!(
+        failed(
+            "blur-four",
+            "draw:scale(4, 4) draw:push_blur(30) draw:rect(0, 0, 1, 1, '#ffffff') draw:pop()"
+        )
+        .is_some(),
+        "120 px with the scale"
+    );
+    assert_eq!(
+        failed(
+            "blur-two",
+            "draw:scale(2, 2) draw:push_blur(30) draw:rect(0, 0, 1, 1, '#ffffff') draw:pop()"
+        ),
+        None,
+        "60 px with the scale"
+    );
 }
