@@ -1896,7 +1896,7 @@ says so beside *Open themes folder*.
 | One library call's own work, which the time limit can't stop midway: a plain search (`string.find` with `plain` or a pattern of no magic characters, `string.split`); a pattern search (`find`, `match`, `gmatch`, `gsub`); `table.move` | 2^30 bytes (string × pattern); 2^26 (string bytes × the pattern's longest `[set]`); 2^20 elements. Past them the call is an error. |
 | Draw calls per `draw` | 4096 |
 | What a frame costs to draw | 1000 points for each 760 × 640 of what the layer is charged over (a keypad's or a readout's, the window too), and never fewer than 1000 ([Drawing per frame](#drawing-per-frame)) |
-| What the window's layers hold off-screen | 768 MiB for all the layers on screen together (a preview tile, 512 KiB of its own), whatever the window's size: the masks GL makes of what is filled, and the surfaces the effects are drawn into, by the window's device pixels ([What the layers hold off-screen](#what-the-layers-hold-off-screen)) |
+| What the window's layers hold off-screen | 768 MiB for all the layers on screen together (a preview tile, 512 KiB of its own at a scale of 1, a hundred bytes a device pixel), whatever the window's size: the masks GL makes of what is filled, and the surfaces the effects are drawn into, by the window's device pixels ([What the layers hold off-screen](#what-the-layers-hold-off-screen)) |
 | The memory of the whole of GMNB | 4 GiB, whatever the theme or the calculation (the kernel's `RLIMIT_DATA`); past 3.5 GiB the session is saved and the theme switched off ([The memory of the whole of GMNB](#the-memory-of-the-whole-of-gmnb)) |
 | What the window's frames cost (the frame-rate floor) | 10 frames a second over 10 s of the theme's frames, and no two frames past 0.5 s within 10 s of each other (one alone is forgiven): what each frame of the window costs to paint, not how often the theme asks for one. Under it the theme is switched off, unselected and marked slow; the user can use it anyway ([The frame-rate floor](#the-frame-rate-floor)) |
 | Open pushes / saves at once | 32 each |
@@ -1979,8 +1979,8 @@ also charged what drawing it costs: its kind's points below, for each
 force, cut to the clips open and to what can be seen, or brought into
 view by a blur or a shadow open around it). An effect (`push_opacity`,
 `push_mask`, `push_blur`, `push_shadow`) is charged for the box around
-what was drawn inside it (a blur's grown by three times its radius, a
-shadow's by its offset and three times its blur) when it is popped, and a
+what was drawn inside it (a blur's grown by its reach, 1.41 times its
+radius, a shadow's by its offset and its blur's reach) when it is popped, and a
 `push_blend` for all that can be seen (the software renderer blends whole
 layers, whatever is in them); what is drawn inside is charged as well. A
 picture drawn at all is also charged its own pixels, however small it is
@@ -2074,7 +2074,7 @@ itself, takes seconds a frame at the cap for blurs and shadows.)
 | A dash of a dashed `draw:stroke` (an on-interval of the pattern, however little of the layer it covers; the pattern's length over the path's: a path's points and control points joined, a circle or arc as its whole) | 0.015 a unit (a butt-capped dash is 1, another cap's 3) up to 262 144 units a frame, 0.2 a dash past them, and 0.01 more for each pixel of width of a round or square cap; not by area | 66 000 butt-capped; 15 000 round at 2 px, 1000 at 100 px |
 | A filled or stroked path's lines (a curve's control points joined) that lie across each other: each pair whose boxes meet (a stroke's grown by half its width; a line and the one it is joined to are no pair), and four for each pair that crosses; not by area | 0.002 a unit stroked; 0.00035 filled | 500 000; 2 800 000 units |
 | `push_blur(r)`: over the surface it blurs (what is seen of what is drawn in it, as far as the blur reaches, 1.41 r, grown again by 1.41 r on every side, however little of it is seen; `r` in the layer's pixels as drawn), and for each seen at all, not by area (0 for no blur) | 152; 0.2 | 3 at 100, 6 at 1; over one pixel, 39 at 100, 4 at 300 |
-| `push_shadow`: each shadow over what is seen; and each blurred one over its surface, as a blur's (what is drawn moved by its offset and grown by its spread), at its blur in the layer's pixels, and 0.2 | 13; 79 | 5 at 100 |
+| `push_shadow`: each shadow over what is seen; and each blurred one over its surface, as a blur's (what is drawn moved by its offset on the layer), at its blur in the layer's pixels, and 0.2. Its spread is drawn by nothing (`push_shadow` has none: GTK is given a shadow's colour, offset and blur), and costs nothing | 13; 79 | 5 at 100 |
 
 The built-in themes' busiest frames, at rest and mid-animation (their
 tests assert it, Swirls' at every size from 300 × 400 to 3840 × 2160):
@@ -2109,8 +2109,10 @@ past any cap, its note saying how much it would have held. A picture that
 holds more than the others leave it once they hold more (a page shown
 again) is drawn again, within what is left. A preview tile in Settings
 is no layer of the window's, and Settings may show many: each has 512 KiB
-of its own (a hundred bytes for each of its pixels: a blur, a mask and a
-few circles over the whole of it).
+of its own at a scale of 1 (a hundred bytes for each of its pixels: a
+blur, a mask and a few circles over the whole of it), and as much for each
+of its device pixels at the scale it is shown at (2 MiB at 2), what it
+holds counted in those pixels too.
 
 Each kind holds, for each device pixel of what it covers (its box, as
 [Drawing per frame](#drawing-per-frame) counts it: cut to the clips open
@@ -2139,6 +2141,15 @@ in flight holds up to twice what one frame counts. The limit is set for
 that: with 1 GiB, the frames below that ask for all of it held 2.0 GB in
 all on llvmpipe and 2.3 GB on NVIDIA.
 
+The software renderer holds none of these as long, but while it blurs it
+holds a surface of what is seen of what the blur draws, as far as the blur
+reaches and that again on every side ([Drawing per
+frame](#drawing-per-frame)): 7 bytes for each device pixel of it (6.7 to
+7.4 measured: a blur of 1,000 over one pixel, 59 MB), for each blur open
+at once (blurs one after another hold one at a time; four inside one
+another, four times as much; a `push_shadow`'s blurred shadows, one at a
+time). GL held none of them. What a frame holds is the more of the two.
+
 An opacity of 1 and a blur of 0 are drawn straight through, and hold
 nothing. What a frame holds is
 `Api::frame_offscreen` (in `gmnb-theme`), in bytes.
@@ -2155,8 +2166,8 @@ switched off: each layer drawn takes what the others leave, the others are
 refused and struck, and as pictures come and go each takes its turn being
 refused, until each has its three strikes. A
 frosted-glass theme (five lights as large as the window, blurred behind
-three to six panes of glass) holds 500 to 550 MB by this count, two
-thirds of what may be held, and drew at 1920 × 1080 and 3840 × 2160 with
+three to six panes of glass) holds 550 to 580 MB by this count, some
+seven tenths of what may be held, and drew at 1920 × 1080 and 3840 × 2160 with
 nothing refused (at 3840 × 2160, 1.2 GB in all on llvmpipe and on NVIDIA,
 180 MB on the software renderer). The built-in themes hold little of it:
 every layer at its dearest together, over the frame-cost sweep's windows
@@ -2331,7 +2342,10 @@ can't be told apart from the theme's own.
   renderer blurs ([Drawing per frame](#drawing-per-frame)), not by what is
   seen of it: many blurs inside small clips can cost more than 0.3
   charged them (40 of 100 in a clip of a hundredth of the window, about
-  12% then, are past a frame's allowance now, as they are in time).
+  12% then, are past a frame's allowance now, as they are in time). What
+  the software renderer holds while it blurs that surface counts toward
+  what a frame holds off-screen too ([What the layers hold
+  off-screen](#what-the-layers-hold-off-screen)).
 - The base look can change between releases. A theme that returns `{}`
   follows it; that is the point.
 - Added to API 1 this way so far: animations, `gmnb.pixels`, `draw:field`
