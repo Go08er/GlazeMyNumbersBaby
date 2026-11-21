@@ -788,6 +788,14 @@ impl Hub {
         self.load(id, false);
     }
 
+    /// Which load of a theme this is: one more for each choice and each
+    /// reload (a theme whose modules compile is shown by the load that
+    /// chose it). What was seen of a theme as it was loaded (a module of it
+    /// changing) is of that load.
+    pub fn load_number(&self) -> u64 {
+        self.loads.get()
+    }
+
     /// Runs the chosen theme's file again (Settings' Reload, and the
     /// folder watch when one of its modules changed).
     pub fn reload(&self) {

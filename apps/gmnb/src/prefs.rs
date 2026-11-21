@@ -699,7 +699,11 @@ impl ThemeSettings {
         let hub = Rc::downgrade(&self.ctx.hub);
         let watch = crate::watch::Watch::start(
             &crate::theme::user_dir(),
-            move || hub.upgrade().map(|h| h.active()).unwrap_or_default(),
+            move || {
+                hub.upgrade()
+                    .map(|h| (h.active(), h.load_number()))
+                    .unwrap_or_default()
+            },
             {
                 let hub = Rc::downgrade(&self.ctx.hub);
                 move || hub.upgrade().map(|h| h.module_files()).unwrap_or_default()
