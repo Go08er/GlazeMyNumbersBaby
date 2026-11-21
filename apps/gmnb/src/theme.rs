@@ -1632,7 +1632,10 @@ impl Hub {
     }
 
     /// Settings lists the themes: the mark of a theme no longer installed,
-    /// or whose files changed, goes.
+    /// or whose files changed, goes. Each is judged by its own folder,
+    /// whether or not Settings lists it (A3: a marked theme past the
+    /// [`themes::MAX_USER_FOLDERS`] listed lost its mark, and its *Use
+    /// anyway*).
     pub fn check_slow_marks(&self) {
         if self.slow.borrow().is_empty() {
             return;
@@ -1643,10 +1646,7 @@ impl Hub {
             .borrow()
             .iter()
             .filter(|(id, mark)| {
-                sources
-                    .iter()
-                    .find(|s| &s.id == *id)
-                    .is_none_or(|s| crate::floor::fingerprint(s) != mark.files)
+                installed_files(id, &sources).is_none_or(|files| files != mark.files)
             })
             .map(|(id, _)| id.clone())
             .collect();
@@ -1890,6 +1890,22 @@ fn module_paths(source: &Source, rel: &str) -> Vec<PathBuf> {
         paths.push(leads);
     }
     paths
+}
+
+/// What the files of the installed theme `id` are now
+/// ([`crate::floor::fingerprint`]); `None` if it isn't installed.
+/// `sources`: what discovery found, which leaves out the themes folder's
+/// folders past its first [`themes::MAX_USER_FOLDERS`]; such a theme is
+/// looked for by its own folder, as discovery takes a folder.
+fn installed_files(id: &str, sources: &[Source]) -> Option<String> {
+    if let Some(source) = sources.iter().find(|s| s.id == id) {
+        return Some(crate::floor::fingerprint(source));
+    }
+    if !themes::valid_id(id) || id == themes::DEV_ID {
+        return None;
+    }
+    let dir = user_dir().join(id);
+    themes::is_theme_folder(&dir).then(|| crate::floor::fingerprint(&Source::folder(id, &dir)))
 }
 
 /// Now, in Unix seconds.

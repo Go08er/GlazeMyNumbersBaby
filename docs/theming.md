@@ -2246,7 +2246,8 @@ can't be told apart from the theme's own.
     goes.
   - The mark goes when the theme's files change: any of its files'
     lengths or times, or a file added or removed.
-  - It goes when the theme is no longer installed.
+  - It goes when the theme is no longer installed (its folder gone, whether
+    or not Settings lists it).
   - Turning *Use anyway* off watches it afresh, as if it had just been
     chosen: none of its frames from before counts.
 - **Your guard first:** a theme that makes its own paint coarser on a slow
