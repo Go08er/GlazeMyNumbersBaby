@@ -1080,8 +1080,13 @@ impl Meter {
         {
             outer.content = Some(union(outer.content, b));
         }
+        // (A blend over all that can be seen through its clips, or, if
+        // nothing can, over what it brings into view: in a clip off the
+        // window, a blur or a shadow around carrying it on, it was charged
+        // nothing; Gemini's ninth review. One seen at all costs what it
+        // did.)
         let charged = if level.whole {
-            self.seen_clip(self.visible)
+            self.seen_clip(self.visible).or(reached)
         } else {
             reached
         };

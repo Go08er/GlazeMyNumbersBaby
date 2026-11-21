@@ -1987,8 +1987,10 @@ app draws nothing of, costs nothing however it is turned). An effect (`push_opac
 what was drawn inside it (a blur's grown by its reach, 1.41 times its
 radius, a shadow's as far as its offset moves what is drawn, that way, and its
 blur's reach) when it is popped, and a
-`push_blend` for all that can be seen (the software renderer blends whole
-layers, whatever is in them); what is drawn inside is charged as well. A
+`push_blend` for all that can be seen, or, if none of it can be seen
+through its clips, for what is drawn in it and brought into view by a
+blur or a shadow around (the software renderer blends whole layers,
+whatever is in them); what is drawn inside is charged as well. A
 picture drawn at all is also charged its own pixels, however small it is
 drawn (a tiled one too: the toolkit makes a picture of the whole of what it
 repeats, 190 ms for 50 tiles of 10 × 10 px of a 2048 × 2048 still). A

@@ -22,9 +22,10 @@
 //! costs nothing, in points and in what the renderer holds off-screen,
 //! unless the meter's own simplifications reach the window (a mask cuts
 //! nothing it holds, and its own drawing counts as drawn; a shadow's copy
-//! and what it copies are one box): those are counted, not failed. And
-//! scaled by 4 and back before anything, every case costs what it does
-//! untransformed.
+//! and what it copies are one box): those are counted, not failed. A blend
+//! right around a square that is seen costs something beside the same
+//! levels without it. And scaled by 4 and back before anything, every case
+//! costs what it does untransformed.
 //!
 //! What it found, before the fixes: on 08028f0, a clip of no width under a
 //! turn let through what was drawn in it (418 cases; with a blur inside,
@@ -38,7 +39,9 @@
 //! fix: 395 cases (381 masks, 14 copies). On 6597f6f, the shapes of no
 //! size were charged (12,009 cases: every kind but a circle, which boxes to
 //! a point; a rect of no width turned inside two blurs of 100, 33% of the
-//! allowance and 7.3 MB).
+//! allowance and 7.3 MB), and a blend in a clip off the window, a blur or
+//! a shadow carrying it on, cost nothing beside the same levels without it
+//! (81).
 
 use std::fmt::Write as _;
 use std::time::Duration;
@@ -967,6 +970,34 @@ fn the_meter_charges_what_the_model_sees_and_nothing_else() {
                 Some((format!("{:?} {}", c.kinds, c.way), b.0 - a.0))
             })
             .collect();
+        // A blend right around the square, the square seen: the blend is
+        // charged something beside what the same levels without it cost
+        // (Gemini's ninth review: in a clip off the window, a blur or a
+        // shadow carrying it on, it was charged nothing).
+        let key =
+            |c: &Case, kinds: &[Kind]| format!("{kinds:?} {} {:?} {}", c.way, c.place, c.shape);
+        let costs: std::collections::HashMap<String, f64> = cases
+            .iter()
+            .zip(&drawn)
+            .filter_map(|(c, (_, with))| Some((key(c, &c.kinds), with.as_ref().ok()?.0)))
+            .collect();
+        for c in &cases {
+            let Some((Kind::Blend, outer)) = c.kinds.split_last() else {
+                continue;
+            };
+            if !matches!(c.verdict, Verdict::Seen | Verdict::Blurred) {
+                continue;
+            }
+            if let (Some(with), Some(without)) =
+                (costs.get(&key(c, &c.kinds)), costs.get(&key(c, outer)))
+                && with <= without
+            {
+                failures.push(format!(
+                    "{} {:?} {} {:?}: the blend charged nothing ({with:e}, {without:e} without it)",
+                    c.transform, c.kinds, c.way, c.place
+                ));
+            }
+        }
         for (c, (without, with)) in cases.iter().zip(&drawn) {
             let what = format!(
                 "{} {:?} {} {:?} {}",

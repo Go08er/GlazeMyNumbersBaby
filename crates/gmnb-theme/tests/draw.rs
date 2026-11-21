@@ -4164,3 +4164,63 @@ fn what_replay_skips_costs_nothing() {
         );
     }
 }
+
+/// Gemini's ninth review: a blend in a clip off the window, a blur or a
+/// shadow around carrying it on, is charged its weight over what it
+/// reaches. It was charged over what can be seen through the clip:
+/// nothing, and 600 blends there cost what their rects did (41%).
+#[test]
+fn a_blend_carried_onto_the_window_is_charged() {
+    let blends = |open: &str, x: f64, w: f64, n: u32| {
+        format!(
+            "{open} draw:push_clip({x}, 0, {w}, 640) for _ = 1, {n} do \
+             draw:push_blend('hue') draw:rect({x}, 0, {w}, 640, '#336699') draw:pop() \
+             draw:rect({x}, 0, {w}, 640, '#993366') draw:pop() end draw:pop() draw:pop()"
+        )
+    };
+    for (name, body) in [
+        (
+            "blend-blur",
+            blends("draw:push_blur(100)", -140.0, 140.0, 600),
+        ),
+        (
+            "blend-shadow",
+            blends(
+                "draw:push_shadow({ { x = 760, y = 0, color = '#00000080' } })",
+                -760.0,
+                760.0,
+                10,
+            ),
+        ),
+    ] {
+        let e = charged(name, &body, 760.0, 640.0).unwrap_err();
+        assert!(e.contains("a frame that would cost"), "{name}: {e}");
+    }
+    // A blend on the window costs what it did, its rects past the window's
+    // edges inside a blur or a shadow too: its weight over the window.
+    let rects =
+        "draw:rect(-200, -200, 1160, 1040, '#336699') draw:rect(-200, -200, 1160, 1040, '#993366')";
+    let blend = "draw:push_blend('hue') draw:rect(-200, -200, 1160, 1040, '#336699') draw:pop() \
+                 draw:rect(-200, -200, 1160, 1040, '#993366') draw:pop()";
+    let weight = |open: &str| {
+        let cost = |inner: &str| {
+            let body = format!(
+                "{open} {inner} {}",
+                if open.is_empty() { "" } else { "draw:pop()" }
+            );
+            charged("blend-weight", &body, 760.0, 640.0).unwrap().0
+        };
+        cost(blend) - cost(rects)
+    };
+    let plain = weight("");
+    for open in [
+        "draw:push_blur(100)",
+        "draw:push_shadow({ { x = 50, y = 0, blur = 20, color = '#00000080' } })",
+    ] {
+        assert!(
+            (weight(open) - plain).abs() < 1e-9,
+            "{open}: {} against {plain}",
+            weight(open)
+        );
+    }
+}
