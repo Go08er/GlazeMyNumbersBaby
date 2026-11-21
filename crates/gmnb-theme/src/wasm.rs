@@ -848,13 +848,19 @@ pub(crate) fn carried(bytes: &[u8]) -> std::result::Result<Carried, String> {
 ///
 /// A hook marked `true` that the module doesn't export is left out, with a
 /// note. Anything else at those keys is left for `parse` to note.
-pub(crate) fn hooks_into(table: &mut ThemeValue, exports: &HashSet<String>, notes: &mut Notes) {
+/// The hooks are `owner`'s, the theme's engine's.
+pub(crate) fn hooks_into(
+    table: &mut ThemeValue,
+    exports: &HashSet<String>,
+    owner: u64,
+    notes: &mut Notes,
+) {
     let ThemeValue::Map(top) = table else {
         return;
     };
     let handle = |export: Export, what: &str| {
         let label = format!("{FILE} {}{what}", export.name);
-        FunctionHandle::own(export, label)
+        FunctionHandle::own(export, label, owner)
     };
     for name in ["style", "sound"] {
         let hook = exports

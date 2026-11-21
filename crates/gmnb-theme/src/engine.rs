@@ -536,6 +536,12 @@ impl Span {
 }
 
 impl Engine {
+    /// What tells this engine from every other in the process: the hooks of
+    /// its theme carry it.
+    pub(crate) fn id(&self) -> u64 {
+        self.id
+    }
+
     /// A sandboxed engine with no globals beyond the libraries.
     pub fn new(limits: Limits) -> Result<Engine, ThemeError> {
         Engine::with_globals(limits, |_| Ok(()))

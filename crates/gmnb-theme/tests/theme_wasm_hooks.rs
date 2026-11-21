@@ -1151,3 +1151,19 @@ fn find_section(wasm: &[u8], id: u8) -> usize {
     }
     panic!("no section {id}");
 }
+
+/// Astra's tenth review, item 4: a hook of one theme's own module runs only
+/// in that theme. Another loaded theme ran an action of this one's by its
+/// export's name, in its own module, and its failure struck this theme's
+/// hook.
+#[test]
+fn an_action_of_one_theme_isnt_run_by_another() {
+    let (_a, a) = hooks_theme("owner-a", &EVERY, true);
+    let (_b, b) = hooks_theme("owner-b", &EVERY, true);
+    let action = &option(&a, "acts").actions[0];
+    let e = b.run_action(action, &ctx(Some(99.0))).unwrap_err();
+    assert!(e.to_string().contains("another theme"), "{e}");
+    assert_eq!((action.run.strikes(), action.run.is_disabled()), (0, false));
+    // Its own theme runs it.
+    assert!(a.run_action(action, &ctx(None)).is_ok());
+}

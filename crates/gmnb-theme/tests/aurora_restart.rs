@@ -155,16 +155,20 @@ fn attempt() -> bool {
                 (a, b) => panic!("{kind:?}: {a:?} against {b:?}"),
             }
         }
-        let option = stopped
-            .def
-            .options
-            .iter()
-            .find(|o| o.id == "palette")
-            .unwrap()
-            .clone();
+        // (Each theme's own option: a hook of one theme's module runs in
+        // that theme alone.)
+        let palette = |t: &Theme| {
+            t.def
+                .options
+                .iter()
+                .find(|o| o.id == "palette")
+                .unwrap()
+                .clone()
+        };
+        let (mine, theirs) = (palette(&stopped), palette(&plain));
         for choice in ["aurora", "ember", "system"] {
-            let a = stopped.preview(&option, choice, c).map(|l| l.ops);
-            let b = plain.preview(&option, choice, c).map(|l| l.ops);
+            let a = stopped.preview(&mine, choice, c).map(|l| l.ops);
+            let b = plain.preview(&theirs, choice, c).map(|l| l.ops);
             match (a, b) {
                 (Ok(a), Ok(b)) => assert_eq!(common::ops_differ(&a, &b), None, "tile {choice}"),
                 (Err(a), Err(b)) => assert_eq!(format!("{a:?}"), format!("{b:?}"), "tile {choice}"),
