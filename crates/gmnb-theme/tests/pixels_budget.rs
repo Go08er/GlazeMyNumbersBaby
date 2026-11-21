@@ -44,6 +44,11 @@ fn png_header(width: u32, height: u32) -> Vec<u8> {
 /// image is `spare` bytes short of what is left of it after the pixel picture
 /// and a second copy of that.
 fn theme(name: &str, over: i64) -> (Dir, Theme, Rc<Cell<f64>>) {
+    theme_drawn(name, over, "draw:image(c, 0, 0, 10, 10)")
+}
+
+/// [`theme`], its picture drawn by `drawn`.
+fn theme_drawn(name: &str, over: i64, drawn: &str) -> (Dir, Theme, Rc<Cell<f64>>) {
     let dir =
         std::env::temp_dir().join(format!("gmnb-pixels-budget-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -69,8 +74,9 @@ return { api = 1, name = 'T', layers = { background = { draw = function(draw, fr
 	n += 1
 	buffer.writeu32(buf, 0, 0xff000000 + n)
 	print("set", c:set(buf))
-	draw:image(c, 0, 0, 10, 10)
-end } } }"#,
+	DRAWN
+end } } }"#
+            .replace("DRAWN", drawn),
     )
     .unwrap();
     let mut limits = Limits::default();
@@ -286,4 +292,20 @@ fn a_new_picture_over_the_total_as_the_pictures_stand_is_refused_for_good() {
     assert_eq!(frames[0], (vec!["asked\t0".into()], None));
     assert_eq!(frames[1], (vec!["asked\t0".into()], None));
     assert_eq!(t.api().pictures().len(), 1);
+}
+
+/// Astra's thirteenth review, item 2: a picture drawn over no area (which
+/// replay skips) holds no version, so the set that follows needs no room
+/// for one. It held one, and with the pictures at the total every set
+/// after the first was refused, where 0.3 took them; a tile too.
+#[test]
+fn a_picture_drawn_over_no_area_holds_no_version() {
+    for (name, drawn) in [
+        ("no-width", "draw:image(c, 0, 0, 0, 10)"),
+        ("no-height", "draw:image(c, 0, 0, 10, 0)"),
+        ("tile-no-width", "draw:tile(c, 0, 0, 0, 10)"),
+    ] {
+        let (_d, theme, clock) = theme_drawn(name, 4 * 512, drawn);
+        assert_eq!(frames(&theme, &clock, 6), [true; 6], "{name}");
+    }
 }

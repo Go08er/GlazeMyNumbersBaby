@@ -1793,8 +1793,14 @@ pub(crate) fn picture_op(s: &Shared, how: &PictureDraw, id: f64, rect: Rect) -> 
     // Of a picture the theme fills: the version drawn (a
     // module's, this layer's own: `Pictures::shown`), and
     // its pixels are what it costs.
+    // Over no area, none: replay draws nothing of it, and a version held
+    // by the list would keep its bytes from the image total (Astra's
+    // thirteenth review, item 2: a layer drawing a 512 x 512 picture at
+    // a width of 0 held its MiB, and another's change of it was refused).
     let canvas = match kind {
-        Some(PictureKind::Canvas) => pictures.shown(image, rec.taker()),
+        Some(PictureKind::Canvas) if rect[2] > 0.0 && rect[3] > 0.0 => {
+            pictures.shown(image, rec.taker())
+        }
         _ => None,
     };
     // When the layer is to be drawn again for the next frame of an
