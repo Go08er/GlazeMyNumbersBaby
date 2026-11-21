@@ -1435,6 +1435,28 @@ impl Theme {
         result
     }
 
+    /// A failure of `hook`, a hook of the theme's own module whose fallback
+    /// hides it (`visible`: the row is shown; `place_keypad`: the keys stay
+    /// where they are), that struck it (it had `before` strikes): its first
+    /// failure, and its switching off, are told the theme's author through
+    /// the bounded notes (Astra's sixth review, item 2: neither was, and
+    /// docs/theming-wasm.md says Settings shows a refused call).
+    fn tell_failure(&self, hook: &FunctionHandle, before: u32, e: &ThemeError) {
+        if hook.strikes() <= before {
+            return;
+        }
+        if before == 0 {
+            self.api.note(format!("{}: {e}", hook.label()));
+        }
+        if hook.is_disabled() {
+            self.api.note(format!(
+                "{}: switched off after {} failures",
+                hook.label(),
+                hook.strikes()
+            ));
+        }
+    }
+
     /// Drops the fonts and credits that can't be read or are too big: the
     /// theme loads without them, with a note.
     fn check_files(&mut self) {
@@ -1640,7 +1662,11 @@ impl Theme {
             let span = self.engine.span(Budget::Visible);
             let args = [wasmtime::Val::I32(export.option)];
             let told = crate::wasm::Told::Nothing;
+            let before = visible.strikes();
             let shown = self.call_own(visible, span, &args, &told, ctx);
+            if let Err(e) = &shown {
+                self.tell_failure(visible, before, e);
+            }
             return !matches!(shown.map(|r| r.value()), Ok(ThemeValue::Bool(false)));
         }
         if self.fill_ctx(ctx).is_err() {
@@ -1876,11 +1902,13 @@ impl Theme {
             let mut places = Vec::with_capacity(keys.cells.len());
             for i in 0..keys.cells.len() {
                 let cell = [Val::I32(i32::try_from(i).unwrap_or(i32::MAX))];
+                let before = place.strikes();
                 match self.call_own(place, span, &cell, &told, ctx) {
                     Ok(v) => places.push(layer::placement(&v.value())),
                     // One failure ends this frame's placing: the cells
                     // stay where they are.
-                    Err(_) => {
+                    Err(e) => {
+                        self.tell_failure(place, before, &e);
                         places.clear();
                         break;
                     }

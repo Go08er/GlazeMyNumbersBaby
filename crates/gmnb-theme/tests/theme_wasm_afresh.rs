@@ -764,3 +764,40 @@ fn a_modules_exports_are_counted_whatever_their_kind_and_order() {
         );
     }
 }
+
+/// Astra's sixth review, item 2: a module's `visible` and `place_keypad`
+/// that fail are told the theme's author, once at the first failure and
+/// once as they are switched off, though their fallbacks (the row shown,
+/// the keys where they are) stand. Their failures were dropped, and either
+/// could be switched off with nothing said (docs/theming-wasm.md: "Settings
+/// shows it under the theme").
+#[test]
+fn a_modules_visible_and_place_failures_are_told() {
+    for (name, id) in [("visible", 2.0), ("place_keypad", 5.0)] {
+        let (_d, t) = counting_theme(&format!("told-{name}"));
+        let bad = ctx(Some(100.0 + id));
+        let told = |t: &Theme| -> Vec<String> {
+            t.take_draw_notes().into_iter().map(|n| n.message).collect()
+        };
+        call(&t, name, &bad);
+        let first = told(&t);
+        assert!(
+            first
+                .iter()
+                .any(|n| n.contains(name) && n.contains("unreachable")),
+            "{name}: {first:?}"
+        );
+        call(&t, name, &bad);
+        call(&t, name, &bad);
+        let off = told(&t);
+        assert!(
+            off.iter()
+                .any(|n| n.contains(name) && n.contains("switched off")),
+            "{name}: {off:?}"
+        );
+        assert!(
+            !off.iter().any(|n| n.contains("unreachable")),
+            "{name}: the later failures aren't told again: {off:?}"
+        );
+    }
+}
