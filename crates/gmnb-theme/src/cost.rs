@@ -1112,8 +1112,10 @@ struct Offscreen {
 pub const OFFSCREEN_BYTES: f64 = (768u64 << 20) as f64;
 
 /// What one of Settings' preview tiles may have the renderer hold
-/// off-screen: 512 KiB, a hundred bytes for each of its 96 × 56 pixels (a
-/// blur, a mask and a few circles over the whole of it). A tile is no layer
+/// off-screen at a scale of 1: 512 KiB, a hundred bytes for each of its 96
+/// × 56 pixels (a blur, a mask and a few circles over the whole of it); at
+/// another, as much for each device pixel (times the scale squared:
+/// [`crate::theme::Theme::preview_at`]). A tile is no layer
 /// of the window's, and Settings may show many: 4096 tile-sized circles,
 /// within a tile's points, would count 176 MB each.
 pub const PREVIEW_OFFSCREEN_BYTES: f64 = (512u64 << 10) as f64;

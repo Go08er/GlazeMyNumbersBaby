@@ -3734,6 +3734,37 @@ fn a_turned_shadow_reaches_as_far_as_it_moves() {
     }
 }
 
+/// Astra's ninth review, item 2: a preview tile is metered at its widget's
+/// scale. Both preview paths took a density of 1, and on a screen of twice
+/// the pixels a tile holds four times what it was counted: five circles
+/// over a 96 × 56 tile hold 215,040 bytes at 1, and 860,160 at 2, past the
+/// tile's 512 KiB; its allowance is now as many bytes a device pixel.
+#[test]
+fn a_tile_is_metered_at_its_scale() {
+    let (theme, _d) = load(
+        "tile-density",
+        "return { api = 1, name = 'T', options = {
+            { id = 'p', type = 'choice', choices = { { id = 'a' } },
+              preview = function(draw, frame, choice)
+                  for _ = 1, 5 do draw:circle(frame.width / 2, frame.height / 2, frame.width, '#336699') end
+              end } } }",
+    );
+    let option = &theme.def.options[0];
+    let at = |density: f32| {
+        theme
+            .preview_at(option, "a", &Ctx::default(), density)
+            .map(|_| theme.api().frame_offscreen())
+            .map_err(|e| e.to_string())
+    };
+    assert_eq!(at(1.0), Ok(215_040.0));
+    // Its allowance is as many bytes a device pixel: at 2 and 3 it holds
+    // four and nine times as much, and is drawn; past it, refused.
+    assert_eq!(at(2.0), Ok(860_160.0));
+    assert_eq!(at(3.0), Ok(1_935_360.0));
+    // `preview` is a density of 1.
+    assert!(theme.preview(option, "a", &Ctx::default()).is_ok());
+}
+
 /// Gemini's sixth review, item 6: what the software renderer holds while
 /// it blurs, a surface of what is seen grown by the blur's reach and that
 /// again, is counted toward what a frame holds off-screen: some 7 bytes a

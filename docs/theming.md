@@ -1896,7 +1896,7 @@ says so beside *Open themes folder*.
 | One library call's own work, which the time limit can't stop midway: a plain search (`string.find` with `plain` or a pattern of no magic characters, `string.split`); a pattern search (`find`, `match`, `gmatch`, `gsub`); `table.move` | 2^30 bytes (string × pattern); 2^26 (string bytes × the pattern's longest `[set]`); 2^20 elements. Past them the call is an error. |
 | Draw calls per `draw` | 4096 |
 | What a frame costs to draw | 1000 points for each 760 × 640 of what the layer is charged over (a keypad's or a readout's, the window too), and never fewer than 1000 ([Drawing per frame](#drawing-per-frame)) |
-| What the window's layers hold off-screen | 768 MiB for all the layers on screen together (a preview tile, 512 KiB of its own), whatever the window's size: the masks GL makes of what is filled, and the surfaces the effects are drawn into, by the window's device pixels ([What the layers hold off-screen](#what-the-layers-hold-off-screen)) |
+| What the window's layers hold off-screen | 768 MiB for all the layers on screen together (a preview tile, 512 KiB of its own at a scale of 1, a hundred bytes a device pixel), whatever the window's size: the masks GL makes of what is filled, and the surfaces the effects are drawn into, by the window's device pixels ([What the layers hold off-screen](#what-the-layers-hold-off-screen)) |
 | The memory of the whole of GMNB | 4 GiB, whatever the theme or the calculation (the kernel's `RLIMIT_DATA`); past 3.5 GiB the session is saved and the theme switched off ([The memory of the whole of GMNB](#the-memory-of-the-whole-of-gmnb)) |
 | What the window's frames cost (the frame-rate floor) | 10 frames a second over 10 s of the theme's frames, and no two frames past 0.5 s within 10 s of each other (one alone is forgiven): what each frame of the window costs to paint, not how often the theme asks for one. Under it the theme is switched off, unselected and marked slow; the user can use it anyway ([The frame-rate floor](#the-frame-rate-floor)) |
 | Open pushes / saves at once | 32 each |
@@ -2109,8 +2109,10 @@ past any cap, its note saying how much it would have held. A picture that
 holds more than the others leave it once they hold more (a page shown
 again) is drawn again, within what is left. A preview tile in Settings
 is no layer of the window's, and Settings may show many: each has 512 KiB
-of its own (a hundred bytes for each of its pixels: a blur, a mask and a
-few circles over the whole of it).
+of its own at a scale of 1 (a hundred bytes for each of its pixels: a
+blur, a mask and a few circles over the whole of it), and as much for each
+of its device pixels at the scale it is shown at (2 MiB at 2), what it
+holds counted in those pixels too.
 
 Each kind holds, for each device pixel of what it covers (its box, as
 [Drawing per frame](#drawing-per-frame) counts it: cut to the clips open
