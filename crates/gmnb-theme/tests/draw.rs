@@ -3888,13 +3888,18 @@ fn an_empty_clip_lets_nothing_through() {
     assert_eq!(at("clipped"), Ok(swatch));
 }
 
-/// Gemini's seventh review, item 6: the reach of 10^8 pixels counts where
-/// the transforms in force have moved the origin to, and a glyph's place.
-/// A rect at some 10^14 inside a shadow (a scale and a translate of 10^7
-/// each), 1,001 translates of 10^7 with no scale, and a glyph under two
-/// scales of 10^7 all got through, charged nothing.
+/// Gemini's seventh review, item 6, and Astra's eleventh, item 1: the reach
+/// of 10^8 pixels is 0.3's, an op's own coordinates with the scales in
+/// force, and a glyph's are where the readout's glyphs are (it counted for
+/// nothing: a glyph under two scales of 10^7 got through). Where the
+/// translations in force have moved the origin doesn't count, as in 0.3:
+/// counted, sign or no sign, it refused a rect moved one way and drawn the
+/// other, at the origin; and drawn far off (a rect at 10^14 and 10^21
+/// inside a shadow, one at 10^10 after 1,001 translates), the renderers
+/// drew nothing there, on cairo and on GL, in a quarter of a second and no
+/// more memory, and the meter charges nothing for it.
 #[test]
-fn the_reach_counts_where_the_origin_has_been_moved() {
+fn the_reach_is_an_ops_own_coordinates_and_a_glyphs_place() {
     let words = "drawn more than 10^8 pixels from the layer's origin";
     for (name, body) in [
         (
@@ -3907,21 +3912,18 @@ fn the_reach_counts_where_the_origin_has_been_moved() {
             "far-by-translates",
             "for _ = 1, 1001 do draw:translate(1e7, 0) end draw:rect(0, 0, 1, 1, '#ffffff')",
         ),
+        (
+            "near",
+            "draw:translate(1e6, 1e6) draw:scale(10, 10) draw:rect(-1e5, -1e5, 10, 10, '#ffffff')",
+        ),
+        (
+            "back",
+            "draw:scale(8192, 8192) draw:translate(8192, 0) draw:rect(-8192, 0, 1 / 128, 1 / 128, '#ffffff')",
+        ),
     ] {
         let (t, _d) = background(name, "", body);
-        let e = run(&t).err().map(message);
-        assert!(
-            e.as_deref().is_some_and(|m| m.contains(words)),
-            "{name}: {e:?}"
-        );
+        assert!(run(&t).is_ok(), "{name}: {:?}", run(&t).err().map(message));
     }
-    // A 0.3-shaped move is drawn as before.
-    let (t, _d) = background(
-        "near",
-        "",
-        "draw:translate(1e6, 1e6) draw:scale(10, 10) draw:rect(-1e5, -1e5, 10, 10, '#ffffff')",
-    );
-    assert!(run(&t).is_ok());
     // A glyph under two scales of 10^7.
     let (theme, _d) = load(
         "far-glyph",
