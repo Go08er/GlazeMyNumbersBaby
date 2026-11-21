@@ -1078,14 +1078,16 @@ impl Hub {
         if matches!(heard, Heard::NotAnswered | Heard::Silent(_)) {
             return;
         }
-        // What the theme's `sound` noted, did wrong, or came to.
-        let (notes, name, dead) = self.with_theme(|t| match t {
-            Some(t) => (t.take_sound_notes(), t.def.meta.name.clone(), t.is_dead()),
-            None => (Vec::new(), String::new(), false),
+        // What the theme's `sound` printed, noted, made, did wrong, or came
+        // to (its prints waited for a draw or a style, which a theme with no
+        // layers at rest never had: Gemini's second review, item 5).
+        let (name, dead) = self.with_theme(|t| match t {
+            Some(t) => {
+                self.hear(t);
+                (t.def.meta.name.clone(), t.is_dead())
+            }
+            None => (String::new(), false),
         });
-        for note in notes {
-            self.note(&note.path, note.message);
-        }
         if let Some(e) = &asked.failed {
             eprintln!("gmnb: sound: {e}");
             self.note("sound", e.clone());

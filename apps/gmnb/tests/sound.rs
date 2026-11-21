@@ -870,3 +870,49 @@ fn a_module_themes_first_sound_made_in_style_plays() {
     assert!(played(typed).is_some(), "{typed}");
 }
 
+/// What a theme's `sound` function prints as a press asks it is among the
+/// theme's notes then, as what a draw prints is (Gemini's second review,
+/// item 5: it waited for a draw or a style, which a theme with no layers
+/// at rest never had).
+#[test]
+fn what_the_sound_function_prints_is_among_the_notes() {
+    let Some(display) = display() else {
+        eprintln!("GMNB_TEST_WAYLAND_DISPLAY not set; skipped");
+        return;
+    };
+    let profile = Profile::new("printing");
+    std::fs::write(
+        profile.path("theme/theme.luau"),
+        r#"
+local click = gmnb.synth({ gain = 0.4, layers = { { freq = "A5", env = { attack = 0.001, decay = 0.03 } } } })
+return {
+	api = 1, name = "Printing",
+	sounds = { key = click },
+	sound = function(event, ctx)
+		if event.kind == "press" then print("the sound function heard a press") end
+		return nil
+	end,
+}"#,
+    )
+    .unwrap();
+    let stderr = run(
+        &display,
+        &profile,
+        true,
+        &[
+            ("GMNB_SOUND", "null"),
+            ("GMNB_STEPS", "keys:7;wait:600;quit"),
+        ],
+        30_000,
+    );
+    assert!(
+        stderr.contains("floor: "),
+        "the steps didn't finish: {stderr}"
+    );
+    assert!(
+        stderr
+            .lines()
+            .any(|l| l.starts_with("note: ") && l.contains("the sound function heard a press")),
+        "{stderr}"
+    );
+}
