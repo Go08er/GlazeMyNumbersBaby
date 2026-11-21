@@ -392,7 +392,7 @@ fn transforms() -> Vec<Transform> {
 
 /// Shapes of no size, each a kind the app's replay skips (Astra's twelfth
 /// review, item 1): drawn in place of the square, at its place and size.
-const NOTHING_DRAWN: [&str; 12] = [
+const NOTHING_DRAWN: [&str; 14] = [
     "a rect of no width",
     "a rect of no height",
     "a rounded rect of no width",
@@ -405,6 +405,10 @@ const NOTHING_DRAWN: [&str; 12] = [
     "a border over nothing",
     "a box shadow over nothing",
     "a gradient fill of a flat path",
+    // Made by `gmnb.svg_path` (Astra's thirteenth review, item 1: its box
+    // reached back to where the pen was before its first moveto).
+    "a gradient fill of a flat SVG path",
+    "a gradient fill of an SVG path of no size",
 ];
 
 /// One of [`NOTHING_DRAWN`] at the square `[x, y, w, h]`.
@@ -430,6 +434,17 @@ fn nothing_drawn(shape: &str, [x, y, w, h]: [f64; 4]) -> String {
             "draw:fill(gmnb.path():move_to({x}, {cy}):line_to({}, {cy}), \
              gmnb.linear({{ from = {{ {x}, 0 }}, to = {{ {}, 0 }}, colors = {{ '#ff0000', '#0000ff' }} }}))",
             x + w,
+            x + w
+        ),
+        "a gradient fill of a flat SVG path" => format!(
+            "draw:fill(gmnb.svg_path('M{x} {cy} H{}'), \
+             gmnb.linear({{ from = {{ {x}, 0 }}, to = {{ {}, 0 }}, colors = {{ '#ff0000', '#0000ff' }} }}))",
+            x + w,
+            x + w
+        ),
+        "a gradient fill of an SVG path of no size" => format!(
+            "draw:fill(gmnb.svg_path('M{x} {y} l0 0 Z'), \
+             gmnb.linear({{ from = {{ {x}, 0 }}, to = {{ {}, 0 }}, colors = {{ '#ff0000', '#0000ff' }} }}))",
             x + w
         ),
         other => unreachable!("{other}"),

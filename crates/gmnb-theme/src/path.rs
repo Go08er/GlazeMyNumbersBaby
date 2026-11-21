@@ -590,7 +590,14 @@ impl Pen {
                 end
             }
         };
-        self.mark(self.at, 0.0);
+        // A moveto's point is in the box, never where the pen was before
+        // it (the pen's start, 0, 0, before the first was in it, and a flat
+        // line after `M10 20` was a box from the origin: Astra's thirteenth
+        // review, item 1). A stroke's caps are drawn round a lone one. Its
+        // further pairs, linetos, from where it was.
+        if !(command.eq_ignore_ascii_case(&b'm') && first_of_move) {
+            self.mark(self.at, 0.0);
+        }
         self.mark(end, 0.0);
         self.at = end;
         self.cubic = cubic;
