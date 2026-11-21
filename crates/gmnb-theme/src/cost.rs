@@ -481,8 +481,13 @@ struct Level {
     /// (a blend: the software renderer blends whole layers).
     whole: bool,
     /// A clip: what is drawn inside reaches no further (in the layer's
-    /// coordinates), and its own area is what a rounded one costs.
-    clip: Option<[f64; 4]>,
+    /// coordinates), and its own area is what a rounded one costs. `None`
+    /// within: a clip of nothing that can be seen, which lets nothing
+    /// through, however far what is drawn inside it is moved (Astra's tenth
+    /// review, item 1: kept as a box of nothing at the layer's origin, and
+    /// grown by a shadow's reach inside it, it let through what is drawn
+    /// there).
+    clip: Option<Option<[f64; 4]>>,
     /// A clip that is not a plain box on the layer: rounded, or turned.
     mask: bool,
     /// The box around what was drawn inside, in the layer's coordinates.
@@ -714,7 +719,7 @@ impl Meter {
                 // costs its own area.
                 self.charge(weight, clip.and_then(|c| self.seen_clip(c)))?;
                 let mask = radius.is_some() || self.m.turned();
-                self.open(0.0, 0.0, Some(clip.unwrap_or([0.0; 4])), false);
+                self.open(0.0, 0.0, Some(clip), false);
                 if let Some(level) = self.levels.last_mut() {
                     level.mask = mask;
                 }
@@ -942,13 +947,13 @@ impl Meter {
         for level in &self.levels {
             inside -= level.reach;
             if let Some(c) = level.clip {
-                b = meet(b, grow(c, inside.max(0.0)))?;
+                b = meet(b, grow(c?, inside.max(0.0)))?;
             }
         }
         Some(b)
     }
 
-    fn open(&mut self, weight: f64, reach: f64, clip: Option<[f64; 4]>, whole: bool) {
+    fn open(&mut self, weight: f64, reach: f64, clip: Option<Option<[f64; 4]>>, whole: bool) {
         self.levels.push(Level {
             m: self.m,
             weight,

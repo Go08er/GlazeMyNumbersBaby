@@ -3852,3 +3852,38 @@ fn a_large_blur_is_charged_as_the_renderer_takes_it() {
         assert!(against >= 0.85, "{n} of 1,000 px: {against:.2} of its time");
     }
 }
+
+/// Astra's tenth review, item 1: a clip of nothing that can be seen lets
+/// nothing through, however far a shadow inside it moves what is drawn. It
+/// was kept as a box of nothing at the layer's origin, which a shadow's
+/// reach inside it grew: a tile's clip wholly outside it, a shadow moving
+/// 300 px inside that, and a circle of 150 there held 720,000 bytes by the
+/// meter, past the tile's 512 KiB, and the whole tile was refused, its
+/// swatch too. 0.3 charged it nothing.
+#[test]
+fn an_empty_clip_lets_nothing_through() {
+    let (theme, _d) = load(
+        "empty-clip",
+        "return { api = 1, name = 'T', options = {
+            { id = 'p', type = 'choice', choices = { { id = 'swatch' }, { id = 'clipped' } },
+              preview = function(draw, frame, choice)
+                  draw:rect(0, 0, frame.width, frame.height, '#336699')
+                  if choice == 'clipped' then
+                      draw:push_clip(400, 400, 10, 10)
+                      draw:push_shadow({ { x = 300, y = 0, blur = 0, color = '#000000' } })
+                      draw:circle(150, 150, 150, '#ff0000')
+                      draw:pop()
+                      draw:pop()
+                  end
+              end } } }",
+    );
+    let option = &theme.def.options[0];
+    let at = |choice: &str| {
+        theme
+            .preview(option, choice, &Ctx::default())
+            .map(|_| (theme.api().frame_cost(), theme.api().frame_offscreen()))
+            .map_err(|e| e.to_string())
+    };
+    let swatch = at("swatch").unwrap();
+    assert_eq!(at("clipped"), Ok(swatch));
+}
