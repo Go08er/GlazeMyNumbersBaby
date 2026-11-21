@@ -1901,10 +1901,18 @@ impl Hub {
     /// gone is still named (put back, it is noticed, and its folder stays
     /// watched meanwhile); and a theme that didn't load (a `theme.wasm`
     /// broken or half copied is one) is named by its `theme.wasm`, so that
-    /// the build that mends it loads it.
+    /// the build that mends it loads it. A theme's own `theme.wasm` is
+    /// named whether or not it was there as it loaded: a theme with a
+    /// `theme.luau` loads without it while it is gone (a build's clean),
+    /// and it is noticed when it is back (the second review, item 2: it
+    /// wasn't, as the load without it named it no more).
     pub fn module_files(&self) -> Vec<PathBuf> {
         let files = |t: &Theme| -> Vec<PathBuf> {
-            t.modules()
+            let mut named = t.modules();
+            if !named.iter().any(|f| f == themes::WASM_FILE) {
+                named.push(themes::WASM_FILE.to_string());
+            }
+            named
                 .iter()
                 .flat_map(|f| module_paths(&t.source, f))
                 .collect()
