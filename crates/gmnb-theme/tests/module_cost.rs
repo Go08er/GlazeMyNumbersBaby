@@ -1028,6 +1028,28 @@ fn calls_of_one(calls: usize, indirect: bool) -> Vec<u8> {
     out
 }
 
+/// `GMNB_VALUES`, for [`measure_shape`]'s shapes that take it.
+fn values() -> usize {
+    std::env::var("GMNB_VALUES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(12_000)
+}
+
+/// A function of 2 locals that leaves `values` values on the operand stack,
+/// then runs `blocks` of `block` (code taking and leaving nothing), then
+/// adds the values up.
+fn stack_across(values: usize, blocks: usize, block: &[u8]) -> Vec<u8> {
+    let mut body = vec![1, 2, 0x7f];
+    body.extend(std::iter::repeat_n([0x20, 0], values).flatten());
+    for _ in 0..blocks {
+        body.extend_from_slice(block);
+    }
+    body.extend(std::iter::repeat_n(0x6a, values - 1));
+    body.extend([0x1a, 0x0b]);
+    one(body)
+}
+
 /// [`calls_values`] with the values kept in locals: `calls` calls of a
 /// helper giving `values` values, each set to locals of its own, all read
 /// and added up after the last call.
@@ -1112,6 +1134,12 @@ fn measure_shape() {
                 &[(0, body), (1, vec![0, 0x41, 0, 0x0b])],
             )
         }
+        // Gemini's fifth review, item 11: values left on the stack across
+        // control flow (`GMNB_VALUES` of them, 12,000 by default).
+        "stack-loops" => stack_across(values(), count, &[0x03, 0x40, 0x0b]),
+        "stack-loops-back" => stack_across(values(), count, &[0x03, 0x40, 0x20, 0, 0x0d, 0, 0x0b]),
+        "stack-ifs" => stack_across(values(), count, &[0x20, 0, 0x04, 0x40, 0x05, 0x0b]),
+        "stack-brif" => stack_across(values(), count, &[0x02, 0x40, 0x20, 0, 0x0d, 0, 0x0b]),
         // The same, the values kept in locals rather than on the stack.
         "calls-locals" => calls_locals(count, 64),
         "calls1-locals" => calls_locals(count, 1),
@@ -1132,4 +1160,20 @@ fn measure_shape() {
         peak_kib() / 1024,
         before / 1024
     );
+}
+
+/// Gemini's fifth review, item 11, measured as item 4's shapes are (each
+/// alone, under 1 GiB): values left on the operand stack across control
+/// flow, where every count stays low, cost the compiler little. Within 256
+/// KiB: 12,000 values across 35,000 if/elses, 0.33 s and 152 MiB; 30,000
+/// across 25,000, 0.25 s and 119 MiB; 30,000 across 20,000 blocks each
+/// with a `br_if`, 0.18 s and 91 MiB; 60,000 across 1,000 loops each
+/// branching back, 0.23 s and 42 MiB; 80,000 across 1,000 loops, 0.12 s.
+/// Nothing is counted for them, and they compile.
+#[test]
+fn values_left_on_the_stack_across_blocks_compile() {
+    let ifs = [0x20, 0, 0x04, 0x40, 0x05, 0x0b];
+    let loops_back = [0x03, 0x40, 0x20, 0, 0x0d, 0, 0x0b];
+    compiles("stack-ifs", &stack_across(30_000, 25_000, &ifs));
+    compiles("stack-loops-back", &stack_across(60_000, 1000, &loops_back));
 }
