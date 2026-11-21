@@ -1267,12 +1267,13 @@ impl Hub {
                 Some(theme) => {
                     stats.style_calls += 1;
                     let result = theme.style(&ctx).cloned();
+                    // Through the notes' bound, as every note: a `style`
+                    // that fails on every restyle once it has worked left
+                    // one more each time, before the trim (Astra's fifth
+                    // review, item 2).
                     for line in theme.take_log() {
                         eprintln!("gmnb theme {}: {line}", theme.source.id);
-                        self.notes.borrow_mut().push(Note {
-                            path: "print".into(),
-                            message: line,
-                        });
+                        self.note("print", line);
                     }
                     self.hear_made(theme);
                     match result {
@@ -1284,10 +1285,7 @@ impl Hub {
                             if theme.is_dead() {
                                 unload = Some(e.to_string());
                             } else {
-                                self.notes.borrow_mut().push(Note {
-                                    path: "style".into(),
-                                    message: e.to_string(),
-                                });
+                                self.note("style", e.to_string());
                                 if !self.style_failed.replace(true) {
                                     self.tell(&format!(
                                         "Theme “{}” has a problem: {e}",
@@ -3265,6 +3263,35 @@ mod tests {
                     hub.slow_mark("a").is_none(),
                     "a mark of files that never held still"
                 );
+            },
+        );
+    }
+
+    /// A theme whose `style` worked once and then fails on every restyle
+    /// (an option, the opacity) keeps its notes within their bound, each
+    /// failure noted once (Astra's fifth review, item 2: each appended one
+    /// more, past the trim, without end).
+    #[test]
+    fn a_style_that_keeps_failing_keeps_its_notes_bounded() {
+        hub_test(
+            "a_style_that_keeps_failing_keeps_its_notes_bounded",
+            |themes| {
+                let dir = themes.join("a");
+                std::fs::create_dir_all(&dir).expect("a theme's folder");
+                std::fs::write(
+                    dir.join(themes::THEME_FILE),
+                    "return { api = 1, name = \"a\", style = function(ctx)\n\
+                 if ctx.opacity < 1 then print(\"failing\") error(\"no\", 0) end\n\
+                 return {} end }",
+                )
+                .expect("a theme");
+                let hub = hub_with(themes, &[], "a");
+                assert_eq!(hub.shown(), "a");
+                for i in 0..400 {
+                    hub.set_opacity(0.5 + (i % 2) as f32 * 0.1, false);
+                }
+                let kept = hub.notes.borrow().len();
+                assert!(kept <= 200, "{kept} notes");
             },
         );
     }
