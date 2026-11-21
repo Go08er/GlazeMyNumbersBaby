@@ -812,6 +812,44 @@ fn a_link_to_a_modules_folder_pointed_elsewhere_reloads_its_theme() {
     assert!(!err.contains("panicked"), "{err}");
 }
 
+/// Settings' Reload of a theme that now names a module in a folder not
+/// made yet (a build's output to come), loaded at once (no compile): that
+/// folder is watched from then, and the module appearing loads the theme
+/// (the seventh reviews, item 2: only a theme switching in after its
+/// compile had the watch follow its modules, and the module went unseen).
+#[test]
+fn a_module_named_on_reload_in_a_folder_not_made_yet_is_watched_for() {
+    let display = display_or_skip!();
+    let profile = Profile::new("generated");
+    let app = Running::start(
+        &display,
+        &profile,
+        &[
+            ("GMNB_THEME", "modules"),
+            ("GMNB_PREFS", "1"),
+            ("GMNB_THEME_STATS", "60000"),
+            ("GMNB_STEPS_AFTER_MS", "3000"),
+            ("GMNB_STEPS", "press:wc-reload-theme"),
+        ],
+    );
+    app.line("gmnb theme modules: style bump 1");
+    app.line("theme: Settings built");
+    std::fs::write(
+        profile.theme().join("theme.luau"),
+        THEME.replace("modules/paint.wasm", "generated/paint.wasm"),
+    )
+    .unwrap();
+    app.line("GMNB_STEPS: pressed wc-reload-theme");
+    std::thread::sleep(Duration::from_millis(1000));
+    let generated = profile.theme().join("generated");
+    std::fs::create_dir_all(&generated).unwrap();
+    std::fs::write(generated.join("paint.wasm"), module(100)).unwrap();
+    app.line("gmnb theme modules: style bump 100");
+    let err = app.stderr();
+    drop(app);
+    assert!(!err.contains("panicked"), "{err}");
+}
+
 /// The chosen theme's module a link to a file in a build folder, the whole
 /// folder deleted (a clean that removes its output folder) and then made
 /// again with the file in it at once: the theme is loaded with it (Astra's

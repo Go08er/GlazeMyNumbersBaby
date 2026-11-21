@@ -584,6 +584,7 @@ impl ThemeSettings {
                 t.ctx.hub.reload();
                 t.rebuild_list();
                 t.rebuild_options();
+                t.sync_watch();
             });
         }
         {
@@ -719,11 +720,24 @@ impl ThemeSettings {
                         t.ctx.hub.reload();
                         t.rebuild_list();
                         t.rebuild_options();
+                        t.sync_watch();
                     }
                 }
             },
         );
         self.watch.replace(Some(watch));
+    }
+
+    /// The watch on the themes folder after a load of the chosen theme: the
+    /// modules it names now watched, from now, not at the folder's next
+    /// change (Astra's seventh review, item 2: Reload and a module's change
+    /// loaded a theme that named a module in a folder not made yet, and its
+    /// coming wasn't noticed). A theme waiting for its modules is synced
+    /// for again when it switches in.
+    fn sync_watch(&self) {
+        if let Some(watch) = self.watch.borrow().as_ref() {
+            watch.sync();
+        }
     }
 
     /// Settings closed: nothing watches the themes folder any more.
@@ -742,6 +756,7 @@ impl ThemeSettings {
         self.rebuild_list();
         if changed {
             self.rebuild_options();
+            self.sync_watch();
         }
         changed
     }

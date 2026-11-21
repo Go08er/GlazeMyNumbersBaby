@@ -116,7 +116,18 @@ impl Caught {
         match self {
             Caught::Rate(rate) => format!("{:.1} frames a second", shown_rate(*rate)),
             Caught::Frame(seconds) => {
-                format!("two frames over half a second within 10 s, the second {seconds:.2} s")
+                // Shown to a hundredth, one just past the line read as the
+                // line: said so (Astra's seventh review, item 5).
+                let shown = format!("{seconds:.2}");
+                let shown = if shown
+                    .parse::<f64>()
+                    .is_ok_and(|s| s * 1e6 <= FRAME_LINE as f64)
+                {
+                    "just over 0.50".into()
+                } else {
+                    shown
+                };
+                format!("two frames over half a second within 10 s, the second {shown} s")
             }
         }
     }
@@ -456,7 +467,7 @@ struct Begun {
     /// The frame clock's time for the frame (µs).
     frame_time: i64,
     cpu: i64,
-    asleep: i64,
+    asleep: Option<i64>,
 }
 
 /// An edge of a frame, as the floor reads it: when (µs, monotonic), and
@@ -620,6 +631,11 @@ impl Watch {
 /// After a frame of the window: what it cost, and what the floor makes
 /// of it; once the frame is done, what it decided.
 fn after_paint(hub: &Hub) {
+    // The frame done, the textures of filled pictures' versions no draw
+    // holds any more go (`replay::Cache::prune`: Astra's sixth review, item
+    // 4): this handler is there while a theme is loaded, and runs only for a
+    // frame painted, so nothing at rest.
+    hub.layers().cache.prune();
     let watch = &hub.layers().floor;
     let Some(begun) = watch.begun.take() else {
         return;
@@ -646,10 +662,14 @@ fn after_paint(hub: &Hub) {
         .own(end)
         .unwrap_or_else(|| thread_cpu_us() - begun.cpu);
     // Slept during the frame, or since the one before (the boot clock ran
-    // on while the monotonic clock stood still).
-    let before = watch.asleep.replace(Some(asleep));
-    let slept =
-        asleep - begun.asleep > 1000 || before.is_some_and(|last| begun.asleep - last > 1000);
+    // on while the monotonic clock stood still). A reading that couldn't be
+    // told is passed over: the known one before it stands for it.
+    let before = watch.asleep.get();
+    if asleep.is_some() {
+        watch.asleep.set(asleep);
+    }
+    let jumped = |from: Option<i64>, to: Option<i64>| matches!((from, to), (Some(from), Some(to)) if to - from > 1000);
+    let slept = jumped(begun.asleep.or(before), asleep) || jumped(before, begun.asleep);
     let window = watch
         .hooked
         .borrow()
@@ -751,8 +771,33 @@ fn thread_cpu_us() -> i64 {
 
 /// How long the machine has slept since it booted (µs): the monotonic
 /// clock stands still meanwhile, the boot clock doesn't.
-fn asleep_us() -> i64 {
-    clock_us(libc::CLOCK_BOOTTIME) - clock_us(libc::CLOCK_MONOTONIC)
+fn asleep_us() -> Option<i64> {
+    asleep_from(
+        || clock_us(libc::CLOCK_BOOTTIME),
+        || clock_us(libc::CLOCK_MONOTONIC),
+    )
+}
+
+/// [`asleep_us`] of the boot clock `boot` and the monotonic `mono`: the
+/// boot clock read between two reads of the monotonic one, taken only if
+/// those are close (a thread held up between the two clocks' reads, read
+/// one long after the other, and the reading moved by the hold: the next
+/// looked like a sleep, the frame went uncounted and the forgiven one was
+/// forgotten; Astra's seventh review, item 6). Tried three times; `None`
+/// where it can't be told.
+fn asleep_from(mut boot: impl FnMut() -> i64, mut mono: impl FnMut() -> i64) -> Option<i64> {
+    /// How far apart the two monotonic reads may be (µs): well under the
+    /// 1 ms a sleep is taken for.
+    const CLOSE: i64 = 200;
+    for _ in 0..3 {
+        let before = mono();
+        let boot = boot();
+        let after = mono();
+        if (0..=CLOSE).contains(&(after - before)) {
+            return Some(boot - before - (after - before) / 2);
+        }
+    }
+    None
 }
 
 // ---- The marks --------------------------------------------------------------------
@@ -805,7 +850,9 @@ impl Mark {
         v.insert("files".into(), Value::from(self.files.as_str()));
         match self.caught {
             Caught::Rate(rate) => v.insert("rate".into(), Value::from(shown_rate(rate))),
-            Caught::Frame(frame) => v.insert("frame".into(), Value::from(round(frame, 1000.0))),
+            // To the microsecond, as it was charged: to the thousandth, one
+            // just past the line was saved as the line (the seventh review).
+            Caught::Frame(frame) => v.insert("frame".into(), Value::from(round(frame, 1e6))),
         };
         v.insert("at".into(), Value::from(self.at));
         v.insert("anyway".into(), Value::from(self.anyway));
@@ -1761,6 +1808,69 @@ mod tests {
             );
             assert!(own >= PAINT - WAIT, "read {at}: {own} µs");
         }
+    }
+
+    /// The thread held up between the reads of the boot clock and the
+    /// monotonic one (2 ms, wherever it falls) doesn't look like the machine
+    /// sleeping: no reading moves by more than the 1 ms that is taken for a
+    /// sleep (Astra's seventh review, item 6: read the one, held up, then the
+    /// other, the reading fell by the hold, and the next, put right, looked
+    /// like a sleep; the frame wasn't counted, and the forgiven one was
+    /// forgotten).
+    #[test]
+    fn a_thread_held_up_between_the_clocks_reads_is_no_sleep() {
+        const SLEPT: i64 = 5_000_000;
+        const HELD: i64 = 2_000;
+        for held in 1..=6 {
+            let time = Cell::new(1_000_000i64);
+            let reads = Cell::new(0);
+            let tick = || {
+                reads.set(reads.get() + 1);
+                if reads.get() == held {
+                    time.set(time.get() + HELD);
+                }
+                time.set(time.get() + 1);
+            };
+            let boot = || {
+                tick();
+                time.get() + SLEPT
+            };
+            let mono = || {
+                tick();
+                time.get()
+            };
+            let known: Vec<i64> = (0..3).filter_map(|_| asleep_from(boot, mono)).collect();
+            assert!(!known.is_empty(), "held before read {held}: no reading");
+            for pair in known.windows(2) {
+                assert!(
+                    (pair[1] - pair[0]).abs() <= 1000,
+                    "held before read {held}: {known:?} looks like a sleep"
+                );
+            }
+        }
+    }
+
+    /// A frame just past half a second (0.500001 s) that catches a theme is
+    /// said to be just over 0.50 s, never "0.50 s", and its mark keeps it to
+    /// the microsecond, never 0.5 (Astra's seventh review, item 5).
+    #[test]
+    fn a_frame_just_past_the_line_is_said_and_kept_past_it() {
+        let caught = Caught::Frame(0.500001);
+        assert!(
+            caught.said().contains("just over 0.50 s"),
+            "{}",
+            caught.said()
+        );
+        let mark = Mark {
+            files: "f".into(),
+            caught,
+            at: 1,
+            anyway: false,
+        };
+        assert_eq!(mark.to_json()["frame"], 0.500001);
+        assert_eq!(Mark::from_json(&mark.to_json()), Some(mark));
+        // One plainly past it is said as it is.
+        assert!(Caught::Frame(0.62).said().ends_with("the second 0.62 s"));
     }
 
     /// A `schedstat` line of zeros is no reading: a kernel that doesn't

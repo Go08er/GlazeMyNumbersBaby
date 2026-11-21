@@ -1104,3 +1104,61 @@ fn a_first_sound_made_in_a_draw_with_settings_open_draws_cleanly() {
         "{err}"
     );
 }
+
+/// A picture a theme fills, drawn only in Settings' tiles and set anew, to
+/// other bytes, after each (so that the version a tile shows is held by the
+/// tile alone, the picture's own being one no tile drew):
+/// the textures of those versions (of their own pixels) go once Settings has
+/// closed and its tiles with it, with no other filled picture drawn after
+/// (Astra's sixth review, item 4: they stayed, past the theme's 32 MiB of
+/// pictures, until a filled picture was next drawn or the theme changed).
+#[test]
+fn a_filled_pictures_texture_goes_with_the_tiles_that_drew_it() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    const THEME: &str = r#"
+local pic = gmnb.pixels(8, 8)
+pic:set(buffer.fromstring(string.rep("\255", 256)))
+local n = 0
+return { api = 1, name = "Tiled", options = {
+	{ id = "pick", type = "choice", label = "Pick", choices = { { id = "a" }, { id = "b" } },
+	  preview = function(draw, frame, choice)
+		draw:image(pic, 0, 0, frame.width, frame.height)
+		n += 1
+		pic:set(buffer.fromstring(string.rep(string.char(n % 200), 256)))
+	  end } } }"#;
+    let textures = |err: &str| -> String {
+        let stats = err
+            .lines()
+            .find(|l| l.starts_with("theme: Stats"))
+            .unwrap_or_else(|| panic!("no stats: {err}"));
+        let at = stats.find("textures: ").expect("textures");
+        stats[at..].split(',').next().unwrap().to_string()
+    };
+    // Settings open: the tiles' versions are textures.
+    let err = run(
+        &display,
+        THEME,
+        &[
+            ("GMNB_SIZE", "900x1400"),
+            ("GMNB_THEME_STATS", "3000"),
+            ("GMNB_STEPS", "settings;wait:3500;quit"),
+        ],
+        30_000,
+    );
+    assert_ne!(textures(&err), "textures: 0", "{err}");
+    // Closed: it goes.
+    let err = run(
+        &display,
+        THEME,
+        &[
+            ("GMNB_SIZE", "900x1400"),
+            ("GMNB_THEME_STATS", "4500"),
+            ("GMNB_STEPS", "settings;wait:1500;close;wait:3500;quit"),
+        ],
+        30_000,
+    );
+    assert_eq!(textures(&err), "textures: 0", "{err}");
+}
