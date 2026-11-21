@@ -852,7 +852,7 @@ fn built_in_themes_are_installed_once_and_restored_from_settings() {
             ("GMNB_PREFS", "1"),
             (
                 "GMNB_STEPS",
-                "wait:300;themes;press:wc-restore-themes;wait:800;themes;quit",
+                "wait:300;themes;press:wc-restore-themes;wait:800;themes;untilshown:aurora;quit",
             ),
         ],
     );
@@ -889,7 +889,10 @@ fn built_in_themes_are_installed_once_and_restored_from_settings() {
     // (Aurora is its module alone: theme.wasm and its fonts.)
     assert!(profile.themes().join("aurora/theme.wasm").is_file());
     assert!(!profile.themes().join("aurora/theme.luau").exists());
-    // Restored, the chosen theme was loaded: no note of it missing after.
+    // Restored, the chosen theme was loaded, and switched in once its module
+    // compiled (waited for: a loaded machine took longer than a fixed wait,
+    // and quit said it still wasn't installed): no note of it missing after.
+    assert!(err.contains("GMNB_STEPS: shown aurora"), "{err}");
     let restored_at = err.find("themes: ").unwrap();
     assert_eq!(
         err[restored_at..].matches("isn't installed").count(),

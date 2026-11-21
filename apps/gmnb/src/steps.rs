@@ -101,6 +101,9 @@ enum Step {
     Slide(String, Vec<f64>),
     TileScale(f32),
     HoldSwitch(String),
+    /// Until the theme shows (its compile done), the bound at most: the
+    /// steps after wait for it.
+    UntilShown(String, Option<std::time::Instant>),
     SetHeldSwitch(bool),
     Options,
     Tiles,
@@ -156,6 +159,7 @@ fn parse(spec: &str) -> VecDeque<Step> {
                 "choose" => Step::Choose(arg.trim().to_string()),
                 "setheld" => Step::SetHeld(arg.trim().to_string()),
                 "holdswitch" => Step::HoldSwitch(arg.trim().to_string()),
+                "untilshown" => Step::UntilShown(arg.trim().to_string(), None),
                 "setheldswitch" => Step::SetHeldSwitch(arg.trim() == "on"),
                 "tilescale" => Step::TileScale(arg.trim().parse().ok()?),
                 "focusrow" => Step::FocusRow(arg.trim().to_string()),
@@ -477,6 +481,20 @@ fn next(win: Rc<Window>, steps: std::cell::RefCell<VecDeque<Step>>, gap: u64) {
                     );
                 }
                 _ => eprintln!("GMNB_STEPS: no colour button held, or no colour {hex:?}"),
+            }
+        }
+        Step::UntilShown(id, until) => {
+            let until =
+                until.unwrap_or_else(|| std::time::Instant::now() + Duration::from_secs(20));
+            if win.ctx().hub.shown() == id {
+                eprintln!("GMNB_STEPS: shown {id}");
+            } else if std::time::Instant::now() >= until {
+                eprintln!("GMNB_STEPS: {id} not shown in 20 s");
+            } else {
+                steps
+                    .borrow_mut()
+                    .push_front(Step::UntilShown(id, Some(until)));
+                pause = 100;
             }
         }
         Step::HoldSwitch(class) => {
