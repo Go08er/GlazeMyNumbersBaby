@@ -146,3 +146,144 @@ fn a_picture_changed_every_frame_needs_room_for_the_version_a_draw_holds() {
         Some("set\ttrue")
     );
 }
+
+// ---- A new picture asked for while an earlier version is still shown -----------------
+
+/// The peer review's L3: a theme of a 64 × 64 pixel picture (16 KiB), drawn
+/// each frame and set to other bytes on its second frame only; from the
+/// second frame on it asks for `ask`, a new picture, and prints its width.
+/// The image total is a mebibyte, and one image file may be tried.
+fn lazy(name: &str, ask: &str, big: Option<(u32, u32)>) -> (Dir, Theme, Rc<Cell<f64>>) {
+    let dir = std::env::temp_dir().join(format!("gmnb-pixels-lazy-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    if let Some((w, h)) = big {
+        std::fs::write(dir.join("big.png"), png_header(w, h)).unwrap();
+    }
+    std::fs::write(
+        dir.join("theme.luau"),
+        format!(
+            r#"
+local c = gmnb.pixels(64, 64)
+local buf = buffer.create(64 * 64 * 4)
+local n = 0
+return {{ api = 1, name = 'T', layers = {{ background = {{ draw = function(draw, frame)
+	n += 1
+	if n == 2 then
+		buffer.writeu32(buf, 0, 0xff0000ff)
+		print("set", c:set(buf))
+	end
+	if n >= 2 then
+		print("asked", {ask}.width)
+	end
+	draw:image(c, 0, 0, 10, 10)
+end }} }} }}"#
+        ),
+    )
+    .unwrap();
+    let mut limits = Limits::default();
+    limits.draw.image_bytes = 1 << 20;
+    limits.draw.images = 1;
+    let theme = Theme::load(Source::folder("t", &dir), limits).unwrap_or_else(|e| panic!("{e}"));
+    let clock = Rc::new(Cell::new(0.0));
+    let held = clock.clone();
+    theme.api().set_clock(Rc::new(move || held.get()));
+    (Dir(dir), theme, clock)
+}
+
+/// `n` frames a second apart, each drawn while the frame before is held, as a
+/// layer holds it: each frame's lines in the log, and when it is owed a frame.
+fn run(theme: &Theme, clock: &Cell<f64>, n: usize) -> Vec<(Vec<String>, Option<f64>)> {
+    let mut last: Option<Drawn> = None;
+    let mut out = Vec::new();
+    for _ in 0..n {
+        clock.set(clock.get() + 1.0);
+        let drawn = theme
+            .draw(
+                LayerKind::Background,
+                &Ctx::default(),
+                &Frame::sized(40.0, 40.0),
+            )
+            .unwrap_or_else(|e| panic!("{e:?}"));
+        out.push((theme.take_log(), drawn.retry));
+        last = Some(drawn);
+    }
+    drop(last);
+    out
+}
+
+fn draw_notes(theme: &Theme) -> Vec<String> {
+    theme
+        .take_draw_notes()
+        .into_iter()
+        .map(|n| n.message)
+        .collect()
+}
+
+/// The pictures as they stand and the new one come to the whole total, and
+/// the version the first frame drew, still shown, is 16 KiB more: the new
+/// picture is refused for now (it counted only the pictures as they stand,
+/// so 1 MiB and 16 KiB were live), as a `set` is: with a note, not
+/// remembered, not one of the image files tried, and the layer owed a frame.
+/// The frame after, that version has gone, and it is made.
+#[test]
+fn a_new_picture_the_earlier_versions_leave_no_room_for_waits_for_them() {
+    for (kind, ask, big) in [
+        ("pixels", "gmnb.pixels(512, 504)", None),
+        ("image", "gmnb.image('big.png')", Some((512, 504))),
+    ] {
+        let (_d, t, clock) = lazy(&format!("for-now-{kind}"), ask, big);
+        let frames = run(&t, &clock, 4);
+        assert_eq!(frames[0], (vec![], None), "{kind}");
+        assert_eq!(
+            frames[1].0,
+            ["set\ttrue", "asked\t0"],
+            "{kind}: refused for now"
+        );
+        assert!(
+            frames[1].1.is_some_and(|r| r <= 1.0 / 30.0),
+            "{kind}: owed a frame: {:?}",
+            frames[1].1
+        );
+        assert_eq!(
+            frames[2].0,
+            ["asked\t512"],
+            "{kind}: made, the earlier one gone"
+        );
+        assert_eq!(frames[3].0, ["asked\t512"], "{kind}");
+        let notes = draw_notes(&t);
+        assert!(
+            notes
+                .iter()
+                .any(|n| n.contains("with the earlier ones still shown")),
+            "{kind}: {notes:?}"
+        );
+        assert_eq!(t.api().pictures().len(), 2, "{kind}");
+    }
+}
+
+/// A new picture over the total as the pictures stand is refused for good,
+/// as before, whatever earlier versions are shown: asked again it isn't
+/// looked at again (here its file has become small enough meanwhile), and
+/// no frame is owed.
+#[test]
+fn a_new_picture_over_the_total_as_the_pictures_stand_is_refused_for_good() {
+    let (d, t, clock) = lazy("for-good", "gmnb.image('big.png')", Some((512, 512)));
+    let frames = run(&t, &clock, 2);
+    assert_eq!(
+        frames[1],
+        (vec!["set\ttrue".into(), "asked\t0".into()], None)
+    );
+    let notes = draw_notes(&t);
+    assert!(
+        notes.iter().any(|n| n.contains("big.png")
+            && n.contains("over 1 MiB decoded; left out")
+            && !n.contains("earlier")),
+        "{notes:?}"
+    );
+    std::fs::write(d.0.join("big.png"), png_header(1, 1)).unwrap();
+    let frames = run(&t, &clock, 2);
+    assert_eq!(frames[0], (vec!["asked\t0".into()], None));
+    assert_eq!(frames[1], (vec!["asked\t0".into()], None));
+    assert_eq!(t.api().pictures().len(), 1);
+}

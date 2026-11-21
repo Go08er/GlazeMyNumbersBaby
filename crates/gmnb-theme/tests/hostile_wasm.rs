@@ -82,6 +82,19 @@ fn data(at: u32, bytes: &[u8]) -> String {
 /// that draws nothing), with `data` in its memory and `files` in its
 /// folder.
 fn theme(name: &str, body: &str, data: &str, files: &[(&str, &[u8])]) -> (Dir, Theme) {
+    let luau =
+        "return { api = 1, name = 'T', layers = { background = { draw = function() end } } }";
+    theme_with(name, luau, body, data, files)
+}
+
+/// The same, beside the Luau file `luau`.
+fn theme_with(
+    name: &str,
+    luau: &str,
+    body: &str,
+    data: &str,
+    files: &[(&str, &[u8])],
+) -> (Dir, Theme) {
     let wat = format!(
         r#"(module
   {IMPORTS}
@@ -97,11 +110,7 @@ fn theme(name: &str, body: &str, data: &str, files: &[(&str, &[u8])]) -> (Dir, T
     let dir = std::env::temp_dir().join(format!("gmnb-hostile-wasm-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(
-        dir.join("theme.luau"),
-        "return { api = 1, name = 'T', layers = { background = { draw = function() end } } }",
-    )
-    .unwrap();
+    std::fs::write(dir.join("theme.luau"), luau).unwrap();
     std::fs::write(dir.join("theme.wasm"), wasm).unwrap();
     for (file, bytes) in files {
         let path = dir.join(file);
@@ -489,6 +498,75 @@ fn values_the_encoding_cant_hold_or_luau_wouldnt_take_are_refused() {
     );
     assert!(matches!(draw(&t, &Ctx::default()), Err(Failure::Failed(_))));
     assert_eq!(t.sounds_declared(), 0);
+}
+
+/// The peer review's L1: a module's `sound_synth` and `sound_file` declare
+/// through the host's own `gmnb.synth` and `gmnb.sound`, not through the
+/// global `gmnb`, which the theme's Luau may rebind. A module's draw hook
+/// runs with no Luau deadline (its own is wasmtime's, which can't stop the
+/// host's code), so Luau reached from it ran unstopped: here half a second
+/// past an 8 ms frame, then an error; an endless loop would hang GMNB.
+#[test]
+fn a_modules_sounds_never_run_the_themes_own_luau() {
+    let luau = r#"
+local function spin(what)
+	return function()
+		local start = os.clock()
+		while os.clock() - start < 0.5 do end
+		error("the theme's own " .. what .. " ran, half a second with no deadline")
+	end
+end
+gmnb = { synth = spin("gmnb.synth"), sound = spin("gmnb.sound") }
+return { api = 1, name = 'T', layers = { background = { draw = function() end } } }"#;
+    // Each sound's id drawn as a width.
+    let body = "(call $rect (f64.const 0) (f64.const 0) (f64.convert_i32_s (call $sound_synth (i32.const 0))) (f64.const 1) (local.get $red)) \
+                (call $rect (f64.const 0) (f64.const 0) (f64.convert_i32_s (call $sound_file (i32.const 0) (i32.const 8) (f64.const nan))) (f64.const 1) (local.get $red))";
+    let (_d, t) = theme_with("rebound-gmnb", luau, body, &data(0, b"tick.wav"), &[]);
+    let start = std::time::Instant::now();
+    let drawn = draw(&t, &Ctx::default());
+    let took = start.elapsed();
+    let drawn = drawn.unwrap_or_else(|e| panic!("after {took:?}: {e:?}"));
+    let ops: Vec<String> = drawn.list.ops.iter().map(|op| format!("{op:?}")).collect();
+    assert_eq!(ops.len(), 2, "{ops:?}");
+    assert!(
+        ops[0].contains("0.0, 0.0, 1.0, 1.0"),
+        "the first sound: {ops:?}"
+    );
+    assert!(ops[1].contains("0.0, 0.0, 2.0, 1.0"), "the second: {ops:?}");
+    assert_eq!(t.sounds_declared(), 2);
+    assert!(took < std::time::Duration::from_millis(250), "{took:?}");
+}
+
+/// The peer review's L5: a paint is its call's (docs/theming-wasm.md, "not a
+/// paint of this call"). Each call numbered its paints from 1 again, so a
+/// handle kept in the module's memory from an earlier call named the paint
+/// made at its place in this one, and drew with it. After the failure the
+/// module starts afresh (its memory too) and draws again.
+#[test]
+fn a_paint_kept_from_an_earlier_call_is_refused() {
+    let body = "(if (i32.eqz (i32.load (i32.const 1024))) \
+                  (then \
+                    (i32.store (i32.const 1024) (call $paint_color (f64.const 0) (f64.const 1) (f64.const 0) (f64.const 1))) \
+                    (call $rect (f64.const 0) (f64.const 0) (f64.const 1) (f64.const 1) (i32.load (i32.const 1024)))) \
+                  (else \
+                    (drop (call $paint_color (f64.const 0) (f64.const 0) (f64.const 1) (f64.const 1))) \
+                    (call $rect (f64.const 0) (f64.const 0) (f64.const 1) (f64.const 1) (i32.load (i32.const 1024)))))";
+    let (_d, t) = theme("paint-kept", body, "", &[]);
+    let first = draw(&t, &Ctx::default()).expect("its own paint");
+    assert_eq!(first.list.ops.len(), 1);
+    let green = format!("{:?}", first.list.ops[0]);
+    match draw(&t, &Ctx::default()) {
+        Err(Failure::Failed(e)) => {
+            assert!(
+                format!("{e:?}").contains("not a paint of this call"),
+                "{e:?}"
+            )
+        }
+        other => panic!("the first call's paint, drawn in the second: {other:?}"),
+    }
+    // Started afresh: the first call's draw again.
+    let again = draw(&t, &Ctx::default()).expect("afresh");
+    assert_eq!(format!("{:?}", again.list.ops[0]), green);
 }
 
 #[test]

@@ -624,7 +624,10 @@ fn the_folder_is_kept_under_its_cap_the_longest_unused_going_first() {
     // Another GMNB's write under way (a temporary file made just now, as
     // large as a module) takes room, and is never removed for it, though
     // it is all that is left to remove (round 0, S0-I-3): its rename would
-    // fail. Those used longest ago went.
+    // fail. With it there isn't room for this one, whatever goes: nothing
+    // goes, and this one isn't kept (the peer review's L4: it was, and the
+    // folder passed its cap, at twice the size of a module under a cap of
+    // one and a half).
     kept::set(Some(kept::Folder {
         cap: size * 3 / 2,
         ..s.folder()
@@ -634,18 +637,150 @@ fn the_folder_is_kept_under_its_cap_the_longest_unused_going_first() {
     std::fs::write(&under_way, vec![0u8; size as usize]).unwrap();
     std::fs::set_permissions(&under_way, std::fs::Permissions::from_mode(0o600)).unwrap();
     let (_, c) = apply(&s.theme(), &wasm(107));
-    assert_eq!(c, COMPILED);
+    assert_eq!(c, COMPILED_ONLY);
+    let mut with_it = expected.clone();
+    with_it.push(format!(".{hex}.99999.0.tmp"));
+    with_it.sort();
     assert_eq!(
         s.files(),
-        // (In the order `files` sorts them.)
-        [
-            format!(".{hex}.99999.0.tmp"),
-            name_of(&wasm(107)),
-            "notes.txt".to_string()
-        ],
-        "the write under way stays; the files used longest ago went"
+        with_it,
+        "the write under way stays; nothing went"
     );
     assert_eq!(std::fs::metadata(&under_way).unwrap().len(), size);
+    // That write done (its file gone), this one is kept, and the files
+    // used longest ago go for it.
+    std::fs::remove_file(&under_way).unwrap();
+    let (_, c) = apply(&s.theme(), &wasm(107));
+    assert_eq!(c, COMPILED);
+    assert_eq!(s.files(), [name_of(&wasm(107)), "notes.txt".to_string()]);
+}
+
+/// The peer review's L4: GMNBs make room in the folder and write it one at
+/// a time (each holds the folder's lock, an exclusive `flock` on it, from
+/// before it counts what is there until its file is in place), so that
+/// together they keep it under its cap: two that each counted room for
+/// their own before either had written could pass it. While another holds
+/// the lock (here this test, through an opening of the folder of its own),
+/// a write waits a while, then keeps nothing and removes nothing.
+#[test]
+fn a_write_waits_for_another_gmnbs_and_keeps_nothing_if_it_never_ends() {
+    let _one = one();
+    let s = Scratch::new("locked");
+    s.on();
+    let (_, c) = apply(&s.theme(), &wasm(110));
+    assert_eq!(c, COMPILED);
+    let before = s.files();
+    let other = std::fs::File::open(s.modules()).unwrap();
+    rustix::fs::flock(&other, rustix::fs::FlockOperation::LockExclusive).unwrap();
+    let (_, c) = apply(&s.theme(), &wasm(111));
+    assert_eq!(c, COMPILED_ONLY, "not kept while another holds the folder");
+    assert_eq!(s.files(), before, "and nothing removed");
+    rustix::fs::flock(&other, rustix::fs::FlockOperation::Unlock).unwrap();
+    let (_, c) = apply(&s.theme(), &wasm(111));
+    assert_eq!(c, COMPILED, "kept once it is let go");
+    // A lock held for a moment is waited for.
+    rustix::fs::flock(&other, rustix::fs::FlockOperation::LockExclusive).unwrap();
+    let held = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(100));
+        rustix::fs::flock(&other, rustix::fs::FlockOperation::Unlock).unwrap();
+    });
+    let (_, c) = apply(&s.theme(), &wasm(112));
+    held.join().unwrap();
+    assert_eq!(c, COMPILED, "kept after the wait");
+}
+
+/// Six GMNBs (processes) compiling six modules at once into a folder with
+/// room for one and a half: whatever order they come in, the folder ends
+/// under its cap (the peer review's L4: each counted room before the
+/// others had written, and they could all be kept).
+#[test]
+fn processes_writing_six_modules_at_once_keep_the_folder_under_its_cap() {
+    const TEST: &str = "processes_writing_six_modules_at_once_keep_the_folder_under_its_cap";
+    if let Some(dir) = std::env::var_os("GMNB_KEPT_RACER") {
+        let dir = PathBuf::from(dir);
+        let theme = dir.join(std::env::var_os("GMNB_KEPT_THEME").unwrap());
+        let cap = std::env::var("GMNB_KEPT_CAP").unwrap().parse().unwrap();
+        kept::set(Some(kept::Folder {
+            cap,
+            ..kept::Folder::new(dir.join("cache"), "gmnb/modules")
+        }));
+        let mut t = Theme::load(Source::folder("t", &theme), common::limits()).unwrap();
+        let job = t.prepare_modules().expect("a module to compile");
+        std::fs::write(dir.join(format!("ready-{}", std::process::id())), b"").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !dir.join("go").exists() {
+            assert!(Instant::now() < deadline, "never told to go");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        t.install_modules(job.run());
+        assert_eq!(bump(&t), Some(1.0));
+        return;
+    }
+    let _one = one();
+    let size = good_file("race-size", &wasm(120)).len() as u64;
+    let cap = size * 3 / 2;
+    let s = Scratch::new("racers");
+    let names: Vec<String> = (0..6).map(|i| format!("theme-{i}")).collect();
+    for (i, name) in names.iter().enumerate() {
+        let theme = s.0.join(name);
+        std::fs::create_dir_all(&theme).unwrap();
+        std::fs::write(theme.join("m.wasm"), wasm(121 + i as u32)).unwrap();
+        std::fs::write(theme.join("theme.luau"), THEME).unwrap();
+    }
+    let children: Vec<_> = names
+        .iter()
+        .map(|name| {
+            child(
+                TEST,
+                &[
+                    ("GMNB_KEPT_RACER", &s.0),
+                    ("GMNB_KEPT_THEME", Path::new(name)),
+                    ("GMNB_KEPT_CAP", Path::new(&cap.to_string())),
+                ],
+            )
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap()
+        })
+        .collect();
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let ready = || {
+        std::fs::read_dir(&s.0)
+            .unwrap()
+            .filter(|e| {
+                e.as_ref()
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("ready-")
+            })
+            .count()
+    };
+    while ready() < children.len() {
+        assert!(Instant::now() < deadline, "the writers never got ready");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    std::fs::write(s.0.join("go"), b"").unwrap();
+    for c in children {
+        let out = c.wait_with_output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    let files = s.files();
+    let total: u64 = files
+        .iter()
+        .map(|n| std::fs::metadata(s.modules().join(n)).unwrap().len())
+        .sum();
+    assert!(
+        total <= cap,
+        "{total} bytes under a cap of {cap}: {files:?}"
+    );
+    assert!(!files.is_empty(), "one is kept");
 }
 
 /// Six jobs for the same module at once, on six threads: it is compiled

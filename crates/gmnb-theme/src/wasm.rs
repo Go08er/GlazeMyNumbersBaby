@@ -205,7 +205,13 @@ pub(crate) struct Host {
     keys: Vec<KeyCell>,
     readout: Option<Readout>,
     ctx: Ctx,
+    /// This call's paints. The first is numbered one more than
+    /// `paints_before`, the paints this instance's earlier calls made, so
+    /// that a handle kept from an earlier call is none of this call's (the
+    /// peer review's L5: each call numbered its own from 1, and a kept
+    /// handle drew with the paint made at its place).
     paints: Vec<Paint>,
+    paints_before: usize,
     /// The pictures this instance has asked for.
     pictures_asked: usize,
     /// What the rest of Luau's calls keep (its SVG paths, `ctx.base`).
@@ -223,6 +229,7 @@ impl Host {
             readout: None,
             ctx: Ctx::default(),
             paints: Vec::new(),
+            paints_before: 0,
             pictures_asked: 0,
             calls: calls::State::new(),
         }
@@ -276,11 +283,22 @@ impl Host {
         if self.ctx != *ctx {
             self.ctx = ctx.clone();
         }
-        self.paints.clear();
+        self.forget_paints();
     }
 
     /// It ended.
     fn end(&mut self) {
+        self.forget_paints();
+    }
+
+    /// The call's paints are no longer its: the next call's are numbered on
+    /// from them (from 1 again only once the numbers would pass `i32`'s,
+    /// some two thousand million paints later).
+    fn forget_paints(&mut self) {
+        self.paints_before += self.paints.len();
+        if self.paints_before > i32::MAX as usize - PAINTS {
+            self.paints_before = 0;
+        }
         self.paints.clear();
     }
 }
@@ -499,8 +517,9 @@ impl Returned {
 /// out of its memory and read (within `limits`' caps) inside the span: a
 /// call it takes past the deadline is the call's timeout, as reading back
 /// a Luau hook's value is. A trap or a timeout starts the module afresh at
-/// its next call; a value it can't hand over doesn't (its memory is as the
-/// call left it). Holding, a strike, switching off: the caller's.
+/// its next call; a value it can't hand over in time doesn't (its memory is
+/// as the call left it), and past its time is a timeout whatever it handed
+/// over. Holding, a strike, switching off: the caller's.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn call(
     modules: &RefCell<Modules>,
@@ -560,46 +579,45 @@ pub(crate) fn call(
         };
     }
     let returned = match (returns, &results[0]) {
-        (Returns::Nothing, _) => Returned::Nothing,
+        (Returns::Nothing, _) => Ok(Returned::Nothing),
         (Returns::Again, Val::F64(bits)) => {
             let again = f64::from_bits(*bits);
             // (NaN is nil. Luau's converter takes no number that isn't finite:
             // a hook that gives back `math.huge` is a failure there, and
             // here, not a request for the next frame.)
             if again.is_infinite() {
-                return Err(ThemeError::Unsupported(format!(
+                Err(ThemeError::Unsupported(format!(
                     "{FILE}: {export} gave back the number {again} (only finite numbers are taken)"
-                )));
+                )))
+            } else {
+                Ok(Returned::Again((!again.is_nan()).then_some(again)))
             }
-            Returned::Again((!again.is_nan()).then_some(again))
         }
-        (Returns::Value, Val::I32(0)) => Returned::Value(ThemeValue::Nil),
-        (Returns::Value, Val::I32(at)) => {
-            let Some(memory) = memory else {
-                return Err(ThemeError::Unsupported(format!(
-                    "{FILE}: {export} gave back a value, and the module has no memory"
-                )));
-            };
-            let read = crate::encoded::read(memory.data(&live.store), *at as u32, limits)
-                .and_then(|frame| crate::encoded::decode(&frame, limits));
-            Returned::Value(read.map_err(|e| about(e, &format!("{FILE}: {export}")))?)
-        }
-        _ => {
-            return Err(ThemeError::Unsupported(format!(
-                "{FILE}: {export} gave back a value of the wrong type"
-            )));
-        }
+        (Returns::Value, Val::I32(0)) => Ok(Returned::Value(ThemeValue::Nil)),
+        (Returns::Value, Val::I32(at)) => match memory {
+            None => Err(ThemeError::Unsupported(format!(
+                "{FILE}: {export} gave back a value, and the module has no memory"
+            ))),
+            Some(memory) => crate::encoded::read(memory.data(&live.store), *at as u32, limits)
+                .and_then(|frame| crate::encoded::decode(&frame, limits))
+                .map(Returned::Value)
+                .map_err(|e| about(e, &format!("{FILE}: {export}"))),
+        },
+        _ => Err(ThemeError::Unsupported(format!(
+            "{FILE}: {export} gave back a value of the wrong type"
+        ))),
     };
     if span.is_over() {
         // The call came back, but past its time (reading what it handed over
         // took the rest of it, or the timer was a tick late): a timeout like
         // any other, so the module starts afresh at its next call, and is
-        // counted as one.
+        // counted as one. Judged before what it handed over: a value it
+        // can't hand over doesn't hide the timeout (the peer review's L2).
         m.own_failed(at);
         module::count_timeout();
         return Err(ThemeError::Timeout(span.limit()));
     }
-    Ok(returned)
+    returned
 }
 
 /// `e`, saying what it is about.
@@ -1101,7 +1119,7 @@ fn paint(c: &mut Caller<'_, Data>, what: &str, handle: i32) -> Result<Paint> {
     let h = host(c)?;
     usize::try_from(handle)
         .ok()
-        .and_then(|i| i.checked_sub(1))
+        .and_then(|n| n.checked_sub(h.paints_before + 1))
         .and_then(|i| h.paints.get(i))
         .cloned()
         .ok_or_else(|| fail(format!("{what}: not a paint of this call")))
@@ -1113,7 +1131,7 @@ fn add_paint(c: &mut Caller<'_, Data>, p: Paint) -> Result<i32> {
         return Err(fail(format!("more than {PAINTS} paints in one call")));
     }
     h.paints.push(p);
-    Ok(h.paints.len() as i32)
+    Ok((h.paints_before + h.paints.len()) as i32)
 }
 
 fn own_picture(s: &Shared, what: &str, handle: i32) -> Result<ImageId> {

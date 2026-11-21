@@ -73,8 +73,9 @@ pub(crate) const SVG_BYTES: usize = 1 << 20;
 /// An SVG path's handle: the instance's serial × this, plus its place from 1.
 const SVG_SLOTS: u32 = 2048;
 /// Serials go from 1 (so that no SVG path's handle is below 2049, none the
-/// number of a picture or a paint a theme has) and come round after this
-/// many instances (handles stay under 2^31).
+/// number of a picture a theme has; a paint's number may be any, since an
+/// instance numbers its paints on from call to call) and come round after
+/// this many instances (handles stay under 2^31).
 const SERIALS: u32 = 1 << 20;
 /// A file's path in the theme's folder, at most (`image_load`, …).
 pub(crate) const FILE_BYTES: usize = 4096;
@@ -750,12 +751,12 @@ pub(super) fn add(l: &mut Linker<Data>) -> wasmtime::Result<()> {
                 let what = if animated { "animation" } else { "image" };
                 let file = utf8(&mut c, what, at, len, FILE_BYTES)?;
                 let s = shared(&mut c)?;
-                let mut pictures = s.pictures.borrow_mut();
                 let id = if animated {
-                    pictures.animation_file(&file)
+                    s.pictures.borrow_mut().animation_file(&file)
                 } else {
-                    pictures.image(&file)
+                    s.pictures.borrow_mut().image(&file)
                 };
+                crate::picture::owe_a_frame(&s);
                 Ok(id.map_or(0, |id| id.0 as i32 + 1))
             },
         )?;
@@ -768,6 +769,7 @@ pub(super) fn add(l: &mut Linker<Data>) -> wasmtime::Result<()> {
             let height = crate::picture::pixels_side(height).map_err(mlua_error)?;
             let s = shared(&mut c)?;
             let id = s.pictures.borrow_mut().pixels_picture(width, height);
+            crate::picture::owe_a_frame(&s);
             Ok(id.map_or(0, |id| id.0 as i32 + 1))
         },
     )?;

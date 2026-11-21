@@ -227,6 +227,13 @@ fn handle(lua: &Lua, id: usize) -> mlua::Result<Table> {
     Ok(t)
 }
 
+/// Where [`register`] keeps the host's own `gmnb.synth` and `gmnb.sound`
+/// (named values of the registry, which no script reaches): what a theme's
+/// own module declares its sounds through ([`declare_one`]), never the
+/// global `gmnb`, which the theme's Luau may rebind.
+const SYNTH: &str = "gmnb.synth";
+const SOUND: &str = "gmnb.sound";
+
 /// Adds `gmnb.synth`, `gmnb.sound` and `gmnb.note` to the `gmnb` table.
 pub fn register(lua: &Lua, gmnb: &Table) -> mlua::Result<()> {
     let sounds: Shared = Rc::default();
@@ -270,25 +277,23 @@ pub fn register(lua: &Lua, gmnb: &Table) -> mlua::Result<()> {
     };
 
     let synth = declare.clone();
-    gmnb.raw_set(
-        "synth",
-        lua.create_function(move |lua, recipe: Value| {
-            let mut notes = Notes::default();
-            let what = match read_recipe(&recipe, &mut notes) {
-                Some(recipe) => Declared::Synth(recipe),
-                None => Declared::Silent,
-            };
-            synth(lua, what, notes)
-        })?,
-    )?;
-    gmnb.raw_set(
-        "sound",
-        lua.create_function(move |lua, (file, options): (Value, Value)| {
-            let mut notes = Notes::default();
-            let what = read_file(&file, &options, &mut notes);
-            declare(lua, what, notes)
-        })?,
-    )?;
+    let synth = lua.create_function(move |lua, recipe: Value| {
+        let mut notes = Notes::default();
+        let what = match read_recipe(&recipe, &mut notes) {
+            Some(recipe) => Declared::Synth(recipe),
+            None => Declared::Silent,
+        };
+        synth(lua, what, notes)
+    })?;
+    let sound = lua.create_function(move |lua, (file, options): (Value, Value)| {
+        let mut notes = Notes::default();
+        let what = read_file(&file, &options, &mut notes);
+        declare(lua, what, notes)
+    })?;
+    lua.set_named_registry_value(SYNTH, &synth)?;
+    lua.set_named_registry_value(SOUND, &sound)?;
+    gmnb.raw_set("synth", synth)?;
+    gmnb.raw_set("sound", sound)?;
     gmnb.raw_set(
         "note",
         lua.create_function(|_, name: Value| {
@@ -497,13 +502,16 @@ pub(crate) fn declare_own(engine: &crate::Engine, list: &ThemeValue, notes: &mut
 }
 
 /// Declares one sound of a theme's own module ([`DECLARED`]'s entry: `{
-/// synth = recipe }` or `{ file = name, gain = g }`) through `lua`'s own
-/// `gmnb.synth` or `gmnb.sound`, as Luau's call would: its id (`None`: the
-/// handle has none). At load, and from a hook (`sound_synth`,
-/// `sound_file`).
+/// synth = recipe }` or `{ file = name, gain = g }`) through the host's own
+/// `gmnb.synth` or `gmnb.sound` in `lua`, as Luau's call would: its id
+/// (`None`: the handle has none). At load, and from a hook (`sound_synth`,
+/// `sound_file`). They are the ones [`register`] kept, not what the global
+/// `gmnb` holds: a theme's Luau may rebind that, and a module's hook runs
+/// under no Luau deadline, so its Luau would run unstopped (the peer
+/// review's L1).
 pub(crate) fn declare_one(lua: &Lua, entry: &ThemeValue) -> mlua::Result<Option<i64>> {
-    let gmnb: Table = lua.globals().get("gmnb")?;
-    let (synth, sound): (mlua::Function, mlua::Function) = (gmnb.get("synth")?, gmnb.get("sound")?);
+    let synth: mlua::Function = lua.named_registry_value(SYNTH)?;
+    let sound: mlua::Function = lua.named_registry_value(SOUND)?;
     let made: Table = match (entry.get("synth"), entry.get("file")) {
         (Some(recipe), None) => synth.call(to_lua(lua, recipe)?)?,
         (None, Some(file)) => {

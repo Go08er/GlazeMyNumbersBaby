@@ -89,7 +89,8 @@ const STYLE_AT: u32 = 1024;
 
 /// A module whose every hook counts its calls in a global (a restart starts
 /// the count from 0), and traps (`bad` = 100 + the hook's number) or loops
-/// for ever (200 + it). `style` gives back `{ n = the count }`.
+/// for ever (200 + it). `style` gives back `{ n = the count }`, or (`bad` =
+/// 300) a value outside its memory.
 fn counting_module() -> Vec<u8> {
     let style = encoded(|e| {
         e.table().key("n").number(7.0).end();
@@ -102,6 +103,8 @@ fn counting_module() -> Vec<u8> {
         funcs.push_str(&match *name {
             "style" => format!(
                 "(func (export \"style\") (result i32) {tick}
+                   (if (f64.eq (call $opt (i32.const 0) (i32.const 3)) (f64.const 300))
+                     (then (return (i32.const 1048576))))
                    (f64.store (i32.const {number_at}) (f64.convert_i32_s (global.get $n)))
                    (i32.const {STYLE_AT}))"
             ),
@@ -333,6 +336,74 @@ fn a_call_that_comes_back_past_its_time_starts_the_module_afresh() {
         Err(ThemeError::Timeout(Limits::default().style))
     );
     assert_eq!(counted(&t), 1, "the count started again from 0");
+}
+
+/// The peer review's L2: a call that comes back past its time with a value
+/// GMNB can't read is a timeout too, and the module starts afresh. Its
+/// deadline is judged before the value (which was read first, and its
+/// failure hid the timeout). In time, such a value is its own failure, and
+/// the module goes on as the call left it.
+#[test]
+fn a_call_past_its_time_with_a_value_it_cant_hand_over_is_a_timeout() {
+    let limit = Limits::default().style;
+    let (_d, t) = counting_theme("late-unreadable");
+    assert_eq!(counted(&t), 1);
+    let e = t.style_value(&ctx(Some(300.0))).unwrap_err();
+    assert!(
+        matches!(&e, ThemeError::Unsupported(m) if m.contains("isn't in its memory")),
+        "{e:?}"
+    );
+    assert_eq!(counted(&t), 3, "in time: the count went on");
+    gmnb_theme::skew_spans_when_a_value_is_read(limit * 2);
+    assert_eq!(
+        t.style_value(&ctx(Some(300.0))),
+        Err(ThemeError::Timeout(limit))
+    );
+    assert_eq!(
+        counted(&t),
+        1,
+        "past its time: the count started again from 0"
+    );
+}
+
+/// The same of a draw hook's `again` that isn't finite, past the frame's time.
+#[test]
+fn a_draw_past_its_time_with_an_again_it_cant_take_is_a_timeout() {
+    let d = dir("late-infinite");
+    let wat = "(module (import \"gmnb\" \"clock\" (func $clock (result f64)))
+           (memory (export \"memory\") 1)
+           (func (export \"draw_background\") (result f64) (drop (call $clock)) (f64.const inf)))";
+    let table = encoded(|e| {
+        e.table()
+            .key("api")
+            .number(1.0)
+            .key("name")
+            .str("Late")
+            .end();
+    });
+    std::fs::write(
+        d.0.join("theme.wasm"),
+        with_section(wat::parse_str(wat).unwrap(), "gmnb.theme", &table),
+    )
+    .unwrap();
+    let t = Theme::load_ready(Source::folder("late", &d.0), Limits::default())
+        .unwrap_or_else(|e| panic!("{e}"));
+    let frame = Limits::default().frame;
+    let draw = |t: &Theme| t.draw(LayerKind::Background, &ctx(None), &Frame::sized(10.0, 10.0));
+    // In time: the number's own failure.
+    match draw(&t) {
+        Err(Failure::Failed(ThemeError::Unsupported(m))) => assert!(m.contains("inf"), "{m}"),
+        other => panic!("{other:?}"),
+    }
+    // Past it: a timeout.
+    t.set_own_clock(Some(std::rc::Rc::new(move || {
+        gmnb_theme::skew_spans(frame * 2);
+        0.0
+    })));
+    assert_eq!(
+        draw(&t).err(),
+        Some(Failure::Failed(ThemeError::Timeout(frame)))
+    );
 }
 
 // ---- What a draw hook may give back as `again` -----------------------------------

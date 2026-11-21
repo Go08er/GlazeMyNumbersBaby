@@ -53,8 +53,12 @@
 //! one whole file. Before it, the folder is kept under its cap
 //! ([`Folder::cap`]): the files used longest ago (each is touched when it
 //! is read) are removed until the new one fits, and a temporary file left
-//! by a write that never finished goes. A module compiled to more than
-//! [`FILE_CAP`] isn't kept.
+//! by a write that never finished goes. GMNBs do this one at a time, each
+//! holding the folder's lock (an exclusive `flock` on it) from the count to
+//! the rename, and waiting up to a second for another's. A module compiled
+//! to more than [`FILE_CAP`] isn't kept, nor one that other GMNBs' writes
+//! under way leave no room for (then no file kept goes), nor one whose
+//! write waited a second for the lock in vain.
 //!
 //! # When
 //!
@@ -79,7 +83,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use ring::digest::{Context, SHA256};
-use rustix::fs::{AtFlags, Mode, OFlags};
+use rustix::fs::{AtFlags, FlockOperation, Mode, OFlags};
 use rustix::io::Errno;
 
 /// What the folder may hold: GMNB's own modules (the built-in Aurora's
@@ -465,13 +469,16 @@ fn our_files(dir: &OwnedFd) -> Vec<(CString, Ours)> {
 /// that never finished go, then the files used longest ago until it fits.
 /// A temporary file younger than [`STALE`] is a write under way (another
 /// GMNB's: this process writes one at a time): it takes room, and is never
-/// one to remove for it.
-fn make_room(dir: &OwnedFd, replacing: &str, incoming: u64, cap: u64) {
+/// one to remove for it. Whether it fits now: if those writes under way
+/// leave no room for it, whatever went, no file kept goes, and nothing is
+/// to be written (the peer review's L4: it was written all the same).
+fn make_room(dir: &OwnedFd, replacing: &str, incoming: u64, cap: u64) -> bool {
     let now = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap_or_default();
     let mut kept = Vec::new();
     let mut total: u64 = 0;
+    let mut under_way: u64 = 0;
     for (name, kind) in our_files(dir) {
         if name.as_bytes() == replacing.as_bytes() {
             continue;
@@ -489,11 +496,15 @@ fn make_room(dir: &OwnedFd, replacing: &str, incoming: u64, cap: u64) {
                 let _ = rustix::fs::unlinkat(dir, &name, AtFlags::empty());
             } else {
                 total += size;
+                under_way += size;
             }
             continue;
         }
         total += size;
         kept.push((modified, size, name));
+    }
+    if under_way.saturating_add(incoming) > cap {
+        return false;
     }
     kept.sort();
     for (_, size, name) in kept {
@@ -502,6 +513,34 @@ fn make_room(dir: &OwnedFd, replacing: &str, incoming: u64, cap: u64) {
         }
         if rustix::fs::unlinkat(dir, &name, AtFlags::empty()).is_ok() {
             total -= size;
+        }
+    }
+    total + incoming <= cap
+}
+
+/// How long a write waits for another GMNB's to the same folder to end.
+const LOCK_WAIT: Duration = Duration::from_secs(1);
+
+/// Takes the folder's lock (an exclusive `flock` on `dir`), waiting up to
+/// [`LOCK_WAIT`] while another GMNB holds it. GMNBs make room in the folder
+/// and write it one at a time ([`make_room`] to the rename), so that
+/// together they keep it under its cap: two that each counted room for
+/// their own before either had written could pass it (the peer review's
+/// L4). This process's writes are one at a time already ([`DISK`]).
+/// `false`: another held it all that time, and nothing is to be written.
+/// A file system without such locks (any other error) is written without
+/// one, as before.
+fn lock_folder(dir: &OwnedFd) -> bool {
+    let start = Instant::now();
+    loop {
+        match rustix::fs::flock(dir, FlockOperation::NonBlockingLockExclusive) {
+            Err(Errno::WOULDBLOCK | Errno::INTR) => {
+                if start.elapsed() >= LOCK_WAIT {
+                    return false;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            _ => return true,
         }
     }
 }
@@ -740,8 +779,19 @@ impl Session {
             let Some(dir) = self.dir(true) else {
                 return false;
             };
-            make_room(dir, &name, size, cap);
-            match put(dir, &name, module, &head, &payload) {
+            // (Taken on the folder as opened now: it is opened again when
+            // it has gone.)
+            if !lock_folder(dir) {
+                return false;
+            }
+            let done =
+                make_room(dir, &name, size, cap).then(|| put(dir, &name, module, &head, &payload));
+            let _ = rustix::fs::flock(dir, FlockOperation::Unlock);
+            let Some(done) = done else {
+                // No room for it now: not kept this time.
+                return false;
+            };
+            match done {
                 Ok(()) => return true,
                 // The folder was removed since this job opened it (a read
                 // opened it, and the module compiled meanwhile): opened

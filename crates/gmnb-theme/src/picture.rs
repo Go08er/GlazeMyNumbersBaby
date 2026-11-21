@@ -337,6 +337,14 @@ struct Playhead {
     last: Option<f64>,
 }
 
+/// Why a new picture doesn't fit the image total ([`Pictures::charge`]).
+enum NoRoom {
+    /// Not with the pictures as they stand: refused for good.
+    Over,
+    /// Only with the earlier versions draws still hold: refused for now.
+    ForNow,
+}
+
 /// One theme's pictures.
 pub struct Pictures {
     source: Source,
@@ -372,6 +380,9 @@ pub struct Pictures {
     /// Pictures whose pixels turned out not to be there: not tried again.
     spoiled: Vec<ImageId>,
     notes: Vec<String>,
+    /// A new picture was refused for now ([`Pictures::refused_for_now`]):
+    /// the layer drawing is owed a frame ([`owe_a_frame`]).
+    owed: bool,
 }
 
 /// The size of a PNG, JPEG, WebP or GIF picture, from its header.
@@ -402,6 +413,7 @@ impl Pictures {
             playheads: HashMap::new(),
             spoiled: Vec::new(),
             notes: Vec::new(),
+            owed: false,
         }
     }
 
@@ -687,14 +699,38 @@ impl Pictures {
         Some(id)
     }
 
-    /// Counts `bytes` against the theme's image total, if there is room.
-    fn charge(&mut self, bytes: u64) -> bool {
+    /// Counts `bytes` against the theme's image total, if there is room:
+    /// with the pictures as they stand and the earlier versions draws still
+    /// hold, as a `set` or a `take` counts them (the peer review's L3: a new
+    /// picture was counted with the pictures as they stand alone).
+    fn charge(&mut self, bytes: u64) -> Result<(), NoRoom> {
         if self.decoded + bytes > self.limits.image_bytes {
-            return false;
+            return Err(NoRoom::Over);
+        }
+        self.earlier.retain(|e| e.strong_count() > 0);
+        let (earlier, _) = self.earlier_bytes();
+        if self.decoded + bytes + earlier > self.limits.image_bytes {
+            return Err(NoRoom::ForNow);
         }
         self.decoded += bytes;
         self.charged += bytes;
-        true
+        Ok(())
+    }
+
+    /// A new picture (`gmnb.what`, of `name`: its file or its size) that
+    /// only the earlier versions draws still hold leave no room for: refused
+    /// for now, as a `set` is. Noted, not remembered (asked again, it is
+    /// looked at again), and the layer drawing is owed a frame: the earlier
+    /// versions go as frames are drawn.
+    fn refused_for_now(&mut self, what: &str, name: &str) -> Option<ImageId> {
+        let note = format!(
+            "gmnb.{what}: {name}: the theme's pictures, with the earlier ones still shown, would \
+             be over {} MiB decoded; left out for now",
+            self.limits.image_bytes >> 20
+        );
+        self.note(note);
+        self.owed = true;
+        None
     }
 
     fn over_total(&self, what: &str, file: &str) -> String {
@@ -744,9 +780,17 @@ impl Pictures {
             );
             return self.refuse(key, note);
         }
-        if !self.charge(u64::from(width) * u64::from(height) * 4) {
-            let note = self.over_total("image", file);
-            return self.refuse(key, note);
+        match self.charge(u64::from(width) * u64::from(height) * 4) {
+            Ok(()) => {}
+            Err(NoRoom::ForNow) => {
+                // (Not the file's failure: not one of the count.)
+                self.tried -= 1;
+                return self.refused_for_now("image", file);
+            }
+            Err(NoRoom::Over) => {
+                let note = self.over_total("image", file);
+                return self.refuse(key, note);
+            }
         }
         self.add(
             key,
@@ -805,9 +849,16 @@ impl Pictures {
             }
             Err(e) => return self.refuse(key, format!("gmnb.animation: {file} {e}")),
         };
-        if !self.charge(timeline.charge()) {
-            let note = self.over_total("animation", file);
-            return self.refuse(key, note);
+        match self.charge(timeline.charge()) {
+            Ok(()) => {}
+            Err(NoRoom::ForNow) => {
+                self.animations_tried -= 1;
+                return self.refused_for_now("animation", file);
+            }
+            Err(NoRoom::Over) => {
+                let note = self.over_total("animation", file);
+                return self.refuse(key, note);
+            }
         }
         let (width, height) = (timeline.width, timeline.height);
         self.add(
@@ -841,9 +892,15 @@ impl Pictures {
             return self.refuse(key, note);
         }
         let bytes = width as usize * height as usize * 4;
-        if !self.charge(bytes as u64) {
-            let note = self.over_total("pixels", &format!("{width}×{height}"));
-            return self.refuse(key, note);
+        match self.charge(bytes as u64) {
+            Ok(()) => {}
+            Err(NoRoom::ForNow) => {
+                return self.refused_for_now("pixels", &format!("{width}×{height}"));
+            }
+            Err(NoRoom::Over) => {
+                let note = self.over_total("pixels", &format!("{width}×{height}"));
+                return self.refuse(key, note);
+            }
         }
         let id = self.add(
             key,
@@ -1420,6 +1477,15 @@ pub(crate) fn pixels_side(n: f64) -> mlua::Result<u32> {
     Ok(n as u32)
 }
 
+/// After a new picture is asked for through `s`: if it was refused for now
+/// ([`Pictures::refused_for_now`]), the layer drawing, if one is, is drawn
+/// once more when the earlier versions may have gone, as for a `set`.
+pub(crate) fn owe_a_frame(s: &Shared) {
+    if std::mem::take(&mut s.pictures.borrow_mut().owed) {
+        s.recorder.borrow_mut().retry(1.0 / 30.0);
+    }
+}
+
 /// `pixels:set(buffer)` of the picture numbered `id` (as the theme sees it,
 /// from 1): `bytes` become it, if they can ([`Pictures::set_canvas`]).
 /// `false`: too soon (its layer, if one is drawing, is drawn once more when
@@ -1550,6 +1616,7 @@ pub(crate) fn register(lua: &Lua, gmnb: &Table, shared: &Rc<Shared>) -> mlua::Re
                 } else {
                     s.pictures.borrow_mut().image(&file)
                 };
+                owe_a_frame(&s);
                 handle(lua, &tb, &s, id)
             })?,
         )?;
@@ -1564,6 +1631,7 @@ pub(crate) fn register(lua: &Lua, gmnb: &Table, shared: &Rc<Shared>) -> mlua::Re
             // (Asked in a statement of its own: the pictures are free
             // again before the table is made.)
             let id = s.pictures.borrow_mut().pixels_picture(width, height);
+            owe_a_frame(&s);
             match id {
                 None => lua.registry_value::<Table>(&no_canvas),
                 id => h(lua, &tb, &s, id),
