@@ -2189,17 +2189,8 @@ fn module_paths(source: &Source, rel: &str) -> Vec<PathBuf> {
     // The links to folders on its way, inside the folder (`modules →
     // build-a`): named too, so that one pointed at another folder is noticed
     // (Astra's sixth review, item 3: the folder it led to alone was named).
-    let parts: Vec<_> = Path::new(rel).components().collect();
-    let mut way = PathBuf::new();
-    for part in &parts[..parts.len().saturating_sub(1)] {
-        way.push(part);
-        if let Some(link) = within(&dir, &dir.join(&way))
-            && std::fs::symlink_metadata(&link).is_ok_and(|m| m.file_type().is_symlink())
-            && !paths.contains(&link)
-        {
-            paths.push(link);
-        }
-    }
+    let mut links = 16;
+    links_on_way(&dir, &dir, Path::new(rel), false, &mut paths, &mut links);
     // A link in the folder: each link it leads through, and where it leads
     // or would lead, named while each step stays inside the folder; a link
     // met again, or the eighth, ends it. So a target that is gone (a build's
@@ -2207,12 +2198,16 @@ fn module_paths(source: &Source, rel: &str) -> Vec<PathBuf> {
     // Astra's fourth, item 3: the first link alone was followed), and a link
     // between pointed at another file when it is (Astra's fifth, item 4: the
     // ends alone were named while the target was there).
+    // The links to folders on each step's way are named as on the module's
+    // (`theme.wasm → current/paint.wasm`, `current → release-a`: Astra's
+    // seventh review, item 4, those on its own way alone were).
     let mut at = paths[0].clone();
     for _ in 0..8 {
-        let would = std::fs::read_link(&at)
-            .ok()
-            .zip(at.parent())
-            .and_then(|(target, from)| within(&dir, &from.join(target)));
+        let Some((target, from)) = std::fs::read_link(&at).ok().zip(at.parent()) else {
+            break;
+        };
+        links_on_way(&dir, from, &target, false, &mut paths, &mut links);
+        let would = within(&dir, &from.join(target));
         let Some(would) = would.filter(|w| !paths.contains(w)) else {
             break;
         };
@@ -2226,6 +2221,44 @@ fn module_paths(source: &Source, rel: &str) -> Vec<PathBuf> {
         paths.push(leads);
     }
     paths
+}
+
+/// The links on the way from the folder `from` along `way` (its last part
+/// too if `whole`), inside the theme's folder `dir` and not in `paths` yet:
+/// put in `paths`, and those on the way each leads to after it (`current →
+/// stable`, `stable → release-a`), `left` of them at most.
+fn links_on_way(
+    dir: &Path,
+    from: &Path,
+    way: &Path,
+    whole: bool,
+    paths: &mut Vec<PathBuf>,
+    left: &mut usize,
+) {
+    let parts: Vec<_> = way.components().collect();
+    let parts = if whole {
+        &parts[..]
+    } else {
+        &parts[..parts.len().saturating_sub(1)]
+    };
+    let mut at = from.to_path_buf();
+    for part in parts {
+        at.push(part);
+        let Some(link) = within(dir, &at) else {
+            continue;
+        };
+        if *left == 0
+            || paths.contains(&link)
+            || !std::fs::symlink_metadata(&link).is_ok_and(|m| m.file_type().is_symlink())
+        {
+            continue;
+        }
+        *left -= 1;
+        paths.push(link.clone());
+        if let Some((target, from)) = std::fs::read_link(&link).ok().zip(link.parent()) {
+            links_on_way(dir, from, &target, true, paths, left);
+        }
+    }
 }
 
 /// Where `nominal` is, or would be: its deepest folder that exists, as it
@@ -2942,6 +2975,32 @@ mod tests {
         assert_eq!(
             module_paths(&source, "modules/paint.wasm"),
             [real.join("build-a/paint.wasm"), real.join("modules")]
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A module that is a link whose target goes through a link to a folder
+    /// (`theme.wasm → current/paint.wasm`, `current → release-a`): that link
+    /// is named too, so that pointing it at another folder is noticed
+    /// (Astra's seventh review, item 4: the links on the module's own way
+    /// were named, not those on its target's).
+    #[test]
+    fn a_link_to_a_folder_on_a_link_targets_way_is_named() {
+        use std::os::unix::fs::symlink;
+        let root = std::env::temp_dir().join(format!("gmnb-targetway-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let theme = root.join("theme");
+        std::fs::create_dir_all(theme.join("release-a")).unwrap();
+        std::fs::write(theme.join("release-a/paint.wasm"), b"x").unwrap();
+        symlink("release-a", theme.join("current")).unwrap();
+        symlink("current/paint.wasm", theme.join("theme.wasm")).unwrap();
+        let source = Source::folder("t", &theme);
+        let real = std::fs::canonicalize(&theme).unwrap();
+        let named = module_paths(&source, "theme.wasm");
+        assert!(named.contains(&real.join("current")), "{named:?}");
+        assert!(
+            named.contains(&real.join("release-a/paint.wasm")),
+            "{named:?}"
         );
         let _ = std::fs::remove_dir_all(&root);
     }

@@ -228,7 +228,8 @@ yours to edit, delete or replace.
   its `theme.wasm` while that was gone, is loaded with it when it is back.
   A module that is a link to a file in the theme's folder (a build's output
   folder), or a link to such a link, is followed while its file is gone, too,
-  and while that file's folder is gone.
+  and while that file's folder is gone; a link to a folder on the way
+  (`current → release-a`) is watched too, also on a link's target's way.
   The modules a load names are watched from that load on (Reload, or a
   module changed, naming one in a folder not made yet). Another theme chosen
   before the folder has been still for 300 ms isn't loaded again for it.
