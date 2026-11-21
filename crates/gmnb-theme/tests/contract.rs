@@ -267,8 +267,11 @@ return { api = 1, name = "T", layers = {
     has("layers.background.pointer", "expected true or false");
     has("layers.background.place", "keypad");
     has("layers.display.events", "expected a table");
+    // A keypad's `place` with no `draw` runs never (the fourth review's
+    // item 2: it wasn't noted).
+    has("layers.keypad.place", "draw");
     // What is fine is not noted; the cap is applied.
-    assert_eq!(notes.len(), 4, "{notes:#?}");
+    assert_eq!(notes.len(), 5, "{notes:#?}");
     assert_eq!(t.def.layers["background"].events["press"], 5.0);
     assert_eq!(t.def.layers["background"].events["show"], 2.0);
 }

@@ -185,7 +185,7 @@ GMNB knows which hooks a theme has from its exports:
 | `style` | nothing | `i32`: a value | `style(ctx)` |
 | `draw_background`, `draw_overlay` | nothing | `f64`: `again` (NaN for nil; an infinity fails the call, as Luau's does) | `layers.*.draw` |
 | `draw_keypad`, `draw_display` | `i64`: which keypad, which readout | `f64`: `again` | |
-| `place_keypad` | `i32`: the cell, from 0 | `i32`: a value (`{ dx, dy, scale, opacity }`) | `layers.keypad.place` |
+| `place_keypad` | `i32`: the cell, from 0 | `i32`: a value (`{ dx, dy, scale, opacity }`) | `layers.keypad.place` (only with `draw_keypad`, as Luau's `place` only with its `draw`; alone it is noted and never called) |
 | `sound` | nothing | `i32`: a value (what to play) | `sound(event, ctx)` |
 | `preview` | `i32` the option, `i32` the choice | nothing | an option's `preview` |
 | `visible` | `i32` the option | `i32`: a value (`false` hides it) | an option's `visible` |

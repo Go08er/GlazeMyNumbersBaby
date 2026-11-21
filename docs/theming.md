@@ -1426,7 +1426,9 @@ end
 
 `draw` must return `0` while `place` is still moving keys; the app does
 not guess. If `place` fails, or its calls together run past their limit,
-no key is moved that frame.
+no key is moved that frame. `place` runs only beside the layer's `draw`:
+a keypad layer with a `place` and no `draw` moves nothing, and the theme
+is told so when it loads.
 
 - The cells listed are the ones on screen, by row and column.
 - `pressed` is also true for the 110 ms a key typed on the keyboard is

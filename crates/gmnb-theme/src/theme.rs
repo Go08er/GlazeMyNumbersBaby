@@ -1052,6 +1052,16 @@ pub fn parse(v: &ThemeValue, notes: &mut Notes) -> Result<ThemeDef, LoadError> {
                                 &format!("{path}.place"),
                                 "only the keypad layer has `place`; it is never called here",
                             );
+                        } else if parsed.place.is_some() && parsed.draw.is_none() {
+                            // `place` moves the keys of the keypad its `draw`
+                            // draws: alone it runs never (as in 0.3), and the
+                            // theme is told (the fourth review's item 2: it
+                            // wasn't).
+                            notes.push(
+                                &format!("{path}.place"),
+                                "runs only with the layer's draw, and there is none: the \
+                                 keys aren't moved",
+                            );
                         }
                         if parsed.unfaded && *known != "background" {
                             notes.push(
