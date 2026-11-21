@@ -102,18 +102,30 @@ const MAX_NEST_LOCALS: u64 = 1 << 19;
 /// A function's blocks' parameters and results, added up: each is a value
 /// the compiler makes and passes on.
 const MAX_BLOCK_VALUES: u64 = 1 << 19;
-/// The module's loops' nesting times locals squared, added up over its
-/// functions: the time the compiler takes over a loop grows as the square of
-/// the locals it reads, for each loop it is inside.
+/// Over every loop of the module, its function's locals squared, added up:
+/// the time the compiler takes over a loop grows as the square of the
+/// locals it carries.
 const MAX_LOOP_WORK: u64 = 1 << 26;
-/// A function's loops nested in one another, whatever its locals; and their
-/// depths cubed, added up over the module's functions. The compiler's time
-/// over loops that each branch back from the innermost grows as about the
-/// cube of their depth, locals or none (the fourth review's item 4: with no
-/// locals every cap above counted them as nothing, and 16,000 of them, a
+/// A function's loops nested in one another, whatever its locals; and over
+/// every loop of the module, its depth squared, added up. The compiler's
+/// time over loops that each branch back from the innermost grows as about
+/// the cube of their depth, locals or none (the fourth review's item 4: with
+/// no locals every cap above counted them as nothing, and 16,000 of them, a
 /// module of 128 KiB, took the compiler past ten minutes; 2,000 took 9 s).
 const MAX_LOOP_DEPTH: u64 = 256;
 const MAX_LOOP_DEPTHS: u64 = 1 << 26;
+/// A function's loops, however they nest; and each function's, squared,
+/// added up over the module. The compiler's time over a function grows as
+/// the square of its loops, deep or not (Gemini's second review: 1,000
+/// loops took 0.25 s, 4,000 took 3 s, 8,000 took 12 s; 30,000 one after
+/// another in 210 KB, 164 s and 536 MiB; 500 towers of 64 over 1,024 locals
+/// passed 1 GiB).
+const MAX_FUNCTION_LOOPS: u64 = 1024;
+const MAX_LOOPS_SQUARED: u64 = 1 << 22;
+/// A function's blocks, loops and ifs nested in one another, whatever they
+/// take, give or carry (30,000 blocks with a branch out of each took the
+/// compiler 2.3 s; 4,096, 0.08 s).
+const MAX_NESTING: u64 = 4096;
 /// Why a theme's hooks wait.
 pub(crate) const HELD: &str = "the theme's modules are still being compiled";
 
@@ -619,10 +631,12 @@ struct Cost {
     read: usize,
     /// Their locals, with their parameters, added up.
     locals: u64,
-    /// Their loops' nesting times locals squared, added up.
+    /// Over every loop, its function's locals squared, added up.
     loop_work: u64,
-    /// Their loops' nesting cubed, added up.
+    /// Over every loop, its depth squared, added up.
     loop_depths: u64,
+    /// Each function's loops, squared, added up.
+    loops_squared: u64,
 }
 
 impl Cost {
@@ -658,7 +672,9 @@ impl Cost {
         };
         // Open blocks, each whether it is a loop; and how many loops are.
         let mut open: Vec<bool> = Vec::new();
-        let (mut loops, mut deepest, mut loops_deepest, mut values) = (0u64, 0u64, 0u64, 0u64);
+        // Loops open now, the deepest nesting so far, the values blocks
+        // take and give, and the loops of the function so far.
+        let (mut loops, mut deepest, mut values, mut in_function) = (0u64, 0u64, 0u64, 0u64);
         for op in body.get_operators_reader().map_err(bad)? {
             let (is_loop, ty) = match op.map_err(bad)? {
                 Operator::Block { blockty } | Operator::If { blockty } => (false, arity(&blockty)),
@@ -681,7 +697,6 @@ impl Cost {
                 ));
             }
             deepest = deepest.max(open.len() as u64);
-            loops_deepest = loops_deepest.max(loops);
             values = values.saturating_add(ty);
             if deepest.saturating_mul(locals) > MAX_NEST_LOCALS {
                 return Err(format!(
@@ -696,25 +711,51 @@ impl Cost {
                      values in all: the compiler's memory grows with them"
                 ));
             }
+            if deepest > MAX_NESTING {
+                return Err(format!(
+                    "nests blocks, loops and ifs more than {MAX_NESTING} deep in a function: \
+                     the compiler's time grows with that depth"
+                ));
+            }
+            if !is_loop {
+                continue;
+            }
+            // Each loop, wherever it is: counted by its own depth and its
+            // function's locals, not by the function's deepest nesting once
+            // (Gemini's second review: towers of loops one after another were
+            // counted as one).
+            in_function += 1;
+            if in_function > MAX_FUNCTION_LOOPS {
+                return Err(format!(
+                    "has more than {MAX_FUNCTION_LOOPS} loops in a function: the compiler's \
+                     time grows with their number, squared"
+                ));
+            }
+            self.loop_depths = self.loop_depths.saturating_add(loops.saturating_mul(loops));
+            if self.loop_depths > MAX_LOOP_DEPTHS {
+                return Err(format!(
+                    "has loops nested {loops} deep: the compiler's time over each loop grows \
+                     with its depth squared, added up over the loops, and may not pass \
+                     {MAX_LOOP_DEPTHS}"
+                ));
+            }
+            self.loop_work = self.loop_work.saturating_add(locals.saturating_mul(locals));
+            if self.loop_work > MAX_LOOP_WORK {
+                return Err(format!(
+                    "has loops nested {loops} deep in a function of {locals} locals: the \
+                     compiler's time over each loop grows with the locals squared, added up \
+                     over the loops, and may not pass {MAX_LOOP_WORK}"
+                ));
+            }
         }
-        self.loop_work = self
-            .loop_work
-            .saturating_add(loops_deepest.saturating_mul(locals).saturating_mul(locals));
-        self.loop_depths = self
-            .loop_depths
-            .saturating_add(loops_deepest.saturating_pow(3));
-        if self.loop_depths > MAX_LOOP_DEPTHS {
+        self.loops_squared = self
+            .loops_squared
+            .saturating_add(in_function.saturating_mul(in_function));
+        if self.loops_squared > MAX_LOOPS_SQUARED {
             return Err(format!(
-                "has loops nested {loops_deepest} deep: the compiler's time grows with the \
-                 depth of each function's, cubed, added up over the functions, and may not \
-                 pass {MAX_LOOP_DEPTHS}"
-            ));
-        }
-        if self.loop_work > MAX_LOOP_WORK {
-            return Err(format!(
-                "has loops nested {loops_deepest} deep in a function of {locals} locals: the \
-                 compiler's time grows with those, the second squared, added up over the \
-                 functions, and may not pass {MAX_LOOP_WORK}"
+                "has {in_function} loops in a function: the compiler's time grows with each \
+                 function's loops squared, added up over the functions, and may not pass \
+                 {MAX_LOOPS_SQUARED}"
             ));
         }
         Ok(())

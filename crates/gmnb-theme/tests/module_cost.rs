@@ -267,7 +267,12 @@ fn what_asks_the_compiler_for_gigabytes_or_hours_is_refused_before_it_is_compile
     // each (2000 of each, 4 million in all).
     refused("nested-ifs", &ifs(2000, 2000), "nests blocks");
     // Loops inside one another over many locals: 19 KB that took 48 s.
-    refused("nested-loops", &loops(1000, 4000), "nests blocks");
+    // (Each loop is counted with its locals squared: the fifth is past.)
+    refused(
+        "nested-loops",
+        &loops(1000, 4000),
+        "has loops nested 5 deep",
+    );
     // (Loops 200 deep over 2000 locals pass that, and are 2.5 s of the compiler's.)
     refused("loops-over-locals", &loops(200, 2000), "has loops nested");
     refused(
@@ -292,11 +297,10 @@ fn modules_inside_the_limits_compile() {
     compiles("nested-ifs-fit", &ifs(500, 1000));
     compiles("nested-loops-fit", &loops(60, 1000));
     compiles("locals-fit", &functions(20, 50_000));
-    // Deep and plain: nesting alone, and locals alone, are the bytes' to
-    // bound.
+    // Deep and plain, to the cap of nesting; and locals alone.
     let mut deep = vec![0];
-    deep.extend(std::iter::repeat_n([0x02, 0x40], 60_000).flatten());
-    deep.extend(std::iter::repeat_n(0x0b, 60_001));
+    deep.extend(std::iter::repeat_n([0x02, 0x40], 4096).flatten());
+    deep.extend(std::iter::repeat_n(0x0b, 4097));
     compiles("deep", &one(deep));
     let mut wide_frame = vec![1];
     leb(50_000, &mut wide_frame);
@@ -374,42 +378,98 @@ fn measure_loops_with_back_edges() {
     );
 }
 
-/// The deepest nesting of loops in any function of `bytes`, and the depths
-/// cubed, added up over the functions.
-fn loop_depths(bytes: &[u8]) -> (u64, u64) {
-    use wasmparser::{Operator, Parser, Payload};
-    let (mut deepest, mut cubes) = (0u64, 0u64);
-    for payload in Parser::new(0).parse_all(bytes) {
-        let Payload::CodeSectionEntry(body) = payload.unwrap() else {
-            continue;
-        };
-        let (mut open, mut loops, mut most) = (Vec::new(), 0u64, 0u64);
-        for op in body.get_operators_reader().unwrap() {
-            match op.unwrap() {
-                Operator::Loop { .. } => {
-                    open.push(true);
-                    loops += 1;
-                    most = most.max(loops);
-                }
-                Operator::Block { .. }
-                | Operator::If { .. }
-                | Operator::Try { .. }
-                | Operator::TryTable { .. } => open.push(false),
-                Operator::End => loops -= u64::from(open.pop() == Some(true)),
-                _ => {}
-            }
-        }
-        deepest = deepest.max(most);
-        cubes += most.pow(3);
-    }
-    (deepest, cubes)
+/// What the compile-cost check counts of `bytes`, worked out apart from it
+/// (each function's parameters and locals, its blocks, loops and ifs).
+#[derive(Debug, Default)]
+struct Shape {
+    /// The deepest nesting of blocks, loops and ifs, and of loops, in any
+    /// function.
+    nesting: u64,
+    loops_deep: u64,
+    /// The most loops in one function, and their number squared, added up
+    /// over the functions.
+    loops: u64,
+    loops_squared: u64,
+    /// Over every loop: its depth squared, and its function's locals
+    /// squared, added up.
+    depth_squares: u64,
+    local_squares: u64,
 }
 
-/// The fourth review's item 4: loops nested deep, each branching back from
-/// the innermost, are refused before they are compiled, locals or none (one
-/// function of 16,000 of them, 128 KiB, took the compiler past ten minutes;
-/// 2,000, 9 s). Just inside the cap they compile in a few hundredths of a
-/// second; and the modules GMNB ships nest theirs a few deep.
+fn shape_of(bytes: &[u8]) -> Shape {
+    use wasmparser::{Operator, Parser, Payload};
+    let mut params: Vec<u64> = Vec::new();
+    let mut funcs: Vec<u32> = Vec::new();
+    let mut code = 0usize;
+    let mut out = Shape::default();
+    for payload in Parser::new(0).parse_all(bytes) {
+        match payload.unwrap() {
+            Payload::TypeSection(r) => {
+                for group in r {
+                    for ty in group.unwrap().into_types() {
+                        let n = ty.unwrap_func().params().len() as u64;
+                        params.push(n);
+                    }
+                }
+            }
+            Payload::FunctionSection(r) => {
+                for f in r {
+                    funcs.push(f.unwrap());
+                }
+            }
+            Payload::CodeSectionEntry(body) => {
+                let mut locals = funcs
+                    .get(code)
+                    .and_then(|t| params.get(*t as usize))
+                    .copied()
+                    .unwrap_or(0);
+                code += 1;
+                for l in body.get_locals_reader().unwrap() {
+                    locals += u64::from(l.unwrap().0);
+                }
+                let (mut open, mut deep, mut loops) = (Vec::new(), 0u64, 0u64);
+                for op in body.get_operators_reader().unwrap() {
+                    let is_loop = match op.unwrap() {
+                        Operator::Loop { .. } => true,
+                        Operator::Block { .. }
+                        | Operator::If { .. }
+                        | Operator::Try { .. }
+                        | Operator::TryTable { .. } => false,
+                        Operator::End => {
+                            deep -= u64::from(open.pop() == Some(true));
+                            continue;
+                        }
+                        _ => continue,
+                    };
+                    open.push(is_loop);
+                    out.nesting = out.nesting.max(open.len() as u64);
+                    if is_loop {
+                        deep += 1;
+                        loops += 1;
+                        out.loops_deep = out.loops_deep.max(deep);
+                        out.depth_squares += deep * deep;
+                        out.local_squares += locals * locals;
+                    }
+                }
+                out.loops = out.loops.max(loops);
+                out.loops_squared += loops * loops;
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The fourth review's item 4 and Gemini's second: what the compiler takes
+/// over loops grows with each function's loops, squared (1,000 took 0.25 s,
+/// 4,000 took 3 s, 8,000 took 12 s, however they nest), and with the depth
+/// of each, cubed (a tower of 2,000 took 9 s); and over blocks with how
+/// deep they nest. So each loop is counted, not a function's deepest once:
+/// a function has 1,024 loops at most, 256 nested, and every nesting 4,096
+/// deep at most; each loop counts its depth squared and its locals squared
+/// toward the module's caps, each function its loops squared. Past any of
+/// them a module is refused by reading it; just inside, it compiles in
+/// tenths of a second; and the modules GMNB ships are far inside.
 #[test]
 fn loops_nested_deep_are_refused_before_they_are_compiled() {
     refused(
@@ -422,13 +482,62 @@ fn loops_nested_deep_are_refused_before_they_are_compiled() {
         &back_edges(16_000, 1),
         "nests loops more than 256 deep",
     );
-    // Five functions just inside the cap: their depths cubed, added up.
+    // Towers one after another in one function (68 of 256: 56 s, 315 MiB);
+    // loops one after another (30,000: 164 s, 536 MiB).
     refused(
-        "back-edges-five",
-        &module(&[nothing()], &vec![(0, back_edge_body(256, 0)); 5]),
-        "has loops nested 256 deep",
+        "towers",
+        &towers(68, 256, 0, 0),
+        "has more than 1024 loops in a function",
     );
+    refused(
+        "loops-in-a-row",
+        &towers(30_000, 1, 0, 0),
+        "has more than 1024 loops in a function",
+    );
+    // Towers of 64 over 1,024 locals, each carrying 8 (past 1 GiB).
+    refused(
+        "wide-towers",
+        &towers(500, 64, 1024, 8),
+        "in a function of 1024 locals",
+    );
+    // Functions of 1,024 loops each: their loops squared, added up.
+    let mut five = Vec::new();
+    for _ in 0..5 {
+        let mut b = vec![0];
+        for _ in 0..1024 {
+            b.extend([0x03, 0x40, 0x41, 0, 0x0d, 0, 0x0b]);
+        }
+        b.push(0x0b);
+        five.push((0, b));
+    }
+    refused(
+        "functions-of-loops",
+        &module(&[nothing()], &five),
+        "loops in a function: the compiler's time grows with each function's loops squared",
+    );
+    // Blocks, ifs, and blocks branched out of, nested past 4,096 (30,000 of
+    // the last: 2.3 s).
+    let mut blocks = vec![0];
+    blocks.extend(std::iter::repeat_n([0x02, 0x40], 43_000).flatten());
+    blocks.extend(std::iter::repeat_n(0x0b, 43_001));
+    for (name, bytes) in [
+        ("plain-blocks", one(blocks)),
+        ("plain-ifs", ifs(43_000, 0)),
+        ("blocks-out", blocks_out(30_000)),
+    ] {
+        refused(
+            name,
+            &bytes,
+            "nests blocks, loops and ifs more than 4096 deep",
+        );
+    }
+    // Just inside each: compiled.
     compiles("back-edges-fit", &back_edges(256, 0));
+    compiles("towers-fit", &towers(4, 256, 0, 0));
+    compiles("loops-fit", &towers(1024, 1, 0, 0));
+    five.pop();
+    compiles("functions-of-loops-fit", &module(&[nothing()], &five));
+    compiles("blocks-out-fit", &blocks_out(4096));
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     for file in [
         "apps/gmnb/themes/aurora/theme.wasm",
@@ -438,9 +547,111 @@ fn loops_nested_deep_are_refused_before_they_are_compiled() {
         "crates/gmnb-theme/tests/themes/template/theme.wasm",
         "crates/gmnb-theme/tests/themes/tour/theme.wasm",
     ] {
-        let (deepest, cubes) = loop_depths(&std::fs::read(root.join(file)).unwrap());
-        eprintln!("{file}: loops {deepest} deep, cubes {cubes}");
-        assert!(deepest <= 256 / 10, "{file}: {deepest}");
-        assert!(cubes <= (1 << 26) / 100, "{file}: {cubes}");
+        let shape = shape_of(&std::fs::read(root.join(file)).unwrap());
+        eprintln!("{file}: {shape:?}");
+        // A tenth of each cap at most.
+        assert!(shape.nesting <= 4096 / 10, "{file}: {shape:?}");
+        assert!(shape.loops_deep <= 256 / 10, "{file}: {shape:?}");
+        assert!(shape.loops <= 1024 / 10, "{file}: {shape:?}");
+        assert!(shape.loops_squared <= (1 << 22) / 10, "{file}: {shape:?}");
+        assert!(shape.depth_squares <= (1 << 26) / 10, "{file}: {shape:?}");
+        assert!(shape.local_squares <= (1 << 26) / 10, "{file}: {shape:?}");
     }
+}
+
+/// Gemini's second review: `towers` towers one after another in one
+/// function of `locals` locals, each `depth` loops deep with a back-edge
+/// from its innermost to each of its headers, and in the innermost `reads`
+/// locals read and set (a value carried across every header). The caps
+/// count a function's deepest nesting once, not once a tower.
+fn towers(towers: usize, depth: usize, locals: usize, reads: usize) -> Vec<u8> {
+    let mut body = Vec::new();
+    if locals == 0 {
+        body.push(0);
+    } else {
+        body.push(1);
+        leb(locals as u64, &mut body);
+        body.push(0x7f);
+    }
+    for t in 0..towers {
+        body.extend(std::iter::repeat_n([0x03, 0x40], depth).flatten());
+        for r in 0..reads {
+            let i = ((t * reads + r) % locals.max(1)) as u64;
+            body.push(0x20);
+            leb(i, &mut body);
+            body.extend([0x41, 1, 0x6a, 0x21]);
+            leb(i, &mut body);
+        }
+        for k in 0..depth {
+            if locals == 0 {
+                body.extend([0x41, 0]);
+            } else {
+                body.extend([0x20, 0]);
+            }
+            body.push(0x0d);
+            leb(k as u64, &mut body);
+        }
+        body.extend(std::iter::repeat_n(0x0b, depth));
+    }
+    body.push(0x0b);
+    one(body)
+}
+
+/// `depth` blocks inside one another of empty type, and from the innermost
+/// a `br_if` out of each (Gemini's second review: no cap counts nesting
+/// alone; a dominator pass may be quadratic in it).
+fn blocks_out(depth: usize) -> Vec<u8> {
+    let mut body = vec![0];
+    body.extend(std::iter::repeat_n([0x02, 0x40], depth).flatten());
+    for k in 0..depth {
+        body.extend([0x41, 0, 0x0d]);
+        leb(k as u64, &mut body);
+    }
+    body.extend(std::iter::repeat_n(0x0b, depth + 1));
+    one(body)
+}
+
+/// Gemini's second review, measured as [`measure_loops_with_back_edges`]
+/// is: `GMNB_SHAPE` one of `towers` (`GMNB_COUNT` towers of 256 loops, no
+/// locals), `wide` (`GMNB_COUNT` towers of 64 loops over 1,024 locals, each
+/// innermost reading and setting 8), `blocks` (`GMNB_COUNT` plain blocks),
+/// `ifs` (`GMNB_COUNT` ifs) or `out` (`GMNB_COUNT` blocks with a branch out
+/// of each).
+#[test]
+#[ignore = "a measurement, run alone"]
+fn measure_shape() {
+    let shape = std::env::var("GMNB_SHAPE").unwrap_or_default();
+    let count: usize = std::env::var("GMNB_COUNT")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1);
+    let bytes = match shape.as_str() {
+        "towers" => towers(
+            count,
+            std::env::var("GMNB_DEPTH")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(256),
+            0,
+            0,
+        ),
+        "wide" => towers(count, 64, 1024, 8),
+        "blocks" => {
+            let mut body = vec![0];
+            body.extend(std::iter::repeat_n([0x02, 0x40], count).flatten());
+            body.extend(std::iter::repeat_n(0x0b, count + 1));
+            one(body)
+        }
+        "ifs" => ifs(count, 0),
+        "out" => blocks_out(count),
+        other => panic!("no shape {other:?}"),
+    };
+    let before = peak_kib();
+    let (notes, took, drew) = compile(&format!("shape-{shape}"), &bytes);
+    eprintln!(
+        "shape {shape} × {count}: {} bytes: {took:?}, peak {} MiB (before {} MiB), drew {drew}, notes {notes:?}",
+        bytes.len(),
+        peak_kib() / 1024,
+        before / 1024
+    );
 }
