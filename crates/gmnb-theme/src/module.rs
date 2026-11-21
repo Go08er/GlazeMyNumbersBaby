@@ -1567,10 +1567,13 @@ fn call(lua: &Lua, modules: &RefCell<Modules>, args: MultiValue) -> mlua::Result
         None => Err(mlua::Error::runtime(
             "module:call: this system can't time a module's call, so none is made",
         )),
+        // Judged by the span, however the call ended: the timer may be a
+        // tick late, or another thread's, and a call that came back past
+        // the deadline without a trap is the hook's timeout too, the module
+        // started afresh (the second review's item 2: it went on with its
+        // memory as the late call left it).
+        Some(_) if span.is_over() => timeout(&mut m),
         Some(Ok(())) => Ok(out.iter().map(result).collect()),
-        // Judged by the span: the timer may be a tick late, or another
-        // thread's.
-        Some(Err(_)) if span.is_over() => timeout(&mut m),
         Some(Err(e)) => Err(mlua::Error::runtime(format!(
             "module:call: {file}: {name}: {}",
             short(&e)

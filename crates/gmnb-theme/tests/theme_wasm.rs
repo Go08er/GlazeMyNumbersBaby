@@ -252,3 +252,57 @@ end } } }"#;
     }
 }
 
+/// A second outside review's item 2: a module call that comes back past the
+/// hook's deadline, though it ended without a trap, is the hook's timeout,
+/// and the module starts afresh (it went on with its memory as the late call
+/// left it). Here a theme's own module called from its Luau, which reads
+/// the clock the test moves on (`set_own_clock`: the call itself takes
+/// microseconds).
+#[test]
+fn a_module_call_that_comes_back_late_starts_the_module_afresh() {
+    let wat = r#"(module
+  (import "gmnb" "clock" (func $clock (result f64)))
+  (memory (export "memory") 1)
+  (global $n (mut i32) (i32.const 0))
+  (func (export "count") (result i32)
+    (drop (call $clock))
+    (global.set $n (i32.add (global.get $n) (i32.const 1)))
+    (global.get $n)))"#;
+    let luau = r#"
+local m = gmnb.module("theme.wasm")
+return { api = 1, name = 'T', layers = { background = { draw = function(draw)
+	print(m:call("count"))
+end } } }"#;
+    let (_d, t) = hybrid("hybrid-late", luau, wat);
+    let frame = Limits::default().frame;
+    let by = std::rc::Rc::new(std::cell::Cell::new(std::time::Duration::ZERO));
+    let read = by.clone();
+    t.set_own_clock(Some(std::rc::Rc::new(move || {
+        gmnb_theme::skew_spans(read.get());
+        0.0
+    })));
+    let count = |t: &Theme| {
+        t.draw(
+            LayerKind::Background,
+            &Ctx::default(),
+            &Frame::sized(10.0, 10.0),
+        )
+        .unwrap_or_else(|e| panic!("{e:?}"));
+        t.take_log().last().cloned()
+    };
+    assert_eq!(count(&t).as_deref(), Some("1"));
+    assert_eq!(count(&t).as_deref(), Some("2"));
+    by.set(frame * 2);
+    assert_eq!(
+        t.draw(
+            LayerKind::Background,
+            &Ctx::default(),
+            &Frame::sized(10.0, 10.0)
+        )
+        .err(),
+        Some(Failure::Failed(ThemeError::Timeout(frame)))
+    );
+    by.set(std::time::Duration::ZERO);
+    assert_eq!(count(&t).as_deref(), Some("1"), "the module started afresh");
+}
+

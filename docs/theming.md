@@ -1727,7 +1727,8 @@ The rules:
 5. **Errors, and starting afresh.** A trap (`unreachable`, a division by
    zero, memory out of bounds, a stack too deep) is an error in the hook,
    as a Luau error is: `pcall` catches it; uncaught, it is a strike. After
-   a timeout the module starts afresh at its next use, its memory as when
+   a timeout (a call that comes back past the hook's deadline is one, however
+   it ended) the module starts afresh at its next use, its memory as when
    it was loaded (it may have been stopped halfway through writing it);
    after a trap it keeps its memory.
    - **What starts afresh:** the module's memory, and with it everything
