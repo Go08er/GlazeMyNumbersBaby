@@ -408,6 +408,7 @@ What a call refuses that Luau's has no counterpart for, and the words it says
 | Text that isn't UTF-8 | `text that isn't UTF-8` (SVG data: `SVG path data that isn't UTF-8`) |
 | A file's path, a colour's text, a note's name or an option's id past 4,096 bytes; SVG data past 1 MiB | `text of more than 4096 bytes`; `SVG path data of more than 1 MiB` |
 | A paint that isn't one of this call's | `not a paint of this call` |
+| A paint once every number has been given (2,147,483,647 while the theme is loaded: none is given twice) | `the module has made 2147483647 paints, all it may while its theme is loaded (load the theme again to make more)` |
 | A picture's number that isn't one of the theme's | `not a picture of this theme` |
 | An SVG handle this start didn't make | `not a path: its SVG data is missing` |
 | A code naming nothing (a rule, cap, join, mode, filter) | `no such rule` (`cap`, `join`, `mode`, `filter`) |
