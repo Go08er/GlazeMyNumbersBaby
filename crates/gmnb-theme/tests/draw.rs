@@ -3346,42 +3346,129 @@ fn a_refused_picture_draw_charges_nothing_to_the_next() {
     assert_eq!(after, plain, "the refused picture's cost, paid by the rect");
 }
 
-/// Gemini's fourth review, item 3: a blur's cap is of the layer's pixels,
-/// with the scales in force, as a shadow's is. Its radius was checked
-/// unscaled, so a blur of 100 under a scale of 10^10 sent the toolkit one
-/// of some 10^12 device pixels (a shadow blurred by a million or so crashed
-/// its software renderer).
+/// Astra's eighth review, item 1: a blur is held to 100 as written, as 0.3
+/// held it, and on screen (its radius through the transform in force, and
+/// the window's scale) to 1,000 pixels. Round 7 held it to 100 with the
+/// scales that enlarge, and so refused blurs 0.3 drew: one of 60 under a
+/// scale of 2 and its inverse (60 on screen), and one of 60 under a scale
+/// of 2 (120). Past 1,000 the software renderer's surface grew to hundreds
+/// of megabytes, and at 10,000 it crashed. Shadows keep 0.3's rule.
 #[test]
-fn a_blur_is_bounded_with_the_scales_in_force() {
-    let failed = |name: &str, body: &str| {
+fn a_blur_is_held_to_100_as_written_and_to_1000_on_screen() {
+    let failed_at = |name: &str, body: &str, density: f32| {
         let (t, _d) = background(name, "", body);
-        run(&t).err().map(message)
+        let frame = Frame { density, ..frame() };
+        t.draw(LayerKind::Background, &Ctx::default(), &frame)
+            .err()
+            .map(message)
     };
-    let refused = failed(
-        "blur-scaled",
-        "draw:push_clip(0, 0, 1, 1) draw:scale(1e10, 1e10) draw:push_blur(100) \
-         draw:rect(0, 0, 1e-10, 1e-10, '#ffffff') draw:pop() draw:pop()",
+    let failed = |name: &str, body: &str| failed_at(name, body, 1.0);
+    let blur = |r: &str| {
+        format!(
+            "draw:push_clip(0, 0, 1, 1) draw:push_blur({r}) draw:rect(0, 0, 1e-3, 1e-3, '#ffffff') \
+             draw:pop() draw:pop()"
+        )
+    };
+    // As 0.3 drew them.
+    for (name, before) in [
+        ("blur-inverse", "draw:scale(2, 2) draw:scale(0.5, 0.5)"),
+        ("blur-two", "draw:scale(2, 2)"),
+        ("blur-four", "draw:scale(4, 4)"),
+        (
+            "blur-saved",
+            "draw:save() draw:scale(50, 50) draw:restore()",
+        ),
+        (
+            "blur-pushed",
+            "draw:push_opacity(0.5) draw:scale(50, 50) draw:pop()",
+        ),
+    ] {
+        assert_eq!(
+            failed(name, &format!("{before} {}", blur("60"))),
+            None,
+            "{name}"
+        );
+    }
+    // 1,000 on screen is drawn, where the frame's allowance holds its
+    // surface (some 16 megapixels: a window of 3840 × 2160).
+    let ten = format!("draw:scale(10, 10) {}", blur("100"));
+    assert!(charged("blur-ten", &ten, 3840.0, 2160.0).is_ok());
+    // Over 100 as written, whatever the scales.
+    let over = failed(
+        "blur-written",
+        &format!("draw:scale(0.5, 0.5) {}", blur("101")),
     );
     assert!(
-        refused
-            .as_deref()
-            .is_some_and(|m| m.contains("a blur of more than 100 px, with the scales in force")),
+        over.as_deref()
+            .is_some_and(|m| m.contains("draw:push_blur: a blur of more than 100 px")),
+        "{over:?}"
+    );
+    // Over 1,000 on screen: just past it, turned, at a window's scale of
+    // 2, and Gemini's fourth review's 10^12 (which the frame's cost alone
+    // refused too).
+    let words =
+        "draw:push_blur: a blur of more than 1000 pixels on screen, with the transform in force";
+    for (name, before, density) in [
+        ("screen-past", "draw:scale(10.01, 10.01)", 1.0),
+        ("screen-turned", "draw:scale(20, 20) draw:rotate(45)", 1.0),
+        ("screen-dense", "draw:scale(6, 6)", 2.0),
+        ("screen-far", "draw:scale(1e10, 1e10)", 1.0),
+    ] {
+        let r = if name == "screen-turned" { "60" } else { "100" };
+        let refused = failed_at(name, &format!("{before} {}", blur(r)), density);
+        assert!(
+            refused.as_deref().is_some_and(|m| m.contains(words)),
+            "{name}: {refused:?}"
+        );
+    }
+    // A shadow's blur is held as 0.3 held it: to 100 with the scales that
+    // enlarge, a smaller one taking nothing back.
+    for (name, before) in [
+        ("shadow-two", "draw:scale(2, 2)"),
+        ("shadow-inverse", "draw:scale(2, 2) draw:scale(0.5, 0.5)"),
+    ] {
+        let refused = failed(
+            name,
+            &format!(
+                "{before} draw:push_shadow({{ {{ x = 0, y = 0, blur = 60, color = '#000000' }} }}) \
+                 draw:rect(0, 0, 1, 1, '#ffffff') draw:pop()"
+            ),
+        );
+        assert!(
+            refused.as_deref().is_some_and(|m| m.contains(
+                "draw:push_shadow: a shadow blurred by more than 100 px, with the scales in force"
+            )),
+            "{name}: {refused:?}"
+        );
+    }
+    // Gemini's fifth review, item 8: a box shadow's blur, held to 100 as
+    // written as 0.3 held it, drawn at 14,000 on screen (cheaply); held on
+    // screen to 10^6, a sanity cap.
+    let shadow = |scale: &str, w: &str| {
+        format!(
+            "draw:scale({scale}, {scale}) draw:shadow(0, 0, {w}, {w}, 0, {{ blur = 100, color = '#000000' }})"
+        )
+    };
+    assert_eq!(failed("box-shadow", &shadow("140", "1000")), None);
+    let refused = failed("box-shadow-far", &shadow("20000", "1e-4"));
+    assert!(
+        refused.as_deref().is_some_and(|m| m.contains(
+            "draw:shadow: a shadow blurred by more than 1000000 pixels on screen, with the transform in force"
+        )),
         "{refused:?}"
     );
-    assert!(
-        failed(
-            "blur-four",
-            "draw:scale(4, 4) draw:push_blur(30) draw:rect(0, 0, 1, 1, '#ffffff') draw:pop()"
+}
+
+/// A frame's cost and what it holds off-screen, drawn in a `w × h` window
+/// (a background), or why it was refused.
+fn charged(name: &str, body: &str, w: f32, h: f32) -> Result<(f64, f64), String> {
+    let (theme, _d) = background(name, "", body);
+    let frame = Frame::sized(w, h);
+    theme
+        .draw(LayerKind::Background, &Ctx::default(), &frame)
+        .map(|_| (theme.api().frame_cost(), theme.api().frame_offscreen()))
+        .map_err(message)
+}
+
         )
-        .is_some(),
-        "120 px with the scale"
-    );
-    assert_eq!(
-        failed(
-            "blur-two",
-            "draw:scale(2, 2) draw:push_blur(30) draw:rect(0, 0, 1, 1, '#ffffff') draw:pop()"
-        ),
-        None,
-        "60 px with the scale"
-    );
 }

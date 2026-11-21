@@ -1040,6 +1040,13 @@ impl Meter {
         };
     }
 
+    /// The device pixels to one of the layer's, through the transform in
+    /// force (its scales and turns, saved and restored with it) and the
+    /// window's scale.
+    pub(crate) fn screen_scale(&self) -> f64 {
+        self.m.magnitude() * self.offscreen.density.max(1.0)
+    }
+
     /// What the frame has the renderer hold off-screen so far, in bytes.
     pub(crate) fn offscreen(&self) -> f64 {
         self.offscreen.held

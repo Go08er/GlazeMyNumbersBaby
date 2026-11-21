@@ -1899,7 +1899,7 @@ says so beside *Open themes folder*.
 | Path segments per frame | 16 384 |
 | SVG path data per frame | 4 MiB, each use of a path counted: a path is read, measured and drawn again at each use, so one long text used again and again costs as much as the text each time |
 | Text per `draw:text` call; text calls per frame | 256 bytes; 64 |
-| Blur radius; shadow blur | 100 px, of the layer's pixels with the scales in force (`push_blur`'s and `push_shadow`'s alike) |
+| Blur radius; shadow blur | 100 px as written (a `push_shadow`'s with the scales that enlarge in force, as in 0.3). New in 0.4: a `push_blur`'s radius on screen (through the transform in force, scales and turns, and the window's scale) is at most 1,000 device pixels, as past it the software renderer took hundreds of megabytes and seconds (from 2,000), gigabytes (from 5,000), and crashed (at 10,000); a `draw:shadow`'s blur on screen at most 1,000,000 (a sanity cap: what it costs to draw bounds it well before) |
 | Images: file; decoded size; count; total decoded | 4 MiB; 2048×2048; 16; 32 MiB |
 | Fonts: file; count; total | 16 MiB; 8; 32 MiB |
 | Any string the theme returns or passes to the app | 4 KiB (longer: refused); a line of `print` or `gmnb.warn` is cut short at 16 KiB instead, and the log keeps no more than its last 200 lines and 16 KiB. A NUL character (`"\0"`) in any text GMNB shows (the theme's name, description, author, version and licence, its labels and credits, what it prints, its notes and errors) is shown as `�`; in a name, description, label or title, with a note |
@@ -2318,6 +2318,11 @@ can't be told apart from the theme's own.
   so a theme that tests for one (`if gmnb.ramp then`) finds it and goes the
   way that fails; a theme that must run on 0.3 and on 0.4 tests for
   `gmnb.module` instead.
+- 0.4 also holds a `push_blur` to 1,000 pixels on screen
+  ([Limits](#limits-and-what-happens-when-a-theme-fails)), where 0.3 held
+  only its radius as written: at the scales that took it past that, the
+  software renderer took hundreds of megabytes and seconds (from 2,000),
+  gigabytes (from 5,000), and crashed (at 10,000).
 - The base look can change between releases. A theme that returns `{}`
   follows it; that is the point.
 - Added to API 1 this way so far: animations, `gmnb.pixels`, `draw:field`

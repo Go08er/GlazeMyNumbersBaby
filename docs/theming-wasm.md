@@ -283,7 +283,7 @@ four); `push_clip` with all four NaN has none. Modes, caps, joins and filters
 are their index in Luau's list (the SDK's enums). The limits are Luau's: 4096
 calls a frame, 32 pushes and saves, 16 384 path segments, 4 MiB of SVG path
 data a frame (each use of a path counted), 256 bytes and 64
-calls of text, blurs to 100 px, the frame's cost ([Drawing per
+calls of text, blurs to 100 px (and 1,000 on screen), the frame's cost ([Drawing per
 frame](theming.md#drawing-per-frame)).
 
 ### Paths
