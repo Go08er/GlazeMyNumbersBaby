@@ -74,8 +74,11 @@ pub(crate) const SVG_BYTES: usize = 1 << 20;
 const SVG_SLOTS: u32 = 2048;
 /// Serials go from 1 (so that no SVG path's handle is below 2049, none the
 /// number of a picture a theme has; a paint's number may be any, since an
-/// instance numbers its paints on from call to call) and come round after
-/// this many instances (handles stay under 2^31).
+/// instance numbers its paints on from call to call) to this less one
+/// (handles stay under 2^31), each given once in the process: past them,
+/// an instance makes no SVG path (Astra's tenth review, item 5: they came
+/// round, and a handle an instance kept from one of a million starts
+/// before was a path of the instance in its slot again).
 const SERIALS: u32 = 1 << 20;
 /// A file's path in the theme's folder, at most (`image_load`, …).
 pub(crate) const FILE_BYTES: usize = 4096;
@@ -95,8 +98,23 @@ pub(super) struct State {
 
 impl State {
     pub(super) fn new() -> State {
+        State::numbered_from(&NEXT_SERIAL)
+    }
+
+    /// A start's state, its serial the next of `serials` (0: none is left).
+    fn numbered_from(serials: &AtomicU32) -> State {
+        let mut n = serials.load(Ordering::Relaxed);
+        let serial = loop {
+            if n >= SERIALS - 1 {
+                break 0;
+            }
+            match serials.compare_exchange_weak(n, n + 1, Ordering::Relaxed, Ordering::Relaxed) {
+                Ok(_) => break n + 1,
+                Err(now) => n = now,
+            }
+        };
         State {
-            serial: NEXT_SERIAL.fetch_add(1, Ordering::Relaxed) % (SERIALS - 1) + 1,
+            serial,
             svgs: Vec::new(),
             svg_bytes: 0,
             base: None,
@@ -109,7 +127,7 @@ impl State {
             return None;
         }
         let n = n as u32;
-        if n / SVG_SLOTS != self.serial {
+        if self.serial == 0 || n / SVG_SLOTS != self.serial {
             return None;
         }
         ((n % SVG_SLOTS) as usize)
@@ -124,6 +142,13 @@ impl State {
         let handle = |i: usize| (self.serial * SVG_SLOTS + i as u32 + 1) as i32;
         if let Some(i) = self.svgs.iter().position(|s| &**s == d) {
             return Ok(handle(i));
+        }
+        if self.serial == 0 {
+            return Err(fail(format!(
+                "svg_path: the theme's modules have started {} times since GMNB did, as \
+                 many as SVG paths can be told apart over (restart GMNB to make more)",
+                SERIALS - 1
+            )));
         }
         if self.svgs.len() >= SVG_PATHS {
             return Err(fail(format!(
@@ -974,5 +999,26 @@ mod tests {
         c.add_svg("M0 0h1").unwrap();
         let e = c.add_svg("M0 0h12").unwrap_err().to_string();
         assert!(e.contains("more than 1 MiB of SVG path data"), "{e}");
+    }
+
+    /// Astra's tenth review, item 5: a serial is given once in the process.
+    /// They came round after 1,048,575 starts, and a handle kept from the
+    /// first was a path of the start that had its serial again, in its
+    /// slot. Past them a start makes no SVG path, and saying why (here a
+    /// counter of the test's own, seeded near its end).
+    #[test]
+    fn an_svg_paths_handle_is_never_another_starts() {
+        let serials = AtomicU32::new(0);
+        let mut first = State::numbered_from(&serials);
+        let kept = first.add_svg("M0 0h1").unwrap();
+        serials.store(SERIALS - 2, Ordering::Relaxed);
+        let mut last = State::numbered_from(&serials);
+        assert_eq!(last.serial, SERIALS - 1);
+        assert!(last.add_svg("M0 0h2").is_ok());
+        let mut next = State::numbered_from(&serials);
+        let e = next.add_svg("M0 0h3").unwrap_err().to_string();
+        assert!(e.contains("restart GMNB to make more"), "{e}");
+        assert_eq!(next.svg(f64::from(kept)), None, "the first start's path");
+        assert_eq!(first.svg(f64::from(kept)).as_deref(), Some("M0 0h1"));
     }
 }

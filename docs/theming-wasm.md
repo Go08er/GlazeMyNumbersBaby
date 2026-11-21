@@ -197,7 +197,9 @@ GMNB knows which hooks a theme has from its exports:
 - Each runs within its hook's time, as Luau's: `style` 50 ms, a frame 8 ms,
   a keypad's `place` calls 2 ms together, a preview, `visible` or action
   10 ms, `sound` 2 ms ([Limits](theming.md#limits-and-what-happens-when-a-theme-fails)).
-- Exported functions of other types are noted and left out.
+- Exported functions of other types are noted and left out (an option
+  whose `preview` is one is an option without a preview: Settings shows
+  its ordinary selector).
 
 ## Values
 
@@ -303,7 +305,9 @@ SVG data is checked when it is made and again when it is drawn, as Luau's.
 Its handle goes in a path as code 9 and the handle, before or after builder
 segments, as in Luau. A module keeps 1,024 SVG paths and 1 MiB of their text
 per start (the same text is the same path); a handle from an earlier start is
-refused.
+refused, and no handle is given twice while GMNB runs: past 1,048,575 starts
+of the themes' modules in all, `svg_path` is refused until GMNB is started
+again.
 
 ### Colours and the library
 

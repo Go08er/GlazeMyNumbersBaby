@@ -1151,3 +1151,80 @@ fn find_section(wasm: &[u8], id: u8) -> usize {
     }
     panic!("no section {id}");
 }
+
+/// Astra's tenth review, item 4: a hook of one theme's own module runs only
+/// in that theme. Another loaded theme ran an action of this one's by its
+/// export's name, in its own module, and its failure struck this theme's
+/// hook.
+#[test]
+fn an_action_of_one_theme_isnt_run_by_another() {
+    let (_a, a) = hooks_theme("owner-a", &EVERY, true);
+    let (_b, b) = hooks_theme("owner-b", &EVERY, true);
+    let action = &option(&a, "acts").actions[0];
+    let e = b.run_action(action, &ctx(Some(99.0))).unwrap_err();
+    assert!(e.to_string().contains("another theme"), "{e}");
+    assert_eq!((action.run.strikes(), action.run.is_disabled()), (0, false));
+    // Its own theme runs it.
+    assert!(a.run_action(action, &ctx(None)).is_ok());
+}
+
+/// Astra's tenth review, item 3: a choice option whose preview export is
+/// of the wrong type is an option without a preview: one note, and the
+/// ordinary selector (it kept its preview, every tile refused, and
+/// Settings showed a grid of blank tiles).
+#[test]
+fn a_preview_of_the_wrong_type_leaves_an_ordinary_selector() {
+    let (_d, t) = load_module(
+        "preview-mistyped",
+        with_section(
+            wat::parse_str(
+                "(module (memory (export \"memory\") 1)
+                   (func (export \"preview\") (result i32) (i32.const 0)))",
+            )
+            .unwrap(),
+            "gmnb.theme",
+            &encoded(|e| {
+                e.table()
+                    .key("api")
+                    .number(1.0)
+                    .key("name")
+                    .str("T")
+                    .key("options")
+                    .list();
+                e.table()
+                    .key("id")
+                    .str("pick")
+                    .key("type")
+                    .str("choice")
+                    .key("choices")
+                    .list()
+                    .table()
+                    .key("id")
+                    .str("a")
+                    .end()
+                    .end()
+                    .key("preview")
+                    .bool(true)
+                    .end();
+                e.end().end();
+            }),
+        ),
+    );
+    let t = t.unwrap();
+    let notes: Vec<String> = t
+        .notes
+        .list
+        .iter()
+        .map(|n| format!("{}: {}", n.path, n.message))
+        .collect();
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].contains("preview"), "{notes:?}");
+    assert!(
+        matches!(
+            &t.def.options[0].kind,
+            OptionKind::Choice { preview: None, .. }
+        ),
+        "{:?}",
+        t.def.options[0].kind
+    );
+}

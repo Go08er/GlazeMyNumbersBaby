@@ -1225,7 +1225,7 @@ impl Theme {
                 {
                     crate::sound::declare_own(&engine, &declared, &mut notes);
                 }
-                crate::wasm::hooks_into(&mut value, &exports, &mut notes);
+                crate::wasm::hooks_into(&mut value, &exports, engine.id(), &mut notes);
                 value
             }
         };
@@ -1395,6 +1395,19 @@ impl Theme {
                         }
                     }
                 }
+                // An option whose preview can't run is an option without
+                // one: Settings shows its ordinary selector, not tiles that
+                // are each refused (Astra's tenth review, item 3).
+                drop(modules);
+                for option in &mut self.def.options {
+                    if let OptionKind::Choice { preview, .. } = &mut option.kind
+                        && preview
+                            .as_ref()
+                            .is_some_and(|p| p.own_export().is_some() && p.is_disabled())
+                    {
+                        *preview = None;
+                    }
+                }
             } else if let Some(module) = modules.own_module() {
                 // The draw hooks the theme's own module exports take the
                 // place of its Luau ones.
@@ -1420,6 +1433,14 @@ impl Theme {
         let Some(export) = hook.own_export() else {
             return Err(ThemeError::Internal("not an export of theme.wasm".into()));
         };
+        // Another theme's (Astra's tenth review, item 4: its export of the
+        // same name ran in this theme's module, and a failure counted
+        // against the other theme's hook).
+        if hook.owner() != self.engine.id() {
+            return Err(ThemeError::Unsupported(
+                "a function from another theme".into(),
+            ));
+        }
         if hook.is_disabled() {
             return Err(ThemeError::Disabled(hook.strikes()));
         }

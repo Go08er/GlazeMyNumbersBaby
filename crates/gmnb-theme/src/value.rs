@@ -202,16 +202,22 @@ pub(crate) enum Body {
 }
 
 impl FunctionHandle {
-    /// A hook that is `export` of the theme's own module.
-    pub(crate) fn own(export: crate::wasm::Export, label: String) -> FunctionHandle {
+    /// A hook that is `export` of the theme's own module, the theme whose
+    /// engine is `owner`'s: only that theme calls it (and no engine does: it
+    /// is no Luau function).
+    pub(crate) fn own(export: crate::wasm::Export, label: String, owner: u64) -> FunctionHandle {
         FunctionHandle(Rc::new(Hook {
-            // No engine has id 0: an engine refuses it.
-            engine: 0,
+            engine: owner,
             body: Body::Own(export),
             label,
             strikes: Cell::new(0),
             disabled: Cell::new(false),
         }))
+    }
+
+    /// The engine of the theme it is of.
+    pub(crate) fn owner(&self) -> u64 {
+        self.0.engine
     }
 
     /// The export of the theme's own module it is, if it is one.

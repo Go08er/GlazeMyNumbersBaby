@@ -154,10 +154,12 @@ struct Setting {
     generation: u64,
 }
 
-/// Held only to read or change the setting, never while the disk is used:
-/// the main thread, which changes it, never waits on the disk (as it turns
-/// it off it opens the folder and asks for its lock, outside this, and
-/// doesn't wait for it).
+/// Held only to read or change the setting, never while the disk is used,
+/// but for a job making the folder (a `mkdir` or two, once): so that a
+/// turn-off either finds the folder made or comes first, and it isn't
+/// ([`Session::dir`]). The main thread, which changes the setting, waits on
+/// nothing else of the disk (as it turns it off it opens the folder and asks
+/// for its lock, outside this, and doesn't wait for it).
 static SETTING: Mutex<Setting> = Mutex::new(Setting {
     at: None,
     generation: 0,
@@ -860,7 +862,27 @@ impl Session {
         }
         if self.opened.is_none() && (!self.looked || create) {
             self.looked = true;
-            match open(&self.at, create) {
+            let opened = match open(&self.at, false) {
+                // Missing, and to be made: made while the setting is held,
+                // if it still stands (Astra's tenth review, item 2: asked
+                // first and made after, a turn-off in between found no
+                // folder, and the folder was made after it had returned).
+                Ok(None) if create => {
+                    #[cfg(test)]
+                    if let Some(meanwhile) = tests::BEFORE_MAKE.with(std::cell::Cell::take) {
+                        meanwhile();
+                    }
+                    let setting = lock(&SETTING);
+                    if setting.generation != self.generation {
+                        return None;
+                    }
+                    let made = open(&self.at, true);
+                    drop(setting);
+                    made
+                }
+                other => other,
+            };
+            match opened {
                 Ok(opened) => self.opened = opened,
                 Err(why) => {
                     self.unusable = true;
@@ -1021,6 +1043,9 @@ mod tests {
         pub(super) static AFTER_LOCK: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
             const { std::cell::Cell::new(None) };
         pub(super) static BEFORE_LOCK: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+            const { std::cell::Cell::new(None) };
+        /// And what happens before a missing folder is made.
+        pub(super) static BEFORE_MAKE: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
             const { std::cell::Cell::new(None) };
     }
 
@@ -1312,6 +1337,35 @@ mod tests {
         drop(disk);
         first.join().unwrap();
         assert!(!kept_file.exists(), "off, with GMNB's file left");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Astra's tenth review, item 2: a write that found the setting
+    /// standing made the missing folder after a turn-off in between had
+    /// found no folder and returned: the folder stayed, the cache off. It
+    /// is made while the setting is held, if it still stands.
+    #[test]
+    fn a_turn_off_before_the_folder_is_made_leaves_none() {
+        let _turn = setting();
+        let base =
+            std::env::temp_dir().join(format!("gmnb-kept-unit-{}-unmade", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        set(Some(Folder::new(&base, "gmnb/modules")));
+        let engine = wasmtime::Engine::default();
+        let compiled = wasmtime::Module::new(&engine, b"\0asm\x01\0\0\0").unwrap();
+        let mut session = Session::now().expect("on");
+        BEFORE_MAKE.with(|h| {
+            h.set(Some(Box::new(|| {
+                assert!(turn_off().is_none(), "no folder to remove yet");
+            })))
+        });
+        let wrote = session.write(&[3u8; 32], &compiled);
+        assert!(!wrote, "written with the cache off");
+        assert!(
+            !base.join("gmnb/modules").exists(),
+            "the folder made after the turn-off"
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
 
