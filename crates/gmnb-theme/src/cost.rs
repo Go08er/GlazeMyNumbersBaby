@@ -22,7 +22,7 @@
 //! a larger window, more.
 
 use crate::draw::{BlendMode, Filter, LineCap, MaskMode, Op, Rect, Stroke};
-use crate::types::{GradientKind, Paint};
+use crate::types::{GradientKind, Paint, Shadow};
 
 /// The area the weights are of: the window they were measured in.
 pub const REFERENCE_AREA: f64 = 760.0 * 640.0;
@@ -401,6 +401,12 @@ impl Affine {
         ((a + d).hypot(c - b) + (a - d).hypot(b + c)) / 2.0
     }
 
+    /// `(x, y)` moved by its linear part: a shadow's offset on the layer.
+    fn shift(&self, x: f64, y: f64) -> [f64; 2] {
+        let [a, b, c, d, ..] = self.0;
+        [a * x + c * y, b * x + d * y]
+    }
+
     /// The box around a box `(x0, y0, x1, y1)`, mapped.
     fn bound(&self, [x0, y0, x1, y1]: [f64; 4]) -> [f64; 4] {
         let [a, b, c, d, e, f] = self.0;
@@ -480,14 +486,13 @@ struct Level {
 
 /// A surface a level blurs: points for each [`REFERENCE_AREA`] of it; how
 /// far the renderer's blur reaches, on every side; and where what it blurs
-/// is drawn, from what was drawn in the level (a shadow's offset and
-/// spread, in the layer's pixels).
+/// is drawn, from what was drawn in the level (a shadow's offset, in the
+/// layer's pixels).
 #[derive(Clone, Copy, Debug)]
 struct Surface {
     weight: f64,
     growth: f64,
     shift: [f64; 2],
-    spread: f64,
 }
 
 /// One frame's account.
@@ -724,34 +729,42 @@ impl Meter {
                         weight: BLUR_SURFACE,
                         growth: SURFACE_GROWTH * device,
                         shift: [0.0, 0.0],
-                        spread: 0.0,
                     }));
                 }
                 return Ok(());
             }
             Op::PushShadow(list) => {
-                let by = self.m.magnitude();
+                // Each shadow reaches as far as its offset moves what is
+                // drawn on the layer, and its blur's reach beyond
+                // (Gemini's sixth review, item 5: its offset's larger part
+                // times the stretch, under a turn the shift was larger by
+                // up to twice, and what it moved onto the window from
+                // beyond was charged nothing). Its spread is drawn by
+                // nothing, and counts for nothing (Astra's ninth review,
+                // item 1: the app hands GTK a shadow's colour, offset and
+                // blur alone).
+                let m = self.m;
+                let by = m.magnitude();
+                let shift = |s: &Shadow| m.shift(f64::from(s.x), f64::from(s.y));
                 let reach = list
                     .iter()
-                    .map(|s| f64::from(s.x.abs().max(s.y.abs()) + s.spread.abs() + 3.0 * s.blur))
+                    .map(|s| {
+                        let [dx, dy] = shift(s);
+                        dx.abs().max(dy.abs()) + SURFACE_GROWTH * f64::from(s.blur) * by
+                    })
                     .fold(0.0, f64::max);
-                self.open(SHADOW_DRAWN * list.len() as f64, reach * by, None, false);
+                self.open(SHADOW_DRAWN * list.len() as f64, reach, None, false);
                 // Each blurred one over its surface, at its blur in the
                 // layer's pixels (Gemini's fifth review, item 10: charged
                 // at its blur as written, a shadow of 0.1 under a scale of
                 // 1,000 was one of 0.1).
-                let [a, b, c, d, ..] = self.m.0;
                 let blurred: Vec<Surface> = list
                     .iter()
                     .filter(|s| s.blur > 0.0)
-                    .map(|s| {
-                        let (x, y) = (f64::from(s.x), f64::from(s.y));
-                        Surface {
-                            weight: SHADOW_SURFACE,
-                            growth: SURFACE_GROWTH * f64::from(s.blur) * by,
-                            shift: [a * x + c * y, b * x + d * y],
-                            spread: f64::from(s.spread.abs()) * by,
-                        }
+                    .map(|s| Surface {
+                        weight: SHADOW_SURFACE,
+                        growth: SURFACE_GROWTH * f64::from(s.blur) * by,
+                        shift: shift(s),
                     })
                     .collect();
                 self.blurs(blurred.into_iter());
@@ -976,8 +989,8 @@ impl Meter {
             let [x0, y0, x1, y1] = content;
             let [dx, dy] = s.shift;
             let drawn = [x0 + dx, y0 + dy, x1 + dx, y1 + dy];
-            let seen = meet(grow(drawn, s.spread + s.growth), self.reachable())
-                .and_then(|b| self.seen_clip(b));
+            let seen =
+                meet(grow(drawn, s.growth), self.reachable()).and_then(|b| self.seen_clip(b));
             if let Some(b) = seen {
                 self.spent += BLUR_CALL;
                 self.charge(s.weight, Some(grow(b, s.growth)))?;

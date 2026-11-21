@@ -756,7 +756,12 @@ fn local_reach(op: &Op) -> f32 {
         Op::Fill { path, .. } => path::reach(path),
         Op::Stroke { path, stroke, .. } => path::reach(path) + stroke.width,
         Op::Text { text, at, font, .. } => far(at) + font.size * (text.len() as f32 + 1.0),
-        Op::PushShadow(shadows) => shadows.iter().map(shadow).fold(0.0, f32::max),
+        // (A `push_shadow`'s spread is drawn by nothing: the app hands GTK a
+        // shadow's colour, offset and blur.)
+        Op::PushShadow(shadows) => shadows
+            .iter()
+            .map(|s| far(&[s.x, s.y]) + s.blur.abs())
+            .fold(0.0, f32::max),
         _ => 0.0,
     }
 }

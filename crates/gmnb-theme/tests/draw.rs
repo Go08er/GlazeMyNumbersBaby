@@ -3617,6 +3617,40 @@ fn a_shadows_blur_is_charged_on_screen() {
     assert!(e.contains("a frame that would cost"), "{e}");
 }
 
+/// Astra's ninth review, item 1: a `push_shadow`'s spread is drawn by
+/// nothing (the app gives GTK a shadow of a colour, an offset and a blur),
+/// and is charged as nothing. Round 8 grew each blurred shadow's surface by
+/// it: twelve 1-px rects, each under a shadow blurred by 1 and spread by
+/// 1,000, which 0.3 charged 86%, were past a frame, though they are the
+/// same work as at a spread of 0.
+#[test]
+fn a_push_shadows_spread_is_charged_as_nothing() {
+    let rects = |spread: u32| {
+        format!(
+            "for i = 0, 11 do draw:push_shadow({{ {{ x = 0, y = 0, blur = 1, spread = {spread}, color = '#000000' }} }}) \
+             draw:rect(60 * i + 20, 50 * i + 20, 1, 1, '#ff0000') draw:pop() end"
+        )
+    };
+    let spread = charged("spread", &rects(1000), 760.0, 640.0);
+    let none = charged("no-spread", &rects(0), 760.0, 640.0).unwrap();
+    assert_eq!(
+        spread.map(|(c, h)| ((c * 1e6).round(), h)),
+        Ok(((none.0 * 1e6).round(), none.1))
+    );
+    // A shadow 0.3 would draw with a spread is charged no more than 0.3
+    // charged it: 71 + 0.87 × 30 over the rect grown by its reach (4 + 20 +
+    // 90), 36.6 points, and the rect's 0.1.
+    let (shadow, _) = charged(
+        "spread-0.3",
+        "draw:push_shadow({ { x = 2, y = 4, blur = 30, spread = 20, color = '#000000c0' } }) \
+         draw:rect(100, 100, 200, 200, '#336699') draw:pop()",
+        760.0,
+        640.0,
+    )
+    .unwrap();
+    assert!(shadow <= 0.0367, "{shadow}");
+}
+
 /// Astra's ninth review, item 4: how far a transform stretches is its
 /// largest singular value, not its longer column. Under scale(12, 1) and a
 /// turn of 45 degrees both columns are 8.5 long, the stretch 12: a blur of
@@ -3635,4 +3669,43 @@ fn a_turned_stretch_is_as_long_as_its_longest_way() {
         "{e}"
     );
     assert!(charged("stretched-80", &blur(80), 3840.0, 2160.0).is_ok());
+}
+
+/// Gemini's sixth review, item 5: a shadow reaches as far as its offset
+/// moves what is drawn on the layer. Its reach was its offset's larger part
+/// times the stretch: under a turn of 45 degrees the shift is larger by
+/// √2, and by up to twice with a scale that isn't the same both ways
+/// before the turn; what it moved onto the window from beyond was charged
+/// nothing. Here 14,142 px right, both ways, onto a 3840 × 2160 window.
+#[test]
+fn a_turned_shadow_reaches_as_far_as_it_moves() {
+    let circles =
+        |n: u32, x: f64| format!("for _ = 1, {n} do draw:circle({x}, 1080, 1500, '#ff0000') end");
+    let (w, h) = (3840.0, 2160.0);
+    let straight = charged("turned-straight", &circles(2, 1920.0), w, h).unwrap();
+    for (name, into, out) in [
+        (
+            "turned",
+            "draw:rotate(45) draw:scale(10, 10)",
+            "draw:scale(0.1, 0.1) draw:rotate(-45)",
+        ),
+        (
+            "stretched",
+            "draw:scale(10, 1) draw:rotate(45)",
+            "draw:rotate(-45) draw:scale(0.1, 1)",
+        ),
+    ] {
+        let moved = |n: u32| {
+            format!(
+                "{into} draw:push_shadow({{ {{ x = 1000, y = -1000, blur = 0, color = '#000000' }} }}) \
+                 {out} {} draw:pop()",
+                circles(n, -14142.0 + 1920.0)
+            )
+        };
+        let (cost, held) = charged(name, &moved(2), w, h).unwrap();
+        assert!(cost >= straight.0, "{name}: {cost} against {}", straight.0);
+        assert!(held >= straight.1, "{name}: {held} against {}", straight.1);
+        let e = charged(name, &moved(2000), w, h).unwrap_err();
+        assert!(e.contains("a frame that would"), "{name}: {e}");
+    }
 }
