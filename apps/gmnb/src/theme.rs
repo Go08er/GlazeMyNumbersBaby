@@ -2201,7 +2201,7 @@ fn module_paths(source: &Source, rel: &str) -> Vec<PathBuf> {
     // module of the folder it had led to ran on; loaded again, the theme
     // leaves it out, as Reload would).
     let mut links = Vec::new();
-    let mut left = 16;
+    let mut left = LINKS;
     links_on_way(&dir, &dir, Path::new(rel), false, &mut links, &mut left);
     let Some(named) = within(&dir, &dir.join(rel)) else {
         return links;
@@ -2211,7 +2211,9 @@ fn module_paths(source: &Source, rel: &str) -> Vec<PathBuf> {
     let mut links = left;
     // A link in the folder: each link it leads through, and where it leads
     // or would lead, named while each step stays inside the folder; a link
-    // met again, or the eighth, ends it. So a target that is gone (a build's
+    // met again, or the last the loader would follow ([`LINKS`]), ends it
+    // (Astra's tenth review, item 2: the eighth did, and one further down
+    // a chain the loader took pointed elsewhere changed nothing named). So a target that is gone (a build's
     // clean) is noticed when it is back (the third review, item 3, and
     // Astra's fourth, item 3: the first link alone was followed), and a link
     // between pointed at another file when it is (Astra's fifth, item 4: the
@@ -2220,7 +2222,7 @@ fn module_paths(source: &Source, rel: &str) -> Vec<PathBuf> {
     // (`theme.wasm → current/paint.wasm`, `current → release-a`: Astra's
     // seventh review, item 4, those on its own way alone were).
     let mut at = paths[0].clone();
-    for _ in 0..8 {
+    for _ in 0..LINKS {
         let Some((target, from)) = std::fs::read_link(&at).ok().zip(at.parent()) else {
             break;
         };
@@ -2256,6 +2258,11 @@ fn module_paths(source: &Source, rel: &str) -> Vec<PathBuf> {
     }
     paths
 }
+
+/// The most links a path to a module may go through: those the loader
+/// follows, `canonicalize` ([`Source::path`]) resolving it through the
+/// kernel's own (Linux's `MAXSYMLINKS`, 40; past them it is `ELOOP`).
+const LINKS: usize = 40;
 
 /// The links on the way from the folder `from` along `way` (its last part
 /// too if `whole`), inside the theme's folder `dir` and not in `paths` yet:
@@ -3155,6 +3162,43 @@ mod tests {
         // A module named there itself, the same.
         let named = module_paths(&source, "build/release/paint.wasm");
         assert!(named.contains(&real.join("build/release")), "{named:?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A module behind a chain of twelve links in its folder: every link is
+    /// named, up to the 40 the loader follows (the kernel's, through
+    /// `canonicalize`), so that one far down the chain pointed elsewhere is
+    /// noticed (Astra's tenth review, item 2: eight were followed, and the
+    /// eleventh pointed at another module changed nothing named).
+    #[test]
+    fn every_link_of_a_long_chain_is_named() {
+        use std::os::unix::fs::symlink;
+        let root = std::env::temp_dir().join(format!("gmnb-longchain-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let theme = root.join("theme");
+        std::fs::create_dir_all(theme.join("modules")).unwrap();
+        std::fs::write(theme.join("modules/a.wasm"), b"x").unwrap();
+        for i in 1..=12 {
+            let to = if i == 12 {
+                "a.wasm".to_string()
+            } else {
+                format!("l{}.wasm", i + 1)
+            };
+            let name = if i == 1 {
+                "paint.wasm".to_string()
+            } else {
+                format!("l{i}.wasm")
+            };
+            symlink(&to, theme.join("modules").join(name)).unwrap();
+        }
+        let source = Source::folder("t", &theme);
+        let real = std::fs::canonicalize(&theme).unwrap();
+        let named = module_paths(&source, "modules/paint.wasm");
+        for i in 2..=12 {
+            let link = real.join(format!("modules/l{i}.wasm"));
+            assert!(named.contains(&link), "l{i}: {named:?}");
+        }
+        assert!(named.contains(&real.join("modules/a.wasm")), "{named:?}");
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -227,7 +227,8 @@ yours to edit, delete or replace.
   the module is mended, and a theme with a `theme.luau` too, loaded without
   its `theme.wasm` while that was gone, is loaded with it when it is back.
   A module that is a link to a file in the theme's folder (a build's output
-  folder), or a link to such a link, is followed while its file is gone, too,
+  folder), or a chain of such links (each of the 40 the loader follows), is
+  followed while its file is gone, too,
   and while that file's folder is gone; a link to a folder on the way
   (`current → release-a`) is watched too, also on a link's target's way,
   and pointed out of the theme's folder it loads the theme again (which
