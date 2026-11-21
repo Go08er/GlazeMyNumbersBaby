@@ -1380,6 +1380,43 @@ return { api = 1, name = "Full", options = options }"#;
     assert_eq!(at, ["1"; 7], "sprinkles' tiles: {err}");
 }
 
+/// What a tile notes as it is drawn again for a change of `ctx` (the
+/// opacity, the accent, the light or the dark) is shown in Settings' report
+/// when the first pass draws them all (Gemini's eighth review, item 3: the
+/// passes said what they noted only when there was more than one).
+#[test]
+fn what_tiles_note_drawn_again_in_one_pass_is_reported() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    const THEME: &str = r#"
+return { api = 1, name = "Noting", options = {
+    { id = "p", type = "choice", label = "P", choices = { { id = "a" } },
+      preview = function(draw, frame, choice)
+          print("tile at opacity " .. tostring(frame.ctx.opacity))
+      end },
+} }"#;
+    let err = run(
+        &display,
+        THEME,
+        &[(
+            "GMNB_STEPS",
+            "settings;wait:2000;slide:wc-opacity-slider:0.5;wait:1500;report;close;quit",
+        )],
+        30_000,
+    );
+    let report = err
+        .lines()
+        .find(|l| l.starts_with("GMNB_STEPS: report"))
+        .unwrap_or_else(|| panic!("no report: {err}"));
+    assert!(
+        err.contains("tile at opacity 0.5"),
+        "not drawn again: {err}"
+    );
+    assert!(report.contains("tile at opacity 0.5"), "{report}");
+}
+
 /// The built-in themes' tiles, all of them, hold far less than Settings'
 /// tiles may together: none of them is ever left undrawn.
 #[test]

@@ -157,12 +157,16 @@ impl Turns {
         if self.idle.borrow().is_some() {
             return;
         }
-        let waits = if now {
-            self.run(&*answer)
-        } else {
-            !self.queue.borrow().is_empty()
-        };
+        let asked = !self.queue.borrow().is_empty();
+        let waits = if now { self.run(&*answer) } else { asked };
         if !waits {
+            // The first pass did it all: what it made is shown now (Gemini's
+            // eighth review, item 3: a change of the accent, the light or the
+            // dark, or the opacity drew every tile in the first pass, and
+            // what they noted wasn't shown).
+            if asked {
+                done();
+            }
             return;
         }
         let weak = Rc::downgrade(self);
