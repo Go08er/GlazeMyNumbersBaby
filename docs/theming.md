@@ -1599,7 +1599,9 @@ The existing test becomes: `{"theme":"dark","palette":"ember"}` loads with
 ## The `gmnb` library
 
 Colour maths is `appcore::color`, the same code both apps use, done in
-32-bit floats. Functions take any Color and return `Rgba`.
+32-bit floats. Functions take any Color and return `Rgba`. A number past a
+32-bit float's range (±3.4 × 10³⁸) is taken as the largest of its sign; one
+that isn't finite (NaN, `math.huge`) is an error.
 
 | Function | Returns |
 |---|---|

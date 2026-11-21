@@ -1126,12 +1126,11 @@ fn write_text(c: &mut Caller<'_, Data>, out: i32, cap: i32, text: &str) -> Resul
     Ok(i32::try_from(text.len()).unwrap_or(i32::MAX))
 }
 
-/// A number as `gmnb.*` take one: finite, as `f32` (one past its range is
-/// not, as Luau's `finite` has it).
+/// A number as `gmnb.*` take one: finite, as `f32` (one past its range the
+/// largest of its sign, as Luau's `finite` has it).
 fn finite(what: &str, n: f64) -> Result<f32> {
-    let x = n as f32;
-    if x.is_finite() {
-        Ok(x)
+    if n.is_finite() {
+        Ok(n.clamp(-f64::from(f32::MAX), f64::from(f32::MAX)) as f32)
     } else {
         Err(fail(format!("{what}: a number that isn't finite")))
     }

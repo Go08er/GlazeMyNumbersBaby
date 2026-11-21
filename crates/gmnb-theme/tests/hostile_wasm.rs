@@ -913,23 +913,71 @@ fn counts_past_their_caps_are_refused() {
     );
 }
 
-/// The fourth review's item 3, of a module: a number past what a 32-bit
-/// float holds (1e300) is a number that isn't finite to the colour imports,
-/// as an infinity is. It became one, and the colour written was NaN.
+/// The fourth review's item 3, of a module: a finite number past what a
+/// 32-bit float holds (1e300) is the largest of its sign to the colour
+/// imports, as to Luau's calls. It became an infinity, and the colour
+/// written was NaN; where an import clamps it gives 0.3's colour still; a
+/// number that isn't finite is refused, as it was. (Each colour written is
+/// drawn through `paint_color`, which refuses a part that isn't finite.)
 #[test]
-fn a_number_past_a_floats_range_is_not_finite_to_the_colour_imports() {
+fn a_number_past_a_floats_range_is_the_largest_to_the_colour_imports() {
+    let drawn_with = |name: &str, call: &str| -> String {
+        let body = format!(
+            "{call} (call $rect (f64.const 0) (f64.const 0) (f64.const 1) (f64.const 1) \
+               (call $paint_color (f64.promote_f32 (f32.load (i32.const 64))) \
+                 (f64.promote_f32 (f32.load (i32.const 68))) \
+                 (f64.promote_f32 (f32.load (i32.const 72))) \
+                 (f64.promote_f32 (f32.load (i32.const 76)))))"
+        );
+        let (_d, t) = theme(&name.replace(' ', "-"), &body, "", &[]);
+        let drawn = draw(&t, &Ctx::default()).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        format!("{:?}", drawn.list.ops)
+    };
+    // What was NaN: finite now.
+    let hsl = drawn_with(
+        "hsl huge",
+        "(call $color_hsl (f64.const 1e300) (f64.const 0.5) (f64.const 0.5) (f64.const 1) (i32.const 64))",
+    );
+    assert!(hsl.contains("Color("), "{hsl}");
+    // A mix past `b`: its parts the largest float, 1 when drawn.
+    let mix = drawn_with(
+        "mix huge",
+        "(call $color_mix (f64.const 0) (f64.const 0) (f64.const 0) (f64.const 1) (f64.const 1) (f64.const 1) (f64.const 1) (f64.const 1) (f64.const 1e300) (i32.const 64))",
+    );
+    assert!(mix.contains("Color([1.0, 1.0, 1.0, 1.0])"), "{mix}");
+    let none = drawn_with(
+        "alpha huge clear",
+        "(call $color_alpha (f64.const 1) (f64.const 0) (f64.const 0) (f64.const 0) (f64.const 1e300) (i32.const 64))",
+    );
+    assert!(none.contains("Color([1.0, 0.0, 0.0, 0.0])"), "{none}");
+    // What 0.3 clamped, as it did: an opaque colour's opacity, a paint's part.
+    let opaque = drawn_with(
+        "alpha huge",
+        "(call $color_alpha (f64.const 1) (f64.const 0) (f64.const 0) (f64.const 1) (f64.const 1e300) (i32.const 64))",
+    );
+    assert!(opaque.contains("Color([1.0, 0.0, 0.0, 1.0])"), "{opaque}");
+    let (_d, t) = theme(
+        "paint huge",
+        "(call $rect (f64.const 0) (f64.const 0) (f64.const 1) (f64.const 1) \
+           (call $paint_color (f64.const 1e300) (f64.const 0) (f64.const 0) (f64.const 1)))",
+        "",
+        &[],
+    );
+    let ops = format!("{:?}", draw(&t, &Ctx::default()).unwrap().list.ops);
+    assert!(ops.contains("Color([1.0, 0.0, 0.0, 1.0])"), "{ops}");
+    // What isn't finite is refused, as before.
     for (name, body) in [
         (
-            "hsl huge",
-            "(call $color_hsl (f64.const 1e300) (f64.const 0.5) (f64.const 0.5) (f64.const 1) (i32.const 64))",
+            "hsl inf",
+            "(call $color_hsl (f64.const inf) (f64.const 0.5) (f64.const 0.5) (f64.const 1) (i32.const 64))",
         ),
         (
-            "mix huge",
-            "(call $color_mix (f64.const 0) (f64.const 0) (f64.const 0) (f64.const 1) (f64.const 1) (f64.const 1) (f64.const 1) (f64.const 1) (f64.const 1e300) (i32.const 64))",
+            "mix nan",
+            "(call $color_mix (f64.const 0) (f64.const 0) (f64.const 0) (f64.const 1) (f64.const 1) (f64.const 1) (f64.const 1) (f64.const 1) (f64.const nan) (i32.const 64))",
         ),
         (
-            "alpha huge",
-            "(call $color_alpha (f64.const 1) (f64.const 0) (f64.const 0) (f64.const 0) (f64.const 1e300) (i32.const 64))",
+            "alpha -inf",
+            "(call $color_alpha (f64.const 1) (f64.const 0) (f64.const 0) (f64.const 1) (f64.const -inf) (i32.const 64))",
         ),
     ] {
         refused(name, body, "", "a number that isn't finite");
