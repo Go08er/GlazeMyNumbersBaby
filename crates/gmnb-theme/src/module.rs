@@ -1622,10 +1622,19 @@ fn call(lua: &Lua, modules: &RefCell<Modules>, args: MultiValue) -> mlua::Result
         // memory as the late call left it).
         Some(_) if span.is_over() => timeout(&mut m),
         Some(Ok(())) => Ok(out.iter().map(result).collect()),
-        Some(Err(e)) => Err(mlua::Error::runtime(format!(
-            "module:call: {file}: {name}: {}",
-            short(&e)
-        ))),
+        Some(Err(e)) => {
+            // A trap: the theme's own module (a theme with both files whose
+            // Luau calls it) starts afresh, as after a trap in any of its
+            // hooks; a Luau theme's other modules keep their memory (the
+            // fourth review's item 5: the own one kept it too).
+            if m.slots[at].own {
+                m.own_failed(at);
+            }
+            Err(mlua::Error::runtime(format!(
+                "module:call: {file}: {name}: {}",
+                short(&e)
+            )))
+        }
     }
 }
 

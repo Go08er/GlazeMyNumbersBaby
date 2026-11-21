@@ -1538,6 +1538,10 @@ impl Theme {
         self.ctx_filled.replace(None);
         self.write_ctx(ctx)?;
         self.ctx_filled.replace(Some(ctx.clone()));
+        // What the theme's own module is told when this Luau calls it.
+        if let Some(own) = &self.own {
+            *own.ctx.borrow_mut() = ctx.clone();
+        }
         Ok(())
     }
 

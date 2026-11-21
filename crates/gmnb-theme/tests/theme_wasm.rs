@@ -400,3 +400,71 @@ end } } }"#;
         other => panic!("the kept paint, drawn by the new start: {other:?}"),
     }
 }
+
+/// A hybrid's own module that counts its calls, traps, and says whether
+/// its context is dark.
+const COUNTING_WAT: &str = r#"(module
+  (import "gmnb" "ctx_number" (func $ctx_number (param i32) (result f64)))
+  (memory (export "memory") 1)
+  (global $n (mut i32) (i32.const 0))
+  (func (export "count") (result i32)
+    (global.set $n (i32.add (global.get $n) (i32.const 1)))
+    (global.get $n))
+  (func (export "trap") unreachable)
+  (func (export "dark") (result f64) (call $ctx_number (i32.const 0))))"#;
+
+/// The fourth review's item 5: a trap in a hybrid's Luau call of its own
+/// module starts that module afresh, as a trap in any of its hooks does
+/// ("a theme's own module doesn't" keep its memory after one,
+/// docs/theming-wasm.md). It went on with its memory.
+#[test]
+fn a_trap_in_a_hybrids_luau_call_of_its_own_module_starts_it_afresh() {
+    let luau = r#"
+local m = gmnb.module("theme.wasm")
+local n = 0
+return { api = 1, name = 'T', layers = { background = { draw = function(draw)
+	n += 1
+	if n == 3 then
+		print("trap", pcall(function() m:call("trap") end))
+	else
+		print(m:call("count"))
+	end
+end } } }"#;
+    let (_d, t) = hybrid("hybrid-trap", luau, COUNTING_WAT);
+    let draw = |t: &Theme| {
+        t.draw(
+            LayerKind::Background,
+            &Ctx::default(),
+            &Frame::sized(10.0, 10.0),
+        )
+        .unwrap_or_else(|e| panic!("{e:?}"));
+        t.take_log()
+    };
+    assert_eq!(draw(&t), ["1"]);
+    assert_eq!(draw(&t), ["2"]);
+    assert!(draw(&t)[0].starts_with("trap\tfalse"), "the trap, caught");
+    assert_eq!(draw(&t), ["1"], "the module started afresh");
+}
+
+/// The same review's item 5: a hybrid's Luau call of its own module is told
+/// the context of the Luau hook it is made from. It was told the context of
+/// the module's own last hook, or (with none) no context at all: dark off.
+#[test]
+fn a_hybrids_luau_call_of_its_own_module_is_told_the_hooks_context() {
+    let luau = r#"
+local m = gmnb.module("theme.wasm")
+return { api = 1, name = 'T', layers = { background = { draw = function(draw)
+	print(m:call("dark"))
+end } } }"#;
+    let (_d, t) = hybrid("hybrid-ctx", luau, COUNTING_WAT);
+    for dark in [true, false, true] {
+        let ctx = Ctx {
+            dark,
+            ..Ctx::default()
+        };
+        t.draw(LayerKind::Background, &ctx, &Frame::sized(10.0, 10.0))
+            .unwrap_or_else(|e| panic!("{e:?}"));
+        let want = if dark { "1" } else { "0" };
+        assert_eq!(t.take_log(), [want], "dark {dark}");
+    }
+}
