@@ -257,7 +257,9 @@ impl Layers {
     /// What the pictures of the layers on screen, but `except`'s, have the
     /// renderer hold off-screen: what is left of [`OFFSCREEN_BYTES`] is
     /// what `except`'s may.
-    fn offscreen_left(&self, except: &Instance) -> f64 {
+    /// `density`: the display scale the window is shown at now, at which
+    /// a picture drawn at another counts until it is drawn again.
+    fn offscreen_left(&self, except: &Instance, density: f32) -> f64 {
         let others: f64 = self
             .live()
             .iter()
@@ -266,9 +268,7 @@ impl Layers {
             .filter_map(|i| {
                 let st = i.state.try_borrow().ok()?;
                 // (A picture of a theme since unloaded counts for nothing.)
-                (st.generation == self.generation.get())
-                    .then(|| st.picture.as_ref().map(|p| p.offscreen))
-                    .flatten()
+                (st.generation == self.generation.get()).then(|| st.held(density))
             })
             .sum();
         (OFFSCREEN_BYTES - others).max(0.0)
@@ -711,6 +711,8 @@ struct State {
     picture: Option<Picture>,
     /// The size the picture was drawn for.
     size: (f32, f32),
+    /// The display scale it was drawn at (the surface's).
+    density: f32,
     dirty: bool,
     /// The timer is (also) for a picture the last frame was refused as
     /// too soon: when it fires the layer is drawn again, whatever may
@@ -725,6 +727,40 @@ struct State {
     owed: bool,
     timer: Option<glib::SourceId>,
     tick: Option<gtk::TickCallbackId>,
+}
+
+impl State {
+    /// Whether the picture standing may be shown again for a frame of
+    /// `size` at the display scale `density`, `left` saying what the other
+    /// layers on screen leave it off-screen: drawn for that size and that
+    /// scale, and holding no more than is left (one drawn while they held
+    /// less, a page shown again, is drawn again, within what is left). At
+    /// another scale (the window moved to another screen, its logical size
+    /// the same), what it holds and its blurs' bound were of the other
+    /// scale's pixels: it is drawn again (Astra's ninth review, item 1: it
+    /// was shown again, charged a quarter of what it held at twice the
+    /// scale, and a blur let in at 1x past the bound at 2x).
+    fn reusable(&self, size: (f32, f32), density: f32, left: impl FnOnce() -> f64) -> bool {
+        if self.dirty || self.size != size || self.density != density {
+            return false;
+        }
+        let held = self.held(density);
+        held == 0.0 || held <= left()
+    }
+
+    /// What its picture has the renderer hold off-screen (bytes), shown
+    /// at the display scale `density`: a picture drawn at another counts in
+    /// the pixels of this one until it is drawn again, so that the layers
+    /// of a window moved to another screen are charged alike, whichever is
+    /// drawn first.
+    fn held(&self, density: f32) -> f64 {
+        let held = self.picture.as_ref().map_or(0.0, |p| p.offscreen);
+        if self.density > 0.0 && density != self.density {
+            held * f64::from(density / self.density).powi(2)
+        } else {
+            held
+        }
+    }
 }
 
 /// Frames in a row that may be drawn because a picture was refused as
@@ -997,15 +1033,15 @@ impl Instance {
             // A theme this instance hasn't been told of.
             self.reset();
         }
+        let density = self
+            .widget
+            .upgrade()
+            .and_then(|w| w.native())
+            .and_then(|n| n.surface())
+            .map_or(1.0, |surface| surface.scale() as f32);
         let mut st = self.state.borrow_mut();
-        if !st.dirty && st.size == size {
-            // A picture that holds more off-screen than the other layers
-            // on screen now leave it (it was drawn while they held less: a
-            // page shown again) is drawn again, within what is left.
-            let held = st.picture.as_ref().map_or(0.0, |p| p.offscreen);
-            if held == 0.0 || held <= layers.offscreen_left(self) {
-                return st.picture.clone();
-            }
+        if st.reusable(size, density, || layers.offscreen_left(self, density)) {
+            return st.picture.clone();
         }
         // The time of the frame being painted, when there is one.
         let now = self
@@ -1030,13 +1066,7 @@ impl Instance {
         });
         // What it may have the renderer hold off-screen, in the window's
         // device pixels.
-        let offscreen = layers.offscreen_left(self);
-        let density = self
-            .widget
-            .upgrade()
-            .and_then(|w| w.native())
-            .and_then(|n| n.surface())
-            .map_or(1.0, |surface| surface.scale() as f32);
+        let offscreen = layers.offscreen_left(self, density);
         let drawn = {
             let State {
                 ring,
@@ -1069,6 +1099,7 @@ impl Instance {
         };
         st.dirty = false;
         st.size = size;
+        st.density = density;
         match drawn {
             Ok(Drawn {
                 list,
@@ -1248,6 +1279,34 @@ mod tests {
     use gtk::{gdk, gsk};
 
     use super::*;
+
+    /// A layer's picture drawn at one display scale isn't shown again at
+    /// another (the window moved to a screen of another scale, its logical
+    /// size the same): what it holds off-screen, and its blurs' bound, were
+    /// of the other scale's pixels (Astra's ninth review, item 1: shown
+    /// again, it was charged a quarter of what it held at twice the scale).
+    #[test]
+    fn a_picture_drawn_at_another_display_scale_is_drawn_again() {
+        let st = State {
+            picture: Some(Picture {
+                list: Rc::new(DisplayList::default()),
+                places: Rc::default(),
+                again: None,
+                offscreen: 1000.0,
+            }),
+            size: (100.0, 50.0),
+            density: 1.0,
+            ..State::default()
+        };
+        let all = || f64::MAX;
+        assert!(st.reusable((100.0, 50.0), 1.0, all), "at its own scale");
+        assert!(!st.reusable((100.0, 50.0), 2.0, all), "at twice it");
+        assert!(!st.reusable((100.0, 50.0), 1.25, all), "at 1.25 times it");
+        // Until it is drawn again, another layer's picture counts at the
+        // scale shown: four times as much at twice it.
+        assert_eq!(st.held(1.0), 1000.0);
+        assert_eq!(st.held(2.0), 4000.0);
+    }
 
     /// A theme with every layer, each drawing with a part of the draw
     /// API, so that the picture holds every operation.

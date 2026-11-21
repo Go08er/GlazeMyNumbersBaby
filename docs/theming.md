@@ -2107,7 +2107,10 @@ pictures stand, and are drawn again with every frame of the window); a
 call that takes it past that is an error, and the frame is dropped, as
 past any cap, its note saying how much it would have held. A picture that
 holds more than the others leave it once they hold more (a page shown
-again) is drawn again, within what is left. A preview tile in Settings
+again) is drawn again, within what is left; so is one drawn at another
+scale (the window moved to a screen of another scale, its size the same),
+and until it is, a picture drawn at the old scale counts in the new one's
+pixels. A preview tile in Settings
 is no layer of the window's, and Settings may show many: each has 512 KiB
 of its own (a hundred bytes for each of its pixels: a blur, a mask and a
 few circles over the whole of it).
