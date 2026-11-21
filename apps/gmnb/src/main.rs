@@ -302,15 +302,19 @@ fn activate(app: &adw::Application) {
 /// would (DGMNB: `DGMNB_KEYS` with `{tab}`s).
 fn focus_by_class(win: adw::ApplicationWindow, class: String) {
     glib::timeout_add_local_once(Duration::from_millis(600), move || {
-        focus_now(win, class, 50)
+        focus_now(win, class, 50, None)
     });
 }
 
 /// [`focus_by_class`] at once; while the widget isn't laid out yet (on a
 /// loaded machine Settings can still be unallocated at 600 ms, and where it
-/// is said would be nothing), tries again a tenth of a second later, `tries`
-/// more times.
-fn focus_now(win: adw::ApplicationWindow, class: String, tries: u32) {
+/// is said would be nothing), or hasn't settled where it is (`last`: where it
+/// was at the try before), tries again a tenth of a second later, `tries`
+/// more times. Settings opening moves what is in it for a moment: in a wide
+/// window the dialog grows into place, from 0.8 of its size and a little
+/// past it, and in a narrow one it slides up; said while it did (on a loaded
+/// machine, at 600 ms), a slider 160 px wide was said to be 128.
+fn focus_now(win: adw::ApplicationWindow, class: String, tries: u32, last: Option<[f32; 4]>) {
     {
         let mut todo = vec![win.clone().upcast::<gtk::Widget>()];
         while let Some(w) = todo.pop() {
@@ -319,23 +323,35 @@ fn focus_now(win: adw::ApplicationWindow, class: String, tries: u32) {
                 && (!w.is_mapped() || w.width() == 0 || w.height() == 0)
             {
                 glib::timeout_add_local_once(Duration::from_millis(100), move || {
-                    focus_now(win, class, tries - 1);
+                    focus_now(win, class, tries - 1, None);
                 });
                 return;
             }
             // (A text field takes it in its text, which grab_focus says.)
             if w.has_css_class(&class) && w.grab_focus() {
+                let at = w
+                    .compute_bounds(&win)
+                    .map(|b| [b.x(), b.y(), b.width(), b.height()]);
+                // Drawn at its own size in the window (nothing on its way
+                // scales it), and where it was at the try before.
+                let own = w.compute_bounds(&w).map(|b| [b.width(), b.height()]);
+                let scaled = match (at, own) {
+                    (Some(at), Some(own)) => {
+                        (at[2] - own[0]).abs() > 0.01 || (at[3] - own[1]).abs() > 0.01
+                    }
+                    _ => true,
+                };
+                if tries > 0 && (scaled || at != last) {
+                    glib::timeout_add_local_once(Duration::from_millis(100), move || {
+                        focus_now(win, class, tries - 1, at);
+                    });
+                    return;
+                }
                 win.set_focus_visible(true);
                 // Where it is in the window, for the tests that look at
                 // its ring.
-                if let Some(b) = w.compute_bounds(&win) {
-                    eprintln!(
-                        "GMNB_FOCUS: {class} at {} {} {} {}",
-                        b.x(),
-                        b.y(),
-                        b.width(),
-                        b.height()
-                    );
+                if let Some([x, y, width, height]) = at {
+                    eprintln!("GMNB_FOCUS: {class} at {x} {y} {width} {height}");
                 }
                 return;
             }
