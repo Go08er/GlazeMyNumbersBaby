@@ -199,6 +199,9 @@ pub struct Hub {
     /// The chosen theme's source while it failed to load (it shows the base
     /// look): where Settings' watch looks for its module mended.
     failed: RefCell<Option<Source>>,
+    /// The modules that theme named, if it loaded (one unloaded, or let go
+    /// as it waited for them): watched beside its `theme.wasm`.
+    failed_modules: RefCell<Vec<String>>,
     /// The last load's number.
     loads: Cell<u64>,
     /// The theme chosen: "" for the base look. It may not be loaded (not
@@ -405,6 +408,7 @@ impl Hub {
             pending: RefCell::new(None),
             shown_files: RefCell::new(None),
             failed: RefCell::new(None),
+            failed_modules: RefCell::default(),
             loads: Cell::new(0),
             active: RefCell::new(String::new()),
             run_choice: Cell::new(config.run_choice),
@@ -933,6 +937,7 @@ impl Hub {
         self.style_failed.set(false);
         self.styled.set(false);
         self.failed.replace(None);
+        self.failed_modules.take();
         // The theme showing goes before the next is shown: one machine at
         // a time but while a theme's file runs, and while its modules
         // compile.
@@ -1669,42 +1674,57 @@ impl Hub {
         self.layers.after_frame(crate::memory::give_back);
         // A theme waiting for its modules doesn't switch in after this, nor
         // is its compile started; why is said of that choice, and Settings
-        // told, as for a theme showing (Astra's sixth review, item 4: it was
-        // let go silently).
-        let waited = self.pending.replace(None).is_some();
+        // told (Astra's sixth review, item 4: it was let go silently). It is
+        // kept as the theme that failed, so that its folder going is told as
+        // for one that didn't load, and its modules are watched meanwhile;
+        // and a theme showing, switched off, is told apart (the seventh
+        // reviews, item 1: nothing of it was kept, the toast named its id,
+        // and with a theme showing, all of it, the error too, was of that
+        // one).
+        let waited = self.pending.replace(None);
         crate::compile::let_go();
-        if self.with_theme(|t| t.is_none()) {
-            if waited {
-                let why = format!(
-                    "GMNB's memory reached {used} while this theme waited for its modules, near \
-                     the {} GMNB may use: it wasn't switched in",
-                    crate::memory::gigabytes(crate::memory::CEILING)
-                );
-                self.note("memory", why.clone());
-                self.error.replace(Some(why));
-                self.tell(&format!(
-                    "Theme “{}” wasn't switched in: GMNB's memory reached {used}",
-                    self.active()
-                ));
-                self.unloaded();
-            }
+        let showing = self.with_theme(|t| t.is_some());
+        if waited.is_none() && !showing {
             return;
         }
-        let name = self.take_unloaded();
-        let why = format!(
-            "GMNB's memory reached {used} while this theme was on, near the {} GMNB may use: \
-             the theme was switched off",
-            crate::memory::gigabytes(crate::memory::CEILING)
-        );
+        let ceiling = crate::memory::gigabytes(crate::memory::CEILING);
+        let shown = showing.then(|| self.take_unloaded());
+        let why = match &waited {
+            Some(_) => format!(
+                "GMNB's memory reached {used} while this theme waited for its modules, near the \
+                 {ceiling} GMNB may use: it wasn't switched in"
+            ),
+            None => format!(
+                "GMNB's memory reached {used} while this theme was on, near the {ceiling} GMNB \
+                 may use: the theme was switched off"
+            ),
+        };
+        // (What Settings says of it is of it: not the notes of the theme
+        // switched off.)
+        let waiting = waited.map(|p| {
+            self.failed.replace(Some(p.theme.source.clone()));
+            self.failed_modules.replace(p.theme.modules());
+            self.notes.borrow_mut().clear();
+            p.theme.def.meta.name.clone()
+        });
         self.note("memory", why.clone());
         self.error.replace(Some(why));
-        self.layers.theme_changed();
-        self.sounds_changed();
-        self.tell(&format!(
-            "Theme “{name}” was switched off: GMNB's memory reached {used}"
-        ));
+        if let Some(name) = &shown {
+            self.layers.theme_changed();
+            self.sounds_changed();
+            self.tell(&format!(
+                "Theme “{name}” was switched off: GMNB's memory reached {used}"
+            ));
+        }
+        if let Some(name) = waiting {
+            self.tell(&format!(
+                "Theme “{name}” wasn't switched in: GMNB's memory reached {used}"
+            ));
+        }
         self.unloaded();
-        self.apply(false);
+        if shown.is_some() {
+            self.apply(false);
+        }
     }
 
     /// Unloads a theme that hit its memory limit while drawing.
@@ -1736,6 +1756,8 @@ impl Hub {
             .as_ref()
             .map(|t| t.def.meta.name.clone())
             .unwrap_or_default();
+        self.failed_modules
+            .replace(theme.as_ref().map(Theme::modules).unwrap_or_default());
         self.failed.replace(theme.map(|t| t.source.clone()));
         name
     }
@@ -2089,8 +2111,14 @@ impl Hub {
         if let Some(files) = self.with_theme(|t| t.map(files)) {
             return files;
         }
+        // (Its modules too, if it loaded: one unloaded, or let go as it
+        // waited for them.)
         if let Some(failed) = self.failed.borrow().as_ref() {
-            return module_paths(failed, themes::WASM_FILE);
+            let mut named = self.failed_modules.borrow().clone();
+            if !named.iter().any(|f| f == themes::WASM_FILE) {
+                named.push(themes::WASM_FILE.to_string());
+            }
+            return named.iter().flat_map(|f| module_paths(failed, f)).collect();
         }
         // A chosen theme that isn't installed (one that is its `theme.wasm`
         // alone, a link whose target is gone, is one): its folder's
@@ -3639,16 +3667,34 @@ mod tests {
     }
 
     /// The memory backstop, reached while a theme chosen waits for its
-    /// modules (the base look showing): that theme doesn't switch in, and
-    /// why is told, and said in Settings, which is told (Astra's sixth
-    /// review, item 4: it was let go silently).
+    /// modules: that theme doesn't switch in, and why is told, by its name,
+    /// and said in Settings, which is told (Astra's sixth review, item 4: it
+    /// was let go silently). It is kept as the theme that failed (its folder
+    /// going is told as "isn't installed", its modules watched meanwhile), and
+    /// with another theme showing, that one's switching off is told apart
+    /// from it (the seventh reviews, item 1: nothing of the theme waiting was
+    /// kept, the toast named its id, and with a theme showing, all of it, the
+    /// error too, was of that one).
     #[test]
     fn the_memory_backstop_tells_why_a_theme_waiting_for_its_modules_went() {
         hub_test_with(
             "the_memory_backstop_tells_why_a_theme_waiting_for_its_modules_went",
             &[("GMNB_TEST_MEMORY_BACKSTOP", "1")],
             |themes| {
-                slow_theme(themes, "b");
+                let b = slow_theme(themes, "b");
+                std::fs::write(
+                    b.join(themes::THEME_FILE),
+                    "local slow = gmnb.module(\"slow.wasm\")\nreturn { api = 1, name = \"Beta\" }",
+                )
+                .expect("b named");
+                let alpha = themes.join("a");
+                std::fs::create_dir_all(&alpha).expect("a theme's folder");
+                std::fs::write(
+                    alpha.join(themes::THEME_FILE),
+                    "return { api = 1, name = \"Alpha\" }",
+                )
+                .expect("a theme");
+                // The base look showing.
                 let hub = hub_with(themes, &[], "");
                 let told = Rc::new(Cell::new(0));
                 let settings = gtk::Label::new(None);
@@ -3666,6 +3712,73 @@ mod tests {
                 assert_eq!(told.get(), 1, "Settings wasn't told");
                 compiled(&hub);
                 assert_eq!(hub.shown(), "");
+                let untold = hub.untold.borrow().clone();
+                assert!(
+                    untold
+                        .iter()
+                        .any(|m| m.contains("Theme “Beta” wasn't switched in")),
+                    "{untold:?}"
+                );
+                assert!(
+                    hub.failed.borrow().as_ref().is_some_and(|s| s.id == "b"),
+                    "b wasn't kept"
+                );
+                let real = std::fs::canonicalize(&b).expect("b's folder");
+                assert!(
+                    hub.module_files().contains(&real.join("slow.wasm")),
+                    "{:?}",
+                    hub.module_files()
+                );
+                // Its compile ended before the next hub (whose loads count
+                // from 1 again) is made.
+                let until = Instant::now() + std::time::Duration::from_secs(30);
+                while compile_threads() > 0 {
+                    assert!(Instant::now() < until, "b's compile never ended");
+                    glib::MainContext::default().iteration(false);
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                run_waiting();
+                drop(hub);
+                // b's module made unlike the one compiled, which was kept:
+                // compiled again, it waits.
+                let mut other = slow_module();
+                // (A custom section, `more`, empty.)
+                other.extend_from_slice(&[0, 5, 4, b'm', b'o', b'r', b'e']);
+                std::fs::write(b.join("slow.wasm"), other).expect("b's module");
+                // Alpha showing: its switching off is told apart.
+                let hub = hub_with(themes, &[], "a");
+                assert_eq!(hub.shown(), "a");
+                hub.set_theme("b");
+                assert!(hub.pending.borrow().is_some(), "b waits for its modules");
+                hub.check_memory();
+                assert_eq!(hub.shown(), "");
+                assert_eq!(hub.active(), "b");
+                let untold = hub.untold.borrow().clone();
+                assert!(
+                    untold
+                        .iter()
+                        .any(|m| m.contains("Theme “Alpha” was switched off")),
+                    "{untold:?}"
+                );
+                assert!(
+                    untold
+                        .iter()
+                        .any(|m| m.contains("Theme “Beta” wasn't switched in")),
+                    "{untold:?}"
+                );
+                let why = hub.error().unwrap_or_default();
+                assert!(why.contains("waited for its modules"), "{why:?}");
+                assert!(
+                    hub.failed.borrow().as_ref().is_some_and(|s| s.id == "b"),
+                    "b wasn't kept"
+                );
+                // b's folder gone: "isn't installed".
+                std::fs::remove_dir_all(&b).expect("removed");
+                assert!(hub.sync_installed());
+                assert_eq!(
+                    hub.error().as_deref(),
+                    Some("The theme “b” isn't installed")
+                );
             },
         );
     }
