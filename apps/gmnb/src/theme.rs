@@ -1327,6 +1327,7 @@ impl Hub {
             self.tell(&format!(
                 "Theme “{name}” was unloaded: it ran out of memory"
             ));
+            self.unloaded();
             return self.apply(false);
         }
         // Frames are told `ctx` too: one that changed redraws the layers,
@@ -1656,6 +1657,7 @@ impl Hub {
         self.tell(&format!(
             "Theme “{name}” was switched off: GMNB's memory reached {used}"
         ));
+        self.unloaded();
         self.apply(false);
     }
 
@@ -1674,10 +1676,23 @@ impl Hub {
             "Theme “{name}” was unloaded: it ran out of memory"
         ));
         self.apply(false);
-        // Settings, if it is open, shows the options there are now (it
-        // showed the unloaded theme's).
-        let style = self.style();
-        tell_all(&self.switch_subscribers, &style);
+        self.unloaded();
+    }
+
+    /// A theme was unloaded (its memory, GMNB's): what was good for it (its
+    /// hooks' handles, Settings' tiles) lasts no longer, and Settings, if it
+    /// is open, shows the options there are now, once what unloaded it is
+    /// done (its handlers not within it). It showed the unloaded theme's
+    /// options, and their tiles asked it still (Gemini's second review,
+    /// item 3).
+    fn unloaded(&self) {
+        self.epoch.set(self.epoch.get() + 1);
+        self.layers.after_frame(|| {
+            if let Some(hub) = Hub::current() {
+                let style = hub.style();
+                tell_all(&hub.switch_subscribers, &style);
+            }
+        });
     }
 
     // ---- The frame-rate floor ------------------------------------------------------
@@ -3321,6 +3336,40 @@ mod tests {
                 );
             },
         );
+    }
+
+    /// A theme whose `style` runs out of its memory on a restyle is
+    /// unloaded, and Settings is told, after the restyle (its handlers not
+    /// within it), with a new epoch: it showed the unloaded theme's options,
+    /// and their tiles asked it still (Gemini's second review, item 3).
+    #[test]
+    fn a_theme_unloaded_as_it_restyles_tells_settings() {
+        hub_test("a_theme_unloaded_as_it_restyles_tells_settings", |themes| {
+            let dir = themes.join("a");
+            std::fs::create_dir_all(&dir).expect("a theme's folder");
+            std::fs::write(
+                dir.join(themes::THEME_FILE),
+                "return { api = 1, name = \"a\", style = function(ctx)\n\
+                 if ctx.opacity < 1 then local s = string.rep(\"x\", 16777216) end\n\
+                 return {} end }",
+            )
+            .expect("a theme");
+            let hub = hub_with(themes, &[], "a");
+            assert_eq!(hub.shown(), "a");
+            let told = Rc::new(Cell::new(0));
+            let settings = gtk::Label::new(None);
+            {
+                let told = told.clone();
+                hub.subscribe_switch(&settings, move |_| told.set(told.get() + 1));
+            }
+            let epoch = hub.epoch();
+            hub.set_opacity(0.5, false);
+            assert_eq!(hub.shown(), "", "a was unloaded");
+            assert_eq!(told.get(), 0, "told within the restyle");
+            run_waiting();
+            assert_eq!(told.get(), 1, "Settings wasn't told");
+            assert!(hub.epoch() > epoch, "the same epoch");
+        });
     }
 
     /// A theme whose `style` worked once and then fails on every restyle
