@@ -1717,11 +1717,13 @@ The rules:
    values at most; a module's functions have 1,048,576 locals in all, and
    in any one of them the deepest nesting of blocks, loops and `if`s times
    its locals is at most 524,288, and its blocks' parameters and results
-   added up are at most 524,288; and the loops' nesting times the locals
-   squared, added up over the functions, is at most 67,108,864. A module
+   added up are at most 524,288; the loops' nesting times the locals
+   squared, added up over the functions, is at most 67,108,864; and a
+   function's loops nest 256 deep at most, their depths cubed, added up over
+   the functions, at most 67,108,864 (whatever the locals). A module
    past any of them is left out, with a note saying which. Code from
    `rustc` is nowhere near them (Aurora's, the largest GMNB ships, comes to
-   under a hundredth of each). A module's memory grows to 64 MiB at most: past
+   under a hundredth of each, and nests its loops 4 deep). A module's memory grows to 64 MiB at most: past
    that, `memory.grow` returns −1.
 4. **Time.** A call runs inside the deadline of the hook that makes it,
    on the hook's own processor time: a frame's 8 ms, a `style`'s 50 ms,
@@ -1893,7 +1895,7 @@ says so beside *Open themes folder*.
 | A play: `volume`; `rate`; `pan`; `delay` | 0 to 1; 0.5 to 2; −1 to 1; 0 to 1 s |
 | Time: one `sound` call | 2 ms |
 | Modules: count; all together; a module's memory | 4; 256 KiB, counted before anything is compiled; 64 MiB, declared or grown |
-| Modules: what the code asks of the compiler | A type's values: 64; a module's locals: 1,048,576; a function's nesting × locals, and its blocks' values: 524,288 each; its loops' nesting × locals², over the functions: 67,108,864 (rule 3) |
+| Modules: what the code asks of the compiler | A type's values: 64; a module's locals: 1,048,576; a function's nesting × locals, and its blocks' values: 524,288 each; its loops' nesting × locals², over the functions: 67,108,864; a function's loops nested: 256, cubed over the functions: 67,108,864 (rule 3) |
 | Modules: time; `read` | A call runs inside its hook's deadline; 1 MiB a call |
 | Module pictures: size; count; changes | 262 144 pixels, any shape, 16 384 a side; 4; 30 a second each (counted against "Images: total decoded" at their current size) |
 
