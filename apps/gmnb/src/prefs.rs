@@ -1034,6 +1034,19 @@ impl ThemeSettings {
         self.tiles_ctx.replace(Some(ctx));
     }
 
+    /// The tile `n`'s scale changed: it is drawn again, at its scale now,
+    /// in the passes that follow (a tile of the options shown: one of the
+    /// options before is gone, its handler with it).
+    fn rescaled(self: &Rc<Self>, n: usize) {
+        if self.building.get() || self.tiles_epoch.get() != self.ctx.hub.epoch() {
+            return;
+        }
+        self.turns.ask(Ask::Tile(n));
+        self.ask();
+        // (What the first pass noted: the passes after say theirs.)
+        self.sync_report();
+    }
+
     /// Every row with a `visible`, to be asked again.
     fn want_visible(&self) {
         for (n, (_, option)) in self.rows.borrow().iter().enumerate() {
@@ -1084,7 +1097,8 @@ impl ThemeSettings {
             Ask::Tile(n) => {
                 let tile = self.tiles.borrow().get(n).cloned();
                 if let Some((tile, option, choice)) = tile {
-                    tile.set_list(self.ctx.hub.preview(&option, &choice));
+                    let density = tile.density();
+                    tile.set_list(self.ctx.hub.preview(&option, &choice, density), density);
                 }
             }
         }
@@ -1211,9 +1225,21 @@ impl ThemeSettings {
                 flow.update_property(&[gtk::accessible::Property::Label(&def.label)]);
                 let (w, h) = PREVIEW_SIZE;
                 for choice in choices {
-                    // Drawn in the passes that follow (`want_tiles`).
+                    // Drawn in the passes that follow (`want_tiles`); and
+                    // again when its scale changes (the window moved to a
+                    // screen of another): it is drawn at its scale (Astra's
+                    // ninth review, item 2).
                     let tile = Tile::new(w, h);
                     tile.set_halign(gtk::Align::Center);
+                    let n = self.tiles.borrow().len();
+                    {
+                        let weak = Rc::downgrade(self);
+                        tile.connect_scale_factor_notify(move |_| {
+                            if let Some(t) = weak.upgrade() {
+                                t.rescaled(n);
+                            }
+                        });
+                    }
                     self.tiles
                         .borrow_mut()
                         .push((tile.clone(), def.clone(), choice.id.clone()));

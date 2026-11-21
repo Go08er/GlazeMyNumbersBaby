@@ -18,6 +18,8 @@ mod imp {
         pub size: Cell<(i32, i32)>,
         /// Not drawn yet: Settings asks for it in a pass to come.
         pub pending: Cell<bool>,
+        /// The density it was last drawn at (0: not drawn yet).
+        pub drawn_at: Cell<f32>,
     }
 
     #[glib::object_subclass]
@@ -89,6 +91,48 @@ mod imp {
     }
 }
 
+thread_local! {
+    /// The scale the tiles are shown at, as a test asks ([`show_at`]).
+    static SHOWN_AT: Cell<Option<f32>> = const { Cell::new(None) };
+}
+
+/// The density each tile in `root` was last drawn at, in order (`None`:
+/// not drawn yet): what `GMNB_STEPS`' `tiles` says.
+pub fn drawn_at(root: &gtk::Widget) -> Vec<Option<f32>> {
+    let mut out = Vec::new();
+    let mut todo = vec![root.clone()];
+    while let Some(w) = todo.pop() {
+        if let Some(tile) = w.downcast_ref::<Tile>() {
+            let at = tile.imp().drawn_at.get();
+            out.push((at > 0.0).then_some(at));
+        }
+        let mut child = w.last_child();
+        while let Some(c) = child {
+            child = c.prev_sibling();
+            todo.push(c);
+        }
+    }
+    out
+}
+
+/// Every tile in `root` shown as at a screen of `scale` (`GMNB_STEPS`'
+/// `tilescale`: the test compositor has one scale), and told so, as GTK
+/// tells a widget whose scale changed.
+pub fn show_at(root: &gtk::Widget, scale: f32) {
+    SHOWN_AT.set(Some(scale));
+    let mut todo = vec![root.clone()];
+    while let Some(w) = todo.pop() {
+        if w.is::<Tile>() {
+            w.notify("scale-factor");
+        }
+        let mut child = w.first_child();
+        while let Some(c) = child {
+            child = c.next_sibling();
+            todo.push(c);
+        }
+    }
+}
+
 glib::wrapper! {
     pub struct Tile(ObjectSubclass<imp::Tile>)
         @extends gtk::Widget,
@@ -107,9 +151,22 @@ impl Tile {
         tile
     }
 
-    /// What the tile shows; `None`: nothing (the preview failed).
-    pub fn set_list(&self, list: Option<DisplayList>) {
+    /// How many device pixels it is shown at to each of its own, each way:
+    /// its scale factor (on a screen of fractional scale, the whole number
+    /// above, which counts it at no less than it is drawn at), or, as a
+    /// test asks (`GMNB_STEPS`' `tilescale`), as a screen of that scale
+    /// would show it.
+    pub fn density(&self) -> f32 {
+        SHOWN_AT
+            .get()
+            .unwrap_or_else(|| self.scale_factor().max(1) as f32)
+    }
+
+    /// What the tile shows, drawn at `density` ([`Tile::density`]);
+    /// `None`: nothing (the preview failed).
+    pub fn set_list(&self, list: Option<DisplayList>, density: f32) {
         self.imp().pending.set(false);
+        self.imp().drawn_at.set(density);
         self.imp().list.replace(list.map(Rc::new));
         self.queue_draw();
     }

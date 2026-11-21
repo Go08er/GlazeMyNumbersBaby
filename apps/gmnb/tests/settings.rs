@@ -1043,6 +1043,50 @@ return { api = 1, name = "Passes", options = options }"#;
     assert!(report.contains("the last visible"), "{err}");
 }
 
+/// A preview tile is drawn at the scale it is shown at, and drawn again
+/// when that changes (the window on a screen of twice the scale: the test
+/// compositor has one, so `tilescale` tells the tiles so, as GTK does).
+/// `tiles` says the density each was drawn at (Astra's ninth review, item
+/// 2: the tiles were drawn at 1 whatever their scale, and not drawn again
+/// when it changed).
+#[test]
+fn a_tile_is_drawn_at_its_scale_and_again_when_it_changes() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    const THEME: &str = r#"
+local drawn = 0
+return { api = 1, name = "Dense", options = {
+    { id = "p", type = "choice", label = "P", choices = { { id = "a" } },
+      preview = function(draw, frame, choice)
+          drawn += 1
+          print("tile drawn " .. drawn)
+          draw:rect(0, 0, frame.width, frame.height, '#336699')
+      end },
+} }"#;
+    let err = run(
+        &display,
+        THEME,
+        &[(
+            "GMNB_STEPS",
+            "settings;wait:2000;tiles;tilescale:2;wait:2000;tiles;close;quit",
+        )],
+        30_000,
+    );
+    let tiles: Vec<&str> = err
+        .lines()
+        .filter_map(|l| l.strip_prefix("GMNB_STEPS: tiles drawn at "))
+        .collect();
+    assert_eq!(tiles, ["1", "2"], "{err}");
+    assert!(err.contains("tile drawn 1"), "{err}");
+    assert!(err.contains("tile drawn 2"), "not drawn again: {err}");
+    assert!(
+        !err.contains("tile drawn 3"),
+        "drawn more than again: {err}"
+    );
+}
+
 /// A theme with no layers that runs out of its memory drawing an option's
 /// preview (only Settings asks it) is unloaded and told, as one that runs
 /// out in `visible` or an action is (Gemini's second review, item 2).

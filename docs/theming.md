@@ -2117,7 +2117,8 @@ is no layer of the window's, and Settings may show many: each has 512 KiB
 of its own at a scale of 1 (a hundred bytes for each of its pixels: a
 blur, a mask and a few circles over the whole of it), and as much for each
 of its device pixels at the scale it is shown at (2 MiB at 2), what it
-holds counted in those pixels too.
+holds counted in those pixels too; it is drawn at its scale factor, and
+drawn again when that changes.
 
 Each kind holds, for each device pixel of what it covers (its box, as
 [Drawing per frame](#drawing-per-frame) counts it: cut to the clips open
