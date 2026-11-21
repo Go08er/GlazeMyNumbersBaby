@@ -342,3 +342,61 @@ fn a_file_growing_as_it_is_read_is_never_handed_over_past_its_cap() {
     }
     assert!(over.is_empty(), "read past a cap of {cap}: {over:?}");
 }
+
+/// The third outside review's item 2: a paint's number a hybrid's Luau
+/// kept from a call before its module started afresh (a timeout) is none
+/// of the new start's paints. Each start numbered its paints from 1 again,
+/// so the kept number drew with the new start's first paint.
+#[test]
+fn a_paint_kept_across_a_restart_of_a_hybrids_module_is_refused() {
+    let wat = r#"(module
+  (import "gmnb" "paint_color" (func $paint_color (param f64 f64 f64 f64) (result i32)))
+  (import "gmnb" "rect" (func $rect (param f64 f64 f64 f64 i32)))
+  (memory (export "memory") 1)
+  ;; A green paint, drawn; its number handed back.
+  (func (export "keep") (result i32) (local $p i32)
+    (local.set $p (call $paint_color (f64.const 0) (f64.const 1) (f64.const 0) (f64.const 1)))
+    (call $rect (f64.const 0) (f64.const 0) (f64.const 1) (f64.const 1) (local.get $p))
+    (local.get $p))
+  ;; For ever: stopped at the deadline, and the module starts afresh.
+  (func (export "spin") (loop $l (br $l)))
+  ;; A blue paint of its own, then paint `p` drawn.
+  (func (export "use") (param $p i32) (result i32)
+    (drop (call $paint_color (f64.const 0) (f64.const 0) (f64.const 1) (f64.const 1)))
+    (call $rect (f64.const 0) (f64.const 0) (f64.const 1) (f64.const 1) (local.get $p))
+    (i32.const 0)))"#;
+    let luau = r#"
+local m = gmnb.module("theme.wasm")
+local kept
+local n = 0
+return { api = 1, name = 'T', layers = { background = { draw = function(draw)
+	n += 1
+	if n == 1 then kept = m:call("keep")
+	elseif n == 2 then m:call("spin")
+	else m:call("use", kept) end
+end } } }"#;
+    let (_d, t) = hybrid("hybrid-restart", luau, wat);
+    let draw = |t: &Theme| {
+        t.draw(
+            LayerKind::Background,
+            &Ctx::default(),
+            &Frame::sized(10.0, 10.0),
+        )
+    };
+    assert!(draw(&t).is_ok());
+    assert_eq!(
+        draw(&t).err(),
+        Some(Failure::Failed(ThemeError::Timeout(
+            Limits::default().frame
+        )))
+    );
+    match draw(&t) {
+        Err(Failure::Failed(e)) => {
+            assert!(
+                format!("{e:?}").contains("not a paint of this call"),
+                "{e:?}"
+            )
+        }
+        other => panic!("the kept paint, drawn by the new start: {other:?}"),
+    }
+}
