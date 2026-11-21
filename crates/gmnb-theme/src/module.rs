@@ -134,7 +134,11 @@ const MAX_NESTING: u64 = 4096;
 /// 128 blocks of 64 values each passed 1 GiB, each within 256 KiB).
 const MAX_TABLE_ENTRIES: u64 = 1 << 14;
 const MAX_TABLE_ENTRIES_ALL: u64 = 1 << 16;
-const MAX_EDGE_WORK: u64 = 1 << 24;
+const MAX_EDGE_WORK: u64 = 1 << 22;
+/// Over every call of the module, the values on the operand stack below its
+/// arguments (kept live across it), added up. Code from `rustc` keeps none
+/// there.
+const MAX_ACROSS_CALLS: u64 = 1 << 20;
 /// The values branches carry to their targets (a block's results, a loop's
 /// parameters), in a function and in the module: the compiler's time grows
 /// with them about squared (one table to 128 blocks of 64 values, 8,256 of
@@ -546,8 +550,26 @@ pub(crate) fn precheck(bytes: &[u8], memory: usize, own: bool) -> Result<(), Str
         return Err("is not a WebAssembly module (by its first bytes)".into());
     }
     let mut cost = Cost::default();
+    // A validator beside the count, for the values on the operand stack at
+    // each call. Only that: a module it finds wrong is the compiler's to
+    // refuse, as before, and is counted without it.
+    let mut validator = Some(wasmparser::Validator::new_with_features(
+        wasmparser::WasmFeatures::all(),
+    ));
     for payload in Parser::new(0).parse_all(bytes) {
-        match payload.map_err(|e| format!("is not a well-formed WebAssembly module: {e}"))? {
+        let payload =
+            payload.map_err(|e| format!("is not a well-formed WebAssembly module: {e}"))?;
+        let mut func = None;
+        if let Some(v) = validator.as_mut() {
+            match v.payload(&payload) {
+                Ok(wasmparser::ValidPayload::Func(f, _)) => {
+                    func = Some(f.into_validator(Default::default()));
+                }
+                Ok(_) => {}
+                Err(_) => validator = None,
+            }
+        }
+        match payload {
             Payload::TypeSection(types) => {
                 for group in types {
                     let group = group.map_err(|e| format!("is not a well-formed module: {e}"))?;
@@ -574,7 +596,7 @@ pub(crate) fn precheck(bytes: &[u8], memory: usize, own: bool) -> Result<(), Str
                         .push(ty.map_err(|e| format!("is not a well-formed module: {e}"))?);
                 }
             }
-            Payload::CodeSectionEntry(body) => cost.add(&body)?,
+            Payload::CodeSectionEntry(body) => cost.add(&body, func)?,
             Payload::Version {
                 encoding: Encoding::Component,
                 ..
@@ -582,6 +604,9 @@ pub(crate) fn precheck(bytes: &[u8], memory: usize, own: bool) -> Result<(), Str
             Payload::ImportSection(imports) => {
                 for import in imports {
                     let import = import.map_err(|e| format!("is not a well-formed module: {e}"))?;
+                    if let TypeRef::Func(t) = import.ty {
+                        cost.imported.push(t);
+                    }
                     let offered = own
                         && import.module == "gmnb"
                         && matches!(import.ty, TypeRef::Func(_))
@@ -643,6 +668,9 @@ struct Cost {
     types: Vec<(usize, usize)>,
     /// Each defined function's type.
     funcs: Vec<u32>,
+    /// Each imported function's type (they are numbered before the defined
+    /// ones).
+    imported: Vec<u32>,
     /// Defined functions read so far.
     read: usize,
     /// Their locals, with their parameters, added up.
@@ -659,12 +687,22 @@ struct Cost {
     edge_work: u64,
     /// The values branches carry, added up.
     branch_values: u64,
+    /// The values on the operand stack across each call (below its
+    /// arguments), added up.
+    across_calls: u64,
 }
 
 impl Cost {
     /// Counts the next function's `body`: `Err` if it, or what is counted
     /// of the module before it, is more than the compiler is to be given.
-    fn add(&mut self, body: &wasmparser::FunctionBody) -> Result<(), String> {
+    ///
+    /// `func` validates the body beside the count (when the module could be
+    /// validated): it tells the values on the operand stack at each call.
+    fn add(
+        &mut self,
+        body: &wasmparser::FunctionBody,
+        mut func: Option<wasmparser::FuncValidator<wasmparser::ValidatorResources>>,
+    ) -> Result<(), String> {
         use wasmparser::{BlockType, Operator};
         let bad = |e: wasmparser::BinaryReaderError| format!("is not a well-formed module: {e}");
         let (params, results) = self
@@ -676,7 +714,13 @@ impl Cost {
         self.read += 1;
         let mut locals = params as u64;
         for local in body.get_locals_reader().map_err(bad)? {
-            locals = locals.saturating_add(u64::from(local.map_err(bad)?.0));
+            let (count, ty) = local.map_err(bad)?;
+            locals = locals.saturating_add(u64::from(count));
+            if let Some(v) = func.as_mut()
+                && v.define_locals(0, count, ty).is_err()
+            {
+                func = None;
+            }
         }
         self.locals = self.locals.saturating_add(locals);
         if self.locals > MAX_LOCALS {
@@ -714,13 +758,53 @@ impl Cost {
         // far, and its tables' entries.
         let (mut loops, mut deepest, mut values, mut in_function) = (0u64, 0u64, 0u64, 0u64);
         let (mut entries, mut branched) = (0u64, 0u64);
-        for op in body.get_operators_reader().map_err(bad)? {
+        for op in body
+            .get_operators_reader()
+            .map_err(bad)?
+            .into_iter_with_offsets()
+        {
+            let (op, offset) = op.map_err(bad)?;
+            // The values a call keeps live across it: those on the operand
+            // stack below its arguments (Gemini's fourth review, item 4: 1,500
+            // calls each giving 64 values kept, 6.7 s and 441 MiB; 80,000
+            // giving one, 9.5 s). Told by the validator, as it stands
+            // before the call.
+            if let Some(v) = func.as_mut() {
+                let callee = match &op {
+                    Operator::Call { function_index } => {
+                        let at = *function_index as usize;
+                        let ty = match at.checked_sub(self.imported.len()) {
+                            None => self.imported.get(at).copied(),
+                            Some(defined) => self.funcs.get(defined).copied(),
+                        };
+                        Some(ty)
+                    }
+                    Operator::CallIndirect { type_index, .. } => Some(Some(*type_index)),
+                    _ => None,
+                };
+                if let Some(ty) = callee {
+                    let params = ty
+                        .and_then(|t| self.types.get(t as usize))
+                        .map_or(0, |(params, _)| *params as u64);
+                    let across = u64::from(v.operand_stack_height()).saturating_sub(params);
+                    self.across_calls = self.across_calls.saturating_add(across);
+                    if self.across_calls > MAX_ACROSS_CALLS {
+                        return Err(format!(
+                            "keeps more than {MAX_ACROSS_CALLS} values live across its calls, \
+                             added up over them: the compiler's time grows with them"
+                        ));
+                    }
+                }
+                if v.op(offset, &op).is_err() {
+                    func = None;
+                }
+            }
             // Branches (Gemini's third review: none was counted). Each edge
             // carries its target's values, and the compiler gives it an
             // argument for each local it carries too: counted toward the
             // block values and the module's edges times locals; a table's
             // entries are counted, a function's and the module's.
-            let targets: Option<Vec<u32>> = match op.map_err(bad)? {
+            let targets: Option<Vec<u32>> = match op {
                 Operator::Br { relative_depth } | Operator::BrIf { relative_depth } => {
                     Some(vec![relative_depth])
                 }
@@ -742,7 +826,24 @@ impl Cost {
                     all.push(targets.default());
                     Some(all)
                 }
-                Operator::Block { blockty } | Operator::If { blockty } => {
+                Operator::Block { blockty } => {
+                    open.push((false, carried(&blockty, false)));
+                    values = values.saturating_add(arity(&blockty));
+                    None
+                }
+                Operator::If { blockty } => {
+                    // Its two ways meet at its end: two edges, each given an
+                    // argument for each local read after it (Gemini's fourth
+                    // review, item 4: 4,000 ifs over 50,000 locals read after
+                    // them passed 1 GiB, with no branch).
+                    self.edge_work = self.edge_work.saturating_add(locals.saturating_mul(2));
+                    if self.edge_work > MAX_EDGE_WORK {
+                        return Err(format!(
+                            "has ifs and branches in a function of {locals} locals: the \
+                             compiler gives each of their edges a value for each local, and \
+                             they may not pass {MAX_EDGE_WORK} added up over the module"
+                        ));
+                    }
                     open.push((false, carried(&blockty, false)));
                     values = values.saturating_add(arity(&blockty));
                     None
