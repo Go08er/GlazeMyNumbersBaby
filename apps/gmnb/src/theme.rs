@@ -2140,9 +2140,12 @@ fn read_theme(
             // And the code it runs, whatever the folder holds (Astra's
             // fourth review, item 2; `crate::floor::with_code`).
             let files = match (&loaded, before) {
-                (Ok(theme), Some(shape)) => {
-                    Some(crate::floor::with_code(shape, source, &theme.modules()))
-                }
+                (Ok(theme), Some(shape)) => Some(crate::floor::with_code(
+                    shape,
+                    source,
+                    &theme.modules(),
+                    &Limits::default(),
+                )),
                 (_, before) => before,
             };
             return (loaded, job, files);

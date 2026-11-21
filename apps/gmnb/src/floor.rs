@@ -877,12 +877,15 @@ pub fn fingerprint(source: &gmnb_theme::theme::Source) -> String {
 /// change after it).
 pub const UNSTABLE: &str = "unstable";
 
-/// Between the folder's [`fingerprint`] and the theme's [`code`] in what a
-/// theme's files were as it loaded.
+/// Between the folder's [`fingerprint`] and the theme's code
+/// ([`with_code`]) in what a theme's files were as it loaded.
 const CODE: &str = ";code:";
 
-/// The most bytes read for a theme's [`code`].
-const MAX_CODE_BYTES: u64 = 64 << 20;
+/// The code part of what a theme's files were when some of its code is past
+/// what the library reads (its file's cap, or all its modules' together):
+/// it never matches, so a mark of it goes when the theme next loads; and it
+/// is never a long read.
+const OVER: &str = "over";
 
 /// What the code a theme runs is: its `theme.luau`, its `theme.wasm` and
 /// each module it names (`modules`), read by their paths in its folder
@@ -890,16 +893,23 @@ const MAX_CODE_BYTES: u64 = 64 << 20;
 /// [`fingerprint`] before it. The fingerprint reads at most 4,096 entries:
 /// past them, a module edited in place, its length and its time kept,
 /// changed nothing it read, and a mark outlived it (Astra's fourth review,
-/// item 2).
+/// item 2). No more is read than the library reads under `limits`: the
+/// theme's file to its cap, its modules (its `theme.wasm` among them) to
+/// their cap together; past either, the code is [`OVER`].
 ///
 /// (A known Low left for later: the code is read here, after the library
 /// read it for the theme. A build that rewrites a module between the two
 /// reads names the code that came after; closing that is for the library
 /// to hand back what it read.)
-pub fn with_code(shape: String, source: &gmnb_theme::theme::Source, modules: &[String]) -> String {
+pub fn with_code(
+    shape: String,
+    source: &gmnb_theme::theme::Source,
+    modules: &[String],
+    limits: &gmnb_theme::Limits,
+) -> String {
     use gmnb_theme::theme::{THEME_FILE, WASM_FILE};
     let mut h = Fnv::default();
-    let mut left = MAX_CODE_BYTES;
+    let mut modules_left = limits.module_bytes;
     let mut files: Vec<&str> = vec![THEME_FILE, WASM_FILE];
     files.extend(
         modules
@@ -908,19 +918,27 @@ pub fn with_code(shape: String, source: &gmnb_theme::theme::Source, modules: &[S
             .filter(|m| *m != WASM_FILE),
     );
     for rel in files {
+        let cap = if rel == THEME_FILE {
+            limits.source_bytes as u64
+        } else {
+            modules_left
+        };
         h.write(rel.as_bytes());
-        match source
-            .path(rel)
-            .ok()
-            .and_then(|path| read_regular(&path, left))
-        {
-            Some(bytes) => {
-                left -= bytes.len() as u64;
+        let read = match source.path(rel) {
+            Ok(path) => read_regular(&path, cap),
+            Err(_) => Read::Gone,
+        };
+        match read {
+            Read::Bytes(bytes) => {
+                if rel != THEME_FILE {
+                    modules_left -= bytes.len() as u64;
+                }
                 h.write(&[1]);
                 h.write(&(bytes.len() as u64).to_le_bytes());
                 h.write(&bytes);
             }
-            None => h.write(&[0]),
+            Read::Gone => h.write(&[0]),
+            Read::Over => return format!("{shape}{CODE}{OVER}"),
         }
     }
     format!("{shape}{CODE}{:016x}", h.0)
@@ -940,7 +958,8 @@ pub fn parts(files: &str) -> (&str, Option<&str>) {
 /// [`fingerprint`] alone in Settings, which knows no theme's modules). Its
 /// folder the same, and its code where both know it: a mark from before
 /// the code was kept is judged by its folder alone. Files that changed as
-/// they were read ([`UNSTABLE`]) never hold.
+/// they were read ([`UNSTABLE`]) never hold, nor code past what the library
+/// reads ([`OVER`]) as the theme loads.
 pub fn still(marked: &str, now: &str) -> bool {
     if marked == UNSTABLE || now == UNSTABLE {
         return false;
@@ -948,28 +967,46 @@ pub fn still(marked: &str, now: &str) -> bool {
     let ((marked, marked_code), (now, now_code)) = (parts(marked), parts(now));
     marked == now
         && match (marked_code, now_code) {
-            (Some(a), Some(b)) => a == b,
+            (Some(a), Some(b)) => a == b && a != OVER,
             _ => true,
         }
 }
 
+/// What [`read_regular`] found.
+enum Read {
+    Bytes(Vec<u8>),
+    /// No regular file to read (none there, a link, a pipe…).
+    Gone,
+    /// One past its cap: not read.
+    Over,
+}
+
 /// The bytes of the regular file at `path`, if it is one of at most `max`
-/// bytes: opened without following a link or waiting (a pipe is no file).
-fn read_regular(path: &Path, max: u64) -> Option<Vec<u8>> {
-    use std::io::Read;
+/// bytes (its length looked at first: one past it isn't read at all),
+/// opened without following a link or waiting (a pipe is no file).
+fn read_regular(path: &Path, max: u64) -> Read {
+    use std::io::Read as _;
     use std::os::unix::fs::OpenOptionsExt;
-    let file = std::fs::OpenOptions::new()
+    let Ok(file) = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)
-        .ok()?;
-    let meta = file.metadata().ok()?;
-    if !meta.is_file() || meta.len() > max {
-        return None;
+    else {
+        return Read::Gone;
+    };
+    let Some(meta) = file.metadata().ok().filter(|m| m.is_file()) else {
+        return Read::Gone;
+    };
+    if meta.len() > max {
+        return Read::Over;
     }
     let mut bytes = Vec::with_capacity(meta.len() as usize);
-    file.take(max).read_to_end(&mut bytes).ok()?;
-    Some(bytes)
+    match file.take(max + 1).read_to_end(&mut bytes) {
+        // (Grown past its cap since its length was looked at.)
+        Ok(_) if bytes.len() as u64 > max => Read::Over,
+        Ok(_) => Read::Bytes(bytes),
+        Err(_) => Read::Gone,
+    }
 }
 
 /// The most entries of a theme's folder that are read for its
@@ -1837,6 +1874,56 @@ mod tests {
         let (mut floor, mut t) = settled();
         let (_, caught) = feed(&mut floor, &mut t, 1000, RATE_FRAME + 1).expect("fires");
         assert_eq!(caught.said(), "9.9 frames a second");
+    }
+
+    /// A mark's code is read no further than the library reads a theme: its
+    /// `theme.luau` to its cap, its modules to their cap together (Astra's
+    /// fourth review, item 2, then main: it read up to 64 MiB). Past either,
+    /// the code never matches as the theme loads, so the mark goes; in
+    /// Settings the folder alone is judged. A file far past its cap (a
+    /// gigabyte, all hole) isn't read at all.
+    #[test]
+    fn a_marks_code_is_read_no_further_than_the_library_reads() {
+        let limits = gmnb_theme::Limits::default();
+        let dir = std::env::temp_dir().join(format!("gmnb-code-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = gmnb_theme::theme::Source::folder("t", &dir);
+        let code = |modules: &[&str]| {
+            let modules: Vec<String> = modules.iter().map(|m| m.to_string()).collect();
+            with_code("files:1".into(), &source, &modules, &limits)
+        };
+        let sized = |name: &str, len: u64| {
+            let file = std::fs::File::create(dir.join(name)).unwrap();
+            file.set_len(len).unwrap();
+        };
+        let modules_cap = limits.module_bytes;
+        sized("theme.luau", 100);
+        // Within the caps: the same files match, as the theme loads.
+        sized("a.wasm", modules_cap / 2);
+        sized("b.wasm", modules_cap / 2);
+        let within = code(&["a.wasm", "b.wasm"]);
+        assert!(still(&within, &code(&["a.wasm", "b.wasm"])), "{within}");
+        // A module past the modules' cap by itself, and two that are past it
+        // together: never a match as the theme loads, the folder's in Settings.
+        sized("big.wasm", modules_cap + 1);
+        sized("b.wasm", modules_cap / 2 + 1);
+        for modules in [&["big.wasm"][..], &["a.wasm", "b.wasm"][..]] {
+            let over = code(modules);
+            assert!(!still(&over, &code(modules)), "{modules:?}: {over}");
+            assert!(still(&over, "files:1"), "{modules:?}: Settings");
+        }
+        // The theme's file past its cap.
+        sized("theme.luau", limits.source_bytes as u64 + 1);
+        assert!(!still(&code(&[]), &code(&[])));
+        // A gigabyte (all hole): not read.
+        sized("theme.luau", 100);
+        sized("huge.wasm", 1 << 30);
+        let start = std::time::Instant::now();
+        let huge = code(&["huge.wasm"]);
+        assert!(!still(&huge, &huge));
+        assert!(start.elapsed() < std::time::Duration::from_secs(1), "read");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A theme's files changing changes its fingerprint; reading it opens
