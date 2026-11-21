@@ -1541,8 +1541,17 @@ impl Hub {
             eprintln!("gmnb theme {}: {note}", theme.source.id);
             self.note(&note.path, note.message);
         }
-        if let Ok(mut voice) = self.sound.try_borrow_mut() {
-            voice.sync(theme);
+        let banked = self
+            .sound
+            .try_borrow_mut()
+            .ok()
+            .and_then(|mut voice| voice.sync(theme));
+        // Its first sound gave it a bank: what it noted, and events heard.
+        if let Some(notes) = banked {
+            for note in notes {
+                self.note(&note.path, note.message);
+            }
+            self.sound_changed();
         }
     }
 

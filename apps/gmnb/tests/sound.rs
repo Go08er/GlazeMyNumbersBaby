@@ -725,3 +725,148 @@ return {
         "{stderr}"
     );
 }
+
+/// A value in the encoding a theme that is its module alone uses
+/// (crates/gmnb-theme/src/encoded.rs): tags 3 a number, 4 a string, 5 a
+/// list, 6 a table, 7 an integer; counts and lengths `u32`, little-endian.
+enum V {
+    Num(f64),
+    Int(i64),
+    Str(&'static str),
+    List(Vec<V>),
+    Table(Vec<(&'static str, V)>),
+}
+
+fn encode(v: &V, out: &mut Vec<u8>) {
+    match v {
+        V::Num(n) => {
+            out.push(3);
+            out.extend(n.to_le_bytes());
+        }
+        V::Int(i) => {
+            out.push(7);
+            out.extend(i.to_le_bytes());
+        }
+        V::Str(s) => {
+            out.push(4);
+            out.extend((s.len() as u32).to_le_bytes());
+            out.extend(s.as_bytes());
+        }
+        V::List(items) => {
+            out.push(5);
+            out.extend((items.len() as u32).to_le_bytes());
+            for item in items {
+                encode(item, out);
+            }
+        }
+        V::Table(entries) => {
+            out.push(6);
+            out.extend((entries.len() as u32).to_le_bytes());
+            for (key, value) in entries {
+                out.extend((key.len() as u32).to_le_bytes());
+                out.extend(key.as_bytes());
+                encode(value, out);
+            }
+        }
+    }
+}
+
+/// `v` as a frame: its length, then it.
+fn frame(v: &V) -> Vec<u8> {
+    let mut value = Vec::new();
+    encode(v, &mut value);
+    let mut out = (value.len() as u32).to_le_bytes().to_vec();
+    out.extend(value);
+    out
+}
+
+/// A theme that is its `theme.wasm` alone, whose `sounds` play sound 1 for
+/// a key, and whose `style` makes that sound (`gmnb.sound_synth`): none at
+/// its load.
+fn quiet_until_styled() -> Vec<u8> {
+    let recipe = frame(&V::Table(vec![
+        ("gain", V::Num(0.4)),
+        (
+            "layers",
+            V::List(vec![V::Table(vec![
+                (
+                    "env",
+                    V::Table(vec![("attack", V::Num(0.001)), ("decay", V::Num(0.03))]),
+                ),
+                ("freq", V::Num(880.0)),
+            ])]),
+        ),
+    ]));
+    let escaped: String = recipe.iter().map(|b| format!("\\{b:02x}")).collect();
+    let mut out = wat::parse_str(format!(
+        r#"(module
+             (import "gmnb" "sound_synth" (func $synth (param i32) (result i32)))
+             (memory (export "memory") 1)
+             (data (i32.const 64) "{escaped}")
+             (func (export "style") (result i32)
+               (drop (call $synth (i32.const 64)))
+               (i32.const 0)))"#
+    ))
+    .unwrap();
+    let table = frame(&V::Table(vec![
+        ("api", V::Num(1.0)),
+        ("name", V::Str("Quiet")),
+        (
+            "sounds",
+            V::Table(vec![(
+                "key",
+                V::Table(vec![("id", V::Int(1)), ("kind", V::Str("sound"))]),
+            )]),
+        ),
+    ]));
+    // The custom section (id 0) `gmnb.theme`: its name, then the table.
+    let mut body = vec![10];
+    body.extend(b"gmnb.theme");
+    body.extend(table);
+    out.push(0);
+    let mut n = body.len();
+    loop {
+        let b = (n & 0x7f) as u8;
+        n >>= 7;
+        if n == 0 {
+            out.push(b);
+            break;
+        }
+        out.push(b | 0x80);
+    }
+    out.extend(body);
+    out
+}
+
+/// A theme that is its module alone, whose first sound is made in `style`:
+/// its key plays it (Astra's fifth review, item 5: with no sound at its
+/// load it had no bank, and the sound made then went nowhere: nothing was
+/// heard at all).
+#[test]
+fn a_module_themes_first_sound_made_in_style_plays() {
+    let Some(display) = display() else {
+        eprintln!("GMNB_TEST_WAYLAND_DISPLAY not set; skipped");
+        return;
+    };
+    let profile = Profile::new("quiet");
+    std::fs::remove_file(profile.path("theme/theme.luau")).unwrap();
+    std::fs::write(profile.path("theme/theme.wasm"), quiet_until_styled()).unwrap();
+    let stderr = run(
+        &display,
+        &profile,
+        true,
+        &[
+            ("GMNB_SOUND", "null"),
+            ("GMNB_STEPS", "keys:7;wait:600;quit"),
+        ],
+        30_000,
+    );
+    assert!(
+        stderr.contains("floor: "),
+        "the steps didn't finish: {stderr}"
+    );
+    let lines = traced(&stderr);
+    let (_, typed) = line(&lines, 0, &format!("sound: press (keyboard) key {SEVEN}"));
+    assert!(played(typed).is_some(), "{typed}");
+}
+

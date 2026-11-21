@@ -148,15 +148,22 @@ impl Voice {
     /// before an event asks for one (the Gemini review, item 2: they reached
     /// it at the first event that asked, after it was decided, and that
     /// event found them not made; as in 0.3).
-    pub fn sync(&mut self, theme: &Theme) {
-        let Some(loaded) = self.loaded.as_mut() else {
-            return;
-        };
+    ///
+    /// A theme that had no sound as it was handed over gets its bank at its
+    /// first (Astra's fifth review, item 5: a theme that is its module
+    /// alone, whose `sounds` named a sound its `style` made, had none, and
+    /// stayed silent): `Some` with what its sounds noted then, and what
+    /// listens is to be asked again ([`Voice::listening`]).
+    pub fn sync(&mut self, theme: &Theme) -> Option<Vec<Note>> {
         let declared = theme.sounds_declared();
+        let Some(loaded) = self.loaded.as_mut() else {
+            return (declared > 0).then(|| self.load(Some(theme)));
+        };
         if declared > loaded.declared {
             self.engine.extend(&loaded.bank, &theme.sounds().sounds);
             loaded.declared = declared;
         }
+        None
     }
 
     /// Whether events are wanted: a theme with sounds is loaded and sound
