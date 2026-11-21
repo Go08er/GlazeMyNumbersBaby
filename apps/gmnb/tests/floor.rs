@@ -389,6 +389,36 @@ fn a_runs_own_choice_of_the_saved_theme_leaves_the_saved_choice() {
     assert_eq!(saved["active_theme"], "", "{saved}");
 }
 
+/// A saved theme id that no theme can have (a NUL in it: the settings are
+/// the user's file) is no theme: GMNB starts in the base look, Settings
+/// lists the themes, and the saved value is left as it was (Astra's fourth
+/// review, item 1: the id went into the toast and a widget's name as it
+/// was, and a NUL there stops GTK).
+#[test]
+fn a_saved_theme_id_with_a_nul_is_no_theme() {
+    let display = display_or_skip!();
+    let profile = Profile::new("nul");
+    profile.write_settings(r#"{"active_theme":"slow\u0000poke"}"#);
+    let (status, err) = Running::start(
+        &display,
+        &profile,
+        &[("GMNB_STEPS", "settings;wait:300;themes;close;quit")],
+    )
+    .finish();
+    assert!(!err.contains("panicked"), "{err}");
+    assert!(status.is_some_and(|s| s.success()), "{status:?}: {err}");
+    let themes = line(&err, "themes: ");
+    assert!(
+        themes.contains(" slowpoke") && !themes.contains('\0'),
+        "{err}"
+    );
+    assert!(
+        !err.contains("\nerror: "),
+        "the base look is no error: {err}"
+    );
+    assert_eq!(profile.settings()["active_theme"], "slow\u{0}poke");
+}
+
 /// A theme's mark is judged by its own folder (A3, the peer review):
 /// Settings lists the first 64 theme folders by id (and the built-in themes'
 /// and the chosen one), and a marked theme past them lost its mark, and its
