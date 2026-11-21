@@ -227,7 +227,8 @@ yours to edit, delete or replace.
   the module is mended, and a theme with a `theme.luau` too, loaded without
   its `theme.wasm` while that was gone, is loaded with it when it is back.
   A module that is a link to a file in the theme's folder (a build's output
-  folder) is followed while its file is gone, too. Another theme chosen before the folder has been
+  folder), or a link to such a link, is followed while its file is gone, too,
+  and while that file's folder is gone. Another theme chosen before the folder has been
   still for 300 ms isn't loaded again for it.
 - **The chosen theme deleted** (seen at start, while Settings is open, or
   as Settings opens): the base look, and a toast that says the theme isn't

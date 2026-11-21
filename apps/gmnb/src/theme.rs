@@ -2060,15 +2060,21 @@ fn module_paths(source: &Source, rel: &str) -> Vec<PathBuf> {
         // where it would lead too, while that is inside the folder, so that
         // the target put back is noticed (the third review, item 3: the
         // link alone was named, and its target's folder went unwatched).
+        // Link by link (Astra's fourth review, item 3: only the first was
+        // followed), each step named, as long as it stays inside the folder;
+        // a link met again, or the eighth, ends it.
         Err(_) => {
-            let would = std::fs::read_link(&paths[0])
-                .ok()
-                .zip(paths[0].parent())
-                .and_then(|(target, at)| within(&dir, &at.join(target)));
-            if let Some(would) = would
-                && would != paths[0]
-            {
-                paths.push(would);
+            let mut at = paths[0].clone();
+            for _ in 0..8 {
+                let would = std::fs::read_link(&at)
+                    .ok()
+                    .zip(at.parent())
+                    .and_then(|(target, from)| within(&dir, &from.join(target)));
+                let Some(would) = would.filter(|w| !paths.contains(w)) else {
+                    break;
+                };
+                paths.push(would.clone());
+                at = would;
             }
         }
     }
@@ -2765,6 +2771,39 @@ mod tests {
             module_paths(&source, "theme.wasm"),
             [real.join("theme.wasm")]
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A module behind two links in the folder, its target gone: each link
+    /// is named, and where the last would lead (Astra's fourth review, item
+    /// 3: the first link was followed alone). Links that lead round in a
+    /// circle are named as far as they go, and nothing hangs.
+    #[test]
+    fn a_chain_of_links_is_followed_to_its_target_inside_the_folder() {
+        use std::os::unix::fs::symlink;
+        let root = std::env::temp_dir().join(format!("gmnb-chain-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let theme = root.join("theme");
+        std::fs::create_dir_all(theme.join("links")).unwrap();
+        std::fs::create_dir_all(theme.join("build/out")).unwrap();
+        let source = Source::folder("t", &theme);
+        let real = std::fs::canonicalize(&theme).unwrap();
+        symlink("links/second.wasm", theme.join("theme.wasm")).unwrap();
+        symlink("../build/out/theme.wasm", theme.join("links/second.wasm")).unwrap();
+        let all = [
+            real.join("theme.wasm"),
+            real.join("links/second.wasm"),
+            real.join("build/out/theme.wasm"),
+        ];
+        // Its target gone: every name on the way.
+        assert_eq!(module_paths(&source, "theme.wasm"), all);
+        // Its target's folder gone too: where it would be.
+        std::fs::remove_dir(theme.join("build/out")).unwrap();
+        assert_eq!(module_paths(&source, "theme.wasm"), all);
+        // A circle: as far as it goes.
+        std::fs::remove_file(theme.join("links/second.wasm")).unwrap();
+        symlink("../theme.wasm", theme.join("links/second.wasm")).unwrap();
+        assert_eq!(module_paths(&source, "theme.wasm"), all[..2]);
         let _ = std::fs::remove_dir_all(&root);
     }
 
