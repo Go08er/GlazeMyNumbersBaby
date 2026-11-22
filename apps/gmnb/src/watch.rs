@@ -9,7 +9,7 @@
 //! folder while Settings is closed: GMNB wakes for nothing at rest.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
@@ -57,6 +57,11 @@ pub struct Watch {
     /// the same path (a rebuild that clears its output first) is another
     /// one, which the old monitor doesn't see.
     monitors: RefCell<BTreeMap<PathBuf, (gio::FileMonitor, Option<Identity>)>>,
+    /// Folders whose monitor said the folder itself was deleted or moved
+    /// away: whatever is at their path now is another folder, put on again
+    /// at the next sync, whatever its identity says (a second sign beside
+    /// it, for a file system that keeps no birth time).
+    gone: RefCell<BTreeSet<PathBuf>>,
     /// The read the last change asked for, waiting for the folder to
     /// settle.
     pending: RefCell<Option<glib::SourceId>>,
@@ -87,6 +92,7 @@ impl Watch {
             module_changed: RefCell::new(None),
             synced: RefCell::default(),
             monitors: RefCell::default(),
+            gone: RefCell::default(),
             pending: RefCell::default(),
         });
         watch.sync();
@@ -138,8 +144,9 @@ impl Watch {
         }
         let mut monitors = self.monitors.borrow_mut();
         let mut replaced_modules = false;
+        let mut gone = self.gone.borrow_mut();
         monitors.retain(|path, (monitor, put_on)| {
-            let replaced = identity(path) != *put_on;
+            let replaced = gone.remove(path) || identity(path) != *put_on;
             let keep = want.contains(path) && !replaced;
             if !keep {
                 monitor.cancel();
@@ -162,14 +169,30 @@ impl Watch {
                 continue;
             };
             let weak = Rc::downgrade(self);
-            monitor.connect_changed(move |_, file, other, _| {
-                if let Some(watch) = weak.upgrade() {
-                    watch.changed(file, other);
+            let folder = path.clone();
+            monitor.connect_changed(move |_, file, other, event| {
+                let Some(watch) = weak.upgrade() else { return };
+                // The folder itself deleted or moved away: its monitor sees
+                // nothing of a folder made at its path again.
+                let itself = file.path().is_some_and(|f| f == folder);
+                if itself
+                    && matches!(
+                        event,
+                        gio::FileMonitorEvent::Deleted
+                            | gio::FileMonitorEvent::MovedOut
+                            | gio::FileMonitorEvent::Renamed
+                            | gio::FileMonitorEvent::Unmounted
+                    )
+                {
+                    watch.gone.borrow_mut().insert(folder.clone());
                 }
+                watch.changed(file, other);
             });
             let put_on = identity(&path);
+            gone.remove(&path);
             monitors.insert(path, (monitor, put_on));
         }
+        drop(gone);
         drop(monitors);
         *self.synced.borrow_mut() = ((self.chosen)().0, files);
         // Found so outside a read the folder's settling asked for (Settings
@@ -248,12 +271,18 @@ impl Watch {
     }
 }
 
-/// A folder's identity: its device and inode (`None`: it isn't there).
-type Identity = (u64, u64);
+/// A folder's identity: its device, its inode and its birth time where the
+/// file system keeps one (`None`: it isn't there). A folder deleted and made
+/// again at once has the deleted one's inode on ext4 (round 14's gate, on
+/// ext4: kept by its device and inode alone, it was taken for the folder it
+/// replaced, and its monitor, the deleted folder's, saw nothing of it).
+type Identity = (u64, u64, Option<std::time::SystemTime>);
 
 fn identity(path: &Path) -> Option<Identity> {
     use std::os::unix::fs::MetadataExt;
-    std::fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
+    std::fs::metadata(path)
+        .ok()
+        .map(|m| (m.dev(), m.ino(), m.created().ok()))
 }
 
 /// `path` as its folder's real path and its name (the file itself may be
@@ -372,6 +401,92 @@ mod tests {
         watch.stop();
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(reloads.get(), 1, "the module's folder made wasn't read");
+    }
+
+    /// Until the folder has settled after the last change, and a little.
+    fn settle() {
+        let context = glib::MainContext::default();
+        let until = std::time::Instant::now() + SETTLE + Duration::from_millis(200);
+        while std::time::Instant::now() < until {
+            while context.iteration(false) {}
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        while context.iteration(false) {}
+    }
+
+    /// A module's folder deleted and made again at once (a build that
+    /// clears its output first) is watched again: a module moved into it
+    /// later loads the theme again. On ext4 a folder made again at once has
+    /// the deleted one's inode, and kept by its device and inode alone it was
+    /// taken for the old folder, whose monitor saw nothing more (round 14's
+    /// gate on ext4: the app's a_module_deleted_and_put_back_reloads_its_theme
+    /// failed so). Tried in the temporary folder (`/tmp` on ext4 here, unless
+    /// `TMPDIR` says otherwise) and on tmpfs (`/dev/shm` and
+    /// `XDG_RUNTIME_DIR`, where there).
+    #[test]
+    fn a_modules_folder_made_again_is_watched_again() {
+        use std::cell::Cell;
+        let _main = main_loop();
+        let mut roots = vec![std::env::temp_dir()];
+        roots.push(PathBuf::from("/dev/shm"));
+        roots.extend(std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from));
+        let mut tried = 0;
+        for root in roots {
+            let dir = root.join(format!("gmnb-watch-again-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            if std::fs::create_dir_all(dir.join("a/modules")).is_err() {
+                continue;
+            }
+            tried += 1;
+            std::fs::write(dir.join("a").join(theme::THEME_FILE), "return {}").unwrap();
+            std::fs::write(dir.join("a/modules/paint.wasm"), "1").unwrap();
+            let module = std::fs::canonicalize(dir.join("a/modules"))
+                .unwrap()
+                .join("paint.wasm");
+            let reloads = Rc::new(Cell::new(0));
+            let watch = Watch::start(
+                &dir,
+                || ("a".to_string(), 1),
+                {
+                    let module = module.clone();
+                    move || vec![module.clone()]
+                },
+                || false,
+                {
+                    let reloads = reloads.clone();
+                    move || reloads.set(reloads.get() + 1)
+                },
+            );
+            // Deleted and made again at once, a module written in it.
+            std::fs::remove_dir_all(dir.join("a/modules")).unwrap();
+            std::fs::create_dir(dir.join("a/modules")).unwrap();
+            std::fs::write(dir.join("a/modules/paint.wasm"), "2").unwrap();
+            settle();
+            let first = reloads.get();
+            // A build of it moved in later: the folder made again is seen.
+            std::fs::write(dir.join("a/modules/paint.wasm.new"), "3").unwrap();
+            std::fs::rename(
+                dir.join("a/modules/paint.wasm.new"),
+                dir.join("a/modules/paint.wasm"),
+            )
+            .unwrap();
+            settle();
+            let then = reloads.get();
+            watch.stop();
+            let _ = std::fs::remove_dir_all(&dir);
+            assert!(
+                first >= 1,
+                "{}: the folder made again wasn't read",
+                root.display()
+            );
+            assert_eq!(
+                then,
+                first + 1,
+                "{}: the module moved into the folder made again wasn't seen",
+                root.display()
+            );
+        }
+        assert!(tried >= 1);
     }
 
     /// A change of the chosen theme's module is a change for that load of
