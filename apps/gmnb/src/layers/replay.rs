@@ -868,6 +868,33 @@ mod tests {
             svg("M-5 3 a12 40 -60 0 1 30 20 A7 7 0 1 1 0 0 Z"),
             svg("M0 0 A1 1 0 0 0 100 0"),
             svg("M0 0 C10 -30 40 30 50 0 Q60 20 70 0 L70 40 Z"),
+            // Contours with no move before them: from the origin, or where
+            // the pen was left (Gemini's fifteenth review).
+            Path {
+                segments: vec![
+                    Segment::LineTo(760.0, 640.0),
+                    Segment::LineTo(0.0, 640.0),
+                    Segment::Close,
+                ],
+            },
+            Path {
+                segments: vec![
+                    Segment::Rect(100.0, 100.0, 10.0, 10.0),
+                    Segment::LineTo(150.0, 50.0),
+                    Segment::QuadTo(160.0, 40.0, 170.0, 60.0),
+                ],
+            },
+            Path {
+                segments: vec![
+                    Segment::MoveTo(-20.0, 300.0),
+                    Segment::Circle(105.0, 105.0, 5.0),
+                    Segment::CurveTo(1.0, 2.0, 3.0, 4.0, 200.0, 210.0),
+                    Segment::Close,
+                    Segment::LineTo(400.0, -30.0),
+                    Segment::Svg("M500 500 L510 520".into()),
+                    Segment::LineTo(5.0, 5.0),
+                ],
+            },
             Path {
                 segments: vec![
                     Segment::MoveTo(0.0, 100.0),

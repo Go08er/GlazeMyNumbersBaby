@@ -981,39 +981,124 @@ fn svg_walk(d: &str, edges: bool) -> Result<(usize, f64, Pen), String> {
     Ok((count, furthest, pen))
 }
 
+/// Where GTK's path builder is as it is handed a path (`replay.rs`'s
+/// `to_path`): its current point (the origin to start with), where the
+/// contour open now started, and whether one is. A move opens one; a line or
+/// a curve with none open opens one at the current point; a close goes back
+/// to its start and ends it; a rectangle, a rounded one, a circle or SVG
+/// data is a contour of its own, which ends the one open and leaves the
+/// current point where it was (Gemini's fifteenth review: a line with no
+/// move before it was taken to start nowhere, and its box left out the
+/// origin it starts from).
+#[derive(Default)]
+struct Contours {
+    at: [f64; 2],
+    start: [f64; 2],
+    open: bool,
+}
+
+impl Contours {
+    /// A line or a curve comes: the point a contour opened for it starts at,
+    /// if none was open.
+    fn draw(&mut self) -> Option<[f64; 2]> {
+        if self.open {
+            return None;
+        }
+        (self.start, self.open) = (self.at, true);
+        Some(self.at)
+    }
+
+    /// A move to `p`.
+    fn move_to(&mut self, p: [f64; 2]) {
+        (self.at, self.start, self.open) = (p, p, true);
+    }
+
+    /// A close: the line back to the contour's start, if one is open.
+    fn close(&mut self) -> Option<([f64; 2], [f64; 2])> {
+        if !self.open {
+            return None;
+        }
+        let line = (self.at, self.start);
+        (self.at, self.open) = (self.start, false);
+        Some(line)
+    }
+
+    /// A contour of its own (a rectangle, a circle, SVG data): the one open
+    /// ends, the current point stays.
+    fn own(&mut self) {
+        self.open = false;
+    }
+}
+
+/// Whether `segment` is a contour the app's replay hands GTK: a circle of no
+/// radius isn't, nor SVG data that doesn't parse (`replay.rs`'s `to_path`).
+fn handed(segment: &Segment) -> bool {
+    match segment {
+        Segment::Circle(_, _, r) => *r > 0.0,
+        Segment::Svg(d) => svg_segments(d).is_ok(),
+        _ => true,
+    }
+}
+
 /// The box around a path's points and control points, in its own units:
-/// `(x0, y0, x1, y1)`. `None`: it has none.
+/// `(x0, y0, x1, y1)`, as GTK's (`gsk_path_get_bounds`: every contour's,
+/// a contour with no move before it from where it starts). `None`: it has
+/// none.
 pub fn bounds(path: &Path) -> Option<[f32; 4]> {
     let mut b: Option<[f32; 4]> = None;
     let mut add = |x0: f32, y0: f32, x1: f32, y1: f32| {
         let n = b.get_or_insert([x0, y0, x1, y1]);
         *n = [n[0].min(x0), n[1].min(y0), n[2].max(x1), n[3].max(y1)];
     };
+    let mut pen = Contours::default();
+    let pt = |x: &f32, y: &f32| [f64::from(*x), f64::from(*y)];
     for s in &path.segments {
-        match s {
-            Segment::MoveTo(x, y) | Segment::LineTo(x, y) => add(*x, *y, *x, *y),
+        if !handed(s) {
+            continue;
+        }
+        let end = match s {
+            Segment::MoveTo(x, y) => {
+                pen.move_to(pt(x, y));
+                add(*x, *y, *x, *y);
+                continue;
+            }
+            Segment::LineTo(x, y) => [*x, *y],
             Segment::QuadTo(a, c, x, y) => {
                 add(*a, *c, *a, *c);
-                add(*x, *y, *x, *y);
+                [*x, *y]
             }
             Segment::CurveTo(a, c, e, f, x, y) => {
                 add(*a, *c, *a, *c);
                 add(*e, *f, *e, *f);
-                add(*x, *y, *x, *y);
+                [*x, *y]
             }
-            Segment::Close => {}
+            Segment::Close => {
+                pen.close();
+                continue;
+            }
             Segment::Rect(x, y, w, h) | Segment::RoundedRect(x, y, w, h, _) => {
                 add(*x, *y, x + w, y + h);
+                pen.own();
+                continue;
             }
-            // (One of no radius the app's replay leaves out of the path.)
-            Segment::Circle(x, y, r) if *r > 0.0 => add(x - r, y - r, x + r, y + r),
-            Segment::Circle(..) => {}
+            Segment::Circle(x, y, r) => {
+                add(x - r, y - r, x + r, y + r);
+                pen.own();
+                continue;
+            }
             Segment::Svg(d) => {
                 if let Ok((_, _, Some([x0, y0, x1, y1]))) = svg_shape(d) {
                     add(x0 as f32, y0 as f32, x1 as f32, y1 as f32);
                 }
+                pen.own();
+                continue;
             }
+        };
+        if let Some([x, y]) = pen.draw() {
+            add(x as f32, y as f32, x as f32, y as f32);
         }
+        add(end[0], end[1], end[0], end[1]);
+        pen.at = pt(&end[0], &end[1]);
     }
     b
 }
@@ -1055,6 +1140,10 @@ pub fn stroke_bounds(path: &Path, width: f64, mitre: bool) -> Option<[f64; 4]> {
     let mut open = false;
     let pt = |x: &f32, y: &f32| [f64::from(*x), f64::from(*y)];
     for s in &path.segments {
+        // (What replay leaves out of the path ends no contour.)
+        if !handed(s) {
+            continue;
+        }
         let (via, to): (Vec<[f64; 2]>, [f64; 2]) = match s {
             Segment::MoveTo(x, y) => {
                 pen.end(false);
@@ -1136,38 +1225,53 @@ pub fn stroke_bounds(path: &Path, width: f64, mitre: bool) -> Option<[f64; 4]> {
 /// its control points), a circle or an arc as its whole ellipse. A dashed
 /// stroke's dashes are as many as this is long over the dash's period.
 pub fn length(path: &Path) -> f64 {
-    let (mut at, mut start) = ([0.0f64; 2], [0.0f64; 2]);
+    let mut pen = Contours::default();
     let mut total = 0.0;
-    let mut go = |at: &mut [f64; 2], p: [f32; 2]| {
+    let mut go = |pen: &mut Contours, p: [f32; 2]| {
         let p = p.map(f64::from);
-        total += (p[0] - at[0]).hypot(p[1] - at[1]);
-        *at = p;
+        total += (p[0] - pen.at[0]).hypot(p[1] - pen.at[1]);
+        pen.at = p;
     };
     let mut sum = 0.0;
     for s in &path.segments {
+        if !handed(s) {
+            continue;
+        }
+        if matches!(
+            s,
+            Segment::LineTo(..) | Segment::QuadTo(..) | Segment::CurveTo(..)
+        ) {
+            pen.draw();
+        }
         match s {
-            Segment::MoveTo(x, y) => {
-                at = [f64::from(*x), f64::from(*y)];
-                start = at;
-            }
-            Segment::LineTo(x, y) => go(&mut at, [*x, *y]),
+            Segment::MoveTo(x, y) => pen.move_to([f64::from(*x), f64::from(*y)]),
+            Segment::LineTo(x, y) => go(&mut pen, [*x, *y]),
             Segment::QuadTo(a, b, x, y) => {
-                go(&mut at, [*a, *b]);
-                go(&mut at, [*x, *y]);
+                go(&mut pen, [*a, *b]);
+                go(&mut pen, [*x, *y]);
             }
             Segment::CurveTo(a, b, c, d, x, y) => {
-                go(&mut at, [*a, *b]);
-                go(&mut at, [*c, *d]);
-                go(&mut at, [*x, *y]);
+                go(&mut pen, [*a, *b]);
+                go(&mut pen, [*c, *d]);
+                go(&mut pen, [*x, *y]);
             }
             Segment::Close => {
-                go(&mut at, [start[0] as f32, start[1] as f32]);
+                if let Some((from, to)) = pen.close() {
+                    sum += (to[0] - from[0]).hypot(to[1] - from[1]);
+                }
             }
             Segment::Rect(_, _, w, h) | Segment::RoundedRect(_, _, w, h, _) => {
                 sum += 2.0 * f64::from(*w + *h);
+                pen.own();
             }
-            Segment::Circle(_, _, r) => sum += std::f64::consts::TAU * f64::from(*r),
-            Segment::Svg(d) => sum += svg_length(d).unwrap_or(0.0),
+            Segment::Circle(_, _, r) => {
+                sum += std::f64::consts::TAU * f64::from(*r);
+                pen.own();
+            }
+            Segment::Svg(d) => {
+                sum += svg_length(d).unwrap_or(0.0);
+                pen.own();
+            }
         }
     }
     total + sum
@@ -1191,44 +1295,56 @@ fn box_edges([x0, y0, x1, y1]: [f64; 4]) -> [[f64; 4]; 4] {
 /// points joined, a rectangle, a rounded one or a circle the box around it,
 /// SVG data as [`svg_edges`] has it.
 fn edges(path: &Path) -> Vec<[f64; 4]> {
-    let (mut at, mut start) = ([0.0f64; 2], [0.0f64; 2]);
+    let mut pen = Contours::default();
     let mut out: Vec<[f64; 4]> = Vec::new();
-    fn to(out: &mut Vec<[f64; 4]>, at: &mut [f64; 2], p: [f32; 2]) {
+    fn to(out: &mut Vec<[f64; 4]>, pen: &mut Contours, p: [f32; 2]) {
         let p = p.map(f64::from);
-        out.push([at[0], at[1], p[0], p[1]]);
-        *at = p;
+        out.push([pen.at[0], pen.at[1], p[0], p[1]]);
+        pen.at = p;
     }
     let mut boxes: Vec<[f64; 4]> = Vec::new();
     let mut svg: Vec<[f64; 4]> = Vec::new();
     for s in &path.segments {
+        if !handed(s) {
+            continue;
+        }
+        if matches!(
+            s,
+            Segment::LineTo(..) | Segment::QuadTo(..) | Segment::CurveTo(..)
+        ) {
+            pen.draw();
+        }
         match s {
-            Segment::MoveTo(x, y) => {
-                at = [f64::from(*x), f64::from(*y)];
-                start = at;
-            }
-            Segment::LineTo(x, y) => to(&mut out, &mut at, [*x, *y]),
+            Segment::MoveTo(x, y) => pen.move_to([f64::from(*x), f64::from(*y)]),
+            Segment::LineTo(x, y) => to(&mut out, &mut pen, [*x, *y]),
             Segment::QuadTo(a, b, x, y) => {
-                to(&mut out, &mut at, [*a, *b]);
-                to(&mut out, &mut at, [*x, *y]);
+                to(&mut out, &mut pen, [*a, *b]);
+                to(&mut out, &mut pen, [*x, *y]);
             }
             Segment::CurveTo(a, b, c, d, x, y) => {
-                to(&mut out, &mut at, [*a, *b]);
-                to(&mut out, &mut at, [*c, *d]);
-                to(&mut out, &mut at, [*x, *y]);
+                to(&mut out, &mut pen, [*a, *b]);
+                to(&mut out, &mut pen, [*c, *d]);
+                to(&mut out, &mut pen, [*x, *y]);
             }
             Segment::Close => {
-                out.push([at[0], at[1], start[0], start[1]]);
-                at = start;
+                if let Some((from, to)) = pen.close() {
+                    out.push([from[0], from[1], to[0], to[1]]);
+                }
             }
             Segment::Rect(x, y, w, h) | Segment::RoundedRect(x, y, w, h, _) => {
                 let [x, y, w, h] = [*x, *y, *w, *h].map(f64::from);
                 boxes.extend(box_edges([x, y, x + w, y + h]));
+                pen.own();
             }
             Segment::Circle(x, y, r) => {
                 let [x, y, r] = [*x, *y, *r].map(f64::from);
                 boxes.extend(box_edges([x - r, y - r, x + r, y + r]));
+                pen.own();
             }
-            Segment::Svg(d) => svg.extend(svg_edges(d)),
+            Segment::Svg(d) => {
+                svg.extend(svg_edges(d));
+                pen.own();
+            }
         }
         if out.len() + boxes.len() + svg.len() > MAX_EDGES {
             break;
@@ -1413,6 +1529,71 @@ mod tests {
         assert_eq!(b("M10 10 A5 5 0 0 1 10 10"), [10.0, 10.0, 10.0, 10.0]);
         // Its radii grown to reach its ends: a half circle of 50.
         assert!(near(b("M0 0 A1 1 0 0 0 100 0"), [0.0, 0.0, 100.0, 50.0]));
+    }
+
+    /// A path's box holds where GTK starts a contour that has no move before
+    /// it: the origin, or the point the pen was left at (a rectangle, a
+    /// circle or SVG data, each a contour of its own, leave it where it
+    /// was), as GTK's own box of it does (Gemini's fifteenth review: lines
+    /// with no move were boxed without the origin they start from). Its
+    /// length and its lines count that start too, and a close goes back to
+    /// it.
+    #[test]
+    fn a_contour_with_no_move_starts_where_the_pen_is() {
+        use super::edges;
+        let path = |segments: Vec<Segment>| Path { segments };
+        // Gemini's: a triangle from the origin, its box GTK's.
+        let triangle = path(vec![
+            Segment::LineTo(760.0, 640.0),
+            Segment::LineTo(0.0, 640.0),
+            Segment::Close,
+        ]);
+        assert_eq!(bounds(&triangle), Some([0.0, 0.0, 760.0, 640.0]));
+        // After a rectangle, a circle or SVG data: from where the pen was.
+        for before in [
+            Segment::Rect(100.0, 100.0, 10.0, 10.0),
+            Segment::Circle(105.0, 105.0, 5.0),
+            Segment::Svg("M100 100 L110 110".into()),
+        ] {
+            let p = path(vec![before.clone(), Segment::LineTo(50.0, 50.0)]);
+            assert_eq!(bounds(&p), Some([0.0, 0.0, 110.0, 110.0]), "{before:?}");
+            let p = path(vec![
+                Segment::MoveTo(20.0, 20.0),
+                before.clone(),
+                Segment::LineTo(50.0, 50.0),
+            ]);
+            assert_eq!(bounds(&p), Some([20.0, 20.0, 110.0, 110.0]), "{before:?}");
+        }
+        // A contour started after a rectangle closes back to its own start.
+        let p = path(vec![
+            Segment::MoveTo(10.0, 10.0),
+            Segment::LineTo(20.0, 10.0),
+            Segment::Rect(100.0, 100.0, 10.0, 10.0),
+            Segment::LineTo(20.0, 20.0),
+            Segment::Close,
+        ]);
+        assert!(
+            (length(&p) - (10.0 + 40.0 + 10.0 + 10.0)).abs() < 1e-9,
+            "{}",
+            length(&p)
+        );
+        let lines: Vec<[f64; 4]> = edges(&p).into_iter().filter(|e| e[1] < 50.0).collect();
+        assert_eq!(
+            lines,
+            [
+                [10.0, 10.0, 20.0, 10.0],
+                [20.0, 10.0, 20.0, 20.0],
+                [20.0, 20.0, 20.0, 10.0]
+            ]
+        );
+        // A close with no contour open draws nothing.
+        let p = path(vec![
+            Segment::MoveTo(10.0, 10.0),
+            Segment::LineTo(20.0, 10.0),
+            Segment::Close,
+            Segment::Close,
+        ]);
+        assert!((length(&p) - 20.0).abs() < 1e-9, "{}", length(&p));
     }
 
     /// A stroke's box is GTK's where that is no further than its ink: a

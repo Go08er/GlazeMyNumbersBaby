@@ -50,7 +50,11 @@
 //! colour of no alpha, 2,127 each: up to 35% of the allowance and 7.7 MB
 //! in two blurs of 100), and boxes past GTK's met a clip beside them (a
 //! border, an inset box shadow, an SVG half disc, 242 each; an outset box
-//! shadow moved away from it, 197: up to 10.5% and 2.3 MB).
+//! shadow moved away from it, 197: up to 10.5% and 2.3 MB). On 43abe79,
+//! with paths whose lines have no move before them (Gemini's fifteenth
+//! review: their box left out the origin GTK starts them from), 3,217: a
+//! fill from the origin, seen and charged nothing (2,955), and a blend
+//! around it charged nothing (262).
 
 use std::fmt::Write as _;
 use std::time::Duration;
@@ -433,7 +437,7 @@ fn transforms() -> Vec<Transform> {
 /// app's replay hands it (GTK 4.24's `gsk_*_node_new`), which its renderers
 /// cull by and make their blurs' surfaces of, and which its ink never
 /// passes. Between them, the meter's box may be anywhere.
-const SHAPES: [&str; 12] = [
+const SHAPES: [&str; 14] = [
     "square",
     "a rounded rect",
     "a circle",
@@ -446,6 +450,10 @@ const SHAPES: [&str; 12] = [
     "a filled triangle",
     "a stroked line",
     "an SVG half disc",
+    // Lines with no move before them, from the origin (Gemini's fifteenth
+    // review: boxed without it); and after a rect, from where the pen was.
+    "a fill from the origin",
+    "a fill after a rect",
 ];
 
 /// One of [`SHAPES`] at the square `[x, y, w, h]`: its call, and the least
@@ -551,6 +559,42 @@ fn shape(name: &str, [x, y, w, h]: [f64; 4]) -> (String, Vec<[f64; 2]>, Vec<[f64
             vec![[x, cy], [cx, cy - 0.45 * w], [x + w, cy]],
             rect(x, cy - w / 2.0, w, w / 2.0),
         ),
+        // GTK fills the triangle from the origin; its box holds the origin.
+        "a fill from the origin" => {
+            let tri = vec![[0.0, 0.0], [x + w, y + h], [x, y + h]];
+            let b = [
+                x.min(0.0),
+                (y + h).min(0.0),
+                (x + w).max(0.0),
+                (y + h).max(0.0),
+            ];
+            (
+                format!(
+                    "draw:fill(gmnb.path():line_to({}, {}):line_to({x}, {}):close(), '#ff0000')",
+                    x + w,
+                    y + h,
+                    y + h
+                ),
+                tri,
+                rect(b[0], b[1], b[2] - b[0], b[3] - b[1]),
+            )
+        }
+        // A rect of its own, and the triangle from the origin (the pen is
+        // where it was: no move came).
+        "a fill after a rect" => {
+            let b = [x.min(0.0), y.min(0.0), (x + w).max(0.0), (y + h).max(0.0)];
+            (
+                format!(
+                    "draw:fill(gmnb.path():rect({x}, {y}, {w}, {}):line_to({}, {}):line_to({x}, {}):close(), '#ff0000')",
+                    h / 2.0,
+                    x + w,
+                    y + h,
+                    y + h
+                ),
+                rect(x, y, w, h / 2.0),
+                rect(b[0], b[1], b[2] - b[0], b[3] - b[1]),
+            )
+        }
         other => unreachable!("{other}"),
     }
 }

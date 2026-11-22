@@ -4271,6 +4271,55 @@ return {{ api = 1, name = 'T', options = {{
     );
 }
 
+/// Gemini's fifteenth review: a path's lines with no move before them start
+/// at the origin, as GTK draws them, and a gradient fill of them is charged
+/// for the triangle GTK fills. Boxed without the origin (a flat line), 200
+/// blurs of 100 around it were charged nothing and held nothing, and GTK
+/// took 7 s; 16 of them in a 96 x 56 Settings tile were drawn. Now they are
+/// charged as the same fill with its move: past what a tile may hold.
+#[test]
+fn a_fill_with_no_move_is_charged_from_the_origin() {
+    let fill = |path: &str| {
+        format!(
+            "draw:fill({path}, gmnb.linear({{ from = {{ 0, 0 }}, to = {{ 96, 0 }}, colors = {{ '#ffffff', '#000000' }} }}))"
+        )
+    };
+    let tile = |path: &str| {
+        let (theme, _d) = load(
+            "no-move",
+            &format!(
+                "return {{ api = 1, name = 'T', options = {{
+                    {{ id = 'p', type = 'choice', choices = {{ {{ id = 'a' }} }},
+                      preview = function(draw, frame, choice)
+                          for _ = 1, 16 do draw:push_blur(100) end
+                          {}
+                          for _ = 1, 16 do draw:pop() end
+                      end }} }} }}",
+                fill(path)
+            ),
+        );
+        let option = &theme.def.options[0];
+        theme
+            .preview_at(option, "a", &Ctx::default(), 1.0)
+            .map(|_| (theme.api().frame_cost(), theme.api().frame_offscreen()))
+            .map_err(|e| e.to_string())
+    };
+    let without = "gmnb.path():line_to(96, 56):line_to(0, 56):close()";
+    let with = "gmnb.path():move_to(0, 0):line_to(96, 56):line_to(0, 56):close()";
+    let (a, b) = (tile(without), tile(with));
+    assert_eq!(a, b, "the same fill, with its move and without");
+    assert!(a.is_err(), "16 blurs of 100 over a 96 x 56 triangle: {a:?}");
+    // On the window too, with no blur: charged as with its move (it was
+    // charged nothing, a shape of no area).
+    let window = |path: &str| charged("no-move", &fill(path), 760.0, 640.0);
+    let (without, with) = (
+        "gmnb.path():line_to(760, 640):line_to(0, 640):close()",
+        "gmnb.path():move_to(0, 0):line_to(760, 640):line_to(0, 640):close()",
+    );
+    assert_eq!(window(without), window(with));
+    assert!(window(without).is_ok_and(|(cost, _)| cost > 0.0));
+}
+
 /// What `body` costs drawn in a clip at `clip` (`x, y, w, h`), beside what
 /// it costs in one far off the window: what is charged whatever is seen (a
 /// path's strain, a text's font) is in both.
