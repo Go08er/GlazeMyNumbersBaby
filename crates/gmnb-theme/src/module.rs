@@ -147,6 +147,11 @@ const MAX_EDGE_WORK: u64 = 1 << 22;
 /// modules of GMNB's own and of rustc, clang and Zig (debug builds among
 /// them) reach 0.3% of it at most.
 const MAX_LOOP_EDGE_WORK: u64 = 1 << 23;
+/// Over every block that is not a loop (an `if` among them), the branches
+/// to it, squared, added up: the compiler's time grows with a block's
+/// branches squared, whatever they carry (the harness: 58,000 `br_if`s out
+/// of one block, 4.6 s; 32,768, at the cap, 1.3 s).
+const MAX_BLOCK_EDGES_SQUARED: u64 = 1 << 30;
 /// Over every function, its indirect calls and its tables' reads (each a
 /// function reference the compiler initialises lazily, through a call),
 /// squared, added up: the compiler's time grows with a function's of them
@@ -791,6 +796,9 @@ struct Cost {
     /// squared ([`MAX_LOOP_EDGE_WORK`], [`MAX_INDIRECT_SQUARED`]).
     loop_edges: u64,
     indirect_squared: u64,
+    /// Over every other block, the branches to it squared
+    /// ([`MAX_BLOCK_EDGES_SQUARED`]).
+    block_edges: u64,
     /// The values branches carry, added up.
     branch_values: u64,
     /// The values live where the compiler makes a call, added up
@@ -1097,7 +1105,25 @@ impl Cost {
                 }
                 Operator::End => {
                     let edges = back.pop().unwrap_or(0);
-                    if open.pop().is_some_and(|(is_loop, _)| is_loop) {
+                    let block = open.pop();
+                    if block.is_some_and(|(is_loop, _)| !is_loop) {
+                        self.block_edges =
+                            self.block_edges.saturating_add(edges.saturating_mul(edges));
+                        peak(
+                            &mut self.peaks,
+                            "blocks' edges²",
+                            self.block_edges,
+                            MAX_BLOCK_EDGES_SQUARED,
+                        );
+                        if self.block_edges > MAX_BLOCK_EDGES_SQUARED {
+                            return Err(format!(
+                                "has a block of {edges} branches to it: the compiler's time \
+                                 grows with a block's branches squared, and they may not pass \
+                                 {MAX_BLOCK_EDGES_SQUARED} added up over the module"
+                            ));
+                        }
+                    }
+                    if block.is_some_and(|(is_loop, _)| is_loop) {
                         loops -= 1;
                         self.loop_edges = self.loop_edges.saturating_add(
                             edges
@@ -1135,12 +1161,12 @@ impl Cost {
                     let to = at
                         .and_then(|at| open.get(at))
                         .map_or(results as u64, |(_, carried)| *carried);
-                    // A branch to a loop is a back edge of it: once for each
-                    // loop it goes to (a table's entries to one loop are one
-                    // edge for the compiler, and cost it little more: 16,383
-                    // of them back to a loop of 64 locals, compiled at once).
+                    // A branch to a block is an edge to it (a loop's back
+                    // edge): once for each block it goes to (a table's
+                    // entries to one block are one edge for the compiler,
+                    // and cost it little more: 16,383 of them back to a
+                    // loop of 64 locals, 0.8 s).
                     if let Some(at) = at
-                        && open.get(at).is_some_and(|(is_loop, _)| *is_loop)
                         && !hit.contains(&at)
                         && let Some(n) = back.get_mut(at)
                     {

@@ -7,7 +7,9 @@
 //! tables' reads, each a function reference the compiler initialises
 //! lazily: its time grows with a function's of them squared (32,768
 //! `call_indirect`s, 13.5 s and 649 MiB; 32,768 `table.get`s, 5.3 s; as
-//! many plain calls, 0.17 s). Both are refused before they are compiled;
+//! many plain calls, 0.17 s). And branches out of one block: its time grows
+//! with them squared too (58,000 `br_if`s, 4.6 s). All are refused before
+//! they are compiled;
 //! at the caps, they compile in under a second.
 
 use std::time::{Duration, Instant};
@@ -68,6 +70,16 @@ fn back_edges(locals: usize, edges: usize) -> Vec<u8> {
         body.extend([0x41, 1, 0x6a, 0x21]);
         leb(i, &mut body);
     }
+    for _ in 0..edges {
+        body.extend([0x41, 0, 0x0d, 0]);
+    }
+    body.extend([0x0b, 0x0b]);
+    module(&body, false)
+}
+
+/// A block of one local, then `edges` `br_if`s out of it (none taken).
+fn block_edges(edges: usize) -> Vec<u8> {
+    let mut body = vec![1, 1, 0x7f, 0x02, 0x40];
     for _ in 0..edges {
         body.extend([0x41, 0, 0x0d, 0]);
     }
@@ -151,6 +163,11 @@ fn loops_back_edges_and_indirect_calls_are_counted_before_compiling() {
             "branches back to it in a function of 1 locals",
         ),
         (
+            "block-edges",
+            block_edges(58_000),
+            "a block of 58000 branches to it",
+        ),
+        (
             "indirect",
             indirect(8192, false),
             "8192 indirect calls and table reads",
@@ -175,6 +192,7 @@ fn loops_back_edges_and_indirect_calls_are_counted_before_compiling() {
     for (name, bytes) in [
         ("back-edges-at", back_edges(1, 2048)),
         ("back-edges-wide-at", back_edges(1023, 90)),
+        ("block-edges-at", block_edges(32_768)),
         ("indirect-at", indirect(4096, false)),
         ("table-reads-at", indirect(4096, true)),
     ] {
