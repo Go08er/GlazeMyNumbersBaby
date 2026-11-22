@@ -2218,6 +2218,13 @@ impl Keep {
 }
 
 impl Job {
+    /// The hashes of the modules it will compile, in its order: what the
+    /// app's guard against a compile that ended GMNB names
+    /// (`apps/gmnb/src/compile_guard.rs`, 17-CB1).
+    pub fn hashes(&self) -> Vec<u64> {
+        self.items.iter().map(|i| i.hash).collect()
+    }
+
     /// The bytes it will compile.
     pub fn bytes(&self) -> u64 {
         self.items.iter().map(|i| i.bytes.len() as u64).sum()

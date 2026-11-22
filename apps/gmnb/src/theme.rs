@@ -81,10 +81,6 @@ pub struct Config {
     /// theme's options: the one source of them, held within its budget
     /// (17-D3).
     pub store: Rc<crate::settings::Store>,
-    /// The theme the last start ended with, as it was starting: this start
-    /// shows the base look instead, and says so (17-CB1,
-    /// `crate::start_guard`).
-    pub start_ended: Option<String>,
     /// Options for this run only (`GMNB_THEME_OPTIONS`, `GMNB_PALETTE`):
     /// option id and its value as text.
     pub run_options: Vec<(String, String)>,
@@ -543,12 +539,6 @@ impl Hub {
         // At start a theme's modules are waited for (no flash of another
         // look), bounded by what may be compiled.
         hub.load(&config.theme, true);
-        if let Some(id) = &config.start_ended {
-            hub.tell(&format!(
-                "GMNB stopped as it was starting with the theme “{id}”, so it shows the base \
-                 look: choose the theme in Settings to try it again"
-            ));
-        }
         hub
     }
 
@@ -819,11 +809,6 @@ impl Hub {
         self.front.replace(tell);
     }
 
-    /// Whether a theme chosen is waiting for its modules to compile.
-    pub fn compiling(&self) -> bool {
-        self.pending.borrow().is_some()
-    }
-
     fn tell(&self, message: &str) {
         eprintln!("gmnb: {message}");
         if let Some(front) = self.front.borrow().as_ref() {
@@ -840,6 +825,7 @@ impl Hub {
     /// choice, which it saves.
     pub fn set_theme(&self, id: &str) {
         self.run_choice.set(false);
+        crate::compile_guard::chosen();
         self.load(id, false);
     }
 
@@ -872,13 +858,15 @@ impl Hub {
     /// folder watch when one of its modules changed).
     pub fn reload(&self) {
         let id = self.active();
+        crate::compile_guard::chosen();
         self.load(&id, false);
     }
 
     /// Loads the theme `id` ("" or "base": the base look) and shows it.
     /// The theme's file runs first, beside the theme showing; if it has
     /// modules to compile, the theme showing stays until they are ready
-    /// (`wait`: they are waited for here, as at start).
+    /// (`wait`: they are waited for here, as at start, and the start's
+    /// guard is asked first: [`crate::compile_guard`]).
     fn load(&self, id: &str, wait: bool) {
         let id = if id == themes::BASE_ID { "" } else { id };
         *self.active.borrow_mut() = id.to_string();
@@ -899,12 +887,23 @@ impl Hub {
             }
         };
         if let Some(job) = job {
+            // GMNB starting, and the last run ended as it compiled the
+            // same modules of this theme: not compiled again, but the
+            // theme failed, the base look showing, till it is chosen again
+            // or reloaded (Claude's seventeenth review, modules, 17-CB1: a
+            // compile that ended GMNB ended every start after).
+            if wait && crate::compile_guard::quit_compiling(id, &job.hashes()) {
+                eprintln!("gmnb: theme “{id}”: {}", crate::compile_guard::NOTE);
+                let note = themes::LoadError::Read(crate::compile_guard::NOTE.to_string());
+                self.switch(id, Some(Err(note)), files);
+                return;
+            }
             // (At start, waited for a while: past it the base look shows,
             // and the compile arrives as `start`'s do. R-B.)
             let refused = if wait {
-                crate::compile::now(job, token)
+                crate::compile::now(job, token, id)
             } else {
-                crate::compile::start(job, token)
+                crate::compile::start(job, token, id)
             };
             match refused {
                 Some(done) => {
@@ -3495,7 +3494,6 @@ mod tests {
         Hub::new(Config {
             theme: chosen.to_string(),
             store: Rc::new(crate::settings::Store::ephemeral()),
-            start_ended: None,
             run_options: Vec::new(),
             opacity: 1.0,
             system_accent: false,
@@ -3563,7 +3561,6 @@ mod tests {
             let hub = Hub::new(Config {
                 theme: "opt".to_string(),
                 store: store.clone(),
-                start_ended: None,
                 run_options: vec![("on".to_string(), "true".to_string())],
                 opacity: 1.0,
                 system_accent: false,

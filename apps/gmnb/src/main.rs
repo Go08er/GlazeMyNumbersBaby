@@ -1,6 +1,7 @@
 mod a11y;
 mod bench;
 mod compile;
+mod compile_guard;
 mod floor;
 mod inert;
 mod keymap;
@@ -13,7 +14,6 @@ mod paste;
 mod prefs;
 mod settings;
 mod sound;
-mod start_guard;
 mod steps;
 mod theme;
 mod undo;
@@ -178,10 +178,8 @@ fn main() -> glib::ExitCode {
     let (args, theme) = take_theme_arg(std::env::args().collect());
     let _ = THEME_ARG.set(theme.filter(|t| !t.is_empty()));
     let code = app.run_with_args(&args);
-    // Ended as it should: the start's note goes (17-CB1, `start_guard`).
-    if !window::ephemeral() {
-        start_guard::done();
-    }
+    // Ended as it should: a compile left running didn't end it (17-CB1).
+    compile_guard::quit();
     // A compiled module still being written to the disk, or what GMNB kept
     // there being removed, is finished rather than cut short (a moment at
     // most: one file, or the folder's few).
@@ -221,9 +219,6 @@ fn activate(app: &adw::Application) {
     launch::exit_after_first_frame(&win.widget());
     win.present();
     launch::mark("presented");
-    if !window::ephemeral() {
-        start_guard::watch(win.ctx().hub.clone());
-    }
     // GTK reads GSK_RENDERER once, when it makes its first renderer: the
     // window's, realised by present(). What GMNB set for itself must not
     // reach the browser or anything else it starts.

@@ -603,7 +603,6 @@ pub fn ephemeral() -> bool {
 fn theme_config(
     store: Rc<crate::settings::Store>,
     built_ins: crate::theme::BuiltIns,
-    guard: bool,
 ) -> crate::theme::Config {
     use gmnb_theme::theme::{BASE_ID, DEV_ID, valid_id};
     let settings = store.data.borrow().clone();
@@ -646,29 +645,8 @@ fn theme_config(
     if let Some(options) = env("GMNB_THEME_OPTIONS") {
         run_options.extend(crate::theme::options_from_env(&options));
     }
-    // The last start ended as it was starting with the theme saved: the
-    // base look this time, the theme no longer chosen, and said so (17-CB1:
-    // a module whose compile asked for more than GMNB's memory ended every
-    // start). A run's own choice is loaded all the same.
-    let mut start_ended = None;
-    if guard {
-        if !run_choice
-            && !theme.is_empty()
-            && crate::start_guard::ended_with().as_deref() == Some(theme.as_str())
-        {
-            eprintln!(
-                "gmnb: GMNB ended as it was starting with the theme {theme:?}: the base look"
-            );
-            start_ended = Some(std::mem::take(&mut theme));
-            store.data.borrow_mut().active_theme.clear();
-            use crate::settings::Persist;
-            store.persist();
-        }
-        crate::start_guard::starting(&theme);
-    }
     crate::theme::Config {
         store,
-        start_ended,
         theme,
         run_options,
         opacity: crate::settings::backdrop_alpha(settings.background_opacity),
@@ -721,7 +699,11 @@ impl Window {
         let settings = store.data.borrow().clone();
         apply_theme_setting(&settings.theme);
         match_text_rendering();
-        let hub = Hub::new(theme_config(store.clone(), built_ins, !ephemeral));
+        // GMNB's own runs guard against a compile that ends them (17-CB1).
+        if !ephemeral {
+            crate::compile_guard::keep_in(&appcore::dirs::state_dir(crate::DATA_DIR));
+        }
+        let hub = Hub::new(theme_config(store.clone(), built_ins));
         crate::theme::follow_portal_accent(&hub);
 
         // Saved (or overridden) sizes are hints: keep them to what a window
