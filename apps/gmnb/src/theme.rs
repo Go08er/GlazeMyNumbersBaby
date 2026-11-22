@@ -81,6 +81,10 @@ pub struct Config {
     /// theme's options: the one source of them, held within its budget
     /// (17-D3).
     pub store: Rc<crate::settings::Store>,
+    /// The theme the last start ended with, as it was starting: this start
+    /// shows the base look instead, and says so (17-CB1,
+    /// `crate::start_guard`).
+    pub start_ended: Option<String>,
     /// Options for this run only (`GMNB_THEME_OPTIONS`, `GMNB_PALETTE`):
     /// option id and its value as text.
     pub run_options: Vec<(String, String)>,
@@ -539,6 +543,12 @@ impl Hub {
         // At start a theme's modules are waited for (no flash of another
         // look), bounded by what may be compiled.
         hub.load(&config.theme, true);
+        if let Some(id) = &config.start_ended {
+            hub.tell(&format!(
+                "GMNB stopped as it was starting with the theme “{id}”, so it shows the base \
+                 look: choose the theme in Settings to try it again"
+            ));
+        }
         hub
     }
 
@@ -807,6 +817,11 @@ impl Hub {
     /// closed): what [`Hub::set_tell`] says goes there meanwhile.
     pub fn set_front_tell(&self, tell: Option<Tell>) {
         self.front.replace(tell);
+    }
+
+    /// Whether a theme chosen is waiting for its modules to compile.
+    pub fn compiling(&self) -> bool {
+        self.pending.borrow().is_some()
     }
 
     fn tell(&self, message: &str) {
@@ -3480,6 +3495,7 @@ mod tests {
         Hub::new(Config {
             theme: chosen.to_string(),
             store: Rc::new(crate::settings::Store::ephemeral()),
+            start_ended: None,
             run_options: Vec::new(),
             opacity: 1.0,
             system_accent: false,
@@ -3547,6 +3563,7 @@ mod tests {
             let hub = Hub::new(Config {
                 theme: "opt".to_string(),
                 store: store.clone(),
+                start_ended: None,
                 run_options: vec![("on".to_string(), "true".to_string())],
                 opacity: 1.0,
                 system_accent: false,
