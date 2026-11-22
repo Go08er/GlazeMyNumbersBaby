@@ -5104,6 +5104,47 @@ fn svg_data_with_a_comma_gtk_refuses_draws_nothing() {
             "{d}: a box"
         );
     }
+    // 0.3-style themes (Claude's seventeenth review, 17-CE1): such a path
+    // made at the top of the file, or in `draw`, loads, the rest of the
+    // layer is drawn, and the theme is told once.
+    for (top, body) in [
+        (
+            "local P = gmnb.svg_path('M0 0 L10 10 L10 0,')",
+            "draw:fill(P, '#ffffff')",
+        ),
+        (
+            "",
+            "draw:fill(gmnb.svg_path('M0 0 L10 10 L10 0,'), '#ffffff')",
+        ),
+    ] {
+        let (theme, _d) = background(
+            "svg-comma-0.3",
+            top,
+            &format!("{body} draw:rect(1, 1, 8, 8, '#ff0000') {body}"),
+        );
+        let drawn = run(&theme).map_err(message).expect("the layer draws");
+        assert_eq!(
+            drawn
+                .list
+                .ops
+                .iter()
+                .filter(|op| matches!(op, Op::Rect { .. }))
+                .count(),
+            1,
+            "{top}: the rest of the layer"
+        );
+        let notes = format!("{:?}", theme.take_draw_notes());
+        assert_eq!(
+            notes.matches("of which GTK makes no path").count(),
+            1,
+            "{notes}"
+        );
+        run(&theme).unwrap();
+        assert!(
+            !format!("{:?}", theme.take_draw_notes()).contains("no path"),
+            "told once"
+        );
+    }
     for d in [
         "M0,0 L10,10",
         "M0 0 L10 10, 20 20",

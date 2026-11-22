@@ -2469,7 +2469,10 @@ pub(crate) fn take_path_with(
             svg_bytes: rec.limits.svg_bytes.saturating_sub(rec.svg_bytes),
         }
     };
-    match read(room) {
+    let _ = path::taken_as_nothing();
+    let read = read(room);
+    let nothing = path::taken_as_nothing();
+    match read {
         Ok((path, segments)) => {
             let svg: usize = path
                 .segments
@@ -2482,6 +2485,13 @@ pub(crate) fn take_path_with(
             let mut rec = shared.recorder.borrow_mut();
             rec.segments += segments;
             rec.svg_bytes += svg;
+            if nothing {
+                rec.note(
+                    "gmnb.svg_path: SVG data with a comma before a command or at the end, of \
+                     which GTK makes no path: that part draws nothing"
+                        .into(),
+                );
+            }
             Ok(Rc::new(path))
         }
         Err(path::Problem::TooLong) => {

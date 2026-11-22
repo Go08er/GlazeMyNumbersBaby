@@ -159,6 +159,18 @@ pub(crate) fn register(lua: &Lua, gmnb: &Table) -> mlua::Result<()> {
     Ok(())
 }
 
+thread_local! {
+    /// The last path read had SVG data GTK makes no path of
+    /// ([`taken_as_nothing`]).
+    static DRAWS_NOTHING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether the path read last had SVG data GTK makes no path of (a comma
+/// before a command or at the end), which draws nothing; asked once.
+pub(crate) fn taken_as_nothing() -> bool {
+    DRAWS_NOTHING.with(|n| n.replace(false))
+}
+
 /// Why a path can't be drawn.
 pub(crate) enum Problem {
     /// More segments than the frame has room for.
@@ -307,7 +319,12 @@ fn read_values(
                 if svg_used > room.svg_bytes {
                     return Err(Problem::TooMuchSvg);
                 }
-                let cost = svg_segments(&text).map_err(Problem::Bad)?;
+                let (cost, _, bounds) = svg_shape(&text).map_err(Problem::Bad)?;
+                // (Data GTK makes no path of, which draws nothing: noted
+                // where the path is taken. 17-CE1.)
+                if bounds.is_none() {
+                    DRAWS_NOTHING.with(|n| n.set(true));
+                }
                 (Segment::Svg(text), cost)
             }
             _ => return Err(bad(NOT_A_PATH)),
