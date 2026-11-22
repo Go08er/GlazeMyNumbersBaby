@@ -724,7 +724,17 @@ enum Found {
     Missing,
     /// There, and not to be used (and so to be replaced): the entry looked
     /// at, if it could be told (removed only if it is still that one).
-    Bad(Option<Entry>),
+    Bad(Option<Seen>),
+}
+
+/// A bad file looked at: its entry, and the file itself, held open till it
+/// is removed, so that its inode isn't given to another file meanwhile
+/// (Astra's sixteenth review, modules, 16-B5: closed before the removal
+/// looked, another GMNB's file of the same module, published after it was
+/// evicted, could be given its inode, as ext4 gives one, and was removed).
+struct Seen {
+    entry: Entry,
+    _file: File,
 }
 
 /// An entry of the folder, as one file is told from another: its device
@@ -767,7 +777,8 @@ fn read_file(
     let Ok(meta) = file.metadata() else {
         return Found::Bad(None);
     };
-    let seen = Some((meta.dev(), meta.ino()));
+    let entry = (meta.dev(), meta.ino());
+    let bad = |file: File| Found::Bad(Some(Seen { entry, _file: file }));
     let me = rustix::process::geteuid().as_raw();
     if !meta.file_type().is_file()
         || meta.uid() != me
@@ -775,15 +786,15 @@ fn read_file(
         || meta.len() <= HEADER as u64
         || meta.len() > cap
     {
-        return Found::Bad(seen);
+        return bad(file);
     }
     let mut bytes = Vec::with_capacity(meta.len() as usize);
     let read = (&mut file).take(meta.len() + 1).read_to_end(&mut bytes);
     if read.is_err() || bytes.len() as u64 != meta.len() {
-        return Found::Bad(seen);
+        return bad(file);
     }
     let Some(payload) = payload_of(&bytes, &engine_digest(engine), module) else {
-        return Found::Bad(seen);
+        return bad(file);
     };
     // SAFETY: `deserialize` runs the machine code it is given, so it must
     // be what wasmtime's `serialize` made, unmodified. What makes these
@@ -805,25 +816,28 @@ fn read_file(
             let _ = file.set_modified(SystemTime::now());
             Found::Module(module)
         }
-        Err(_) => Found::Bad(seen),
+        Err(_) => bad(file),
     }
 }
 
 /// Removes `name`, a bad file of `dir` found as `seen`: only under the
 /// folder's lock, taken at once or not at all (a read doesn't wait), and only
-/// if it is still that entry. Another GMNB may have written a good one in its
+/// if it is still that entry, the file held open till then (no other file
+/// can have its inode). Another GMNB may have written a good one in its
 /// place since it was looked at (Astra's fourth review: it was removed by
 /// name). Left, it is written over when this module's file is. The setting is
 /// held from once it has the lock till it lets the lock go, as a write's last
 /// look holds it, so that a turn-off meanwhile waits and then finds the lock
 /// free (Gemini's fifteenth review: a turn-off as it removed found the lock
 /// held, and the files stayed, the cache off).
-fn remove_bad(dir: &OwnedFd, name: &str, seen: Option<Entry>) {
-    if seen.is_none() || !lock_folder_within(dir, Duration::ZERO) {
+fn remove_bad(dir: &OwnedFd, name: &str, seen: Option<Seen>) {
+    let Some(seen) = seen else { return };
+    if !lock_folder_within(dir, Duration::ZERO) {
         return;
     }
     let setting = lock(&SETTING);
-    if entry(dir, name) == seen {
+    // (The file still held open: its inode is no other's.)
+    if entry(dir, name) == Some(seen.entry) {
         // (A folder in its place goes if it is empty: unlinking one is
         // `EISDIR`. One with something in it isn't GMNB's to remove.)
         if rustix::fs::unlinkat(dir, name, AtFlags::empty()) == Err(Errno::ISDIR) {
@@ -836,6 +850,7 @@ fn remove_bad(dir: &OwnedFd, name: &str, seen: Option<Entry>) {
     }
     let _ = rustix::fs::flock(dir, FlockOperation::Unlock);
     drop(setting);
+    drop(seen);
 }
 
 /// Why a file couldn't be put in the folder.
@@ -2040,6 +2055,59 @@ mod tests {
             std::fs::read(&path).ok().as_deref(),
             Some(&b"another GMNB's"[..]),
             "the file written in its place stays"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Astra's sixteenth review (modules), 16-B5: the bad file's inode
+    /// isn't given to another before the removal looks. Between the look
+    /// and the removal, another GMNB evicts it and publishes this module
+    /// again, its file (written, then renamed in) given the inode the bad
+    /// one had, as ext4 gives a file made just after one is removed; the
+    /// look matched it, and the good file was removed. The bad file is
+    /// held open till the removal is done now, so its inode can't be.
+    #[test]
+    fn a_bad_file_evicted_and_published_again_in_its_inode_stays() {
+        use std::os::unix::fs::MetadataExt;
+        let _turn = setting();
+        let (base, _opened) = scratch("reused");
+        let folder = base.join("gmnb/modules");
+        let module = [8u8; 32];
+        let path = folder.join(file_name(&module));
+        std::fs::write(&path, b"not a module").unwrap();
+        set(Some(Folder::new(&base, "gmnb/modules")));
+        let reused = std::rc::Rc::new(std::cell::Cell::new(false));
+        let (at, said) = (path.clone(), reused.clone());
+        AFTER_LOOK.with(|h| {
+            h.set(Some(Box::new(move || {
+                let old = std::fs::metadata(&at).unwrap().ino();
+                std::fs::remove_file(&at).unwrap();
+                // Published again: made, then renamed in, till it has the
+                // inode the bad one had (if it can).
+                let temp = at.with_extension("tmp");
+                for _ in 0..64 {
+                    std::fs::write(&temp, b"another GMNB's").unwrap();
+                    if std::fs::metadata(&temp).unwrap().ino() == old {
+                        said.set(true);
+                        break;
+                    }
+                    std::fs::remove_file(&temp).unwrap();
+                }
+                if !said.get() {
+                    std::fs::write(&temp, b"another GMNB's").unwrap();
+                }
+                std::fs::rename(&temp, &at).unwrap();
+            })))
+        });
+        let engine = wasmtime::Engine::default();
+        let read = Session::now().expect("on").read(&engine, &module);
+        set(None);
+        eprintln!("the good file had the bad one's inode: {}", reused.get());
+        assert!(read.is_none());
+        assert_eq!(
+            std::fs::read(&path).ok().as_deref(),
+            Some(&b"another GMNB's"[..]),
+            "the file published in its inode stays"
         );
         let _ = std::fs::remove_dir_all(&base);
     }
