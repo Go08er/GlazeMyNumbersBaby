@@ -574,29 +574,38 @@ fn hash(bytes: &[u8]) -> u64 {
 /// is to be used now (`memory`, `own`), if it hasn't been so (Gemini's
 /// tenth review: the same bytes compiled as a theme's own module, then
 /// named by `gmnb.module`, or under a smaller cap, skipped the check, and
-/// failed as they were instantiated, saying less).
+/// failed as they were instantiated, saying less). The check runs with
+/// the cache let go: another lookup, or a module kept, doesn't wait on it
+/// (Claude's seventeenth review, modules, 17-CB1's efficiency note).
 fn cached(
     hash: u64,
     bytes: &[u8],
     memory: usize,
     own: bool,
 ) -> Option<Result<wasmtime::Module, String>> {
-    let mut cache = CACHE.lock().ok()?;
-    let at = cache
-        .iter()
-        .position(|c| c.hash == hash && *c.bytes == *bytes)?;
-    let mut entry = cache.remove(at);
-    // (Checked, and started, as it is to be used now, once each way.)
-    let checked = if entry.passed.contains(&(memory, own)) {
-        Ok(())
-    } else {
-        precheck(bytes, memory, own).and_then(|()| startable(&entry.module, memory, own))
+    let same = |c: &Cached| c.hash == hash && *c.bytes == *bytes;
+    let (module, passed) = {
+        let mut cache = CACHE.lock().ok()?;
+        let at = cache.iter().position(same)?;
+        // (Used now: the latest, the last to be put out.)
+        let entry = cache.remove(at);
+        let found = (entry.module.clone(), entry.passed.contains(&(memory, own)));
+        cache.push(entry);
+        found
     };
-    if checked.is_ok() && !entry.passed.contains(&(memory, own)) {
+    if passed {
+        return Some(Ok(module));
+    }
+    // Checked, and started, as it is to be used now, once each way (a
+    // check put out of memory meanwhile is made again next time).
+    let checked = precheck(bytes, memory, own).and_then(|()| startable(&module, memory, own));
+    if checked.is_ok()
+        && let Ok(mut cache) = CACHE.lock()
+        && let Some(entry) = cache.iter_mut().find(|c| same(c))
+        && !entry.passed.contains(&(memory, own))
+    {
         entry.passed.push((memory, own));
     }
-    let module = entry.module.clone();
-    cache.push(entry);
     Some(checked.map(|()| module))
 }
 
