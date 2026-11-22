@@ -1627,3 +1627,76 @@ fn measure_module_files() {
         );
     }
 }
+
+/// `blocks` empty blocks one after another, over `locals` locals read and
+/// added up after them: none nested, none branched to, no loop.
+fn blocks_over_locals(blocks: usize, locals: usize) -> Vec<u8> {
+    let mut body = vec![1];
+    leb(locals as u64, &mut body);
+    body.push(0x7f);
+    for _ in 0..blocks {
+        body.extend([0x02, 0x40, 0x0b]);
+    }
+    body.extend([0x20, 0]);
+    for i in 1..locals {
+        body.push(0x20);
+        leb(i as u64, &mut body);
+        body.push(0x6a);
+    }
+    body.extend([0x1a, 0x0b]);
+    one(body)
+}
+
+/// Claude's seventeenth review (modules), 17-CB1: the compiler keeps each
+/// local through each block, whether or not anything branches there, at
+/// about 4 bytes and 6 ns a block and local; blocks one after another, one
+/// deep, none branched to, came to next to nothing of every cap, and 40,000
+/// of them over 26,000 locals (234 KB) asked it for about 4 GiB: GMNB
+/// stopped, for want of memory, as it started with the theme, every time.
+/// A function's blocks times its locals is held to 2^26 (at it, 8,191
+/// blocks over 8,192 locals, about 0.4 s and 260 MiB), and over the module
+/// to 2^27.
+#[test]
+fn blocks_one_after_another_over_many_locals_are_counted() {
+    // (At the cap it is taken; compiled, it holds some 260 MiB of this
+    // process's 1 GiB beside the other tests' compiles: measured alone, in
+    // the precheck's harness, 0.41 s and 262 MiB.)
+    let shares =
+        gmnb_theme::module::precheck_shares(&blocks_over_locals(8191, 8192), 64 << 20, false)
+            .expect("at the cap");
+    assert!(shares.contains(&("blocks x locals", 1.0)), "{shares:?}");
+    compiles("blocks-locals-half", &blocks_over_locals(4095, 8192));
+    refused(
+        "blocks-locals",
+        &blocks_over_locals(8192, 8192),
+        "has a function of 8193 blocks or more over 8192 locals",
+    );
+    refused(
+        "blocks-locals-far",
+        &blocks_over_locals(40_000, 26_000),
+        "blocks or more over 26000 locals",
+    );
+    // Three functions each at three quarters of the function's cap: past
+    // the module's (two are three quarters of it).
+    let mut f = vec![1];
+    leb(8192, &mut f);
+    f.push(0x7f);
+    for _ in 0..6143 {
+        f.extend([0x02, 0x40, 0x0b]);
+    }
+    f.extend([0x20, 0]);
+    for i in 1..8192u64 {
+        f.push(0x20);
+        leb(i, &mut f);
+        f.push(0x6a);
+    }
+    f.extend([0x1a, 0x0b]);
+    let shares = gmnb_theme::module::precheck_shares(&one(f.clone()), 64 << 20, false)
+        .expect("one of them alone");
+    let at = |name: &str| shares.iter().find(|(n, _)| *n == name).map(|s| s.1);
+    assert_eq!(at("blocks x locals"), Some(0.75));
+    let two = module(&[nothing()], &[(0, f.clone()), (0, f.clone())]);
+    assert!(gmnb_theme::module::precheck_shares(&two, 64 << 20, false).is_ok());
+    let three = module(&[nothing()], &[(0, f.clone()), (0, f.clone()), (0, f)]);
+    refused("blocks-locals-three", &three, "added up over the module");
+}
