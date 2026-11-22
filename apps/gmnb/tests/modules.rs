@@ -353,6 +353,78 @@ fn a_theme_whose_modules_compile_past_the_starts_wait_shows_the_base_look_meanwh
     assert!(stat(&stats, "main_loads") >= 1, "{stats}");
 }
 
+/// Astra's sixteenth review (the app), 16-AD4: a module rebuilt after its
+/// theme's load read it, and before Settings' watch is on its folder, is
+/// still seen: once the folder is watched, its module is compared with what
+/// the load read, and the theme is loaded again. Here it is rebuilt while
+/// Settings is closed (the watch put on its folder as Settings opens saw
+/// nothing of it, and the theme ran the module it had read).
+#[test]
+fn a_module_rebuilt_before_settings_watches_it_reloads_its_theme() {
+    let display = display_or_skip!();
+    let profile = Profile::new("before-watch");
+    std::fs::write(
+        profile.theme().join("theme.luau"),
+        "local paint = gmnb.module(\"modules/paint.wasm\")\n\
+         return { api = 1, name = \"Modules\", style = function()\n\
+         print(\"style bump \" .. tostring(paint:call(\"bump\"))) return {} end }",
+    )
+    .unwrap();
+    let app = Running::start(
+        &display,
+        &profile,
+        &[
+            ("GMNB_THEME", "modules"),
+            ("GMNB_STEPS", "wait:1500;settings;wait:2500;quit"),
+        ],
+    );
+    app.line("style bump 1");
+    // (Rebuilt before Settings opens: its bump adds 1000.)
+    std::fs::write(profile.module(), module(1000)).unwrap();
+    let err = app.finish();
+    assert!(
+        err.contains("loaded again: one of its modules changed"),
+        "not loaded again: {err}"
+    );
+    assert!(err.contains("style bump 1000"), "{err}");
+}
+
+/// The same review, item 4: a theme chosen for the run (`GMNB_STEPS`'
+/// `theme:`) whose modules compile has their folders watched by Settings at
+/// once, not once it switches in: a module rebuilt while it compiles loads
+/// it again (no monitor saw it, the whole compile long).
+#[test]
+fn a_module_rebuilt_while_its_theme_compiles_reloads_it() {
+    let display = display_or_skip!();
+    let profile = Profile::new("while-compiling");
+    std::fs::write(
+        profile.theme().join("theme.luau"),
+        "local slow = gmnb.module(\"modules/paint.wasm\")\nreturn { api = 1, name = \"Slow\" }",
+    )
+    .unwrap();
+    std::fs::write(profile.module(), cliff_module()).unwrap();
+    let app = Running::start(
+        &display,
+        &profile,
+        &[
+            ("GMNB_THEME", "base"),
+            ("GMNB_STEPS", "settings;theme:modules;wait:5000;quit"),
+        ],
+    );
+    // (Settings open at 1 s, the theme chosen at 1.25 s; its compile takes
+    // seconds.)
+    std::thread::sleep(Duration::from_millis(2500));
+    let mut other = cliff_module();
+    // (A custom section, `more`, empty.)
+    other.extend_from_slice(&[0, 5, 4, b'm', b'o', b'r', b'e']);
+    std::fs::write(profile.module(), other).unwrap();
+    let err = app.finish();
+    assert!(
+        err.contains("gmnb: theme “modules” loaded again: one of its modules changed"),
+        "not loaded again: {err}"
+    );
+}
+
 /// Astra's sixteenth review (the app), 16-AD2: a saved light-or-dark
 /// choice that is none of the three (here with a NUL in it) is "system"
 /// everywhere: as GMNB starts, in Settings' switch, and when a covered

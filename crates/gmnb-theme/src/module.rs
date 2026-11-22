@@ -1602,6 +1602,8 @@ struct Slot {
     state: State,
     /// The theme's own module (`theme.wasm`), with the host's imports.
     own: bool,
+    /// The hash of the bytes read of it, once they were.
+    read: Option<u64>,
 }
 
 static NEXT_SET: AtomicU64 = AtomicU64::new(1);
@@ -1753,6 +1755,7 @@ impl Modules {
                 file: file.to_string(),
                 state: State::Named,
                 own: false,
+                read: None,
             });
             return Some(self.slots.len() - 1);
         };
@@ -1761,6 +1764,20 @@ impl Modules {
             self.notes.push(format!("gmnb.module: {why}"));
         }
         None
+    }
+
+    /// Whether a module read for this load isn't what its file holds now
+    /// (rebuilt since, or gone): Settings' watch, put on its folder after
+    /// the load read it, sees no change made before (Astra's sixteenth
+    /// review, the app, 16-AD4).
+    pub(crate) fn changed_since_read(&self) -> bool {
+        self.slots.iter().any(|s| {
+            s.read.is_some_and(|was| {
+                self.source
+                    .read(&s.file, self.bytes)
+                    .map_or(true, |now| hash(&now) != was)
+            })
+        })
     }
 
     /// The theme is applied: what is left to compile, if anything (see
@@ -1817,6 +1834,7 @@ impl Modules {
             // looked at. The second review's item 4.)
             total += bytes.len() as u64;
             let hash = hash(&bytes);
+            self.slots[at].read = Some(hash);
             match cached(hash, &bytes, self.memory, self.slots[at].own) {
                 Some(Ok(module)) => {
                     self.slots[at].state = State::Ready { module, live: None };

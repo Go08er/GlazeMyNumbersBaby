@@ -723,6 +723,10 @@ impl ThemeSettings {
                 let hub = Rc::downgrade(&self.ctx.hub);
                 move || hub.upgrade().map(|h| h.module_files()).unwrap_or_default()
             },
+            {
+                let hub = Rc::downgrade(&self.ctx.hub);
+                move || hub.upgrade().is_some_and(|h| h.modules_changed())
+            },
             move || weak.upgrade().is_some_and(|t| t.refresh()),
             {
                 // One of the chosen theme's modules changed: the theme is
@@ -730,6 +734,10 @@ impl ThemeSettings {
                 let weak = Rc::downgrade(self);
                 move || {
                     if let Some(t) = weak.upgrade() {
+                        eprintln!(
+                            "gmnb: theme “{}” loaded again: one of its modules changed",
+                            t.ctx.hub.active()
+                        );
                         t.ctx.hub.reload();
                         t.rebuild_list();
                         t.rebuild_options();
@@ -739,6 +747,16 @@ impl ThemeSettings {
             },
         );
         self.watch.replace(Some(watch));
+        // A load that waits for its modules has them watched at once, a
+        // choice of the run's own (`GMNB_STEPS`' `theme:`, the bench) too
+        // (16-AD4: synced only once it switched in, or after the choice
+        // was saved and the rows built again).
+        let weak = Rc::downgrade(self);
+        self.ctx.hub.subscribe_load(&self.list, move |_| {
+            if let Some(t) = weak.upgrade() {
+                t.sync_watch();
+            }
+        });
     }
 
     /// The watch on the themes folder after a load of the chosen theme: the
@@ -880,6 +898,8 @@ impl ThemeSettings {
                 }
                 if t.ctx.hub.active() != id {
                     t.ctx.hub.set_theme(&id);
+                    // (Watched before it is saved and the rows are built.)
+                    t.sync_watch();
                     t.ctx.store.data.borrow_mut().active_theme = id.clone();
                     t.ctx.store.persist();
                     t.rebuild_options();

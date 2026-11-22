@@ -248,6 +248,9 @@ pub struct Hub {
     /// Told when a theme switches in after its modules compiled (Settings
     /// shows its options then).
     switch_subscribers: RefCell<Vec<StyleSubscriber>>,
+    /// Told when a theme's load waits for its modules (Settings' watch puts
+    /// its monitors on its modules' folders then).
+    load_subscribers: RefCell<Vec<StyleSubscriber>>,
     /// How the user is told of a theme that failed (a toast).
     tell: RefCell<Option<Tell>>,
     /// How while Settings is open (its own toasts: the window's are under
@@ -437,6 +440,7 @@ impl Hub {
             epoch: Cell::new(0),
             style_subscribers: RefCell::default(),
             switch_subscribers: RefCell::default(),
+            load_subscribers: RefCell::default(),
             tell: RefCell::new(None),
             front: RefCell::new(None),
             untold: RefCell::default(),
@@ -901,6 +905,11 @@ impl Hub {
                     if nothing {
                         self.show_afresh();
                     }
+                    // Settings' watch on its modules' folders from now, not
+                    // once it switches in: a rebuild meanwhile was seen by
+                    // no monitor (16-AD4).
+                    let style = self.style();
+                    tell_all(&self.load_subscribers, &style);
                     return;
                 }
             }
@@ -2133,6 +2142,34 @@ impl Hub {
                 None => false,
             }),
         );
+    }
+
+    /// Call `f` whenever a theme's load waits for its modules, while
+    /// `widget` is alive.
+    pub fn subscribe_load<W: IsA<glib::Object>>(&self, widget: &W, f: impl Fn(&W) + 'static) {
+        let weak = widget.downgrade();
+        push_pruned(
+            &self.load_subscribers,
+            widget.upcast_ref::<glib::Object>().downgrade(),
+            Box::new(move |_| match weak.upgrade() {
+                Some(w) => {
+                    f(&w);
+                    true
+                }
+                None => false,
+            }),
+        );
+    }
+
+    /// Whether a module the chosen theme's load read (the one waiting for
+    /// its modules, or the one showing) isn't what its file holds now:
+    /// Settings' watch, put on its folder after the load, saw no change
+    /// before (Astra's sixteenth review, the app, 16-AD4).
+    pub fn modules_changed(&self) -> bool {
+        if let Some(p) = self.pending.borrow().as_ref() {
+            return p.theme.modules_changed();
+        }
+        self.with_theme(|t| t.is_some_and(Theme::modules_changed))
     }
 
     /// The module files of the chosen theme (the one showing, or the one

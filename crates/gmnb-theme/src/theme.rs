@@ -1310,6 +1310,12 @@ impl Theme {
     /// the theme is ready now, or a job is already out (its hooks wait for
     /// it still). (Call it on the theme's thread.)
     /// Listing a theme never calls it: nothing is read or compiled then.
+    /// Whether a module this load read isn't what its file holds now
+    /// (rebuilt since, or gone).
+    pub fn modules_changed(&self) -> bool {
+        self.modules.borrow().changed_since_read()
+    }
+
     pub fn prepare_modules(&mut self) -> Option<module::Job> {
         let job = self.modules.borrow_mut().prepare();
         if job.is_none() {
