@@ -333,7 +333,7 @@ ramp, the picture it last made): give each field you draw a slot.
 |---|---|
 | `at(slot, part)` | Where in its memory a slot's part is: 0 the snapshot, 1 the snapshot after it, 2 the ramp's colours (red, green, blue, opacity as 32-bit floats, not premultiplied), 3 the picture. |
 | `ramp(slot, n, e0, e1, cycle)` | Makes the slot's ramp of the `n` colours written at part 2 (`cycle` 1 or 0). 1, or 0 if it can't. |
-| `size(w, h, quality)` | The picture's size for a rectangle of `w × h` at `quality` (computed pixels per pixel along each side, 0.1 to 1): `width × 2²⁰ + height`. |
+| `size(w, h, quality)` | The picture's size for a rectangle of `w × h` at `quality` (computed pixels per pixel along each side, 0.1 to 1): `width × 2²⁰ + height`, 262,144 pixels at most, the sides kept in their ratio. It doesn't hold a side to 16,384, the most a module's picture may have (`render` gives 2 past it, and `picture:take` refuses it): hold each side to 16,384 yourself, as the example does, for a long thin rectangle (`size(20000, 4, 1)` is 20,000 × 4). |
 | `render(slot, cols, rows, channels, glide, mix, scale, offset, width, height)` | Colours the slot's field into its picture (premultiplied RGBA at part 3): the snapshot, or with `glide` 1 the snapshot `mix` of the way to the one after it. 1; 2 for a field or size it doesn't take; **0 if the slot has no ramp**. |
 | `made(slot)` | How many colours the slot's ramp has: 0 when it has none. |
 
@@ -360,7 +360,9 @@ local function draw_field(draw, buf, cols, rows, w, h)
 	end
 	paint:write(paint:call("at", SLOT, 0), buf)
 	local size = paint:call("size", w, h, 0.5)
-	local width, height = size // 1048576, size % 1048576
+	-- (Each side held to a module picture's 16,384: `size` holds the area.)
+	local width = math.min(size // 1048576, 16384)
+	local height = math.min(size % 1048576, 16384)
 	if paint:call("render", SLOT, cols, rows, 2, 0, 0, 1.25, 0, width, height) == 1 then
 		picture:take(paint, paint:call("at", SLOT, 3), width, height)
 	end
@@ -1305,7 +1307,9 @@ ramp of `n` colours with edges `e0 ≤ e1`, `scale`, `offset`, `mix`,
 
 1. **Output size.** `W = max(1, round(w × quality))`, `H` likewise. If
    `W × H > 262 144`, both are multiplied by `√(262 144 / (W × H))` and
-   rounded down.
+   rounded down. Neither side is held to a module picture's 16 384 here:
+   the theme holds each to it (`render` gives 2 for a width past it, and
+   `picture:take` refuses either side past it).
 2. **The field.** If it glides, every value is
    `data + (next − data) × mix`. A value that is not finite counts as 0.
 3. **Per output pixel** `(X, Y)`: `fx = (X + 0.5) / W × (cols − 1)`,

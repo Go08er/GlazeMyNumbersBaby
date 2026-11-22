@@ -361,6 +361,43 @@ end }} }} }}"#
     assert!(theme.take_draw_notes().is_empty());
 }
 
+/// The same example over a long thin rectangle, 40,000 × 8: `size` gives
+/// 20,000 × 4 at its quality of 0.5 (it holds the area, not a side), and
+/// the example holds each side to a module picture's 16,384 (Claude's
+/// sixteenth review, the docs, 16-E4: as written it rendered nothing,
+/// `render` refusing the width, and drew no picture).
+#[test]
+fn the_field_example_draws_a_rectangle_longer_than_a_pictures_side() {
+    let d = dir("field-long");
+    std::fs::copy(
+        root().join("apps/gmnb/themes/swirls/paint.wasm"),
+        d.0.join("paint.wasm"),
+    )
+    .unwrap();
+    let media = document("theming-media.md");
+    let field = block(&media, "local function draw_field");
+    let swirl = block(&media, "local function swirl");
+    let source = format!(
+        r#"
+{field}
+{swirl}
+local buf = buffer.create(COLS * ROWS * 8)
+return {{ api = 1, name = 'T', layers = {{ background = {{ draw = function(draw, frame)
+	swirl(buf, frame.width, frame.height, frame.time)
+	draw_field(draw, buf, COLS, ROWS, 40000, 8)
+	return 0.1
+end }} }} }}"#
+    );
+    let theme = load(&d, &source);
+    assert!(theme.notes.list.is_empty(), "{:?}", theme.notes);
+    let drawn = theme
+        .draw(LayerKind::Background, &Ctx::default(), &frame(0.0))
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(picture_sizes(&drawn.list.ops), [(16_384, 4)]);
+    let notes = theme.take_draw_notes();
+    assert!(notes.is_empty(), "{notes:?}");
+}
+
 /// "Grain through a module": the example, through `modules/grain`.
 #[test]
 fn the_grain_example_runs_as_written_through_the_real_module() {
