@@ -1005,9 +1005,25 @@ impl Session {
     /// Keeps `compiled`, the module whose bytes' SHA-256 is `module`:
     /// whether it was written.
     pub(crate) fn write(&mut self, module: &Digest, compiled: &wasmtime::Module) -> bool {
+        // Nothing of the image is copied for a write that can't be: the
+        // setting its session began with gone, or the module compiled to
+        // more than a file may hold (its image, in memory, is what
+        // `serialize` copies, byte for byte). Astra's sixteenth review,
+        // modules, 16-B6: it was serialised whole before either was looked
+        // at. The setting is asked again under the lock, as before.
+        if !self.stands() {
+            return false;
+        }
+        let image = compiled.image_range();
+        let image = (image.end as usize).saturating_sub(image.start as usize);
+        if (HEADER as u64).saturating_add(image as u64) > self.at.file_cap() {
+            return false;
+        }
         let Ok(payload) = compiled.serialize() else {
             return false;
         };
+        #[cfg(test)]
+        tests::COPIED.with(|n| n.set(n.get() + 1));
         let size = (HEADER + payload.len()) as u64;
         if size > self.at.file_cap() {
             return false;
@@ -1173,6 +1189,8 @@ mod tests {
         /// setting changed, before it lets go of the lock.
         pub(super) static LOOKED_OFF: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
             const { std::cell::Cell::new(None) };
+        /// The compiled images a write has copied (serialised).
+        pub(super) static COPIED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
         /// And what happens as a read has removed a bad file, before it
         /// lets go of the folder's lock.
         pub(super) static BAD_GONE: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
@@ -2056,6 +2074,51 @@ mod tests {
             Some(&b"another GMNB's"[..]),
             "the file written in its place stays"
         );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Astra's sixteenth review (modules), 16-B6: a write that can't be (its
+    /// module compiled to more than a file may hold, or the setting changed
+    /// since its session began) copies nothing of the compiled image: it
+    /// was serialised whole before either was looked at. One that can be
+    /// copies it once.
+    #[test]
+    fn a_write_that_cant_be_copies_nothing() {
+        let _turn = setting();
+        let (base, _opened) = scratch("uncopied");
+        let engine = wasmtime::Engine::default();
+        let bytes = wat::parse_str("(module (func (export \"f\")))").unwrap();
+        let compiled = wasmtime::Module::new(&engine, &bytes).unwrap();
+        let module = [5u8; 32];
+        let copied = || COPIED.with(std::cell::Cell::get);
+        let before = copied();
+        // A folder of 1 KiB: no file of it fits.
+        set(Some(Folder {
+            cap: 1 << 10,
+            ..Folder::new(&base, "gmnb/modules")
+        }));
+        assert!(!Session::now().expect("on").write(&module, &compiled));
+        assert_eq!(copied(), before, "copied for a file too big");
+        // Its session's setting changed (another folder, or the same set
+        // again: either moves it on).
+        set(Some(Folder::new(&base, "gmnb/modules")));
+        let mut session = Session::now().expect("on");
+        set(Some(Folder::new(&base, "gmnb/modules")));
+        assert!(!session.write(&module, &compiled));
+        assert_eq!(copied(), before, "copied for a setting gone");
+        // One that can be; its file is the header and the image, as long
+        // as the image in memory is (what the size is told by, uncopied).
+        let mut session = Session::now().expect("on");
+        assert!(session.write(&module, &compiled));
+        assert_eq!(copied(), before + 1);
+        let image = compiled.image_range();
+        let image = image.end as usize - image.start as usize;
+        let file = base.join("gmnb/modules").join(file_name(&module));
+        assert_eq!(
+            std::fs::metadata(&file).unwrap().len(),
+            (HEADER + image) as u64
+        );
+        set(None);
         let _ = std::fs::remove_dir_all(&base);
     }
 
