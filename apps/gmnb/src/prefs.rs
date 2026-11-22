@@ -2455,6 +2455,14 @@ mod tests {
                 "regex-syntax's src/unicode_tables/LICENSE-UNICODE",
                 "Copyright © 1991-2018 Unicode, Inc. All rights reserved.",
             ),
+            // And the copyright lines of crates' sources, and the protocols'
+            // notices (Astra's seventeenth review, packaging, 17-E3).
+            ("ring's src/arithmetic/limb.rs", "Copyright 2016 David Judd."),
+            ("ring's src/debug.rs", "Copyright 2018 Trent Clarke."),
+            (
+                "wayland-protocols' fractional-scale-v1.xml",
+                "Copyright © 2022 Kenny Levinsen",
+            ),
         ] {
             assert!(licences.contains(line), "{notice} isn't reproduced");
         }
