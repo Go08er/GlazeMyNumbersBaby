@@ -2404,6 +2404,29 @@ mod tests {
         assert!(stale.is_empty(), "not in Cargo.lock: {stale:?}");
     }
 
+    /// THIRD-PARTY-LICENSES.txt has the notices crates keep inside them, not
+    /// only the licences at their tops: fiat-crypto's, for ring's elliptic
+    /// curve arithmetic, and the Unicode licence of regex-syntax's tables.
+    /// (0.4's first generator took only a crate's top-level files and left
+    /// both out; render.py now stops on any such file it hasn't been told
+    /// about.)
+    #[test]
+    fn third_party_licences_have_the_notices_inside_crates() {
+        let licences = include_str!("../../../THIRD-PARTY-LICENSES.txt");
+        for (notice, line) in [
+            (
+                "ring's third_party/fiat/LICENSE",
+                "Copyright 2015-2020 the fiat-crypto authors",
+            ),
+            (
+                "regex-syntax's src/unicode_tables/LICENSE-UNICODE",
+                "Copyright © 1991-2018 Unicode, Inc. All rights reserved.",
+            ),
+        ] {
+            assert!(licences.contains(line), "{notice} isn't reproduced");
+        }
+    }
+
     /// Every typeface GMNB bundles has its licence in About → Legal:
     /// Inter, and the Noto Sans subsets it falls back to (0.3 bundles
     /// them, as DGMNB does, whose About lists both).
