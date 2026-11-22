@@ -885,6 +885,15 @@ impl Hub {
                         theme,
                         files,
                     }));
+                    // Nothing showing (GMNB starting, its wait for the
+                    // compile over): the base look meanwhile, put in place
+                    // as `switch("")` puts it, the choice and its load kept
+                    // (16-D1: nothing was, the main provider never loaded,
+                    // and the window had no style till the compile came).
+                    let nothing = self.theme.borrow().is_none();
+                    if nothing {
+                        self.show_afresh();
+                    }
                     return;
                 }
             }
@@ -996,6 +1005,12 @@ impl Hub {
         // backstop watches it as it did the first.
         self.told_off.borrow_mut().clear();
         self.layers.backstop.rearm();
+        self.show_afresh();
+    }
+
+    /// What shows now (the theme in `theme`, or the base look with none)
+    /// starts afresh: its layers, its sounds and its style, written.
+    fn show_afresh(&self) {
         self.layers.theme_changed();
         self.sounds_changed();
         self.apply(false);
@@ -3946,6 +3961,119 @@ mod tests {
                     hub.error().as_deref(),
                     Some("The theme “b” isn't installed")
                 );
+            },
+        );
+    }
+
+    /// What the main provider holds: the base look's, as a start in it
+    /// writes it, with the stats of that write.
+    fn base_look(themes: &Path) -> (Stats, String) {
+        let hub = hub_with(themes, &[], "");
+        let stats = hub.stats();
+        assert_eq!(stats.main_loads, 1, "the base look written once");
+        assert!(stats.main_properties > 0);
+        (stats, hub.main.to_str().to_string())
+    }
+
+    /// GMNB starting in a theme whose modules are still compiling past the
+    /// start's wait: the window shows in the base look meanwhile, its style
+    /// written to the main provider as a start in the base look writes it,
+    /// the theme still the choice; the theme switches in once its compile
+    /// arrives (16-D1: nothing was written till then, and the window had no
+    /// style, its stylesheet's properties unset).
+    #[test]
+    fn a_start_past_its_wait_shows_the_base_look_till_its_compile_arrives() {
+        hub_test_with(
+            "a_start_past_its_wait_shows_the_base_look_till_its_compile_arrives",
+            &[("GMNB_TEST_START_WAIT_MS", "0")],
+            |themes| {
+                let (base, text) = base_look(themes);
+                slow_theme(themes, "b");
+                let hub = hub_with(themes, &[], "b");
+                assert!(hub.pending.borrow().is_some(), "b's compile came in time");
+                assert_eq!(hub.active(), "b", "still the choice");
+                assert_eq!(hub.shown(), "");
+                let stats = hub.stats();
+                assert_eq!(stats.main_loads, 1, "the base look wasn't written");
+                assert_eq!(stats.main_properties, base.main_properties);
+                assert!(hub.main.to_str() == text, "not the base look's style");
+                assert!(*hub.style() == Style::base(&hub.ctx()));
+                assert_eq!(hub.error(), None);
+                compiled(&hub);
+                assert_eq!(hub.shown(), "b", "b didn't switch in");
+                assert_eq!(hub.error(), None);
+            },
+        );
+    }
+
+    /// The other ways to a theme waiting for its modules with nothing
+    /// showing: chosen while the base look is up, after the memory
+    /// backstop switched a theme off, and after the frame-rate floor did.
+    /// Each shows the base look meanwhile, its style in the main provider
+    /// (16-D1).
+    #[test]
+    fn a_theme_waiting_for_its_modules_with_nothing_showing_shows_the_base_look() {
+        hub_test_with(
+            "a_theme_waiting_for_its_modules_with_nothing_showing_shows_the_base_look",
+            &[("GMNB_TEST_MEMORY_BACKSTOP", "1")],
+            |themes| {
+                let (_, text) = base_look(themes);
+                // A slow theme for each way, its module unlike the others'
+                // (one compiled is kept in memory, and not compiled again).
+                for (id, tag) in [("b1", b'1'), ("b2", b'2'), ("b3", b'3')] {
+                    let dir = slow_theme(themes, id);
+                    let mut module = slow_module();
+                    // (A custom section, `more1`, `more2` or `more3`, empty.)
+                    module.extend_from_slice(&[0, 6, 5, b'm', b'o', b'r', b'e', tag]);
+                    std::fs::write(dir.join("slow.wasm"), module).expect("its module");
+                }
+                // A theme of a style of its own.
+                let alpha = themes.join("a");
+                std::fs::create_dir_all(&alpha).expect("a theme's folder");
+                std::fs::write(
+                    alpha.join(themes::THEME_FILE),
+                    "return { api = 1, name = \"Alpha\", style = function(ctx)\n\
+                     return { window = { background = \"#123456\" } } end }",
+                )
+                .expect("a theme");
+                let waits_in_the_base_look = |hub: &Hub, id: &str, how: &str| {
+                    hub.set_theme(id);
+                    assert!(hub.pending.borrow().is_some(), "{how}: {id}'s compile");
+                    assert_eq!(hub.shown(), "", "{how}");
+                    assert!(
+                        hub.main.to_str() == text,
+                        "{how}: not the base look's style"
+                    );
+                    assert!(*hub.style() == Style::base(&hub.ctx()), "{how}");
+                    compiled(hub);
+                    assert_eq!(hub.shown(), id, "{how}: {id} didn't switch in");
+                };
+                // Chosen while the base look is up.
+                let hub = hub_with(themes, &[], "");
+                waits_in_the_base_look(&hub, "b1", "the base look up");
+                wait_for_compiles();
+                drop(hub);
+                // Alpha switched off by the memory backstop.
+                let hub = hub_with(themes, &[], "a");
+                assert_eq!(hub.shown(), "a");
+                assert!(
+                    hub.main.to_str() != text,
+                    "Alpha's style is the base look's"
+                );
+                hub.check_memory();
+                assert_eq!(hub.shown(), "", "Alpha wasn't switched off");
+                waits_in_the_base_look(&hub, "b2", "after the backstop");
+                wait_for_compiles();
+                drop(hub);
+                // Alpha switched off by the floor.
+                let hub = hub_with(themes, &[], "a");
+                assert_eq!(hub.shown(), "a");
+                let watched = hub.floor_watched().expect("Alpha watched");
+                hub.floor_caught(watched, crate::floor::Caught::Frame(0.6));
+                run_waiting();
+                assert_eq!(hub.shown(), "", "Alpha wasn't switched off");
+                waits_in_the_base_look(&hub, "b3", "after the floor");
+                wait_for_compiles();
             },
         );
     }

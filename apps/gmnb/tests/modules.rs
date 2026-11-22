@@ -242,6 +242,117 @@ fn module_stats(line: &str) -> &str {
 const NONE: &str = "modules: Stats { engines: 0, compiles: 0, instances: 0, calls: 0, timeouts: 0, \
                     timers: 0, threads: 0, arms: 0, alive: 0, from_disk: 0, to_disk: 0 }";
 
+/// A module whose compile takes the compiler many seconds within every cap
+/// (`compile.rs`'s `slow_module`: a loop of 1,176 locals it changes, 77
+/// branch tables in ifs back to it; 11 s on the VM, far past the start's
+/// wait of 2 s).
+fn cliff_module() -> Vec<u8> {
+    fn leb(mut n: u64, out: &mut Vec<u8>) {
+        loop {
+            let b = (n & 0x7f) as u8;
+            n >>= 7;
+            if n == 0 {
+                out.push(b);
+                return;
+            }
+            out.push(b | 0x80);
+        }
+    }
+    let (locals, tables) = (1176u64, 77);
+    let mut body = vec![1];
+    leb(locals, &mut body);
+    body.extend([0x7f, 0x03, 0x40]);
+    for i in 0..locals {
+        body.push(0x20);
+        leb(i, &mut body);
+        body.extend([0x41, 1, 0x6a, 0x21]);
+        leb(i, &mut body);
+    }
+    for _ in 0..tables {
+        body.extend([0x41, 0, 0x04, 0x40, 0x41, 0, 0x0e, 1, 1, 1, 0x0b]);
+    }
+    body.extend([0x0b, 0x0b]);
+    let mut out = b"\0asm\x01\0\0\0".to_vec();
+    let mut section = |id: u8, content: &[u8]| {
+        out.push(id);
+        leb(content.len() as u64, &mut out);
+        out.extend_from_slice(content);
+    };
+    section(1, &[1, 0x60, 0, 0]);
+    section(3, &[1, 0]);
+    section(7, &[1, 1, b'f', 0, 0]);
+    let mut code = vec![1];
+    leb(body.len() as u64, &mut code);
+    code.extend_from_slice(&body);
+    section(10, &code);
+    out
+}
+
+/// A number of a `GMNB_THEME_STATS` line's `theme: Stats { ... }`.
+fn stat(line: &str, name: &str) -> u64 {
+    let at = line
+        .find(&format!("{name}: "))
+        .unwrap_or_else(|| panic!("{name}: {line}"));
+    let rest = &line[at + name.len() + 2..];
+    rest[..rest
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(rest.len())]
+        .parse()
+        .unwrap_or_else(|_| panic!("{name}: {line}"))
+}
+
+/// Saved as the theme, with a module that compiles for longer than GMNB
+/// starting waits for it: the window shows in the base look meanwhile,
+/// its header and its keys styled as GMNB started in the base look styles
+/// them, and the main provider loaded as then (16-D1: nothing was loaded
+/// till the compile came, and the window had no style, the stylesheet's
+/// properties unset: a blank window but for the readout).
+#[test]
+fn a_theme_whose_modules_compile_past_the_starts_wait_shows_the_base_look_meanwhile() {
+    let display = display_or_skip!();
+    let run = |theme: &str| {
+        let profile = Profile::new("late");
+        std::fs::write(
+            profile.theme().join("theme.luau"),
+            "local slow = gmnb.module(\"modules/paint.wasm\")\nreturn { api = 1, name = \"Slow\" }",
+        )
+        .unwrap();
+        std::fs::write(profile.module(), cliff_module()).unwrap();
+        let app = Running::start(
+            &display,
+            &profile,
+            &[
+                ("GMNB_THEME", theme),
+                ("GMNB_THEME_STATS", "300"),
+                ("GMNB_STEPS_AFTER_MS", "300"),
+                ("GMNB_STEPS", "styled;quit"),
+            ],
+        );
+        let stats = app.line("theme: Stats");
+        let styled = app.line("GMNB_STEPS: styled");
+        let err = app.finish();
+        assert!(!err.contains("panicked"), "{err}");
+        (stats, styled, err)
+    };
+    let (base_stats, base_styled, _) = run("base");
+    let (stats, styled, err) = run("modules");
+    eprintln!("base look: {base_styled}\n  {base_stats}\nlate start: {styled}\n  {stats}");
+    // (Its compile not come yet: what shows is the base look.)
+    assert!(
+        styled.contains("styled shown base "),
+        "the compile came before the look was checked: {styled}\n{err}"
+    );
+    assert_eq!(styled, base_styled, "not the base look's style: {err}");
+    for name in ["main_loads", "main_properties"] {
+        assert_eq!(
+            stat(&stats, name),
+            stat(&base_stats, name),
+            "{name}: {stats}\nthe base look's: {base_stats}"
+        );
+    }
+    assert!(stat(&stats, "main_loads") >= 1, "{stats}");
+}
+
 /// Saved as the theme, it is shown at start with its modules ready: its
 /// first `style` (before the window is first shown) already has them.
 #[test]

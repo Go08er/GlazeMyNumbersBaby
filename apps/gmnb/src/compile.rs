@@ -96,12 +96,26 @@ pub const START_WAIT: Duration = Duration::from_secs(2);
 /// [`START_WAIT`] at most: GMNB starting with a theme with modules, whose
 /// window isn't shown before they are ready (no flash of another look) if
 /// they are ready by then. Past it, `None`: the window shows in the base
-/// look, and the compile goes on and arrives as [`start`]'s do (in
+/// look (the hub puts it in place, `Hub::load`), and the compile goes on
+/// and arrives as [`start`]'s do (in
 /// [`arrived`], with `token`), one in flight. (The check before compiling
 /// bounds what a compile may take in memory, not in time: the precheck
 /// harness found modules within every cap that took a minute.)
 pub fn now(job: Job, token: u64) -> Option<Compiled> {
-    now_within(job, token, START_WAIT)
+    now_within(job, token, start_wait())
+}
+
+/// [`START_WAIT`]; in the app's own tests, `GMNB_TEST_START_WAIT_MS` if it
+/// is set (a hub test's start past its wait at once).
+fn start_wait() -> Duration {
+    #[cfg(test)]
+    if let Some(ms) = std::env::var("GMNB_TEST_START_WAIT_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+    {
+        return Duration::from_millis(ms);
+    }
+    START_WAIT
 }
 
 /// [`now`], waiting `wait` at most.
