@@ -4607,3 +4607,42 @@ fn a_mask_of_nothing_draws_nothing() {
     }
 }
 
+/// The meter's fuzz against GTK (round 15): a circle whose box GTK's floats
+/// hold no width of where it is (a radius of 0.001 at x = 99,999, where a
+/// float's step is 0.008) is no node in GTK, in a colour or a gradient
+/// (`the_meters_boxes_are_gtks` in the app; GTK fills it in its own
+/// coordinates, whatever the transform): it costs nothing. Moved onto the
+/// window, it was charged as the box of 0.002 px it is in doubles, and
+/// inside blurs of 100 their surfaces round it. (One of a radius of 1e-40
+/// is no box in doubles either.)
+#[test]
+fn a_circle_gtk_boxes_to_nothing_costs_nothing() {
+    let blurred = |n: usize, body: &str| {
+        charged(
+            "vanishing-circle",
+            &format!(
+                "draw:translate(-99800, 0) for _ = 1, {n} do draw:push_blur(100) end {body} for _ = 1, {n} do draw:pop() end"
+            ),
+            400.0,
+            300.0,
+        )
+    };
+    let gradient =
+        "gmnb.linear({ from = { 0, 0 }, to = { 10, 0 }, colors = { '#ffffff', '#000000' } })";
+    for n in [0, 4] {
+        let nothing = blurred(n, "");
+        assert!(nothing.is_ok(), "{nothing:?}");
+        for (x, y, r) in [(99_999.0, 150.0, 0.001), (99_901.123_78, 77.460144, 1e-40)] {
+            for paint in ["'#ffffff'", gradient] {
+                let circle = format!("draw:circle({x}, {y}, {r}, {paint})");
+                assert_eq!(blurred(n, &circle), nothing, "{n} blurs: {circle}");
+            }
+        }
+    }
+    // One GTK draws: charged.
+    let (nothing, drawn) = (
+        blurred(4, "").unwrap(),
+        blurred(4, "draw:circle(99999, 150, 0.1, '#ffffff')").unwrap(),
+    );
+    assert!(drawn.0 > nothing.0 && drawn.1 > nothing.1, "{drawn:?}");
+}

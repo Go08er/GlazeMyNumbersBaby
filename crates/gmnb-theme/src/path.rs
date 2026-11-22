@@ -433,8 +433,13 @@ pub fn svg_reach(d: &str) -> Result<(usize, f64), String> {
 /// makes of it, [`arc_cubics`]).
 #[derive(Default)]
 struct Pen {
+    /// Where the parser is (GTK's, in doubles), and where its path's
+    /// subpath started.
     at: [f64; 2],
     start: [f64; 2],
+    /// Where GTK's builder is: the last point it kept, a float (after an
+    /// arc, its last cubic's end as GTK works it out, not the arc's end).
+    built: [f64; 2],
     /// The last cubic's second control point, and the last quadratic's.
     cubic: Option<[f64; 2]>,
     quad: Option<[f64; 2]>,
@@ -452,6 +457,14 @@ struct Pen {
     /// How far the sharpest mitre of the path's joins reaches from its
     /// corner, in half the stroke's widths ([`mitre_reach`]; 0: none).
     mitre: f64,
+    /// GTK's builder draws a line to a point it never set
+    /// ([`gtk_cubic`]).
+    guessed: bool,
+}
+
+/// A point as GTK's builder keeps it: a float.
+fn float(p: [f64; 2]) -> [f64; 2] {
+    p.map(|v| f64::from(v as f32))
 }
 
 /// How far a mitre join reaches from its corner, in half the stroke's
@@ -469,8 +482,17 @@ fn mitre_reach(a: [f64; 2], b: [f64; 2]) -> f64 {
 }
 
 impl Pen {
-    /// The path goes on from the current point along `via` to `to`.
+    /// A line from the current point to `to`.
     fn run(&mut self, via: &[[f64; 2]], to: [f64; 2]) {
+        self.trace(via, to);
+        let to = float(to);
+        self.joins(self.built, via, to);
+        self.built = to;
+    }
+
+    /// The length and the lines of the path from the current point along
+    /// `via` to `to`.
+    fn trace(&mut self, via: &[[f64; 2]], to: [f64; 2]) {
         let mut from = self.at;
         for p in via.iter().chain([&to]) {
             self.length += (p[0] - from[0]).hypot(p[1] - from[1]);
@@ -479,7 +501,29 @@ impl Pen {
             }
             from = *p;
         }
-        self.joins(self.at, via, to);
+    }
+
+    /// A curve from the current point along its control points `via` to
+    /// `to`: as long as those joined, and in the box and joined as what
+    /// GTK's builder keeps of it.
+    fn curve(&mut self, via: &[[f64; 2]], to: [f64; 2]) {
+        self.trace(via, to);
+        self.keep(via, to);
+    }
+
+    /// What GTK's builder keeps of a curve from where it is ([`gtk_curve`]):
+    /// its points in the box, joined (the meter's fuzz against GTK), and
+    /// the builder at its end.
+    fn keep(&mut self, via: &[[f64; 2]], to: [f64; 2]) {
+        let from = self.built;
+        self.guessed |= gtk_curve(from, via, to).guessed;
+        if let Some((via, to)) = kept_run(from, via, to) {
+            for p in via.iter().chain([&to]) {
+                self.mark(*p, 0.0);
+            }
+            self.joins(from, &via, to);
+            self.built = to;
+        }
     }
 
     /// The joins of the lines from `from` along `via` to `to` (a curve's
@@ -538,6 +582,7 @@ impl Pen {
                 if first_of_move {
                     self.start = p;
                     self.end(false);
+                    self.built = float(p);
                 } else {
                     // A moveto's further pairs are linetos (SVG's grammar),
                     // drawn as lines and charged as them (Gemini's fourth
@@ -563,11 +608,9 @@ impl Pen {
             }
             b'c' => {
                 let (c1, c2) = (pt(v[0], v[1]), pt(v[2], v[3]));
-                self.mark(c1, 0.0);
-                self.mark(c2, 0.0);
                 cubic = Some(c2);
                 let end = pt(v[4], v[5]);
-                self.run(&[c1, c2], end);
+                self.curve(&[c1, c2], end);
                 end
             }
             b's' => {
@@ -575,41 +618,37 @@ impl Pen {
                     .cubic
                     .map_or(self.at, |c| [2.0 * x0 - c[0], 2.0 * y0 - c[1]]);
                 let c2 = pt(v[0], v[1]);
-                self.mark(c1, 0.0);
-                self.mark(c2, 0.0);
                 cubic = Some(c2);
                 let end = pt(v[2], v[3]);
-                self.run(&[c1, c2], end);
+                self.curve(&[c1, c2], end);
                 end
             }
             b'q' => {
                 let c = pt(v[0], v[1]);
-                self.mark(c, 0.0);
                 quad = Some(c);
                 let end = pt(v[2], v[3]);
-                self.run(&[c], end);
+                self.curve(&[c], end);
                 end
             }
             b't' => {
                 let c = self
                     .quad
                     .map_or(self.at, |c| [2.0 * x0 - c[0], 2.0 * y0 - c[1]]);
-                self.mark(c, 0.0);
                 quad = Some(c);
                 let end = pt(v[0], v[1]);
-                self.run(&[c], end);
+                self.curve(&[c], end);
                 end
             }
-            // An arc whose ends are the same point is none, and one of a
-            // radius of 0 a line (SVG F.6.2, as GTK reads it): it was a box
-            // of twice its radius round its ends (Astra's fourteenth
-            // review).
-            _ if pt(v[5], v[6]) == [x0, y0] => [x0, y0],
+            // An arc of a radius of 0 is a line, and one whose ends are the
+            // same point none (SVG F.6.2, as GTK reads it: its ends as its
+            // builder has them, floats): it was a box of twice its radius
+            // round its ends (Astra's fourteenth review).
             _ if v[0] == 0.0 || v[1] == 0.0 => {
                 let end = pt(v[5], v[6]);
                 self.run(&[], end);
                 end
             }
+            _ if float(pt(v[5], v[6])) == self.built => pt(v[5], v[6]),
             _ => {
                 // An arc: its radii, grown to reach from one end to the
                 // other if they are too small (F.6.6: both by the root of
@@ -650,29 +689,30 @@ impl Pen {
                 // In the box: the cubics GTK draws it as, their control
                 // points and ends, as GTK's own box of it has them (it was
                 // twice its larger radius round its ends: Astra's
-                // fourteenth review). A stroke joins their lines.
-                let mut from = [x0, y0];
-                for [c1, c2, to] in
-                    arc_cubics(from, end, v[0], v[1], v[2], v[3] != 0.0, v[4] != 0.0)
-                {
-                    self.mark(c1, 0.0);
-                    self.mark(c2, 0.0);
-                    self.mark(to, 0.0);
-                    self.joins(from, &[c1, c2], to);
-                    from = to;
+                // fourteenth review), as its builder keeps them. A stroke
+                // joins their lines.
+                // (From where GTK's builder is, to the end as a float.)
+                for [c1, c2, to] in arc_cubics(
+                    self.built,
+                    float(end),
+                    v[0],
+                    v[1],
+                    v[2],
+                    v[3] != 0.0,
+                    v[4] != 0.0,
+                ) {
+                    self.keep(&[c1, c2], to);
                 }
                 end
             }
         };
-        // A moveto's point is in the box, never where the pen was before
-        // it (the pen's start, 0, 0, before the first was in it, and a flat
-        // line after `M10 20` was a box from the origin: Astra's thirteenth
-        // review, item 1). A stroke's caps are drawn round a lone one. Its
-        // further pairs, linetos, from where it was.
-        if !(command.eq_ignore_ascii_case(&b'm') && first_of_move) {
-            self.mark(self.at, 0.0);
-        }
-        self.mark(end, 0.0);
+        // In the box: the points GTK's builder keeps, a moveto's among them
+        // and never where the pen was before it (the pen's start, 0, 0,
+        // before the first was in it, and a flat line after `M10 20` was a
+        // box from the origin: Astra's thirteenth review, item 1; a stroke's
+        // caps are drawn round a lone one). A drawing command's start is
+        // where the builder was, in the box already.
+        self.mark(self.built, 0.0);
         self.at = end;
         self.cubic = cubic;
         self.quad = quad;
@@ -708,7 +748,7 @@ fn arc_cubics(
     // arc's radii are grown to just reach its ends, what is left under the
     // root below is their rounding, and the centre moves with it).
     let float = |v: f64| f64::from(v as f32);
-    let (sin_phi, cos_phi) = (degrees * PI / 180.0).sin_cos();
+    let (sin_phi, cos_phi) = (float(degrees) * PI / 180.0).sin_cos();
     let (mut rx, mut ry) = (float(rx.abs()), float(ry.abs()));
     let (mid_x, mid_y) = ((from[0] - to[0]) / 2.0, (from[1] - to[1]) / 2.0);
     let x1 = cos_phi * mid_x + sin_phi * mid_y;
@@ -722,7 +762,12 @@ fn arc_cubics(
     if d == 0.0 || !d.is_finite() {
         return Vec::new();
     }
-    let mut k = ((rx * ry).powi(2) / d - 1.0).abs().sqrt();
+    // (The product of its radii, squared, in floats, as C has two floats'
+    // products: where its radii were grown to just reach its ends, that
+    // rounding is what is left under the root, and the centre moves with
+    // it: the meter's fuzz against GTK.)
+    let product = (rx as f32) * (ry as f32);
+    let mut k = (f64::from(product * product) / d - 1.0).abs().sqrt();
     if sweep == large {
         k = -k;
     }
@@ -757,7 +802,7 @@ fn arc_cubics(
     }
     let step = delta / n as f64;
     let half = step / 2.0;
-    let t = (8.0 / 3.0) * (half / 2.0).sin().powi(2) / half.sin();
+    let t = (8.0 / 3.0) * (half / 2.0).sin() * (half / 2.0).sin() / half.sin();
     let place = |[x, y]: [f64; 2]| {
         [
             cx + cos_phi * x - sin_phi * y,
@@ -858,9 +903,12 @@ fn svg_walk(d: &str, edges: bool) -> Result<(usize, f64, Pen), String> {
                 *i = mark;
             }
         }
-        // A number the toolkit would read as infinite is no number.
-        let n = d[start..*i].parse::<f32>().ok().filter(|n| n.is_finite())?;
-        Some(f64::from(n))
+        // Read as GTK's parser does, a double; one the toolkit's builder
+        // would hold as infinite is no number.
+        d[start..*i]
+            .parse::<f64>()
+            .ok()
+            .filter(|n| (*n as f32).is_finite())
     };
     // An arc's flag: one `0` or `1`, which may run into what follows.
     let flag = |i: &mut usize| -> Option<f64> {
@@ -981,6 +1029,313 @@ fn svg_walk(d: &str, edges: bool) -> Result<(usize, f64, Pen), String> {
     Ok((count, furthest, pen))
 }
 
+// ---- What GTK's path builder keeps of a curve ---------------------------------
+
+type Pt = [f32; 2];
+
+/// A piece of a path as GTK's builder keeps it: a line to a point, a
+/// quadratic curve (its control point, its end) or a cubic one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Piece {
+    Line(Pt),
+    Quad(Pt, Pt),
+    Cubic(Pt, Pt, Pt),
+}
+
+impl Piece {
+    /// Its control points and its end, in order.
+    fn points(self) -> impl Iterator<Item = Pt> {
+        let (list, n) = match self {
+            Piece::Line(e) => ([e, e, e], 1),
+            Piece::Quad(c, e) => ([c, e, e], 2),
+            Piece::Cubic(a, b, e) => ([a, b, e], 3),
+        };
+        list.into_iter().take(n)
+    }
+}
+
+/// The pieces GTK's builder keeps of one curve: three at most.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Kept {
+    list: [Piece; 3],
+    n: usize,
+    /// GTK draws a line to a point it never set ([`gtk_cubic`]).
+    guessed: bool,
+}
+
+impl Kept {
+    fn new() -> Kept {
+        Kept {
+            list: [Piece::Line([0.0; 2]); 3],
+            n: 0,
+            guessed: false,
+        }
+    }
+
+    fn push(&mut self, piece: Piece) {
+        self.list[self.n] = piece;
+        self.n += 1;
+    }
+
+    /// Nothing: GTK appends nothing (and opens no contour).
+    fn is_empty(&self) -> bool {
+        self.n == 0
+    }
+
+    /// The kept pieces' control points and ends, in order.
+    fn points(&self) -> impl Iterator<Item = Pt> + '_ {
+        self.list[..self.n].iter().flat_map(|p| p.points())
+    }
+}
+
+/// `graphene_point_near`.
+fn pt_near(a: Pt, b: Pt, epsilon: f32) -> bool {
+    (a[0] - b[0]).abs() < epsilon && (a[1] - b[1]).abs() < epsilon
+}
+
+/// `graphene_point_equal`: within a float's epsilon.
+fn pt_equal(a: Pt, b: Pt) -> bool {
+    pt_near(a, b, f32::EPSILON)
+}
+
+/// C's `MIN` and `MAX`.
+fn c_min(a: f32, b: f32) -> f32 {
+    if a < b { a } else { b }
+}
+
+fn c_max(a: f32, b: f32) -> f32 {
+    if a > b { a } else { b }
+}
+
+/// GTK's `collinear` (`gskpathbuilder.c`): `p` within 0.001 of its closest
+/// point on the line through `a` and `b`, or those the same point.
+fn collinear(p: Pt, a: Pt, b: Pt) -> bool {
+    if pt_equal(a, b) {
+        return true;
+    }
+    let n = [b[0] - a[0], b[1] - a[1]];
+    let ap = [p[0] - a[0], p[1] - a[1]];
+    let t = (ap[0] * n[0] + ap[1] * n[1]) / (n[0] * n[0] + n[1] * n[1]);
+    let q = [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])];
+    pt_near(p, q, 0.001)
+}
+
+/// `graphene_point_distance`.
+fn distance(a: Pt, b: Pt) -> f32 {
+    let (dx, dy) = (a[0] - b[0], a[1] - b[1]);
+    (dx * dx + dy * dy).sqrt()
+}
+
+/// `graphene_point_interpolate`: in doubles, kept as floats.
+fn interpolate(a: Pt, b: Pt, factor: f64) -> Pt {
+    let lerp = |a: f32, b: f32| ((1.0 - factor) * f64::from(a) + factor * f64::from(b)) as f32;
+    [lerp(a[0], b[0]), lerp(a[1], b[1])]
+}
+
+/// `GskBoundingBox`.
+#[derive(Clone, Copy, Debug)]
+struct Bb {
+    min: Pt,
+    max: Pt,
+}
+
+impl Bb {
+    fn of(a: Pt, b: Pt) -> Bb {
+        Bb {
+            min: [c_min(a[0], b[0]), c_min(a[1], b[1])],
+            max: [c_max(a[0], b[0]), c_max(a[1], b[1])],
+        }
+    }
+
+    fn contains(&self, p: Pt) -> bool {
+        self.min[0] <= p[0] && p[0] <= self.max[0] && self.min[1] <= p[1] && p[1] <= self.max[1]
+    }
+
+    fn expand(&mut self, p: Pt) {
+        self.min = [c_min(self.min[0], p[0]), c_min(self.min[1], p[1])];
+        self.max = [c_max(self.max[0], p[0]), c_max(self.max[1], p[1])];
+    }
+
+    /// Top left, top right, bottom right, bottom left.
+    fn corner(&self, i: usize) -> Pt {
+        match i % 4 {
+            0 => self.min,
+            1 => [self.max[0], self.min[1]],
+            2 => self.max,
+            _ => [self.min[0], self.max[1]],
+        }
+    }
+
+    /// `bounding_box_corner_between`: a corner on the line from `p0` to
+    /// `p1`, between them.
+    fn corner_between(&self, p0: Pt, p1: Pt) -> Option<Pt> {
+        (0..4).map(|i| self.corner(i)).find(|&q| {
+            collinear(p0, p1, q)
+                && (distance(p0, q) + distance(p1, q) - distance(p0, p1)).abs() < 0.001
+        })
+    }
+}
+
+/// `gsk_quad_curve_get_tight_bounds`, as GTK has it: each way, the point
+/// where the curve turns, wherever that falls (past its ends too).
+fn quad_tight(p: [Pt; 3]) -> Bb {
+    let mut bb = Bb::of(p[0], p[2]);
+    let c1 = [2.0 * (p[1][0] - p[0][0]), 2.0 * (p[1][1] - p[0][1])];
+    let c0 = [
+        p[2][0] - 2.0 * p[1][0] + p[0][0],
+        p[2][1] - 2.0 * p[1][1] + p[0][1],
+    ];
+    for axis in 0..2 {
+        let (pa, pb, pc) = (p[0][axis], p[1][axis], p[2][axis]);
+        let d = pa - 2.0 * pb + pc;
+        if f64::from(d).abs() > 0.0001 {
+            let t = (pa - pb) / d;
+            bb.expand([
+                (c0[0] * t + c1[0]) * t + p[0][0],
+                (c0[1] * t + c1[1]) * t + p[0][1],
+            ]);
+        }
+    }
+    bb
+}
+
+/// `gsk_cubic_curve_get_tight_bounds`: each way, where the curve turns
+/// between its ends.
+fn cubic_tight(p: [Pt; 4]) -> Bb {
+    let mut bb = Bb::of(p[0], p[3]);
+    let coeff = |axis: usize| {
+        let [a, b, c, d] = [p[0][axis], p[1][axis], p[2][axis], p[3][axis]];
+        [
+            d - 3.0 * c + 3.0 * b - a,
+            3.0 * c - 6.0 * b + 3.0 * a,
+            3.0 * b - 3.0 * a,
+            a,
+        ]
+    };
+    let (cx, cy) = (coeff(0), coeff(1));
+    let at = |t: f32| {
+        [
+            ((cx[0] * t + cx[1]) * t + cx[2]) * t + cx[3],
+            ((cy[0] * t + cy[1]) * t + cy[2]) * t + cy[3],
+        ]
+    };
+    let mut ts = [0.0f32; 4];
+    let mut n = 0;
+    for axis in 0..2 {
+        let [pa, pb, pc, pd] = [p[0][axis], p[1][axis], p[2][axis], p[3][axis]];
+        let a = 3.0 * (pd - 3.0 * pc + 3.0 * pb - pa);
+        let b = 6.0 * (pc - 2.0 * pb + pa);
+        let c = 3.0 * (pb - pa);
+        let mut keep = |t: f32| {
+            if (0.0..=1.0).contains(&t) {
+                ts[n] = t;
+                n += 1;
+            }
+        };
+        if f64::from(a).abs() > 0.0001 {
+            if b * b > 4.0 * a * c {
+                let d = f64::from(b * b - 4.0 * a * c).sqrt() as f32;
+                keep((-b + d) / (2.0 * a));
+                keep((-b - d) / (2.0 * a));
+            } else {
+                keep(-b / (2.0 * a));
+            }
+        } else if f64::from(b).abs() > 0.0001 {
+            keep(-c / b);
+        }
+    }
+    for &t in &ts[..n] {
+        bb.expand(at(t));
+    }
+    bb
+}
+
+/// What GTK's builder keeps of a quadratic curve from `p0` (GTK 4.24's
+/// `gsk_path_builder_quad_to`, in its floats): one whose points are on a
+/// line (to 0.001) is that line, through the furthest the curve reaches
+/// past its ends if it does; else the curve.
+pub(crate) fn gtk_quad(p0: Pt, p1: Pt, p2: Pt) -> Kept {
+    let mut kept = Kept::new();
+    if collinear(p0, p1, p2) {
+        if !Bb::of(p0, p2).contains(p1) {
+            let bb = quad_tight([p0, p1, p2]);
+            if let Some(i) =
+                (0..4).find(|&i| pt_equal(p0, bb.corner(i)) || pt_equal(p2, bb.corner(i)))
+            {
+                kept.push(Piece::Line(bb.corner(i + 2)));
+            }
+        }
+        kept.push(Piece::Line(p2));
+        return kept;
+    }
+    kept.push(Piece::Quad(p1, p2));
+    kept
+}
+
+/// What GTK's builder keeps of a cubic curve from `p0`
+/// (`gsk_path_builder_cubic_to`): nothing, if its points are one; a line,
+/// if its control points are its ends; lines, if its points are on a line
+/// (to the furthest it reaches past its ends, each way it does); the
+/// quadratic it was raised from, if it is one (to 0.001); else the curve.
+/// (Where GTK finds no corner of the curve's box between an end and its
+/// control point, it draws its line to a point it never set: here, the
+/// last corner, or the control point, never short of it.)
+pub(crate) fn gtk_cubic(p0: Pt, p1: Pt, p2: Pt, p3: Pt) -> Kept {
+    let mut kept = Kept::new();
+    let (p01, p12, p23) = (pt_equal(p0, p1), pt_equal(p1, p2), pt_equal(p2, p3));
+    if p01 && p12 && p23 {
+        return kept;
+    }
+    if (p01 && p23) || (p12 && (p01 || p23)) {
+        kept.push(Piece::Line(p3));
+        return kept;
+    }
+    if collinear(p0, p1, p2) && collinear(p1, p2, p3) && (!p12 || collinear(p0, p1, p3)) {
+        let bb = Bb::of(p0, p3);
+        let (p1_in, p2_in) = (bb.contains(p1), bb.contains(p2));
+        if !(p1_in && p2_in) {
+            let tight = cubic_tight([p0, p1, p2, p3]);
+            let mut last = None;
+            if !p1_in {
+                let corner = tight.corner_between(p0, p1);
+                kept.guessed |= corner.is_none();
+                let p = corner.unwrap_or(p1);
+                kept.push(Piece::Line(p));
+                last = Some(p);
+            }
+            if !p2_in {
+                let corner = tight.corner_between(p3, p2);
+                kept.guessed |= corner.is_none() && last.is_none();
+                let p = corner.or(last).unwrap_or(p2);
+                kept.push(Piece::Line(p));
+            }
+        }
+        kept.push(Piece::Line(p3));
+        return kept;
+    }
+    let (p, q) = (interpolate(p0, p1, 1.5), interpolate(p3, p2, 1.5));
+    if pt_near(p, q, 0.001) {
+        return gtk_quad(p0, p, p3);
+    }
+    kept.push(Piece::Cubic(p1, p2, p3));
+    kept
+}
+
+/// [`gtk_quad`] or [`gtk_cubic`] of a curve from `from` along its control
+/// points `via` (one or two) to `to`.
+fn gtk_curve(from: [f64; 2], via: &[[f64; 2]], to: [f64; 2]) -> Kept {
+    let f = |p: [f64; 2]| [p[0] as f32, p[1] as f32];
+    match via {
+        [c] => gtk_quad(f(from), f(*c), f(to)),
+        [a, b] => gtk_cubic(f(from), f(*a), f(*b), f(to)),
+        _ => {
+            let mut kept = Kept::new();
+            kept.push(Piece::Line(f(to)));
+            kept
+        }
+    }
+}
+
 /// Where GTK's path builder is as it is handed a path (`replay.rs`'s
 /// `to_path`): its current point (the origin to start with), where the
 /// contour open now started, and whether one is. A move opens one; a line or
@@ -1056,21 +1411,21 @@ pub fn bounds(path: &Path) -> Option<[f32; 4]> {
         if !handed(s) {
             continue;
         }
-        let end = match s {
+        let at = [pen.at[0] as f32, pen.at[1] as f32];
+        let (end, kept) = match s {
             Segment::MoveTo(x, y) => {
                 pen.move_to(pt(x, y));
                 add(*x, *y, *x, *y);
                 continue;
             }
-            Segment::LineTo(x, y) => [*x, *y],
-            Segment::QuadTo(a, c, x, y) => {
-                add(*a, *c, *a, *c);
-                [*x, *y]
-            }
+            Segment::LineTo(x, y) => ([*x, *y], None),
+            // A curve is what GTK's builder keeps of it (the meter's fuzz
+            // against GTK: a curve on a line is lines GTK boxes to where the
+            // curve reaches, and a cubic raised from a quadratic is the
+            // quadratic, whose control point is further out).
+            Segment::QuadTo(a, c, x, y) => ([*x, *y], Some(gtk_quad(at, [*a, *c], [*x, *y]))),
             Segment::CurveTo(a, c, e, f, x, y) => {
-                add(*a, *c, *a, *c);
-                add(*e, *f, *e, *f);
-                [*x, *y]
+                ([*x, *y], Some(gtk_cubic(at, [*a, *c], [*e, *f], [*x, *y])))
             }
             Segment::Close => {
                 pen.close();
@@ -1094,13 +1449,65 @@ pub fn bounds(path: &Path) -> Option<[f32; 4]> {
                 continue;
             }
         };
+        // (Of a curve of no length GTK keeps nothing: no contour opens for
+        // it, and the pen stays where it was.)
+        if kept.is_some_and(|k| k.is_empty()) {
+            continue;
+        }
         if let Some([x, y]) = pen.draw() {
             add(x as f32, y as f32, x as f32, y as f32);
         }
-        add(end[0], end[1], end[0], end[1]);
+        match kept {
+            Some(kept) => kept.points().for_each(|[x, y]| add(x, y, x, y)),
+            None => add(end[0], end[1], end[0], end[1]),
+        }
         pen.at = pt(&end[0], &end[1]);
     }
     b
+}
+
+/// Whether GTK's builder, handed `path`, draws a line to a point it never
+/// set (GTK 4.24's `gsk_path_builder_cubic_to` leaves `p` unset where it
+/// finds no corner of a curve's box between an end and its control point:
+/// its box is then whatever that is, which the meter can't know). For the
+/// app's fuzz of the meter against GTK.
+#[doc(hidden)]
+pub fn gtk_guesses(path: &Path) -> bool {
+    let mut at = [0.0f64; 2];
+    let mut start = at;
+    let f = |x: &f32, y: &f32| [f64::from(*x), f64::from(*y)];
+    path.segments.iter().any(|s| match s {
+        Segment::MoveTo(x, y) => {
+            (at, start) = (f(x, y), f(x, y));
+            false
+        }
+        Segment::LineTo(x, y) | Segment::QuadTo(_, _, x, y) => {
+            at = f(x, y);
+            false
+        }
+        Segment::CurveTo(a, b, c, d, x, y) => {
+            let guessed = gtk_curve(at, &[f(a, b), f(c, d)], f(x, y)).guessed;
+            at = f(x, y);
+            guessed
+        }
+        Segment::Close => {
+            at = start;
+            false
+        }
+        Segment::Svg(d) => svg_walk(d, false).is_ok_and(|(_, _, pen)| pen.guessed),
+        _ => false,
+    })
+}
+
+/// The control points and the end GTK's builder keeps of a curve from
+/// `from` ([`gtk_curve`]), or `None` if it keeps nothing.
+fn kept_run(from: [f64; 2], via: &[[f64; 2]], to: [f64; 2]) -> Option<(Vec<[f64; 2]>, [f64; 2])> {
+    let mut points: Vec<[f64; 2]> = gtk_curve(from, via, to)
+        .points()
+        .map(|p| p.map(f64::from))
+        .collect();
+    let end = points.pop()?;
+    Some((points, end))
 }
 
 /// The box GTK draws a stroke of `path` in, `width` wide (`mitre`: its
@@ -1153,8 +1560,17 @@ pub fn stroke_bounds(path: &Path, width: f64, mitre: bool) -> Option<[f64; 4]> {
                 continue;
             }
             Segment::LineTo(x, y) => (Vec::new(), pt(x, y)),
-            Segment::QuadTo(a, c, x, y) => (vec![pt(a, c)], pt(x, y)),
-            Segment::CurveTo(a, c, e, f, x, y) => (vec![pt(a, c), pt(e, f)], pt(x, y)),
+            // What GTK's builder keeps of a curve ([`bounds`]).
+            Segment::QuadTo(a, c, x, y) => match kept_run(pen.at, &[pt(a, c)], pt(x, y)) {
+                Some(run) => run,
+                None => continue,
+            },
+            Segment::CurveTo(a, c, e, f, x, y) => {
+                match kept_run(pen.at, &[pt(a, c), pt(e, f)], pt(x, y)) {
+                    Some(run) => run,
+                    None => continue,
+                }
+            }
             Segment::Close => {
                 if open {
                     pen.joins(pen.at, &[], pen.start);

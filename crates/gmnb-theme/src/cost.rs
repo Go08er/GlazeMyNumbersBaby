@@ -517,7 +517,11 @@ fn drawn_nothing(op: &Op) -> bool {
         }
         Op::Animation { rect, .. } | Op::Shadow { rect, .. } => empty(rect),
         Op::Border { rect, width, .. } => empty(rect) || *width <= 0.0,
-        Op::Circle { radius, .. } => *radius <= 0.0,
+        Op::Circle {
+            center,
+            radius,
+            paint,
+        } => *radius <= 0.0 || circle_vanishes(*center, *radius, !matches!(paint, Paint::Color(_))),
         Op::Text { text, .. } => text.is_empty(),
         Op::Fill {
             path,
@@ -526,6 +530,25 @@ fn drawn_nothing(op: &Op) -> bool {
         } => crate::path::bounds(path).is_none_or(|b| b[2] <= b[0] || b[3] <= b[1]),
         _ => false,
     }
+}
+
+/// Whether GTK's box of a circle of radius `r` round `center`, in its
+/// floats, has no width or no height where it is (a radius of 1e-40): the
+/// app's replay fills it (`append_fill`, or, in a gradient over the square
+/// round it, `push_fill`), and a fill node of no width GTK drops
+/// (`gsk_fill_node_new`, `gtk_snapshot_collect_fill`, GTK 4.24; the meter's
+/// fuzz against GTK: charged, and GTK drew nothing).
+fn circle_vanishes(center: [f32; 2], r: f32, gradient: bool) -> bool {
+    center.iter().any(|&c| {
+        let x0 = c - r;
+        // The path's box (its circle's), met with the colour's or the
+        // gradient's.
+        let mut x1 = x0 + ((c + r) - x0);
+        if gradient && x0 + r * 2.0 < x1 {
+            x1 = x0 + r * 2.0;
+        }
+        !(x1 - x0 > 0.0)
+    })
 }
 
 /// `gsk_cairo_blur_compute_pixels` (GTK 4.24): how far GTK's blur of
@@ -548,9 +571,11 @@ pub fn box_shadow_bounds(rect: &Rect, s: &Shadow) -> [f64; 4] {
     if s.inset {
         return b;
     }
-    let reach = gtk_blur_reach((f64::from(s.blur.max(0.0)) / 2.0).ceil());
-    let side = |by: f64| (reach + f64::from(s.spread) + by).ceil().max(0.0);
-    let (dx, dy) = (f64::from(s.x), f64::from(s.y));
+    let reach = gtk_blur_reach((f64::from(s.blur.max(0.0)) / 2.0).ceil()) as f32;
+    // (In GTK's floats: in doubles, an offset of 1.6e-6 beside a reach of 93
+    // was rounded up to 94, a pixel past GTK's box; the meter's fuzz.)
+    let side = |by: f32| f64::from((reach + s.spread + by).ceil().max(0.0));
+    let (dx, dy) = (s.x, s.y);
     [
         b[0] - side(-dx),
         b[1] - side(-dy),

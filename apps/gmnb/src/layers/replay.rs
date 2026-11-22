@@ -905,17 +905,56 @@ mod tests {
                     Segment::RoundedRect(0.0, 200.0, 40.0, 30.0, Radius::all(6.0)),
                 ],
             },
+            // What GTK's builder keeps of a curve (the meter's fuzz against
+            // GTK): one on a line is lines, to as far as the curve reaches
+            // (the control point's box was past GTK's)...
+            Path {
+                segments: vec![
+                    Segment::MoveTo(0.0, 0.0),
+                    Segment::QuadTo(100.0, 0.0001, 50.0, 0.0),
+                    Segment::LineTo(50.0, 50.0),
+                    Segment::Close,
+                ],
+            },
+            Path {
+                segments: vec![
+                    Segment::QuadTo(-1.0e7, 22.80197, 16.0, 0.0),
+                    Segment::LineTo(16.0, 30.0),
+                ],
+            },
+            Path {
+                segments: vec![
+                    Segment::MoveTo(0.0, 0.0),
+                    Segment::CurveTo(100.0, 0.0, -20.0, 0.0, 50.0, 0.0),
+                    Segment::LineTo(50.0, 50.0),
+                    Segment::Close,
+                ],
+            },
+            svg("M0 0 Q100 0.0001 50 0 L50 50 Z"),
+            svg("M0 0 C100 0 -20 0 50 0 L50 50 Z"),
+            // ...and a cubic raised from a quadratic is the quadratic, its
+            // control point further out (the box was short of GTK's).
+            Path {
+                segments: vec![
+                    Segment::MoveTo(0.0, 0.0),
+                    Segment::CurveTo(20.0, 40.0, 40.0, 40.0, 60.0, 0.0),
+                    Segment::Close,
+                ],
+            },
+            svg("M0 0 C20 40 40 40 60 0 Z"),
         ];
+        // (Every case that fails, not the first.)
+        let mut failed = Vec::new();
         for p in &paths {
             let gtk = to_path(p);
             let ours = path::bounds(p).map(|b| b.map(f64::from));
             let theirs = gtk.bounds().map(|r| corners(&r));
             let close =
                 |a: [f64; 4], b: [f64; 4]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-2);
-            assert!(
-                ours.zip(theirs).is_some_and(|(a, b)| close(a, b)),
-                "{p:?}: ours {ours:?}, GTK's {theirs:?}"
-            );
+            if !ours.zip(theirs).is_some_and(|(a, b)| close(a, b)) {
+                failed.push(format!("{p:?}: ours {ours:?}, GTK's {theirs:?}"));
+                continue;
+            }
             for (cap, join) in [
                 (LineCap::Butt, LineJoin::Miter),
                 (LineCap::Round, LineJoin::Round),
@@ -939,10 +978,11 @@ mod tests {
                     && ours[1] <= inner[1] - 3.0
                     && ours[2] >= inner[2] + 3.0
                     && ours[3] >= inner[3] + 3.0;
-                assert!(
-                    within && around,
-                    "{p:?} {cap:?} {join:?}: ours {ours:?}, GTK's {theirs:?}"
-                );
+                if !(within && around) {
+                    failed.push(format!(
+                        "{p:?} {cap:?} {join:?}: ours {ours:?}, GTK's {theirs:?}"
+                    ));
+                }
             }
         }
         for (x, y, spread, blur) in [
@@ -951,6 +991,9 @@ mod tests {
             (-12.5, 7.25, 3.0, 20.0),
             (4.0, -60.0, -2.0, 7.5),
             (0.3, 0.6, 0.0, 0.5),
+            // GTK sums a side in floats: in doubles, this offset beside a
+            // reach of 93 rounded up to 94 (the meter's fuzz).
+            (1.638_267_3e-6, 70.68486, 0.0, 65.911_545),
         ] {
             let rect = [10.0, 20.0, 40.0, 30.0];
             let shadow = Shadow {
@@ -971,10 +1014,33 @@ mod tests {
             );
             let theirs = corners(&node.bounds());
             let ours = gmnb_theme::cost::box_shadow_bounds(&rect, &shadow);
+            if !ours.iter().zip(theirs).all(|(a, b)| (a - b).abs() < 1e-3) {
+                failed.push(format!("{shadow:?}: ours {ours:?}, GTK's {theirs:?}"));
+            }
+        }
+        // A circle whose box GTK's floats hold no width of, filled as replay
+        // fills it, is no node (the meter charges it nothing: `draw.rs`).
+        for (center, radius) in [
+            ([101.12378, 77.460144], 1.0e-40f32),
+            ([99_999.0, 150.0], 0.001),
+        ] {
+            let b = gsk::PathBuilder::new();
+            b.add_circle(&graphene::Point::new(center[0], center[1]), radius);
+            let path = b.to_path();
+            let color = gsk::ColorNode::new(&rgba([1.0; 4]), &path.bounds().unwrap());
+            let node = gsk::FillNode::new(&color, &path, gsk::FillRule::Winding);
+            // (`gtk_snapshot_collect_fill` drops a fill node of no width.)
+            let r = node.bounds();
             assert!(
-                ours.iter().zip(theirs).all(|(a, b)| (a - b).abs() < 1e-3),
-                "{shadow:?}: ours {ours:?}, GTK's {theirs:?}"
+                r.width() == 0.0 || r.height() == 0.0,
+                "a circle of {radius:e} at {center:?}: {r:?}"
             );
         }
+        assert!(
+            failed.is_empty(),
+            "{} cases:\n{}",
+            failed.len(),
+            failed.join("\n")
+        );
     }
 }
