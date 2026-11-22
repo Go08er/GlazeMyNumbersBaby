@@ -667,7 +667,7 @@ impl Pen {
                 let chord = ((to[0] - from[0]).powi(2) + (to[1] - from[1]).powi(2)).sqrt();
                 let (rx, ry) = arc_radii(from, to, v[0], v[1], v[2]);
                 let r = rx.max(ry).max(chord / 2.0);
-                if !(r <= SVG_REACH) {
+                if r.is_nan() || r > SVG_REACH {
                     return Err(format!(
                         "an arc whose radius, grown to reach its two ends, is past {SVG_REACH:e}"
                     ));
@@ -691,15 +691,8 @@ impl Pen {
                 // fourteenth review), as its builder keeps them. A stroke
                 // joins their lines.
                 // (From where GTK's builder is, to the end as a float.)
-                for [c1, c2, to] in arc_cubics(
-                    from,
-                    to,
-                    v[0],
-                    v[1],
-                    v[2],
-                    v[3] != 0.0,
-                    v[4] != 0.0,
-                ) {
+                for [c1, c2, to] in arc_cubics(from, to, v[0], v[1], v[2], v[3] != 0.0, v[4] != 0.0)
+                {
                     self.keep(&[c1, c2], to);
                 }
                 end
@@ -2249,7 +2242,9 @@ mod tests {
         );
         let refused = svg_segments("M0 100.00000381 A1 1e-12 0 0 1 0 100.00000382");
         assert!(
-            refused.as_ref().is_err_and(|e| e.contains("grown to reach its two ends")),
+            refused
+                .as_ref()
+                .is_err_and(|e| e.contains("grown to reach its two ends")),
             "{refused:?}"
         );
         // (Its reach is twice the radius GTK draws it with past its ends.)
