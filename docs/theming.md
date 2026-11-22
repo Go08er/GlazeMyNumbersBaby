@@ -1600,9 +1600,11 @@ In `settings.json`, beside the existing keys:
   that isn't installed falls back to the base look and is kept, so the
   theme returns when its folder does.
 - `theme_options[id]` holds only what the user changed. A saved value that
-  no longer fits its option (wrong type, a choice that is gone, out of
-  range) is ignored and the default used. Options the theme no longer has
-  are kept, not deleted.
+  no longer fits its option (wrong type, a choice that is gone, a colour
+  that isn't one, a number that isn't finite) is ignored and the default
+  used; a slider's number out of its range is brought to the nearer end,
+  and onto its step, as 0.3 did. Options the theme no longer has are kept,
+  not deleted.
 - All themes' saved options take 16 KiB at most together. A change that
   would pass that makes room only of what is no longer any theme's: first
   the options of themes that aren't installed (never a built-in theme's,
