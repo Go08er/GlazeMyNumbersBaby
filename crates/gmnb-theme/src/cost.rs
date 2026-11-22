@@ -414,6 +414,18 @@ impl Affine {
         [a * x + c * y, b * x + d * y]
     }
 
+    /// Its inverse, if it has one.
+    fn inverse(&self) -> Option<Affine> {
+        let [a, b, c, d, e, f] = self.0;
+        let det = a * d - b * c;
+        if !det.is_finite() || det.abs() < 1e-300 {
+            return None;
+        }
+        let [ia, ib, ic, id] = [d / det, -b / det, -c / det, a / det];
+        let out = Affine([ia, ib, ic, id, -(ia * e + ic * f), -(ib * e + id * f)]);
+        out.0.iter().all(|v| v.is_finite()).then_some(out)
+    }
+
     /// `n` in its coordinates: `n` first, then `self`.
     fn then(&self, n: &Affine) -> Affine {
         let [a, b, c, d, e, f] = self.0;
@@ -1100,6 +1112,8 @@ struct Level {
     content_g: Option<[f64; 4]>,
     /// The surfaces it blurs (a blur's, a shadow's blurred ones).
     surfaces: Vec<Surface>,
+    /// A blur's: where its node is, in GTK's frame ([`Local`]).
+    local: Option<Local>,
     /// The bytes the surfaces of the levels inside it held at once, at
     /// most ([`SURFACE_HELD`]).
     inner_held: f64,
@@ -1115,6 +1129,25 @@ struct Surface {
     growth: f64,
     shift: [f64; 2],
     shift_g: [f64; 2],
+}
+
+/// A blur's own coordinates: GTK's frame its node is in (the transform node
+/// around it), where the software renderer makes the surface it blurs, of
+/// what is drawn in it in those coordinates, not on the screen
+/// (`gsk_blur_node_draw`, GTK 4.24: an image of the clip's extents, in the
+/// frame's units, grown by its reach and met with the node's box). In a
+/// frame GTK pushed under a scale that shrinks (for something drawn before
+/// the blur), that is larger than on the screen (16-C2: a 320 x 240 rect at
+/// a scale of 0.25 made one of over 300 KB; charged as 80 x 60, under 70
+/// KB).
+#[derive(Clone, Copy, Debug)]
+struct Local {
+    /// From the layer's coordinates to the frame's.
+    inv: Affine,
+    /// Its radius in the frame's units (GTK's node's).
+    radius: f64,
+    /// The box around what is drawn in it, in the frame's units.
+    content: Option<[f64; 4]>,
 }
 
 /// One frame's account.
@@ -1336,6 +1369,16 @@ impl Meter {
         self.charge_two(weight, b, None)
     }
 
+    /// [`Meter::charge`] of an area, in the layer's pixels or another's.
+    fn charge_area(&mut self, weight: f64, area: f64) -> Result<(), f64> {
+        let masks = self.levels.iter().filter(|l| l.mask).count() as f64;
+        self.spent += weight * (1.0 + CLIP_DEPTH * masks) * area / REFERENCE_AREA;
+        if self.spent > self.allowance {
+            return Err(self.spent / self.allowance);
+        }
+        Ok(())
+    }
+
     /// [`Meter::charge`] over two boxes together (where a GTK fixed would
     /// draw, and where GTK 4.24 does).
     fn charge_two(
@@ -1449,6 +1492,18 @@ impl Meter {
                 // reach, [`SURFACE_GROWTH`]; three radii made a clip outside
                 // it let through twice what the renderer draws in it.)
                 self.open(0.0, [SURFACE_GROWTH * device; 4], None, false);
+                // (Its node's frame, after GTK's check of the transform:
+                // the radius GTK gives it is the uniform scale left, 1 if
+                // the check pushed a frame.)
+                let frame = self.gtk.top().frame;
+                let local = frame.inverse().map(|inv| Local {
+                    inv,
+                    radius: f64::from(*r) * before.magnitude() / frame.magnitude(),
+                    content: None,
+                });
+                if let Some(level) = self.levels.last_mut() {
+                    level.local = local.filter(|l| l.radius.is_finite() && *r > 0.0);
+                }
                 if *r > 0.0 {
                     self.blurs(std::iter::once(Surface {
                         weight: BLUR_SURFACE,
@@ -1629,6 +1684,16 @@ impl Meter {
         if seen {
             self.spent += extra;
         }
+        // In the frame of each blur open, where GTK draws it (16-C2).
+        if b.is_some() || g.is_some() {
+            let placed = self.gtk.placed();
+            for level in &mut self.levels {
+                if let Some(l) = &mut level.local {
+                    let at = l.inv.then(&placed).bound(local);
+                    l.content = Some(union(l.content, at));
+                }
+            }
+        }
         // (GTK's box of it is kept for every shape, where it draws it: 16-C6.)
         if let Some(level) = self.levels.last_mut() {
             if let Some(b) = b {
@@ -1684,6 +1749,7 @@ impl Meter {
             content: None,
             content_g: None,
             surfaces: Vec::new(),
+            local: None,
             inner_held: 0.0,
         });
     }
@@ -1752,6 +1818,17 @@ impl Meter {
                 outer.content_g = Some(union(outer.content_g, g));
             }
         }
+        // What it reaches past what was drawn in it counts in the frames of
+        // the blurs around it too (16-C2).
+        if level.reach.iter().chain(&reach_g).any(|r| *r > 0.0)
+            && let Some(g) = reached_g
+        {
+            for outer in &mut self.levels {
+                if let Some(l) = &mut outer.local {
+                    l.content = Some(union(l.content, l.inv.bound(g)));
+                }
+            }
+        }
         // (A blend over all that can be seen through its clips, or, if
         // nothing can, over what it brings into view: in a clip off the
         // window, a blur or a shadow around carrying it on, it was charged
@@ -1770,6 +1847,9 @@ impl Meter {
         // took), grown by that again.
         let d = self.offscreen.density;
         let mut held: f64 = 0.0;
+        // What can be seen where the level's node is drawn, where GTK draws
+        // it: the clips around it (a blur's own surface is cut to it).
+        let clip_g = self.seen_clip_g(self.reachable_g());
         for s in &level.surfaces {
             // Its surface where what it blurs is meant to be, and where
             // GTK 4.24 draws it (R-A), each moved as it is there (16-C5):
@@ -1791,10 +1871,28 @@ impl Meter {
                 surface(level.content_g, true),
             );
             if sm.is_some() || sg.is_some() {
+                // A blur's surface in its own coordinates, as the software
+                // renderer makes it, where that is larger: what is drawn in
+                // it, as far as it is seen where GTK draws it, grown by its
+                // reach there (16-C2). On the screen, as GL makes it.
+                // (The clip's extents where its node is drawn, grown by its
+                // reach, met with what is drawn in it grown so too.)
+                let own = level.local.and_then(|l| {
+                    let by = gtk_blur_reach(0.5 * l.radius);
+                    let clip = grow(l.inv.bound(clip_g?), by);
+                    let seen = grow(l.inv.bound(level.content_g?), by);
+                    let at = meet(meet(grow(l.content?, by), seen)?, clip)?;
+                    Some(area(Some(at)))
+                });
+                let own = own.unwrap_or(0.0);
                 // (A shadow's blurs are made one after another.)
-                held = held.max(SURFACE_HELD * area(sm).max(area(sg)) * d * d);
+                held = held.max(SURFACE_HELD * (area(sm).max(area(sg)) * d * d).max(own));
                 self.spent += BLUR_CALL;
                 self.charge_two(s.weight, sm, sg)?;
+                let screen = area_two(sm, sg);
+                if own > screen {
+                    self.charge_area(s.weight, own - screen)?;
+                }
             }
         }
         self.surfaces_held(held + level.inner_held);

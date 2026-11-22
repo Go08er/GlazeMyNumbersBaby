@@ -4850,3 +4850,20 @@ fn an_effect_around_ordinary_and_doubled_children_is_one_surface() {
         "{mixed} {mixed_held} / {plain} {plain_held}"
     );
 }
+
+/// 16-C2: the software renderer's blur makes its surface in the blur's own
+/// coordinates: under a frame GTK pushed for something drawn before (a
+/// circle under `scale(0.25)`), a blur of a 320 x 240 rect makes a surface
+/// of 320 x 240 and more, though it is 80 x 60 on screen.
+#[test]
+fn a_blur_under_a_shrinking_frame_holds_its_surface_in_its_own_coordinates() {
+    let (_, held) = charged(
+        "shrunk-blur",
+        "draw:scale(0.25, 0.25) draw:circle(4, 4, 1, '#ffffff') draw:push_blur(4) \
+         draw:rect(0, 0, 320, 240, '#ffffff') draw:pop()",
+        400.0,
+        300.0,
+    )
+    .unwrap();
+    assert!(held > 320.0 * 240.0 * 4.0, "{held}");
+}
