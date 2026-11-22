@@ -1741,13 +1741,16 @@ The rules:
    have 16,384 entries at most (65,536 in the module), the values its
    branches carry are 4,096 at most (16,384 in the module), over every
    branch of the module (and both ways of every `if`) its function's
-   locals, added up, are at most 4,194,304, and over every call the values
-   kept live across it (on the operand stack below its arguments), added
-   up, are at most 1,048,576. A module
+   locals, added up, are at most 4,194,304; over every point the compiler
+   makes a call at (a call, its arguments and results; a loop's header and
+   a function's entry, where it checks the deadline; an operation it makes
+   a call of, `memory.grow` or a `table.*` one), the values live there,
+   added up, are at most 262,144; and over every operation the values on
+   the operand stack, added up, are at most 16,777,216. A module
    past any of them is left out, with a note saying which. Code from
    `rustc` is nowhere near them (Aurora's, the largest GMNB ships, comes to
-   under a fiftieth of each: its loops nest 4 deep, 13 in a function at
-   most). A module's memory grows to 64 MiB at most: past
+   under a twentieth of each: its loops nest 4 deep, 13 in a function at
+   most, and 8,928 values are live at its calls). A module's memory grows to 64 MiB at most: past
    that, `memory.grow` returns −1.
 4. **Time.** A call runs inside the deadline of the hook that makes it,
    on the hook's own processor time: a frame's 8 ms, a `style`'s 50 ms,
@@ -1927,7 +1930,7 @@ says so beside *Open themes folder*.
 | A play: `volume`; `rate`; `pan`; `delay` | 0 to 1; 0.5 to 2; −1 to 1; 0 to 1 s |
 | Time: one `sound` call | 2 ms |
 | Modules: count; all together; a module's memory | 4; 256 KiB, counted before anything is compiled; 64 MiB, declared or grown |
-| Modules: what the code asks of the compiler | A type's values: 64; a module's locals: 1,048,576; a function's nesting × locals, and its blocks' values: 524,288 each; a function's nesting: 4,096, its loops nested: 256, its loops: 1,024, squared over the functions: 4,194,304; each loop's locals², and its depth², over the module: 67,108,864 each; branch table entries: 16,384, over the module 65,536; values branches carry: 4,096, over the module 16,384; each branch's (and each `if`'s two ways') locals, over the module: 4,194,304; values live across each call, over the module: 1,048,576 (rule 3) |
+| Modules: what the code asks of the compiler | A type's values: 64; a module's locals: 1,048,576; a function's nesting × locals, and its blocks' values: 524,288 each; a function's nesting: 4,096, its loops nested: 256, its loops: 1,024, squared over the functions: 4,194,304; each loop's locals², and its depth², over the module: 67,108,864 each; branch table entries: 16,384, over the module 65,536; values branches carry: 4,096, over the module 16,384; each branch's (and each `if`'s two ways') locals, over the module: 4,194,304; values live where the compiler makes a call (calls' arguments and results, loops' headers), over the module: 262,144; values on the operand stack over every operation: 16,777,216 (rule 3) |
 | Modules: time; `read` | A call runs inside its hook's deadline; 1 MiB a call |
 | Module pictures: size; count; changes | 262 144 pixels, any shape, 16 384 a side; 4; 30 a second each (counted against "Images: total decoded" at their current size) |
 

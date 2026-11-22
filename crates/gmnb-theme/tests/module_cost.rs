@@ -699,6 +699,12 @@ fn loops_nested_deep_are_refused_before_they_are_compiled() {
         assert!(shape.edge_work <= (1 << 22) / 10, "{file}: {shape:?}");
         assert!(shape.across_calls <= (1 << 20) / 10, "{file}: {shape:?}");
         assert!(shape.values <= (1 << 19) / 10, "{file}: {shape:?}");
+        // Round 15's: the values live where the compiler makes a call, and
+        // on the stack at every operation.
+        let live = live_values(&std::fs::read(root.join(file)).unwrap());
+        eprintln!("{file}: {live:?}");
+        assert!(live.at_calls <= (1 << 18) / 10, "{file}: {live:?}");
+        assert!(live.everywhere <= (1 << 24) / 10, "{file}: {live:?}");
     }
 }
 
@@ -782,7 +788,8 @@ fn ifs_and_values_across_calls_are_counted_before_compiling() {
         &if_else_locals(50_000, 400, 38_000, true),
         "has ifs and branches in a function of 50000 locals",
     );
-    refused("calls", &calls_values(1500), "values live across its calls");
+    let at_calls = "values live where the compiler makes a call";
+    refused("calls", &calls_values(1500), at_calls);
     let one_value = |calls: usize| {
         let mut body = vec![0];
         body.extend(std::iter::repeat_n([0x10, 1], calls).flatten());
@@ -793,15 +800,12 @@ fn ifs_and_values_across_calls_are_counted_before_compiling() {
             &[(0, body), (1, vec![0, 0x41, 0, 0x0b])],
         )
     };
-    refused(
-        "calls-of-one",
-        &one_value(80_000),
-        "values live across its calls",
-    );
+    refused("calls-of-one", &one_value(80_000), at_calls);
     // Astra's eighth review, item 5: a `call_indirect`'s table index is no
     // value kept across it, and was counted as one: calls by either way
-    // count the same, the cap between 1,448 calls of one value (1,047,628
-    // kept) and 1,449 (1,049,076).
+    // count the same, the cap (round 15: each call's results and the
+    // stack below them, 2^18) between 723 calls of one value kept (261,726)
+    // and 724 (262,450).
     for indirect in [false, true] {
         let name = |n: usize| {
             format!(
@@ -809,18 +813,14 @@ fn ifs_and_values_across_calls_are_counted_before_compiling() {
                 ["direct", "indirect"][usize::from(indirect)]
             )
         };
-        assert_eq!(across_calls(&calls_of_one(1448, indirect)), 1_047_628);
-        compiles(&name(1448), &calls_of_one(1448, indirect));
-        refused(
-            &name(1449),
-            &calls_of_one(1449, indirect),
-            "values live across its calls",
-        );
+        assert_eq!(live_values(&calls_of_one(723, indirect)).at_calls, 261_726);
+        compiles(&name(723), &calls_of_one(723, indirect));
+        refused(&name(724), &calls_of_one(724, indirect), at_calls);
     }
     // Just inside: compiled.
     compiles("if-else-fit", &if_else_locals(50_000, 40, 38_000, true));
-    compiles("calls-fit", &calls_values(170));
-    compiles("calls-of-one-fit", &one_value(1400));
+    compiles("calls-fit", &calls_values(80));
+    compiles("calls-of-one-fit", &one_value(700));
 }
 
 /// Gemini's second review: `towers` towers one after another in one
@@ -1169,11 +1169,407 @@ fn measure_shape() {
 /// across 25,000, 0.25 s and 119 MiB; 30,000 across 20,000 blocks each
 /// with a `br_if`, 0.18 s and 91 MiB; 60,000 across 1,000 loops each
 /// branching back, 0.23 s and 42 MiB; 80,000 across 1,000 loops, 0.12 s.
-/// Nothing is counted for them, and they compile.
+/// (Those values were one local read again, which the compiler shares:
+/// values of their own across loops cost it seconds, Gemini's fifteenth
+/// review.) Since round 15 they are counted: the stack across each loop's
+/// header as values live where the compiler makes a call, and across every
+/// operator; within the caps they compile, past them they are refused.
 #[test]
-fn values_left_on_the_stack_across_blocks_compile() {
+fn values_left_on_the_stack_across_blocks_are_counted() {
     let ifs = [0x20, 0, 0x04, 0x40, 0x05, 0x0b];
     let loops_back = [0x03, 0x40, 0x20, 0, 0x0d, 0, 0x0b];
-    compiles("stack-ifs", &stack_across(30_000, 25_000, &ifs));
-    compiles("stack-loops-back", &stack_across(60_000, 1000, &loops_back));
+    refused(
+        "stack-ifs",
+        &stack_across(30_000, 25_000, &ifs),
+        "values on its operand stack",
+    );
+    refused(
+        "stack-loops-back",
+        &stack_across(60_000, 1000, &loops_back),
+        "values on its operand stack",
+    );
+    refused(
+        "stack-loops-back-at-calls",
+        &stack_across(2000, 200, &loops_back),
+        "values live where the compiler makes a call",
+    );
+    compiles("stack-ifs-fit", &stack_across(1000, 2000, &ifs));
+    compiles(
+        "stack-loops-back-fit",
+        &stack_across(2000, 100, &loops_back),
+    );
+}
+
+// ---- Values live where the compiler makes a call (round 15) ---------------------
+
+/// `count` values on the operand stack, each one of its own (a local plus a
+/// number: the compiler can't share them, as it shares a local read again
+/// or a constant), of `ty` (`i32` or `v128`).
+fn distinct_wat(count: usize, ty: &str) -> String {
+    let mut out = String::new();
+    for k in 0..count {
+        out += &format!("(local.get $x) (i32.const {k}) (i32.add) ");
+        if ty == "v128" {
+            out += "(i32x4.splat) ";
+        }
+    }
+    out
+}
+
+/// What adds up the `count` values [`distinct_wat`] left, and drops it.
+fn sum_wat(count: usize, ty: &str) -> String {
+    let add = if ty == "v128" {
+        "(i32x4.add) "
+    } else {
+        "(i32.add) "
+    };
+    add.repeat(count.saturating_sub(1)) + "(drop)"
+}
+
+/// Round 15's shapes, as WebAssembly text (`GMNB_SHAPE`, with `n` and `k`):
+/// - `calls`: `k` functions, each leaving 64 values and calling a function
+///   of 64 parameters and 64 results with them `n` times (Gemini's
+///   fifteenth review: across those calls nothing lies below their
+///   arguments, and nothing was counted); `calls-v128`, of `v128`s;
+/// - `loops`: `k` values on the stack across `n` empty loops (each loop's
+///   header is a call of the compiler's: the epoch's check);
+/// - `calls-live`, `grow-live`, `size-live`, `table-live`, `plain-live`:
+///   `k` values across `n` calls of a function of nothing, `memory.grow`s,
+///   `memory.size`s, `table.size`s, or plain `i32.const` and `drop`s.
+fn live_shape(shape: &str, n: usize, k: usize) -> Vec<u8> {
+    let calls = |ty: &str| {
+        let vals = vec![ty; 64].join(" ");
+        let mut m = format!(
+            "(module (type $h (func (param {vals}) (result {vals}))) (func $h (type $h) {})",
+            (0..64)
+                .map(|i| format!("(local.get {i})"))
+                .collect::<String>()
+        );
+        for f in 0..k {
+            m += &format!(
+                "(func $f{f} (local $x i32) {} {} {})",
+                distinct_wat(64, ty),
+                "(call $h) ".repeat(n),
+                sum_wat(64, ty)
+            );
+        }
+        m + "(export \"f\" (func $f0)))"
+    };
+    let across = |op: &str, extra: &str| {
+        format!(
+            "(module {extra} (func $e) (func $f (local $x i32) {} {} {}) (export \"f\" (func $f)))",
+            distinct_wat(k, "i32"),
+            op.repeat(n),
+            sum_wat(k, "i32")
+        )
+    };
+    // Calls of a function of 64 parameters and none (`params`), or of
+    // none and 64 results, dropped (`results`), `n` of them.
+    let one_way = |params: bool| {
+        let vals = vec!["i32"; 64].join(" ");
+        let (ty, body, call) = if params {
+            (
+                format!("(param {vals})"),
+                String::new(),
+                format!("{} (call $h) ", distinct_wat(64, "i32")),
+            )
+        } else {
+            (
+                format!("(result {vals})"),
+                "(i32.const 0) ".repeat(64),
+                format!("(call $h) {}", "(drop) ".repeat(64)),
+            )
+        };
+        format!(
+            "(module (func $h {ty} {body}) (func $f (local $x i32) {}) (export \"f\" (func $f)))",
+            call.repeat(n)
+        )
+    };
+    let text = match shape {
+        "calls-params" => one_way(true),
+        "calls-results" => one_way(false),
+        "calls-indirect" => {
+            let vals = vec!["i32"; 64].join(" ");
+            format!(
+                "(module (type $h (func (param {vals}) (result {vals}))) (table 1 funcref) (elem (i32.const 0) $h) (func $h (type $h) {}) (func $f (local $x i32) {} {} {}) (export \"f\" (func $f)))",
+                (0..64)
+                    .map(|i| format!("(local.get {i})"))
+                    .collect::<String>(),
+                distinct_wat(64, "i32"),
+                "(call_indirect (type $h) (i32.const 0)) ".repeat(n),
+                sum_wat(64, "i32")
+            )
+        }
+        "calls" => calls("i32"),
+        "calls-v128" => calls("v128"),
+        "loops" => across("(loop) ", ""),
+        "loops-back" => across("(loop (br_if 0 (local.get $x))) ", ""),
+        "blocks-live" => across("(block) ", ""),
+        "calls-live" => across("(call $e) ", ""),
+        "grow-live" => across("(drop (memory.grow (i32.const 0))) ", "(memory 1)"),
+        "size-live" => across("(drop (memory.size)) ", "(memory 1)"),
+        "table-live" => across("(drop (table.size 0)) ", "(table 1 funcref)"),
+        "plain-live" => across("(drop (i32.const 1)) ", ""),
+        other => panic!("no shape {other:?}"),
+    };
+    wat::parse_str(&text).unwrap()
+}
+
+/// This process's processor time (all its threads), in seconds.
+fn cpu_s() -> f64 {
+    // SAFETY: a zeroed rusage to read into.
+    unsafe {
+        let mut u: libc::rusage = std::mem::zeroed();
+        assert_eq!(libc::getrusage(libc::RUSAGE_SELF, &mut u), 0);
+        let t = |v: libc::timeval| v.tv_sec as f64 + v.tv_usec as f64 / 1e6;
+        t(u.ru_utime) + t(u.ru_stime)
+    }
+}
+
+/// Round 15's shapes compiled by an engine set up as GMNB's
+/// (`module.rs`'s `config`), with no check before: how long and how much
+/// memory, alone in its process (`GMNB_SHAPE`, `GMNB_COUNT` (n),
+/// `GMNB_VALUES` (k); run it by name, `--ignored --exact`).
+#[test]
+#[ignore = "a measurement, run alone"]
+fn measure_values_live_at_calls() {
+    let shape = std::env::var("GMNB_SHAPE").unwrap_or_default();
+    let get = |v: &str, d: usize| {
+        std::env::var(v)
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(d)
+    };
+    let (n, k) = (get("GMNB_COUNT", 1000), get("GMNB_VALUES", 64));
+    let bytes = live_shape(&shape, n, k);
+    let mut c = wasmtime::Config::new();
+    c.epoch_interruption(true)
+        .max_wasm_stack(512 << 10)
+        .wasm_simd(true)
+        .wasm_relaxed_simd(false)
+        .cranelift_nan_canonicalization(true)
+        .wasm_bulk_memory(true)
+        .wasm_multi_value(true)
+        .wasm_multi_memory(false)
+        .wasm_memory64(false)
+        .wasm_tail_call(false)
+        .wasm_backtrace(false)
+        .debug_info(false);
+    let engine = wasmtime::Engine::new(&c).unwrap();
+    let live = live_values(&bytes);
+    let (before, cpu, start) = (peak_kib(), cpu_s(), Instant::now());
+    let made = wasmtime::Module::new(&engine, &bytes).is_ok();
+    eprintln!(
+        "MEASURE {shape} n {n} k {k}: {} bytes, live {live:?}: compiled {made} in {:.2} s ({:.2} s of processor), peak {} MiB (before {} MiB)",
+        bytes.len(),
+        start.elapsed().as_secs_f64(),
+        cpu_s() - cpu,
+        peak_kib() / 1024,
+        before / 1024
+    );
+}
+
+/// What [`live_values`] counts.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+struct Live {
+    /// At each point the compiler makes a call (a call; a loop's header and
+    /// a function's entry, the epoch's check; an operation it makes a call
+    /// of), the values live there: the operand stack, a call's results, a
+    /// function's parameters.
+    at_calls: u64,
+    /// At every operator, the operand stack, and each call's results.
+    everywhere: u64,
+}
+
+/// [`Live`] for `bytes`, counted as `module.rs`'s precheck counts it, from
+/// a validator's operand stack.
+fn live_values(bytes: &[u8]) -> Live {
+    use wasmparser::{Operator, Parser, Payload, TypeRef, ValidPayload, Validator, WasmFeatures};
+    let mut v = Validator::new_with_features(WasmFeatures::all());
+    let (mut types, mut imported, mut funcs) = (Vec::new(), Vec::new(), Vec::new());
+    let mut defined = 0usize;
+    let mut live = Live::default();
+    for payload in Parser::new(0).parse_all(bytes) {
+        let payload = payload.unwrap();
+        match &payload {
+            Payload::TypeSection(r) => {
+                for group in r.clone() {
+                    for ty in group.unwrap().into_types() {
+                        let f = ty.unwrap_func();
+                        types.push((f.params().len() as u64, f.results().len() as u64));
+                    }
+                }
+            }
+            Payload::ImportSection(r) => {
+                for import in r.clone() {
+                    if let TypeRef::Func(t) = import.unwrap().ty {
+                        imported.push(t);
+                    }
+                }
+            }
+            Payload::FunctionSection(r) => {
+                for f in r.clone() {
+                    funcs.push(f.unwrap());
+                }
+            }
+            _ => {}
+        }
+        if let ValidPayload::Func(f, body) = v.payload(&payload).unwrap() {
+            let mut f = f.into_validator(Default::default());
+            // Its entry: its parameters live across the epoch's check.
+            let params = types[funcs[defined] as usize].0;
+            defined += 1;
+            live.at_calls += params;
+            for local in body.get_locals_reader().unwrap() {
+                let (count, ty) = local.unwrap();
+                f.define_locals(0, count, ty).unwrap();
+            }
+            for op in body
+                .get_operators_reader()
+                .unwrap()
+                .into_iter_with_offsets()
+            {
+                let (op, offset) = op.unwrap();
+                let height = u64::from(f.operand_stack_height());
+                let callee = match &op {
+                    Operator::Call { function_index } => {
+                        let at = *function_index as usize;
+                        Some(if at < imported.len() {
+                            imported[at]
+                        } else {
+                            funcs[at - imported.len()]
+                        })
+                    }
+                    Operator::CallIndirect { type_index, .. } => Some(*type_index),
+                    _ => None,
+                };
+                let results = callee.map_or(0, |t| types[t as usize].1);
+                let lowered = matches!(
+                    op,
+                    Operator::Loop { .. }
+                        | Operator::MemoryGrow { .. }
+                        | Operator::MemoryFill { .. }
+                        | Operator::MemoryCopy { .. }
+                        | Operator::MemoryInit { .. }
+                        | Operator::DataDrop { .. }
+                        | Operator::TableGet { .. }
+                        | Operator::TableSet { .. }
+                        | Operator::TableGrow { .. }
+                        | Operator::TableSize { .. }
+                        | Operator::TableFill { .. }
+                        | Operator::TableCopy { .. }
+                        | Operator::TableInit { .. }
+                        | Operator::ElemDrop { .. }
+                        | Operator::RefFunc { .. }
+                );
+                // (A `call_indirect`'s table index is no value kept.)
+                let selector = u64::from(matches!(op, Operator::CallIndirect { .. }));
+                let here = height - selector + results;
+                if callee.is_some() || lowered {
+                    live.at_calls += here;
+                }
+                live.everywhere += here;
+                f.op(offset, &op).unwrap();
+            }
+        }
+    }
+    live
+}
+
+/// What the modules GMNB ships come to in [`live_values`] (run it by name,
+/// `--ignored --exact`).
+#[test]
+#[ignore = "a measurement"]
+fn measure_shipped_modules() {
+    let themes = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/gmnb/themes");
+    for module in [
+        "aurora/theme.wasm",
+        "swirls/paint.wasm",
+        "sprinkles/paint.wasm",
+    ] {
+        let Ok(bytes) = std::fs::read(themes.join(module)) else {
+            eprintln!("SHIPPED {module}: none");
+            continue;
+        };
+        eprintln!(
+            "SHIPPED {module}: {} bytes, {:?}",
+            bytes.len(),
+            live_values(&bytes)
+        );
+    }
+}
+
+/// The most `n` for which `shape` at `k` keeps [`Live`]'s `count` within
+/// `cap` (and the count there).
+fn largest(shape: &str, k: usize, cap: u64, count: impl Fn(Live) -> u64) -> usize {
+    let (mut lo, mut hi) = (0usize, 1usize);
+    while count(live_values(&live_shape(shape, hi, k))) <= cap {
+        (lo, hi) = (hi, hi * 2);
+    }
+    while hi - lo > 1 {
+        let mid = (lo + hi) / 2;
+        if count(live_values(&live_shape(shape, mid, k))) <= cap {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    lo
+}
+
+/// Gemini's fifteenth review: what the compiler takes over the values live
+/// where it makes a call. Calls of a function of 64 values each way keep
+/// nothing below their arguments, and were counted as nothing: twelve
+/// functions of 7,000 such calls (173 KiB) took it 57 s and 629 MB, 8,000
+/// of `v128`s (17 KiB) 5.1 s and 563 MB; and 4,000 values on the stack
+/// across 1,000 loops branching back, each header the epoch's check
+/// (35 KiB), 3 s. Each is refused by reading it now. At the cap (2^18 of
+/// them, added up) each kind of point compiles, in a second or two here,
+/// and one more is refused: calls of 64 each way, of `v128`s, by
+/// `call_indirect`, loops' headers, `memory.grow`s; and past 2^24 values
+/// on the stack over every operator (the backstop: values across plain
+/// operations, which cost little).
+#[test]
+fn values_live_where_the_compiler_makes_a_call_are_counted() {
+    let at_calls = "values live where the compiler makes a call";
+    refused("gemini-calls", &live_shape("calls", 7000, 12), at_calls);
+    refused(
+        "gemini-calls-v128",
+        &live_shape("calls-v128", 8000, 1),
+        at_calls,
+    );
+    // (Its 4,000 values, pushed, pass the backstop first.)
+    refused(
+        "gemini-loops",
+        &live_shape("loops-back", 1000, 4000),
+        "the compiler's time grows with them",
+    );
+    let cap = 1u64 << 18;
+    for (shape, k) in [
+        ("calls", 1),
+        ("calls-v128", 1),
+        ("calls-indirect", 1),
+        ("loops-back", 2000),
+        ("grow-live", 2000),
+        ("table-live", 2000),
+    ] {
+        let n = largest(shape, k, cap, |l| l.at_calls);
+        assert!(n > 0, "{shape}");
+        compiles(&format!("{shape}-{n}"), &live_shape(shape, n, k));
+        refused(
+            &format!("{shape}-{}", n + 1),
+            &live_shape(shape, n + 1, k),
+            at_calls,
+        );
+    }
+    let n = largest("plain-live", 1000, 1 << 24, |l| l.everywhere);
+    compiles(
+        &format!("plain-live-{n}"),
+        &live_shape("plain-live", n, 1000),
+    );
+    refused(
+        &format!("plain-live-{}", n + 1),
+        &live_shape("plain-live", n + 1, 1000),
+        "values on its operand stack",
+    );
 }

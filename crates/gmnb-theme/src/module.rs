@@ -90,7 +90,8 @@ const COMPILE_STACK: usize = 16 << 20;
 /// What the compiler's time and memory grow with, counted before it starts
 /// (see [`precheck`]): Cranelift can't be stopped, and a few kilobytes of
 /// bytes can ask it for gigabytes or hours. Aurora, the largest module GMNB
-/// ships, comes to under a hundredth of each.
+/// ships, comes to under a hundredth of each but the values live where the
+/// compiler makes a call (3.4% of [`MAX_LIVE_AT_CALLS`]).
 ///
 /// The values a function type (and so a block) takes or gives.
 const MAX_ARITY: usize = 64;
@@ -135,10 +136,39 @@ const MAX_NESTING: u64 = 4096;
 const MAX_TABLE_ENTRIES: u64 = 1 << 14;
 const MAX_TABLE_ENTRIES_ALL: u64 = 1 << 16;
 const MAX_EDGE_WORK: u64 = 1 << 22;
-/// Over every call of the module, the values on the operand stack below its
-/// arguments (kept live across it), added up. Code from `rustc` keeps none
-/// there.
-const MAX_ACROSS_CALLS: u64 = 1 << 20;
+/// Over every point the compiler makes a call at, the values live there,
+/// added up: at a `call` or a `call_indirect` (and a tail or reference call,
+/// were they on), the operand stack (its arguments among it, a table's
+/// index not) and its results; at a loop's header and a function's entry,
+/// where the compiler checks the epoch (a call when it has moved), the
+/// operand stack (a loop's parameters among it) and the parameters; at an
+/// operation the compiler makes a call of (`memory.grow`, `memory.fill`,
+/// `copy` and `init`, `data.drop`, every `table.*` and `elem.drop`,
+/// `ref.func`), the operand stack. The compiler moves a call's arguments
+/// and results into their places, and keeps the rest across it.
+///
+/// Measured on the VM (an 8-thread Ryzen 7 5800H; wasmtime 36 set up as
+/// [`config`]; `module_cost.rs`'s `measure_values_live_at_calls`, each
+/// alone, processor time): at 2^18, 2,048 calls of a function of 64 `i32`
+/// parameters and results took 1.05 s and 147 MiB, of `v128`s 0.98 s, by
+/// `call_indirect` 1.55 s and 203 MiB (the dearest), 4,096 of one giving
+/// 64 0.71 s, twelve functions of 170 0.79 s, and 4,000 values across 65
+/// loops branching back 0.04 s. Past it, 4,096 such calls took 2.6 s and
+/// 309 MiB, by `call_indirect` 3.9 s and 398 MiB; 4,000 values across
+/// 4,000 loops branching back (16 M) 2.6 s; and Gemini's fifteenth review's
+/// twelve functions of 7,000 (10.75 M), 57 s and 629 MB. (Counted below
+/// the arguments alone, 1 << 20 of them, it missed those: Gemini's
+/// fifteenth review.) Aurora's module comes to 8,928 (3.4%), Swirls' to
+/// 240.
+const MAX_LIVE_AT_CALLS: u64 = 1 << 18;
+/// Over every operator of the module, the operand stack, and each call's
+/// results, added up: a backstop beside the counts above, for a point the
+/// compiler makes a call at that they don't name. Measured as above: 4,000
+/// values across 2,000 plain operations (48 M) took 0.04 s; across 4,000
+/// loops branching back, each a call of the compiler's, 2.6 s, which 2^24
+/// is for every operator one. Aurora's module comes to 69,442 (0.4%),
+/// Swirls' to 11,646.
+const MAX_LIVE_EVERYWHERE: u64 = 1 << 24;
 /// The values branches carry to their targets (a block's results, a loop's
 /// parameters), in a function and in the module: the compiler's time grows
 /// with them about squared (one table to 128 blocks of 64 values, 8,256 of
@@ -718,12 +748,43 @@ struct Cost {
     edge_work: u64,
     /// The values branches carry, added up.
     branch_values: u64,
-    /// The values on the operand stack across each call (below its
-    /// arguments), added up.
-    across_calls: u64,
+    /// The values live where the compiler makes a call, added up
+    /// ([`MAX_LIVE_AT_CALLS`]); and at every operator
+    /// ([`MAX_LIVE_EVERYWHERE`]).
+    live_at_calls: u64,
+    live_everywhere: u64,
 }
 
 impl Cost {
+    /// `values` live at an operator, `at_call` if the compiler makes a call
+    /// there, counted into `at_calls` and `everywhere` (the module's): `Err`
+    /// past [`MAX_LIVE_AT_CALLS`] or [`MAX_LIVE_EVERYWHERE`].
+    fn live(
+        at_calls: &mut u64,
+        everywhere: &mut u64,
+        values: u64,
+        at_call: bool,
+    ) -> Result<(), String> {
+        *everywhere = everywhere.saturating_add(values);
+        if at_call {
+            *at_calls = at_calls.saturating_add(values);
+        }
+        if *at_calls > MAX_LIVE_AT_CALLS {
+            return Err(format!(
+                "keeps more than {MAX_LIVE_AT_CALLS} values live where the compiler makes a call \
+                 (its calls' arguments and results, the operand stack at each call and loop), \
+                 added up: the compiler's time grows with them"
+            ));
+        }
+        if *everywhere > MAX_LIVE_EVERYWHERE {
+            return Err(format!(
+                "keeps more than {MAX_LIVE_EVERYWHERE} values on its operand stack, added up \
+                 over its operations: the compiler's time grows with them"
+            ));
+        }
+        Ok(())
+    }
+
     /// Counts the next function's `body`: `Err` if it, or what is counted
     /// of the module before it, is more than the compiler is to be given.
     ///
@@ -743,6 +804,13 @@ impl Cost {
             .copied()
             .unwrap_or_default();
         self.read += 1;
+        // Its entry: its parameters live across the epoch's check.
+        Self::live(
+            &mut self.live_at_calls,
+            &mut self.live_everywhere,
+            params as u64,
+            true,
+        )?;
         let mut locals = params as u64;
         for local in body.get_locals_reader().map_err(bad)? {
             let (count, ty) = local.map_err(bad)?;
@@ -795,42 +863,61 @@ impl Cost {
             .into_iter_with_offsets()
         {
             let (op, offset) = op.map_err(bad)?;
-            // The values a call keeps live across it: those on the operand
-            // stack below its arguments (Gemini's fourth review, item 4: 1,500
-            // calls each giving 64 values kept, 6.7 s and 441 MiB; 80,000
-            // giving one, 9.5 s). Told by the validator, as it stands
-            // before the call.
+            // The values live where the compiler makes a call (Gemini's
+            // fourth review, item 4: 1,500 calls each giving 64 values
+            // kept, 6.7 s and 441 MiB; its fifteenth: calls of 64 values
+            // each way, nothing below their arguments, 57 s; values across
+            // loops, each header the epoch's check, 3 s), and at every
+            // operator. Told by the validator, as it stands before the
+            // operator.
             if let Some(v) = func.as_mut() {
-                let callee = match &op {
-                    Operator::Call { function_index } => {
-                        let at = *function_index as usize;
-                        let ty = match at.checked_sub(self.imported.len()) {
-                            None => self.imported.get(at).copied(),
-                            Some(defined) => self.funcs.get(defined).copied(),
-                        };
-                        Some(ty)
+                let ty_of = |at: u32| {
+                    let at = at as usize;
+                    match at.checked_sub(self.imported.len()) {
+                        None => self.imported.get(at).copied(),
+                        Some(defined) => self.funcs.get(defined).copied(),
                     }
-                    Operator::CallIndirect { type_index, .. } => Some(Some(*type_index)),
-                    _ => None,
                 };
-                if let Some(ty) = callee {
-                    // A `call_indirect` takes the index into its table too,
-                    // no value kept across it (Astra's eighth review, item
-                    // 5: it was counted as one).
-                    let selector = u64::from(matches!(op, Operator::CallIndirect { .. }));
-                    let params = ty
-                        .and_then(|t| self.types.get(t as usize))
-                        .map_or(0, |(params, _)| *params as u64);
-                    let across =
-                        u64::from(v.operand_stack_height()).saturating_sub(params + selector);
-                    self.across_calls = self.across_calls.saturating_add(across);
-                    if self.across_calls > MAX_ACROSS_CALLS {
-                        return Err(format!(
-                            "keeps more than {MAX_ACROSS_CALLS} values live across its calls, \
-                             added up over them: the compiler's time grows with them"
-                        ));
+                // A call's type, and whether its last operand is a table's
+                // index (no value kept across it: Astra's eighth review,
+                // item 5); or whether the compiler makes a call of it.
+                let (callee, selector, lowered) = match &op {
+                    Operator::Call { function_index } | Operator::ReturnCall { function_index } => {
+                        (Some(ty_of(*function_index)), 0, false)
                     }
-                }
+                    Operator::CallIndirect { type_index, .. }
+                    | Operator::ReturnCallIndirect { type_index, .. }
+                    | Operator::CallRef { type_index }
+                    | Operator::ReturnCallRef { type_index } => (Some(Some(*type_index)), 1, false),
+                    Operator::Loop { .. }
+                    | Operator::MemoryGrow { .. }
+                    | Operator::MemoryFill { .. }
+                    | Operator::MemoryCopy { .. }
+                    | Operator::MemoryInit { .. }
+                    | Operator::DataDrop { .. }
+                    | Operator::TableGet { .. }
+                    | Operator::TableSet { .. }
+                    | Operator::TableGrow { .. }
+                    | Operator::TableSize { .. }
+                    | Operator::TableFill { .. }
+                    | Operator::TableCopy { .. }
+                    | Operator::TableInit { .. }
+                    | Operator::ElemDrop { .. }
+                    | Operator::RefFunc { .. } => (None, 0, true),
+                    _ => (None, 0, false),
+                };
+                let results = callee
+                    .flatten()
+                    .and_then(|t| self.types.get(t as usize))
+                    .map_or(0, |(_, results)| *results as u64);
+                let height = u64::from(v.operand_stack_height());
+                let here = height.saturating_sub(selector).saturating_add(results);
+                Self::live(
+                    &mut self.live_at_calls,
+                    &mut self.live_everywhere,
+                    here,
+                    callee.is_some() || lowered,
+                )?;
                 if v.op(offset, &op).is_err() {
                     func = None;
                 }
