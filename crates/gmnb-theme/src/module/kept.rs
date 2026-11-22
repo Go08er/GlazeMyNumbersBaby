@@ -69,6 +69,11 @@
 //!   nothing ([`Session::write`] asks again once it has it), one under way
 //!   removes the file it wrote, and a missing folder is made only while
 //!   the setting stands (under the setting, which the turn-off takes).
+//!   Nor does anything remove a file there but a write's own: a file goes
+//!   to make room, a stale temporary file or a bad one goes, and a write
+//!   is renamed into place, each under the setting while the setting it
+//!   began with stands ([`standing`]; Astra's seventeenth review, 17-K1:
+//!   a write turned off after its look made room all the same).
 //! - A turn-off never removes a file another GMNB published after it: it
 //!   takes the folder's lock as it turns the cache off and holds it till
 //!   its removal is done, and finding it held, removes nothing.
@@ -203,6 +208,19 @@ static TEMP: AtomicU64 = AtomicU64::new(0);
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// The setting, held, if `generation` is still its own: what removes a file
+/// of the folder's that isn't its own, or publishes one, does so holding it
+/// (an `unlink` or a `rename`), so that a turn-off came first, and nothing
+/// goes or comes, or comes after it, and finds the folder's lock free once
+/// it is let go (Astra's seventeenth review, the module cache, 17-K1: a
+/// write let the setting go after its look, and a turn-off then, finding the
+/// lock held, removed nothing, while the write went on to remove a module
+/// to make room, published its own, and removed only that one).
+fn standing(generation: u64) -> Option<MutexGuard<'static, Setting>> {
+    let setting = lock(&SETTING);
+    (setting.generation == generation).then_some(setting)
 }
 
 /// Keeps compiled modules in `at` from now on (`None`: off, the library's
@@ -546,7 +564,10 @@ fn our_files(dir: &OwnedFd) -> (Vec<(CString, Ours)>, bool) {
 /// a file's size failing (a file gone meanwhile holds nothing), and a
 /// stale temporary file that couldn't be removed counts, and stays (the
 /// third outside review's item 3: each was counted as nothing).
-fn make_room(dir: &OwnedFd, incoming: u64, cap: u64) -> bool {
+/// Each file goes only while the setting of `generation` stands, held as
+/// it goes ([`standing`]); once it doesn't, nothing more goes, and nothing
+/// is to be written (17-K1).
+fn make_room(dir: &OwnedFd, incoming: u64, cap: u64, generation: u64) -> bool {
     let now = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap_or_default();
@@ -569,11 +590,16 @@ fn make_room(dir: &OwnedFd, incoming: u64, cap: u64) -> bool {
         );
         let size = st.st_size.max(0) as u64;
         if kind == Ours::Temp {
-            let gone = now.saturating_sub(modified) > STALE
-                && matches!(
+            let stale = now.saturating_sub(modified) > STALE;
+            let gone = stale && {
+                let Some(_setting) = standing(generation) else {
+                    return false;
+                };
+                matches!(
                     rustix::fs::unlinkat(dir, &name, AtFlags::empty()),
                     Ok(()) | Err(Errno::NOENT)
-                );
+                )
+            };
             if !gone {
                 total += size;
                 under_way += size;
@@ -591,6 +617,9 @@ fn make_room(dir: &OwnedFd, incoming: u64, cap: u64) -> bool {
         if total + incoming <= cap {
             break;
         }
+        let Some(_setting) = standing(generation) else {
+            return false;
+        };
         if rustix::fs::unlinkat(dir, &name, AtFlags::empty()).is_ok() {
             total -= size;
         }
@@ -830,14 +859,16 @@ fn read_file(
 /// look holds it, so that a turn-off meanwhile waits and then finds the lock
 /// free (Gemini's fifteenth review: a turn-off as it removed found the lock
 /// held, and the files stayed, the cache off).
-fn remove_bad(dir: &OwnedFd, name: &str, seen: Option<Seen>) {
+fn remove_bad(dir: &OwnedFd, name: &str, seen: Option<Seen>, generation: u64) {
     let Some(seen) = seen else { return };
     if !lock_folder_within(dir, Duration::ZERO) {
         return;
     }
     let setting = lock(&SETTING);
-    // (The file still held open: its inode is no other's.)
-    if entry(dir, name) == Some(seen.entry) {
+    // (The file still held open: its inode is no other's. And only while
+    // the setting the read began with stands: after a turn-off nothing of
+    // the folder's goes but a write's own file, 17-K1.)
+    if setting.generation == generation && entry(dir, name) == Some(seen.entry) {
         // (A folder in its place goes if it is empty: unlinking one is
         // `EISDIR`. One with something in it isn't GMNB's to remove.)
         if rustix::fs::unlinkat(dir, name, AtFlags::empty()) == Err(Errno::ISDIR) {
@@ -858,14 +889,27 @@ enum Put {
     /// The folder isn't there any more: removed since it was opened (the
     /// user's, or Settings' switch turned off and on while a job compiled).
     Gone,
+    /// The setting it was written for no longer stands: not published, its
+    /// temporary file gone (17-K1).
+    Off,
     /// Anything else, and why.
     Failed(String),
 }
 
 /// Writes `head` and `payload` as `name` in `dir`: into a temporary file
-/// of its own, flushed to the disk, then renamed over it. `Err`: why it
-/// couldn't be (the folder can't be written).
-fn put(dir: &OwnedFd, name: &str, module: &Digest, head: &[u8], payload: &[u8]) -> Result<(), Put> {
+/// of its own, flushed to the disk, then renamed over it, while the setting
+/// of `generation` stands (held as it is: [`standing`]). `Err`: why it
+/// couldn't be (the folder can't be written, or the setting has changed).
+fn put(
+    dir: &OwnedFd,
+    name: &str,
+    module: &Digest,
+    (head, payload): (&[u8], &[u8]),
+    generation: u64,
+) -> Result<(), Put> {
+    if standing(generation).is_none() {
+        return Err(Put::Off);
+    }
     let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     let mut attempts = 0;
     let (temp, fd) = loop {
@@ -888,13 +932,18 @@ fn put(dir: &OwnedFd, name: &str, module: &Digest, head: &[u8], payload: &[u8]) 
         .and_then(|()| file.write_all(payload))
         .and_then(|()| file.sync_all());
     drop(file);
-    let done = written
-        .map_err(|e| e.to_string())
-        .and_then(|()| rustix::fs::renameat(dir, &temp, dir, name).map_err(|e| e.to_string()));
+    let done = match written {
+        Err(e) => Err(Put::Failed(format!("it can't be written ({e})"))),
+        Ok(()) => match standing(generation) {
+            None => Err(Put::Off),
+            Some(_setting) => rustix::fs::renameat(dir, &temp, dir, name)
+                .map_err(|e| Put::Failed(format!("it can't be written ({e})"))),
+        },
+    };
     if done.is_err() {
         let _ = rustix::fs::unlinkat(dir, &temp, AtFlags::empty());
     }
-    done.map_err(|e| Put::Failed(format!("it can't be written ({e})")))
+    done
 }
 
 // ---- A job's session ---------------------------------------------------------------------
@@ -987,6 +1036,7 @@ impl Session {
         }
         let name = file_name(module);
         let cap = self.at.file_cap();
+        let generation = self.generation;
         let dir = self.dir(false)?;
         match read_file(dir, &name, cap, engine, module) {
             Found::Module(module) => Some(module),
@@ -996,7 +1046,7 @@ impl Session {
                 if let Some(meanwhile) = tests::AFTER_LOOK.with(std::cell::Cell::take) {
                     meanwhile();
                 }
-                remove_bad(dir, &name, seen);
+                remove_bad(dir, &name, seen, generation);
                 None
             }
         }
@@ -1091,7 +1141,8 @@ impl Session {
             if let Some(meanwhile) = tests::AFTER_LOCK.with(std::cell::Cell::take) {
                 meanwhile();
             }
-            let done = make_room(dir, size, cap).then(|| put(dir, &name, module, &head, &payload));
+            let done = make_room(dir, size, cap, generation)
+                .then(|| put(dir, &name, module, (&head, &payload), generation));
             // Turned off as it wrote: the turn-off found the lock held and
             // removed nothing, so the file it wrote goes now, under the lock
             // (no GMNB can have replaced it). The setting is held from this
@@ -1135,6 +1186,7 @@ impl Session {
                     noted(&at, &why);
                     return false;
                 }
+                Err(Put::Off) => return false,
             }
         }
     }
@@ -1203,6 +1255,11 @@ mod tests {
         lock(&ONE)
     }
 
+    /// The setting's generation now (its turn taken: [`setting`]).
+    fn now() -> u64 {
+        lock(&SETTING).generation
+    }
+
     #[test]
     fn only_gmnbs_names_are_its_files() {
         let hex = "0123456789abcdef".repeat(4);
@@ -1266,6 +1323,7 @@ mod tests {
     /// and a file more.
     #[test]
     fn a_file_written_again_is_counted_till_its_new_one_is_in_place() {
+        let _turn = setting();
         let (base, opened) = scratch("again");
         let folder = base.join("gmnb/modules");
         let name = |c: &str| format!("{}.cwasm", c.repeat(64));
@@ -1273,7 +1331,7 @@ mod tests {
         let cap = 2 * size;
         std::fs::write(folder.join(name("a")), vec![0u8; size as usize]).unwrap();
         std::fs::write(folder.join(name("b")), vec![0u8; size as usize]).unwrap();
-        assert!(make_room(&opened.dir, size, cap));
+        assert!(make_room(&opened.dir, size, cap, now()));
         let held: u64 = std::fs::read_dir(&folder)
             .unwrap()
             .map(|e| e.unwrap().metadata().unwrap().len())
@@ -1290,6 +1348,7 @@ mod tests {
     /// counted as empty, and the write approved.
     #[test]
     fn a_folder_that_cant_be_listed_is_not_written() {
+        let _turn = setting();
         let (base, _opened) = scratch("unlisted");
         let path = base.join("gmnb/modules");
         let fd = rustix::fs::open(
@@ -1298,7 +1357,7 @@ mod tests {
             Mode::empty(),
         )
         .unwrap();
-        assert!(!make_room(&fd, 1, 1 << 20));
+        assert!(!make_room(&fd, 1, 1 << 20, now()));
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -1307,6 +1366,7 @@ mod tests {
     /// folder is read-only) counted nothing.
     #[test]
     fn a_stale_temporary_file_that_cant_be_removed_is_counted() {
+        let _turn = setting();
         use std::os::unix::fs::PermissionsExt;
         let (base, opened) = scratch("stale");
         let folder = base.join("gmnb/modules");
@@ -1320,7 +1380,7 @@ mod tests {
             .set_modified(SystemTime::now() - Duration::from_secs(120))
             .unwrap();
         std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o500)).unwrap();
-        let room = make_room(&opened.dir, size, size * 3 / 2);
+        let room = make_room(&opened.dir, size, size * 3 / 2, now());
         std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
         assert!(temp.exists(), "it couldn't be removed");
         assert!(!room, "it counts till it is gone");
@@ -1593,7 +1653,9 @@ mod tests {
     /// turn-off had returned nothing of this GMNB's was made or written,
     /// another GMNB's file published after it stayed, and nothing took
     /// 0.6 s (each event comes at its seam, which then waits 100 ms for
-    /// it).
+    /// it); and a file kept that the write would remove to make room (the
+    /// folder has room for one) stayed where the turn-off found the lock
+    /// held by the write (17-K1).
     #[test]
     fn every_seam_keeps_what_holds() {
         #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1608,6 +1670,8 @@ mod tests {
         let compiled = wasmtime::Module::new(&engine, b"\0asm\x01\0\0\0").unwrap();
         let module = [9u8; 32];
         let quick = Duration::from_millis(600);
+        let room = (HEADER + compiled.serialize().unwrap().len()) as u64;
+        let evictable_name = format!("{}.cwasm", "f".repeat(64));
         for seam in [
             "before make",
             "before lock",
@@ -1625,10 +1689,13 @@ mod tests {
                     .join(format!("gmnb-kept-unit-{}-seams", std::process::id()));
                 let _ = std::fs::remove_dir_all(&base);
                 std::fs::create_dir_all(&base).unwrap();
-                let at = Folder::new(&base, "gmnb/modules");
+                let mut at = Folder::new(&base, "gmnb/modules");
+                at.cap = room + room / 2;
                 let folder = base.join("gmnb/modules");
+                let evictable = folder.join(&evictable_name);
                 if seam != "before make" {
                     open(&at, true).unwrap().unwrap();
+                    std::fs::write(&evictable, vec![0u8; room as usize]).unwrap();
                 }
                 set(Some(at.clone()));
                 let mut session = Session::now().expect("on");
@@ -1688,6 +1755,12 @@ mod tests {
                 }
                 if seam == "before make" {
                     assert!(!folder.exists(), "{what}: the folder made");
+                }
+                if matches!(seam, "as it takes the lock" | "with the lock") {
+                    assert!(
+                        evictable.exists(),
+                        "{what}: a file kept removed to make room"
+                    );
                 }
                 if let Some(published) = published {
                     assert!(published, "{what}: the other GMNB never had the lock");
@@ -2018,6 +2091,42 @@ mod tests {
             !wrote && !path.exists(),
             "the write under way as it was turned off stayed"
         );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Astra's seventeenth review (the module cache), 17-K1: a write
+    /// turned off after its look, holding the lock (the turn-off finding it
+    /// held, and removing nothing), removes no file of the folder's but its
+    /// own: here the folder has room for one file, and A, kept, would go
+    /// for B. It went: the write made room after letting the setting go,
+    /// then published B, and its last look removed only B.
+    #[test]
+    fn a_write_turned_off_after_its_look_evicts_nothing() {
+        let _turn = setting();
+        let (base, _opened) = scratch("off-evict");
+        let folder = base.join("gmnb/modules");
+        let engine = wasmtime::Engine::default();
+        let compiled = wasmtime::Module::new(&engine, b"\0asm\x01\0\0\0").unwrap();
+        let module = [6u8; 32];
+        let b = folder.join(file_name(&module));
+        let size = (HEADER + compiled.serialize().unwrap().len()) as u64;
+        let a = folder.join(format!("{}.cwasm", "a".repeat(64)));
+        std::fs::write(&a, vec![0u8; size as usize]).unwrap();
+        let mut at = Folder::new(&base, "gmnb/modules");
+        at.cap = size + size / 2;
+        set(Some(at));
+        let mut session = Session::now().expect("on");
+        AFTER_LOCK.with(|h| {
+            h.set(Some(Box::new(|| {
+                assert!(
+                    turn_off().is_none(),
+                    "the write holds the lock: nothing goes"
+                );
+            })))
+        });
+        let wrote = session.write(&module, &compiled);
+        assert!(!wrote && !b.exists(), "B was written after the turn-off");
+        assert!(a.exists(), "A was evicted after the turn-off");
         let _ = std::fs::remove_dir_all(&base);
     }
 

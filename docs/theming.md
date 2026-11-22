@@ -1911,8 +1911,9 @@ as `module_cache` in `settings.json`).
   thread of its own, the folder locked from that moment till it is done,
   so no GMNB writes there meanwhile; if another GMNB, or a write of this
   one's, holds the lock just then, nothing goes till the next turn-off).
-  No write of this GMNB's lands after it: one waiting for the lock writes
-  nothing, and one under way removes its file. Turned on again, it starts
+  No write of this GMNB's lands after it, nor removes a file kept to make
+  room: one waiting for the lock writes nothing, and one under way stops
+  and removes its own file. Turned on again, it starts
   empty;
   turned on again before that removal has run, it keeps what was there.
 
