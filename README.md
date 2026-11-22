@@ -223,6 +223,7 @@ Everything goes through the flake; you don't need Rust installed.
 | **Flatpak bundles** | `nix run .#flatpak` → `dist/GMNB.flatpak`, `nix run .#flatpak-dgmnb` → `dist/DGMNB.flatpak` |
 | Flatpak bundle + install | `nix run .#flatpak -- --install` (same for `flatpak-dgmnb`) |
 | Refresh `cargo-sources.json` after changing dependencies | `nix run .#update-cargo-sources` |
+| Check it against the manifests' pinned commit (at a release, once they are pinned; `HEAD` for the tree) | `packaging/flatpak/check-sources.py` |
 
 Without Nix: Rust ≥ 1.92 and a C compiler for the vendored CORE-MATH (on
 x86-64 one that knows `-march=x86-64-v3`: GCC ≥ 11 or Clang ≥ 12), then
@@ -261,6 +262,10 @@ refuses a tag that's still marked.
 
 `nix run .#flatpak` reuses the canonical Flatpak manifest verbatim, only
 swapping its source for an offline tarball with every crate vendored by Nix.
+So it doesn't build the canonical pair, the pinned tag with
+`cargo-sources.json`: `packaging/flatpak/check-sources.py` compares that
+commit's `Cargo.lock` with the list. Between releases the manifests pin the
+last tag while the list follows the tree, and it says so.
 The `Packages` workflow builds the Flatpak, Arch, Debian and Fedora packages
 in their real distro containers and attaches them to the release.
 
