@@ -280,7 +280,36 @@ impl Rng {
         // no contour, an angled gradient over a rect too small for its ends
         // to part. Claude's sixteenth review, 16-CC1.)
         if self.chance(0.08) {
-            return match self.below(4) {
+            return match self.below(6) {
+                // (A curve from the window out past Cairo's 2^23 px, as the
+                // fills that crashed GTK's renderers; and the same in a blur
+                // GTK draws twice transformed: 16-G1.)
+                4 => format!(
+                    "draw:fill(gmnb.path():curve_to({}, {}, {}, {}, {:?}, {}):line_to({:?}, {}), {})",
+                    self.num(),
+                    self.num(),
+                    self.num(),
+                    self.num(),
+                    -self.uniform(1e5, 1e7),
+                    self.num(),
+                    self.uniform(1e5, 1e7),
+                    self.num(),
+                    self.paint()
+                ),
+                5 => format!(
+                    "draw:save() draw:translate(48, 36) {} draw:translate(-48, -36) draw:push_blur({:?}) \
+                     draw:fill(gmnb.path():move_to(0, 0):curve_to({}, {}, {}, {}, {:?}, {}):line_to(0, {}), {}) draw:pop() draw:restore()",
+                    self.doubling(),
+                    self.uniform(0.0, 12.0),
+                    self.num(),
+                    self.num(),
+                    self.num(),
+                    self.num(),
+                    self.uniform(1e3, 1e6),
+                    self.num(),
+                    self.num(),
+                    self.paint()
+                ),
                 0 => format!(
                     "draw:image({}, {}, {}, {}, {})",
                     self.pick(&["STILL", "BROKEN"]),
@@ -1047,6 +1076,68 @@ fn explain(case: &str, dir: &Path) {
     renderer.unrealize();
 }
 
+/// `case` drawn, replayed and rendered over the window by the renderer
+/// `GSK_RENDERER` names (Cairo by default), and nothing else: it prints
+/// what was refused, or which renderer drew it (a crash ends the process).
+fn render_only(case: &str, dir: &Path) {
+    let font = dir.join("Inter.ttf");
+    std::fs::write(&font, crate::INTER).expect("the font");
+    crate::add_font_file(&font);
+    let pango = pangocairo::FontMap::default().create_context();
+    let theme = load(dir, &[case.to_string()], 0);
+    theme
+        .api()
+        .set_measure(Rc::new(replay::Measure(pango.clone())));
+    let drawn = match theme.draw(LayerKind::Background, &Ctx::default(), &Frame::sized(W, H)) {
+        Ok(drawn) => drawn,
+        Err(e) => {
+            eprintln!("RENDER refused: {e:?}");
+            return;
+        }
+    };
+    let cache = replay::Cache::default();
+    let scene = replay::Scene {
+        cache: &cache,
+        theme: Some(&theme),
+        pango: &pango,
+        glyphs: [&[], &[]],
+        scale: 1.0,
+    };
+    eprintln!("RENDER step drawn: {} ops", drawn.list.ops.len());
+    let s = gtk::Snapshot::new();
+    replay::replay(&s, &drawn.list, &scene);
+    eprintln!("RENDER step replayed");
+    let Some(node) = s.to_node() else {
+        eprintln!("RENDER no node");
+        return;
+    };
+    eprintln!("RENDER step node {:?}", node.bounds());
+    let display = gdk::Display::default().expect("a display");
+    let surface = gdk::Surface::new_toplevel(&display);
+    let r = gsk::Renderer::for_surface(&surface).expect("a renderer for it");
+    let name = r.type_().name();
+    let texture = r.render_texture(&node, Some(&graphene::Rect::new(0.0, 0.0, W, H)));
+    eprintln!(
+        "RENDER drawn by {name}: {} x {}",
+        texture.width(),
+        texture.height()
+    );
+    r.unrealize();
+}
+
+/// 16-G1's least case of each class that crashed GTK's renderers: each is
+/// drawn through GTK first in every run (a crash fails it), and refused
+/// with the note or drawn.
+const G1_CASES: [&str; 7] = [
+    "draw:fill(gmnb.path():curve_to(28, 69.18, 1, 0, -1e7, 1):line_to(1e7, 33.06), '#35c2e946')",
+    "draw:scale(2, 2) draw:fill(gmnb.path():curve_to(14, 34.59, 0.5, 0, -5e6, 0.5):line_to(5e6, 16.53), '#35c2e946')",
+    "draw:translate(48, 36) draw:rotate(-11.87) draw:scale(1.643, 1.774) draw:translate(-48, -36) draw:shadow(5.2, -13.7, 52.9, 4.85e6, 63.8, { x = -30.07, y = -0.56, blur = 11.64, spread = 26, color = '#6228474c' })",
+    "draw:stroke(gmnb.path():move_to(31.4, 8.6e8):curve_to(13, -42.8, 0, 62, 109, 0), 2, '#ff0000')",
+    "draw:push_clip(39.5, 28.9, 77.6, 1e7, 29.4) draw:rounded_rect(-11.8, 46.4, 118, 2.4e8, 1, '#81a85505') draw:pop()",
+    "draw:scale(-800, 1) draw:push_blur(0) draw:fill(gmnb.path():move_to(0, 0):curve_to(100, 10, 200, 20, 500, 30):line_to(0, 40), '#ffffff') draw:pop()",
+    "draw:rect(-500, -500, 1e7, 1e7, gmnb.radial({ colors = { '#ffffff1a', '#ffffff00' } }))",
+];
+
 /// `count` frames from `seed`.
 fn fuzz(seed: u64, count: usize, dir: &Path) -> Found {
     let font = dir.join("Inter.ttf");
@@ -1059,6 +1150,45 @@ fn fuzz(seed: u64, count: usize, dir: &Path) -> Found {
         .expect("the cairo renderer");
     let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
     let mut found = Found::default();
+    // (16-G1's cases first, through GTK.)
+    {
+        let cases: Vec<String> = G1_CASES.iter().map(|c| c.to_string()).collect();
+        let mut theme = load(dir, &cases, 0);
+        theme
+            .api()
+            .set_measure(Rc::new(replay::Measure(pango.clone())));
+        let cache = replay::Cache::default();
+        for (i, case) in cases.iter().enumerate() {
+            match theme.draw(LayerKind::Background, &Ctx::default(), &Frame::sized(W, H)) {
+                Ok(drawn) => {
+                    let scene = replay::Scene {
+                        cache: &cache,
+                        theme: Some(&theme),
+                        pango: &pango,
+                        glyphs: [&[], &[]],
+                        scale: 1.0,
+                    };
+                    let s = gtk::Snapshot::new();
+                    replay::replay(&s, &drawn.list, &scene);
+                    if let Some(node) = s.to_node() {
+                        let _ = inks(&renderer, &node, [0.0, 0.0, W, H]);
+                    }
+                }
+                Err(e) => {
+                    let why = format!("{e:?}");
+                    if !why.contains("5 × 10^5") {
+                        found.add("g1: refused, not for its reach".into(), || {
+                            format!("{why}\n  in: {case}")
+                        });
+                    }
+                    theme = load(dir, &cases, i + 1);
+                    theme
+                        .api()
+                        .set_measure(Rc::new(replay::Measure(pango.clone())));
+                }
+            }
+        }
+    }
     let batch = 200;
     let mut done = 0;
     // (Frames before this one are made, not drawn: a run goes on past a
@@ -1430,6 +1560,12 @@ fn the_meter_agrees_with_gtk_on_random_frames() {
     }
     gtk::init().expect("GTK on the test's display");
     std::fs::create_dir_all(&dir).expect("a folder");
+    // One case rendered, by the renderer `GSK_RENDERER` names alone (a
+    // crash of it is the process's): 16-G1's bisection.
+    if let Some(file) = std::env::var_os("GMNB_METER_FUZZ_RENDER") {
+        render_only(&std::fs::read_to_string(file).expect("the case"), &dir);
+        return;
+    }
     // One case, explained: a file of its draw calls.
     if let Some(file) = std::env::var_os("GMNB_METER_FUZZ_CASE") {
         explain(&std::fs::read_to_string(file).expect("the case"), &dir);

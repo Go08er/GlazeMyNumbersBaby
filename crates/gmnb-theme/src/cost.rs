@@ -360,6 +360,37 @@ const SURFACE_GROWTH: f64 = 1.41;
 /// draws of what is seen.
 const SHADOW_DRAWN: f64 = 13.0;
 
+/// Past this many device pixels from the window (grown by the reach of the
+/// effects around it), a shape is left out of the frame: GTK draws nothing
+/// of it there, and it is charged nothing (16-G1).
+pub const OFF_WINDOW: f64 = 1.0e5;
+
+/// A shape GTK is handed (on the window, in part, or near it), but a rect
+/// or a picture, may reach no further than this many device pixels from
+/// the layer's origin, where it is drawn and where GTK 4.24 may draw it
+/// twice transformed (16-G1). GTK's renderers hand
+/// what they draw of a path to Cairo, and the software renderer all it
+/// draws, and Cairo holds coordinates in 24 bits and 8 (2^23 = 8,388,608
+/// px): a fill with a curve whose points passed that both ways crashed
+/// every renderer, Cairo, GL and Vulkan alike (from 8,388,600 px), a turned
+/// box shadow the software one (from 8.4 x 10^6), and strokes, rounded
+/// rects and borders past it, among others, the software one too. A
+/// sixteenth of that, about. A rect of any paint, a picture and a clip GTK
+/// draws however far they reach (none crashed at 10^7, turned or not; a
+/// rounded clip neither).
+pub const DRAWN_REACH: f64 = 5.0e5;
+
+/// What the meter says of the shape it just took (16-G1).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Verdict {
+    /// Handed GTK.
+    Drawn,
+    /// Left out: past [`OFF_WINDOW`] of the window.
+    Off,
+    /// Refused: reaching this many device pixels, past [`DRAWN_REACH`].
+    Far(f64),
+}
+
 /// x' = a x + c y + e, y' = b x + d y + f.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Affine([f64; 6]);
@@ -1111,6 +1142,8 @@ pub(crate) struct Meter {
     /// antialiasing): as much at least as GTK inks.
     charged: Option<[f64; 4]>,
     charged_area: f64,
+    /// What it says of the shape it took last ([`Verdict`]).
+    verdict: Verdict,
 }
 
 /// What the toolkit makes a font of: a family list, a size, a weight, a
@@ -1171,6 +1204,7 @@ impl Meter {
             tile: false,
             charged: None,
             charged_area: 0.0,
+            verdict: Verdict::Drawn,
         }
     }
 
@@ -1182,6 +1216,12 @@ impl Meter {
     /// The area of all it charged ([`Meter::charged`]).
     pub(crate) fn charged_area(&self) -> f64 {
         self.charged_area
+    }
+
+    /// What it says of the shape it took last: handed GTK, left out, or
+    /// refused for its reach ([`Verdict`]).
+    pub(crate) fn verdict(&self) -> Verdict {
+        self.verdict
     }
 
     fn charged_over(&mut self, b: Option<[f64; 4]>) {
@@ -1687,6 +1727,73 @@ impl Meter {
         (meant, g)
     }
 
+    /// Whether a shape of `local` (or, a box shadow, of `boxed` on the layer)
+    /// is handed GTK, left out, or refused ([`Verdict`]): left out where
+    /// its box, where it is drawn and where GTK may draw it twice
+    /// transformed, lies past [`OFF_WINDOW`] of what can be seen through
+    /// the effects open; refused where, handed GTK, it reaches past
+    /// [`DRAWN_REACH`] from the layer's origin there, if it is of a kind GTK
+    /// may hand Cairo as curves (`curved`: every shape but a rect or a
+    /// picture). Clips don't come here: GTK draws them however far they
+    /// reach.
+    fn verdict_of(&self, local: [f64; 4], boxed: Option<[f64; 4]>, curved: bool) -> Verdict {
+        let d = self.offscreen.density.max(1e-9);
+        let meant = boxed.unwrap_or_else(|| self.m.bound(local));
+        let twice = if boxed.is_some() || !self.doubled() {
+            None
+        } else {
+            self.twice.bound(local)
+        };
+        let anywhere = self.anywhere();
+        let near = |b: [f64; 4], seen: [f64; 4]| meet(b, grow(seen, OFF_WINDOW / d)).is_some();
+        let shown = anywhere
+            || near(meant, self.reachable())
+            || twice.is_some_and(|g| near(g, self.reachable_g()));
+        if !shown {
+            return Verdict::Off;
+        }
+        if !curved {
+            return Verdict::Drawn;
+        }
+        let far = |b: [f64; 4]| b.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+        let mut reach = far(meant);
+        if let Some(g) = twice {
+            reach = reach.max(far(g));
+        }
+        // (Anywhere: as far as the largest magnitude GTK may draw it with
+        // carries it, from as far as it is meant to be.)
+        if anywhere {
+            let by = self.twice.magnitude() / self.m.magnitude().max(1e-300);
+            reach = reach.max(far(meant) * by.max(1.0));
+        }
+        if reach * d > DRAWN_REACH {
+            Verdict::Far(reach * d)
+        } else {
+            Verdict::Drawn
+        }
+    }
+
+    /// A stand-in for what a mask's mask had, all of it left out ([`Verdict::Off`]):
+    /// a rect of a pixel, through the transform in force, twice
+    /// [`OFF_WINDOW`] off what can be seen, so that GTK still makes a mask
+    /// of it, empty on the window, as it did of what was left out (one of
+    /// nothing is no mask: an inverted one would draw its source as it is).
+    /// `None` where the transform has no inverse.
+    pub(crate) fn stand_in(&self) -> Option<Rect> {
+        let d = self.offscreen.density.max(1e-9);
+        let off = 2.0 * OFF_WINDOW / d;
+        let [x0, y0, ..] = self.reachable();
+        let at = [x0 - off, y0 - off, x0 - off + 1.0, y0 - off + 1.0];
+        let [a, b, c, e] = self.m.inverse()?.bound(at);
+        let r = [
+            a as f32,
+            b as f32,
+            (c - a).max(1e-3) as f32,
+            (e - b).max(1e-3) as f32,
+        ];
+        r.iter().all(|v| v.is_finite()).then_some(r)
+    }
+
     /// [`Meter::seen_clip`] where GTK 4.24 draws: each clip, and the reach
     /// of each level inside it, where it has them.
     fn seen_clip_g(&self, clip: [f64; 4]) -> Option<[f64; 4]> {
@@ -1750,6 +1857,7 @@ impl Meter {
     /// The operation is recorded: its points, and what it opens or
     /// closes. `Err`: the frame is past its allowance (by that share).
     pub(crate) fn take(&mut self, op: &Op) -> Result<(), f64> {
+        self.verdict = Verdict::Drawn;
         // (A call: GTK may push a frame of its own at it, in the state it
         // is made in, before what it opens.)
         if !matches!(op, Op::Translate(..) | Op::Scale(..) | Op::Rotate(..)) {
@@ -2090,6 +2198,27 @@ impl Meter {
         let Some(local) = local else {
             return Ok(());
         };
+        // Where it is on the screen, and how far it reaches there (16-G1).
+        // (A rect or a picture GTK draws however far it reaches; the rest
+        // it may hand Cairo as curves: a path's, a rounded corner's, a
+        // circle's, a glyph's.)
+        let curved = !matches!(
+            op,
+            Op::Rect { .. } | Op::Image { .. } | Op::Tile { .. } | Op::Animation { .. }
+        );
+        self.verdict = self.verdict_of(local, shadow_seen.map(|(.., both)| both), curved);
+        if self.verdict == Verdict::Off {
+            // (In a mask's mask, a stand-in keeps the mask a node of GTK's:
+            // `Meter::stand_in`. It counts as drawn there.)
+            if local[2] > local[0]
+                && local[3] > local[1]
+                && self.levels.iter().any(|l| l.mask_part.is_some())
+                && let Some(level) = self.levels.last_mut()
+            {
+                level.drew = true;
+            }
+            return Ok(());
+        }
         // (A box of no area is no node in GTK.)
         if local[2] > local[0]
             && local[3] > local[1]

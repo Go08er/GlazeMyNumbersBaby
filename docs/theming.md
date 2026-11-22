@@ -1392,7 +1392,18 @@ What a call does with what it is given:
   furthest point, a shadow with its offset and blur (a glyph is not
   counted). (Given a picture
   10^11 pixels across to shadow, a scale of 10^4 and a rectangle of 10^7,
-  the software renderer crashed.)
+  the software renderer crashed.) The guard covers where GTK draws too,
+  in device pixels, the translations included: a shape that lies past
+  10^5 of the window (what the blurs and shadows open carry onto it
+  counted) is left out, as GTK would draw nothing of it there; a shape
+  handed GTK that reaches past 5 × 10^5 from the layer's origin, where it
+  is drawn and, in a blur under a turn, a mirror or an uneven scale, where
+  GTK 4.24 draws it again, is refused (an error at that line), but a rect
+  of any paint and a picture, which GTK draws however far they reach.
+  (GTK's renderers hand Cairo what they draw of a path, which holds
+  coordinates to 2^23 = 8,388,608: a fill of a curve past that crashed
+  the software, GL and Vulkan renderers alike, and strokes, rounded rects,
+  borders and turned box shadows past it the software one.)
 - `draw:text`'s font is laid onto `text.body` of the style; `nil` is that
   font as it is. A font that can't be read is noted and the rest of it
   used.

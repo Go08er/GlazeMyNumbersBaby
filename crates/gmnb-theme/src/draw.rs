@@ -374,6 +374,10 @@ enum Open {
 
 /// What the `draw` table's functions record into.
 pub struct Recorder {
+    /// Each open mask's mask (its place in `open`): whether a shape in it
+    /// was handed GTK, and whether one was left out (16-G1:
+    /// [`crate::cost::Meter::stand_in`]).
+    mask_parts: Vec<(usize, bool, bool)>,
     limits: DrawLimits,
     /// A hook is running.
     active: bool,
@@ -428,6 +432,7 @@ pub struct Recorder {
 impl Recorder {
     fn new(limits: DrawLimits) -> Recorder {
         Recorder {
+            mask_parts: Vec::new(),
             limits,
             active: false,
             ops: Vec::new(),
@@ -558,6 +563,49 @@ impl Recorder {
         if let Err(share) = self.meter.take(&op) {
             return Err(self.over(what, too_dear(share)));
         }
+        // Where it is on the screen (16-G1): left out past `OFF_WINDOW` of
+        // the window, as GTK draws nothing of it there; refused, handed GTK,
+        // past `DRAWN_REACH` from the layer's origin, where GTK's renderers
+        // crash (Cairo's fixed point).
+        let shape = !matches!(
+            op,
+            Op::Translate(..)
+                | Op::Scale(..)
+                | Op::Rotate(..)
+                | Op::Save
+                | Op::Restore
+                | Op::Pop
+                | Op::PushClip { .. }
+                | Op::PushOpacity(_)
+                | Op::PushBlur(_)
+                | Op::PushShadow(_)
+                | Op::PushMask(_)
+                | Op::PushBlend(_)
+        );
+        let verdict = self.meter.verdict();
+        if shape {
+            for part in &mut self.mask_parts {
+                match verdict {
+                    crate::cost::Verdict::Drawn => part.1 = true,
+                    crate::cost::Verdict::Off => part.2 = true,
+                    crate::cost::Verdict::Far(_) => {}
+                }
+            }
+        }
+        match verdict {
+            crate::cost::Verdict::Drawn => {}
+            crate::cost::Verdict::Off => return Ok(()),
+            crate::cost::Verdict::Far(reach) => {
+                return Err(bad(
+                    what,
+                    format!(
+                        "drawn {} pixels from the layer's origin on screen, where GTK can't draw it (5 × 10^5 at most, \
+                         but a rect or a picture, where it is drawn and where a blur under a turn has it drawn again)",
+                        reach.round()
+                    ),
+                ));
+            }
+        }
         // And what it has the renderer hold off-screen, against what the
         // window's layers on screen leave the frame.
         if let Some(limit) = self.meter.offscreen_over() {
@@ -584,6 +632,22 @@ impl Recorder {
             }
             Some((Open::Push, _)) => {}
         }
+        // A mask's mask all of whose shapes were left out: a stand-in that
+        // keeps it a mask of GTK's, empty on the window (16-G1).
+        if self
+            .mask_parts
+            .last()
+            .is_some_and(|p| p.0 + 1 == self.open.len())
+            && let Some((_, drawn, left_out)) = self.mask_parts.pop()
+            && left_out
+            && !drawn
+            && let Some(rect) = self.meter.stand_in()
+        {
+            self.ops.push(Op::Rect {
+                rect,
+                paint: Paint::Color([0.0, 0.0, 0.0, 1.0 / 255.0]),
+            });
+        }
         self.push(what, Op::Pop)?;
         if let Some((_, zoom)) = self.open.pop() {
             self.zoom = zoom;
@@ -600,11 +664,16 @@ impl Recorder {
                 format!("more than {} pushes open at once", self.limits.pushes),
             ));
         }
+        let mask = matches!(op, Op::PushMask(_));
         self.push(what, op)?;
         self.pushes += parts;
         let zoom = self.zoom;
         self.open
             .extend(std::iter::repeat_n((Open::Push, zoom), parts));
+        // (A mask's mask is the push opened last: popped first.)
+        if mask {
+            self.mask_parts.push((self.open.len() - 1, false, false));
+        }
         Ok(())
     }
 
@@ -1592,6 +1661,7 @@ impl Api {
         rec.active = true;
         rec.ops.clear();
         rec.open.clear();
+        rec.mask_parts.clear();
         rec.zoom = 1.0;
         rec.pushes = 0;
         rec.saves = 0;
@@ -1636,18 +1706,21 @@ impl Api {
         if let Some(cap) = rec.over.take() {
             rec.ops.clear();
             rec.open.clear();
+            rec.mask_parts.clear();
             return Err(cap);
         }
         // What is still open costs what it covers.
         if let Err(share) = rec.meter.finish() {
             rec.ops.clear();
             rec.open.clear();
+            rec.mask_parts.clear();
             return Err(format!("draw: {}", too_dear(share)));
         }
         if let Some(limit) = rec.meter.offscreen_over() {
             let held = rec.meter.offscreen();
             rec.ops.clear();
             rec.open.clear();
+            rec.mask_parts.clear();
             let tile = rec.still;
             return Err(format!("draw: {}", too_much_offscreen(held, limit, tile)));
         }
@@ -1700,6 +1773,7 @@ impl Api {
             rec.over = None;
             rec.ops.clear();
             rec.open.clear();
+            rec.mask_parts.clear();
         }
         self.end_tile();
     }
