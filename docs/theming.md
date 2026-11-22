@@ -1330,8 +1330,9 @@ A **stroke** is a width, or `{ width, cap, join, dash, dash_offset }`
 (`GskPathBuilder`) with `move_to`, `line_to`, `quad_to`, `curve_to`,
 `close`, `rect`, `rounded_rect`, `circle`, each returning the path so
 calls chain; or from `gmnb.svg_path("M6 12.5h12")` (`gsk_path_parse`;
-data GTK's parser refuses is an error, a comma before a command or at the
-end among it).
+data GTK's parser refuses is an error; but for a comma before a command
+or at the end, of which GTK makes no path: that draws nothing, and is
+charged nothing, as 0.3 drew nothing of it).
 A circle's radius, and a rounded rectangle's corners in a path, are taken
 up to 10^6 (as is `draw:circle`'s), and SVG data may reach no further than
 10^6 from the origin, every relative step counted, nor have an arc of a

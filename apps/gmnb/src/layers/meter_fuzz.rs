@@ -1219,7 +1219,11 @@ fn fuzz(seed: u64, count: usize, dir: &Path) -> Found {
                 continue;
             }
             found.frames += 1;
-            if gmnb_theme::path::svg_segments(&d).is_ok() && gsk::Path::parse(&d).is_err() {
+            // (Taken as nothing, of no box, it may be: GTK draws nothing of
+            // it. 17-CE1.)
+            if gmnb_theme::path::svg_shape(&d).is_ok_and(|s| s.2.is_some())
+                && gsk::Path::parse(&d).is_err()
+            {
                 found.add("svg: taken, and GTK's parser refuses it".into(), || {
                     d.clone()
                 });

@@ -5072,28 +5072,36 @@ fn a_scaled_outset_shadow_is_gtks_box() {
     .unwrap();
     assert!(cost > 0.0, "{cost}");
 }
-/// 16-C7: SVG data GTK's parser refuses is refused: a comma after the last
-/// number, or before a command (`gsk_path_parse_full`: replay's fill of it
-/// was dropped, and it was charged). A comma between numbers, or between
-/// sets of one command, is fine.
+/// SVG data with a comma after the last number, or before a command, is
+/// data GTK's parser makes no path of (`gsk_path_parse_full`): it draws
+/// nothing of it, and nothing is charged for it. 16-C7 refused it, and a
+/// 0.3 theme with such data failed where it had drawn nothing (Claude's
+/// seventeenth review, the meter, 17-CE1: taken again, as nothing). A comma
+/// between numbers, or between sets of one command, is fine.
 #[test]
-fn svg_data_with_a_comma_gtk_refuses_is_refused() {
+fn svg_data_with_a_comma_gtk_refuses_draws_nothing() {
     for d in [
         "M0 0 L10 10,",
         "M0 0 L10 10 , ",
         "M0 0,L10 10",
         "M0 0 L1 1,Z",
         "M0,0,",
+        "M0 0 L90 70, L1e999 0",
     ] {
         let (theme, _d) = background(
             "svg-comma",
             "",
-            &format!("draw:fill(gmnb.svg_path('{d}'), '#ffffff')"),
+            &format!(
+                "draw:fill(gmnb.svg_path('{d}'), '#ffffff') draw:stroke(gmnb.svg_path('{d}'), 4, '#ffffff')"
+            ),
         );
-        let e = run(&theme).map(|_| ()).map_err(message);
-        assert!(
-            e.as_ref().is_err_and(|m| m.contains("gmnb.svg_path")),
-            "{d}: {e:?}"
+        let drawn = run(&theme).map_err(message);
+        assert!(drawn.is_ok(), "{d}: {drawn:?}");
+        assert_eq!(theme.api().frame_cost(), 0.0, "{d}: charged");
+        assert_eq!(
+            gmnb_theme::path::svg_shape(d).unwrap().2,
+            None,
+            "{d}: a box"
         );
     }
     for d in [
@@ -5108,6 +5116,10 @@ fn svg_data_with_a_comma_gtk_refuses_is_refused() {
             &format!("draw:fill(gmnb.svg_path('{d}'), '#ffffff')"),
         );
         assert!(run(&theme).is_ok(), "{d}");
+        assert!(
+            theme.api().frame_cost() > 0.0,
+            "{d}: drawn, and charged nothing"
+        );
     }
 }
 

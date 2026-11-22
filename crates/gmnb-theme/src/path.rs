@@ -980,11 +980,17 @@ fn svg_walk(d: &str, edges: bool) -> Result<(usize, f64, Pen), String> {
             // 4.24: replay's fill of it was dropped, and it was charged;
             // Astra's sixteenth review, the meter, 16-C7).
             if sets > 0 && (i >= b.len() || b[i].is_ascii_alphabetic()) {
+                // GTK's parser makes no path of it, and so draws nothing of
+                // it: it is taken as that, of no box, reach or length (16-C7
+                // refused it, and a 0.3 theme with such data failed where it
+                // had drawn nothing; Claude's seventeenth review, the meter,
+                // 17-CE1). Its commands so far count as segments.
                 if comma {
-                    return Err(match b.get(i) {
-                        Some(&c) => format!("a comma before {:?} (at byte {})", c as char, i + 1),
-                        None => "a comma at the end".into(),
-                    });
+                    let nothing = Pen {
+                        edges: pen.edges.as_ref().map(|_| Vec::new()),
+                        ..Pen::default()
+                    };
+                    return Ok((count.max(1), 0.0, nothing));
                 }
                 break;
             }
