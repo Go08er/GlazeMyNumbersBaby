@@ -1181,6 +1181,10 @@ pub(crate) struct Meter {
     /// doesn't know, so what a blur GTK transforms twice holds is taken
     /// as all that can be seen.
     tile: bool,
+    /// The box around all it charged a shape, an effect or a surface over
+    /// on the layer, where meant and where GTK draws (for the meter's fuzz:
+    /// what GTK inks lies inside it).
+    charged: Option<[f64; 4]>,
 }
 
 /// What the toolkit makes a font of: a family list, a size, a weight, a
@@ -1235,6 +1239,18 @@ impl Meter {
             offscreen: Offscreen::default(),
             gtk: Snapshot::new(),
             tile: false,
+            charged: None,
+        }
+    }
+
+    /// The box around all the frame charged over ([`Meter::charged`]).
+    pub(crate) fn charged(&self) -> Option<[f64; 4]> {
+        self.charged
+    }
+
+    fn charged_over(&mut self, b: Option<[f64; 4]>) {
+        if let Some(b) = b {
+            self.charged = Some(union(self.charged, b));
         }
     }
 
@@ -1724,6 +1740,8 @@ impl Meter {
             Some((b, g, _)) => (b, g),
             None => self.seen_two(local),
         };
+        self.charged_over(b);
+        self.charged_over(g);
         self.offscreen_drawn(op, b, g);
         // A picture drawn at all costs its own pixels too.
         let seen = b.is_some() || g.is_some();
@@ -1862,6 +1880,8 @@ impl Meter {
             .content_g
             .and_then(|c| meet(reach_out(c, reach_g), self.reachable_g()))
             .and_then(|b| self.seen_clip_g(b));
+        self.charged_over(reached);
+        self.charged_over(reached_g);
         if let Some(outer) = self.levels.last_mut() {
             if let Some(b) = reached {
                 outer.content = Some(union(outer.content, b));
@@ -1922,6 +1942,8 @@ impl Meter {
                 surface(level.content, false),
                 surface(level.content_g, true),
             );
+            self.charged_over(sm);
+            self.charged_over(sg);
             if sm.is_some() || sg.is_some() {
                 // A blur's surface in its own coordinates, as the software
                 // renderer makes it, where that is larger: what is drawn in

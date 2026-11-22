@@ -568,6 +568,20 @@ struct Found {
 }
 
 impl Found {
+    fn report(&self) -> String {
+        let mut report = format!(
+            "{} frames ({} refused), {} shapes:",
+            self.frames, self.refused, self.ops
+        );
+        for (class, (n, first)) in &self.classes {
+            report += &format!(
+                "\n{class}: {n}{}\n  first: {first}",
+                if known(class) { " (known)" } else { "" }
+            );
+        }
+        report
+    }
+
     fn add(&mut self, class: String, case: impl FnOnce() -> String) {
         let entry = self.classes.entry(class).or_insert_with(|| (0, case()));
         entry.0 += 1;
@@ -926,16 +940,34 @@ fn fuzz(seed: u64, count: usize, dir: &Path) -> Found {
     let mut found = Found::default();
     let batch = 200;
     let mut done = 0;
+    // (Frames before this one are made, not drawn: a run goes on past a
+    // frame GTK's renderer crashed on, `GMNB_METER_FUZZ_SKIP`.)
+    let skip: usize = std::env::var("GMNB_METER_FUZZ_SKIP")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
     while done < count {
         let cases: Vec<String> = (0..batch.min(count - done)).map(|_| rng.frame()).collect();
-        let mut theme = load(dir, &cases, 0);
+        if done + cases.len() <= skip {
+            for _ in &cases {
+                rng.svg();
+            }
+            done += cases.len();
+            continue;
+        }
+        // (Its theme draws the cases in turn from the first drawn.)
+        let first = skip.saturating_sub(done).min(cases.len());
+        let mut theme = load(dir, &cases, first);
         theme
             .api()
             .set_measure(Rc::new(replay::Measure(pango.clone())));
         for (i, case) in cases.iter().enumerate() {
-            found.frames += 1;
             // SVG data the meter takes is data GTK's parser takes (16-C7).
             let d = rng.svg();
+            if i < first {
+                continue;
+            }
+            found.frames += 1;
             if gmnb_theme::path::svg_segments(&d).is_ok() && gsk::Path::parse(&d).is_err() {
                 found.add("svg: taken, and GTK's parser refuses it".into(), || {
                     d.clone()
@@ -955,22 +987,26 @@ fn fuzz(seed: u64, count: usize, dir: &Path) -> Found {
                 }
             };
             let (cost, held) = (theme.api().frame_cost(), theme.api().frame_offscreen());
+            let charged = theme.api().frame_charged();
             // (Where a crash of GTK's can be found again.)
             if let Some(last) = std::env::var_os("GMNB_METER_FUZZ_LAST") {
-                let _ = std::fs::write(last, case);
+                let _ = std::fs::write(last, format!("{}\n{case}", done + i));
             }
             check(
                 &mut found,
                 &theme,
                 &drawn.list,
                 case,
-                cost,
-                held,
+                (cost, held, charged),
                 &pango,
                 &renderer,
             );
         }
         done += cases.len();
+        // (What was found so far, for a run GTK's renderer crashes in.)
+        if let Some(path) = std::env::var_os("GMNB_METER_FUZZ_PROGRESS") {
+            let _ = std::fs::write(path, format!("METER FUZZ {}\n", found.report()));
+        }
     }
     renderer.unrealize();
     found
@@ -982,8 +1018,7 @@ fn check(
     theme: &Theme,
     list: &DisplayList,
     case: &str,
-    cost: f64,
-    held: f64,
+    (cost, held, charged): (f64, f64, Option<[f64; 4]>),
     pango: &gtk::pango::Context,
     renderer: &gsk::CairoRenderer,
 ) {
@@ -1092,6 +1127,31 @@ fn check(
                 found.add("frame: drawn on the window, charged nothing".into(), || {
                     format!("cost {cost}, held {held}, GTK's box {b:?}\n  in: {case}")
                 });
+            }
+            // What GTK inks on the window lies inside what the meter
+            // charged over, a pixel's rounding aside (round 16: a shadow
+            // GTK mirrors, or scales its spread, inked outside it).
+            if seen && let Some(ink) = ink_box(renderer, &node, [0.0, 0.0, W, H]) {
+                let inside = charged
+                    .is_some_and(|c| within(ink, [c[0] - 1.0, c[1] - 1.0, c[2] + 1.0, c[3] + 1.0]));
+                if !inside {
+                    // (Text's box is an estimate, and GTK's builder draws to
+                    // points it never set: known.)
+                    let class = if list
+                        .ops
+                        .iter()
+                        .any(|op| matches!(op, Op::Text { .. } | Op::Glyph { .. }))
+                    {
+                        "text: inked outside what the meter charged over (its box an estimate)"
+                    } else if list.ops.iter().any(guessed) {
+                        "frame: inked outside what the meter charged over, where GTK draws to a point it never set (GTK's)"
+                    } else {
+                        "frame: inked outside what the meter charged over"
+                    };
+                    found.add(class.into(), || {
+                        format!("charged {charged:?}, GTK inks {ink:?}\n  in: {case}")
+                    });
+                }
             }
         }
         None if held > 0.0 => {
@@ -1223,16 +1283,7 @@ fn the_meter_agrees_with_gtk_on_random_frames() {
         .and_then(|v| v.parse().ok())
         .unwrap_or(1);
     let found = fuzz(seed, 300 + more, &dir);
-    let mut report = format!(
-        "{} frames ({} refused), {} shapes:",
-        found.frames, found.refused, found.ops
-    );
-    for (class, (n, first)) in &found.classes {
-        report += &format!(
-            "\n{class}: {n}{}\n  first: {first}",
-            if known(class) { " (known)" } else { "" }
-        );
-    }
+    let report = found.report();
     eprintln!("METER FUZZ {report}");
     let failing: Vec<&String> = found.classes.keys().filter(|c| !known(c)).collect();
     assert!(failing.is_empty(), "{report}");

@@ -414,6 +414,8 @@ pub struct Recorder {
     /// What the last finished frame has the renderer hold off-screen, in
     /// bytes ([`crate::cost::OFFSCREEN_BYTES`]).
     offscreen: f64,
+    /// The box around all it charged over on the layer.
+    charged: Option<[f64; 4]>,
 }
 
 impl Recorder {
@@ -443,6 +445,7 @@ impl Recorder {
             cost: 0.0,
             busiest: 0.0,
             offscreen: 0.0,
+            charged: None,
         }
     }
 
@@ -1595,6 +1598,7 @@ impl Api {
             .set_offscreen(offscreen, f64::from(density), size, whole, window);
         rec.meter.set_tile(still);
         rec.offscreen = 0.0;
+        rec.charged = None;
     }
 
     /// The hook has returned: what it drew, with whatever it left open
@@ -1640,6 +1644,7 @@ impl Api {
         }
         rec.cost = rec.meter.share();
         rec.offscreen = rec.meter.offscreen();
+        rec.charged = rec.meter.charged();
         rec.busiest = rec.busiest.max(rec.cost);
         let left = rec.open.len();
         self.shared.unbalanced.set(left > 0);
@@ -1705,6 +1710,13 @@ impl Api {
     /// bytes ([`crate::cost::OFFSCREEN_BYTES`]).
     pub fn frame_offscreen(&self) -> f64 {
         self.shared.recorder.borrow().offscreen
+    }
+
+    /// For the meter's fuzz: the box around all the last finished frame
+    /// was charged over on the layer, where meant and where GTK draws.
+    #[doc(hidden)]
+    pub fn frame_charged(&self) -> Option<[f64; 4]> {
+        self.shared.recorder.borrow().charged
     }
 
     /// Whether the last finished frame had pushes or saves left open.
