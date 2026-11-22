@@ -451,7 +451,7 @@ What a call refuses that Luau's has no counterpart for, and the words it says
 | A picture's number that isn't one of the theme's | `not a picture of this theme` |
 | An SVG handle this start didn't make | `not a path: its SVG data is missing` |
 | A code naming nothing (a rule, cap, join, mode, filter) | `no such rule` (`cap`, `join`, `mode`, `filter`) |
-| A flag that isn't 0 or 1 | `dark is 0 or 1`, `` `loop` is true or false `` |
+| A flag that isn't 0 or 1 (`glyph`'s `previous` among them; `glyph_number`, which only asks, answers NaN for one instead) | `dark is 0 or 1`, `previous is 0 or 1`, `` `loop` is true or false `` |
 | More SVG paths than a start keeps | `more than 1024 SVG paths…`, `more than 1 MiB of SVG path data…` |
 
 And before any call: a theme that is its `theme.wasm` alone and exports more

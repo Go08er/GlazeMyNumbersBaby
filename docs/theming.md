@@ -2051,7 +2051,8 @@ transparent, a module's picture before its first `take`, costs nothing
 however it is turned). An effect (`push_opacity`,
 `push_mask`, `push_blur`, `push_shadow`) is charged for the box around
 what was drawn inside it (a blur's grown by its reach, 1.41 times its
-radius, a shadow's as far as its offset moves what is drawn, that way, and its
+radius and 3 pixels on screen at least, as far as the software renderer's
+three box passes carry it, a shadow's as far as its offset moves what is drawn, that way, and its
 blur's reach) when it is popped, and a
 `push_blend` for all that can be seen, or, if none of it can be seen
 through its clips, for what is drawn in it and brought into view by a
@@ -2147,7 +2148,7 @@ itself, takes seconds a frame at the cap for blurs and shadows.)
 | `push_opacity`; `push_mask`; `push_blend` (all that can be seen; 190 for hue, saturation, color and luminosity, 100 for color-dodge, color-burn and soft-light; a mask of `"inverted-alpha"`, 190) | 13; 26; 48 | 76; 38 (5 inverted); 20 |
 | A dash of a dashed `draw:stroke` (an on-interval of the pattern, however little of the layer it covers; the pattern's length over the path's: a path's points and control points joined, a circle or arc as its whole) | 0.015 a unit (a butt-capped dash is 1, another cap's 3) up to 262 144 units a frame, 0.2 a dash past them, and 0.01 more for each pixel of width of a round or square cap; not by area | 66 000 butt-capped; 15 000 round at 2 px, 1000 at 100 px |
 | A filled or stroked path's lines (a curve's control points joined) that lie across each other: each pair whose boxes meet (a stroke's grown by half its width; a line and the one it is joined to are no pair), and four for each pair that crosses; not by area | 0.002 a unit stroked; 0.00035 filled | 500 000; 2 800 000 units |
-| `push_blur(r)`: over the surface it blurs (what is seen of what is drawn in it, as far as the blur reaches, 1.41 r, grown again by 1.41 r on every side, however little of it is seen; `r` in the layer's pixels as drawn), and for each seen at all, not by area (0 for no blur) | 152; 0.2 | 3 at 100, 6 at 1; over one pixel, 39 at 100, 4 at 300 |
+| `push_blur(r)`: over the surface it blurs (what is seen of what is drawn in it, as far as the blur reaches, 1.41 r and 3 px on screen at least, grown again by as much on every side, however little of it is seen; `r` in the layer's pixels as drawn), and for each seen at all, not by area (0 for no blur) | 152; 0.2 | 3 at 100, 6 at 1; over one pixel, 39 at 100, 4 at 300 |
 | `push_shadow`: each shadow over what is seen; and each blurred one over its surface, as a blur's (what is drawn moved by its offset on the layer), at its blur in the layer's pixels, and 0.2. Its spread is drawn by nothing (`push_shadow` has none: GTK is given a shadow's colour, offset and blur), and costs nothing | 13; 79 | 5 at 100 |
 
 The built-in themes' busiest frames, at rest and mid-animation (their
