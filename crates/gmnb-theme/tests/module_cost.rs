@@ -1573,3 +1573,56 @@ fn values_live_where_the_compiler_makes_a_call_are_counted() {
         "values on its operand stack",
     );
 }
+
+/// Module files (`GMNB_MODULES`, `:` between them; a `theme.wasm` checked
+/// as a theme's own module): their size, each cap's share as the check
+/// counts it (`module::precheck_shares`), and how long the compiler takes,
+/// set up as GMNB's, with no check before (run it by name, `--ignored
+/// --exact`).
+#[test]
+#[ignore = "a measurement"]
+fn measure_module_files() {
+    let Some(files) = std::env::var_os("GMNB_MODULES") else {
+        return;
+    };
+    let mut c = wasmtime::Config::new();
+    c.epoch_interruption(true)
+        .max_wasm_stack(512 << 10)
+        .wasm_simd(true)
+        .wasm_relaxed_simd(false)
+        .cranelift_nan_canonicalization(true)
+        .wasm_bulk_memory(true)
+        .wasm_multi_value(true)
+        .wasm_multi_memory(false)
+        .wasm_memory64(false)
+        .wasm_tail_call(false)
+        .wasm_backtrace(false)
+        .debug_info(false);
+    let engine = wasmtime::Engine::new(&c).unwrap();
+    for file in std::env::split_paths(&files) {
+        let bytes = std::fs::read(&file).unwrap();
+        let own = file.file_name().is_some_and(|n| n == "theme.wasm");
+        let shares = gmnb_theme::module::precheck_shares(&bytes, 64 << 20, own);
+        let line = match &shares {
+            Ok(shares) => {
+                let mut s = shares.clone();
+                s.sort_by(|a, b| b.1.total_cmp(&a.1));
+                s.iter()
+                    .take(6)
+                    .map(|(n, v)| format!("{n} {:.2}%", v * 100.0))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            }
+            Err(e) => format!("REFUSED: {e}"),
+        };
+        let (cpu, start) = (cpu_s(), Instant::now());
+        let made = wasmtime::Module::new(&engine, &bytes).is_ok();
+        eprintln!(
+            "MODULE {} ({} bytes): {line}; compiled {made} in {:.2} s ({:.2} s of processor)",
+            file.display(),
+            bytes.len(),
+            start.elapsed().as_secs_f64(),
+            cpu_s() - cpu
+        );
+    }
+}

@@ -559,6 +559,60 @@ pub fn box_shadow_bounds(rect: &Rect, s: &Shadow) -> [f64; 4] {
     ]
 }
 
+/// The box the meter charges a shape `op` over, in its own coordinates
+/// before the transform in force, or `None` for what it charges nothing
+/// ([`drawn_nothing`]; a fill of no area, however it is turned; an op that
+/// is no shape). `glyphs`: where the readout's glyphs are, a glyph's box.
+/// GTK's own box of the node the app's replay hands it, where that is no
+/// further than what GTK draws (a stroke's is inside GTK's; a text's is an
+/// estimate, as in 0.3). Public for the app's tests of it against GTK.
+pub fn shape_box(op: &Op, glyphs: [f64; 4]) -> Option<[f64; 4]> {
+    if drawn_nothing(op) {
+        return None;
+    }
+    match op {
+        Op::Rect { rect, .. }
+        | Op::RoundedRect { rect, .. }
+        | Op::Image { rect, .. }
+        | Op::Animation { rect, .. }
+        | Op::Tile { rect, .. } => Some(rect_box(rect)),
+        Op::Circle { center, radius, .. } => {
+            let ([x, y], r) = (center.map(f64::from), f64::from(*radius));
+            Some([x - r, y - r, x + r, y + r])
+        }
+        // (A path of no area fills nothing, however it is turned.)
+        Op::Fill { path, .. } => crate::path::bounds(path)
+            .filter(|b| b[2] > b[0] && b[3] > b[1])
+            .map(|b| b.map(f64::from)),
+        // GTK's box of it, short of a mitre's four widths where its joins
+        // don't reach that far.
+        Op::Stroke { path, stroke, .. } => crate::path::stroke_bounds(
+            path,
+            f64::from(stroke.width.max(0.01)),
+            matches!(stroke.join, LineJoin::Miter),
+        ),
+        // (Drawn inside its box, as GTK draws a border: Astra's fourteenth
+        // review, item 3. It was grown by its width, and met a clip beside
+        // it.)
+        Op::Border { rect, .. } => Some(rect_box(rect)),
+        Op::Shadow { rect, shadow, .. } => Some(box_shadow_bounds(rect, shadow)),
+        Op::Text { text, at, font, .. } => {
+            let [x, y] = at.map(f64::from);
+            let size = f64::from(font.size);
+            // As wide as its widest line ([`text_lines`]) and a size more,
+            // and its lines, laid out down from where it is, two sizes each
+            // and one above (Astra's fourteenth review: its lines past the
+            // first were not counted).
+            let (lines, widest) = text_lines(text);
+            let w = size * (widest as f64 + 1.0);
+            let down = 2.0 * size * lines as f64;
+            Some([x, y - size, x + w, y + down])
+        }
+        Op::Glyph { .. } => Some(glyphs),
+        _ => None,
+    }
+}
+
 /// The lines Pango lays `text` out in, as the app's layouts have it (no
 /// width, so no wrapping; `pango_layout_set_text`), and how many sizes
 /// wide the widest is, at most: a character of ASCII one, any other two (a
@@ -945,7 +999,7 @@ impl Meter {
                 self.open(0.0, [0.0; 4], None, false);
                 return Ok(());
             }
-            Op::Rect { rect, paint: p } => (paint(p, turned), Some(rect_box(rect))),
+            Op::Rect { paint: p, .. } => (paint(p, turned), shape_box(op, glyphs)),
             Op::RoundedRect {
                 rect,
                 radius,
@@ -955,21 +1009,12 @@ impl Meter {
                 let half = (x1 - x0).abs().min((y1 - y0).abs()) / 2.0;
                 let corner = f64::from(radius.uniform()).min(half) * self.m.magnitude();
                 extra = CORNER * corner;
-                (paint(p, turned) + 0.3, Some(rect_box(rect)))
+                (paint(p, turned) + 0.3, shape_box(op, glyphs))
             }
-            Op::Circle {
-                center,
-                radius,
-                paint: p,
-            } => {
-                let ([x, y], r) = (center.map(f64::from), f64::from(*radius));
-                (masked(p, turned), Some([x - r, y - r, x + r, y + r]))
-            }
+            Op::Circle { paint: p, .. } => (masked(p, turned), shape_box(op, glyphs)),
             Op::Fill { path, paint: p, .. } => {
                 self.cross(path, 0.0, STRAIN_FILL)?;
-                // (A path of no area fills nothing, however it is turned.)
-                let bounds = crate::path::bounds(path).filter(|b| b[2] > b[0] && b[3] > b[1]);
-                (masked(p, turned), bounds.map(|b| b.map(f64::from)))
+                (masked(p, turned), shape_box(op, glyphs))
             }
             Op::Stroke {
                 path,
@@ -991,27 +1036,15 @@ impl Meter {
                 self.spent += price * cheap + DASH_OVER.max(price) * (n - cheap);
                 self.dash_units += units;
                 self.cross(path, f64::from(stroke.width) / 2.0, STRAIN_STROKE)?;
-                (
-                    masked(p, turned),
-                    // GTK's box of it, short of a mitre's four widths
-                    // where its joins don't reach that far.
-                    crate::path::stroke_bounds(
-                        path,
-                        f64::from(stroke.width.max(0.01)),
-                        matches!(stroke.join, LineJoin::Miter),
-                    ),
-                )
+                (masked(p, turned), shape_box(op, glyphs))
             }
-            // (Drawn inside its box, as GTK draws a border: Astra's
-            // fourteenth review, item 3. It was grown by its width, and met
-            // a clip beside it.)
-            Op::Border { rect, .. } => (BORDER, Some(rect_box(rect))),
+            Op::Border { .. } => (BORDER, shape_box(op, glyphs)),
             Op::Shadow {
                 rect,
                 radius,
                 shadow: s,
             } => {
-                let b = box_shadow_bounds(rect, s);
+                let b = shape_box(op, glyphs).unwrap_or_else(|| box_shadow_bounds(rect, s));
                 // Its blur, and its corners', in the layer's pixels, if it
                 // is seen at all.
                 if self.seen(b).is_some() {
@@ -1031,29 +1064,14 @@ impl Meter {
                 }
                 (BOX_SHADOW, Some(b))
             }
-            Op::Text {
-                text,
-                at,
-                font,
-                paint: p,
-            } => {
-                let [x, y] = at.map(f64::from);
-                let size = f64::from(font.size);
-                // As wide as its widest line ([`text_lines`]) and a size
-                // more, and its lines, laid out down from where it is, two
-                // sizes each and one above (Astra's fourteenth review: its
-                // lines past the first were not counted).
-                let (lines, widest) = text_lines(text);
-                let w = size * (widest as f64 + 1.0);
-                let down = 2.0 * size * lines as f64;
-                (text_weight(p, turned), Some([x, y - size, x + w, y + down]))
+            Op::Text { paint: p, .. } | Op::Glyph { paint: p, .. } => {
+                (text_weight(p, turned), shape_box(op, glyphs))
             }
-            Op::Glyph { paint: p, .. } => (text_weight(p, turned), Some(glyphs)),
-            Op::Image { rect, .. } | Op::Animation { rect, .. } => (IMAGE, Some(rect_box(rect))),
-            Op::Tile { rect, .. } => {
+            Op::Image { .. } | Op::Animation { .. } => (IMAGE, shape_box(op, glyphs)),
+            Op::Tile { .. } => {
                 // (Charged with the picture's own pixels, if it is seen.)
                 self.picture += TILE_CALL;
-                (TILE, Some(rect_box(rect)))
+                (TILE, shape_box(op, glyphs))
             }
         };
         let picture = std::mem::take(&mut self.picture);

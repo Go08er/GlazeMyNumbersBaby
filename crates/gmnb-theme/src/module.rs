@@ -606,11 +606,27 @@ impl Drop for Flight {
 /// import functions of `"gmnb"`, only those the host offers
 /// ([`crate::wasm::offers`]; their types are checked when it starts).
 pub(crate) fn precheck(bytes: &[u8], memory: usize, own: bool) -> Result<(), String> {
-    use wasmparser::{CompositeInnerType, Encoding, Parser, Payload, TypeRef};
+    precheck_into(bytes, memory, own, &mut Vec::new())
+}
+
+/// [`precheck`], each cap's most kept in `peaks` ([`precheck_shares`]).
+fn precheck_into(
+    bytes: &[u8],
+    memory: usize,
+    own: bool,
+    peaks: &mut Vec<(&'static str, f64)>,
+) -> Result<(), String> {
     if !bytes.starts_with(b"\0asm") {
         return Err("is not a WebAssembly module (by its first bytes)".into());
     }
     let mut cost = Cost::default();
+    let result = precheck_cost(bytes, memory, own, &mut cost);
+    *peaks = std::mem::take(&mut cost.peaks);
+    result
+}
+
+fn precheck_cost(bytes: &[u8], memory: usize, own: bool, cost: &mut Cost) -> Result<(), String> {
+    use wasmparser::{CompositeInnerType, Encoding, Parser, Payload, TypeRef};
     // A validator beside the count, for the values on the operand stack at
     // each call. Only that: a module it finds wrong is the compiler's to
     // refuse, as before, and is counted without it.
@@ -639,6 +655,12 @@ pub(crate) fn precheck(bytes: &[u8], memory: usize, own: bool) -> Result<(), Str
                             CompositeInnerType::Func(f) => (f.params().len(), f.results().len()),
                             _ => (0, 0),
                         };
+                        peak(
+                            &mut cost.peaks,
+                            "a type's values",
+                            arity.0.max(arity.1) as u64,
+                            MAX_ARITY as u64,
+                        );
                         if arity.0 > MAX_ARITY || arity.1 > MAX_ARITY {
                             return Err(format!(
                                 "has a function type of {} parameters and {} results; a theme's \
@@ -753,6 +775,31 @@ struct Cost {
     /// ([`MAX_LIVE_EVERYWHERE`]).
     live_at_calls: u64,
     live_everywhere: u64,
+    /// The most of each cap reached, as a share of it: what
+    /// [`precheck_shares`] tells.
+    peaks: Vec<(&'static str, f64)>,
+}
+
+/// `value` of `cap` (named `name`) reached: kept in `peaks` if it is the most.
+fn peak(peaks: &mut Vec<(&'static str, f64)>, name: &'static str, value: u64, cap: u64) {
+    let share = value as f64 / cap as f64;
+    match peaks.iter_mut().find(|(n, _)| *n == name) {
+        Some((_, most)) => *most = most.max(share),
+        None => peaks.push((name, share)),
+    }
+}
+
+/// For measurements: what [`precheck`] counts of `bytes` (`memory`, `own`
+/// as there), each cap's most as a share of it, or why it refuses them.
+#[doc(hidden)]
+pub fn precheck_shares(
+    bytes: &[u8],
+    memory: usize,
+    own: bool,
+) -> Result<Vec<(&'static str, f64)>, String> {
+    let mut peaks = Vec::new();
+    precheck_into(bytes, memory, own, &mut peaks)?;
+    Ok(peaks)
 }
 
 impl Cost {
@@ -762,6 +809,7 @@ impl Cost {
     fn live(
         at_calls: &mut u64,
         everywhere: &mut u64,
+        peaks: &mut Vec<(&'static str, f64)>,
         values: u64,
         at_call: bool,
     ) -> Result<(), String> {
@@ -769,6 +817,13 @@ impl Cost {
         if at_call {
             *at_calls = at_calls.saturating_add(values);
         }
+        peak(peaks, "values live at calls", *at_calls, MAX_LIVE_AT_CALLS);
+        peak(
+            peaks,
+            "values on the stack",
+            *everywhere,
+            MAX_LIVE_EVERYWHERE,
+        );
         if *at_calls > MAX_LIVE_AT_CALLS {
             return Err(format!(
                 "keeps more than {MAX_LIVE_AT_CALLS} values live where the compiler makes a call \
@@ -808,6 +863,7 @@ impl Cost {
         Self::live(
             &mut self.live_at_calls,
             &mut self.live_everywhere,
+            &mut self.peaks,
             params as u64,
             true,
         )?;
@@ -822,6 +878,7 @@ impl Cost {
             }
         }
         self.locals = self.locals.saturating_add(locals);
+        peak(&mut self.peaks, "locals", self.locals, MAX_LOCALS);
         if self.locals > MAX_LOCALS {
             return Err(format!(
                 "declares more than {MAX_LOCALS} locals in all its functions"
@@ -915,6 +972,7 @@ impl Cost {
                 Self::live(
                     &mut self.live_at_calls,
                     &mut self.live_everywhere,
+                    &mut self.peaks,
                     here,
                     callee.is_some() || lowered,
                 )?;
@@ -935,6 +993,18 @@ impl Cost {
                     let n = u64::from(targets.len()) + 1;
                     entries = entries.saturating_add(n);
                     self.table_entries = self.table_entries.saturating_add(n);
+                    peak(
+                        &mut self.peaks,
+                        "a function's table entries",
+                        entries,
+                        MAX_TABLE_ENTRIES,
+                    );
+                    peak(
+                        &mut self.peaks,
+                        "table entries",
+                        self.table_entries,
+                        MAX_TABLE_ENTRIES_ALL,
+                    );
                     if entries > MAX_TABLE_ENTRIES || self.table_entries > MAX_TABLE_ENTRIES_ALL {
                         return Err(format!(
                             "has more than {MAX_TABLE_ENTRIES} branch table entries in a \
@@ -960,6 +1030,12 @@ impl Cost {
                     // review, item 4: 4,000 ifs over 50,000 locals read after
                     // them passed 1 GiB, with no branch).
                     self.edge_work = self.edge_work.saturating_add(locals.saturating_mul(2));
+                    peak(
+                        &mut self.peaks,
+                        "edges x locals",
+                        self.edge_work,
+                        MAX_EDGE_WORK,
+                    );
                     if self.edge_work > MAX_EDGE_WORK {
                         return Err(format!(
                             "has ifs and branches in a function of {locals} locals: the \
@@ -1000,6 +1076,18 @@ impl Cost {
                     self.branch_values = self.branch_values.saturating_add(to);
                     self.edge_work = self.edge_work.saturating_add(locals);
                 }
+                peak(
+                    &mut self.peaks,
+                    "a function's branch values",
+                    branched,
+                    MAX_BRANCH_VALUES,
+                );
+                peak(
+                    &mut self.peaks,
+                    "branch values",
+                    self.branch_values,
+                    MAX_BRANCH_VALUES_ALL,
+                );
                 if branched > MAX_BRANCH_VALUES || self.branch_values > MAX_BRANCH_VALUES_ALL {
                     return Err(format!(
                         "has branches that carry more than {MAX_BRANCH_VALUES} values in a \
@@ -1007,6 +1095,12 @@ impl Cost {
                          with them, squared"
                     ));
                 }
+                peak(
+                    &mut self.peaks,
+                    "edges x locals",
+                    self.edge_work,
+                    MAX_EDGE_WORK,
+                );
                 if self.edge_work > MAX_EDGE_WORK {
                     return Err(format!(
                         "has branches in a function of {locals} locals: the compiler gives each \
@@ -1018,6 +1112,16 @@ impl Cost {
             }
             let is_loop = open.last().is_some_and(|(is_loop, _)| *is_loop);
             loops += u64::from(is_loop);
+            peak(&mut self.peaks, "loops nested", loops, MAX_LOOP_DEPTH);
+            let nest = deepest.max(open.len() as u64);
+            peak(
+                &mut self.peaks,
+                "nesting x locals",
+                nest.saturating_mul(locals),
+                MAX_NEST_LOCALS,
+            );
+            peak(&mut self.peaks, "block values", values, MAX_BLOCK_VALUES);
+            peak(&mut self.peaks, "nesting", nest, MAX_NESTING);
             if loops > MAX_LOOP_DEPTH {
                 return Err(format!(
                     "nests loops more than {MAX_LOOP_DEPTH} deep in a function: the \
@@ -1052,6 +1156,12 @@ impl Cost {
             // (Gemini's second review: towers of loops one after another were
             // counted as one).
             in_function += 1;
+            peak(
+                &mut self.peaks,
+                "a function's loops",
+                in_function,
+                MAX_FUNCTION_LOOPS,
+            );
             if in_function > MAX_FUNCTION_LOOPS {
                 return Err(format!(
                     "has more than {MAX_FUNCTION_LOOPS} loops in a function: the compiler's \
@@ -1059,6 +1169,12 @@ impl Cost {
                 ));
             }
             self.loop_depths = self.loop_depths.saturating_add(loops.saturating_mul(loops));
+            peak(
+                &mut self.peaks,
+                "loops' depths²",
+                self.loop_depths,
+                MAX_LOOP_DEPTHS,
+            );
             if self.loop_depths > MAX_LOOP_DEPTHS {
                 return Err(format!(
                     "has loops nested {loops} deep: the compiler's time over each loop grows \
@@ -1067,6 +1183,12 @@ impl Cost {
                 ));
             }
             self.loop_work = self.loop_work.saturating_add(locals.saturating_mul(locals));
+            peak(
+                &mut self.peaks,
+                "loops' locals²",
+                self.loop_work,
+                MAX_LOOP_WORK,
+            );
             if self.loop_work > MAX_LOOP_WORK {
                 return Err(format!(
                     "has loops nested {loops} deep in a function of {locals} locals: the \
@@ -1078,6 +1200,12 @@ impl Cost {
         self.loops_squared = self
             .loops_squared
             .saturating_add(in_function.saturating_mul(in_function));
+        peak(
+            &mut self.peaks,
+            "loops²",
+            self.loops_squared,
+            MAX_LOOPS_SQUARED,
+        );
         if self.loops_squared > MAX_LOOPS_SQUARED {
             return Err(format!(
                 "has {in_function} loops in a function: the compiler's time grows with each \
