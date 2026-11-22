@@ -1800,9 +1800,11 @@ The rules:
    added up, are at most 262,144; and over every operation the values on
    the operand stack, added up, are at most 16,777,216. A module
    past any of them is left out, with a note saying which. Code from
-   `rustc` is nowhere near them (Aurora's, the largest GMNB ships, comes to
-   under a twentieth of each: its loops nest 4 deep, 13 in a function at
-   most, and 8,928 values are live at its calls). A module's memory grows to 64 MiB at most: past
+   `rustc` is nowhere near them (Aurora's, the largest GMNB ships, has 10
+   values in a type of the 64, 1 table of the 4, and comes to under a
+   twentieth of every other: its loops nest 4 deep, 13 in a function at
+   most, and 8,928 values are live at its calls; the template's types have
+   13 values at most). A module's memory grows to 64 MiB at most: past
    that, `memory.grow` returns −1.
 4. **Time.** A call runs inside the deadline of the hook that makes it,
    on the hook's own processor time: a frame's 8 ms, a `style`'s 50 ms,
@@ -1905,7 +1907,7 @@ as `module_cache` in `settings.json`).
   ago go (two GMNBs writing at once take turns; one that other GMNBs'
   writes under way leave no room for isn't kept that time, and on a file
   system that can't lock the folder nothing is kept). GMNB's own modules
-  take under 1 MiB (Aurora's is 522 KB).
+  take under 1 MiB (Aurora's is 526 KB).
 - **Where:** `$XDG_CACHE_HOME/gmnb/modules` (`~/.cache/gmnb/modules` by
   default; in the Flatpak, the app's own cache folder,
   `~/.var/app/io.github.Go08er.GlazeMyNumbersBaby/cache/gmnb/modules`).

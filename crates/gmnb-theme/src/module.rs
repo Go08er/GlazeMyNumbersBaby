@@ -90,8 +90,11 @@ const COMPILE_STACK: usize = 16 << 20;
 /// What the compiler's time and memory grow with, counted before it starts
 /// (see [`precheck`]): Cranelift can't be stopped, and a few kilobytes of
 /// bytes can ask it for gigabytes or hours. Aurora, the largest module GMNB
-/// ships, comes to under a hundredth of each but the values live where the
-/// compiler makes a call (3.4% of [`MAX_LIVE_AT_CALLS`]).
+/// ships, has 10 values in a type of the 64 ([`MAX_ARITY`]: Swirls' paint
+/// too; the template 13) and 1 table of the 4, and comes to under a
+/// twentieth of every other (the values live where the compiler makes a
+/// call, 3.4% of [`MAX_LIVE_AT_CALLS`], the most of them; Claude's
+/// seventeenth review, 17-CE3).
 ///
 /// The values a function type (and so a block) takes or gives.
 const MAX_ARITY: usize = 64;

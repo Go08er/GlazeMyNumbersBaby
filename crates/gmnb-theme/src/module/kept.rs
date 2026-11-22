@@ -129,7 +129,7 @@ use rustix::fs::{AtFlags, FlockOperation, Mode, OFlags};
 use rustix::io::Errno;
 
 /// What the folder may hold: GMNB's own modules (the built-in Aurora's
-/// is 522 KB compiled, Swirls' paint 73 KB) and those of a dozen or more
+/// is 526 KB compiled, Swirls' paint 73 KB) and those of a dozen or more
 /// user themes at the cap of a theme's modules (256 KiB of WebAssembly,
 /// about 1 MiB compiled: Aurora's compiles to 3.6 times its size).
 pub const CAP: u64 = 16 << 20;
