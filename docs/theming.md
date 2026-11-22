@@ -2153,8 +2153,8 @@ when that changes (every tile's at once, as the window goes to another
 screen, in Settings' passes, as their first drawing was), but not when it
 was drawn at that scale already. The tiles of one build of Settings'
 rows may hold **64 MiB** off-screen together (at a scale of 1; at
-another, as much for each device pixel, so 256 MiB at 2), 128 tiles at
-their whole allowance, each counted at its most. A tile whose drawing
+another, as much for each device pixel, so 256 MiB at 2), 64 tiles at
+their whole allowance of 1 MiB, each counted at its most. A tile whose drawing
 would take them past it, drawn for the first time or again (an option
 changed), keeps what it shows, its place or its picture before (a tile
 that holds no more than before always shows), and Settings says so under
