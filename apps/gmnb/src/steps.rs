@@ -62,6 +62,9 @@
 //!   windows …`;
 //! - `report`: what Settings' theme section says of the theme (its notes),
 //!   on a line `GMNB_STEPS: report …`, its lines joined by ` | `;
+//! - `appearance`: what Settings' light-or-dark switch shows, on a line
+//!   `GMNB_STEPS: appearance <system|light|dark>` (`none` if Settings isn't
+//!   open);
 //! - `styled`: what the style made of the window, on a line `GMNB_STEPS:
 //!   styled shown <theme> header <colour> <height> key <colour> <height>`
 //!   (`base` for the base look): the theme showing, and the header bar's
@@ -119,6 +122,7 @@ enum Step {
     Windows,
     Report,
     Styled,
+    Appearance,
     Quit,
 }
 
@@ -140,6 +144,7 @@ fn parse(spec: &str) -> VecDeque<Step> {
                 "windows" => return Some(Step::Windows),
                 "report" => return Some(Step::Report),
                 "styled" => return Some(Step::Styled),
+                "appearance" => return Some(Step::Appearance),
                 "tiles" => return Some(Step::Tiles),
                 "options" => return Some(Step::Options),
                 _ => {}
@@ -593,6 +598,20 @@ fn next(win: Rc<Window>, steps: std::cell::RefCell<VecDeque<Step>>, gap: u64) {
                 }
                 None => eprintln!("GMNB_STEPS: no report"),
             }
+        }
+        Step::Appearance => {
+            let root: gtk::Widget = win.widget().upcast();
+            let shown = find(&root, |w| w.has_css_class("wc-light-dark"))
+                .and_then(|row| find(&row, |w| w.is::<adw::ToggleGroup>()))
+                .and_then(|w| w.downcast::<adw::ToggleGroup>().ok())
+                .map(|t| {
+                    t.active_name()
+                        .map_or_else(|| "none".into(), |n| n.to_string())
+                });
+            eprintln!(
+                "GMNB_STEPS: appearance {}",
+                shown.unwrap_or_else(|| "none".into())
+            );
         }
         Step::Styled => {
             let root: gtk::Widget = win.widget().upcast();

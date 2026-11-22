@@ -55,7 +55,9 @@ pub fn show(win: &Rc<Window>) {
                 .build(),
         );
     }
-    theme.set_active_name(Some(&ctx.store.data.borrow().theme));
+    theme.set_active_name(Some(crate::window::appearance(
+        &ctx.store.data.borrow().theme,
+    )));
     // Its parts equal, as DGMNB's.
     theme.set_homogeneous(true);
     theme.set_valign(gtk::Align::Center);
@@ -86,9 +88,9 @@ pub fn show(win: &Rc<Window>) {
         theme.connect_active_name_notify(move |t| {
             if ctx.layers.covers(t) {
                 // Covered, Settings changes nothing (R15-M-02).
-                let saved = ctx.store.data.borrow().theme.clone();
-                if t.active_name().as_deref() != Some(saved.as_str()) {
-                    t.set_active_name(Some(&saved));
+                let saved = crate::window::appearance(&ctx.store.data.borrow().theme);
+                if t.active_name().as_deref() != Some(saved) {
+                    t.set_active_name(Some(saved));
                 }
                 return;
             }

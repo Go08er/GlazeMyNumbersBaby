@@ -130,17 +130,18 @@ impl<T: Serialize + DeserializeOwned + Default> Store<T> {
                     let text = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
                     let text = String::from_utf8_lossy(text);
                     let mended = matches!(text, std::borrow::Cow::Owned(_));
-                    let (data, complete) = match read_sections(text.as_bytes()) {
-                        Some((value, within)) => {
+                    let (data, complete, unnul) = match read_sections(text.as_bytes()) {
+                        Some((mut value, within)) => {
+                            let unnul = without_nul(&mut value);
                             let (data, whole) = from_value_lenient(value);
-                            (data, whole && within)
+                            (data, whole && within, unnul)
                         }
-                        None => (T::default(), false),
+                        None => (T::default(), false, false),
                     };
                     // A file over what a save writes (one saved before
                     // saves were budgeted) loads whole, but the next save
                     // trims it: kept as well.
-                    if !complete || mended || bytes.len() as u64 > MAX_SETTINGS_BYTES {
+                    if !complete || mended || unnul || bytes.len() as u64 > MAX_SETTINGS_BYTES {
                         let _ = write_atomic(&bad_copy_path(&path), &bytes);
                     }
                     data
@@ -234,6 +235,36 @@ fn over_budget(raw: &RawValue, budget: usize) -> bool {
 /// object, and whether every section was (`None` if it isn't a JSON
 /// object). Sections are split off unparsed, so one over its budget is
 /// never parsed.
+/// Each NUL in `value`'s text, its keys' too, read as U+FFFD, as bytes
+/// that aren't UTF-8 are: no text of the toolkit's may hold one, and a
+/// saved one handed to it (the light-or-dark choice to Settings' switch)
+/// made a debug build panic (Astra's sixteenth review, the app, 16-AD2).
+/// Whether there was one.
+fn without_nul(value: &mut serde_json::Value) -> bool {
+    use serde_json::Value;
+    let clean = |s: &str| s.replace('\0', "\u{fffd}");
+    match value {
+        Value::String(s) if s.contains('\0') => {
+            *s = clean(s);
+            true
+        }
+        Value::Array(list) => list.iter_mut().fold(false, |any, v| without_nul(v) | any),
+        Value::Object(map) => {
+            let mut any = false;
+            if map.keys().any(|k| k.contains('\0')) {
+                let old = std::mem::take(map);
+                for (k, v) in old {
+                    let k = if k.contains('\0') { clean(&k) } else { k };
+                    map.insert(k, v);
+                }
+                any = true;
+            }
+            map.values_mut().fold(any, |any, v| without_nul(v) | any)
+        }
+        _ => false,
+    }
+}
+
 fn read_sections(bytes: &[u8]) -> Option<(serde_json::Value, bool)> {
     use serde_json::Value;
     let fields: BTreeMap<String, &RawValue> = serde_json::from_slice(bytes).ok()?;
@@ -493,6 +524,29 @@ mod tests {
         );
         let files: Vec<_> = std::fs::read_dir(path.parent().unwrap()).unwrap().collect();
         assert_eq!(files.len(), 1);
+    }
+
+    /// A NUL in saved text, or in a key, is read as U+FFFD (the toolkit
+    /// takes no text with one: a debug build panicked as Settings showed a
+    /// saved one), and the file as it was is kept aside (Astra's sixteenth
+    /// review, the app, 16-AD2).
+    #[test]
+    fn a_nul_in_saved_text_is_read_as_a_replacement_character() {
+        let path = tmp("nul");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            r#"{"mode":"dark\u0000x","pages":{"conv\u0000":{"a":["b\u0000"]}}}"#,
+        )
+        .unwrap();
+        let store: Store<S> = Store::load_from(path.clone());
+        assert_eq!(store.data.borrow().mode, "dark\u{fffd}x");
+        assert_eq!(
+            store.page_state("conv\u{fffd}"),
+            Some(serde_json::json!({"a": ["b\u{fffd}"]}))
+        );
+        assert!(bad_copy_path(&path).exists(), "the file as it was");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[test]

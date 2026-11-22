@@ -353,6 +353,34 @@ fn a_theme_whose_modules_compile_past_the_starts_wait_shows_the_base_look_meanwh
     assert!(stat(&stats, "main_loads") >= 1, "{stats}");
 }
 
+/// Astra's sixteenth review (the app), 16-AD2: a saved light-or-dark
+/// choice that is none of the three (here with a NUL in it) is "system"
+/// everywhere: as GMNB starts, in Settings' switch, and when a covered
+/// switch is put back. Settings handed the saved text to the switch as it
+/// was, and a debug build panicked on its NUL as Settings opened (a release
+/// one showed Dark, started as System).
+#[test]
+fn probe_saved_appearance() {
+    let display = display_or_skip!();
+    let profile = Profile::new("appearance");
+    std::fs::create_dir_all(profile.path("config/gmnb")).unwrap();
+    std::fs::write(
+        profile.path("config/gmnb/settings.json"),
+        r#"{"theme":"dark\u0000x"}"#,
+    )
+    .unwrap();
+    let app = Running::start(
+        &display,
+        &profile,
+        &[("GMNB_STEPS", "settings;appearance;themes;close;quit")],
+    );
+    let shown = app.line("GMNB_STEPS: appearance");
+    let err = app.finish();
+    assert!(!err.contains("panicked"), "{err}");
+    assert!(err.contains("GMNB_STEPS: closed"), "{err}");
+    assert!(shown.ends_with("appearance system"), "{shown}\n{err}");
+}
+
 /// Saved as the theme, it is shown at start with its modules ready: its
 /// first `style` (before the window is first shown) already has them.
 #[test]
