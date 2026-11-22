@@ -2457,7 +2457,10 @@ mod tests {
             ),
             // And the copyright lines of crates' sources, and the protocols'
             // notices (Astra's seventeenth review, packaging, 17-E3).
-            ("ring's src/arithmetic/limb.rs", "Copyright 2016 David Judd."),
+            (
+                "ring's src/arithmetic/limb.rs",
+                "Copyright 2016 David Judd.",
+            ),
             ("ring's src/debug.rs", "Copyright 2018 Trent Clarke."),
             (
                 "wayland-protocols' fractional-scale-v1.xml",
