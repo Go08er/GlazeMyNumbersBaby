@@ -279,7 +279,7 @@ What `theme.luau` returns:
 | When | What runs | What the app keeps |
 |---|---|---|
 | The theme is chosen, at start, or on *Reload* | The file, once, top to bottom. Its return value is the theme. | The theme table; fonts registered; the file's locals live until the theme is unloaded. |
-| Right after, if it names [modules](#modules) | Nothing of the theme's: its modules are compiled, on a thread of their own. The theme showing stays until they are ready, and the new one then switches in (at start the window waits for them). | The compiled modules, for the session. |
+| Right after, if it names [modules](#modules) | Nothing of the theme's: its modules are compiled, on a thread of their own. The theme showing stays until they are ready, and the new one then switches in (at start the window waits for them 2 s at most, then shows in the base look until they are). | The compiled modules, for the session. |
 | Right after, and whenever `ctx` changes: light/dark, the desktop's accent, an option, the Background opacity, reduced motion, the desktop's font | `style(ctx)` | The checked result and the style generated from it. Regenerated only if the result differs. |
 | A layer needs a new picture (see [Drawing](#drawing)) | That layer's `draw` | The picture, until the layer next needs one. |
 | Settings shows the theme's options | `visible`, `preview`, an action's `run` | Each tile's picture until `ctx` changes. `visible` and `preview` are asked in passes of a shared budget ([Limits](#limits-and-what-happens-when-a-theme-fails)), never all at once. |
@@ -1703,8 +1703,12 @@ The rules:
    of their own, and the theme switches in when they are ready; the theme
    showing stays meanwhile (some 30 ms for 22 KB). One compile runs at a
    time: a theme applied while one runs waits for it, and only the latest
-   applied does. At start the window
-   waits for them, so that it shows no other look first. **No hook of a
+   applied does. At start the window waits for them for 2 seconds at
+   most, so that it shows no other look first: past that it shows in the
+   base look, and your theme switches in when its modules are ready, as
+   when it is chosen in Settings (a compile never holds the window longer,
+   nor the app at all; the checks before compiling bound what a compile
+   may take in memory, not in time). **No hook of a
    theme runs before its modules are ready**, and in a hook a module is
    always ready: there is nothing to wait for or test. At the top of the
    file a module can only be named; calling it there is an error.

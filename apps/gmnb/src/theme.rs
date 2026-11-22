@@ -853,8 +853,10 @@ impl Hub {
             }
         };
         if let Some(job) = job {
+            // (At start, waited for a while: past it the base look shows,
+            // and the compile arrives as `start`'s do. R-B.)
             let refused = if wait {
-                Some(crate::compile::now(job))
+                crate::compile::now(job, token)
             } else {
                 crate::compile::start(job, token)
             };

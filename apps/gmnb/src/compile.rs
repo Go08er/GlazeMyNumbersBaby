@@ -6,6 +6,8 @@
 //! come here.
 
 use std::cell::RefCell;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 use gmnb_theme::module::{Compiled, Job};
 use gtk::glib;
@@ -83,21 +85,264 @@ fn arrived(token: u64, done: Compiled) {
     });
 }
 
-/// Compiles `job` on a thread of its own and waits for what it made: GMNB
-/// starting with a theme with modules, whose window isn't shown before
-/// they are ready (no flash of another look). What it waits for is bounded
-/// by the bytes it compiles ([`gmnb_theme::Limits::module_bytes`]), or is
-/// a read of each from the disk if they are kept there; not the writing of
-/// those it compiled, which the thread does after handing them over (and
-/// then ends by itself).
-pub fn now(job: Job) -> Compiled {
-    let (tx, rx) = std::sync::mpsc::channel();
-    match job.spawn(move |done| {
-        let _ = tx.send(done);
-    }) {
-        // (`Job::run` refuses a module whose compile panics: the thread
-        // always hands its work over.)
-        Ok(_thread) => rx.recv().expect("the compile thread hands its work over"),
-        Err(refused) => refused,
+/// How long GMNB starting waits for its theme's modules before it shows the
+/// window in the base look (R-B, the owner's: a compile delays its theme,
+/// never the window for long nor the main loop at all). Ten times the
+/// slowest cold compile of a module GMNB ships, measured on the VM
+/// (Aurora's, 0.146 s), and at least 2 s.
+pub const START_WAIT: Duration = Duration::from_secs(2);
+
+/// Compiles `job` on a thread of its own and waits for what it made, for
+/// [`START_WAIT`] at most: GMNB starting with a theme with modules, whose
+/// window isn't shown before they are ready (no flash of another look) if
+/// they are ready by then. Past it, `None`: the window shows in the base
+/// look, and the compile goes on and arrives as [`start`]'s do (in
+/// [`arrived`], with `token`), one in flight. (The check before compiling
+/// bounds what a compile may take in memory, not in time: the precheck
+/// harness found modules within every cap that took a minute.)
+pub fn now(job: Job, token: u64) -> Option<Compiled> {
+    now_within(job, token, START_WAIT)
+}
+
+/// [`now`], waiting `wait` at most.
+fn now_within(job: Job, token: u64, wait: Duration) -> Option<Compiled> {
+    let handed = hand_off(
+        |deliver| job.spawn(deliver).map(|_thread| ()),
+        wait,
+        move |done| arrived(token, done),
+    );
+    match handed {
+        Handed::InTime(done) | Handed::Refused(done) => Some(done),
+        Handed::Late => {
+            // What it makes arrives as a compile `start` started does: the
+            // flight is its until then.
+            FLIGHT.with(|flight| flight.borrow_mut().running = true);
+            None
+        }
+    }
+}
+
+/// What a compile waited for ([`hand_off`]) came to.
+#[derive(Debug)]
+enum Handed<T> {
+    /// Made in time.
+    InTime(T),
+    /// Not: what it makes goes to the late hand.
+    Late,
+    /// No thread could be started: what it gave back at once.
+    Refused(T),
+}
+
+/// Where a compile's work goes, decided under one lock, so that one ending
+/// just as the wait does is handed over once, to the waiter or to `late`.
+enum Handoff<T> {
+    Waiting,
+    Ready(T),
+    Late,
+}
+
+/// Starts work with `spawn` (handing it the way to deliver what it makes)
+/// and waits `wait` for it; past that, what it makes goes to `late`, on the
+/// thread that made it. The seam the compile at start waits through.
+fn hand_off<T: Send + 'static>(
+    spawn: impl FnOnce(Box<dyn FnOnce(T) + Send>) -> Result<(), T>,
+    wait: Duration,
+    late: impl FnOnce(T) + Send + 'static,
+) -> Handed<T> {
+    let shared = Arc::new((Mutex::new(Handoff::Waiting), Condvar::new()));
+    let theirs = Arc::clone(&shared);
+    let deliver = Box::new(move |made: T| {
+        let (lock, ready) = &*theirs;
+        let mut state = lock.lock().unwrap_or_else(|p| p.into_inner());
+        match std::mem::replace(&mut *state, Handoff::Waiting) {
+            Handoff::Waiting | Handoff::Ready(_) => {
+                *state = Handoff::Ready(made);
+                ready.notify_all();
+            }
+            Handoff::Late => {
+                *state = Handoff::Late;
+                drop(state);
+                late(made);
+            }
+        }
+    });
+    if let Err(refused) = spawn(deliver) {
+        return Handed::Refused(refused);
+    }
+    let (lock, ready) = &*shared;
+    let deadline = Instant::now() + wait;
+    let mut state = lock.lock().unwrap_or_else(|p| p.into_inner());
+    loop {
+        if let Handoff::Ready(_) = &*state
+            && let Handoff::Ready(made) = std::mem::replace(&mut *state, Handoff::Waiting)
+        {
+            return Handed::InTime(made);
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            *state = Handoff::Late;
+            return Handed::Late;
+        }
+        state = ready
+            .wait_timeout(state, deadline - now)
+            .unwrap_or_else(|p| p.into_inner())
+            .0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Handed, hand_off};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    /// Work that stalls for `stall` then delivers `7`, waited for `wait`:
+    /// what the waiter got, and what the late hand did.
+    fn run(
+        stall: Duration,
+        wait: Duration,
+    ) -> (Handed<u32>, Arc<AtomicUsize>, Arc<Mutex<Option<u32>>>) {
+        let lates = Arc::new(AtomicUsize::new(0));
+        let got = Arc::new(Mutex::new(None));
+        let (l, g) = (Arc::clone(&lates), Arc::clone(&got));
+        let handed = hand_off(
+            move |deliver| {
+                std::thread::spawn(move || {
+                    std::thread::sleep(stall);
+                    deliver(7);
+                });
+                Ok(())
+            },
+            wait,
+            move |made| {
+                l.fetch_add(1, Ordering::SeqCst);
+                *g.lock().unwrap() = Some(made);
+            },
+        );
+        (handed, lates, got)
+    }
+
+    /// R-B's seam: a compile that stalls is waited for to the deadline and
+    /// no further; what it makes after is handed to the late hand once, and
+    /// one ending as the wait does is handed over once, to one side.
+    #[test]
+    fn a_stalled_compile_is_handed_over_once_on_either_side_of_the_deadline() {
+        // Well within: the waiter has it, the late hand nothing.
+        let (handed, lates, _) = run(Duration::from_millis(5), Duration::from_secs(5));
+        assert!(matches!(handed, Handed::InTime(7)), "{handed:?}");
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(lates.load(Ordering::SeqCst), 0);
+        // Well past: the waiter is let go at the deadline, and the late
+        // hand has it when it comes.
+        let start = std::time::Instant::now();
+        let (handed, lates, got) = run(Duration::from_millis(400), Duration::from_millis(50));
+        let waited = start.elapsed();
+        assert!(matches!(handed, Handed::Late), "{handed:?}");
+        assert!(waited < Duration::from_millis(300), "{waited:?}");
+        std::thread::sleep(Duration::from_millis(600));
+        assert_eq!(lates.load(Ordering::SeqCst), 1);
+        assert_eq!(*got.lock().unwrap(), Some(7));
+        // At the deadline, many times: once, to one side or the other.
+        for i in 0..200u64 {
+            let at = Duration::from_micros(500 + (i % 7) * 100);
+            let (handed, lates, got) = run(at, Duration::from_micros(800));
+            std::thread::sleep(Duration::from_millis(10));
+            let late = lates.load(Ordering::SeqCst);
+            match handed {
+                Handed::InTime(7) => assert_eq!(late, 0, "{i}"),
+                Handed::Late => {
+                    assert_eq!(late, 1, "{i}");
+                    assert_eq!(*got.lock().unwrap(), Some(7), "{i}");
+                }
+                other => panic!("{i}: {other:?}"),
+            }
+        }
+    }
+
+    /// A module whose compile takes the compiler seconds within every cap
+    /// (the precheck harness's: a loop of 1,176 locals it changes, 77
+    /// branch tables in ifs back to it).
+    fn slow_module() -> Vec<u8> {
+        fn leb(mut n: u64, out: &mut Vec<u8>) {
+            loop {
+                let b = (n & 0x7f) as u8;
+                n >>= 7;
+                if n == 0 {
+                    out.push(b);
+                    return;
+                }
+                out.push(b | 0x80);
+            }
+        }
+        let (locals, tables) = (1176u64, 77);
+        let mut body = vec![1];
+        leb(locals, &mut body);
+        body.extend([0x7f, 0x03, 0x40]);
+        for i in 0..locals {
+            body.push(0x20);
+            leb(i, &mut body);
+            body.extend([0x41, 1, 0x6a, 0x21]);
+            leb(i, &mut body);
+        }
+        for _ in 0..tables {
+            body.extend([0x41, 0, 0x04, 0x40, 0x41, 0, 0x0e, 1, 1, 1, 0x0b]);
+        }
+        body.extend([0x0b, 0x0b]);
+        let mut out = b"\0asm\x01\0\0\0".to_vec();
+        let mut section = |id: u8, content: &[u8]| {
+            out.push(id);
+            leb(content.len() as u64, &mut out);
+            out.extend_from_slice(content);
+        };
+        section(1, &[1, 0x60, 0, 0]);
+        section(3, &[1, 0]);
+        section(7, &[1, 1, b'f', 0, 0]);
+        let mut code = vec![1];
+        leb(body.len() as u64, &mut code);
+        code.extend_from_slice(&body);
+        section(10, &code);
+        out
+    }
+
+    /// R-B: GMNB starting waits for its theme's modules no longer than
+    /// [`super::START_WAIT`]; a slow compile goes on (and would arrive as a
+    /// started one does). On 43abe79, `now` waited for the whole compile.
+    #[test]
+    fn a_slow_compile_holds_the_start_no_longer_than_its_wait() {
+        use gmnb_theme::Limits;
+        use gmnb_theme::theme::{Source, Theme};
+        let dir = std::env::temp_dir().join(format!("gmnb-slow-compile-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("x.wasm"), slow_module()).unwrap();
+        std::fs::write(
+            dir.join("theme.luau"),
+            "local m = gmnb.module('x.wasm')\nreturn { api = 1, name = 'T' }\n",
+        )
+        .unwrap();
+        let mut theme = Theme::load(Source::folder("t", &dir), Limits::default()).unwrap();
+        let job = theme.prepare_modules().expect("a job");
+        let start = std::time::Instant::now();
+        let got = super::now(job, 1);
+        let waited = start.elapsed();
+        assert!(got.is_none(), "compiled in {waited:?}");
+        assert!(
+            waited < super::START_WAIT + Duration::from_secs(1),
+            "{waited:?}"
+        );
+        assert!(super::FLIGHT.with(|f| f.borrow().running));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// No thread: what the work gave back, at once.
+    #[test]
+    fn a_compile_with_no_thread_is_refused_at_once() {
+        let handed: Handed<u32> = hand_off(
+            |_deliver| Err(3),
+            Duration::from_secs(5),
+            |_| panic!("no late hand"),
+        );
+        assert!(matches!(handed, Handed::Refused(3)), "{handed:?}");
     }
 }
