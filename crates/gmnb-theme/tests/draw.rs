@@ -4867,3 +4867,19 @@ fn a_blur_under_a_shrinking_frame_holds_its_surface_in_its_own_coordinates() {
     .unwrap();
     assert!(held > 320.0 * 240.0 * 4.0, "{held}");
 }
+
+/// 16-C4: an outset box shadow under a scale is GTK's box: its outline and
+/// offset scaled, its spread and blur not. Under `scale(0.25)` a shadow of
+/// spread 40 at 440 reaches 70 on screen, 26 columns into a 96-wide layer
+/// (the meter scaled its spread too, to 10, and charged nothing).
+#[test]
+fn a_scaled_outset_shadow_is_gtks_box() {
+    let (cost, _) = charged(
+        "scaled-shadow",
+        "draw:scale(0.25, 0.25) draw:shadow(440, 80, 40, 40, 0, { spread = 40, color = '#000000' })",
+        96.0,
+        56.0,
+    )
+    .unwrap();
+    assert!(cost > 0.0, "{cost}");
+}

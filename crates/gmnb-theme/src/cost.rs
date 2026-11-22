@@ -1327,16 +1327,63 @@ impl Meter {
     /// owner's: charged where GTK 4.24 draws it, and where a GTK fixed
     /// would).
     fn seen_two(&self, local: [f64; 4]) -> (Option<[f64; 4]>, Option<[f64; 4]>) {
-        let b = self.seen(local);
-        let Some(g) = self.doubled() else {
+        self.seen_two_at(self.m.bound(local), self.doubled().map(|g| g.bound(local)))
+    }
+
+    /// [`Meter::seen_two`] of a box on the layer, `b` where it is meant to
+    /// be and, in a blur GTK transforms twice, `g` where GTK draws it.
+    fn seen_two_at(
+        &self,
+        b: [f64; 4],
+        g: Option<[f64; 4]>,
+    ) -> (Option<[f64; 4]>, Option<[f64; 4]>) {
+        let b = meet(b, self.reachable()).and_then(|x| self.seen_clip(x));
+        let Some(g) = g else {
             return (b, b);
         };
         let gb = if self.tile {
             self.seen_clip_g(self.reachable_g())
         } else {
-            meet(g.bound(local), self.reachable_g()).and_then(|x| self.seen_clip_g(x))
+            meet(g, self.reachable_g()).and_then(|x| self.seen_clip_g(x))
         };
         (b, gb)
+    }
+
+    /// A box shadow's box on the layer as GTK 4.24 makes it, where it is
+    /// meant to be and where GTK draws it ([`Meter::seen_two_at`]'s): in
+    /// GTK's frame, its outline and offset through the scale left after the
+    /// check of the transform (`gtk_snapshot_add_outset_shadow`), its spread
+    /// and blur not, then through the frame (16-C4: grown by its spread and
+    /// blur first and then scaled, a spread of 40 under a scale of 0.25
+    /// reached 10, where GTK's reaches 40, and what GTK inked was charged
+    /// nothing). Under a turn or a mirror GTK pushes a frame of it, and it
+    /// is as it was.
+    fn shadow_boxes(&self, rect: &Rect, s: &Shadow) -> ([f64; 4], Option<[f64; 4]>) {
+        let top = self.gtk.top();
+        let t = top.t.as_deref().map_or(Affine::IDENTITY, |c| c.m);
+        let [a, _, _, d, e, f] = t.0;
+        let scaled = [
+            (f64::from(rect[0]) * a + e) as f32,
+            (f64::from(rect[1]) * d + f) as f32,
+            (f64::from(rect[2]) * a) as f32,
+            (f64::from(rect[3]) * d) as f32,
+        ];
+        let offset = Shadow {
+            x: (f64::from(s.x) * a) as f32,
+            y: (f64::from(s.y) * d) as f32,
+            ..*s
+        };
+        let own = box_shadow_bounds(&scaled, &offset);
+        let gtk = top.frame.bound(own);
+        if !self.gtk.doubled() {
+            return (gtk, None);
+        }
+        // (Meant: the same in the frame a GTK fixed would have.)
+        let meant = t.inverse().map_or_else(
+            || self.m.bound(box_shadow_bounds(rect, s)),
+            |inv| self.m.then(&inv).bound(own),
+        );
+        (meant, Some(gtk))
     }
 
     /// [`Meter::seen_clip`] where GTK 4.24 draws: each clip, and the reach
@@ -1420,6 +1467,8 @@ impl Meter {
         let turned = self.m.turned();
         // Points beside the area's, if what is drawn is seen at all.
         let mut extra = 0.0;
+        // A box shadow's boxes on the layer, seen, and GTK's ([`Meter::shadow_boxes`]).
+        let mut shadow_seen = None;
         let (weight, local): (f64, Option<[f64; 4]>) = match op {
             Op::Translate(dx, dy) => {
                 self.m.translate(f64::from(*dx), f64::from(*dy));
@@ -1633,9 +1682,12 @@ impl Meter {
                 shadow: s,
             } => {
                 let b = shape_box(op, glyphs).unwrap_or_else(|| box_shadow_bounds(rect, s));
+                // (On the layer as GTK makes it.)
+                let (meant, gtk) = self.shadow_boxes(rect, s);
+                let (sb, sg) = self.seen_two_at(meant, gtk);
+                shadow_seen = Some((sb, sg, gtk.unwrap_or(meant)));
                 // Its blur, and its corners', in the layer's pixels, if it
                 // is seen at all.
-                let (sb, sg) = self.seen_two(b);
                 if sb.is_some() || sg.is_some() {
                     // The toolkit blurs by the shadow's own blur whatever
                     // the scale shrinks it to (a shadow of 7400 x 6200 px
@@ -1674,7 +1726,10 @@ impl Meter {
         {
             level.drew = true;
         }
-        let (b, g) = self.seen_two(local);
+        let (b, g) = match shadow_seen {
+            Some((b, g, _)) => (b, g),
+            None => self.seen_two(local),
+        };
         self.offscreen_drawn(op, b, g);
         // A picture drawn at all costs its own pixels too.
         let seen = b.is_some() || g.is_some();
@@ -1689,7 +1744,10 @@ impl Meter {
             let placed = self.gtk.placed();
             for level in &mut self.levels {
                 if let Some(l) = &mut level.local {
-                    let at = l.inv.then(&placed).bound(local);
+                    let at = match shadow_seen {
+                        Some((_, _, gtk)) => l.inv.bound(gtk),
+                        None => l.inv.then(&placed).bound(local),
+                    };
                     l.content = Some(union(l.content, at));
                 }
             }
