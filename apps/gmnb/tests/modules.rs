@@ -484,6 +484,122 @@ fn probe_saved_appearance() {
     assert!(shown.ends_with("appearance system"), "{shown}\n{err}");
 }
 
+/// Astra's seventeenth review (the app), 17-D1: a theme's choice id may
+/// be any string of up to 64 bytes, a NUL in it too, and the saved one is
+/// the theme's again on the next start, and in the file as it was. 16-AD2
+/// read every NUL of settings.json as U+FFFD, so the saved `a\0b` came back
+/// as `a�b`, no choice of the theme's, and the theme had its default (0.3
+/// kept it). Settings, shown with it, still hands the toolkit no NUL.
+#[test]
+fn round17_choice_id_round_trip() {
+    let display = display_or_skip!();
+    let profile = Profile::new("choice-nul");
+    std::fs::write(
+        profile.theme().join("theme.luau"),
+        r#"
+return {
+    api = 1,
+    name = "Modules",
+    options = { {
+        id = "pick", type = "choice", label = "Pick", default = "c",
+        choices = { { id = "a\0b", label = "AB" }, { id = "c", label = "C" } },
+    } },
+    style = function(ctx)
+        print("pick " .. (if ctx.options.pick == "a\0b" then "kept" else "changed"))
+        return {}
+    end,
+}
+"#,
+    )
+    .unwrap();
+    let settings = profile.path("config/gmnb/settings.json");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    std::fs::write(
+        &settings,
+        r#"{"active_theme":"modules","theme_options":{"modules":{"pick":"a\u0000b"}}}"#,
+    )
+    .unwrap();
+    for run in 0..2 {
+        let app = Running::start(
+            &display,
+            &profile,
+            &[(
+                "GMNB_STEPS",
+                "wait:1500;settings;wait:800;options;close;wait:300;quit",
+            )],
+        );
+        let options = app.line("GMNB_STEPS: options");
+        let err = app.finish();
+        assert!(!err.contains("panicked"), "run {run}: {err}");
+        assert!(
+            err.contains("gmnb theme modules: pick kept"),
+            "run {run}: {err}"
+        );
+        assert!(!err.contains("pick changed"), "run {run}: {err}");
+        assert!(options.contains("Pick"), "run {run}: {options}");
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap();
+        assert_eq!(
+            saved["theme_options"]["modules"]["pick"], "a\0b",
+            "run {run}: {saved}"
+        );
+    }
+    assert!(
+        !profile.path("config/gmnb/settings.json.bad").exists(),
+        "nothing was mended"
+    );
+}
+
+/// 17-D1's other side: settings.json is read as it is, so what a page
+/// hands the toolkit is made safe as it is restored. A NUL in a saved
+/// History item, the calculator's display or an equation (the user's file:
+/// GMNB never writes one) is U+FFFD there; glib-rs refuses a NUL with a
+/// panic, a release build's too, and GMNB stopped as it started.
+#[test]
+fn round17_nul_in_saved_pages_reaches_no_widget() {
+    let display = display_or_skip!();
+    let profile = Profile::new("pages-nul");
+    let settings = profile.path("config/gmnb/settings.json");
+    let app = Running::start(
+        &display,
+        &profile,
+        &[
+            ("GMNB_MODE", "standard"),
+            ("GMNB_STEPS", "keys:12+3=;wait:400;quit"),
+        ],
+    );
+    app.finish();
+    let mut saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap();
+    let mut calc: serde_json::Value =
+        serde_json::from_str(saved["pages"]["calculator"].as_str().unwrap()).unwrap();
+    let item = &mut calc["s"]["m"]["h"][0];
+    item["e"] = "12 \0 + 3 =".into();
+    item["r"] = "1\u{0}5".into();
+    calc["s"]["p"]["d"] = "1\u{0}5".into();
+    saved["pages"]["calculator"] = calc.to_string().into();
+    saved["pages"]["graphing"] = serde_json::json!([{ "text": "x\u{0}+1", "color": 0 }]);
+    saved["width"] = 1400.into();
+    let saved = saved.to_string();
+    for mode in ["standard", "graphing"] {
+        std::fs::write(&settings, &saved).unwrap();
+        let app = Running::start(
+            &display,
+            &profile,
+            &[
+                ("GMNB_MODE", mode),
+                (
+                    "GMNB_STEPS",
+                    "wait:800;settings;wait:500;close;wait:300;quit",
+                ),
+            ],
+        );
+        let err = app.finish();
+        assert!(!err.contains("panicked"), "{mode}: {err}");
+        assert!(err.contains("GMNB_STEPS: closed"), "{mode}: {err}");
+    }
+}
+
 /// Saved as the theme, it is shown at start with its modules ready: its
 /// first `style` (before the window is first shown) already has them.
 #[test]

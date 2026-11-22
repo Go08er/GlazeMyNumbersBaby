@@ -310,7 +310,11 @@ impl CalculatorPage {
             .page_state(appcore::settings::CALCULATOR_PAGE)
             .and_then(|v| v.as_str().map(String::from))
         {
-            page.vm.borrow_mut().restore_state(&state);
+            // (Its text as the toolkit takes it: a NUL in a History item
+            // is U+FFFD. settings.json is read as it is: 17-D1.)
+            page.vm
+                .borrow_mut()
+                .restore_state(&appcore::settings::json_without_nul(&state));
         }
         // What a restored session shows at the start isn't told as news.
         page.vm.borrow_mut().take_announcements();

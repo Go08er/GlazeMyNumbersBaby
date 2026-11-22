@@ -51,10 +51,15 @@ pub fn clamp_text(text: &str) -> &str {
 /// Saved equations from settings, made safe to replay: blank entries are
 /// dropped, text is clamped to the length limit (an over-long or malicious
 /// expression then shows as an equation error instead of being parsed in
-/// full), and at most [`MAX_EQUATIONS`] are kept. Each entry is read on its
+/// full), a NUL in it is U+FFFD (the toolkit takes no text with one: 17-D1,
+/// as settings.json is read as it is), and at most [`MAX_EQUATIONS`] are
+/// kept. Each entry is read on its
 /// own and field by field, so a damaged one (a colour that is not a number)
 /// loses only that field, and an entry that is not an object only itself.
-pub fn restore(value: Option<serde_json::Value>) -> Vec<SavedEquation> {
+pub fn restore(mut value: Option<serde_json::Value>) -> Vec<SavedEquation> {
+    if let Some(value) = value.as_mut() {
+        crate::settings::without_nul(value);
+    }
     let list: Vec<SavedEquation> = match value {
         Some(serde_json::Value::Array(items)) => items
             .into_iter()
