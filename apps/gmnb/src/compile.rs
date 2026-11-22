@@ -95,7 +95,12 @@ fn arrived(token: u64, done: Compiled) {
 
 /// How long GMNB starting waits for its theme's modules before it shows the
 /// window in the base look (R-B, the owner's: a compile delays its theme,
-/// never the window for long nor the main loop at all). Ten times the
+/// never the window for long). The start waits on the main thread, the
+/// window not yet shown, and nothing of the main loop runs meanwhile; after
+/// it nothing waits on a compile (Astra's seventeenth review, the module
+/// cache, 17-K2: "never the main loop" it said). It counts from just before
+/// the compile's thread is started: starting that thread isn't bounded
+/// (17-K4, a Known line; it is a fraction of a millisecond). Ten times the
 /// slowest cold compile of a module GMNB ships, measured on the VM
 /// (Aurora's, 0.146 s), and at least 2 s.
 pub const START_WAIT: Duration = Duration::from_secs(2);
