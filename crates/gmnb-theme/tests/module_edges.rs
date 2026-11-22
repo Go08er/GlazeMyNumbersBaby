@@ -279,3 +279,40 @@ fn tables_and_element_segments_are_held_to_the_stores_limits_before_compiling() 
         assert!(why.contains("table"), "{wat}: {why}");
     }
 }
+
+/// A branch to its function's own end is an edge to a block of its own,
+/// as one to a block is (the compiler makes an exit block for it): counted
+/// toward blocks' edges squared, without adding to the nesting (Astra's
+/// sixteenth review, modules, 16-B3: it was counted toward the branch
+/// values and the edges times locals, not the edges squared).
+#[test]
+fn branches_to_a_functions_end_are_a_blocks_edges() {
+    let edges = |wat: &str| {
+        let bytes = wat::parse_str(wat).expect("a module");
+        gmnb_theme::module::precheck_shares(&bytes, 64 << 20, false).map(|shares| {
+            shares
+                .iter()
+                .find(|(name, _)| *name == "blocks' edges²")
+                .map_or(0.0, |(_, share)| *share)
+        })
+    };
+    let bare = edges("(module (func i32.const 0 br_if 0 i32.const 0 br_if 0))").unwrap();
+    let inside = edges("(module (func (block i32.const 0 br_if 0 i32.const 0 br_if 0)))").unwrap();
+    assert!(bare > 0.0, "nothing counted");
+    assert_eq!(bare, inside);
+    // A table's entries to it are one edge, as to a block.
+    let table = edges("(module (func i32.const 0 br_table 0 0 0))").unwrap();
+    let one = edges("(module (func i32.const 0 br_if 0))").unwrap();
+    assert_eq!(table, one);
+    // Past the cap, refused there as in a block (40,000 of them: 1.6e9).
+    let mut wat = String::from("(module (func");
+    for _ in 0..40_000 {
+        wat.push_str(" i32.const 0 br_if 0");
+    }
+    wat.push_str("))");
+    let why = edges(&wat).expect_err("40,000 branches to its end");
+    assert!(why.contains("branches to it"), "{why}");
+    // (Its nesting isn't one deeper: `return` is no edge.)
+    let nested = edges("(module (func return))").unwrap();
+    assert_eq!(nested, 0.0);
+}

@@ -1037,6 +1037,10 @@ impl Cost {
         let mut back: Vec<u64> = Vec::new();
         // Beside each, the last branch (by its number) that went to it.
         let mut last: Vec<u64> = Vec::new();
+        // The same of the function's own end, a block of its own to the
+        // compiler, which makes an exit block for a branch to it (Astra's
+        // sixteenth review, modules, 16-B3: they were no block's edges).
+        let (mut exit_edges, mut exit_last) = (0u64, 0u64);
         let mut branch = 0u64;
         let mut indirect = 0u64;
         // The locals the function sets (a local it only reads the compiler
@@ -1217,10 +1221,14 @@ impl Cost {
                     None
                 }
                 Operator::End => {
-                    let edges = back.pop().unwrap_or(0);
                     last.pop();
                     let block = open.pop();
-                    if block.is_some_and(|(is_loop, _)| !is_loop) {
+                    // (No block open: the function's own end.)
+                    let edges = match block {
+                        Some(_) => back.pop().unwrap_or(0),
+                        None => std::mem::take(&mut exit_edges),
+                    };
+                    if block.is_none_or(|(is_loop, _)| !is_loop) {
                         self.block_edges =
                             self.block_edges.saturating_add(edges.saturating_mul(edges));
                         peak(
@@ -1270,6 +1278,12 @@ impl Cost {
                     {
                         *mark = branch;
                         *n = n.saturating_add(1);
+                    } else if at.is_none()
+                        && u64::from(depth) == open.len() as u64
+                        && exit_last != branch
+                    {
+                        exit_last = branch;
+                        exit_edges = exit_edges.saturating_add(1);
                     }
                     branched = branched.saturating_add(to);
                     self.branch_values = self.branch_values.saturating_add(to);
