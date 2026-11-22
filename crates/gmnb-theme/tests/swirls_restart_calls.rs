@@ -7,7 +7,12 @@
 //! every tile); the paint starts afresh, Swirls isn't told, and every frame
 //! (tile) after the stopped one is the very picture a Swirls never stopped
 //! draws. A process of its own, and one test: what modules have done
-//! (`module::stats`) is the process's.
+//! (`module::stats`) is the process's. The deadline and the stall are this
+//! machine's ([`timing`]): at 1 ms, a readout's own Luau ran past it on a
+//! machine of a CI runner's speed, before the stall was reached.
+
+use std::sync::OnceLock;
+use std::time::Duration;
 
 use gmnb_theme::draw::Op;
 use gmnb_theme::layer::{DisplayValue, Drawn, Failure, Frame, GlyphBox, Glyphs, LayerKind, Role};
@@ -15,9 +20,9 @@ use gmnb_theme::module;
 use gmnb_theme::theme::{self, Source, Theme};
 use gmnb_theme::{Ctx, Limits, ThemeError};
 
-fn limits(frame: u64) -> Limits {
-    let long = std::time::Duration::from_secs(20);
-    let tight = std::time::Duration::from_millis(frame);
+/// A frame's and a tile's deadline of `tight`, and room for the rest.
+fn limits(tight: Duration) -> Limits {
+    let long = Duration::from_secs(20);
     Limits {
         load: long,
         style: long,
@@ -27,17 +32,20 @@ fn limits(frame: u64) -> Limits {
     }
 }
 
-/// A small window: Swirls' frames there take a small part of 1 ms.
+/// A deadline that ordinary frames never come near.
+const LONG: Duration = Duration::from_secs(20);
+
+/// A small window.
 const W: f32 = 120.0;
 const H: f32 = 90.0;
 
 /// Swirls with its paint wrapped (the theme's own `gmnb` shadowed): just
-/// before its `stop_at`th call of `what` (`write`: its `stop_at`th write),
-/// a ramp in slot 0 and 10 passes of the most pixels a picture may have,
-/// from two channels (some 2.3 ms a time, past the 1 ms deadline of the
-/// frame or tile), so that the deadline stops that call, not the theme's
-/// own code.
-fn stopped_once(what: &str, stop_at: u32) -> Theme {
+/// before its `stop_at`th call of `what` (`write`: its `stop_at`th write;
+/// none if `what` is no call), a ramp in slot 0 and `passes` passes of the
+/// most pixels a picture may have, from two channels, past the frame's or
+/// tile's `deadline` ([`timing`]), so that the deadline stops that call,
+/// not the theme's own code.
+fn stopped_once(what: &str, stop_at: u32, passes: u32, deadline: Duration) -> Theme {
     let from =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/gmnb/themes/swirls");
     let dir = std::env::temp_dir().join(format!("gmnb-swirls-calls-{}", std::process::id()));
@@ -69,7 +77,7 @@ local gmnb = setmetatable({{
 			end
 			m:write(into, bytes)
 			m:call("ramp", 0, 2, 0.0, 1.0, 0)
-			for _ = 1, 10 do
+			for _ = 1, {passes} do
 				m:call("render", 0, 2, 2, 2, 0, 0, 1, 0, 512, 512)
 			end
 		end
@@ -93,7 +101,7 @@ local gmnb = setmetatable({{
 "#
     );
     std::fs::write(dir.join("theme.luau"), format!("{first}\n{shim}{rest}")).unwrap();
-    let theme = Theme::load_ready(Source::folder("swirls", &dir), limits(1)).unwrap();
+    let theme = Theme::load_ready(Source::folder("swirls", &dir), limits(deadline)).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
     theme
 }
@@ -241,12 +249,102 @@ fn run(
     }
 }
 
+/// This thread's processor time, in milliseconds: what a hook's deadline
+/// is of.
+fn cpu_ms() -> f64 {
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `clock_gettime` writes the one `timespec` it is given.
+    assert_eq!(
+        unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) },
+        0
+    );
+    ts.tv_sec as f64 * 1000.0 + ts.tv_nsec as f64 / 1e6
+}
+
+/// How a try is timed on this machine.
+struct Timing {
+    /// The stopped Swirls' frame and tile deadline: four times the most
+    /// processor time an ordinary frame or tile of it took here (those a
+    /// try draws, of every kind, on a Swirls wrapped the same way that
+    /// never stalls), 1 ms at least.
+    deadline: Duration,
+    /// The stall's passes: enough for four deadlines, whatever was spent of
+    /// the frame before it, so that the deadline falls in the paint's call.
+    passes: u32,
+}
+
+/// [`Timing`], measured once.
+fn timing() -> &'static Timing {
+    static TIMING: OnceLock<Timing> = OnceLock::new();
+    TIMING.get_or_init(|| {
+        let mut slowest = 0.0f64;
+        for at in [Where::Flowing, Where::Still, Where::Readouts, Where::Tiles] {
+            for _ in 0..2 {
+                slowest = slowest.max(ordinary(at));
+            }
+        }
+        let deadline = (4.0 * slowest).max(1.0);
+        // One pass: a first background frame that stalls once, beside one
+        // that doesn't.
+        let first = |what: &str| {
+            let mut t = stopped_once(what, 1, 10, LONG);
+            let c = ctx(&t, 1.0);
+            t.style(&c).unwrap();
+            let shown = glyphs(9, 80.0);
+            let started = cpu_ms();
+            run(&t, &Draw::Background, &c, 0, true, &shown).unwrap();
+            cpu_ms() - started
+        };
+        let pass = ((first("render") - first("none")) / 10.0).max(0.01);
+        let passes = ((4.0 * deadline / pass).ceil() as u32).max(10);
+        println!(
+            "an ordinary frame or tile took {slowest:.2} ms at most here: a deadline of \
+             {deadline:.2} ms, and a stall of {passes} passes of {pass:.3} ms"
+        );
+        Timing {
+            deadline: Duration::from_secs_f64(deadline / 1000.0),
+            passes,
+        }
+    })
+}
+
+/// The most processor time a draw of a try at `at` took on a wrapped Swirls
+/// that never stalls, with no deadline to speak of: the frames before a
+/// stop in their contexts, and after where a try stops, a new opacity's.
+fn ordinary(at: Where) -> f64 {
+    let mut theme = stopped_once("none", 1, 0, LONG);
+    let cs = [ctx(&theme, 1.0), ctx(&theme, 0.75), ctx(&theme, 0.5)];
+    for c in &cs {
+        theme.style(c).unwrap();
+    }
+    let shown = glyphs(9, 80.0);
+    let motion = !matches!(at, Where::Still);
+    let mut longest = 0.0f64;
+    for i in 0..40u32 {
+        let c = match (at, i) {
+            (_, 21..) => &cs[2],
+            (Where::Still, 1..) => &cs[1],
+            _ => &cs[0],
+        };
+        for d in &draws(at) {
+            let started = cpu_ms();
+            run(&theme, d, c, i, motion, &shown).unwrap();
+            longest = longest.max(cpu_ms() - started);
+        }
+    }
+    longest
+}
+
 /// One try: the stopped Swirls and one never stopped, the same frames, the
 /// same contexts; every frame after the stopped one is compared.
 fn one_try(at: Where, what: &str, stop_at: u32) -> Stopped {
+    let timing = timing();
     let mut undisturbed =
-        Theme::load_ready(Source::built_in("swirls").unwrap(), limits(8)).unwrap();
-    let mut theme = stopped_once(what, stop_at);
+        Theme::load_ready(Source::built_in("swirls").unwrap(), limits(LONG)).unwrap();
+    let mut theme = stopped_once(what, stop_at, timing.passes, timing.deadline);
     let cs = [ctx(&theme, 1.0), ctx(&theme, 0.75), ctx(&theme, 0.5)];
     for c in &cs {
         theme.style(c).unwrap();
