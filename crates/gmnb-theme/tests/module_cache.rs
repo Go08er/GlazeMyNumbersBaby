@@ -1459,3 +1459,115 @@ fn a_folder_removed_while_a_module_compiles_is_made_again_for_the_write() {
     assert_eq!(kept::note(), noted, "a folder that is gone isn't noted");
     assert_eq!(apply(&s.theme(), &bytes).1, READ);
 }
+
+/// A theme of one module, `bytes`, applied with nothing in memory: its
+/// notes, and what it cost.
+fn applied(dir: &Path, bytes: &[u8]) -> (Vec<String>, Cost) {
+    std::fs::write(dir.join("m.wasm"), bytes).unwrap();
+    std::fs::write(
+        dir.join("theme.luau"),
+        "local m = gmnb.module(\"m.wasm\")\nreturn { api = 1, name = \"T\" }",
+    )
+    .unwrap();
+    let before = module::stats();
+    let mut t =
+        Theme::load(Source::folder("t", dir), common::limits()).unwrap_or_else(|e| panic!("{e}"));
+    t.compile_modules_now();
+    let after = module::stats();
+    let notes = t.notes.list.iter().map(|n| n.message.clone()).collect();
+    (notes, cost(before, after))
+}
+
+/// Astra's sixteenth review (the modules), 16-B2 as Claude's measured it
+/// (Medium): a module that compiles but can't start (here an active
+/// segment past its table's start, which no check before compiling
+/// refuses) is refused where it was compiled, and kept nowhere: not in
+/// memory (applied again, it is compiled again), not on the disk. It was
+/// kept in both (a module of 100 tables: 908 MiB held, in the session's
+/// cache).
+#[test]
+fn a_module_that_cant_start_is_kept_nowhere() {
+    let _one = one();
+    let s = Scratch::new("unstartable");
+    s.on();
+    module::forget_compiled();
+    let bytes = wat::parse_str(
+        "(module (memory (export \"memory\") 1) (table 1 funcref) (func) (elem (i32.const 5) func 0))",
+    )
+    .unwrap();
+    for round in 0..2 {
+        let (notes, c) = applied(&s.theme(), &bytes);
+        assert!(
+            notes.iter().any(|n| n.contains("couldn't be started")),
+            "{round}: {notes:?}"
+        );
+        assert_eq!(c, COMPILED_ONLY, "{round}: compiled again, kept nowhere");
+        assert!(s.files().is_empty(), "{round}: {:?}", s.files());
+    }
+}
+
+/// The same: through GMNB's own path, Claude's module of 100 tables (each
+/// of a million elements, one segment at its end) is refused before it is
+/// compiled; one table of 65,536, a sparse segment at 65,535, compiles and
+/// starts; 65,537 is refused before compiling.
+#[test]
+fn tables_past_the_stores_limits_are_refused_before_compiling() {
+    let _one = one();
+    let s = Scratch::new("tables");
+    module::forget_compiled();
+    let tables = |n: usize, min: u64, at: Option<u64>| {
+        let mut wat = String::from("(module (memory (export \"memory\") 1) (func $f)");
+        for t in 0..n {
+            wat += &format!(" (table $t{t} {min} funcref)");
+        }
+        if let Some(at) = at {
+            for t in 0..n {
+                wat += &format!(" (elem (table $t{t}) (i32.const {at}) func $f)");
+            }
+        }
+        wat::parse_str(wat + ")").unwrap()
+    };
+    let (notes, c) = applied(&s.theme(), &tables(100, 1 << 20, Some((1 << 20) - 1)));
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.contains("a module's table holds at most 65536")),
+        "{notes:?}"
+    );
+    assert_eq!(c.compiles, 0, "compiled");
+    let (notes, c) = applied(&s.theme(), &tables(1, 65_536, Some(65_535)));
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(c.compiles, 1);
+    let (notes, c) = applied(&s.theme(), &tables(1, 65_537, None));
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.contains("declares a table of 65537 elements")),
+        "{notes:?}"
+    );
+    assert_eq!(c.compiles, 0, "compiled");
+}
+
+/// The same review's sweep: the image of its memory a module's compile
+/// makes, kept with it in memory, is no larger than 1 MiB past twice its
+/// data (two bytes of data 16 MB apart made one of 16 MiB under wasmtime's
+/// own default); sparser, the memory is written as the module starts, and
+/// it runs as before.
+#[test]
+fn a_modules_memory_image_is_no_larger_than_its_data_allows() {
+    let _one = one();
+    let s = Scratch::new("image");
+    module::forget_compiled();
+    let bytes = wat::parse_str(
+        "(module (memory (export \"memory\") 1024)
+           (data (i32.const 0) \"a\") (data (i32.const 16000000) \"b\")
+           (func (export \"b\") (result i32) (i32.load8_u (i32.const 16000000))))",
+    )
+    .unwrap();
+    let (notes, c) = applied(&s.theme(), &bytes);
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(c.compiles, 1);
+    let (n, image) = module::cached_images();
+    assert_eq!(n, 1);
+    assert!(image < 1 << 20, "{image} bytes of image");
+}

@@ -317,7 +317,14 @@ fn config() -> wasmtime::Config {
         // environment.
         .wasm_backtrace(false)
         .wasm_backtrace_details(wasmtime::WasmBacktraceDetails::Disable)
-        .debug_info(false);
+        .debug_info(false)
+        // The memory's image made as the module compiles, kept with it in
+        // memory and on the disk: of the span its data segments cover,
+        // when that is under twice their bytes (which the cap on a theme's
+        // modules bounds), or under this, 1 MiB; wasmtime's 16 MiB made an
+        // image of 16 MiB of two bytes of data (16-B2's sweep). A sparser
+        // one is written into the memory as the module starts.
+        .memory_guaranteed_dense_image_size(1 << 20);
     c
 }
 
@@ -550,10 +557,11 @@ fn cached(
         .iter()
         .position(|c| c.hash == hash && *c.bytes == *bytes)?;
     let mut entry = cache.remove(at);
+    // (Checked, and started, as it is to be used now, once each way.)
     let checked = if entry.passed.contains(&(memory, own)) {
         Ok(())
     } else {
-        precheck(bytes, memory, own)
+        precheck(bytes, memory, own).and_then(|()| startable(&entry.module, memory, own))
     };
     if checked.is_ok() && !entry.passed.contains(&(memory, own)) {
         entry.passed.push((memory, own));
@@ -561,6 +569,22 @@ fn cached(
     let module = entry.module.clone();
     cache.push(entry);
     Some(checked.map(|()| module))
+}
+
+/// For measurements: the modules kept in memory this session, and their
+/// images' bytes together (what `serialize` would copy of each).
+#[doc(hidden)]
+pub fn cached_images() -> (usize, u64) {
+    CACHE.lock().map_or((0, 0), |cache| {
+        let bytes = cache
+            .iter()
+            .map(|c| {
+                let r = c.module.image_range();
+                (r.end as usize).saturating_sub(r.start as usize) as u64
+            })
+            .sum();
+        (cache.len(), bytes)
+    })
 }
 
 /// Lets go of the modules kept in memory this session: the next theme
@@ -1517,13 +1541,7 @@ fn instantiate(
     memory: usize,
     setup: Option<&crate::wasm::Setup>,
 ) -> Result<Live, String> {
-    let limits = wasmtime::StoreLimitsBuilder::new()
-        .memory_size(memory)
-        .instances(1)
-        .memories(1)
-        .tables(TABLES)
-        .table_elements(TABLE_ELEMENTS)
-        .build();
+    let limits = store_limits(memory);
     let host = setup.map(|s| Box::new(crate::wasm::Host::new(s.clone())));
     let mut store = wasmtime::Store::new(
         module.engine(),
@@ -1566,6 +1584,54 @@ fn instantiate(
         instance,
         memory,
     })
+}
+
+/// A store's limits, a module's memory capped at `memory` bytes.
+fn store_limits(memory: usize) -> wasmtime::StoreLimits {
+    wasmtime::StoreLimitsBuilder::new()
+        .memory_size(memory)
+        .instances(1)
+        .memories(1)
+        .tables(TABLES)
+        .table_elements(TABLE_ELEMENTS)
+        .build()
+}
+
+/// Whether `module` starts as [`instantiate`] starts it (under its limits;
+/// a theme's own module given the host's imports), in a store of its own,
+/// let go at once: no code of it runs (it has no start function). Asked
+/// where it was compiled, or read from the disk: one that can't start is
+/// refused there, never kept in memory nor written to the disk (Astra's
+/// sixteenth review, the modules, 16-B2, as Claude's measured it: a module
+/// of 100 tables compiled, failed to start, and stayed in the session's
+/// cache, 908 MiB held, its pages read-only and past what RLIMIT_DATA
+/// counts).
+fn startable(module: &wasmtime::Module, memory: usize, own: bool) -> Result<(), String> {
+    let mut store = wasmtime::Store::new(
+        module.engine(),
+        Data {
+            limits: store_limits(memory),
+            span: None,
+            host: None,
+        },
+    );
+    store.limiter(|d| &mut d.limits);
+    let started = if own {
+        crate::wasm::linker(module.engine())
+            .and_then(|l| l.instantiate(&mut store, module))
+            .map(|_| ())
+    } else {
+        wasmtime::Instance::new(&mut store, module, &[]).map(|_| ())
+    };
+    started.map_err(|e| format!("couldn't be started: {}", short(&e)))
+}
+
+/// Lets go of the module of `bytes` kept in memory (its hash `hash`), if
+/// it is: one that didn't start isn't to be found there again.
+fn forget(hash: u64) {
+    if let Ok(mut cache) = CACHE.lock() {
+        cache.retain(|c| c.hash != hash);
+    }
 }
 
 /// A wasmtime error, in one line.
@@ -1913,6 +1979,10 @@ impl Modules {
     fn finish(&mut self) {
         for at in 0..self.slots.len() {
             if let Err(why) = self.start(at) {
+                // (Not to be found in memory again: 16-B2.)
+                if let Some(hash) = self.slots[at].read {
+                    forget(hash);
+                }
                 self.refuse(at, why);
             }
         }
@@ -2087,6 +2157,7 @@ impl Job {
                         }));
                         if let Ok(Some(module)) = found {
                             count(&FROM_DISK);
+                            startable(&module, self.memory, item.own)?;
                             remember(item.hash, item.bytes.clone(), &module, passed);
                             return Ok(module);
                         }
@@ -2095,6 +2166,9 @@ impl Job {
                     count(&COMPILES);
                     let module = wasmtime::Module::new(self.engine, &item.bytes)
                         .map_err(|e| format!("doesn't compile: {}", short(&e)))?;
+                    // One that can't start goes no further: not kept in
+                    // memory, nor on the disk.
+                    startable(&module, self.memory, item.own)?;
                     // Before the flight ends: the job waiting for it finds
                     // the module in memory.
                     remember(item.hash, item.bytes.clone(), &module, passed);
