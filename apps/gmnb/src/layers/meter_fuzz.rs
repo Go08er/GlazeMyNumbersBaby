@@ -195,7 +195,13 @@ impl Rng {
     fn svg(&mut self) -> String {
         let n = |r: &mut Rng| format!("{:.2}", r.uniform(-30.0, 120.0));
         let mut d = format!("M{} {}", n(self), n(self));
+        // (Stray commas now and then: between numbers or sets, which GTK
+        // takes, before a command or at the end, which it refuses: 16-C7.)
+        let commas = self.chance(0.25);
         for _ in 0..1 + self.below(5) {
+            if commas && self.chance(0.3) {
+                d += self.pick(&[",", " ,", ", "]);
+            }
             let rel = self.chance(0.3);
             let c = |s: &str| if rel { s.to_lowercase() } else { s.to_string() };
             d += &match self.below(8) {
@@ -231,6 +237,12 @@ impl Rng {
                 6 => " Z".into(),
                 _ => format!(" M{} {}", n(self), n(self)),
             };
+        }
+        if commas && self.chance(0.3) {
+            d += self.pick(&[",", " ,", ", ", ",0 0", ", 1,2"]);
+        }
+        if commas && self.chance(0.3) {
+            d = d.replacen(' ', ",", 1);
         }
         d
     }
@@ -348,7 +360,7 @@ impl Rng {
 
     fn level(&mut self, depth: usize) -> String {
         let inner = |r: &mut Rng| r.content(depth);
-        match self.below(10) {
+        match self.below(15) {
             0 => format!(
                 "draw:push_clip({}, {}, {}, {}{}) {} draw:pop()",
                 self.num(),
@@ -421,11 +433,119 @@ impl Rng {
                 self.uniform(0.0, 20.0),
                 inner(self)
             ),
+            // Long chains of translations, large and small (a float loses
+            // the small beside the large: 16-C1), around a blur or not.
+            10 => {
+                let mut chain = String::new();
+                for _ in 0..2 + self.below(4) {
+                    let v = |r: &mut Rng| match r.below(4) {
+                        0 => format!(
+                            "{:?}",
+                            r.uniform(1e5, 1e9) * if r.chance(0.5) { -1.0 } else { 1.0 }
+                        ),
+                        1 => format!("{:?}", r.uniform(-0.05, 0.05)),
+                        2 => r.pick(&["1e6", "-1e6", "1e7", "-1e7"]).to_string(),
+                        _ => r.num(),
+                    };
+                    chain += &format!("draw:translate({}, {}) ", v(self), v(self));
+                }
+                if self.chance(0.5) {
+                    format!(
+                        "draw:save() {chain}draw:push_blur({:?}) {} draw:pop() draw:restore()",
+                        self.uniform(0.0, 20.0),
+                        inner(self)
+                    )
+                } else {
+                    format!("draw:save() {chain}{} draw:restore()", inner(self))
+                }
+            }
+            // A shadow, mirrored or not, in a blur GTK transforms twice
+            // (16-C5).
+            11 => format!(
+                "draw:save() draw:translate(48, 36) {} draw:translate(-48, -36) draw:push_blur({:?}) \
+                 draw:push_shadow({{ {{ x = {}, y = {}, blur = {:?}, color = {} }} }}) {} draw:pop() draw:pop() draw:restore()",
+                self.doubling(),
+                self.uniform(0.0, 12.0),
+                self.num(),
+                self.num(),
+                self.uniform(0.0, 20.0),
+                self.colour(),
+                inner(self)
+            ),
+            // An effect around what GTK draws as meant and what it draws
+            // twice transformed (16-C6).
+            12 => {
+                let open = match self.below(3) {
+                    0 => format!("draw:push_blur({:?})", self.uniform(0.0, 20.0)),
+                    1 => format!(
+                        "draw:push_shadow({{ {{ x = {}, y = {}, blur = {:?}, color = {} }} }})",
+                        self.num(),
+                        self.num(),
+                        self.uniform(0.0, 20.0),
+                        self.colour()
+                    ),
+                    _ => format!("draw:push_opacity({:?})", self.uniform(0.0, 1.0)),
+                };
+                format!(
+                    "{open} {} draw:save() draw:translate(48, 36) {} draw:translate(-48, -36) \
+                     draw:push_blur({:?}) {} draw:pop() draw:restore() {} draw:pop()",
+                    self.shape(),
+                    self.doubling(),
+                    self.uniform(0.0, 12.0),
+                    inner(self),
+                    self.shape()
+                )
+            }
+            // An outset box shadow with a spread under a positive scale,
+            // in a frame GTK pushed for a circle first or not (16-C4).
+            13 => {
+                let sx = self.uniform(0.1, 4.0);
+                let sy = if self.chance(0.5) {
+                    sx
+                } else {
+                    self.uniform(0.1, 4.0)
+                };
+                format!(
+                    "draw:save() draw:scale({sx:?}, {sy:?}) {}draw:shadow({}, {}, {}, {}, {}, {{ x = {}, y = {}, blur = {}, spread = {}, color = {} }}) {} draw:restore()",
+                    if self.chance(0.3) {
+                        "draw:circle(4, 4, 1, '#ffffff') "
+                    } else {
+                        ""
+                    },
+                    self.num(),
+                    self.num(),
+                    self.size(),
+                    self.size(),
+                    self.size(),
+                    self.num(),
+                    self.num(),
+                    self.size(),
+                    self.uniform(0.0, 80.0),
+                    self.colour(),
+                    inner(self)
+                )
+            }
             _ => format!(
                 "draw:save() draw:scale({:?}, {:?}) {} draw:restore()",
                 self.uniform(-3.0, 3.0),
                 self.uniform(-3.0, 3.0),
                 inner(self)
+            ),
+        }
+    }
+
+    /// A transform GTK 4.24 draws a blur's content under twice: a turn, a
+    /// mirror, an uneven scale (R-A).
+    fn doubling(&mut self) -> String {
+        match self.below(5) {
+            0 => format!("draw:rotate({:?})", self.uniform(-180.0, 180.0)),
+            1 => "draw:scale(-1, 1)".into(),
+            2 => "draw:scale(1, -1)".into(),
+            3 => "draw:scale(-1, -1)".into(),
+            _ => format!(
+                "draw:scale({:?}, {:?})",
+                self.uniform(0.3, 2.0),
+                self.uniform(0.3, 2.0)
             ),
         }
     }
@@ -814,6 +934,13 @@ fn fuzz(seed: u64, count: usize, dir: &Path) -> Found {
             .set_measure(Rc::new(replay::Measure(pango.clone())));
         for (i, case) in cases.iter().enumerate() {
             found.frames += 1;
+            // SVG data the meter takes is data GTK's parser takes (16-C7).
+            let d = rng.svg();
+            if gmnb_theme::path::svg_segments(&d).is_ok() && gsk::Path::parse(&d).is_err() {
+                found.add("svg: taken, and GTK's parser refuses it".into(), || {
+                    d.clone()
+                });
+            }
             let drawn = theme.draw(LayerKind::Background, &Ctx::default(), &Frame::sized(W, H));
             let drawn = match drawn {
                 Ok(drawn) => drawn,

@@ -1305,13 +1305,6 @@ impl Meter {
         self.spent / self.allowance
     }
 
-    /// `local`, through the transform in force, cut to what the levels
-    /// open let through and to what can be seen: the box, if any is left.
-    fn seen(&self, local: [f64; 4]) -> Option<[f64; 4]> {
-        let b = meet(self.m.bound(local), self.reachable())?;
-        self.seen_clip(b)
-    }
-
     /// GTK's transform where GTK 4.24 draws what is drawn now transformed
     /// twice (in a blur it pushed under a turn, a mirror or an uneven scale:
     /// [`Snapshot::push_blur`]), the snapshot's fact, never told by the
@@ -1320,12 +1313,13 @@ impl Meter {
         self.gtk.doubled().then(|| self.gtk.placed())
     }
 
-    /// [`Meter::seen`], and where GTK draws it: as meant, or in a blur GTK
-    /// transforms twice, there (cut by the clips where GTK has them; in a
-    /// preview's tile, whose place on the screen the meter doesn't know,
-    /// all that can be seen): both, to be charged together (R-A, the
-    /// owner's: charged where GTK 4.24 draws it, and where a GTK fixed
-    /// would).
+    /// `local`, through the transform in force, cut to what the levels open
+    /// let through and to what can be seen; and the same where GTK draws
+    /// it: as meant, or in a blur GTK transforms twice, there (cut by the
+    /// clips where GTK has them; in a preview's tile, whose place on the
+    /// screen the meter doesn't know, all that can be seen): both, to be
+    /// charged together (R-A, the owner's: charged where GTK 4.24 draws it,
+    /// and where a GTK fixed would).
     fn seen_two(&self, local: [f64; 4]) -> (Option<[f64; 4]>, Option<[f64; 4]>) {
         self.seen_two_at(self.m.bound(local), self.doubled().map(|g| g.bound(local)))
     }
