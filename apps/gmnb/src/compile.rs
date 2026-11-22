@@ -67,10 +67,9 @@ pub fn let_go() {
 /// that waited for it, if one did and the hub still waits for it, starts.
 fn arrived(token: u64, done: Compiled) {
     glib::MainContext::default().invoke(move || {
-        // (On the main thread, whose hub and compiles these are: `invoke`
-        // runs it where it is asked from when no thread holds the main
-        // context, and there `FLIGHT` is another thread's. 17-K5's
-        // suspected.)
+        // (On the main thread, whose hub and compiles these are: GLib runs
+        // it where it is asked from when no thread holds the main context,
+        // and there `FLIGHT` is another thread's. 17-K5's suspected.)
         debug_assert!(
             gtk::is_initialized_main_thread(),
             "a compile's result handed over off the main thread"
