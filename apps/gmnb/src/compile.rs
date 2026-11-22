@@ -155,42 +155,50 @@ enum Handoff<T> {
     Late,
 }
 
-/// Starts work with `spawn` (handing it the way to deliver what it makes)
-/// and waits `wait` for it; past that, what it makes goes to `late`, on the
-/// thread that made it. The seam the compile at start waits through.
+/// Starts work with `spawn` (handing it the way to deliver what it makes,
+/// from the thread it starts) and waits `wait` for it, counted from before
+/// it is started; what it makes past that goes to `late`, on the thread
+/// that made it. In time or late is decided by when it was handed over,
+/// under the lock: what came in time stays in time though the waiter looks
+/// later, and what came past the deadline is late though the waiter hasn't
+/// looked yet (Astra's sixteenth review, modules, 16-B4: the deadline was
+/// taken once `spawn` was done, and a result was in time if the waiter
+/// found it, whenever it came). The seam the compile at start waits
+/// through.
 fn hand_off<T: Send + 'static>(
     spawn: impl FnOnce(Box<dyn FnOnce(T) + Send>) -> Result<(), T>,
     wait: Duration,
     late: impl FnOnce(T) + Send + 'static,
 ) -> Handed<T> {
+    let deadline = Instant::now() + wait;
     let shared = Arc::new((Mutex::new(Handoff::Waiting), Condvar::new()));
     let theirs = Arc::clone(&shared);
     let deliver = Box::new(move |made: T| {
         let (lock, ready) = &*theirs;
         let mut state = lock.lock().unwrap_or_else(|p| p.into_inner());
-        match std::mem::replace(&mut *state, Handoff::Waiting) {
-            Handoff::Waiting | Handoff::Ready(_) => {
-                *state = Handoff::Ready(made);
-                ready.notify_all();
-            }
-            Handoff::Late => {
-                *state = Handoff::Late;
-                drop(state);
-                late(made);
-            }
+        if matches!(*state, Handoff::Waiting) && Instant::now() < deadline {
+            *state = Handoff::Ready(made);
+            ready.notify_all();
+        } else {
+            *state = Handoff::Late;
+            ready.notify_all();
+            drop(state);
+            late(made);
         }
     });
     if let Err(refused) = spawn(deliver) {
         return Handed::Refused(refused);
     }
     let (lock, ready) = &*shared;
-    let deadline = Instant::now() + wait;
     let mut state = lock.lock().unwrap_or_else(|p| p.into_inner());
     loop {
-        if let Handoff::Ready(_) = &*state
-            && let Handoff::Ready(made) = std::mem::replace(&mut *state, Handoff::Waiting)
-        {
-            return Handed::InTime(made);
+        match std::mem::replace(&mut *state, Handoff::Waiting) {
+            Handoff::Ready(made) => return Handed::InTime(made),
+            Handoff::Late => {
+                *state = Handoff::Late;
+                return Handed::Late;
+            }
+            Handoff::Waiting => {}
         }
         let now = Instant::now();
         if now >= deadline {
@@ -272,6 +280,55 @@ pub(crate) mod tests {
                 other => panic!("{i}: {other:?}"),
             }
         }
+    }
+
+    /// Astra's sixteenth review (modules), 16-B4: the wait counts from
+    /// before the work is started, and what is handed over past it is late
+    /// however soon the waiter looks. A starter that takes 30 ms before
+    /// its work delivers, against 5 ms, is late (it was in time: the
+    /// deadline was taken once the starter was done); what it makes goes
+    /// to the late hand, once.
+    #[test]
+    fn spawn_time_counts() {
+        let lates = Arc::new(AtomicUsize::new(0));
+        let l = Arc::clone(&lates);
+        let handed = hand_off(
+            |deliver| {
+                std::thread::sleep(Duration::from_millis(30));
+                std::thread::spawn(move || deliver(7));
+                Ok(())
+            },
+            Duration::from_millis(5),
+            move |made| {
+                assert_eq!(made, 7);
+                l.fetch_add(1, Ordering::SeqCst);
+            },
+        );
+        assert!(matches!(handed, Handed::Late), "{handed:?}");
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(lates.load(Ordering::SeqCst), 1);
+    }
+
+    /// The same review: what is handed over in time stays in time though
+    /// the waiter looks only past the deadline (the starter, here, done
+    /// 30 ms after its work delivered at once, against 5 ms).
+    #[test]
+    fn handed_over_in_time_stays_in_time() {
+        let lates = Arc::new(AtomicUsize::new(0));
+        let l = Arc::clone(&lates);
+        let handed = hand_off(
+            |deliver| {
+                deliver(7);
+                std::thread::sleep(Duration::from_millis(30));
+                Ok(())
+            },
+            Duration::from_millis(5),
+            move |_| {
+                l.fetch_add(1, Ordering::SeqCst);
+            },
+        );
+        assert!(matches!(handed, Handed::InTime(7)), "{handed:?}");
+        assert_eq!(lates.load(Ordering::SeqCst), 0);
     }
 
     /// A module whose compile takes the compiler seconds within every cap
