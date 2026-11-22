@@ -466,6 +466,11 @@ impl Recorder {
         }
     }
 
+    /// The path segments this frame has drawn so far.
+    pub(crate) fn segments(&self) -> usize {
+        self.segments
+    }
+
     pub(crate) fn limits(&self) -> &DrawLimits {
         &self.limits
     }

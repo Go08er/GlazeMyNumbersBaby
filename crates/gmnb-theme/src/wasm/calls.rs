@@ -278,8 +278,11 @@ pub(super) fn flag(what: &str, of: &str, n: i32) -> Result<bool> {
 
 /// The path of `n` numbers at `at` (what a path table holds; SVG data by an
 /// SVG path's handle), its segments counted against the frame's: as
-/// `draw:fill` and `draw:stroke` read a path table. A list too long for any
-/// frame's segments is refused unread.
+/// `draw:fill` and `draw:stroke` read a path table. A list too long for the
+/// segments the frame has left is refused unread, as the path reader
+/// refuses it, and charged so (Astra's sixteenth review, the WebAssembly
+/// host, 16-A6: only one past any frame's was; one past what was left was
+/// copied from the memory and converted first).
 pub(super) fn path_at(
     c: &mut Caller<'_, Data>,
     s: &Shared,
@@ -288,8 +291,12 @@ pub(super) fn path_at(
     n: i32,
 ) -> Result<Rc<crate::path::Path>> {
     let n = n as u32 as usize;
-    let cap = s.recorder.borrow().limits().path_segments;
-    let numbers = if n / 9 > cap {
+    let left = {
+        let rec = s.recorder.borrow();
+        rec.limits().path_segments.saturating_sub(rec.segments())
+    };
+    // (A segment is at most nine numbers.)
+    let numbers = if n / 9 > left {
         None
     } else {
         Some(numbers(c, what, at, n)?)

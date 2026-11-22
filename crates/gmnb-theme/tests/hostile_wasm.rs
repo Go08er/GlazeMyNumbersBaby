@@ -1065,3 +1065,45 @@ fn a_calls_value_is_read_to_what_the_call_takes() {
     }
     assert_eq!(t.sounds_declared(), 0);
 }
+
+/// Astra's sixteenth review (the WebAssembly host), 16-A6: a path's
+/// numbers are looked at against the frame's segments left before they are
+/// copied from the module's memory (and converted): a path that can't fit
+/// is refused unread, charged as before. It was copied first, so one that
+/// can't fit and points past the memory was told as the memory's refusal.
+/// Here the frame has 4 segments left (16,380 of its 16,384 drawn, in
+/// paths of 1,500 rects of no size, which cost nothing), and a path of 45
+/// numbers (5 segments) points past the memory.
+#[test]
+fn a_path_past_the_frames_segments_is_refused_before_it_is_copied() {
+    let body = "(local.set $h (i32.const 0))
+        (loop $w
+          (f64.store (local.get $h) (f64.const 6))
+          (f64.store offset=8 (local.get $h) (f64.const 0))
+          (f64.store offset=16 (local.get $h) (f64.const 0))
+          (f64.store offset=24 (local.get $h) (f64.const 0))
+          (f64.store offset=32 (local.get $h) (f64.const 0))
+          (local.set $h (i32.add (local.get $h) (i32.const 40)))
+          (br_if $w (i32.lt_u (local.get $h) (i32.const 60000))))
+        (local.set $h (i32.const 0))
+        (loop $f
+          (call $fill (i32.const 0) (i32.const 7500) (local.get $red) (i32.const 0))
+          (local.set $h (i32.add (local.get $h) (i32.const 1)))
+          (br_if $f (i32.lt_u (local.get $h) (i32.const 10))))
+        (call $fill (i32.const 0) (i32.const 6900) (local.get $red) (i32.const 0))
+        (call $fill (i32.const 65528) (i32.const 45) (local.get $red) (i32.const 0))";
+    refused(
+        "path past the frame's segments",
+        body,
+        "",
+        "more than 16384 path segments in one frame",
+    );
+    // With room for it, the same path is the memory's refusal, as before.
+    let roomy = body.replace("(i32.const 10))))", "(i32.const 1))))");
+    refused(
+        "path past memory with room",
+        &roomy,
+        "",
+        "aren't in the module's memory",
+    );
+}
