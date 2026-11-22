@@ -90,7 +90,8 @@ const COMPILE_STACK: usize = 16 << 20;
 /// What the compiler's time and memory grow with, counted before it starts
 /// (see [`precheck`]): Cranelift can't be stopped, and a few kilobytes of
 /// bytes can ask it for gigabytes or hours. Aurora, the largest module GMNB
-/// ships, comes to under a hundredth of each.
+/// ships, comes to under a hundredth of each but the values live where the
+/// compiler makes a call (3.4% of [`MAX_LIVE_AT_CALLS`]).
 ///
 /// The values a function type (and so a block) takes or gives.
 const MAX_ARITY: usize = 64;
@@ -135,10 +136,71 @@ const MAX_NESTING: u64 = 4096;
 const MAX_TABLE_ENTRIES: u64 = 1 << 14;
 const MAX_TABLE_ENTRIES_ALL: u64 = 1 << 16;
 const MAX_EDGE_WORK: u64 = 1 << 22;
-/// Over every call of the module, the values on the operand stack below its
-/// arguments (kept live across it), added up. Code from `rustc` keeps none
-/// there.
-const MAX_ACROSS_CALLS: u64 = 1 << 20;
+/// Over every loop, the branches back to it, squared, times the locals its
+/// function sets and one, added up: the compiler's time grows with a loop's back
+/// edges squared, each carrying the locals the loop changes (the precheck's
+/// differential harness, round 15: 4,096 `br_if`s back to a loop of 256
+/// locals it changes, 23 s; 16,384 of one local, 3.6 s; 6.6 ns a unit, all
+/// within the edges cap above; a branch table counts once for each loop it
+/// goes to). At the cap, 128 branch tables in ifs back to a loop of 512
+/// locals, about 0.9 s; 2,048 `br_if`s back to a loop of one, 0.2 s; the
+/// modules of GMNB's own and of rustc, clang and Zig (debug builds among
+/// them) reach 0.3% of it at most.
+const MAX_LOOP_EDGE_WORK: u64 = 1 << 23;
+/// Over every block that is not a loop (an `if` among them), the branches
+/// to it, squared, added up: the compiler's time grows with a block's
+/// branches squared, whatever they carry (the harness: 58,000 `br_if`s out
+/// of one block, 4.6 s; 32,768, at the cap, 1.3 s).
+const MAX_BLOCK_EDGES_SQUARED: u64 = 1 << 30;
+/// Over every loop, its depth squared times the locals its function sets
+/// and one, added up: a loop nested deep carries the locals changed inside
+/// it through each loop around it (the harness: four towers of 184 loops
+/// over 66 locals, 60 set in the innermost, 6.7 s; each counted fine by
+/// the depths² and the locals² alone). A local only read is carried
+/// through nothing. At 0.69 of the cap, four towers of 64 loops setting 128
+/// locals, 1.9 s; one of 100 setting 64, 0.3 s; GMNB's own modules and
+/// rustc's, clang's and Zig's reach 4% at most.
+const MAX_LOOP_DEPTH_WORK: u64 = 1 << 25;
+/// Over every function, its indirect calls and its tables' reads (each a
+/// function reference the compiler initialises lazily, through a call),
+/// squared, added up: the compiler's time grows with a function's of them
+/// squared (the harness: 32,768 `call_indirect`s in a function, 13.5 s and
+/// 649 MiB; 32,768 `table.get`s, 5.3 s; plain calls, 0.17 s). At the cap,
+/// 4,096 in a function, 0.44 s; the modules above reach 0.001% of it.
+const MAX_INDIRECT_SQUARED: u64 = 1 << 24;
+/// Over every point the compiler makes a call at, the values live there,
+/// added up: at a `call` or a `call_indirect` (and a tail or reference call,
+/// were they on), the operand stack (its arguments among it, a table's
+/// index not) and its results; at a loop's header and a function's entry,
+/// where the compiler checks the epoch (a call when it has moved), the
+/// operand stack (a loop's parameters among it) and the parameters; at an
+/// operation the compiler makes a call of (`memory.grow`, `memory.fill`,
+/// `copy` and `init`, `data.drop`, every `table.*` and `elem.drop`,
+/// `ref.func`), the operand stack. The compiler moves a call's arguments
+/// and results into their places, and keeps the rest across it.
+///
+/// Measured on the VM (an 8-thread Ryzen 7 5800H; wasmtime 36 set up as
+/// [`config`]; `module_cost.rs`'s `measure_values_live_at_calls`, each
+/// alone, processor time): at 2^18, 2,048 calls of a function of 64 `i32`
+/// parameters and results took 1.05 s and 147 MiB, of `v128`s 0.98 s, by
+/// `call_indirect` 1.55 s and 203 MiB (the dearest), 4,096 of one giving
+/// 64 0.71 s, twelve functions of 170 0.79 s, and 4,000 values across 65
+/// loops branching back 0.04 s. Past it, 4,096 such calls took 2.6 s and
+/// 309 MiB, by `call_indirect` 3.9 s and 398 MiB; 4,000 values across
+/// 4,000 loops branching back (16 M) 2.6 s; and Gemini's fifteenth review's
+/// twelve functions of 7,000 (10.75 M), 57 s and 629 MB. (Counted below
+/// the arguments alone, 1 << 20 of them, it missed those: Gemini's
+/// fifteenth review.) Aurora's module comes to 8,928 (3.4%), Swirls' to
+/// 240.
+const MAX_LIVE_AT_CALLS: u64 = 1 << 18;
+/// Over every operator of the module, the operand stack, and each call's
+/// results, added up: a backstop beside the counts above, for a point the
+/// compiler makes a call at that they don't name. Measured as above: 4,000
+/// values across 2,000 plain operations (48 M) took 0.04 s; across 4,000
+/// loops branching back, each a call of the compiler's, 2.6 s, which 2^24
+/// is for every operator one. Aurora's module comes to 69,442 (0.4%),
+/// Swirls' to 11,646.
+const MAX_LIVE_EVERYWHERE: u64 = 1 << 24;
 /// The values branches carry to their targets (a block's results, a loop's
 /// parameters), in a function and in the module: the compiler's time grows
 /// with them about squared (one table to 128 blocks of 64 values, 8,256 of
@@ -576,11 +638,27 @@ impl Drop for Flight {
 /// import functions of `"gmnb"`, only those the host offers
 /// ([`crate::wasm::offers`]; their types are checked when it starts).
 pub(crate) fn precheck(bytes: &[u8], memory: usize, own: bool) -> Result<(), String> {
-    use wasmparser::{CompositeInnerType, Encoding, Parser, Payload, TypeRef};
+    precheck_into(bytes, memory, own, &mut Vec::new())
+}
+
+/// [`precheck`], each cap's most kept in `peaks` ([`precheck_shares`]).
+fn precheck_into(
+    bytes: &[u8],
+    memory: usize,
+    own: bool,
+    peaks: &mut Vec<(&'static str, f64)>,
+) -> Result<(), String> {
     if !bytes.starts_with(b"\0asm") {
         return Err("is not a WebAssembly module (by its first bytes)".into());
     }
     let mut cost = Cost::default();
+    let result = precheck_cost(bytes, memory, own, &mut cost);
+    *peaks = std::mem::take(&mut cost.peaks);
+    result
+}
+
+fn precheck_cost(bytes: &[u8], memory: usize, own: bool, cost: &mut Cost) -> Result<(), String> {
+    use wasmparser::{CompositeInnerType, Encoding, Parser, Payload, TypeRef};
     // A validator beside the count, for the values on the operand stack at
     // each call. Only that: a module it finds wrong is the compiler's to
     // refuse, as before, and is counted without it.
@@ -609,6 +687,12 @@ pub(crate) fn precheck(bytes: &[u8], memory: usize, own: bool) -> Result<(), Str
                             CompositeInnerType::Func(f) => (f.params().len(), f.results().len()),
                             _ => (0, 0),
                         };
+                        peak(
+                            &mut cost.peaks,
+                            "a type's values",
+                            arity.0.max(arity.1) as u64,
+                            MAX_ARITY as u64,
+                        );
                         if arity.0 > MAX_ARITY || arity.1 > MAX_ARITY {
                             return Err(format!(
                                 "has a function type of {} parameters and {} results; a theme's \
@@ -716,14 +800,89 @@ struct Cost {
     /// locals, added up.
     table_entries: u64,
     edge_work: u64,
+    /// Over every loop, its back edges squared times its function's locals
+    /// and one; over every function, its indirect calls and table reads
+    /// squared ([`MAX_LOOP_EDGE_WORK`], [`MAX_INDIRECT_SQUARED`]).
+    loop_edges: u64,
+    indirect_squared: u64,
+    /// Over every other block, the branches to it squared
+    /// ([`MAX_BLOCK_EDGES_SQUARED`]).
+    block_edges: u64,
+    /// Over every loop, its depth squared times its function's locals and
+    /// one ([`MAX_LOOP_DEPTH_WORK`]).
+    loop_depth_work: u64,
     /// The values branches carry, added up.
     branch_values: u64,
-    /// The values on the operand stack across each call (below its
-    /// arguments), added up.
-    across_calls: u64,
+    /// The values live where the compiler makes a call, added up
+    /// ([`MAX_LIVE_AT_CALLS`]); and at every operator
+    /// ([`MAX_LIVE_EVERYWHERE`]).
+    live_at_calls: u64,
+    live_everywhere: u64,
+    /// The most of each cap reached, as a share of it: what
+    /// [`precheck_shares`] tells.
+    peaks: Vec<(&'static str, f64)>,
+}
+
+/// `value` of `cap` (named `name`) reached: kept in `peaks` if it is the most.
+fn peak(peaks: &mut Vec<(&'static str, f64)>, name: &'static str, value: u64, cap: u64) {
+    let share = value as f64 / cap as f64;
+    match peaks.iter_mut().find(|(n, _)| *n == name) {
+        Some((_, most)) => *most = most.max(share),
+        None => peaks.push((name, share)),
+    }
+}
+
+/// For measurements: what [`precheck`] counts of `bytes` (`memory`, `own`
+/// as there), each cap's most as a share of it, or why it refuses them.
+#[doc(hidden)]
+pub fn precheck_shares(
+    bytes: &[u8],
+    memory: usize,
+    own: bool,
+) -> Result<Vec<(&'static str, f64)>, String> {
+    let mut peaks = Vec::new();
+    precheck_into(bytes, memory, own, &mut peaks)?;
+    Ok(peaks)
 }
 
 impl Cost {
+    /// `values` live at an operator, `at_call` if the compiler makes a call
+    /// there, counted into `at_calls` and `everywhere` (the module's): `Err`
+    /// past [`MAX_LIVE_AT_CALLS`] or [`MAX_LIVE_EVERYWHERE`].
+    fn live(
+        at_calls: &mut u64,
+        everywhere: &mut u64,
+        peaks: &mut Vec<(&'static str, f64)>,
+        values: u64,
+        at_call: bool,
+    ) -> Result<(), String> {
+        *everywhere = everywhere.saturating_add(values);
+        if at_call {
+            *at_calls = at_calls.saturating_add(values);
+        }
+        peak(peaks, "values live at calls", *at_calls, MAX_LIVE_AT_CALLS);
+        peak(
+            peaks,
+            "values on the stack",
+            *everywhere,
+            MAX_LIVE_EVERYWHERE,
+        );
+        if *at_calls > MAX_LIVE_AT_CALLS {
+            return Err(format!(
+                "keeps more than {MAX_LIVE_AT_CALLS} values live where the compiler makes a call \
+                 (its calls' arguments and results, the operand stack at each call and loop), \
+                 added up: the compiler's time grows with them"
+            ));
+        }
+        if *everywhere > MAX_LIVE_EVERYWHERE {
+            return Err(format!(
+                "keeps more than {MAX_LIVE_EVERYWHERE} values on its operand stack, added up \
+                 over its operations: the compiler's time grows with them"
+            ));
+        }
+        Ok(())
+    }
+
     /// Counts the next function's `body`: `Err` if it, or what is counted
     /// of the module before it, is more than the compiler is to be given.
     ///
@@ -743,6 +902,14 @@ impl Cost {
             .copied()
             .unwrap_or_default();
         self.read += 1;
+        // Its entry: its parameters live across the epoch's check.
+        Self::live(
+            &mut self.live_at_calls,
+            &mut self.live_everywhere,
+            &mut self.peaks,
+            params as u64,
+            true,
+        )?;
         let mut locals = params as u64;
         for local in body.get_locals_reader().map_err(bad)? {
             let (count, ty) = local.map_err(bad)?;
@@ -754,6 +921,7 @@ impl Cost {
             }
         }
         self.locals = self.locals.saturating_add(locals);
+        peak(&mut self.peaks, "locals", self.locals, MAX_LOCALS);
         if self.locals > MAX_LOCALS {
             return Err(format!(
                 "declares more than {MAX_LOCALS} locals in all its functions"
@@ -784,6 +952,20 @@ impl Cost {
         // Open blocks: each whether it is a loop, and the values a branch
         // to it carries.
         let mut open: Vec<(bool, u64)> = Vec::new();
+        // Beside each open block, the branches back to it so far (a loop's
+        // back edges); and the function's indirect calls and table reads.
+        let mut back: Vec<u64> = Vec::new();
+        // Beside each, the last branch (by its number) that went to it.
+        let mut last: Vec<u64> = Vec::new();
+        let mut branch = 0u64;
+        let mut indirect = 0u64;
+        // The locals the function sets (a local it only reads the compiler
+        // carries through no loop or join), and over its loops their back
+        // edges squared and their depths squared: multiplied by those
+        // locals when it ends.
+        let mut written = vec![false; usize::try_from(locals).unwrap_or(0)];
+        let mut sets = 0u64;
+        let (mut back_squared, mut depth_squared, mut deepest_loop) = (0u64, 0u64, 0u64);
         // Loops open now, the deepest nesting so far, the values blocks
         // take and give (and branches carry), the loops of the function so
         // far, and its tables' entries.
@@ -795,42 +977,77 @@ impl Cost {
             .into_iter_with_offsets()
         {
             let (op, offset) = op.map_err(bad)?;
-            // The values a call keeps live across it: those on the operand
-            // stack below its arguments (Gemini's fourth review, item 4: 1,500
-            // calls each giving 64 values kept, 6.7 s and 441 MiB; 80,000
-            // giving one, 9.5 s). Told by the validator, as it stands
-            // before the call.
+            if matches!(
+                op,
+                Operator::CallIndirect { .. }
+                    | Operator::ReturnCallIndirect { .. }
+                    | Operator::TableGet { .. }
+            ) {
+                indirect += 1;
+            }
+            if let Operator::LocalSet { local_index } | Operator::LocalTee { local_index } = op
+                && let Some(w) = written.get_mut(local_index as usize)
+                && !*w
+            {
+                *w = true;
+                sets += 1;
+            }
+            // The values live where the compiler makes a call (Gemini's
+            // fourth review, item 4: 1,500 calls each giving 64 values
+            // kept, 6.7 s and 441 MiB; its fifteenth: calls of 64 values
+            // each way, nothing below their arguments, 57 s; values across
+            // loops, each header the epoch's check, 3 s), and at every
+            // operator. Told by the validator, as it stands before the
+            // operator.
             if let Some(v) = func.as_mut() {
-                let callee = match &op {
-                    Operator::Call { function_index } => {
-                        let at = *function_index as usize;
-                        let ty = match at.checked_sub(self.imported.len()) {
-                            None => self.imported.get(at).copied(),
-                            Some(defined) => self.funcs.get(defined).copied(),
-                        };
-                        Some(ty)
+                let ty_of = |at: u32| {
+                    let at = at as usize;
+                    match at.checked_sub(self.imported.len()) {
+                        None => self.imported.get(at).copied(),
+                        Some(defined) => self.funcs.get(defined).copied(),
                     }
-                    Operator::CallIndirect { type_index, .. } => Some(Some(*type_index)),
-                    _ => None,
                 };
-                if let Some(ty) = callee {
-                    // A `call_indirect` takes the index into its table too,
-                    // no value kept across it (Astra's eighth review, item
-                    // 5: it was counted as one).
-                    let selector = u64::from(matches!(op, Operator::CallIndirect { .. }));
-                    let params = ty
-                        .and_then(|t| self.types.get(t as usize))
-                        .map_or(0, |(params, _)| *params as u64);
-                    let across =
-                        u64::from(v.operand_stack_height()).saturating_sub(params + selector);
-                    self.across_calls = self.across_calls.saturating_add(across);
-                    if self.across_calls > MAX_ACROSS_CALLS {
-                        return Err(format!(
-                            "keeps more than {MAX_ACROSS_CALLS} values live across its calls, \
-                             added up over them: the compiler's time grows with them"
-                        ));
+                // A call's type, and whether its last operand is a table's
+                // index (no value kept across it: Astra's eighth review,
+                // item 5); or whether the compiler makes a call of it.
+                let (callee, selector, lowered) = match &op {
+                    Operator::Call { function_index } | Operator::ReturnCall { function_index } => {
+                        (Some(ty_of(*function_index)), 0, false)
                     }
-                }
+                    Operator::CallIndirect { type_index, .. }
+                    | Operator::ReturnCallIndirect { type_index, .. }
+                    | Operator::CallRef { type_index }
+                    | Operator::ReturnCallRef { type_index } => (Some(Some(*type_index)), 1, false),
+                    Operator::Loop { .. }
+                    | Operator::MemoryGrow { .. }
+                    | Operator::MemoryFill { .. }
+                    | Operator::MemoryCopy { .. }
+                    | Operator::MemoryInit { .. }
+                    | Operator::DataDrop { .. }
+                    | Operator::TableGet { .. }
+                    | Operator::TableSet { .. }
+                    | Operator::TableGrow { .. }
+                    | Operator::TableSize { .. }
+                    | Operator::TableFill { .. }
+                    | Operator::TableCopy { .. }
+                    | Operator::TableInit { .. }
+                    | Operator::ElemDrop { .. }
+                    | Operator::RefFunc { .. } => (None, 0, true),
+                    _ => (None, 0, false),
+                };
+                let results = callee
+                    .flatten()
+                    .and_then(|t| self.types.get(t as usize))
+                    .map_or(0, |(_, results)| *results as u64);
+                let height = u64::from(v.operand_stack_height());
+                let here = height.saturating_sub(selector).saturating_add(results);
+                Self::live(
+                    &mut self.live_at_calls,
+                    &mut self.live_everywhere,
+                    &mut self.peaks,
+                    here,
+                    callee.is_some() || lowered,
+                )?;
                 if v.op(offset, &op).is_err() {
                     func = None;
                 }
@@ -848,6 +1065,18 @@ impl Cost {
                     let n = u64::from(targets.len()) + 1;
                     entries = entries.saturating_add(n);
                     self.table_entries = self.table_entries.saturating_add(n);
+                    peak(
+                        &mut self.peaks,
+                        "a function's table entries",
+                        entries,
+                        MAX_TABLE_ENTRIES,
+                    );
+                    peak(
+                        &mut self.peaks,
+                        "table entries",
+                        self.table_entries,
+                        MAX_TABLE_ENTRIES_ALL,
+                    );
                     if entries > MAX_TABLE_ENTRIES || self.table_entries > MAX_TABLE_ENTRIES_ALL {
                         return Err(format!(
                             "has more than {MAX_TABLE_ENTRIES} branch table entries in a \
@@ -864,6 +1093,8 @@ impl Cost {
                 }
                 Operator::Block { blockty } => {
                     open.push((false, carried(&blockty, false)));
+                    back.push(0);
+                    last.push(0);
                     values = values.saturating_add(arity(&blockty));
                     None
                 }
@@ -873,6 +1104,12 @@ impl Cost {
                     // review, item 4: 4,000 ifs over 50,000 locals read after
                     // them passed 1 GiB, with no branch).
                     self.edge_work = self.edge_work.saturating_add(locals.saturating_mul(2));
+                    peak(
+                        &mut self.peaks,
+                        "edges x locals",
+                        self.edge_work,
+                        MAX_EDGE_WORK,
+                    );
                     if self.edge_work > MAX_EDGE_WORK {
                         return Err(format!(
                             "has ifs and branches in a function of {locals} locals: the \
@@ -881,38 +1118,95 @@ impl Cost {
                         ));
                     }
                     open.push((false, carried(&blockty, false)));
+                    back.push(0);
+                    last.push(0);
                     values = values.saturating_add(arity(&blockty));
                     None
                 }
                 Operator::Loop { blockty } => {
                     open.push((true, carried(&blockty, true)));
+                    back.push(0);
+                    last.push(0);
                     values = values.saturating_add(arity(&blockty));
                     None
                 }
                 Operator::Try { .. } | Operator::TryTable { .. } => {
                     open.push((false, 0));
+                    back.push(0);
+                    last.push(0);
                     None
                 }
                 Operator::End => {
-                    if open.pop().is_some_and(|(is_loop, _)| is_loop) {
+                    let edges = back.pop().unwrap_or(0);
+                    last.pop();
+                    let block = open.pop();
+                    if block.is_some_and(|(is_loop, _)| !is_loop) {
+                        self.block_edges =
+                            self.block_edges.saturating_add(edges.saturating_mul(edges));
+                        peak(
+                            &mut self.peaks,
+                            "blocks' edges²",
+                            self.block_edges,
+                            MAX_BLOCK_EDGES_SQUARED,
+                        );
+                        if self.block_edges > MAX_BLOCK_EDGES_SQUARED {
+                            return Err(format!(
+                                "has a block of {edges} branches to it: the compiler's time \
+                                 grows with a block's branches squared, and they may not pass \
+                                 {MAX_BLOCK_EDGES_SQUARED} added up over the module"
+                            ));
+                        }
+                    }
+                    if block.is_some_and(|(is_loop, _)| is_loop) {
                         loops -= 1;
+                        back_squared = back_squared.saturating_add(edges.saturating_mul(edges));
                     }
                     continue;
                 }
                 _ => continue,
             };
             if let Some(targets) = targets {
+                // (Numbered from 1: a block a branch has gone to is marked
+                // with its number.)
+                branch += 1;
                 for depth in targets {
                     // (Past the open blocks: the function's own, its
                     // results.)
-                    let to = (open.len() as u64)
+                    let at = (open.len() as u64)
                         .checked_sub(u64::from(depth) + 1)
-                        .and_then(|at| open.get(at as usize))
+                        .map(|at| at as usize);
+                    let to = at
+                        .and_then(|at| open.get(at))
                         .map_or(results as u64, |(_, carried)| *carried);
+                    // A branch to a block is an edge to it (a loop's back
+                    // edge): once for each block it goes to (a table's
+                    // entries to one block are one edge for the compiler,
+                    // and cost it little more: 16,383 of them back to a
+                    // loop of 64 locals, 0.8 s).
+                    if let Some(at) = at
+                        && let Some(mark) = last.get_mut(at)
+                        && *mark != branch
+                        && let Some(n) = back.get_mut(at)
+                    {
+                        *mark = branch;
+                        *n = n.saturating_add(1);
+                    }
                     branched = branched.saturating_add(to);
                     self.branch_values = self.branch_values.saturating_add(to);
                     self.edge_work = self.edge_work.saturating_add(locals);
                 }
+                peak(
+                    &mut self.peaks,
+                    "a function's branch values",
+                    branched,
+                    MAX_BRANCH_VALUES,
+                );
+                peak(
+                    &mut self.peaks,
+                    "branch values",
+                    self.branch_values,
+                    MAX_BRANCH_VALUES_ALL,
+                );
                 if branched > MAX_BRANCH_VALUES || self.branch_values > MAX_BRANCH_VALUES_ALL {
                     return Err(format!(
                         "has branches that carry more than {MAX_BRANCH_VALUES} values in a \
@@ -920,6 +1214,12 @@ impl Cost {
                          with them, squared"
                     ));
                 }
+                peak(
+                    &mut self.peaks,
+                    "edges x locals",
+                    self.edge_work,
+                    MAX_EDGE_WORK,
+                );
                 if self.edge_work > MAX_EDGE_WORK {
                     return Err(format!(
                         "has branches in a function of {locals} locals: the compiler gives each \
@@ -931,6 +1231,16 @@ impl Cost {
             }
             let is_loop = open.last().is_some_and(|(is_loop, _)| *is_loop);
             loops += u64::from(is_loop);
+            peak(&mut self.peaks, "loops nested", loops, MAX_LOOP_DEPTH);
+            let nest = deepest.max(open.len() as u64);
+            peak(
+                &mut self.peaks,
+                "nesting x locals",
+                nest.saturating_mul(locals),
+                MAX_NEST_LOCALS,
+            );
+            peak(&mut self.peaks, "block values", values, MAX_BLOCK_VALUES);
+            peak(&mut self.peaks, "nesting", nest, MAX_NESTING);
             if loops > MAX_LOOP_DEPTH {
                 return Err(format!(
                     "nests loops more than {MAX_LOOP_DEPTH} deep in a function: the \
@@ -965,6 +1275,12 @@ impl Cost {
             // (Gemini's second review: towers of loops one after another were
             // counted as one).
             in_function += 1;
+            peak(
+                &mut self.peaks,
+                "a function's loops",
+                in_function,
+                MAX_FUNCTION_LOOPS,
+            );
             if in_function > MAX_FUNCTION_LOOPS {
                 return Err(format!(
                     "has more than {MAX_FUNCTION_LOOPS} loops in a function: the compiler's \
@@ -972,6 +1288,12 @@ impl Cost {
                 ));
             }
             self.loop_depths = self.loop_depths.saturating_add(loops.saturating_mul(loops));
+            peak(
+                &mut self.peaks,
+                "loops' depths²",
+                self.loop_depths,
+                MAX_LOOP_DEPTHS,
+            );
             if self.loop_depths > MAX_LOOP_DEPTHS {
                 return Err(format!(
                     "has loops nested {loops} deep: the compiler's time over each loop grows \
@@ -979,7 +1301,15 @@ impl Cost {
                      {MAX_LOOP_DEPTHS}"
                 ));
             }
+            depth_squared = depth_squared.saturating_add(loops.saturating_mul(loops));
+            deepest_loop = deepest_loop.max(loops);
             self.loop_work = self.loop_work.saturating_add(locals.saturating_mul(locals));
+            peak(
+                &mut self.peaks,
+                "loops' locals²",
+                self.loop_work,
+                MAX_LOOP_WORK,
+            );
             if self.loop_work > MAX_LOOP_WORK {
                 return Err(format!(
                     "has loops nested {loops} deep in a function of {locals} locals: the \
@@ -988,9 +1318,67 @@ impl Cost {
                 ));
             }
         }
+        // Its loops' back edges squared, and their depths squared, times the
+        // locals it sets and one.
+        let carried = sets.saturating_add(1);
+        self.loop_edges = self
+            .loop_edges
+            .saturating_add(back_squared.saturating_mul(carried));
+        peak(
+            &mut self.peaks,
+            "loops' back edges² x locals",
+            self.loop_edges,
+            MAX_LOOP_EDGE_WORK,
+        );
+        if self.loop_edges > MAX_LOOP_EDGE_WORK {
+            return Err(format!(
+                "has loops of many branches back to them in a function that sets {sets} \
+                 locals: the compiler's time grows with a loop's back edges squared, times \
+                 the locals, and they may not pass {MAX_LOOP_EDGE_WORK} added up over the \
+                 module"
+            ));
+        }
+        self.loop_depth_work = self
+            .loop_depth_work
+            .saturating_add(depth_squared.saturating_mul(carried));
+        peak(
+            &mut self.peaks,
+            "loops' depths² x locals",
+            self.loop_depth_work,
+            MAX_LOOP_DEPTH_WORK,
+        );
+        if self.loop_depth_work > MAX_LOOP_DEPTH_WORK {
+            return Err(format!(
+                "has loops nested {deepest_loop} deep in a function that sets {sets} locals: \
+                 the compiler carries them through each loop around, its depth squared times \
+                 the locals, added up over the loops, may not pass {MAX_LOOP_DEPTH_WORK}"
+            ));
+        }
+        self.indirect_squared = self
+            .indirect_squared
+            .saturating_add(indirect.saturating_mul(indirect));
+        peak(
+            &mut self.peaks,
+            "indirect calls²",
+            self.indirect_squared,
+            MAX_INDIRECT_SQUARED,
+        );
+        if self.indirect_squared > MAX_INDIRECT_SQUARED {
+            return Err(format!(
+                "has {indirect} indirect calls and table reads in a function: the compiler's \
+                 time grows with each function's of them squared, added up over the \
+                 functions, and may not pass {MAX_INDIRECT_SQUARED}"
+            ));
+        }
         self.loops_squared = self
             .loops_squared
             .saturating_add(in_function.saturating_mul(in_function));
+        peak(
+            &mut self.peaks,
+            "loops²",
+            self.loops_squared,
+            MAX_LOOPS_SQUARED,
+        );
         if self.loops_squared > MAX_LOOPS_SQUARED {
             return Err(format!(
                 "has {in_function} loops in a function: the compiler's time grows with each \

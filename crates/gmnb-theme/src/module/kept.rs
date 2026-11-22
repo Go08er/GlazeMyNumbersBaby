@@ -72,6 +72,12 @@
 //! - A turn-off never removes a file another GMNB published after it: it
 //!   takes the folder's lock as it turns the cache off and holds it till
 //!   its removal is done, and finding it held, removes nothing.
+//! - What of this GMNB holds the folder's lock (a write, a removal, a read
+//!   removing a bad file) holds the setting from its look at it (a read's
+//!   removal: from when it has the lock) till it lets the lock go: a
+//!   turn-off that comes meanwhile waits for it, and then finds the lock
+//!   free. Only one that comes before that look finds the lock held, and
+//!   removes nothing till the next turn-off.
 //! - No turn-off, turn-on, read or write waits on another part of this
 //!   GMNB for long: one order of locks everywhere (the folder's, DISK, the
 //!   setting), a write lets DISK go while it waits for the folder's lock,
@@ -807,11 +813,16 @@ fn read_file(
 /// folder's lock, taken at once or not at all (a read doesn't wait), and only
 /// if it is still that entry. Another GMNB may have written a good one in its
 /// place since it was looked at (Astra's fourth review: it was removed by
-/// name). Left, it is written over when this module's file is.
+/// name). Left, it is written over when this module's file is. The setting is
+/// held from once it has the lock till it lets the lock go, as a write's last
+/// look holds it, so that a turn-off meanwhile waits and then finds the lock
+/// free (Gemini's fifteenth review: a turn-off as it removed found the lock
+/// held, and the files stayed, the cache off).
 fn remove_bad(dir: &OwnedFd, name: &str, seen: Option<Entry>) {
     if seen.is_none() || !lock_folder_within(dir, Duration::ZERO) {
         return;
     }
+    let setting = lock(&SETTING);
     if entry(dir, name) == seen {
         // (A folder in its place goes if it is empty: unlinking one is
         // `EISDIR`. One with something in it isn't GMNB's to remove.)
@@ -819,7 +830,12 @@ fn remove_bad(dir: &OwnedFd, name: &str, seen: Option<Entry>) {
             let _ = rustix::fs::unlinkat(dir, name, AtFlags::REMOVEDIR);
         }
     }
+    #[cfg(test)]
+    if let Some(meanwhile) = tests::BAD_GONE.with(std::cell::Cell::take) {
+        meanwhile();
+    }
     let _ = rustix::fs::flock(dir, FlockOperation::Unlock);
+    drop(setting);
 }
 
 /// Why a file couldn't be put in the folder.
@@ -1023,11 +1039,23 @@ impl Session {
             }
             // Turned off while it waited for the lock: nothing is written
             // (Gemini's fifth review, item 9: it was, and a turn-off that
-            // found the lock held removed nothing).
-            if !stands() {
+            // found the lock held removed nothing). The setting is held from
+            // this look till the lock is let go, as at the last look below,
+            // so that a turn-off after it waits and then finds the lock free
+            // (Gemini's fifteenth review: let go of first, a turn-off in
+            // between found the lock held, and the files stayed, the cache
+            // off).
+            let setting = lock(&SETTING);
+            if setting.generation != generation {
+                #[cfg(test)]
+                if let Some(meanwhile) = tests::LOOKED_OFF.with(std::cell::Cell::take) {
+                    meanwhile();
+                }
                 let _ = rustix::fs::flock(dir, FlockOperation::Unlock);
+                drop(setting);
                 return false;
             }
+            drop(setting);
             #[cfg(test)]
             if let Some(meanwhile) = tests::AFTER_LOCK.with(std::cell::Cell::take) {
                 meanwhile();
@@ -1125,6 +1153,14 @@ mod tests {
         /// And what happens after a write's last look at the setting,
         /// before it lets go of the folder's lock.
         pub(super) static AFTER_LAST_LOOK: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+            const { std::cell::Cell::new(None) };
+        /// And what happens as a write with the folder's lock has found the
+        /// setting changed, before it lets go of the lock.
+        pub(super) static LOOKED_OFF: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+            const { std::cell::Cell::new(None) };
+        /// And what happens as a read has removed a bad file, before it
+        /// lets go of the folder's lock.
+        pub(super) static BAD_GONE: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
             const { std::cell::Cell::new(None) };
     }
 
@@ -1630,6 +1666,68 @@ mod tests {
                 set(None);
                 let _ = std::fs::remove_dir_all(&base);
             }
+        }
+        // Gemini's fifteenth review: a write that finds, with the folder's
+        // lock, that the setting changed (turned off and on as it took the
+        // lock), and a turn-off as it lets the lock go; and a read removing
+        // a bad file, and a turn-off as it lets the lock go. A file kept
+        // before is in the folder. The turn-off waits for the setting, then
+        // finds the lock free and removes what is there. (The setting was
+        // let go before the lock: the turn-off found the lock held and
+        // removed nothing, and the files stayed, the cache off.)
+        for seam in ["a write's look, off", "a read's bad file"] {
+            let what = seam.to_string();
+            let base =
+                std::env::temp_dir().join(format!("gmnb-kept-unit-{}-seams", std::process::id()));
+            let _ = std::fs::remove_dir_all(&base);
+            std::fs::create_dir_all(&base).unwrap();
+            let at = Folder::new(&base, "gmnb/modules");
+            let folder = base.join("gmnb/modules");
+            open(&at, true).unwrap().unwrap();
+            let kept_file = folder.join(format!("{}.cwasm", "c".repeat(64)));
+            std::fs::write(&kept_file, b"kept before").unwrap();
+            if seam == "a read's bad file" {
+                std::fs::write(folder.join(file_name(&module)), b"not a module").unwrap();
+            }
+            set(Some(at.clone()));
+            let mut session = Session::now().expect("on");
+            let off = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let mine = off.clone();
+            let as_it_lets_go: Box<dyn FnOnce()> = Box::new(move || {
+                *mine.borrow_mut() = Some(std::thread::spawn(turn_off));
+                std::thread::sleep(Duration::from_millis(100));
+            });
+            let start = Instant::now();
+            if seam == "a read's bad file" {
+                BAD_GONE.with(|h| h.set(Some(as_it_lets_go)));
+                assert!(session.read(&engine, &module).is_none(), "{what}");
+            } else {
+                let at2 = at.clone();
+                GOT_LOCK.with(|h| {
+                    h.set(Some(Box::new(move || {
+                        assert!(turn_off().is_none(), "the lock is held");
+                        set(Some(at2));
+                    })))
+                });
+                LOOKED_OFF.with(|h| h.set(Some(as_it_lets_go)));
+                assert!(!session.write(&module, &compiled), "{what}");
+            }
+            let took = start.elapsed();
+            let removal = off.borrow_mut().take().expect(&what).join().unwrap();
+            if let Some(removal) = removal {
+                removal.join().unwrap();
+            }
+            assert!(took < quick, "{what}: {took:?}");
+            assert!(
+                !kept_file.exists(),
+                "{what}: the file stayed, the cache off"
+            );
+            assert!(
+                !folder.join(file_name(&module)).exists(),
+                "{what}: our file"
+            );
+            set(None);
+            let _ = std::fs::remove_dir_all(&base);
         }
         // The removal's seams.
         for seam in ["after its look", "after its listing"] {

@@ -464,6 +464,18 @@ fn to_path(path: &Path) -> gsk::Path {
             Segment::QuadTo(cx, cy, x, y) => b.quad_to(*cx, *cy, *x, *y),
             Segment::CurveTo(ax, ay, bx, by, x, y) => b.cubic_to(*ax, *ay, *bx, *by, *x, *y),
             Segment::Close => b.close(),
+            // A rect of no size is the same dot as a contour of its own, a
+            // move and a close: GTK 4.24 aborts drawing a square cap on a
+            // rect contour of no size (`gsk_cairo_stroke_path` asks for its
+            // position at its move, and `gskcurve.c` asserts), in every
+            // renderer (the meter's fuzz against GTK). Its box, and where
+            // it leaves the current point, are the rect's.
+            Segment::Rect(x, y, w, h) if *w == 0.0 && *h == 0.0 => {
+                let dot = gsk::PathBuilder::new();
+                dot.move_to(*x, *y);
+                dot.close();
+                b.add_path(&dot.to_path());
+            }
             Segment::Rect(x, y, w, h) => b.add_rect(&graphene::Rect::new(*x, *y, *w, *h)),
             Segment::RoundedRect(x, y, w, h, radius) => {
                 b.add_rounded_rect(&rounded([*x, *y, *w, *h], radius));
@@ -868,6 +880,33 @@ mod tests {
             svg("M-5 3 a12 40 -60 0 1 30 20 A7 7 0 1 1 0 0 Z"),
             svg("M0 0 A1 1 0 0 0 100 0"),
             svg("M0 0 C10 -30 40 30 50 0 Q60 20 70 0 L70 40 Z"),
+            // Contours with no move before them: from the origin, or where
+            // the pen was left (Gemini's fifteenth review).
+            Path {
+                segments: vec![
+                    Segment::LineTo(760.0, 640.0),
+                    Segment::LineTo(0.0, 640.0),
+                    Segment::Close,
+                ],
+            },
+            Path {
+                segments: vec![
+                    Segment::Rect(100.0, 100.0, 10.0, 10.0),
+                    Segment::LineTo(150.0, 50.0),
+                    Segment::QuadTo(160.0, 40.0, 170.0, 60.0),
+                ],
+            },
+            Path {
+                segments: vec![
+                    Segment::MoveTo(-20.0, 300.0),
+                    Segment::Circle(105.0, 105.0, 5.0),
+                    Segment::CurveTo(1.0, 2.0, 3.0, 4.0, 200.0, 210.0),
+                    Segment::Close,
+                    Segment::LineTo(400.0, -30.0),
+                    Segment::Svg("M500 500 L510 520".into()),
+                    Segment::LineTo(5.0, 5.0),
+                ],
+            },
             Path {
                 segments: vec![
                     Segment::MoveTo(0.0, 100.0),
@@ -878,17 +917,56 @@ mod tests {
                     Segment::RoundedRect(0.0, 200.0, 40.0, 30.0, Radius::all(6.0)),
                 ],
             },
+            // What GTK's builder keeps of a curve (the meter's fuzz against
+            // GTK): one on a line is lines, to as far as the curve reaches
+            // (the control point's box was past GTK's)...
+            Path {
+                segments: vec![
+                    Segment::MoveTo(0.0, 0.0),
+                    Segment::QuadTo(100.0, 0.0001, 50.0, 0.0),
+                    Segment::LineTo(50.0, 50.0),
+                    Segment::Close,
+                ],
+            },
+            Path {
+                segments: vec![
+                    Segment::QuadTo(-1.0e7, 22.80197, 16.0, 0.0),
+                    Segment::LineTo(16.0, 30.0),
+                ],
+            },
+            Path {
+                segments: vec![
+                    Segment::MoveTo(0.0, 0.0),
+                    Segment::CurveTo(100.0, 0.0, -20.0, 0.0, 50.0, 0.0),
+                    Segment::LineTo(50.0, 50.0),
+                    Segment::Close,
+                ],
+            },
+            svg("M0 0 Q100 0.0001 50 0 L50 50 Z"),
+            svg("M0 0 C100 0 -20 0 50 0 L50 50 Z"),
+            // ...and a cubic raised from a quadratic is the quadratic, its
+            // control point further out (the box was short of GTK's).
+            Path {
+                segments: vec![
+                    Segment::MoveTo(0.0, 0.0),
+                    Segment::CurveTo(20.0, 40.0, 40.0, 40.0, 60.0, 0.0),
+                    Segment::Close,
+                ],
+            },
+            svg("M0 0 C20 40 40 40 60 0 Z"),
         ];
+        // (Every case that fails, not the first.)
+        let mut failed = Vec::new();
         for p in &paths {
             let gtk = to_path(p);
             let ours = path::bounds(p).map(|b| b.map(f64::from));
             let theirs = gtk.bounds().map(|r| corners(&r));
             let close =
                 |a: [f64; 4], b: [f64; 4]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-2);
-            assert!(
-                ours.zip(theirs).is_some_and(|(a, b)| close(a, b)),
-                "{p:?}: ours {ours:?}, GTK's {theirs:?}"
-            );
+            if !ours.zip(theirs).is_some_and(|(a, b)| close(a, b)) {
+                failed.push(format!("{p:?}: ours {ours:?}, GTK's {theirs:?}"));
+                continue;
+            }
             for (cap, join) in [
                 (LineCap::Butt, LineJoin::Miter),
                 (LineCap::Round, LineJoin::Round),
@@ -912,10 +990,11 @@ mod tests {
                     && ours[1] <= inner[1] - 3.0
                     && ours[2] >= inner[2] + 3.0
                     && ours[3] >= inner[3] + 3.0;
-                assert!(
-                    within && around,
-                    "{p:?} {cap:?} {join:?}: ours {ours:?}, GTK's {theirs:?}"
-                );
+                if !(within && around) {
+                    failed.push(format!(
+                        "{p:?} {cap:?} {join:?}: ours {ours:?}, GTK's {theirs:?}"
+                    ));
+                }
             }
         }
         for (x, y, spread, blur) in [
@@ -924,6 +1003,9 @@ mod tests {
             (-12.5, 7.25, 3.0, 20.0),
             (4.0, -60.0, -2.0, 7.5),
             (0.3, 0.6, 0.0, 0.5),
+            // GTK sums a side in floats: in doubles, this offset beside a
+            // reach of 93 rounded up to 94 (the meter's fuzz).
+            (1.638_267_3e-6, 70.68486, 0.0, 65.911_545),
         ] {
             let rect = [10.0, 20.0, 40.0, 30.0];
             let shadow = Shadow {
@@ -944,10 +1026,106 @@ mod tests {
             );
             let theirs = corners(&node.bounds());
             let ours = gmnb_theme::cost::box_shadow_bounds(&rect, &shadow);
+            if !ours.iter().zip(theirs).all(|(a, b)| (a - b).abs() < 1e-3) {
+                failed.push(format!("{shadow:?}: ours {ours:?}, GTK's {theirs:?}"));
+            }
+        }
+        // A circle whose box GTK's floats hold no width of, filled as replay
+        // fills it, is no node (the meter charges it nothing: `draw.rs`).
+        for (center, radius) in [
+            ([101.12378, 77.460144], 1.0e-40f32),
+            ([99_999.0, 150.0], 0.001),
+        ] {
+            let b = gsk::PathBuilder::new();
+            b.add_circle(&graphene::Point::new(center[0], center[1]), radius);
+            let path = b.to_path();
+            let color = gsk::ColorNode::new(&rgba([1.0; 4]), &path.bounds().unwrap());
+            let node = gsk::FillNode::new(&color, &path, gsk::FillRule::Winding);
+            // (`gtk_snapshot_collect_fill` drops a fill node of no width.)
+            let r = node.bounds();
             assert!(
-                ours.iter().zip(theirs).all(|(a, b)| (a - b).abs() < 1e-3),
-                "{shadow:?}: ours {ours:?}, GTK's {theirs:?}"
+                r.width() == 0.0 || r.height() == 0.0,
+                "a circle of {radius:e} at {center:?}: {r:?}"
             );
         }
+        assert!(
+            failed.is_empty(),
+            "{} cases:\n{}",
+            failed.len(),
+            failed.join("\n")
+        );
+    }
+
+    /// The meter's fuzz against GTK (round 15): GTK 4.24 aborts drawing a
+    /// square cap on a rect contour of no size (`gsk_cairo_stroke_path`
+    /// asks for its position at its move, and `gskcurve.c` asserts), in
+    /// every renderer (the GPU's cached strokes draw it with cairo too): a
+    /// theme stopped the app with `draw:stroke(gmnb.path():rect(x, y, 0, 0),
+    /// { cap = 'square' }, ...)`. Replay hands GTK the same dot as a contour
+    /// of its own, which a butt or a round cap inks as the rect, and a
+    /// square cap as GTK means it. (In a process of its own: GTK aborts it.)
+    #[test]
+    fn a_square_cap_on_a_rect_of_no_size_is_drawn() {
+        use gtk::cairo;
+        if std::env::var_os("GMNB_SQUARE_DOT_CHILD").is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "layers::replay::tests::a_square_cap_on_a_rect_of_no_size_is_drawn",
+                    "--test-threads=1",
+                ])
+                .env("GMNB_SQUARE_DOT_CHILD", "1")
+                .status()
+                .expect("the test run again");
+            assert!(status.success(), "drawing it: {status}");
+            return;
+        }
+        let pixels = |path: &gsk::Path, cap: LineCap| {
+            let stroke = Stroke {
+                width: 6.0,
+                cap,
+                join: LineJoin::Miter,
+                dash: Vec::new(),
+                dash_offset: 0.0,
+            };
+            let paint = gsk::ColorNode::new(
+                &rgba([1.0; 4]),
+                &graphene::Rect::new(-64.0, -64.0, 192.0, 192.0),
+            );
+            let node = gsk::StrokeNode::new(&paint, path, &to_stroke(&stroke));
+            let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, 64, 64).unwrap();
+            let cr = cairo::Context::new(&surface).unwrap();
+            node.draw(&cr);
+            drop(cr);
+            surface.data().unwrap().to_vec()
+        };
+        let segments = vec![
+            Segment::LineTo(5.0, 5.0),
+            Segment::Rect(10.0, 10.0, 0.0, 0.0),
+            Segment::LineTo(30.0, 5.0),
+        ];
+        let ours = to_path(&Path {
+            segments: segments.clone(),
+        });
+        // What GTK made of it before: the rect's own contour.
+        let theirs = {
+            let b = gsk::PathBuilder::new();
+            b.line_to(5.0, 5.0);
+            b.add_rect(&graphene::Rect::new(10.0, 10.0, 0.0, 0.0));
+            b.line_to(30.0, 5.0);
+            b.to_path()
+        };
+        assert_eq!(
+            ours.bounds().map(|r| corners(&r)),
+            theirs.bounds().map(|r| corners(&r))
+        );
+        for cap in [LineCap::Butt, LineCap::Round] {
+            assert!(pixels(&ours, cap) == pixels(&theirs, cap), "{cap:?}");
+        }
+        // A square of 6 round the dot (the line beside it starts at 5, 5).
+        let square = pixels(&ours, LineCap::Square);
+        let alpha = |x: usize, y: usize| square[(y * 64 + x) * 4 + 3];
+        assert!(alpha(10, 10) > 0 && alpha(8, 12) > 0 && alpha(12, 12) > 0);
+        assert_eq!(alpha(10, 20), 0);
     }
 }

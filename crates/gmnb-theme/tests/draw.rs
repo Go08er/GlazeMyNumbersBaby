@@ -4271,6 +4271,55 @@ return {{ api = 1, name = 'T', options = {{
     );
 }
 
+/// Gemini's fifteenth review: a path's lines with no move before them start
+/// at the origin, as GTK draws them, and a gradient fill of them is charged
+/// for the triangle GTK fills. Boxed without the origin (a flat line), 200
+/// blurs of 100 around it were charged nothing and held nothing, and GTK
+/// took 7 s; 16 of them in a 96 x 56 Settings tile were drawn. Now they are
+/// charged as the same fill with its move: past what a tile may hold.
+#[test]
+fn a_fill_with_no_move_is_charged_from_the_origin() {
+    let fill = |path: &str| {
+        format!(
+            "draw:fill({path}, gmnb.linear({{ from = {{ 0, 0 }}, to = {{ 96, 0 }}, colors = {{ '#ffffff', '#000000' }} }}))"
+        )
+    };
+    let tile = |path: &str| {
+        let (theme, _d) = load(
+            "no-move",
+            &format!(
+                "return {{ api = 1, name = 'T', options = {{
+                    {{ id = 'p', type = 'choice', choices = {{ {{ id = 'a' }} }},
+                      preview = function(draw, frame, choice)
+                          for _ = 1, 16 do draw:push_blur(100) end
+                          {}
+                          for _ = 1, 16 do draw:pop() end
+                      end }} }} }}",
+                fill(path)
+            ),
+        );
+        let option = &theme.def.options[0];
+        theme
+            .preview_at(option, "a", &Ctx::default(), 1.0)
+            .map(|_| (theme.api().frame_cost(), theme.api().frame_offscreen()))
+            .map_err(|e| e.to_string())
+    };
+    let without = "gmnb.path():line_to(96, 56):line_to(0, 56):close()";
+    let with = "gmnb.path():move_to(0, 0):line_to(96, 56):line_to(0, 56):close()";
+    let (a, b) = (tile(without), tile(with));
+    assert_eq!(a, b, "the same fill, with its move and without");
+    assert!(a.is_err(), "16 blurs of 100 over a 96 x 56 triangle: {a:?}");
+    // On the window too, with no blur: charged as with its move (it was
+    // charged nothing, a shape of no area).
+    let window = |path: &str| charged("no-move", &fill(path), 760.0, 640.0);
+    let (without, with) = (
+        "gmnb.path():line_to(760, 640):line_to(0, 640):close()",
+        "gmnb.path():move_to(0, 0):line_to(760, 640):line_to(0, 640):close()",
+    );
+    assert_eq!(window(without), window(with));
+    assert!(window(without).is_ok_and(|(cost, _)| cost > 0.0));
+}
+
 /// What `body` costs drawn in a clip at `clip` (`x, y, w, h`), beside what
 /// it costs in one far off the window: what is charged whatever is seen (a
 /// path's strain, a text's font) is in both.
@@ -4513,4 +4562,168 @@ fn text_of_no_characters_costs_no_font() {
     let measured = texts("draw:text_size('', { size = 10 + i })");
     let e = charged("empty-measured", &measured, 760.0, 640.0).unwrap_err();
     assert!(e.contains("a frame that would cost"), "{e}");
+}
+
+/// The meter's fuzz against GTK (round 15): a mask whose mask part hands
+/// GTK nothing (nothing at all, a rect of no alpha, a border of no width,
+/// a blur around nothing) is no node in GTK, whatever its source draws
+/// (`gtk_snapshot_collect_mask_source`, GTK 4.24), but an inverted alpha
+/// one, which is its source as it is. The meter charged the source and
+/// what its blurs hold, and the mask's own two surfaces: 58 of 20,300
+/// random frames, up to 205 kB held of nothing drawn.
+#[test]
+fn a_mask_of_nothing_draws_nothing() {
+    let source = "draw:push_blur(30) draw:rect(0, 0, 400, 300, '#ff0000') draw:pop()";
+    let masked = |mode: &str, mask: &str| {
+        charged(
+            "mask-of-nothing",
+            &format!("draw:push_mask('{mode}') {mask} draw:pop() {source} draw:pop()"),
+            400.0,
+            300.0,
+        )
+        .unwrap()
+    };
+    let nothing = [
+        "",
+        "draw:rect(0, 0, 400, 300, '#ff000000')",
+        "draw:border(0, 0, 400, 300, 0, 0, '#ffffff')",
+        "draw:push_blur(10) draw:pop()",
+        "draw:push_opacity(0.5) draw:circle(10, 10, 0, '#ffffff') draw:pop()",
+    ];
+    let empty = charged("mask-of-nothing", "", 400.0, 300.0).unwrap();
+    for mode in ["alpha", "luminance", "inverted-luminance"] {
+        for mask in nothing {
+            assert_eq!(masked(mode, mask), empty, "{mode}: {mask:?}");
+        }
+        // A mask of something: its source is drawn through it.
+        let some = masked(mode, "draw:rect(0, 0, 10, 10, '#ffffff')");
+        assert!(some.0 > 0.0 && some.1 > 0.0, "{mode}: {some:?}");
+    }
+    // Inverted alpha: the source as it is, with no mask.
+    let plain = charged("mask-of-nothing", source, 400.0, 300.0).unwrap();
+    assert!(plain.0 > 0.0 && plain.1 > 0.0, "{plain:?}");
+    for mask in nothing {
+        assert_eq!(masked("inverted-alpha", mask), plain, "{mask:?}");
+    }
+}
+
+/// The meter's fuzz against GTK (round 15): a circle whose box GTK's floats
+/// hold no width of where it is (a radius of 0.001 at x = 99,999, where a
+/// float's step is 0.008) is no node in GTK, in a colour or a gradient
+/// (`the_meters_boxes_are_gtks` in the app; GTK fills it in its own
+/// coordinates, whatever the transform): it costs nothing. Moved onto the
+/// window, it was charged as the box of 0.002 px it is in doubles, and
+/// inside blurs of 100 their surfaces round it. (One of a radius of 1e-40
+/// is no box in doubles either.)
+#[test]
+fn a_circle_gtk_boxes_to_nothing_costs_nothing() {
+    let blurred = |n: usize, body: &str| {
+        charged(
+            "vanishing-circle",
+            &format!(
+                "draw:translate(-99800, 0) for _ = 1, {n} do draw:push_blur(100) end {body} for _ = 1, {n} do draw:pop() end"
+            ),
+            400.0,
+            300.0,
+        )
+    };
+    let gradient =
+        "gmnb.linear({ from = { 0, 0 }, to = { 10, 0 }, colors = { '#ffffff', '#000000' } })";
+    for n in [0, 4] {
+        let nothing = blurred(n, "");
+        assert!(nothing.is_ok(), "{nothing:?}");
+        for (x, y, r) in [(99_999.0, 150.0, 0.001), (99_901.123_78, 77.460144, 1e-40)] {
+            for paint in ["'#ffffff'", gradient] {
+                let circle = format!("draw:circle({x}, {y}, {r}, {paint})");
+                assert_eq!(blurred(n, &circle), nothing, "{n} blurs: {circle}");
+            }
+        }
+    }
+    // One GTK draws: charged.
+    let (nothing, drawn) = (
+        blurred(4, "").unwrap(),
+        blurred(4, "draw:circle(99999, 150, 0.1, '#ffffff')").unwrap(),
+    );
+    assert!(drawn.0 > nothing.0 && drawn.1 > nothing.1, "{drawn:?}");
+}
+/// R-A (the owner's ruling on round 15's finding): GTK 4.24's
+/// `gtk_snapshot_push_blur` takes the transform of the state it read before
+/// its check pushed a frame of it, so under a turn, a mirror or an uneven
+/// scale (with nothing drawn since they came) what is drawn in the blur is
+/// transformed twice: the app's fuzz found it, and its pixels in Cairo, GL
+/// (llvmpipe) and Vulkan (lavapipe) alike show it (nested blurs compound;
+/// `push_shadow`, `push_mask` and `push_blend` don't). The meter charges it
+/// where GTK draws it and where a GTK fixed would, together. On 43abe79,
+/// under `rotate(180)` a blur over a 1920 x 1080 window's rect was charged
+/// nothing (GTK draws it on the window: a turn of 180 twice is none), and
+/// 50 of them, 2.7 s in Cairo, were drawn.
+#[test]
+fn a_blur_gtk_turns_twice_is_charged_where_gtk_draws_it() {
+    let group = |turn: &str| {
+        format!(
+            "draw:save() {turn} draw:push_blur(10) draw:rect(20, 20, 1880, 1040, '#ff880008') draw:pop() draw:restore()"
+        )
+    };
+    let frame =
+        |turn: &str, n: usize| charged("turned-blur", &group(turn).repeat(n), 1920.0, 1080.0);
+    // One: charged as GTK draws it, unturned.
+    let (one, plain) = (frame("draw:rotate(180)", 1).unwrap(), frame("", 1).unwrap());
+    let near = |a: (f64, f64), b: (f64, f64)| {
+        (a.0 - b.0).abs() <= 1e-9 * b.0.abs() && (a.1 - b.1).abs() <= 1e-9 * b.1.abs()
+    };
+    assert!(one.0 > 0.0 && one.1 > 0.0, "{one:?}");
+    assert!(near(one, plain), "{one:?} {plain:?}");
+    // Fifty: refused, as unturned.
+    let fifty = frame("draw:rotate(180)", 50);
+    assert!(fifty.is_err() && frame("", 50).is_err(), "{fifty:?}");
+    // A mirror and an uneven scale too.
+    for turn in [
+        "draw:scale(-1, 1) draw:translate(-1920, 0)",
+        "draw:scale(1, -1) draw:translate(0, -1080)",
+    ] {
+        let mirrored = frame(turn, 1).unwrap();
+        assert!(near(mirrored, plain), "{turn}: {mirrored:?}");
+    }
+    // An ordinary turned blur stays cheap: a card on a window, against the
+    // same with something drawn first (GTK then transforms it once)...
+    let card = |turn: &str| {
+        charged(
+            "turned-card",
+            &format!(
+                "draw:save() draw:translate(380, 320) {turn} draw:push_blur(8) draw:rounded_rect(-100, -50, 200, 100, 12, '#336699') draw:pop() draw:restore()"
+            ),
+            760.0,
+            640.0,
+        )
+        .unwrap()
+    };
+    let (turned, once) = (
+        card("draw:rotate(15)"),
+        card("draw:rotate(15) draw:rect(0, 0, 1, 1, '#00000001')"),
+    );
+    assert!(
+        turned.0 < 1.5 * once.0 && turned.0 < 0.03,
+        "{turned:?} {once:?}"
+    );
+    // ...and in a Settings tile of 96 x 56, whose place the meter doesn't
+    // know (its blur's content taken as the whole tile): drawn.
+    let (theme, _d) = load(
+        "turned-tile",
+        "return { api = 1, name = 'T', options = {
+            { id = 'p', type = 'choice', choices = { { id = 'a' } },
+              preview = function(draw, frame, choice)
+                  draw:save() draw:translate(48, 28) draw:rotate(15) draw:push_blur(8)
+                  draw:rounded_rect(-100, -50, 200, 100, 12, '#336699')
+                  draw:pop() draw:restore()
+              end } } }",
+    );
+    let option = &theme.def.options[0];
+    let tile = theme
+        .preview_at(option, "a", &Ctx::default(), 1.0)
+        .map(|_| (theme.api().frame_cost(), theme.api().frame_offscreen()))
+        .map_err(|e| e.to_string());
+    assert!(
+        tile.as_ref().is_ok_and(|t| t.1 < f64::from(1u32 << 20)),
+        "{tile:?}"
+    );
 }

@@ -279,7 +279,7 @@ What `theme.luau` returns:
 | When | What runs | What the app keeps |
 |---|---|---|
 | The theme is chosen, at start, or on *Reload* | The file, once, top to bottom. Its return value is the theme. | The theme table; fonts registered; the file's locals live until the theme is unloaded. |
-| Right after, if it names [modules](#modules) | Nothing of the theme's: its modules are compiled, on a thread of their own. The theme showing stays until they are ready, and the new one then switches in (at start the window waits for them). | The compiled modules, for the session. |
+| Right after, if it names [modules](#modules) | Nothing of the theme's: its modules are compiled, on a thread of their own. The theme showing stays until they are ready, and the new one then switches in (at start the window waits for them 2 s at most, then shows in the base look until they are). | The compiled modules, for the session. |
 | Right after, and whenever `ctx` changes: light/dark, the desktop's accent, an option, the Background opacity, reduced motion, the desktop's font | `style(ctx)` | The checked result and the style generated from it. Regenerated only if the result differs. |
 | A layer needs a new picture (see [Drawing](#drawing)) | That layer's `draw` | The picture, until the layer next needs one. |
 | Settings shows the theme's options | `visible`, `preview`, an action's `run` | Each tile's picture until `ctx` changes. `visible` and `preview` are asked in passes of a shared budget ([Limits](#limits-and-what-happens-when-a-theme-fails)), never all at once. |
@@ -1317,7 +1317,7 @@ the layer's; paints may be colours or gradients everywhere.
 | `draw:tile(image, x, y, w, h, options?)` | `push_repeat` + `append_texture` + `pop`: the image repeated at its own size. Of `options` only `filter` is read, and only on a screen of more pixels than the window's: `"nearest"` keeps its pixels hard there, as `draw:image`'s does (the default, `"linear"`, is smooth) |
 | `draw:push_clip(x, y, w, h, radius?)` | `push_clip` / `push_rounded_clip` |
 | `draw:push_opacity(opacity)` | `push_opacity` |
-| `draw:push_blur(radius)` | `push_blur` |
+| `draw:push_blur(radius)` | `push_blur`. GTK 4.24 draws what is in a blur pushed under a turn, a mirror or an uneven scale (with nothing drawn since they came) with that transform applied twice: a blur under `rotate(15)` holds what it draws turned by 30 (in every renderer; blurs one in another turn it once more each). GMNB hands it to GTK as it is, as 0.3 did, and charges it where GTK draws it and where a GTK fixed would. |
 | `draw:push_shadow(shadows)` | `push_shadow` |
 | `draw:push_mask(mode)` | `push_mask`: draw the mask, `pop`, draw what shows through it, `pop`. Modes: `"alpha"` (default), `"inverted-alpha"`, `"luminance"`, `"inverted-luminance"` |
 | `draw:push_blend(mode)` | `push_blend`: draw what is underneath, `pop`, draw what is blended onto it, `pop` |
@@ -1703,8 +1703,12 @@ The rules:
    of their own, and the theme switches in when they are ready; the theme
    showing stays meanwhile (some 30 ms for 22 KB). One compile runs at a
    time: a theme applied while one runs waits for it, and only the latest
-   applied does. At start the window
-   waits for them, so that it shows no other look first. **No hook of a
+   applied does. At start the window waits for them for 2 seconds at
+   most, so that it shows no other look first: past that it shows in the
+   base look, and your theme switches in when its modules are ready, as
+   when it is chosen in Settings (a compile never holds the window longer,
+   nor the app at all; the checks before compiling bound what a compile
+   may take in memory, not in time). **No hook of a
    theme runs before its modules are ready**, and in a hook a module is
    always ready: there is nothing to wait for or test. At the top of the
    file a module can only be named; calling it there is an error.
@@ -1741,13 +1745,23 @@ The rules:
    have 16,384 entries at most (65,536 in the module), the values its
    branches carry are 4,096 at most (16,384 in the module), over every
    branch of the module (and both ways of every `if`) its function's
-   locals, added up, are at most 4,194,304, and over every call the values
-   kept live across it (on the operand stack below its arguments), added
-   up, are at most 1,048,576. A module
+   locals, added up, are at most 4,194,304; over every loop, the branches
+   back to it (a branch once for each loop it goes to), squared, times the
+   locals its function sets and one, added up, are at most 8,388,608, and
+   its depth squared times the same, added up, at most 33,554,432; over
+   every other block the branches to it, squared, added up, at most
+   1,073,741,824; over every
+   function, its indirect calls and tables' reads (`call_indirect`,
+   `table.get`), squared, added up, are at most 16,777,216; over every point the compiler
+   makes a call at (a call, its arguments and results; a loop's header and
+   a function's entry, where it checks the deadline; an operation it makes
+   a call of, `memory.grow` or a `table.*` one), the values live there,
+   added up, are at most 262,144; and over every operation the values on
+   the operand stack, added up, are at most 16,777,216. A module
    past any of them is left out, with a note saying which. Code from
    `rustc` is nowhere near them (Aurora's, the largest GMNB ships, comes to
-   under a fiftieth of each: its loops nest 4 deep, 13 in a function at
-   most). A module's memory grows to 64 MiB at most: past
+   under a twentieth of each: its loops nest 4 deep, 13 in a function at
+   most, and 8,928 values are live at its calls). A module's memory grows to 64 MiB at most: past
    that, `memory.grow` returns −1.
 4. **Time.** A call runs inside the deadline of the hook that makes it,
    on the hook's own processor time: a frame's 8 ms, a `style`'s 50 ms,
@@ -1927,7 +1941,7 @@ says so beside *Open themes folder*.
 | A play: `volume`; `rate`; `pan`; `delay` | 0 to 1; 0.5 to 2; −1 to 1; 0 to 1 s |
 | Time: one `sound` call | 2 ms |
 | Modules: count; all together; a module's memory | 4; 256 KiB, counted before anything is compiled; 64 MiB, declared or grown |
-| Modules: what the code asks of the compiler | A type's values: 64; a module's locals: 1,048,576; a function's nesting × locals, and its blocks' values: 524,288 each; a function's nesting: 4,096, its loops nested: 256, its loops: 1,024, squared over the functions: 4,194,304; each loop's locals², and its depth², over the module: 67,108,864 each; branch table entries: 16,384, over the module 65,536; values branches carry: 4,096, over the module 16,384; each branch's (and each `if`'s two ways') locals, over the module: 4,194,304; values live across each call, over the module: 1,048,576 (rule 3) |
+| Modules: what the code asks of the compiler | A type's values: 64; a module's locals: 1,048,576; a function's nesting × locals, and its blocks' values: 524,288 each; a function's nesting: 4,096, its loops nested: 256, its loops: 1,024, squared over the functions: 4,194,304; each loop's locals², and its depth², over the module: 67,108,864 each; branch table entries: 16,384, over the module 65,536; values branches carry: 4,096, over the module 16,384; each branch's (and each `if`'s two ways') locals, over the module: 4,194,304; each loop's back edges² and its depth² × the locals its function sets and one, over the module: 8,388,608 and 33,554,432; each other block's branches², over the module: 1,073,741,824; each function's indirect calls and table reads², over the module: 16,777,216; values live where the compiler makes a call (calls' arguments and results, loops' headers), over the module: 262,144; values on the operand stack over every operation: 16,777,216 (rule 3) |
 | Modules: time; `read` | A call runs inside its hook's deadline; 1 MiB a call |
 | Module pictures: size; count; changes | 262 144 pixels, any shape, 16 384 a side; 4; 30 a second each (counted against "Images: total decoded" at their current size) |
 

@@ -853,8 +853,10 @@ impl Hub {
             }
         };
         if let Some(job) = job {
+            // (At start, waited for a while: past it the base look shows,
+            // and the compile arrives as `start`'s do. R-B.)
             let refused = if wait {
-                Some(crate::compile::now(job))
+                crate::compile::now(job, token)
             } else {
                 crate::compile::start(job, token)
             };
@@ -3912,9 +3914,11 @@ mod tests {
     }
 
     /// A theme whose folder goes as GMNB starts, while its modules compile
-    /// (GMNB waits for them then): it doesn't switch in, and is told it isn't
-    /// installed, as when it was chosen later (Astra's sixth review, item 2:
-    /// the start's compile switched it in from a folder that was gone).
+    /// (GMNB waits for them then, 2 s at most, R-B: past them, the compile
+    /// arrives later, as a later choice's does): it doesn't switch in, and is
+    /// told it isn't installed, as when it was chosen later (Astra's sixth
+    /// review, item 2: the start's compile switched it in from a folder that
+    /// was gone).
     #[test]
     fn a_theme_whose_folder_goes_as_gmnb_starts_never_switches_in() {
         hub_test(
@@ -3934,6 +3938,8 @@ mod tests {
                 });
                 let hub = hub_with(themes, &[], "b");
                 mover.join().expect("moved");
+                // (In time or late, the same.)
+                compiled(&hub);
                 assert_eq!(hub.shown(), "", "b switched in from a folder that was gone");
                 assert_eq!(hub.active(), "b", "still the choice");
                 assert_eq!(

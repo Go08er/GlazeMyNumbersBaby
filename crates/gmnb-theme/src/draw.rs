@@ -1587,6 +1587,7 @@ impl Api {
         rec.meter = crate::cost::Meter::new(size, whole, window, glyph_box, 1.0);
         rec.meter
             .set_offscreen(offscreen, f64::from(density), size, whole, window);
+        rec.meter.set_tile(still);
         rec.offscreen = 0.0;
     }
 

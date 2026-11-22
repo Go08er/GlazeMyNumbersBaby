@@ -2150,3 +2150,5 @@ end } } }
 /// The frame-cost probe (an ignored test; `tools/theming/README.md`).
 #[cfg(test)]
 mod costprobe;
+#[cfg(test)]
+mod meter_fuzz;
