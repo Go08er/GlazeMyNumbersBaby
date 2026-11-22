@@ -549,6 +549,42 @@ end }"#;
     assert_eq!(t.take_log(), ["ran 17"]);
 }
 
+/// Astra's seventeenth review (the WebAssembly host), 17-A3: a hybrid's
+/// `theme.wasm` exporting `draw_background` of another type than the host
+/// calls (here `() -> i32`) has it left out, with a note, as a theme that
+/// is its module alone has: the Luau layer draws. It was left out without
+/// a word.
+#[test]
+fn r17_hybrid_reports_background_signature() {
+    let luau = r#"
+return { api = 1, name = 'T', layers = { background = { draw = function(draw)
+	print("luau")
+end } } }"#;
+    let wat = r#"(module
+  (memory (export "memory") 1)
+  (func (export "draw_background") (result i32) i32.const 0))"#;
+    let dir = std::env::temp_dir().join(format!("gmnb-theme-wasm-{}-r17-a3", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("theme.luau"), luau).unwrap();
+    std::fs::write(dir.join("theme.wasm"), wat::parse_str(wat).unwrap()).unwrap();
+    let _d = Dir(dir.clone());
+    let t = Theme::load_ready(Source::folder("t", &dir), Limits::default())
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(
+        noted(&t, "draw_background isn't () -> f64"),
+        "{:?}",
+        t.notes
+    );
+    assert_eq!(t.notes.list.len(), 1, "one note: {:?}", t.notes);
+    t.draw(LayerKind::Background, &Ctx::default(), &Frame::sized(10.0, 10.0))
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(t.take_log(), ["luau"], "the Luau layer draws");
+    // (Loaded again: still one note.)
+    let t = Theme::load_ready(Source::folder("t", &dir), Limits::default()).unwrap();
+    assert_eq!(t.notes.list.len(), 1, "{:?}", t.notes);
+}
+
 /// The same review's item 5: a hybrid's Luau call of its own module is told
 /// the context of the Luau hook it is made from. It was told the context of
 /// the module's own last hook, or (with none) no context at all: dark off.

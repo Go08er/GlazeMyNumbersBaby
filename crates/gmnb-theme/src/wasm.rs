@@ -472,15 +472,7 @@ impl OwnHook {
 pub(crate) fn hooks(module: &wasmtime::Module) -> Vec<OwnHook> {
     DRAWS
         .iter()
-        .filter(|(_, name)| {
-            module.get_export(name).is_some_and(|e| {
-                e.func().is_some_and(|f| {
-                    f.params().len() == 0
-                        && f.results().len() == 1
-                        && matches!(f.results().next(), Some(wasmtime::ValType::F64))
-                })
-            })
-        })
+        .filter(|(_, name)| module.get_export(name).is_some() && mistyped(module, name).is_none())
         .map(|(layer, name)| OwnHook::new(*layer, name))
         .collect()
 }

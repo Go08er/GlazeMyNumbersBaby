@@ -208,7 +208,8 @@ GMNB knows which hooks a theme has from its exports:
   base look's), an option whose `preview` is one is an option without a
   preview (Settings shows its ordinary selector), one whose `visible` is
   one is always shown, and an `action` of another type leaves the options
-  no actions (no buttons).
+  no actions (no buttons). In a folder with both files, a `draw_background`
+  of another type is noted and left out too: the Luau layer draws.
 
 ## Values
 

@@ -1448,7 +1448,20 @@ impl Theme {
                 }
             } else if let Some(module) = modules.own_module() {
                 // The draw hooks the theme's own module exports take the
-                // place of its Luau ones.
+                // place of its Luau ones; one of another type than the host
+                // calls is left out, with a note, as for a theme that is
+                // its module alone (Astra's seventeenth review, the
+                // WebAssembly host, 17-A3: it was left out without one).
+                for (_, name) in crate::wasm::DRAWS {
+                    if module.get_export(name).is_some()
+                        && let Some(why) = crate::wasm::mistyped(&module, name)
+                    {
+                        let path = format!("{} ({name})", crate::wasm::FILE);
+                        if !self.notes.list.iter().any(|n| n.path == path) {
+                            self.notes.push(&path, why);
+                        }
+                    }
+                }
                 *self.own_hooks.borrow_mut() = crate::wasm::hooks(&module);
             }
         }
