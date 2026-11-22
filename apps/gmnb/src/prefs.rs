@@ -55,7 +55,9 @@ pub fn show(win: &Rc<Window>) {
                 .build(),
         );
     }
-    theme.set_active_name(Some(&ctx.store.data.borrow().theme));
+    theme.set_active_name(Some(crate::window::appearance(
+        &ctx.store.data.borrow().theme,
+    )));
     // Its parts equal, as DGMNB's.
     theme.set_homogeneous(true);
     theme.set_valign(gtk::Align::Center);
@@ -86,9 +88,9 @@ pub fn show(win: &Rc<Window>) {
         theme.connect_active_name_notify(move |t| {
             if ctx.layers.covers(t) {
                 // Covered, Settings changes nothing (R15-M-02).
-                let saved = ctx.store.data.borrow().theme.clone();
-                if t.active_name().as_deref() != Some(saved.as_str()) {
-                    t.set_active_name(Some(&saved));
+                let saved = crate::window::appearance(&ctx.store.data.borrow().theme);
+                if t.active_name().as_deref() != Some(saved) {
+                    t.set_active_name(Some(saved));
                 }
                 return;
             }
@@ -721,6 +723,10 @@ impl ThemeSettings {
                 let hub = Rc::downgrade(&self.ctx.hub);
                 move || hub.upgrade().map(|h| h.module_files()).unwrap_or_default()
             },
+            {
+                let hub = Rc::downgrade(&self.ctx.hub);
+                move || hub.upgrade().is_some_and(|h| h.modules_changed())
+            },
             move || weak.upgrade().is_some_and(|t| t.refresh()),
             {
                 // One of the chosen theme's modules changed: the theme is
@@ -728,6 +734,10 @@ impl ThemeSettings {
                 let weak = Rc::downgrade(self);
                 move || {
                     if let Some(t) = weak.upgrade() {
+                        eprintln!(
+                            "gmnb: theme “{}” loaded again: one of its modules changed",
+                            t.ctx.hub.active()
+                        );
                         t.ctx.hub.reload();
                         t.rebuild_list();
                         t.rebuild_options();
@@ -737,6 +747,16 @@ impl ThemeSettings {
             },
         );
         self.watch.replace(Some(watch));
+        // A load that waits for its modules has them watched at once, a
+        // choice of the run's own (`GMNB_STEPS`' `theme:`, the bench) too
+        // (16-AD4: synced only once it switched in, or after the choice
+        // was saved and the rows built again).
+        let weak = Rc::downgrade(self);
+        self.ctx.hub.subscribe_load(&self.list, move |_| {
+            if let Some(t) = weak.upgrade() {
+                t.sync_watch();
+            }
+        });
     }
 
     /// The watch on the themes folder after a load of the chosen theme: the
@@ -878,6 +898,8 @@ impl ThemeSettings {
                 }
                 if t.ctx.hub.active() != id {
                     t.ctx.hub.set_theme(&id);
+                    // (Watched before it is saved and the rows are built.)
+                    t.sync_watch();
                     t.ctx.store.data.borrow_mut().active_theme = id.clone();
                     t.ctx.store.persist();
                     t.rebuild_options();
@@ -2380,6 +2402,29 @@ mod tests {
         }
         assert!(listed > 200, "{listed} crates listed?");
         assert!(stale.is_empty(), "not in Cargo.lock: {stale:?}");
+    }
+
+    /// THIRD-PARTY-LICENSES.txt has the notices crates keep inside them, not
+    /// only the licences at their tops: fiat-crypto's, for ring's elliptic
+    /// curve arithmetic, and the Unicode licence of regex-syntax's tables.
+    /// (0.4's first generator took only a crate's top-level files and left
+    /// both out; render.py now stops on any such file it hasn't been told
+    /// about.)
+    #[test]
+    fn third_party_licences_have_the_notices_inside_crates() {
+        let licences = include_str!("../../../THIRD-PARTY-LICENSES.txt");
+        for (notice, line) in [
+            (
+                "ring's third_party/fiat/LICENSE",
+                "Copyright 2015-2020 the fiat-crypto authors",
+            ),
+            (
+                "regex-syntax's src/unicode_tables/LICENSE-UNICODE",
+                "Copyright © 1991-2018 Unicode, Inc. All rights reserved.",
+            ),
+        ] {
+            assert!(licences.contains(line), "{notice} isn't reproduced");
+        }
     }
 
     /// Every typeface GMNB bundles has its licence in About → Legal:

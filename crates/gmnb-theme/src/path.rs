@@ -853,7 +853,8 @@ fn svg_walk(d: &str, edges: bool) -> Result<(usize, f64, Pen), String> {
     let mut i = 0;
     let mut count = 0usize;
     let mut first = true;
-    let skip = |i: &mut usize, comma: bool| {
+    // (Whether it went past a comma.)
+    let skip = |i: &mut usize, comma: bool| -> bool {
         let mut seen = false;
         while *i < b.len() {
             match b[*i] {
@@ -865,6 +866,7 @@ fn svg_walk(d: &str, edges: bool) -> Result<(usize, f64, Pen), String> {
                 _ => break,
             }
         }
+        seen
     };
     // One number: sign, digits, a fraction, an exponent.
     let num = |i: &mut usize| -> Option<f64> {
@@ -962,10 +964,19 @@ fn svg_walk(d: &str, edges: bool) -> Result<(usize, f64, Pen), String> {
         }
         let mut sets = 0;
         loop {
-            skip(&mut i, sets > 0);
+            let comma = skip(&mut i, sets > 0);
             // Another set of numbers repeats the command; anything else
-            // ends it.
+            // ends it, but not after a comma: GTK's parser refuses a comma
+            // before a command, or at the end (`gsk_path_parse_full`, GTK
+            // 4.24: replay's fill of it was dropped, and it was charged;
+            // Astra's sixteenth review, the meter, 16-C7).
             if sets > 0 && (i >= b.len() || b[i].is_ascii_alphabetic()) {
+                if comma {
+                    return Err(match b.get(i) {
+                        Some(&c) => format!("a comma before {:?} (at byte {})", c as char, i + 1),
+                        None => "a comma at the end".into(),
+                    });
+                }
                 break;
             }
             let mut vals = [0.0f64; 7];
@@ -1522,6 +1533,20 @@ fn kept_run(from: [f64; 2], via: &[[f64; 2]], to: [f64; 2]) -> Option<(Vec<[f64;
 /// width, past a rectangle's or a circle's ink and short of a sharp
 /// mitre's.)
 pub fn stroke_bounds(path: &Path, width: f64, mitre: bool) -> Option<[f64; 4]> {
+    stroke_bounds_capped(path, width, mitre, false)
+}
+
+/// [`stroke_bounds`], `square_dashes`: the stroke is dashed with square
+/// caps, whose corners stick out past half its width round a circle (a
+/// thick stroke round a small one: up to half the width times √2), where
+/// GTK 4.24's box of it stops (the meter's fuzz against GTK, round 16: GTK
+/// inked 5 px past its own box).
+pub fn stroke_bounds_capped(
+    path: &Path,
+    width: f64,
+    mitre: bool,
+    square_dashes: bool,
+) -> Option<[f64; 4]> {
     let mut b: Option<[f64; 4]> = None;
     let union = |b: &mut Option<[f64; 4]>, r: [f64; 4]| {
         let n = b.get_or_insert(r);
@@ -1597,7 +1622,12 @@ pub fn stroke_bounds(path: &Path, width: f64, mitre: bool) -> Option<[f64; 4]> {
                 pen.end(false);
                 open = false;
                 if *r > 0.0 {
-                    union(&mut b, boxed(x - r, y - r, 2.0 * r, 2.0 * r, width / 2.0));
+                    let by = if square_dashes {
+                        width / 2.0 * std::f64::consts::SQRT_2
+                    } else {
+                        width / 2.0
+                    };
+                    union(&mut b, boxed(x - r, y - r, 2.0 * r, 2.0 * r, by));
                 }
                 continue;
             }
@@ -1904,7 +1934,8 @@ pub fn reach(path: &Path) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::{
-        Path, Segment, bounds, count_pairs, length, stroke_bounds, svg_length, svg_segments,
+        Path, Segment, bounds, count_pairs, length, stroke_bounds, stroke_bounds_capped,
+        svg_length, svg_segments,
     };
 
     fn svg(d: &str) -> Path {
@@ -2010,6 +2041,21 @@ mod tests {
             Segment::Close,
         ]);
         assert!((length(&p) - 20.0).abs() < 1e-9, "{}", length(&p));
+    }
+
+    /// Square caps of dashes round a circle reach past GTK's box of the
+    /// stroke, half the width round it: up to √2 times that (the meter's
+    /// fuzz against GTK, round 16).
+    #[test]
+    fn square_caps_of_dashes_round_a_circle_reach_past_half_the_width() {
+        let circle = Path {
+            segments: vec![Segment::Circle(50.0, 50.0, 5.0)],
+        };
+        let half = stroke_bounds_capped(&circle, 40.0, false, false).unwrap();
+        assert_eq!(half, [25.0, 25.0, 75.0, 75.0]);
+        let capped = stroke_bounds_capped(&circle, 40.0, false, true).unwrap();
+        let by = 20.0 * std::f64::consts::SQRT_2;
+        assert!((capped[0] - (45.0 - by)).abs() < 1e-9, "{capped:?}");
     }
 
     /// A stroke's box is GTK's where that is no further than its ink: a

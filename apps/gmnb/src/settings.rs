@@ -203,8 +203,11 @@ impl Settings {
             .collect();
     }
 
-    /// Saves one option of `theme`.
-    pub fn set_option(&mut self, theme: &str, id: &str, value: &OptionValue) {
+    /// Saves one option of `theme`: whether it was (it wasn't if the saved
+    /// options couldn't be kept within their budget with it: they are kept
+    /// as they were, and it is noted).
+    pub fn set_option(&mut self, theme: &str, id: &str, value: &OptionValue) -> bool {
+        let before = self.theme_options.clone();
         let entry = self
             .theme_options
             .entry(theme.to_string())
@@ -220,7 +223,18 @@ impl Settings {
         if let Value::Object(saved) = entry {
             saved.insert(id.to_string(), value);
         }
-        self.fit_theme_options(theme, id);
+        if self.fit_theme_options(theme, id) {
+            return true;
+        }
+        // (Never the whole field left out of the save: the options as they
+        // were stay. Astra's sixteenth review, the app, 16-AD1.)
+        self.theme_options = before;
+        eprintln!(
+            "gmnb: theme “{theme}”'s option “{id}” wasn't saved: with it, the saved options \
+             of themes would be past their {} KiB",
+            appcore::settings::FIELD_BUDGET >> 10
+        );
+        false
     }
 
     /// Keeps `theme_options` within the budget of a preference
@@ -228,15 +242,24 @@ impl Settings {
     /// whole field out, every theme's options and Aurora's too, which then
     /// come from 0.2's keys again. What leaves is what a theme no longer
     /// has, most likely (a theme whose option ids change piles them up):
-    /// from the theme with the most saved, its largest option, and never
-    /// the option just set (`theme`, `id`), unless nothing else is left.
-    /// A theme left with none stays as an empty table (Aurora's means
-    /// 0.2's keys were already read).
-    fn fit_theme_options(&mut self, theme: &str, id: &str) {
+    /// first the empty tables of themes (but Aurora's, which means 0.2's
+    /// keys were already read), which hold nothing; then from the theme with
+    /// the most saved, its largest option, never the option just set
+    /// (`theme`, `id`). Whether it is within it (16-AD1: empty tables were
+    /// kept, and once their keys alone passed it, the option just set went
+    /// too and it was left past it, so that the save left it out).
+    fn fit_theme_options(&mut self, theme: &str, id: &str) -> bool {
         fn size<T: Serialize>(v: &T) -> usize {
             serde_json::to_vec(v).map_or(usize::MAX, |v| v.len())
         }
         while size(&self.theme_options) > appcore::settings::FIELD_BUDGET {
+            let tables = self.theme_options.len();
+            self.theme_options.retain(|name, saved| {
+                name == AURORA || !matches!(saved, Value::Object(o) if o.is_empty())
+            });
+            if self.theme_options.len() < tables {
+                continue;
+            }
             // (theme, option): the option to drop, in the fullest theme.
             let drop = self
                 .theme_options
@@ -263,14 +286,10 @@ impl Settings {
                         saved.remove(&option);
                     }
                 }
-                None => {
-                    if let Some(Value::Object(saved)) = self.theme_options.get_mut(theme) {
-                        saved.remove(id);
-                    }
-                    break;
-                }
+                None => return false,
             }
         }
+        true
     }
 }
 
@@ -705,6 +724,58 @@ mod tests {
         assert_eq!(again.active_theme, "aurora");
     }
 
+    /// Astra's sixteenth review (the app), 16-AD1: saving one option never
+    /// leaves every theme's out. Empty tables of themes no longer there
+    /// (their options dropped) were kept, and once their keys alone passed
+    /// the field's budget, fitting it dropped the option just set too and
+    /// left it over: the save then wrote no `theme_options` at all, and
+    /// Aurora's came from 0.2's keys again. Here hundreds of empty ones and
+    /// Aurora's fit on disk with one small saved toggle; a toggle of one
+    /// more theme passed it.
+    #[test]
+    fn saving_an_option_never_leaves_every_themes_options_out() {
+        fn size(v: &serde_json::Map<String, Value>) -> usize {
+            serde_json::to_vec(v).unwrap().len()
+        }
+        let mut s = Settings::default();
+        s.migrate();
+        s.theme_options
+            .insert(AURORA.into(), Value::Object(Default::default()));
+        s.set_option("small", "t", &OptionValue::Bool(true));
+        let late = "z".repeat(32);
+        let mut n = 0;
+        while size(&s.theme_options) + 46 <= appcore::settings::FIELD_BUDGET {
+            s.theme_options
+                .insert(format!("{n:032}"), Value::Object(Default::default()));
+            n += 1;
+        }
+        assert!(n > 400, "{n}");
+        assert!(size(&s.theme_options) <= appcore::settings::FIELD_BUDGET);
+        s.set_option(&late, "t", &OptionValue::Bool(true));
+        assert!(size(&s.theme_options) <= appcore::settings::FIELD_BUDGET);
+        // Saved and read again: every theme's options are there.
+        let dir = std::env::temp_dir().join(format!("gmnb-empties-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        let store = Store::load_from(path.clone());
+        *store.data.borrow_mut() = s;
+        let saved = store.save();
+        let again = Store::load_from(path);
+        let again = again.data.borrow().clone();
+        let _ = std::fs::remove_dir_all(&dir);
+        saved.expect("a save within every budget");
+        assert!(
+            again
+                .theme_options
+                .get(AURORA)
+                .is_some_and(Value::is_object),
+            "Aurora's, which says 0.2's keys were read, went"
+        );
+        assert_eq!(again.options_of("small")["t"], OptionValue::Bool(true));
+        assert_eq!(again.options_of(&late)["t"], OptionValue::Bool(true));
+    }
+
     /// The option just set is kept while it can be, even when it is large.
     #[test]
     fn the_option_just_set_is_kept_while_it_fits() {
@@ -716,7 +787,8 @@ mod tests {
         s.set_option("b", "new", &text(&"n".repeat(9_000)));
         assert!(s.options_of("b").contains_key("new"));
         assert!(!s.options_of("b").contains_key("old"));
-        s.set_option("b", "huge", &text(&"h".repeat(40_000)));
-        assert!(s.options_of("b").is_empty(), "too big for the field");
+        // Too big for the field: not saved, and what was is kept (16-AD1).
+        assert!(!s.set_option("b", "huge", &text(&"h".repeat(40_000))));
+        assert!(s.options_of("b").contains_key("new") && !s.options_of("b").contains_key("huge"));
     }
 }

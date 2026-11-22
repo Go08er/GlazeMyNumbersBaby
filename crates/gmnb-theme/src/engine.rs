@@ -930,12 +930,22 @@ impl Engine {
 
     /// What scripts printed since the last call; the log is then empty.
     pub fn take_log(&self) -> Log {
+        let (lines, dropped) = self.take_stamped();
+        Log {
+            lines: lines.into_iter().map(|(_, line)| line).collect(),
+            dropped,
+        }
+    }
+
+    /// [`Engine::take_log`], each line with its [`print_stamp`] (and the
+    /// lines dropped).
+    pub(crate) fn take_stamped(&self) -> (Vec<(u64, String)>, usize) {
         let mut log = self.shared.log.borrow_mut();
         log.bytes = 0;
-        Log {
-            lines: log.lines.drain(..).collect(),
-            dropped: std::mem::take(&mut log.dropped),
-        }
+        (
+            log.lines.drain(..).collect(),
+            std::mem::take(&mut log.dropped),
+        )
     }
 
     /// The Luau state, for building arguments and the API layer's tables.
@@ -1058,8 +1068,24 @@ impl Drop for Entry<'_> {
     }
 }
 
+/// Where a printed line falls among every line printed on this thread, a
+/// theme's Luau's and its module's alike: one order for a theme's log,
+/// which keeps each apart (Astra's sixteenth review, the WebAssembly host,
+/// 16-A2: a theme with both files had all of its Luau's lines first, then
+/// its module's). A theme never leaves its thread.
+pub(crate) fn print_stamp() -> u64 {
+    thread_local! {
+        static PRINTED: Cell<u64> = const { Cell::new(0) };
+    }
+    PRINTED.with(|n| {
+        let at = n.get();
+        n.set(at + 1);
+        at
+    })
+}
+
 struct LogBuf {
-    lines: VecDeque<String>,
+    lines: VecDeque<(u64, String)>,
     bytes: usize,
     dropped: usize,
     max_lines: usize,
@@ -1074,7 +1100,7 @@ impl LogBuf {
         while self.lines.len() >= self.max_lines.max(1)
             || (!self.lines.is_empty() && self.bytes + line.len() > self.max_bytes)
         {
-            let Some(old) = self.lines.pop_front() else {
+            let Some((_, old)) = self.lines.pop_front() else {
                 break;
             };
             self.bytes -= old.len();
@@ -1085,7 +1111,7 @@ impl LogBuf {
             return;
         }
         self.bytes += line.len();
-        self.lines.push_back(line);
+        self.lines.push_back((print_stamp(), line));
     }
 }
 

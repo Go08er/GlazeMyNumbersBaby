@@ -317,7 +317,14 @@ fn config() -> wasmtime::Config {
         // environment.
         .wasm_backtrace(false)
         .wasm_backtrace_details(wasmtime::WasmBacktraceDetails::Disable)
-        .debug_info(false);
+        .debug_info(false)
+        // The memory's image made as the module compiles, kept with it in
+        // memory and on the disk: of the span its data segments cover,
+        // when that is under twice their bytes (which the cap on a theme's
+        // modules bounds), or under this, 1 MiB; wasmtime's 16 MiB made an
+        // image of 16 MiB of two bytes of data (16-B2's sweep). A sparser
+        // one is written into the memory as the module starts.
+        .memory_guaranteed_dense_image_size(1 << 20);
     c
 }
 
@@ -550,10 +557,11 @@ fn cached(
         .iter()
         .position(|c| c.hash == hash && *c.bytes == *bytes)?;
     let mut entry = cache.remove(at);
+    // (Checked, and started, as it is to be used now, once each way.)
     let checked = if entry.passed.contains(&(memory, own)) {
         Ok(())
     } else {
-        precheck(bytes, memory, own)
+        precheck(bytes, memory, own).and_then(|()| startable(&entry.module, memory, own))
     };
     if checked.is_ok() && !entry.passed.contains(&(memory, own)) {
         entry.passed.push((memory, own));
@@ -561,6 +569,22 @@ fn cached(
     let module = entry.module.clone();
     cache.push(entry);
     Some(checked.map(|()| module))
+}
+
+/// For measurements: the modules kept in memory this session, and their
+/// images' bytes together (what `serialize` would copy of each).
+#[doc(hidden)]
+pub fn cached_images() -> (usize, u64) {
+    CACHE.lock().map_or((0, 0), |cache| {
+        let bytes = cache
+            .iter()
+            .map(|c| {
+                let r = c.module.image_range();
+                (r.end as usize).saturating_sub(r.start as usize) as u64
+            })
+            .sum();
+        (cache.len(), bytes)
+    })
 }
 
 /// Lets go of the modules kept in memory this session: the next theme
@@ -743,6 +767,84 @@ fn precheck_cost(bytes: &[u8], memory: usize, own: bool, cost: &mut Cost) -> Res
             Payload::StartSection { .. } => {
                 return Err("has a start function: a theme's module may not".into());
             }
+            // The store's limits ([`TABLES`], [`TABLE_ELEMENTS`]), held
+            // before the compile, which makes a table's start of one
+            // function, and each active segment at a constant offset, a
+            // dense list of its elements, a million each at most, of any
+            // number of tables (Astra's sixteenth review, 16-B2: they were
+            // held only when the module was started). A larger maximum is
+            // the growth limiter's, as the module runs.
+            Payload::TableSection(tables) => {
+                for table in tables {
+                    let table = table.map_err(|e| format!("is not a well-formed module: {e}"))?;
+                    cost.tables.push(table.ty.initial);
+                    peak(
+                        &mut cost.peaks,
+                        "tables",
+                        cost.tables.len() as u64,
+                        TABLES as u64,
+                    );
+                    peak(
+                        &mut cost.peaks,
+                        "a table's elements",
+                        table.ty.initial,
+                        TABLE_ELEMENTS as u64,
+                    );
+                    if cost.tables.len() > TABLES {
+                        return Err(format!(
+                            "has more than {TABLES} tables; a theme's module may have at most \
+                             {TABLES}"
+                        ));
+                    }
+                    if table.ty.initial > TABLE_ELEMENTS as u64 {
+                        return Err(format!(
+                            "declares a table of {} elements; a module's table holds at most \
+                             {TABLE_ELEMENTS}",
+                            table.ty.initial
+                        ));
+                    }
+                }
+            }
+            Payload::ElementSection(segments) => {
+                for segment in segments {
+                    let segment =
+                        segment.map_err(|e| format!("is not a well-formed module: {e}"))?;
+                    let wasmparser::ElementKind::Active { offset_expr, .. } = segment.kind else {
+                        continue;
+                    };
+                    // (An offset not a constant isn't made dense: it is the
+                    // store's to hold, as the module starts.)
+                    let mut ops = offset_expr.get_operators_reader();
+                    let offset = match (ops.read(), ops.read()) {
+                        (
+                            Ok(wasmparser::Operator::I32Const { value }),
+                            Ok(wasmparser::Operator::End),
+                        ) => u64::from(value as u32),
+                        (
+                            Ok(wasmparser::Operator::I64Const { value }),
+                            Ok(wasmparser::Operator::End),
+                        ) => value as u64,
+                        _ => continue,
+                    };
+                    let count = match segment.items {
+                        wasmparser::ElementItems::Functions(r) => r.count(),
+                        wasmparser::ElementItems::Expressions(_, r) => r.count(),
+                    };
+                    let reach = offset.saturating_add(u64::from(count));
+                    peak(
+                        &mut cost.peaks,
+                        "a table's elements",
+                        reach,
+                        TABLE_ELEMENTS as u64,
+                    );
+                    if reach > TABLE_ELEMENTS as u64 {
+                        return Err(format!(
+                            "has an element segment reaching element {reach} of a table; a \
+                             module's table holds at most {TABLE_ELEMENTS}"
+                        ));
+                    }
+                }
+            }
             Payload::MemorySection(memories) => {
                 for m in memories {
                     let m = m.map_err(|e| format!("is not a well-formed module: {e}"))?;
@@ -788,6 +890,8 @@ struct Cost {
     imported: Vec<u32>,
     /// Defined functions read so far.
     read: usize,
+    /// Each table's elements at its start.
+    tables: Vec<u64>,
     /// Their locals, with their parameters, added up.
     locals: u64,
     /// Over every loop, its function's locals squared, added up.
@@ -957,6 +1061,10 @@ impl Cost {
         let mut back: Vec<u64> = Vec::new();
         // Beside each, the last branch (by its number) that went to it.
         let mut last: Vec<u64> = Vec::new();
+        // The same of the function's own end, a block of its own to the
+        // compiler, which makes an exit block for a branch to it (Astra's
+        // sixteenth review, modules, 16-B3: they were no block's edges).
+        let (mut exit_edges, mut exit_last) = (0u64, 0u64);
         let mut branch = 0u64;
         let mut indirect = 0u64;
         // The locals the function sets (a local it only reads the compiler
@@ -1137,10 +1245,14 @@ impl Cost {
                     None
                 }
                 Operator::End => {
-                    let edges = back.pop().unwrap_or(0);
                     last.pop();
                     let block = open.pop();
-                    if block.is_some_and(|(is_loop, _)| !is_loop) {
+                    // (No block open: the function's own end.)
+                    let edges = match block {
+                        Some(_) => back.pop().unwrap_or(0),
+                        None => std::mem::take(&mut exit_edges),
+                    };
+                    if block.is_none_or(|(is_loop, _)| !is_loop) {
                         self.block_edges =
                             self.block_edges.saturating_add(edges.saturating_mul(edges));
                         peak(
@@ -1190,6 +1302,12 @@ impl Cost {
                     {
                         *mark = branch;
                         *n = n.saturating_add(1);
+                    } else if at.is_none()
+                        && u64::from(depth) == open.len() as u64
+                        && exit_last != branch
+                    {
+                        exit_last = branch;
+                        exit_edges = exit_edges.saturating_add(1);
                     }
                     branched = branched.saturating_add(to);
                     self.branch_values = self.branch_values.saturating_add(to);
@@ -1423,13 +1541,7 @@ fn instantiate(
     memory: usize,
     setup: Option<&crate::wasm::Setup>,
 ) -> Result<Live, String> {
-    let limits = wasmtime::StoreLimitsBuilder::new()
-        .memory_size(memory)
-        .instances(1)
-        .memories(1)
-        .tables(TABLES)
-        .table_elements(TABLE_ELEMENTS)
-        .build();
+    let limits = store_limits(memory);
     let host = setup.map(|s| Box::new(crate::wasm::Host::new(s.clone())));
     let mut store = wasmtime::Store::new(
         module.engine(),
@@ -1474,6 +1586,54 @@ fn instantiate(
     })
 }
 
+/// A store's limits, a module's memory capped at `memory` bytes.
+fn store_limits(memory: usize) -> wasmtime::StoreLimits {
+    wasmtime::StoreLimitsBuilder::new()
+        .memory_size(memory)
+        .instances(1)
+        .memories(1)
+        .tables(TABLES)
+        .table_elements(TABLE_ELEMENTS)
+        .build()
+}
+
+/// Whether `module` starts as [`instantiate`] starts it (under its limits;
+/// a theme's own module given the host's imports), in a store of its own,
+/// let go at once: no code of it runs (it has no start function). Asked
+/// where it was compiled, or read from the disk: one that can't start is
+/// refused there, never kept in memory nor written to the disk (Astra's
+/// sixteenth review, the modules, 16-B2, as Claude's measured it: a module
+/// of 100 tables compiled, failed to start, and stayed in the session's
+/// cache, 908 MiB held, its pages read-only and past what RLIMIT_DATA
+/// counts).
+fn startable(module: &wasmtime::Module, memory: usize, own: bool) -> Result<(), String> {
+    let mut store = wasmtime::Store::new(
+        module.engine(),
+        Data {
+            limits: store_limits(memory),
+            span: None,
+            host: None,
+        },
+    );
+    store.limiter(|d| &mut d.limits);
+    let started = if own {
+        crate::wasm::linker(module.engine())
+            .and_then(|l| l.instantiate(&mut store, module))
+            .map(|_| ())
+    } else {
+        wasmtime::Instance::new(&mut store, module, &[]).map(|_| ())
+    };
+    started.map_err(|e| format!("couldn't be started: {}", short(&e)))
+}
+
+/// Lets go of the module of `bytes` kept in memory (its hash `hash`), if
+/// it is: one that didn't start isn't to be found there again.
+fn forget(hash: u64) {
+    if let Ok(mut cache) = CACHE.lock() {
+        cache.retain(|c| c.hash != hash);
+    }
+}
+
 /// A wasmtime error, in one line.
 fn short(e: &wasmtime::Error) -> String {
     let text = match e.downcast_ref::<wasmtime::Trap>() {
@@ -1508,6 +1668,8 @@ struct Slot {
     state: State,
     /// The theme's own module (`theme.wasm`), with the host's imports.
     own: bool,
+    /// The hash of the bytes read of it, once they were.
+    read: Option<u64>,
 }
 
 static NEXT_SET: AtomicU64 = AtomicU64::new(1);
@@ -1542,6 +1704,10 @@ pub(crate) struct Modules {
     /// rather than read again (the second review's item 3: a file rebuilt
     /// in between paired one revision's table with another's code).
     own_bytes: Option<Arc<[u8]>>,
+    /// The theme has a `theme.luau` beside its `theme.wasm`: that is its
+    /// own module only if it is made as one ([`crate::wasm::made_as_own`]),
+    /// as its bytes are read.
+    hybrid: bool,
 }
 
 impl Modules {
@@ -1561,13 +1727,17 @@ impl Modules {
             sites: HashSet::new(),
             setup: None,
             own_bytes: None,
+            hybrid: false,
         }
     }
 
     /// Names the theme's own module, `file` (the experiment's
     /// `theme.wasm`), given `setup`: compiled with the others, counted with
     /// them, started with the host's imports; compiled from `bytes` if they
-    /// were read already (its table's). `None`: refused (noted).
+    /// were read already (its table's: a theme that is its module alone).
+    /// Without them the theme has a `theme.luau` too, and `file` is its own
+    /// module only if it is made as one, as its bytes are read. `None`:
+    /// refused (noted).
     pub(crate) fn name_own(
         &mut self,
         file: &str,
@@ -1577,6 +1747,7 @@ impl Modules {
         let at = self.name(file)?;
         self.slots[at].own = true;
         self.setup = Some(setup);
+        self.hybrid = bytes.is_none();
         self.own_bytes = bytes;
         Some(at)
     }
@@ -1659,6 +1830,7 @@ impl Modules {
                 file: file.to_string(),
                 state: State::Named,
                 own: false,
+                read: None,
             });
             return Some(self.slots.len() - 1);
         };
@@ -1667,6 +1839,20 @@ impl Modules {
             self.notes.push(format!("gmnb.module: {why}"));
         }
         None
+    }
+
+    /// Whether a module read for this load isn't what its file holds now
+    /// (rebuilt since, or gone): Settings' watch, put on its folder after
+    /// the load read it, sees no change made before (Astra's sixteenth
+    /// review, the app, 16-AD4).
+    pub(crate) fn changed_since_read(&self) -> bool {
+        self.slots.iter().any(|s| {
+            s.read.is_some_and(|was| {
+                self.source
+                    .read(&s.file, self.bytes)
+                    .map_or(true, |now| hash(&now) != was)
+            })
+        })
     }
 
     /// The theme is applied: what is left to compile, if anything (see
@@ -1722,7 +1908,11 @@ impl Modules {
             // (What was read: the file may have changed since its size was
             // looked at. The second review's item 4.)
             total += bytes.len() as u64;
+            if self.slots[at].own && self.hybrid && !crate::wasm::made_as_own(&bytes) {
+                self.slots[at].own = false;
+            }
             let hash = hash(&bytes);
+            self.slots[at].read = Some(hash);
             match cached(hash, &bytes, self.memory, self.slots[at].own) {
                 Some(Ok(module)) => {
                     self.slots[at].state = State::Ready { module, live: None };
@@ -1801,6 +1991,10 @@ impl Modules {
     fn finish(&mut self) {
         for at in 0..self.slots.len() {
             if let Err(why) = self.start(at) {
+                // (Not to be found in memory again: 16-B2.)
+                if let Some(hash) = self.slots[at].read {
+                    forget(hash);
+                }
                 self.refuse(at, why);
             }
         }
@@ -1975,6 +2169,7 @@ impl Job {
                         }));
                         if let Ok(Some(module)) = found {
                             count(&FROM_DISK);
+                            startable(&module, self.memory, item.own)?;
                             remember(item.hash, item.bytes.clone(), &module, passed);
                             return Ok(module);
                         }
@@ -1983,6 +2178,9 @@ impl Job {
                     count(&COMPILES);
                     let module = wasmtime::Module::new(self.engine, &item.bytes)
                         .map_err(|e| format!("doesn't compile: {}", short(&e)))?;
+                    // One that can't start goes no further: not kept in
+                    // memory, nor on the disk.
+                    startable(&module, self.memory, item.own)?;
                     // Before the flight ends: the job waiting for it finds
                     // the module in memory.
                     remember(item.hash, item.bytes.clone(), &module, passed);

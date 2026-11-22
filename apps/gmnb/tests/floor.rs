@@ -391,9 +391,10 @@ fn a_runs_own_choice_of_the_saved_theme_leaves_the_saved_choice() {
 
 /// A saved theme id that no theme can have (a NUL in it: the settings are
 /// the user's file) is no theme: GMNB starts in the base look, Settings
-/// lists the themes, and the saved value is left as it was (Astra's fourth
-/// review, item 1: the id went into the toast and a widget's name as it
-/// was, and a NUL there stops GTK).
+/// lists the themes (Astra's fourth review, item 1: the id went into the
+/// toast and a widget's name as it was, and a NUL there stops GTK). Since
+/// 16-AD2 every saved text is read with each NUL as U+FFFD, as bytes that
+/// aren't UTF-8 are, and the file as it was is kept beside it.
 #[test]
 fn a_saved_theme_id_with_a_nul_is_no_theme() {
     let display = display_or_skip!();
@@ -416,7 +417,10 @@ fn a_saved_theme_id_with_a_nul_is_no_theme() {
         !err.contains("\nerror: "),
         "the base look is no error: {err}"
     );
-    assert_eq!(profile.settings()["active_theme"], "slow\u{0}poke");
+    assert_eq!(profile.settings()["active_theme"], "slow\u{fffd}poke");
+    let kept = std::fs::read_to_string(profile.path("config/gmnb/settings.json.bad"))
+        .expect("the file as it was, kept");
+    assert!(kept.contains(r"slow\u0000poke"), "{kept}");
 }
 
 /// A theme's mark is judged by its own folder (A3, the peer review):

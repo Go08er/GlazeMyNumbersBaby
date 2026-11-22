@@ -38,6 +38,9 @@ pub struct Watch {
     /// one of them changed.
     modules: Box<dyn Fn() -> Vec<PathBuf>>,
     on_modules: Box<dyn Fn()>,
+    /// Whether a module the chosen theme's load read isn't what its file
+    /// holds now: asked as a module's folder is first watched (16-AD4).
+    modules_changed: Box<dyn Fn() -> bool>,
     /// The choice one of its modules was last seen changing for since the
     /// folder last settled: the theme is loaded again only if it is still
     /// that choice then (A5: another theme chosen meanwhile was loaded
@@ -79,6 +82,7 @@ impl Watch {
         dir: &Path,
         chosen: impl Fn() -> Chosen + 'static,
         modules: impl Fn() -> Vec<PathBuf> + 'static,
+        modules_changed: impl Fn() -> bool + 'static,
         on_change: impl Fn() -> bool + 'static,
         on_modules: impl Fn() + 'static,
     ) -> Rc<Watch> {
@@ -89,6 +93,7 @@ impl Watch {
             chosen: Box::new(chosen),
             modules: Box::new(modules),
             on_modules: Box::new(on_modules),
+            modules_changed: Box::new(modules_changed),
             module_changed: RefCell::new(None),
             synced: RefCell::default(),
             monitors: RefCell::default(),
@@ -159,10 +164,12 @@ impl Watch {
             }
             keep
         });
+        let mut first_watched = false;
         for path in want {
             if monitors.contains_key(&path) {
                 continue;
             }
+            first_watched |= module_dirs.contains(&path);
             let Ok(monitor) = gio::File::for_path(&path)
                 .monitor_directory(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE)
             else {
@@ -195,6 +202,14 @@ impl Watch {
         drop(gone);
         drop(monitors);
         *self.synced.borrow_mut() = ((self.chosen)().0, files);
+        // A module's folder watched from now: a change made since the load
+        // read it (before Settings opened, or before the watch was told of
+        // the load) is seen by no monitor, so its module is compared with
+        // what the load read (Astra's sixteenth review, the app, 16-AD4).
+        if first_watched && (self.modules_changed)() {
+            self.module_changed.replace(Some((self.chosen)()));
+            replaced_modules = true;
+        }
         // Found so outside a read the folder's settling asked for (Settings
         // after a load, or after another choice), nothing read it: the
         // theme wasn't loaded again until the next change (Astra's seventh
@@ -338,6 +353,7 @@ mod tests {
             || ("zz-chosen".to_string(), 0),
             Vec::new,
             || false,
+            || false,
             || {},
         );
         let watched: Vec<PathBuf> = watch.monitors.borrow().keys().cloned().collect();
@@ -382,6 +398,7 @@ mod tests {
                 let module = module.clone();
                 move || vec![module.clone()]
             },
+            || false,
             || false,
             {
                 let reloads = reloads.clone();
@@ -451,6 +468,7 @@ mod tests {
                     let module = module.clone();
                     move || vec![module.clone()]
                 },
+                || false,
                 || false,
                 {
                     let reloads = reloads.clone();
@@ -525,6 +543,7 @@ mod tests {
                 let modules = modules.clone();
                 move || modules.borrow().clone()
             },
+            || false,
             || false,
             {
                 let reloads = reloads.clone();

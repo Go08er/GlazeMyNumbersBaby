@@ -446,6 +446,65 @@ end } } }"#;
     assert_eq!(draw(&t), ["1"], "the module started afresh");
 }
 
+/// Claude's sixteenth review (the docs), 16-E2: a folder's `theme.wasm`
+/// beside its `theme.luau` is the theme's own module, which starts afresh
+/// after a trap, only if it is made as one: a `gmnb.theme` section, an
+/// export by a hook's name, an import (above, `ctx_number`). One with none
+/// is a module like any other its Luau names, and keeps its memory, as
+/// `modules.rs` has it too. (By its name alone, each was the theme's own.)
+#[test]
+fn a_hybrids_theme_wasm_is_its_own_module_only_if_made_as_one() {
+    let luau = r#"
+local m = gmnb.module("theme.wasm")
+local n = 0
+return { api = 1, name = 'T', layers = { background = { draw = function(draw)
+	n += 1
+	if n == 3 then
+		print("trap", pcall(function() m:call("trap") end))
+	else
+		print(m:call("count"))
+	end
+end } } }"#;
+    let counting = |marks: &str| {
+        format!(
+            r#"(module {marks}
+  (memory (export "memory") 1)
+  (global $n (mut i32) (i32.const 0))
+  (func (export "count") (result i32)
+    (global.set $n (i32.add (global.get $n) (i32.const 1)))
+    (global.get $n))
+  (func (export "trap") unreachable))"#
+        )
+    };
+    for (name, marks, after) in [
+        ("plain", "", "3"),
+        (
+            "hook",
+            r#"(func (export "visible") (param i32) (result i32) i32.const 1)"#,
+            "1",
+        ),
+        ("section", r#"(@custom "gmnb.theme" "")"#, "1"),
+    ] {
+        let (_d, t) = hybrid(&format!("hybrid-made-{name}"), luau, &counting(marks));
+        let draw = |t: &Theme| {
+            t.draw(
+                LayerKind::Background,
+                &Ctx::default(),
+                &Frame::sized(10.0, 10.0),
+            )
+            .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+            t.take_log()
+        };
+        assert_eq!(draw(&t), ["1"], "{name}");
+        assert_eq!(draw(&t), ["2"], "{name}");
+        assert!(
+            draw(&t)[0].starts_with("trap\tfalse"),
+            "{name}: the trap, caught"
+        );
+        assert_eq!(draw(&t), [after], "{name}: after the trap");
+    }
+}
+
 /// The same review's item 5: a hybrid's Luau call of its own module is told
 /// the context of the Luau hook it is made from. It was told the context of
 /// the module's own last hook, or (with none) no context at all: dark off.
@@ -467,4 +526,42 @@ end } } }"#;
         let want = if dark { "1" } else { "0" };
         assert_eq!(t.take_log(), [want], "dark {dark}");
     }
+}
+
+/// Astra's sixteenth review (the WebAssembly host), 16-A2: what a theme
+/// with both files prints, its Luau and its module, is one log in the
+/// order it was printed. Each had its own, and the module's came after
+/// all of Luau's: before, after, inside.
+#[test]
+fn hybrid_print_order() {
+    let luau = r#"
+local m = gmnb.module("theme.wasm")
+return { api = 1, name = 'T', layers = { background = { draw = function(draw)
+	print("before")
+	m:call("say")
+	print("after")
+end } } }"#;
+    let wat = r#"(module
+  (import "gmnb" "print" (func $print (param i32 i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 0) "inside")
+  (func (export "say") (result i32)
+    (call $print (i32.const 0) (i32.const 6))
+    (i32.const 0)))"#;
+    let (_d, t) = hybrid("hybrid-print", luau, wat);
+    t.draw(
+        LayerKind::Background,
+        &Ctx::default(),
+        &Frame::sized(10.0, 10.0),
+    )
+    .unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(t.take_log(), ["before", "inside", "after"]);
+    // And again, from a fresh log.
+    t.draw(
+        LayerKind::Background,
+        &Ctx::default(),
+        &Frame::sized(10.0, 10.0),
+    )
+    .unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(t.take_log(), ["before", "inside", "after"]);
 }

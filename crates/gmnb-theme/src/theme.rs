@@ -1310,6 +1310,12 @@ impl Theme {
     /// the theme is ready now, or a job is already out (its hooks wait for
     /// it still). (Call it on the theme's thread.)
     /// Listing a theme never calls it: nothing is read or compiled then.
+    /// Whether a module this load read isn't what its file holds now
+    /// (rebuilt since, or gone).
+    pub fn modules_changed(&self) -> bool {
+        self.modules.borrow().changed_since_read()
+    }
+
     pub fn prepare_modules(&mut self) -> Option<module::Job> {
         let job = self.modules.borrow_mut().prepare();
         if job.is_none() {
@@ -1378,6 +1384,7 @@ impl Theme {
                 // calls; and if the module was left out (its note says
                 // why), none can run.
                 let module = modules.own_module();
+                let mut mistyped: Vec<&'static str> = Vec::new();
                 for hook in crate::wasm::own_hooks(&self.def) {
                     let Some(export) = hook.own_export() else {
                         continue;
@@ -1391,14 +1398,39 @@ impl Theme {
                                     self.notes.push(&path, why);
                                 }
                                 hook.switch_off();
+                                mistyped.push(export.name);
                             }
+                        }
+                    }
+                }
+                drop(modules);
+                // A hook whose export is of another type is left out, as
+                // the guide says, as if the module didn't export it: no
+                // `style` is the base look's, no `visible` shows the option
+                // (Astra's sixteenth review, the WebAssembly host, 16-A1:
+                // they stayed, off, and `style` failed on every restyle).
+                let gone = |hook: &Option<FunctionHandle>| {
+                    hook.as_ref()
+                        .and_then(FunctionHandle::own_export)
+                        .is_some_and(|e| mistyped.contains(&e.name))
+                };
+                for hook in [&mut self.def.style, &mut self.def.sound] {
+                    if gone(hook) {
+                        *hook = None;
+                    }
+                }
+                for layer in self.def.layers.values_mut() {
+                    for hook in [&mut layer.draw, &mut layer.place] {
+                        if gone(hook) {
+                            *hook = None;
                         }
                     }
                 }
                 // An option whose preview can't run is an option without
                 // one: Settings shows its ordinary selector, not tiles that
-                // are each refused (Astra's tenth review, item 3).
-                drop(modules);
+                // are each refused (Astra's tenth review, item 3); and an
+                // action whose `run` can't is no action: Settings shows no
+                // button that only says the hook is off (16-A1).
                 for option in &mut self.def.options {
                     if let OptionKind::Choice { preview, .. } = &mut option.kind
                         && preview
@@ -1407,6 +1439,12 @@ impl Theme {
                     {
                         *preview = None;
                     }
+                    if gone(&option.visible) {
+                        option.visible = None;
+                    }
+                    option
+                        .actions
+                        .retain(|a| !(a.run.own_export().is_some() && a.run.is_disabled()));
                 }
             } else if let Some(module) = modules.own_module() {
                 // The draw hooks the theme's own module exports take the
@@ -1568,13 +1606,18 @@ impl Theme {
         self.engine.is_dead()
     }
 
-    /// What the theme printed or warned since the last call.
+    /// What the theme printed or warned since the last call, its Luau's
+    /// and its own module's in the order they were printed (16-A2).
     pub fn take_log(&self) -> Vec<String> {
-        let mut lines = self.engine.take_log().lines;
+        let (mut lines, _) = self.engine.take_stamped();
         if let Some(own) = &self.own {
             lines.append(&mut own.log.borrow_mut());
+            lines.sort_by_key(|(at, _)| *at);
         }
-        lines.into_iter().map(crate::check::shown).collect()
+        lines
+            .into_iter()
+            .map(|(_, line)| crate::check::shown(line))
+            .collect()
     }
 
     /// `ctx` as the theme sees it: refilled in place when it changed,

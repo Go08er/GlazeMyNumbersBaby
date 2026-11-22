@@ -96,12 +96,26 @@ pub const START_WAIT: Duration = Duration::from_secs(2);
 /// [`START_WAIT`] at most: GMNB starting with a theme with modules, whose
 /// window isn't shown before they are ready (no flash of another look) if
 /// they are ready by then. Past it, `None`: the window shows in the base
-/// look, and the compile goes on and arrives as [`start`]'s do (in
+/// look (the hub puts it in place, `Hub::load`), and the compile goes on
+/// and arrives as [`start`]'s do (in
 /// [`arrived`], with `token`), one in flight. (The check before compiling
 /// bounds what a compile may take in memory, not in time: the precheck
 /// harness found modules within every cap that took a minute.)
 pub fn now(job: Job, token: u64) -> Option<Compiled> {
-    now_within(job, token, START_WAIT)
+    now_within(job, token, start_wait())
+}
+
+/// [`START_WAIT`]; in the app's own tests, `GMNB_TEST_START_WAIT_MS` if it
+/// is set (a hub test's start past its wait at once).
+fn start_wait() -> Duration {
+    #[cfg(test)]
+    if let Some(ms) = std::env::var("GMNB_TEST_START_WAIT_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+    {
+        return Duration::from_millis(ms);
+    }
+    START_WAIT
 }
 
 /// [`now`], waiting `wait` at most.
@@ -141,42 +155,50 @@ enum Handoff<T> {
     Late,
 }
 
-/// Starts work with `spawn` (handing it the way to deliver what it makes)
-/// and waits `wait` for it; past that, what it makes goes to `late`, on the
-/// thread that made it. The seam the compile at start waits through.
+/// Starts work with `spawn` (handing it the way to deliver what it makes,
+/// from the thread it starts) and waits `wait` for it, counted from before
+/// it is started; what it makes past that goes to `late`, on the thread
+/// that made it. In time or late is decided by when it was handed over,
+/// under the lock: what came in time stays in time though the waiter looks
+/// later, and what came past the deadline is late though the waiter hasn't
+/// looked yet (Astra's sixteenth review, modules, 16-B4: the deadline was
+/// taken once `spawn` was done, and a result was in time if the waiter
+/// found it, whenever it came). The seam the compile at start waits
+/// through.
 fn hand_off<T: Send + 'static>(
     spawn: impl FnOnce(Box<dyn FnOnce(T) + Send>) -> Result<(), T>,
     wait: Duration,
     late: impl FnOnce(T) + Send + 'static,
 ) -> Handed<T> {
+    let deadline = Instant::now() + wait;
     let shared = Arc::new((Mutex::new(Handoff::Waiting), Condvar::new()));
     let theirs = Arc::clone(&shared);
     let deliver = Box::new(move |made: T| {
         let (lock, ready) = &*theirs;
         let mut state = lock.lock().unwrap_or_else(|p| p.into_inner());
-        match std::mem::replace(&mut *state, Handoff::Waiting) {
-            Handoff::Waiting | Handoff::Ready(_) => {
-                *state = Handoff::Ready(made);
-                ready.notify_all();
-            }
-            Handoff::Late => {
-                *state = Handoff::Late;
-                drop(state);
-                late(made);
-            }
+        if matches!(*state, Handoff::Waiting) && Instant::now() < deadline {
+            *state = Handoff::Ready(made);
+            ready.notify_all();
+        } else {
+            *state = Handoff::Late;
+            ready.notify_all();
+            drop(state);
+            late(made);
         }
     });
     if let Err(refused) = spawn(deliver) {
         return Handed::Refused(refused);
     }
     let (lock, ready) = &*shared;
-    let deadline = Instant::now() + wait;
     let mut state = lock.lock().unwrap_or_else(|p| p.into_inner());
     loop {
-        if let Handoff::Ready(_) = &*state
-            && let Handoff::Ready(made) = std::mem::replace(&mut *state, Handoff::Waiting)
-        {
-            return Handed::InTime(made);
+        match std::mem::replace(&mut *state, Handoff::Waiting) {
+            Handoff::Ready(made) => return Handed::InTime(made),
+            Handoff::Late => {
+                *state = Handoff::Late;
+                return Handed::Late;
+            }
+            Handoff::Waiting => {}
         }
         let now = Instant::now();
         if now >= deadline {
@@ -191,11 +213,21 @@ fn hand_off<T: Send + 'static>(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::{Handed, hand_off};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
+
+    /// The late hand's calls, once it has had what it is given (its thread
+    /// may wake late under load: waited for, 10 s at most).
+    fn handed_late(lates: &AtomicUsize) -> usize {
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        while lates.load(Ordering::SeqCst) == 0 && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        lates.load(Ordering::SeqCst)
+    }
 
     /// Work that stalls for `stall` then delivers `7`, waited for `wait`:
     /// what the waiter got, and what the late hand did.
@@ -240,19 +272,20 @@ mod tests {
         let waited = start.elapsed();
         assert!(matches!(handed, Handed::Late), "{handed:?}");
         assert!(waited < Duration::from_millis(300), "{waited:?}");
-        std::thread::sleep(Duration::from_millis(600));
-        assert_eq!(lates.load(Ordering::SeqCst), 1);
+        assert_eq!(handed_late(&lates), 1);
         assert_eq!(*got.lock().unwrap(), Some(7));
         // At the deadline, many times: once, to one side or the other.
         for i in 0..200u64 {
             let at = Duration::from_micros(500 + (i % 7) * 100);
             let (handed, lates, got) = run(at, Duration::from_micros(800));
-            std::thread::sleep(Duration::from_millis(10));
-            let late = lates.load(Ordering::SeqCst);
             match handed {
-                Handed::InTime(7) => assert_eq!(late, 0, "{i}"),
+                // (Handed over already: the late hand never has it.)
+                Handed::InTime(7) => {
+                    std::thread::sleep(Duration::from_millis(2));
+                    assert_eq!(lates.load(Ordering::SeqCst), 0, "{i}");
+                }
                 Handed::Late => {
-                    assert_eq!(late, 1, "{i}");
+                    assert_eq!(handed_late(&lates), 1, "{i}");
                     assert_eq!(*got.lock().unwrap(), Some(7), "{i}");
                 }
                 other => panic!("{i}: {other:?}"),
@@ -260,10 +293,58 @@ mod tests {
         }
     }
 
+    /// Astra's sixteenth review (modules), 16-B4: the wait counts from
+    /// before the work is started, and what is handed over past it is late
+    /// however soon the waiter looks. A starter that takes 30 ms before
+    /// its work delivers, against 5 ms, is late (it was in time: the
+    /// deadline was taken once the starter was done); what it makes goes
+    /// to the late hand, once.
+    #[test]
+    fn spawn_time_counts() {
+        let lates = Arc::new(AtomicUsize::new(0));
+        let l = Arc::clone(&lates);
+        let handed = hand_off(
+            |deliver| {
+                std::thread::sleep(Duration::from_millis(30));
+                std::thread::spawn(move || deliver(7));
+                Ok(())
+            },
+            Duration::from_millis(5),
+            move |made| {
+                assert_eq!(made, 7);
+                l.fetch_add(1, Ordering::SeqCst);
+            },
+        );
+        assert!(matches!(handed, Handed::Late), "{handed:?}");
+        assert_eq!(handed_late(&lates), 1);
+    }
+
+    /// The same review: what is handed over in time stays in time though
+    /// the waiter looks only past the deadline (the starter, here, done
+    /// 30 ms after its work delivered at once, against 5 ms).
+    #[test]
+    fn handed_over_in_time_stays_in_time() {
+        let lates = Arc::new(AtomicUsize::new(0));
+        let l = Arc::clone(&lates);
+        let handed = hand_off(
+            |deliver| {
+                deliver(7);
+                std::thread::sleep(Duration::from_millis(30));
+                Ok(())
+            },
+            Duration::from_millis(5),
+            move |_| {
+                l.fetch_add(1, Ordering::SeqCst);
+            },
+        );
+        assert!(matches!(handed, Handed::InTime(7)), "{handed:?}");
+        assert_eq!(lates.load(Ordering::SeqCst), 0);
+    }
+
     /// A module whose compile takes the compiler seconds within every cap
     /// (the precheck harness's: a loop of 1,176 locals it changes, 77
     /// branch tables in ifs back to it).
-    fn slow_module() -> Vec<u8> {
+    pub(crate) fn slow_module() -> Vec<u8> {
         fn leb(mut n: u64, out: &mut Vec<u8>) {
             loop {
                 let b = (n & 0x7f) as u8;

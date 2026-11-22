@@ -236,3 +236,83 @@ fn loops_back_edges_and_indirect_calls_are_counted_before_compiling() {
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
+
+/// Tables and element segments, held to the store's limits before the
+/// module is compiled (Astra's sixteenth review, modules, 16-B2): four
+/// tables, each of 65,536 elements at most at its start, and an active
+/// segment's reach within them. They were held to them only when the
+/// module was started, after it was compiled (and kept for the session):
+/// the compiler makes each table's start of one function, and an active
+/// segment at a constant offset, a dense list of its elements, up to a
+/// million each, of any number of tables. A larger maximum stays allowed
+/// (growing past 65,536 is refused as it runs).
+#[test]
+fn tables_and_element_segments_are_held_to_the_stores_limits_before_compiling() {
+    let check = |wat: &str| {
+        let bytes = wat::parse_str(wat).expect("a module");
+        gmnb_theme::module::precheck_shares(&bytes, 64 << 20, false).map(|_| ())
+    };
+    let allowed = [
+        "(module (table 65536 funcref))",
+        "(module (table 1 0xffffffff funcref))",
+        "(module (table 4 funcref) (table 4 funcref) (table 4 funcref) (table 4 funcref))",
+        "(module (table 65536 funcref) (func) (elem (i32.const 65535) func 0))",
+        "(module (table 65536 funcref) (func) (elem (i32.const 0) func 0 0 0))",
+        "(module (table i64 65536 funcref))",
+        "(module (table 65536 funcref) (func) (elem func 0))",
+    ];
+    for wat in allowed {
+        assert_eq!(check(wat), Ok(()), "{wat}");
+    }
+    let refused = [
+        "(module (table 65537 funcref))",
+        "(module (table i64 65537 funcref))",
+        "(module (table 4 funcref) (table 4 funcref) (table 4 funcref) (table 4 funcref) \
+         (table 4 funcref))",
+        "(module (table 65536 funcref) (func) (elem (i32.const 65536) func 0))",
+        "(module (table 65536 funcref) (func) (elem (i32.const 65535) func 0 0))",
+        "(module (table 1 funcref) (func) (elem (i32.const -1) func 0))",
+        "(module (table 1000000 funcref (ref.func 0)) (func))",
+    ];
+    for wat in refused {
+        let why = check(wat).expect_err(wat);
+        assert!(why.contains("table"), "{wat}: {why}");
+    }
+}
+
+/// A branch to its function's own end is an edge to a block of its own,
+/// as one to a block is (the compiler makes an exit block for it): counted
+/// toward blocks' edges squared, without adding to the nesting (Astra's
+/// sixteenth review, modules, 16-B3: it was counted toward the branch
+/// values and the edges times locals, not the edges squared).
+#[test]
+fn branches_to_a_functions_end_are_a_blocks_edges() {
+    let edges = |wat: &str| {
+        let bytes = wat::parse_str(wat).expect("a module");
+        gmnb_theme::module::precheck_shares(&bytes, 64 << 20, false).map(|shares| {
+            shares
+                .iter()
+                .find(|(name, _)| *name == "blocks' edges²")
+                .map_or(0.0, |(_, share)| *share)
+        })
+    };
+    let bare = edges("(module (func i32.const 0 br_if 0 i32.const 0 br_if 0))").unwrap();
+    let inside = edges("(module (func (block i32.const 0 br_if 0 i32.const 0 br_if 0)))").unwrap();
+    assert!(bare > 0.0, "nothing counted");
+    assert_eq!(bare, inside);
+    // A table's entries to it are one edge, as to a block.
+    let table = edges("(module (func i32.const 0 br_table 0 0 0))").unwrap();
+    let one = edges("(module (func i32.const 0 br_if 0))").unwrap();
+    assert_eq!(table, one);
+    // Past the cap, refused there as in a block (40,000 of them: 1.6e9).
+    let mut wat = String::from("(module (func");
+    for _ in 0..40_000 {
+        wat.push_str(" i32.const 0 br_if 0");
+    }
+    wat.push_str("))");
+    let why = edges(&wat).expect_err("40,000 branches to its end");
+    assert!(why.contains("branches to it"), "{why}");
+    // (Its nesting isn't one deeper: `return` is no edge.)
+    let nested = edges("(module (func return))").unwrap();
+    assert_eq!(nested, 0.0);
+}

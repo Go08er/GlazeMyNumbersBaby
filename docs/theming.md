@@ -279,7 +279,7 @@ What `theme.luau` returns:
 | When | What runs | What the app keeps |
 |---|---|---|
 | The theme is chosen, at start, or on *Reload* | The file, once, top to bottom. Its return value is the theme. | The theme table; fonts registered; the file's locals live until the theme is unloaded. |
-| Right after, if it names [modules](#modules) | Nothing of the theme's: its modules are compiled, on a thread of their own. The theme showing stays until they are ready, and the new one then switches in (at start the window waits for them 2 s at most, then shows in the base look until they are). | The compiled modules, for the session. |
+| Right after, if it names [modules](#modules) | Nothing of the theme's: its modules are compiled, on a thread of their own. The theme showing stays until they are ready, and the new one then switches in (at start the window waits for them 2 s at most, then shows in the base look until they are). | The compiled modules: the last 8 in memory for the session, and on disk ([Modules](#modules), rule 1). |
 | Right after, and whenever `ctx` changes: light/dark, the desktop's accent, an option, the Background opacity, reduced motion, the desktop's font | `style(ctx)` | The checked result and the style generated from it. Regenerated only if the result differs. |
 | A layer needs a new picture (see [Drawing](#drawing)) | That layer's `draw` | The picture, until the layer next needs one. |
 | Settings shows the theme's options | `visible`, `preview`, an action's `run` | Each tile's picture until `ctx` changes. `visible` and `preview` are asked in passes of a shared budget ([Limits](#limits-and-what-happens-when-a-theme-fails)), never all at once. |
@@ -1317,7 +1317,7 @@ the layer's; paints may be colours or gradients everywhere.
 | `draw:tile(image, x, y, w, h, options?)` | `push_repeat` + `append_texture` + `pop`: the image repeated at its own size. Of `options` only `filter` is read, and only on a screen of more pixels than the window's: `"nearest"` keeps its pixels hard there, as `draw:image`'s does (the default, `"linear"`, is smooth) |
 | `draw:push_clip(x, y, w, h, radius?)` | `push_clip` / `push_rounded_clip` |
 | `draw:push_opacity(opacity)` | `push_opacity` |
-| `draw:push_blur(radius)` | `push_blur`. GTK 4.24 draws what is in a blur pushed under a turn, a mirror or an uneven scale (with nothing drawn since they came) with that transform applied twice: a blur under `rotate(15)` holds what it draws turned by 30 (in every renderer; blurs one in another turn it once more each). GMNB hands it to GTK as it is, as 0.3 did, and charges it where GTK draws it and where a GTK fixed would. |
+| `draw:push_blur(radius)` | `push_blur`. GTK 4.24 draws what is in a blur pushed under a turn, a mirror or an uneven scale with that transform applied twice, unless something drawn since they came made it push a frame of its own first: a blur under `rotate(15)` holds what it draws turned by 30 (in every renderer; blurs one in another turn it once more each). GMNB hands it to GTK as it is, as 0.3 did, and a blur under a turn, a mirror or an uneven scale is charged where GTK 4.24 draws it and where a fixed GTK would, always, whatever was drawn before it (the charge takes every place GTK may have pushed its frame); a blur opened inside one is held to its 1,000 pixels on screen as GTK draws it too. Translations and positive uniform scales (each step the same both ways) are never drawn twice. A card of 200 × 100 under `rotate(15)` and `push_blur(8)` costs some 2% of a 760 × 640 window's frame (1.2% unturned). |
 | `draw:push_shadow(shadows)` | `push_shadow` |
 | `draw:push_mask(mode)` | `push_mask`: draw the mask, `pop`, draw what shows through it, `pop`. Modes: `"alpha"` (default), `"inverted-alpha"`, `"luminance"`, `"inverted-luminance"` |
 | `draw:push_blend(mode)` | `push_blend`: draw what is underneath, `pop`, draw what is blended onto it, `pop` |
@@ -1329,7 +1329,9 @@ A **stroke** is a width, or `{ width, cap, join, dash, dash_offset }`
 (`GskStroke`). A **path** comes from `gmnb.path()`, a builder
 (`GskPathBuilder`) with `move_to`, `line_to`, `quad_to`, `curve_to`,
 `close`, `rect`, `rounded_rect`, `circle`, each returning the path so
-calls chain; or from `gmnb.svg_path("M6 12.5h12")` (`gsk_path_parse`).
+calls chain; or from `gmnb.svg_path("M6 12.5h12")` (`gsk_path_parse`;
+data GTK's parser refuses is an error, a comma before a command or at the
+end among it).
 A circle's radius, and a rounded rectangle's corners in a path, are taken
 up to 10^6 (as is `draw:circle`'s), and SVG data may reach no further than
 10^6 from the origin, every relative step counted, nor have an arc of a
@@ -1712,11 +1714,16 @@ The rules:
    theme runs before its modules are ready**, and in a hook a module is
    always ready: there is nothing to wait for or test. At the top of the
    file a module can only be named; calling it there is an error.
-   Settings' list never compiles a module. A module compiled once is kept
-   in memory for the session, by its bytes, so a theme reloaded is not
-   compiled again; and on disk, so that the next start reads it instead
-   of compiling it (the built-in Aurora's: some 93 ms to compile, under a
-   millisecond to read). See [Compiled modules on disk](#compiled-modules-on-disk).
+   Settings' list never compiles a module. The last 8 modules compiled or
+   used are kept in memory, by their bytes, for the session, so a theme
+   reloaded is not compiled again (GMNB's own are two of them: Aurora's
+   and Swirls' paint); a ninth puts out the one used longest ago. A module
+   compiled is also kept on disk, so that the next start, or a theme whose
+   module was put out of memory, reads it instead of compiling it (the
+   built-in Aurora's: some 93 ms to compile, under a millisecond to read);
+   with that off, or the file gone, it is compiled again. A module that
+   compiles but can't be started is kept in neither. See
+   [Compiled modules on disk](#compiled-modules-on-disk).
    A compile can't be stopped, so one still running when the theme is
    chosen again (or reloaded) runs to its end; a load of the same bytes
    meanwhile waits for it and takes the module from memory, rather than
@@ -1728,7 +1735,10 @@ The rules:
    It **imports nothing** (it gets no functions from GMNB: it computes,
    and the theme moves bytes in and out), has **no start function**, and
    declares at most 64 MiB of memory. Its memory is the one it exports
-   (as `memory`).
+   (as `memory`). It has 4 tables at most, each of 65,536 elements at
+   most at its start, and an active element segment at a constant offset
+   reaches no further (a larger maximum is fine: a table grows to 65,536
+   at most, and past that `table.grow` returns −1).
 3. **Limits.** At most 4 modules and 256 KiB of them per theme, counted
    before anything is compiled (the compiler can't be stopped midway, so
    what it is given is bounded, not how long it takes). Its code is
@@ -1749,8 +1759,8 @@ The rules:
    back to it (a branch once for each loop it goes to), squared, times the
    locals its function sets and one, added up, are at most 8,388,608, and
    its depth squared times the same, added up, at most 33,554,432; over
-   every other block the branches to it, squared, added up, at most
-   1,073,741,824; over every
+   every other block (a function's own end is one) the branches to it,
+   squared, added up, at most 1,073,741,824; over every
    function, its indirect calls and tables' reads (`call_indirect`,
    `table.get`), squared, added up, are at most 16,777,216; over every point the compiler
    makes a call at (a call, its arguments and results; a loop's header and
@@ -1940,8 +1950,8 @@ says so beside *Open themes folder*.
 | A `sounds` entry's list | 8 sounds |
 | A play: `volume`; `rate`; `pan`; `delay` | 0 to 1; 0.5 to 2; −1 to 1; 0 to 1 s |
 | Time: one `sound` call | 2 ms |
-| Modules: count; all together; a module's memory | 4; 256 KiB, counted before anything is compiled; 64 MiB, declared or grown |
-| Modules: what the code asks of the compiler | A type's values: 64; a module's locals: 1,048,576; a function's nesting × locals, and its blocks' values: 524,288 each; a function's nesting: 4,096, its loops nested: 256, its loops: 1,024, squared over the functions: 4,194,304; each loop's locals², and its depth², over the module: 67,108,864 each; branch table entries: 16,384, over the module 65,536; values branches carry: 4,096, over the module 16,384; each branch's (and each `if`'s two ways') locals, over the module: 4,194,304; each loop's back edges² and its depth² × the locals its function sets and one, over the module: 8,388,608 and 33,554,432; each other block's branches², over the module: 1,073,741,824; each function's indirect calls and table reads², over the module: 16,777,216; values live where the compiler makes a call (calls' arguments and results, loops' headers), over the module: 262,144; values on the operand stack over every operation: 16,777,216 (rule 3) |
+| Modules: count; all together; a module's memory; its tables | 4; 256 KiB, counted before anything is compiled; 64 MiB, declared or grown; 4, of 65,536 elements each at their start, an active segment within them, checked before anything is compiled (65,536 grown) |
+| Modules: what the code asks of the compiler | A type's values: 64; a module's locals: 1,048,576; a function's nesting × locals, and its blocks' values: 524,288 each; a function's nesting: 4,096, its loops nested: 256, its loops: 1,024, squared over the functions: 4,194,304; each loop's locals², and its depth², over the module: 67,108,864 each; branch table entries: 16,384, over the module 65,536; values branches carry: 4,096, over the module 16,384; each branch's (and each `if`'s two ways') locals, over the module: 4,194,304; each loop's back edges² and its depth² × the locals its function sets and one, over the module: 8,388,608 and 33,554,432; each other block's (a function's end too) branches², over the module: 1,073,741,824; each function's indirect calls and table reads², over the module: 16,777,216; values live where the compiler makes a call (calls' arguments and results, loops' headers), over the module: 262,144; values on the operand stack over every operation: 16,777,216 (rule 3) |
 | Modules: time; `read` | A call runs inside its hook's deadline; 1 MiB a call |
 | Module pictures: size; count; changes | 262 144 pixels, any shape, 16 384 a side; 4; 30 a second each (counted against "Images: total decoded" at their current size) |
 
@@ -1980,7 +1990,7 @@ for a picture of 2 MiB).
 | An animation is too heavy to decode in time | It plays slower; a note, once. |
 | `sound` fails or runs out of time | The `sounds` table decides for that event. After 3 failures the function is switched off; a toast, once. |
 | There is no sound system | Silence. Settings → Sound says so. No toast. |
-| A module can't be read, is over a limit, isn't a module (by its first bytes, or isn't well-formed), imports something, has a start function, declares more than 64 MiB, asks too much of the compiler (rule 3), doesn't compile or can't be started | The theme loads without it: its calls do nothing. A note under the theme in Settings; no toast. |
+| A module can't be read, is over a limit, isn't a module (by its first bytes, or isn't well-formed), imports something, has a start function, declares more than 64 MiB, more than 4 tables, a table of more than 65,536 elements or a segment reaching past them, asks too much of the compiler (rule 3), doesn't compile or can't be started | The theme loads without it: its calls do nothing. A note under the theme in Settings; no toast. |
 | A module is used at the top of the file | The file doesn't load, as for any error there. |
 | A module call is wrong (an export it hasn't, arguments that don't fit, an offset outside its memory) | That call does nothing; a note, once for each place it is made from. |
 | A module traps | An error in the hook, as a Luau error is. |
@@ -2148,8 +2158,8 @@ when that changes (every tile's at once, as the window goes to another
 screen, in Settings' passes, as their first drawing was), but not when it
 was drawn at that scale already. The tiles of one build of Settings'
 rows may hold **64 MiB** off-screen together (at a scale of 1; at
-another, as much for each device pixel, so 256 MiB at 2), 128 tiles at
-their whole allowance, each counted at its most. A tile whose drawing
+another, as much for each device pixel, so 256 MiB at 2), 64 tiles at
+their whole allowance of 1 MiB, each counted at its most. A tile whose drawing
 would take them past it, drawn for the first time or again (an option
 changed), keeps what it shows, its place or its picture before (a tile
 that holds no more than before always shows), and Settings says so under
@@ -2348,10 +2358,14 @@ can't be told apart from the theme's own.
   - After 300 counted frames above the floor (5 s at 60 a second) the mark
     goes.
   - The mark goes when the theme's files change: any of its files'
-    lengths or times, or a file added or removed; and, when the theme is
-    next loaded, when the code it runs changed (its `theme.luau`,
-    `theme.wasm` and modules, read as GMNB reads them whatever else its
-    folder holds: a module it leaves out is one left out).
+    lengths or times, or a file added or removed, among the first 4,096
+    entries of its folder (and folders in it) as they are listed; and, when
+    the theme is next loaded, when the code it runs changed (its
+    `theme.luau`, `theme.wasm` and modules, read as GMNB reads them whatever
+    else its folder holds: a module it leaves out is one left out). In a
+    folder of more than 4,096 entries, a change to a picture, a font or a
+    sound past them doesn't take the mark away: change the theme's code,
+    or choose *Use anyway*.
   - It goes when the theme is no longer installed (its folder gone, whether
     or not Settings lists it).
   - Turning *Use anyway* off watches it afresh, as if it had just been
@@ -2484,7 +2498,7 @@ the theme is built on that.
 | The swirl | **Scripted field, coloured by the theme's own module** (`background` layer; `paint.wasm`, [Modules](#modules)): the theme works out the design's bent coordinate on a coarse grid in a Luau `buffer`, five times a second, and writes it to its paint when it changes; the paint glides between two snapshots and colours every pixel through the ramp, thirty times a second, into a picture the layer draws scaled up smoothly (`draw:image`) | The smooth part is cheap to compute coarsely and the sharp part (the bands' edges) is the paint's, per pixel. The same picture per pixel in Luau takes 62 ms a frame. The paint is the field pass that was GMNB's own (`draw:field`, removed in 0.4), pixel for pixel: built from `modules/field` ([Fields through a module](theming-media.md#fields-through-a-module)). |
 | One cost at every window size | **Scripted**: the grid has about 3,600 points whatever the window's size (a point every 12 px at 760×640, every 48 px at 4K), at most 256 a side, and the paint is asked for about 160,000 pixels of picture (`quality`: half size at 760×640, less in a bigger window) | The bands grow with the window, so they are as smooth on the coarser grid, and a frame never costs more. |
 | No frame carries a whole snapshot | **Scripted**: the snapshot *after* the two the picture glides between is worked out a fifth of its rows a frame | A snapshot is 1.6 ms of sines; a fifth of one is 0.3. Only the first frame at a new window size works out a whole one. |
-| A slow machine keeps the theme | **Scripted**: that first snapshot times its first nine rows (`os.clock`). Where a whole one would take over 5 ms, the grid and the picture are made coarser by as much as brings it to 3.5; and a frame that has used 4 ms leaves the oldest disturbances for the next | A hook that overruns its 8 ms three times is switched off for good. |
+| A slow machine keeps the theme | **Scripted**: that first snapshot times its first nine rows (`os.clock`). Where a whole one would take over 2.5 ms, the grid and the picture are made coarser by as much as brings it to 1.8 (a busy machine is up to three times slower, and the frame of a new size carries a whole snapshot); and a frame that has used 2.5 ms leaves the oldest disturbances for the next | A hook that overruns its 8 ms three times is switched off for good. |
 | A frame drawn in between costs nothing | **Scripted**: the layer's clock is quantised to thirtieths of a second. Drawn again inside one (an event came, the colours changed), it has the numbers it had, and so the picture it took: the paint isn't asked again | A module's picture changes 30 times a second at most for each layer; a theme that asks for more is refused and owed a frame (and `ready()` says so before the work is done). |
 | Thirty pictures a second, in step with the screen | **Scripted**: the hook returns the time left of its thirtieth, never a whole thirtieth | A wait of 1/30 s or more is a plain timer (see [Asking for the next frame](#asking-for-the-next-frame)), which is not in step with the screen: the paint ran at 20 pictures a second in one run and 28 in the next. |
 | Stirring, the ripple, the shudder | **Scripted**: a press, a result or an error moves *where the field is looked up* (a twist about the key that swings back; a ring pushed outward from the readout), inside the box of grid points it touches, on both snapshots | The field itself is three sines deep; looking it up somewhere else is four reads and three blends a point, for a few hundred points. |

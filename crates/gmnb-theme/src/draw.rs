@@ -46,9 +46,14 @@ pub struct DrawLimits {
     /// every use of it counted: each use is read, measured and drawn again,
     /// so a path used 16,384 times costs 16,384 times its text. 4 MiB (the
     /// owner's choice, raised from 1 MiB in the first 0.4 review round): four
-    /// times what a module may keep of it in all (`wasm::calls::SVG_BYTES`),
-    /// and some 7 ms of reading, measuring and costing (1.7 ms a MiB in a
-    /// build of this crate at opt-level 1); an icon is a few hundred bytes.
+    /// times what a module may keep of it in all (`wasm::calls::SVG_BYTES`);
+    /// an icon is a few hundred bytes. All 4 MiB in one frame (numbers of
+    /// 120 digits: the [`DrawLimits::path_segments`] leave no other way)
+    /// take 4 ms to read and 29 to 38 ms to read, measure and cost drawn as
+    /// fills or strokes, each pass reading the data again (in a release
+    /// build as at opt-level 1; round 16: it was taken for some 7 ms in all,
+    /// and a gradient fill read it five times, 55 ms): a hook's own deadline
+    /// of 8 ms ends such a frame first.
     pub svg_bytes: usize,
     /// Text per `draw:text` or `draw:text_size` call, in bytes.
     pub text_bytes: usize,
@@ -414,6 +419,10 @@ pub struct Recorder {
     /// What the last finished frame has the renderer hold off-screen, in
     /// bytes ([`crate::cost::OFFSCREEN_BYTES`]).
     offscreen: f64,
+    /// The box around all it charged over on the layer, and the area of
+    /// all it charged.
+    charged: Option<[f64; 4]>,
+    charged_area: f64,
 }
 
 impl Recorder {
@@ -443,6 +452,8 @@ impl Recorder {
             cost: 0.0,
             busiest: 0.0,
             offscreen: 0.0,
+            charged: None,
+            charged_area: 0.0,
         }
     }
 
@@ -464,6 +475,11 @@ impl Recorder {
         if self.active {
             self.retry = Some(self.retry.map_or(wait, |r| r.min(wait)));
         }
+    }
+
+    /// The path segments this frame has drawn so far.
+    pub(crate) fn segments(&self) -> usize {
+        self.segments
     }
 
     pub(crate) fn limits(&self) -> &DrawLimits {
@@ -504,10 +520,11 @@ impl Recorder {
                 format!("more than {} draw calls in one frame", self.limits.ops),
             ));
         }
-        // A blur's radius on screen, through the transform in force and the
-        // window's scale: within what the software renderer can blur.
+        // A blur's radius on screen, through the transform in force (and
+        // GTK's, where it draws twice transformed: 16-C3) and the window's
+        // scale: within what the software renderer can blur.
         if let Some((blur, most, kind)) = screen_blur(&op)
-            && f64::from(blur) * self.meter.screen_scale() > most
+            && f64::from(blur) * self.meter.blur_scale() > most
         {
             self.meter.forget_picture();
             return Err(self.over(
@@ -1589,6 +1606,8 @@ impl Api {
             .set_offscreen(offscreen, f64::from(density), size, whole, window);
         rec.meter.set_tile(still);
         rec.offscreen = 0.0;
+        rec.charged = None;
+        rec.charged_area = 0.0;
     }
 
     /// The hook has returned: what it drew, with whatever it left open
@@ -1634,6 +1653,8 @@ impl Api {
         }
         rec.cost = rec.meter.share();
         rec.offscreen = rec.meter.offscreen();
+        rec.charged = rec.meter.charged();
+        rec.charged_area = rec.meter.charged_area();
         rec.busiest = rec.busiest.max(rec.cost);
         let left = rec.open.len();
         self.shared.unbalanced.set(left > 0);
@@ -1699,6 +1720,20 @@ impl Api {
     /// bytes ([`crate::cost::OFFSCREEN_BYTES`]).
     pub fn frame_offscreen(&self) -> f64 {
         self.shared.recorder.borrow().offscreen
+    }
+
+    /// For the meter's fuzz: the box around all the last finished frame
+    /// was charged over on the layer, where meant and where GTK draws.
+    #[doc(hidden)]
+    pub fn frame_charged(&self) -> Option<[f64; 4]> {
+        self.shared.recorder.borrow().charged
+    }
+
+    /// For the meter's fuzz: the area of all the last finished frame was
+    /// charged, in the layer's pixels (16-CC1's frame check).
+    #[doc(hidden)]
+    pub fn frame_charged_area(&self) -> f64 {
+        self.shared.recorder.borrow().charged_area
     }
 
     /// Whether the last finished frame had pushes or saves left open.

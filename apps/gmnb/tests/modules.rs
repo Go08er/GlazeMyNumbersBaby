@@ -242,6 +242,248 @@ fn module_stats(line: &str) -> &str {
 const NONE: &str = "modules: Stats { engines: 0, compiles: 0, instances: 0, calls: 0, timeouts: 0, \
                     timers: 0, threads: 0, arms: 0, alive: 0, from_disk: 0, to_disk: 0 }";
 
+/// A module whose compile takes the compiler many seconds within every cap
+/// (`compile.rs`'s `slow_module`: a loop of 1,176 locals it changes, 77
+/// branch tables in ifs back to it; 11 s on the VM, far past the start's
+/// wait of 2 s).
+fn cliff_module() -> Vec<u8> {
+    fn leb(mut n: u64, out: &mut Vec<u8>) {
+        loop {
+            let b = (n & 0x7f) as u8;
+            n >>= 7;
+            if n == 0 {
+                out.push(b);
+                return;
+            }
+            out.push(b | 0x80);
+        }
+    }
+    let (locals, tables) = (1176u64, 77);
+    let mut body = vec![1];
+    leb(locals, &mut body);
+    body.extend([0x7f, 0x03, 0x40]);
+    for i in 0..locals {
+        body.push(0x20);
+        leb(i, &mut body);
+        body.extend([0x41, 1, 0x6a, 0x21]);
+        leb(i, &mut body);
+    }
+    for _ in 0..tables {
+        body.extend([0x41, 0, 0x04, 0x40, 0x41, 0, 0x0e, 1, 1, 1, 0x0b]);
+    }
+    body.extend([0x0b, 0x0b]);
+    let mut out = b"\0asm\x01\0\0\0".to_vec();
+    let mut section = |id: u8, content: &[u8]| {
+        out.push(id);
+        leb(content.len() as u64, &mut out);
+        out.extend_from_slice(content);
+    };
+    section(1, &[1, 0x60, 0, 0]);
+    section(3, &[1, 0]);
+    section(7, &[1, 1, b'f', 0, 0]);
+    let mut code = vec![1];
+    leb(body.len() as u64, &mut code);
+    code.extend_from_slice(&body);
+    section(10, &code);
+    out
+}
+
+/// A number of a `GMNB_THEME_STATS` line's `theme: Stats { ... }`.
+fn stat(line: &str, name: &str) -> u64 {
+    let at = line
+        .find(&format!("{name}: "))
+        .unwrap_or_else(|| panic!("{name}: {line}"));
+    let rest = &line[at + name.len() + 2..];
+    rest[..rest
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(rest.len())]
+        .parse()
+        .unwrap_or_else(|_| panic!("{name}: {line}"))
+}
+
+/// Saved as the theme, with a module that compiles for longer than GMNB
+/// starting waits for it: the window shows in the base look meanwhile,
+/// its header and its keys styled as GMNB started in the base look styles
+/// them, and the main provider loaded as then (16-D1: nothing was loaded
+/// till the compile came, and the window had no style, the stylesheet's
+/// properties unset: a blank window but for the readout).
+#[test]
+fn a_theme_whose_modules_compile_past_the_starts_wait_shows_the_base_look_meanwhile() {
+    let display = display_or_skip!();
+    let run = |theme: &str| {
+        let profile = Profile::new("late");
+        std::fs::write(
+            profile.theme().join("theme.luau"),
+            "local slow = gmnb.module(\"modules/paint.wasm\")\nreturn { api = 1, name = \"Slow\" }",
+        )
+        .unwrap();
+        std::fs::write(profile.module(), cliff_module()).unwrap();
+        let app = Running::start(
+            &display,
+            &profile,
+            &[
+                ("GMNB_THEME", theme),
+                ("GMNB_THEME_STATS", "300"),
+                ("GMNB_STEPS_AFTER_MS", "300"),
+                ("GMNB_STEPS", "styled;quit"),
+            ],
+        );
+        let stats = app.line("theme: Stats");
+        let styled = app.line("GMNB_STEPS: styled");
+        let err = app.finish();
+        assert!(!err.contains("panicked"), "{err}");
+        (stats, styled, err)
+    };
+    let (base_stats, base_styled, _) = run("base");
+    let (stats, styled, err) = run("modules");
+    eprintln!("base look: {base_styled}\n  {base_stats}\nlate start: {styled}\n  {stats}");
+    // (Its compile not come yet: what shows is the base look.)
+    assert!(
+        styled.contains("styled shown base "),
+        "the compile came before the look was checked: {styled}\n{err}"
+    );
+    assert_eq!(styled, base_styled, "not the base look's style: {err}");
+    for name in ["main_loads", "main_properties"] {
+        assert_eq!(
+            stat(&stats, name),
+            stat(&base_stats, name),
+            "{name}: {stats}\nthe base look's: {base_stats}"
+        );
+    }
+    assert!(stat(&stats, "main_loads") >= 1, "{stats}");
+}
+
+/// Astra's sixteenth review (the app), 16-AD4: a module rebuilt after its
+/// theme's load read it, and before Settings' watch is on its folder, is
+/// still seen: once the folder is watched, its module is compared with what
+/// the load read, and the theme is loaded again. Here it is rebuilt while
+/// Settings is closed (the watch put on its folder as Settings opens saw
+/// nothing of it, and the theme ran the module it had read).
+#[test]
+fn a_module_rebuilt_before_settings_watches_it_reloads_its_theme() {
+    let display = display_or_skip!();
+    let profile = Profile::new("before-watch");
+    std::fs::write(
+        profile.theme().join("theme.luau"),
+        "local paint = gmnb.module(\"modules/paint.wasm\")\n\
+         return { api = 1, name = \"Modules\", style = function()\n\
+         print(\"style bump \" .. tostring(paint:call(\"bump\"))) return {} end }",
+    )
+    .unwrap();
+    let app = Running::start(
+        &display,
+        &profile,
+        &[
+            ("GMNB_THEME", "modules"),
+            ("GMNB_STEPS", "wait:1500;settings;wait:2500;quit"),
+        ],
+    );
+    app.line("style bump 1");
+    // (Rebuilt before Settings opens: its bump adds 1000.)
+    std::fs::write(profile.module(), module(1000)).unwrap();
+    let err = app.finish();
+    assert!(
+        err.contains("loaded again: one of its modules changed"),
+        "not loaded again: {err}"
+    );
+    assert!(err.contains("style bump 1000"), "{err}");
+}
+
+/// The same review, item 4: a theme chosen for the run (`GMNB_STEPS`'
+/// `theme:`) whose modules compile has their folders watched by Settings at
+/// once, not once it switches in: a module rebuilt while it compiles loads
+/// it again (no monitor saw it, the whole compile long).
+#[test]
+fn a_module_rebuilt_while_its_theme_compiles_reloads_it() {
+    let display = display_or_skip!();
+    let profile = Profile::new("while-compiling");
+    std::fs::write(
+        profile.theme().join("theme.luau"),
+        "local slow = gmnb.module(\"modules/paint.wasm\")\nreturn { api = 1, name = \"Slow\" }",
+    )
+    .unwrap();
+    std::fs::write(profile.module(), cliff_module()).unwrap();
+    let app = Running::start(
+        &display,
+        &profile,
+        &[
+            ("GMNB_THEME", "base"),
+            ("GMNB_STEPS", "settings;theme:modules;wait:5000;quit"),
+        ],
+    );
+    // (Settings open at 1 s, the theme chosen at 1.25 s; its compile takes
+    // seconds.)
+    std::thread::sleep(Duration::from_millis(2500));
+    let mut other = cliff_module();
+    // (A custom section, `more`, empty.)
+    other.extend_from_slice(&[0, 5, 4, b'm', b'o', b'r', b'e']);
+    std::fs::write(profile.module(), other).unwrap();
+    let err = app.finish();
+    assert!(
+        err.contains("gmnb: theme “modules” loaded again: one of its modules changed"),
+        "not loaded again: {err}"
+    );
+}
+
+/// Astra's sixteenth review (the app), 16-AD6: the bench's switch to a
+/// theme whose modules compile times the first paint once that load has
+/// switched in, from the request: the next paint after the request was the
+/// theme before's (some milliseconds, the compile taking seconds).
+#[test]
+fn the_bench_times_a_theme_that_compiles_from_its_switch_in() {
+    let display = display_or_skip!();
+    let profile = Profile::new("bench");
+    std::fs::write(
+        profile.theme().join("theme.luau"),
+        "local slow = gmnb.module(\"modules/paint.wasm\")\nreturn { api = 1, name = \"Slow\" }",
+    )
+    .unwrap();
+    std::fs::write(profile.module(), slow_module()).unwrap();
+    let app = Running::start(
+        &display,
+        &profile,
+        &[("GMNB_THEME", "base"), ("GMNB_BENCH", "themes=modules")],
+    );
+    let line = app.line("bench: theme modules:");
+    let err = app.finish();
+    let painted: f64 = line
+        .rsplit("painted after ")
+        .next()
+        .and_then(|v| v.trim_end_matches(" ms").parse().ok())
+        .unwrap_or_else(|| panic!("{line}\n{err}"));
+    // (Its compile takes seconds; a frame of the theme before, some ms.)
+    eprintln!("{line}");
+    assert!(painted > 300.0, "{line}\n{err}");
+}
+
+/// Astra's sixteenth review (the app), 16-AD2: a saved light-or-dark
+/// choice that is none of the three (here with a NUL in it) is "system"
+/// everywhere: as GMNB starts, in Settings' switch, and when a covered
+/// switch is put back. Settings handed the saved text to the switch as it
+/// was, and a debug build panicked on its NUL as Settings opened (a release
+/// one showed Dark, started as System).
+#[test]
+fn probe_saved_appearance() {
+    let display = display_or_skip!();
+    let profile = Profile::new("appearance");
+    std::fs::create_dir_all(profile.path("config/gmnb")).unwrap();
+    std::fs::write(
+        profile.path("config/gmnb/settings.json"),
+        r#"{"theme":"dark\u0000x"}"#,
+    )
+    .unwrap();
+    let app = Running::start(
+        &display,
+        &profile,
+        &[("GMNB_STEPS", "settings;appearance;themes;close;quit")],
+    );
+    let shown = app.line("GMNB_STEPS: appearance");
+    let err = app.finish();
+    assert!(!err.contains("panicked"), "{err}");
+    assert!(err.contains("GMNB_STEPS: closed"), "{err}");
+    assert!(shown.ends_with("appearance system"), "{shown}\n{err}");
+}
+
 /// Saved as the theme, it is shown at start with its modules ready: its
 /// first `style` (before the window is first shown) already has them.
 #[test]

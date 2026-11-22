@@ -122,8 +122,8 @@ thread_local! {
 
 /// What the tiles of one build of Settings' rows may hold off-screen
 /// together (bytes, at a scale of 1; at another, as much for each device
-/// pixel: times its square): 128 tiles at their whole allowance, eight
-/// options of 16. Each build (a theme's rows, built again for another, a
+/// pixel: times its square): 64 tiles at their whole allowance of 1 MiB,
+/// four options of 16. Each build (a theme's rows, built again for another, a
 /// reload, an action's change) counts afresh. A tile whose drawing would
 /// take them past it keeps what it shows; one that holds no more than
 /// before always shows. Each tile is a picture of its own, and on GL and

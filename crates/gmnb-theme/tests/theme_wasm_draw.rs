@@ -434,3 +434,26 @@ fn what_luaus_call_refuses_the_import_refuses() {
         }
     }
 }
+
+/// Astra's sixteenth review (the WebAssembly host), 16-A4: `glyph`'s
+/// `previous` is 0 or 1, as `glyph_number`'s is, and the call traps on any
+/// other (the guide's "a flag that isn't 0 or 1"); it took any number but
+/// 0 for the old value.
+#[test]
+fn glyphs_previous_is_0_or_1() {
+    for (flag, refused) in [(0, false), (1, false), (2, true), (-1, true)] {
+        let call = Call {
+            luau: "draw:glyph(frame.value.glyphs[1], red)".into(),
+            wat: format!("(call $glyph (i32.const {flag}) (f64.const 1) (local.get $red))"),
+        };
+        let (_a, _luau, _b, wasm) = pair(&format!("glyph-flag-{flag}"), &[call]);
+        match draw(&wasm) {
+            Err(Failure::Failed(e)) if refused => {
+                let e = e.to_string();
+                assert!(e.contains("glyph: previous is 0 or 1"), "{flag}: {e}");
+            }
+            Ok(_) if !refused => {}
+            other => panic!("{flag}: {:?}", other.map(|d| d.list.ops.len())),
+        }
+    }
+}

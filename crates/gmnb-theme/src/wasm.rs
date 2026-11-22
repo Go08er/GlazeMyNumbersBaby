@@ -126,7 +126,9 @@ pub(crate) struct Setup {
     /// The clock `clock()` reads, if not Luau's own (tests, the
     /// slow-machine simulation).
     pub(crate) clock: Rc<RefCell<Option<Clock>>>,
-    pub(crate) log: Rc<RefCell<Vec<String>>>,
+    /// What `print` printed since the last look, each line with its
+    /// [`crate::engine::print_stamp`].
+    pub(crate) log: Rc<RefCell<Vec<(u64, String)>>>,
     /// The pictures the module has made, in the order it asked for them,
     /// whichever instance asked: an instance started afresh (after a
     /// failure) is handed these again, in order, before any new one is made,
@@ -835,6 +837,39 @@ pub(crate) fn carried(bytes: &[u8]) -> std::result::Result<Carried, String> {
     Ok(Carried { table, exports })
 }
 
+/// Whether `bytes`, the `theme.wasm` of a folder that has a `theme.luau`
+/// too, is made as a theme's own module: it carries a [`SECTION`], exports
+/// something by a hook's name ([`EXPORTS`]), or imports anything (only a
+/// theme's own module is given imports, the host's). One made with none of
+/// these is a module like the others its Luau names, whatever its name:
+/// after a trap it keeps its memory (Claude's sixteenth review, the docs,
+/// 16-E2: it was the theme's own by its name alone, and started afresh). A
+/// module that can't be read so is judged by its name, as before: the
+/// precheck says what is wrong with it.
+pub(crate) fn made_as_own(bytes: &[u8]) -> bool {
+    use wasmparser::{Parser, Payload};
+    for payload in Parser::new(0).parse_all(bytes) {
+        match payload {
+            Err(_) => return true,
+            Ok(Payload::CustomSection(c)) if c.name() == SECTION => return true,
+            Ok(Payload::ImportSection(imports)) if imports.count() > 0 => return true,
+            Ok(Payload::ExportSection(exports)) => {
+                for export in exports {
+                    match export {
+                        Err(_) => return true,
+                        Ok(e) if EXPORTS.iter().any(|(name, _, _)| *name == e.name) => {
+                            return true;
+                        }
+                        Ok(_) => {}
+                    }
+                }
+            }
+            Ok(_) => {}
+        }
+    }
+    false
+}
+
 /// Makes the theme table a theme's own module carries ready for
 /// `theme::parse`: its hooks are the module's exports.
 ///
@@ -1360,12 +1395,24 @@ pub(crate) fn linker(engine: &Engine) -> wasmtime::Result<Linker<Data>> {
                     "{n} bytes at {start} aren't in the module's memory"
                 )));
             }
-            let cut = n.min(LOG_LINE_BYTES) as i32;
-            let line = String::from_utf8_lossy(&read(&mut c, at, cut)?).into_owned();
+            // Cut at the last character that ends within 1,024 bytes; what
+            // is kept is UTF-8, or the call traps, as every call's text
+            // (Astra's sixteenth review, the WebAssembly host, 16-A3: it was
+            // cut inside a character, and what wasn't UTF-8 became U+FFFD).
+            let kept = n.min(LOG_LINE_BYTES);
+            let bytes = read(&mut c, at, kept as i32)?;
+            let line = match std::str::from_utf8(&bytes) {
+                Ok(text) => text.to_owned(),
+                // (A character cut by the cut, the text going on past it.)
+                Err(e) if e.error_len().is_none() && n > kept => {
+                    String::from_utf8_lossy(&bytes[..e.valid_up_to()]).into_owned()
+                }
+                Err(_) => return Err(fail("text that isn't UTF-8")),
+            };
             let log = host(&mut c)?.setup.log.clone();
             let mut log = log.borrow_mut();
             if log.len() < LOG_LINES {
-                log.push(line);
+                log.push((crate::engine::print_stamp(), line));
             }
             Ok(())
         },
@@ -2132,7 +2179,9 @@ pub(crate) fn linker(engine: &Engine) -> wasmtime::Result<Linker<Data>> {
         "glyph",
         |mut c: Caller<'_, Data>, previous: i32, index: f64, p: i32| -> Result<()> {
             let what = "glyph";
-            let previous = previous != 0;
+            // 0 or 1, as `glyph_number`'s (Astra's sixteenth review, the
+            // WebAssembly host, 16-A4: any other number was the old value).
+            let previous = calls::flag(what, "previous", previous)?;
             let s = shared(&mut c)?;
             let index = s
                 .recorder

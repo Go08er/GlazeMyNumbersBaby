@@ -414,6 +414,18 @@ impl Affine {
         [a * x + c * y, b * x + d * y]
     }
 
+    /// Its inverse, if it has one.
+    fn inverse(&self) -> Option<Affine> {
+        let [a, b, c, d, e, f] = self.0;
+        let det = a * d - b * c;
+        if !det.is_finite() || det.abs() < 1e-300 {
+            return None;
+        }
+        let [ia, ib, ic, id] = [d / det, -b / det, -c / det, a / det];
+        let out = Affine([ia, ib, ic, id, -(ia * e + ic * f), -(ib * e + id * f)]);
+        out.0.iter().all(|v| v.is_finite()).then_some(out)
+    }
+
     /// `n` in its coordinates: `n` first, then `self`.
     fn then(&self, n: &Affine) -> Affine {
         let [a, b, c, d, e, f] = self.0;
@@ -428,12 +440,10 @@ impl Affine {
         ])
     }
 
-    /// Whether it is `o`, to a float's rounding of its numbers.
-    fn near(&self, o: &Affine) -> bool {
-        self.0
-            .iter()
-            .zip(o.0)
-            .all(|(a, b)| (a - b).abs() <= 1e-6 * (1.0 + a.abs().max(b.abs())))
+    /// The box around a box mapped by its linear part alone.
+    fn bound_lin(&self, b: [f64; 4]) -> [f64; 4] {
+        let [a, bb, c, d, ..] = self.0;
+        Affine([a, bb, c, d, 0.0, 0.0]).bound(b)
     }
 
     /// The box around a box `(x0, y0, x1, y1)`, mapped.
@@ -453,39 +463,10 @@ impl Affine {
     }
 }
 
-// ---- Where GTK 4.24 draws: its snapshot's states as replay drives them ---------
+// ---- Where GTK 4.24 may draw: its frames, in doubt -----------------------------
 
-/// GTK's category of a transform (`gsk_transform_get_category`), as its
-/// snapshot's checks tell them apart, in its order: a turn (by any angle) or
-/// anything else, scales and a translation, a translation, none.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Category {
-    Turned,
-    Affine,
-    Translate,
-    Identity,
-}
-
-/// A step of a GTK transform (`GskTransform`'s nodes, merged as GTK merges a
-/// step into one of its kind before it).
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Step {
-    Translate(f32, f32),
-    Scale(f32, f32),
-    Rotate(f32),
-}
-
-/// A GTK transform: its last step, the ones before, and (over all of them)
-/// GTK's category and the matrix they make.
-#[derive(Debug)]
-struct Chain {
-    step: Step,
-    next: Option<std::rc::Rc<Chain>>,
-    category: Category,
-    m: Affine,
-}
-
-/// `normalize_angle` (gsktransform.c): into [0, 360).
+/// `normalize_angle` (gsktransform.c): into [0, 360). A turn GTK keeps as
+/// none (a whole number of turns) is no turn.
 fn normalize_angle(angle: f32) -> f32 {
     if (0.0..360.0).contains(&angle) {
         return angle;
@@ -497,294 +478,236 @@ fn normalize_angle(angle: f32) -> f32 {
     if a >= 360.0 { 0.0 } else { a }
 }
 
-fn chain_with(next: Option<std::rc::Rc<Chain>>, step: Step) -> Option<std::rc::Rc<Chain>> {
-    // What GTK keeps of it: nothing of a step that does nothing; a step after
-    // one of its kind merged into it (and nothing, if they cancel out).
-    let none = |s: Step| match s {
-        Step::Translate(x, y) => x.abs() <= f32::MIN_POSITIVE && y.abs() <= f32::MIN_POSITIVE,
-        Step::Scale(x, y) => x == 1.0 && y == 1.0,
-        Step::Rotate(a) => a == 0.0,
-    };
-    let step = match step {
-        Step::Rotate(a) => Step::Rotate(normalize_angle(a)),
-        s => s,
-    };
-    if none(step) {
-        return next;
-    }
-    let merged = match (next.as_deref().map(|c| c.step), step) {
-        (Some(Step::Translate(a, b)), Step::Translate(x, y)) => Some(Step::Translate(a + x, b + y)),
-        (Some(Step::Scale(a, b)), Step::Scale(x, y)) => Some(Step::Scale(a * x, b * y)),
-        (Some(Step::Rotate(a)), Step::Rotate(b)) => Some(Step::Rotate(normalize_angle(a + b))),
-        _ => None,
-    };
-    if let Some(merged) = merged {
-        let before = next.and_then(|c| c.next.clone());
-        return chain_with(before, merged);
-    }
-    let (category, mut m) = next
-        .as_deref()
-        .map_or((Category::Identity, Affine::IDENTITY), |c| {
-            (c.category, c.m)
-        });
-    let own = match step {
-        Step::Translate(x, y) => {
-            m.translate(f64::from(x), f64::from(y));
-            Category::Translate
-        }
-        Step::Scale(x, y) => {
-            m.scale(f64::from(x), f64::from(y));
-            Category::Affine
-        }
-        Step::Rotate(a) => {
-            m.rotate(f64::from(a));
-            Category::Turned
-        }
-    };
-    Some(std::rc::Rc::new(Chain {
-        step,
-        next,
-        category: category.min(own),
-        m,
-    }))
-}
+/// The most places of the transform's history the meter goes back through
+/// (past them, what depends on GTK's frame is taken as the dearest the
+/// history allows: [`Piece::stretch`], [`Piece::widest`]).
+const HISTORY: usize = 64;
+/// The most places GTK may draw what is drawn in blurs it transforms twice
+/// that are kept apart (past them, anywhere that can be seen).
+const PLACES: usize = 16;
 
-/// What a call of GTK's snapshot asks of the transform in force before it
-/// draws (`gtk_snapshot_ensure_*`): past it, GTK pushes a node of that
-/// transform and goes on in a frame of its own (an "autopush").
-#[derive(Clone, Copy, Debug)]
-enum Ensure {
-    Identity,
-    Translate,
-    Affine,
-    Uniform,
-}
-
-/// A state of GTK's snapshot: where its frame is on the layer, its own
-/// transform within it, and whether GTK pushed it itself (popped with the
-/// next pop).
-#[derive(Clone, Debug)]
-struct GState {
-    frame: Affine,
-    t: Option<std::rc::Rc<Chain>>,
-    auto: bool,
-}
-
-/// GTK's snapshot as the app's replay drives it, as far as where things are
-/// drawn goes (GTK 4.24's `gtk_snapshot_push_blur` takes the transform of
-/// the state it read before `gtk_snapshot_ensure_affine_with_flags` may have
-/// pushed a frame of it: what is drawn in such a blur is transformed twice).
+/// GTK 4.24's snapshot goes on in a frame of its own (an "autopush")
+/// wherever a call's check of the transform in force fails, and
+/// `gtk_snapshot_push_blur` gives the blur the transform of the state its
+/// check read before it pushed one: under a turn, a mirror or an uneven
+/// scale, what is drawn in the blur is transformed twice. Which calls push
+/// a frame is replay's to say, and the meter doesn't model it (16-CC1:
+/// its model pushed for four kinds of call replay hands GTK nothing of, or
+/// hands with a weaker check, and a blur GTK transforms twice was then
+/// charged as single, 1.1% of 40 conics GTK took 461 ms over). GTK's frame
+/// can be anywhere in the transform's history with a call between; the
+/// meter takes every such place in doubt, and charges what depends on it
+/// as the dearest of them.
+///
+/// A piece of the history: steps taken with no call between them (GTK
+/// pushes no frame inside it), or translations with calls between them.
 #[derive(Debug)]
-struct Snapshot {
-    states: Vec<GState>,
+struct Piece {
+    kind: PieceKind,
+    /// The meter's transform before it: GTK's frame, if it pushed one just
+    /// before it.
+    before: Affine,
+    next: Option<std::rc::Rc<Piece>>,
+    /// GTK may have pushed a frame just before it (or among its moves): a
+    /// call came there that may push one ([`may_push`]). Before the first
+    /// piece, its frame is the layer's: always.
+    possible: bool,
+    /// Every piece from here back is a positive uniform scale for certain
+    /// (GTK transforms nothing twice for them).
+    uniform_back: bool,
+    /// How much any run of the pieces up to here, back to any place, can
+    /// enlarge, at most (1 at least): the largest product of their
+    /// magnitudes.
+    stretch: f64,
+    /// The largest magnitude of `before` from here back.
+    widest: f64,
 }
 
-impl Snapshot {
-    fn new() -> Snapshot {
-        Snapshot {
-            states: vec![GState {
-                frame: Affine::IDENTITY,
-                t: None,
-                auto: false,
-            }],
+#[derive(Debug)]
+enum PieceKind {
+    /// Steps with no call between (a scale or a turn among them): their
+    /// transform, and whether GTK keeps it a positive uniform scale for
+    /// certain (each scale the same both ways and more than 0, no turn but
+    /// whole ones: GTK's check, in its floats and the meter's alike, as a
+    /// product of the same factors both ways).
+    Steps {
+        t: Affine,
+        uniform: bool,
+        turned: bool,
+    },
+    /// Translations with calls between: their sum, and the box of the sums
+    /// of those after each place GTK's frame may be among them (before them,
+    /// the whole sum), if it may be at any.
+    Moves {
+        sum: [f64; 2],
+        partial: Option<[f64; 4]>,
+    },
+}
+
+impl Piece {
+    fn magnitude(&self) -> f64 {
+        match &self.kind {
+            PieceKind::Steps { t, .. } => t.magnitude(),
+            PieceKind::Moves { .. } => 1.0,
         }
     }
 
-    fn top(&self) -> &GState {
-        self.states.last().expect("the root state")
+    fn uniform(&self) -> bool {
+        match &self.kind {
+            PieceKind::Steps { uniform, .. } => *uniform,
+            PieceKind::Moves { .. } => true,
+        }
     }
 
-    /// Where GTK draws what is drawn now: the frame, then the state's own.
-    fn placed(&self) -> Affine {
-        let top = self.top();
-        let t = top.t.as_deref().map_or(Affine::IDENTITY, |c| c.m);
-        top.frame.then(&t)
-    }
-
-    fn step(&mut self, step: Step) {
-        let top = self.states.last_mut().expect("the root state");
-        top.t = chain_with(top.t.take(), step);
-    }
-
-    fn ensure(&mut self, e: Ensure) {
-        let top = self.top();
-        let (category, m) = top
-            .t
-            .as_deref()
-            .map_or((Category::Identity, Affine::IDENTITY), |c| {
-                (c.category, c.m)
-            });
-        let [sx, sy] = [m.0[0] as f32, m.0[3] as f32];
-        let ok = match e {
-            Ensure::Identity => category == Category::Identity,
-            Ensure::Translate => category >= Category::Translate,
-            Ensure::Affine => {
-                category > Category::Affine
-                    || (category == Category::Affine && sx >= 0.0 && sy >= 0.0)
-            }
-            Ensure::Uniform => {
-                category > Category::Affine
-                    || (category == Category::Affine && sx >= 0.0 && sy >= 0.0 && sx == sy)
-            }
+    /// A piece of `kind` after `next`, from `before`, `possible` as
+    /// [`Piece::possible`] says.
+    fn new(
+        kind: PieceKind,
+        before: Affine,
+        next: Option<std::rc::Rc<Piece>>,
+        possible: bool,
+    ) -> Piece {
+        let mut p = Piece {
+            kind,
+            before,
+            possible: possible || next.is_none(),
+            uniform_back: true,
+            stretch: 1.0,
+            widest: before.magnitude(),
+            next,
         };
-        if !ok {
-            let frame = self.placed();
-            self.states.push(GState {
-                frame,
-                t: None,
-                auto: true,
-            });
+        let (back, stretch, widest) = p
+            .next
+            .as_deref()
+            .map_or((true, 1.0, 0.0), |n| (n.uniform_back, n.stretch, n.widest));
+        p.uniform_back = p.uniform() && back;
+        p.stretch = (p.magnitude() * stretch).max(1.0);
+        p.widest = p.widest.max(widest);
+        p
+    }
+}
+
+/// A place GTK's frame may be, the newest first: GTK's chain if it is
+/// there (what follows it), the translations in doubt before that, whether
+/// that is a positive uniform scale for certain, and the frame there (the
+/// meter's transform) with the chain from it (`frame` then `whole` is the
+/// transform in force; among moves, from where they start), and whether a
+/// turn is among its steps.
+#[derive(Clone, Copy, Debug)]
+struct Tail {
+    s: Affine,
+    moves: [f64; 4],
+    uniform: bool,
+    frame: Affine,
+    whole: Affine,
+    turned: bool,
+}
+
+/// Whether GTK's snapshot may push a frame of its own at `op`, made where
+/// the transform's history is `uniform` ([`Piece::uniform_back`]). Its
+/// checks of the transform in force, for what replay hands it of each
+/// call: none for a save, a pop, an opacity, a mask or a blend, and none
+/// for text (set in a save of replay's own, whatever is pushed inside is
+/// popped with it); only that it is affine, or a positive uniform scale,
+/// for a colour, a rounded clip, a clip, a border, a box shadow, a blur, a
+/// shadow and a linear or a radial gradient, which pass whatever the
+/// history is if each piece of it is a positive uniform scale; and more for
+/// the rest (a circle, a path, a picture, a tile, a conic gradient), or for
+/// what is in doubt: any frame of a transform that isn't the layer's. A
+/// call that may push one where it doesn't is charged as if it did; that is
+/// the error the meter makes (16-CC1).
+fn may_push(op: &Op, uniform: bool) -> bool {
+    let affine =
+        |p: &Paint| !matches!(p, Paint::Gradient(g) if matches!(g.kind, GradientKind::Conic));
+    match op {
+        Op::Save
+        | Op::Restore
+        | Op::Pop
+        | Op::PushOpacity(_)
+        | Op::PushMask(_)
+        | Op::PushBlend(_)
+        | Op::Text { .. }
+        | Op::Glyph { .. } => false,
+        Op::PushShadow(list) if list.is_empty() => false,
+        Op::PushClip { .. }
+        | Op::PushShadow(_)
+        | Op::PushBlur(_)
+        | Op::Border { .. }
+        | Op::Shadow { .. } => !uniform,
+        Op::Rect { paint, .. } | Op::RoundedRect { paint, .. } if affine(paint) => !uniform,
+        _ => true,
+    }
+}
+
+/// The places GTK's frame may be now ([`Meter::tails`]); `cut`: the walk
+/// stopped at [`HISTORY`], with the piece it stopped at.
+#[derive(Debug)]
+struct Tails {
+    list: Vec<Tail>,
+    cut: Option<std::rc::Rc<Piece>>,
+}
+
+/// Where GTK 4.24 may draw what is drawn now besides where it is meant to
+/// be: in blurs it may transform twice. Each place a transform, a box of
+/// translations in doubt after it (on the layer), and its number (where it
+/// came from: `Meter::from`); past [`PLACES`] of them, anywhere that can
+/// be seen, with the largest magnitude they may have.
+#[derive(Clone, Debug, Default)]
+struct Twice {
+    at: Vec<(Affine, [f64; 4], u32)>,
+    anywhere: Option<f64>,
+}
+
+impl Twice {
+    fn is_empty(&self) -> bool {
+        self.at.is_empty() && self.anywhere.is_none()
+    }
+
+    /// The largest magnitude they have (0: none).
+    fn magnitude(&self) -> f64 {
+        self.at
+            .iter()
+            .map(|(c, ..)| c.magnitude())
+            .fold(self.anywhere.unwrap_or(0.0), f64::max)
+    }
+
+    /// `local`'s box where each of them has it, together (`None`: none,
+    /// or anywhere).
+    fn bound(&self, local: [f64; 4]) -> Option<[f64; 4]> {
+        if self.anywhere.is_some() {
+            return None;
         }
+        self.at.iter().fold(None, |b, (c, e, _)| {
+            Some(union(b, shift_by(c.bound(local), *e)))
+        })
     }
 
-    /// A push or a save: a state of the transform in force.
-    fn push(&mut self) {
-        let top = self.top().clone();
-        self.states.push(GState { auto: false, ..top });
-    }
-
-    /// `gtk_snapshot_push_blur`, GTK 4.24's: the state it pushes has the
-    /// transform of the one before the frame its check may have pushed.
-    fn push_blur(&mut self) {
-        let before = self.top().t.clone();
-        self.ensure(Ensure::Uniform);
-        let frame = self.top().frame;
-        self.states.push(GState {
-            frame,
-            t: before,
-            auto: false,
-        });
-    }
-
-    /// A pop or a restore: the frames GTK pushed itself, then the state.
-    fn pop(&mut self) {
-        while self.states.len() > 1 && self.top().auto {
-            self.states.pop();
+    fn step(&mut self, op: &Op) {
+        for (c, ..) in &mut self.at {
+            match op {
+                Op::Translate(x, y) => c.translate(f64::from(*x), f64::from(*y)),
+                Op::Scale(x, y) => c.scale(f64::from(*x), f64::from(*y)),
+                Op::Rotate(a) => c.rotate(f64::from(*a)),
+                _ => {}
+            }
         }
-        if self.states.len() > 1 {
-            self.states.pop();
+        if let (Some(m), Op::Scale(x, y)) = (&mut self.anywhere, op) {
+            *m *= f64::from(x.abs().max(y.abs()));
         }
     }
 }
 
-impl Snapshot {
-    /// The checks and states of the calls replay makes of GTK for `op`
-    /// (`replay.rs`, as it skips what it hands GTK nothing of), at `density`
-    /// device pixels to the layer's (a picture filtered `Nearest` is drawn
-    /// in a scale of its own above 1).
-    fn take(&mut self, op: &Op, density: f64) {
-        let empty = |r: &Rect| r[2] <= 0.0 || r[3] <= 0.0;
-        match op {
-            Op::Translate(x, y) => self.step(Step::Translate(*x, *y)),
-            Op::Scale(x, y) => self.step(Step::Scale(*x, *y)),
-            Op::Rotate(degrees) => self.step(Step::Rotate(*degrees)),
-            Op::Save | Op::PushOpacity(_) => self.push(),
-            Op::Restore | Op::Pop => self.pop(),
-            Op::PushClip { .. } => {
-                self.ensure(Ensure::Affine);
-                self.push();
-            }
-            Op::PushBlur(_) => self.push_blur(),
-            // (No shadow is an opacity of 1.)
-            Op::PushShadow(list) => {
-                if !list.is_empty() {
-                    self.ensure(Ensure::Uniform);
-                }
-                self.push();
-            }
-            Op::PushMask(_) | Op::PushBlend(_) => {
-                self.push();
-                self.push();
-            }
-            Op::Rect { rect, paint } => {
-                if !empty(rect) {
-                    self.paint(paint);
-                }
-            }
-            Op::RoundedRect { rect, paint, .. } => {
-                if !empty(rect) {
-                    self.ensure(Ensure::Affine);
-                    self.push();
-                    self.paint(paint);
-                    self.pop();
-                }
-            }
-            Op::Circle { radius, .. } => {
-                if *radius > 0.0 {
-                    self.ensure(Ensure::Identity);
-                }
-            }
-            Op::Fill { path, paint, .. } | Op::Stroke { path, paint, .. } => {
-                // (A path GTK makes no box of is drawn by nothing; a gradient
-                // over a box of no area isn't drawn either.)
-                let drawn = match paint {
-                    Paint::Color(_) => crate::path::bounds(path).is_some(),
-                    _ => {
-                        matches!(op, Op::Stroke { .. })
-                            || crate::path::bounds(path).is_some_and(|b| b[2] > b[0] && b[3] > b[1])
-                    }
-                };
-                if drawn {
-                    self.ensure(Ensure::Identity);
-                }
-            }
-            Op::Border { rect, width, .. } => {
-                if !empty(rect) && *width > 0.0 {
-                    self.ensure(Ensure::Affine);
-                }
-            }
-            Op::Shadow { rect, .. } => {
-                if !empty(rect) {
-                    self.ensure(Ensure::Affine);
-                }
-            }
-            // A picture: as a scaled texture (in a save of its own when it is
-            // filtered `Nearest` above a density of 1).
-            Op::Image { rect, filter, .. } | Op::Animation { rect, filter, .. } => {
-                if !empty(rect) && !(matches!(filter, Filter::Nearest) && density > 1.0) {
-                    self.ensure(Ensure::Identity);
-                }
-            }
-            Op::Tile { rect, filter, .. } => {
-                if !empty(rect) && !(matches!(filter, Filter::Nearest) && density > 1.0) {
-                    self.ensure(Ensure::Affine);
-                }
-            }
-            // Text is set in a save of its own (its gradient in a mask's).
-            Op::Text { .. } | Op::Glyph { .. } => {}
-        }
-    }
+/// `b` moved by every translation in the box `e`: the box around them all.
+fn shift_by(b: [f64; 4], e: [f64; 4]) -> [f64; 4] {
+    [b[0] + e[0], b[1] + e[1], b[2] + e[2], b[3] + e[3]]
+}
 
-    /// `append_paint` (`replay.rs`): a colour of some alpha, or a gradient of
-    /// two stops or more, as GTK's calls for each check the transform.
-    fn paint(&mut self, paint: &Paint) {
-        match paint {
-            Paint::Color(c) => {
-                if c[3] > 0.0 {
-                    self.ensure(Ensure::Affine);
-                }
-            }
-            Paint::Gradient(g) => {
-                if g.stops.len().min(g.colors.len()) < 2 {
-                    return;
-                }
-                match g.kind {
-                    GradientKind::Linear => {
-                        // (Ends that meet are the last colour.)
-                        let meet =
-                            matches!((g.pixels.from, g.pixels.to), (Some(a), Some(b)) if a == b);
-                        self.ensure(if meet {
-                            Ensure::Affine
-                        } else {
-                            Ensure::Uniform
-                        });
-                    }
-                    GradientKind::Radial => self.ensure(Ensure::Affine),
-                    GradientKind::Conic => self.ensure(Ensure::Translate),
-                }
-            }
-        }
-    }
+/// The scale of `t` if its linear part may be a positive uniform scale as
+/// GTK's check finds it (within its floats' rounding: in doubt, one).
+fn uniform_scale(t: &Affine) -> Option<f64> {
+    let [a, b, c, d, ..] = t.0;
+    let near = 1e-6 * a.abs();
+    (a > 0.0 && b.abs() <= near && c.abs() <= near && (a - d).abs() <= near).then_some(a)
 }
 
 fn union(a: Option<[f64; 4]>, b: [f64; 4]) -> [f64; 4] {
@@ -815,6 +738,9 @@ fn area(b: Option<[f64; 4]>) -> f64 {
 
 /// The area of two boxes, together (what they share once).
 fn area_two(a: Option<[f64; 4]>, b: Option<[f64; 4]>) -> f64 {
+    if a == b {
+        return area(a);
+    }
     let both = match (a, b) {
         (Some(a), Some(b)) => meet(a, b),
         _ => None,
@@ -844,14 +770,16 @@ fn reach_in(b: [f64; 4], r: Reach) -> [f64; 4] {
 
 /// How far the levels reach together.
 fn reach_of<'a>(levels: impl Iterator<Item = &'a Level>) -> Reach {
-    levels.fold([0.0; 4], |t, l| {
-        [
-            t[0] + l.reach[0],
-            t[1] + l.reach[1],
-            t[2] + l.reach[2],
-            t[3] + l.reach[3],
-        ]
-    })
+    levels.fold([0.0; 4], |t, l| add_reach(t, l.reach))
+}
+
+/// The same where GTK 4.24 draws ([`Level::reach_g`]).
+fn reach_of_g<'a>(levels: impl Iterator<Item = &'a Level>) -> Reach {
+    levels.fold([0.0; 4], |t, l| add_reach(t, l.reach_g.unwrap_or(l.reach)))
+}
+
+fn add_reach(t: Reach, r: Reach) -> Reach {
+    [t[0] + r[0], t[1] + r[1], t[2] + r[2], t[3] + r[3]]
 }
 
 /// What the app's replay skips (`apps/gmnb/src/layers/replay.rs`), as it
@@ -861,8 +789,9 @@ fn reach_of<'a>(levels: impl Iterator<Item = &'a Level>) -> Reach {
 /// pixels yet, a rect or a rounded one of a colour wholly transparent, a
 /// border over none or of no width, a
 /// circle of no radius, text of no characters, and a fill painted with a
-/// gradient whose path has no area. (A stroke of a path of no area is still
-/// drawn: its width and caps are.)
+/// gradient whose path has no area ([`Meter::take`] and [`shape_box`] tell
+/// that one, with the path's box they work out once). (A stroke of a path
+/// of no area is still drawn: its width and caps are.)
 fn drawn_nothing(op: &Op) -> bool {
     let empty = |r: &Rect| r[2] <= 0.0 || r[3] <= 0.0;
     match op {
@@ -888,11 +817,6 @@ fn drawn_nothing(op: &Op) -> bool {
             paint,
         } => *radius <= 0.0 || circle_vanishes(*center, *radius, !matches!(paint, Paint::Color(_))),
         Op::Text { text, .. } => text.is_empty(),
-        Op::Fill {
-            path,
-            paint: Paint::Gradient(_),
-            ..
-        } => crate::path::bounds(path).is_none_or(|b| b[2] <= b[0] || b[3] <= b[1]),
         _ => false,
     }
 }
@@ -977,10 +901,12 @@ pub fn shape_box(op: &Op, glyphs: [f64; 4]) -> Option<[f64; 4]> {
             .map(|b| b.map(f64::from)),
         // GTK's box of it, short of a mitre's four widths where its joins
         // don't reach that far.
-        Op::Stroke { path, stroke, .. } => crate::path::stroke_bounds(
+        // (Square caps of dashes round a circle: past GTK's box.)
+        Op::Stroke { path, stroke, .. } => crate::path::stroke_bounds_capped(
             path,
             f64::from(stroke.width.max(0.01)),
             matches!(stroke.join, LineJoin::Miter),
+            matches!(stroke.cap, LineCap::Square) && !stroke.dash.is_empty(),
         ),
         // (Drawn inside its box, as GTK draws a border: Astra's fourteenth
         // review, item 3. It was grown by its width, and met a clip beside
@@ -1039,12 +965,23 @@ fn rect_box(r: &Rect) -> [f64; 4] {
 struct Level {
     /// The transform when it opened: given back when it closes.
     m: Affine,
+    /// Its history, whether GTK may have pushed a frame since its last
+    /// step, and where GTK may draw besides, given back too (what GTK
+    /// pushes inside a state it pops with it).
+    history: Option<std::rc::Rc<Piece>>,
+    strong: bool,
+    twice: Twice,
     /// Points for each [`REFERENCE_AREA`] of what is drawn inside it.
     weight: f64,
     /// How much further than what is drawn inside it it reaches, on each
     /// side: a blur's reach all round, a shadow's as far as its offsets
     /// move what is drawn and its blur's reach beyond.
     reach: Reach,
+    /// Its reach where GTK 4.24 may draw, if that isn't `reach`: a shadow
+    /// in a blur GTK may transform twice moves what is drawn its own way
+    /// there (16-C5: a mirror moved it the other way, and one move each way
+    /// was kept).
+    reach_g: Option<Reach>,
     /// Charged for the whole of what can be seen, whatever is drawn in it
     /// (a blend: the software renderer blends whole layers).
     whole: bool,
@@ -1058,8 +995,8 @@ struct Level {
     clip: Option<Option<[f64; 4]>>,
     /// A clip that is not a plain box on the layer: rounded, or turned.
     mask: bool,
-    /// Its clip where GTK 4.24 has it, if that isn't where it is meant to be
-    /// (in a blur it transforms twice, the clip is too: [`Snapshot`]).
+    /// Its clip where GTK 4.24 may have it, if that isn't where it is meant
+    /// to be (in a blur it may transform twice, the clip is too: [`Twice`]).
     clip_g: Option<Option<[f64; 4]>>,
     /// Whether anything inside it, however deep, was handed GTK as a
     /// shape it draws (seen or not).
@@ -1069,12 +1006,21 @@ struct Level {
     mask_part: Option<MaskMode>,
     /// The box around what was drawn inside, in the layer's coordinates.
     content: Option<[f64; 4]>,
-    /// The box around what GTK 4.24 draws in it where that isn't where it
-    /// is meant to be (in a blur it transforms twice: [`Snapshot`]); kept
-    /// apart, and charged as well (R-A).
+    /// The box around what GTK 4.24 draws in it, where GTK may draw each of
+    /// it: in a blur it may transform twice ([`Twice`]) elsewhere than meant,
+    /// and as meant otherwise; charged as well (R-A). Of all that is drawn in
+    /// it, so that an effect around both is one surface over both, as GTK's
+    /// (16-C6: it held only what GTK draws elsewhere, and a blur around one
+    /// rect at the top left and one GTK draws at the bottom right was two
+    /// small surfaces).
     content_g: Option<[f64; 4]>,
     /// The surfaces it blurs (a blur's, a shadow's blurred ones).
     surfaces: Vec<Surface>,
+    /// A blur's: its surface in the frames GTK may make it in ([`Local`]),
+    /// for each place GTK may draw it from, once and twice; and the
+    /// numbers of the places it made, transformed twice ([`Twice`]).
+    locals: Vec<Local>,
+    born: [u32; 2],
     /// The bytes the surfaces of the levels inside it held at once, at
     /// most ([`SURFACE_HELD`]).
     inner_held: f64,
@@ -1083,12 +1029,39 @@ struct Level {
 /// A surface a level blurs: points for each [`REFERENCE_AREA`] of it; how
 /// far the renderer's blur reaches, on every side; and where what it blurs
 /// is drawn, from what was drawn in the level (a shadow's offset, in the
-/// layer's pixels).
+/// layer's pixels), as meant, and the box of its offsets where GTK 4.24 may
+/// draw it (16-C5: each place its own move).
 #[derive(Clone, Copy, Debug)]
 struct Surface {
     weight: f64,
     growth: f64,
     shift: [f64; 2],
+    shift_g: [f64; 4],
+}
+
+/// A blur's own coordinates: GTK's frame its node is in (the transform node
+/// around it), where the software renderer makes the surface it blurs, of
+/// what is drawn in it in those coordinates, not on the screen
+/// (`gsk_blur_node_draw`, GTK 4.24: an image of the clip's extents, in the
+/// frame's units, grown by its reach and met with the node's box). In a
+/// frame GTK pushed under a scale that shrinks (for something drawn before
+/// the blur), that is larger than on the screen (16-C2: a 320 x 240 rect at
+/// a scale of 0.25 made one of over 300 KB; charged as 80 x 60, under 70
+/// KB). Where GTK's frame is, the meter doesn't know: the one that shrinks
+/// most of those it may be ([`Tails`]).
+#[derive(Clone, Copy, Debug)]
+struct Local {
+    /// The place GTK may draw the blur's content from (its number: the
+    /// transform meant, 0, or one of [`Twice`]'s), and whether at this
+    /// place it transforms it twice there: what is drawn in it so.
+    base: u32,
+    twice: bool,
+    /// From the layer's coordinates to the frame's.
+    inv: Affine,
+    /// Its radius in the frame's units (GTK's node's).
+    radius: f64,
+    /// The box around what is drawn in it, in the frame's units.
+    content: Option<[f64; 4]>,
 }
 
 /// One frame's account.
@@ -1116,12 +1089,28 @@ pub(crate) struct Meter {
     scripts: std::collections::HashSet<(usize, u32)>,
     /// What the frame has the renderer hold off-screen ([`Offscreen`]).
     offscreen: Offscreen,
-    /// GTK's snapshot as replay drives it: where GTK draws ([`Snapshot`]).
-    gtk: Snapshot,
+    /// The transform's history in this state ([`Piece`]), and whether a
+    /// call was made since its last step (GTK may have pushed a frame).
+    history: Option<std::rc::Rc<Piece>>,
+    called: bool,
+    /// Whether a call that may push a frame came since ([`may_push`]).
+    strong: bool,
+    /// Where GTK 4.24 may draw what is drawn now besides ([`Twice`]), and
+    /// where each of its places came from, by number (0: where it is meant
+    /// to be).
+    twice: Twice,
+    from: Vec<u32>,
     /// A preview's tile: replay draws it under a translation the meter
-    /// doesn't know, so what a blur GTK transforms twice holds is taken
+    /// doesn't know, so what a blur GTK may transform twice holds is taken
     /// as all that can be seen.
     tile: bool,
+    /// The box around all it charged a shape, an effect or a surface over
+    /// on the layer, where meant and where GTK draws (for the meter's fuzz:
+    /// what GTK inks lies inside it), and the area of all it charged,
+    /// in the layer's pixels, each box a pixel larger all round (GTK's
+    /// antialiasing): as much at least as GTK inks.
+    charged: Option<[f64; 4]>,
+    charged_area: f64,
 }
 
 /// What the toolkit makes a font of: a family list, a size, a weight, a
@@ -1174,8 +1163,30 @@ impl Meter {
             chars: Default::default(),
             scripts: Default::default(),
             offscreen: Offscreen::default(),
-            gtk: Snapshot::new(),
+            history: None,
+            called: false,
+            strong: false,
+            twice: Twice::default(),
+            from: vec![0],
             tile: false,
+            charged: None,
+            charged_area: 0.0,
+        }
+    }
+
+    /// The box around all the frame charged over ([`Meter::charged`]).
+    pub(crate) fn charged(&self) -> Option<[f64; 4]> {
+        self.charged
+    }
+
+    /// The area of all it charged ([`Meter::charged`]).
+    pub(crate) fn charged_area(&self) -> f64 {
+        self.charged_area
+    }
+
+    fn charged_over(&mut self, b: Option<[f64; 4]>) {
+        if let Some(b) = b {
+            self.charged = Some(union(self.charged, b));
         }
     }
 
@@ -1246,46 +1257,451 @@ impl Meter {
         self.spent / self.allowance
     }
 
-    /// `local`, through the transform in force, cut to what the levels
-    /// open let through and to what can be seen: the box, if any is left.
-    fn seen(&self, local: [f64; 4]) -> Option<[f64; 4]> {
-        let b = meet(self.m.bound(local), self.reachable())?;
-        self.seen_clip(b)
+    /// Whether GTK 4.24 may draw what is drawn now elsewhere than meant (in
+    /// a blur it may transform twice: [`Twice`]).
+    fn doubled(&self) -> bool {
+        !self.twice.is_empty()
     }
 
-    /// GTK's transform where it isn't the one meant (in a blur GTK 4.24
-    /// transforms twice: [`Snapshot`]).
-    fn doubled(&self) -> Option<Affine> {
-        let g = self.gtk.placed();
-        (!g.near(&self.m)).then_some(g)
+    /// Whether where GTK may draw it is taken as anywhere that can be seen:
+    /// past [`PLACES`] of them, or in a preview's tile, whose place on the
+    /// screen the meter doesn't know.
+    fn anywhere(&self) -> bool {
+        self.doubled() && (self.tile || self.twice.anywhere.is_some())
     }
 
-    /// [`Meter::seen`], and in a blur GTK transforms twice, where GTK draws
-    /// it too (cut by the clips where GTK has them; in a preview's tile, all
-    /// that can be seen): both, to be charged together (R-A, the owner's:
-    /// charged where GTK 4.24 draws it, and where a GTK fixed would).
-    fn seen_two(&self, local: [f64; 4]) -> (Option<[f64; 4]>, Option<[f64; 4]>) {
-        let b = self.seen(local);
-        let Some(g) = self.doubled() else {
-            return (b, None);
+    /// A step of the transform, into its history ([`Piece`]), before the
+    /// transform takes it.
+    fn record(&mut self, op: &Op) {
+        use std::rc::Rc;
+        let head = self.history.clone();
+        let piece = match op {
+            Op::Translate(x, y) => {
+                let d = [f64::from(*x), f64::from(*y)];
+                match head.as_deref() {
+                    // (No call since its steps: one transform with them.)
+                    Some(
+                        p @ Piece {
+                            kind: PieceKind::Steps { t, uniform, turned },
+                            ..
+                        },
+                    ) if !self.called => {
+                        let mut t = *t;
+                        t.translate(d[0], d[1]);
+                        let kind = PieceKind::Steps {
+                            t,
+                            uniform: *uniform,
+                            turned: *turned,
+                        };
+                        Piece::new(kind, p.before, p.next.clone(), p.possible)
+                    }
+                    Some(
+                        p @ Piece {
+                            kind: PieceKind::Moves { sum, partial },
+                            ..
+                        },
+                    ) => {
+                        // (Each place among them moved on by it; and the
+                        // place before it, if a call that may push a frame
+                        // came there.)
+                        let mut partial = partial.map(|b| shift_by(b, [d[0], d[1], d[0], d[1]]));
+                        if self.strong {
+                            partial = Some(union(partial, [d[0], d[1], d[0], d[1]]));
+                        }
+                        let kind = PieceKind::Moves {
+                            sum: [sum[0] + d[0], sum[1] + d[1]],
+                            partial,
+                        };
+                        Piece::new(kind, p.before, p.next.clone(), partial.is_some())
+                    }
+                    _ => {
+                        let first = self.strong || head.is_none();
+                        let kind = PieceKind::Moves {
+                            sum: d,
+                            partial: first.then_some([d[0], d[1], d[0], d[1]]),
+                        };
+                        Piece::new(kind, self.m, head, first)
+                    }
+                }
+            }
+            Op::Scale(..) | Op::Rotate(..) => {
+                let mut step = Affine::IDENTITY;
+                let (uniform, turn) = match op {
+                    Op::Scale(x, y) => {
+                        step.scale(f64::from(*x), f64::from(*y));
+                        (x == y && *x > 0.0, false)
+                    }
+                    Op::Rotate(a) => {
+                        // (Whole turns GTK keeps no step of.)
+                        if normalize_angle(*a) == 0.0 {
+                            return;
+                        }
+                        step.rotate(f64::from(*a));
+                        (false, true)
+                    }
+                    _ => (true, false),
+                };
+                match head.as_deref() {
+                    Some(
+                        p @ Piece {
+                            kind:
+                                PieceKind::Steps {
+                                    t,
+                                    uniform: u,
+                                    turned,
+                                },
+                            ..
+                        },
+                    ) if !self.called => {
+                        let kind = PieceKind::Steps {
+                            t: t.then(&step),
+                            uniform: *u && uniform,
+                            turned: *turned || turn,
+                        };
+                        Piece::new(kind, p.before, p.next.clone(), p.possible)
+                    }
+                    _ => {
+                        let kind = PieceKind::Steps {
+                            t: step,
+                            uniform,
+                            turned: turn,
+                        };
+                        Piece::new(kind, self.m, head, self.strong)
+                    }
+                }
+            }
+            _ => return,
         };
-        let gb = if self.tile {
-            self.seen_clip_g(self.reachable())
+        self.history = Some(Rc::new(piece));
+        self.called = false;
+        self.strong = false;
+    }
+
+    /// The places GTK's frame may be now, the newest first ([`Tail`]): right
+    /// here (if a call came since the last step: in doubt, always), before
+    /// each piece of the history, and among its moves.
+    fn tails(&self) -> Tails {
+        let here = Tail {
+            s: Affine::IDENTITY,
+            moves: [0.0; 4],
+            uniform: true,
+            frame: self.m,
+            whole: Affine::IDENTITY,
+            turned: false,
+        };
+        let mut list = Vec::new();
+        if self.strong {
+            list.push(here);
+        }
+        let (mut s, mut uniform, mut turned) = (Affine::IDENTITY, true, false);
+        let mut at = self.history.clone();
+        while let Some(p) = at {
+            if list.len() > HISTORY {
+                return Tails { list, cut: Some(p) };
+            }
+            match &p.kind {
+                PieceKind::Moves { sum, partial } => {
+                    let mut moved = Affine::IDENTITY;
+                    moved.translate(sum[0], sum[1]);
+                    let whole = moved.then(&s);
+                    if let Some(partial) = partial {
+                        list.push(Tail {
+                            s,
+                            moves: *partial,
+                            uniform,
+                            frame: p.before,
+                            whole,
+                            turned,
+                        });
+                    }
+                    s = whole;
+                }
+                PieceKind::Steps {
+                    t,
+                    uniform: u,
+                    turned: r,
+                } => {
+                    s = t.then(&s);
+                    uniform &= *u;
+                    turned |= *r;
+                    if p.possible {
+                        list.push(Tail {
+                            s,
+                            moves: [0.0; 4],
+                            uniform,
+                            frame: p.before,
+                            whole: s,
+                            turned,
+                        });
+                    }
+                }
+            }
+            at = p.next.clone();
+        }
+        // (No history: the layer's frame, and no chain.)
+        if list.is_empty() {
+            list.push(here);
+        }
+        Tails { list, cut: None }
+    }
+
+    /// Where GTK may draw what is drawn in a blur pushed now: where it may
+    /// already, and, from each of those and from where it is meant,
+    /// transformed twice by GTK's chain at each place its frame may be where
+    /// that chain isn't a positive uniform scale for certain (R-A; 16-CC1:
+    /// whatever was drawn before).
+    fn twice_in_blur(&mut self, tails: &Tails) -> (Twice, [u32; 2]) {
+        let mut out = self.twice.clone();
+        let bases: Vec<(Affine, [f64; 4], u32)> = std::iter::once((self.m, [0.0; 4], 0))
+            .chain(self.twice.at.iter().copied())
+            .collect();
+        let first = self.from.len() as u32;
+        let doubling: Vec<&Tail> = tails.list.iter().filter(|t| !t.uniform).collect();
+        // (Past the walk, an older place may double it, unless each older
+        // piece is a positive uniform scale.)
+        let beyond = tails.cut.as_ref().is_some_and(|p| !p.uniform_back);
+        if out.anywhere.is_none() && !beyond {
+            for (c, e, id) in &bases {
+                for t in &doubling {
+                    let (pc, pe) = (c.then(&t.s), shift_by(*e, c.bound_lin(t.moves)));
+                    if !out.at.iter().any(|(oc, oe, _)| *oc == pc && *oe == pe) {
+                        out.at.push((pc, pe, self.from.len() as u32));
+                        self.from.push(*id);
+                    }
+                }
+            }
+        }
+        let more = !doubling.is_empty() || beyond;
+        if beyond || out.at.len() > PLACES || (out.anywhere.is_some() && more) {
+            // As large as any of them may be: what follows a place enlarges
+            // no more than the history can.
+            let stretch = self.history.as_deref().map_or(1.0, |p| p.stretch);
+            let widest = bases
+                .iter()
+                .map(|(c, ..)| c.magnitude())
+                .fold(0.0, f64::max);
+            out.anywhere = Some((widest * stretch).max(out.magnitude()));
+            out.at.clear();
+        }
+        (out, [first, self.from.len() as u32])
+    }
+
+    /// Which of a blur's surfaces ([`Local`]) what is drawn at the place
+    /// numbered `id` is in, for a blur that made the places `born`: the
+    /// place it came from before the blur, and whether the blur transformed
+    /// it twice.
+    fn surface_of(&self, mut id: u32, born: [u32; 2]) -> (u32, bool) {
+        loop {
+            if id < born[0] {
+                return (id, false);
+            }
+            if id < born[1] {
+                return (self.from[id as usize], true);
+            }
+            id = self.from[id as usize];
+        }
+    }
+
+    /// A blur of `r` pushed now: its surface where the software renderer
+    /// makes it ([`Local`]), one for each place GTK may draw it, in the
+    /// frame that shrinks most of those GTK may push it in there (the
+    /// transform in force with GTK's chain's uniform scale taken out, at
+    /// each place its frame may be; transformed twice, the transform in
+    /// force); and how far the renderer's three box passes of half its
+    /// radius, rounded up, carry it, at most, in any of them.
+    fn blur_frames(&self, r: f32, tails: &Tails) -> (Vec<Local>, f64) {
+        let r = f64::from(r);
+        let mut scales: Vec<f64> = tails
+            .list
+            .iter()
+            .filter_map(|t| uniform_scale(&t.s))
+            .collect();
+        // (Past the walk: as large as the history can enlarge.)
+        if let Some(p) = &tails.cut {
+            scales.push(p.stretch.max(1.0));
+        }
+        // (Transformed twice: in the frame of the transform in force.)
+        if tails.list.iter().any(|t| !t.uniform) || tails.cut.is_some() || scales.is_empty() {
+            scales.push(1.0);
+        }
+        let largest = scales.iter().copied().fold(0.0, f64::max);
+        let doubling = tails.list.iter().any(|t| !t.uniform) || tails.cut.is_some();
+        let mut bases: Vec<(Affine, u32)> = std::iter::once((self.m, 0))
+            .chain(self.twice.at.iter().map(|(c, _, id)| (*c, *id)))
+            .collect();
+        // (Anywhere: the transform in force, shrunk as far as any of them
+        // may be from it.)
+        if let Some(bound) = self.twice.anywhere {
+            let mut far = self.m;
+            let by = (bound / self.m.magnitude()).max(1.0);
+            far.scale(1.0 / by, 1.0 / by);
+            bases.push((far, u32::MAX));
+        }
+        let (mut locals, mut passes) = (Vec::new(), 0.0f64);
+        for (g, base) in &bases {
+            for &s in &scales {
+                let local = r * s;
+                if r > 0.0 && local.is_finite() {
+                    passes = passes.max(3.0 * (local / 2.0).ceil() * g.magnitude() / s);
+                }
+            }
+            // Drawn once: in the frame shrunk by the largest uniform scale
+            // GTK's chain may be at a place its frame may be.
+            let mut frame = *g;
+            frame.scale(1.0 / largest, 1.0 / largest);
+            if let Some(inv) = frame.inverse() {
+                locals.push(Local {
+                    base: *base,
+                    twice: false,
+                    inv,
+                    radius: r * largest,
+                    content: None,
+                });
+            }
+            // Transformed twice here: in the frame of where it is drawn now.
+            if doubling && let Some(inv) = g.inverse() {
+                locals.push(Local {
+                    base: *base,
+                    twice: true,
+                    inv,
+                    radius: r,
+                    content: None,
+                });
+            }
+        }
+        locals.retain(|l: &Local| l.radius.is_finite() && r > 0.0);
+        (locals, passes)
+    }
+
+    /// `local`, through the transform in force, cut to what the levels open
+    /// let through and to what can be seen; and the same where GTK may draw
+    /// it: as meant, or in a blur GTK may transform twice, at each place it
+    /// may (cut by the clips where GTK may have them; past [`PLACES`], or
+    /// in a preview's tile, whose place on the screen the meter doesn't
+    /// know, all that can be seen): both, to be charged together (R-A, the
+    /// owner's: charged where GTK 4.24 draws it, and where a GTK fixed
+    /// would).
+    fn seen_two(&self, local: [f64; 4]) -> (Option<[f64; 4]>, Option<[f64; 4]>) {
+        let g = self.doubled().then(|| {
+            self.twice
+                .bound(local)
+                .unwrap_or_else(|| self.reachable_g())
+        });
+        self.seen_two_at(self.m.bound(local), g)
+    }
+
+    /// [`Meter::seen_two`] of a box on the layer, `b` where it is meant to
+    /// be and, in a blur GTK may transform twice, `g` where GTK may draw it.
+    fn seen_two_at(
+        &self,
+        b: [f64; 4],
+        g: Option<[f64; 4]>,
+    ) -> (Option<[f64; 4]>, Option<[f64; 4]>) {
+        let b = meet(b, self.reachable()).and_then(|x| self.seen_clip(x));
+        let Some(g) = g else {
+            return (b, b);
+        };
+        let gb = if self.anywhere() {
+            self.seen_clip_g(self.reachable_g())
         } else {
-            meet(g.bound(local), self.reachable()).and_then(|x| self.seen_clip_g(x))
+            meet(g, self.reachable_g()).and_then(|x| self.seen_clip_g(x))
         };
         (b, gb)
     }
 
-    /// [`Meter::seen_clip`] where GTK 4.24 draws: each clip where it has it.
+    /// A box shadow's box on the layer as GTK 4.24 may make it, where it is
+    /// meant to be and, in a blur GTK may transform twice, where GTK may
+    /// draw it ([`Meter::seen_two_at`]'s). GTK makes one in its state's
+    /// transform's scales and translation, its outline and offset scaled,
+    /// its spread and blur not, then draws it through its frame
+    /// (`gtk_snapshot_add_outset_shadow`; 16-C4: grown by its spread and
+    /// blur first and then scaled, a spread of 40 under a scale of 0.25
+    /// reached 10 where GTK's reaches 40, and what GTK inked was charged
+    /// nothing); under a turn or a mirror its check pushes a frame of the
+    /// transform, and it is drawn as it is. Where its frame is the meter
+    /// doesn't know (16-CC1): GTK's box at each place it may be, together.
+    fn shadow_boxes(&self, rect: &Rect, s: &Shadow, tails: &Tails) -> ([f64; 4], Option<[f64; 4]>) {
+        // GTK's box in a frame, its state's transform `t` (a positive scale
+        // and a translation) after it.
+        let gtk = |frame: &Affine, t: &Affine| {
+            let [a, _, _, d, e, f] = t.0;
+            let scaled = [
+                (f64::from(rect[0]) * a + e) as f32,
+                (f64::from(rect[1]) * d + f) as f32,
+                (f64::from(rect[2]) * a) as f32,
+                (f64::from(rect[3]) * d) as f32,
+            ];
+            let offset = Shadow {
+                x: (f64::from(s.x) * a) as f32,
+                y: (f64::from(s.y) * d) as f32,
+                ..*s
+            };
+            frame.bound(box_shadow_bounds(&scaled, &offset))
+        };
+        // Where it is placed at `c`, from each place: GTK's chain from its
+        // frame there passes the check (a scale of no sign but plus, no turn
+        // among its steps, as GTK's floats have it too), or it may not and
+        // the frame is pushed (`frame` none: GTK's chain gives no frame of
+        // its own back; anywhere).
+        let place = |c: &Affine, mine: bool| -> Option<[f64; 4]> {
+            let mut b = None;
+            for t in &tails.list {
+                let [a, bb, cc, d, ..] = t.whole.0;
+                let axis = bb == 0.0 && cc == 0.0;
+                let passes = axis && a >= 0.0 && d >= 0.0;
+                if passes {
+                    let frame = if mine {
+                        t.frame
+                    } else {
+                        c.then(&t.whole.inverse()?)
+                    };
+                    b = Some(union(b, gtk(&frame, &t.whole)));
+                }
+                if !passes || t.turned {
+                    b = Some(union(b, gtk(c, &Affine::IDENTITY)));
+                }
+            }
+            if let Some(p) = &tails.cut {
+                // (Past the walk: GTK's box grown as far as the widest frame
+                // there carries its spread and blur, any way turned.)
+                let reach = gtk_blur_reach((f64::from(s.blur.max(0.0)) / 2.0).ceil());
+                let by = (reach + f64::from(s.spread) + 1.0).max(0.0) * p.widest * 2.0;
+                b = Some(union(b, grow(gtk(c, &Affine::IDENTITY), by)));
+            }
+            b
+        };
+        let meant = place(&self.m, true).unwrap_or_else(|| gtk(&self.m, &Affine::IDENTITY));
+        if !self.doubled() {
+            return (meant, None);
+        }
+        if self.anywhere() || tails.cut.is_some() {
+            return (meant, Some(self.reachable_g()));
+        }
+        let mut g = None;
+        for (c, e, _) in &self.twice.at {
+            match place(c, false) {
+                Some(b) => g = Some(union(g, shift_by(b, *e))),
+                None => return (meant, Some(self.reachable_g())),
+            }
+        }
+        (meant, g)
+    }
+
+    /// [`Meter::seen_clip`] where GTK 4.24 draws: each clip, and the reach
+    /// of each level inside it, where it has them.
     fn seen_clip_g(&self, clip: [f64; 4]) -> Option<[f64; 4]> {
         let mut b = clip;
         for (i, level) in self.levels.iter().enumerate() {
             if let Some(c) = level.clip_g.or(level.clip) {
-                b = meet(b, reach_in(c?, reach_of(self.levels[i + 1..].iter())))?;
+                b = meet(b, reach_in(c?, reach_of_g(self.levels[i + 1..].iter())))?;
             }
         }
         Some(b)
+    }
+
+    /// [`Meter::reachable`] where GTK 4.24 draws.
+    fn reachable_g(&self) -> [f64; 4] {
+        reach_in(self.visible, reach_of_g(self.levels.iter()))
     }
 
     /// What can be seen, grown by the reach of the blurs and shadows open:
@@ -1301,6 +1717,17 @@ impl Meter {
         self.charge_two(weight, b, None)
     }
 
+    /// [`Meter::charge`] of an area, in the layer's pixels or another's.
+    fn charge_area(&mut self, weight: f64, area: f64) -> Result<(), f64> {
+        let masks = self.levels.iter().filter(|l| l.mask).count() as f64;
+        self.charged_area += area;
+        self.spent += weight * (1.0 + CLIP_DEPTH * masks) * area / REFERENCE_AREA;
+        if self.spent > self.allowance {
+            return Err(self.spent / self.allowance);
+        }
+        Ok(())
+    }
+
     /// [`Meter::charge`] over two boxes together (where a GTK fixed would
     /// draw, and where GTK 4.24 does).
     fn charge_two(
@@ -1311,6 +1738,8 @@ impl Meter {
     ) -> Result<(), f64> {
         // Inside clips that are masks, everything is drawn through each.
         let masks = self.levels.iter().filter(|l| l.mask).count() as f64;
+        let inked = |x: Option<[f64; 4]>| x.map(|x| grow(x, 1.0));
+        self.charged_area += area_two(inked(b), inked(g));
         self.spent += weight * (1.0 + CLIP_DEPTH * masks) * area_two(b, g) / REFERENCE_AREA;
         if self.spent > self.allowance {
             return Err(self.spent / self.allowance);
@@ -1321,11 +1750,18 @@ impl Meter {
     /// The operation is recorded: its points, and what it opens or
     /// closes. `Err`: the frame is past its allowance (by that share).
     pub(crate) fn take(&mut self, op: &Op) -> Result<(), f64> {
+        // (A call: GTK may push a frame of its own at it, in the state it
+        // is made in, before what it opens.)
+        if !matches!(op, Op::Translate(..) | Op::Scale(..) | Op::Rotate(..)) {
+            self.called = true;
+            let uniform = self.history.as_deref().is_none_or(|p| p.uniform_back);
+            self.strong |= may_push(op, uniform);
+        }
+        self.take_op(op)
+    }
+
+    fn take_op(&mut self, op: &Op) -> Result<(), f64> {
         self.offscreen_opens(op);
-        // Where GTK draws it (R-A: a blur GTK 4.24 transforms twice), and
-        // where it did before it (a blur's own node is there).
-        let before = self.gtk.placed();
-        self.gtk.take(op, self.offscreen.density);
         // What the app hands the toolkit nothing of costs nothing: a shape
         // of no size as written, which replay skips before any transform,
         // whatever box a turn would make of its corners (Astra's twelfth
@@ -1342,16 +1778,24 @@ impl Meter {
         let turned = self.m.turned();
         // Points beside the area's, if what is drawn is seen at all.
         let mut extra = 0.0;
+        // A box shadow's boxes on the layer, seen, and GTK's ([`Meter::shadow_boxes`]).
+        let mut shadow_seen = None;
         let (weight, local): (f64, Option<[f64; 4]>) = match op {
             Op::Translate(dx, dy) => {
+                self.record(op);
+                self.twice.step(op);
                 self.m.translate(f64::from(*dx), f64::from(*dy));
                 return Ok(());
             }
             Op::Scale(sx, sy) => {
+                self.record(op);
+                self.twice.step(op);
                 self.m.scale(f64::from(*sx), f64::from(*sy));
                 return Ok(());
             }
             Op::Rotate(degrees) => {
+                self.record(op);
+                self.twice.step(op);
                 self.m.rotate(f64::from(*degrees));
                 return Ok(());
             }
@@ -1375,12 +1819,17 @@ impl Meter {
                 // costs its own area.
                 self.charge(weight, clip.and_then(|c| self.seen_clip(c)))?;
                 let mask = radius.is_some() || self.m.turned();
-                // (Where GTK 4.24 has it, in a blur it transforms twice.)
-                let clip_g = self.doubled().map(|g| {
+                // (Where GTK 4.24 may have it, in a blur it may transform
+                // twice; anywhere, no cut.)
+                let clip_g = self.doubled().then(|| {
                     if rect[2] <= 0.0 || rect[3] <= 0.0 {
                         None
+                    } else if self.anywhere() {
+                        Some(self.reachable_g())
                     } else {
-                        meet(g.bound(rect_box(rect)), self.reachable())
+                        self.twice
+                            .bound(rect_box(rect))
+                            .and_then(|g| meet(g, self.reachable_g()))
                     }
                 });
                 self.open(0.0, [0.0; 4], Some(clip), false);
@@ -1395,23 +1844,40 @@ impl Meter {
                 return Ok(());
             }
             Op::PushBlur(r) => {
+                let tails = self.tails();
                 // Charged over its surface, at its radius in the layer's
-                // pixels, as drawn.
-                // (GTK's blur node is where GTK drew before it, in a frame
-                // of its own: transformed once, whatever is drawn in it; in
-                // a blur GTK transforms twice, the larger of that and the
-                // transform meant.)
-                let by = self.m.magnitude().max(before.magnitude());
+                // pixels, as drawn: GTK's blur node is where GTK drew before
+                // it, in a frame of its own, transformed once whatever is
+                // drawn in it; where it is meant to be, or where GTK may
+                // draw it already: the larger.
+                let by = self.m.magnitude().max(self.twice.magnitude());
                 let device = f64::from(*r) * by;
-                // (It reaches as far as the renderer's blur does: GTK's
-                // reach, [`SURFACE_GROWTH`]; three radii made a clip outside
-                // it let through twice what the renderer draws in it.)
-                self.open(0.0, [SURFACE_GROWTH * device; 4], None, false);
+                // It reaches as far as the renderer's blur does: GTK's
+                // reach, [`SURFACE_GROWTH`] (three radii made a clip outside
+                // it let through twice what the renderer draws in it), and
+                // as far as the software renderer's three box passes of
+                // half its radius rounded up carry it, in its frame: three
+                // pixels at least, which under a radius of two is past GTK's
+                // reach (`blur_image_surface`, GTK 4.24; the meter's fuzz,
+                // round 16: GTK inked 3 px past a blur of 0.3, which
+                // reached 0.4). Its frames: [`Meter::blur_frames`].
+                let (locals, passes) = self.blur_frames(*r, &tails);
+                let (twice, born) = self.twice_in_blur(&tails);
+                self.open(0.0, [(SURFACE_GROWTH * device).max(passes); 4], None, false);
+                if let Some(level) = self.levels.last_mut() {
+                    level.locals = locals;
+                    level.born = born;
+                }
+                // What is drawn in it, where GTK may draw it: transformed
+                // twice under a turn, a mirror or an uneven scale, whatever
+                // came before (16-CC1).
+                self.twice = twice;
                 if *r > 0.0 {
                     self.blurs(std::iter::once(Surface {
                         weight: BLUR_SURFACE,
                         growth: SURFACE_GROWTH * device,
                         shift: [0.0, 0.0],
+                        shift_g: [0.0; 4],
                     }));
                 }
                 return Ok(());
@@ -1426,37 +1892,58 @@ impl Meter {
                 // nothing, and counts for nothing (Astra's ninth review,
                 // item 1: the app hands GTK a shadow's colour, offset and
                 // blur alone).
-                // (In a blur GTK transforms twice, where it moves things
-                // too: each way, the further.)
+                // (In a blur GTK may transform twice, it moves things its own
+                // way at each place GTK may draw it: each keeps its own move,
+                // 16-C5.)
                 let m = self.m;
-                let g = self.doubled().unwrap_or(m);
-                let by = m.magnitude().max(g.magnitude());
-                let shift = |s: &Shadow| {
-                    let ([mx, my], [gx, gy]) = (
-                        m.shift(f64::from(s.x), f64::from(s.y)),
-                        g.shift(f64::from(s.x), f64::from(s.y)),
-                    );
-                    // The larger move each way, as a move that way.
-                    let pick = |a: f64, b: f64| if a.abs() >= b.abs() { a } else { b };
-                    [pick(mx, gx), pick(my, gy)]
-                };
+                let places: Vec<Affine> = self.twice.at.iter().map(|(c, ..)| *c).collect();
+                let by = m.magnitude().max(self.twice.magnitude());
+                let shift = |t: &Affine, s: &Shadow| t.shift(f64::from(s.x), f64::from(s.y));
                 // (Each way only as far as it moves it, that way: as far
                 // every way, a shadow moving its copy 600 px to the right
                 // reached 600 px to the left too, and blurs around it were
                 // charged for a window's worth of what is drawn nowhere
                 // near it; the meter's matrix test.) What is drawn is
                 // drawn where it is too.
-                let reach = list.iter().fold([0.0; 4], |r: Reach, s| {
-                    let [dx, dy] = shift(s);
-                    let g = SURFACE_GROWTH * f64::from(s.blur) * by;
-                    [
-                        r[0].max(g - dx),
-                        r[1].max(g - dy),
-                        r[2].max(g + dx),
-                        r[3].max(g + dy),
-                    ]
+                let reach_by = |t: &Affine| {
+                    list.iter().fold([0.0; 4], |r: Reach, s| {
+                        let [dx, dy] = shift(t, s);
+                        let g = SURFACE_GROWTH * f64::from(s.blur) * by;
+                        [
+                            r[0].max(g - dx),
+                            r[1].max(g - dy),
+                            r[2].max(g + dx),
+                            r[3].max(g + dy),
+                        ]
+                    })
+                };
+                let anywhere = self.anywhere();
+                let reach = reach_by(&m);
+                let reach_g = self.doubled().then(|| {
+                    if anywhere {
+                        // (Anywhere: as far as any offset may carry it, any
+                        // way.)
+                        let far = list.iter().fold(0.0f64, |r, s| {
+                            let moved = f64::from(s.x).hypot(f64::from(s.y)) * by;
+                            r.max(SURFACE_GROWTH * f64::from(s.blur) * by + moved)
+                        });
+                        [far; 4]
+                    } else {
+                        places.iter().fold([0.0; 4], |acc: Reach, c| {
+                            let r = reach_by(c);
+                            [
+                                acc[0].max(r[0]),
+                                acc[1].max(r[1]),
+                                acc[2].max(r[2]),
+                                acc[3].max(r[3]),
+                            ]
+                        })
+                    }
                 });
                 self.open(SHADOW_DRAWN * list.len() as f64, reach, None, false);
+                if let Some(level) = self.levels.last_mut() {
+                    level.reach_g = reach_g;
+                }
                 // Each blurred one over its surface, at its blur in the
                 // layer's pixels (Gemini's fifth review, item 10: charged
                 // at its blur as written, a shadow of 0.1 under a scale of
@@ -1464,10 +1951,33 @@ impl Meter {
                 let blurred: Vec<Surface> = list
                     .iter()
                     .filter(|s| s.blur > 0.0)
-                    .map(|s| Surface {
-                        weight: SHADOW_SURFACE,
-                        growth: SURFACE_GROWTH * f64::from(s.blur) * by,
-                        shift: shift(s),
+                    .map(|s| {
+                        let meant = shift(&m, s);
+                        let shift_g = if anywhere {
+                            let far = f64::from(s.x).hypot(f64::from(s.y)) * by;
+                            [-far, -far, far, far]
+                        } else if places.is_empty() {
+                            [meant[0], meant[1], meant[0], meant[1]]
+                        } else {
+                            places.iter().fold(
+                                [
+                                    f64::INFINITY,
+                                    f64::INFINITY,
+                                    f64::NEG_INFINITY,
+                                    f64::NEG_INFINITY,
+                                ],
+                                |acc, c| {
+                                    let [x, y] = shift(c, s);
+                                    [acc[0].min(x), acc[1].min(y), acc[2].max(x), acc[3].max(y)]
+                                },
+                            )
+                        };
+                        Surface {
+                            weight: SHADOW_SURFACE,
+                            growth: SURFACE_GROWTH * f64::from(s.blur) * by,
+                            shift: meant,
+                            shift_g,
+                        }
                     })
                     .collect();
                 self.blurs(blurred.into_iter());
@@ -1503,8 +2013,15 @@ impl Meter {
             }
             Op::Circle { paint: p, .. } => (masked(p, turned), shape_box(op, glyphs)),
             Op::Fill { path, paint: p, .. } => {
+                // (Its box, worked out once: none, a path of no area, which
+                // in a gradient replay hands GTK nothing of.)
+                let b = shape_box(op, glyphs);
+                if b.is_none() && matches!(p, Paint::Gradient(_)) {
+                    self.picture = 0.0;
+                    return Ok(());
+                }
                 self.cross(path, 0.0, STRAIN_FILL)?;
-                (masked(p, turned), shape_box(op, glyphs))
+                (masked(p, turned), b)
             }
             Op::Stroke {
                 path,
@@ -1535,9 +2052,13 @@ impl Meter {
                 shadow: s,
             } => {
                 let b = shape_box(op, glyphs).unwrap_or_else(|| box_shadow_bounds(rect, s));
+                // (On the layer as GTK may make it.)
+                let tails = self.tails();
+                let (meant, gtk) = self.shadow_boxes(rect, s, &tails);
+                let (sb, sg) = self.seen_two_at(meant, gtk);
+                shadow_seen = Some((sb, sg, gtk.map_or(meant, |g| union(Some(meant), g))));
                 // Its blur, and its corners', in the layer's pixels, if it
                 // is seen at all.
-                let (sb, sg) = self.seen_two(b);
                 if sb.is_some() || sg.is_some() {
                     // The toolkit blurs by the shadow's own blur whatever
                     // the scale shrinks it to (a shadow of 7400 x 6200 px
@@ -1576,7 +2097,12 @@ impl Meter {
         {
             level.drew = true;
         }
-        let (b, g) = self.seen_two(local);
+        let (b, g) = match shadow_seen {
+            Some((b, g, _)) => (b, g),
+            None => self.seen_two(local),
+        };
+        self.charged_over(b);
+        self.charged_over(g);
         self.offscreen_drawn(op, b, g);
         // A picture drawn at all costs its own pixels too.
         let seen = b.is_some() || g.is_some();
@@ -1586,6 +2112,57 @@ impl Meter {
         if seen {
             self.spent += extra;
         }
+        // In the frames of each blur open, where GTK may draw it (16-C2): each
+        // place in the surfaces of its own (drawn once, or transformed twice
+        // there), never another's (GTK draws one of them).
+        if (b.is_some() || g.is_some()) && self.levels.iter().any(|l| !l.locals.is_empty()) {
+            let places: Vec<(Affine, [f64; 4], u32)> = std::iter::once((self.m, [0.0; 4], 0))
+                .chain(self.twice.at.iter().copied())
+                .collect();
+            let all = self.anywhere().then(|| self.reachable_g());
+            let feeds: Vec<Vec<(u32, bool)>> = self
+                .levels
+                .iter()
+                .map(|level| {
+                    if level.locals.is_empty() {
+                        Vec::new()
+                    } else {
+                        places
+                            .iter()
+                            .map(|(.., id)| self.surface_of(*id, level.born))
+                            .collect()
+                    }
+                })
+                .collect();
+            for (level, feeds) in self.levels.iter_mut().zip(&feeds) {
+                for l in &mut level.locals {
+                    let meant = l.base == 0 && !l.twice;
+                    let at = match (shadow_seen, all) {
+                        (Some((sb, sg, _)), _) => {
+                            let x = if meant { sb } else { sg };
+                            x.map(|x| l.inv.bound(x))
+                        }
+                        (None, Some(all)) if !meant => Some(l.inv.bound(all)),
+                        _ => places
+                            .iter()
+                            .zip(feeds)
+                            .filter(|(_, f)| **f == (l.base, l.twice))
+                            .map(|((c, e, _), _)| {
+                                if *e == [0.0; 4] {
+                                    l.inv.then(c).bound(local)
+                                } else {
+                                    l.inv.bound(shift_by(c.bound(local), *e))
+                                }
+                            })
+                            .fold(None, |acc, x| Some(union(acc, x))),
+                    };
+                    if let Some(at) = at {
+                        l.content = Some(union(l.content, at));
+                    }
+                }
+            }
+        }
+        // (GTK's box of it is kept for every shape, where it draws it: 16-C6.)
         if let Some(level) = self.levels.last_mut() {
             if let Some(b) = b {
                 level.content = Some(union(level.content, b));
@@ -1628,8 +2205,12 @@ impl Meter {
     fn open(&mut self, weight: f64, reach: Reach, clip: Option<Option<[f64; 4]>>, whole: bool) {
         self.levels.push(Level {
             m: self.m,
+            history: self.history.clone(),
+            strong: self.strong,
+            twice: self.twice.clone(),
             weight,
             reach,
+            reach_g: None,
             whole,
             clip,
             mask: false,
@@ -1639,6 +2220,8 @@ impl Meter {
             content: None,
             content_g: None,
             surfaces: Vec::new(),
+            locals: Vec::new(),
+            born: [u32::MAX; 2],
             inner_held: 0.0,
         });
     }
@@ -1658,6 +2241,9 @@ impl Meter {
         };
         self.offscreen_closes(&level);
         self.m = level.m;
+        self.history = level.history.clone();
+        self.strong = level.strong;
+        self.twice = level.twice.clone();
         if let Some(outer) = self.levels.last_mut() {
             outer.drew |= level.drew;
             // A mask whose mask GTK was handed nothing of is no node at
@@ -1690,16 +2276,39 @@ impl Meter {
         // around it, then left nothing of, and the blurs around it were
         // charged nothing).
         // (What GTK 4.24 draws where it isn't meant to, apart: R-A.)
-        let reach =
-            |c: Option<[f64; 4]>| c.and_then(|c| meet(reach_out(c, level.reach), self.reachable()));
-        let reached = reach(level.content).and_then(|b| self.seen_clip(b));
-        let reached_g = reach(level.content_g).and_then(|b| self.seen_clip_g(b));
+        let reach_g = level.reach_g.unwrap_or(level.reach);
+        let reached = level
+            .content
+            .and_then(|c| meet(reach_out(c, level.reach), self.reachable()))
+            .and_then(|b| self.seen_clip(b));
+        let reached_g = level
+            .content_g
+            .and_then(|c| meet(reach_out(c, reach_g), self.reachable_g()))
+            .and_then(|b| self.seen_clip_g(b));
+        self.charged_over(reached);
+        self.charged_over(reached_g);
         if let Some(outer) = self.levels.last_mut() {
             if let Some(b) = reached {
                 outer.content = Some(union(outer.content, b));
             }
             if let Some(g) = reached_g {
                 outer.content_g = Some(union(outer.content_g, g));
+            }
+        }
+        // What it reaches past what was drawn in it counts in the frames of
+        // the blurs around it too (16-C2).
+        if level.reach.iter().chain(&reach_g).any(|r| *r > 0.0) {
+            for outer in &mut self.levels {
+                for l in &mut outer.locals {
+                    let x = if l.base == 0 && !l.twice {
+                        reached
+                    } else {
+                        reached_g
+                    };
+                    if let Some(x) = x {
+                        l.content = Some(union(l.content, l.inv.bound(x)));
+                    }
+                }
             }
         }
         // (A blend over all that can be seen through its clips, or, if
@@ -1720,33 +2329,61 @@ impl Meter {
         // took), grown by that again.
         let d = self.offscreen.density;
         let mut held: f64 = 0.0;
+        // What can be seen where the level's node is drawn, where GTK draws
+        // it: the clips around it (a blur's own surface is cut to it).
+        let clip_g = self.seen_clip_g(self.reachable_g());
         for s in &level.surfaces {
-            let [dx, dy] = s.shift;
             // Its surface where what it blurs is meant to be, and where
-            // GTK 4.24 draws it if that isn't there (R-A): charged
-            // together, and held as the larger (GTK makes one).
+            // GTK 4.24 draws it (R-A), each moved as it is there (16-C5):
+            // charged together, and held as the larger (GTK makes one).
             let surface = |content: Option<[f64; 4]>, g: bool| {
                 let [x0, y0, x1, y1] = content?;
-                let drawn = [x0 + dx, y0 + dy, x1 + dx, y1 + dy];
-                meet(grow(drawn, s.growth), self.reachable())
-                    .and_then(|b| {
-                        if g {
-                            self.seen_clip_g(b)
-                        } else {
-                            self.seen_clip(b)
-                        }
-                    })
-                    .map(|b| grow(b, s.growth))
+                let [dx, dy] = s.shift;
+                let drawn = if g {
+                    shift_by([x0, y0, x1, y1], s.shift_g)
+                } else {
+                    [x0 + dx, y0 + dy, x1 + dx, y1 + dy]
+                };
+                let grown = grow(drawn, s.growth);
+                if g {
+                    meet(grown, self.reachable_g()).and_then(|b| self.seen_clip_g(b))
+                } else {
+                    meet(grown, self.reachable()).and_then(|b| self.seen_clip(b))
+                }
+                .map(|b| grow(b, s.growth))
             };
             let (sm, sg) = (
                 surface(level.content, false),
                 surface(level.content_g, true),
             );
+            self.charged_over(sm);
+            self.charged_over(sg);
             if sm.is_some() || sg.is_some() {
+                // A blur's surface in its own coordinates, as the software
+                // renderer makes it, where that is larger: what is drawn in
+                // it, as far as it is seen where GTK draws it, grown by its
+                // reach there (16-C2). On the screen, as GL makes it.
+                // (The clip's extents where its node is drawn, grown by its
+                // reach, met with what is drawn in it grown so too.)
+                let own = level
+                    .locals
+                    .iter()
+                    .filter_map(|l| {
+                        let by = gtk_blur_reach(0.5 * l.radius);
+                        let clip = grow(l.inv.bound(clip_g?), by);
+                        let seen = grow(l.inv.bound(level.content_g?), by);
+                        let at = meet(meet(grow(l.content?, by), seen)?, clip)?;
+                        Some(area(Some(at)))
+                    })
+                    .fold(0.0, f64::max);
                 // (A shadow's blurs are made one after another.)
-                held = held.max(SURFACE_HELD * area(sm).max(area(sg)) * d * d);
+                held = held.max(SURFACE_HELD * (area(sm).max(area(sg)) * d * d).max(own));
                 self.spent += BLUR_CALL;
                 self.charge_two(s.weight, sm, sg)?;
+                let screen = area_two(sm, sg);
+                if own > screen {
+                    self.charge_area(s.weight, own - screen)?;
+                }
             }
         }
         self.surfaces_held(held + level.inner_held);
@@ -1925,11 +2562,15 @@ impl Meter {
         self.tile = tile;
     }
 
-    /// The device pixels to one of the layer's, through the transform in
-    /// force (its scales and turns, saved and restored with it) and the
-    /// window's scale.
-    pub(crate) fn screen_scale(&self) -> f64 {
-        self.m.magnitude() * self.offscreen.density.max(1.0)
+    /// The device pixels to one of the layer's for a blur opened now,
+    /// through the transform in force (its scales and turns, saved and
+    /// restored with it) and the window's scale; where GTK 4.24 draws it
+    /// transformed twice, the larger of that and the transform meant (16-C3:
+    /// under `scale(10, 1)` and a blur of 0, GTK draws a blur of 11 in it
+    /// 1,100 pixels across, and it was held to 1,000 as 110).
+    pub(crate) fn blur_scale(&self) -> f64 {
+        let by = self.m.magnitude().max(self.twice.magnitude());
+        by * self.offscreen.density.max(1.0)
     }
 
     /// What the frame has the renderer hold off-screen so far, in bytes.
@@ -1946,9 +2587,9 @@ impl Meter {
     /// (Of two boxes together: R-A.)
     fn offscreen_hold_two(&mut self, per: f64, b: Option<[f64; 4]>, g: Option<[f64; 4]>) {
         let d = self.offscreen.density;
-        let reach = reach_of(self.levels.iter());
-        let on = reach_in(self.offscreen.surface, reach);
-        let (b, g) = (b.and_then(|b| meet(b, on)), g.and_then(|g| meet(g, on)));
+        let on = reach_in(self.offscreen.surface, reach_of(self.levels.iter()));
+        let on_g = reach_in(self.offscreen.surface, reach_of_g(self.levels.iter()));
+        let (b, g) = (b.and_then(|b| meet(b, on)), g.and_then(|g| meet(g, on_g)));
         self.offscreen.held += per * area_two(b, g) * d * d;
     }
 
@@ -2011,10 +2652,19 @@ impl Meter {
         if per <= 0.0 {
             return;
         }
-        let reach =
-            |c: Option<[f64; 4]>| c.and_then(|c| meet(reach_out(c, level.reach), self.reachable()));
-        let b = reach(level.content).and_then(|b| self.seen_clip(b));
-        let g = reach(level.content_g).and_then(|b| self.seen_clip_g(b));
+        let b = level
+            .content
+            .and_then(|c| meet(reach_out(c, level.reach), self.reachable()))
+            .and_then(|b| self.seen_clip(b));
+        let g = level
+            .content_g
+            .and_then(|c| {
+                meet(
+                    reach_out(c, level.reach_g.unwrap_or(level.reach)),
+                    self.reachable_g(),
+                )
+            })
+            .and_then(|b| self.seen_clip_g(b));
         self.offscreen_hold_two(per, b, g);
     }
 }

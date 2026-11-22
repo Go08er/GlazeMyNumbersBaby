@@ -62,6 +62,14 @@
 //!   windows …`;
 //! - `report`: what Settings' theme section says of the theme (its notes),
 //!   on a line `GMNB_STEPS: report …`, its lines joined by ` | `;
+//! - `appearance`: what Settings' light-or-dark switch shows, on a line
+//!   `GMNB_STEPS: appearance <system|light|dark>` (`none` if Settings isn't
+//!   open);
+//! - `styled`: what the style made of the window, on a line `GMNB_STEPS:
+//!   styled shown <theme> header <colour> <height> key <colour> <height>`
+//!   (`base` for the base look): the theme showing, and the header bar's
+//!   and the first shown key's colour and least height, as GTK works them
+//!   out (from the main provider's properties; without them, its own);
 //! - `quit`: what sound has done, a line on stderr (as `GMNB_THEME_STATS`
 //!   writes it), then a line `error: ...` if the chosen theme didn't load
 //!   (why, as Settings says it under the themes), a line `note: ...` for
@@ -113,6 +121,8 @@ enum Step {
     SetHeld(String),
     Windows,
     Report,
+    Styled,
+    Appearance,
     Quit,
 }
 
@@ -133,6 +143,8 @@ fn parse(spec: &str) -> VecDeque<Step> {
                 "openheld" => return Some(Step::OpenHeld),
                 "windows" => return Some(Step::Windows),
                 "report" => return Some(Step::Report),
+                "styled" => return Some(Step::Styled),
+                "appearance" => return Some(Step::Appearance),
                 "tiles" => return Some(Step::Tiles),
                 "options" => return Some(Step::Options),
                 _ => {}
@@ -586,6 +598,44 @@ fn next(win: Rc<Window>, steps: std::cell::RefCell<VecDeque<Step>>, gap: u64) {
                 }
                 None => eprintln!("GMNB_STEPS: no report"),
             }
+        }
+        Step::Appearance => {
+            let root: gtk::Widget = win.widget().upcast();
+            let shown = find(&root, |w| w.has_css_class("wc-light-dark"))
+                .and_then(|row| find(&row, |w| w.is::<adw::ToggleGroup>()))
+                .and_then(|w| w.downcast::<adw::ToggleGroup>().ok())
+                .map(|t| {
+                    t.active_name()
+                        .map_or_else(|| "none".into(), |n| n.to_string())
+                });
+            eprintln!(
+                "GMNB_STEPS: appearance {}",
+                shown.unwrap_or_else(|| "none".into())
+            );
+        }
+        Step::Styled => {
+            let root: gtk::Widget = win.widget().upcast();
+            let header = find(&root, |w| w.is::<adw::HeaderBar>());
+            let key = shown_keypads(&root).iter().find_map(|pad| {
+                find(pad.upcast_ref(), |w| {
+                    w.is::<gtk::Button>() && w.has_css_class("wc-key")
+                })
+            });
+            let said = |w: Option<gtk::Widget>| match w {
+                Some(w) => format!(
+                    "{} {}",
+                    w.color().to_str(),
+                    w.measure(gtk::Orientation::Vertical, -1).0
+                ),
+                None => "none".to_string(),
+            };
+            let shown = win.ctx().hub.shown();
+            eprintln!(
+                "GMNB_STEPS: styled shown {} header {} key {}",
+                if shown.is_empty() { "base" } else { &shown },
+                said(header),
+                said(key)
+            );
         }
         Step::Quit => {
             eprintln!("sound: {}", win.ctx().hub.sound_report());

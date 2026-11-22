@@ -561,9 +561,21 @@ pub fn match_text_rendering() {
     s.set_gtk_hint_font_metrics(false);
 }
 
+/// The saved light-or-dark choice (`"theme"`) as one of the three: one
+/// that is none of them is "system", as GMNB starting, Settings' switch and
+/// a covered switch put back each take it (Astra's sixteenth review, the
+/// app, 16-AD2: the switch was handed the saved text as it was).
+pub fn appearance(saved: &str) -> &'static str {
+    match saved {
+        "light" => "light",
+        "dark" => "dark",
+        _ => "system",
+    }
+}
+
 pub fn apply_theme_setting(theme: &str) {
     let sm = adw::StyleManager::default();
-    sm.set_color_scheme(match theme {
+    sm.set_color_scheme(match appearance(theme) {
         "light" => adw::ColorScheme::ForceLight,
         "dark" => adw::ColorScheme::ForceDark,
         _ => adw::ColorScheme::Default,

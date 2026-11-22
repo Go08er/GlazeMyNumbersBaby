@@ -99,6 +99,12 @@ impl Bench {
         };
         let change = ms(t0.elapsed());
         self.started.set(Some((t0, change)));
+        // A theme's: the load asked for. One whose modules compile switches
+        // in later, and the frames until then are the theme before's: the
+        // first painted after that load has switched in (or failed) is
+        // timed, from the request (Astra's sixteenth review, the app,
+        // 16-AD6: the next painted frame was timed, the theme before's).
+        let load = matches!(step, Step::Theme(_)).then(|| ctx.hub.load_number());
         // The end of the next frame's paint. (A step that changed nothing
         // still gets a frame.)
         win.queue_draw();
@@ -108,6 +114,12 @@ impl Bench {
         let this = self.clone();
         let is_opacity = matches!(step, Step::Opacity(_));
         let id = clock.connect_after_paint(move |clock| {
+            if let Some(load) = load {
+                let hub = &this.win.ctx().hub;
+                if hub.load_number() == load && hub.waits_for(load) {
+                    return;
+                }
+            }
             let Some((t0, change)) = this.started.take() else {
                 return;
             };

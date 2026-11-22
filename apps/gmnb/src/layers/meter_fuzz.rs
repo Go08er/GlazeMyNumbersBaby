@@ -138,6 +138,16 @@ impl Rng {
         }
     }
 
+    /// A gradient, of any kind.
+    fn paint_gradient(&mut self) -> String {
+        loop {
+            let p = self.paint();
+            if p.starts_with("gmnb.") {
+                return p;
+            }
+        }
+    }
+
     /// A path built by `gmnb.path()` (with no move first, often), or SVG
     /// data, with more of the builder's after it now and then.
     fn path(&mut self) -> String {
@@ -195,7 +205,13 @@ impl Rng {
     fn svg(&mut self) -> String {
         let n = |r: &mut Rng| format!("{:.2}", r.uniform(-30.0, 120.0));
         let mut d = format!("M{} {}", n(self), n(self));
+        // (Stray commas now and then: between numbers or sets, which GTK
+        // takes, before a command or at the end, which it refuses: 16-C7.)
+        let commas = self.chance(0.25);
         for _ in 0..1 + self.below(5) {
+            if commas && self.chance(0.3) {
+                d += self.pick(&[",", " ,", ", "]);
+            }
             let rel = self.chance(0.3);
             let c = |s: &str| if rel { s.to_lowercase() } else { s.to_string() };
             d += &match self.below(8) {
@@ -232,6 +248,12 @@ impl Rng {
                 _ => format!(" M{} {}", n(self), n(self)),
             };
         }
+        if commas && self.chance(0.3) {
+            d += self.pick(&[",", " ,", ", ", ",0 0", ", 1,2"]);
+        }
+        if commas && self.chance(0.3) {
+            d = d.replacen(' ', ",", 1);
+        }
         d
     }
 
@@ -253,6 +275,42 @@ impl Rng {
 
     /// One shape.
     fn shape(&mut self) -> String {
+        // (Calls replay hands GTK nothing of, or less than they say, now
+        // and then: a picture it has no texture for, a gradient stroke of
+        // no contour, an angled gradient over a rect too small for its ends
+        // to part. Claude's sixteenth review, 16-CC1.)
+        if self.chance(0.08) {
+            return match self.below(4) {
+                0 => format!(
+                    "draw:image({}, {}, {}, {}, {})",
+                    self.pick(&["STILL", "BROKEN"]),
+                    self.num(),
+                    self.num(),
+                    self.size(),
+                    self.size()
+                ),
+                1 => format!(
+                    "draw:stroke({}, {}, {})",
+                    self.pick(&[
+                        "gmnb.path():circle(0, 0, 0)",
+                        "gmnb.path():move_to(10, 10)",
+                        "gmnb.path()",
+                    ]),
+                    self.size(),
+                    self.paint_gradient()
+                ),
+                _ => format!(
+                    "draw:rect({}, {}, {:e}, {:e}, gmnb.linear({{ angle = {}, colors = {{ {}, {} }} }}))",
+                    self.num(),
+                    self.num(),
+                    self.uniform(1e-7, 1e-3),
+                    self.uniform(1e-7, 1e-3),
+                    self.num(),
+                    self.colour(),
+                    self.colour()
+                ),
+            };
+        }
         match self.below(9) {
             0 => format!(
                 "draw:rect({}, {}, {}, {}, {})",
@@ -348,7 +406,7 @@ impl Rng {
 
     fn level(&mut self, depth: usize) -> String {
         let inner = |r: &mut Rng| r.content(depth);
-        match self.below(10) {
+        match self.below(15) {
             0 => format!(
                 "draw:push_clip({}, {}, {}, {}{}) {} draw:pop()",
                 self.num(),
@@ -421,11 +479,119 @@ impl Rng {
                 self.uniform(0.0, 20.0),
                 inner(self)
             ),
+            // Long chains of translations, large and small (a float loses
+            // the small beside the large: 16-C1), around a blur or not.
+            10 => {
+                let mut chain = String::new();
+                for _ in 0..2 + self.below(4) {
+                    let v = |r: &mut Rng| match r.below(4) {
+                        0 => format!(
+                            "{:?}",
+                            r.uniform(1e5, 1e9) * if r.chance(0.5) { -1.0 } else { 1.0 }
+                        ),
+                        1 => format!("{:?}", r.uniform(-0.05, 0.05)),
+                        2 => r.pick(&["1e6", "-1e6", "1e7", "-1e7"]).to_string(),
+                        _ => r.num(),
+                    };
+                    chain += &format!("draw:translate({}, {}) ", v(self), v(self));
+                }
+                if self.chance(0.5) {
+                    format!(
+                        "draw:save() {chain}draw:push_blur({:?}) {} draw:pop() draw:restore()",
+                        self.uniform(0.0, 20.0),
+                        inner(self)
+                    )
+                } else {
+                    format!("draw:save() {chain}{} draw:restore()", inner(self))
+                }
+            }
+            // A shadow, mirrored or not, in a blur GTK transforms twice
+            // (16-C5).
+            11 => format!(
+                "draw:save() draw:translate(48, 36) {} draw:translate(-48, -36) draw:push_blur({:?}) \
+                 draw:push_shadow({{ {{ x = {}, y = {}, blur = {:?}, color = {} }} }}) {} draw:pop() draw:pop() draw:restore()",
+                self.doubling(),
+                self.uniform(0.0, 12.0),
+                self.num(),
+                self.num(),
+                self.uniform(0.0, 20.0),
+                self.colour(),
+                inner(self)
+            ),
+            // An effect around what GTK draws as meant and what it draws
+            // twice transformed (16-C6).
+            12 => {
+                let open = match self.below(3) {
+                    0 => format!("draw:push_blur({:?})", self.uniform(0.0, 20.0)),
+                    1 => format!(
+                        "draw:push_shadow({{ {{ x = {}, y = {}, blur = {:?}, color = {} }} }})",
+                        self.num(),
+                        self.num(),
+                        self.uniform(0.0, 20.0),
+                        self.colour()
+                    ),
+                    _ => format!("draw:push_opacity({:?})", self.uniform(0.0, 1.0)),
+                };
+                format!(
+                    "{open} {} draw:save() draw:translate(48, 36) {} draw:translate(-48, -36) \
+                     draw:push_blur({:?}) {} draw:pop() draw:restore() {} draw:pop()",
+                    self.shape(),
+                    self.doubling(),
+                    self.uniform(0.0, 12.0),
+                    inner(self),
+                    self.shape()
+                )
+            }
+            // An outset box shadow with a spread under a positive scale,
+            // in a frame GTK pushed for a circle first or not (16-C4).
+            13 => {
+                let sx = self.uniform(0.1, 4.0);
+                let sy = if self.chance(0.5) {
+                    sx
+                } else {
+                    self.uniform(0.1, 4.0)
+                };
+                format!(
+                    "draw:save() draw:scale({sx:?}, {sy:?}) {}draw:shadow({}, {}, {}, {}, {}, {{ x = {}, y = {}, blur = {}, spread = {}, color = {} }}) {} draw:restore()",
+                    if self.chance(0.3) {
+                        "draw:circle(4, 4, 1, '#ffffff') "
+                    } else {
+                        ""
+                    },
+                    self.num(),
+                    self.num(),
+                    self.size(),
+                    self.size(),
+                    self.size(),
+                    self.num(),
+                    self.num(),
+                    self.size(),
+                    self.uniform(0.0, 80.0),
+                    self.colour(),
+                    inner(self)
+                )
+            }
             _ => format!(
                 "draw:save() draw:scale({:?}, {:?}) {} draw:restore()",
                 self.uniform(-3.0, 3.0),
                 self.uniform(-3.0, 3.0),
                 inner(self)
+            ),
+        }
+    }
+
+    /// A transform GTK 4.24 draws a blur's content under twice: a turn, a
+    /// mirror, an uneven scale (R-A).
+    fn doubling(&mut self) -> String {
+        match self.below(5) {
+            0 => format!("draw:rotate({:?})", self.uniform(-180.0, 180.0)),
+            1 => "draw:scale(-1, 1)".into(),
+            2 => "draw:scale(1, -1)".into(),
+            3 => "draw:scale(-1, -1)".into(),
+            _ => format!(
+                "draw:scale({:?}, {:?})",
+                self.uniform(0.3, 2.0),
+                self.uniform(0.3, 2.0)
             ),
         }
     }
@@ -448,6 +614,20 @@ struct Found {
 }
 
 impl Found {
+    fn report(&self) -> String {
+        let mut report = format!(
+            "{} frames ({} refused), {} shapes:",
+            self.frames, self.refused, self.ops
+        );
+        for (class, (n, first)) in &self.classes {
+            report += &format!(
+                "\n{class}: {n}{}\n  first: {first}",
+                if known(class) { " (known)" } else { "" }
+            );
+        }
+        report
+    }
+
     fn add(&mut self, class: String, case: impl FnOnce() -> String) {
         let entry = self.classes.entry(class).or_insert_with(|| (0, case()));
         entry.0 += 1;
@@ -462,6 +642,7 @@ fn known(class: &str) -> bool {
         || class.ends_with("(GTK's)")
         || class.ends_with("(GTK's floats)")
         || class.ends_with("(R-A's)")
+        || class.ends_with("(a still that doesn't decode)")
 }
 
 /// A shape whose width or height a float can't hold where it is: GTK's
@@ -632,6 +813,15 @@ fn ink_box(
     node: &gsk::RenderNode,
     view: [f32; 4],
 ) -> Option<[f64; 4]> {
+    ink(renderer, node, view).0
+}
+
+/// The box of the pixels `node` inks within `view`, and how many it inks.
+fn ink(
+    renderer: &impl IsA<gsk::Renderer>,
+    node: &gsk::RenderNode,
+    view: [f32; 4],
+) -> (Option<[f64; 4]>, usize) {
     let texture = renderer.render_texture(
         node,
         Some(&graphene::Rect::new(view[0], view[1], view[2], view[3])),
@@ -640,26 +830,40 @@ fn ink_box(
     let mut pixels = vec![0u8; w * h * 4];
     texture.download(&mut pixels, w * 4);
     let mut b: Option<[f64; 4]> = None;
+    let mut n = 0;
     for (i, p) in pixels.as_chunks::<4>().0.iter().enumerate() {
         if p[3] > 0 {
+            n += 1;
             let (x, y) = (
                 (i % w) as f64 + f64::from(view[0]),
                 (i / w) as f64 + f64::from(view[1]),
             );
-            let n = b.get_or_insert([x, y, x + 1.0, y + 1.0]);
-            *n = [
-                n[0].min(x),
-                n[1].min(y),
-                n[2].max(x + 1.0),
-                n[3].max(y + 1.0),
+            let e = b.get_or_insert([x, y, x + 1.0, y + 1.0]);
+            *e = [
+                e[0].min(x),
+                e[1].min(y),
+                e[2].max(x + 1.0),
+                e[3].max(y + 1.0),
             ];
         }
     }
-    b
+    (b, n)
 }
 
+/// A still of 64 x 16 (a picture that decodes) for the fuzz's pictures.
+const STILL: &[u8] = include_bytes!("../../themes/sprinkles/images/scallop-line.png");
+
 fn load(dir: &Path, cases: &[String], start: usize) -> Theme {
-    let mut source = String::from("local CASES = {\n");
+    // A still, and one of a header alone, which replay has no texture of.
+    std::fs::write(dir.join("still.png"), STILL).expect("the still");
+    let mut header = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR".to_vec();
+    header.extend(64u32.to_be_bytes());
+    header.extend(64u32.to_be_bytes());
+    header.extend([8, 6, 0, 0, 0, 0, 0, 0, 0]);
+    std::fs::write(dir.join("broken.png"), header).expect("the broken still");
+    let mut source = String::from(
+        "local STILL = gmnb.image('still.png')\nlocal BROKEN = gmnb.image('broken.png')\nlocal CASES = {\n",
+    );
     for case in cases {
         source += &format!("function(draw) {case} end,\n");
     }
@@ -674,6 +878,34 @@ fn load(dir: &Path, cases: &[String], start: usize) -> Theme {
         ..gmnb_theme::Limits::default()
     };
     Theme::load(Source::folder("f", dir), limits).expect("the fuzz theme")
+}
+
+/// `op` as drawn, but too faint to ink a pixel (its colours' alpha a
+/// thousandth): GTK is handed the same calls of it.
+fn faint_op(op: &Op) -> Op {
+    let faint = |c: &mut [f32; 4]| {
+        if c[3] > 0.0 {
+            c[3] = 0.001;
+        }
+    };
+    let paint = |p: &mut gmnb_theme::types::Paint| match p {
+        gmnb_theme::types::Paint::Color(c) => faint(c),
+        gmnb_theme::types::Paint::Gradient(g) => g.colors.iter_mut().for_each(faint),
+    };
+    let mut op = op.clone();
+    match &mut op {
+        Op::Rect { paint: p, .. }
+        | Op::RoundedRect { paint: p, .. }
+        | Op::Circle { paint: p, .. }
+        | Op::Fill { paint: p, .. }
+        | Op::Stroke { paint: p, .. }
+        | Op::Text { paint: p, .. }
+        | Op::Glyph { paint: p, .. } => paint(p),
+        Op::Border { color, .. } => faint(color),
+        Op::Shadow { shadow, .. } => faint(&mut shadow.color),
+        _ => {}
+    }
+    op
 }
 
 /// One case's ops: each one's box and GTK's, alone, and whether GTK inks
@@ -751,6 +983,29 @@ fn explain(case: &str, dir: &Path) {
             alone.map(|n| corners(&n.bounds()))
         );
     }
+    // Each shape in its place, the others drawn as before but too faint
+    // to ink (GTK's snapshot takes the same calls): where it inks the
+    // window, past what the meter charged over.
+    let charged = theme.api().frame_charged();
+    eprintln!("EXPLAIN charged over {charged:?}");
+    for (i, op) in ops.iter().enumerate() {
+        if shape_name(op).is_none() {
+            continue;
+        }
+        let faint: Vec<Op> = ops
+            .iter()
+            .enumerate()
+            .map(|(j, o)| if j == i { o.clone() } else { faint_op(o) })
+            .collect();
+        let ink = node_of(&faint).and_then(|n| ink_box(&renderer, &n, window));
+        if let Some(ink) = ink {
+            let inside = charged
+                .is_some_and(|c| within(ink, [c[0] - 1.0, c[1] - 1.0, c[2] + 1.0, c[3] + 1.0]));
+            if !inside {
+                eprintln!("EXPLAIN OUTSIDE {i}: {op:?}\n  in place it inks {ink:?}");
+            }
+        }
+    }
     let whole = node_of(ops);
     // (In the renderer `GMNB_METER_FUZZ_RENDERER` names, GSK_RENDERER's
     // word, on a surface of the test's display; else the cairo one.)
@@ -806,14 +1061,39 @@ fn fuzz(seed: u64, count: usize, dir: &Path) -> Found {
     let mut found = Found::default();
     let batch = 200;
     let mut done = 0;
+    // (Frames before this one are made, not drawn: a run goes on past a
+    // frame GTK's renderer crashed on, `GMNB_METER_FUZZ_SKIP`.)
+    let skip: usize = std::env::var("GMNB_METER_FUZZ_SKIP")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
     while done < count {
         let cases: Vec<String> = (0..batch.min(count - done)).map(|_| rng.frame()).collect();
-        let mut theme = load(dir, &cases, 0);
+        if done + cases.len() <= skip {
+            for _ in &cases {
+                rng.svg();
+            }
+            done += cases.len();
+            continue;
+        }
+        // (Its theme draws the cases in turn from the first drawn.)
+        let first = skip.saturating_sub(done).min(cases.len());
+        let mut theme = load(dir, &cases, first);
         theme
             .api()
             .set_measure(Rc::new(replay::Measure(pango.clone())));
         for (i, case) in cases.iter().enumerate() {
+            // SVG data the meter takes is data GTK's parser takes (16-C7).
+            let d = rng.svg();
+            if i < first {
+                continue;
+            }
             found.frames += 1;
+            if gmnb_theme::path::svg_segments(&d).is_ok() && gsk::Path::parse(&d).is_err() {
+                found.add("svg: taken, and GTK's parser refuses it".into(), || {
+                    d.clone()
+                });
+            }
             let drawn = theme.draw(LayerKind::Background, &Ctx::default(), &Frame::sized(W, H));
             let drawn = match drawn {
                 Ok(drawn) => drawn,
@@ -828,22 +1108,26 @@ fn fuzz(seed: u64, count: usize, dir: &Path) -> Found {
                 }
             };
             let (cost, held) = (theme.api().frame_cost(), theme.api().frame_offscreen());
+            let charged = theme.api().frame_charged();
             // (Where a crash of GTK's can be found again.)
             if let Some(last) = std::env::var_os("GMNB_METER_FUZZ_LAST") {
-                let _ = std::fs::write(last, case);
+                let _ = std::fs::write(last, format!("{}\n{case}", done + i));
             }
             check(
                 &mut found,
                 &theme,
                 &drawn.list,
                 case,
-                cost,
-                held,
+                (cost, held, charged),
                 &pango,
                 &renderer,
             );
         }
         done += cases.len();
+        // (What was found so far, for a run GTK's renderer crashes in.)
+        if let Some(path) = std::env::var_os("GMNB_METER_FUZZ_PROGRESS") {
+            let _ = std::fs::write(path, format!("METER FUZZ {}\n", found.report()));
+        }
     }
     renderer.unrealize();
     found
@@ -855,8 +1139,7 @@ fn check(
     theme: &Theme,
     list: &DisplayList,
     case: &str,
-    cost: f64,
-    held: f64,
+    (cost, held, charged): (f64, f64, Option<[f64; 4]>),
     pango: &gtk::pango::Context,
     renderer: &gsk::CairoRenderer,
 ) {
@@ -926,8 +1209,20 @@ fn check(
                 }
             }
             (Some(o), Some(g)) => {
+                // (Square caps of dashes round a circle stick out past
+                // GTK's box, up to half the width times √2 - 1: the meter
+                // takes them in.)
+                let caps = match op {
+                    Op::Stroke { stroke, .. }
+                        if matches!(stroke.cap, gmnb_theme::draw::LineCap::Square)
+                            && !stroke.dash.is_empty() =>
+                    {
+                        f64::from(stroke.width) / 2.0 * (std::f64::consts::SQRT_2 - 1.0) + 0.01
+                    }
+                    _ => 0.0,
+                };
                 let ok = match name {
-                    "stroke" => within(o, g),
+                    "stroke" => within(o, [g[0] - caps, g[1] - caps, g[2] + caps, g[3] + caps]),
                     "text" => within(g, o),
                     _ => within(o, g) && within(g, o),
                 };
@@ -965,6 +1260,55 @@ fn check(
                 found.add("frame: drawn on the window, charged nothing".into(), || {
                     format!("cost {cost}, held {held}, GTK's box {b:?}\n  in: {case}")
                 });
+            }
+            // What GTK inks on the window lies inside what the meter
+            // charged over, a pixel's rounding aside (round 16: a shadow
+            // GTK mirrors, or scales its spread, inked outside it); and the
+            // meter charged an area of half of it at least (16-CC1: 40
+            // conics GTK inked the window with were charged 1.1%, over what
+            // it took to be off it, which only a frame charged nothing at
+            // all was told by).
+            let (inked, pixels) = if seen {
+                ink(renderer, &node, [0.0, 0.0, W, H])
+            } else {
+                (None, 0)
+            };
+            let area = theme.api().frame_charged_area();
+            if pixels > 0 && area < 0.5 * pixels as f64 && cost > 0.0 {
+                let class = if list
+                    .ops
+                    .iter()
+                    .any(|op| matches!(op, Op::Text { .. } | Op::Glyph { .. }))
+                {
+                    "text: charged less than half the area GTK inks (its box an estimate)"
+                } else {
+                    "frame: charged less than half the area GTK inks"
+                };
+                found.add(class.into(), || {
+                    format!("charged {area:.0} px, GTK inks {pixels} px\n  in: {case}")
+                });
+            }
+            if let Some(ink) = inked {
+                let inside = charged
+                    .is_some_and(|c| within(ink, [c[0] - 1.0, c[1] - 1.0, c[2] + 1.0, c[3] + 1.0]));
+                if !inside {
+                    // (Text's box is an estimate, and GTK's builder draws to
+                    // points it never set: known.)
+                    let class = if list
+                        .ops
+                        .iter()
+                        .any(|op| matches!(op, Op::Text { .. } | Op::Glyph { .. }))
+                    {
+                        "text: inked outside what the meter charged over (its box an estimate)"
+                    } else if list.ops.iter().any(guessed) {
+                        "frame: inked outside what the meter charged over, where GTK draws to a point it never set (GTK's)"
+                    } else {
+                        "frame: inked outside what the meter charged over"
+                    };
+                    found.add(class.into(), || {
+                        format!("charged {charged:?}, GTK inks {ink:?}\n  in: {case}")
+                    });
+                }
             }
         }
         None if held > 0.0 => {
@@ -1034,6 +1378,10 @@ fn check(
                 // drawing counted as drawn, its parts meeting nowhere it
                 // can be seen, in a clip too.)
                 "mask: none of GTK's on the window (it is where its parts meet), bytes held for each part"
+            } else if case.contains("BROKEN") {
+                // (A still is read for its header alone until replay
+                // decodes it: one that doesn't is charged as drawn.)
+                "frame: GTK has no node, bytes held, a picture charged as drawn (a still that doesn't decode)"
             } else {
                 "frame: GTK has no node, bytes held"
             };
@@ -1096,16 +1444,7 @@ fn the_meter_agrees_with_gtk_on_random_frames() {
         .and_then(|v| v.parse().ok())
         .unwrap_or(1);
     let found = fuzz(seed, 300 + more, &dir);
-    let mut report = format!(
-        "{} frames ({} refused), {} shapes:",
-        found.frames, found.refused, found.ops
-    );
-    for (class, (n, first)) in &found.classes {
-        report += &format!(
-            "\n{class}: {n}{}\n  first: {first}",
-            if known(class) { " (known)" } else { "" }
-        );
-    }
+    let report = found.report();
     eprintln!("METER FUZZ {report}");
     let failing: Vec<&String> = found.classes.keys().filter(|c| !known(c)).collect();
     assert!(failing.is_empty(), "{report}");
