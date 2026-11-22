@@ -136,8 +136,8 @@ const MAX_NESTING: u64 = 4096;
 const MAX_TABLE_ENTRIES: u64 = 1 << 14;
 const MAX_TABLE_ENTRIES_ALL: u64 = 1 << 16;
 const MAX_EDGE_WORK: u64 = 1 << 22;
-/// Over every loop, the branches back to it, squared, times its function's
-/// locals and one, added up: the compiler's time grows with a loop's back
+/// Over every loop, the branches back to it, squared, times the locals its
+/// function sets and one, added up: the compiler's time grows with a loop's back
 /// edges squared, each carrying the locals the loop changes (the precheck's
 /// differential harness, round 15: 4,096 `br_if`s back to a loop of 256
 /// locals it changes, 23 s; 16,384 of one local, 3.6 s; 6.6 ns a unit, all
@@ -152,6 +152,15 @@ const MAX_LOOP_EDGE_WORK: u64 = 1 << 23;
 /// branches squared, whatever they carry (the harness: 58,000 `br_if`s out
 /// of one block, 4.6 s; 32,768, at the cap, 1.3 s).
 const MAX_BLOCK_EDGES_SQUARED: u64 = 1 << 30;
+/// Over every loop, its depth squared times the locals its function sets
+/// and one, added up: a loop nested deep carries the locals changed inside
+/// it through each loop around it (the harness: four towers of 184 loops
+/// over 66 locals, 60 set in the innermost, 6.7 s; each counted fine by
+/// the depths² and the locals² alone). A local only read is carried
+/// through nothing. At 0.69 of the cap, four towers of 64 loops setting 128
+/// locals, 1.9 s; one of 100 setting 64, 0.3 s; GMNB's own modules and
+/// rustc's, clang's and Zig's reach 4% at most.
+const MAX_LOOP_DEPTH_WORK: u64 = 1 << 25;
 /// Over every function, its indirect calls and its tables' reads (each a
 /// function reference the compiler initialises lazily, through a call),
 /// squared, added up: the compiler's time grows with a function's of them
@@ -799,6 +808,9 @@ struct Cost {
     /// Over every other block, the branches to it squared
     /// ([`MAX_BLOCK_EDGES_SQUARED`]).
     block_edges: u64,
+    /// Over every loop, its depth squared times its function's locals and
+    /// one ([`MAX_LOOP_DEPTH_WORK`]).
+    loop_depth_work: u64,
     /// The values branches carry, added up.
     branch_values: u64,
     /// The values live where the compiler makes a call, added up
@@ -944,6 +956,13 @@ impl Cost {
         // back edges); and the function's indirect calls and table reads.
         let mut back: Vec<u64> = Vec::new();
         let mut indirect = 0u64;
+        // The locals the function sets (a local it only reads the compiler
+        // carries through no loop or join), and over its loops their back
+        // edges squared and their depths squared: multiplied by those
+        // locals when it ends.
+        let mut written = vec![false; usize::try_from(locals).unwrap_or(0)];
+        let mut sets = 0u64;
+        let (mut back_squared, mut depth_squared, mut deepest_loop) = (0u64, 0u64, 0u64);
         // Loops open now, the deepest nesting so far, the values blocks
         // take and give (and branches carry), the loops of the function so
         // far, and its tables' entries.
@@ -962,6 +981,13 @@ impl Cost {
                     | Operator::TableGet { .. }
             ) {
                 indirect += 1;
+            }
+            if let Operator::LocalSet { local_index } | Operator::LocalTee { local_index } = op
+                && let Some(w) = written.get_mut(local_index as usize)
+                && !*w
+            {
+                *w = true;
+                sets += 1;
             }
             // The values live where the compiler makes a call (Gemini's
             // fourth review, item 4: 1,500 calls each giving 64 values
@@ -1125,25 +1151,7 @@ impl Cost {
                     }
                     if block.is_some_and(|(is_loop, _)| is_loop) {
                         loops -= 1;
-                        self.loop_edges = self.loop_edges.saturating_add(
-                            edges
-                                .saturating_mul(edges)
-                                .saturating_mul(locals.saturating_add(1)),
-                        );
-                        peak(
-                            &mut self.peaks,
-                            "loops' back edges² x locals",
-                            self.loop_edges,
-                            MAX_LOOP_EDGE_WORK,
-                        );
-                        if self.loop_edges > MAX_LOOP_EDGE_WORK {
-                            return Err(format!(
-                                "has a loop of {edges} branches back to it in a function of \
-                                 {locals} locals: the compiler's time grows with a loop's back \
-                                 edges squared, times the locals, and they may not pass \
-                                 {MAX_LOOP_EDGE_WORK} added up over the module"
-                            ));
-                        }
+                        back_squared = back_squared.saturating_add(edges.saturating_mul(edges));
                     }
                     continue;
                 }
@@ -1283,6 +1291,8 @@ impl Cost {
                      {MAX_LOOP_DEPTHS}"
                 ));
             }
+            depth_squared = depth_squared.saturating_add(loops.saturating_mul(loops));
+            deepest_loop = deepest_loop.max(loops);
             self.loop_work = self.loop_work.saturating_add(locals.saturating_mul(locals));
             peak(
                 &mut self.peaks,
@@ -1297,6 +1307,42 @@ impl Cost {
                      over the loops, and may not pass {MAX_LOOP_WORK}"
                 ));
             }
+        }
+        // Its loops' back edges squared, and their depths squared, times the
+        // locals it sets and one.
+        let carried = sets.saturating_add(1);
+        self.loop_edges = self
+            .loop_edges
+            .saturating_add(back_squared.saturating_mul(carried));
+        peak(
+            &mut self.peaks,
+            "loops' back edges² x locals",
+            self.loop_edges,
+            MAX_LOOP_EDGE_WORK,
+        );
+        if self.loop_edges > MAX_LOOP_EDGE_WORK {
+            return Err(format!(
+                "has loops of many branches back to them in a function that sets {sets} \
+                 locals: the compiler's time grows with a loop's back edges squared, times \
+                 the locals, and they may not pass {MAX_LOOP_EDGE_WORK} added up over the \
+                 module"
+            ));
+        }
+        self.loop_depth_work = self
+            .loop_depth_work
+            .saturating_add(depth_squared.saturating_mul(carried));
+        peak(
+            &mut self.peaks,
+            "loops' depths² x locals",
+            self.loop_depth_work,
+            MAX_LOOP_DEPTH_WORK,
+        );
+        if self.loop_depth_work > MAX_LOOP_DEPTH_WORK {
+            return Err(format!(
+                "has loops nested {deepest_loop} deep in a function that sets {sets} locals: \
+                 the compiler carries them through each loop around, its depth squared times \
+                 the locals, added up over the loops, may not pass {MAX_LOOP_DEPTH_WORK}"
+            ));
         }
         self.indirect_squared = self
             .indirect_squared

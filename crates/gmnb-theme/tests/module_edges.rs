@@ -8,7 +8,9 @@
 //! lazily: its time grows with a function's of them squared (32,768
 //! `call_indirect`s, 13.5 s and 649 MiB; 32,768 `table.get`s, 5.3 s; as
 //! many plain calls, 0.17 s). And branches out of one block: its time grows
-//! with them squared too (58,000 `br_if`s, 4.6 s). All are refused before
+//! with them squared too (58,000 `br_if`s, 4.6 s); and loops nested deep,
+//! each carrying the locals set inside it (four towers of 184 loops, 60
+//! locals set in the innermost, 6.7 s). All are refused before
 //! they are compiled;
 //! at the caps, they compile in under a second.
 
@@ -74,6 +76,31 @@ fn back_edges(locals: usize, edges: usize) -> Vec<u8> {
         body.extend([0x41, 0, 0x0d, 0]);
     }
     body.extend([0x0b, 0x0b]);
+    module(&body, false)
+}
+
+/// `towers` towers of `depth` loops one in another over `locals` locals, the
+/// innermost setting each (read and added to), then a `br_if` back to each
+/// loop of the tower (none taken).
+fn towers(towers: usize, depth: usize, locals: usize) -> Vec<u8> {
+    let mut body = vec![1];
+    leb(locals as u64, &mut body);
+    body.push(0x7f);
+    for _ in 0..towers {
+        body.extend(std::iter::repeat_n([0x03, 0x40], depth).flatten());
+        for i in 0..locals as u64 {
+            body.push(0x20);
+            leb(i, &mut body);
+            body.extend([0x41, 1, 0x6a, 0x21]);
+            leb(i, &mut body);
+        }
+        for k in 0..depth as u64 {
+            body.extend([0x41, 0, 0x0d]);
+            leb(k, &mut body);
+        }
+        body.extend(std::iter::repeat_n(0x0b, depth));
+    }
+    body.push(0x0b);
     module(&body, false)
 }
 
@@ -155,12 +182,17 @@ fn loops_back_edges_and_indirect_calls_are_counted_before_compiling() {
         (
             "back-edges",
             back_edges(64, 1024),
-            "branches back to it in a function of 64 locals",
+            "back to them in a function that sets 64 locals",
         ),
         (
             "back-edges-of-one",
             back_edges(1, 8192),
-            "branches back to it in a function of 1 locals",
+            "back to them in a function that sets 1 locals",
+        ),
+        (
+            "towers",
+            towers(2, 128, 64),
+            "loops nested 128 deep in a function that sets 64 locals",
         ),
         (
             "block-edges",
@@ -193,6 +225,7 @@ fn loops_back_edges_and_indirect_calls_are_counted_before_compiling() {
         ("back-edges-at", back_edges(1, 2048)),
         ("back-edges-wide-at", back_edges(1023, 90)),
         ("block-edges-at", block_edges(32_768)),
+        ("towers-within", towers(1, 100, 64)),
         ("indirect-at", indirect(4096, false)),
         ("table-reads-at", indirect(4096, true)),
     ] {
