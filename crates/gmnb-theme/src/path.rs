@@ -853,7 +853,8 @@ fn svg_walk(d: &str, edges: bool) -> Result<(usize, f64, Pen), String> {
     let mut i = 0;
     let mut count = 0usize;
     let mut first = true;
-    let skip = |i: &mut usize, comma: bool| {
+    // (Whether it went past a comma.)
+    let skip = |i: &mut usize, comma: bool| -> bool {
         let mut seen = false;
         while *i < b.len() {
             match b[*i] {
@@ -865,6 +866,7 @@ fn svg_walk(d: &str, edges: bool) -> Result<(usize, f64, Pen), String> {
                 _ => break,
             }
         }
+        seen
     };
     // One number: sign, digits, a fraction, an exponent.
     let num = |i: &mut usize| -> Option<f64> {
@@ -962,10 +964,19 @@ fn svg_walk(d: &str, edges: bool) -> Result<(usize, f64, Pen), String> {
         }
         let mut sets = 0;
         loop {
-            skip(&mut i, sets > 0);
+            let comma = skip(&mut i, sets > 0);
             // Another set of numbers repeats the command; anything else
-            // ends it.
+            // ends it, but not after a comma: GTK's parser refuses a comma
+            // before a command, or at the end (`gsk_path_parse_full`, GTK
+            // 4.24: replay's fill of it was dropped, and it was charged;
+            // Astra's sixteenth review, the meter, 16-C7).
             if sets > 0 && (i >= b.len() || b[i].is_ascii_alphabetic()) {
+                if comma {
+                    return Err(match b.get(i) {
+                        Some(&c) => format!("a comma before {:?} (at byte {})", c as char, i + 1),
+                        None => "a comma at the end".into(),
+                    });
+                }
                 break;
             }
             let mut vals = [0.0f64; 7];

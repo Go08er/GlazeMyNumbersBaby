@@ -4883,3 +4883,41 @@ fn a_scaled_outset_shadow_is_gtks_box() {
     .unwrap();
     assert!(cost > 0.0, "{cost}");
 }
+/// 16-C7: SVG data GTK's parser refuses is refused: a comma after the last
+/// number, or before a command (`gsk_path_parse_full`: replay's fill of it
+/// was dropped, and it was charged). A comma between numbers, or between
+/// sets of one command, is fine.
+#[test]
+fn svg_data_with_a_comma_gtk_refuses_is_refused() {
+    for d in [
+        "M0 0 L10 10,",
+        "M0 0 L10 10 , ",
+        "M0 0,L10 10",
+        "M0 0 L1 1,Z",
+        "M0,0,",
+    ] {
+        let (theme, _d) = background(
+            "svg-comma",
+            "",
+            &format!("draw:fill(gmnb.svg_path('{d}'), '#ffffff')"),
+        );
+        let e = run(&theme).map(|_| ()).map_err(message);
+        assert!(
+            e.as_ref().is_err_and(|m| m.contains("gmnb.svg_path")),
+            "{d}: {e:?}"
+        );
+    }
+    for d in [
+        "M0,0 L10,10",
+        "M0 0 L10 10, 20 20",
+        "M0 0 L 10 , 10 Z",
+        "M0 0 A5 5 0 0,1 10 10",
+    ] {
+        let (theme, _d) = background(
+            "svg-comma-ok",
+            "",
+            &format!("draw:fill(gmnb.svg_path('{d}'), '#ffffff')"),
+        );
+        assert!(run(&theme).is_ok(), "{d}");
+    }
+}
