@@ -810,6 +810,34 @@ fn load(dir: &Path, cases: &[String], start: usize) -> Theme {
     Theme::load(Source::folder("f", dir), limits).expect("the fuzz theme")
 }
 
+/// `op` as drawn, but too faint to ink a pixel (its colours' alpha a
+/// thousandth): GTK is handed the same calls of it.
+fn faint_op(op: &Op) -> Op {
+    let faint = |c: &mut [f32; 4]| {
+        if c[3] > 0.0 {
+            c[3] = 0.001;
+        }
+    };
+    let paint = |p: &mut gmnb_theme::types::Paint| match p {
+        gmnb_theme::types::Paint::Color(c) => faint(c),
+        gmnb_theme::types::Paint::Gradient(g) => g.colors.iter_mut().for_each(faint),
+    };
+    let mut op = op.clone();
+    match &mut op {
+        Op::Rect { paint: p, .. }
+        | Op::RoundedRect { paint: p, .. }
+        | Op::Circle { paint: p, .. }
+        | Op::Fill { paint: p, .. }
+        | Op::Stroke { paint: p, .. }
+        | Op::Text { paint: p, .. }
+        | Op::Glyph { paint: p, .. } => paint(p),
+        Op::Border { color, .. } => faint(color),
+        Op::Shadow { shadow, .. } => faint(&mut shadow.color),
+        _ => {}
+    }
+    op
+}
+
 /// One case's ops: each one's box and GTK's, alone, and whether GTK inks
 /// the window with the frame, and with the frame but each op.
 fn explain(case: &str, dir: &Path) {
@@ -884,6 +912,29 @@ fn explain(case: &str, dir: &Path) {
             gmnb_theme::cost::shape_box(op, [0.0; 4]),
             alone.map(|n| corners(&n.bounds()))
         );
+    }
+    // Each shape in its place, the others drawn as before but too faint
+    // to ink (GTK's snapshot takes the same calls): where it inks the
+    // window, past what the meter charged over.
+    let charged = theme.api().frame_charged();
+    eprintln!("EXPLAIN charged over {charged:?}");
+    for (i, op) in ops.iter().enumerate() {
+        if shape_name(op).is_none() {
+            continue;
+        }
+        let faint: Vec<Op> = ops
+            .iter()
+            .enumerate()
+            .map(|(j, o)| if j == i { o.clone() } else { faint_op(o) })
+            .collect();
+        let ink = node_of(&faint).and_then(|n| ink_box(&renderer, &n, window));
+        if let Some(ink) = ink {
+            let inside = charged
+                .is_some_and(|c| within(ink, [c[0] - 1.0, c[1] - 1.0, c[2] + 1.0, c[3] + 1.0]));
+            if !inside {
+                eprintln!("EXPLAIN OUTSIDE {i}: {op:?}\n  in place it inks {ink:?}");
+            }
+        }
     }
     let whole = node_of(ops);
     // (In the renderer `GMNB_METER_FUZZ_RENDERER` names, GSK_RENDERER's
