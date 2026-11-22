@@ -2146,7 +2146,9 @@ pub(crate) fn linker(engine: &Engine) -> wasmtime::Result<Linker<Data>> {
         "glyph",
         |mut c: Caller<'_, Data>, previous: i32, index: f64, p: i32| -> Result<()> {
             let what = "glyph";
-            let previous = previous != 0;
+            // 0 or 1, as `glyph_number`'s (Astra's sixteenth review, the
+            // WebAssembly host, 16-A4: any other number was the old value).
+            let previous = calls::flag(what, "previous", previous)?;
             let s = shared(&mut c)?;
             let index = s
                 .recorder

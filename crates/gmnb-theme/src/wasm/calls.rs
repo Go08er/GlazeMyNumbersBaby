@@ -268,7 +268,7 @@ fn code<T: Copy>(what: &str, of: &str, i: i32, words: &[(&str, T)]) -> Result<T>
 }
 
 /// 0 or 1, as a flag.
-fn flag(what: &str, of: &str, n: i32) -> Result<bool> {
+pub(super) fn flag(what: &str, of: &str, n: i32) -> Result<bool> {
     match n {
         0 => Ok(false),
         1 => Ok(true),
