@@ -464,6 +464,18 @@ fn to_path(path: &Path) -> gsk::Path {
             Segment::QuadTo(cx, cy, x, y) => b.quad_to(*cx, *cy, *x, *y),
             Segment::CurveTo(ax, ay, bx, by, x, y) => b.cubic_to(*ax, *ay, *bx, *by, *x, *y),
             Segment::Close => b.close(),
+            // A rect of no size is the same dot as a contour of its own, a
+            // move and a close: GTK 4.24 aborts drawing a square cap on a
+            // rect contour of no size (`gsk_cairo_stroke_path` asks for its
+            // position at its move, and `gskcurve.c` asserts), in every
+            // renderer (the meter's fuzz against GTK). Its box, and where
+            // it leaves the current point, are the rect's.
+            Segment::Rect(x, y, w, h) if *w == 0.0 && *h == 0.0 => {
+                let dot = gsk::PathBuilder::new();
+                dot.move_to(*x, *y);
+                dot.close();
+                b.add_path(&dot.to_path());
+            }
             Segment::Rect(x, y, w, h) => b.add_rect(&graphene::Rect::new(*x, *y, *w, *h)),
             Segment::RoundedRect(x, y, w, h, radius) => {
                 b.add_rounded_rect(&rounded([*x, *y, *w, *h], radius));
@@ -1042,5 +1054,78 @@ mod tests {
             failed.len(),
             failed.join("\n")
         );
+    }
+
+    /// The meter's fuzz against GTK (round 15): GTK 4.24 aborts drawing a
+    /// square cap on a rect contour of no size (`gsk_cairo_stroke_path`
+    /// asks for its position at its move, and `gskcurve.c` asserts), in
+    /// every renderer (the GPU's cached strokes draw it with cairo too): a
+    /// theme stopped the app with `draw:stroke(gmnb.path():rect(x, y, 0, 0),
+    /// { cap = 'square' }, ...)`. Replay hands GTK the same dot as a contour
+    /// of its own, which a butt or a round cap inks as the rect, and a
+    /// square cap as GTK means it. (In a process of its own: GTK aborts it.)
+    #[test]
+    fn a_square_cap_on_a_rect_of_no_size_is_drawn() {
+        use gtk::cairo;
+        if std::env::var_os("GMNB_SQUARE_DOT_CHILD").is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "layers::replay::tests::a_square_cap_on_a_rect_of_no_size_is_drawn",
+                    "--test-threads=1",
+                ])
+                .env("GMNB_SQUARE_DOT_CHILD", "1")
+                .status()
+                .expect("the test run again");
+            assert!(status.success(), "drawing it: {status}");
+            return;
+        }
+        let pixels = |path: &gsk::Path, cap: LineCap| {
+            let stroke = Stroke {
+                width: 6.0,
+                cap,
+                join: LineJoin::Miter,
+                dash: Vec::new(),
+                dash_offset: 0.0,
+            };
+            let paint = gsk::ColorNode::new(
+                &rgba([1.0; 4]),
+                &graphene::Rect::new(-64.0, -64.0, 192.0, 192.0),
+            );
+            let node = gsk::StrokeNode::new(&paint, path, &to_stroke(&stroke));
+            let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, 64, 64).unwrap();
+            let cr = cairo::Context::new(&surface).unwrap();
+            node.draw(&cr);
+            drop(cr);
+            surface.data().unwrap().to_vec()
+        };
+        let segments = vec![
+            Segment::LineTo(5.0, 5.0),
+            Segment::Rect(10.0, 10.0, 0.0, 0.0),
+            Segment::LineTo(30.0, 5.0),
+        ];
+        let ours = to_path(&Path {
+            segments: segments.clone(),
+        });
+        // What GTK made of it before: the rect's own contour.
+        let theirs = {
+            let b = gsk::PathBuilder::new();
+            b.line_to(5.0, 5.0);
+            b.add_rect(&graphene::Rect::new(10.0, 10.0, 0.0, 0.0));
+            b.line_to(30.0, 5.0);
+            b.to_path()
+        };
+        assert_eq!(
+            ours.bounds().map(|r| corners(&r)),
+            theirs.bounds().map(|r| corners(&r))
+        );
+        for cap in [LineCap::Butt, LineCap::Round] {
+            assert!(pixels(&ours, cap) == pixels(&theirs, cap), "{cap:?}");
+        }
+        // A square of 6 round the dot (the line beside it starts at 5, 5).
+        let square = pixels(&ours, LineCap::Square);
+        let alpha = |x: usize, y: usize| square[(y * 64 + x) * 4 + 3];
+        assert!(alpha(10, 10) > 0 && alpha(8, 12) > 0 && alpha(12, 12) > 0);
+        assert_eq!(alpha(10, 20), 0);
     }
 }
