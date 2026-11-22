@@ -1362,8 +1362,20 @@ pub(crate) fn linker(engine: &Engine) -> wasmtime::Result<Linker<Data>> {
                     "{n} bytes at {start} aren't in the module's memory"
                 )));
             }
-            let cut = n.min(LOG_LINE_BYTES) as i32;
-            let line = String::from_utf8_lossy(&read(&mut c, at, cut)?).into_owned();
+            // Cut at the last character that ends within 1,024 bytes; what
+            // is kept is UTF-8, or the call traps, as every call's text
+            // (Astra's sixteenth review, the WebAssembly host, 16-A3: it was
+            // cut inside a character, and what wasn't UTF-8 became U+FFFD).
+            let kept = n.min(LOG_LINE_BYTES);
+            let bytes = read(&mut c, at, kept as i32)?;
+            let line = match std::str::from_utf8(&bytes) {
+                Ok(text) => text.to_owned(),
+                // (A character cut by the cut, the text going on past it.)
+                Err(e) if e.error_len().is_none() && n > kept => {
+                    String::from_utf8_lossy(&bytes[..e.valid_up_to()]).into_owned()
+                }
+                Err(_) => return Err(fail("text that isn't UTF-8")),
+            };
             let log = host(&mut c)?.setup.log.clone();
             let mut log = log.borrow_mut();
             if log.len() < LOG_LINES {

@@ -175,3 +175,55 @@ fn print_reads_only_what_is_in_the_memory_then_cuts_the_line() {
         ]
     );
 }
+
+/// Astra's sixteenth review (the WebAssembly host), 16-A3: `print` cuts a
+/// line at the last character that ends at or before 1,024 bytes, and the
+/// text it keeps is UTF-8 or the call traps, as every call's text. It cut
+/// inside a character (1,023 bytes and then `é`: a line of 1,026 bytes,
+/// ending in U+FFFD) and put U+FFFD for bytes that aren't UTF-8.
+#[test]
+fn print_cuts_at_a_character_boundary() {
+    // Astra's probe: 1,023 `a`s, then `é` (195, 169), printed as 1,025.
+    let (_d, t) = theme(
+        "print-cut",
+        1,
+        "(memory.fill (i32.const 0) (i32.const 97) (i32.const 1023))
+         (i32.store8 (i32.const 1023) (i32.const 195))
+         (i32.store8 (i32.const 1024) (i32.const 169))
+         (call $print (i32.const 0) (i32.const 1025))",
+    );
+    assert_eq!(draw(&t), Ok(()));
+    assert_eq!(t.take_log(), ["a".repeat(1023)]);
+    // The same `é` one byte sooner, whole within 1,024: kept.
+    let (_d, t) = theme(
+        "print-whole",
+        1,
+        "(memory.fill (i32.const 0) (i32.const 97) (i32.const 1022))
+         (i32.store8 (i32.const 1022) (i32.const 195))
+         (i32.store8 (i32.const 1023) (i32.const 169))
+         (call $print (i32.const 0) (i32.const 2000))",
+    );
+    assert_eq!(draw(&t), Ok(()));
+    assert_eq!(t.take_log(), [format!("{}é", "a".repeat(1022))]);
+    // Bytes that aren't UTF-8 in what it keeps, and a text that ends
+    // inside a character: the call traps, and prints nothing.
+    for (name, body) in [
+        (
+            "print-bad",
+            "(memory.fill (i32.const 0) (i32.const 97) (i32.const 20))
+             (i32.store8 (i32.const 10) (i32.const 255))
+             (call $print (i32.const 0) (i32.const 20))",
+        ),
+        (
+            "print-ends-inside",
+            "(memory.fill (i32.const 0) (i32.const 97) (i32.const 20))
+             (i32.store8 (i32.const 19) (i32.const 195))
+             (call $print (i32.const 0) (i32.const 20))",
+        ),
+    ] {
+        let (_d, t) = theme(name, 1, body);
+        let e = draw(&t).expect_err(name);
+        assert!(e.contains("text that isn't UTF-8"), "{name}: {e}");
+        assert!(t.take_log().is_empty(), "{name}");
+    }
+}
