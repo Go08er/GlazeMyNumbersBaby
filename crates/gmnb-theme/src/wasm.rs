@@ -1358,6 +1358,29 @@ fn gradient(
     })
 }
 
+thread_local! {
+    /// This thread's [`linker`], made once for the engine it is of.
+    static LINKER: RefCell<Option<Rc<Linker<Data>>>> = const { RefCell::new(None) };
+}
+
+/// The host's imports, for `engine`: made once a thread for GMNB's one
+/// engine (another's, a test's, is made afresh), not once a start of a
+/// theme's own module (Claude's seventeenth review, the WebAssembly host,
+/// 17-CA's efficiency note: some 100 µs for each start and each check
+/// that one can start, which itself takes 3.7 µs). Its functions keep
+/// nothing of a theme: what they work with is the store's.
+pub(crate) fn linker_for(engine: &Engine) -> wasmtime::Result<Rc<Linker<Data>>> {
+    LINKER.with(|kept| {
+        let mut kept = kept.borrow_mut();
+        if let Some(made) = kept.as_ref().filter(|l| Engine::same(l.engine(), engine)) {
+            return Ok(Rc::clone(made));
+        }
+        let made = Rc::new(linker(engine)?);
+        *kept = Some(Rc::clone(&made));
+        Ok(made)
+    })
+}
+
 /// The host's imports.
 pub(crate) fn linker(engine: &Engine) -> wasmtime::Result<Linker<Data>> {
     let mut l: Linker<Data> = Linker::new(engine);

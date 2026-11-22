@@ -1648,7 +1648,7 @@ fn instantiate(
     let instance = match setup {
         None => wasmtime::Instance::new(&mut store, module, &[]),
         Some(_) => {
-            crate::wasm::linker(module.engine()).and_then(|l| l.instantiate(&mut store, module))
+            crate::wasm::linker_for(module.engine()).and_then(|l| l.instantiate(&mut store, module))
         }
     }
     .map_err(|e| format!("couldn't be started: {}", short(&e)))?;
@@ -1699,7 +1699,7 @@ fn startable(module: &wasmtime::Module, memory: usize, own: bool) -> Result<(), 
     );
     store.limiter(|d| &mut d.limits);
     let started = if own {
-        crate::wasm::linker(module.engine())
+        crate::wasm::linker_for(module.engine())
             .and_then(|l| l.instantiate(&mut store, module))
             .map(|_| ())
     } else {
