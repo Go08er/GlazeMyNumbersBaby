@@ -44,9 +44,10 @@ Not affiliated with or endorsed by Microsoft.
 
 %package -n dgmnb
 Summary:        Don't Glaze My Numbers, Baby: the lean twin of GMNB
-# The Inter and Noto font subsets embedded in the binary are OFL-1.1; the
-# rest are the crates compiled in (THIRD-PARTY-LICENSES.txt).
-License:        MIT AND OFL-1.1 AND Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause AND CDLA-Permissive-2.0 AND ISC AND Unicode-3.0 AND Zlib
+# The Inter and Noto font subsets embedded in the binary are OFL-1.1; KDE's
+# blur protocol built into it (blur.xml) is LGPL-2.1-or-later; the rest are
+# the crates compiled in (THIRD-PARTY-LICENSES.txt).
+License:        MIT AND OFL-1.1 AND Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause AND CDLA-Permissive-2.0 AND ISC AND Unicode-3.0 AND Zlib AND LGPL-2.1-or-later
 Requires:       hicolor-icon-theme
 # Loaded at run time, so not picked up automatically.
 Requires:       libxkbcommon
