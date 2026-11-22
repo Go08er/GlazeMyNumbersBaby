@@ -49,6 +49,15 @@ Comment: The swirl the Swirls theme draws is adapted from the ColorMix
  The second folder is Swirls as 0.3 drew it in Luau, the reference the
  built-in Swirls is held to in the tests; it carries the same credit.
 
+Files: wayland-protocols-plasma-*/plasma-wayland-protocols/src/protocols/blur.xml
+Copyright: 2015 Martin Gräßlin
+           2015 Marco Martin
+License: LGPL-2.1-or-later
+Comment: KDE's blur protocol, in the wayland-protocols-plasma crate that cargo
+ fetches at build time (Cargo.lock): DGMNB's Wayland bindings are generated from
+ it and built into the dgmnb binary (winit asks KWin to blur behind a window
+ with it). The whole file is in THIRD-PARTY-LICENSES.txt.
+
 Files: apps/dgmnb/assets/fonts/*
 Copyright: 2016 The Inter Project Authors (https://github.com/rsms/inter)
            2022-2025 The Noto Project Authors (https://github.com/notofonts)
@@ -182,3 +191,12 @@ License: MIT
  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
  SOFTWARE.
+
+License: LGPL-2.1-or-later
+ This library is free software; you can redistribute it and/or modify it
+ under the terms of the GNU Lesser General Public License as published by the
+ Free Software Foundation; either version 2.1 of the License, or (at your
+ option) any later version.
+ .
+ On Debian systems, the complete text of the GNU Lesser General Public License
+ version 2.1 can be found in /usr/share/common-licenses/LGPL-2.1.
