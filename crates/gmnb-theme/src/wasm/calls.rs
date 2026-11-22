@@ -295,8 +295,9 @@ pub(super) fn path_at(
         let rec = s.recorder.borrow();
         rec.limits().path_segments.saturating_sub(rec.segments())
     };
-    // (A segment is at most nine numbers.)
-    let numbers = if n / 9 > left {
+    // (A segment is at most nine numbers, and counts for one at least:
+    // `n` of them are `n / 9` segments rounded up at least, 17-A2.)
+    let numbers = if n.div_ceil(9) > left {
         None
     } else {
         Some(numbers(c, what, at, n)?)

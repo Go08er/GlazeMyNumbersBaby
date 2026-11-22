@@ -186,8 +186,9 @@ pub(crate) fn read(v: &Value, room: Room) -> Result<(Path, usize), Problem> {
             "expected a path (gmnb.path(), gmnb.svg_path())".into(),
         ));
     };
-    // A segment is at most nine numbers: a longer table can't fit.
-    if t.raw_len() / 9 > room.segments {
+    // A segment is at most nine numbers, and counts for one at least (SVG
+    // data has a command): a longer table can't fit (rounded up: 17-A2).
+    if t.raw_len().div_ceil(9) > room.segments {
         return Err(Problem::TooLong);
     }
     let values: Vec<Value> = t
@@ -206,7 +207,7 @@ pub(crate) fn read_numbers(
     room: Room,
     svg: &dyn Fn(f64) -> Option<Rc<str>>,
 ) -> Result<(Path, usize), Problem> {
-    if numbers.len() / 9 > room.segments {
+    if numbers.len().div_ceil(9) > room.segments {
         return Err(Problem::TooLong);
     }
     let values: Vec<Value> = numbers.iter().map(|n| Value::Number(*n)).collect();
