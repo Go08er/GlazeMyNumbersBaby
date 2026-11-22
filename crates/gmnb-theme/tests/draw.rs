@@ -4563,3 +4563,47 @@ fn text_of_no_characters_costs_no_font() {
     let e = charged("empty-measured", &measured, 760.0, 640.0).unwrap_err();
     assert!(e.contains("a frame that would cost"), "{e}");
 }
+
+/// The meter's fuzz against GTK (round 15): a mask whose mask part hands
+/// GTK nothing (nothing at all, a rect of no alpha, a border of no width,
+/// a blur around nothing) is no node in GTK, whatever its source draws
+/// (`gtk_snapshot_collect_mask_source`, GTK 4.24), but an inverted alpha
+/// one, which is its source as it is. The meter charged the source and
+/// what its blurs hold, and the mask's own two surfaces: 58 of 20,300
+/// random frames, up to 205 kB held of nothing drawn.
+#[test]
+fn a_mask_of_nothing_draws_nothing() {
+    let source = "draw:push_blur(30) draw:rect(0, 0, 400, 300, '#ff0000') draw:pop()";
+    let masked = |mode: &str, mask: &str| {
+        charged(
+            "mask-of-nothing",
+            &format!("draw:push_mask('{mode}') {mask} draw:pop() {source} draw:pop()"),
+            400.0,
+            300.0,
+        )
+        .unwrap()
+    };
+    let nothing = [
+        "",
+        "draw:rect(0, 0, 400, 300, '#ff000000')",
+        "draw:border(0, 0, 400, 300, 0, 0, '#ffffff')",
+        "draw:push_blur(10) draw:pop()",
+        "draw:push_opacity(0.5) draw:circle(10, 10, 0, '#ffffff') draw:pop()",
+    ];
+    let empty = charged("mask-of-nothing", "", 400.0, 300.0).unwrap();
+    for mode in ["alpha", "luminance", "inverted-luminance"] {
+        for mask in nothing {
+            assert_eq!(masked(mode, mask), empty, "{mode}: {mask:?}");
+        }
+        // A mask of something: its source is drawn through it.
+        let some = masked(mode, "draw:rect(0, 0, 10, 10, '#ffffff')");
+        assert!(some.0 > 0.0 && some.1 > 0.0, "{mode}: {some:?}");
+    }
+    // Inverted alpha: the source as it is, with no mask.
+    let plain = charged("mask-of-nothing", source, 400.0, 300.0).unwrap();
+    assert!(plain.0 > 0.0 && plain.1 > 0.0, "{plain:?}");
+    for mask in nothing {
+        assert_eq!(masked("inverted-alpha", mask), plain, "{mask:?}");
+    }
+}
+

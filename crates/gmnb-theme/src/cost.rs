@@ -667,6 +667,12 @@ struct Level {
     clip: Option<Option<[f64; 4]>>,
     /// A clip that is not a plain box on the layer: rounded, or turned.
     mask: bool,
+    /// Whether anything inside it, however deep, was handed GTK as a
+    /// shape it draws (seen or not).
+    drew: bool,
+    /// A mask's first part, its mask, inside the level of its second, its
+    /// source: the mask's mode.
+    mask_part: Option<MaskMode>,
     /// The box around what was drawn inside, in the layer's coordinates.
     content: Option<[f64; 4]>,
     /// The surfaces it blurs (a blur's, a shadow's blurred ones).
@@ -997,6 +1003,9 @@ impl Meter {
                 };
                 self.open(weight, [0.0; 4], None, blend);
                 self.open(0.0, [0.0; 4], None, false);
+                if let (Op::PushMask(mode), Some(level)) = (op, self.levels.last_mut()) {
+                    level.mask_part = Some(*mode);
+                }
                 return Ok(());
             }
             Op::Rect { paint: p, .. } => (paint(p, turned), shape_box(op, glyphs)),
@@ -1078,6 +1087,13 @@ impl Meter {
         let Some(local) = local else {
             return Ok(());
         };
+        // (A box of no area is no node in GTK.)
+        if local[2] > local[0]
+            && local[3] > local[1]
+            && let Some(level) = self.levels.last_mut()
+        {
+            level.drew = true;
+        }
         let b = self.seen(local);
         self.offscreen_drawn(op, b);
         // A picture drawn at all costs its own pixels too.
@@ -1131,6 +1147,8 @@ impl Meter {
             whole,
             clip,
             mask: false,
+            drew: false,
+            mask_part: None,
             content: None,
             surfaces: Vec::new(),
             inner_held: 0.0,
@@ -1152,6 +1170,26 @@ impl Meter {
         };
         self.offscreen_closes(&level);
         self.m = level.m;
+        if let Some(outer) = self.levels.last_mut() {
+            outer.drew |= level.drew;
+            // A mask whose mask GTK was handed nothing of is no node at
+            // all (`gtk_snapshot_collect_mask_source`, GTK 4.24): its
+            // source is drawn as a clip of nothing would let it be; an
+            // inverted alpha one is its source as it is, with no mask
+            // (the meter's fuzz against GTK: it charged the source, what
+            // its blurs hold, and the mask's own two surfaces).
+            match level.mask_part {
+                Some(_) if level.drew => {}
+                Some(MaskMode::InvertedAlpha) => {
+                    outer.weight = 0.0;
+                    if let Some(per) = self.offscreen.levels.last_mut() {
+                        *per = 0.0;
+                    }
+                }
+                Some(_) => outer.clip = Some(None),
+                None => {}
+            }
+        }
         let Some(content) = level.content else {
             self.surfaces_held(level.inner_held);
             return Ok(());
