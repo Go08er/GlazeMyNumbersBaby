@@ -219,6 +219,16 @@ pub(crate) mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
+    /// The late hand's calls, once it has had what it is given (its thread
+    /// may wake late under load: waited for, 10 s at most).
+    fn handed_late(lates: &AtomicUsize) -> usize {
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        while lates.load(Ordering::SeqCst) == 0 && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        lates.load(Ordering::SeqCst)
+    }
+
     /// Work that stalls for `stall` then delivers `7`, waited for `wait`:
     /// what the waiter got, and what the late hand did.
     fn run(
@@ -262,19 +272,20 @@ pub(crate) mod tests {
         let waited = start.elapsed();
         assert!(matches!(handed, Handed::Late), "{handed:?}");
         assert!(waited < Duration::from_millis(300), "{waited:?}");
-        std::thread::sleep(Duration::from_millis(600));
-        assert_eq!(lates.load(Ordering::SeqCst), 1);
+        assert_eq!(handed_late(&lates), 1);
         assert_eq!(*got.lock().unwrap(), Some(7));
         // At the deadline, many times: once, to one side or the other.
         for i in 0..200u64 {
             let at = Duration::from_micros(500 + (i % 7) * 100);
             let (handed, lates, got) = run(at, Duration::from_micros(800));
-            std::thread::sleep(Duration::from_millis(10));
-            let late = lates.load(Ordering::SeqCst);
             match handed {
-                Handed::InTime(7) => assert_eq!(late, 0, "{i}"),
+                // (Handed over already: the late hand never has it.)
+                Handed::InTime(7) => {
+                    std::thread::sleep(Duration::from_millis(2));
+                    assert_eq!(lates.load(Ordering::SeqCst), 0, "{i}");
+                }
                 Handed::Late => {
-                    assert_eq!(late, 1, "{i}");
+                    assert_eq!(handed_late(&lates), 1, "{i}");
                     assert_eq!(*got.lock().unwrap(), Some(7), "{i}");
                 }
                 other => panic!("{i}: {other:?}"),
@@ -305,8 +316,7 @@ pub(crate) mod tests {
             },
         );
         assert!(matches!(handed, Handed::Late), "{handed:?}");
-        std::thread::sleep(Duration::from_millis(100));
-        assert_eq!(lates.load(Ordering::SeqCst), 1);
+        assert_eq!(handed_late(&lates), 1);
     }
 
     /// The same review: what is handed over in time stays in time though
