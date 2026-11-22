@@ -4668,8 +4668,9 @@ fn a_blur_gtk_turns_twice_is_charged_where_gtk_draws_it() {
         |turn: &str, n: usize| charged("turned-blur", &group(turn).repeat(n), 1920.0, 1080.0);
     // One: charged as GTK draws it, unturned.
     let (one, plain) = (frame("draw:rotate(180)", 1).unwrap(), frame("", 1).unwrap());
+    // (As near as the floats of its places, composed, leave it.)
     let near = |a: (f64, f64), b: (f64, f64)| {
-        (a.0 - b.0).abs() <= 1e-9 * b.0.abs() && (a.1 - b.1).abs() <= 1e-9 * b.1.abs()
+        (a.0 - b.0).abs() <= 1e-6 * b.0.abs() && (a.1 - b.1).abs() <= 1e-6 * b.1.abs()
     };
     assert!(one.0 > 0.0 && one.1 > 0.0, "{one:?}");
     assert!(near(one, plain), "{one:?} {plain:?}");
@@ -4684,8 +4685,9 @@ fn a_blur_gtk_turns_twice_is_charged_where_gtk_draws_it() {
         let mirrored = frame(turn, 1).unwrap();
         assert!(near(mirrored, plain), "{turn}: {mirrored:?}");
     }
-    // An ordinary turned blur stays cheap: a card on a window, against the
-    // same with something drawn first (GTK then transforms it once)...
+    // An ordinary turned blur stays cheap: a card on a window, and the same
+    // with something drawn first (which may make GTK push a frame, and
+    // transform it once: charged both ways all the same, 16-CC1)...
     let card = |turn: &str| {
         charged(
             "turned-card",
@@ -4726,6 +4728,107 @@ fn a_blur_gtk_turns_twice_is_charged_where_gtk_draws_it() {
         tile.as_ref().is_ok_and(|t| t.1 < f64::from(1u32 << 20)),
         "{tile:?}"
     );
+}
+
+/// 16-CC1 (Medium, Claude's sixteenth review of the meter, against GTK): the
+/// meter modelled where GTK 4.24 pushes frames of its own, to tell a blur
+/// GTK transforms twice from one it doesn't, and pushed one for calls
+/// replay never hands GTK, or hands with a weaker check: (a) a gradient
+/// stroke of a path with no contour, (b) a picture replay has no texture
+/// for (here a still of a header alone), (d) a linear gradient by an angle
+/// over a rect so small replay finds its ends the same (`append_color`).
+/// After any of them, 40 window-sized conics in a blur under `scale(-1, 1)`
+/// were charged 1.1%, where the same without it was refused at 104%: GTK
+/// draws them twice mirrored, on the window (461 ms; 4,000 of them, 45 s).
+/// ((c), SVG data ending in a comma, GTK's parser refuses, and so does the
+/// meter now: 16-C7.) The rule since: a blur under a turn, a mirror or an
+/// uneven scale is charged where GTK 4.24 draws it and where a GTK fixed
+/// would, whatever came before it.
+#[test]
+fn a_blur_under_a_mirror_is_charged_twice_whatever_came_before_it() {
+    let conics = "for _ = 1, 40 do draw:rect(0, 0, 760, 640, gmnb.conic({ center = { 380, 320 }, angle = 30, colors = { '#ff0000', '#00ff00', '#0000ff' } })) end";
+    let frame = |before: &str| {
+        charged(
+            "mirrored-after",
+            &format!(
+                "local grain = gmnb.image('grain8.png') draw:scale(-1, 1) {before} \
+                 draw:push_blur(1) {conics} draw:pop()"
+            ),
+            760.0,
+            640.0,
+        )
+    };
+    let charged_as_single = [
+        ("nothing", ""),
+        (
+            "(a) a gradient stroke of no contour",
+            "draw:stroke(gmnb.path():circle(0, 0, 0), 2, gmnb.linear({ angle = 0, colors = { '#000000', '#ffffff' } }))",
+        ),
+        ("(b) a picture replay has no texture for", "draw:image(grain, 0, 0, 8, 8)"),
+        (
+            "(d) an angled gradient whose ends meet",
+            "draw:rect(0, 0, 1e-6, 1e-6, gmnb.linear({ angle = 30, colors = { '#000000', '#ffffff' } }))",
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(case, before)| {
+        let got = frame(before);
+        (!got.as_ref().is_err_and(|m| m.contains("would cost"))).then(|| format!("{case}: {got:?}"))
+    })
+    .collect::<Vec<_>>();
+    assert!(charged_as_single.is_empty(), "{charged_as_single:#?}");
+}
+
+/// The same rule where GTK did push a frame first: a circle under
+/// `scale(0.01)` makes it push one (its check is for no transform at all),
+/// and `scale(-100, 100)` after it is GTK's whole chain at the blur, which
+/// it then transforms twice: `scale(100, 100)`, where the transform meant is
+/// `scale(-1, 1)` and twice that is none. 40 conics over 7.6 x 6.4 are drawn
+/// over the window; charged from each place GTK's frame may be, they are
+/// refused (taken twice from the layer's frame alone, they cost nothing).
+#[test]
+fn a_blur_after_a_frame_gtk_pushed_is_charged_where_gtk_draws_it() {
+    let conics = "for _ = 1, 40 do draw:rect(0, 0, 7.6, 6.4, gmnb.conic({ center = { 3.8, 3.2 }, angle = 30, colors = { '#ff0000', '#00ff00', '#0000ff' } })) end";
+    let got = charged(
+        "pushed-before",
+        &format!(
+            "draw:scale(0.01, 0.01) draw:circle(1, 1, 1, '#ffffff') draw:scale(-100, 100) \
+             draw:push_blur(1) {conics} draw:pop()"
+        ),
+        760.0,
+        640.0,
+    );
+    assert!(
+        got.as_ref().is_err_and(|m| m.contains("would cost")),
+        "{got:?}"
+    );
+}
+
+/// "Uniform" is GTK's check in its floats and the meter's alike, and in any
+/// doubt it isn't: a scale whose steps are each the same both ways (three
+/// of them, whatever their product rounds to) is never transformed twice;
+/// steps that aren't, though their product is (`scale(2, 1)`, `scale(1, 2)`,
+/// `scale(0.5, 0.5)`), are charged twice too.
+#[test]
+fn a_uniform_scale_is_one_whose_every_step_is() {
+    let cost = |steps: &str| {
+        charged(
+            "uniform-steps",
+            &format!(
+                "draw:translate(300, 0) {steps} draw:push_blur(0) \
+                 draw:rect(-250, 0, 200, 200, '#ffffff') draw:pop()"
+            ),
+            400.0,
+            300.0,
+        )
+        .unwrap()
+        .0
+    };
+    let one = cost("");
+    let each = cost("draw:scale(0.1, 0.1) draw:scale(3, 3) draw:scale(10 / 3, 10 / 3)");
+    let product = cost("draw:scale(2, 1) draw:scale(1, 2) draw:scale(0.5, 0.5)");
+    assert!((each - one).abs() <= 1e-6 * one, "{each} {one}");
+    assert!(product > 1.01 * one, "{product} {one}");
 }
 
 // ---- Astra's sixteenth review (the meter): its probes --------------------------
@@ -4920,36 +5023,6 @@ fn svg_data_with_a_comma_gtk_refuses_is_refused() {
         );
         assert!(run(&theme).is_ok(), "{d}");
     }
-}
-
-/// The meter's fuzz against GTK (round 16): a stroke in a colour is a
-/// check of GTK's transform whatever its path (`gtk_snapshot_append_stroke`
-/// pushes the stroke, and its check, before it knows the path's box; a
-/// fill doesn't, and a gradient's stroke replay hands GTK only over a box):
-/// a stroke of a path of nothing under a mirror, then a blur GTK transforms
-/// twice, put GTK's drawing elsewhere than the meter's copy of its snapshot
-/// had it: on the window, charged nothing.
-#[test]
-fn a_stroke_of_nothing_is_a_check_of_gtks_transform() {
-    let frame = |stroke: &str| {
-        charged(
-            "stroke-of-nothing",
-            &format!(
-                "draw:save() draw:scale(-1.8, -1.3) {stroke} draw:save() \
-                 draw:translate(48, 36) draw:scale(-2, 1) draw:translate(-48, -36) \
-                 draw:push_blur(7) draw:border(0, 0, 56, 45, 16, 69, '#fdff88') \
-                 draw:pop() draw:restore() draw:restore()"
-            ),
-            96.0,
-            72.0,
-        )
-        .unwrap()
-    };
-    // (As a dot of nothing drawn first, where GTK's check is the same.)
-    let nothing = frame("draw:stroke(gmnb.path():close(), 27, '#2eb82a2e')");
-    let dot = frame("draw:circle(1, 1, 1, '#00000001')");
-    assert!(nothing.0 > 0.0, "{nothing:?}");
-    assert_eq!(nothing, dot);
 }
 
 /// The meter's fuzz against GTK (round 16): GTK's software renderer blurs

@@ -58,9 +58,10 @@
 //! a turn, a mirror or an uneven scale holds what GTK 4.24 draws transformed
 //! twice, which the meter charges too: where the model (of a GTK drawing it
 //! once) sees nothing, that is counted beside the simplifications, and
-//! frames the meter refuses for it are counted apart (10, of blurs one in
-//! another under 2 by 0.5 turned 30: GTK draws them stretched 8 and 16
-//! times one way).
+//! frames the meter refuses for it are counted apart. Since 16-CC1 it is
+//! charged so whatever came before the blur (a clip, a shadow): 36 refused,
+//! of blurs one in another under 2 by 0.5 turned 30 (GTK draws them
+//! stretched 8 and 16 times one way), of 197,420 cases.
 
 use std::fmt::Write as _;
 use std::time::Duration;
@@ -693,40 +694,20 @@ fn nothing_drawn(shape: &str, [x, y, w, h]: [f64; 4]) -> String {
     }
 }
 
-/// Whether GTK 4.24 draws what the levels hold transformed twice (R-A, the
-/// owner's ruling on round 15's finding): a blur pushed under the
-/// transform before the levels where that is a turn, a mirror or an uneven
-/// scale, with no level before it that makes GTK push a node of the
-/// transform first (`gtk_snapshot_push_blur` reads the state before its
-/// check pushes one: a clip pushes one under a turn or a mirror, a shadow
-/// under any of them; an opacity, a mask, a blend and a save none). The
-/// model is of a GTK that draws it once; the meter charges both.
+/// Whether GTK 4.24 may draw what the levels hold transformed twice (R-A,
+/// the owner's ruling on round 15's finding; 16-CC1, the rule since): a
+/// blur among them pushed under a transform that is a turn, a mirror or an
+/// uneven scale, whatever came before it. GTK 4.24's `gtk_snapshot_push_blur`
+/// reads the state before its check pushes a frame of it, so it does unless
+/// a call before it pushed one first, which the meter doesn't model (a
+/// clip may, under a turn or a mirror; a shadow, under any of them): it
+/// charges both, always. The model is of a GTK that draws it once.
 fn turned_twice(t: &Transform, kinds: &[Kind]) -> bool {
     let [a, b, c, d, ..] = steps(&t.levels).0;
     let turned = b.abs() > 1e-9 || c.abs() > 1e-9;
     let mirrored = a < 0.0 || d < 0.0;
     let uneven = (a - d).abs() > 1e-9;
-    if !(turned || mirrored || uneven) {
-        return false;
-    }
-    for kind in kinds {
-        match kind {
-            Kind::Blur => return true,
-            Kind::Shadow => return false,
-            Kind::Clip
-            | Kind::ClipBeside
-            | Kind::ZeroClip
-            | Kind::ThinClip
-            | Kind::OffClip
-            | Kind::RoundClip
-                if turned || mirrored =>
-            {
-                return false;
-            }
-            _ => {}
-        }
-    }
-    false
+    (turned || mirrored || uneven) && kinds.contains(&Kind::Blur)
 }
 
 fn steps(list: &[Step]) -> Aff {

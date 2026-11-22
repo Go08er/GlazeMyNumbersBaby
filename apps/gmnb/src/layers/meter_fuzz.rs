@@ -138,6 +138,16 @@ impl Rng {
         }
     }
 
+    /// A gradient, of any kind.
+    fn paint_gradient(&mut self) -> String {
+        loop {
+            let p = self.paint();
+            if p.starts_with("gmnb.") {
+                return p;
+            }
+        }
+    }
+
     /// A path built by `gmnb.path()` (with no move first, often), or SVG
     /// data, with more of the builder's after it now and then.
     fn path(&mut self) -> String {
@@ -265,6 +275,42 @@ impl Rng {
 
     /// One shape.
     fn shape(&mut self) -> String {
+        // (Calls replay hands GTK nothing of, or less than they say, now
+        // and then: a picture it has no texture for, a gradient stroke of
+        // no contour, an angled gradient over a rect too small for its ends
+        // to part. Claude's sixteenth review, 16-CC1.)
+        if self.chance(0.08) {
+            return match self.below(4) {
+                0 => format!(
+                    "draw:image({}, {}, {}, {}, {})",
+                    self.pick(&["STILL", "BROKEN"]),
+                    self.num(),
+                    self.num(),
+                    self.size(),
+                    self.size()
+                ),
+                1 => format!(
+                    "draw:stroke({}, {}, {})",
+                    self.pick(&[
+                        "gmnb.path():circle(0, 0, 0)",
+                        "gmnb.path():move_to(10, 10)",
+                        "gmnb.path()",
+                    ]),
+                    self.size(),
+                    self.paint_gradient()
+                ),
+                _ => format!(
+                    "draw:rect({}, {}, {:e}, {:e}, gmnb.linear({{ angle = {}, colors = {{ {}, {} }} }}))",
+                    self.num(),
+                    self.num(),
+                    self.uniform(1e-7, 1e-3),
+                    self.uniform(1e-7, 1e-3),
+                    self.num(),
+                    self.colour(),
+                    self.colour()
+                ),
+            };
+        }
         match self.below(9) {
             0 => format!(
                 "draw:rect({}, {}, {}, {}, {})",
@@ -596,6 +642,7 @@ fn known(class: &str) -> bool {
         || class.ends_with("(GTK's)")
         || class.ends_with("(GTK's floats)")
         || class.ends_with("(R-A's)")
+        || class.ends_with("(a still that doesn't decode)")
 }
 
 /// A shape whose width or height a float can't hold where it is: GTK's
@@ -766,6 +813,15 @@ fn ink_box(
     node: &gsk::RenderNode,
     view: [f32; 4],
 ) -> Option<[f64; 4]> {
+    ink(renderer, node, view).0
+}
+
+/// The box of the pixels `node` inks within `view`, and how many it inks.
+fn ink(
+    renderer: &impl IsA<gsk::Renderer>,
+    node: &gsk::RenderNode,
+    view: [f32; 4],
+) -> (Option<[f64; 4]>, usize) {
     let texture = renderer.render_texture(
         node,
         Some(&graphene::Rect::new(view[0], view[1], view[2], view[3])),
@@ -774,26 +830,40 @@ fn ink_box(
     let mut pixels = vec![0u8; w * h * 4];
     texture.download(&mut pixels, w * 4);
     let mut b: Option<[f64; 4]> = None;
+    let mut n = 0;
     for (i, p) in pixels.as_chunks::<4>().0.iter().enumerate() {
         if p[3] > 0 {
+            n += 1;
             let (x, y) = (
                 (i % w) as f64 + f64::from(view[0]),
                 (i / w) as f64 + f64::from(view[1]),
             );
-            let n = b.get_or_insert([x, y, x + 1.0, y + 1.0]);
-            *n = [
-                n[0].min(x),
-                n[1].min(y),
-                n[2].max(x + 1.0),
-                n[3].max(y + 1.0),
+            let e = b.get_or_insert([x, y, x + 1.0, y + 1.0]);
+            *e = [
+                e[0].min(x),
+                e[1].min(y),
+                e[2].max(x + 1.0),
+                e[3].max(y + 1.0),
             ];
         }
     }
-    b
+    (b, n)
 }
 
+/// A still of 64 x 16 (a picture that decodes) for the fuzz's pictures.
+const STILL: &[u8] = include_bytes!("../../themes/sprinkles/images/scallop-line.png");
+
 fn load(dir: &Path, cases: &[String], start: usize) -> Theme {
-    let mut source = String::from("local CASES = {\n");
+    // A still, and one of a header alone, which replay has no texture of.
+    std::fs::write(dir.join("still.png"), STILL).expect("the still");
+    let mut header = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR".to_vec();
+    header.extend(64u32.to_be_bytes());
+    header.extend(64u32.to_be_bytes());
+    header.extend([8, 6, 0, 0, 0, 0, 0, 0, 0]);
+    std::fs::write(dir.join("broken.png"), header).expect("the broken still");
+    let mut source = String::from(
+        "local STILL = gmnb.image('still.png')\nlocal BROKEN = gmnb.image('broken.png')\nlocal CASES = {\n",
+    );
     for case in cases {
         source += &format!("function(draw) {case} end,\n");
     }
@@ -1193,8 +1263,32 @@ fn check(
             }
             // What GTK inks on the window lies inside what the meter
             // charged over, a pixel's rounding aside (round 16: a shadow
-            // GTK mirrors, or scales its spread, inked outside it).
-            if seen && let Some(ink) = ink_box(renderer, &node, [0.0, 0.0, W, H]) {
+            // GTK mirrors, or scales its spread, inked outside it); and the
+            // meter charged an area of half of it at least (16-CC1: 40
+            // conics GTK inked the window with were charged 1.1%, over what
+            // it took to be off it, which only a frame charged nothing at
+            // all was told by).
+            let (inked, pixels) = if seen {
+                ink(renderer, &node, [0.0, 0.0, W, H])
+            } else {
+                (None, 0)
+            };
+            let area = theme.api().frame_charged_area();
+            if pixels > 0 && area < 0.5 * pixels as f64 && cost > 0.0 {
+                let class = if list
+                    .ops
+                    .iter()
+                    .any(|op| matches!(op, Op::Text { .. } | Op::Glyph { .. }))
+                {
+                    "text: charged less than half the area GTK inks (its box an estimate)"
+                } else {
+                    "frame: charged less than half the area GTK inks"
+                };
+                found.add(class.into(), || {
+                    format!("charged {area:.0} px, GTK inks {pixels} px\n  in: {case}")
+                });
+            }
+            if let Some(ink) = inked {
                 let inside = charged
                     .is_some_and(|c| within(ink, [c[0] - 1.0, c[1] - 1.0, c[2] + 1.0, c[3] + 1.0]));
                 if !inside {
@@ -1284,6 +1378,10 @@ fn check(
                 // drawing counted as drawn, its parts meeting nowhere it
                 // can be seen, in a clip too.)
                 "mask: none of GTK's on the window (it is where its parts meet), bytes held for each part"
+            } else if case.contains("BROKEN") {
+                // (A still is read for its header alone until replay
+                // decodes it: one that doesn't is charged as drawn.)
+                "frame: GTK has no node, bytes held, a picture charged as drawn (a still that doesn't decode)"
             } else {
                 "frame: GTK has no node, bytes held"
             };

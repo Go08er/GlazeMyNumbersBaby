@@ -414,8 +414,10 @@ pub struct Recorder {
     /// What the last finished frame has the renderer hold off-screen, in
     /// bytes ([`crate::cost::OFFSCREEN_BYTES`]).
     offscreen: f64,
-    /// The box around all it charged over on the layer.
+    /// The box around all it charged over on the layer, and the area of
+    /// all it charged.
     charged: Option<[f64; 4]>,
+    charged_area: f64,
 }
 
 impl Recorder {
@@ -446,6 +448,7 @@ impl Recorder {
             busiest: 0.0,
             offscreen: 0.0,
             charged: None,
+            charged_area: 0.0,
         }
     }
 
@@ -1599,6 +1602,7 @@ impl Api {
         rec.meter.set_tile(still);
         rec.offscreen = 0.0;
         rec.charged = None;
+        rec.charged_area = 0.0;
     }
 
     /// The hook has returned: what it drew, with whatever it left open
@@ -1645,6 +1649,7 @@ impl Api {
         rec.cost = rec.meter.share();
         rec.offscreen = rec.meter.offscreen();
         rec.charged = rec.meter.charged();
+        rec.charged_area = rec.meter.charged_area();
         rec.busiest = rec.busiest.max(rec.cost);
         let left = rec.open.len();
         self.shared.unbalanced.set(left > 0);
@@ -1717,6 +1722,13 @@ impl Api {
     #[doc(hidden)]
     pub fn frame_charged(&self) -> Option<[f64; 4]> {
         self.shared.recorder.borrow().charged
+    }
+
+    /// For the meter's fuzz: the area of all the last finished frame was
+    /// charged, in the layer's pixels (16-CC1's frame check).
+    #[doc(hidden)]
+    pub fn frame_charged_area(&self) -> f64 {
+        self.shared.recorder.borrow().charged_area
     }
 
     /// Whether the last finished frame had pushes or saves left open.
