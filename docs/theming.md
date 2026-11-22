@@ -1852,7 +1852,11 @@ The rules:
      once it is gone). Another tile draws what it takes itself, or, if it
      takes nothing, what a layer that has never taken the picture draws,
      never the tile drawn before it.
-   - 4 module pictures per theme, each any shape of up to 262 144 pixels
+   - 4 module pictures per theme (`module:picture`, the modules its Luau
+     names together), and, in a folder with both files, 4 more its own
+     module makes (`picture_new`): the two are counted apart, and every
+     picture of either counts against the theme's one image total. Each
+     is any shape of up to 262 144 pixels
      (16 384 a side). Every version a layer or tile holds is
      counted against the image total, once however many hold it, and
      the earlier versions frames and tiles still show with them (see
