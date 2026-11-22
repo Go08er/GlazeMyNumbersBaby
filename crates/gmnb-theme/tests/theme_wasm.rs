@@ -533,7 +533,11 @@ end }"#;
     let _d = Dir(dir.clone());
     let mut t = Theme::load_ready(Source::folder("t", &dir), Limits::default())
         .unwrap_or_else(|e| panic!("{e}"));
-    assert!(noted(&t, "doesn't name it at the top of its file; left out"), "{:?}", t.notes);
+    assert!(
+        noted(&t, "doesn't name it at the top of its file; left out"),
+        "{:?}",
+        t.notes
+    );
     let _ = t.style(&Ctx::default());
     let log = t.take_log();
     assert_eq!(log, ["ran nil"], "the call did nothing");
@@ -577,8 +581,12 @@ end } } }"#;
         t.notes
     );
     assert_eq!(t.notes.list.len(), 1, "one note: {:?}", t.notes);
-    t.draw(LayerKind::Background, &Ctx::default(), &Frame::sized(10.0, 10.0))
-        .unwrap_or_else(|e| panic!("{e:?}"));
+    t.draw(
+        LayerKind::Background,
+        &Ctx::default(),
+        &Frame::sized(10.0, 10.0),
+    )
+    .unwrap_or_else(|e| panic!("{e:?}"));
     assert_eq!(t.take_log(), ["luau"], "the Luau layer draws");
     // (Loaded again: still one note.)
     let t = Theme::load_ready(Source::folder("t", &dir), Limits::default()).unwrap();
