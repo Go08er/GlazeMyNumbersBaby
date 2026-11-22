@@ -547,7 +547,8 @@ fn circle_vanishes(center: [f32; 2], r: f32, gradient: bool) -> bool {
         if gradient && x0 + r * 2.0 < x1 {
             x1 = x0 + r * 2.0;
         }
-        !(x1 - x0 > 0.0)
+        // (No width, or none a float holds: not more than none.)
+        (x1 - x0).partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater)
     })
 }
 

@@ -450,7 +450,8 @@ fn known(class: &str) -> bool {
 /// coordinates, which the meter doesn't work in; a stroke's box, ours of it
 /// as floats).
 fn vanishes(op: &Op, ours: [f64; 4]) -> bool {
-    let gone = |x: f32, w: f32| !((x + w) - x > 0.0);
+    let gone =
+        |x: f32, w: f32| ((x + w) - x).partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater);
     let floats = ours.map(|v| v as f32);
     match op {
         Op::RoundedRect {
@@ -602,7 +603,7 @@ fn inks(renderer: &gsk::CairoRenderer, node: &gsk::RenderNode, view: [f32; 4]) -
     let (w, h) = (texture.width() as usize, texture.height() as usize);
     let mut pixels = vec![0u8; w * h * 4];
     texture.download(&mut pixels, w * 4);
-    pixels.chunks_exact(4).any(|p| p[3] > 0)
+    pixels.as_chunks::<4>().0.iter().any(|p| p[3] > 0)
 }
 
 /// The box of the pixels `node` inks within `view` (whole pixels).
@@ -619,7 +620,7 @@ fn ink_box(
     let mut pixels = vec![0u8; w * h * 4];
     texture.download(&mut pixels, w * 4);
     let mut b: Option<[f64; 4]> = None;
-    for (i, p) in pixels.chunks_exact(4).enumerate() {
+    for (i, p) in pixels.as_chunks::<4>().0.iter().enumerate() {
         if p[3] > 0 {
             let (x, y) = (
                 (i % w) as f64 + f64::from(view[0]),

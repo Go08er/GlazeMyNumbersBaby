@@ -1185,7 +1185,7 @@ fn quad_tight(p: [Pt; 3]) -> Bb {
         p[2][0] - 2.0 * p[1][0] + p[0][0],
         p[2][1] - 2.0 * p[1][1] + p[0][1],
     ];
-    for axis in 0..2 {
+    for axis in [0, 1] {
         let (pa, pb, pc) = (p[0][axis], p[1][axis], p[2][axis]);
         let d = pa - 2.0 * pb + pc;
         if f64::from(d).abs() > 0.0001 {
@@ -1221,7 +1221,7 @@ fn cubic_tight(p: [Pt; 4]) -> Bb {
     };
     let mut ts = [0.0f32; 4];
     let mut n = 0;
-    for axis in 0..2 {
+    for axis in [0, 1] {
         let [pa, pb, pc, pd] = [p[0][axis], p[1][axis], p[2][axis], p[3][axis]];
         let a = 3.0 * (pd - 3.0 * pc + 3.0 * pb - pa);
         let b = 6.0 * (pc - 2.0 * pb + pa);
