@@ -1741,7 +1741,11 @@ The rules:
    have 16,384 entries at most (65,536 in the module), the values its
    branches carry are 4,096 at most (16,384 in the module), over every
    branch of the module (and both ways of every `if`) its function's
-   locals, added up, are at most 4,194,304; over every point the compiler
+   locals, added up, are at most 4,194,304; over every loop, the branches
+   back to it (a branch once for each loop it goes to), squared, times its
+   function's locals and one, added up, are at most 8,388,608; over every
+   function, its indirect calls and tables' reads (`call_indirect`,
+   `table.get`), squared, added up, are at most 16,777,216; over every point the compiler
    makes a call at (a call, its arguments and results; a loop's header and
    a function's entry, where it checks the deadline; an operation it makes
    a call of, `memory.grow` or a `table.*` one), the values live there,
@@ -1930,7 +1934,7 @@ says so beside *Open themes folder*.
 | A play: `volume`; `rate`; `pan`; `delay` | 0 to 1; 0.5 to 2; −1 to 1; 0 to 1 s |
 | Time: one `sound` call | 2 ms |
 | Modules: count; all together; a module's memory | 4; 256 KiB, counted before anything is compiled; 64 MiB, declared or grown |
-| Modules: what the code asks of the compiler | A type's values: 64; a module's locals: 1,048,576; a function's nesting × locals, and its blocks' values: 524,288 each; a function's nesting: 4,096, its loops nested: 256, its loops: 1,024, squared over the functions: 4,194,304; each loop's locals², and its depth², over the module: 67,108,864 each; branch table entries: 16,384, over the module 65,536; values branches carry: 4,096, over the module 16,384; each branch's (and each `if`'s two ways') locals, over the module: 4,194,304; values live where the compiler makes a call (calls' arguments and results, loops' headers), over the module: 262,144; values on the operand stack over every operation: 16,777,216 (rule 3) |
+| Modules: what the code asks of the compiler | A type's values: 64; a module's locals: 1,048,576; a function's nesting × locals, and its blocks' values: 524,288 each; a function's nesting: 4,096, its loops nested: 256, its loops: 1,024, squared over the functions: 4,194,304; each loop's locals², and its depth², over the module: 67,108,864 each; branch table entries: 16,384, over the module 65,536; values branches carry: 4,096, over the module 16,384; each branch's (and each `if`'s two ways') locals, over the module: 4,194,304; each loop's back edges² × its function's locals and one, over the module: 8,388,608; each function's indirect calls and table reads², over the module: 16,777,216; values live where the compiler makes a call (calls' arguments and results, loops' headers), over the module: 262,144; values on the operand stack over every operation: 16,777,216 (rule 3) |
 | Modules: time; `read` | A call runs inside its hook's deadline; 1 MiB a call |
 | Module pictures: size; count; changes | 262 144 pixels, any shape, 16 384 a side; 4; 30 a second each (counted against "Images: total decoded" at their current size) |
 

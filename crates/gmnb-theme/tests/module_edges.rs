@@ -1,0 +1,187 @@
+//! The precheck's differential harness (round 15, item 3): two shapes whose
+//! compile time grows with a count squared that no cap counted that way.
+//! Branches back to a loop: the compiler's time grows with a loop's back
+//! edges squared, each carrying the locals the loop changes (4,096 `br_if`s
+//! back to a loop of 256 locals it changes, 23 s; 16,384 of one local,
+//! 3.6 s; all within the module's edges times locals). Indirect calls and
+//! tables' reads, each a function reference the compiler initialises
+//! lazily: its time grows with a function's of them squared (32,768
+//! `call_indirect`s, 13.5 s and 649 MiB; 32,768 `table.get`s, 5.3 s; as
+//! many plain calls, 0.17 s). Both are refused before they are compiled;
+//! at the caps, they compile in under a second.
+
+use std::time::{Duration, Instant};
+
+use gmnb_theme::theme::{Source, Theme};
+use gmnb_theme::{Ctx, Limits};
+
+fn leb(mut n: u64, out: &mut Vec<u8>) {
+    loop {
+        let b = (n & 0x7f) as u8;
+        n >>= 7;
+        if n == 0 {
+            out.push(b);
+            return;
+        }
+        out.push(b | 0x80);
+    }
+}
+
+fn section(id: u8, content: &[u8], out: &mut Vec<u8>) {
+    out.push(id);
+    leb(content.len() as u64, out);
+    out.extend_from_slice(content);
+}
+
+/// A module of one function of no values, exported as `f`, its body
+/// `body`; with a table holding a second function of none (`table`).
+fn module(body: &[u8], table: bool) -> Vec<u8> {
+    let mut out = b"\0asm\x01\0\0\0".to_vec();
+    section(1, &[1, 0x60, 0, 0], &mut out);
+    section(3, if table { &[2, 0, 0] } else { &[1, 0] }, &mut out);
+    if table {
+        section(4, &[1, 0x70, 0, 1], &mut out);
+    }
+    section(7, &[1, 1, b'f', 0, 0], &mut out);
+    if table {
+        section(9, &[1, 0, 0x41, 0, 0x0b, 1, 1], &mut out);
+    }
+    let mut c = vec![if table { 2 } else { 1 }];
+    leb(body.len() as u64, &mut c);
+    c.extend_from_slice(body);
+    if table {
+        c.extend([2, 0, 0x0b]);
+    }
+    section(10, &c, &mut out);
+    out
+}
+
+/// A loop over `locals` locals it changes (each read, added to and set),
+/// then `edges` `br_if`s back to it (none taken).
+fn back_edges(locals: usize, edges: usize) -> Vec<u8> {
+    let mut body = vec![1];
+    leb(locals as u64, &mut body);
+    body.extend([0x7f, 0x03, 0x40]);
+    for i in 0..locals as u64 {
+        body.push(0x20);
+        leb(i, &mut body);
+        body.extend([0x41, 1, 0x6a, 0x21]);
+        leb(i, &mut body);
+    }
+    for _ in 0..edges {
+        body.extend([0x41, 0, 0x0d, 0]);
+    }
+    body.extend([0x0b, 0x0b]);
+    module(&body, false)
+}
+
+/// `calls` `call_indirect`s of the table's function (or, `get`, reads of
+/// it, dropped).
+fn indirect(calls: usize, get: bool) -> Vec<u8> {
+    let mut body = vec![0];
+    for _ in 0..calls {
+        if get {
+            body.extend([0x41, 0, 0x25, 0, 0x1a]);
+        } else {
+            body.extend([0x41, 0, 0x11, 0, 0]);
+        }
+    }
+    body.push(0x0b);
+    module(&body, true)
+}
+
+/// A theme of the module, its modules compiled as the app compiles them:
+/// what its author is told, how long the compile took, and whether the
+/// theme draws (calling `f`).
+fn compile(name: &str, bytes: &[u8]) -> (Vec<String>, Duration, bool) {
+    assert!(bytes.len() <= 256 << 10, "{name}: {} bytes", bytes.len());
+    let dir = std::env::temp_dir().join(format!("gmnb-module-edges-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("x.wasm"), bytes).unwrap();
+    std::fs::write(
+        dir.join("theme.luau"),
+        r#"
+        local m = gmnb.module("x.wasm")
+        return { api = 1, name = "T", layers = { background = { draw = function()
+            m:call("f")
+        end } } }
+        "#,
+    )
+    .unwrap();
+    let long = Duration::from_secs(120);
+    let limits = Limits {
+        load: long,
+        frame: long,
+        ..Limits::default()
+    };
+    let mut theme = Theme::load(Source::folder("t", &dir), limits).unwrap();
+    let start = Instant::now();
+    theme.compile_modules_now();
+    let took = start.elapsed();
+    let notes = theme
+        .notes
+        .list
+        .iter()
+        .map(|n| format!("{}: {}", n.path, n.message))
+        .collect();
+    let drew = theme
+        .draw(
+            gmnb_theme::layer::LayerKind::Background,
+            &Ctx::default(),
+            &gmnb_theme::layer::Frame::sized(10.0, 10.0),
+        )
+        .is_ok();
+    let _ = std::fs::remove_dir_all(&dir);
+    (notes, took, drew)
+}
+
+#[test]
+fn loops_back_edges_and_indirect_calls_are_counted_before_compiling() {
+    let mut failed = Vec::new();
+    for (name, bytes, why) in [
+        (
+            "back-edges",
+            back_edges(64, 1024),
+            "branches back to it in a function of 64 locals",
+        ),
+        (
+            "back-edges-of-one",
+            back_edges(1, 8192),
+            "branches back to it in a function of 1 locals",
+        ),
+        (
+            "indirect",
+            indirect(8192, false),
+            "8192 indirect calls and table reads",
+        ),
+        (
+            "table-reads",
+            indirect(8192, true),
+            "8192 indirect calls and table reads",
+        ),
+    ] {
+        let (notes, took, drew) = compile(name, &bytes);
+        // Refused by reading its code, not by compiling it; the theme
+        // runs without it.
+        let refused = notes
+            .iter()
+            .any(|n| n.starts_with("x.wasm: ") && n.contains(why));
+        if !(refused && took < Duration::from_secs(1) && drew) {
+            failed.push(format!("{name}: {notes:?} in {took:?}"));
+        }
+    }
+    // At the caps: compiled, and quickly.
+    for (name, bytes) in [
+        ("back-edges-at", back_edges(1, 2048)),
+        ("back-edges-wide-at", back_edges(1023, 90)),
+        ("indirect-at", indirect(4096, false)),
+        ("table-reads-at", indirect(4096, true)),
+    ] {
+        let (notes, took, drew) = compile(name, &bytes);
+        if !(notes.is_empty() && drew && took < Duration::from_secs(3)) {
+            failed.push(format!("{name}: {notes:?} in {took:?}"));
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}

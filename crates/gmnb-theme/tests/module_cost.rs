@@ -755,8 +755,9 @@ fn branches_are_counted_before_they_are_compiled() {
         &table_back_edges(1, 1, 20_000),
         "branch table entries",
     );
-    // Just inside: compiled.
-    compiles("br-if-fit", &br_if_back_edges(6000, 690));
+    // Just inside: compiled (690 back to a loop of 6,000 locals are past
+    // the loops' back edges squared: `module_edges.rs`).
+    compiles("br-if-fit", &br_if_back_edges(6000, 37));
     compiles("table-fit", &table_back_edges(64, 1, 16_383));
     compiles("multi-value-fit", &multi_value_module(128, 31, 1, 4));
 }
