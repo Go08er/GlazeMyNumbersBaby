@@ -35,7 +35,9 @@ the layers, options, sounds) is [theming.md](theming.md) and
   is the theme's own module, given the host's imports and started afresh
   after a trap, only if it is made as one: a `gmnb.theme` section, an export
   by a hook's name, or an import. With none of those it is a module like
-  any other its Luau names with `gmnb.module`.)
+  any other its Luau names with `gmnb.module`, and, like them, compiled only
+  if the Luau names it at the top of its file: otherwise it is left out,
+  with a note.)
 - Files are named by their path in the folder, as in Luau: never outside it
   (no `..`, no absolute paths, no link leading out).
 - `theme.wasm` counts as one of the theme's modules: 4 at most and 256 KiB

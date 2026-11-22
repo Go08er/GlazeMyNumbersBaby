@@ -505,6 +505,50 @@ end } } }"#;
     }
 }
 
+/// Astra's seventeenth review (the WebAssembly host), 17-A1: a folder's
+/// `theme.wasm` beside its `theme.luau`, made as no theme's own module (no
+/// `gmnb.theme` section, hook export or import), is a module like the
+/// others its Luau names, and so is compiled only if its Luau names it at
+/// the top of its file. One its Luau never named there was compiled and
+/// started all the same, and a hook that named it later called it (a
+/// module first named in a hook is refused, `modules.rs`). It is left out
+/// now, and said so.
+#[test]
+fn r17_ordinary_module_first_named_in_style() {
+    let luau = r#"
+return { api = 1, name = 'T', style = function(ctx)
+	local m = gmnb.module("theme.wasm")
+	local ok, got = pcall(function() return m:call("answer") end)
+	print(if ok then "ran " .. tostring(got) else got)
+	return {}
+end }"#;
+    let wat = r#"(module
+  (memory (export "memory") 1)
+  (func (export "answer") (result i32) i32.const 17))"#;
+    let dir = std::env::temp_dir().join(format!("gmnb-theme-wasm-{}-r17-a1", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("theme.luau"), luau).unwrap();
+    std::fs::write(dir.join("theme.wasm"), wat::parse_str(wat).unwrap()).unwrap();
+    let _d = Dir(dir.clone());
+    let mut t = Theme::load_ready(Source::folder("t", &dir), Limits::default())
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(noted(&t, "doesn't name it at the top of its file; left out"), "{:?}", t.notes);
+    let _ = t.style(&Ctx::default());
+    let log = t.take_log();
+    assert_eq!(log, ["ran nil"], "the call did nothing");
+    let said = format!("{:?}", t.take_draw_notes());
+    assert!(said.contains("theme.wasm was left out"), "{said}");
+    // (Named at the top of its file, it runs: the 16-E2 test above.)
+    let named = format!("local _ = gmnb.module(\"theme.wasm\")\n{luau}");
+    std::fs::write(dir.join("theme.luau"), named).unwrap();
+    let mut t = Theme::load_ready(Source::folder("t", &dir), Limits::default())
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(t.notes.is_empty(), "{:?}", t.notes);
+    let _ = t.style(&Ctx::default());
+    assert_eq!(t.take_log(), ["ran 17"]);
+}
+
 /// The same review's item 5: a hybrid's Luau call of its own module is told
 /// the context of the Luau hook it is made from. It was told the context of
 /// the module's own last hook, or (with none) no context at all: dark off.

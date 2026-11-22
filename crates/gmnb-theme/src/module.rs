@@ -1708,6 +1708,12 @@ pub(crate) struct Modules {
     /// own module only if it is made as one ([`crate::wasm::made_as_own`]),
     /// as its bytes are read.
     hybrid: bool,
+    /// Its Luau named `theme.wasm` at the top of its file (a hybrid): one
+    /// made as no theme's own module is then compiled as the others it
+    /// names are, and left out otherwise (Astra's seventeenth review, the
+    /// WebAssembly host, 17-A1: it was compiled and started all the same,
+    /// and a hook that named it later called it).
+    own_named: bool,
 }
 
 impl Modules {
@@ -1728,6 +1734,7 @@ impl Modules {
             setup: None,
             own_bytes: None,
             hybrid: false,
+            own_named: false,
         }
     }
 
@@ -1744,6 +1751,7 @@ impl Modules {
         setup: crate::wasm::Setup,
         bytes: Option<Arc<[u8]>>,
     ) -> Option<usize> {
+        self.own_named = self.slots.iter().any(|s| s.file == file);
         let at = self.name(file)?;
         self.slots[at].own = true;
         self.setup = Some(setup);
@@ -1905,12 +1913,27 @@ impl Modules {
                     }
                 },
             };
+            // A hybrid's `theme.wasm` made as no theme's own module is a
+            // module like the others: compiled only if its Luau named it
+            // at the top of its file (17-A1).
+            if self.slots[at].own && self.hybrid && !crate::wasm::made_as_own(&bytes) {
+                if !self.own_named {
+                    let why = format!(
+                        "is made as no theme's own module (no {} section, export by a hook's \
+                         name or import), and {} doesn't name it at the top of its file; left out",
+                        crate::wasm::SECTION,
+                        crate::theme::THEME_FILE
+                    );
+                    // (Read all the same: rebuilt as one, it is the theme's.)
+                    self.slots[at].read = Some(hash(&bytes));
+                    self.refuse(at, why);
+                    continue;
+                }
+                self.slots[at].own = false;
+            }
             // (What was read: the file may have changed since its size was
             // looked at. The second review's item 4.)
             total += bytes.len() as u64;
-            if self.slots[at].own && self.hybrid && !crate::wasm::made_as_own(&bytes) {
-                self.slots[at].own = false;
-            }
             let hash = hash(&bytes);
             self.slots[at].read = Some(hash);
             match cached(hash, &bytes, self.memory, self.slots[at].own) {
