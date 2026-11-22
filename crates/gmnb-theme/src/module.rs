@@ -955,6 +955,9 @@ impl Cost {
         // Beside each open block, the branches back to it so far (a loop's
         // back edges); and the function's indirect calls and table reads.
         let mut back: Vec<u64> = Vec::new();
+        // Beside each, the last branch (by its number) that went to it.
+        let mut last: Vec<u64> = Vec::new();
+        let mut branch = 0u64;
         let mut indirect = 0u64;
         // The locals the function sets (a local it only reads the compiler
         // carries through no loop or join), and over its loops their back
@@ -1091,6 +1094,7 @@ impl Cost {
                 Operator::Block { blockty } => {
                     open.push((false, carried(&blockty, false)));
                     back.push(0);
+                    last.push(0);
                     values = values.saturating_add(arity(&blockty));
                     None
                 }
@@ -1115,22 +1119,26 @@ impl Cost {
                     }
                     open.push((false, carried(&blockty, false)));
                     back.push(0);
+                    last.push(0);
                     values = values.saturating_add(arity(&blockty));
                     None
                 }
                 Operator::Loop { blockty } => {
                     open.push((true, carried(&blockty, true)));
                     back.push(0);
+                    last.push(0);
                     values = values.saturating_add(arity(&blockty));
                     None
                 }
                 Operator::Try { .. } | Operator::TryTable { .. } => {
                     open.push((false, 0));
                     back.push(0);
+                    last.push(0);
                     None
                 }
                 Operator::End => {
                     let edges = back.pop().unwrap_or(0);
+                    last.pop();
                     let block = open.pop();
                     if block.is_some_and(|(is_loop, _)| !is_loop) {
                         self.block_edges =
@@ -1158,8 +1166,9 @@ impl Cost {
                 _ => continue,
             };
             if let Some(targets) = targets {
-                // The loops this branch has gone back to.
-                let mut hit: Vec<usize> = Vec::new();
+                // (Numbered from 1: a block a branch has gone to is marked
+                // with its number.)
+                branch += 1;
                 for depth in targets {
                     // (Past the open blocks: the function's own, its
                     // results.)
@@ -1175,10 +1184,11 @@ impl Cost {
                     // and cost it little more: 16,383 of them back to a
                     // loop of 64 locals, 0.8 s).
                     if let Some(at) = at
-                        && !hit.contains(&at)
+                        && let Some(mark) = last.get_mut(at)
+                        && *mark != branch
                         && let Some(n) = back.get_mut(at)
                     {
-                        hit.push(at);
+                        *mark = branch;
                         *n = n.saturating_add(1);
                     }
                     branched = branched.saturating_add(to);
