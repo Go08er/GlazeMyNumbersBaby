@@ -55,6 +55,41 @@ const HIDDEN: &str = ".gmnb-";
 /// writing one) is before it is cleared away.
 const STALE: Duration = Duration::from_secs(3600);
 
+/// The mark GMNB puts in each hidden folder it makes, as it makes it: only
+/// a folder of its name ([`made_name`]) holding it is cleared away
+/// (Astra's seventeenth review, the docs, 17-E1: anything named `.gmnb-…`
+/// was, a user's backup of a built-in theme among it). A new folder loses
+/// it as it is renamed into place.
+const MADE: &str = ".gmnb-made";
+
+/// Whether `name` is one [`fresh_name`] gives: `.gmnb-new-` or
+/// `.gmnb-old-`, a theme's id, and three numbers.
+fn made_name(name: &str) -> bool {
+    let Some(rest) = name
+        .strip_prefix(HIDDEN)
+        .and_then(|r| r.strip_prefix("new-").or_else(|| r.strip_prefix("old-")))
+    else {
+        return false;
+    };
+    let mut parts = rest.rsplitn(4, '-');
+    let numbers = (0..3).all(|_| {
+        parts
+            .next()
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    });
+    numbers && parts.next().is_some_and(crate::theme::valid_id)
+}
+
+/// Marks `dir`, a hidden folder GMNB has just made, as one of its own.
+fn mark(dir: &Path) -> io::Result<()> {
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(dir.join(MADE))
+        .map(drop)
+}
+
 /// What a pass over the built-in themes did ([`install`], [`restore`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Pass {
@@ -248,6 +283,7 @@ fn write_new(themes: &Path, theme: &BuiltIn) -> io::Result<PathBuf> {
     let new = fresh_name(themes, theme.id, "new");
     fs::create_dir(&new)?;
     let written = (|| {
+        mark(&new)?;
         let tree = embedded_tree(theme);
         for (path, bytes) in &tree {
             let at = new.join(path);
@@ -269,6 +305,7 @@ fn write_new(themes: &Path, theme: &BuiltIn) -> io::Result<PathBuf> {
         }
         sync_dir(&new)
     })();
+    // (Unmarked as it is renamed into place: [`unmark`].)
     match written {
         Ok(()) => Ok(new),
         Err(e) => {
@@ -276,6 +313,15 @@ fn write_new(themes: &Path, theme: &BuiltIn) -> io::Result<PathBuf> {
             Err(e)
         }
     }
+}
+
+/// `new`, written, about to be renamed into place: its mark goes, so that
+/// it is the theme's folder as carried. (A GMNB that stops after this and
+/// before the rename leaves a folder that is never cleared away: of GMNB's
+/// name, but unmarked, it may be anyone's.)
+fn unmark(new: &Path) -> io::Result<()> {
+    fs::remove_file(new.join(MADE))?;
+    sync_dir(new)
 }
 
 fn sync_dir(dir: &Path) -> io::Result<()> {
@@ -290,6 +336,10 @@ fn sync_dir(dir: &Path) -> io::Result<()> {
 /// if something is there by the time it is written (which is left).
 fn place(themes: &Path, target: &Path, theme: &BuiltIn) -> io::Result<bool> {
     let new = write_new(themes, theme)?;
+    if let Err(e) = unmark(&new) {
+        let _ = fs::remove_dir_all(&new);
+        return Err(e);
+    }
     match rename_new(&new, target) {
         Ok(true) => {
             let _ = sync_dir(themes);
@@ -324,6 +374,15 @@ fn replace(themes: &Path, target: &Path, theme: &BuiltIn, last: &str) -> io::Res
             ))),
         };
     }
+    // GMNB's, unchanged, and on its way out: marked, so that it is cleared
+    // away if GMNB stops before it goes; and the new one unmarked.
+    let unmarked = mark(&old).and_then(|()| unmark(&new));
+    if let Err(e) = unmarked {
+        let _ = fs::remove_file(old.join(MADE));
+        let _ = rename_new(&old, target);
+        let _ = fs::remove_dir_all(&new);
+        return Err(e);
+    }
     match rename_new(&new, target) {
         Ok(true) => {
             let _ = fs::remove_dir_all(&old);
@@ -338,6 +397,8 @@ fn replace(themes: &Path, target: &Path, theme: &BuiltIn, last: &str) -> io::Res
             Ok(false)
         }
         Err(e) => {
+            // (Put back as it was: unmarked, its digest the record's.)
+            let _ = fs::remove_file(old.join(MADE));
             let _ = rename_new(&old, target);
             let _ = fs::remove_dir_all(&new);
             Err(e)
@@ -386,28 +447,25 @@ fn rename_new(from: &Path, to: &Path) -> io::Result<bool> {
 }
 
 /// Clears away the hidden folders a GMNB that stopped while writing left
-/// in `themes` (an hour old or more).
+/// in `themes` (an hour old or more): each a folder (not a link) of the
+/// name GMNB gives them, with GMNB's mark in it (17-E1). Anything else is
+/// left as it is.
 fn sweep(themes: &Path) {
     let Ok(entries) = fs::read_dir(themes) else {
         return;
     };
     for entry in entries.flatten() {
-        let stale = entry
-            .file_name()
-            .to_str()
-            .is_some_and(|n| n.starts_with(HIDDEN))
+        let path = entry.path();
+        let made = entry.file_name().to_str().is_some_and(made_name)
+            && entry.file_type().is_ok_and(|kind| kind.is_dir())
+            && fs::symlink_metadata(path.join(MADE)).is_ok_and(|m| m.is_file());
+        let stale = made
             && entry
                 .metadata()
                 .and_then(|m| m.modified())
                 .is_ok_and(|t| t.elapsed().is_ok_and(|age| age >= STALE));
         if stale {
-            let path = entry.path();
-            // A link is removed, not followed (`remove_dir_all` takes
-            // only the link).
-            let _ = match entry.file_type() {
-                Ok(kind) if kind.is_dir() => fs::remove_dir_all(&path),
-                _ => fs::remove_file(&path),
-            };
+            let _ = fs::remove_dir_all(&path);
         }
     }
 }

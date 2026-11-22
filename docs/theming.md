@@ -183,18 +183,20 @@ yours to edit, delete or replace.
   replaces a built-in theme's folder only if the folder is still exactly
   what GMNB wrote (the digests match). A folder you changed is kept,
   without a word. For the new version, delete your folder (or move it
-  aside) and restore.
+  aside: out of the themes folder, or to a name of your own, such as
+  `aurora-mine`, which lists as a theme of yours) and restore.
 - **A folder of yours with a built-in theme's id**, one GMNB didn't write,
   is yours: GMNB never writes to it. (One that is exactly what GMNB
   carries counts as GMNB's: written by another GMNB, or by one that
   stopped before it saved its settings.)
 - **Never over anything, never through a link.** A folder is written into
-  a new hidden folder in the themes folder (`.gmnb-…`, a name no theme can
-  have, so no list shows it) and renamed into place only if nothing is at
+  a new hidden folder in the themes folder (`.gmnb-new-…`, a name no theme
+  can have, so no list shows it, with GMNB's mark in it; one a GMNB that
+  stopped left behind is cleared away an hour later, and nothing else
+  named `.gmnb-…` is) and renamed into place only if nothing is at
   its name by then (`RENAME_NOREPLACE`: not even an empty folder is
   replaced). Each file is created new, and nothing follows a link where a
-  theme's folder or one of its files goes. A hidden folder left behind by a
-  GMNB that stopped while writing is cleared away an hour later.
+  theme's folder or one of its files goes.
 - **If a folder can't be written** (a read-only home, a full disk), GMNB
   uses its own copy of the theme for that run, says so on stderr, and
   tries again the next time it starts. A run that touches no saved state

@@ -418,6 +418,8 @@ fn hidden_folders_left_behind_are_cleared() {
     for dir in [&old, &new] {
         fs::create_dir_all(dir.join("fonts")).unwrap();
         fs::write(dir.join("theme.luau"), "x").unwrap();
+        // (GMNB's mark of a folder it made: 17-E1.)
+        fs::write(dir.join(".gmnb-made"), "").unwrap();
     }
     let hour_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
     fs::File::open(&old)
@@ -426,6 +428,49 @@ fn hidden_folders_left_behind_are_cleared() {
         .unwrap();
     install::install(&f.themes(), &[TWO], &Record::new());
     assert_eq!(f.names(), [".gmnb-new-one-4-5-6", "two"]);
+}
+
+/// Astra's seventeenth review (the docs), 17-E1: what is cleared away is
+/// only what GMNB made, by the very name it gives its hidden folders and
+/// with the mark it puts in each as it makes it. A user's backup of a
+/// built-in theme named `.gmnb-…` (here `.gmnb-aurora-backup`, an hour old,
+/// and a file) was deleted at the next start, and at *Restore*; so is a
+/// folder of GMNB's name without the mark, or a link of it, kept now.
+#[test]
+fn only_what_gmnb_made_is_cleared() {
+    let f = Folder::new("sweep-yours");
+    let hour_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
+    let backup = f.theme(".gmnb-aurora-backup");
+    let unmarked = f.theme(".gmnb-new-one-1-2-3");
+    let leftover = f.theme(".gmnb-old-one-7-8-9");
+    for dir in [&backup, &unmarked, &leftover] {
+        fs::create_dir_all(dir.join("fonts")).unwrap();
+        fs::write(dir.join("theme.luau"), "x").unwrap();
+    }
+    fs::write(leftover.join(".gmnb-made"), "").unwrap();
+    let file = f.theme(".gmnb-notes");
+    fs::write(&file, "mine").unwrap();
+    std::os::unix::fs::symlink(&leftover, f.theme(".gmnb-new-two-1-1-1")).unwrap();
+    for path in [&backup, &unmarked, &leftover, &file] {
+        fs::File::open(path)
+            .unwrap()
+            .set_modified(hour_ago)
+            .unwrap();
+    }
+    install::install(&f.themes(), &[TWO], &Record::new());
+    let kept = [
+        ".gmnb-aurora-backup",
+        ".gmnb-new-one-1-2-3",
+        ".gmnb-new-two-1-1-1",
+        ".gmnb-notes",
+    ];
+    assert_eq!(f.names(), [&kept[..], &["two"]].concat());
+    // And at Restore (`two` deleted, then restored).
+    fs::remove_dir_all(f.theme("two")).unwrap();
+    let pass = install::install(&f.themes(), &[TWO], &Record::new());
+    install::restore(&f.themes(), &[TWO], &pass.record);
+    assert_eq!(f.names(), [&kept[..], &["two"]].concat());
+    assert_eq!(fs::read_to_string(backup.join("theme.luau")).unwrap(), "x");
 }
 
 /// The digest's form is fixed (SHA-256 over each path in order, a folder
