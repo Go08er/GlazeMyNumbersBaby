@@ -100,29 +100,38 @@ const COMPILE_STACK: usize = 16 << 20;
 const MAX_ARITY: usize = 64;
 /// Locals (a function's parameters among them) in all the module's functions.
 const MAX_LOCALS: u64 = 1 << 20;
-/// A function's deepest nesting of blocks, loops and ifs times its locals:
-/// the compiler keeps a table of the second for each of the first.
+/// A function's deepest nesting of blocks, loops and ifs times its locals.
+/// (The compiler's table of each local's value in each block is per block,
+/// not per level of nesting: one deep, blocks one after another passed this
+/// at next to nothing. That table is [`MAX_LOCAL_BLOCKS`]'s.)
 const MAX_NEST_LOCALS: u64 = 1 << 19;
 /// A function's blocks' parameters and results, added up: each is a value
 /// the compiler makes and passes on.
 const MAX_BLOCK_VALUES: u64 = 1 << 19;
-/// A function's blocks (each `block`, `loop`, `if`, `else` and `try`, and
-/// the function's own) times its locals; and that, added up over the
-/// module. The compiler keeps each local live through each block it is
-/// live across, whether or not anything branches there: blocks one after
-/// another, none nested in another and none branched to, over locals set
-/// at the start and read at the end, took it about 4 bytes and 6 ns for
-/// each block and local (Claude's seventeenth review, modules, 17-CB1: 8,192
-/// empty blocks over 8,192 locals, 57 KB, 0.41 s and 262 MiB; 16,384 over
-/// 16,384, 115 KB, 1.6 s and 1 GiB; 40,000 over 26,000, 234 KB, past 2 GiB
-/// in 3 s, about 4 GiB in all: GMNB stopped as it started, for want of
-/// memory, every time, the theme being the one saved). Every cap above
-/// counted them as next to nothing: one deep, no branch, no loop. At the
-/// cap, a function of 8,192 such blocks over 8,192 locals, about 0.4 s and
-/// 300 MiB; the module's at most twice that in time (one function is
-/// compiled at a time, and its memory let go of before the next).
-const MAX_BLOCK_LOCALS: u64 = 1 << 26;
-const MAX_BLOCK_LOCALS_ALL: u64 = 1 << 27;
+/// Over every function of the module, for each of its locals, the block
+/// of the compiler's it is last read or set in, added up (Claude's
+/// seventeenth review, modules, 17-CB1: Cranelift 0.123's SSA table,
+/// `variables`, keeps 4 bytes for each local and each block up to the one it
+/// was last touched in, and nothing counted it: blocks one after another,
+/// one deep, none branched to, over locals read at the end, every cap
+/// counted as next to nothing). A block is each the compiler makes, as
+/// wasmtime 36 translates (`code_translator.rs`, `func_environ.rs`): a
+/// function's entry and exit, and the epoch's check at its entry and at
+/// each loop's header; a `block`'s end; a loop's body and end; an `if`'s
+/// two ways and its end; a `br_if`'s way on; each target of a branch
+/// table; a funcref's lazy initialisation and the type's check at a
+/// `call_indirect`, and the first at a `table.get`, each counted twice (they
+/// join two ways, where each local is given a value). Measured through
+/// GMNB's compile path: 28,000 locals over 43,000 blocks (252 KB, 5.3% of
+/// every cap before) took 8.0 s and 4.6 GiB, and past GMNB's 4 GiB ended
+/// it as it started, every time; 16,384 over 16,384, 1.6 s and 1 GiB. At
+/// the cap, 4,096 locals over 4,096 empty blocks, about 0.15 s and 80 MiB;
+/// the modules GMNB ships, and the 47 of the review's toolchains under 256
+/// KiB, reach 1.5% of it at most.
+const MAX_LOCAL_BLOCKS: u64 = 1 << 24;
+/// What the compiler makes for an epoch's check (a new epoch's block, its
+/// continuation, and the full check's own).
+const EPOCH_BLOCKS: u64 = 3;
 /// Over every loop of the module, its function's locals squared, added up:
 /// the time the compiler takes over a loop grows as the square of the
 /// locals it carries.
@@ -937,8 +946,7 @@ struct Cost {
     loop_depth_work: u64,
     /// The values branches carry, added up.
     branch_values: u64,
-    /// Over every function, its blocks times its locals
-    /// ([`MAX_BLOCK_LOCALS_ALL`]).
+    /// Over every function, each local's last block ([`MAX_LOCAL_BLOCKS`]).
     block_locals: u64,
     /// The values live where the compiler makes a call, added up
     /// ([`MAX_LIVE_AT_CALLS`]); and at every operator
@@ -1102,41 +1110,50 @@ impl Cost {
         // far, and its tables' entries.
         let (mut loops, mut deepest, mut values, mut in_function) = (0u64, 0u64, 0u64, 0u64);
         let (mut entries, mut branched) = (0u64, 0u64);
-        // Its blocks, its own among them ([`MAX_BLOCK_LOCALS`]).
-        let mut blocks = 1u64;
+        // The compiler's blocks so far (its entry, its exit and the entry's
+        // epoch check), and each local's block when it was last touched;
+        // the SSA table so far, a slot for each local and each block up to
+        // that one ([`MAX_LOCAL_BLOCKS`]).
+        let mut blocks = 2 + EPOCH_BLOCKS;
+        let mut touched = vec![0u64; usize::try_from(locals).unwrap_or(0)];
+        let mut table = locals;
         for op in body
             .get_operators_reader()
             .map_err(bad)?
             .into_iter_with_offsets()
         {
             let (op, offset) = op.map_err(bad)?;
-            // Each block the compiler makes of it, times the locals it
-            // carries through each (17-CB1).
-            if matches!(
-                op,
-                Operator::Block { .. }
-                    | Operator::Loop { .. }
-                    | Operator::If { .. }
-                    | Operator::Else
-                    | Operator::Try { .. }
-                    | Operator::TryTable { .. }
-            ) {
-                blocks += 1;
-                let work = blocks.saturating_mul(locals);
-                peak(&mut self.peaks, "blocks x locals", work, MAX_BLOCK_LOCALS);
-                let all = self.block_locals.saturating_add(work);
-                peak(
-                    &mut self.peaks,
-                    "blocks x locals, all",
-                    all,
-                    MAX_BLOCK_LOCALS_ALL,
-                );
-                if work > MAX_BLOCK_LOCALS || all > MAX_BLOCK_LOCALS_ALL {
+            // The blocks the compiler makes of it, and the locals it
+            // touches there (17-CB1).
+            blocks = blocks.saturating_add(match &op {
+                Operator::Block { .. } | Operator::Else | Operator::BrIf { .. } => 1,
+                Operator::Loop { .. } => 2 + EPOCH_BLOCKS,
+                Operator::If { .. } => 3,
+                Operator::BrTable { targets } => u64::from(targets.len()) + 1,
+                // (Their checks join two ways, where the compiler gives each
+                // local a value: counted twice. At the cap, 1,000 indirect
+                // calls over 4,096 locals took it 0.56 s and 352 MiB so
+                // counted once.)
+                Operator::CallIndirect { .. } | Operator::ReturnCallIndirect { .. } => 8,
+                Operator::TableGet { .. } => 4,
+                _ => 0,
+            });
+            if let Operator::LocalGet { local_index }
+            | Operator::LocalSet { local_index }
+            | Operator::LocalTee { local_index } = op
+                && let Some(at) = touched.get_mut(local_index as usize)
+                && *at < blocks
+            {
+                table = table.saturating_add(blocks - *at);
+                *at = blocks;
+                let all = self.block_locals.saturating_add(table);
+                peak(&mut self.peaks, "locals' blocks", all, MAX_LOCAL_BLOCKS);
+                if all > MAX_LOCAL_BLOCKS {
                     return Err(format!(
-                        "has a function of {blocks} blocks or more over {locals} locals: the \
-                         compiler keeps each local through each block, and they may not pass \
-                         {MAX_BLOCK_LOCALS} multiplied, nor {MAX_BLOCK_LOCALS_ALL} added up \
-                         over the module"
+                        "has a function whose {locals} locals are carried through {blocks} of \
+                         the compiler's blocks or more: it keeps a value of each local for each \
+                         block up to the one it is last used in, and they may not pass \
+                         {MAX_LOCAL_BLOCKS} added up over the module"
                     ));
                 }
             }
@@ -1491,9 +1508,7 @@ impl Cost {
                 ));
             }
         }
-        self.block_locals = self
-            .block_locals
-            .saturating_add(blocks.saturating_mul(locals));
+        self.block_locals = self.block_locals.saturating_add(table);
         // Its loops' back edges squared, and their depths squared, times the
         // locals it sets and one.
         let carried = sets.saturating_add(1);

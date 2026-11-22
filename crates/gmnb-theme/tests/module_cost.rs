@@ -1647,56 +1647,78 @@ fn blocks_over_locals(blocks: usize, locals: usize) -> Vec<u8> {
     one(body)
 }
 
-/// Claude's seventeenth review (modules), 17-CB1: the compiler keeps each
-/// local through each block, whether or not anything branches there, at
-/// about 4 bytes and 6 ns a block and local; blocks one after another, one
-/// deep, none branched to, came to next to nothing of every cap, and 40,000
-/// of them over 26,000 locals (234 KB) asked it for about 4 GiB: GMNB
-/// stopped, for want of memory, as it started with the theme, every time.
-/// A function's blocks times its locals is held to 2^26 (at it, 8,191
-/// blocks over 8,192 locals, about 0.4 s and 260 MiB), and over the module
-/// to 2^27.
+/// Claude's seventeenth review (modules), 17-CB1: the compiler keeps a
+/// value of each local for each of its blocks up to the one it is last used
+/// in (Cranelift's SSA table, 4 bytes a slot), whether or not anything
+/// branches there; blocks one after another, one deep, none branched to,
+/// came to next to nothing of every cap, and 43,000 of them over 28,000
+/// locals (252 KB) asked it for 4.6 GiB: GMNB stopped, for want of memory,
+/// as it started with the theme, every time. Each local's last block is
+/// added up over the module, and held to 2^24 (at it, 4,096 locals over
+/// some 4,090 blocks, about 0.15 s and 80 MiB).
 #[test]
 fn blocks_one_after_another_over_many_locals_are_counted() {
-    // (At the cap it is taken; compiled, it holds some 260 MiB of this
-    // process's 1 GiB beside the other tests' compiles: measured alone, in
-    // the precheck's harness, 0.41 s and 262 MiB.)
-    let shares =
-        gmnb_theme::module::precheck_shares(&blocks_over_locals(8191, 8192), 64 << 20, false)
-            .expect("at the cap");
-    assert!(shares.contains(&("blocks x locals", 1.0)), "{shares:?}");
-    compiles("blocks-locals-half", &blocks_over_locals(4095, 8192));
+    let share = |bytes: &[u8]| {
+        gmnb_theme::module::precheck_shares(bytes, 64 << 20, false).map(|shares| {
+            shares
+                .iter()
+                .find(|(n, _)| *n == "locals' blocks")
+                .map_or(0.0, |s| s.1)
+        })
+    };
+    // (4,096 locals, each a slot at the entry and touched last after 5 + n
+    // blocks: 4,096 x (6 + n), 2^24 at 4,090 blocks.)
+    let at = share(&blocks_over_locals(4090, 4096)).expect("at the cap");
+    assert_eq!(at, 1.0);
     refused(
         "blocks-locals",
-        &blocks_over_locals(8192, 8192),
-        "has a function of 8193 blocks or more over 8192 locals",
+        &blocks_over_locals(4091, 4096),
+        "locals are carried through",
     );
     refused(
         "blocks-locals-far",
-        &blocks_over_locals(40_000, 26_000),
-        "blocks or more over 26000 locals",
+        &blocks_over_locals(43_000, 28_000),
+        "locals are carried through",
     );
-    // Three functions each at three quarters of the function's cap: past
-    // the module's (two are three quarters of it).
+    // Half the cap compiles.
+    compiles("blocks-locals-half", &blocks_over_locals(2042, 4096));
+    // Two functions of 0.6 of it each: past it, added up.
     let mut f = vec![1];
-    leb(8192, &mut f);
+    leb(4096, &mut f);
     f.push(0x7f);
-    for _ in 0..6143 {
+    for _ in 0..2450 {
         f.extend([0x02, 0x40, 0x0b]);
     }
     f.extend([0x20, 0]);
-    for i in 1..8192u64 {
+    for i in 1..4096u64 {
         f.push(0x20);
         leb(i, &mut f);
         f.push(0x6a);
     }
     f.extend([0x1a, 0x0b]);
-    let shares = gmnb_theme::module::precheck_shares(&one(f.clone()), 64 << 20, false)
-        .expect("one of them alone");
-    let at = |name: &str| shares.iter().find(|(n, _)| *n == name).map(|s| s.1);
-    assert_eq!(at("blocks x locals"), Some(0.75));
-    let two = module(&[nothing()], &[(0, f.clone()), (0, f.clone())]);
-    assert!(gmnb_theme::module::precheck_shares(&two, 64 << 20, false).is_ok());
-    let three = module(&[nothing()], &[(0, f.clone()), (0, f.clone()), (0, f)]);
-    refused("blocks-locals-three", &three, "added up over the module");
+    let alone = share(&one(f.clone())).expect("one of them alone");
+    assert!((0.59..0.61).contains(&alone), "{alone}");
+    let two = module(&[nothing()], &[(0, f.clone()), (0, f)]);
+    refused("blocks-locals-two", &two, "added up over the module");
+    // A branch table's targets are blocks too (as an indirect call's checks
+    // and the epoch's at a loop are): 16,383 entries of a `br_table` in
+    // front of 200 locals' reads count as many blocks as 16,383 `block`s
+    // would, a fifth of the cap. (Over many more locals, the edges' cap
+    // refuses them first.)
+    let mut t = vec![1];
+    leb(200, &mut t);
+    t.push(0x7f);
+    t.extend([0x02, 0x40, 0x41, 0x00, 0x0e]);
+    leb(16_383, &mut t);
+    t.extend(std::iter::repeat_n(0, 16_384));
+    t.push(0x0b);
+    t.extend([0x20, 0]);
+    for i in 1..200u64 {
+        t.push(0x20);
+        leb(i, &mut t);
+        t.push(0x6a);
+    }
+    t.extend([0x1a, 0x0b]);
+    let tabled = share(&one(t)).expect("within the cap");
+    assert!((0.19..0.2).contains(&tabled), "{tabled}");
 }
