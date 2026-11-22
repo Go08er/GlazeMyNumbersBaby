@@ -1600,13 +1600,18 @@ impl Theme {
         self.engine.is_dead()
     }
 
-    /// What the theme printed or warned since the last call.
+    /// What the theme printed or warned since the last call, its Luau's
+    /// and its own module's in the order they were printed (16-A2).
     pub fn take_log(&self) -> Vec<String> {
-        let mut lines = self.engine.take_log().lines;
+        let (mut lines, _) = self.engine.take_stamped();
         if let Some(own) = &self.own {
             lines.append(&mut own.log.borrow_mut());
+            lines.sort_by_key(|(at, _)| *at);
         }
-        lines.into_iter().map(crate::check::shown).collect()
+        lines
+            .into_iter()
+            .map(|(_, line)| crate::check::shown(line))
+            .collect()
     }
 
     /// `ctx` as the theme sees it: refilled in place when it changed,

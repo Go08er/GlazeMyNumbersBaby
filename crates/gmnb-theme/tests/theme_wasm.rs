@@ -468,3 +468,41 @@ end } } }"#;
         assert_eq!(t.take_log(), [want], "dark {dark}");
     }
 }
+
+/// Astra's sixteenth review (the WebAssembly host), 16-A2: what a theme
+/// with both files prints, its Luau and its module, is one log in the
+/// order it was printed. Each had its own, and the module's came after
+/// all of Luau's: before, after, inside.
+#[test]
+fn hybrid_print_order() {
+    let luau = r#"
+local m = gmnb.module("theme.wasm")
+return { api = 1, name = 'T', layers = { background = { draw = function(draw)
+	print("before")
+	m:call("say")
+	print("after")
+end } } }"#;
+    let wat = r#"(module
+  (import "gmnb" "print" (func $print (param i32 i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 0) "inside")
+  (func (export "say") (result i32)
+    (call $print (i32.const 0) (i32.const 6))
+    (i32.const 0)))"#;
+    let (_d, t) = hybrid("hybrid-print", luau, wat);
+    t.draw(
+        LayerKind::Background,
+        &Ctx::default(),
+        &Frame::sized(10.0, 10.0),
+    )
+    .unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(t.take_log(), ["before", "inside", "after"]);
+    // And again, from a fresh log.
+    t.draw(
+        LayerKind::Background,
+        &Ctx::default(),
+        &Frame::sized(10.0, 10.0),
+    )
+    .unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(t.take_log(), ["before", "inside", "after"]);
+}

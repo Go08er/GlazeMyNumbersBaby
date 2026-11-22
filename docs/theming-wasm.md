@@ -329,7 +329,8 @@ again.
 the SDK's constants, `gmnb.ease` its `ease` module. Where Luau raises (text
 that isn't a colour to `hex`, a name that isn't a note), these give 0 or NaN
 (the SDK: `None`, NaN). A `print` line is cut at 1,024 bytes, and 256 lines
-are kept between looks.
+are kept between looks; a theme with both files has one log, its Luau's
+lines and its module's in the order they were printed.
 
 ### Pictures
 

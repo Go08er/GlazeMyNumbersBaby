@@ -126,7 +126,9 @@ pub(crate) struct Setup {
     /// The clock `clock()` reads, if not Luau's own (tests, the
     /// slow-machine simulation).
     pub(crate) clock: Rc<RefCell<Option<Clock>>>,
-    pub(crate) log: Rc<RefCell<Vec<String>>>,
+    /// What `print` printed since the last look, each line with its
+    /// [`crate::engine::print_stamp`].
+    pub(crate) log: Rc<RefCell<Vec<(u64, String)>>>,
     /// The pictures the module has made, in the order it asked for them,
     /// whichever instance asked: an instance started afresh (after a
     /// failure) is handed these again, in order, before any new one is made,
@@ -1365,7 +1367,7 @@ pub(crate) fn linker(engine: &Engine) -> wasmtime::Result<Linker<Data>> {
             let log = host(&mut c)?.setup.log.clone();
             let mut log = log.borrow_mut();
             if log.len() < LOG_LINES {
-                log.push(line);
+                log.push((crate::engine::print_stamp(), line));
             }
             Ok(())
         },
