@@ -1028,10 +1028,12 @@ pub fn shape_box(op: &Op, glyphs: [f64; 4]) -> Option<[f64; 4]> {
             .map(|b| b.map(f64::from)),
         // GTK's box of it, short of a mitre's four widths where its joins
         // don't reach that far.
-        Op::Stroke { path, stroke, .. } => crate::path::stroke_bounds(
+        // (Square caps of dashes round a circle: past GTK's box.)
+        Op::Stroke { path, stroke, .. } => crate::path::stroke_bounds_capped(
             path,
             f64::from(stroke.width.max(0.01)),
             matches!(stroke.join, LineJoin::Miter),
+            matches!(stroke.cap, LineCap::Square) && !stroke.dash.is_empty(),
         ),
         // (Drawn inside its box, as GTK draws a border: Astra's fourteenth
         // review, item 3. It was grown by its width, and met a clip beside

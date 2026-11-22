@@ -1139,8 +1139,20 @@ fn check(
                 }
             }
             (Some(o), Some(g)) => {
+                // (Square caps of dashes round a circle stick out past
+                // GTK's box, up to half the width times √2 - 1: the meter
+                // takes them in.)
+                let caps = match op {
+                    Op::Stroke { stroke, .. }
+                        if matches!(stroke.cap, gmnb_theme::draw::LineCap::Square)
+                            && !stroke.dash.is_empty() =>
+                    {
+                        f64::from(stroke.width) / 2.0 * (std::f64::consts::SQRT_2 - 1.0) + 0.01
+                    }
+                    _ => 0.0,
+                };
                 let ok = match name {
-                    "stroke" => within(o, g),
+                    "stroke" => within(o, [g[0] - caps, g[1] - caps, g[2] + caps, g[3] + caps]),
                     "text" => within(g, o),
                     _ => within(o, g) && within(g, o),
                 };
