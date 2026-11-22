@@ -885,6 +885,13 @@ impl Hub {
                         theme,
                         files,
                     }));
+                    // A load of its own: the memory backstop watches it, its
+                    // reading past the threshold acted on again however the
+                    // last load ended (Astra's sixteenth review, the app,
+                    // 16-AD3: armed again only as a theme switched in, after
+                    // a trip a reading while the next one compiled did
+                    // nothing). Its readings keep their pace.
+                    self.layers.backstop.rearm();
                     // Nothing showing (GMNB starting, its wait for the
                     // compile over): the base look meanwhile, put in place
                     // as `switch("")` puts it, the choice and its load kept
@@ -4095,6 +4102,35 @@ mod tests {
                 assert_eq!(hub.shown(), "", "Alpha wasn't switched off");
                 waits_in_the_base_look(&hub, "b3", "after the floor");
                 wait_for_compiles();
+            },
+        );
+    }
+
+    /// Astra's sixteenth review (the app), 16-AD3: after the memory
+    /// backstop has switched a theme off, a theme chosen next that waits for
+    /// its modules is watched by it too (it was armed again only as a theme
+    /// switched in, so a reading past it while the next one compiled did
+    /// nothing, and it switched in).
+    #[test]
+    fn probe_second_backstop() {
+        hub_test_with(
+            "probe_second_backstop",
+            &[("GMNB_TEST_MEMORY_BACKSTOP", "1")],
+            |themes| {
+                slow_theme(themes, "b");
+                let hub = hub_with(themes, &["a"], "a");
+                assert_eq!(hub.shown(), "a");
+                hub.check_memory();
+                assert_eq!(hub.shown(), "", "a wasn't switched off");
+                hub.set_theme("b");
+                assert!(hub.pending.borrow().is_some(), "b waits for its modules");
+                // (A frame of the graph's drawn while b waits: a reading.)
+                hub.check_memory();
+                assert!(hub.pending.borrow().is_none(), "b's load went on");
+                let why = hub.error().unwrap_or_default();
+                assert!(why.contains("waited for its modules"), "{why:?}");
+                wait_for_compiles();
+                assert_eq!(hub.shown(), "", "b switched in");
             },
         );
     }
