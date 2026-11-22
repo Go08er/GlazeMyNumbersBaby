@@ -1570,6 +1570,36 @@ fn the_meter_agrees_with_gtk_on_random_frames() {
         render_only(&std::fs::read_to_string(file).expect("the case"), &dir);
         return;
     }
+    // The frames alone, one a line, for the base-against-head check (round
+    // 17): `GMNB_METER_FUZZ` of them from `GMNB_METER_FUZZ_SEED`, as a run
+    // of that seed makes them, written to this file.
+    if let Some(file) = std::env::var_os("GMNB_METER_FUZZ_DUMP") {
+        let count: usize = std::env::var("GMNB_METER_FUZZ")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(1000);
+        let seed: u64 = std::env::var("GMNB_METER_FUZZ_SEED")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(1);
+        let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+        let mut out = String::new();
+        let mut done = 0;
+        while done < count {
+            // (As a run makes them: a batch's frames, then an SVG path's data
+            // for each.)
+            let batch: Vec<String> = (0..200.min(count - done)).map(|_| rng.frame()).collect();
+            for frame in &batch {
+                rng.svg();
+                assert!(!frame.contains('\n'), "a frame of more than a line");
+                out += frame;
+                out.push('\n');
+            }
+            done += batch.len();
+        }
+        std::fs::write(file, out).expect("the frames");
+        return;
+    }
     // One case, explained: a file of its draw calls.
     if let Some(file) = std::env::var_os("GMNB_METER_FUZZ_CASE") {
         explain(&std::fs::read_to_string(file).expect("the case"), &dir);
