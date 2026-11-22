@@ -250,6 +250,51 @@ fn a_module_kept_is_read_back_and_runs_as_compiled() {
     );
 }
 
+/// The guide's rule 1 of Modules (Claude's sixteenth review, the docs,
+/// 16-E6: it said a module compiled is kept in memory for the session): the
+/// last 8 modules compiled or used are kept in memory, a ninth puts out the
+/// one used longest ago, and one put out is read from the disk, or with
+/// that off compiled again.
+#[test]
+fn the_last_eight_modules_are_kept_in_memory_and_one_put_out_is_read_from_the_disk() {
+    let _one = one();
+    let s = Scratch::new("eight");
+    s.on();
+    module::forget_compiled();
+    let dir = s.theme();
+    let load = |tag: u32| {
+        std::fs::write(dir.join("m.wasm"), wasm(tag)).unwrap();
+        std::fs::write(dir.join("theme.luau"), THEME).unwrap();
+        let before = module::stats();
+        let mut t = Theme::load(Source::folder("t", &dir), common::limits())
+            .unwrap_or_else(|e| panic!("{e}"));
+        t.compile_modules_now();
+        assert!(t.modules_ready());
+        assert!(t.notes.is_empty(), "{:#?}", t.notes);
+        assert_eq!(bump(&t), Some(1.0), "{tag} runs");
+        cost(before, module::stats())
+    };
+    const MEMORY: Cost = Cost {
+        compiles: 0,
+        from_disk: 0,
+        to_disk: 0,
+    };
+    for tag in 100..108 {
+        assert_eq!(load(tag), COMPILED, "{tag}");
+    }
+    assert_eq!(load(100), MEMORY, "the first, used again");
+    assert_eq!(load(108), COMPILED, "a ninth");
+    assert_eq!(load(100), MEMORY, "used since: kept");
+    assert_eq!(load(101), READ, "the one used longest ago: put out");
+    kept::set(None);
+    assert_eq!(load(102), COMPILED_ONLY, "put out by 101, the disk off");
+    // 102 put out 103: the eight kept are those used last.
+    for tag in [104, 105, 106, 107, 108, 100, 101, 102] {
+        assert_eq!(load(tag), MEMORY, "{tag}");
+    }
+    assert_eq!(load(103), COMPILED_ONLY, "put out by 102");
+}
+
 /// The bytes of a file kept for `bytes`, as GMNB writes it (a new folder
 /// of its own, compiled there).
 fn good_file(name: &str, bytes: &[u8]) -> Vec<u8> {

@@ -279,7 +279,7 @@ What `theme.luau` returns:
 | When | What runs | What the app keeps |
 |---|---|---|
 | The theme is chosen, at start, or on *Reload* | The file, once, top to bottom. Its return value is the theme. | The theme table; fonts registered; the file's locals live until the theme is unloaded. |
-| Right after, if it names [modules](#modules) | Nothing of the theme's: its modules are compiled, on a thread of their own. The theme showing stays until they are ready, and the new one then switches in (at start the window waits for them 2 s at most, then shows in the base look until they are). | The compiled modules, for the session. |
+| Right after, if it names [modules](#modules) | Nothing of the theme's: its modules are compiled, on a thread of their own. The theme showing stays until they are ready, and the new one then switches in (at start the window waits for them 2 s at most, then shows in the base look until they are). | The compiled modules: the last 8 in memory for the session, and on disk ([Modules](#modules), rule 1). |
 | Right after, and whenever `ctx` changes: light/dark, the desktop's accent, an option, the Background opacity, reduced motion, the desktop's font | `style(ctx)` | The checked result and the style generated from it. Regenerated only if the result differs. |
 | A layer needs a new picture (see [Drawing](#drawing)) | That layer's `draw` | The picture, until the layer next needs one. |
 | Settings shows the theme's options | `visible`, `preview`, an action's `run` | Each tile's picture until `ctx` changes. `visible` and `preview` are asked in passes of a shared budget ([Limits](#limits-and-what-happens-when-a-theme-fails)), never all at once. |
@@ -1714,11 +1714,16 @@ The rules:
    theme runs before its modules are ready**, and in a hook a module is
    always ready: there is nothing to wait for or test. At the top of the
    file a module can only be named; calling it there is an error.
-   Settings' list never compiles a module. A module compiled once is kept
-   in memory for the session, by its bytes, so a theme reloaded is not
-   compiled again; and on disk, so that the next start reads it instead
-   of compiling it (the built-in Aurora's: some 93 ms to compile, under a
-   millisecond to read). See [Compiled modules on disk](#compiled-modules-on-disk).
+   Settings' list never compiles a module. The last 8 modules compiled or
+   used are kept in memory, by their bytes, for the session, so a theme
+   reloaded is not compiled again (GMNB's own are two of them: Aurora's
+   and Swirls' paint); a ninth puts out the one used longest ago. A module
+   compiled is also kept on disk, so that the next start, or a theme whose
+   module was put out of memory, reads it instead of compiling it (the
+   built-in Aurora's: some 93 ms to compile, under a millisecond to read);
+   with that off, or the file gone, it is compiled again. A module that
+   compiles but can't be started is kept in neither. See
+   [Compiled modules on disk](#compiled-modules-on-disk).
    A compile can't be stopped, so one still running when the theme is
    chosen again (or reloaded) runs to its end; a load of the same bytes
    meanwhile waits for it and takes the module from memory, rather than
