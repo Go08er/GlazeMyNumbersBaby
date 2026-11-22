@@ -4921,3 +4921,33 @@ fn svg_data_with_a_comma_gtk_refuses_is_refused() {
         assert!(run(&theme).is_ok(), "{d}");
     }
 }
+
+/// The meter's fuzz against GTK (round 16): a stroke in a colour is a
+/// check of GTK's transform whatever its path (`gtk_snapshot_append_stroke`
+/// pushes the stroke, and its check, before it knows the path's box; a
+/// fill doesn't, and a gradient's stroke replay hands GTK only over a box):
+/// a stroke of a path of nothing under a mirror, then a blur GTK transforms
+/// twice, put GTK's drawing elsewhere than the meter's copy of its snapshot
+/// had it: on the window, charged nothing.
+#[test]
+fn a_stroke_of_nothing_is_a_check_of_gtks_transform() {
+    let frame = |stroke: &str| {
+        charged(
+            "stroke-of-nothing",
+            &format!(
+                "draw:save() draw:scale(-1.8, -1.3) {stroke} draw:save() \
+                 draw:translate(48, 36) draw:scale(-2, 1) draw:translate(-48, -36) \
+                 draw:push_blur(7) draw:border(0, 0, 56, 45, 16, 69, '#fdff88') \
+                 draw:pop() draw:restore() draw:restore()"
+            ),
+            96.0,
+            72.0,
+        )
+        .unwrap()
+    };
+    // (As a dot of nothing drawn first, where GTK's check is the same.)
+    let nothing = frame("draw:stroke(gmnb.path():close(), 27, '#2eb82a2e')");
+    let dot = frame("draw:circle(1, 1, 1, '#00000001')");
+    assert!(nothing.0 > 0.0, "{nothing:?}");
+    assert_eq!(nothing, dot);
+}

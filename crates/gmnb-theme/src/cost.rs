@@ -738,15 +738,37 @@ impl Snapshot {
                     self.ensure(Ensure::Identity);
                 }
             }
-            Op::Fill { path, paint, .. } | Op::Stroke { path, paint, .. } => {
-                // (A path GTK makes no box of is drawn by nothing; a gradient
-                // over a box of no area isn't drawn either.)
+            // A fill: of a path GTK makes a box of (`gtk_snapshot_append_fill`
+            // returns before its check otherwise); in a gradient, replay's,
+            // over a box with an area.
+            Op::Fill { path, paint, .. } => {
                 let drawn = match paint {
                     Paint::Color(_) => crate::path::bounds(path).is_some(),
-                    _ => {
-                        matches!(op, Op::Stroke { .. })
-                            || crate::path::bounds(path).is_some_and(|b| b[2] > b[0] && b[3] > b[1])
-                    }
+                    _ => crate::path::bounds(path).is_some_and(|b| b[2] > b[0] && b[3] > b[1]),
+                };
+                if drawn {
+                    self.ensure(Ensure::Identity);
+                }
+            }
+            // A stroke in a colour: whatever its path, for
+            // `gtk_snapshot_append_stroke` pushes it, and checks, before it
+            // knows its box (the meter's fuzz against GTK, round 16: a
+            // stroke of nothing was taken as no check, and a blur GTK
+            // transforms twice after it was placed elsewhere than GTK drew
+            // it); in a gradient, replay's, over a box GTK makes of it.
+            Op::Stroke {
+                path,
+                paint,
+                stroke,
+            } => {
+                let drawn = match paint {
+                    Paint::Color(_) => true,
+                    _ => crate::path::stroke_bounds(
+                        path,
+                        f64::from(stroke.width.max(0.01)),
+                        matches!(stroke.join, LineJoin::Miter),
+                    )
+                    .is_some_and(|b| b[2] > b[0] && b[3] > b[1]),
                 };
                 if drawn {
                     self.ensure(Ensure::Identity);
