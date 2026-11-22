@@ -743,6 +743,84 @@ fn precheck_cost(bytes: &[u8], memory: usize, own: bool, cost: &mut Cost) -> Res
             Payload::StartSection { .. } => {
                 return Err("has a start function: a theme's module may not".into());
             }
+            // The store's limits ([`TABLES`], [`TABLE_ELEMENTS`]), held
+            // before the compile, which makes a table's start of one
+            // function, and each active segment at a constant offset, a
+            // dense list of its elements, a million each at most, of any
+            // number of tables (Astra's sixteenth review, 16-B2: they were
+            // held only when the module was started). A larger maximum is
+            // the growth limiter's, as the module runs.
+            Payload::TableSection(tables) => {
+                for table in tables {
+                    let table = table.map_err(|e| format!("is not a well-formed module: {e}"))?;
+                    cost.tables.push(table.ty.initial);
+                    peak(
+                        &mut cost.peaks,
+                        "tables",
+                        cost.tables.len() as u64,
+                        TABLES as u64,
+                    );
+                    peak(
+                        &mut cost.peaks,
+                        "a table's elements",
+                        table.ty.initial,
+                        TABLE_ELEMENTS as u64,
+                    );
+                    if cost.tables.len() > TABLES {
+                        return Err(format!(
+                            "has more than {TABLES} tables; a theme's module may have at most \
+                             {TABLES}"
+                        ));
+                    }
+                    if table.ty.initial > TABLE_ELEMENTS as u64 {
+                        return Err(format!(
+                            "declares a table of {} elements; a module's table holds at most \
+                             {TABLE_ELEMENTS}",
+                            table.ty.initial
+                        ));
+                    }
+                }
+            }
+            Payload::ElementSection(segments) => {
+                for segment in segments {
+                    let segment =
+                        segment.map_err(|e| format!("is not a well-formed module: {e}"))?;
+                    let wasmparser::ElementKind::Active { offset_expr, .. } = segment.kind else {
+                        continue;
+                    };
+                    // (An offset not a constant isn't made dense: it is the
+                    // store's to hold, as the module starts.)
+                    let mut ops = offset_expr.get_operators_reader();
+                    let offset = match (ops.read(), ops.read()) {
+                        (
+                            Ok(wasmparser::Operator::I32Const { value }),
+                            Ok(wasmparser::Operator::End),
+                        ) => u64::from(value as u32),
+                        (
+                            Ok(wasmparser::Operator::I64Const { value }),
+                            Ok(wasmparser::Operator::End),
+                        ) => value as u64,
+                        _ => continue,
+                    };
+                    let count = match segment.items {
+                        wasmparser::ElementItems::Functions(r) => r.count(),
+                        wasmparser::ElementItems::Expressions(_, r) => r.count(),
+                    };
+                    let reach = offset.saturating_add(u64::from(count));
+                    peak(
+                        &mut cost.peaks,
+                        "a table's elements",
+                        reach,
+                        TABLE_ELEMENTS as u64,
+                    );
+                    if reach > TABLE_ELEMENTS as u64 {
+                        return Err(format!(
+                            "has an element segment reaching element {reach} of a table; a \
+                             module's table holds at most {TABLE_ELEMENTS}"
+                        ));
+                    }
+                }
+            }
             Payload::MemorySection(memories) => {
                 for m in memories {
                     let m = m.map_err(|e| format!("is not a well-formed module: {e}"))?;
@@ -788,6 +866,8 @@ struct Cost {
     imported: Vec<u32>,
     /// Defined functions read so far.
     read: usize,
+    /// Each table's elements at its start.
+    tables: Vec<u64>,
     /// Their locals, with their parameters, added up.
     locals: u64,
     /// Over every loop, its function's locals squared, added up.

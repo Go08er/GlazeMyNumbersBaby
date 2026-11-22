@@ -551,7 +551,11 @@ fn what_a_module_may_not_be_is_refused_before_it_is_compiled() {
             "text.wasm",
             "is not a WebAssembly module (by its first bytes)",
         ),
-        ("table.wasm", "couldn't be started"),
+        // (Before it is compiled, as the store holds it: 16-B2.)
+        (
+            "table.wasm",
+            "declares a table of 100000 elements; a module's table holds at most 65536",
+        ),
         ("component.wasm", "is a component"),
     ];
     // Four at a time: a theme may have four.

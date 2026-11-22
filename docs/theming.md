@@ -1728,7 +1728,10 @@ The rules:
    It **imports nothing** (it gets no functions from GMNB: it computes,
    and the theme moves bytes in and out), has **no start function**, and
    declares at most 64 MiB of memory. Its memory is the one it exports
-   (as `memory`).
+   (as `memory`). It has 4 tables at most, each of 65,536 elements at
+   most at its start, and an active element segment at a constant offset
+   reaches no further (a larger maximum is fine: a table grows to 65,536
+   at most, and past that `table.grow` returns −1).
 3. **Limits.** At most 4 modules and 256 KiB of them per theme, counted
    before anything is compiled (the compiler can't be stopped midway, so
    what it is given is bounded, not how long it takes). Its code is
@@ -1940,7 +1943,7 @@ says so beside *Open themes folder*.
 | A `sounds` entry's list | 8 sounds |
 | A play: `volume`; `rate`; `pan`; `delay` | 0 to 1; 0.5 to 2; −1 to 1; 0 to 1 s |
 | Time: one `sound` call | 2 ms |
-| Modules: count; all together; a module's memory | 4; 256 KiB, counted before anything is compiled; 64 MiB, declared or grown |
+| Modules: count; all together; a module's memory; its tables | 4; 256 KiB, counted before anything is compiled; 64 MiB, declared or grown; 4, of 65,536 elements each at their start, an active segment within them, checked before anything is compiled (65,536 grown) |
 | Modules: what the code asks of the compiler | A type's values: 64; a module's locals: 1,048,576; a function's nesting × locals, and its blocks' values: 524,288 each; a function's nesting: 4,096, its loops nested: 256, its loops: 1,024, squared over the functions: 4,194,304; each loop's locals², and its depth², over the module: 67,108,864 each; branch table entries: 16,384, over the module 65,536; values branches carry: 4,096, over the module 16,384; each branch's (and each `if`'s two ways') locals, over the module: 4,194,304; each loop's back edges² and its depth² × the locals its function sets and one, over the module: 8,388,608 and 33,554,432; each other block's branches², over the module: 1,073,741,824; each function's indirect calls and table reads², over the module: 16,777,216; values live where the compiler makes a call (calls' arguments and results, loops' headers), over the module: 262,144; values on the operand stack over every operation: 16,777,216 (rule 3) |
 | Modules: time; `read` | A call runs inside its hook's deadline; 1 MiB a call |
 | Module pictures: size; count; changes | 262 144 pixels, any shape, 16 384 a side; 4; 30 a second each (counted against "Images: total decoded" at their current size) |
@@ -1980,7 +1983,7 @@ for a picture of 2 MiB).
 | An animation is too heavy to decode in time | It plays slower; a note, once. |
 | `sound` fails or runs out of time | The `sounds` table decides for that event. After 3 failures the function is switched off; a toast, once. |
 | There is no sound system | Silence. Settings → Sound says so. No toast. |
-| A module can't be read, is over a limit, isn't a module (by its first bytes, or isn't well-formed), imports something, has a start function, declares more than 64 MiB, asks too much of the compiler (rule 3), doesn't compile or can't be started | The theme loads without it: its calls do nothing. A note under the theme in Settings; no toast. |
+| A module can't be read, is over a limit, isn't a module (by its first bytes, or isn't well-formed), imports something, has a start function, declares more than 64 MiB, more than 4 tables, a table of more than 65,536 elements or a segment reaching past them, asks too much of the compiler (rule 3), doesn't compile or can't be started | The theme loads without it: its calls do nothing. A note under the theme in Settings; no toast. |
 | A module is used at the top of the file | The file doesn't load, as for any error there. |
 | A module call is wrong (an export it hasn't, arguments that don't fit, an offset outside its memory) | That call does nothing; a note, once for each place it is made from. |
 | A module traps | An error in the hook, as a Luau error is. |
