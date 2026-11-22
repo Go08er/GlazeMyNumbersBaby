@@ -641,10 +641,11 @@ impl Pen {
                 end
             }
             // An arc of a radius of 0 is a line, and one whose ends are the
-            // same point none (SVG F.6.2, as GTK reads it: its ends as its
-            // builder has them, floats): it was a box of twice its radius
-            // round its ends (Astra's fourteenth review).
-            _ if v[0] == 0.0 || v[1] == 0.0 => {
+            // same point none (SVG F.6.2, as GTK reads it: its ends and
+            // radii as its builder has them, floats): it was a box of twice
+            // its radius round its ends (Astra's fourteenth review; a
+            // radius that is 0 as a float, Astra's seventeenth, 17-C1).
+            _ if v[0] as f32 == 0.0 || v[1] as f32 == 0.0 => {
                 let end = pt(v[5], v[6]);
                 self.run(&[], end);
                 end
@@ -654,22 +655,19 @@ impl Pen {
                 // An arc: its radii, grown to reach from one end to the
                 // other if they are too small (F.6.6: both by the root of
                 // how far the ends are out of the ellipse, so a long thin
-                // one is grown to a very long one).
+                // one is grown to a very long one), as GTK's builder grows
+                // them: from where it is to the end as a float, its radii
+                // floats ([`arc_radii`]). Checked, measured, boxed and drawn
+                // with those (17-C1: checked in doubles, ends a float apart
+                // and 10^-8 apart in their numbers were an arc of a radius
+                // of 5 GTK drew of 3.8 million, and one GTK drew of 763 000
+                // was refused at 1.49 million).
                 let end = pt(v[5], v[6]);
-                let chord = ((end[0] - x0).powi(2) + (end[1] - y0).powi(2)).sqrt();
-                let (mut rx, mut ry) = (v[0].abs(), v[1].abs());
-                if rx > 0.0 && ry > 0.0 {
-                    let (sin, cos) = v[2].to_radians().sin_cos();
-                    let (dx, dy) = ((x0 - end[0]) / 2.0, (y0 - end[1]) / 2.0);
-                    let (x1, y1) = (cos * dx + sin * dy, cos * dy - sin * dx);
-                    let lambda = (x1 / rx).powi(2) + (y1 / ry).powi(2);
-                    if lambda > 1.0 {
-                        let by = lambda.sqrt();
-                        (rx, ry) = (rx * by, ry * by);
-                    }
-                }
+                let (from, to) = (self.built, float(end));
+                let chord = ((to[0] - from[0]).powi(2) + (to[1] - from[1]).powi(2)).sqrt();
+                let (rx, ry) = arc_radii(from, to, v[0], v[1], v[2]);
                 let r = rx.max(ry).max(chord / 2.0);
-                if r > SVG_REACH {
+                if !(r <= SVG_REACH) {
                     return Err(format!(
                         "an arc whose radius, grown to reach its two ends, is past {SVG_REACH:e}"
                     ));
@@ -680,10 +678,10 @@ impl Pen {
                 self.length += std::f64::consts::TAU * r;
                 if let Some(edges) = self.edges.as_mut().filter(|e| e.len() < MAX_EDGES) {
                     let b = [
-                        x0.min(end[0]) - r,
-                        y0.min(end[1]) - r,
-                        x0.max(end[0]) + r,
-                        y0.max(end[1]) + r,
+                        from[0].min(to[0]) - r,
+                        from[1].min(to[1]) - r,
+                        from[0].max(to[0]) + r,
+                        from[1].max(to[1]) + r,
                     ];
                     edges.extend(box_edges(b));
                 }
@@ -694,8 +692,8 @@ impl Pen {
                 // joins their lines.
                 // (From where GTK's builder is, to the end as a float.)
                 for [c1, c2, to] in arc_cubics(
-                    self.built,
-                    float(end),
+                    from,
+                    to,
                     v[0],
                     v[1],
                     v[2],
@@ -729,6 +727,28 @@ impl Pen {
     }
 }
 
+/// The radii of an SVG arc from `from` to `to` (its radii `rx`, `ry`,
+/// neither 0 as a float, turned by `degrees`) as GTK's builder has them
+/// (`gsk_path_builder_svg_arc_to`, GTK 4.24): floats, grown by SVG's F.6.6
+/// to reach its ends if they are too small (from its ends as floats: where
+/// the builder is, and the end as a float). What [`arc_cubics`] draws it
+/// with, and what an arc's radius is checked, measured and boxed with.
+fn arc_radii(from: [f64; 2], to: [f64; 2], rx: f64, ry: f64, degrees: f64) -> (f64, f64) {
+    use std::f64::consts::PI;
+    let float = |v: f64| f64::from(v as f32);
+    let (sin_phi, cos_phi) = (float(degrees) * PI / 180.0).sin_cos();
+    let (mut rx, mut ry) = (float(rx.abs()), float(ry.abs()));
+    let (mid_x, mid_y) = ((from[0] - to[0]) / 2.0, (from[1] - to[1]) / 2.0);
+    let x1 = cos_phi * mid_x + sin_phi * mid_y;
+    let y1 = -sin_phi * mid_x + cos_phi * mid_y;
+    let lambda = (x1 / rx).powi(2) + (y1 / ry).powi(2);
+    if lambda > 1.0 {
+        let by = lambda.sqrt();
+        (rx, ry) = (float(rx * by), float(ry * by));
+    }
+    (rx, ry)
+}
+
 /// An SVG arc from `from` to `to` (its radii `rx`, `ry`, of which neither
 /// is 0, turned by `degrees`) as GTK makes it
 /// (`gsk_path_builder_svg_arc_to`, GTK 4.24): its centre and radii by SVG's
@@ -750,15 +770,10 @@ fn arc_cubics(
     // root below is their rounding, and the centre moves with it).
     let float = |v: f64| f64::from(v as f32);
     let (sin_phi, cos_phi) = (float(degrees) * PI / 180.0).sin_cos();
-    let (mut rx, mut ry) = (float(rx.abs()), float(ry.abs()));
+    let (rx, ry) = arc_radii(from, to, rx, ry, degrees);
     let (mid_x, mid_y) = ((from[0] - to[0]) / 2.0, (from[1] - to[1]) / 2.0);
     let x1 = cos_phi * mid_x + sin_phi * mid_y;
     let y1 = -sin_phi * mid_x + cos_phi * mid_y;
-    let lambda = (x1 / rx).powi(2) + (y1 / ry).powi(2);
-    if lambda > 1.0 {
-        let by = lambda.sqrt();
-        (rx, ry) = (float(rx * by), float(ry * by));
-    }
     let d = (rx * y1).powi(2) + (ry * x1).powi(2);
     if d == 0.0 || !d.is_finite() {
         return Vec::new();
@@ -1936,7 +1951,7 @@ pub fn reach(path: &Path) -> f32 {
 mod tests {
     use super::{
         Path, Segment, bounds, count_pairs, length, stroke_bounds, stroke_bounds_capped,
-        svg_length, svg_segments,
+        svg_length, svg_reach, svg_segments,
     };
 
     fn svg(d: &str) -> Path {
@@ -2216,6 +2231,31 @@ mod tests {
         assert!(svg_segments("M1 1 url(x)").is_err());
         assert!(svg_segments("M1 1 L 1e999 2").is_err());
         assert!(svg_segments("M10 10a5 5 0 2 1 3 3").is_err());
+    }
+
+    /// Astra's seventeenth review (the meter), 17-C1: an arc's radius,
+    /// grown to reach its ends, is worked out as GTK's builder has it, from
+    /// its ends and radii as floats: the first arc's ends, a float apart,
+    /// grow it to about 763 000 (it was checked in doubles, at about 1.49
+    /// million, and refused); the second's, two floats apart though their
+    /// numbers are 10^-8 apart, to about 3.81 million (checked at 5, it was
+    /// taken). And a radius that is 0 as a float is a line, as GTK has it.
+    #[test]
+    fn r17_arc() {
+        assert!(
+            svg_segments("M0 100.000004 A1 5e-12 0 0 1 0 100.0000189").is_ok(),
+            "{:?}",
+            svg_segments("M0 100.000004 A1 5e-12 0 0 1 0 100.0000189")
+        );
+        let refused = svg_segments("M0 100.00000381 A1 1e-12 0 0 1 0 100.00000382");
+        assert!(
+            refused.as_ref().is_err_and(|e| e.contains("grown to reach its two ends")),
+            "{refused:?}"
+        );
+        // (Its reach is twice the radius GTK draws it with past its ends.)
+        let (_, reach) = svg_reach("M0 100.000004 A1 5e-12 0 0 1 0 100.0000189").unwrap();
+        assert!((1.52e6..1.54e6).contains(&reach), "{reach}");
+        assert_eq!(svg_segments("M0 0 A1e-46 5 0 0 1 10 0"), Ok(2));
     }
 
     /// Each number finite was not enough: an arc of radius 10^12 hung the

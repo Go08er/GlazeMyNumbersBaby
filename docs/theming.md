@@ -1337,7 +1337,8 @@ up to 10^6 (as is `draw:circle`'s), and SVG data may reach no further than
 10^6 from the origin, every relative step counted, nor have an arc of a
 larger radius (else `gmnb.svg_path` is an error; an arc's radii too small
 for its two ends are grown to reach them, as SVG has it, and it is the grown
-radius that counts): the toolkit's circles,
+radius that counts, worked out as the toolkit does, from its ends and radii
+in single precision): the toolkit's circles,
 corners and arcs cost it more to draw the larger they are in the path's
 own units, and the further from the origin (it works them out in single
 precision, to half a unit). Measured on its software renderer, a circle
