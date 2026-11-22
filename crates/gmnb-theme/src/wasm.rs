@@ -113,8 +113,8 @@ pub(crate) const DRAWS: &[(crate::layer::LayerKind, &str)] =
 /// A clock in seconds.
 pub type Clock = Rc<dyn Fn() -> f64>;
 
-/// The most lines `print` keeps between looks, and bytes a line.
-const LOG_LINES: usize = 256;
+/// The most bytes of a line `print` keeps (the log keeps its lines as
+/// Luau's: [`crate::engine::LogSink`]).
 const LOG_LINE_BYTES: usize = 1024;
 /// The most paints one hook call may make.
 const PAINTS: usize = 65_536;
@@ -126,9 +126,9 @@ pub(crate) struct Setup {
     /// The clock `clock()` reads, if not Luau's own (tests, the
     /// slow-machine simulation).
     pub(crate) clock: Rc<RefCell<Option<Clock>>>,
-    /// What `print` printed since the last look, each line with its
-    /// [`crate::engine::print_stamp`].
-    pub(crate) log: Rc<RefCell<Vec<(u64, String)>>>,
+    /// Where `print` prints: the theme's Luau's log, its lines kept as
+    /// Luau's are (none: nowhere).
+    pub(crate) log: Option<crate::engine::LogSink>,
     /// The pictures the module has made, in the order it asked for them,
     /// whichever instance asked: an instance started afresh (after a
     /// failure) is handed these again, in order, before any new one is made,
@@ -155,7 +155,7 @@ impl Setup {
         Setup {
             shared,
             clock: Rc::default(),
-            log: Rc::default(),
+            log: None,
             pictures: Rc::default(),
             lua: None,
             paints_before: Rc::default(),
@@ -1401,10 +1401,8 @@ pub(crate) fn linker(engine: &Engine) -> wasmtime::Result<Linker<Data>> {
                 }
                 Err(_) => return Err(fail("text that isn't UTF-8")),
             };
-            let log = host(&mut c)?.setup.log.clone();
-            let mut log = log.borrow_mut();
-            if log.len() < LOG_LINES {
-                log.push((crate::engine::print_stamp(), line));
+            if let Some(log) = &host(&mut c)?.setup.log {
+                log.push(line);
             }
             Ok(())
         },

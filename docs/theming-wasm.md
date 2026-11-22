@@ -337,12 +337,12 @@ the SDK's constants, `gmnb.ease` its `ease` module. Where Luau raises (text
 that isn't a colour to `hex`, a name that isn't a note), these give 0 or NaN
 (the SDK: `None`, NaN). A `print` line is cut at the last character that
 ends within 1,024 bytes (what it keeps is UTF-8, or the call traps, as any
-call's text), and the first 256 lines are kept between looks (GMNB looks
-after each hook), the rest dropped. Luau's `print` keeps the last 200
-lines instead, within 16 KiB. A theme with both files has one log, its
-Luau's lines and its module's in the order they were printed, each kept
-by its own rule (up to 456 lines between looks); Settings shows the last
-200 of the theme's notes, its printed lines among them.
+call's text). Its lines go to the theme's log, as Luau's `print` and
+`gmnb.warn` do, and are kept as theirs are: the latest 200 lines between
+looks (GMNB looks after each hook), within 16 KiB, the older dropped. A
+theme with both files has one log, its Luau's lines and its module's in
+the order they were printed, kept by that one rule; Settings shows the
+last 200 of the theme's notes, its printed lines among them.
 
 ### Pictures
 

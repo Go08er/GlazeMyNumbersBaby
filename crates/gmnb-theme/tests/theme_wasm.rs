@@ -653,3 +653,109 @@ end } } }"#;
     .unwrap_or_else(|e| panic!("{e:?}"));
     assert_eq!(t.take_log(), ["before", "inside", "after"]);
 }
+
+/// A module whose `print` writes `count` lines `"<prefix> NNN"` (0 to
+/// `count - 1`), from `draw_background` (300) and from `say` (150), and
+/// `big` 30 lines of 1,024 bytes.
+fn printing_wat(prefix: &str, own_draw: bool) -> String {
+    let data: String = (0..300).map(|i| format!("{prefix} {i:03}")).collect();
+    let width = prefix.len() + 4;
+    let draw = if own_draw {
+        r#"(func (export "draw_background") (result f64) (call $lines (i32.const 300)) (f64.const 0))"#
+    } else {
+        ""
+    };
+    format!(
+        r#"(module
+  (import "gmnb" "print" (func $print (param i32 i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 0) "{data}")
+  (func $lines (param $n i32) (local $i i32)
+    (loop $more
+      (call $print (i32.mul (local.get $i) (i32.const {width})) (i32.const {width}))
+      (local.set $i (i32.add (local.get $i) (i32.const 1)))
+      (br_if $more (i32.lt_u (local.get $i) (local.get $n)))))
+  {draw}
+  (func (export "say") (result i32) (call $lines (i32.const 150)) (i32.const 0))
+  (func (export "big") (result i32) (local $i i32)
+    (memory.fill (i32.const 8192) (i32.const 120) (i32.const 1024))
+    (loop $more
+      (call $print (i32.const 8192) (i32.const 1024))
+      (local.set $i (i32.add (local.get $i) (i32.const 1)))
+      (br_if $more (i32.lt_u (local.get $i) (i32.const 30))))
+    (i32.const 0)))"#
+    )
+}
+
+fn numbered(prefix: &str, from: usize, to: usize) -> Vec<String> {
+    (from..to).map(|i| format!("{prefix} {i:03}")).collect()
+}
+
+/// Claude's seventeenth review (the WebAssembly host), 17-CA1: what a
+/// module prints is kept as Luau's is, in the theme's one log: its latest
+/// 200 lines within 16 KiB, the older dropped. 300 numbered lines from
+/// Luau, from a module, and from a hybrid (150 of each, Luau's first)
+/// keep the last 200 each. The module's log kept its first 256 instead,
+/// so Settings showed its stale lines, a hybrid's log never its module's
+/// latest, and a module handed over 16 times Luau's bytes a look.
+#[test]
+fn r17_print_keeps_the_last_200_lines_from_luau_a_module_and_a_hybrid() {
+    let frame = Frame::sized(10.0, 10.0);
+    // Luau alone.
+    let dir = std::env::temp_dir().join(format!("gmnb-theme-wasm-{}-ca1-luau", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("theme.luau"),
+        r#"return { api = 1, name = 'T', layers = { background = { draw = function(draw)
+	for i = 0, 299 do print(string.format("luau %03d", i)) end
+end } } }"#,
+    )
+    .unwrap();
+    let _luau_dir = Dir(dir.clone());
+    let luau = Theme::load_ready(Source::folder("t", &dir), Limits::default())
+        .unwrap_or_else(|e| panic!("{e}"));
+    luau.draw(LayerKind::Background, &Ctx::default(), &frame)
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(luau.take_log(), numbered("luau", 100, 300));
+
+    // A module alone.
+    let (_d, module) = theme("ca1-module", &printing_wat("wasm", true));
+    assert_eq!(draw(&module, 10.0).unwrap(), Some(0.0));
+    let log = module.take_log();
+    assert_eq!(log, numbered("wasm", 100, 300), "{} lines", log.len());
+    // (And again, from an empty log.)
+    assert_eq!(draw(&module, 10.0).unwrap(), Some(0.0));
+    assert_eq!(module.take_log(), numbered("wasm", 100, 300));
+
+    // Both files: 150 lines of Luau's, then 150 of its module's.
+    let hybrid_luau = r#"
+local m = gmnb.module("theme.wasm")
+return { api = 1, name = 'T', layers = { background = { draw = function(draw)
+	for i = 0, 149 do print(string.format("luau %03d", i)) end
+	m:call("say")
+end } } }"#;
+    let (_h, both) = hybrid("ca1-hybrid", hybrid_luau, &printing_wat("wasm", false));
+    both.draw(LayerKind::Background, &Ctx::default(), &frame)
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    let mut want = numbered("luau", 100, 150);
+    want.extend(numbered("wasm", 0, 150));
+    assert_eq!(both.take_log(), want);
+
+    // And within 16 KiB: of 30 lines of 1,024 bytes, the last 16.
+    let big_luau = r#"
+local m = gmnb.module("theme.wasm")
+return { api = 1, name = 'T', layers = { background = { draw = function(draw)
+	m:call("big")
+end } } }"#;
+    let (_b, big) = hybrid("ca1-big", big_luau, &printing_wat("wasm", false));
+    big.draw(LayerKind::Background, &Ctx::default(), &frame)
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    let log = big.take_log();
+    assert_eq!(log.len(), 16, "{} lines", log.len());
+    assert!(
+        log.iter()
+            .all(|l| l.len() == 1024 && l.bytes().all(|b| b == b'x'))
+    );
+    assert!(Limits::default().log_bytes == 16 * 1024);
+}

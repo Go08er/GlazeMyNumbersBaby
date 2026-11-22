@@ -1234,6 +1234,7 @@ impl Theme {
         let own = (own_bytes.is_some() || source.size(crate::wasm::FILE).is_ok()).then(|| {
             let mut setup = crate::wasm::Setup::new(api.shared().clone());
             setup.lua = Some(engine.lua().weak());
+            setup.log = Some(engine.log_sink());
             modules
                 .borrow_mut()
                 .name_own(crate::wasm::FILE, setup.clone(), own_bytes);
@@ -1620,16 +1621,14 @@ impl Theme {
     }
 
     /// What the theme printed or warned since the last call, its Luau's
-    /// and its own module's in the order they were printed (16-A2).
+    /// and its own module's in the order they were printed (16-A2), in one
+    /// log: its latest lines, as Luau's are kept (17-CA1).
     pub fn take_log(&self) -> Vec<String> {
-        let (mut lines, _) = self.engine.take_stamped();
-        if let Some(own) = &self.own {
-            lines.append(&mut own.log.borrow_mut());
-            lines.sort_by_key(|(at, _)| *at);
-        }
-        lines
+        self.engine
+            .take_log()
+            .lines
             .into_iter()
-            .map(|(_, line)| crate::check::shown(line))
+            .map(crate::check::shown)
             .collect()
     }
 

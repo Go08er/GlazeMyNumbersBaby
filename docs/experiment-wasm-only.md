@@ -1523,7 +1523,7 @@ phase. **SDK**: no import is needed. Limits are Luau's wherever the call reaches
 | `gmnb.base(dark, accent?)` | `color_base(dark, r, g, b, a, out)` | Added | Accent all NaN for nil; writes the 13 named colours and the 6 series colours |
 | `gmnb.linear`, `radial`, `conic` | `paint_gradient(kind 0, 1, 2, …)` | Present | Radial and conic now held by an oracle (they never were) |
 | `gmnb.ease.*` | SDK `ease` | SDK | As Luau computes them (`^4` the host's `pow`) |
-| `gmnb.warn`, `print` | `print` | Present | The same log; a line cut at 1,024 bytes, 256 lines between looks (Luau: 16 KiB, 200 lines) |
+| `gmnb.warn`, `print` | `print` | Present | The same log, kept as Luau's: a line cut at 1,024 bytes, the latest 200 lines between looks within 16 KiB |
 | `gmnb.note` | `note` | Present | NaN where Luau raises |
 | `gmnb.path()` | SDK `Path` (the numbers a path table holds) | Present | Read by `path::read`'s loop |
 | `gmnb.svg_path(d)` | `svg_path(d, len) -> i32`, then code 9 and the handle in a path | Added | Checked when made and drawn; mixes with builder segments; 1,024 paths and 1 MiB of text a start |
