@@ -1,7 +1,7 @@
 //! GMNB's persisted preferences + light session state (see
 //! `appcore::settings` for how they are stored).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use appcore::graph::NumberPrecision;
 use appcore::settings::{HasPages, PageStates};
@@ -145,6 +145,23 @@ impl Settings {
         aurora.insert("living".into(), Value::from(self.animated_background));
         self.theme_options
             .insert(AURORA.into(), Value::Object(aurora));
+        // Fitted as a saved option is (Astra's seventeenth review, the app,
+        // 17-D2: added past the budget, the save at start left the whole
+        // field out, every theme's options with it). Nothing is known yet of
+        // what is installed, so nothing but what holds nothing goes for it;
+        // if it can't fit, it is left out, and Aurora has its own defaults.
+        let keep: Vec<(String, String)> = self.theme_options[AURORA]
+            .as_object()
+            .map(|o| o.keys().map(|k| (AURORA.to_string(), k.clone())).collect())
+            .unwrap_or_default();
+        if !self.fit_theme_options(&keep, &Known::default()) {
+            self.theme_options.remove(AURORA);
+            eprintln!(
+                "gmnb: 0.2's palette wasn't brought to Aurora's options: the saved options of \
+                 themes would be past their {} KiB with it",
+                appcore::settings::FIELD_BUDGET >> 10
+            );
+        }
     }
 
     /// What is saved of `theme`'s options. Whether each fits its option is
@@ -155,16 +172,14 @@ impl Settings {
         };
         saved
             .iter()
-            .filter_map(|(id, value)| {
-                let value = match value {
-                    Value::Bool(b) => OptionValue::Bool(*b),
-                    Value::String(s) => OptionValue::Text(s.clone()),
-                    Value::Number(n) => OptionValue::Number(n.as_f64()?),
-                    _ => return None,
-                };
-                Some((id.clone(), value))
-            })
+            .filter_map(|(id, value)| Some((id.clone(), option_value(value)?)))
             .collect()
+    }
+
+    /// What is saved of `theme`'s option `id`, if anything ([`Settings::options_of`]'s,
+    /// that one alone).
+    pub fn option_of(&self, theme: &str, id: &str) -> Option<OptionValue> {
+        option_value(self.theme_options.get(theme)?.as_object()?.get(id)?)
     }
 
     /// What GMNB has written of its built-in themes (`built_in_themes`).
@@ -203,10 +218,28 @@ impl Settings {
             .collect();
     }
 
-    /// Saves one option of `theme`: whether it was (it wasn't if the saved
-    /// options couldn't be kept within their budget with it: they are kept
-    /// as they were, and it is noted).
-    pub fn set_option(&mut self, theme: &str, id: &str, value: &OptionValue) -> bool {
+    /// Saves one option of `theme`: whether it was ([`Settings::set_options`]).
+    pub fn set_option(
+        &mut self,
+        theme: &str,
+        id: &str,
+        value: &OptionValue,
+        known: &Known,
+    ) -> bool {
+        self.set_options(theme, &[(id.to_string(), value.clone())], known)
+    }
+
+    /// Saves options of `theme` (an action's, all at once): whether they
+    /// were. They weren't if the saved options couldn't be kept within their
+    /// budget with them, making room only of what `known` says is no longer
+    /// any theme's ([`Settings::fit_theme_options`]): then none is, the
+    /// options saved stay as they were, and it is noted (Settings says so).
+    pub fn set_options(
+        &mut self,
+        theme: &str,
+        changes: &[(String, OptionValue)],
+        known: &Known,
+    ) -> bool {
         let before = self.theme_options.clone();
         let entry = self
             .theme_options
@@ -215,23 +248,31 @@ impl Settings {
         if !entry.is_object() {
             *entry = Value::Object(Default::default());
         }
-        let value = match value {
-            OptionValue::Bool(b) => Value::from(*b),
-            OptionValue::Text(s) => Value::from(s.as_str()),
-            OptionValue::Number(n) => Value::from(*n),
-        };
         if let Value::Object(saved) = entry {
-            saved.insert(id.to_string(), value);
+            for (id, value) in changes {
+                let value = match value {
+                    OptionValue::Bool(b) => Value::from(*b),
+                    OptionValue::Text(s) => Value::from(s.as_str()),
+                    OptionValue::Number(n) => Value::from(*n),
+                };
+                saved.insert(id.clone(), value);
+            }
         }
-        if self.fit_theme_options(theme, id) {
+        let keep: Vec<(String, String)> = changes
+            .iter()
+            .map(|(id, _)| (theme.to_string(), id.clone()))
+            .collect();
+        if self.fit_theme_options(&keep, known) {
             return true;
         }
         // (Never the whole field left out of the save: the options as they
         // were stay. Astra's sixteenth review, the app, 16-AD1.)
         self.theme_options = before;
+        let ids: Vec<&str> = changes.iter().map(|(id, _)| id.as_str()).collect();
         eprintln!(
-            "gmnb: theme “{theme}”'s option “{id}” wasn't saved: with it, the saved options \
+            "gmnb: theme “{theme}”'s option “{}” wasn't saved: with it, the saved options \
              of themes would be past their {} KiB",
+            ids.join("”, “"),
             appcore::settings::FIELD_BUDGET >> 10
         );
         false
@@ -240,48 +281,81 @@ impl Settings {
     /// Keeps `theme_options` within the budget of a preference
     /// (`appcore::settings::FIELD_BUDGET`): over it, a save leaves the
     /// whole field out, every theme's options and Aurora's too, which then
-    /// come from 0.2's keys again. What leaves is what a theme no longer
-    /// has, most likely (a theme whose option ids change piles them up):
-    /// first the empty tables of themes (but Aurora's, which means 0.2's
-    /// keys were already read), which hold nothing; then from the theme with
-    /// the most saved, its largest option, never the option just set
-    /// (`theme`, `id`). Whether it is within it (16-AD1: empty tables were
-    /// kept, and once their keys alone passed it, the option just set went
-    /// too and it was left past it, so that the save left it out).
-    fn fit_theme_options(&mut self, theme: &str, id: &str) -> bool {
+    /// come from 0.2's keys again. Room is made only of what is no longer
+    /// any theme's preference, never of one that may be live (Astra's
+    /// seventeenth review, the docs, 17-E2: the fullest theme's largest
+    /// option went, whatever it was, and the save said nothing), and never
+    /// of `keep` (what is being saved), in this order:
+    ///
+    /// 1. what holds nothing: an empty table (but Aurora's, which means
+    ///    0.2's keys were already read), or an entry that isn't a table of
+    ///    options (it is never read);
+    /// 2. the options of a theme that isn't installed (`known`: none of the
+    ///    built-in themes, nor the theme chosen), the largest table first;
+    /// 3. an option its installed theme no longer has, where it is known
+    ///    what that theme has (`known`), the largest first.
+    ///
+    /// Whether it is within the budget (16-AD1: once the empty tables'
+    /// keys alone passed it, the option just set went too, and the save
+    /// left the field out). Not within it, the caller keeps what was.
+    fn fit_theme_options(&mut self, keep: &[(String, String)], known: &Known) -> bool {
         fn size<T: Serialize>(v: &T) -> usize {
             serde_json::to_vec(v).map_or(usize::MAX, |v| v.len())
         }
+        let kept = |theme: &str, option: &str| keep.iter().any(|(t, o)| t == theme && o == option);
+        let keeps_any = |theme: &str| keep.iter().any(|(t, _)| t == theme);
         while size(&self.theme_options) > appcore::settings::FIELD_BUDGET {
+            // 1. What holds nothing.
             let tables = self.theme_options.len();
-            self.theme_options.retain(|name, saved| {
-                name == AURORA || !matches!(saved, Value::Object(o) if o.is_empty())
+            self.theme_options.retain(|name, saved| match saved {
+                Value::Object(o) => !o.is_empty() || name == AURORA || keeps_any(name),
+                _ => keeps_any(name),
             });
             if self.theme_options.len() < tables {
                 continue;
             }
-            // (theme, option): the option to drop, in the fullest theme.
-            let drop = self
+            // 2. A theme that isn't installed: its options, the largest
+            // table first.
+            let gone = self
+                .theme_options
+                .iter()
+                .filter(|(name, _)| !known.is_installed(name) && !keeps_any(name))
+                .max_by_key(|(name, saved)| (size(saved), std::cmp::Reverse((*name).clone())))
+                .map(|(name, _)| name.clone());
+            if let Some(name) = gone {
+                self.theme_options.remove(&name);
+                continue;
+            }
+            // 3. An option its installed theme no longer has.
+            let undeclared = self
                 .theme_options
                 .iter()
                 .filter_map(|(name, saved)| {
+                    let declared = known.declared.get(name)?;
                     let Value::Object(saved) = saved else {
-                        return Some((size(saved), name.clone(), None));
+                        return None;
                     };
-                    let largest = saved
+                    saved
                         .iter()
-                        .filter(|(option, _)| !(name == theme && *option == id))
-                        .max_by_key(|(option, v)| {
-                            (option.len() + size(v), std::cmp::Reverse((*option).clone()))
-                        })?;
-                    Some((size(saved), name.clone(), Some(largest.0.clone())))
+                        .filter(|(option, _)| !declared.contains(*option) && !kept(name, option))
+                        .map(|(option, v)| (option.len() + size(v), name.clone(), option.clone()))
+                        .max_by_key(|(n, name, option)| {
+                            (
+                                *n,
+                                std::cmp::Reverse(name.clone()),
+                                std::cmp::Reverse(option.clone()),
+                            )
+                        })
                 })
-                .max_by_key(|(total, name, _)| (*total, std::cmp::Reverse(name.clone())));
-            match drop {
-                Some((_, name, None)) => {
-                    self.theme_options.remove(&name);
-                }
-                Some((_, name, Some(option))) => {
+                .max_by_key(|(n, name, option)| {
+                    (
+                        *n,
+                        std::cmp::Reverse(name.clone()),
+                        std::cmp::Reverse(option.clone()),
+                    )
+                });
+            match undeclared {
+                Some((_, name, option)) => {
                     if let Some(Value::Object(saved)) = self.theme_options.get_mut(&name) {
                         saved.remove(&option);
                     }
@@ -290,6 +364,37 @@ impl Settings {
             }
         }
         true
+    }
+}
+
+/// A saved option's value, as a theme is told it (`None`: of no type an
+/// option has).
+fn option_value(value: &Value) -> Option<OptionValue> {
+    Some(match value {
+        Value::Bool(b) => OptionValue::Bool(*b),
+        Value::String(s) => OptionValue::Text(s.clone()),
+        Value::Number(n) => OptionValue::Number(n.as_f64()?),
+        _ => return None,
+    })
+}
+
+/// What is known of the themes as options are saved (17-E2): the ids of
+/// those installed (the themes folder's, GMNB's built-in ones, and the
+/// theme chosen, which comes back when its folder does), and of themes
+/// loaded this run, the options each has. Nothing known (the default),
+/// every theme counts as installed and every option as one it has.
+#[derive(Clone, Debug, Default)]
+pub struct Known {
+    /// `None`: not known (every theme installed).
+    pub installed: Option<BTreeSet<String>>,
+    pub declared: BTreeMap<String, BTreeSet<String>>,
+}
+
+impl Known {
+    fn is_installed(&self, theme: &str) -> bool {
+        theme == AURORA
+            || gmnb_theme::theme::BUILT_IN.iter().any(|b| b.id == theme)
+            || self.installed.as_ref().is_none_or(|i| i.contains(theme))
     }
 }
 
@@ -432,7 +537,7 @@ mod tests {
         // Saved sizes are kept.
         assert_eq!((s.width, s.height), (500, 700));
         // 0.3 changes Aurora's options, not 0.2's keys.
-        s.set_option("aurora", "palette", &text("abyss"));
+        s.set_option("aurora", "palette", &text("abyss"), &Known::default());
         s.active_theme = "aurora".into();
         let json = serde_json::to_value(&s).unwrap();
         assert_eq!(json["palette"], "custom");
@@ -702,10 +807,15 @@ mod tests {
         let mut s = Settings::default();
         s.migrate();
         s.palette = "ember".into(); // 0.2's key, to be ignored once moved
-        s.set_option("aurora", "palette", &text("abyss"));
+        s.set_option("aurora", "palette", &text("abyss"), &Known::default());
         for n in 0..400 {
             let id = format!("option-{n}-{}", "x".repeat(60));
-            s.set_option("churn", &id, &text("v"));
+            // (A theme whose option ids change has only its latest.)
+            let known = Known {
+                installed: None,
+                declared: BTreeMap::from([("churn".to_string(), BTreeSet::from([id.clone()]))]),
+            };
+            assert!(s.set_option("churn", &id, &text("v"), &known), "{n}");
         }
         s.active_theme = "aurora".into();
         let dir = std::env::temp_dir().join(format!("gmnb-budget-{}", std::process::id()));
@@ -741,7 +851,7 @@ mod tests {
         s.migrate();
         s.theme_options
             .insert(AURORA.into(), Value::Object(Default::default()));
-        s.set_option("small", "t", &OptionValue::Bool(true));
+        s.set_option("small", "t", &OptionValue::Bool(true), &Known::default());
         let late = "z".repeat(32);
         let mut n = 0;
         while size(&s.theme_options) + 46 <= appcore::settings::FIELD_BUDGET {
@@ -751,7 +861,7 @@ mod tests {
         }
         assert!(n > 400, "{n}");
         assert!(size(&s.theme_options) <= appcore::settings::FIELD_BUDGET);
-        s.set_option(&late, "t", &OptionValue::Bool(true));
+        assert!(s.set_option(&late, "t", &OptionValue::Bool(true), &Known::default()));
         assert!(size(&s.theme_options) <= appcore::settings::FIELD_BUDGET);
         // Saved and read again: every theme's options are there.
         let dir = std::env::temp_dir().join(format!("gmnb-empties-{}", std::process::id()));
@@ -776,19 +886,201 @@ mod tests {
         assert_eq!(again.options_of(&late)["t"], OptionValue::Bool(true));
     }
 
-    /// The option just set is kept while it can be, even when it is large.
+    /// Astra's seventeenth review (the app), 17-D2: a `theme_options` just
+    /// within its 16 KiB, with no `aurora` table yet, loads; the migration
+    /// from 0.2 added Aurora's table past the budget, and the save (one at
+    /// start) wrote the file without `theme_options`: every theme's options
+    /// went. The migration is fitted as a saved option is: here it can't
+    /// fit, so Aurora's migrated table is left out (Aurora has its own
+    /// defaults) and every other theme's options stay.
+    #[test]
+    fn round17_migration_preserves_options() {
+        let mut options = serde_json::Map::new();
+        options.insert("other".into(), serde_json::json!({ "flag": true }));
+        let mut n = 0;
+        loop {
+            let mut more = options.clone();
+            more.insert(
+                format!("t{n:04}"),
+                serde_json::json!({ "v": "x".repeat(200) }),
+            );
+            if serde_json::to_vec(&more).unwrap().len() > appcore::settings::FIELD_BUDGET - 10 {
+                break;
+            }
+            options = more;
+            n += 1;
+        }
+        // (Padded to 5 bytes within the budget.)
+        let room =
+            appcore::settings::FIELD_BUDGET - 5 - serde_json::to_vec(&options).unwrap().len();
+        options.insert(
+            "pad".into(),
+            serde_json::json!({ "v": "p".repeat(room - 15) }),
+        );
+        assert_eq!(
+            serde_json::to_vec(&options).unwrap().len(),
+            appcore::settings::FIELD_BUDGET - 5
+        );
+        let json = serde_json::json!({ "theme_options": options, "palette": "ember" }).to_string();
+        let dir = std::env::temp_dir().join(format!("gmnb-migrate-full-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        std::fs::write(&path, json).unwrap();
+        let store = Store::load_from(path.clone());
+        store.data.borrow_mut().migrate();
+        let _ = store.save();
+        let again = Store::load_from(path);
+        let again = again.data.borrow().clone();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(
+            again.options_of("other").get("flag"),
+            Some(&OptionValue::Bool(true)),
+            "{:?}",
+            again.theme_options.keys().take(3).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            again.theme_options.len(),
+            n + 2,
+            "every theme's options, and no more"
+        );
+    }
+
+    /// Astra's seventeenth review (the docs), 17-E2: saving an option never
+    /// drops another installed theme's live preference to make room. Here 11
+    /// themes each have 24 choices saved, of ids of 64 bytes, near the
+    /// budget; one more saved dropped the fullest theme's largest, and the
+    /// save said nothing. It isn't saved now (Settings says so), and every
+    /// one that was stays.
+    #[test]
+    fn round17_a_saved_option_drops_no_live_preference() {
+        let mut s = Settings::default();
+        let id = |t: usize, o: usize| format!("{t:02}{}{o:02}", "i".repeat(60));
+        let mut filled = 0;
+        'fill: for o in 0..24 {
+            for t in 0..11 {
+                let (theme, value) = (format!("theme{t}"), text(&"c".repeat(20)));
+                if !s.set_option(&theme, &id(t, o), &value, &Known::default()) {
+                    break 'fill;
+                }
+                filled += 1;
+            }
+        }
+        let before = s.theme_options.clone();
+        let more = (0..400)
+            .map(|k| {
+                let id = format!("more{k}");
+                s.set_option("theme0", &id, &text(&"m".repeat(40)), &Known::default())
+            })
+            .take_while(|saved| *saved)
+            .count();
+        assert!(
+            more < 400,
+            "it fitted {more} more: the probe is past nothing"
+        );
+        for (theme, saved) in &before {
+            for (option, value) in saved.as_object().unwrap() {
+                assert_eq!(
+                    s.theme_options.get(theme).and_then(|t| t.get(option)),
+                    Some(value),
+                    "{theme}.{option} dropped ({filled} filled, {more} more saved)"
+                );
+            }
+        }
+        // A theme no longer installed gives its options first; then an
+        // option its theme no longer has.
+        let installed: BTreeSet<String> = (0..10).map(|t| format!("theme{t}")).collect();
+        let declared: BTreeSet<String> = (1..24).map(|o| id(1, o)).collect();
+        let known = Known {
+            installed: Some(installed),
+            declared: BTreeMap::from([("theme1".to_string(), declared)]),
+        };
+        // (An option of a length that fits only once theme 10's table and
+        // the option theme 1 no longer has have both gone.)
+        let fits = |s: &Settings, n: usize| {
+            let mut s = s.clone();
+            if let Some(Value::Object(o)) = s.theme_options.get_mut("theme0") {
+                o.insert("new".into(), Value::from("n".repeat(n)));
+            }
+            serde_json::to_vec(&s.theme_options).unwrap().len() <= appcore::settings::FIELD_BUDGET
+        };
+        let mut without_10 = s.clone();
+        without_10.theme_options.remove("theme10");
+        let mut without_both = without_10.clone();
+        if let Some(Value::Object(o)) = without_both.theme_options.get_mut("theme1") {
+            o.remove(&id(1, 0));
+        }
+        let n = (0..20_000).find(|n| !fits(&without_10, *n)).unwrap();
+        assert!(fits(&without_both, n), "{n}");
+        let others = s.theme_options.clone();
+        assert!(s.set_option("theme0", "new", &text(&"n".repeat(n)), &known));
+        assert!(
+            s.options_of("theme10").is_empty(),
+            "the theme not installed gave way"
+        );
+        assert!(
+            !s.options_of("theme1").contains_key(&id(1, 0)),
+            "and what theme 1 hasn't"
+        );
+        assert_eq!(
+            s.options_of("theme1").len() + 1,
+            others["theme1"].as_object().unwrap().len()
+        );
+        for t in 2..10 {
+            let theme = format!("theme{t}");
+            assert_eq!(s.theme_options[&theme], others[&theme], "{theme}");
+        }
+    }
+
+    /// The option just set is kept while it can be, even when it is large,
+    /// room made of what is no longer any theme's: here theme `a` isn't
+    /// installed, and `b` no longer has `old`. A live one isn't dropped for
+    /// it: not saved, what was is kept (16-AD1, 17-E2).
     #[test]
     fn the_option_just_set_is_kept_while_it_fits() {
+        let only_b = Known {
+            installed: Some(BTreeSet::from(["b".to_string()])),
+            declared: BTreeMap::from([(
+                "b".to_string(),
+                BTreeSet::from(["new".to_string(), "huge".to_string(), "live".to_string()]),
+            )]),
+        };
         let mut s = Settings::default();
-        s.set_option("a", "old", &text(&"o".repeat(9_000)));
-        s.set_option("b", "old", &text(&"o".repeat(9_000)));
-        assert!(s.options_of("a").is_empty(), "the fuller theme's went");
-        assert_eq!(s.options_of("b").len(), 1);
-        s.set_option("b", "new", &text(&"n".repeat(9_000)));
+        let nothing = Known::default();
+        assert!(s.set_option("a", "old", &text(&"o".repeat(9_000)), &nothing));
+        assert!(
+            !s.set_option("b", "old", &text(&"o".repeat(9_000)), &nothing),
+            "a is live"
+        );
+        assert!(s.set_option("b", "old", &text(&"o".repeat(9_000)), &only_b));
+        assert!(s.options_of("a").is_empty(), "the theme not installed went");
+        assert!(s.set_option("b", "new", &text(&"n".repeat(9_000)), &only_b));
         assert!(s.options_of("b").contains_key("new"));
-        assert!(!s.options_of("b").contains_key("old"));
+        assert!(!s.options_of("b").contains_key("old"), "b no longer has it");
+        assert!(s.set_option("b", "live", &text(&"l".repeat(5_000)), &only_b));
         // Too big for the field: not saved, and what was is kept (16-AD1).
-        assert!(!s.set_option("b", "huge", &text(&"h".repeat(40_000))));
-        assert!(s.options_of("b").contains_key("new") && !s.options_of("b").contains_key("huge"));
+        assert!(!s.set_option("b", "huge", &text(&"h".repeat(40_000)), &only_b));
+        assert!(
+            !s.set_option("b", "huge", &text(&"h".repeat(4_000)), &only_b),
+            "live: kept"
+        );
+        let b = s.options_of("b");
+        assert!(b.contains_key("new") && b.contains_key("live") && !b.contains_key("huge"));
+    }
+
+    /// An action's options are saved all at once, or none of them is.
+    #[test]
+    fn an_actions_options_are_saved_together_or_not_at_all() {
+        let mut s = Settings::default();
+        let nothing = Known::default();
+        assert!(s.set_option("a", "kept", &text(&"k".repeat(11_000)), &nothing));
+        let changes = vec![
+            ("x".to_string(), text(&"x".repeat(3_000))),
+            ("y".to_string(), text(&"y".repeat(3_000))),
+        ];
+        assert!(!s.set_options("b", &changes, &nothing));
+        assert!(s.options_of("b").is_empty(), "neither");
+        assert!(s.set_options("b", &changes[..1], &nothing));
+        assert_eq!(s.options_of("b").len(), 1);
     }
 }

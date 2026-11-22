@@ -600,6 +600,66 @@ fn round17_nul_in_saved_pages_reaches_no_widget() {
     }
 }
 
+/// Astra's seventeenth review (the docs), 17-E2, in Settings: with the
+/// saved options of themes full of live ones (here a built-in theme's,
+/// which may be installed and is not loaded), an option changed isn't
+/// saved, nothing else is dropped for it, and Settings says so. The
+/// fullest theme's largest option went, and the save said nothing.
+#[test]
+fn round17_an_option_that_cant_be_saved_says_so() {
+    let display = display_or_skip!();
+    let profile = Profile::new("options-full");
+    std::fs::write(
+        profile.theme().join("theme.luau"),
+        r#"return { api = 1, name = "Modules", options = {
+            { id = "on", type = "toggle", label = "On", default = false },
+        } }"#,
+    )
+    .unwrap();
+    let budget = 16 << 10;
+    let mut sprinkles = serde_json::Map::new();
+    let mut options = serde_json::Map::new();
+    for n in 0.. {
+        sprinkles.insert(format!("o{n:04}"), "x".repeat(200).into());
+        options.insert("sprinkles".into(), sprinkles.clone().into());
+        if serde_json::to_vec(&options).unwrap().len() > budget - 300 {
+            break;
+        }
+    }
+    let room = budget - 5 - serde_json::to_vec(&options).unwrap().len();
+    sprinkles.insert("pad".into(), "p".repeat(room - 9).into());
+    options.insert("sprinkles".into(), sprinkles.into());
+    assert_eq!(serde_json::to_vec(&options).unwrap().len(), budget - 5);
+    let settings = profile.path("config/gmnb/settings.json");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    std::fs::write(
+        &settings,
+        serde_json::json!({ "active_theme": "modules", "theme_options": options }).to_string(),
+    )
+    .unwrap();
+    let app = Running::start(
+        &display,
+        &profile,
+        &[(
+            "GMNB_STEPS",
+            "wait:1500;settings;wait:800;switch:wc-option-row:on;wait:500;report;close;wait:300;quit",
+        )],
+    );
+    let report = app.line("GMNB_STEPS: report");
+    let err = app.finish();
+    assert!(
+        report.contains("couldn't save this option: too many saved options"),
+        "{report}\n{err}"
+    );
+    let saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap();
+    assert_eq!(
+        saved["theme_options"]["sprinkles"], options["sprinkles"],
+        "dropped for it"
+    );
+    assert!(saved["theme_options"].get("modules").is_none(), "{saved}");
+}
+
 /// Saved as the theme, it is shown at start with its modules ready: its
 /// first `style` (before the window is first shown) already has them.
 #[test]

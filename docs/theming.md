@@ -1600,6 +1600,14 @@ In `settings.json`, beside the existing keys:
   no longer fits its option (wrong type, a choice that is gone, out of
   range) is ignored and the default used. Options the theme no longer has
   are kept, not deleted.
+- All themes' saved options take 16 KiB at most together. A change that
+  would pass that makes room only of what is no longer any theme's: first
+  the options of themes that aren't installed (never a built-in theme's,
+  nor the chosen theme's), then options an installed theme no longer has
+  (known of the themes loaded this run). If that isn't room enough, the
+  change isn't saved (nor shown: an action's changes are saved all
+  together, or none of them), what was saved stays, and Settings says
+  *couldn't save this option: too many saved options*.
 - `sound` (boolean, default `true`) and `sound_volume` (0 to 1, default
   0.5) are the app's, not a theme's.
 - Each of these loads by itself: one mistyped entry costs only that entry,
@@ -1617,7 +1625,9 @@ left it. On loading a file with no `theme_options.aurora`:
 `active_theme` is left unset. The four old keys are kept and written
 back unchanged, so going back to 0.2 still finds the palette it had;
 0.3 never reads them again once `theme_options.aurora` exists (the
-migration always makes it, with `living` at least).
+migration makes it, with `living` at least, if the saved options of
+themes have room for it: if they don't, Aurora starts with its own
+defaults, and every other theme's options stay).
 The existing test becomes: `{"theme":"dark","palette":"ember"}` loads with
 `theme == "dark"`, `active_theme == ""`,
 `theme_options.aurora.palette == "ember"`, opacity 1 and Vulkan on.

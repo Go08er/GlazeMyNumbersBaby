@@ -60,12 +60,27 @@ type Tell = Box<dyn Fn(&str)>;
 /// becomes the base look).
 type KeepSlow = Box<dyn Fn(&BTreeMap<String, crate::floor::Mark>, Option<&str>)>;
 
+/// An option given as text for this run (`GMNB_THEME_OPTIONS`), as `def`
+/// takes it.
+fn run_value(def: &OptionDef, text: &str) -> OptionValue {
+    match text {
+        "true" => OptionValue::Bool(true),
+        "false" => OptionValue::Bool(false),
+        t => match (&def.kind, t.parse::<f64>()) {
+            (themes::OptionKind::Slider { .. }, Ok(n)) => OptionValue::Number(n),
+            _ => OptionValue::Text(t.to_string()),
+        },
+    }
+}
+
 /// What the hub starts with.
 pub struct Config {
     /// The theme to use: an id, or "" for the base look.
     pub theme: String,
-    /// What is saved of each theme's options.
-    pub saved_options: BTreeMap<String, BTreeMap<String, OptionValue>>,
+    /// The settings, whose `theme_options` are what is saved of each
+    /// theme's options: the one source of them, held within its budget
+    /// (17-D3).
+    pub store: Rc<crate::settings::Store>,
     /// Options for this run only (`GMNB_THEME_OPTIONS`, `GMNB_PALETTE`):
     /// option id and its value as text.
     pub run_options: Vec<(String, String)>,
@@ -219,8 +234,19 @@ pub struct Hub {
     style_failed: Cell<bool>,
     /// The loaded theme's `style` has worked at least once.
     styled: Cell<bool>,
-    options: RefCell<BTreeMap<String, BTreeMap<String, OptionValue>>>,
+    /// The saved options are the store's, read where they are wanted
+    /// (Astra's seventeenth review, the app, 17-D3: the hub kept its own
+    /// copy, every option set in the session and never trimmed, so an option
+    /// the store let go of to stay within its budget stood till GMNB was
+    /// started again, and each look copied the theme's whole table). This
+    /// run's own (`GMNB_THEME_OPTIONS`) are kept apart, till the user
+    /// changes them.
+    store: Rc<crate::settings::Store>,
     run_options: RefCell<Vec<(String, String)>>,
+    /// Of each theme loaded this run, the options it has: what may go to
+    /// make room for an option saved is only what its theme no longer has
+    /// (17-E2, [`Hub::known_options`]).
+    declared: RefCell<BTreeMap<String, BTreeSet<String>>>,
     opacity: Cell<f32>,
     system_accent: Cell<bool>,
     accent_override: Option<Option<[f32; 3]>>,
@@ -419,8 +445,9 @@ impl Hub {
             notes: RefCell::default(),
             style_failed: Cell::new(false),
             styled: Cell::new(false),
-            options: RefCell::new(config.saved_options),
+            store: config.store,
             run_options: RefCell::new(config.run_options),
+            declared: RefCell::default(),
             opacity: Cell::new(config.opacity),
             system_accent: Cell::new(config.system_accent),
             accent_override: config.accent,
@@ -998,6 +1025,10 @@ impl Hub {
                     self.tell(&format!("Theme “{id}” isn't installed"));
                 }
                 Some(Ok(theme)) => {
+                    self.declared.borrow_mut().insert(
+                        id.to_string(),
+                        theme.def.options.iter().map(|o| o.id.clone()).collect(),
+                    );
                     self.register_fonts(&theme);
                     self.notes.borrow_mut().extend(theme.notes.list.clone());
                     if let Some(measure) = self.measure.borrow().as_ref() {
@@ -1241,30 +1272,48 @@ impl Hub {
         let Some(theme) = theme.as_ref() else {
             return BTreeMap::new();
         };
-        let mut saved = self
-            .options
-            .borrow()
-            .get(&theme.source.id)
-            .cloned()
-            .unwrap_or_default();
+        let mut saved = self.store.data.borrow().options_of(&theme.source.id);
         for (id, text) in self.run_options.borrow().iter() {
             if let Some(def) = theme.def.options.iter().find(|o| o.id == *id) {
-                let value = match text.as_str() {
-                    "true" => OptionValue::Bool(true),
-                    "false" => OptionValue::Bool(false),
-                    t => match (&def.kind, t.parse::<f64>()) {
-                        (themes::OptionKind::Slider { .. }, Ok(n)) => OptionValue::Number(n),
-                        _ => OptionValue::Text(t.to_string()),
-                    },
-                };
-                saved.insert(id.clone(), value);
+                saved.insert(id.clone(), run_value(def, text));
             }
         }
         themes::complete_options(&theme.def.options, &saved)
     }
 
-    /// Changes one of the loaded theme's options (the caller saves it).
-    /// `drag`: as for [`Hub::set_opacity`].
+    /// The loaded theme's option `id`, as [`Hub::option_values`] has it:
+    /// that one alone looked up.
+    pub fn option_value(&self, id: &str) -> Option<OptionValue> {
+        let theme = self.theme.borrow();
+        let theme = theme.as_ref()?;
+        let def = theme.def.options.iter().find(|o| o.id == id)?;
+        let run = self.run_options.borrow();
+        let value = match run.iter().find(|(o, _)| o == id) {
+            Some((_, text)) => Some(run_value(def, text)),
+            None => self.store.data.borrow().option_of(&theme.source.id, id),
+        };
+        value
+            .and_then(|v| def.accept(&v))
+            .or_else(|| def.default.clone())
+    }
+
+    /// What is known of the themes as an option is saved (17-E2): those
+    /// installed (the themes folder's, the built-in ones, and the theme
+    /// chosen, which comes back when its folder does), and the options of
+    /// each loaded this run.
+    pub fn known_options(&self) -> crate::settings::Known {
+        let mut installed: BTreeSet<String> = self.sources().into_iter().map(|s| s.id).collect();
+        installed.extend(themes::BUILT_IN.iter().map(|b| b.id.to_string()));
+        installed.insert(self.active());
+        crate::settings::Known {
+            installed: Some(installed),
+            declared: self.declared.borrow().clone(),
+        }
+    }
+
+    /// Changes one of the loaded theme's options (the caller has saved it
+    /// in the store: what is saved is the store's). `drag`: as for
+    /// [`Hub::set_opacity`].
     pub fn set_option(&self, id: &str, value: OptionValue, drag: bool) {
         self.set_options(vec![(id.to_string(), value)], drag);
     }
@@ -1274,18 +1323,10 @@ impl Hub {
     /// action may change every option the theme has, and each `style` call
     /// may take its 50 ms), then each is told to the layers that listen.
     pub fn set_options(&self, changes: Vec<(String, OptionValue)>, drag: bool) {
-        let Some(theme) = self.with_theme(|t| t.map(|t| t.source.id.clone())) else {
-            return;
-        };
-        if changes.is_empty() {
+        if changes.is_empty() || self.with_theme(|t| t.is_none()) {
             return;
         }
-        for (id, value) in &changes {
-            self.options
-                .borrow_mut()
-                .entry(theme.clone())
-                .or_default()
-                .insert(id.clone(), value.clone());
+        for (id, _) in &changes {
             // What the environment asked of this option stands only until
             // the user changes it.
             self.run_options.borrow_mut().retain(|(o, _)| o != id);
@@ -3438,7 +3479,7 @@ mod tests {
         }
         Hub::new(Config {
             theme: chosen.to_string(),
-            saved_options: BTreeMap::new(),
+            store: Rc::new(crate::settings::Store::ephemeral()),
             run_options: Vec::new(),
             opacity: 1.0,
             system_accent: false,
@@ -3471,6 +3512,88 @@ mod tests {
             let hub = hub_with(themes, &[], "pending");
             assert!(hub.pending.borrow().is_some());
             assert!(hub.stats().main_loads > 0, "base CSS was never published");
+        });
+    }
+
+    /// Astra's seventeenth review (the app), 17-D3: the theme's saved
+    /// options are the store's, the one source of them, read where they are
+    /// wanted: one the store let go of (to stay within its budget) is let go
+    /// of by the theme too, and the theme is told the default. The hub kept
+    /// its own copy of every option set in the session, never trimmed. This
+    /// run's own (`GMNB_THEME_OPTIONS`) stand apart till the user changes
+    /// them.
+    #[test]
+    fn round17_the_saved_options_are_the_stores() {
+        hub_test("round17_the_saved_options_are_the_stores", |themes| {
+            let dir = themes.join("opt");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join(themes::THEME_FILE),
+                r#"return { api = 1, name = "Opt", options = {
+                    { id = "pick", type = "choice", label = "Pick", default = "a",
+                      choices = { { id = "a", label = "A" }, { id = "b", label = "B" } } },
+                    { id = "on", type = "toggle", label = "On", default = false },
+                } }"#,
+            )
+            .unwrap();
+            let store = Rc::new(crate::settings::Store::ephemeral());
+            let nothing = crate::settings::Known::default();
+            store.data.borrow_mut().set_option(
+                "opt",
+                "pick",
+                &OptionValue::Text("b".into()),
+                &nothing,
+            );
+            let hub = Hub::new(Config {
+                theme: "opt".to_string(),
+                store: store.clone(),
+                run_options: vec![("on".to_string(), "true".to_string())],
+                opacity: 1.0,
+                system_accent: false,
+                accent: Some(None),
+                dev_dir: None,
+                sound: false,
+                sound_volume: 0.5,
+                built_ins: BuiltIns::default(),
+                module_cache: false,
+                slow: BTreeMap::new(),
+                run_choice: false,
+            });
+            let pick = |hub: &Hub| hub.option_values().get("pick").cloned();
+            assert_eq!(pick(&hub), Some(OptionValue::Text("b".into())));
+            assert_eq!(
+                hub.option_value("pick"),
+                Some(OptionValue::Text("b".into()))
+            );
+            assert_eq!(
+                hub.option_value("on"),
+                Some(OptionValue::Bool(true)),
+                "the run's own"
+            );
+            // Let go of by the store: the default.
+            store.data.borrow_mut().theme_options.remove("opt");
+            assert_eq!(pick(&hub), Some(OptionValue::Text("a".into())));
+            assert_eq!(
+                hub.option_value("pick"),
+                Some(OptionValue::Text("a".into()))
+            );
+            // Saved and told: the store's.
+            store
+                .data
+                .borrow_mut()
+                .set_option("opt", "on", &OptionValue::Bool(false), &nothing);
+            hub.set_option("on", OptionValue::Bool(false), false);
+            assert_eq!(
+                hub.option_value("on"),
+                Some(OptionValue::Bool(false)),
+                "the user's"
+            );
+            let known = hub.known_options();
+            assert!(known.installed.as_ref().is_some_and(|i| i.contains("opt")));
+            assert_eq!(
+                known.declared.get("opt"),
+                Some(&BTreeSet::from(["pick".to_string(), "on".to_string()]))
+            );
         });
     }
 

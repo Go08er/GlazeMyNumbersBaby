@@ -595,10 +595,12 @@ pub fn apply_backdrop(backdrop: &Backdrop, alpha: f32) {
 /// environment asks of this run (docs/theming.md, "Environment hooks"),
 /// which is never saved.
 fn theme_config(
-    settings: &crate::settings::Settings,
+    store: Rc<crate::settings::Store>,
     built_ins: crate::theme::BuiltIns,
 ) -> crate::theme::Config {
-    use gmnb_theme::theme::{BASE_ID, BUILT_IN, DEV_ID, valid_id};
+    use gmnb_theme::theme::{BASE_ID, DEV_ID, valid_id};
+    let settings = store.data.borrow().clone();
+    let settings = &settings;
     let env = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
     let mut run_options = Vec::new();
     let mut theme = settings.active_theme.clone();
@@ -637,20 +639,8 @@ fn theme_config(
     if let Some(options) = env("GMNB_THEME_OPTIONS") {
         run_options.extend(crate::theme::options_from_env(&options));
     }
-    // Every theme with saved options: the built-in ones, and whatever the
-    // settings name.
-    let ids = BUILT_IN
-        .iter()
-        .map(|b| b.id.to_string())
-        .chain(settings.theme_options.keys().cloned())
-        .chain([theme.clone()]);
     crate::theme::Config {
-        saved_options: ids
-            .map(|id| {
-                let options = settings.options_of(&id);
-                (id, options)
-            })
-            .collect(),
+        store,
         theme,
         run_options,
         opacity: crate::settings::backdrop_alpha(settings.background_opacity),
@@ -704,7 +694,7 @@ impl Window {
         let settings = store.data.borrow().clone();
         apply_theme_setting(&settings.theme);
         match_text_rendering();
-        let hub = Hub::new(theme_config(&settings, built_ins));
+        let hub = Hub::new(theme_config(store.clone(), built_ins));
         crate::theme::follow_portal_accent(&hub);
 
         // Saved (or overridden) sizes are hints: keep them to what a window

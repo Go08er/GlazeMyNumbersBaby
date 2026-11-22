@@ -463,6 +463,9 @@ struct ThemeSettings {
     /// Tiles were left undrawn, past what they may hold together
     /// ([`crate::layers::tile::TILES_OFFSCREEN_BYTES`]): the report says so.
     tiles_full: std::cell::Cell<bool>,
+    /// An option couldn't be saved: the saved options of themes are full
+    /// of live ones (17-E2). Said in the report while Settings is open.
+    options_full: std::cell::Cell<bool>,
     /// The density the tiles were last drawn at: what the report counts
     /// what they hold at (they keep it at a density of 1).
     tiles_density: std::cell::Cell<f32>,
@@ -555,6 +558,7 @@ impl ThemeSettings {
             building: std::cell::Cell::new(false),
             closed: std::cell::Cell::new(false),
             tiles_full: std::cell::Cell::new(false),
+            options_full: std::cell::Cell::new(false),
             tiles_density: std::cell::Cell::new(1.0),
             rebuild_asked: std::cell::Cell::new(false),
             pending: Rc::default(),
@@ -1010,6 +1014,13 @@ impl ThemeSettings {
             lines.push(format!("The base look is showing: {e}"));
         }
         lines.extend(hub.notes().iter().map(|n| n.to_string()));
+        if self.options_full.get() {
+            lines.push(
+                "Settings: couldn't save this option: too many saved options (the saved \
+                 options of themes are 16 KiB at most)"
+                    .to_string(),
+            );
+        }
         if self.tiles_full.get() {
             lines.push(format!(
                 "Settings: the tiles hold {:.0} MiB off-screen together, their most while \
@@ -1045,12 +1056,24 @@ impl ThemeSettings {
         // set: a style that changes with it asks for the tiles, and the
         // rows go first in that same pass, not in one of their own.
         self.want_visible();
-        self.ctx.hub.set_option(id, value.clone(), drag);
-        self.ctx
+        // Saved first: what is saved is the store's, which the theme is
+        // told (17-D3). One that can't be saved without dropping another
+        // theme's preference isn't, and changes nothing: Settings says so
+        // and shows what is saved (17-E2).
+        let known = self.ctx.hub.known_options();
+        let saved = self
+            .ctx
             .store
             .data
             .borrow_mut()
-            .set_option(&theme, id, &value);
+            .set_option(&theme, id, &value, &known);
+        if !saved {
+            self.options_full.set(true);
+            self.sync_report();
+            self.rebuild_soon();
+            return;
+        }
+        self.ctx.hub.set_option(id, value.clone(), drag);
         if drag {
             persist_at_rest(&self.ctx, &self.pending);
         } else {
@@ -1329,7 +1352,7 @@ impl ThemeSettings {
                         return;
                     }
                     let saved = matches!(
-                        t.ctx.hub.option_values().get(&id),
+                        t.ctx.hub.option_value(&id).as_ref(),
                         Some(OptionValue::Bool(true))
                     );
                     if t.ctx.layers.covers(r) {
@@ -1415,7 +1438,7 @@ impl ThemeSettings {
                     // (crate::inert), and a single-selection grid can be
                     // left with none. Covered, or left empty, it shows the
                     // saved choice again and nothing is applied (R15-M-02).
-                    let saved = match t.ctx.hub.option_values().get(&id) {
+                    let saved = match t.ctx.hub.option_value(&id).as_ref() {
                         Some(OptionValue::Text(v)) => ids.iter().position(|c| c == v),
                         _ => None,
                     };
@@ -1469,7 +1492,7 @@ impl ThemeSettings {
                     if t.building.get() {
                         return;
                     }
-                    let saved = match t.ctx.hub.option_values().get(&id) {
+                    let saved = match t.ctx.hub.option_value(&id).as_ref() {
                         Some(OptionValue::Text(v)) => ids.iter().position(|c| c == v),
                         _ => None,
                     };
@@ -1594,7 +1617,7 @@ impl ThemeSettings {
                         if t.building.get() {
                             return;
                         }
-                        let saved = match t.ctx.hub.option_values().get(&id) {
+                        let saved = match t.ctx.hub.option_value(&id).as_ref() {
                             Some(OptionValue::Number(n)) => *n,
                             _ => min,
                         };
@@ -1662,10 +1685,20 @@ impl ThemeSettings {
                     // One style pass for all that it changes (R3-E-3: an action
                     // that changed 24 options ran the theme's 50 ms `style` 24 times).
                     let changes: Vec<_> = t.ctx.hub.run_action(&action).into_iter().collect();
-                    for (id, value) in &changes {
-                        t.ctx.store.data.borrow_mut().set_option(&theme, id, value);
+                    // All of them saved, or none (17-E2).
+                    let known = t.ctx.hub.known_options();
+                    let saved = t
+                        .ctx
+                        .store
+                        .data
+                        .borrow_mut()
+                        .set_options(&theme, &changes, &known);
+                    if saved {
+                        t.ctx.hub.set_options(changes, false);
+                    } else if !changes.is_empty() {
+                        t.options_full.set(true);
+                        t.sync_report();
                     }
-                    t.ctx.hub.set_options(changes, false);
                     t.building.set(false);
                     t.ctx.store.persist();
                     // The rows show the new values.
