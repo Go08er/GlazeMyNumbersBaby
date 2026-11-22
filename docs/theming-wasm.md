@@ -365,6 +365,14 @@ by its own rule (up to 456 lines between looks); Settings shows the last
   frame's 8 ms (reading a file of 4 MiB and its header takes some of it).
   Ask again in each hook that draws them: it costs nothing, and after a
   restart the module has forgotten the numbers.
+- **`picture_new` is not asked again.** Each call makes the next of the
+  module's pictures (4 at most: a fifth answers 0), so keep the number it
+  gave for the module's life, in its memory. After a restart, which forgets
+  it, ask for them again in the order they were made: the first call
+  answers the first picture again, the second the second, with what each
+  last took (Aurora's lazy start does this). In a folder with both files,
+  Luau's `module:picture()` has 4 of its own beside these 4, and every
+  picture of either counts against the theme's one image total.
 - A file is read and its header looked at when it is asked for, inside the
   hook's time; its pixels are decoded when it is first drawn, never in a hook.
 - Luau's limits and notes: 16 images (4 MiB a file, 2048 a side), 4
