@@ -988,7 +988,10 @@ fn hooks_it_cant_have_are_noted_once_and_left_out() {
             .iter()
             .any(|n| n.message.contains("draw_overlay isn't () -> f64"))
     );
-    assert!(matches!(t.style(&ctx(None)), Err(ThemeError::Disabled(0))));
+    // Left out, as if it weren't exported: no `style`, the base look's
+    // (16-A1: it stayed, off, and failed with `Disabled(0)`).
+    assert!(t.def.style.is_none());
+    assert!(t.style(&ctx(None)).is_ok());
     assert!(!t.draws(LayerKind::Overlay));
 
     // Valid sections, and a function body the compiler refuses: the table
@@ -1227,4 +1230,99 @@ fn a_preview_of_the_wrong_type_leaves_an_ordinary_selector() {
         "{:?}",
         t.def.options[0].kind
     );
+}
+
+/// Astra's sixteenth review (the WebAssembly host), 16-A1: an export of
+/// another type than the host calls is noted and left out, as the guide
+/// says, as if the module didn't export it: a `style` of another type is
+/// no `style` (the base look's, not a failure on every restyle), an
+/// option's `visible` none (shown), and its actions, whose `run` is the
+/// export, no actions (Settings shows no button that only says the hook is
+/// off). They stayed, switched off: `style` failed with `Disabled(0)`.
+#[test]
+fn mistyped_exports_are_left_out_as_absent_ones() {
+    let table = encoded(|e| {
+        e.table()
+            .key("api")
+            .number(1.0)
+            .key("name")
+            .str("T")
+            .key("options")
+            .list()
+            .table()
+            .key("id")
+            .str("acts")
+            .key("type")
+            .str("toggle")
+            .key("visible")
+            .bool(true)
+            .key("actions")
+            .list()
+            .table()
+            .key("label")
+            .str("Go")
+            .key("run")
+            .bool(true)
+            .end()
+            .end()
+            .end()
+            .end()
+            .end();
+    });
+    let (_d, t) = load_module(
+        "left-out",
+        with_section(
+            wat::parse_str(
+                "(module (memory (export \"memory\") 1)
+                   (func (export \"style\") (param i32) (result i32) (i32.const 0))
+                   (func (export \"sound\") (result f64) (f64.const 0))
+                   (func (export \"visible\") (result i32) (i32.const 0))
+                   (func (export \"action\") (param i32) (result i32) (i32.const 0))
+                   (func (export \"draw_overlay\") (result i32) (i32.const 0))
+                   (func (export \"draw_keypad\") (param i64) (result f64) (f64.const 0))
+                   (func (export \"place_keypad\") (result i32) (i32.const 0)))",
+            )
+            .unwrap(),
+            "gmnb.theme",
+            &table,
+        ),
+    );
+    let mut t = t.unwrap();
+    for export in [
+        "style",
+        "sound",
+        "visible",
+        "action",
+        "draw_overlay",
+        "place_keypad",
+    ] {
+        assert_eq!(
+            t.notes
+                .list
+                .iter()
+                .filter(|n| n.message.starts_with(&format!("{export} isn't ")))
+                .count(),
+            1,
+            "{export}: {:?}",
+            t.notes
+        );
+    }
+    assert!(t.def.style.is_none(), "style stayed");
+    assert!(t.def.sound.is_none(), "sound stayed");
+    assert!(t.def.options[0].visible.is_none(), "visible stayed");
+    assert!(t.def.options[0].actions.is_empty(), "the action stayed");
+    let keypad = &t.def.layers["keypad"];
+    assert!(
+        keypad.draw.is_some() && keypad.place.is_none(),
+        "place stayed"
+    );
+    assert!(
+        t.def.layers.get("overlay").is_none_or(|l| l.draw.is_none()),
+        "draw_overlay stayed"
+    );
+    assert!(!t.draws(LayerKind::Overlay));
+    assert!(t.draws(LayerKind::Keypad));
+    // As a theme with no `style`: the base look's, every time.
+    assert!(t.style(&ctx(None)).is_ok());
+    assert!(t.style(&ctx(Some(0.5))).is_ok());
 }
