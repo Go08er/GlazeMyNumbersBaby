@@ -3409,6 +3409,27 @@ mod tests {
         })
     }
 
+    /// Astra's sixteenth review (modules), its probe of 16-D1: GMNB
+    /// started in a theme whose compile runs past the start's wait (2 s;
+    /// `compile.rs`'s slow module takes the compiler many seconds) has the
+    /// base look's style published meanwhile.
+    #[test]
+    fn pending_start_has_base_css() {
+        hub_test("pending_start_has_base_css", |themes| {
+            let dir = themes.join("pending");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("x.wasm"), crate::compile::tests::slow_module()).unwrap();
+            std::fs::write(
+                dir.join("theme.luau"),
+                "local m = gmnb.module('x.wasm')\nreturn {api=1, name='Pending'}",
+            )
+            .unwrap();
+            let hub = hub_with(themes, &[], "pending");
+            assert!(hub.pending.borrow().is_some());
+            assert!(hub.stats().main_loads > 0, "base CSS was never published");
+        });
+    }
+
     /// Runs all the main loop has waiting: what a frame left for after it.
     fn run_waiting() {
         let context = glib::MainContext::default();

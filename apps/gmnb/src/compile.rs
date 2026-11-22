@@ -205,7 +205,7 @@ fn hand_off<T: Send + 'static>(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::{Handed, hand_off};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
@@ -277,7 +277,7 @@ mod tests {
     /// A module whose compile takes the compiler seconds within every cap
     /// (the precheck harness's: a loop of 1,176 locals it changes, 77
     /// branch tables in ifs back to it).
-    fn slow_module() -> Vec<u8> {
+    pub(crate) fn slow_module() -> Vec<u8> {
         fn leb(mut n: u64, out: &mut Vec<u8>) {
             loop {
                 let b = (n & 0x7f) as u8;
