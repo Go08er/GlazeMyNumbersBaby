@@ -348,7 +348,7 @@ impl Rng {
 
     fn level(&mut self, depth: usize) -> String {
         let inner = |r: &mut Rng| r.content(depth);
-        match self.below(9) {
+        match self.below(10) {
             0 => format!(
                 "draw:push_clip({}, {}, {}, {}{}) {} draw:pop()",
                 self.num(),
@@ -403,6 +403,24 @@ impl Rng {
                 self.uniform(-180.0, 180.0),
                 inner(self)
             ),
+            // A blur right under a turn, a mirror or an uneven scale round
+            // the window's middle (GTK 4.24 transforms what is in it twice:
+            // R-A).
+            8 => format!(
+                "draw:save() draw:translate(48, 36) {} draw:translate(-48, -36) draw:push_blur({:?}) {} draw:pop() draw:restore()",
+                match self.below(3) {
+                    0 => format!("draw:rotate({:?})", self.uniform(-180.0, 180.0)),
+                    1 => format!("draw:scale({}, 1)", self.pick(&["-1", "-2", "1.5", "0.5"])),
+                    _ => format!(
+                        "draw:rotate({:?}) draw:scale({:?}, {:?})",
+                        self.uniform(-90.0, 90.0),
+                        self.uniform(0.3, 2.0),
+                        self.uniform(0.3, 2.0)
+                    ),
+                },
+                self.uniform(0.0, 20.0),
+                inner(self)
+            ),
             _ => format!(
                 "draw:save() draw:scale({:?}, {:?}) {} draw:restore()",
                 self.uniform(-3.0, 3.0),
@@ -443,6 +461,7 @@ fn known(class: &str) -> bool {
         || class.starts_with("mask: none of GTK's")
         || class.ends_with("(GTK's)")
         || class.ends_with("(GTK's floats)")
+        || class.ends_with("(R-A's)")
 }
 
 /// A shape whose width or height a float can't hold where it is: GTK's
@@ -470,8 +489,9 @@ fn guessed(op: &Op) -> bool {
 /// Whether `ops` push a blur under a turn, a mirror or an uneven scale:
 /// GTK 4.24's `gtk_snapshot_push_blur` takes the transform in force from
 /// the state it had before it made the transform node for it, and so
-/// transforms what is drawn in the blur twice (reported, for the owner to
-/// decide: the meter charges it where it is meant to be).
+/// transforms what is drawn in the blur twice (R-A, the owner's ruling: the
+/// meter charges it there, and where a GTK fixed would draw it: there, it
+/// may hold bytes where GTK has no node).
 fn blur_turned(ops: &[Op]) -> bool {
     // The linear part of the transform in force, and those saved.
     let (mut m, mut saved) = ([1.0f64, 0.0, 0.0, 1.0], Vec::new());
@@ -595,7 +615,7 @@ fn within(a: [f64; 4], b: [f64; 4]) -> bool {
 
 /// The pixels the software renderer draws of `node` in `view`: whether any
 /// has some alpha.
-fn inks(renderer: &gsk::CairoRenderer, node: &gsk::RenderNode, view: [f32; 4]) -> bool {
+fn inks(renderer: &impl IsA<gsk::Renderer>, node: &gsk::RenderNode, view: [f32; 4]) -> bool {
     let texture = renderer.render_texture(
         node,
         Some(&graphene::Rect::new(view[0], view[1], view[2], view[3])),
@@ -608,7 +628,7 @@ fn inks(renderer: &gsk::CairoRenderer, node: &gsk::RenderNode, view: [f32; 4]) -
 
 /// The box of the pixels `node` inks within `view` (whole pixels).
 fn ink_box(
-    renderer: &gsk::CairoRenderer,
+    renderer: &impl IsA<gsk::Renderer>,
     node: &gsk::RenderNode,
     view: [f32; 4],
 ) -> Option<[f64; 4]> {
@@ -732,6 +752,15 @@ fn explain(case: &str, dir: &Path) {
         );
     }
     let whole = node_of(ops);
+    // (In the renderer `GMNB_METER_FUZZ_RENDERER` names, GSK_RENDERER's
+    // word, on a surface of the test's display; else the cairo one.)
+    let other = std::env::var_os("GMNB_METER_FUZZ_RENDERER").map(|_| {
+        let display = gdk::Display::default().expect("the test's display");
+        let surface = gdk::Surface::new_toplevel(&display);
+        let r = gsk::Renderer::for_surface(&surface).expect("a renderer for it");
+        eprintln!("EXPLAIN renderer {}", r.type_().name());
+        (surface, r)
+    });
     let ink = whole.as_ref().and_then(|n| {
         let b = corners(&n.bounds());
         let view = [
@@ -741,7 +770,10 @@ fn explain(case: &str, dir: &Path) {
             b[3] - b[1] + 400.0,
         ];
         (view[2] * view[3] <= 4096.0 * 4096.0)
-            .then(|| ink_box(&renderer, n, view.map(|v| v as f32)))
+            .then(|| match &other {
+                Some((_, r)) => ink_box(r, n, view.map(|v| v as f32)),
+                None => ink_box(&renderer, n, view.map(|v| v as f32)),
+            })
             .flatten()
     });
     // Its time in the cairo renderer, over the window.
@@ -754,6 +786,9 @@ fn explain(case: &str, dir: &Path) {
         whole.as_ref().map(|n| corners(&n.bounds())),
         start.elapsed().as_secs_f64()
     );
+    if let Some((_, r)) = &other {
+        r.unrealize();
+    }
     renderer.unrealize();
 }
 
@@ -864,6 +899,10 @@ fn check(
                 example,
             ),
             (Some(_), None) => found.add(format!("{name}: charged, GTK has no node"), example),
+            (None, Some(_)) if guessed(op) => found.add(
+                format!("{name}: GTK draws to a point it never set (GTK's)"),
+                example,
+            ),
             (None, Some(g)) => {
                 // Drawn? (Its pixels, where its box is small enough.)
                 let small = !flat(g) && (g[2] - g[0]) * (g[3] - g[1]) <= 512.0 * 512.0;
@@ -921,12 +960,9 @@ fn check(
             let b = corners(&node.bounds());
             let seen = b[2] > 0.0 && b[3] > 0.0 && b[0] < f64::from(W) && b[1] < f64::from(H);
             if seen && cost == 0.0 && inks(renderer, &node, [0.0, 0.0, W, H]) {
-                let class = if blur_turned(&list.ops) {
-                    "frame: a blur under a turn, a mirror or an uneven scale, what is in it transformed twice (GTK's)"
-                } else {
-                    "frame: drawn on the window, charged nothing"
-                };
-                found.add(class.into(), || {
+                // (A blur GTK 4.24 turns twice is charged where it draws it
+                // too: R-A. No class of its own.)
+                found.add("frame: drawn on the window, charged nothing".into(), || {
                     format!("cost {cost}, held {held}, GTK's box {b:?}\n  in: {case}")
                 });
             }
@@ -986,14 +1022,17 @@ fn check(
                 .filter(drawn)
                 .any(|op| matches!(op, Op::Text { .. }) && none(std::slice::from_ref(op)));
             let class = if blur_turned(&list.ops) {
-                "frame: a blur under a turn, a mirror or an uneven scale, what is in it transformed twice (GTK's)"
+                "frame: a blur GTK 4.24 turns twice, charged where a GTK fixed would draw it too (R-A's)"
             } else if texts
                 || blank
                 || estimated
                 || parts.iter().any(|&(no_mask, text, _)| no_mask && text)
             {
                 "text: it, a mask of it, or its box (an estimate) past GTK's, GTK has no node, bytes held"
-            } else if parts.iter().any(|p| p.2) {
+            } else if !parts.is_empty() {
+                // (GTK has no node of the frame at all: a mask's own
+                // drawing counted as drawn, its parts meeting nowhere it
+                // can be seen, in a clip too.)
                 "mask: none of GTK's on the window (it is where its parts meet), bytes held for each part"
             } else {
                 "frame: GTK has no node, bytes held"
@@ -1030,7 +1069,10 @@ fn the_meter_agrees_with_gtk_on_random_frames() {
             .env("WAYLAND_DISPLAY", display)
             .env("GMNB_METER_FUZZ_CHILD", &dir)
             .env("GDK_BACKEND", "wayland")
-            .env("GSK_RENDERER", "cairo")
+            .env(
+                "GSK_RENDERER",
+                std::env::var("GMNB_METER_FUZZ_RENDERER").unwrap_or_else(|_| "cairo".into()),
+            )
             .env("GTK_A11Y", "none")
             .status()
             .expect("the test run again");

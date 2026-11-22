@@ -1317,7 +1317,7 @@ the layer's; paints may be colours or gradients everywhere.
 | `draw:tile(image, x, y, w, h, options?)` | `push_repeat` + `append_texture` + `pop`: the image repeated at its own size. Of `options` only `filter` is read, and only on a screen of more pixels than the window's: `"nearest"` keeps its pixels hard there, as `draw:image`'s does (the default, `"linear"`, is smooth) |
 | `draw:push_clip(x, y, w, h, radius?)` | `push_clip` / `push_rounded_clip` |
 | `draw:push_opacity(opacity)` | `push_opacity` |
-| `draw:push_blur(radius)` | `push_blur` |
+| `draw:push_blur(radius)` | `push_blur`. GTK 4.24 draws what is in a blur pushed under a turn, a mirror or an uneven scale (with nothing drawn since they came) with that transform applied twice: a blur under `rotate(15)` holds what it draws turned by 30 (in every renderer; blurs one in another turn it once more each). GMNB hands it to GTK as it is, as 0.3 did, and charges it where GTK draws it and where a GTK fixed would. |
 | `draw:push_shadow(shadows)` | `push_shadow` |
 | `draw:push_mask(mode)` | `push_mask`: draw the mask, `pop`, draw what shows through it, `pop`. Modes: `"alpha"` (default), `"inverted-alpha"`, `"luminance"`, `"inverted-luminance"` |
 | `draw:push_blend(mode)` | `push_blend`: draw what is underneath, `pop`, draw what is blended onto it, `pop` |

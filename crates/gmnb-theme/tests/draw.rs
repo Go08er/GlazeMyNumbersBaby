@@ -4646,3 +4646,84 @@ fn a_circle_gtk_boxes_to_nothing_costs_nothing() {
     );
     assert!(drawn.0 > nothing.0 && drawn.1 > nothing.1, "{drawn:?}");
 }
+/// R-A (the owner's ruling on round 15's finding): GTK 4.24's
+/// `gtk_snapshot_push_blur` takes the transform of the state it read before
+/// its check pushed a frame of it, so under a turn, a mirror or an uneven
+/// scale (with nothing drawn since they came) what is drawn in the blur is
+/// transformed twice: the app's fuzz found it, and its pixels in Cairo, GL
+/// (llvmpipe) and Vulkan (lavapipe) alike show it (nested blurs compound;
+/// `push_shadow`, `push_mask` and `push_blend` don't). The meter charges it
+/// where GTK draws it and where a GTK fixed would, together. On 43abe79,
+/// under `rotate(180)` a blur over a 1920 x 1080 window's rect was charged
+/// nothing (GTK draws it on the window: a turn of 180 twice is none), and
+/// 50 of them, 2.7 s in Cairo, were drawn.
+#[test]
+fn a_blur_gtk_turns_twice_is_charged_where_gtk_draws_it() {
+    let group = |turn: &str| {
+        format!(
+            "draw:save() {turn} draw:push_blur(10) draw:rect(20, 20, 1880, 1040, '#ff880008') draw:pop() draw:restore()"
+        )
+    };
+    let frame =
+        |turn: &str, n: usize| charged("turned-blur", &group(turn).repeat(n), 1920.0, 1080.0);
+    // One: charged as GTK draws it, unturned.
+    let (one, plain) = (frame("draw:rotate(180)", 1).unwrap(), frame("", 1).unwrap());
+    let near = |a: (f64, f64), b: (f64, f64)| {
+        (a.0 - b.0).abs() <= 1e-9 * b.0.abs() && (a.1 - b.1).abs() <= 1e-9 * b.1.abs()
+    };
+    assert!(one.0 > 0.0 && one.1 > 0.0, "{one:?}");
+    assert!(near(one, plain), "{one:?} {plain:?}");
+    // Fifty: refused, as unturned.
+    let fifty = frame("draw:rotate(180)", 50);
+    assert!(fifty.is_err() && frame("", 50).is_err(), "{fifty:?}");
+    // A mirror and an uneven scale too.
+    for turn in [
+        "draw:scale(-1, 1) draw:translate(-1920, 0)",
+        "draw:scale(1, -1) draw:translate(0, -1080)",
+    ] {
+        let mirrored = frame(turn, 1).unwrap();
+        assert!(near(mirrored, plain), "{turn}: {mirrored:?}");
+    }
+    // An ordinary turned blur stays cheap: a card on a window, against the
+    // same with something drawn first (GTK then transforms it once)...
+    let card = |turn: &str| {
+        charged(
+            "turned-card",
+            &format!(
+                "draw:save() draw:translate(380, 320) {turn} draw:push_blur(8) draw:rounded_rect(-100, -50, 200, 100, 12, '#336699') draw:pop() draw:restore()"
+            ),
+            760.0,
+            640.0,
+        )
+        .unwrap()
+    };
+    let (turned, once) = (
+        card("draw:rotate(15)"),
+        card("draw:rotate(15) draw:rect(0, 0, 1, 1, '#00000001')"),
+    );
+    assert!(
+        turned.0 < 1.5 * once.0 && turned.0 < 0.03,
+        "{turned:?} {once:?}"
+    );
+    // ...and in a Settings tile of 96 x 56, whose place the meter doesn't
+    // know (its blur's content taken as the whole tile): drawn.
+    let (theme, _d) = load(
+        "turned-tile",
+        "return { api = 1, name = 'T', options = {
+            { id = 'p', type = 'choice', choices = { { id = 'a' } },
+              preview = function(draw, frame, choice)
+                  draw:save() draw:translate(48, 28) draw:rotate(15) draw:push_blur(8)
+                  draw:rounded_rect(-100, -50, 200, 100, 12, '#336699')
+                  draw:pop() draw:restore()
+              end } } }",
+    );
+    let option = &theme.def.options[0];
+    let tile = theme
+        .preview_at(option, "a", &Ctx::default(), 1.0)
+        .map(|_| (theme.api().frame_cost(), theme.api().frame_offscreen()))
+        .map_err(|e| e.to_string());
+    assert!(
+        tile.as_ref().is_ok_and(|t| t.1 < f64::from(1u32 << 20)),
+        "{tile:?}"
+    );
+}
