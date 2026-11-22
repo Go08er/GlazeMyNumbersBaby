@@ -503,5 +503,14 @@ double draw_background(void) { /* … */ return __builtin_nan(""); }
 export function draw_background(): f64 { return NaN; }
 ```
 
+AssemblyScript (0.28) imports `env.abort` by default, and gives a module a
+start function whenever it allocates (an array, a string, a class) or has a
+statement at the top of a file; GMNB refuses both. `--use abort=` leaves the
+import out; `--exportStart` makes the start function an export, but GMNB
+never calls it, so the runtime is left unset. So an AssemblyScript theme is
+written without allocating, as the lines above are (they build to no
+import but `gmnb`'s and no start function): numbers, and the module's own
+memory through `load` and `store`.
+
 and write the `gmnb.theme` section with your toolchain's custom-section
 support, in the encoding above.
