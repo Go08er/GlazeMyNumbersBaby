@@ -2266,7 +2266,13 @@ pub(crate) fn linker(engine: &Engine) -> wasmtime::Result<Linker<Data>> {
             match taken {
                 Ok(taken) => Ok(i32::from(taken)),
                 Err(why) => {
-                    s.recorder.borrow_mut().note(why);
+                    // Through the pictures' notes, which a frame's start
+                    // leaves: one from `place_keypad` (run before the
+                    // keypad's frame starts) or from `sound` went with
+                    // the recorder's at the next frame's start, never
+                    // taken (Claude's seventeenth review, the WebAssembly
+                    // host, 17-CA2).
+                    s.pictures.borrow_mut().note(why);
                     Ok(0)
                 }
             }
