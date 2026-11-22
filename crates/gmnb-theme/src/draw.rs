@@ -509,10 +509,11 @@ impl Recorder {
                 format!("more than {} draw calls in one frame", self.limits.ops),
             ));
         }
-        // A blur's radius on screen, through the transform in force and the
-        // window's scale: within what the software renderer can blur.
+        // A blur's radius on screen, through the transform in force (and
+        // GTK's, where it draws twice transformed: 16-C3) and the window's
+        // scale: within what the software renderer can blur.
         if let Some((blur, most, kind)) = screen_blur(&op)
-            && f64::from(blur) * self.meter.screen_scale() > most
+            && f64::from(blur) * self.meter.blur_scale() > most
         {
             self.meter.forget_picture();
             return Err(self.over(

@@ -4727,3 +4727,126 @@ fn a_blur_gtk_turns_twice_is_charged_where_gtk_draws_it() {
         "{tile:?}"
     );
 }
+
+// ---- Astra's sixteenth review (the meter): its probes --------------------------
+
+/// A preview drawing its circles under translations alone, in a tile.
+fn tile_held(name: &str, body: &str) -> Result<f64, String> {
+    let (theme, _d) = load(
+        name,
+        &format!(
+            "return {{ api = 1, name = 'T', options = {{
+                {{ id = 'p', type = 'choice', choices = {{ {{ id = 'a' }} }},
+                  preview = function(draw, frame, choice)
+                      {body}
+                  end }} }} }}"
+        ),
+    );
+    let option = &theme.def.options[0];
+    theme
+        .preview_at(option, "a", &Ctx::default(), 1.0)
+        .map(|_| theme.api().frame_offscreen())
+        .map_err(|e| e.to_string())
+}
+
+/// 16-C1 (Medium): GTK draws a blur's content twice transformed only as a
+/// fact of its snapshot (a `push_blur` under a turn, a mirror or an uneven
+/// scale), never because the meter's doubles and GTK's floats differ:
+/// translations alone (1e6, then 0.01, then -1e6: the 0.01 lost in a float)
+/// were taken as a blur GTK transforms twice, and in a tile each circle was
+/// charged the whole tile (25 of them, 1,075,200 bytes: refused; 0.3, 800).
+#[test]
+fn translation_only_tile() {
+    let moved = "draw:translate(1e6, 0) draw:translate(0.01, 0) draw:translate(-1e6, 0)";
+    let circles = "for i = 1, 25 do draw:circle(2 * i, 12, 1, '#ffffff') end";
+    let held = tile_held("translation-only-tile", &format!("{moved} {circles}"));
+    assert!(held.as_ref().is_ok_and(|h| *h < 1000.0), "{held:?}");
+    // On a window, as unmoved.
+    let (moved_cost, _) = charged(
+        "translation-only",
+        &format!("{moved} {circles}"),
+        400.0,
+        300.0,
+    )
+    .unwrap();
+    let (plain, _) = charged("translation-none", circles, 400.0, 300.0).unwrap();
+    assert!((moved_cost - plain).abs() <= 1e-9, "{moved_cost} {plain}");
+}
+
+/// 16-C3: a blur inside one GTK transforms twice is held to 1,000 pixels on
+/// screen as GTK draws it: under `scale(10, 1)` and a `push_blur(0)`, GTK
+/// draws a `push_blur(11)` 1,100 pixels across (it was held as 110).
+#[test]
+fn a_blur_in_a_blur_gtk_turns_twice_is_held_to_its_reach_as_drawn() {
+    let nested = |r: u32| {
+        format!(
+            "draw:scale(10, 1) draw:push_blur(0) draw:push_blur({r}) \
+             draw:rect(0, 0, 10, 10, '#ffffff') draw:pop() draw:pop()"
+        )
+    };
+    let over = charged("blur-in-doubled", &nested(11), 400.0, 300.0);
+    assert!(
+        over.as_ref()
+            .is_err_and(|m| m.contains("a blur of more than 1000 pixels on screen")),
+        "{over:?}"
+    );
+    // (At 9, 900 pixels: not refused for its radius, whatever its surface
+    // costs.)
+    let under = charged("blur-in-doubled-ok", &nested(9), 400.0, 300.0);
+    assert!(
+        under
+            .as_ref()
+            .err()
+            .is_none_or(|m| !m.contains("pixels on screen")),
+        "{under:?}"
+    );
+}
+
+/// 16-C5: a shadow in a blur GTK mirrors twice moves what GTK draws its own
+/// way: under `scale(-1, -1)` GTK draws the rect at (-200, 24), off the
+/// window, and its shadow 220 to the right, on it; the meter kept one move
+/// each way, the meant one's, and charged nothing.
+#[test]
+fn a_mirrored_shadow_in_a_doubled_blur_is_charged_where_gtk_moves_it() {
+    let shadow = "draw:push_shadow({ { x = 220, y = 0, blur = 0, color = '#000000' } }) \
+                  draw:rect(-200, 24, 8, 8, '#ffffff') draw:pop()";
+    let (mirrored, _) = charged(
+        "mirrored-shadow",
+        &format!("draw:scale(-1, -1) draw:push_blur(0) {shadow} draw:pop()"),
+        400.0,
+        300.0,
+    )
+    .unwrap();
+    let (plain, _) = charged("plain-shadow", shadow, 400.0, 300.0).unwrap();
+    assert!(plain > 0.0 && mirrored >= plain, "{mirrored} {plain}");
+}
+
+/// 16-C6: an effect around what GTK draws as meant and what it draws twice
+/// transformed is one surface over both, as GTK makes it: here a blur over
+/// a rect at the top left and one mirrored twice to the bottom right (its
+/// meant place, the top left too) is a window's surface, not two small
+/// ones.
+#[test]
+fn an_effect_around_ordinary_and_doubled_children_is_one_surface() {
+    let (mixed, mixed_held) = charged(
+        "mixed-children",
+        "draw:push_blur(4) draw:rect(0, 0, 10, 10, '#ffffff') draw:save() \
+         draw:translate(400, 300) draw:scale(-1, -1) draw:push_blur(0) \
+         draw:rect(380, 280, 10, 10, '#ffffff') draw:pop() draw:restore() draw:pop()",
+        400.0,
+        300.0,
+    )
+    .unwrap();
+    let (plain, plain_held) = charged(
+        "mixed-plain",
+        "draw:push_blur(4) draw:rect(0, 0, 10, 10, '#ffffff') \
+         draw:rect(380, 280, 10, 10, '#ffffff') draw:pop()",
+        400.0,
+        300.0,
+    )
+    .unwrap();
+    assert!(
+        mixed >= 0.99 * plain && mixed_held >= 0.99 * plain_held,
+        "{mixed} {mixed_held} / {plain} {plain_held}"
+    );
+}
