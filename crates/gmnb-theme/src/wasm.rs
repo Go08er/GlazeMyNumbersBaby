@@ -837,6 +837,39 @@ pub(crate) fn carried(bytes: &[u8]) -> std::result::Result<Carried, String> {
     Ok(Carried { table, exports })
 }
 
+/// Whether `bytes`, the `theme.wasm` of a folder that has a `theme.luau`
+/// too, is made as a theme's own module: it carries a [`SECTION`], exports
+/// something by a hook's name ([`EXPORTS`]), or imports anything (only a
+/// theme's own module is given imports, the host's). One made with none of
+/// these is a module like the others its Luau names, whatever its name:
+/// after a trap it keeps its memory (Claude's sixteenth review, the docs,
+/// 16-E2: it was the theme's own by its name alone, and started afresh). A
+/// module that can't be read so is judged by its name, as before: the
+/// precheck says what is wrong with it.
+pub(crate) fn made_as_own(bytes: &[u8]) -> bool {
+    use wasmparser::{Parser, Payload};
+    for payload in Parser::new(0).parse_all(bytes) {
+        match payload {
+            Err(_) => return true,
+            Ok(Payload::CustomSection(c)) if c.name() == SECTION => return true,
+            Ok(Payload::ImportSection(imports)) if imports.count() > 0 => return true,
+            Ok(Payload::ExportSection(exports)) => {
+                for export in exports {
+                    match export {
+                        Err(_) => return true,
+                        Ok(e) if EXPORTS.iter().any(|(name, _, _)| *name == e.name) => {
+                            return true;
+                        }
+                        Ok(_) => {}
+                    }
+                }
+            }
+            Ok(_) => {}
+        }
+    }
+    false
+}
+
 /// Makes the theme table a theme's own module carries ready for
 /// `theme::parse`: its hooks are the module's exports.
 ///

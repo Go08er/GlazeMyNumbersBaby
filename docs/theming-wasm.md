@@ -31,7 +31,11 @@ the layers, options, sounds) is [theming.md](theming.md) and
 
 - A folder with `theme.wasm` and no `theme.luau` is a theme. (With both, the
   folder runs its Luau, and only the module's `draw_background` takes the
-  place of the Luau's: a way to move one layer at a time.)
+  place of the Luau's: a way to move one layer at a time. There `theme.wasm`
+  is the theme's own module, given the host's imports and started afresh
+  after a trap, only if it is made as one: a `gmnb.theme` section, an export
+  by a hook's name, or an import. With none of those it is a module like
+  any other its Luau names with `gmnb.module`.)
 - Files are named by their path in the folder, as in Luau: never outside it
   (no `..`, no absolute paths, no link leading out).
 - `theme.wasm` counts as one of the theme's modules: 4 at most and 256 KiB

@@ -1704,6 +1704,10 @@ pub(crate) struct Modules {
     /// rather than read again (the second review's item 3: a file rebuilt
     /// in between paired one revision's table with another's code).
     own_bytes: Option<Arc<[u8]>>,
+    /// The theme has a `theme.luau` beside its `theme.wasm`: that is its
+    /// own module only if it is made as one ([`crate::wasm::made_as_own`]),
+    /// as its bytes are read.
+    hybrid: bool,
 }
 
 impl Modules {
@@ -1723,13 +1727,17 @@ impl Modules {
             sites: HashSet::new(),
             setup: None,
             own_bytes: None,
+            hybrid: false,
         }
     }
 
     /// Names the theme's own module, `file` (the experiment's
     /// `theme.wasm`), given `setup`: compiled with the others, counted with
     /// them, started with the host's imports; compiled from `bytes` if they
-    /// were read already (its table's). `None`: refused (noted).
+    /// were read already (its table's: a theme that is its module alone).
+    /// Without them the theme has a `theme.luau` too, and `file` is its own
+    /// module only if it is made as one, as its bytes are read. `None`:
+    /// refused (noted).
     pub(crate) fn name_own(
         &mut self,
         file: &str,
@@ -1739,6 +1747,7 @@ impl Modules {
         let at = self.name(file)?;
         self.slots[at].own = true;
         self.setup = Some(setup);
+        self.hybrid = bytes.is_none();
         self.own_bytes = bytes;
         Some(at)
     }
@@ -1899,6 +1908,9 @@ impl Modules {
             // (What was read: the file may have changed since its size was
             // looked at. The second review's item 4.)
             total += bytes.len() as u64;
+            if self.slots[at].own && self.hybrid && !crate::wasm::made_as_own(&bytes) {
+                self.slots[at].own = false;
+            }
             let hash = hash(&bytes);
             self.slots[at].read = Some(hash);
             match cached(hash, &bytes, self.memory, self.slots[at].own) {

@@ -761,9 +761,23 @@ fn pcall_doesnt_dodge_the_deadline() {
 
 #[test]
 fn after_a_timeout_the_module_starts_afresh_and_after_a_trap_it_doesnt() {
-    let d = dir("fresh");
+    afresh_after_a_timeout_not_a_trap("trap.wasm");
+}
+
+/// The same of a module named `theme.wasm` that isn't made as a theme's own
+/// module (no `gmnb.theme` section, no hook's export, no import): beside a
+/// `theme.luau` it is a module like the others (Claude's sixteenth review,
+/// the docs, 16-E2: it was the theme's own by its name, and a trap started
+/// it afresh, 3001 and 4002 where 3005 and 4006 are drawn).
+#[test]
+fn a_module_named_theme_wasm_not_made_as_the_themes_own_keeps_its_memory_after_a_trap() {
+    afresh_after_a_timeout_not_a_trap("theme.wasm");
+}
+
+fn afresh_after_a_timeout_not_a_trap(trap: &str) {
+    let d = dir(&format!("fresh-{trap}"));
     d.wat("paint.wasm", PAINT).wat(
-        "trap.wasm",
+        trap,
         r#"(module (memory (export "memory") 1)
              (func (export "bump") (result i32)
                (i32.store (i32.const 0) (i32.add (i32.load (i32.const 0)) (i32.const 1)))
@@ -771,11 +785,12 @@ fn after_a_timeout_the_module_starts_afresh_and_after_a_trap_it_doesnt() {
              (func (export "boom") unreachable))"#,
     );
     let theme = d.background(
-        r#"
+        &r#"
         local m = gmnb.module("paint.wasm")
         local t = gmnb.module("trap.wasm")
         local n = 0
-        "#,
+        "#
+        .replace("trap.wasm", trap),
         r#"
         n += 1
         if n == 3 then m:call("spin", 7) end
@@ -808,9 +823,9 @@ fn after_a_timeout_the_module_starts_afresh_and_after_a_trap_it_doesnt() {
     match &got[5] {
         Err(Failure::Failed(ThemeError::Runtime { message, .. })) => {
             assert!(
-                message.contains(
-                    "module:call: trap.wasm: boom: wasm `unreachable` instruction executed"
-                ),
+                message.contains(&format!(
+                    "module:call: {trap}: boom: wasm `unreachable` instruction executed"
+                )),
                 "{message}"
             );
         }
