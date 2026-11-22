@@ -1569,14 +1569,26 @@ impl Meter {
                     self.m.magnitude()
                 };
                 let device = f64::from(*r) * by;
-                // (It reaches as far as the renderer's blur does: GTK's
-                // reach, [`SURFACE_GROWTH`]; three radii made a clip outside
-                // it let through twice what the renderer draws in it.)
-                self.open(0.0, [SURFACE_GROWTH * device; 4], None, false);
                 // (Its node's frame, after GTK's check of the transform:
                 // the radius GTK gives it is the uniform scale left, 1 if
                 // the check pushed a frame.)
                 let frame = self.gtk.top().frame;
+                // It reaches as far as the renderer's blur does: GTK's
+                // reach, [`SURFACE_GROWTH`] (three radii made a clip outside
+                // it let through twice what the renderer draws in it), and
+                // as far as the software renderer's three box passes of
+                // half its radius rounded up carry it, in its frame: three
+                // pixels at least, which under a radius of two is past GTK's
+                // reach (`blur_image_surface`, GTK 4.24; the meter's fuzz,
+                // round 16: GTK inked 3 px past a blur of 0.3, which
+                // reached 0.4).
+                let local = f64::from(*r) * before.magnitude() / frame.magnitude();
+                let passes = if *r > 0.0 && local.is_finite() {
+                    3.0 * (local / 2.0).ceil() * frame.magnitude()
+                } else {
+                    0.0
+                };
+                self.open(0.0, [(SURFACE_GROWTH * device).max(passes); 4], None, false);
                 let local = frame.inverse().map(|inv| Local {
                     inv,
                     radius: f64::from(*r) * before.magnitude() / frame.magnitude(),

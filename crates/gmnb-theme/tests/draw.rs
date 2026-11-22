@@ -4951,3 +4951,30 @@ fn a_stroke_of_nothing_is_a_check_of_gtks_transform() {
     assert!(nothing.0 > 0.0, "{nothing:?}");
     assert_eq!(nothing, dot);
 }
+
+/// The meter's fuzz against GTK (round 16): GTK's software renderer blurs
+/// with three box passes of half the radius rounded up
+/// (`blur_image_surface`, GTK 4.24), which carry a blur under two pixels
+/// three pixels past what it blurs, further than its reach as GTK boxes
+/// it (none, below a pixel): a blur reaches as far as that (it reached
+/// 0.4 px of a blur of 0.3, and GTK inked 3 px beyond).
+#[test]
+fn a_small_blur_reaches_as_far_as_gtks_passes_carry_it() {
+    let (theme, _d) = background(
+        "small-blur",
+        "",
+        "draw:push_blur(0.3) draw:rect(10, 10, 20, 20, '#ffffff') draw:pop()",
+    );
+    theme
+        .draw(
+            LayerKind::Background,
+            &Ctx::default(),
+            &Frame::sized(96.0, 72.0),
+        )
+        .unwrap();
+    let c = theme.api().frame_charged().expect("charged");
+    assert!(
+        c[0] <= 7.0 && c[1] <= 7.0 && c[2] >= 33.0 && c[3] >= 33.0,
+        "{c:?}"
+    );
+}
