@@ -425,6 +425,37 @@ fn a_module_rebuilt_while_its_theme_compiles_reloads_it() {
     );
 }
 
+/// Astra's sixteenth review (the app), 16-AD6: the bench's switch to a
+/// theme whose modules compile times the first paint once that load has
+/// switched in, from the request: the next paint after the request was the
+/// theme before's (some milliseconds, the compile taking seconds).
+#[test]
+fn the_bench_times_a_theme_that_compiles_from_its_switch_in() {
+    let display = display_or_skip!();
+    let profile = Profile::new("bench");
+    std::fs::write(
+        profile.theme().join("theme.luau"),
+        "local slow = gmnb.module(\"modules/paint.wasm\")\nreturn { api = 1, name = \"Slow\" }",
+    )
+    .unwrap();
+    std::fs::write(profile.module(), slow_module()).unwrap();
+    let app = Running::start(
+        &display,
+        &profile,
+        &[("GMNB_THEME", "base"), ("GMNB_BENCH", "themes=modules")],
+    );
+    let line = app.line("bench: theme modules:");
+    let err = app.finish();
+    let painted: f64 = line
+        .rsplit("painted after ")
+        .next()
+        .and_then(|v| v.trim_end_matches(" ms").parse().ok())
+        .unwrap_or_else(|| panic!("{line}\n{err}"));
+    // (Its compile takes seconds; a frame of the theme before, some ms.)
+    eprintln!("{line}");
+    assert!(painted > 300.0, "{line}\n{err}");
+}
+
 /// Astra's sixteenth review (the app), 16-AD2: a saved light-or-dark
 /// choice that is none of the three (here with a NUL in it) is "system"
 /// everywhere: as GMNB starts, in Settings' switch, and when a covered
