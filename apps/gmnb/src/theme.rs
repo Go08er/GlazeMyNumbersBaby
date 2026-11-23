@@ -262,10 +262,6 @@ pub struct Hub {
     /// changes them.
     store: Rc<crate::settings::Store>,
     run_options: RefCell<Vec<(String, String)>>,
-    /// Of each theme loaded this run, the options it has: what may go to
-    /// make room for an option saved is only what its theme no longer has
-    /// (17-E2, [`Hub::known_options`]).
-    declared: RefCell<BTreeMap<String, BTreeSet<String>>>,
     opacity: Cell<f32>,
     system_accent: Cell<bool>,
     accent_override: Option<Option<[f32; 3]>>,
@@ -467,7 +463,6 @@ impl Hub {
             styled: Cell::new(false),
             store: config.store,
             run_options: RefCell::new(config.run_options),
-            declared: RefCell::default(),
             opacity: Cell::new(config.opacity),
             system_accent: Cell::new(config.system_accent),
             accent_override: config.accent,
@@ -1108,10 +1103,6 @@ impl Hub {
                     self.tell(&format!("Theme “{id}” isn't installed"));
                 }
                 Some(Ok(theme)) => {
-                    self.declared.borrow_mut().insert(
-                        id.to_string(),
-                        theme.def.options.iter().map(|o| o.id.clone()).collect(),
-                    );
                     self.register_fonts(&theme);
                     self.notes.borrow_mut().extend(theme.notes.list.clone());
                     if let Some(measure) = self.measure.borrow().as_ref() {
@@ -1378,20 +1369,6 @@ impl Hub {
         value
             .and_then(|v| def.accept(&v))
             .or_else(|| def.default.clone())
-    }
-
-    /// What is known of the themes as an option is saved (17-E2): those
-    /// installed (the themes folder's, the built-in ones, and the theme
-    /// chosen, which comes back when its folder does), and the options of
-    /// each loaded this run.
-    pub fn known_options(&self) -> crate::settings::Known {
-        let mut installed: BTreeSet<String> = self.sources().into_iter().map(|s| s.id).collect();
-        installed.extend(themes::BUILT_IN.iter().map(|b| b.id.to_string()));
-        installed.insert(self.active());
-        crate::settings::Known {
-            installed: Some(installed),
-            declared: self.declared.borrow().clone(),
-        }
     }
 
     /// Changes one of the loaded theme's options (the caller has saved it
@@ -3620,13 +3597,10 @@ mod tests {
             )
             .unwrap();
             let store = Rc::new(crate::settings::Store::ephemeral());
-            let nothing = crate::settings::Known::default();
-            store.data.borrow_mut().set_option(
-                "opt",
-                "pick",
-                &OptionValue::Text("b".into()),
-                &nothing,
-            );
+            store
+                .data
+                .borrow_mut()
+                .set_option("opt", "pick", &OptionValue::Text("b".into()));
             let hub = Hub::new(Config {
                 theme: "opt".to_string(),
                 store: store.clone(),
@@ -3664,18 +3638,12 @@ mod tests {
             store
                 .data
                 .borrow_mut()
-                .set_option("opt", "on", &OptionValue::Bool(false), &nothing);
+                .set_option("opt", "on", &OptionValue::Bool(false));
             hub.set_option("on", OptionValue::Bool(false), false);
             assert_eq!(
                 hub.option_value("on"),
                 Some(OptionValue::Bool(false)),
                 "the user's"
-            );
-            let known = hub.known_options();
-            assert!(known.installed.as_ref().is_some_and(|i| i.contains("opt")));
-            assert_eq!(
-                known.declared.get("opt"),
-                Some(&BTreeSet::from(["pick".to_string(), "on".to_string()]))
             );
         });
     }

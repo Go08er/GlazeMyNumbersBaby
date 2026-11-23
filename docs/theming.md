@@ -1610,13 +1610,12 @@ In `settings.json`, beside the existing keys:
   and onto its step, as 0.3 did. Options the theme no longer has are kept,
   not deleted.
 - All themes' saved options take 16 KiB at most together. A change that
-  would pass that makes room only of what is no longer any theme's: first
-  the options of themes that aren't installed (never a built-in theme's,
-  nor the chosen theme's), then options an installed theme no longer has
-  (known of the themes loaded this run). If that isn't room enough, the
-  change isn't saved (nor shown: an action's changes are saved all
-  together, or none of them), what was saved stays, and Settings says
-  *couldn't save this option: too many saved options*.
+  would pass that isn't saved (nor shown: an action's changes are saved
+  all together, or none of them), and what was saved stays: nothing saved
+  is ever let go to make room, a theme's that isn't installed or an option
+  its theme no longer has included. Settings says *couldn't save this
+  option: too many saved options* until an option is saved, another theme
+  is chosen, or the theme's rows are built again.
 - `sound` (boolean, default `true`) and `sound_volume` (0 to 1, default
   0.5) are the app's, not a theme's.
 - Each of these loads by itself: one mistyped entry costs only that entry,

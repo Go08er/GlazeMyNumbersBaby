@@ -464,8 +464,14 @@ struct ThemeSettings {
     /// ([`crate::layers::tile::TILES_OFFSCREEN_BYTES`]): the report says so.
     tiles_full: std::cell::Cell<bool>,
     /// An option couldn't be saved: the saved options of themes are full
-    /// of live ones (17-E2). Said in the report while Settings is open.
+    /// (17-E2; nothing saved goes to make room, the eighteenth review's
+    /// D1). Said in the report till an option is saved, the theme changes
+    /// or the rows are built again (Astra's eighteenth review, D8: it
+    /// stayed while Settings was open, whatever was saved after).
     options_full: std::cell::Cell<bool>,
+    /// The rows are built again for the option just refused: the note
+    /// stays through that build.
+    options_full_fresh: std::cell::Cell<bool>,
     /// The density the tiles were last drawn at: what the report counts
     /// what they hold at (they keep it at a density of 1).
     tiles_density: std::cell::Cell<f32>,
@@ -559,6 +565,7 @@ impl ThemeSettings {
             closed: std::cell::Cell::new(false),
             tiles_full: std::cell::Cell::new(false),
             options_full: std::cell::Cell::new(false),
+            options_full_fresh: std::cell::Cell::new(false),
             tiles_density: std::cell::Cell::new(1.0),
             rebuild_asked: std::cell::Cell::new(false),
             pending: Rc::default(),
@@ -901,6 +908,7 @@ impl ThemeSettings {
                     return;
                 }
                 if t.ctx.hub.active() != id {
+                    t.options_full.set(false);
                     t.ctx.hub.set_theme(&id);
                     // (Watched before it is saved and the rows are built.)
                     t.sync_watch();
@@ -1057,22 +1065,23 @@ impl ThemeSettings {
         // rows go first in that same pass, not in one of their own.
         self.want_visible();
         // Saved first: what is saved is the store's, which the theme is
-        // told (17-D3). One that can't be saved without dropping another
-        // theme's preference isn't, and changes nothing: Settings says so
-        // and shows what is saved (17-E2).
-        let known = self.ctx.hub.known_options();
+        // told (17-D3). One that can't be saved within the budget isn't,
+        // and changes nothing: Settings says so and shows what is saved
+        // (17-E2; nothing saved goes for it, the eighteenth review's D1).
         let saved = self
             .ctx
             .store
             .data
             .borrow_mut()
-            .set_option(&theme, id, &value, &known);
+            .set_option(&theme, id, &value);
         if !saved {
             self.options_full.set(true);
+            self.options_full_fresh.set(true);
             self.sync_report();
             self.rebuild_soon();
             return;
         }
+        self.options_full.set(false);
         self.ctx.hub.set_option(id, value.clone(), drag);
         if drag {
             persist_at_rest(&self.ctx, &self.pending);
@@ -1264,6 +1273,11 @@ impl ThemeSettings {
         // Settings opened since).
         if self.closed.get() {
             return;
+        }
+        // (The note of an option not saved goes, but in the build its
+        // refusal asked for.)
+        if !self.options_full_fresh.take() {
+            self.options_full.set(false);
         }
         self.building.set(true);
         while let Some(child) = self.options_box.first_child() {
@@ -1686,19 +1700,15 @@ impl ThemeSettings {
                     // that changed 24 options ran the theme's 50 ms `style` 24 times).
                     let changes: Vec<_> = t.ctx.hub.run_action(&action).into_iter().collect();
                     // All of them saved, or none (17-E2).
-                    let known = t.ctx.hub.known_options();
-                    let saved = t
-                        .ctx
-                        .store
-                        .data
-                        .borrow_mut()
-                        .set_options(&theme, &changes, &known);
+                    let saved = t.ctx.store.data.borrow_mut().set_options(&theme, &changes);
                     if saved {
+                        t.options_full.set(false);
                         t.ctx.hub.set_options(changes, false);
                     } else if !changes.is_empty() {
                         t.options_full.set(true);
-                        t.sync_report();
+                        t.options_full_fresh.set(true);
                     }
+                    t.sync_report();
                     t.building.set(false);
                     t.ctx.store.persist();
                     // The rows show the new values.
