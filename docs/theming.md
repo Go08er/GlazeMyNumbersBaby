@@ -1437,10 +1437,13 @@ What a call does with what it is given:
   shadow of a clear colour (an alpha under 255/65535), anything at an
   opacity of 0, a gradient of one colour. Three more of Cairo's limits end
   the software renderer, in 0.3 as in 0.4, and aren't refused (Known: the
-  owner's decision in round 20, what 0.3 does there 0.4 does): a
-  `push_shadow`'s blurred copy's surface past 32,767 pixels a side (the
+  owner's decision in round 20, what 0.3 does there 0.4 does): a shadow's
+  blurred surface past 32,767 pixels a side, a `push_shadow`'s copy's (the
   clip's extents in the shadow's own units, at its scales: under a turn
-  and a scale that shrinks one way, far more than its box on the screen);
+  and a scale that shrinks one way, far more than its box on the screen)
+  or a box shadow's parts (`draw:shadow`, blurred, drawn in its own units
+  under a turn: round 21's fuzz, under `rotate(156)` and a scale of 0.008
+  one way, in a mask of luminance);
   a radial gradient of more than one colour under a turn in a mask of
   luminance, inverted luminance or inverted alpha, its centre or its
   radius past 2^14 pixels in what it is drawn into (Cairo can't hand its
