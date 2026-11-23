@@ -100,6 +100,10 @@ pub trait HasPages {
 pub struct Store<T> {
     path: PathBuf,
     pub data: RefCell<T>,
+    /// The preferences (the top-level fields but [`PAGES`]) as the file
+    /// held them: one that can't be written back within its budget is
+    /// saved as it was ([`Store::save`]).
+    loaded: serde_json::Map<String, serde_json::Value>,
 }
 
 impl<T: Serialize + DeserializeOwned + Default> Store<T> {
@@ -118,6 +122,7 @@ impl<T: Serialize + DeserializeOwned + Default> Store<T> {
     /// save trims it), it is first kept as `<path>.bad`, since the next save
     /// replaces it.
     pub fn load_from(path: PathBuf) -> Store<T> {
+        let mut loaded = serde_json::Map::new();
         let data = match std::fs::symlink_metadata(&path) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => T::default(),
             _ => match read_bounded(&path, MAX_READ_BYTES) {
@@ -132,6 +137,13 @@ impl<T: Serialize + DeserializeOwned + Default> Store<T> {
                     let mended = matches!(text, std::borrow::Cow::Owned(_));
                     let (data, complete) = match read_sections(text.as_bytes()) {
                         Some((value, within)) => {
+                            if let serde_json::Value::Object(fields) = &value {
+                                loaded = fields
+                                    .iter()
+                                    .filter(|(key, _)| *key != PAGES)
+                                    .map(|(key, field)| (key.clone(), field.clone()))
+                                    .collect();
+                            }
                             let (data, whole) = from_value_lenient(value);
                             (data, whole && within)
                         }
@@ -145,11 +157,13 @@ impl<T: Serialize + DeserializeOwned + Default> Store<T> {
                     }
                     data
                 }
-                // Too big to copy in memory: move it aside. (Not a file at
-                // all, a pipe: left as it is, the next save puts a file in
-                // its place.)
+                // Too big to copy in memory, or a folder: moved aside, as
+                // 0.3 moved them (Astra's nineteenth review, F3: a folder
+                // was left, and no save could put the file in its place).
+                // (A pipe, a socket or a device: left as it is, the next
+                // save puts a file in its place.)
                 None => {
-                    if std::fs::metadata(&path).is_ok_and(|m| m.is_file()) {
+                    if std::fs::metadata(&path).is_ok_and(|m| m.is_file() || m.is_dir()) {
                         let _ = std::fs::rename(&path, bad_copy_path(&path));
                     }
                     T::default()
@@ -159,6 +173,7 @@ impl<T: Serialize + DeserializeOwned + Default> Store<T> {
         Store {
             path,
             data: RefCell::new(data),
+            loaded,
         }
     }
 
@@ -167,6 +182,7 @@ impl<T: Serialize + DeserializeOwned + Default> Store<T> {
         Store {
             path: PathBuf::new(),
             data: RefCell::new(T::default()),
+            loaded: serde_json::Map::new(),
         }
     }
 
@@ -184,8 +200,8 @@ impl<T: Serialize + DeserializeOwned + Default> Store<T> {
         }
         let mut value = serde_json::to_value(&*self.data.borrow())
             .map_err(|e| format!("could not serialise settings: {e}"))?;
-        let (bytes, left_out) =
-            fit_sections(&mut value).map_err(|e| format!("could not serialise settings: {e}"))?;
+        let (bytes, left_out) = fit_sections(&mut value, &self.loaded)
+            .map_err(|e| format!("could not serialise settings: {e}"))?;
         if bytes.len() as u64 > MAX_SETTINGS_BYTES {
             return Err(format!(
                 "settings not saved to {}: {} bytes, over {MAX_SETTINGS_BYTES}",
@@ -205,33 +221,6 @@ impl<T: Serialize + DeserializeOwned + Default> Store<T> {
             ))
         }
     }
-}
-
-/// The length of `json` (valid JSON) written compactly: without the
-/// whitespace between tokens.
-fn compact_len(json: &str) -> usize {
-    let (mut n, mut in_string, mut escaped) = (0, false, false);
-    for b in json.bytes() {
-        if in_string {
-            n += 1;
-            if escaped {
-                escaped = false;
-            } else if b == b'\\' {
-                escaped = true;
-            } else if b == b'"' {
-                in_string = false;
-            }
-        } else if !matches!(b, b' ' | b'\t' | b'\n' | b'\r') {
-            n += 1;
-            in_string = b == b'"';
-        }
-    }
-    n
-}
-
-/// Whether `raw` is over `budget` written compactly.
-fn over_budget(raw: &RawValue, budget: usize) -> bool {
-    raw.get().len() > budget && compact_len(raw.get()) > budget
 }
 
 /// A settings file's sections that are within their load budgets, as one
@@ -292,11 +281,16 @@ fn read_sections(bytes: &[u8]) -> Option<(serde_json::Value, bool)> {
     let fields: BTreeMap<String, &RawValue> = serde_json::from_slice(bytes).ok()?;
     let mut within = true;
     // A section within its budget, parsed (`None` if it isn't, or doesn't
-    // parse: nested too deep).
+    // parse: nested too deep). Measured as a save measures it, written out
+    // again (Astra's nineteenth review, D2: measured as it was spelled, `1e3`
+    // where a save writes `1000.0`, a preference within its budget at the
+    // load was past it at the save, and left out of the file). Not parsed
+    // at all past six times it (an escape is six bytes for one).
     let mut section = |raw: &RawValue, budget: usize| {
-        let value = (!over_budget(raw, budget))
+        let value = (raw.get().len() <= budget.saturating_mul(6))
             .then(|| serde_json::from_str::<Value>(raw.get()).ok())
-            .flatten();
+            .flatten()
+            .filter(|value| json_len(value) <= budget);
         within &= value.is_some();
         value
     };
@@ -345,7 +339,10 @@ fn json_len(value: &serde_json::Value) -> usize {
 /// budget, then, while the file would be over [`MAX_SETTINGS_BYTES`], the
 /// pages with the smallest budgets, the largest of them first (see the
 /// module docs). Returns the file and what was left out.
-fn fit_sections(value: &mut serde_json::Value) -> serde_json::Result<(Vec<u8>, Vec<String>)> {
+fn fit_sections(
+    value: &mut serde_json::Value,
+    loaded: &serde_json::Map<String, serde_json::Value>,
+) -> serde_json::Result<(Vec<u8>, Vec<String>)> {
     use serde_json::Value;
     let mut left_out = Vec::new();
     if let Value::Object(fields) = value {
@@ -363,10 +360,20 @@ fn fit_sections(value: &mut serde_json::Value) -> serde_json::Result<(Vec<u8>, V
                 return true;
             }
             let within = json_len(field) <= section_budget(None);
-            if !within {
-                left_out.push(key.clone());
+            if within {
+                return true;
             }
-            within
+            // (As the file held it, if it did: what was there stays, D2.)
+            if let Some(was) = loaded
+                .get(key)
+                .filter(|was| json_len(was) <= section_budget(None))
+            {
+                *field = was.clone();
+                left_out.push(format!("{key} (as it was)"));
+                return true;
+            }
+            left_out.push(key.clone());
+            false
         });
     }
     let mut bytes = serde_json::to_vec_pretty(value)?;
@@ -940,6 +947,82 @@ mod tests {
                 .file_type()
                 .is_fifo()
         );
+        store.save().unwrap();
+        assert!(std::fs::metadata(&path).unwrap().is_file());
+    }
+
+    #[derive(serde::Serialize, serde::Deserialize, Default, Debug, PartialEq)]
+    #[serde(default)]
+    struct Themed {
+        width: i32,
+        theme_options: serde_json::Map<String, serde_json::Value>,
+    }
+
+    /// Astra's nineteenth review, D2 (also in 0.3): a preference was
+    /// measured as spelled at the load and as written out at the save:
+    /// numbers written `1e3` are four bytes in the file and six as a save
+    /// writes them (`1000.0`), so one within its budget at the load was past
+    /// it at the save, and left out of the file as GMNB closed. Measured as
+    /// a save writes it at the load too: taken only if a save can write it
+    /// back (else its default, the file kept as `.bad`); and one past its
+    /// budget at a save is written as the file held it, not left out.
+    #[test]
+    fn a_preference_is_measured_as_a_save_writes_it() {
+        let path = tmp("measure");
+        let bad = path.with_file_name("settings.json.bad");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let file = |n: usize| {
+            format!(
+                r#"{{"width": 500, "theme_options": {{"aurora": {{"n": [{}]}}}}}}"#,
+                vec!["1e3"; n].join(",")
+            )
+        };
+        let numbers = |store: &Store<Themed>| {
+            store
+                .data
+                .borrow()
+                .theme_options
+                .get("aurora")
+                .map(|a| a["n"].as_array().unwrap().len())
+        };
+        // Four fifths of its budget as spelled, past it written out.
+        std::fs::write(&path, file(FIELD_BUDGET / 5)).unwrap();
+        let store = Store::<Themed>::load_from(path.clone());
+        assert_eq!(numbers(&store), None, "taken, and left out at the save");
+        assert_eq!(store.data.borrow().width, 500);
+        assert!(bad.exists());
+        std::fs::remove_file(&bad).unwrap();
+        // Within it written out: taken, and saved as it was.
+        let n = FIELD_BUDGET / 8;
+        std::fs::write(&path, file(n)).unwrap();
+        let store = Store::<Themed>::load_from(path.clone());
+        assert_eq!(numbers(&store), Some(n));
+        store.save().unwrap();
+        let again = Store::<Themed>::load_from(path.clone());
+        assert_eq!(numbers(&again), Some(n));
+        assert!(!bad.exists());
+        // Grown past it since: saved as the file held it.
+        again
+            .data
+            .borrow_mut()
+            .theme_options
+            .insert("more".into(), json!("x".repeat(FIELD_BUDGET)));
+        let e = again.save().unwrap_err();
+        assert!(e.contains("theme_options (as it was)"), "{e}");
+        assert_eq!(numbers(&Store::<Themed>::load_from(path)), Some(n));
+    }
+
+    /// Astra's nineteenth review, F3 (a change from 0.3): a folder where
+    /// settings.json goes was left there, and no save could put the file in
+    /// its place. It is moved aside, as 0.3 moved it, and a save then
+    /// writes the file. (A pipe stays: above.)
+    #[test]
+    fn a_folder_for_settings_is_moved_aside() {
+        let path = tmp("folder");
+        std::fs::create_dir_all(&path).unwrap();
+        let store: Store<App> = Store::load_from(path.clone());
+        assert_eq!(store.data.borrow().width, App::default().width);
+        assert!(path.with_file_name("settings.json.bad").is_dir());
         store.save().unwrap();
         assert!(std::fs::metadata(&path).unwrap().is_file());
     }
