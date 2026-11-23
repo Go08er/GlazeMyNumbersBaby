@@ -2448,10 +2448,13 @@ pub(crate) fn text_and_font_of(
             font
         }
     };
-    // Its font, which the toolkit may have to make, and its characters;
-    // for text drawn, only if there is any (replay lays out nothing of
-    // none: Astra's thirteenth review, item 4). Text measured is.
-    if (what != "text" || !text.is_empty())
+    // Its font, which the toolkit may have to make, and its characters:
+    // text measured is charged here; text drawn as the meter takes it, once
+    // it has said where it is, and not if it is left out (Astra's eighteenth
+    // review, C5: charged first, a text 10^5 off the window cost its font),
+    // nor if there is none (replay lays out nothing of none: Astra's
+    // thirteenth review, item 4).
+    if what != "text"
         && let Err(share) = rec.meter.text(&font, text)
     {
         return Err(rec.over(what, too_dear(share)));

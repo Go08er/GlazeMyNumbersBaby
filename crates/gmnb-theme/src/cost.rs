@@ -399,6 +399,34 @@ pub(crate) enum Verdict {
     Far(f64),
 }
 
+/// Whether `op` draws a shape (and has a place on the screen, 16-G1).
+fn is_shape(op: &Op) -> bool {
+    matches!(
+        op,
+        Op::Rect { .. }
+            | Op::RoundedRect { .. }
+            | Op::Circle { .. }
+            | Op::Fill { .. }
+            | Op::Stroke { .. }
+            | Op::Border { .. }
+            | Op::Shadow { .. }
+            | Op::Text { .. }
+            | Op::Glyph { .. }
+            | Op::Image { .. }
+            | Op::Animation { .. }
+            | Op::Tile { .. }
+    )
+}
+
+/// Whether GTK may hand Cairo `op` as curves: every shape but a rect or a
+/// picture, which GTK draws however far they reach (16-G1).
+fn curved(op: &Op) -> bool {
+    !matches!(
+        op,
+        Op::Rect { .. } | Op::Image { .. } | Op::Tile { .. } | Op::Animation { .. }
+    )
+}
+
 /// x' = a x + c y + e, y' = b x + d y + f.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Affine([f64; 6]);
@@ -1781,6 +1809,19 @@ impl Meter {
         }
     }
 
+    /// A shape of `local` is left out ([`Verdict::Off`]): in a mask's mask,
+    /// a stand-in keeps the mask a node of GTK's ([`Meter::stand_in`]), and
+    /// it counts as drawn there.
+    fn left_out(&mut self, local: [f64; 4]) {
+        if local[2] > local[0]
+            && local[3] > local[1]
+            && self.levels.iter().any(|l| l.mask_part.is_some())
+            && let Some(level) = self.levels.last_mut()
+        {
+            level.drew = true;
+        }
+    }
+
     /// A stand-in for what a mask's mask had, all of it left out ([`Verdict::Off`]):
     /// a rect of a pixel, through the transform in force, twice
     /// [`OFF_WINDOW`] off what can be seen, so that GTK still makes a mask
@@ -1889,6 +1930,20 @@ impl Meter {
             return Ok(());
         }
         let glyphs = self.glyphs;
+        // Where it is, said first (Astra's eighteenth review, C5): a shape
+        // left out (past 10^5 of what can be seen, 16-G1) is charged
+        // nothing, its crossings, dashes and font included. (A box shadow's
+        // place is its boxes on the layer, worked out with its charge.)
+        if is_shape(op)
+            && !matches!(op, Op::Shadow { .. })
+            && let Some(local) = shape_box(op, glyphs)
+            && self.verdict_of(local, None, curved(op)) == Verdict::Off
+        {
+            self.picture = 0.0;
+            self.verdict = Verdict::Off;
+            self.left_out(local);
+            return Ok(());
+        }
         // A turn or slant in force: a gradient drawn under it runs across
         // the axes whatever its own angle.
         let turned = self.m.turned();
@@ -2192,9 +2247,22 @@ impl Meter {
                 }
                 (BOX_SHADOW, Some(b))
             }
-            Op::Text { paint: p, .. } | Op::Glyph { paint: p, .. } => {
+            Op::Text {
+                text,
+                font,
+                paint: p,
+                ..
+            } => {
+                // Its font, which the toolkit may have to make, and its
+                // characters, now that it is known to be drawn (C5); none
+                // of none (replay lays out nothing of it: Astra's thirteenth
+                // review, item 4).
+                if !text.is_empty() {
+                    self.text(font, text)?;
+                }
                 (text_weight(p, turned), shape_box(op, glyphs))
             }
+            Op::Glyph { paint: p, .. } => (text_weight(p, turned), shape_box(op, glyphs)),
             Op::Image { .. } | Op::Animation { .. } => (IMAGE, shape_box(op, glyphs)),
             Op::Tile { .. } => {
                 // (Charged with the picture's own pixels, if it is seen.)
@@ -2210,21 +2278,9 @@ impl Meter {
         // (A rect or a picture GTK draws however far it reaches; the rest
         // it may hand Cairo as curves: a path's, a rounded corner's, a
         // circle's, a glyph's.)
-        let curved = !matches!(
-            op,
-            Op::Rect { .. } | Op::Image { .. } | Op::Tile { .. } | Op::Animation { .. }
-        );
-        self.verdict = self.verdict_of(local, shadow_seen.map(|(.., both)| both), curved);
+        self.verdict = self.verdict_of(local, shadow_seen.map(|(.., both)| both), curved(op));
         if self.verdict == Verdict::Off {
-            // (In a mask's mask, a stand-in keeps the mask a node of GTK's:
-            // `Meter::stand_in`. It counts as drawn there.)
-            if local[2] > local[0]
-                && local[3] > local[1]
-                && self.levels.iter().any(|l| l.mask_part.is_some())
-                && let Some(level) = self.levels.last_mut()
-            {
-                level.drew = true;
-            }
+            self.left_out(local);
             return Ok(());
         }
         // (A box of no area is no node in GTK.)

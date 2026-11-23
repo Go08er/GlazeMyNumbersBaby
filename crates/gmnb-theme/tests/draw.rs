@@ -5202,3 +5202,43 @@ fn a_small_blur_reaches_as_far_as_gtks_passes_carry_it() {
         "{c:?}"
     );
 }
+
+/// Astra's eighteenth review, C5: a shape left out (past 10^5 of what can
+/// be seen: 16-G1's cull) is charged nothing, its crossings, dashes and
+/// font included: the verdict comes before them. A dashed stroke of 16,000
+/// dashes, a fill of many crossing edges and text in fonts of its own
+/// there cost nothing; the same on the window does.
+#[test]
+fn r18_what_is_left_out_is_charged_nothing() {
+    let far = "draw:translate(3e5, 0)";
+    let stroke = "draw:stroke(gmnb.path():move_to(0, 10):line_to(16000, 10), { width = 1, dash = { 0.5, 0.5 } }, '#ffffff')";
+    let mut zigzag = String::from("gmnb.path():move_to(0, 0)");
+    for i in 0..400 {
+        zigzag.push_str(&format!(":line_to({}, {})", (i * 7) % 90, (i * 13) % 70));
+    }
+    let fill = format!("draw:fill({zigzag}:close(), '#ffffff')");
+    let texts: String = (0..12)
+        .map(|i| {
+            format!(
+                "draw:text('a b c', 0, 20, {{ size = {} }}, '#ffffff') ",
+                9 + i
+            )
+        })
+        .collect();
+    for body in [stroke.to_string(), fill.clone(), texts.clone()] {
+        let (theme, _d) = background("culled-cost", "", &format!("{far} {body}"));
+        let drawn = run(&theme).map_err(message).expect("drawn");
+        assert!(
+            drawn
+                .list
+                .ops
+                .iter()
+                .all(|op| matches!(op, Op::Translate(..))),
+            "{body}"
+        );
+        assert_eq!(theme.api().frame_cost(), 0.0, "charged, left out: {body}");
+        let (theme, _d) = background("seen-cost", "", &body);
+        run(&theme).map_err(message).expect("drawn");
+        assert!(theme.api().frame_cost() > 0.0, "{body}");
+    }
+}
