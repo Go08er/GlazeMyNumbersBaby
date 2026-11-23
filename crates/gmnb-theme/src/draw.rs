@@ -482,6 +482,8 @@ pub struct Recorder {
     /// all it charged.
     charged: Option<[f64; 4]>,
     charged_area: f64,
+    /// Each blur's own surface in the last finished frame, its sides.
+    blur_surfaces: Vec<[f64; 2]>,
 }
 
 impl Recorder {
@@ -514,6 +516,7 @@ impl Recorder {
             offscreen: 0.0,
             charged: None,
             charged_area: 0.0,
+            blur_surfaces: Vec::new(),
         }
     }
 
@@ -726,6 +729,8 @@ impl Recorder {
                 rect,
                 paint: Paint::Color([0.0, 0.0, 0.0, 1.0 / 255.0]),
             });
+            // (In its mask's node's box, as GTK bounds it.)
+            self.meter.stood_in(rect);
         }
         self.push(what, Op::Pop)?;
         if let Some((_, zoom)) = self.open.pop() {
@@ -1809,6 +1814,7 @@ impl Api {
         rec.offscreen = rec.meter.offscreen();
         rec.charged = rec.meter.charged();
         rec.charged_area = rec.meter.charged_area();
+        rec.blur_surfaces = std::mem::take(&mut rec.meter.blur_surfaces);
         rec.busiest = rec.busiest.max(rec.cost);
         let left = rec.open.len();
         self.shared.unbalanced.set(left > 0);
@@ -1889,6 +1895,14 @@ impl Api {
     #[doc(hidden)]
     pub fn frame_charged_area(&self) -> f64 {
         self.shared.recorder.borrow().charged_area
+    }
+
+    /// For the app's tests against GTK's nodes: each blur's own surface in
+    /// the last finished frame, its sides in its frame's pixels, as each
+    /// closed (the innermost first).
+    #[doc(hidden)]
+    pub fn frame_blur_surfaces(&self) -> Vec<[f64; 2]> {
+        self.shared.recorder.borrow().blur_surfaces.clone()
     }
 
     /// Whether the last finished frame had pushes or saves left open.

@@ -5745,6 +5745,79 @@ fn r20_a_blurs_surface_holds_all_it_was_handed() {
     }
 }
 
+/// Astra's twenty-first review, #4: each shape was put in every blur's box
+/// at once, past the clips between, so a clip inside a blur let through,
+/// for the blur's surface, what GTK cuts away. In round 20's frame, a clip
+/// of 20 x 60 inside the blur (the rect at 47,000 wholly outside it, the
+/// one at 0 inside) is taken: the blur's surface is GTK's, its clip node's
+/// box (its children's box, 47,010 wide, met with the clip: 20 x 50) grown
+/// by the blur's reach, 32 x 62; without the far rect, 22 x 62.
+#[test]
+fn r21_a_clip_inside_a_blur_cuts_what_its_surface_holds() {
+    let frame = |far: &str| {
+        let (theme, _d) = background(
+            "blur-clipped",
+            "",
+            &format!(
+                "draw:save() draw:scale(0.002, 1) draw:rotate(10) draw:push_blur(4) \
+                 draw:push_clip(0, 0, 20, 60) draw:rect(0, 0, 10, 50, '#ff0000') {far} draw:pop() \
+                 draw:pop() draw:restore()"
+            ),
+        );
+        theme
+            .draw(
+                LayerKind::Background,
+                &Ctx::default(),
+                &Frame::sized(96.0, 72.0),
+            )
+            .map(|_| (theme.api().frame_cost(), theme.api().frame_blur_surfaces()))
+            .map_err(message)
+    };
+    let near = frame("").unwrap();
+    let both = frame("draw:rect(47000, 0, 10, 50, '#ff0000')").unwrap();
+    assert_eq!(near.1, vec![[22.0, 62.0]], "{near:?}");
+    assert_eq!(both.1, vec![[32.0, 62.0]], "{both:?}");
+    assert!(both.0 < 1.5 * near.0, "{both:?} {near:?}");
+}
+
+/// Astra's twenty-first review, #5: two rects beside a 760 x 640 window,
+/// one past each side, each beyond the blur's reach: neither is seen, but
+/// GTK's blur node spans both, and the software renderer makes and blurs a
+/// surface of the whole window (the clip's extents met with it). The side
+/// check measured it; the charge and what is held left it out, as nothing
+/// in it was seen. Charged and held as a blur over the window is.
+#[test]
+fn r21_a_blurs_surface_is_charged_where_nothing_in_it_is_seen() {
+    let blur = |inside: &str| {
+        charged(
+            "blur-unseen",
+            &format!("draw:push_blur(4) {inside} draw:pop()"),
+            760.0,
+            640.0,
+        )
+        .unwrap()
+    };
+    let beside =
+        blur("draw:rect(-40, 0, 10, 640, '#000000') draw:rect(800, 0, 10, 640, '#000000')");
+    let over = blur("draw:rect(0, 0, 760, 640, '#00000001')");
+    // (The window-wide rect's own fill aside: its surface is the same.)
+    let rect = charged(
+        "rect-alone",
+        "draw:rect(0, 0, 760, 640, '#00000001')",
+        760.0,
+        640.0,
+    )
+    .unwrap();
+    assert!(
+        beside.1 >= 0.99 * over.1 && beside.1 > 0.0,
+        "{beside:?} {over:?}"
+    );
+    assert!(
+        beside.0 >= 0.95 * (over.0 - rect.0) && beside.0 > 0.0,
+        "{beside:?} {over:?} {rect:?}"
+    );
+}
+
 /// Astra's twentieth review, C3: what nested shadows hold inside an opacity
 /// of 0 was charged as many times as Cairo draws it, though GTK draws none
 /// of it (it collects the opacity to a node of no colour). No copies are

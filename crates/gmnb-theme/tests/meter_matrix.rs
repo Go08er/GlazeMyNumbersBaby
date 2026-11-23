@@ -67,7 +67,17 @@
 //! 197,454 cases, 2 more are charged though nothing is seen (a square at
 //! the origin in a shadow in a mask in a blur, under `2 by 0.5, turned 30`:
 //! 1.8% of the allowance and 408 kB, and 0.34% and 77 kB), where the boxes
-//! of the window and of what the blur holds meet in its coordinates.
+//! of the window and of what the blur holds meet in its coordinates. Since
+//! round 21 each level keeps the box GTK's node makes of what it holds (a
+//! clip cuts it, a mask meets its two parts) and a blur's surface is
+//! charged where nothing in it is seen too (Astra's twenty-first review,
+//! #4 and #5), and the model's rule is GTK's own: boxes grown as boxes, the
+//! clip a blur is drawn in carried through the levels around it (an outer
+//! blur's surface, a shadow's copy moved back), and a blur's node passed on
+//! to the levels around it whether it makes a surface or not. Of 197,454
+//! cases, 799 are charged so though nothing is seen, at most 7.0% of the
+//! allowance; the masks' worst is back to 27.6%, the copies' to 6.3%.
+//! (`layers::blur_matrix` in the app holds the surface to GTK's nodes.)
 
 use std::fmt::Write as _;
 use std::time::Duration;
@@ -781,7 +791,7 @@ struct Run {
 /// Where what is drawn (`drawn`, on screen) ends up, through `levels`.
 fn region(levels: &[Level], drawn: &Poly, run: Run) -> Vec<Poly> {
     let mut pieces = vec![drawn.clone()];
-    for level in levels.iter().rev() {
+    for (at, level) in levels.iter().enumerate().rev() {
         match level {
             Level::Clip { mask: true, .. } if run.masks_pass => {}
             Level::Clip { lo, hi, .. } => {
@@ -795,16 +805,23 @@ fn region(levels: &[Level], drawn: &Poly, run: Run) -> Vec<Poly> {
             }
             Level::Grow { frame, r, .. } if run.blurs_framed => {
                 let inv = frame.inverse();
-                // GTK's reach, 1.41 r, and a little over.
+                // GTK's reach, 1.41 r, and a little over; boxes grown as
+                // boxes (`graphene_rect_inset`).
                 let by = 1.5 * r;
                 let held = boxed(pieces.iter().flatten().map(|v| inv.apply(*v)));
-                let clip = boxed(window(0.0).into_iter().map(|v| inv.apply(v)));
-                if !held.is_empty()
-                    && area(&cut(&grow(&held, by, true), &grow(&clip, by, true))) > 0.0
-                {
-                    pieces = vec![window(0.0)];
-                } else {
+                let clip = boxed(gtk_clip(&levels[..at]).into_iter().map(|v| inv.apply(v)));
+                if held.is_empty() {
                     pieces.clear();
+                } else {
+                    // Its node's box, what it holds grown by its reach: a
+                    // surface where it meets the clip grown so too (then
+                    // charged as if on the window), and in the levels
+                    // around it either way.
+                    let node = grown_box(&held, by);
+                    if !clip.is_empty() && area(&cut(&node, &grown_box(&clip, by))) > 0.0 {
+                        return vec![window(0.0)];
+                    }
+                    pieces = vec![hull(node.iter().map(|v| frame.apply(*v)).collect())];
                 }
             }
             Level::Grow { lo, hi, .. } => {
@@ -844,6 +861,41 @@ fn region(levels: &[Level], drawn: &Poly, run: Run) -> Vec<Poly> {
         pieces.retain(|p| p.len() >= 3);
     }
     pieces
+}
+
+/// A box grown by `by` as a box (GTK grows its rectangles so).
+fn grown_box(p: &Poly, by: f64) -> Poly {
+    boxed(
+        p.iter()
+            .flat_map(|v| [[v[0] - by, v[1] - by], [v[0] + by, v[1] + by]]),
+    )
+}
+
+/// The clip GTK draws a blur in, on screen, through the levels around it
+/// (outermost first): the window; an outer blur's surface past it by its
+/// reach (the blur in it draws into that surface); an outer shadow's copy
+/// too, the clip moved back by its offset and grown by its blur's reach;
+/// an outer clip (not a mask: the meter lets a mask cut nothing) cuts it.
+/// A box, at the most.
+fn gtk_clip(outer: &[Level]) -> Poly {
+    let mut clip = window(0.0);
+    for level in outer {
+        match level {
+            Level::Grow { hi, .. } => clip = grown_box(&clip, *hi),
+            Level::Copy { by, hi, .. } => {
+                let back = grown_box(&shift(&clip, [-by[0], -by[1]]), *hi);
+                clip = boxed(clip.iter().chain(back.iter()).copied());
+            }
+            Level::Clip {
+                hi, mask: false, ..
+            } => clip = boxed(cut(&clip, hi).into_iter()),
+            Level::Clip { mask: true, .. } | Level::Pass => {}
+        }
+        if clip.is_empty() {
+            break;
+        }
+    }
+    clip
 }
 
 /// Some of `pieces` is on the window: by some area (`surely`), or touching

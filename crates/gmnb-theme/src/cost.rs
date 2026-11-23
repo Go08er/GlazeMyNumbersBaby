@@ -488,6 +488,13 @@ impl Affine {
         ((a + d).hypot(c - b) + (a - d).hypot(b + c)) / 2.0
     }
 
+    /// Its linear part alone (a reach, or an offset, carried into another
+    /// frame).
+    fn linear(&self) -> Affine {
+        let [a, b, c, d, ..] = self.0;
+        Affine([a, b, c, d, 0.0, 0.0])
+    }
+
     /// `(x, y)` moved by its linear part: a shadow's offset on the layer.
     fn shift(&self, x: f64, y: f64) -> [f64; 2] {
         let [a, b, c, d, ..] = self.0;
@@ -922,10 +929,67 @@ fn shadow_surface(t: &Affine, b: [f64; 4], m: &Affine, blur: f64) -> Option<[f64
 /// The surface the software renderer blurs a blur of `l` into
 /// (`gsk_blur_node_draw`, GTK 4.24): the clip's extents (`clip`, on the
 /// layer) in the blur's frame, grown by its reach, met with its node's box
-/// there (all that was handed GTK in it, seen or not), grown so too.
-fn blur_surface(l: &Local, clip: Option<[f64; 4]>) -> Option<[f64; 4]> {
+/// there (`child`: its child's box, all that was handed GTK in it, seen or
+/// not, as GTK's nodes bound it), grown so too.
+fn blur_surface(l: &Local, child: Option<[f64; 4]>, clip: Option<[f64; 4]>) -> Option<[f64; 4]> {
     let by = gtk_blur_reach(0.5 * l.radius);
-    meet(grow(l.inv.bound(clip?), by), grow(l.handed?, by))
+    meet(grow(l.inv.bound(clip?), by), grow(child?, by))
+}
+
+/// GTK's node of `level` (`gsk_*_node_new`, GTK 4.24): its child's box (all
+/// handed GTK in it) met with its clip (a clip's, a rounded one's), its
+/// mask (an inverted alpha one's is its source's; the others', the source's
+/// met with the mask's), and grown as far as it reaches (a blur's, a
+/// shadow's): on the layer, and in each of `frames`, the blurs' frames open
+/// around it, outermost first. (GTK's box of a clip or a mask of two boxes
+/// that don't meet is one of no size at its frame's origin, which the boxes
+/// around it take in: a Known line, round 21, for the coordinator.)
+fn node_box(level: &Level, frames: &[Local]) -> Boxes {
+    let mut node = level.handed;
+    let mut framed: Vec<Option<[f64; 4]>> =
+        level.framed.iter().take(frames.len()).copied().collect();
+    framed.resize(frames.len(), None);
+    let both = |a: Option<[f64; 4]>, b: Option<[f64; 4]>| a.zip(b).and_then(|(a, b)| meet(a, b));
+    if let Some((mode, (mask, masks))) = &level.mask_box
+        && !matches!(mode, MaskMode::InvertedAlpha)
+    {
+        node = both(node, *mask);
+        for (k, f) in framed.iter_mut().enumerate() {
+            *f = both(*f, masks.get(k).copied().flatten());
+        }
+    }
+    if let Some(clip) = level.node_clip {
+        node = both(node, clip.map(|c| level.m.bound(c)));
+        for (k, f) in framed.iter_mut().enumerate() {
+            *f = both(*f, clip.map(|c| frames[k].inv.then(&level.m).bound(c)));
+        }
+    }
+    if level.reach.iter().any(|r| *r > 0.0) {
+        let r = level.reach;
+        node = node.map(|b| reach_out(b, r));
+        for (k, f) in framed.iter_mut().enumerate() {
+            let g = match level.own_reach {
+                Some(OwnReach::Blur(l)) => {
+                    let by = gtk_blur_reach(0.5 * l.radius);
+                    l.inv
+                        .inverse()
+                        .map(|back| frames[k].inv.then(&back).linear().bound([-by, -by, by, by]))
+                }
+                Some(OwnReach::Shadow(o)) => Some(
+                    frames[k]
+                        .inv
+                        .then(&level.m)
+                        .linear()
+                        .bound([-o[0], -o[1], o[2], o[3]]),
+                ),
+                None => Some(frames[k].inv.linear().bound([-r[0], -r[1], r[2], r[3]])),
+            };
+            *f = f
+                .zip(g)
+                .map(|(b, g)| [b[0] + g[0], b[1] + g[1], b[2] + g[2], b[3] + g[3]]);
+        }
+    }
+    (node, framed)
 }
 
 /// A side past [`SURFACE_SIDE`], as a refusal says it.
@@ -1112,8 +1176,41 @@ struct Level {
     /// node of no colour over its box instead (`gtk_snapshot_collect_opacity`).
     hidden: bool,
     /// The box around all that was handed GTK inside it, seen or not (its
-    /// node's box, as GTK makes it), in the layer's coordinates.
+    /// child's, the nodes in it as GTK bounds them), in the layer's
+    /// coordinates ...
     handed: Option<[f64; 4]>,
+    /// ... and in each blur's frame open around it, and its own, a blur's
+    /// ([`Meter::frames`], outermost first). Each level keeps its own, met
+    /// with its clip and its mask and grown by its reach as it closes, and
+    /// hands that to the level around it ([`node_box`]; Astra's
+    /// twenty-first review, #4: put in every blur's box at once, a shape a
+    /// clip inside the blur cut away was in the blur's surface).
+    framed: Vec<Option<[f64; 4]>>,
+    /// A clip's rect as written (`None` within: of no size), in the
+    /// transform it opened in (`m`): GTK's clip node is its child met with
+    /// it.
+    node_clip: Option<Option<[f64; 4]>>,
+    /// A mask's mask, once its part has closed: its mode, and its node's
+    /// box, on the layer and in each frame.
+    mask_box: Option<(MaskMode, Boxes)>,
+    /// How far its node reaches past what it holds in its own coordinates,
+    /// as GTK grows it there: a blur's in its frame, a shadow's in the
+    /// transform it opened in (carried into each blur's frame around it
+    /// from there: from the layer's pixels, a reach of 3 under `scale(0.002,
+    /// 1)` was 1,500 in a frame of the transform; round 21's matrix).
+    own_reach: Option<OwnReach>,
+}
+
+/// A node's box on the layer, and in each blur's frame open around it.
+type Boxes = (Option<[f64; 4]>, Vec<Option<[f64; 4]>>);
+
+/// [`Level::own_reach`].
+#[derive(Clone, Copy, Debug)]
+enum OwnReach {
+    /// A blur's frame, its radius there.
+    Blur(Local),
+    /// A shadow's, in the units it is written in: left, top, right, bottom.
+    Shadow(Reach),
 }
 
 /// A surface a level blurs: points for each [`REFERENCE_AREA`] of it; how
@@ -1147,12 +1244,6 @@ struct Local {
     radius: f64,
     /// The box around what is drawn in it, in the frame's units.
     content: Option<[f64; 4]>,
-    /// The box around all that was handed GTK in it, seen or not, in the
-    /// frame's units: the blur node's box, which with the clip there sizes
-    /// the surface the software renderer makes (Astra's twentieth review,
-    /// C1; Claude's, M1: of what was seen alone, a rect off the window
-    /// left the surface of 47,296 pixels charged as small).
-    handed: Option<[f64; 4]>,
 }
 
 /// One frame's account.
@@ -1203,6 +1294,9 @@ pub(crate) struct Meter {
     /// ([`SURFACE_SIDE`]): the error a
     /// charge returned then says so, not the frame's cost.
     pub(crate) refused: Option<String>,
+    /// Each blur's own surface in its frame, its sides, as each closed
+    /// (for the app's tests of it against GTK's nodes).
+    pub(crate) blur_surfaces: Vec<[f64; 2]>,
 }
 
 /// What the toolkit makes a font of: a family list, a size, a weight, a
@@ -1250,6 +1344,7 @@ impl Meter {
             allowance: POINTS * scale * area(Some(visible)).max(REFERENCE_AREA) / REFERENCE_AREA,
             spent: 0.0,
             refused: None,
+            blur_surfaces: Vec::new(),
             dash_units: 0.0,
             picture: 0.0,
             fonts: Vec::new(),
@@ -1568,7 +1663,6 @@ impl Meter {
                 inv,
                 radius: r * largest,
                 content: None,
-                handed: None,
             })
             .filter(|l| l.radius.is_finite() && r > 0.0)
             .into_iter()
@@ -1592,6 +1686,15 @@ impl Meter {
     /// transform, and it is drawn as it is. Where its frame is the meter
     /// doesn't know (16-CC1): GTK's box at each place it may be, together.
     fn shadow_boxes(&self, rect: &Rect, s: &Shadow, tails: &Tails) -> [f64; 4] {
+        self.shadow_boxes_into(&Affine::IDENTITY, rect, s, tails)
+    }
+
+    /// [`Meter::shadow_boxes`], through `into` (the layer to a blur's
+    /// frame): GTK's box at each place there, each boxed once, as GTK's
+    /// node in that frame is (of its box on the layer, boxed again in a
+    /// turned frame, a shadow half a pixel short of a clip in a blur met
+    /// it: round 21's matrix).
+    fn shadow_boxes_into(&self, into: &Affine, rect: &Rect, s: &Shadow, tails: &Tails) -> [f64; 4] {
         // GTK's box in a frame, its state's transform `t` (a positive scale
         // and a translation) after it.
         let gtk = |frame: &Affine, t: &Affine| {
@@ -1607,7 +1710,7 @@ impl Meter {
                 y: (f64::from(s.y) * d) as f32,
                 ..*s
             };
-            frame.bound(box_shadow_bounds(&scaled, &offset))
+            into.then(frame).bound(box_shadow_bounds(&scaled, &offset))
         };
         // Where it is placed at `c`, from each place: GTK's chain from its
         // frame there passes the check (a scale of no sign but plus, no turn
@@ -1637,7 +1740,10 @@ impl Meter {
                 // there carries its spread and blur, any way turned.)
                 let reach = gtk_blur_reach((f64::from(s.blur.max(0.0)) / 2.0).ceil());
                 let by = (reach + f64::from(s.spread) + 1.0).max(0.0) * p.widest * 2.0;
-                b = Some(union(b, grow(gtk(c, &Affine::IDENTITY), by)));
+                b = Some(union(
+                    b,
+                    grow(gtk(c, &Affine::IDENTITY), by * into.magnitude()),
+                ));
             }
             b
         };
@@ -1869,6 +1975,8 @@ impl Meter {
                 self.open(0.0, [0.0; 4], Some(clip), false);
                 if let Some(level) = self.levels.last_mut() {
                     level.mask = mask;
+                    level.node_clip =
+                        Some((rect[2] > 0.0 && rect[3] > 0.0).then(|| rect_box(rect)));
                 }
                 return Ok(());
             }
@@ -1898,6 +2006,7 @@ impl Meter {
                 let (locals, passes) = self.blur_frames(*r, &tails);
                 self.open(0.0, [(SURFACE_GROWTH * device).max(passes); 4], None, false);
                 if let Some(level) = self.levels.last_mut() {
+                    level.own_reach = locals.first().copied().map(OwnReach::Blur);
                     level.locals = locals;
                 }
                 if *r > 0.0 {
@@ -1939,8 +2048,21 @@ impl Meter {
                         r[3].max(g + dy),
                     ]
                 });
+                // (And in its own units, for the frames of the blurs around
+                // it.)
+                let own = list.iter().fold([0.0; 4], |r: Reach, s| {
+                    let (dx, dy) = (f64::from(s.x), f64::from(s.y));
+                    let g = SURFACE_GROWTH * f64::from(s.blur);
+                    [
+                        r[0].max(g - dx),
+                        r[1].max(g - dy),
+                        r[2].max(g + dx),
+                        r[3].max(g + dy),
+                    ]
+                });
                 self.open(SHADOW_DRAWN * list.len() as f64, reach, None, false);
                 if let Some(level) = self.levels.last_mut() {
+                    level.own_reach = Some(OwnReach::Shadow(own));
                     // (A clear one GTK doesn't draw: Astra's nineteenth
                     // review, C2.)
                     level.copies = list.iter().filter(|s| !clear(s.color)).count() as f64 + 1.0;
@@ -2096,15 +2218,30 @@ impl Meter {
             self.left_out(local);
             return Ok(());
         }
-        // Handed GTK, seen or not: in the boxes of the nodes around it.
+        // Handed GTK, seen or not: in the boxes of the nodes around it, on
+        // the layer and in each blur's frame (a box shadow's as GTK makes
+        // it there).
         let handed = match shadow_seen {
             Some((_, meant)) => meant,
             None => self.m.bound(local),
         };
-        self.hand(handed, |l: &Local, m: &Affine| match shadow_seen {
-            Some((_, meant)) => l.inv.bound(meant),
-            None => l.inv.then(m).bound(local),
-        });
+        let frames = self.frames();
+        let framed: Vec<[f64; 4]> = match op {
+            Op::Shadow {
+                rect, shadow: s, ..
+            } if !frames.is_empty() => {
+                let tails = self.tails();
+                frames
+                    .iter()
+                    .map(|l| self.shadow_boxes_into(&l.inv, rect, s, &tails))
+                    .collect()
+            }
+            _ => frames
+                .iter()
+                .map(|l| l.inv.then(&self.m).bound(local))
+                .collect(),
+        };
+        self.hand(handed, framed);
         // (A box of no area is no node in GTK.)
         if local[2] > local[0]
             && local[3] > local[1]
@@ -2199,19 +2336,41 @@ impl Meter {
         }
     }
 
-    /// `b`, on the layer, is handed GTK now (in each blur's frame, as
-    /// `framed` puts it): in the box of the level it is drawn in, and in
-    /// the frames of the blurs open.
-    fn hand(&mut self, b: [f64; 4], framed: impl Fn(&Local, &Affine) -> [f64; 4]) {
-        let m = self.m;
+    /// `b`, on the layer, is handed GTK now (`framed`: in each blur's frame
+    /// open, outermost first): in the box of the level it is drawn in, on the
+    /// layer and in the frames of the blurs open. (The level hands its
+    /// node's box on as it closes: [`node_box`].)
+    fn hand(&mut self, b: [f64; 4], framed: Vec<[f64; 4]>) {
         if let Some(level) = self.levels.last_mut() {
             level.handed = Some(union(level.handed, b));
-        }
-        for level in &mut self.levels {
-            for l in &mut level.locals {
-                l.handed = Some(union(l.handed, framed(l, &m)));
+            level
+                .framed
+                .resize(framed.len().max(level.framed.len()), None);
+            for (k, f) in framed.into_iter().enumerate() {
+                level.framed[k] = Some(union(level.framed[k], f));
             }
         }
+    }
+
+    /// The frames of the blurs open, outermost first (each level's own, a
+    /// blur's, after those of the levels around it).
+    fn frames(&self) -> Vec<Local> {
+        self.levels
+            .iter()
+            .flat_map(|l| l.locals.iter().copied())
+            .collect()
+    }
+
+    /// The stand-in for a mask's mask all left out ([`Meter::stand_in`]) is
+    /// handed GTK as it is drawn: in the box of its node, charged nothing.
+    pub(crate) fn stood_in(&mut self, rect: Rect) {
+        let local = rect_box(&rect);
+        let framed = self
+            .frames()
+            .iter()
+            .map(|l| l.inv.then(&self.m).bound(local))
+            .collect();
+        self.hand(self.m.bound(local), framed);
     }
 
     fn open(&mut self, weight: f64, reach: Reach, clip: Option<Option<[f64; 4]>>, whole: bool) {
@@ -2233,6 +2392,10 @@ impl Meter {
             copies: 1.0,
             hidden: false,
             handed: None,
+            framed: Vec::new(),
+            node_clip: None,
+            mask_box: None,
+            own_reach: None,
         });
     }
 
@@ -2291,37 +2454,70 @@ impl Meter {
                 None => {}
             }
         }
-        // Handed GTK, seen or not: its node's box, grown by its reach, is
-        // in the boxes of the nodes around it.
-        if let Some(h) = level.handed {
-            let grown = reach_out(h, level.reach);
-            if let Some(outer) = self.levels.last_mut() {
-                outer.handed = Some(union(outer.handed, grown));
-            }
-            for outer in &mut self.levels {
-                for l in &mut outer.locals {
-                    l.handed = Some(union(l.handed, l.inv.bound(grown)));
-                }
-            }
-        }
-        // What the software renderer can't make ([`SURFACE_SIDE`]): a
-        // blur's surface in its own frame, its node's box met with the clip
-        // there, seen or not.
-        if !level.hidden && !self.hidden() {
-            let clip = self.seen_clip(self.reachable());
-            for l in &level.locals {
-                if let Some([x0, y0, x1, y1]) = blur_surface(l, clip) {
-                    let sides = [(x1 - x0).ceil(), (y1 - y0).ceil()];
-                    if sides.iter().any(|v| *v > SURFACE_SIDE) {
-                        self.refused
-                            .get_or_insert(surface_refusal("a blur whose surface", sides));
-                        return Err(0.0);
+        // Handed GTK, seen or not: its node's box (GTK's, of what it holds,
+        // met with its clip and its mask, grown by its reach) is in the box
+        // of the level around it, on the layer and in the frames of the
+        // blurs open; a mask's mask's, kept for its source's to meet.
+        let frames = self.frames();
+        let outer_frames = frames.len();
+        let (node, node_framed) = node_box(&level, &frames);
+        if let Some(outer) = self.levels.last_mut() {
+            match level.mask_part {
+                Some(mode) => outer.mask_box = Some((mode, (node, node_framed))),
+                None => {
+                    if let Some(n) = node {
+                        outer.handed = Some(union(outer.handed, n));
+                    }
+                    outer.framed.resize(outer_frames, None);
+                    for (k, n) in node_framed.into_iter().enumerate() {
+                        if let Some(n) = n {
+                            outer.framed[k] = Some(union(outer.framed[k], n));
+                        }
                     }
                 }
             }
         }
+        // A blur's own surface, in its frame (all handed GTK in it met with
+        // the clip's extents there, each grown by its reach), worked out
+        // once: what the software renderer can't make ([`SURFACE_SIDE`]) is
+        // refused; and it is charged, and held, also where nothing in it is
+        // seen (Astra's twenty-first review, #5: the side check measured
+        // it, and the charge and what is held left it out).
+        let clip = self.seen_clip(self.reachable());
+        let shown = !level.hidden && !self.hidden();
+        let own = level
+            .locals
+            .iter()
+            .enumerate()
+            .filter_map(|(j, l)| {
+                blur_surface(
+                    l,
+                    level.framed.get(outer_frames + j).copied().flatten(),
+                    clip,
+                )
+            })
+            .max_by(|a, b| area(Some(*a)).total_cmp(&area(Some(*b))))
+            .filter(|_| shown);
+        if let Some([x0, y0, x1, y1]) = own {
+            let sides = [(x1 - x0).ceil(), (y1 - y0).ceil()];
+            self.blur_surfaces.push(sides);
+            if sides.iter().any(|v| *v > SURFACE_SIDE) {
+                self.refused
+                    .get_or_insert(surface_refusal("a blur whose surface", sides));
+                return Err(0.0);
+            }
+        }
+        let own_area = area(own);
         if level.content.is_none() {
-            self.surfaces_held(level.inner_held);
+            let mut held = 0.0;
+            if own_area > 0.0
+                && let Some(s) = level.surfaces.iter().find(|s| s.shadow.is_none())
+            {
+                held = SURFACE_HELD * own_area;
+                self.spent += BLUR_CALL;
+                self.charge_area(s.weight, own_area)?;
+            }
+            self.surfaces_held(held + level.inner_held);
             return Ok(());
         }
         // What it holds that is seen, which counts as drawn in the level
@@ -2370,9 +2566,6 @@ impl Meter {
         // took), grown by that again.
         let d = self.offscreen.density;
         let mut held: f64 = 0.0;
-        // What can be seen where the level's node is drawn: the clips
-        // around it (a blur's own surface is cut to it).
-        let clip = self.seen_clip(self.reachable());
         for s in &level.surfaces {
             let surface = level.content.and_then(|[x0, y0, x1, y1]| {
                 let [dx, dy] = s.shift;
@@ -2382,22 +2575,12 @@ impl Meter {
                     .map(|b| grow(b, s.growth))
             });
             self.charged_over(surface);
-            if surface.is_some() {
+            if surface.is_some() || (s.shadow.is_none() && own_area > 0.0) {
                 // A blur's surface in its own coordinates, as the software
-                // renderer makes it, where that is larger: what is drawn in
-                // it, as far as it is seen, grown by its reach there
-                // (16-C2). On the screen, as GL makes it. (The clip's
-                // extents where its node is drawn, grown by its reach, met
-                // with what is drawn in it grown so too.)
+                // renderer makes it, where that is larger: its own, above
+                // (16-C2; C1/M1; #5). On the screen, as GL makes it.
                 let (own, own_held) = match s.shadow {
-                    None => {
-                        let own = level
-                            .locals
-                            .iter()
-                            .map(|l| area(blur_surface(l, clip)))
-                            .fold(0.0, f64::max);
-                        (own, own)
-                    }
+                    None => (own_area, own_area),
                     // A shadow's copy's, the clip's extents in its own units
                     // (Astra's nineteenth review, C7: charged as its side,
                     // a shadow under a turn and a scale that shrinks one way
@@ -2690,17 +2873,20 @@ impl Meter {
         }
     }
 
-    /// `level` closes: the surface it was drawn into, the box around what
-    /// was drawn in it grown by its reach (a blur's, a shadow's), as far as
-    /// it can be seen.
+    /// `level` closes: the surface it was drawn into, its node's box (all
+    /// handed GTK in it, seen or not, met with its clip and its mask, grown
+    /// by its reach: a blur's, a shadow's), as far as it can be seen. (Of
+    /// what was seen in it, a blur over two rects beside the window, each
+    /// past its reach, held nothing, where GTK makes the window's surface:
+    /// Astra's twenty-first review, #5.)
     fn offscreen_closes(&mut self, level: &Level) {
         let per = self.offscreen.levels.pop().unwrap_or(0.0);
         if per <= 0.0 {
             return;
         }
-        let b = level
-            .content
-            .and_then(|c| meet(reach_out(c, level.reach), self.reachable()))
+        let b = node_box(level, &[])
+            .0
+            .and_then(|c| meet(c, self.reachable()))
             .and_then(|b| self.seen_clip(b));
         self.offscreen_hold(per, b);
     }
