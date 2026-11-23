@@ -164,7 +164,7 @@ impl<T: Serialize + DeserializeOwned + Default> Store<T> {
                 // save puts a file in its place.)
                 None => {
                     if std::fs::metadata(&path).is_ok_and(|m| m.is_file() || m.is_dir()) {
-                        let _ = std::fs::rename(&path, bad_copy_path(&path));
+                        move_aside(&path);
                     }
                     T::default()
                 }
@@ -284,12 +284,13 @@ fn read_sections(bytes: &[u8]) -> Option<(serde_json::Value, bool)> {
     // parse: nested too deep). Measured as a save measures it, written out
     // again (Astra's nineteenth review, D2: measured as it was spelled, `1e3`
     // where a save writes `1000.0`, a preference within its budget at the
-    // load was past it at the save, and left out of the file). Not parsed
-    // at all past six times it (an escape is six bytes for one).
+    // load was past it at the save, and left out of the file). Every section
+    // is parsed: the file's own bound holds what that costs (Astra's
+    // twentieth review, D1: one past six times its budget as spelled was
+    // dropped unread, whatever it came to written out).
     let mut section = |raw: &RawValue, budget: usize| {
-        let value = (raw.get().len() <= budget.saturating_mul(6))
-            .then(|| serde_json::from_str::<Value>(raw.get()).ok())
-            .flatten()
+        let value = serde_json::from_str::<Value>(raw.get())
+            .ok()
             .filter(|value| json_len(value) <= budget);
         within &= value.is_some();
         value
@@ -304,7 +305,8 @@ fn read_sections(bytes: &[u8]) -> Option<(serde_json::Value, bool)> {
                 pages
                     .into_iter()
                     .filter_map(|(page, raw)| {
-                        section(raw, load_budget(Some(&page))).map(|state| (page, state))
+                        section(raw, load_budget(Some(&page)))
+                            .map(|state| (page.clone(), fit_page(&page, state)))
                     })
                     .collect(),
             ),
@@ -316,6 +318,22 @@ fn read_sections(bytes: &[u8]) -> Option<(serde_json::Value, bool)> {
         object.insert(key, value);
     }
     Some((Value::Object(object), within))
+}
+
+/// A page's state as loaded, fitted to what a save writes: the
+/// calculator's, saved before its budget and past it, its oldest History
+/// left out as the page's own save leaves it out (Astra's twentieth review,
+/// D2, also in 0.3: a state past 3 MiB from before 0.4 was dropped whole by
+/// a save made before the calculator was shown). Any other, as it is.
+fn fit_page(page: &str, state: serde_json::Value) -> serde_json::Value {
+    match &state {
+        serde_json::Value::String(saved)
+            if page == CALCULATOR_PAGE && json_len(&state) > section_budget(Some(page)) =>
+        {
+            calcvm::fit_state(saved).map_or(state, serde_json::Value::String)
+        }
+        _ => state,
+    }
 }
 
 /// The compact JSON length of `value`.
@@ -411,6 +429,31 @@ impl<T: HasPages> Store<T> {
             .borrow_mut()
             .pages_mut()
             .insert(key.to_string(), value);
+    }
+}
+
+/// Moves `path` aside: to `<path>.bad` (a file there replaced, as 0.3 did),
+/// or, where that can't be (a folder onto a file there or a folder not
+/// empty, a file onto a folder), to the first of `<path>.bad.1`,
+/// `<path>.bad.2` ... not taken (Astra's twentieth review, D3: a folder's
+/// move onto a `.bad` already there failed, and nothing said so). One that
+/// can't be moved is said on stderr; the defaults stand for the run.
+fn move_aside(path: &Path) {
+    let bad = bad_copy_path(path);
+    let moved = std::fs::rename(path, &bad).or_else(|first| {
+        match (1..100)
+            .map(|n| PathBuf::from(format!("{}.{n}", bad.display())))
+            .find(|p| std::fs::symlink_metadata(p).is_err())
+        {
+            Some(to) => std::fs::rename(path, &to).map_err(|e| e.to_string()),
+            None => Err(format!("{first}, and no free name beside it")),
+        }
+    });
+    if let Err(e) = moved {
+        eprintln!(
+            "settings: {} couldn't be moved aside ({e}); the defaults are used, and saves to it fail",
+            path.display()
+        );
     }
 }
 
@@ -737,9 +780,12 @@ mod tests {
 
     /// R16-M-01: nine long Scientific calculations saved 13.7 MB of
     /// calculator state, a file the next start refused whole (preferences,
-    /// equations, memory and History reset). Such a file is now read, the
-    /// calculator restores all of it, and its next save trims the oldest
-    /// History to fit: that file stays within the ceiling and loads whole.
+    /// equations, memory and History reset). Such a file is now read, and
+    /// its calculator state fitted as it is loaded, as the page's next save
+    /// fits it (its oldest History left out): that file stays within the
+    /// ceiling and loads whole. Astra's twentieth review, D2 (also in 0.3):
+    /// fitted only by the page's save, it was left out whole by a save made
+    /// before the calculator was shown (past its budget), and lost.
     #[test]
     fn a_long_calculator_session_never_costs_the_file() {
         let path = tmp("long");
@@ -771,12 +817,41 @@ mod tests {
             assert_eq!(data.pages["graphing"], equations());
             assert_eq!(data.pages["converter"], converter);
         }
-        let (display, expression, memory, history) =
-            restored(&store.page_state("calculator").unwrap());
+        // As the page's save fits it: the three newest items beside the
+        // expression line.
+        let whole = restored(&Value::String(nine_long_calculations()));
         assert_eq!(
-            (display.as_str(), memory.len(), history.len()),
+            (whole.0.as_str(), whole.2.len(), whole.3.len()),
             ("3,961", 1, 9)
         );
+        let loaded = store.page_state("calculator").unwrap();
+        assert!(json_len(&loaded) <= calcvm::MAX_STATE_BYTES);
+        let (display, expression, memory, history) = restored(&loaded);
+        assert_eq!(
+            (&display, &expression, &memory, &history[..]),
+            (&whole.0, &whole.1, &whole.2, &whole.3[..3])
+        );
+
+        // A save before the calculator is shown keeps it.
+        let unvisited = Store::<App>::load_from(path.clone());
+        std::fs::remove_file(&bad).unwrap();
+        unvisited.save().unwrap();
+        assert_eq!(
+            restored(
+                &Store::<App>::load_from(path.clone())
+                    .page_state("calculator")
+                    .unwrap()
+            ),
+            (
+                display.clone(),
+                expression.clone(),
+                memory.clone(),
+                history.clone()
+            )
+        );
+        std::fs::write(&path, &old).unwrap();
+        let store = Store::<App>::load_from(path.clone());
+        std::fs::remove_file(&bad).unwrap();
 
         // The app's next save.
         let mut vm = CalculatorViewModel::new();
@@ -791,8 +866,7 @@ mod tests {
         assert!(!bad.exists(), "the saved file loads whole");
         assert_eq!(*again.data.borrow(), *store.data.borrow());
         let kept = restored(&again.page_state("calculator").unwrap());
-        // The three newest items fit beside the expression line.
-        assert_eq!(kept, (display, expression, memory, history[..3].to_vec()));
+        assert_eq!(kept, (display, expression, memory, history));
     }
 
     /// A byte-order mark first, or a byte that isn't UTF-8 in one value,
@@ -1012,18 +1086,82 @@ mod tests {
         assert_eq!(numbers(&Store::<Themed>::load_from(path)), Some(n));
     }
 
+    /// Astra's twentieth review, D1: a section past six times its budget as
+    /// spelled was dropped unread, whatever it came to written out (a
+    /// preference spaced out, within its budget as a save writes it, reset
+    /// and the file kept as `.bad`). Each is read and measured written out.
+    #[test]
+    fn a_section_is_measured_written_out_however_it_is_spelled() {
+        let path = tmp("spaced");
+        let bad = path.with_file_name("settings.json.bad");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let spaces = " ".repeat(6 * FIELD_BUDGET + 1);
+        std::fs::write(
+            &path,
+            format!(r#"{{"width": 500, "theme_options": {{"aurora": {{"n": [1,{spaces}2]}}}}}}"#),
+        )
+        .unwrap();
+        let store = Store::<Themed>::load_from(path.clone());
+        assert_eq!(store.data.borrow().width, 500);
+        assert_eq!(
+            store.data.borrow().theme_options.get("aurora"),
+            Some(&json!({"n": [1, 2]}))
+        );
+        assert!(!bad.exists());
+    }
+
     /// Astra's nineteenth review, F3 (a change from 0.3): a folder where
     /// settings.json goes was left there, and no save could put the file in
     /// its place. It is moved aside, as 0.3 moved it, and a save then
-    /// writes the file. (A pipe stays: above.)
+    /// writes the file. (A pipe stays: above.) Astra's twentieth review, D3:
+    /// with a `.bad` there already, its move failed and nothing said so; it
+    /// goes to the first free `.bad.N`. One that can't be moved at all
+    /// leaves the defaults, said on stderr, and saves fail.
     #[test]
     fn a_folder_for_settings_is_moved_aside() {
         let path = tmp("folder");
+        let bad = path.with_file_name("settings.json.bad");
         std::fs::create_dir_all(&path).unwrap();
         let store: Store<App> = Store::load_from(path.clone());
         assert_eq!(store.data.borrow().width, App::default().width);
-        assert!(path.with_file_name("settings.json.bad").is_dir());
+        assert!(bad.is_dir());
         store.save().unwrap();
         assert!(std::fs::metadata(&path).unwrap().is_file());
+
+        // A `.bad` there already (a file, then a folder not empty, `.bad.1`
+        // taken too): the next free name.
+        std::fs::remove_dir(&bad).unwrap();
+        std::fs::write(&bad, b"{ not json").unwrap();
+        let first = path.with_file_name("settings.json.bad.1");
+        let second = path.with_file_name("settings.json.bad.2");
+        for (taken, to) in [(None, &first), (Some(&first), &second)] {
+            std::fs::remove_file(&path).unwrap();
+            std::fs::create_dir(&path).unwrap();
+            std::fs::write(path.join("inside"), b"x").unwrap();
+            if let Some(taken) = taken {
+                assert!(taken.join("inside").is_file());
+            }
+            let store: Store<App> = Store::load_from(path.clone());
+            assert_eq!(store.data.borrow().width, App::default().width);
+            assert!(to.join("inside").is_file(), "{}", to.display());
+            assert_eq!(std::fs::read(&bad).unwrap(), b"{ not json");
+            store.save().unwrap();
+            assert!(std::fs::metadata(&path).unwrap().is_file());
+        }
+
+        // Where nothing can be moved (its folder read only): the defaults,
+        // and a save fails.
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        let dir = path.parent().unwrap();
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let store: Store<App> = Store::load_from(path.clone());
+        let saved = store.save();
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(store.data.borrow().width, App::default().width);
+        assert!(saved.is_err(), "{saved:?}");
+        assert!(path.is_dir());
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
