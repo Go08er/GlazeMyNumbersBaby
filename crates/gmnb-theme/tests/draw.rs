@@ -5270,6 +5270,43 @@ fn r18_what_is_left_out_is_charged_nothing() {
     }
 }
 
+/// A path's call left out (16-G1's cull) inside blurs under a turn: its
+/// stand-in (18-C1) is a fill GTK makes no node of, so the blurs around it
+/// hold nothing of it and cost what they cost empty. Charged as a pixel, it
+/// gave each blur a surface (one GTK 4.24 turns twice, charged anywhere it
+/// may land): of the fuzz's frames, 3 more were refused and 30 charged
+/// more than 4 times b691bef's (round 18's base-against-head check), and
+/// 2,487 of 1,006,069 were charged bytes for a frame GTK has no node of.
+#[test]
+fn r18_a_paths_stand_in_holds_no_effect_open() {
+    let turn = "draw:translate(48, 36) draw:rotate(75) draw:translate(-48, -36)";
+    let fill = "draw:translate(-1e7, -8e8) draw:fill(gmnb.path():move_to(0, 0):line_to(90, 0):line_to(0, 70):close(), '#ffffff')";
+    let cost = |inside: &str| {
+        let body = format!(
+            "draw:save() {turn} draw:push_blur(18) draw:push_blur(10) {inside} draw:pop() draw:pop() draw:restore()"
+        );
+        let (theme, _d) = background("stand-in-blur", "", &body);
+        let drawn = run(&theme).map_err(message).expect("drawn");
+        (theme.api().frame_cost(), drawn.list.ops)
+    };
+    let (empty, _) = cost("");
+    let (left_out, ops) = cost(fill);
+    assert!(
+        ops.iter().any(|op| matches!(
+            op,
+            Op::Ensure {
+                kind: gmnb_theme::draw::Ensure::Identity,
+                ..
+            }
+        )),
+        "the fill has its stand-in: {ops:?}"
+    );
+    assert!(
+        left_out <= empty + 1e-6,
+        "charged {left_out}, the blurs empty {empty}"
+    );
+}
+
 /// Astra's eighteenth review, C2, and Claude's, also in 0.3: Cairo draws
 /// what a `push_shadow` holds once for each of its shadows and once itself,
 /// so shadows nested `d` deep draw it 2^d times (one shadow each), 3^d (two

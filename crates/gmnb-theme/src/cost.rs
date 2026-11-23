@@ -902,6 +902,15 @@ fn drawn_nothing(op: &Op) -> bool {
             paint,
         } => *radius <= 0.0 || circle_vanishes(*center, *radius, !matches!(paint, Paint::Color(_))),
         Op::Text { text, .. } => text.is_empty(),
+        // A stand-in for a path's call (18-C1) is a fill pushed and popped
+        // with nothing in it: GTK makes no node of it (it only makes GTK's
+        // frame what the call would have), and an effect around it holds
+        // nothing of it. The others are nodes of no colour: a colour, a
+        // gradient.
+        Op::Ensure {
+            kind: crate::draw::Ensure::Identity,
+            ..
+        } => true,
         _ => false,
     }
 }
