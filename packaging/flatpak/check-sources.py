@@ -6,7 +6,11 @@ has and the list doesn't stops it, and one of another checksum is refused.
 
     packaging/flatpak/check-sources.py          the manifests' pinned commits
     packaging/flatpak/check-sources.py REV      REV's lock instead (HEAD, a tag)
-
+    packaging/flatpak/check-sources.py --release TAG
+                                                at a tag (the Packages workflow):
+                                                each manifest pins TAG (its tag,
+                                                and its commit if it has one),
+                                                and the list is TAG's lock
 Run it after re-pinning the manifests at a release, with the list
 regenerated from the tag's lock (`nix run .#update-cargo-sources`). Between
 releases the manifests pin the last tag while the list follows the tree's
@@ -57,20 +61,35 @@ def listed():
     for entry in json.loads(SOURCES.read_text()):
         dest = entry.get("dest", "")
         if entry["type"] == "archive":
+            # Named by its place: the whole URL is the crate's, as crates.io
+            # serves it (Astra's nineteenth review, E3: the URL was taken
+            # apart, and one of another crate's name or path could pass).
             url = entry["url"]
-            name, _, file = url.removeprefix(CRATES).partition("/")
-            version = file.removeprefix(f"{name}-").removesuffix(".crate")
-            if not url.startswith(CRATES) or dest != f"cargo/vendor/{name}-{version}":
+            name = url.removeprefix(CRATES).split("/", 1)[0]
+            version = dest.removeprefix(f"cargo/vendor/{name}-")
+            if (
+                not name
+                or not dest.startswith(f"cargo/vendor/{name}-")
+                or url != f"{CRATES}{name}/{name}-{version}.crate"
+            ):
                 errors.append(f"an archive not of a crate as the generator writes them: {url}")
                 continue
             crates[(name, version)] = entry["sha256"]
         elif entry["type"] == "inline" and entry.get("dest-filename") == ".cargo-checksum.json":
             sums[dest] = json.loads(entry["contents"]).get("package")
         elif entry["type"] == "inline" and dest == "cargo" and entry.get("dest-filename") == "config":
-            # The source replacement pointing cargo at the vendored crates.
+            # The source replacement pointing cargo at the vendored crates,
+            # read as cargo reads it: crates.io replaced by the source it
+            # names, a directory, cargo/vendor (E3: the words were looked
+            # for anywhere in it).
             config += 1
-            contents = entry.get("contents", "")
-            if "replace-with" not in contents or "cargo/vendor" not in contents:
+            try:
+                sources = tomllib.loads(entry.get("contents", "")).get("source", {})
+                named = sources["crates-io"]["replace-with"]
+                directory = sources[named]["directory"]
+            except (tomllib.TOMLDecodeError, KeyError, TypeError, AttributeError):
+                directory = None
+            if directory != "cargo/vendor":
                 errors.append("cargo/config doesn't point crates.io at cargo/vendor")
         else:
             errors.append(f"an entry this doesn't know: {json.dumps(entry)[:120]}")
@@ -91,8 +110,11 @@ def listed():
 APPS = ["io.github.Go08er.GlazeMyNumbersBaby.json", "io.github.Go08er.DontGlazeMyNumbersBaby.json"]
 
 
-def pins():
-    """Each app's manifest and the commit its git source pins."""
+def pins(release=None):
+    """Each app's manifest and the commit its git source pins. `release`, a
+    tag: each must name it, and pin its commit if it pins one (Astra's
+    nineteenth review, E2: a tag's release was never checked against the
+    manifests it ships)."""
     out = []
     for name in APPS:
         manifest = HERE / name
@@ -101,11 +123,25 @@ def pins():
         pinned = None
         for module in json.loads(manifest.read_text()).get("modules", []):
             sources = module.get("sources", [])
-            commits = [s["commit"] for s in sources if isinstance(s, dict) and s.get("type") == "git"]
+            gits = [s for s in sources if isinstance(s, dict) and s.get("type") == "git"]
             if "cargo-sources.json" in sources:
-                if len(commits) != 1:
-                    sys.exit(f"check-sources: {name}: {len(commits)} git sources pinned")
-                pinned = commits[0]
+                if len(gits) != 1:
+                    sys.exit(f"check-sources: {name}: {len(gits)} git sources pinned")
+                git_source = gits[0]
+                if release is not None:
+                    tagged = git("rev-parse", "--verify", "--quiet", f"refs/tags/{release}^{{commit}}")
+                    if tagged.returncode != 0:
+                        sys.exit(f"check-sources: no tag {release} in this clone")
+                    if git_source.get("tag") != release:
+                        sys.exit(f"check-sources: {name} pins the tag {git_source.get('tag')}, not {release}")
+                    commit = git_source.get("commit", tagged.stdout.strip())
+                    if commit != tagged.stdout.strip():
+                        sys.exit(f"check-sources: {name} pins {commit[:12]}, not {release}'s commit")
+                    pinned = commit
+                elif "commit" not in git_source:
+                    sys.exit(f"check-sources: {name}: its git source pins no commit")
+                else:
+                    pinned = git_source["commit"]
         if pinned is None:
             sys.exit(f"check-sources: {name} doesn't build from cargo-sources.json")
         out.append((name, pinned))
@@ -114,10 +150,16 @@ def pins():
 
 def main():
     crates, errors = listed()
+    args = sys.argv[1:]
+    release = None
+    if args[:1] == ["--release"]:
+        if len(args) != 2:
+            sys.exit("check-sources: --release TAG")
+        release, args = args[1], []
     # Both manifests, whichever locks are checked (E3: a REV asked, HEAD or
     # a tag, skipped them).
-    pinned = pins()
-    revs = [(f"{rev} (asked)", rev) for rev in sys.argv[1:]] or [
+    pinned = pins(release)
+    revs = [(f"{rev} (asked)", rev) for rev in args] or [
         (f"{name}'s pin, {commit[:12]}", commit) for name, commit in pinned
     ]
     for what, rev in revs:

@@ -140,7 +140,9 @@ what is left behind when a frame ends.
 - Frames are decoded as they are shown, not all at the start, so a long
   loop costs no more memory than a short one. Against the
   [image budget](#limits) an animation counts as four to six of its
-  frames, by its format: a GIF the least, an animated PNG the most.
+  frames, by its format: a GIF the least, an animated PNG the most (the
+  exact count, with a GIF's largest frame and the rectangle a frame that
+  puts the canvas back keeps, is in the [limits table](#limits)).
 
 **Drawing one.** `draw:image(fire, x, y, w, h)` draws the frame that is due
 on the layer's own clock, `frame.time`:
@@ -2089,7 +2091,9 @@ Decided here, and worth a second look by the owner:
     pictures are decoded outside the theme's calls, and what is left
     inside them (reading a file) counts.
 15. **An animation counts as 4¼ to 6 of its frames, by format**, not 4:
-    that is what playing one was counted to hold. The animated PNG's 6 is
+    that is what playing one was counted to hold (exactly, with a GIF's
+    largest frame and the rectangle kept to put the canvas back: the
+    [limits table](#limits)). The animated PNG's 6 is
     the `png` crate keeping a frame and a half of buffers between frames.
 16. **`image-webp` 0.2.4 is kept at arm's length.** It composites no
     animation here, and sees no bitstream whose own size wasn't checked

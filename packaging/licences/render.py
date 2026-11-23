@@ -115,10 +115,11 @@ NOT_NOTICES = {
     },
 }
 
-# Copyright lines in a crate's source files whose holder the texts written
-# here for that crate don't name (Astra's seventeenth review, packaging,
-# 17-E3: ring's limb.rs, by David Judd, and debug.rs, by Trent Clarke, were
-# left out). Each one found is in source-notices.txt, read, and written out
+# Copyright lines in a crate's source files whose text, years and terms with
+# it, the texts written here for that crate don't hold (Astra's seventeenth
+# review, packaging, 17-E3: ring's limb.rs, by David Judd, and debug.rs, by
+# Trent Clarke, were left out; her nineteenth, E1: a line was left out if
+# its holder's name was there, whatever its years). Each one found is in source-notices.txt, read, and written out
 # under its crate; render.py stops on one that isn't listed there, and on
 # one listed that is gone. The files are the crate's sources but for its
 # tests, benches, examples and those of systems and processors the programs
@@ -246,15 +247,6 @@ def unread_notices(data, written):
     return unread
 
 
-def holder(line):
-    """The holder a copyright line names: the line without its years, the
-    words "copyright", "(c)" and "all rights reserved", and what follows a
-    licence's name or a pointer to a file."""
-    h = re.sub(r"(?i)copyright|\(c\)|©|all rights reserved\.?|[0-9]{4}(\s*[-–,]\s*[0-9]{2,4})*,?", " ", line)
-    h = re.sub(r"(?i)\bsee the .*|\bfor (full |the )?licen[cs]e.*|\blicensed under.*|<[^>]*>|\(.*?@.*?\)", " ", h)
-    return " ".join(h.replace(",", " ").split()).strip(" .:-").lower()
-
-
 def notice_blocks(text):
     """The notice blocks of a source file: each run of plain `//` comment
     lines (not `///` or `//!`, which are a crate's own documentation), runs
@@ -333,8 +325,11 @@ def source_notices(pkgs, texts):
                     line = re.sub(r"^[\s/*#;!@-]*", "", text).rstrip("*/ ").strip()
                     if not line or len(line) > 160:
                         continue
-                    h = holder(line)
-                    if words(line).lower() in known or (h and h in known):
+                    # (Left out only if its very text is there, years and
+                    # terms with it: Astra's nineteenth review, E1, its
+                    # holder's name there, lewton's 2019 est31 line and
+                    # tiny-skia's 2018 Google one were left out.)
+                    if words(line).lower() in known:
                         continue
                     new.append(line)
                 for line in new:

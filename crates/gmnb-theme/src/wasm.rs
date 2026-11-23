@@ -2266,10 +2266,13 @@ pub(crate) fn linker(engine: &Engine) -> wasmtime::Result<Linker<Data>> {
             let id = own_picture(&s, what, picture)?;
             let (width, height) = (width as u32 as usize, height as u32 as usize);
             let limits = s.recorder.borrow().limits().clone();
+            // (Its note names the picture and why, not where: one a picture
+            // and a reason, however many offsets a module tries. Claude's
+            // nineteenth review, A: each offset was a note of its own.)
             let taken = (|| {
                 // (The size is checked before it is multiplied out.)
                 crate::picture::module_size(&limits, width as u64, height as u64)
-                    .map_err(|why| format!("{what}: {why}"))?;
+                    .map_err(|why| format!("{what}: picture {picture}: {why}"))?;
                 let memory = host(&mut c)
                     .map_err(|e| e.to_string())?
                     .memory
@@ -2282,7 +2285,10 @@ pub(crate) fn linker(engine: &Engine) -> wasmtime::Result<Linker<Data>> {
                     .filter(|end| *end <= bytes.len())
                     .map(|end| &bytes[at..end])
                     .ok_or_else(|| {
-                        format!("{what}: {width}×{height} at {at} isn't in the module's memory")
+                        format!(
+                            "{what}: picture {picture}: {width}×{height} pixels from where it \
+                             asks aren't in the module's memory"
+                        )
                     })?;
                 module::take_bytes(&s, id, width, height, pixels)
             })();

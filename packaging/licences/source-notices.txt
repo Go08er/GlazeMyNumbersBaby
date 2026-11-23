@@ -1,8 +1,24 @@
 # Copyright lines in crates' source files that the licence texts written for them leave out, each
 # read (render.py, SOURCE_NOTICES: it stops on a line found and not here, or here and not found).
 # A crate's name, a tab, the line as it is in the source.
+accesskit	Copyright 2021 The AccessKit Authors. All rights reserved.
+accesskit	Copyright 2023 The AccessKit Authors. All rights reserved.
+accesskit_atspi_common	Copyright 2022 The AccessKit Authors. All rights reserved.
+accesskit_atspi_common	Copyright 2023 The AccessKit Authors. All rights reserved.
+accesskit_atspi_common	Copyright 2024 The AccessKit Authors. All rights reserved.
+accesskit_atspi_common	Copyright 2026 The AccessKit Authors. All rights reserved.
+accesskit_consumer	Copyright 2021 The AccessKit Authors. All rights reserved.
+accesskit_consumer	Copyright 2021 The Chromium Authors. All rights reserved.
+accesskit_consumer	Copyright 2022 The AccessKit Authors. All rights reserved.
+accesskit_consumer	Copyright 2023 The AccessKit Authors. All rights reserved.
+accesskit_unix	Copyright 2022 The AccessKit Authors. All rights reserved.
+accesskit_unix	Copyright 2023 The AccessKit Authors. All rights reserved.
+accesskit_unix	Copyright 2024 The AccessKit Authors. All rights reserved.
+accesskit_unix	Copyright 2026 The AccessKit Authors. All rights reserved.
+accesskit_winit	Copyright 2022 The AccessKit Authors. All rights reserved.
 arbitrary	Copyright © 2019 The Rust Fuzz Project Developers.
 arrayvec	Copyright 2012-2016 The Rust Project Developers. See the COPYRIGHT
+bitflags	Copyright 2014 The Rust Project Developers. See the COPYRIGHT
 bumpalo	Copyright 2012-2014 The Rust Project Developers. See the COPYRIGHT
 bumpalo	Copyright 2012-2017 The Rust Project Developers. See the COPYRIGHT
 bumpalo	Copyright 2014 The Rust Project Developers. See the COPYRIGHT
@@ -17,20 +33,33 @@ flate2	Copyright 2013 The Rust Project Developers. See the COPYRIGHT
 futures-channel	Copyright (c) 2010-2011 Dmitry Vyukov. All rights reserved.
 gimli	Copyright 2016 The rust-dwarf Developers
 glib	Copyright (c) 2020 Igor Aleksanov
+hex	Copyright (c) 2015-2020 The rust-hex Developers.
 hound	Copyright (C) 2015 Ruud van Asseldonk
+lewton	Copyright (c) 2019 est31 <MTest31@outlook.com>
 libm	Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
 libm	Copyright (C) 2004 by Sun Microsystems, Inc. All rights reserved.
+libm	Copyright (c) 2005 David Schultz <das@FreeBSD.ORG>
 libm	Copyright (c) 2021-2022 Alexei Sibidanov.
 libm	Copyright 2004 Sun Microsystems, Inc.  All Rights Reserved.
 lock_api	Copyright 2016 Amanieu d'Antras
 lock_api	Copyright 2018 Amanieu d'Antras
+log	Copyright 2014-2015 The Rust Project Developers. See the COPYRIGHT
+log	Copyright 2015 The Rust Project Developers. See the COPYRIGHT
 memoffset	Copyright (c) 2020 Gilad Naaman, Ralf Jung
+num-bigint	Copyright 2013-2014 The Rust Project Developers. See the COPYRIGHT
+num-integer	Copyright 2013-2014 The Rust Project Developers. See the COPYRIGHT
+num-traits	Copyright 2013-2014 The Rust Project Developers. See the COPYRIGHT
+ogg	Copyright (c) 2016 est31 <MTest31@outlook.com>
 parking_lot	Copyright 2016 Amanieu d'Antras
 parking_lot_core	Copyright 2016 Amanieu d'Antras
+percent-encoding	Copyright 2013-2016 The rust-url developers.
 ring	Copyright (c) 2002, Oracle and/or its affiliates. All rights reserved.
+ring	Copyright (c) 2014, Google Inc.
 ring	Copyright (c) 2014, Intel Corporation.
 ring	Copyright (c) 2014, Intel Corporation. All Rights Reserved.
+ring	Copyright (c) 2015, Google Inc.
 ring	Copyright (c) 2015, Intel Inc.
+ring	Copyright (c) 2019, Google Inc.
 ring	Copyright 1995-2016 The OpenSSL Project Authors. All Rights Reserved.
 ring	Copyright 1999-2016 The OpenSSL Project Authors. All Rights Reserved.
 ring	Copyright 2001-2016 The OpenSSL Project Authors. All Rights Reserved.
@@ -38,33 +67,92 @@ ring	Copyright 2002-2016 The OpenSSL Project Authors. All Rights Reserved.
 ring	Copyright 2014 The BoringSSL Authors
 ring	Copyright 2014-2016 The OpenSSL Project Authors. All Rights Reserved.
 ring	Copyright 2014-2020 The OpenSSL Project Authors. All Rights Reserved.
+ring	Copyright 2015 Brian Smith.
 ring	Copyright 2015 The BoringSSL Authors
+ring	Copyright 2015-2016 Brian Smith.
+ring	Copyright 2015-2017 Brian Smith.
+ring	Copyright 2015-2019 Brian Smith.
+ring	Copyright 2015-2021 Brian Smith.
+ring	Copyright 2015-2022 Brian Smith.
+ring	Copyright 2015-2023 Brian Smith.
+ring	Copyright 2015-2024 Brian Smith.
+ring	Copyright 2016 Brian Smith.
 ring	Copyright 2016 David Judd.
 ring	Copyright 2016 Simon Sapin.
+ring	Copyright 2016-2017 Brian Smith.
+ring	Copyright 2016-2019 Brian Smith.
+ring	Copyright 2016-2021 Brian Smith.
+ring	Copyright 2016-2023 Brian Smith.
+ring	Copyright 2016-2024 Brian Smith.
+ring	Copyright 2016-2025 Brian Smith.
+ring	Copyright 2017 Brian Smith.
+ring	Copyright 2017-2023 Brian Smith.
+ring	Copyright 2017-2025 Brian Smith.
+ring	Copyright 2018 Brian Smith.
 ring	Copyright 2018 Trent Clarke.
+ring	Copyright 2018-2024 Brian Smith.
+ring	Copyright 2018-2025 Brian Smith.
+ring	Copyright 2019-2024 Brian Smith.
+ring	Copyright 2019-2025 Brian Smith.
+ring	Copyright 2020 Brian Smith.
 ring	Copyright 2020 The BoringSSL Authors
+ring	Copyright 2021 Brian Smith.
+ring	Copyright 2022 Brian Smith.
+ring	Copyright 2023 Brian Smith.
 ring	Copyright 2023 The BoringSSL Authors
+ring	Copyright 2024 Brian Smith.
+ring	Copyright 2024-2025 Brian Smith.
+ring	Copyright 2025 Brian Smith.
 ring	Portions Copyright (c) 2014, 2015, Google Inc.
 ring	Portions Copyright (c) 2014, Google Inc.
 ring	Portions Copyright (c) 2016, Google Inc.
 ring	Portions Copyright 2020-2024 Brian Smith.
+rustls-webpki	Copyright 2015-2016 Brian Smith.
+rustls-webpki	Copyright 2015-2020 Brian Smith.
+rustls-webpki	Copyright 2015-2021 Brian Smith.
 rustls-webpki	Copyright 2022 Rafael Fernández López.
 rustls-webpki	Copyright 2023 Daniel McCarney.
 scoped-tls	Copyright 2014-2015 The Rust Project Developers. See the COPYRIGHT
+siphasher	Copyright 2012-2015 The Rust Project Developers. See the COPYRIGHT
+siphasher	Copyright 2014 The Rust Project Developers. See the COPYRIGHT
 subtle	Copyright (c) 2016-2018 isis lovecruft, Henry de Valence
+symbolic_expressions	(c) 2015-2017 Productize SPRL <joost@productize.be>
+symbolic_expressions	(c) 2016 Productize SPRL <joost@productize.be>
+symbolic_expressions	(c) 2016-2017 Productize SPRL <joost@productize.be>
+symbolic_expressions	(c) 2017 Productize SPRL <joost@productize.be>
 tiny-skia	Copyright 2006 The Android Open Source Project
 tiny-skia	Copyright 2009 The Android Open Source Project
+tiny-skia	Copyright 2011 Google Inc.
 tiny-skia	Copyright 2011 The Android Open Source Project
+tiny-skia	Copyright 2012 Google Inc.
+tiny-skia	Copyright 2016 Google Inc.
+tiny-skia	Copyright 2018 Google Inc.
+tiny-skia	Copyright 2020 Yevhenii Reizner
 tiny-skia-path	Copyright 2006 The Android Open Source Project
 tiny-skia-path	Copyright 2008 The Android Open Source Project
+tiny-skia-path	Copyright 2014 Google Inc.
+tiny-skia-path	Copyright 2020 Yevhenii Reizner
 unicode-bidi	Copyright 2015 The Servo Project Developers. See the
 unicode-bidi	Copyright 2017 The Servo Project Developers. See the
 unicode-bidi	Copyright 2023 The Mozilla Foundation. See the
+untrusted	Copyright 2015-2021 Brian Smith.
 uuid	Copyright (c) 2018-2024 The rust-random Project Developers
+uuid	Copyright 2013-2014 The Rust Project Developers.
 uuid	Copyright 2018 The Uuid Project Developers.
+wasmparser	Copyright 2017 Mozilla Foundation
+wasmparser	Copyright 2018 Mozilla Foundation
+wasmparser	Copyright 2019 Mozilla Foundation
+wasmparser	Copyright 2020 Mozilla Foundation
+wasmparser	Copyright 2024 Mozilla Foundation
 winit	Copyright © 2017 W3C® (MIT, ERCIM, Keio, Beihang).
 winit	Copyright © 2021 World Wide Web Consortium, (Massachusetts Institute of Technology, European
+xkeysym	Copyright 2022-2023 John Nunley
 xkeysym	Copyright © 2009 Dan Nicholson
+zerocopy	Copyright 2018 The Fuchsia Authors
+zerocopy	Copyright 2019 The Fuchsia Authors
+zerocopy	Copyright 2022 The Fuchsia Authors
+zerocopy	Copyright 2024 The Fuchsia Authors
+zerocopy	Copyright 2025 The Fuchsia Authors
 zune-core	Copyright (c) 2023.
 zune-jpeg	Copyright (c) 2023.
 zune-jpeg	Copyright (c) 2025.

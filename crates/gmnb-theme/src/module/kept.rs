@@ -68,7 +68,17 @@
 //!   folder or writes in it: a write that hasn't the lock yet writes
 //!   nothing ([`Session::write`] asks again once it has it), one under way
 //!   removes the file it wrote, and a missing folder is made only while
-//!   the setting stands (under the setting, which the turn-off takes).
+//!   the setting stands (under the setting, which the turn-off takes). The
+//!   one thing that may run on after it is a write's flush of its own
+//!   temporary file, made with the setting let go, so that a turn-off on
+//!   the main thread never waits for the disk (Claude's nineteenth review,
+//!   L2); the write then publishes nothing and removes it.
+//! - Once it has returned, a read opens nothing more of the folder, sets
+//!   no file's time and hands over nothing it read: it opens the folder
+//!   and its file, and reads it, while the setting stands, held as it is,
+//!   and sets the file's time and hands the module over only if it stands
+//!   still (Astra's nineteenth review, B1). The main thread may so wait
+//!   for one file's read.
 //!   Nor does anything remove a file there but a write's own: a file goes
 //!   to make room, a stale temporary file or a bad one goes, and a write
 //!   is renamed into place, each under the setting while the setting it
@@ -792,14 +802,25 @@ fn entry<P: rustix::path::Arg>(dir: &OwnedFd, name: P) -> Option<Entry> {
 }
 
 /// The module kept as `name` in `dir`, if it is this module, compiled by
-/// this engine.
+/// this engine. The file is opened and read, and its time set, each while
+/// the setting of `generation` stands, held as it is ([`standing`]); the
+/// module is made of what was read with it let go, and handed over only if
+/// it stands still (Astra's nineteenth review, B1: asked once first, a read
+/// opened, read and touched the file after a turn-off had returned). Else a
+/// miss.
 fn read_file(
     dir: &OwnedFd,
     name: &str,
     cap: u64,
     engine: &wasmtime::Engine,
     module: &Digest,
+    generation: u64,
 ) -> Found {
+    let Some(setting) = standing(generation) else {
+        return Found::Missing;
+    };
+    #[cfg(test)]
+    tests::READ_OPENS.fetch_add(1, Ordering::SeqCst);
     let flags =
         OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC;
     let mut file = match rustix::fs::openat(dir, name, flags, Mode::empty()) {
@@ -833,6 +854,7 @@ fn read_file(
     }
     let mut bytes = Vec::with_capacity(meta.len() as usize);
     let read = (&mut file).take(meta.len() + 1).read_to_end(&mut bytes);
+    drop(setting);
     if read.is_err() || bytes.len() as u64 != meta.len() {
         return bad(file);
     }
@@ -855,7 +877,11 @@ fn read_file(
     // the file, so what was checked is what runs.
     match unsafe { wasmtime::Module::deserialize(engine, payload) } {
         Ok(module) => {
-            // Used now: the last to go when room is made.
+            // Used now: the last to go when room is made. (Turned off
+            // meanwhile: a miss, the file untouched.)
+            let Some(_setting) = standing(generation) else {
+                return Found::Missing;
+            };
             let _ = file.set_modified(SystemTime::now());
             Found::Module(module)
         }
@@ -916,12 +942,13 @@ const PIECE: usize = 64 << 10;
 
 /// Writes `head` and `payload` as `name` in `dir`: into a temporary file
 /// of its own, flushed to the disk, then renamed over it. Each step (the
-/// file made, each piece written, the flush, the rename) is begun while the
+/// file made, each piece written, the rename) is begun while the
 /// setting of `generation` stands, held as it is ([`standing`]): none
 /// begins once a turn-off has returned, which waits at most for one piece
-/// or the flush under way (Astra's eighteenth review, B3: asked once
-/// first, a turn-off then returned, and the file was made, written and
-/// flushed after it). `Err`: why it couldn't be (the folder can't be
+/// under way (Astra's eighteenth review, B3: asked once first, a turn-off
+/// then returned, and the file was made, written and flushed after it).
+/// The flush is made with the setting let go (L2), and the setting asked
+/// again before the rename. `Err`: why it couldn't be (the folder can't be
 /// written, or the setting has changed; a temporary file made goes).
 fn put(
     dir: &OwnedFd,
@@ -968,8 +995,22 @@ fn put(
     let written = head
         .chunks(PIECE)
         .chain(payload.chunks(PIECE))
-        .try_for_each(|piece| step(&mut |f: &mut File| f.write_all(piece)))
-        .and_then(|()| step(&mut |f: &mut File| f.sync_all()));
+        .try_for_each(|piece| step(&mut |f: &mut File| f.write_all(piece)));
+    drop(step);
+    // The flush of its own temporary file with the setting let go (Claude's
+    // nineteenth review, L2: held, a turn-off on the main thread waited up
+    // to 24.5 ms for it); the setting asked again before the rename, and the
+    // file gone if it no longer stands.
+    #[cfg(test)]
+    if written.is_ok()
+        && let Some(meanwhile) = tests::BEFORE_FLUSH.with(std::cell::Cell::take)
+    {
+        meanwhile();
+    }
+    let written = written.and_then(|()| {
+        file.sync_all()
+            .map_err(|e| Put::Failed(format!("it can't be written ({e})")))
+    });
     drop(file);
     let done = match written {
         Err(e) => Err(e),
@@ -1030,7 +1071,12 @@ impl Session {
         }
         if self.opened.is_none() && (!self.looked || create) {
             self.looked = true;
-            let opened = match open(&self.at, false) {
+            // (Opened while the setting stands, held as it is: B1.)
+            let first = {
+                let _setting = standing(self.generation)?;
+                open(&self.at, false)
+            };
+            let opened = match first {
                 // Missing, and to be made: made while the setting is held,
                 // if it still stands (Astra's tenth review, item 2: asked
                 // first and made after, a turn-off in between found no
@@ -1073,11 +1119,15 @@ impl Session {
         if !self.stands() {
             return None;
         }
+        #[cfg(test)]
+        if let Some(meanwhile) = tests::AFTER_STANDS.with(std::cell::Cell::take) {
+            meanwhile();
+        }
         let name = file_name(module);
         let cap = self.at.file_cap();
         let generation = self.generation;
         let dir = self.dir(false)?;
-        match read_file(dir, &name, cap, engine, module) {
+        match read_file(dir, &name, cap, engine, module, generation) {
             Found::Module(module) => Some(module),
             Found::Missing => None,
             Found::Bad(seen) => {
@@ -1146,7 +1196,15 @@ impl Session {
             // sixth review, item 7: holding DISK, it waited a second for a
             // removal that held the lock and waited for DISK, and then
             // wrote nothing, though the cache was on again).
-            if !lock_folder_within(dir, Duration::ZERO) {
+            // (The first try, which doesn't wait, while the setting stands,
+            // held as it is: Astra's nineteenth review, B1.)
+            let got = {
+                let Some(_setting) = standing(generation) else {
+                    return false;
+                };
+                lock_folder_within(dir, Duration::ZERO)
+            };
+            if !got {
                 drop(disk.take());
                 if !lock_folder_while(dir, LOCK_WAIT, stands) {
                     return false;
@@ -1283,6 +1341,12 @@ mod tests {
         /// The compiled images a write has copied (serialised).
         pub(super) static COPIED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
         /// And what happens before a write makes its temporary file.
+        /// A read just after it asked whether its setting stands.
+        pub(super) static AFTER_STANDS: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+            const { std::cell::Cell::new(None) };
+        /// A write just before it flushes its temporary file.
+        pub(super) static BEFORE_FLUSH: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+            const { std::cell::Cell::new(None) };
         pub(super) static BEFORE_CREATE: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
             const { std::cell::Cell::new(None) };
         /// And what happens as a read has removed a bad file, before it
@@ -1293,6 +1357,8 @@ mod tests {
 
     /// The temporary files writes have made (any thread's).
     pub(super) static CREATES: AtomicU64 = AtomicU64::new(0);
+    /// Files a read opened.
+    pub(super) static READ_OPENS: AtomicU64 = AtomicU64::new(0);
 
     /// The setting is the process's: the tests that change it take turns.
     fn setting() -> MutexGuard<'static, ()> {
@@ -2123,6 +2189,123 @@ mod tests {
             "a temporary file made after the turn-off returned"
         );
         assert!(!wrote);
+        let left: Vec<_> = std::fs::read_dir(&folder)
+            .map(|d| d.flatten().map(|e| e.file_name()).collect())
+            .unwrap_or_default();
+        assert!(left.is_empty(), "{left:?}");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Astra's nineteenth review, B1: nothing of the folder is opened or
+    /// touched by a read after `turn_off()` has returned. A read paused just
+    /// after it asked whether its setting stands, the cache turned off
+    /// meanwhile (the turn-off returns; another GMNB holds the folder's
+    /// lock, so nothing is removed), then let go: it opens no file and sets
+    /// no file's time, a miss. It asked once, before, and then opened the
+    /// folder and the file, read it and set its time.
+    #[test]
+    fn a_read_after_the_turn_off_returns_opens_nothing() {
+        let _turn = setting();
+        let (base, _opened) = scratch("read-after-off");
+        let folder = base.join("gmnb/modules");
+        let at = Folder::new(&base, "gmnb/modules");
+        let engine = wasmtime::Engine::default();
+        let compiled = wasmtime::Module::new(&engine, b"\0asm\x01\0\0\0").unwrap();
+        let module = [7u8; 32];
+        set(Some(at));
+        assert!(Session::now().expect("on").write(&module, &compiled));
+        let file = folder.join(file_name(&module));
+        let old = SystemTime::now() - Duration::from_secs(3600);
+        File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        let other = rustix::fs::open(
+            &folder,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .unwrap();
+        rustix::fs::flock(&other, FlockOperation::NonBlockingLockExclusive).unwrap();
+        let mut session = Session::now().expect("on");
+        let returned = std::rc::Rc::new(std::cell::Cell::new(None));
+        let opens = std::rc::Rc::new(std::cell::Cell::new(0));
+        {
+            let (returned, opens) = (returned.clone(), opens.clone());
+            AFTER_STANDS.with(|h| {
+                h.set(Some(Box::new(move || {
+                    returned.set(Some(turn_off().is_some()));
+                    opens.set(READ_OPENS.load(Ordering::SeqCst));
+                })))
+            });
+        }
+        let found = session.read(&engine, &module);
+        assert_eq!(returned.get(), Some(false), "another GMNB held the lock");
+        assert!(found.is_none(), "handed over after the turn-off returned");
+        assert_eq!(
+            READ_OPENS.load(Ordering::SeqCst),
+            opens.get(),
+            "a file opened after the turn-off returned"
+        );
+        let touched = std::fs::metadata(&file).unwrap().modified().unwrap();
+        assert!(
+            touched.duration_since(old).unwrap_or_default() < Duration::from_secs(1),
+            "its time set after the turn-off returned"
+        );
+        drop(other);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Claude's nineteenth review, L2: a turn-off doesn't wait for a write's
+    /// flush (the main thread turns it off, and waits on nothing of the
+    /// disk). A write's flush held up a quarter of a second, the cache
+    /// turned off meanwhile from another thread: the turn-off returns at
+    /// once, and the write, finding its setting gone before its rename,
+    /// publishes nothing and removes its temporary file. Its flush was made
+    /// holding the setting, and the turn-off waited for it (24.5 ms measured
+    /// on a real disk).
+    #[test]
+    fn a_turn_off_waits_for_no_flush() {
+        let _turn = setting();
+        let (base, _opened) = scratch("flush");
+        let folder = base.join("gmnb/modules");
+        let at = Folder::new(&base, "gmnb/modules");
+        let engine = wasmtime::Engine::default();
+        let compiled = wasmtime::Module::new(&engine, b"\0asm\x01\0\0\0").unwrap();
+        let module = [8u8; 32];
+        set(Some(at));
+        let mut session = Session::now().expect("on");
+        let took = std::sync::Arc::new(Mutex::new(None));
+        {
+            let took = took.clone();
+            BEFORE_FLUSH.with(|h| {
+                h.set(Some(Box::new(move || {
+                    // (The flush held up while a turn-off is asked for, a
+                    // quarter of a second at most: past it, the turn-off
+                    // waited for the flush.)
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    std::thread::spawn(move || {
+                        let t = Instant::now();
+                        let removal = turn_off();
+                        let _ = tx.send((t.elapsed(), removal.is_some()));
+                    });
+                    *lock(&took) = Some(rx.recv_timeout(Duration::from_millis(250)).ok());
+                })))
+            });
+        }
+        let wrote = session.write(&module, &compiled);
+        let returned = lock(&took).take().expect("the flush was reached");
+        let Some((waited, removal)) = returned else {
+            panic!("the turn-off waited for the flush");
+        };
+        assert!(
+            waited < Duration::from_millis(100),
+            "the turn-off waited {waited:?}"
+        );
+        assert!(!removal, "the write held the folder's lock");
+        assert!(!wrote, "published after the turn-off");
         let left: Vec<_> = std::fs::read_dir(&folder)
             .map(|d| d.flatten().map(|e| e.file_name()).collect())
             .unwrap_or_default();

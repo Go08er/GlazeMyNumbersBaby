@@ -239,12 +239,14 @@ pub struct Hub {
     /// [`Hub::set_run_theme`]), not Settings' saved one: the floor
     /// unselecting it leaves the saved choice as it is.
     run_choice: Cell<bool>,
-    /// The theme GMNB started with that its last run ended compiling (its
-    /// id and the hashes of its modules then), not compiled at start and
-    /// failed; compiled again only when the user chooses it or reloads it,
-    /// not when it is read again with the same modules (17-CB1's guard,
-    /// [`crate::compile_guard`]; Astra's eighteenth review, D5).
-    guarded: RefCell<Option<(String, Vec<u64>)>>,
+    /// The theme GMNB started with that its last run ended compiling, or
+    /// whose compile it couldn't record or check (its id, the hashes of its
+    /// modules then, and its note), not compiled at start and failed;
+    /// compiled again only when the user chooses it or reloads it, not when
+    /// it is read again with the same modules (17-CB1's guard,
+    /// [`crate::compile_guard`]; Astra's eighteenth review, D5, and her
+    /// nineteenth, D4).
+    guarded: RefCell<Option<(String, Vec<u64>, &'static str)>>,
     /// Why the chosen theme isn't the one showing.
     error: RefCell<Option<String>>,
     /// What the theme's author should know, latest last.
@@ -883,6 +885,27 @@ impl Hub {
         self.load(&id, Load::Watch);
     }
 
+    /// The theme `id`, read as `loaded`, isn't compiled (the start's guard):
+    /// it failed with `note`, the base look showing, its modules watched as
+    /// a failed theme's are (Astra's nineteenth review, D5: none were, and
+    /// one changed on disk loaded nothing again).
+    fn refuse(
+        &self,
+        id: &str,
+        note: &str,
+        loaded: Option<&Result<Theme, themes::LoadError>>,
+        files: Option<String>,
+    ) {
+        self.switch(
+            id,
+            Some(Err(themes::LoadError::Read(note.to_string()))),
+            files,
+        );
+        if let Some(Ok(theme)) = loaded {
+            self.failed_modules.replace(theme.modules());
+        }
+    }
+
     /// Loads the theme `id` ("" or "base": the base look) and shows it.
     /// The theme's file runs first, beside the theme showing; if it has
     /// modules to compile, the theme showing stays until they are ready
@@ -923,22 +946,37 @@ impl Hub {
             // after). Read again by a watch with those very modules, it
             // stays so (Astra's eighteenth review, D5: each such read
             // compiled them, and ended GMNB again).
+            // (Astra's nineteenth review: a start that can't look at the
+            // markers compiles nothing, as one that can't write its own,
+            // B3; a watch's read is guarded too by a marker abandoned since
+            // the start, F1, and stays refused as the start was, unrecorded
+            // or unchecked, D4.)
+            let remembered = self
+                .guarded
+                .borrow()
+                .as_ref()
+                .filter(|(g, h, _)| g == id && *h == hashes)
+                .map(|g| g.2);
             let guarded = match why {
-                Load::Start => crate::compile_guard::quit_compiling(id, &hashes),
-                Load::Watch => self
-                    .guarded
-                    .borrow()
-                    .as_ref()
-                    .is_some_and(|(g, h)| g == id && *h == hashes),
-                Load::Chosen | Load::Run => false,
+                Load::Start => match crate::compile_guard::quit_compiling(id, &hashes) {
+                    Ok(true) => Some(crate::compile_guard::NOTE),
+                    Ok(false) => None,
+                    Err(e) => {
+                        eprintln!("gmnb: the compile markers couldn't be read: {e}");
+                        (!self.run_choice.get()).then_some(crate::compile_guard::UNCHECKED)
+                    }
+                },
+                Load::Watch => remembered.or_else(|| {
+                    matches!(crate::compile_guard::quit_compiling(id, &hashes), Ok(true))
+                        .then_some(crate::compile_guard::NOTE)
+                }),
+                Load::Chosen | Load::Run => None,
             };
-            if guarded {
-                *self.guarded.borrow_mut() = Some((id.to_string(), hashes));
-                let note = crate::compile_guard::NOTE;
+            if let Some(note) = guarded {
+                *self.guarded.borrow_mut() = Some((id.to_string(), hashes, note));
                 if self.error.borrow().as_deref() != Some(note) || self.active() != id {
                     eprintln!("gmnb: theme “{id}”: {note}");
-                    let note = themes::LoadError::Read(note.to_string());
-                    self.switch(id, Some(Err(note)), files);
+                    self.refuse(id, note, loaded.as_ref(), files);
                 } else {
                     *self.active.borrow_mut() = id.to_string();
                 }
@@ -957,8 +995,8 @@ impl Hub {
                 if !self.run_choice.get() {
                     let note = crate::compile_guard::UNRECORDED;
                     eprintln!("gmnb: theme “{id}”: {note}");
-                    let note = themes::LoadError::Read(note.to_string());
-                    self.switch(id, Some(Err(note)), files);
+                    *self.guarded.borrow_mut() = Some((id.to_string(), hashes, note));
+                    self.refuse(id, note, loaded.as_ref(), files);
                     return;
                 }
             }

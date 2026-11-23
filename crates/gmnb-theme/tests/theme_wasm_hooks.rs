@@ -1340,14 +1340,15 @@ fn r17_a_picture_take_refused_outside_a_frame_is_noted() {
   (memory (export "memory") 1)
   (global $p (mut i32) (i32.const 0))
   ;; 64 x 64 pixels from 65,000: past the module's one page.
-  (func $past (param $at i32)
+  (func $past (param $at i32) (param $side i32)
     (if (i32.eqz (global.get $p)) (then (global.set $p (call $new))))
-    (drop (call $take (global.get $p) (local.get $at) (i32.const 64) (i32.const 64))))
+    (drop (call $take (global.get $p) (local.get $at) (local.get $side) (local.get $side))))
   (func (export "place_keypad") (param i32) (result i32)
-    (call $past (i32.const 65000)) (i32.const 0))
+    (call $past (i32.const 65000) (i32.const 64)) (call $past (i32.const 65002) (i32.const 64))
+    (call $past (i32.const 65004) (i32.const 64)) (i32.const 0))
   (func (export "draw_keypad") (param i64) (result f64) (f64.const 0))
   (func (export "sound") (result i32)
-    (call $past (i32.const 65001)) (i32.const 0)))"#;
+    (call $past (i32.const 65001) (i32.const 63)) (i32.const 0)))"#;
     let d = dir("ca2");
     let table = encoded(|e| {
         e.table();
@@ -1379,10 +1380,10 @@ fn r17_a_picture_take_refused_outside_a_frame_is_noted() {
         .draw(LayerKind::Keypad, &Ctx::default(), &keypad)
         .unwrap_or_else(|e| panic!("{e:?}"));
     let notes = format!("{:?}", theme.take_draw_notes());
-    assert!(
-        notes.contains("picture_take: 64×64 at 65000 isn't in the module's memory"),
-        "place_keypad's: {notes}"
-    );
+    let past =
+        "picture_take: picture 1: 64×64 pixels from where it asks aren't in the module's memory";
+    // (Three offsets, one note: Claude's nineteenth review, A.)
+    assert_eq!(notes.matches(past).count(), 1, "place_keypad's: {notes}");
     // The sound hook's, taken after it, and after a frame between.
     assert!(
         theme
@@ -1394,7 +1395,7 @@ fn r17_a_picture_take_refused_outside_a_frame_is_noted() {
         .unwrap_or_else(|e| panic!("{e:?}"));
     let notes = format!("{:?}", theme.take_draw_notes());
     assert!(
-        notes.contains("picture_take: 64×64 at 65001 isn't in the module's memory"),
+        notes.contains(&past.replace("64×64", "63×63")),
         "sound's: {notes}"
     );
 }

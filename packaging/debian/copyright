@@ -41,13 +41,19 @@ Comment: Jersey 10, as its upstream ships it (commit d8446c4c, fonts/ttf/Jersey1
 
 Files: apps/gmnb/themes/swirls/*
  crates/gmnb-theme/tests/themes/swirls-0.3/*
+ crates/gmnb-reference/tests/field.rs
+ docs/theming-media.md
 Copyright: 2026 GMNB contributors
 License: MIT and WTFPL
 Comment: The swirl the Swirls theme draws is adapted from the ColorMix
  animation of ly (src/animations/ColorMix.zig, https://github.com/fairyglade/ly),
  released under the WTFPL, version 2. credits/ColorMix.txt says what was taken.
  The second folder is Swirls as 0.3 drew it in Luau, the reference the
- built-in Swirls is held to in the tests; it carries the same credit.
+ built-in Swirls is held to in the tests; it carries the same credit. The
+ reference field's test (crates/gmnb-reference/tests/field.rs) works out the
+ ColorMix shader's distorted coordinate, and the guide to theme media
+ (docs/theming-media.md) has the ColorMix swirl's field as an example: those
+ parts are adapted from ly too.
 
 Files: wayland-protocols-plasma-*/plasma-wayland-protocols/src/protocols/blur.xml
 Copyright: 2015 Martin Gräßlin
