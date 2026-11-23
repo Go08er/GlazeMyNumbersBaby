@@ -677,7 +677,7 @@ impl Recorder {
                     what,
                     format!(
                         "drawn {} pixels from the layer's origin on screen, where GTK can't draw it (2^22 = 4,194,304 at most, \
-                         but a rect or a picture, where it is drawn and where a blur under a turn has it drawn again)",
+                         but a rect or a picture)",
                         reach.round()
                     ),
                 ));

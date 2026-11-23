@@ -5,10 +5,11 @@
 //! in every renderer's fallback (round 18's crash classes; the coordinator's
 //! decisions after round 19's measurements):
 //!
-//! - an effect's surface past Cairo's 32,767 pixels a side (`MAX_IMAGE_SIZE`):
-//!   Cairo makes an error surface, and GTK goes on into it (a blur's
-//!   `blur_image_surface`, a shadow's `gsk_cairo_blur_finish_drawing` on a
-//!   null context). Held to 2^14 = 16,384 a side, half of it;
+//! - a shadow's blurred copy's surface past Cairo's 32,767 pixels a side
+//!   (`MAX_IMAGE_SIZE`): Cairo makes an error surface, and GTK goes on into
+//!   it (`gsk_cairo_blur_finish_drawing` on a null context). Held to 2^14 =
+//!   16,384 a side, half of it. (A blur's own surface past it is left out,
+//!   and GTK goes on.);
 //! - a radial gradient whose pattern Cairo can't hand pixman: the matrix from
 //!   the surface's pixels to the gradient's own space, after Cairo has fit the
 //!   gradient to its range and split its translation into a whole pixel
@@ -21,15 +22,15 @@
 //!
 //! The model is exact where it can be: it follows the calls replay makes
 //! (`apps/gmnb/src/layers/replay.rs`) through GTK's snapshot (its transforms,
-//! the frames it pushes, `push_blur`'s state taken before its frame, 16-CC1)
+//! the frames it pushes, the one replay has it push before each blur)
 //! and the software renderer's drawing (each node's `draw`), with GTK's and
 //! Cairo's own arithmetic. Text's box is the meter's estimate.
 
 use crate::draw::{Ensure, MaskMode, Op};
 use crate::types::{Extent, GradientKind, Paint};
 
-/// The most pixels a side an effect's surface may have in its own
-/// coordinates: half of Cairo's `MAX_IMAGE_SIZE` (32,767).
+/// The most pixels a side a shadow's blurred copy's surface may have in its
+/// own coordinates: half of Cairo's `MAX_IMAGE_SIZE` (32,767).
 pub const SURFACE_SIDE: f64 = 16_384.0;
 
 /// pixman's 16.16 range for a transform's entries (`PIXMAN_MAX_INT`).
@@ -767,11 +768,13 @@ fn snapshot(ops: &[Op], glyphs: [f64; 4]) -> Option<Node> {
                 s.push(xf, StateKind::Opacity);
             }
             Op::PushBlur(r) => {
-                // (The state in force before GTK's own frame, as GTK 4.24
-                // has it: what is drawn in it is transformed twice.)
-                let stale = s.top().xf.clone();
+                // Replay's shadow of nothing first: GTK's own frame where
+                // the blur's check would fail, in which `push_blur` finds a
+                // positive uniform scale and draws what is in the blur once.
+                s.ensure(Need::AffineUniform);
+                let held = s.top().xf.clone();
                 let (sx, _, _, _) = s.ensure(Need::AffineUniform);
-                s.push(stale, StateKind::Blur(f64::from(r.max(0.0)) * sx));
+                s.push(held, StateKind::Blur(f64::from(r.max(0.0)) * sx));
             }
             Op::PushShadow(list) => {
                 if list.is_empty() {
@@ -1022,16 +1025,12 @@ fn draw(node: &Node, ctx: Ctx) -> Result<(), Refusal> {
                 return Ok(());
             }
             let (w, h) = ((at[2] - at[0]).ceil(), (at[3] - at[1]).ceil());
-            if w > SURFACE_SIDE || h > SURFACE_SIDE {
-                return Err(Refusal {
-                    call: "draw:push_blur",
-                    why: format!(
-                        "a blur whose surface would be {} x {} pixels in its own coordinates, past the \
-                         16384 a side the software renderer is held to here (Cairo makes none past 32767)",
-                        side(w),
-                        side(h)
-                    ),
-                });
+            // (Past Cairo's side, an error surface: nothing in it is drawn,
+            // and GTK goes on. Measured with gdb, replay's frame pushed:
+            // a blur of 47,296 x 62 pixels was left out, and the frame
+            // drawn.)
+            if w > PIXMAN_MAX_INT || h > PIXMAN_MAX_INT {
+                return Ok(());
             }
             draw(
                 child,
@@ -1074,8 +1073,9 @@ fn draw(node: &Node, ctx: Ctx) -> Result<(), Refusal> {
                 };
                 let user = inv.bound(ctx.clip);
                 let by = blur_pixels(0.5 * s.radius);
-                let w = (xs * (user[2] - user[0] + 2.0 * by)).ceil();
-                let h = (ys * (user[3] - user[1] + 2.0 * by)).ceil();
+                // (Handed Cairo as whole pixels, cut down: a double into an int.)
+                let w = (xs * (user[2] - user[0] + 2.0 * by)).trunc();
+                let h = (ys * (user[3] - user[1] + 2.0 * by)).trunc();
                 if w > SURFACE_SIDE || h > SURFACE_SIDE {
                     return Err(Refusal {
                         call: "draw:push_shadow",
@@ -1173,21 +1173,29 @@ pub fn check(
 mod tests {
     use super::*;
 
-    /// A blur under `scale(0.002, 1)` and `rotate(10)` (GTK 4.24 draws what
-    /// is in it so turned twice): measured with gdb on GTK's software
-    /// renderer, a rect 10^7 wide in it (the most a coordinate is taken)
-    /// had a surface of 19,709 x 83 pixels in the blur's own coordinates,
-    /// and one 5 x 10^6 wide half as wide.
+    /// A `push_shadow` under `scale(w, 1)` and `rotate(45)` over a rect 10^7
+    /// wide (the most a coordinate is taken): measured with gdb on GTK's
+    /// software renderer, replay's frame pushed before blurs, its blurred
+    /// copy's surface was 24,055 x 96 pixels at a scale of 0.002 (drawn) and
+    /// 48,055 x 96 at 0.001 (Cairo refused it, and GTK ended on a null
+    /// context). Past 16,384 a side, refused; at 0.004, drawn.
     #[test]
-    fn a_blurs_surface_is_the_clip_in_its_own_units_as_gtk_makes_it() {
-        use crate::types::Paint;
-        let blur = |w: f32| {
+    fn a_shadows_surface_is_the_clip_in_its_own_units_as_gtk_makes_it() {
+        use crate::types::{Paint, Shadow};
+        let shadow = |sx: f32| {
             let ops = vec![
-                Op::Scale(0.002, 1.0),
-                Op::Rotate(10.0),
-                Op::PushBlur(4.0),
+                Op::Scale(sx, 1.0),
+                Op::Rotate(45.0),
+                Op::PushShadow(vec![Shadow {
+                    x: 2.0,
+                    y: 2.0,
+                    blur: 10.0,
+                    spread: 0.0,
+                    color: [0.0, 0.0, 0.0, 0.5],
+                    inset: false,
+                }]),
                 Op::Rect {
-                    rect: [0.0, 0.0, w, 50.0],
+                    rect: [0.0, 0.0, 1.0e7, 50.0],
                     paint: Paint::Color([1.0, 0.0, 0.0, 1.0]),
                 },
                 Op::Pop,
@@ -1200,10 +1208,12 @@ mod tests {
                 [0.0; 4],
             )
         };
-        assert_eq!(blur(5.0e6), Ok(()));
-        let refused = blur(1.0e7).unwrap_err();
-        assert_eq!(refused.call, "draw:push_blur");
-        assert!(refused.why.contains("19709 x 83"), "{}", refused.why);
+        assert_eq!(shadow(0.004), Ok(()));
+        for (sx, at) in [(0.002, "24055 x 96"), (0.001, "48055 x 96")] {
+            let refused = shadow(sx).unwrap_err();
+            assert_eq!(refused.call, "draw:push_shadow");
+            assert!(refused.why.contains(at), "{sx}: {}", refused.why);
+        }
     }
 
     #[test]

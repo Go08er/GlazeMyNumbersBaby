@@ -4676,19 +4676,18 @@ fn a_circle_gtk_boxes_to_nothing_costs_nothing() {
     );
     assert!(drawn.0 > nothing.0 && drawn.1 > nothing.1, "{drawn:?}");
 }
-/// R-A (the owner's ruling on round 15's finding): GTK 4.24's
+/// R-A (round 15's fuzz) and round 19 (the owner's decision): GTK 4.24's
 /// `gtk_snapshot_push_blur` takes the transform of the state it read before
 /// its check pushed a frame of it, so under a turn, a mirror or an uneven
-/// scale (with nothing drawn since they came) what is drawn in the blur is
-/// transformed twice: the app's fuzz found it, and its pixels in Cairo, GL
-/// (llvmpipe) and Vulkan (lavapipe) alike show it (nested blurs compound;
-/// `push_shadow`, `push_mask` and `push_blend` don't). The meter charges it
-/// where GTK draws it and where a GTK fixed would, together. On 43abe79,
-/// under `rotate(180)` a blur over a 1920 x 1080 window's rect was charged
-/// nothing (GTK draws it on the window: a turn of 180 twice is none), and
-/// 50 of them, 2.7 s in Cairo, were drawn.
+/// scale (with nothing drawn since they came) what was drawn in the blur was
+/// transformed twice, in Cairo, GL (llvmpipe) and Vulkan (lavapipe) alike.
+/// Replay now pushes GTK's own frame before each blur, so a blur is drawn
+/// once, where it's meant, and the meter charges it there: under
+/// `rotate(180)` about the origin a blur over a 1920 x 1080 window's rect is
+/// off the window and charged as nothing; about the window's middle it is on
+/// it, charged as unturned, and 50 of them are refused, as unturned.
 #[test]
-fn a_blur_gtk_turns_twice_is_charged_where_gtk_draws_it() {
+fn a_turned_blur_is_charged_where_it_is_meant() {
     let group = |turn: &str| {
         format!(
             "draw:save() {turn} draw:push_blur(10) draw:rect(20, 20, 1880, 1040, '#ff880008') draw:pop() draw:restore()"
@@ -4696,28 +4695,33 @@ fn a_blur_gtk_turns_twice_is_charged_where_gtk_draws_it() {
     };
     let frame =
         |turn: &str, n: usize| charged("turned-blur", &group(turn).repeat(n), 1920.0, 1080.0);
-    // One: charged as GTK draws it, unturned.
-    let (one, plain) = (frame("draw:rotate(180)", 1).unwrap(), frame("", 1).unwrap());
+    let plain = frame("", 1).unwrap();
     // (As near as the floats of its places, composed, leave it.)
     let near = |a: (f64, f64), b: (f64, f64)| {
         (a.0 - b.0).abs() <= 1e-6 * b.0.abs() && (a.1 - b.1).abs() <= 1e-6 * b.1.abs()
     };
-    assert!(one.0 > 0.0 && one.1 > 0.0, "{one:?}");
-    assert!(near(one, plain), "{one:?} {plain:?}");
-    // Fifty: refused, as unturned.
-    let fifty = frame("draw:rotate(180)", 50);
-    assert!(fifty.is_err() && frame("", 50).is_err(), "{fifty:?}");
-    // A mirror and an uneven scale too.
+    // Off the window, where it's meant.
+    let away = frame("draw:rotate(180)", 1).unwrap();
+    assert!(plain.0 > 0.0 && plain.1 > 0.0, "{plain:?}");
+    assert!(
+        away.0 < 1e-3 * plain.0 && away.1 < 1e-3 * plain.1,
+        "{away:?} {plain:?}"
+    );
+    // On it: a turn about the middle, a mirror and an uneven scale's.
     for turn in [
+        "draw:translate(1920, 1080) draw:rotate(180)",
         "draw:scale(-1, 1) draw:translate(-1920, 0)",
         "draw:scale(1, -1) draw:translate(0, -1080)",
     ] {
-        let mirrored = frame(turn, 1).unwrap();
-        assert!(near(mirrored, plain), "{turn}: {mirrored:?}");
+        let turned = frame(turn, 1).unwrap();
+        assert!(near(turned, plain), "{turn}: {turned:?} {plain:?}");
     }
+    // Fifty: refused, as unturned.
+    let fifty = frame("draw:translate(1920, 1080) draw:rotate(180)", 50);
+    assert!(fifty.is_err() && frame("", 50).is_err(), "{fifty:?}");
     // An ordinary turned blur stays cheap: a card on a window, and the same
-    // with something drawn first (which may make GTK push a frame, and
-    // transform it once: charged both ways all the same, 16-CC1)...
+    // with something drawn first (which may make GTK push a frame: the blur
+    // is drawn the same either way)...
     let card = |turn: &str| {
         charged(
             "turned-card",
@@ -4768,27 +4772,26 @@ fn a_blur_gtk_turns_twice_is_charged_where_gtk_draws_it() {
 /// for (here a still of a header alone), (d) a linear gradient by an angle
 /// over a rect so small replay finds its ends the same (`append_color`).
 /// After any of them, 40 window-sized conics in a blur under `scale(-1, 1)`
-/// were charged 1.1%, where the same without it was refused at 104%: GTK
-/// draws them twice mirrored, on the window (461 ms; 4,000 of them, 45 s).
+/// were charged 1.1%, where GTK drew them twice mirrored, on the window.
 /// ((c), SVG data ending in a comma, GTK's parser refuses, and so does the
-/// meter now: 16-C7.) The rule since: a blur under a turn, a mirror or an
-/// uneven scale is charged where GTK 4.24 draws it and where a GTK fixed
-/// would, whatever came before it.
+/// meter now: 16-C7.) Since round 19 replay pushes GTK's frame before each
+/// blur, so whatever came before it a blur is drawn where it's meant:
+/// mirrored onto the window, they are refused; mirrored off it, cheap.
 #[test]
-fn a_blur_under_a_mirror_is_charged_twice_whatever_came_before_it() {
+fn a_mirrored_blur_is_charged_where_it_is_meant_whatever_came_before_it() {
     let conics = "for _ = 1, 40 do draw:rect(0, 0, 760, 640, gmnb.conic({ center = { 380, 320 }, angle = 30, colors = { '#ff0000', '#00ff00', '#0000ff' } })) end";
-    let frame = |before: &str| {
+    let frame = |onto: &str, before: &str| {
         charged(
             "mirrored-after",
             &format!(
-                "local grain = gmnb.image('grain8.png') draw:scale(-1, 1) {before} \
+                "local grain = gmnb.image('grain8.png') draw:scale(-1, 1) {onto} {before} \
                  draw:push_blur(1) {conics} draw:pop()"
             ),
             760.0,
             640.0,
         )
     };
-    let charged_as_single = [
+    let not_where_meant = [
         ("nothing", ""),
         (
             "(a) a gradient stroke of no contour",
@@ -4802,45 +4805,55 @@ fn a_blur_under_a_mirror_is_charged_twice_whatever_came_before_it() {
     ]
     .into_iter()
     .filter_map(|(case, before)| {
-        let got = frame(before);
-        (!got.as_ref().is_err_and(|m| m.contains("would cost"))).then(|| format!("{case}: {got:?}"))
+        let (on, off) = (frame("draw:translate(-760, 0)", before), frame("", before));
+        let fine = on.as_ref().is_err_and(|m| m.contains("would cost"))
+            && off.as_ref().is_ok_and(|c| c.0 < 0.05);
+        (!fine).then(|| format!("{case}: onto the window {on:?}, off it {off:?}"))
     })
     .collect::<Vec<_>>();
-    assert!(charged_as_single.is_empty(), "{charged_as_single:#?}");
+    assert!(not_where_meant.is_empty(), "{not_where_meant:#?}");
 }
 
-/// The same rule where GTK did push a frame first: a circle under
-/// `scale(0.01)` makes it push one (its check is for no transform at all),
-/// and `scale(-100, 100)` after it is GTK's whole chain at the blur, which
-/// it then transforms twice: `scale(100, 100)`, where the transform meant is
-/// `scale(-1, 1)` and twice that is none. 40 conics over 7.6 x 6.4 are drawn
-/// over the window; charged from each place GTK's frame may be, they are
-/// refused (taken twice from the layer's frame alone, they cost nothing).
+/// The same where GTK did push a frame first: a circle under `scale(0.01)`
+/// makes it push one (its check is for no transform at all), and
+/// `scale(-100, 100)` after it is GTK's whole chain at the blur. GTK 4.24
+/// transformed what the blur holds by that twice (40 conics over 7.6 x 6.4
+/// drawn over the window); with GTK's frame pushed first they're drawn
+/// once, mirrored, 7.6 x 6.4 px, and charged as the same blur with no
+/// frame before it.
 #[test]
-fn a_blur_after_a_frame_gtk_pushed_is_charged_where_gtk_draws_it() {
+fn a_blur_after_a_frame_gtk_pushed_is_charged_where_it_is_meant() {
     let conics = "for _ = 1, 40 do draw:rect(0, 0, 7.6, 6.4, gmnb.conic({ center = { 3.8, 3.2 }, angle = 30, colors = { '#ff0000', '#00ff00', '#0000ff' } })) end";
-    let got = charged(
-        "pushed-before",
-        &format!(
-            "draw:scale(0.01, 0.01) draw:circle(1, 1, 1, '#ffffff') draw:scale(-100, 100) \
-             draw:push_blur(1) {conics} draw:pop()"
-        ),
-        760.0,
-        640.0,
+    let blurred = |before: &str| {
+        charged(
+            "pushed-before",
+            &format!(
+                "draw:translate(100, 100) {before} draw:translate(-7.6, 0) \
+                 draw:push_blur(1) {conics} draw:pop()"
+            ),
+            760.0,
+            640.0,
+        )
+        .unwrap()
+    };
+    let (pushed, alone) = (
+        blurred("draw:scale(0.01, 0.01) draw:circle(1, 1, 1, '#ffffff') draw:scale(-100, 100)"),
+        blurred("draw:scale(-1, 1)"),
     );
+    assert!(pushed.0 > 0.0 && pushed.0 < 0.01, "{pushed:?}");
     assert!(
-        got.as_ref().is_err_and(|m| m.contains("would cost")),
-        "{got:?}"
+        (pushed.0 - alone.0).abs() <= 1e-3 * alone.0
+            && (pushed.1 - alone.1).abs() <= 1e-3 * alone.1,
+        "{pushed:?} {alone:?}"
     );
 }
 
-/// "Uniform" is GTK's check in its floats and the meter's alike, and in any
-/// doubt it isn't: a scale whose steps are each the same both ways (three
-/// of them, whatever their product rounds to) is never transformed twice;
-/// steps that aren't, though their product is (`scale(2, 1)`, `scale(1, 2)`,
-/// `scale(0.5, 0.5)`), are charged twice too.
+/// Steps whose product is no scale at all, each the same both ways or not
+/// (`scale(2, 1)`, `scale(1, 2)`, `scale(0.5, 0.5)`), leave a blur where it
+/// is meant, and the meter charges it there: GTK may push its frame for
+/// them (replay's push before a blur), which moves nothing.
 #[test]
-fn a_uniform_scale_is_one_whose_every_step_is() {
+fn a_blur_under_steps_that_compose_to_none_is_charged_as_under_none() {
     let cost = |steps: &str| {
         charged(
             "uniform-steps",
@@ -4857,8 +4870,9 @@ fn a_uniform_scale_is_one_whose_every_step_is() {
     let one = cost("");
     let each = cost("draw:scale(0.1, 0.1) draw:scale(3, 3) draw:scale(10 / 3, 10 / 3)");
     let product = cost("draw:scale(2, 1) draw:scale(1, 2) draw:scale(0.5, 0.5)");
+    assert!(one > 0.0, "{one}");
     assert!((each - one).abs() <= 1e-6 * one, "{each} {one}");
-    assert!(product > 1.01 * one, "{product} {one}");
+    assert!((product - one).abs() <= 1e-6 * one, "{product} {one}");
 }
 
 /// 16-G1 (Medium): GTK's renderers hand what they draw of a path to Cairo,
@@ -4870,8 +4884,8 @@ fn a_uniform_scale_is_one_whose_every_step_is() {
 /// rounded rect and a border past it the software one. What lies past 10^5
 /// of the window is left out (GTK draws nothing of it there, and it is
 /// charged nothing); a shape GTK is handed may reach 2^22 = 4,194,304 at most, where
-/// it is drawn and where a blur under a turn has it drawn again, but a rect
-/// or a picture (none crashed at 10^7, turned or not, in any paint). The
+/// it is drawn (in a blur under a turn too, drawn once since round 19's
+/// push), but a rect or a picture (none crashed at 10^7, turned or not, in any paint). The
 /// meter's fuzz runs these through GTK first (`G1_CASES`).
 #[test]
 fn shapes_gtk_cant_draw_are_left_out_or_refused() {
@@ -4888,9 +4902,6 @@ fn shapes_gtk_cant_draw_are_left_out_or_refused() {
         "draw:stroke(gmnb.path():move_to(31.4, 8.6e8):curve_to(13, -42.8, 0, 62, 109, 0), 2, '#ff0000')",
         "draw:rounded_rect(-11.8, 46.4, 118, 2.4e8, 1, '#81a85505')",
         "draw:border(75.8, 10, 23.8, 7e8, 21.7, 4, '#6802ae0d')",
-        // (Within the bound where meant, past it where a blur GTK mirrors
-        // draws it again: scale(-800, 1) twice is scale(640000, 1).)
-        "draw:scale(-800, 1) draw:push_blur(0) draw:fill(gmnb.path():move_to(0, 0):curve_to(100, 10, 200, 20, 500, 30):line_to(0, 40), '#ffffff') draw:pop()",
         // (Just past 2^22.)
         "draw:fill(gmnb.path():curve_to(28, 69.18, 1, 0, -4.2e6, 1):line_to(4.2e6, 33.06), '#35c2e946')",
     ] {
@@ -4900,7 +4911,7 @@ fn shapes_gtk_cant_draw_are_left_out_or_refused() {
             "{body}: {got:?}"
         );
     }
-    // Drawn: a rect however far, the same mirrored fill with no blur, an
+    // Drawn: a rect however far, the same mirrored fill with a blur or none, an
     // ordinary card under a turn and an uneven scale in a blur; and within
     // 2^22, what 0.3 drew and a bound of 5 x 10^5 refused (the eighteenth
     // round): a horizon, a circle of radius 10^6 whose top is the window's
@@ -4918,6 +4929,9 @@ fn shapes_gtk_cant_draw_are_left_out_or_refused() {
         "draw:rect(-500, -500, 1e7, 1e7, gmnb.radial({ colors = { '#ffffff1a', '#ffffff00' } }))",
         "draw:translate(48, 36) draw:rotate(30) draw:translate(-48, -36) draw:rect(-1e7, -10, 2e7, 20, '#ff0000')",
         "draw:scale(-800, 1) draw:fill(gmnb.path():move_to(0, 0):curve_to(100, 10, 200, 20, 500, 30):line_to(0, 40), '#ffffff')",
+        // (In a blur too: GTK 4.24 mirrored it twice, scale(640000, 1), past
+        // the bound; with replay's push it is drawn once, where meant.)
+        "draw:scale(-800, 1) draw:push_blur(0) draw:fill(gmnb.path():move_to(0, 0):curve_to(100, 10, 200, 20, 500, 30):line_to(0, 40), '#ffffff') draw:pop()",
         "draw:save() draw:translate(48, 36) draw:rotate(15) draw:scale(3, 1) draw:push_blur(8) \
          draw:rounded_rect(-100, -50, 200, 100, 12, '#336699') draw:pop() draw:restore()",
     ] {
@@ -4983,12 +4997,13 @@ fn tile_held(name: &str, body: &str) -> Result<f64, String> {
         .map_err(|e| e.to_string())
 }
 
-/// 16-C1 (Medium): GTK draws a blur's content twice transformed only as a
-/// fact of its snapshot (a `push_blur` under a turn, a mirror or an uneven
-/// scale), never because the meter's doubles and GTK's floats differ:
-/// translations alone (1e6, then 0.01, then -1e6: the 0.01 lost in a float)
-/// were taken as a blur GTK transforms twice, and in a tile each circle was
-/// charged the whole tile (25 of them, 1,075,200 bytes: refused; 0.3, 800).
+/// 16-C1 (Medium): GTK 4.24 drew a blur's content twice transformed only as
+/// a fact of its snapshot (a `push_blur` under a turn, a mirror or an uneven
+/// scale, before round 19's push), never because the meter's doubles and
+/// GTK's floats differ: translations alone (1e6, then 0.01, then -1e6: the
+/// 0.01 lost in a float) were taken as a blur GTK transforms twice, and in a
+/// tile each circle was charged the whole tile (25 of them, 1,075,200 bytes:
+/// refused; 0.3, 800). Translations alone are charged as unmoved.
 #[test]
 fn translation_only_tile() {
     let moved = "draw:translate(1e6, 0) draw:translate(0.01, 0) draw:translate(-1e6, 0)";
@@ -5007,61 +5022,78 @@ fn translation_only_tile() {
     assert!((moved_cost - plain).abs() <= 1e-9, "{moved_cost} {plain}");
 }
 
-/// 16-C3: a blur inside one GTK transforms twice is held to 1,000 pixels on
-/// screen as GTK draws it: under `scale(10, 1)` and a `push_blur(0)`, GTK
-/// draws a `push_blur(11)` 1,100 pixels across (it was held as 110).
+/// 16-C3: a blur inside another under an uneven scale is held to 1,000
+/// pixels on screen as GTK draws it: under `scale(20, 1)` and a
+/// `push_blur(0)`, a `push_blur(51)` is 1,020 pixels across. (GTK 4.24
+/// drew one of 11 under `scale(10, 1)` 1,100 across, transformed twice;
+/// with replay's push before a blur, round 19, it is 110 across.)
 #[test]
-fn a_blur_in_a_blur_gtk_turns_twice_is_held_to_its_reach_as_drawn() {
-    let nested = |r: u32| {
+fn a_blur_in_a_blur_under_an_uneven_scale_is_held_to_its_reach_as_drawn() {
+    let nested = |s: u32, r: u32| {
         format!(
-            "draw:scale(10, 1) draw:push_blur(0) draw:push_blur({r}) \
+            "draw:scale({s}, 1) draw:push_blur(0) draw:push_blur({r}) \
              draw:rect(0, 0, 10, 10, '#ffffff') draw:pop() draw:pop()"
         )
     };
-    let over = charged("blur-in-doubled", &nested(11), 400.0, 300.0);
+    let over = charged("blur-in-uneven", &nested(20, 51), 400.0, 300.0);
     assert!(
         over.as_ref()
             .is_err_and(|m| m.contains("a blur of more than 1000 pixels on screen")),
         "{over:?}"
     );
-    // (At 9, 900 pixels: not refused for its radius, whatever its surface
-    // costs.)
-    let under = charged("blur-in-doubled-ok", &nested(9), 400.0, 300.0);
-    assert!(
-        under
-            .as_ref()
-            .err()
-            .is_none_or(|m| !m.contains("pixels on screen")),
-        "{under:?}"
-    );
+    // (At 49, 980 pixels, and 16-C3's 11 under `scale(10, 1)`, 110: not
+    // refused for their radius, whatever their surface costs.)
+    for (s, r) in [(20, 49), (10, 11)] {
+        let under = charged("blur-in-uneven-ok", &nested(s, r), 400.0, 300.0);
+        assert!(
+            under
+                .as_ref()
+                .err()
+                .is_none_or(|m| !m.contains("pixels on screen")),
+            "{s} {r}: {under:?}"
+        );
+    }
 }
 
-/// 16-C5: a shadow in a blur GTK mirrors twice moves what GTK draws its own
-/// way: under `scale(-1, -1)` GTK draws the rect at (-200, 24), off the
-/// window, and its shadow 220 to the right, on it; the meter kept one move
-/// each way, the meant one's, and charged nothing.
+/// 16-C5: a shadow in a mirrored blur is drawn and charged where it is
+/// meant, mirrored once: under `scale(-1, -1)` about the window's middle
+/// the rect at (-200, 24) is off the window and its shadow, 220 to the
+/// right, on it, as unmirrored; about the origin both are off it. (GTK 4.24
+/// drew them mirrored twice, and the meter charged them where meant too.)
 #[test]
-fn a_mirrored_shadow_in_a_doubled_blur_is_charged_where_gtk_moves_it() {
+fn a_shadow_in_a_mirrored_blur_is_charged_where_it_is_meant() {
     let shadow = "draw:push_shadow({ { x = 220, y = 0, blur = 0, color = '#000000' } }) \
                   draw:rect(-200, 24, 8, 8, '#ffffff') draw:pop()";
-    let (mirrored, _) = charged(
-        "mirrored-shadow",
-        &format!("draw:scale(-1, -1) draw:push_blur(0) {shadow} draw:pop()"),
-        400.0,
-        300.0,
-    )
-    .unwrap();
-    let (plain, _) = charged("plain-shadow", shadow, 400.0, 300.0).unwrap();
-    assert!(plain > 0.0 && mirrored >= plain, "{mirrored} {plain}");
+    let blurred = |turn: &str| {
+        charged(
+            "mirrored-shadow",
+            &format!("{turn} draw:push_blur(0) {shadow} draw:pop()"),
+            400.0,
+            300.0,
+        )
+        .unwrap()
+    };
+    let (mirrored, away, plain) = (
+        blurred("draw:translate(400, 300) draw:scale(-1, -1)"),
+        blurred("draw:scale(-1, -1)"),
+        blurred(""),
+    );
+    assert!(plain.0 > 0.0, "{plain:?}");
+    assert!(
+        (mirrored.0 - plain.0).abs() <= 1e-6 * plain.0,
+        "{mirrored:?} {plain:?}"
+    );
+    assert!(away.0 < 1e-3 * plain.0, "{away:?} {plain:?}");
 }
 
-/// 16-C6: an effect around what GTK draws as meant and what it draws twice
-/// transformed is one surface over both, as GTK makes it: here a blur over
-/// a rect at the top left and one mirrored twice to the bottom right (its
-/// meant place, the top left too) is a window's surface, not two small
-/// ones.
+/// 16-C6: an effect around an ordinary child and one in a mirrored blur is
+/// one surface over both, where they are drawn, as GTK makes it: here a blur
+/// over a rect at the top left and one mirrored about the window's middle
+/// from the bottom right to beside it is the same small surface as the two
+/// unmirrored, not the window's. (GTK 4.24 drew the second mirrored twice,
+/// at the bottom right, and the meter held the window's surface.)
 #[test]
-fn an_effect_around_ordinary_and_doubled_children_is_one_surface() {
+fn an_effect_around_ordinary_and_mirrored_children_is_one_surface_where_they_are() {
     let (mixed, mixed_held) = charged(
         "mixed-children",
         "draw:push_blur(4) draw:rect(0, 0, 10, 10, '#ffffff') draw:save() \
@@ -5073,6 +5105,14 @@ fn an_effect_around_ordinary_and_doubled_children_is_one_surface() {
     .unwrap();
     let (plain, plain_held) = charged(
         "mixed-plain",
+        "draw:push_blur(4) draw:rect(0, 0, 10, 10, '#ffffff') draw:push_blur(0) \
+         draw:rect(10, 10, 10, 10, '#ffffff') draw:pop() draw:pop()",
+        400.0,
+        300.0,
+    )
+    .unwrap();
+    let (window, window_held) = charged(
+        "mixed-window",
         "draw:push_blur(4) draw:rect(0, 0, 10, 10, '#ffffff') \
          draw:rect(380, 280, 10, 10, '#ffffff') draw:pop()",
         400.0,
@@ -5080,8 +5120,13 @@ fn an_effect_around_ordinary_and_doubled_children_is_one_surface() {
     )
     .unwrap();
     assert!(
-        mixed >= 0.99 * plain && mixed_held >= 0.99 * plain_held,
+        (mixed - plain).abs() <= 1e-6 * plain
+            && (mixed_held - plain_held).abs() <= 1e-6 * plain_held,
         "{mixed} {mixed_held} / {plain} {plain_held}"
+    );
+    assert!(
+        mixed_held < 0.1 * window_held,
+        "{mixed_held} against the window's {window_held} ({window})"
     );
 }
 
@@ -5283,8 +5328,8 @@ fn r18_what_is_left_out_is_charged_nothing() {
 /// A path's call left out (16-G1's cull) inside blurs under a turn: its
 /// stand-in (18-C1) is a fill GTK makes no node of, so the blurs around it
 /// hold nothing of it and cost what they cost empty. Charged as a pixel, it
-/// gave each blur a surface (one GTK 4.24 turns twice, charged anywhere it
-/// may land): of the fuzz's frames, 3 more were refused and 30 charged
+/// gave each blur a surface (one GTK 4.24 turned twice, charged anywhere it
+/// might land): of the fuzz's frames, 3 more were refused and 30 charged
 /// more than 4 times b691bef's (round 18's base-against-head check), and
 /// 2,487 of 1,006,069 were charged bytes for a frame GTK has no node of.
 #[test]
@@ -5390,10 +5435,13 @@ fn r19_a_single_shadow_level_charges_its_content_once() {
 
 /// Round 19, the coordinator's decisions 2 and 3 (Cairo's limits, which end
 /// the process in 0.3 too, measured on GTK 4.24's software renderer with
-/// gdb): a radial gradient Cairo can't hand pixman, in a mask or a shadow
-/// under a turn, and an effect's surface past 2^14 a side in its own
-/// coordinates, are refused; what is well within them is drawn. In the meter
-/// fuzz's frame (96 x 72), as the fuzz found them.
+/// gdb), as they stand with replay's push before a blur: a radial gradient
+/// Cairo can't hand pixman, under a turn in a mask of luminance or
+/// inverted, and a shadow whose blur's surface would pass 2^14 a side in its
+/// own coordinates, are refused; what is well within them is drawn, and so
+/// is what 0.3 crashed on in a blur under a turn that the push has GTK draw
+/// in the blur's own frame. In the meter fuzz's frame (96 x 72), as the fuzz
+/// found them.
 #[test]
 fn r19_what_the_software_renderer_cannot_draw_is_refused() {
     let at = |case: &str, x: f64| -> Result<(f64, f64), String> {
@@ -5405,9 +5453,11 @@ fn r19_what_the_software_renderer_cannot_draw_is_refused() {
         )
     };
     // A radial gradient filling a path out to `x`, under rotate(48) in a
-    // blur inside an inverted-luminance mask (crash-22003-34158): Cairo drew
-    // it to 400,000 and aborted from 450,000 (its pattern needed a matrix
-    // entry of 1.99 x 10^7 there, pixman holding 32,767).
+    // blur inside an inverted-luminance mask (crash-22003-34158): 0.3's
+    // Cairo drew it to 400,000 and aborted from 450,000 (its pattern needed
+    // a matrix entry of 1.99 x 10^7 there, pixman holding 32,767). With
+    // GTK's frame pushed first, the blur's surface holds it unturned: drawn
+    // to 2 x 10^6 (and refused past 2^22 for its reach, G1).
     let radial_in_blur = concat!(
         r#"draw:border(104.76604743779248, -4.726111951035177, 76.94172717559199, 22.133547222071456, 16230569.737428034, 75.43638449673252, '#424c9a00') "#,
         r#"draw:push_mask('inverted-luminance') "#,
@@ -5423,12 +5473,8 @@ fn r19_what_the_software_renderer_cannot_draw_is_refused() {
         r#"draw:restore() "#,
         r#"draw:fill(gmnb.path():rounded_rect(0.7166310794692592, 48.87560313667643, 14.234129942550897, 23.8950176538369, 14.937457576923263):close():line_to(-2.7619918572009503, 50.5299256649036):line_to(36.67614065386153, 97.70642940638307):circle(-18.951168660019462, 76.48910574295546, 38.0):quad_to(1e-40, 111.45144264707704, 1e-40, 90.48978089785385), '#788e856c', 'winding')  draw:pop() "#,
     );
-    for x in [30_000.0, 100_000.0, 400_000.0] {
+    for x in [30_000.0, 400_000.0, 450_000.0, 950_884.0, 2_000_000.0] {
         at(radial_in_blur, x).unwrap_or_else(|e| panic!("{x}: {e}"));
-    }
-    for x in [450_000.0, 950_884.0] {
-        let e = at(radial_in_blur, x).unwrap_err();
-        assert!(e.contains("a radial gradient under a turn"), "{x}: {e}");
     }
     // One under rotate(134) in an inverted-luminance mask, no blur
     // (crash-21006-29035): drawn to 2.5 x 10^6, aborted from 3 x 10^6.
@@ -5451,9 +5497,11 @@ fn r19_what_the_software_renderer_cannot_draw_is_refused() {
     let e = at(radial_in_mask, 3_000_000.0).unwrap_err();
     assert!(e.contains("a radial gradient under a turn"), "{e}");
     // A curve's fill under scale(0.0077, -0.6) and rotate(171) in a blur
-    // holding a shadow (crash-21002-20671): the shadow's blur surface was
-    // 17,883 px wide at a control point of 2 x 10^5 (drawn) and 35,699 at
-    // 4 x 10^5 (Cairo refused it, and GTK ended on a null context).
+    // holding a shadow (crash-21002-20671): in 0.3 the shadow's blur surface
+    // was 17,883 px wide at a control point of 2 x 10^5 (drawn) and 35,699
+    // at 4 x 10^5 (Cairo refused it, and GTK ended on a null context). With
+    // GTK's frame pushed first the shadow is in the blur's own frame: drawn
+    // to 10^7.
     let shadow_in_blur = concat!(
         r#"draw:save() "#,
         r#"draw:scale(0.007663315130143289, -0.5990588129639969) "#,
@@ -5469,11 +5517,26 @@ fn r19_what_the_software_renderer_cannot_draw_is_refused() {
         r#"draw:restore() "#,
         r#"draw:restore() "#,
     );
-    at(shadow_in_blur, 100_000.0).unwrap();
-    for x in [200_000.0, 400_000.0] {
-        let e = at(shadow_in_blur, x).unwrap_err();
-        assert!(e.contains("blur's surface would be"), "{x}: {e}");
+    for x in [100_000.0, 400_000.0, 1e6, 1e7] {
+        at(shadow_in_blur, x).unwrap_or_else(|e| panic!("{x}: {e}"));
     }
+    // A shadow under scale(s, 1) and rotate(45) over the window: its blur's
+    // surface is the window's clip in its own units, 48,044 px wide under
+    // scale(0.001, 1), where Cairo refuses it and GTK ends on a null context
+    // (SIGSEGV, with the push and without), and 24,044 under scale(0.002, 1),
+    // which GTK draws: refused, inside 2^14's margin. Under scale(0.004, 1)
+    // drawn.
+    let shadow_turned = |s: &str| {
+        format!(
+            "draw:scale({s}, 1) draw:rotate(45) draw:push_shadow({{ {{ x = 0, y = 0, blur = 4, color = '#000000' }} }}) \
+             draw:rect(0, 0, 1e7, 50, '#ff0000') draw:pop()"
+        )
+    };
+    for s in ["0.001", "0.002"] {
+        let e = at(&shadow_turned(s), 0.0).unwrap_err();
+        assert!(e.contains("blur's surface would be"), "{s}: {e}");
+    }
+    at(&shadow_turned("0.004"), 0.0).unwrap();
 }
 
 /// Astra's eighteenth review, C4, and Claude's, CC2: SVG data GTK makes no

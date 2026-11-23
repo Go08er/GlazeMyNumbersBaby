@@ -283,7 +283,8 @@ impl Rng {
             return match self.below(6) {
                 // (A curve from the window out past Cairo's 2^23 px, as the
                 // fills that crashed GTK's renderers; and the same in a blur
-                // GTK draws twice transformed: 16-G1.)
+                // under a turn, which GTK 4.24 drew twice transformed before
+                // round 19's push: 16-G1.)
                 4 => format!(
                     "draw:fill(gmnb.path():curve_to({}, {}, {}, {}, {:?}, {}):line_to({:?}, {}), {})",
                     self.num(),
@@ -510,8 +511,9 @@ impl Rng {
                 inner(self)
             ),
             // A blur right under a turn, a mirror or an uneven scale round
-            // the window's middle (GTK 4.24 transforms what is in it twice:
-            // R-A).
+            // the window's middle (GTK 4.24 transforms what is in it twice,
+            // R-A, unless GTK's frame is pushed first, as replay does since
+            // round 19).
             8 => format!(
                 "draw:save() draw:translate(48, 36) {} draw:translate(-48, -36) draw:push_blur({:?}) {} draw:pop() draw:restore()",
                 match self.below(3) {
@@ -628,8 +630,9 @@ impl Rng {
         }
     }
 
-    /// A transform GTK 4.24 draws a blur's content under twice: a turn, a
-    /// mirror, an uneven scale (R-A).
+    /// A transform GTK 4.24 would draw a blur's content under twice: a turn,
+    /// a mirror, an uneven scale (R-A; replay pushes GTK's frame first since
+    /// round 19).
     fn doubling(&mut self) -> String {
         match self.below(5) {
             0 => format!("draw:rotate({:?})", self.uniform(-180.0, 180.0)),
