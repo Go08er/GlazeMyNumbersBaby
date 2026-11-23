@@ -1005,3 +1005,25 @@ fn an_animation_over_no_area_asks_for_no_frame() {
     );
     assert!(close(drawn(&theme, 0.0).due, 0.1));
 }
+
+/// Astra's eighteenth review, C3: an animation left out (drawn past 10^5
+/// of the window: 16-G1's cull) has nothing handed GTK, and asks for no
+/// next frame; it still had the layer woken for each of its frames. One
+/// on the window does.
+#[test]
+fn r18_an_animation_left_out_asks_for_no_frame() {
+    let d = dir("culled");
+    d.put("a.gif", &fixture("anim.gif"));
+    let theme = d.background(
+        r#"local a = gmnb.animation("a.gif")"#,
+        "draw:image(a, 3e5, 0, 8, 6)",
+    );
+    let left_out = drawn(&theme, 0.0);
+    assert!(left_out.list.ops.is_empty(), "{:?}", left_out.list.ops);
+    assert_eq!(left_out.due, None);
+    let theme = d.background(
+        r#"local a = gmnb.animation("a.gif")"#,
+        "draw:image(a, 3e5, 0, 8, 6) draw:image(a, 0, 0, 8, 6)",
+    );
+    assert!(close(drawn(&theme, 0.0).due, 0.1));
+}

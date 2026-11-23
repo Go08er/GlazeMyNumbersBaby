@@ -512,6 +512,14 @@ impl Recorder {
     }
 
     pub(crate) fn push(&mut self, what: &str, op: Op) -> mlua::Result<()> {
+        self.push_recorded(what, op).map(|_| ())
+    }
+
+    /// [`Recorder::push`], and whether the call was recorded: `false`, it
+    /// was left out (16-G1's verdict, past 10^5 of what can be seen), and
+    /// GTK is handed nothing of it (Astra's eighteenth review, C3: an
+    /// animation left out still had the layer woken for its next frame).
+    pub(crate) fn push_recorded(&mut self, what: &str, op: Op) -> mlua::Result<bool> {
         // (Refused before it is charged: what a picture's draw set for the
         // meter goes with it.)
         if let Err(e) = self.ready(what) {
@@ -594,7 +602,7 @@ impl Recorder {
         }
         match verdict {
             crate::cost::Verdict::Drawn => {}
-            crate::cost::Verdict::Off => return Ok(()),
+            crate::cost::Verdict::Off => return Ok(false),
             crate::cost::Verdict::Far(reach) => {
                 return Err(bad(
                     what,
@@ -614,7 +622,7 @@ impl Recorder {
             return Err(self.over(what, too_much_offscreen(held, limit, tile)));
         }
         self.ops.push(op);
-        Ok(())
+        Ok(true)
     }
 
     /// Opens `parts` pushes (a mask or a blend has two).
@@ -1984,10 +1992,12 @@ pub(crate) fn picture_op(s: &Shared, how: &PictureDraw, id: f64, rect: Rect) -> 
     } else if let Op::Tile { .. } = &op {
         rec.meter.tiled(pixels);
     }
-    rec.push(name, op)?;
+    let recorded = rec.push_recorded(name, op)?;
     // (Not for one refused, nor one over no area, which nothing shows:
-    // Astra's twelfth review, item 2.)
+    // Astra's twelfth review, item 2; nor one left out, Astra's
+    // eighteenth, C3.)
     if let Some(due) = due_next
+        && recorded
         && rect[2] > 0.0
         && rect[3] > 0.0
     {
