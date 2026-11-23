@@ -154,6 +154,9 @@ fn walk(
         walk(&n.child(), ctm, c, layer, depth, out);
     } else if let Some(n) = node.downcast_ref::<gsk::OpacityNode>() {
         walk(&n.child(), ctm, Some(clip), layer, depth, out);
+    } else if let Some(n) = node.downcast_ref::<gsk::BlendNode>() {
+        walk(&n.bottom_child(), ctm, Some(clip), layer, depth, out);
+        walk(&n.top_child(), ctm, Some(clip), layer, depth, out);
     } else if let Some(n) = node.downcast_ref::<gsk::DebugNode>() {
         walk(&n.child(), ctm, Some(clip), layer, depth, out);
     } else if let Some(n) = node.downcast_ref::<gsk::MaskNode>() {
@@ -219,6 +222,9 @@ fn clears(node: &gsk::RenderNode, layer: Aff, out: &mut Gtk) {
         clears(&n.child(), layer, out);
     } else if let Some(n) = node.downcast_ref::<gsk::OpacityNode>() {
         clears(&n.child(), layer, out);
+    } else if let Some(n) = node.downcast_ref::<gsk::BlendNode>() {
+        clears(&n.bottom_child(), layer, out);
+        clears(&n.top_child(), layer, out);
     } else if let Some(n) = node.downcast_ref::<gsk::DebugNode>() {
         clears(&n.child(), layer, out);
     } else if let Some(n) = node.downcast_ref::<gsk::ShadowNode>() {
@@ -256,7 +262,7 @@ fn stand_ins(list: &DisplayList) -> Vec<[f64; 4]> {
     out
 }
 
-const KINDS: [(&str, &str, &str); 14] = [
+const KINDS: [(&str, &str, &str); 16] = [
     ("nothing", "", ""),
     ("a clip", "draw:push_clip(0, 0, 20, 60)", "draw:pop()"),
     (
@@ -279,6 +285,16 @@ const KINDS: [(&str, &str, &str); 14] = [
     (
         "an inverted alpha mask",
         "draw:push_mask('inverted-alpha') draw:rect(0, 0, 20, 60, '#ffffff') draw:pop()",
+        "draw:pop()",
+    ),
+    (
+        "an inverted luminance mask",
+        "draw:push_mask('inverted-luminance') draw:rect(0, 0, 20, 60, '#ffffff') draw:pop()",
+        "draw:pop()",
+    ),
+    (
+        "a blend drawn in both",
+        "draw:push_blend('screen') draw:rect(0, 0, 20, 60, '#00ff00') draw:pop()",
         "draw:pop()",
     ),
     (
@@ -305,8 +321,76 @@ const KINDS: [(&str, &str, &str); 14] = [
     ),
 ];
 
-const TRANSFORMS: [(&str, &str); 4] = [
+/// Blurs one inside another, with what lies between: each blur's surface is
+/// compared, the inner's too (Astra's diff review of round 21, item 8 and
+/// its suspected case: under a turn between them, GTK bounds the inner's
+/// child in the inner's frame, grows it, and turns the box).
+const NESTED: [(&str, &str); 5] = [
+    (
+        "a turn of 45 between two blurs (Astra's probe)",
+        "draw:push_blur(4) draw:translate(48, 36) draw:rotate(45) draw:push_blur(4) \
+         draw:rect(-100, -100, 1, 1, '#ff0000') draw:rect(100, 100, 1, 1, '#ff0000') draw:pop() draw:pop()",
+    ),
+    (
+        "a turn of 30 and a clip between two blurs",
+        "draw:push_blur(4) draw:translate(48, 36) draw:rotate(30) draw:push_clip(-40, -40, 80, 80) draw:push_blur(4) \
+         draw:rect(-100, -100, 10, 10, '#ff0000') draw:rect(20, 20, 10, 10, '#ff0000') draw:pop() draw:pop() draw:pop()",
+    ),
+    (
+        "a scale of 2 between two blurs",
+        "draw:push_blur(4) draw:scale(2, 2) draw:push_blur(4) \
+         draw:rect(0, 0, 10, 10, '#ff0000') draw:rect(30, 20, 10, 10, '#ff0000') draw:pop() draw:pop()",
+    ),
+    (
+        "a shadow between two blurs",
+        "draw:push_blur(4) draw:push_shadow({ { x = 20, y = 5, blur = 0, color = '#000000' } }) draw:push_blur(4) \
+         draw:rect(0, 0, 10, 10, '#ff0000') draw:pop() draw:pop() draw:pop()",
+    ),
+    (
+        "a mirror between two blurs",
+        "draw:push_blur(4) draw:translate(96, 0) draw:scale(-1, 1) draw:push_blur(4) \
+         draw:rect(0, 0, 10, 10, '#ff0000') draw:rect(50, 40, 10, 10, '#ff0000') draw:pop() draw:pop()",
+    ),
+];
+
+/// GTK's nodes of no size (Claude's diff review of round 21, #1): a plain
+/// clip that meets nothing it holds keeps a line or a point where the two
+/// would meet (`gsk_rect_intersection`), a mask whose parts don't meet is
+/// one at its frame's origin (`graphene_rect_zero`), and the boxes around
+/// them take them in; a rounded clip makes none. Each with something drawn
+/// beside it, far from the origin, under each transform.
+const NOTHING_MET: [(&str, &str); 5] = [
+    (
+        "a clip that meets nothing, the near rect beside it",
+        "draw:rect(0, 0, 10, 50, '#ff0000') draw:push_clip(0, 0, 20, 60) \
+         draw:rect(12000, 0, 10, 50, '#ff0000') draw:pop()",
+    ),
+    (
+        "a clip that meets nothing near the origin, a rect far off",
+        "draw:rect(12000, 0, 10, 50, '#ff0000') draw:push_clip(0, 0, 20, 60) \
+         draw:rect(40, 0, 10, 50, '#ff0000') draw:pop()",
+    ),
+    (
+        "a mask whose parts don't meet, far from the origin",
+        "draw:rect(12000, 0, 10, 50, '#ff0000') draw:push_mask('alpha') \
+         draw:rect(12000, 0, 10, 50, '#ffffff') draw:pop() draw:rect(12000, 100, 10, 10, '#ff0000') draw:pop()",
+    ),
+    (
+        "a mask whose parts don't meet, moved in a clip",
+        "draw:translate(30, 20) draw:push_clip(-100, -100, 13000, 400) draw:rect(12000, 0, 10, 50, '#ff0000') \
+         draw:push_mask('alpha') draw:rect(12000, 0, 10, 50, '#ffffff') draw:pop() \
+         draw:rect(12000, 100, 10, 10, '#ff0000') draw:pop() draw:pop()",
+    ),
+    (
+        "a rounded clip that meets nothing, a rect far off",
+        "draw:rect(12000, 0, 10, 50, '#ff0000') draw:push_clip(0, 0, 20, 60, 4) \
+         draw:rect(40, 0, 10, 50, '#ff0000') draw:pop()",
+    ),
+];
+
+const TRANSFORMS: [(&str, &str); 5] = [
     ("none", ""),
+    ("moved 30, 20", "draw:translate(30, 20)"),
     ("2 by 1, turned 0", "draw:scale(2, 2)"),
     (
         "turned 30",
@@ -319,7 +403,7 @@ const TRANSFORMS: [(&str, &str); 4] = [
 ];
 
 /// The meter's blurs' surfaces and its stand-ins, and GTK's.
-type Measured = (Vec<[f64; 2]>, Vec<[f64; 4]>, Gtk);
+type Measured = (Vec<(usize, [f64; 2])>, Vec<[f64; 4]>, Gtk);
 
 /// One frame: the meter's blurs' surfaces (or why it refused the frame) and
 /// its stand-ins, and GTK's.
@@ -398,85 +482,119 @@ fn a_blurs_surface_is_gtks_whatever_lies_between_it_and_what_it_holds() {
     let pango = pangocairo::FontMap::default().create_context();
     let mut failures = Vec::new();
     let mut table = String::new();
+    // (An opacity of 0 inside each kind: GTK makes a node of no colour of
+    // what it holds, its bounds only, no surface: the coordinator's round
+    // 22, item 7.)
+    let mut cases: Vec<(String, String, bool)> = Vec::new();
     for (tname, t) in TRANSFORMS {
         for (kname, open, close) in KINDS {
-            for (fname, far) in [
-                ("near", ""),
-                ("near and far", "draw:rect(12000, 0, 10, 50, '#ff0000')"),
-            ] {
-                let body = format!(
-                    "draw:save() {t} draw:push_blur(4) {open} draw:rect(0, 0, 10, 50, '#ff0000') {far} {close} draw:pop() draw:restore()"
-                );
-                let what = format!("{tname}, {kname}, {fname}");
-                let (meter, stood, gtk) = match measure(&dir, &body, &pango) {
-                    Ok(m) => m,
-                    Err(e) => {
-                        failures.push(format!("{what}: refused: {e}"));
-                        continue;
-                    }
-                };
-                // The outermost blur's surface: the meter's last to close;
-                // GTK's, the largest it makes (a shadow draws it twice).
-                let ours = meter.last().copied();
-                let theirs = gtk
-                    .blurs
-                    .iter()
-                    .filter(|(d, _)| *d == 0)
-                    .map(|(_, s)| *s)
-                    .reduce(|a, b| [a[0].max(b[0]), a[1].max(b[1])]);
-                let show = |s: Option<[f64; 2]>| {
-                    s.map_or("none".to_string(), |[w, h]| format!("{w} x {h}"))
-                };
-                table += &format!("{what}: ours {}, GTK's {}\n", show(ours), show(theirs));
-                match (ours, theirs) {
-                    (_, None) => {}
-                    // (GTK's mask node of a source and a mask that don't meet
-                    // is one of no size at its frame's origin, which its blur
-                    // grows by its reach: a surface the meter doesn't charge,
-                    // 2 x the reach a side at most. A Known line, round 21,
-                    // for the coordinator: charging it refuses a Settings
-                    // tile, `what_gtk_draws_nothing_of_costs_nothing_in_a_tile`.)
-                    (None, Some(g)) if kname == "a mask whose mask is left out" => {
-                        let most = 2.0 * reach(0.5 * 4.0 * 2.0) + 1.0;
-                        if g[0] > most || g[1] > most {
-                            failures.push(format!("{what}: GTK's {g:?} past its origin's"));
-                        }
-                    }
-                    (None, Some(g)) => failures.push(format!("{what}: none charged, GTK's {g:?}")),
-                    (Some(o), Some(g)) => {
-                        if o[0] + 1.0 < g[0] || o[1] + 1.0 < g[1] {
-                            failures.push(format!("{what}: ours {o:?} under GTK's {g:?}"));
-                        }
-                        // Where the boxes are the same on each side (no turn
-                        // between the layer and a clip's or a shape's), the
-                        // same surface.
-                        if tname != "turned 30"
-                            && kname != "a transform"
-                            && (o[0] > g[0] + 2.0 || o[1] > g[1] + 2.0)
-                        {
-                            failures.push(format!("{what}: ours {o:?} over GTK's {g:?}"));
-                        }
-                    }
-                }
-                // Each stand-in where the meter took it (a pixel, to a
-                // float's rounding).
-                // (An opacity of 0 is a node of no colour too, over what it
-                // holds: not a stand-in.)
-                let near = |a: &[f64; 4], b: &[f64; 4]| {
-                    a.iter()
-                        .zip(b)
-                        .all(|(x, y)| (x - y).abs() <= 1e-3 * (1.0 + y.abs()))
-                };
-                if kname != "an opacity of 0"
-                    && (stood.len() != gtk.clear.len()
-                        || stood.iter().zip(&gtk.clear).any(|(a, b)| !near(a, b)))
-                {
-                    failures.push(format!(
-                        "{what}: stand-ins ours {stood:?}, GTK's {:?}",
-                        gtk.clear
-                    ));
+            for hidden in [false, true] {
+                for (fname, far) in [
+                    ("near", ""),
+                    ("near and far", "draw:rect(12000, 0, 10, 50, '#ff0000')"),
+                ] {
+                    let content = format!("draw:rect(0, 0, 10, 50, '#ff0000') {far}");
+                    let content = if hidden {
+                        format!("draw:push_opacity(0) {content} draw:pop()")
+                    } else {
+                        content
+                    };
+                    let body = format!(
+                        "draw:save() {t} draw:push_blur(4) {open} {content} {close} draw:pop() draw:restore()"
+                    );
+                    let kind = if hidden {
+                        format!("{kname}, an opacity of 0 in it")
+                    } else {
+                        kname.to_string()
+                    };
+                    // (Exact where the boxes are the same on each side: no
+                    // turn between the layer and a clip's or a shape's.)
+                    let exact = tname != "turned 30" && kname != "a transform";
+                    cases.push((format!("{tname}, {kind}, {fname}"), body, exact));
                 }
             }
+        }
+    }
+    for (name, body) in NESTED {
+        cases.push((name.to_string(), body.to_string(), true));
+    }
+    for (tname, t) in TRANSFORMS {
+        for (name, inner) in NOTHING_MET {
+            let body =
+                format!("draw:save() {t} draw:push_blur(4) {inner} draw:pop() draw:restore()");
+            // (Exact but where the meter can't tell GTK's frame: a turn's
+            // boxes; and a mask's node of nothing in a clip under a squash,
+            // where the clip may push a frame and the meter takes both
+            // origins, the dearest.)
+            let doubt = name.contains("moved in a clip") && tname.starts_with("0.002");
+            cases.push((
+                format!("{tname}, {name}"),
+                body,
+                tname != "turned 30" && !doubt,
+            ));
+        }
+    }
+    for (what, body, exact) in &cases {
+        let (meter, stood, gtk) = match measure(&dir, body, &pango) {
+            Ok(m) => m,
+            Err(e) => {
+                failures.push(format!("{what}: refused: {e}"));
+                continue;
+            }
+        };
+        // Each depth's surface, the largest of it (a shadow draws what it
+        // holds twice): the meter's, and GTK's.
+        let at = |list: &mut dyn Iterator<Item = (usize, [f64; 2])>| {
+            let mut out = std::collections::BTreeMap::<usize, [f64; 2]>::new();
+            for (d, s) in list {
+                let e = out.entry(d).or_insert(s);
+                *e = [e[0].max(s[0]), e[1].max(s[1])];
+            }
+            out
+        };
+        let ours = at(&mut meter.iter().copied());
+        let theirs = at(&mut gtk.blurs.iter().copied());
+        let show =
+            |s: Option<&[f64; 2]>| s.map_or("none".to_string(), |[w, h]| format!("{w} x {h}"));
+        let depths: std::collections::BTreeSet<usize> =
+            ours.keys().chain(theirs.keys()).copied().collect();
+        for d in depths {
+            let (o, g) = (ours.get(&d), theirs.get(&d));
+            let what = if d == 0 {
+                what.clone()
+            } else {
+                format!("{what} [blur {d} in]")
+            };
+            table += &format!("{what}: ours {}, GTK's {}\n", show(o), show(g));
+            match (o, g) {
+                (_, None) => {}
+                (None, Some(g)) => failures.push(format!("{what}: none charged, GTK's {g:?}")),
+                (Some(o), Some(g)) => {
+                    if o[0] + 1.0 < g[0] || o[1] + 1.0 < g[1] {
+                        failures.push(format!("{what}: ours {o:?} under GTK's {g:?}"));
+                    }
+                    if *exact && (o[0] > g[0] + 2.0 || o[1] > g[1] + 2.0) {
+                        failures.push(format!("{what}: ours {o:?} over GTK's {g:?}"));
+                    }
+                }
+            }
+        }
+        // Each stand-in where the meter took it (a pixel, to a float's
+        // rounding). (An opacity of 0 is a node of no colour too, over what
+        // it holds: not a stand-in.)
+        let near = |a: &[f64; 4], b: &[f64; 4]| {
+            a.iter()
+                .zip(b)
+                .all(|(x, y)| (x - y).abs() <= 1e-3 * (1.0 + y.abs()))
+        };
+        if !what.contains("an opacity of 0")
+            && (stood.len() != gtk.clear.len()
+                || stood.iter().zip(&gtk.clear).any(|(a, b)| !near(a, b)))
+        {
+            failures.push(format!(
+                "{what}: stand-ins ours {stood:?}, GTK's {:?}",
+                gtk.clear
+            ));
         }
     }
     eprintln!("BLUR MATRIX\n{table}");

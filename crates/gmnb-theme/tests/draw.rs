@@ -5775,8 +5775,8 @@ fn r21_a_clip_inside_a_blur_cuts_what_its_surface_holds() {
     };
     let near = frame("").unwrap();
     let both = frame("draw:rect(47000, 0, 10, 50, '#ff0000')").unwrap();
-    assert_eq!(near.1, vec![[22.0, 62.0]], "{near:?}");
-    assert_eq!(both.1, vec![[32.0, 62.0]], "{both:?}");
+    assert_eq!(near.1, vec![(0, [22.0, 62.0])], "{near:?}");
+    assert_eq!(both.1, vec![(0, [32.0, 62.0])], "{both:?}");
     assert!(both.0 < 1.5 * near.0, "{both:?} {near:?}");
 }
 

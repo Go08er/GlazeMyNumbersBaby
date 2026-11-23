@@ -483,7 +483,7 @@ pub struct Recorder {
     charged: Option<[f64; 4]>,
     charged_area: f64,
     /// Each blur's own surface in the last finished frame, its sides.
-    blur_surfaces: Vec<[f64; 2]>,
+    blur_surfaces: Vec<(usize, [f64; 2])>,
 }
 
 impl Recorder {
@@ -1901,7 +1901,7 @@ impl Api {
     /// the last finished frame, its sides in its frame's pixels, as each
     /// closed (the innermost first).
     #[doc(hidden)]
-    pub fn frame_blur_surfaces(&self) -> Vec<[f64; 2]> {
+    pub fn frame_blur_surfaces(&self) -> Vec<(usize, [f64; 2])> {
         self.shared.recorder.borrow().blur_surfaces.clone()
     }
 

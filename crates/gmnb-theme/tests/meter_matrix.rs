@@ -77,6 +77,18 @@
 //! to the levels around it whether it makes a surface or not. Of 197,454
 //! cases, 799 are charged so though nothing is seen, at most 7.0% of the
 //! allowance; the masks' worst is back to 27.6%, the copies' to 6.3%.
+//! Since round 22 what is drawn in a level is boxed as GTK groups it (each
+//! transform's shapes boxed together in its frame, then turned: Claude's
+//! diff review, #2), and a clip that meets nothing or a mask whose parts
+//! don't is GTK's node of no size, which the boxes around it take in (#1).
+//! The model's GTK boxes take both in: a clip's line where the boxes would
+//! meet, a mask's point at its frame's origin, and a shadow's, an opacity's
+//! and a blend's node as the box in its frame of what it holds (on screen,
+//! the box of that, as Cairo's clip extents are). Of 197,454 cases, 5,316
+//! are charged though nothing is seen: 3,633 for GTK's boxes (at most 12.6%
+//! of the allowance and 5.2 MB: `flipped`, two blurs around a clip off the
+//! window, whose line is where the square is), 1,151 for masks (27.6%), 427
+//! for copies (6.3%), and 105 for more than one of them.
 //! (`layers::blur_matrix` in the app holds the surface to GTK's nodes.)
 
 use std::fmt::Write as _;
@@ -710,6 +722,31 @@ fn nothing_drawn(shape: &str, [x, y, w, h]: [f64; 4]) -> String {
     }
 }
 
+/// The frame GTK is in inside `outer` (the levels around, outermost first)
+/// under the levels' transform `ml` (`steps`): `ml`'s where a clip's check
+/// (a turn) or a blur's or a shadow's (anything but a positive uniform
+/// scale) pushed one, else the layer's.
+fn gtk_frame(outer: &[Level], steps: &[Step], ml: Aff) -> Aff {
+    let turned = steps
+        .iter()
+        .any(|s| matches!(s, Step::Rotate(a) if a.rem_euclid(360.0) != 0.0));
+    let pushed = outer.iter().any(|l| match l {
+        Level::Clip { mask: false, .. } => turned,
+        Level::Grow { .. } | Level::Copy { .. } => !uniform_levels(steps),
+        _ => false,
+    });
+    if pushed { ml } else { Aff::ID }
+}
+
+/// Every step a positive uniform scale (or a move): GTK's checks pass it.
+fn uniform_levels(list: &[Step]) -> bool {
+    list.iter().all(|s| match s {
+        Step::Translate(..) => true,
+        Step::Scale(x, y) => x == y && *x > 0.0,
+        Step::Rotate(a) => a.rem_euclid(360.0) == 0.0,
+    })
+}
+
 fn steps(list: &[Step]) -> Aff {
     list.iter().fold(Aff::ID, |m, s| m.then(s.aff()))
 }
@@ -742,11 +779,15 @@ struct Case {
 /// A level, outermost first, as the model takes it.
 enum Level {
     /// A clip, or an opaque mask (`mask`) over a part of what is drawn:
-    /// the least of it and the most.
+    /// the least of it and the most; the frame it is drawn in, and for a
+    /// mask where its node of nothing may be (GTK's frame's origin, on
+    /// screen: the dearest of the places the meter can't tell between).
     Clip {
         lo: Poly,
         hi: Poly,
         mask: bool,
+        frame: Aff,
+        zero: Vec<[f64; 2]>,
     },
     /// A blur: the least of its reach and the most; its frame (what maps
     /// its coordinates to the window's) and its radius in them.
@@ -756,13 +797,17 @@ enum Level {
         frame: Aff,
         r: f64,
     },
-    /// A shadow: what is drawn in it, and a copy moved `by`, blurred.
+    /// A shadow: what is drawn in it, and a copy moved `by`, blurred; the
+    /// frame it is drawn in.
     Copy {
         by: [f64; 2],
         lo: f64,
         hi: f64,
+        frame: Aff,
     },
-    Pass,
+    /// A save, or an opacity or a blend (`Some`: their node, which Cairo
+    /// clips the group it draws into to, in the frame it is in).
+    Pass(Option<Aff>),
 }
 
 /// How the model is run.
@@ -784,7 +829,12 @@ struct Run {
     /// own coordinates, grown by its reach, met with the box there of all
     /// it holds (`gsk_blur_node_draw`'s clip extents and node bounds; turned,
     /// both boxes take in more than the window and what is drawn). Where
-    /// they meet, it is charged as if on the window.
+    /// they meet, it is charged as if on the window. And GTK's nodes of no
+    /// size are in the boxes around them: a clip's that meets nothing, where
+    /// they would meet (`gsk_rect_intersection`), a mask's whose parts don't
+    /// meet, at its frame's origin (`graphene_rect_zero`); and a shadow's
+    /// node is the box in its frame of what it holds and its copies, on
+    /// screen the box of that (round 22).
     blurs_framed: bool,
 }
 
@@ -794,21 +844,37 @@ fn region(levels: &[Level], drawn: &Poly, run: Run) -> Vec<Poly> {
     for (at, level) in levels.iter().enumerate().rev() {
         match level {
             Level::Clip { mask: true, .. } if run.masks_pass => {}
-            Level::Clip { lo, hi, .. } => {
+            Level::Clip {
+                lo,
+                hi,
+                mask,
+                frame,
+                zero,
+            } => {
                 let c = if run.most { hi } else { lo };
                 let c = if run.clips_boxed {
                     boxed(c.iter().copied())
                 } else {
                     c.clone()
                 };
-                pieces = pieces.iter().map(|p| cut(p, &c)).collect();
+                pieces = pieces
+                    .iter()
+                    .map(|p| {
+                        let k = cut(p, &c);
+                        if run.blurs_framed && area(&k) <= 0.0 {
+                            nothing_met(p, &c, *frame, *mask, zero)
+                        } else {
+                            k
+                        }
+                    })
+                    .collect();
             }
             Level::Grow { frame, r, .. } if run.blurs_framed => {
                 let inv = frame.inverse();
                 // GTK's reach, 1.41 r, and a little over; boxes grown as
                 // boxes (`graphene_rect_inset`).
                 let by = 1.5 * r;
-                let held = boxed(pieces.iter().flatten().map(|v| inv.apply(*v)));
+                let held = closed_box(pieces.iter().flatten().map(|v| inv.apply(*v)));
                 let clip = boxed(gtk_clip(&levels[..at]).into_iter().map(|v| inv.apply(v)));
                 if held.is_empty() {
                     pieces.clear();
@@ -834,7 +900,7 @@ fn region(levels: &[Level], drawn: &Poly, run: Run) -> Vec<Poly> {
                 };
                 pieces = pieces.iter().map(|p| grow(p, r, run.most)).collect();
             }
-            Level::Copy { by, lo, hi } => {
+            Level::Copy { by, lo, hi, frame } => {
                 let r = if !run.blurs {
                     0.0
                 } else if run.most {
@@ -846,7 +912,21 @@ fn region(levels: &[Level], drawn: &Poly, run: Run) -> Vec<Poly> {
                     .iter()
                     .map(|p| grow(&shift(p, *by), r, run.most))
                     .collect();
-                if run.copies_joined {
+                if run.blurs_framed {
+                    // GTK's box of its node, in its frame, of what it holds
+                    // and its copies (`gsk_shadow_node_new`); on screen, the
+                    // box of that (a transform node's, as Cairo's clip
+                    // extents take it).
+                    let inv = frame.inverse();
+                    let held = closed_box(
+                        pieces
+                            .iter()
+                            .chain(copies.iter())
+                            .flatten()
+                            .map(|v| inv.apply(*v)),
+                    );
+                    pieces = vec![closed_box(held.iter().map(|v| frame.apply(*v)))];
+                } else if run.copies_joined {
                     pieces = pieces
                         .iter()
                         .zip(copies)
@@ -856,11 +936,69 @@ fn region(levels: &[Level], drawn: &Poly, run: Run) -> Vec<Poly> {
                     pieces.extend(copies);
                 }
             }
-            Level::Pass => {}
+            Level::Pass(Some(frame)) if run.blurs_framed => {
+                // GTK's box of its node, of all it holds, in its frame; on
+                // screen, the box of that, as Cairo's clip extents take it.
+                let inv = frame.inverse();
+                let held = closed_box(pieces.iter().flatten().map(|v| inv.apply(*v)));
+                if !held.is_empty() {
+                    pieces = vec![closed_box(held.iter().map(|v| frame.apply(*v)))];
+                }
+            }
+            Level::Pass(_) => {}
         }
         pieces.retain(|p| p.len() >= 3);
     }
     pieces
+}
+
+/// The box around `points`, of no size too (GTK's node of nothing): its
+/// corners, or nothing if there are no points.
+fn closed_box(points: impl Iterator<Item = [f64; 2]>) -> Poly {
+    let b = points.fold(
+        [
+            f64::INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NEG_INFINITY,
+        ],
+        |b, p| {
+            [
+                b[0].min(p[0]),
+                b[1].min(p[1]),
+                b[2].max(p[0]),
+                b[3].max(p[1]),
+            ]
+        },
+    );
+    if !(b[0] <= b[2] && b[1] <= b[3]) {
+        return Vec::new();
+    }
+    vec![[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]]
+}
+
+/// GTK's node of a clip or a mask whose box doesn't meet what is drawn in
+/// it, `p`, on screen (in the model of GTK's boxes): a clip's where their
+/// boxes in its frame would meet, a line or a point (`gsk_rect_intersection`
+/// keeps it); a mask's at its frame's origin, `zero` (`graphene_rect_zero`),
+/// unless the boxes meet. A polygon of no area, kept for the boxes around.
+fn nothing_met(p: &Poly, c: &Poly, frame: Aff, mask: bool, zero: &[[f64; 2]]) -> Poly {
+    let inv = frame.inverse();
+    let in_frame = |q: &Poly| closed_box(q.iter().map(|v| inv.apply(*v)));
+    let (a, b) = (in_frame(p), in_frame(c));
+    if a.is_empty() || b.is_empty() {
+        return Vec::new();
+    }
+    let (x0, y0) = (a[0][0].max(b[0][0]), a[0][1].max(b[0][1]));
+    let (x1, y1) = (a[2][0].min(b[2][0]), a[2][1].min(b[2][1]));
+    if mask && !(x0 < x1 && y0 < y1) {
+        return closed_box(zero.iter().copied());
+    }
+    let (x1, y1) = (x1.max(x0), y1.max(y0));
+    [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+        .into_iter()
+        .map(|v| frame.apply(v))
+        .collect()
 }
 
 /// A box grown by `by` as a box (GTK grows its rectangles so).
@@ -889,7 +1027,7 @@ fn gtk_clip(outer: &[Level]) -> Poly {
             Level::Clip {
                 hi, mask: false, ..
             } => clip = boxed(cut(&clip, hi).into_iter()),
-            Level::Clip { mask: true, .. } | Level::Pass => {}
+            Level::Clip { mask: true, .. } | Level::Pass(_) => {}
         }
         if clip.is_empty() {
             break;
@@ -1040,6 +1178,8 @@ fn case(
                     lo,
                     hi,
                     mask: false,
+                    frame: ml,
+                    zero: Vec::new(),
                 });
             }
             Kind::Blur => {
@@ -1066,12 +1206,13 @@ fn case(
                     by: ml.linear(l),
                     lo: shadow_lo,
                     hi: shadow_hi,
+                    frame: ml,
                 });
             }
             Kind::Opacity => {
                 open.push_str("draw:push_opacity(0.5) ");
                 close.push("draw:pop() ");
-                levels.push(Level::Pass);
+                levels.push(Level::Pass(Some(gtk_frame(&levels, &t.levels, ml))));
             }
             Kind::Mask => {
                 // An opaque mask around the square, twice a clip's size:
@@ -1087,21 +1228,34 @@ fn case(
                 );
                 close.push("draw:pop() ");
                 let hi = placed(ml, r);
+                // Where its node of nothing may be: the layer's origin, and
+                // the levels' transform's where a clip, a blur or a shadow
+                // around may have GTK push a frame of it (the meter can't
+                // tell; GTK's check passes a positive uniform scale).
+                let mut zero = vec![[0.0, 0.0]];
+                let pushed = levels
+                    .iter()
+                    .any(|l| !matches!(l, Level::Pass(_) | Level::Clip { mask: true, .. }));
+                if pushed && !uniform_levels(&t.levels) {
+                    zero.push(ml.apply([0.0, 0.0]));
+                }
                 levels.push(Level::Clip {
                     lo: hi.clone(),
                     hi,
                     mask: true,
+                    frame: ml,
+                    zero,
                 });
             }
             Kind::Blend => {
                 open.push_str("draw:push_blend('screen') draw:pop() ");
                 close.push("draw:pop() ");
-                levels.push(Level::Pass);
+                levels.push(Level::Pass(Some(gtk_frame(&levels, &t.levels, ml))));
             }
             Kind::Save => {
                 open.push_str("draw:save() ");
                 close.push("draw:restore() ");
-                levels.push(Level::Pass);
+                levels.push(Level::Pass(None));
             }
         }
     }
@@ -1159,11 +1313,11 @@ fn case(
     } else if run(true, true, [false, false, true, false]) {
         Some("a turned clip is its box")
     } else if run(true, true, [false, false, false, true]) {
-        Some("a blur's surface is GTK's, boxes in its coordinates")
+        Some("GTK's boxes in their frames: a blur's surface, a shadow's node, nodes of no size")
     } else if run(true, true, [true, true, true, false]) {
         Some("more than one of them")
     } else if run(true, true, [true, true, true, true]) {
-        Some("more than one of them, a blur's surface boxes in its coordinates")
+        Some("more than one of them, and GTK's boxes in their frames")
     } else {
         None
     };
