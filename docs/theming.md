@@ -1417,7 +1417,20 @@ What a call does with what it is given:
   alike, from 8,388,600 on screen (under a turn, the GL and Vulkan ones
   from 2^23 in the shape's own turned frame: at 45 degrees, from
   5.9 × 10^6 on screen), and a turned box shadow past it the software
-  one.)
+  one.) Two more things end the software renderer (Cairo's limits, in
+  0.3 too), and a frame that would hand it either is refused when `draw`
+  returns, naming the call: a blur's surface, or a `push_shadow`'s
+  blurred copy's, with a side past 2^14 = 16,384 pixels in its own
+  coordinates (Cairo makes none past 32,767: a blur's is what can be seen
+  in the blur's own units, grown by its reach and met with what it holds,
+  where a blur under a turn and an uneven scale, as GTK 4.24 draws what is
+  in it, can be tens of thousands of pixels wide on a small window); and
+  a radial gradient under a turn in a mask of luminance, inverted
+  luminance or inverted alpha whose pattern the software renderer can't
+  place (the transform from the surface's pixels to the gradient's own
+  space past half of pixman's 16.16 range, after Cairo's own fitting: a
+  gradient's centre hundreds of thousands of pixels from the surface it
+  is drawn into, the more so the thinner its ellipse).
 - `draw:text`'s font is laid onto `text.body` of the style; `nil` is that
   font as it is. A font that can't be read is noted and the rest of it
   used.

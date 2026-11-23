@@ -5388,6 +5388,94 @@ fn r19_a_single_shadow_level_charges_its_content_once() {
     );
 }
 
+/// Round 19, the coordinator's decisions 2 and 3 (Cairo's limits, which end
+/// the process in 0.3 too, measured on GTK 4.24's software renderer with
+/// gdb): a radial gradient Cairo can't hand pixman, in a mask or a shadow
+/// under a turn, and an effect's surface past 2^14 a side in its own
+/// coordinates, are refused; what is well within them is drawn. In the meter
+/// fuzz's frame (96 x 72), as the fuzz found them.
+#[test]
+fn r19_what_the_software_renderer_cannot_draw_is_refused() {
+    let at = |case: &str, x: f64| -> Result<(f64, f64), String> {
+        charged(
+            "cairo-limits",
+            &case.replace("{X}", &format!("{x:.1}")),
+            96.0,
+            72.0,
+        )
+    };
+    // A radial gradient filling a path out to `x`, under rotate(48) in a
+    // blur inside an inverted-luminance mask (crash-22003-34158): Cairo drew
+    // it to 400,000 and aborted from 450,000 (its pattern needed a matrix
+    // entry of 1.99 x 10^7 there, pixman holding 32,767).
+    let radial_in_blur = concat!(
+        r#"draw:border(104.76604743779248, -4.726111951035177, 76.94172717559199, 22.133547222071456, 16230569.737428034, 75.43638449673252, '#424c9a00') "#,
+        r#"draw:push_mask('inverted-luminance') "#,
+        r#"draw:fill(gmnb.path():move_to(0.0, -6.394444425124675):quad_to(0.0, 0.0001565171538294159, 3.0, 3.423873387192744e-6):rect(66.78229633778784, 0.0, 78.7842875661635, 49.346723859483475):close():quad_to(85.6575800211364, -4.643226800881843, 76.64323401423134, 6.833878680303464), '#af1a1184', 'winding') "#,
+        r#"draw:pop() "#,
+        r#"draw:save() "#,
+        r#"draw:translate(48, 36) "#,
+        r#"draw:rotate(48.28946368642755) "#,
+        r#"draw:translate(-48, -36) "#,
+        r#"draw:push_blur(10.189878821036658) "#,
+        r#"draw:fill(gmnb.path():move_to(0, 0):curve_to(20.14965564455683, 0.0, 0.0, 0.0, {X}, 45.4832694971234):line_to(0, 55.85466758213046), gmnb.radial({ at = { 0.47747426385401026, 0.31478452346854047 }, radius = 'closest-side', colors = { '#c3a45f01', '#cc36b601' } })) "#,
+        r#"draw:pop() "#,
+        r#"draw:restore() "#,
+        r#"draw:fill(gmnb.path():rounded_rect(0.7166310794692592, 48.87560313667643, 14.234129942550897, 23.8950176538369, 14.937457576923263):close():line_to(-2.7619918572009503, 50.5299256649036):line_to(36.67614065386153, 97.70642940638307):circle(-18.951168660019462, 76.48910574295546, 38.0):quad_to(1e-40, 111.45144264707704, 1e-40, 90.48978089785385), '#788e856c', 'winding')  draw:pop() "#,
+    );
+    for x in [30_000.0, 100_000.0, 400_000.0] {
+        at(radial_in_blur, x).unwrap_or_else(|e| panic!("{x}: {e}"));
+    }
+    for x in [450_000.0, 950_884.0] {
+        let e = at(radial_in_blur, x).unwrap_err();
+        assert!(e.contains("a radial gradient under a turn"), "{x}: {e}");
+    }
+    // One under rotate(134) in an inverted-luminance mask, no blur
+    // (crash-21006-29035): drawn to 2.5 x 10^6, aborted from 3 x 10^6.
+    let radial_in_mask = concat!(
+        r#"draw:shadow(1e-40, -104.13791793750707, 52.24914890035975, -8.923432140897587, 79.89348278965683, { x = -69.59784096721376, y = 20.0, blur = 0.07431792463247433, spread = 102.00516115901709, inset = false, color = '#7fc42bb9' }) "#,
+        r#"draw:save() "#,
+        r#"draw:rotate(134.46636568738217) "#,
+        r#"draw:rect(36.0, 2994274.8370495485, -105.73945260591454, 57.74293334526645, gmnb.linear({ angle = 0.0, colors = { '#1a72fa09', '#e07cede2', '#1c0b543f' } })) "#,
+        r#"draw:push_mask('inverted-luminance') "#,
+        r#"draw:fill(gmnb.path():move_to(41.500709648290275, 0.0):line_to(-4.373850382205216, -13.86207316419213):circle(1.0, 92.42394451455021, 39.70574239159718):move_to(-163.28143632737547, 75.80919269355522):quad_to(23.06769247920638, 19.0, 0.0, -57.924324819707394), '#2699f0e9', 'winding') "#,
+        r#"draw:pop() "#,
+        r#"draw:border(79.44142510442344, 0.0, 58.689200508393924, 51.53392903982856, 2.709673374667929, 57.413869479245776, '#6cb0752d') "#,
+        r#"draw:fill(gmnb.path():move_to(0.00017486059648609732, 16.852916700436005):rounded_rect(1.7818696992184613, 45.02915597501189, 37.48073787975598, 61.30822195804871, 27.477202486388013):circle(19.20590260206044, 0.0, 79.84784065296077):close(), gmnb.radial({ at = { 0.2560985786907827, 0.024258421410816244 }, radius = 'farthest-corner', colors = { '#f215fe35', '#4871fcf4' } }), 'winding') "#,
+        r#"draw:fill(gmnb.path():curve_to(0.0, 1.0021945040766056, -133.99534992917086, 95.8759276615625, -134612.82045067873, -19.306204773917628):line_to({X}, 0.0005585353637214363), gmnb.radial({ at = { 0.8572386200754449, 0.489089177037609 }, radius = 'farthest-corner', colors = { '#520bf27c', '#39148801' } }))  draw:pop() "#,
+        r#"draw:stroke(gmnb.path():move_to(10, 10), 39.9038027753725, gmnb.linear({ from = { -9.097202640370405, 0.5 }, to = { 59.92893366461047, 0.0 }, colors = { '#c6539d7a', '#5e2d3139' } }))  draw:restore() "#,
+    );
+    for x in [500_000.0, 2_500_000.0] {
+        at(radial_in_mask, x).unwrap_or_else(|e| panic!("{x}: {e}"));
+    }
+    let e = at(radial_in_mask, 3_000_000.0).unwrap_err();
+    assert!(e.contains("a radial gradient under a turn"), "{e}");
+    // A curve's fill under scale(0.0077, -0.6) and rotate(171) in a blur
+    // holding a shadow (crash-21002-20671): the shadow's blur surface was
+    // 17,883 px wide at a control point of 2 x 10^5 (drawn) and 35,699 at
+    // 4 x 10^5 (Cairo refused it, and GTK ended on a null context).
+    let shadow_in_blur = concat!(
+        r#"draw:save() "#,
+        r#"draw:scale(0.007663315130143289, -0.5990588129639969) "#,
+        r#"draw:save() "#,
+        r#"draw:translate(48, 36) "#,
+        r#"draw:rotate(171.27635063296174) "#,
+        r#"draw:translate(-48, -36) "#,
+        r#"draw:push_blur(0.9590876291035157) "#,
+        r#"draw:push_shadow({ { x = -8.20747396812082, y = 1e-40, blur = 2.508696954571501, color = '#4105ccd0' } }) "#,
+        r#"draw:fill(gmnb.path():line_to(2.282969288708181e-5, 0.0):line_to(75.11197338081422, -5.184855007148686):curve_to(115.11784969056924, 85.05723902257523, {X}, 113.58365059479226, -8.184328361717782, 0.0), '#28787a60', 'even-odd') "#,
+        r#"draw:pop() "#,
+        r#"draw:pop() "#,
+        r#"draw:restore() "#,
+        r#"draw:restore() "#,
+    );
+    at(shadow_in_blur, 100_000.0).unwrap();
+    for x in [200_000.0, 400_000.0] {
+        let e = at(shadow_in_blur, x).unwrap_err();
+        assert!(e.contains("blur's surface would be"), "{x}: {e}");
+    }
+}
+
 /// Astra's eighteenth review, C4, and Claude's, CC2: SVG data GTK makes no
 /// path of (17-CE1's comma) is read to its end, as 0.3 read it, and
 /// refused for what 0.3 refused anywhere in it: the read stopped at the

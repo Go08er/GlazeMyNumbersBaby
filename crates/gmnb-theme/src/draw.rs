@@ -1821,6 +1821,19 @@ impl Api {
                 "{pushes} pushes and {saves} saves were left open when draw returned; they were closed"
             ));
         }
+        // What the software renderer can't draw: an effect's surface past
+        // 2^14 a side in its own coordinates, a radial gradient it can't
+        // place under a turn in a mask or a shadow (round 19, the
+        // coordinator's decisions 2 and 3: Cairo's limits, past which the
+        // process ends, in 0.3 too).
+        let (visible, window, density, glyphs) = rec.meter.cairo_view();
+        if let Err(refused) = crate::cairo_model::check(&rec.ops, visible, window, density, glyphs)
+        {
+            rec.ops.clear();
+            rec.open.clear();
+            rec.mask_parts.clear();
+            return Err(format!("{}: {}", refused.call, refused.why));
+        }
         Ok(DisplayList {
             ops: std::mem::take(&mut rec.ops),
         })

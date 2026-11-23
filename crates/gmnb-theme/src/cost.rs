@@ -1277,6 +1277,18 @@ impl Meter {
         }
     }
 
+    /// What the software renderer's model needs of the frame
+    /// ([`crate::cairo_model::check`]): the region that can be seen, the
+    /// window, the device pixels to the layer's pixel, and the glyphs' box.
+    pub(crate) fn cairo_view(&self) -> ([f64; 4], [f64; 4], f64, [f64; 4]) {
+        (
+            self.visible,
+            self.offscreen.surface,
+            self.offscreen.density,
+            self.glyphs,
+        )
+    }
+
     /// The box around all the frame charged over ([`Meter::charged`]).
     pub(crate) fn charged(&self) -> Option<[f64; 4]> {
         self.charged
