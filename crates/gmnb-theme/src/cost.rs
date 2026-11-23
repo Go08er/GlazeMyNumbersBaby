@@ -1121,7 +1121,8 @@ struct Level {
     inner_held: f64,
     /// How many times what is drawn inside it is drawn: a shadow's, its
     /// shadows and one (Cairo draws its child once for each shadow and
-    /// once itself), every other level's once ([`Meter::copies`]).
+    /// once itself), every other level's once; the outermost shadow's
+    /// aren't charged ([`Meter::copies`]).
     copies: f64,
 }
 
@@ -2505,12 +2506,22 @@ impl Meter {
         });
     }
 
-    /// How many times what is drawn now is drawn: the shadows' and one of
-    /// each `push_shadow` open, together, at most [`MAX_COPIES`].
+    /// How many times what is drawn now is charged: the shadows' and one of
+    /// each `push_shadow` open inside another, together, at most
+    /// [`MAX_COPIES`]. The outermost one's copies are drawn into its own
+    /// surface, whose blur its charge holds already: what a single level
+    /// holds is charged once (the coordinator's decision after round 18's
+    /// measurements on Cairo: 6 nested levels of one shadow took 4.9 ms and
+    /// 12 nested 333 ms, which this tracks, 4.6% and 306%; from the first
+    /// level on, 9.0% and 613%).
     fn copies(&self) -> f64 {
-        self.levels
-            .iter()
-            .fold(1.0, |c: f64, l| (c * l.copies).min(MAX_COPIES))
+        let mut outermost = true;
+        self.levels.iter().fold(1.0, |c: f64, l| {
+            if l.copies > 1.0 && std::mem::take(&mut outermost) {
+                return c;
+            }
+            (c * l.copies).min(MAX_COPIES)
+        })
     }
 
     /// The level just opened blurs `surfaces`.

@@ -4490,21 +4490,31 @@ fn a_blend_carried_onto_the_window_is_charged() {
         cost(blend) - cost(rects)
     };
     let plain = weight("");
-    // (Inside a shadow, twice: Cairo draws what it holds once for its
-    // shadow and once itself, 18-C2.)
-    for (open, times) in [
-        ("draw:push_blur(100)", 1.0),
-        (
-            "draw:push_shadow({ { x = 50, y = 0, blur = 20, color = '#00000080' } })",
-            2.0,
-        ),
-    ] {
+    // (Inside a shadow, once: what a single level holds is charged once,
+    // round 19; inside one nested in another, twice: Cairo draws what the
+    // inner one holds once for its shadow and once itself, 18-C2.)
+    let shadow = "draw:push_shadow({ { x = 50, y = 0, blur = 20, color = '#00000080' } })";
+    let nested = format!("{shadow} {shadow}");
+    let nested_open = |inner: &str| format!("{nested} {inner} draw:pop() draw:pop()");
+    for (open, times) in [("draw:push_blur(100)", 1.0), (shadow, 1.0)] {
         assert!(
             (weight(open) - times * plain).abs() < 1e-9,
             "{open}: {} against {plain}",
             weight(open)
         );
     }
+    let nested_weight = {
+        let cost = |inner: &str| {
+            charged("blend-weight", &nested_open(inner), 760.0, 640.0)
+                .unwrap()
+                .0
+        };
+        cost(blend) - cost(rects)
+    };
+    assert!(
+        (nested_weight - 2.0 * plain).abs() < 1e-9,
+        "nested: {nested_weight} against {plain}"
+    );
 }
 
 /// Astra's thirteenth review, item 1: an SVG path's box is what it draws,
@@ -5312,8 +5322,9 @@ fn r18_a_paths_stand_in_holds_no_effect_open() {
 /// so shadows nested `d` deep draw it 2^d times (one shadow each), 3^d (two
 /// each); the meter added each level's once. Measured as Claude had it, 12
 /// deep of one shadow around a rect took Cairo 6.9 s and was charged 15.7%.
-/// Charged now by the copies: each level of one shadow about doubles the
-/// cost, of two about triples it, and 12 deep is past the allowance.
+/// Charged now by the copies: each level of one shadow nested in another
+/// about doubles the cost, of two about triples it, and 12 deep is past the
+/// allowance (the outermost level's copies aren't charged: round 19).
 #[test]
 fn r18_nested_shadows_are_charged_by_the_copies_drawn() {
     let nested = |depth: usize, shadows: usize| {
@@ -5329,8 +5340,8 @@ fn r18_nested_shadows_are_charged_by_the_copies_drawn() {
             .map(|_| theme.api().frame_cost())
             .map_err(message)
     };
-    let mut last = cost(&nested(0, 1)).unwrap();
-    for depth in 1..=6 {
+    let mut last = cost(&nested(1, 1)).unwrap();
+    for depth in 2..=6 {
         let now = cost(&nested(depth, 1)).unwrap();
         assert!(now > 1.8 * last, "depth {depth}: {now} after {last}");
         last = now;
@@ -5341,6 +5352,39 @@ fn r18_nested_shadows_are_charged_by_the_copies_drawn() {
     assert!(
         deep.as_ref().is_err_and(|e| e.contains("would cost")),
         "{deep:?}"
+    );
+}
+
+/// The coordinator's decision after round 18's measurements: Cairo draws
+/// what a `push_shadow` holds once for each of its shadows and once itself,
+/// but a single level's copy is drawn into the shadow's own surface, whose
+/// blur the shadow's charge already holds: measured on Cairo, 12 sequential
+/// levels of one shadow took 0.75 ms and 6 nested 4.9 ms, 12 nested 333 ms
+/// (about 2^6 times 6), which the multiplier from the second nested level
+/// on tracks (4.6% and 306%; from the first, 9.0% and 613%). So what one
+/// level holds is charged once, and each level nested inside another
+/// multiplies by its shadows and one.
+#[test]
+fn r19_a_single_shadow_level_charges_its_content_once() {
+    let mut zigzag = String::from("gmnb.path():move_to(0, 0)");
+    for i in 0..400 {
+        zigzag.push_str(&format!(":line_to({}, {})", (i * 7) % 90, (i * 13) % 70));
+    }
+    let body = format!("draw:fill({zigzag}:close(), '#336699')");
+    let shadow = "draw:push_shadow({ { x = 2, y = 2, blur = 0, color = '#00000080' } })";
+    let cost = |depth: usize| {
+        let open = format!("{shadow} ").repeat(depth);
+        let close = "draw:pop() ".repeat(depth);
+        let (theme, _d) = background("one-shadow", "", &format!("{open}{body} {close}"));
+        run(&theme).map_err(message).expect("drawn");
+        theme.api().frame_cost()
+    };
+    let (alone, one, two, three) = (cost(0), cost(1), cost(2), cost(3));
+    assert!(one < 1.25 * alone, "one level: {one} against {alone} alone");
+    assert!(two > 1.8 * one, "two levels: {two} against one's {one}");
+    assert!(
+        three > 1.8 * two,
+        "three levels: {three} against two's {two}"
     );
 }
 
