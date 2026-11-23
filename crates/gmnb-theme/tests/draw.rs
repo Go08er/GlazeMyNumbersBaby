@@ -4913,11 +4913,26 @@ fn shapes_gtk_cant_draw_are_left_out_or_refused() {
     }
     // Left out: past 10^5 of the window, however far, with nothing of it
     // handed GTK.
+    // (Each with its stand-in for GTK's state, a pixel of no colour:
+    // 18-C1.)
+    let drawing = |ops: Vec<Op>| -> Vec<Op> {
+        ops.into_iter()
+            .filter(|op| !matches!(op, Op::Ensure { .. }))
+            .collect()
+    };
     let ops = drawn(
         "draw:circle(2e5, 10, 5, '#ffffff') draw:fill(gmnb.path():move_to(0, 5e6):curve_to(1e7, 5e6, -1e7, 6e6, 1e7, 7e6), '#ffffff') \
          draw:rect(10, 10, 5, 5, '#ffffff')",
     )
     .unwrap();
+    assert_eq!(
+        ops.iter()
+            .filter(|op| matches!(op, Op::Ensure { .. }))
+            .count(),
+        2,
+        "{ops:?}"
+    );
+    let ops = drawing(ops);
     assert_eq!(ops.len(), 1, "{ops:?}");
     // A mask whose mask is all left out keeps a stand-in: an inverted mask
     // of nothing would draw its source as it is, one of what is off the
@@ -4927,6 +4942,7 @@ fn shapes_gtk_cant_draw_are_left_out_or_refused() {
          draw:rect(0, 0, 10, 10, '#ffffff') draw:pop()",
     )
     .unwrap();
+    let ops = drawing(ops);
     assert!(
         matches!(&ops[..], [Op::PushMask(_), Op::Rect { rect, paint: Paint::Color(c) }, Op::Pop, Op::Rect { .. }, Op::Pop]
             if rect[0] < -1.0e5 && c[3] > 0.0 && c[3] < 0.01),
@@ -5237,10 +5253,15 @@ fn r18_what_is_left_out_is_charged_nothing() {
                 .list
                 .ops
                 .iter()
-                .all(|op| matches!(op, Op::Translate(..))),
+                .all(|op| matches!(op, Op::Translate(..) | Op::Ensure { .. })),
             "{body}"
         );
-        assert_eq!(theme.api().frame_cost(), 0.0, "charged, left out: {body}");
+        // (But its stand-in for GTK's state, a pixel: 18-C1.)
+        assert!(
+            theme.api().frame_cost() < 1e-4,
+            "charged, left out: {body}: {}",
+            theme.api().frame_cost()
+        );
         let (theme, _d) = background("seen-cost", "", &body);
         run(&theme).map_err(message).expect("drawn");
         assert!(theme.api().frame_cost() > 0.0, "{body}");

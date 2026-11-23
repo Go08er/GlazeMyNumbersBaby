@@ -707,6 +707,11 @@ fn may_push(op: &Op, uniform: bool) -> bool {
         | Op::Border { .. }
         | Op::Shadow { .. } => !uniform,
         Op::Rect { paint, .. } | Op::RoundedRect { paint, .. } if affine(paint) => !uniform,
+        // (A call left out's stand-in: as its kind, 18-C1.)
+        Op::Ensure { kind, .. } => match kind {
+            crate::draw::Ensure::Affine | crate::draw::Ensure::AffineUniform => !uniform,
+            crate::draw::Ensure::Identity | crate::draw::Ensure::Translate => true,
+        },
         _ => true,
     }
 }
@@ -959,6 +964,7 @@ pub fn shape_box(op: &Op, glyphs: [f64; 4]) -> Option<[f64; 4]> {
     }
     match op {
         Op::Rect { rect, .. }
+        | Op::Ensure { rect, .. }
         | Op::RoundedRect { rect, .. }
         | Op::Image { rect, .. }
         | Op::Animation { rect, .. }
@@ -1818,6 +1824,37 @@ impl Meter {
         }
     }
 
+    /// Whether GTK may push a frame of its own as it is handed `op` now
+    /// ([`may_push`]): a call left out then has a stand-in (18-C1).
+    pub(crate) fn may_push_now(&self, op: &Op) -> bool {
+        let uniform = self.history.as_deref().is_none_or(|p| p.uniform_back);
+        may_push(op, uniform)
+    }
+
+    /// About a pixel of what can be seen, in the layer's coordinates as they
+    /// are now: where a call left out has its stand-in for GTK's state
+    /// ([`Op::Ensure`], 18-C1). `None` where the transform has no inverse.
+    pub(crate) fn inside_pixel(&self) -> Option<Rect> {
+        let [x0, y0, x1, y1] = self.reachable();
+        if !(x0 <= x1 && y0 <= y1) {
+            return None;
+        }
+        let at = [
+            x0,
+            y0,
+            (x0 + 1.0).min(x1).max(x0),
+            (y0 + 1.0).min(y1).max(y0),
+        ];
+        let [a, b, c, e] = self.m.inverse()?.bound(at);
+        let r = [
+            a as f32,
+            b as f32,
+            (c - a).max(1e-3) as f32,
+            (e - b).max(1e-3) as f32,
+        ];
+        r.iter().all(|v| v.is_finite()).then_some(r)
+    }
+
     /// A shape of `local` is left out ([`Verdict::Off`]): in a mask's mask,
     /// a stand-in keeps the mask a node of GTK's ([`Meter::stand_in`]), and
     /// it counts as drawn there.
@@ -2197,6 +2234,11 @@ impl Meter {
                 return Ok(());
             }
             Op::Rect { paint: p, .. } => (paint(p, turned), shape_box(op, glyphs)),
+            // (A pixel of no colour: what GTK's state is, 18-C1.)
+            Op::Ensure { .. } => (
+                paint(&Paint::Color([0.0; 4]), turned),
+                shape_box(op, glyphs),
+            ),
             Op::RoundedRect {
                 rect,
                 radius,

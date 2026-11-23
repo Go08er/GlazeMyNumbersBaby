@@ -590,6 +590,37 @@ fn append_layout(s: &gtk::Snapshot, layout: &pango::Layout, x: f32, y: f32, pain
 pub fn replay(s: &gtk::Snapshot, list: &DisplayList, scene: &Scene) {
     for op in &list.ops {
         match op {
+            // GTK's state as the call left out would leave it, nothing drawn
+            // (18-C1): a call of that kind, of no colour.
+            Op::Ensure { kind, rect: r } => {
+                let bounds = rect(*r);
+                let clear = gdk::RGBA::TRANSPARENT;
+                let stops = [
+                    gsk::ColorStop::new(0.0, clear),
+                    gsk::ColorStop::new(1.0, clear),
+                ];
+                match kind {
+                    draw::Ensure::Identity => {
+                        let b = gsk::PathBuilder::new();
+                        b.add_rect(&bounds);
+                        s.push_fill(&b.to_path(), gsk::FillRule::Winding);
+                        s.pop();
+                    }
+                    draw::Ensure::Affine => s.append_color(&clear, &bounds),
+                    draw::Ensure::AffineUniform => s.append_linear_gradient(
+                        &bounds,
+                        &graphene::Point::new(r[0], r[1]),
+                        &graphene::Point::new(r[0] + r[2], r[1]),
+                        &stops,
+                    ),
+                    draw::Ensure::Translate => s.append_conic_gradient(
+                        &bounds,
+                        &graphene::Point::new(r[0], r[1]),
+                        0.0,
+                        &stops,
+                    ),
+                }
+            }
             Op::Rect { rect: r, paint } => {
                 if !empty(*r) {
                     append_paint(s, &rect(*r), *r, paint);

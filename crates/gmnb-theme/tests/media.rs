@@ -1019,7 +1019,16 @@ fn r18_an_animation_left_out_asks_for_no_frame() {
         "draw:image(a, 3e5, 0, 8, 6)",
     );
     let left_out = drawn(&theme, 0.0);
-    assert!(left_out.list.ops.is_empty(), "{:?}", left_out.list.ops);
+    // (Its stand-in for GTK's state alone: 18-C1.)
+    assert!(
+        left_out
+            .list
+            .ops
+            .iter()
+            .all(|op| matches!(op, Op::Ensure { .. })),
+        "{:?}",
+        left_out.list.ops
+    );
     assert_eq!(left_out.due, None);
     let theme = d.background(
         r#"local a = gmnb.animation("a.gif")"#,

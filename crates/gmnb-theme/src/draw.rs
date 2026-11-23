@@ -224,6 +224,49 @@ impl BlendMode {
     ];
 }
 
+/// What GTK's snapshot does to its own state as a call is handed it
+/// (`gtk_snapshot_ensure_*`, GTK 4.24): it pushes a frame of its own when
+/// the transform in force is more than the call takes, and what is drawn
+/// after is drawn in that frame. [`Op::Ensure`] has GTK do that and draw
+/// nothing, in the place of a call left out (Astra's eighteenth review,
+/// C1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ensure {
+    /// `ensure_identity` (a fill, a stroke, a picture): any transform.
+    Identity,
+    /// `ensure_affine` (a colour, a radial gradient, a border, a box
+    /// shadow, a repeat, a rounded clip): a turn or a slant.
+    Affine,
+    /// `ensure_affine_with_flags`, a positive and uniform scale (a linear
+    /// gradient): a turn, a slant, a mirror or an uneven scale.
+    AffineUniform,
+    /// `ensure_translate` (text, a conic gradient): any scale or turn.
+    Translate,
+}
+
+/// The [`Ensure`] of the first call replay hands GTK for `op` that holds
+/// past it (one made inside a state the op pushes and pops goes with it):
+/// `None` for one that pushes nothing (a save, a push of opacity).
+pub(crate) fn ensure_of(op: &Op) -> Option<Ensure> {
+    Some(match op {
+        Op::Rect { paint, .. } => match paint {
+            Paint::Gradient(g) if matches!(g.kind, GradientKind::Linear) => Ensure::AffineUniform,
+            Paint::Gradient(g) if matches!(g.kind, GradientKind::Conic) => Ensure::Translate,
+            _ => Ensure::Affine,
+        },
+        Op::RoundedRect { .. } | Op::Border { .. } | Op::Shadow { .. } | Op::Tile { .. } => {
+            Ensure::Affine
+        }
+        Op::Circle { .. }
+        | Op::Fill { .. }
+        | Op::Stroke { .. }
+        | Op::Image { .. }
+        | Op::Animation { .. } => Ensure::Identity,
+        Op::Text { .. } | Op::Glyph { .. } => Ensure::Translate,
+        _ => return None,
+    })
+}
+
 /// One recorded draw call. Each maps onto one GtkSnapshot call or a fixed
 /// few (the contract's table); the app's replay is the only reader that
 /// needs the toolkit.
@@ -236,6 +279,18 @@ pub enum Op {
     Rect {
         rect: Rect,
         paint: Paint,
+    },
+    /// GTK's state as the call it stands in for would leave it, and nothing
+    /// drawn: replay hands GTK a call of that [`Ensure`] of no colour over
+    /// `rect` (about a pixel of what can be seen, in the layer's own
+    /// coordinates as they are then). Made in the place of a call left out
+    /// past 10^5 of the window (16-G1), so that GTK pushes the frames it
+    /// pushed as 0.3 handed it the call, and what is drawn after is where
+    /// it was (Astra's eighteenth review, C1: a blur after a call left out
+    /// under a turn moved).
+    Ensure {
+        kind: Ensure,
+        rect: Rect,
     },
     RoundedRect {
         rect: Rect,
@@ -602,7 +657,21 @@ impl Recorder {
         }
         match verdict {
             crate::cost::Verdict::Drawn => {}
-            crate::cost::Verdict::Off => return Ok(false),
+            crate::cost::Verdict::Off => {
+                // What GTK's state would be had it been handed the call, a
+                // pixel of what can be seen, of no colour (C1).
+                if let Some(kind) = ensure_of(&op)
+                    && self.meter.may_push_now(&op)
+                    && let Some(rect) = self.meter.inside_pixel()
+                {
+                    let stand_in = Op::Ensure { kind, rect };
+                    if let Err(share) = self.meter.take(&stand_in) {
+                        return Err(self.over(what, too_dear(share)));
+                    }
+                    self.ops.push(stand_in);
+                }
+                return Ok(false);
+            }
             crate::cost::Verdict::Far(reach) => {
                 return Err(bad(
                     what,
@@ -867,6 +936,7 @@ fn local_reach(op: &Op) -> f32 {
     let shadow = |s: &Shadow| far(&[s.x, s.y]) + s.spread.abs() + s.blur.abs();
     match op {
         Op::Rect { rect: r, .. }
+        | Op::Ensure { rect: r, .. }
         | Op::RoundedRect { rect: r, .. }
         | Op::Image { rect: r, .. }
         | Op::Tile { rect: r, .. }
