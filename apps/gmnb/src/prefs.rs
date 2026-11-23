@@ -742,7 +742,7 @@ impl ThemeSettings {
                             "gmnb: theme “{}” loaded again: one of its modules changed",
                             t.ctx.hub.active()
                         );
-                        t.ctx.hub.reload();
+                        t.ctx.hub.reload_watched();
                         t.rebuild_list();
                         t.rebuild_options();
                         t.sync_watch();

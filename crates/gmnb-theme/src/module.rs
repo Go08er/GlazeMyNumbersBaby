@@ -2059,11 +2059,13 @@ impl Modules {
             self.finish();
             return None;
         }
+        let read = self.slots.iter().filter_map(|s| s.read).collect();
         Some(Job {
             set: self.set,
             engine,
             memory: self.memory,
             items,
+            read,
         })
     }
 
@@ -2194,6 +2196,9 @@ pub struct Job {
     engine: &'static wasmtime::Engine,
     memory: usize,
     items: Vec<Item>,
+    /// The hash of each module the load read, in its order, those the
+    /// session had compiled already among them ([`Job::hashes`]).
+    read: Vec<u64>,
 }
 
 /// What a [`Job`] compiled: each module, or why it was refused.
@@ -2227,11 +2232,15 @@ impl Keep {
 }
 
 impl Job {
-    /// The hashes of the modules it will compile, in its order: what the
-    /// app's guard against a compile that ended GMNB names
-    /// (`apps/gmnb/src/compile_guard.rs`, 17-CB1).
+    /// The hashes of every module the load read, in the theme's order,
+    /// those the session had compiled already as well as those this job
+    /// compiles: what the app's guard against a compile that ended GMNB
+    /// names (`apps/gmnb/src/compile_guard.rs`, 17-CB1). (Astra's
+    /// eighteenth review, B1, and Claude's CB2: it named the job's alone,
+    /// so a start after a run that had some of them in memory found a
+    /// marker of fewer modules than it read, and compiled them again.)
     pub fn hashes(&self) -> Vec<u64> {
-        self.items.iter().map(|i| i.hash).collect()
+        self.read.clone()
     }
 
     /// The bytes it will compile.

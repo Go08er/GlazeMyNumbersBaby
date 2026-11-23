@@ -1759,19 +1759,27 @@ The rules:
    chosen again (or reloaded) runs to its end; a load of the same bytes
    meanwhile waits for it and takes the module from memory, rather than
    compiling them a second time at once.
-   **A compile that ended GMNB isn't started again at start.** Before
-   each compile GMNB writes a marker, `$XDG_STATE_HOME/gmnb/compiling`,
-   naming the theme and its modules (a hash of each one's bytes), and
-   takes it away as the compile ends, however it ends, or as GMNB quits.
-   If GMNB starts and finds the marker for the theme it starts with and
-   the same modules, the last run ended while it compiled them (an
-   allocation past GMNB's memory ends the program, and so may a fault in
-   the compiler): this start doesn't compile them, but shows the base
-   look, the theme still chosen but failed, and Settings says "GMNB quit
-   while compiling this theme's modules last time; choose it again or
-   Reload to try once more". Choosing it again, or *Reload*, compiles
-   them (and clears the marker); a module rebuilt, or another theme
-   chosen, is compiled as any is. A screenshot's run writes no marker.
+   **A compile that ended GMNB isn't started again at start.** Each run
+   that compiles writes a marker of its own in
+   `$XDG_STATE_HOME/gmnb/compiling/`, naming the theme and every module
+   its load read (a hash of each one's bytes, those the run had in memory
+   too), and holds it locked while the compile runs; it takes the marker
+   away as the compile ends, however it ends, or as GMNB quits once what
+   it writes to the disk is done. A marker that no run holds is one whose
+   run ended without taking it away. If GMNB starts and finds one for the
+   theme it starts with and the same modules, the run before ended while
+   it compiled them (an allocation past GMNB's memory ends the program, and
+   so may a fault in the compiler): this start doesn't compile them, but
+   shows the base look, the theme still chosen but failed, and Settings
+   says "GMNB quit while compiling this theme's modules last time; press
+   Reload, or choose another theme and then this one". Only *Reload*, or
+   choosing the theme, compiles them again; the theme put back with the
+   same bytes does not, a module rebuilt into other bytes does. A marker
+   another GMNB holds (two sessions sharing the folder) is that GMNB's,
+   and changes nothing here. If GMNB starting with the theme saved can't
+   write its marker, it compiles nothing and says "GMNB couldn't record
+   this compile; press Reload to compile it". A screenshot's run writes no
+   marker.
 2. **What a module may be.** A core WebAssembly module of WebAssembly 2.0
    (bulk memory, reference types to functions, multiple results, sign
    extension, saturating conversions, SIMD): what `rustc` makes for
@@ -2043,7 +2051,7 @@ for a picture of 2 MiB).
 | GMNB's memory passes 3.5 GiB, read after a frame that drew a theme's layer or the graph | The session (History, Memory, the equations, the window's size) is saved at once, and the theme switched off: the base look, a toast ("Theme ‘Name’ was switched off: GMNB's memory reached 3.6 GB"), and Settings says why. A theme chosen and waiting for its modules then isn't switched in, and is told so by its name, apart from the theme switched off ("Theme ‘Name’ wasn't switched in: GMNB's memory reached 3.6 GB"); Settings says why of it, and its modules are watched as a theme's that didn't load. The theme stays chosen: the next start loads it again. |
 | The window's frames run under 10 a second over 10 s of them, or two take more than 0.5 s within 10 s of each other, on this computer (the frame-rate floor) | The theme is switched off (the base look) and unselected: Settings' choice is the base look, saved. A toast ("Theme ‘Name’ was switched off: too slow on this computer (6.2 frames a second)"), and Settings marks the theme "Too slow on this computer", with a switch to use it anyway. |
 | GMNB's memory reaches 4 GiB all the same | An allocation fails, and GMNB exits (Rust and GLib end the program when they can't allocate; on the software renderer, what can't be drawn for want of memory is left out, with a warning, until then). The settings were saved as they changed, and the session when the backstop tripped. |
-| GMNB ends while it compiles a theme's modules (an allocation failed, or it was killed), and starts again with that theme and the same modules | That start doesn't compile them: the base look, the theme still chosen but failed, and Settings says "GMNB quit while compiling this theme's modules last time; choose it again or Reload to try once more". Choosing it again, or *Reload*, compiles them. The marker is `$XDG_STATE_HOME/gmnb/compiling` (see [Modules](#modules), rule 1). |
+| GMNB ends while it compiles a theme's modules (an allocation failed, or it was killed), and starts again with that theme and the same modules | That start doesn't compile them: the base look, the theme still chosen but failed, and Settings says "GMNB quit while compiling this theme's modules last time; press Reload, or choose another theme and then this one". Reload, or choosing the theme, compiles them; the theme put back with the same bytes doesn't. The markers are in `$XDG_STATE_HOME/gmnb/compiling/`, one a run (see [Modules](#modules), rule 1); one that can't be written at start compiles nothing ("GMNB couldn't record this compile; press Reload to compile it"). |
 | A font or image can't be read or is too big | The theme loads without it; a note. |
 | An animation or sound can't be read, is too big, or isn't what its first bytes promise | The same: drawing it draws nothing, playing it plays nothing; a note. |
 | A picture's file has a sound header and can't be decoded | It has its size and draws nothing; a note, when it is first drawn. |
