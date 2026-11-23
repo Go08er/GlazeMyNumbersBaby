@@ -3,6 +3,7 @@
 
 import json
 import re
+import subprocess
 import sys
 import textwrap
 import tomllib
@@ -57,7 +58,10 @@ SUPPLEMENTS = {
 
 # Build dependencies whose code is compiled into a program. cargo-about
 # leaves build dependencies out (about.toml), so their notices are in
-# supplements too, and their versions are checked against Cargo.lock.
+# supplements too, and their versions are checked against Cargo.lock; their
+# sources are read for copyright lines as the others' are (compiled_in():
+# Astra's twentieth review, Luau's lua.h, its MIT notice of Roblox and of
+# Lua.org, PUC-Rio, other years than its LICENSE's, was left out).
 COMPILED_IN = {"luau0-src"}
 
 # Licence files cargo-about doesn't pick up, reproduced whole. It takes one
@@ -247,11 +251,24 @@ def unread_notices(data, written):
     return unread
 
 
+def doc(s, mark):
+    """`s`, a comment opened by `mark` (`//` or `/*`), is documentation:
+    `///` or `/**` and then not the same again (`////`, `/***` and `/**/`
+    are plain, as Rust has them), or `//!` or `/*!`."""
+    rest = s[len(mark):]
+    if rest.startswith("!"):
+        return True
+    one = mark[-1]
+    return rest.startswith(one) and not rest.startswith(one + one) and not rest.startswith("*/")
+
+
 def notice_blocks(text):
     """The notice blocks of a source file: each run of plain `//` comment
     lines (not `///` or `//!`, which are a crate's own documentation), runs
     a single blank line apart taken as one, and each `/* */` comment on its
-    own (not `/**` or `/*!`): libm's notice is one, between its origin and
+    own (not `/**` or `/*!`; `////` and a banner of `/***` are plain, as Rust
+    has them, and C's: Astra's twentieth review, Luau's lua.h, whose notice
+    is in one, was missed): libm's notice is one, between its origin and
     its method, each a comment of its own; with the comment marks taken
     off, and each with its lines as they are in the file. Anywhere in the
     file (Astra's eighteenth review, E1: the first 80 lines were read, a
@@ -274,12 +291,12 @@ def notice_blocks(text):
             plain = s
             if "*/" in s:
                 in_c, closed = False, True
-        elif s.startswith("/*") and not s.startswith(("/**", "/*!")):
+        elif s.startswith("/*") and not doc(s, "/*"):
             done()
             plain = s
             in_c = "*/" not in s[2:]
             closed = not in_c
-        elif s.startswith("//") and not s.startswith(("///", "//!")):
+        elif s.startswith("//") and not doc(s, "//"):
             plain = s
         if plain is None:
             if not s and cur and blank == 0:
@@ -410,6 +427,20 @@ def copyright_block(path):
     return textwrap.dedent(m.group(1)).strip("\n") if m else None
 
 
+def compiled_in():
+    """The COMPILED_IN crates, every version cargo has of them, for their
+    sources' notices: cargo-about's list leaves them out."""
+    meta = json.loads(subprocess.run(
+        ["cargo", "metadata", "--format-version", "1", "--frozen"],
+        cwd=ROOT, check=True, capture_output=True, text=True,
+    ).stdout)
+    return {
+        f"{p['name']} {p['version']}": p
+        for p in meta["packages"]
+        if p["name"] in COMPILED_IN and p["source"]
+    }
+
+
 def main():
     data = json.load(open(sys.argv[1]))
     pkgs = {
@@ -501,7 +532,7 @@ def main():
     for f, crates in SUPPLEMENTS.items():
         for n in crates:
             texts[n] = texts.get(n, "") + "\n" + (HERE / "supplements" / f).read_text()
-    found, blocks = source_notices(every, texts)
+    found, blocks = source_notices(every | compiled_in(), texts)
     if "--found" in sys.argv:
         for name, lines in found.items():
             for line in sorted(lines):
