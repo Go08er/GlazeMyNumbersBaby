@@ -1362,7 +1362,9 @@ impl Hub {
         let theme = theme.as_ref()?;
         let def = theme.def.options.iter().find(|o| o.id == id)?;
         let run = self.run_options.borrow();
-        let value = match run.iter().find(|(o, _)| o == id) {
+        // (The last given of it, as `option_values` has it: Astra's
+        // eighteenth review, D7/L3, the first was taken here.)
+        let value = match run.iter().rfind(|(o, _)| o == id) {
             Some((_, text)) => Some(run_value(def, text)),
             None => self.store.data.borrow().option_of(&theme.source.id, id),
         };
@@ -3604,7 +3606,10 @@ mod tests {
             let hub = Hub::new(Config {
                 theme: "opt".to_string(),
                 store: store.clone(),
-                run_options: vec![("on".to_string(), "true".to_string())],
+                run_options: vec![
+                    ("on".to_string(), "false".to_string()),
+                    ("on".to_string(), "true".to_string()),
+                ],
                 opacity: 1.0,
                 system_accent: false,
                 accent: Some(None),
@@ -3625,7 +3630,11 @@ mod tests {
             assert_eq!(
                 hub.option_value("on"),
                 Some(OptionValue::Bool(true)),
-                "the run's own"
+                "the run's own, the last given of it (18-D7)"
+            );
+            assert_eq!(
+                hub.option_values().get("on"),
+                Some(&OptionValue::Bool(true))
             );
             // Let go of by the store: the default.
             store.data.borrow_mut().theme_options.remove("opt");

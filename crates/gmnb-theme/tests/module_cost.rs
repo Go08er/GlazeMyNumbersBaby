@@ -1722,3 +1722,68 @@ fn blocks_one_after_another_over_many_locals_are_counted() {
     let tabled = share(&one(t)).expect("within the cap");
     assert!((0.19..0.2).contains(&tabled), "{tabled}");
 }
+
+/// A function of `locals` locals that touches each one at the top of a
+/// loop, then has `blocks` empty blocks in the loop before it ends.
+fn loop_over_locals(locals: usize, blocks: usize) -> Vec<u8> {
+    let mut body = vec![1];
+    leb(locals as u64, &mut body);
+    body.push(0x7f);
+    body.extend([0x03, 0x40]);
+    body.extend([0x20, 0]);
+    for i in 1..locals {
+        body.push(0x20);
+        leb(i as u64, &mut body);
+        body.push(0x6a);
+    }
+    body.push(0x1a);
+    for _ in 0..blocks {
+        body.extend([0x02, 0x40, 0x0b]);
+    }
+    body.extend([0x0b, 0x0b]);
+    one(body)
+}
+
+/// Claude's eighteenth review (modules), CB1, a correction of 17-CB1's
+/// cap: a loop's back edge carries every local touched in it to the block
+/// where the loop ends, and the compiler keeps a value of each for each
+/// block of the loop. Counted to their last touch, 8,192 locals at the top
+/// of a loop over 76,400 blocks were 256 KiB at 0.99% of the cap, and the
+/// compiler grew 2.3 GiB. Carried to the loop's end, they are past it; the
+/// same blocks after the loop, as before.
+#[test]
+fn locals_a_loop_touches_are_carried_to_its_end() {
+    let share = |bytes: &[u8]| {
+        gmnb_theme::module::precheck_shares(bytes, 64 << 20, false).map(|shares| {
+            shares
+                .iter()
+                .find(|(n, _)| *n == "locals' blocks")
+                .map_or(0.0, |s| s.1)
+        })
+    };
+    refused(
+        "loop-locals",
+        &loop_over_locals(8192, 76_400),
+        "locals are carried through",
+    );
+    // (Within the cap: 1,024 locals over 1,000 blocks of the loop, about
+    // 6% of it; with the blocks after the loop, under 0.1%.)
+    let carried = share(&loop_over_locals(1024, 1000)).expect("within the cap");
+    assert!((0.05..0.08).contains(&carried), "{carried}");
+    let mut after = vec![1];
+    leb(1024, &mut after);
+    after.push(0x7f);
+    after.extend([0x03, 0x40, 0x20, 0]);
+    for i in 1..1024u64 {
+        after.push(0x20);
+        leb(i, &mut after);
+        after.push(0x6a);
+    }
+    after.extend([0x1a, 0x0b]);
+    for _ in 0..1000 {
+        after.extend([0x02, 0x40, 0x0b]);
+    }
+    after.push(0x0b);
+    let not = share(&one(after)).expect("within the cap");
+    assert!(not < 0.001, "{not}");
+}

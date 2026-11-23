@@ -1126,6 +1126,22 @@ impl Cost {
         let mut blocks = 2 + EPOCH_BLOCKS;
         let mut touched = vec![0u64; usize::try_from(locals).unwrap_or(0)];
         let mut table = locals;
+        // Each frame open (`None` but a loop's), and each loop open: the
+        // block its header is, and the locals first touched since. Its back
+        // edge carries each of them to the block where it ends (Claude's
+        // eighteenth review, CB1: 8,192 locals in a loop over 76,400 blocks
+        // were 256 KiB, 0.99% of the cap counted to their last touch, and
+        // the compiler grew 2.3 GiB).
+        let mut frames: Vec<bool> = Vec::new();
+        let mut loop_locals: Vec<(u64, Vec<u32>)> = Vec::new();
+        let over = |all: u64, blocks: u64| {
+            format!(
+                "has a function whose {locals} locals are carried through {blocks} of the \
+                 compiler's blocks or more: it keeps a value of each local for each block up \
+                 to the one it is last used in, and they may not pass {MAX_LOCAL_BLOCKS} \
+                 added up over the module ({all})"
+            )
+        };
         for op in body
             .get_operators_reader()
             .map_err(bad)?
@@ -1147,23 +1163,57 @@ impl Cost {
                 Operator::TableGet { .. } => 4,
                 _ => 0,
             });
+            match &op {
+                Operator::Loop { .. } => {
+                    frames.push(true);
+                    loop_locals.push((blocks, Vec::new()));
+                }
+                Operator::Block { .. }
+                | Operator::If { .. }
+                | Operator::Try { .. }
+                | Operator::TryTable { .. } => frames.push(false),
+                Operator::End => {
+                    if frames.pop() == Some(true)
+                        && let Some((_, carried)) = loop_locals.pop()
+                    {
+                        for &local in &carried {
+                            if let Some(at) = touched.get_mut(local as usize)
+                                && *at < blocks
+                            {
+                                table = table.saturating_add(blocks - *at);
+                                *at = blocks;
+                            }
+                        }
+                        let all = self.block_locals.saturating_add(table);
+                        peak(&mut self.peaks, "locals' blocks", all, MAX_LOCAL_BLOCKS);
+                        if all > MAX_LOCAL_BLOCKS {
+                            return Err(over(all, blocks));
+                        }
+                        // (Touched since the loop around it began, too.)
+                        if let Some((_, outer)) = loop_locals.last_mut() {
+                            outer.extend(carried);
+                        }
+                    }
+                }
+                _ => {}
+            }
             if let Operator::LocalGet { local_index }
             | Operator::LocalSet { local_index }
             | Operator::LocalTee { local_index } = op
                 && let Some(at) = touched.get_mut(local_index as usize)
                 && *at < blocks
             {
+                if let Some((header, carried)) = loop_locals.last_mut()
+                    && *at < *header
+                {
+                    carried.push(local_index);
+                }
                 table = table.saturating_add(blocks - *at);
                 *at = blocks;
                 let all = self.block_locals.saturating_add(table);
                 peak(&mut self.peaks, "locals' blocks", all, MAX_LOCAL_BLOCKS);
                 if all > MAX_LOCAL_BLOCKS {
-                    return Err(format!(
-                        "has a function whose {locals} locals are carried through {blocks} of \
-                         the compiler's blocks or more: it keeps a value of each local for each \
-                         block up to the one it is last used in, and they may not pass \
-                         {MAX_LOCAL_BLOCKS} added up over the module"
-                    ));
+                    return Err(over(all, blocks));
                 }
             }
             if matches!(
@@ -1517,7 +1567,18 @@ impl Cost {
                 ));
             }
         }
+        // (Checked as the function ends, its table whole: Astra's eighteenth
+        // review, B5.)
         self.block_locals = self.block_locals.saturating_add(table);
+        peak(
+            &mut self.peaks,
+            "locals' blocks",
+            self.block_locals,
+            MAX_LOCAL_BLOCKS,
+        );
+        if self.block_locals > MAX_LOCAL_BLOCKS {
+            return Err(over(self.block_locals, blocks));
+        }
         // Its loops' back edges squared, and their depths squared, times the
         // locals it sets and one.
         let carried = sets.saturating_add(1);
