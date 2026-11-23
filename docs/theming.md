@@ -150,7 +150,9 @@ mytheme/
 ```
 
 - The folder's name is the theme's **id**: lower-case letters, digits, `-`
-  and `_`, at most 32 characters, starting with a letter or digit.
+  and `_`, at most 32 characters, starting with a letter or digit. `base`
+  (the base look's) and `dev` (the one `GMNB_THEME_DIR`'s theme takes) are
+  GMNB's: a folder of either name isn't listed.
 - Every theme lives in the **themes folder**, `$XDG_DATA_HOME/gmnb/themes/<id>/`,
   usually `~/.local/share/gmnb/themes/<id>/`: yours, and the ones GMNB
   comes with.
@@ -206,7 +208,9 @@ yours to edit, delete or replace.
   uses its own copy of the theme for that run, says so on stderr, and
   tries again the next time it starts. A run that touches no saved state
   (`GMNB_SCREENSHOT` without `GMNB_REAL_STORE`) writes nothing: GMNB's own
-  copies stand in for the built-in themes that have no folder.
+  copies stand in for the built-in themes that have no folder, and it
+  keeps no compiled module (it compiles its theme's modules afresh, and
+  reads and writes none on the disk).
 - **The list.** Settings lists the base look ("GMNB", which is GMNB itself:
   it has no folder, can't be deleted and is always first), then the
   built-in themes' ids in the order above where there is a folder, then
@@ -272,7 +276,8 @@ What `theme.luau` returns:
 |---|---|---|
 | `api` | number, required | The API version the theme is written for: `1`. |
 | `name` | string, required | Shown in Settings. |
-| `description`, `author`, `version`, `license` | string | Shown in Settings. |
+| `description` | string | Shown in Settings, under the theme's name. |
+| `author`, `version`, `license` | string | The theme's own record: read, and shown nowhere. |
 | `fonts` | list of file paths | Font files (TrueType or OpenType) in the theme's folder. They become available to this app only, under the family names inside them. A font whose family name the app already has (the base look's, the desktop's, an earlier theme's) is left out with a note, for a font stays in the app until it quits and would take the place of the one it is named after, whichever theme is chosen next; so is a file that is not a TrueType or OpenType font, or whose family names come to more than 1 MiB together. |
 | `credits` | list of `{ title, file }` | Shown in About → Legal while the theme is installed: a heading, and a text file from the theme's folder. For font licences. |
 | `options` | list | What Settings offers. See [Options](#options). |
@@ -1409,28 +1414,29 @@ What a call does with what it is given:
   where it is drawn, is refused (an error at that line), but a rect of
   any paint, a picture and text, which GTK draws however far they reach (text, scaled, turned or in a blur, drew to
   1.8 × 10^7 on every renderer). A horizon, a circle of a radius of 10^6 across the
-  window, is drawn. (GTK's renderers hand Cairo what they draw of a path,
+  window, is drawn, on screens up to a scale of 2. (GTK's renderers hand Cairo what they draw of a path,
   which holds coordinates to 2^23 = 8,388,608, twice the bound: a
   fill of a curve past it crashed the software, GL and Vulkan renderers
   alike, from 8,388,600 on screen (under a turn, the GL and Vulkan ones
   from 2^23 in the shape's own turned frame: at 45 degrees, from
   5.9 × 10^6 on screen), and a turned box shadow past it the software
   one.) Two more things end the software renderer (Cairo's limits, in
-  0.3 too), and a frame that would hand it either is refused when `draw`
-  returns, naming the call: a `push_shadow`'s blurred copy with a side
-  past 2^14 = 16,384 pixels in its own coordinates (Cairo makes no
-  surface past 32,767, and GTK then draws on nothing and ends: the copy's
-  is what can be seen of the shadow in its own units, grown by its blur,
-  which under a turn and a scale that shrinks one way can be tens of
-  thousands of pixels wide on a small window; a blur's own surface past
-  32,767 draws nothing, and isn't refused); and a radial gradient under a
-  turn in a mask of luminance, inverted luminance or inverted alpha whose
-  pattern the software renderer can't place (the transform from the
-  surface's pixels to the gradient's own space past half of pixman's
-  16.16 range, after Cairo's own fitting: a gradient's centre hundreds of
-  thousands of pixels from the surface it is drawn into, the more so the
-  thinner its ellipse). In a blur, which GTK draws in its own frame, such
-  a gradient is drawn unturned, and isn't refused.
+  0.3 too), and a frame that would hand it either is refused, naming the
+  call: an effect's surface with a side past 2^14 = 16,384 pixels in its
+  own coordinates, a blur's (what can be seen of what it holds, in its own
+  frame's units, grown by its reach: under a turn and a scale that shrinks
+  one way, tens of thousands of pixels wide on a small window; past
+  Cairo's 32,767 the software renderer makes none, and leaves the window
+  blank, or in a mask of luminance or inverted ends) or a `push_shadow`'s
+  blurred copy's (the clip's extents in the shadow's own units, at its
+  scales; past 32,767 it ends); and a radial gradient of more than one
+  colour under a turn in a mask of luminance, inverted luminance or
+  inverted alpha, its centre or its radius past 2^14 pixels in what it is
+  drawn into (Cairo can't hand its pattern to pixman, whose 16.16 holds
+  32,767, and the renderer ends). What GTK draws nothing of isn't refused:
+  a shadow of a clear colour (an alpha under 255/65535), anything at an
+  opacity of 0, a gradient of one colour. In a blur, which GTK draws in its
+  own frame, a radial gradient is drawn unturned, and isn't refused.
 - `draw:text`'s font is laid onto `text.body` of the style; `nil` is that
   font as it is. A font that can't be read is noted and the rest of it
   used.
@@ -1628,7 +1634,11 @@ In `settings.json`, beside the existing keys:
   used; a slider's number out of its range is brought to the nearer end,
   and onto its step, as 0.3 did. Options the theme no longer has are kept,
   not deleted.
-- All themes' saved options take 16 KiB at most together. A change that
+- All themes' saved options take 16 KiB at most together, measured as
+  GMNB writes them (a number written `1e3` in the file is `1000.0`): a
+  file whose saved options pass it so has them taken as none, the file
+  kept beside it as `settings.json.bad`, and a save that can't write them
+  back writes them as the file held them. A change that
   would pass that isn't saved (nor shown: an action's changes are saved
   all together, or none of them), and what was saved stays: nothing saved
   is ever let go to make room, a theme's that isn't installed or an option
@@ -1759,7 +1769,10 @@ The rules:
    base look, and your theme switches in when its modules are ready, as
    when it is chosen in Settings (a compile never holds the window longer,
    nor the app at all; the checks before compiling bound what a compile
-   may take in memory, not in time). **No hook of a
+   may take in memory, not in time). The engine that compiles them (with
+   wasmtime's signal handlers, and the timer that holds a call to its
+   hook's deadline, and its signal's handler) is made with the first theme
+   that has a module, and kept till GMNB ends. **No hook of a
    theme runs before its modules are ready**, and in a hook a module is
    always ready: there is nothing to wait for or test. At the top of the
    file a module can only be named; calling it there is an error.
@@ -1780,16 +1793,17 @@ The rules:
    up meanwhile (another theme chosen, the base look) still writes what
    it compiled to the disk as it ends, as any compile does, and the next
    load of those bytes reads it.
-   **A compile that ended GMNB isn't started again at start.** Each run
-   that compiles writes a marker of its own in
+   **A compile that ended GMNB isn't started again at start.** Each
+   compile writes a marker of its own in
    `$XDG_STATE_HOME/gmnb/compiling/`, naming the theme and every module
    its load read (a hash of each one's bytes, those the run had in memory
-   too), and holds it locked while the compile runs; it takes the marker
-   away as the compile ends, however it ends, or as GMNB quits once what
-   it writes to the disk is done. A marker that no run holds is one whose
-   run ended without taking it away. If GMNB starts and finds one for the
-   theme it starts with and the same modules, the run before ended while
-   it compiled them (an allocation past GMNB's memory ends the program, and
+   too), and holds it locked while it runs; it takes the marker away as
+   the compile ends, however it ends, or as GMNB quits once what it writes
+   to the disk is done. A marker that no compile holds is one whose run
+   ended without taking it away (a start looks at each without holding it
+   from another's look). If GMNB starts, or loads the theme again as its
+   folder comes back, and finds one for that theme and the same modules,
+   the run before ended while it compiled them (an allocation past GMNB's memory ends the program, and
    so may a fault in the compiler): this start doesn't compile them, but
    shows the base look, the theme still chosen but failed, and Settings
    says "GMNB quit while compiling this theme's modules last time; press
@@ -1799,8 +1813,13 @@ The rules:
    another GMNB holds (two sessions sharing the folder) is that GMNB's,
    and changes nothing here. If GMNB starting with the theme saved can't
    write its marker, it compiles nothing and says "GMNB couldn't record
-   this compile; press Reload to compile it". A screenshot's run writes no
-   marker.
+   this compile; press Reload to compile it"; if it can't read the folder
+   of markers, "GMNB couldn't check how its last compile of this theme
+   ended; press Reload to compile it". Either way the theme read again with
+   the same modules stays so till *Reload*. A screenshot's run writes no
+   marker. The guard is a second line against a compiler that fails: it
+   covers one GMNB to a state folder it can list and write, and a power
+   cut before a marker reaches the disk passes it.
 2. **What a module may be.** A core WebAssembly module of WebAssembly 2.0
    (bulk memory, reference types to functions, multiple results, sign
    extension, saturating conversions, SIMD): what `rustc` makes for
@@ -1821,7 +1840,9 @@ The rules:
    in any one of them the deepest nesting of blocks, loops and `if`s times
    its locals is at most 524,288, and its blocks' parameters and results
    added up are at most 524,288; over every function of the module, for
-   each of its locals the compiler's block it is last read or set in (the
+   each of its locals the compiler's block it is last read or set in (a
+   local read or set inside a loop that was used before it, the block the
+   loop ends in: the loop's back edge carries it round; the
    compiler keeps a value of each local for each of its blocks up to that
    one, nested or not, branched to or not: a function's entry and exit, a
    `block`'s end, a loop's body and end, an `if`'s ways and end, a
@@ -1848,7 +1869,9 @@ The rules:
    a function's entry, where it checks the deadline; an operation it makes
    a call of, `memory.grow` or a `table.*` one), the values live there,
    added up, are at most 262,144; and over every operation the values on
-   the operand stack, added up, are at most 16,777,216. A module
+   the operand stack as it begins (an indirect call's table index not
+   among them) and, at a call, the values it returns, added up, are at
+   most 16,777,216. A module
    past any of them is left out, with a note saying which. Code from
    `rustc` is nowhere near them (Aurora's, the largest GMNB ships, has 10
    values in a type of the 64, 1 table of the 4, and comes to under a
@@ -1988,7 +2011,10 @@ as `module_cache` in `settings.json`).
   one's, holds the lock just then, nothing goes till the next turn-off).
   No write of this GMNB's lands after it, nor removes a file kept to make
   room: one waiting for the lock writes nothing, and one under way stops
-  and removes its own file. Turned on again, it starts
+  and removes its own file (the flush of that file to the disk may run on
+  after the turn-off has returned: GMNB waits for none). A read under way
+  opens nothing more of the folder after it, touches no file's time, and
+  hands over nothing it read. Turned on again, it starts
   empty;
   turned on again before that removal has run, it keeps what was there.
 
@@ -2075,7 +2101,7 @@ for a picture of 2 MiB).
 | GMNB's memory passes 3.5 GiB, read after a frame that drew a theme's layer or the graph | The session (History, Memory, the equations, the window's size) is saved at once, and the theme switched off: the base look, a toast ("Theme ‘Name’ was switched off: GMNB's memory reached 3.6 GB"), and Settings says why. A theme chosen and waiting for its modules then isn't switched in, and is told so by its name, apart from the theme switched off ("Theme ‘Name’ wasn't switched in: GMNB's memory reached 3.6 GB"); Settings says why of it, and its modules are watched as a theme's that didn't load. The theme stays chosen: the next start loads it again. |
 | The window's frames run under 10 a second over 10 s of them, or two take more than 0.5 s within 10 s of each other, on this computer (the frame-rate floor) | The theme is switched off (the base look) and unselected: Settings' choice is the base look, saved. A toast ("Theme ‘Name’ was switched off: too slow on this computer (6.2 frames a second)"), and Settings marks the theme "Too slow on this computer", with a switch to use it anyway. |
 | GMNB's memory reaches 4 GiB all the same | An allocation fails, and GMNB exits (Rust and GLib end the program when they can't allocate; on the software renderer, what can't be drawn for want of memory is left out, with a warning, until then). The settings were saved as they changed, and the session when the backstop tripped. |
-| GMNB ends while it compiles a theme's modules (an allocation failed, or it was killed), and starts again with that theme and the same modules | That start doesn't compile them: the base look, the theme still chosen but failed, and Settings says "GMNB quit while compiling this theme's modules last time; press Reload, or choose another theme and then this one". Reload, or choosing the theme, compiles them; the theme put back with the same bytes doesn't. The markers are in `$XDG_STATE_HOME/gmnb/compiling/`, one a run (see [Modules](#modules), rule 1); one that can't be written at start compiles nothing ("GMNB couldn't record this compile; press Reload to compile it"). |
+| GMNB ends while it compiles a theme's modules (an allocation failed, or it was killed), and starts again with that theme and the same modules | That start doesn't compile them: the base look, the theme still chosen but failed, and Settings says "GMNB quit while compiling this theme's modules last time; press Reload, or choose another theme and then this one". Reload, or choosing the theme, compiles them; the theme put back with the same bytes doesn't. The markers are in `$XDG_STATE_HOME/gmnb/compiling/`, one a compile (see [Modules](#modules), rule 1); one that can't be written at start compiles nothing ("GMNB couldn't record this compile; press Reload to compile it"), and so does a folder of them that can't be read ("GMNB couldn't check how its last compile of this theme ended; press Reload to compile it"). |
 | A font or image can't be read or is too big | The theme loads without it; a note. |
 | An animation or sound can't be read, is too big, or isn't what its first bytes promise | The same: drawing it draws nothing, playing it plays nothing; a note. |
 | A picture's file has a sound header and can't be decoded | It has its size and draws nothing; a note, when it is first drawn. |
@@ -2186,7 +2212,7 @@ itself, takes seconds a frame at the cap for blurs and shadows.)
 
 | Over the whole layer | Points | So, at most, a frame |
 |---|---|---|
-| A rectangle in a colour; a linear gradient of 2 stops (each stop past 2, 2.5 more; at least 65 if it runs across the axes, at an angle not a multiple of 90, and 5 along them with a colour that isn't opaque); a radial gradient; a conic one | 1.3; 2.2; 52; 130 | 770; 450 (15 across the axes); 19; 7 |
+| A rectangle in a colour; a linear gradient of 2 stops (each stop past 2, 2.5 more; at least 65 if it runs across the axes, at an angle not a multiple of 90, and 5 along them with a colour that isn't opaque); a radial gradient; a conic one | 1.3; 2.2; 52; 130 | 769; 450 (15 across the axes); 19; 7 |
 | A rounded rectangle | its paint's + 0.3, and 0.02 a pixel of its radius (not by area) | |
 | A path filled or stroked, a circle (a mask on GL): in a colour; with a gradient (a fill's box: its points and control points, an SVG arc's the curves GTK makes of it; a stroke's, GTK's: a rectangle's or a circle's grown by half its width, the rest by its width, or as far as its sharpest mitre reaches, two widths at most) | 12.7 + the paint's; 24 + the paint's | 71; 38 (linear) |
 | A picture scaled into its rectangle (a still, a frame of an animation, a picture a theme or its module fills); tiled | 8.2; 5.5 (and 7 for each 760 × 640 of a tiled picture's own pixels, and 4 for each tile call seen, however small) | 120; 180 |
@@ -2201,8 +2227,8 @@ itself, takes seconds a frame at the cap for blurs and shadows.)
 | `push_opacity`; `push_mask`; `push_blend` (all that can be seen; 190 for hue, saturation, color and luminosity, 100 for color-dodge, color-burn and soft-light; a mask of `"inverted-alpha"`, 190) | 13; 26; 48 | 76; 38 (5 inverted); 20 |
 | A dash of a dashed `draw:stroke` (an on-interval of the pattern, however little of the layer it covers; the pattern's length over the path's: a path's points and control points joined, a circle or arc as its whole) | 0.015 a unit (a butt-capped dash is 1, another cap's 3) up to 262 144 units a frame, 0.2 a dash past them, and 0.01 more for each pixel of width of a round or square cap; not by area | 66 000 butt-capped; 15 000 round at 2 px, 1000 at 100 px |
 | A filled or stroked path's lines (a curve's control points joined) that lie across each other: each pair whose boxes meet (a stroke's grown by half its width; a line and the one it is joined to are no pair), and four for each pair that crosses; not by area | 0.002 a unit stroked; 0.00035 filled | 500 000; 2 800 000 units |
-| `push_blur(r)`: over the surface it blurs (what is seen of what is drawn in it, as far as the blur reaches, 1.41 r and 3 px on screen at least, grown again by as much on every side, however little of it is seen; `r` in the layer's pixels as drawn), and for each seen at all, not by area (0 for no blur) | 152; 0.2 | 3 at 100, 6 at 1; over one pixel, 39 at 100, 4 at 300 |
-| `push_shadow`: each shadow over what is seen; and each blurred one over its surface, as a blur's (what is drawn moved by its offset on the layer), at its blur in the layer's pixels, and 0.2. Its spread is drawn by nothing (`push_shadow` has none: GTK is given a shadow's colour, offset and blur), and costs nothing. What a `push_shadow` inside another holds is charged once for each of its shadows and once more (the software renderer draws it that many times), each level further in multiplying again, at most 10^12 times; what a single level holds, once | 13; 79 | 5 at 100 |
+| `push_blur(r)`: over the surface it blurs (what is seen of what is drawn in it, as far as the blur reaches, 1.41 r and 3 px on screen at least, grown again by as much on every side, however little of it is seen; `r` in the layer's pixels as drawn; where it is larger, the surface the software renderer makes in the blur's own frame: under a turn, a mirror or an uneven scale, the transform's, so that under `scale(-0.1, 0.1)` a blur over 100 × 100 px on screen blurs some 1,000 × 1,000 of its own, 32% of a 400 × 300 frame, where under `scale(0.1, 0.1)` it is 0.35%), and for each seen at all, not by area (0 for no blur) | 152; 0.2 | 3 at 100, 6 at 1; over one pixel, 39 at 100, 4 at 300 |
+| `push_shadow`: each shadow over what is seen; and each blurred one over its surface, as a blur's (what is drawn moved by its offset on the layer), at its blur in the layer's pixels, or where it is larger over the surface the software renderer blurs it in (the clip's extents in the shadow's own units, at its scales: under a turn and a scale that shrinks one way, far more than its box on the screen), and 0.2. Its spread is drawn by nothing (`push_shadow` has none: GTK is given a shadow's colour, offset and blur), and costs nothing; a shadow of a clear colour (an alpha under 255/65535) GTK doesn't draw, and costs nothing either. What a `push_shadow` inside another holds is charged once for each of its shadows GTK draws and once more (the software renderer draws it that many times), each level further in multiplying again, at most 10^12 times; what a single level holds, once; and levels left open when `draw` returns are charged as popped | 13; 79 | 5 at 100 |
 
 The built-in themes' busiest frames, at rest and mid-animation (their
 tests assert it, Swirls' at every size from 300 × 400 to 3840 × 2160):
@@ -3126,7 +3152,7 @@ tables, says `library:0:`.
     afresh after a timeout; recursion and traps; `take` at a bad offset;
     the allowance and the owed frame; a hook never run before its
     theme's modules are ready; listing never compiling; the base look and
-    the built-in themes making no engine, signal handler, timer or thread
+    a theme with no module making no engine, signal handler, timer or thread
     (`GMNB_THEME_STATS`' `modules`); the watch reloading a theme when one
     of its modules changes.
 

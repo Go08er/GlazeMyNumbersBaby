@@ -236,8 +236,12 @@ what the tag says (little-endian):
 
 GMNB reads it into the same values Luau's would be: a whole number is an
 integer, an empty list an empty table, nil only alone, a key once. Values are
-capped as Luau's are (depth, count, 4 KiB strings). Something wrong (outside
-the memory, not UTF-8, a key twice, too big) is the hook's failure.
+capped as Luau's are (depth, count, 4 KiB strings), and checked as the frame
+is read: its byte count against what any value within the caps could take
+before a byte is copied, then each length and count against what is left
+and against the caps before anything is made for it, so a value past them
+is refused where it passes them. Something wrong (outside the memory, not
+UTF-8, a key twice, too big) is the hook's failure.
 
 The SDK's `value::Encoder` writes frames (`table()`, `key(k)`, `number(n)`,
 `str(s)`, `list()`, `end()`, …), and `gmnb_sdk::give(buffer, |e| …)` writes
@@ -254,6 +258,9 @@ tables are a pointer and a length (or a frame) in the module's memory, every
 one checked against the memory before it is read.
 
 The SDK wraps each one safely: its wrapper is in each table's last column.
+One is `unsafe` to call: `Picture::take`, given a raw pointer to the pixels
+(`width × height × 4` bytes that must be the module's own memory), the one
+place the SDK takes an address rather than a slice.
 
 ### What it is told
 
@@ -289,7 +296,7 @@ for bit as Luau's. Luau computes `x ^ 2`, `^ 3` and `^ 0.5` as `x * x`,
 | `border(x, y, w, h, tl, tr, br, bl, width, r, g, b, a)` | `draw:border` | `border` |
 | `shadow(x, y, w, h, tl, tr, br, bl, shadow)` | `draw:shadow` (the shadow a table, as a frame) | `shadow` |
 | `text(text, len, x, y, font, paint)`, `text_size(text, len, font, out)` | `draw:text`, `draw:text_size` (the font a table, as a frame; 0 for none) | `text`, `text_size` |
-| `glyph(previous, index, paint)` | `draw:glyph` | `glyph` |
+| `glyph(previous, index, paint)` | `draw:glyph` (`index` from 1, as Luau's) | `glyph` |
 | `image(picture, x, y, w, h, filter)`, `image_with(…, filter, time, looped)`, `tile(…)` | `draw:image` (with `time` and `loop`), `draw:tile` | `image`, `image_at`, `tile` |
 | `push_clip`, `push_opacity`, `push_blur`, `push_mask(mode)`, `push_blend(mode)`, `push_shadow(shadows)`, `pop` | the same | `push_clip` (no rounding), `push_clip_round` (every corner one radius), `push_clip_corners` (four); the rest the same |
 | `save`, `restore`, `translate`, `scale(sx, sy)`, `rotate` | the same | the same, but `scale(s)` (both ways) and `scale_xy(sx, sy)` |
@@ -390,9 +397,12 @@ line the same as a note kept already isn't added again).
 - `picture_take` and `pixels_set` take bytes of the module's own memory:
   premultiplied for a module picture, not for one from `pixels_new`. A
   `picture_take` whose bytes aren't all in the memory, or whose size a module
-  picture can't be, takes nothing and doesn't trap: it answers 0, and Settings
-  shows the note (`picture_take: W×H at X isn't in the module's memory`), as
-  Luau's `:take` answers false. `pixels_set`'s bytes outside the memory trap;
+  picture can't be (1 to 16 384 a side, 262 144 pixels at most), takes
+  nothing and doesn't trap: it answers 0, and Settings shows a note, once a
+  picture and reason (`picture_take: picture N: W×H pixels from where it asks
+  aren't in the module's memory`, or `picture_take: picture N: W×H; a module's
+  picture is at most 262144 pixels, 1 to 16384 a side`), as Luau's `:take`
+  answers false. `pixels_set`'s bytes outside the memory trap;
   of a still or an animation, it answers 0 with a note, as Luau's `set`
   answers false.
 
@@ -480,7 +490,7 @@ The imports that read what a hook is told take a field's number:
 | `ctx_number` | 0 dark, 1 opacity, 2 motion, 3 there is an accent, 4–6 its r, g, b, 7 the desktop font's size; `ctx_text` 0 its family |
 | `key_number(cell, field)` | 0 id, 1–4 rect, 5 row, 6 col, 7 radius, 8 enabled, 9 hovered, 10 pressed, 11 checked; `key_word(cell, 0)` its kind |
 | `value_number` | 0 there is a value, 1 size, 2–5 rect, 6–9 band, 10 error, 11 set against the end, 12 the change's age, 13 its first glyph (from 1), 14 glyphs, 15 the old value is there, 16 its size, 17–20 its rect, 21 its glyphs; `value_word` 0 role (calculator, converter, date), 1 the change's kind (typing, result, replace, error) |
-| `glyph_number(previous, i, field)` | 0 x, 1 y, 2 w, 3 h |
+| `glyph_number(previous, i, field)` (`i` from 0, where `glyph`'s index is from 1) | 0 x, 1 y, 2 w, 3 h |
 | `ctx_base_number` | 0 radius, 1 row_radius, 2 card_radius; then each text style's size and weight: body 3, 4; strong 5, 6; small 7, 8; caption 9, 10; key 11, 12; title 13, 14 |
 | `picture_number` | 0 width, 1 height, 2 frames, 3 duration |
 | `paint_gradient`'s placement | 12 `f64`: angle, at x, y, from x, y, to x, y, center x, y, radius, radius_y, extent (closest-side, farthest-side, closest-corner, farthest-corner); NaN for one not given |
