@@ -15,9 +15,16 @@ fetch 0.3.0's tarball, and Debian say 0.3.0-1.)
 import re
 import sys
 import tomllib
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+
+
+METAINFO = [
+    "io.github.Go08er.GlazeMyNumbersBaby.metainfo.xml",
+    "io.github.Go08er.DontGlazeMyNumbersBaby.metainfo.xml",
+]
 
 
 def first(pattern, path, what):
@@ -42,9 +49,23 @@ def main():
             first(r"^\S+ \(([^)-]+)(?:-[^)]*)?\)", "packaging/debian/changelog", "entry"),
         ),
     ]
-    for metainfo in sorted((ROOT / "packaging").glob("*.metainfo.xml")):
-        path = metainfo.relative_to(ROOT)
-        found.append((f"{path}'s newest release", first(r'<release version="([^"]+)"', path, "release")))
+    # Both apps' metainfo, each read as XML: its newest release is the first
+    # of its <releases> (AppStream lists them newest first), not the first
+    # text that looks like one, which a release commented out was (Astra's
+    # eighteenth review, E4); and a file missing is an error, not skipped.
+    for name in METAINFO:
+        path = Path("packaging") / name
+        if not (ROOT / path).is_file():
+            sys.exit(f"check-versions: {path} is missing")
+        try:
+            root = ET.parse(ROOT / path).getroot()
+        except ET.ParseError as e:
+            sys.exit(f"check-versions: {path}: {e}")
+        releases = root.find("releases")
+        newest = releases.find("release") if releases is not None else None
+        if newest is None or not newest.get("version"):
+            sys.exit(f"check-versions: {path}: no release")
+        found.append((f"{path}'s newest release", newest.get("version")))
     for member in cargo["workspace"]["members"]:
         manifest = tomllib.loads((ROOT / member / "Cargo.toml").read_text())
         version = manifest["package"].get("version")

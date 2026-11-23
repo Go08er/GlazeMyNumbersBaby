@@ -131,6 +131,16 @@ jobs:
             echo "::error::Date the release before tagging it."
             exit 1
           fi
+      - name: The tag is the workspace's version, and every packaging's
+        run: |
+          # (Astra's eighteenth review, E2: a tag of another version than the
+          # workspace's was released.)
+          want=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          if [ "${GITHUB_REF_NAME}" != "v$want" ]; then
+            echo "::error::The tag is ${GITHUB_REF_NAME}; the workspace's version is $want."
+            exit 1
+          fi
+          python3 packaging/check-versions.py
 
   release:
     name: GitHub release
