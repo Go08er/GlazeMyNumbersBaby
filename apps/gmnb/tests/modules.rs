@@ -925,8 +925,10 @@ fn round18_runs_sharing_a_state_folder_keep_their_own_markers() {
 fn round18_a_marker_that_cant_be_written_compiles_nothing_at_start() {
     let display = display_or_skip!();
     let profile = Profile::new("unrecorded");
-    std::fs::create_dir_all(profile.path("state/gmnb")).unwrap();
-    std::fs::write(profile.path("state/gmnb/compiling"), "not a folder").unwrap();
+    // (A folder of markers that can be read and not written: round 17's
+    // single marker file, the way this test made one fail before, is taken
+    // away now.)
+    unwritable(&profile.path("state/gmnb/compiling"), 0o500);
     let settings = profile.path("config/gmnb/settings.json");
     std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
     std::fs::write(&settings, r#"{"active_theme":"modules"}"#).unwrap();
@@ -960,6 +962,201 @@ fn round18_a_marker_that_cant_be_written_compiles_nothing_at_start() {
     let stats = app.line("theme: Stats");
     app.finish();
     assert!(module_stats(&stats).contains("threads: 1"), "{stats}");
+    unwritable(&profile.path("state/gmnb/compiling"), 0o700);
+}
+
+/// `folder` made with `mode` (made writable again, with 0o700, for the
+/// profile to be removed).
+fn unwritable(folder: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(folder).unwrap();
+    std::fs::set_permissions(folder, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+/// The theme's folder replaced by a copy of it, its module `module`, as an
+/// install replaces it (`away` its old place meanwhile).
+fn put_back(profile: &Profile, module: &[u8]) {
+    let theme = profile.theme();
+    let away = theme.with_file_name("modules.away");
+    std::fs::rename(&theme, &away).unwrap();
+    std::thread::sleep(Duration::from_millis(1500));
+    std::fs::create_dir_all(theme.join("modules")).unwrap();
+    std::fs::copy(away.join("theme.luau"), theme.join("theme.luau")).unwrap();
+    std::fs::write(theme.join("modules/paint.wasm"), module).unwrap();
+    std::fs::remove_dir_all(&away).unwrap();
+}
+
+/// GMNB started with `profile`, Settings open, reporting what it shows
+/// three times, `then` done after the first: the reports and its stats.
+fn reports_around(display: &Path, profile: &Profile, then: impl FnOnce()) -> (Vec<String>, String) {
+    let app = Running::start(
+        display,
+        profile,
+        &[
+            ("GMNB_THEME_STATS", "11000"),
+            (
+                "GMNB_STEPS",
+                "settings;wait:500;report;wait:4500;report;wait:5000;report;wait:1500;quit",
+            ),
+        ],
+    );
+    app.line("GMNB_STEPS: report");
+    then();
+    let stats = app.line("theme: Stats");
+    let err = app.finish();
+    let reports: Vec<String> = err
+        .lines()
+        .filter(|l| l.contains("GMNB_STEPS: report"))
+        .map(String::from)
+        .collect();
+    assert_eq!(reports.len(), 3, "{err}");
+    (reports, stats)
+}
+
+/// Astra's nineteenth review, B3: a start that can't look at the markers
+/// there are (their folder can't be read) took it as holding none, and
+/// compiled. It compiles nothing, and says so; Reload compiles it.
+#[test]
+fn round19_a_start_that_cant_look_at_the_markers_compiles_nothing() {
+    let display = display_or_skip!();
+    let profile = slow_profile("unchecked");
+    unwritable(&profile.path("state/gmnb/compiling"), 0o300);
+    let app = Running::start(
+        &display,
+        &profile,
+        &[
+            ("GMNB_THEME_STATS", "1500"),
+            ("GMNB_STEPS", "settings;wait:300;report;wait:1500;quit"),
+        ],
+    );
+    let report = app.line("GMNB_STEPS: report");
+    let stats = app.line("theme: Stats");
+    let err = app.finish();
+    unwritable(&profile.path("state/gmnb/compiling"), 0o700);
+    assert!(
+        report.contains("GMNB couldn't check how its last compile of this theme ended"),
+        "{report}\n{err}"
+    );
+    compiled_nothing(&stats);
+}
+
+/// Astra's nineteenth review, D4: a start whose marker couldn't be written
+/// compiled nothing, but the theme read again by Settings' watch (its
+/// folder put back with the same bytes, as an install does) was compiled,
+/// unrecorded. It stays refused, as the start left it, till Reload; other
+/// bytes compile.
+#[test]
+fn round19_an_unrecorded_start_stays_so_when_its_theme_is_read_again() {
+    let display = display_or_skip!();
+    let profile = slow_profile("unrecorded-watch");
+    unwritable(&profile.path("state/gmnb/compiling"), 0o500);
+    let (reports, stats) =
+        reports_around(&display, &profile, || put_back(&profile, &cliff_module()));
+    unwritable(&profile.path("state/gmnb/compiling"), 0o700);
+    for report in &reports {
+        assert!(
+            report.contains("GMNB couldn't record this compile"),
+            "{reports:?}"
+        );
+    }
+    compiled_nothing(&stats);
+}
+
+/// Astra's nineteenth review, F1: a theme loaded by Settings' watch (its
+/// folder back after GMNB started without it) was compiled whatever the
+/// markers said, though a run had ended compiling the same modules. A
+/// watch's load is guarded as a start's is.
+#[test]
+fn round19_a_watch_load_is_guarded_by_an_abandoned_marker() {
+    let display = display_or_skip!();
+    let profile = slow_profile("watch-guard");
+    killed_compiling(&display, &profile);
+    // Started without the theme's folder, then given it back.
+    let theme = profile.theme();
+    let kept = theme.with_file_name("modules.kept");
+    std::fs::rename(&theme, &kept).unwrap();
+    let (reports, stats) = reports_around(&display, &profile, || {
+        std::fs::rename(&kept, &theme).unwrap();
+    });
+    assert!(reports[0].contains("isn't installed"), "{reports:?}");
+    assert!(reports[2].contains(GUARD_NOTE), "{reports:?}");
+    compiled_nothing(&stats);
+}
+
+/// Astra's nineteenth review, D5: a guarded theme's modules weren't watched
+/// (a failed theme's modules are, but the guard's failure kept none), so
+/// one rebuilt in place, other bytes, loaded nothing again. It reloads, and
+/// is compiled.
+#[test]
+fn round19_a_guarded_themes_modules_are_watched() {
+    let display = display_or_skip!();
+    let profile = slow_profile("guarded-watched");
+    killed_compiling(&display, &profile);
+    let (reports, stats) = reports_around(&display, &profile, || {
+        std::thread::sleep(Duration::from_millis(1500));
+        std::fs::write(profile.module(), module(1)).unwrap();
+    });
+    assert!(reports[0].contains(GUARD_NOTE), "{reports:?}");
+    assert!(!reports[2].contains(GUARD_NOTE), "{reports:?}");
+    let modules = module_stats(&stats);
+    assert!(modules.contains("threads: 1"), "not compiled: {stats}");
+}
+
+/// Round 17's single marker file, where the folder of markers now goes, left
+/// every compile unrecorded, and a start with the theme saved compiled
+/// nothing, ever. It goes, once, and the start compiles.
+#[test]
+fn round19_round_17s_marker_file_is_taken_away() {
+    let display = display_or_skip!();
+    let profile = slow_profile("round17-file");
+    std::fs::create_dir_all(profile.path("state/gmnb")).unwrap();
+    std::fs::write(
+        profile.path("state/gmnb/compiling"),
+        "modules\n0000000000000001\n",
+    )
+    .unwrap();
+    let app = Running::start(
+        &display,
+        &profile,
+        &[
+            ("GMNB_THEME_STATS", "2500"),
+            ("GMNB_STEPS", "wait:3000;quit"),
+        ],
+    );
+    let stats = app.line("theme: Stats");
+    let err = app.finish();
+    assert!(!err.contains("couldn't record"), "{err}");
+    assert!(
+        module_stats(&stats).contains("threads: 1"),
+        "{stats}\n{err}"
+    );
+    assert!(profile.path("state/gmnb/compiling").is_dir());
+}
+
+/// Astra's nineteenth review (suspected, and so): a screenshot's run, which
+/// keeps nothing of the user's (GMNB_SCREENSHOT), wrote its theme's
+/// compiled modules to the user's folder of them (the setting a fresh run
+/// has: on). It keeps none.
+#[test]
+fn round19_a_screenshots_run_keeps_no_compiled_module() {
+    let display = display_or_skip!();
+    let profile = Profile::new("shot-cache");
+    std::fs::write(profile.module(), module(1)).unwrap();
+    let shot = profile.path("shot.png");
+    let app = Running::start(
+        &display,
+        &profile,
+        &[
+            ("GMNB_THEME", "modules"),
+            ("GMNB_SCREENSHOT", shot.to_str().unwrap()),
+        ],
+    );
+    let err = app.finish();
+    assert!(shot.exists(), "no screenshot: {err}");
+    let kept: Vec<_> = std::fs::read_dir(profile.path("cache/gmnb/modules"))
+        .map(|d| d.flatten().map(|e| e.file_name()).collect())
+        .unwrap_or_default();
+    assert!(kept.is_empty(), "{kept:?}");
 }
 
 /// Astra's eighteenth review, D5: with GMNB started guarded and Settings
