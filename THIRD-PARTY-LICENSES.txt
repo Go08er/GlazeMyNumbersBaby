@@ -5554,176 +5554,1464 @@ the License, but only in their entirety and only with respect to the Combined
 Software.
 
 ------------------------------------------------------------------------
-arbitrary 1.5.0: copyright lines in its sources that the texts above leave out
+arbitrary 1.5.0: the notices in its sources that the texts above leave out, whole
+
+src/lib.rs:
 
 Copyright © 2019 The Rust Fuzz Project Developers.
 
+Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+<LICENSE-MIT or http://opensource.org/licenses/MIT>, at your
+option. This file may not be copied, modified, or distributed
+except according to those terms.
+
 ------------------------------------------------------------------------
-arrayvec 0.7.8: copyright lines in its sources that the texts above leave out
+arrayvec 0.7.8: the notices in its sources that the texts above leave out, whole
+
+src/char.rs:
 
 Copyright 2012-2016 The Rust Project Developers. See the COPYRIGHT
+file at the top-level directory of this distribution and at
+http://rust-lang.org/COPYRIGHT.
+
+Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+<LICENSE-MIT or http://opensource.org/licenses/MIT>, at your
+option. This file may not be copied, modified, or distributed
+except according to those terms.
+
+Original authors: alexchrichton, bluss
+
+UTF-8 ranges and tags for encoding characters
 
 ------------------------------------------------------------------------
-bumpalo 3.20.4: copyright lines in its sources that the texts above leave out
+bumpalo 3.20.4: the notices in its sources that the texts above leave out, whole
 
-Copyright 2012-2014 The Rust Project Developers. See the COPYRIGHT
-Copyright 2012-2017 The Rust Project Developers. See the COPYRIGHT
-Copyright 2014 The Rust Project Developers. See the COPYRIGHT
+src/alloc.rs:
+
 Copyright 2015 The Rust Project Developers. See the COPYRIGHT
-Copyright 2018 The Rust Project Developers. See the COPYRIGHT
+file at the top-level directory of this distribution and at
+http://rust-lang.org/COPYRIGHT.
 
-------------------------------------------------------------------------
-chrono 0.4.45: copyright lines in its sources that the texts above leave out
+Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+<LICENSE-MIT or http://opensource.org/licenses/MIT>, at your
+option. This file may not be copied, modified, or distributed
+except according to those terms.
+
+src/collections/mod.rs:
+
+Copyright 2018 The Rust Project Developers. See the COPYRIGHT
+file at the top-level directory of this distribution and at
+http://rust-lang.org/COPYRIGHT.
+
+Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+<LICENSE-MIT or http://opensource.org/licenses/MIT>, at your
+option. This file may not be copied, modified, or distributed
+except according to those terms.
+
+src/collections/str/lossy.rs:
+
+Copyright 2012-2017 The Rust Project Developers. See the COPYRIGHT
+file at the top-level directory of this distribution and at
+http://rust-lang.org/COPYRIGHT.
+
+Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+<LICENSE-MIT or http://opensource.org/licenses/MIT>, at your
+option. This file may not be copied, modified, or distributed
+except according to those terms.
+
+src/collections/str/mod.rs:
 
 Copyright 2012-2014 The Rust Project Developers. See the COPYRIGHT
-Portions copyright (c) 2015, John Nagle.
+file at the top-level directory of this distribution and at
+http://rust-lang.org/COPYRIGHT.
+
+Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+<LICENSE-MIT or http://opensource.org/licenses/MIT>, at your
+option. This file may not be copied, modified, or distributed
+except according to those terms.
+
+src/collections/string.rs:
+
+Copyright 2014 The Rust Project Developers. See the COPYRIGHT
+file at the top-level directory of this distribution and at
+http://rust-lang.org/COPYRIGHT.
+
+Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+<LICENSE-MIT or http://opensource.org/licenses/MIT>, at your
+option. This file may not be copied, modified, or distributed
+except according to those terms.
 
 ------------------------------------------------------------------------
-cursor-icon 1.2.0: copyright lines in its sources that the texts above leave out
+chrono 0.4.45: the notices in its sources that the texts above leave out, whole
 
+src/format/parse.rs:
+
+This is a part of Chrono.
+Portions copyright (c) 2015, John Nagle.
+See README.md and LICENSE.txt for details.
+
+src/offset/local/unix.rs:
+
+Copyright 2012-2014 The Rust Project Developers. See the COPYRIGHT
+file at the top-level directory of this distribution and at
+http://rust-lang.org/COPYRIGHT.
+
+Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+<LICENSE-MIT or http://opensource.org/licenses/MIT>, at your
+option. This file may not be copied, modified, or distributed
+except according to those terms.
+
+------------------------------------------------------------------------
+cursor-icon 1.2.0: the notices in its sources that the texts above leave out, whole
+
+src/lib.rs:
+
+This file contains a portion of the CSS Basic User Interface Module Level 3
+specification. In particular, the names for the cursor from the #cursor
+section and documentation for some of the variants were taken.
+
+The original document is https://www.w3.org/TR/css-ui-3/#cursor.
 Copyright © 2018 W3C® (MIT, ERCIM, Keio, Beihang)
 
+These documents were used under the terms of the following license. This W3C
+license as well as the W3C short notice apply to the `CursorIcon` enum's
+variants and documentation attached to them.
+
+--------- BEGINNING OF W3C LICENSE
+--------------------------------------------------------------
+
+License
+
+By obtaining and/or copying this work, you (the licensee) agree that you have
+read, understood, and will comply with the following terms and conditions.
+
+Permission to copy, modify, and distribute this work, with or without
+modification, for any purpose and without fee or royalty is hereby granted,
+provided that you include the following on ALL copies of the work or portions
+thereof, including modifications:
+
+- The full text of this NOTICE in a location viewable to users of the
+  redistributed or derivative work.
+- Any pre-existing intellectual property disclaimers, notices, or terms and
+  conditions. If none exist, the W3C Software and Document Short Notice
+  should be included.
+- Notice of any changes or modifications, through a copyright statement on
+  the new code or document such as "This software or document includes
+  material copied from or derived from [title and URI of the W3C document].
+  Copyright © [YEAR] W3C® (MIT, ERCIM, Keio, Beihang)."
+
+Disclaimers
+
+THIS WORK IS PROVIDED "AS IS," AND COPYRIGHT HOLDERS MAKE NO REPRESENTATIONS
+OR WARRANTIES, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO, WARRANTIES
+OF MERCHANTABILITY OR FITNESS FOR ANY PARTICULAR PURPOSE OR THAT THE USE OF
+THE SOFTWARE OR DOCUMENT WILL NOT INFRINGE ANY THIRD PARTY PATENTS,
+COPYRIGHTS, TRADEMARKS OR OTHER RIGHTS.
+
+COPYRIGHT HOLDERS WILL NOT BE LIABLE FOR ANY DIRECT, INDIRECT, SPECIAL OR
+CONSEQUENTIAL DAMAGES ARISING OUT OF ANY USE OF THE SOFTWARE OR DOCUMENT.
+
+The name and trademarks of copyright holders may NOT be used in advertising
+or publicity pertaining to the work without specific, written prior
+permission. Title to copyright in this work will at all times remain with
+copyright holders.
+
+--------- END OF W3C LICENSE
+--------------------------------------------------------------------
+
+--------- BEGINNING OF W3C SHORT NOTICE
+---------------------------------------------------------
+
+winit: https://github.com/rust-windowing/cursor-icon
+
+Copyright © 2023 World Wide Web Consortium, (Massachusetts Institute of
+Technology, European Research Consortium for Informatics and Mathematics,
+Keio University, Beihang). All Rights Reserved. This work is distributed
+under the W3C® Software License [1] in the hope that it will be useful, but
+WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+FITNESS FOR A PARTICULAR PURPOSE.
+
+[1] http://www.w3.org/Consortium/Legal/copyright-software
+
+--------- END OF W3C SHORT NOTICE
+--------------------------------------------------------------
+
 ------------------------------------------------------------------------
-errno 0.3.15: copyright lines in its sources that the texts above leave out
+errno 0.3.15: the notices in its sources that the texts above leave out, whole
+
+src/hermit.rs:
 
 Copyright 2015 The Rust Project Developers. See the COPYRIGHT
+file at the top-level directory of this distribution and at
+http://rust-lang.org/COPYRIGHT.
+
+Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+<LICENSE-MIT or http://opensource.org/licenses/MIT>, at your
+option. This file may not be copied, modified, or distributed
+except according to those terms.
 
 ------------------------------------------------------------------------
-flate2 1.1.11: copyright lines in its sources that the texts above leave out
+flate2 1.1.11: the notices in its sources that the texts above leave out, whole
+
+src/bufreader.rs:
 
 Copyright 2013 The Rust Project Developers. See the COPYRIGHT
+file at the top-level directory of this distribution and at
+<https://github.com/rust-lang/rust/blob/HEAD/COPYRIGHT>.
+
+Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+https://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+<LICENSE-MIT or https://opensource.org/licenses/MIT>, at your
+option. This file may not be copied, modified, or distributed
+except according to those terms.
 
 ------------------------------------------------------------------------
-futures-channel 0.3.34: copyright lines in its sources that the texts above leave out
+futures-channel 0.3.34: the notices in its sources that the texts above leave out, whole
+
+src/mpsc/queue.rs:
 
 Copyright (c) 2010-2011 Dmitry Vyukov. All rights reserved.
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+   1. Redistributions of source code must retain the above copyright notice,
+      this list of conditions and the following disclaimer.
+
+   2. Redistributions in binary form must reproduce the above copyright
+      notice, this list of conditions and the following disclaimer in the
+      documentation and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY DMITRY VYUKOV "AS IS" AND ANY EXPRESS OR IMPLIED
+WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT
+SHALL DMITRY VYUKOV OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT,
+INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE
+OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF
+ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+The views and conclusions contained in the software and documentation are
+those of the authors and should not be interpreted as representing official
+policies, either expressed or implied, of Dmitry Vyukov.
 
 ------------------------------------------------------------------------
-gimli 0.32.3: copyright lines in its sources that the texts above leave out
+gimli 0.32.3: the notices in its sources that the texts above leave out, whole
+
+src/constants.rs:
+
+This file originally from https://github.com/philipc/rust-dwarf/ and
+distributed under either MIT or Apache 2.0 licenses.
 
 Copyright 2016 The rust-dwarf Developers
 
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    https://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
 ------------------------------------------------------------------------
-glib 0.22.11: copyright lines in its sources that the texts above leave out
+glib 0.22.11: the notices in its sources that the texts above leave out, whole
+
+src/lib.rs:
+
+Hack for the time being to retrieve the current function's name as a string.
+Based on the stdext cratelicensed under the MIT license.
 
 Copyright (c) 2020 Igor Aleksanov
 
-------------------------------------------------------------------------
-hound 3.5.1: copyright lines in its sources that the texts above leave out
+Previous attempts to get such a macro into std:
+* https://github.com/rust-lang/rfcs/pull/466
+* https://github.com/rust-lang/rfcs/pull/1719
+* https://github.com/rust-lang/rfcs/issues/1743
+* https://github.com/rust-lang/rfcs/pull/2818
+* ...
+rustdoc-stripper-ignore-next
 
+------------------------------------------------------------------------
+hound 3.5.1: the notices in its sources that the texts above leave out, whole
+
+src/lib.rs:
+
+Hound -- A wav encoding and decoding library in Rust
 Copyright (C) 2015 Ruud van Asseldonk
 
-------------------------------------------------------------------------
-libm 0.2.16: copyright lines in its sources that the texts above leave out
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+A copy of the License has been included in the root of the repository.
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
 
+------------------------------------------------------------------------
+libm 0.2.16: the notices in its sources that the texts above leave out, whole
+
+src/math/acos.rs:
+
+====================================================
 Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
-Copyright (C) 2004 by Sun Microsystems, Inc. All rights reserved.
+
+Developed at SunSoft, a Sun Microsystems, Inc. business.
+Permission to use, copy, modify, and distribute this
+software is freely granted, provided that this notice
+is preserved.
+====================================================
+
+src/math/acosf.rs:
+
+====================================================
+Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+
+Developed at SunPro, a Sun Microsystems, Inc. business.
+Permission to use, copy, modify, and distribute this
+software is freely granted, provided that this notice
+is preserved.
+====================================================
+
+src/math/cbrt.rs:
+
+origin: core-math/src/binary64/cbrt/cbrt.c
 Copyright (c) 2021-2022 Alexei Sibidanov.
+Ported to Rust in 2025 by Trevor Gross.
+
+src/math/cos.rs:
+
+origin: FreeBSD /usr/src/lib/msun/src/s_cos.c
+
+====================================================
+Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+
+Developed at SunPro, a Sun Microsystems, Inc. business.
+Permission to use, copy, modify, and distribute this
+software is freely granted, provided that this notice
+is preserved.
+====================================================
+
+src/math/exp.rs:
+
+====================================================
+Copyright (C) 2004 by Sun Microsystems, Inc. All rights reserved.
+
+Permission to use, copy, modify, and distribute this
+software is freely granted, provided that this notice
+is preserved.
+====================================================
+
+src/math/k_cos.rs:
+
+origin: FreeBSD /usr/src/lib/msun/src/k_cos.c
+
+====================================================
+Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+
+Developed at SunSoft, a Sun Microsystems, Inc. business.
+Permission to use, copy, modify, and distribute this
+software is freely granted, provided that this notice
+is preserved.
+====================================================
+
+src/math/k_sin.rs:
+
+origin: FreeBSD /usr/src/lib/msun/src/k_sin.c
+
+====================================================
+Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+
+Developed at SunSoft, a Sun Microsystems, Inc. business.
+Permission to use, copy, modify, and distribute this
+software is freely granted, provided that this notice
+is preserved.
+====================================================
+
+src/math/k_tan.rs:
+
+origin: FreeBSD /usr/src/lib/msun/src/k_tan.c
+
+====================================================
 Copyright 2004 Sun Microsystems, Inc.  All Rights Reserved.
 
-------------------------------------------------------------------------
-lock_api 0.4.14: copyright lines in its sources that the texts above leave out
+Permission to use, copy, modify, and distribute this
+software is freely granted, provided that this notice
+is preserved.
+====================================================
 
-Copyright 2016 Amanieu d'Antras
+kernel tan function on ~[-pi/4, pi/4] (except on -0), pi/4 ~ 0.7854
+Input x is assumed to be bounded by ~pi/4 in magnitude.
+Input y is the tail of x.
+Input odd indicates whether tan (if odd = 0) or -1/tan (if odd = 1) is returned.
+
+Algorithm
+     1. Since tan(-x) = -tan(x), we need only to consider positive x.
+     2. Callers must return tan(-0) = -0 without calling here since our
+        odd polynomial is not evaluated in a way that preserves -0.
+        Callers may do the optimization tan(x) ~ x for tiny x.
+     3. tan(x) is approximated by a odd polynomial of degree 27 on
+        [0,0.67434]
+                              3             27
+             tan(x) ~ x + T1*x + ... + T13*x
+        where
+
+             |tan(x)         2     4            26   |     -59.2
+             |----- - (1+T1*x +T2*x +.... +T13*x    )| <= 2
+             |  x                                    |
+
+        Note: tan(x+y) = tan(x) + tan'(x)*y
+                       ~ tan(x) + (1+x*x)*y
+        Therefore, for better accuracy in computing tan(x+y), let
+                  3      2      2       2       2
+             r = x *(T2+x *(T3+x *(...+x *(T12+x *T13))))
+        then
+                                 3    2
+             tan(x+y) = x + (T1*x + (x *(r+y)+y))
+
+     4. For x in [0.67434,pi/4],  let y = pi/4 - x, then
+             tan(x) = tan(pi/4-y) = (1-tan(y))/(1+tan(y))
+                    = 1 - 2*(tan(y) - (tan(y)^2)/(1+tan(y)))
+
+src/math/k_tanf.rs:
+
+====================================================
+Copyright 2004 Sun Microsystems, Inc.  All Rights Reserved.
+
+Permission to use, copy, modify, and distribute this
+software is freely granted, provided that this notice
+is preserved.
+====================================================
+
+src/math/rem_pio2.rs:
+
+origin: FreeBSD /usr/src/lib/msun/src/e_rem_pio2.c
+
+====================================================
+Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+
+Developed at SunPro, a Sun Microsystems, Inc. business.
+Permission to use, copy, modify, and distribute this
+software is freely granted, provided that this notice
+is preserved.
+====================================================
+
+Optimized by Bruce D. Evans.
+
+src/math/sin.rs:
+
+origin: FreeBSD /usr/src/lib/msun/src/s_sin.c
+
+====================================================
+Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+
+Developed at SunPro, a Sun Microsystems, Inc. business.
+Permission to use, copy, modify, and distribute this
+software is freely granted, provided that this notice
+is preserved.
+====================================================
+
+src/math/tan.rs:
+
+origin: FreeBSD /usr/src/lib/msun/src/s_tan.c
+
+====================================================
+Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+
+Developed at SunPro, a Sun Microsystems, Inc. business.
+Permission to use, copy, modify, and distribute this
+software is freely granted, provided that this notice
+is preserved.
+====================================================
+
+------------------------------------------------------------------------
+lock_api 0.4.14: the notices in its sources that the texts above leave out, whole
+
+src/lib.rs:
+
 Copyright 2018 Amanieu d'Antras
 
+Licensed under the Apache License, Version 2.0, <LICENSE-APACHE or
+http://apache.org/licenses/LICENSE-2.0> or the MIT license <LICENSE-MIT or
+http://opensource.org/licenses/MIT>, at your option. This file may not be
+copied, modified, or distributed except according to those terms.
+
+src/rwlock.rs:
+
+Copyright 2016 Amanieu d'Antras
+
+Licensed under the Apache License, Version 2.0, <LICENSE-APACHE or
+http://apache.org/licenses/LICENSE-2.0> or the MIT license <LICENSE-MIT or
+http://opensource.org/licenses/MIT>, at your option. This file may not be
+copied, modified, or distributed except according to those terms.
+
 ------------------------------------------------------------------------
-memoffset 0.9.1: copyright lines in its sources that the texts above leave out
+memoffset 0.9.1: the notices in its sources that the texts above leave out, whole
+
+src/raw_field.rs:
 
 Copyright (c) 2020 Gilad Naaman, Ralf Jung
 
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
 ------------------------------------------------------------------------
-parking_lot 0.12.5: copyright lines in its sources that the texts above leave out
+parking_lot 0.12.5: the notices in its sources that the texts above leave out, whole
+
+src/condvar.rs:
 
 Copyright 2016 Amanieu d'Antras
 
+Licensed under the Apache License, Version 2.0, <LICENSE-APACHE or
+http://apache.org/licenses/LICENSE-2.0> or the MIT license <LICENSE-MIT or
+http://opensource.org/licenses/MIT>, at your option. This file may not be
+copied, modified, or distributed except according to those terms.
+
 ------------------------------------------------------------------------
-parking_lot_core 0.9.12: copyright lines in its sources that the texts above leave out
+parking_lot_core 0.9.12: the notices in its sources that the texts above leave out, whole
+
+src/lib.rs:
 
 Copyright 2016 Amanieu d'Antras
 
-------------------------------------------------------------------------
-ring 0.17.14: copyright lines in its sources that the texts above leave out
+Licensed under the Apache License, Version 2.0, <LICENSE-APACHE or
+http://apache.org/licenses/LICENSE-2.0> or the MIT license <LICENSE-MIT or
+http://opensource.org/licenses/MIT>, at your option. This file may not be
+copied, modified, or distributed except according to those terms.
 
-Copyright (c) 2002, Oracle and/or its affiliates. All rights reserved.
-Copyright (c) 2014, Intel Corporation.
-Copyright (c) 2014, Intel Corporation. All Rights Reserved.
-Copyright (c) 2015, Intel Inc.
-Copyright 1995-2016 The OpenSSL Project Authors. All Rights Reserved.
-Copyright 1999-2016 The OpenSSL Project Authors. All Rights Reserved.
-Copyright 2001-2016 The OpenSSL Project Authors. All Rights Reserved.
-Copyright 2002-2016 The OpenSSL Project Authors. All Rights Reserved.
-Copyright 2014 The BoringSSL Authors
+src/util.rs:
+
+Copyright 2016 Amanieu d'Antras
+
+Licensed under the Apache License, Version 2.0, <LICENSE-APACHE or
+http://apache.org/licenses/LICENSE-2.0> or the MIT license <LICENSE-MIT or
+http://opensource.org/licenses/MIT>, at your option. This file may not be
+copied, modified, or distributed except according to those terms.
+
+Option::unchecked_unwrap
+
+------------------------------------------------------------------------
+ring 0.17.14: the notices in its sources that the texts above leave out, whole
+
+crypto/constant_time_test.c:
+
 Copyright 2014-2016 The OpenSSL Project Authors. All Rights Reserved.
-Copyright 2014-2020 The OpenSSL Project Authors. All Rights Reserved.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    https://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+crypto/cpu_intel.c:
+
+Copyright 1995-2016 The OpenSSL Project Authors. All Rights Reserved.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    https://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+crypto/crypto.c:
+
+Copyright 2014 The BoringSSL Authors
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    https://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+crypto/curve25519/asm/x25519-asm-arm.S:
+
 Copyright 2015 The BoringSSL Authors
-Copyright 2016 David Judd.
-Copyright 2016 Simon Sapin.
-Copyright 2018 Trent Clarke.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    https://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+crypto/curve25519/curve25519.c:
+
 Copyright 2020 The BoringSSL Authors
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    https://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+Some of this code is taken from the ref10 version of Ed25519 in SUPERCOP
+20141124 (http://bench.cr.yp.to/supercop.html). That code is released as
+public domain. Other parts have been replaced to call into code generated by
+Fiat (https://github.com/mit-plv/fiat-crypto) in //third_party/fiat.
+
+The field functions are shared by Ed25519 and X25519 where possible.
+
+crypto/curve25519/curve25519_64_adx.c:
+
 Copyright 2023 The BoringSSL Authors
-Portions Copyright (c) 2014, 2015, Google Inc.
-Portions Copyright (c) 2014, Google Inc.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    https://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+crypto/curve25519/curve25519_tables.h:
+
+Copyright 2020 The BoringSSL Authors
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    https://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+This file is generated from
+   ./make_curve25519_tables.py > curve25519_tables.h
+
+crypto/curve25519/internal.h:
+
+Copyright 2020 The BoringSSL Authors
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    https://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+crypto/fipsmodule/bn/internal.h:
+
+Copyright 1995-2016 The OpenSSL Project Authors. All Rights Reserved.
+Copyright (c) 2002, Oracle and/or its affiliates. All rights reserved.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    https://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+crypto/fipsmodule/ec/ecp_nistz.c:
+
+Copyright (c) 2014, Intel Corporation.
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY
+SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION
+OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN
+CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+crypto/fipsmodule/ec/p256-nistz-table.h:
+
+Copyright 2014-2016 The OpenSSL Project Authors. All Rights Reserved.
+Copyright (c) 2015, Intel Inc.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    https://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+This is the precomputed constant time access table for the code in
+p256-nistz.c, for the default generator. The table consists of 37
+subtables, each subtable contains 64 affine points. The affine points are
+encoded as eight uint64's, four for the x coordinate and four for the y.
+Both values are in little-endian order. There are 37 tables because a
+signed, 6-bit wNAF form of the scalar is used and ceil(256/(6 + 1)) = 37.
+Within each table there are 64 values because the 6-bit wNAF value can take
+64 values, ignoring the sign bit, which is implemented by performing a
+negation of the affine point when required. We would like to align it to 2MB
+in order to increase the chances of using a large page but that appears to
+lead to invalid ELF files being produced.
+
+This file is generated by make_tables.go.
+
+crypto/fipsmodule/ec/p256-nistz.c:
+
+Copyright 2014-2016 The OpenSSL Project Authors. All Rights Reserved.
+Copyright (c) 2014, Intel Corporation. All Rights Reserved.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    https://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+Originally written by Shay Gueron (1, 2), and Vlad Krasnov (1)
+(1) Intel Corporation, Israel Development Center, Haifa, Israel
+(2) University of Haifa, Israel
+
+Reference:
+S.Gueron and V.Krasnov, "Fast Prime Field Elliptic Curve Cryptography with
+                         256 Bit Primes"
+
+crypto/fipsmodule/ec/p256.c:
+
+Copyright 2020 The BoringSSL Authors
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    https://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+An implementation of the NIST P-256 elliptic curve point multiplication.
+256-bit Montgomery form for 64 and 32-bit. Field operations are generated by
+Fiat, which lives in //third_party/fiat.
+
+crypto/fipsmodule/ec/p256_table.h:
+
+Copyright 2020 The BoringSSL Authors
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    https://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+This file is generated by make_tables.go.
+
+Base point pre computation
+--------------------------
+
+Two different sorts of precomputed tables are used in the following code.
+Each contain various points on the curve, where each point is three field
+elements (x, y, z).
+
+For the base point table, z is usually 1 (0 for the point at infinity).
+This table has 2 * 16 elements, starting with the following:
+index | bits    | point
+------+---------+------------------------------
+    0 | 0 0 0 0 | 0G
+    1 | 0 0 0 1 | 1G
+    2 | 0 0 1 0 | 2^64G
+    3 | 0 0 1 1 | (2^64 + 1)G
+    4 | 0 1 0 0 | 2^128G
+    5 | 0 1 0 1 | (2^128 + 1)G
+    6 | 0 1 1 0 | (2^128 + 2^64)G
+    7 | 0 1 1 1 | (2^128 + 2^64 + 1)G
+    8 | 1 0 0 0 | 2^192G
+    9 | 1 0 0 1 | (2^192 + 1)G
+   10 | 1 0 1 0 | (2^192 + 2^64)G
+   11 | 1 0 1 1 | (2^192 + 2^64 + 1)G
+   12 | 1 1 0 0 | (2^192 + 2^128)G
+   13 | 1 1 0 1 | (2^192 + 2^128 + 1)G
+   14 | 1 1 1 0 | (2^192 + 2^128 + 2^64)G
+   15 | 1 1 1 1 | (2^192 + 2^128 + 2^64 + 1)G
+followed by a copy of this with each element multiplied by 2^32.
+
+The reason for this is so that we can clock bits into four different
+locations when doing simple scalar multiplies against the base point,
+and then another four locations using the second 16 elements.
+
+Tables for other points have table[i] = iG for i in 0 .. 16.
+
+fiat_p256_g_pre_comp is the table of precomputed base points
+
+include/ring-core/aes.h:
+
+Copyright 2002-2016 The OpenSSL Project Authors. All Rights Reserved.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    https://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+include/ring-core/base.h:
+
+Copyright 2001-2016 The OpenSSL Project Authors. All Rights Reserved.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    https://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+include/ring-core/type_check.h:
+
+Copyright 1999-2016 The OpenSSL Project Authors. All Rights Reserved.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    https://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+pregenerated/sha256-armv8-linux64.S:
+
+Copyright 2014-2020 The OpenSSL Project Authors. All Rights Reserved.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    https://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+====================================================================
+Written by Andy Polyakov <appro@openssl.org> for the OpenSSL
+project.
+====================================================================
+
+SHA256/512 for ARMv8.
+
+Performance in cycles per processed byte and improvement coefficient
+over code generated with "default" compiler:
+
+        SHA256-hw       SHA256(*)       SHA512
+Apple A7        1.97            10.5 (+33%)     6.73 (-1%(**))
+Cortex-A53      2.38            15.5 (+115%)    10.0 (+150%(***))
+Cortex-A57      2.31            11.6 (+86%)     7.51 (+260%(***))
+Denver  2.01            10.5 (+26%)     6.70 (+8%)
+X-Gene                  20.0 (+100%)    12.8 (+300%(***))
+Mongoose        2.36            13.0 (+50%)     8.36 (+33%)
+Kryo            1.92            17.4 (+30%)     11.2 (+8%)
+
+(*)     Software SHA256 results are of lesser relevance, presented
+mostly for informational purposes.
+(**)    The result is a trade-off: it's possible to improve it by
+10% (or by 1 cycle per round), but at the cost of 20% loss
+on Cortex-A53 (or by 4 cycles per round).
+(***)   Super-impressive coefficients over gcc-generated code are
+indication of some compiler "pathology", most notably code
+generated with -mgeneral-regs-only is significantly faster
+and the gap is only 40-90%.
+
+src/aead/chacha.rs:
+
+Copyright 2016 Brian Smith.
 Portions Copyright (c) 2016, Google Inc.
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY
+SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION
+OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN
+CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+src/aead/chacha/fallback.rs:
+
+Copyright 2021 Brian Smith.
+Portions Copyright (c) 2014, Google Inc.
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY
+SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION
+OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN
+CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+Adapted from the public domain, estream code by D. Bernstein.
+Adapted from the BoringSSL crypto/chacha/chacha.c.
+
+src/aead/gcm/fallback.rs:
+
+Copyright (c) 2019, Google Inc.
 Portions Copyright 2020-2024 Brian Smith.
 
-------------------------------------------------------------------------
-rustls-webpki 0.103.17: copyright lines in its sources that the texts above leave out
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
 
-Copyright 2022 Rafael Fernández López.
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY
+SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION
+OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN
+CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+This file is based on BoringSSL's gcm_nohw.c.
+
+This file contains a implementation of GHASH based on the notes
+in https://bearssl.org/constanttime.html#ghash-for-gcm and the reduction
+algorithm described in
+https://crypto.stanford.edu/RealWorldCrypto/slides/gueron.pdf.
+
+Unlike the BearSSL notes, we use u128 in the 64-bit implementation.
+
+src/aead/poly1305/ffi_arm_neon.rs:
+
+Copyright 2015-2025 Brian Smith.
+Portions Copyright (c) 2014, 2015, Google Inc.
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY
+SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION
+OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN
+CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+src/debug.rs:
+
+Copyright 2018 Trent Clarke.
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY
+SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION
+OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN
+CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+Generates an implementation of the Debug trait for a type that defers to the
+Debug implementation for a given field.
+
+src/digest/sha1.rs:
+
+Copyright 2015-2025 Brian Smith.
+Copyright 2016 Simon Sapin.
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY
+SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION
+OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN
+CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+src/limb.rs:
+
+Copyright 2016 David Judd.
+Copyright 2016 Brian Smith.
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY
+SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION
+OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN
+CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+------------------------------------------------------------------------
+rustls-webpki 0.103.17: the notices in its sources that the texts above leave out, whole
+
+src/crl/mod.rs:
+
 Copyright 2023 Daniel McCarney.
 
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHORS DISCLAIM ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHORS BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+src/subject_name/mod.rs:
+
+Copyright 2022 Rafael Fernández López.
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHORS DISCLAIM ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHORS BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
 ------------------------------------------------------------------------
-scoped-tls 1.0.1: copyright lines in its sources that the texts above leave out
+scoped-tls 1.0.1: the notices in its sources that the texts above leave out, whole
+
+src/lib.rs:
 
 Copyright 2014-2015 The Rust Project Developers. See the COPYRIGHT
+file at the top-level directory of this distribution and at
+http://rust-lang.org/COPYRIGHT.
+
+Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+<LICENSE-MIT or http://opensource.org/licenses/MIT>, at your
+option. This file may not be copied, modified, or distributed
+except according to those terms.
 
 ------------------------------------------------------------------------
-subtle 2.6.1: copyright lines in its sources that the texts above leave out
+subtle 2.6.1: the notices in its sources that the texts above leave out, whole
 
+src/lib.rs:
+
+-*- mode: rust; -*-
+
+This file is part of subtle, part of the dalek cryptography project.
 Copyright (c) 2016-2018 isis lovecruft, Henry de Valence
+See LICENSE for licensing information.
+
+Authors:
+- isis agora lovecruft <isis@patternsinthevoid.net>
+- Henry de Valence <hdevalence@hdevalence.ca>
 
 ------------------------------------------------------------------------
-tiny-skia 0.12.0: copyright lines in its sources that the texts above leave out
+tiny-skia 0.12.0: the notices in its sources that the texts above leave out, whole
+
+src/alpha_runs.rs:
 
 Copyright 2006 The Android Open Source Project
+Copyright 2020 Yevhenii Reizner
+
+Use of this source code is governed by a BSD-style license that can be
+found in the LICENSE file.
+
+src/edge_clipper.rs:
+
 Copyright 2009 The Android Open Source Project
-Copyright 2011 The Android Open Source Project
+Copyright 2020 Yevhenii Reizner
 
-------------------------------------------------------------------------
-tiny-skia-path 0.12.0: copyright lines in its sources that the texts above leave out
+Use of this source code is governed by a BSD-style license that can be
+found in the LICENSE file.
+
+src/fixed_point.rs:
 
 Copyright 2006 The Android Open Source Project
-Copyright 2008 The Android Open Source Project
+Copyright 2020 Yevhenii Reizner
+
+Use of this source code is governed by a BSD-style license that can be
+found in the LICENSE file.
+
+Skia uses fixed points pretty chaotically, therefore we cannot use
+strongly typed wrappers. Which is unfortunate.
+
+src/scan/hairline_aa.rs:
+
+Copyright 2011 The Android Open Source Project
+Copyright 2020 Yevhenii Reizner
+
+Use of this source code is governed by a BSD-style license that can be
+found in the LICENSE file.
+
+src/shaders/sweep_gradient.rs:
+
+Copyright 2006 The Android Open Source Project
+
+Use of this source code is governed by a BSD-style license that can be
+found in the LICENSE file.
 
 ------------------------------------------------------------------------
-unicode-bidi 0.3.18: copyright lines in its sources that the texts above leave out
+tiny-skia-path 0.12.0: the notices in its sources that the texts above leave out, whole
+
+src/floating_point.rs:
+
+Copyright 2006 The Android Open Source Project
+Copyright 2020 Yevhenii Reizner
+
+Use of this source code is governed by a BSD-style license that can be
+found in the LICENSE file.
+
+src/path_builder.rs:
+
+Copyright 2006 The Android Open Source Project
+Copyright 2020 Yevhenii Reizner
+
+Use of this source code is governed by a BSD-style license that can be
+found in the LICENSE file.
+
+NOTE: this is not SkPathBuilder, but rather a reimplementation of SkPath.
+
+src/stroker.rs:
+
+Copyright 2008 The Android Open Source Project
+Copyright 2020 Yevhenii Reizner
+
+Use of this source code is governed by a BSD-style license that can be
+found in the LICENSE file.
+
+Based on SkStroke.cpp
+
+------------------------------------------------------------------------
+unicode-bidi 0.3.18: the notices in its sources that the texts above leave out, whole
+
+src/char_data/mod.rs:
 
 Copyright 2015 The Servo Project Developers. See the
+COPYRIGHT file at the top-level directory of this distribution.
+
+Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+<LICENSE-MIT or http://opensource.org/licenses/MIT>, at your
+option. This file may not be copied, modified, or distributed
+except according to those terms.
+
+src/format_chars.rs:
+
 Copyright 2017 The Servo Project Developers. See the
+COPYRIGHT file at the top-level directory of this distribution.
+
+Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+<LICENSE-MIT or http://opensource.org/licenses/MIT>, at your
+option. This file may not be copied, modified, or distributed
+except according to those terms.
+
+src/utf16.rs:
+
 Copyright 2023 The Mozilla Foundation. See the
+COPYRIGHT file at the top-level directory of this distribution.
+
+Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+<LICENSE-MIT or http://opensource.org/licenses/MIT>, at your
+option. This file may not be copied, modified, or distributed
+except according to those terms.
 
 ------------------------------------------------------------------------
-uuid 1.29.2: copyright lines in its sources that the texts above leave out
+uuid 1.29.2: the notices in its sources that the texts above leave out, whole
 
+src/builder.rs:
+
+Copyright 2013-2014 The Rust Project Developers.
 Copyright 2018 The Uuid Project Developers.
 
-------------------------------------------------------------------------
-winit 0.30.13: copyright lines in its sources that the texts above leave out
+See the COPYRIGHT file at the top-level directory of this distribution.
 
+Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+<LICENSE-MIT or http://opensource.org/licenses/MIT>, at your
+option. This file may not be copied, modified, or distributed
+except according to those terms.
+
+src/rng.rs:
+
+This module preserves the stabilized behavior of `uuid` that requires the
+`js` feature to enable rng on `wasm32-unknown-unknown`, which it inherited
+from `getrandom` `0.2`.
+
+Vendored from `getrandom`: https://github.com/rust-random/getrandom/blob/ce3b017fdee0233c6ecd61e68b96a84bf6f911bf/src/backends/wasm_js.rs
+
+Copyright (c) 2018-2024 The rust-random Project Developers
+Copyright (c) 2014 The Rust Project Developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+------------------------------------------------------------------------
+winit 0.30.13: the notices in its sources that the texts above leave out, whole
+
+src/keyboard.rs:
+
+This file contains a substantial portion of the UI Events Specification by the W3C. In
+particular, the variant names within `Key` and `KeyCode` and their documentation are modified
+versions of contents of the aforementioned specification.
+
+The original documents are:
+
+### For `Key`
+UI Events KeyboardEvent key Values
+https://www.w3.org/TR/2017/CR-uievents-key-20170601/
 Copyright © 2017 W3C® (MIT, ERCIM, Keio, Beihang).
+
+### For `KeyCode`
+UI Events KeyboardEvent code Values
+https://www.w3.org/TR/2017/CR-uievents-code-20170601/
+Copyright © 2017 W3C® (MIT, ERCIM, Keio, Beihang).
+
+These documents were used under the terms of the following license. This W3C license as well as
+the W3C short notice apply to the `Key` and `KeyCode` enums and their variants and the
+documentation attached to their variants.
+
+--------- BEGINNING OF W3C LICENSE --------------------------------------------------------------
+
+License
+
+By obtaining and/or copying this work, you (the licensee) agree that you have read, understood,
+and will comply with the following terms and conditions.
+
+Permission to copy, modify, and distribute this work, with or without modification, for any
+purpose and without fee or royalty is hereby granted, provided that you include the following on
+ALL copies of the work or portions thereof, including modifications:
+
+- The full text of this NOTICE in a location viewable to users of the redistributed or derivative
+  work.
+- Any pre-existing intellectual property disclaimers, notices, or terms and conditions. If none
+  exist, the W3C Software and Document Short Notice should be included.
+- Notice of any changes or modifications, through a copyright statement on the new code or
+  document such as "This software or document includes material copied from or derived from
+  [title and URI of the W3C document]. Copyright © [YEAR] W3C® (MIT, ERCIM, Keio, Beihang)."
+
+Disclaimers
+
+THIS WORK IS PROVIDED "AS IS," AND COPYRIGHT HOLDERS MAKE NO REPRESENTATIONS OR WARRANTIES,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO, WARRANTIES OF MERCHANTABILITY OR FITNESS FOR
+ANY PARTICULAR PURPOSE OR THAT THE USE OF THE SOFTWARE OR DOCUMENT WILL NOT INFRINGE ANY THIRD
+PARTY PATENTS, COPYRIGHTS, TRADEMARKS OR OTHER RIGHTS.
+
+COPYRIGHT HOLDERS WILL NOT BE LIABLE FOR ANY DIRECT, INDIRECT, SPECIAL OR CONSEQUENTIAL DAMAGES
+ARISING OUT OF ANY USE OF THE SOFTWARE OR DOCUMENT.
+
+The name and trademarks of copyright holders may NOT be used in advertising or publicity
+pertaining to the work without specific, written prior permission. Title to copyright in this
+work will at all times remain with copyright holders.
+
+--------- END OF W3C LICENSE --------------------------------------------------------------------
+
+--------- BEGINNING OF W3C SHORT NOTICE ---------------------------------------------------------
+
+winit: https://github.com/rust-windowing/winit
+
 Copyright © 2021 World Wide Web Consortium, (Massachusetts Institute of Technology, European
+Research Consortium for Informatics and Mathematics, Keio University, Beihang). All Rights
+Reserved. This work is distributed under the W3C® Software License [1] in the hope that it will
+be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+FITNESS FOR A PARTICULAR PURPOSE.
+
+[1] http://www.w3.org/Consortium/Legal/copyright-software
+
+--------- END OF W3C SHORT NOTICE ---------------------------------------------------------------
 
 ------------------------------------------------------------------------
-zune-core 0.5.3: copyright lines in its sources that the texts above leave out
+xkeysym 0.2.1: the notices in its sources that the texts above leave out, whole
+
+src/lib.rs:
+
+Copyright © 2009 Dan Nicholson
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of this software and associated documentation files (the "Software"),
+to deal in the Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, sublicense,
+and/or sell copies of the Software, and to permit persons to whom the
+Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice (including the next
+paragraph) shall be included in all copies or substantial portions of the
+Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
+THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+------------------------------------------------------------------------
+zune-core 0.5.3: the notices in its sources that the texts above leave out, whole
+
+src/bit_depth.rs:
 
 Copyright (c) 2023.
 
-------------------------------------------------------------------------
-zune-jpeg 0.5.15: copyright lines in its sources that the texts above leave out
+This software is free software;
+
+You can redistribute it or modify it under terms of the MIT, Apache License or Zlib license
+
+src/lib.rs:
 
 Copyright (c) 2023.
+
+This software is free software; You can redistribute it or modify it under terms of the MIT, Apache License or Zlib license
+
+------------------------------------------------------------------------
+zune-jpeg 0.5.15: the notices in its sources that the texts above leave out, whole
+
+src/bitstream.rs:
+
+Copyright (c) 2023.
+
+This software is free software;
+
+You can redistribute it or modify it under terms of the MIT, Apache License or Zlib license
+
+src/color_convert/neon64.rs:
+
 Copyright (c) 2025.
+
+This software is free software;
+
+You can redistribute it or modify it under terms of the MIT, Apache License or Zlib license
 
 ------------------------------------------------------------------------
 wayland-client 0.31.15: the copyright notices of the protocols DGMNB is built with

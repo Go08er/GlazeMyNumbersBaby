@@ -11,6 +11,7 @@ bumpalo	Copyright 2018 The Rust Project Developers. See the COPYRIGHT
 chrono	Copyright 2012-2014 The Rust Project Developers. See the COPYRIGHT
 chrono	Portions copyright (c) 2015, John Nagle.
 cursor-icon	Copyright © 2018 W3C® (MIT, ERCIM, Keio, Beihang)
+cursor-icon	Copyright © 2023 World Wide Web Consortium, (Massachusetts Institute of
 errno	Copyright 2015 The Rust Project Developers. See the COPYRIGHT
 flate2	Copyright 2013 The Rust Project Developers. See the COPYRIGHT
 futures-channel	Copyright (c) 2010-2011 Dmitry Vyukov. All rights reserved.
@@ -59,9 +60,11 @@ tiny-skia-path	Copyright 2008 The Android Open Source Project
 unicode-bidi	Copyright 2015 The Servo Project Developers. See the
 unicode-bidi	Copyright 2017 The Servo Project Developers. See the
 unicode-bidi	Copyright 2023 The Mozilla Foundation. See the
+uuid	Copyright (c) 2018-2024 The rust-random Project Developers
 uuid	Copyright 2018 The Uuid Project Developers.
 winit	Copyright © 2017 W3C® (MIT, ERCIM, Keio, Beihang).
 winit	Copyright © 2021 World Wide Web Consortium, (Massachusetts Institute of Technology, European
+xkeysym	Copyright © 2009 Dan Nicholson
 zune-core	Copyright (c) 2023.
 zune-jpeg	Copyright (c) 2023.
 zune-jpeg	Copyright (c) 2025.

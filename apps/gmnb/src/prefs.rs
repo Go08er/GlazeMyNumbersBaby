@@ -2472,6 +2472,23 @@ mod tests {
                 "Copyright 2016 David Judd.",
             ),
             ("ring's src/debug.rs", "Copyright 2018 Trent Clarke."),
+            // Whole notice blocks, wherever they are in a file (Astra's
+            // eighteenth review, 18-E1: the first 80 lines were read).
+            (
+                "winit's src/keyboard.rs, its W3C licence",
+                "COPYRIGHT HOLDERS WILL NOT BE LIABLE FOR ANY DIRECT, INDIRECT, SPECIAL OR \
+                 CONSEQUENTIAL DAMAGES",
+            ),
+            (
+                "winit's src/keyboard.rs, its W3C short notice",
+                "Copyright © 2021 World Wide Web Consortium, (Massachusetts Institute of \
+                 Technology, European",
+            ),
+            (
+                "cursor-icon's src/lib.rs, its W3C short notice",
+                "Copyright © 2023 World Wide Web Consortium, (Massachusetts Institute of\n\
+                 Technology, European Research Consortium",
+            ),
             (
                 "wayland-protocols' fractional-scale-v1.xml",
                 "Copyright © 2022 Kenny Levinsen",

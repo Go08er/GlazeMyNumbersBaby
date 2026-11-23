@@ -255,31 +255,97 @@ def holder(line):
     return " ".join(h.replace(",", " ").split()).strip(" .:-").lower()
 
 
+def notice_blocks(text):
+    """The notice blocks of a source file: each run of plain `//` comment
+    lines (not `///` or `//!`, which are a crate's own documentation), runs
+    a single blank line apart taken as one, and each `/* */` comment on its
+    own (not `/**` or `/*!`): libm's notice is one, between its origin and
+    its method, each a comment of its own; with the comment marks taken
+    off, and each with its lines as they are in the file. Anywhere in the
+    file (Astra's eighteenth review, E1: the first 80 lines were read, a
+    line at a time, and winit's and cursor-icon's W3C notices were cut or
+    missed)."""
+    blocks, cur, raw, blank, in_c = [], [], [], 0, False
+    def done():
+        nonlocal cur, raw
+        if cur:
+            while cur and not cur[-1].strip():
+                cur.pop()
+                raw.pop()
+            blocks.append(("\n".join(cur).strip("\n"), list(raw)))
+        cur, raw = [], []
+    for line in text.splitlines():
+        s = line.strip()
+        plain = None
+        closed = False
+        if in_c:
+            plain = s
+            if "*/" in s:
+                in_c, closed = False, True
+        elif s.startswith("/*") and not s.startswith(("/**", "/*!")):
+            done()
+            plain = s
+            in_c = "*/" not in s[2:]
+            closed = not in_c
+        elif s.startswith("//") and not s.startswith(("///", "//!")):
+            plain = s
+        if plain is None:
+            if not s and cur and blank == 0:
+                blank = 1
+                cur.append("")
+                raw.append(line)
+                continue
+            done()
+            blank = 0
+            continue
+        blank = 0
+        body = re.sub(r"^(//+|/\*+|\*+(?!/))\s?", "", plain)
+        body = re.sub(r"\s*\*+/\s*$", "", body).rstrip()
+        cur.append(body)
+        raw.append(line)
+        if closed:
+            done()
+    done()
+    return blocks
+
+
 def source_notices(pkgs, texts):
     """Each crate's copyright lines (in its sources, SOURCE_FILE and not
-    NOT_BUILT) whose holder isn't in `texts[name]`, what is written for it."""
-    found = {}
-    for name, pkg in sorted(pkgs.items()):
+    NOT_BUILT) whose holder isn't in `texts[name]`, what is written for it,
+    and the notice blocks they are in. Every version of a crate in the graph
+    is read (Astra's eighteenth review, E5: by name, the last one alone)."""
+    found, blocks = {}, {}
+    for key, pkg in sorted(pkgs.items()):
+        name = pkg["name"]
         root = Path(pkg["manifest_path"]).parent
         known = words(texts.get(name, "")).lower()
-        lines = {}
+        lines = found.setdefault(name, {})
+        held = blocks.setdefault(key, {})
         for path in sorted(root.rglob("*")):
             rel = path.relative_to(root).as_posix()
             if not path.is_file() or not SOURCE_FILE.search(rel) or NOT_BUILT.search(rel):
                 continue
-            for text in path.read_text(errors="replace").splitlines()[:80]:
-                if not COPYRIGHT_LINE.search(text) or not re.search(r"\d{4}", text):
-                    continue
-                line = re.sub(r"^[\s/*#;!@-]*", "", text).rstrip("*/ ").strip()
-                if not line or len(line) > 160:
-                    continue
-                h = holder(line)
-                if words(line).lower() in known or (h and h in known):
-                    continue
-                lines.setdefault(line, rel)
-        if lines:
-            found[name] = lines
-    return found
+            for block, raw in notice_blocks(path.read_text(errors="replace")):
+                new = []
+                for text in raw:
+                    if not COPYRIGHT_LINE.search(text) or not re.search(r"\d{4}", text):
+                        continue
+                    line = re.sub(r"^[\s/*#;!@-]*", "", text).rstrip("*/ ").strip()
+                    if not line or len(line) > 160:
+                        continue
+                    h = holder(line)
+                    if words(line).lower() in known or (h and h in known):
+                        continue
+                    new.append(line)
+                for line in new:
+                    lines.setdefault(line, rel)
+                if new and block not in held:
+                    held[block] = rel
+        if not lines:
+            del found[name]
+        if not held:
+            del blocks[key]
+    return found, blocks
 
 
 def protocol_modules(root):
@@ -353,6 +419,12 @@ def main():
     data = json.load(open(sys.argv[1]))
     pkgs = {
         c["package"]["name"]: c["package"]
+        for c in data["crates"]
+        if c["package"]["source"]
+    }
+    # (Every version of each, for its sources' notices: 18-E5.)
+    every = {
+        f"{c['package']['name']} {c['package']['version']}": c["package"]
         for c in data["crates"]
         if c["package"]["source"]
     }
@@ -434,7 +506,7 @@ def main():
     for f, crates in SUPPLEMENTS.items():
         for n in crates:
             texts[n] = texts.get(n, "") + "\n" + (HERE / "supplements" / f).read_text()
-    found = source_notices(pkgs, texts)
+    found, blocks = source_notices(every, texts)
     if "--found" in sys.argv:
         for name, lines in found.items():
             for line in sorted(lines):
@@ -457,11 +529,11 @@ def main():
         errors.append(f"the Wayland protocols used aren't PROTOCOLS: {sorted((c, sorted(x)) for c, x in used.items())}")
     if errors:
         sys.exit("render.py: " + "\n  ".join(errors))
-    for name, lines in found.items():
-        pkg = pkgs[name]
+    for key, held in sorted(blocks.items()):
+        body = "\n\n".join(f"{rel}:\n\n{block}" for block, rel in sorted(held.items(), key=lambda b: (b[1], b[0])))
         out.append(section(
-            f"{name} {pkg['version']}: copyright lines in its sources that the texts above leave out",
-            "\n".join(sorted(lines)),
+            f"{key}: the notices in its sources that the texts above leave out, whole",
+            body,
         ))
     for crate, xmls in sorted(used.items()):
         pkg = pkgs[crate]
