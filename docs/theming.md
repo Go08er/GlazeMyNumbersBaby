@@ -1652,8 +1652,11 @@ In `settings.json`, beside the existing keys:
 - All themes' saved options take 16 KiB at most together, measured as
   GMNB writes them (a number written `1e3` in the file is `1000.0`): a
   file whose saved options pass it so has them taken as none, the file
-  kept beside it as `settings.json.bad`, and a save that can't write them
-  back writes them as the file held them. A change that
+  kept beside it first, byte for byte, as `settings.json.bad` (or the
+  first free `settings.json.bad.1`, `.bad.2` …; if none can be made, the
+  file is left as it is and that session's changes aren't saved, with a
+  note on stderr), and a save that can't write them back writes them as
+  the file held them. A change that
   would pass that isn't saved (nor shown: an action's changes are saved
   all together, or none of them), and what was saved stays: nothing saved
   is ever let go to make room, a theme's that isn't installed or an option

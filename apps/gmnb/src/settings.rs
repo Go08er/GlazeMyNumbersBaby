@@ -327,9 +327,8 @@ pub fn wants_vulkan() -> bool {
     {
         return true;
     }
-    appcore::settings::Store::<Early>::load(crate::DATA_DIR)
-        .data
-        .into_inner()
+    // (A look: the store's own load keeps aside what it can't keep, once.)
+    appcore::settings::Store::<Early>::peek(crate::DATA_DIR)
         .vulkan
         .unwrap_or(true)
 }

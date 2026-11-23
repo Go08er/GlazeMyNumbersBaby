@@ -16,13 +16,28 @@
 //!   calculator's state trims its History to fit
 //!   ([`calcvm::MAX_STATE_BYTES`]), and a graph session's 14 equations of
 //!   1000 characters take under 100 KB;
-//! - a load reads files up to [`MAX_READ_BYTES`], drops only a section over
-//!   its budget (a field of the wrong type only resets itself), and keeps
-//!   the file as `.bad` when it drops anything. The calculator's state
-//!   isn't bounded there beyond the file, so one saved before saves were
-//!   budgeted keeps its memory: the calculator restores it (leaving out
-//!   only what it can't replay) and its next save trims it. Such a file,
-//!   over [`MAX_SETTINGS_BYTES`], is kept as `.bad` too, as it was.
+//! - a load reads files up to [`MAX_READ_BYTES`] and drops only a section
+//!   over its budget (a field of the wrong type only resets itself). A
+//!   calculator state saved before saves were budgeted is fitted as it
+//!   loads, as the page's own save fits it (its oldest History left out).
+//!
+//! # What a load can't keep
+//!
+//! A load that isn't lossless (a section dropped, a calculator state
+//! fitted, bytes that aren't UTF-8 mended, or anything the next save would
+//! write otherwise: a field left out, a page that puts the file over its
+//! ceiling as written) first keeps the file, byte for byte, at the first
+//! free name of `<path>.bad`, `<path>.bad.1` … ([`keep_aside`]; a file it
+//! can't read, or a folder in its place, is moved there). If nothing can be
+//! kept there, the file is never written over: that session's saves are
+//! skipped, with a note (the coordinator's ruling, round 21).
+//!
+//! # Sizes, as measured
+//!
+//! A section is measured in compact JSON, its budget's unit, at the load
+//! and at the save alike ([`json_len`]); the file, as written
+//! ([`fit_sections`] measures each eviction by writing the file again) and
+//! as read ([`read_bounded`]).
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -104,6 +119,9 @@ pub struct Store<T> {
     /// held them: one that can't be written back within its budget is
     /// saved as it was ([`Store::save`]).
     loaded: serde_json::Map<String, serde_json::Value>,
+    /// Why this session's saves are skipped: the load couldn't keep the
+    /// file aside, and a save would write over what it couldn't keep.
+    held: Option<String>,
 }
 
 impl<T: Serialize + DeserializeOwned + Default> Store<T> {
@@ -116,13 +134,32 @@ impl<T: Serialize + DeserializeOwned + Default> Store<T> {
     /// Loads `path` section by section: a field of the wrong type
     /// (`"vulkan": "false"`) falls back to its default, a section over its
     /// budget (see the module docs) is dropped, and the others are kept.
-    /// When anything is lost (a bad field or section, a file that is not a
-    /// JSON object, over [`MAX_READ_BYTES`] or unreadable: then everything
-    /// is default), or the file is over [`MAX_SETTINGS_BYTES`] (the next
-    /// save trims it), it is first kept as `<path>.bad`, since the next save
-    /// replaces it.
+    /// A load that isn't lossless (see "What a load can't keep" in the
+    /// module docs) first keeps the file aside, byte for byte
+    /// ([`keep_aside`]), since the next save replaces it; one it can't keep
+    /// aside holds this session's saves.
     pub fn load_from(path: PathBuf) -> Store<T> {
         let mut loaded = serde_json::Map::new();
+        let mut held = None;
+        let mut keep = |how: Aside, why: &str| match keep_aside(&path, how) {
+            Ok(to) => eprintln!(
+                "settings: {} {why}: kept as {}",
+                path.display(),
+                to.display()
+            ),
+            Err(e) => {
+                eprintln!(
+                    "settings: {} {why}, and couldn't be kept aside ({e}): it is left as it is, \
+                     and this session's changes aren't saved",
+                    path.display()
+                );
+                held = Some(format!(
+                    "settings not saved to {}: it couldn't be kept aside before a save replaced \
+                     what the load couldn't keep ({e})",
+                    path.display()
+                ));
+            }
+        };
         let data = match std::fs::symlink_metadata(&path) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => T::default(),
             _ => match read_bounded(&path, MAX_READ_BYTES) {
@@ -131,40 +168,51 @@ impl<T: Serialize + DeserializeOwned + Default> Store<T> {
                     // and bytes that aren't UTF-8 (a damaged file) are read
                     // as U+FFFD where they are: either took the whole file
                     // for one that isn't JSON, every setting lost (round 5,
-                    // area E). What was changed so is kept as `.bad`.
+                    // area E). What was changed so is kept aside.
                     let text = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
                     let text = String::from_utf8_lossy(text);
                     let mended = matches!(text, std::borrow::Cow::Owned(_));
-                    let (data, complete) = match read_sections(text.as_bytes()) {
-                        Some((value, within)) => {
-                            if let serde_json::Value::Object(fields) = &value {
+                    let (data, lost) = match read_sections(text.as_bytes()) {
+                        Some(read) => {
+                            if let serde_json::Value::Object(fields) = &read.value {
                                 loaded = fields
                                     .iter()
                                     .filter(|(key, _)| *key != PAGES)
                                     .map(|(key, field)| (key.clone(), field.clone()))
                                     .collect();
                             }
-                            let (data, whole) = from_value_lenient(value);
-                            (data, whole && within)
+                            let (data, whole) = from_value_lenient(read.value.clone());
+                            let lost = if !whole || !read.within {
+                                Some("couldn't be read whole")
+                            } else if read.fitted {
+                                Some(
+                                    "holds a calculator state saved before its budget, fitted to it",
+                                )
+                            } else if !saves_back(&data, &read.value, &loaded) {
+                                Some("holds what the next save would write otherwise")
+                            } else {
+                                None
+                            };
+                            (data, lost)
                         }
-                        None => (T::default(), false),
+                        None => (T::default(), Some("isn't a JSON object")),
                     };
-                    // A file over what a save writes (one saved before
-                    // saves were budgeted) loads whole, but the next save
-                    // trims it: kept as well.
-                    if !complete || mended || bytes.len() as u64 > MAX_SETTINGS_BYTES {
-                        let _ = write_atomic(&bad_copy_path(&path), &bytes);
+                    if let Some(why) = lost.or(mended.then_some("holds bytes that aren't UTF-8")) {
+                        keep(Aside::Copy(&bytes), why);
                     }
                     data
                 }
-                // Too big to copy in memory, or a folder: moved aside, as
-                // 0.3 moved them (Astra's nineteenth review, F3: a folder
-                // was left, and no save could put the file in its place).
-                // (A pipe, a socket or a device: left as it is, the next
-                // save puts a file in its place.)
+                // Too big to copy in memory, a folder, or unreadable: moved
+                // aside, as 0.3 moved them (Astra's nineteenth review, F3: a
+                // folder was left, and no save could put the file in its
+                // place). (A pipe, a socket or a device: left as it is, the
+                // next save puts a file in its place.)
                 None => {
                     if std::fs::metadata(&path).is_ok_and(|m| m.is_file() || m.is_dir()) {
-                        move_aside(&path);
+                        keep(
+                            Aside::Move,
+                            "can't be read (too big, a folder, or unreadable)",
+                        );
                     }
                     T::default()
                 }
@@ -174,7 +222,26 @@ impl<T: Serialize + DeserializeOwned + Default> Store<T> {
             path,
             data: RefCell::new(data),
             loaded,
+            held,
         }
+    }
+
+    /// The settings at `$XDG_CONFIG_HOME/<app>/settings.json` as a load
+    /// takes them, with nothing kept aside or moved: a look before the
+    /// store is loaded (GMNB's renderer, chosen before GTK starts).
+    pub fn peek(app: &str) -> T {
+        Self::peek_from(&crate::dirs::config_dir(app).join("settings.json"))
+    }
+
+    /// [`Store::peek`] of `path`.
+    pub fn peek_from(path: &Path) -> T {
+        read_bounded(path, MAX_READ_BYTES)
+            .and_then(|bytes| {
+                let text = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
+                read_sections(String::from_utf8_lossy(text).as_bytes())
+            })
+            .map(|read| from_value_lenient(read.value).0)
+            .unwrap_or_default()
     }
 
     /// An in-memory store that never touches disk (screenshots, tests).
@@ -183,6 +250,7 @@ impl<T: Serialize + DeserializeOwned + Default> Store<T> {
             path: PathBuf::new(),
             data: RefCell::new(T::default()),
             loaded: serde_json::Map::new(),
+            held: None,
         }
     }
 
@@ -193,10 +261,14 @@ impl<T: Serialize + DeserializeOwned + Default> Store<T> {
     /// Write atomically (unique temp file, then rename), within the
     /// budgets (see the module docs): a section over its budget is left out
     /// of the file, which is still written, and the save then reports it as
-    /// an error. A file over [`MAX_SETTINGS_BYTES`] is never written.
+    /// an error. A file over [`MAX_SETTINGS_BYTES`] is never written, nor
+    /// one the load couldn't keep aside (an error: see the module docs).
     pub fn save(&self) -> Result<(), String> {
         if self.path.as_os_str().is_empty() {
             return Ok(());
+        }
+        if let Some(why) = &self.held {
+            return Err(why.clone());
         }
         let mut value = serde_json::to_value(&*self.data.borrow())
             .map_err(|e| format!("could not serialise settings: {e}"))?;
@@ -276,10 +348,23 @@ pub fn json_without_nul(json: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
-fn read_sections(bytes: &[u8]) -> Option<(serde_json::Value, bool)> {
+/// What [`read_sections`] read of a settings file.
+struct Sections {
+    /// Its sections within their load budgets, as one object.
+    value: serde_json::Value,
+    /// Whether every section was.
+    within: bool,
+    /// Whether a calculator state was fitted ([`fit_page`]).
+    fitted: bool,
+}
+
+/// A settings file's sections that are within their load budgets
+/// (`None` if it isn't a JSON object).
+fn read_sections(bytes: &[u8]) -> Option<Sections> {
     use serde_json::Value;
     let fields: BTreeMap<String, &RawValue> = serde_json::from_slice(bytes).ok()?;
     let mut within = true;
+    let mut fitted = false;
     // A section within its budget, parsed (`None` if it isn't, or doesn't
     // parse: nested too deep). Measured as a save measures it, written out
     // again (Astra's nineteenth review, D2: measured as it was spelled, `1e3`
@@ -305,8 +390,11 @@ fn read_sections(bytes: &[u8]) -> Option<(serde_json::Value, bool)> {
                 pages
                     .into_iter()
                     .filter_map(|(page, raw)| {
-                        section(raw, load_budget(Some(&page)))
-                            .map(|state| (page.clone(), fit_page(&page, state)))
+                        section(raw, load_budget(Some(&page))).map(|state| {
+                            let fit = fit_page(&page, &state);
+                            fitted |= fit.is_some();
+                            (page.clone(), fit.unwrap_or(state))
+                        })
                     })
                     .collect(),
             ),
@@ -317,22 +405,78 @@ fn read_sections(bytes: &[u8]) -> Option<(serde_json::Value, bool)> {
         };
         object.insert(key, value);
     }
-    Some((Value::Object(object), within))
+    Some(Sections {
+        value: Value::Object(object),
+        within,
+        fitted,
+    })
 }
 
 /// A page's state as loaded, fitted to what a save writes: the
 /// calculator's, saved before its budget and past it, its oldest History
 /// left out as the page's own save leaves it out (Astra's twentieth review,
 /// D2, also in 0.3: a state past 3 MiB from before 0.4 was dropped whole by
-/// a save made before the calculator was shown). Any other, as it is.
-fn fit_page(page: &str, state: serde_json::Value) -> serde_json::Value {
-    match &state {
+/// a save made before the calculator was shown). `None`: as it is (any
+/// other, or a state calcvm doesn't read, which the next save leaves out).
+fn fit_page(page: &str, state: &serde_json::Value) -> Option<serde_json::Value> {
+    match state {
         serde_json::Value::String(saved)
-            if page == CALCULATOR_PAGE && json_len(&state) > section_budget(Some(page)) =>
+            if page == CALCULATOR_PAGE && json_len(state) > section_budget(Some(page)) =>
         {
-            calcvm::fit_state(saved).map_or(state, serde_json::Value::String)
+            calcvm::fit_state(saved).map(serde_json::Value::String)
         }
-        _ => state,
+        _ => None,
+    }
+}
+
+/// Whether the next save of `data` writes back every section the load read
+/// (`read`) as it was: within the ceiling as written, nothing left out,
+/// nothing changed (a number as a number: `1e3` is `1000.0`). (Round 21's
+/// sweep of the sizes compared: the file's length as read stood for what
+/// the next save writes, so a compact file that save trimmed was kept
+/// nowhere.)
+fn saves_back<T: Serialize>(
+    data: &T,
+    read: &serde_json::Value,
+    loaded: &serde_json::Map<String, serde_json::Value>,
+) -> bool {
+    use serde_json::Value;
+    let Ok(mut saved) = serde_json::to_value(data) else {
+        return false;
+    };
+    let Ok((bytes, left_out)) = fit_sections(&mut saved, loaded) else {
+        return false;
+    };
+    if !left_out.is_empty() || bytes.len() as u64 > MAX_SETTINGS_BYTES {
+        return false;
+    }
+    let (Value::Object(saved), Value::Object(read)) = (&saved, read) else {
+        return false;
+    };
+    read.iter()
+        .all(|(key, field)| match (field, saved.get(key)) {
+            (Value::Object(pages), Some(Value::Object(kept))) if key == PAGES => pages
+                .iter()
+                .all(|(page, state)| kept.get(page).is_some_and(|k| same(k, state))),
+            (field, Some(kept)) => same(kept, field),
+            (_, None) => false,
+        })
+}
+
+/// `a` and `b` the same value, a number as a number (`1000` is `1000.0`).
+fn same(a: &serde_json::Value, b: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    match (a, b) {
+        (Value::Number(x), Value::Number(y)) => {
+            x == y || x.as_f64().is_some_and(|x| Some(x) == y.as_f64())
+        }
+        (Value::Array(x), Value::Array(y)) => {
+            x.len() == y.len() && x.iter().zip(y).all(|(a, b)| same(a, b))
+        }
+        (Value::Object(x), Value::Object(y)) => {
+            x.len() == y.len() && x.iter().all(|(k, v)| y.get(k).is_some_and(|w| same(v, w)))
+        }
+        _ => a == b,
     }
 }
 
@@ -396,25 +540,27 @@ fn fit_sections(
     }
     let mut bytes = serde_json::to_vec_pretty(value)?;
     if bytes.len() as u64 > MAX_SETTINGS_BYTES
-        && let Some(Value::Object(pages)) = value.get_mut(PAGES)
+        && let Some(Value::Object(pages)) = value.get(PAGES)
     {
-        // Pages leave the file at least their compact length, so it's
-        // within once the estimate is.
         let mut order: Vec<(usize, usize, String)> = pages
             .iter()
             .map(|(page, state)| (section_budget(Some(page)), json_len(state), page.clone()))
             .collect();
         order.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)).then(a.2.cmp(&b.2)));
-        let mut estimate = bytes.len();
-        for (_, len, page) in order {
-            if estimate as u64 <= MAX_SETTINGS_BYTES {
+        // Each page left out, the file is measured as it is written again
+        // (Astra's twenty-first review, #1, also in 0.3: an estimate, the
+        // length written less each page's compact length, went on past the
+        // page that put it over, the calculator's after it).
+        for (_, _, page) in order {
+            if bytes.len() as u64 <= MAX_SETTINGS_BYTES {
                 break;
             }
-            pages.remove(&page);
-            estimate -= len;
+            if let Some(Value::Object(pages)) = value.get_mut(PAGES) {
+                pages.remove(&page);
+            }
             left_out.push(format!("{PAGES}.{page}"));
+            bytes = serde_json::to_vec_pretty(value)?;
         }
-        bytes = serde_json::to_vec_pretty(value)?;
     }
     Ok((bytes, left_out))
 }
@@ -432,29 +578,79 @@ impl<T: HasPages> Store<T> {
     }
 }
 
-/// Moves `path` aside: to `<path>.bad` (a file there replaced, as 0.3 did),
-/// or, where that can't be (a folder onto a file there or a folder not
-/// empty, a file onto a folder), to the first of `<path>.bad.1`,
-/// `<path>.bad.2` ... not taken (Astra's twentieth review, D3: a folder's
-/// move onto a `.bad` already there failed, and nothing said so). One that
-/// can't be moved is said on stderr; the defaults stand for the run.
-fn move_aside(path: &Path) {
+/// How [`keep_aside`] keeps a settings file.
+enum Aside<'a> {
+    /// A copy of these bytes: the file as it was read.
+    Copy(&'a [u8]),
+    /// The file itself, renamed (one too big to read, a folder, one that
+    /// can't be read).
+    Move,
+}
+
+/// Keeps settings file `path` aside before anything replaces it, at the
+/// first free name of `<path>.bad`, `<path>.bad.1` … `<path>.bad.99`,
+/// never over one that is taken: every copy and move of a settings file
+/// goes through here (the coordinator, round 21: a `.bad` write's error was
+/// thrown away, Astra's twenty-first review, #2; and a `.bad` there was
+/// written over). A copy is made new and read back, byte for byte; a move
+/// is checked to have left `path` for that name. The name it took, or why
+/// none could be.
+fn keep_aside(path: &Path, how: Aside) -> Result<PathBuf, String> {
+    use std::io::ErrorKind;
     let bad = bad_copy_path(path);
-    let moved = std::fs::rename(path, &bad).or_else(|first| {
-        match (1..100)
-            .map(|n| PathBuf::from(format!("{}.{n}", bad.display())))
-            .find(|p| std::fs::symlink_metadata(p).is_err())
-        {
-            Some(to) => std::fs::rename(path, &to).map_err(|e| e.to_string()),
-            None => Err(format!("{first}, and no free name beside it")),
+    let names = std::iter::once(bad.clone())
+        .chain((1..100).map(|n| PathBuf::from(format!("{}.{n}", bad.display()))));
+    for to in names {
+        if std::fs::symlink_metadata(&to).is_ok() {
+            continue;
         }
-    });
-    if let Err(e) = moved {
-        eprintln!(
-            "settings: {} couldn't be moved aside ({e}); the defaults are used, and saves to it fail",
-            path.display()
-        );
+        let kept = match how {
+            Aside::Copy(bytes) => copy_new(&to, bytes),
+            Aside::Move => std::fs::rename(path, &to).and_then(|()| {
+                if std::fs::symlink_metadata(path).is_err()
+                    && std::fs::symlink_metadata(&to).is_ok()
+                {
+                    Ok(())
+                } else {
+                    Err(std::io::Error::other("it isn't where it was moved"))
+                }
+            }),
+        };
+        match kept {
+            Ok(()) => return Ok(to),
+            // (Taken meanwhile: the next name.)
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("{}: {e}", to.display())),
+        }
     }
+    Err(format!(
+        "{} and the 99 names after it are taken",
+        bad.display()
+    ))
+}
+
+/// `bytes` written to `to`, a file made new there (never one that is), then
+/// read back: the same bytes, or an error (and what was made is removed).
+fn copy_new(to: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let made = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(to)?;
+    let checked = (|| {
+        let mut file = made;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        if read_bounded(to, bytes.len() as u64).as_deref() == Some(bytes) {
+            Ok(())
+        } else {
+            Err(std::io::Error::other("it doesn't read back as it was"))
+        }
+    })();
+    if checked.is_err() {
+        let _ = std::fs::remove_file(to);
+    }
+    checked
 }
 
 /// `<path>.bad`.
@@ -660,10 +856,14 @@ mod tests {
         assert!(read_bounded(&path, MAX_READ_BYTES).is_none());
         let store = Store::<S>::load_from(path.clone());
         assert_eq!(*store.data.borrow(), S::default());
-        // Kept aside before the defaults are saved over it.
-        assert_eq!(std::fs::metadata(&bad).unwrap().len(), huge.len() as u64);
+        // Moved aside before the defaults are saved in its place, at the
+        // next free name: the copy at `.bad` stays as it was (the
+        // coordinator, round 21: never one written over another).
+        let next = path.with_file_name("settings.json.bad.1");
+        assert_eq!(std::fs::metadata(&next).unwrap().len(), huge.len() as u64);
         store.save().unwrap();
-        assert_eq!(std::fs::metadata(&bad).unwrap().len(), huge.len() as u64);
+        assert_eq!(std::fs::metadata(&next).unwrap().len(), huge.len() as u64);
+        assert_eq!(std::fs::read(&bad).unwrap(), b"{ not json");
     }
 
     #[derive(serde::Serialize, serde::Deserialize, Debug, PartialEq)]
@@ -993,6 +1193,191 @@ mod tests {
             .collect();
         assert_eq!(extra.len(), 34, "{e}");
         assert_eq!(extra.last().unwrap().as_str(), "extra33");
+    }
+
+    /// A page of 30,000 zeroes in 40 arrays one inside another: 60 KB as
+    /// a section is measured (compact), 2.7 MB in the file, each zero on a
+    /// line of its own indented 88 spaces.
+    fn deep_page() -> Value {
+        let mut deep = json!(vec![0; 30_000]);
+        for _ in 0..40 {
+            deep = json!([deep]);
+        }
+        assert!(json_len(&deep) < PAGE_BUDGET);
+        deep
+    }
+
+    /// Astra's twenty-first review, #1 (also in 0.3): the save evicted
+    /// pages by an estimate, the file's length written out less each page's
+    /// compact length, and so went on past the page that put it over: with a
+    /// 2 MiB calculator string beside the deep page, the calculator went
+    /// too, though the file fitted once the deep page was out. Each eviction
+    /// is measured as the file is written.
+    #[test]
+    fn a_save_leaves_out_only_what_puts_the_file_over_as_written() {
+        let path = tmp("evict");
+        let store: Store<App> = Store::load_from(path.clone());
+        let calculator = "c".repeat(2 << 20);
+        store.set_page_state("calculator", json!(calculator));
+        store.set_page_state("deep", deep_page());
+        let e = store.save().unwrap_err();
+        assert!(
+            e.contains("pages.deep") && !e.contains("pages.calculator"),
+            "{e}"
+        );
+        let again = Store::<App>::load_from(path.clone());
+        assert_eq!(again.page_state("calculator"), Some(json!(calculator)));
+        assert_eq!(again.page_state("deep"), None);
+        assert!(!path.with_file_name("settings.json.bad").exists());
+    }
+
+    /// The copies a load keeps of what it can't keep whole (the coordinator,
+    /// round 21): each at the first free name, `.bad`, `.bad.1` …
+    fn copies(path: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+        let bad = bad_copy_path(path);
+        std::iter::once(bad.clone())
+            .chain((1..100).map(|n| PathBuf::from(format!("{}.{n}", bad.display()))))
+            .filter(|p| p.is_file())
+            .map(|p| {
+                let bytes = std::fs::read(&p).unwrap();
+                (p, bytes)
+            })
+            .collect()
+    }
+
+    /// Astra's twenty-first review, #2: a readable file whose option was
+    /// dropped (17 KiB, past its 16 KiB) was kept as `.bad` with the error
+    /// thrown away, so with a folder there no copy was made, and the next
+    /// save replaced the file. Its exact bytes are kept at the first free
+    /// name.
+    #[test]
+    fn a_dropped_option_is_kept_aside_where_bad_is_a_folder() {
+        let path = tmp("badfolder");
+        let bad = bad_copy_path(&path);
+        std::fs::create_dir_all(&bad).unwrap();
+        let text = format!(
+            r#"{{"width": 500, "theme_options": {{"t": {{"x": "{}"}}}}}}"#,
+            "x".repeat(17 << 10)
+        );
+        std::fs::write(&path, &text).unwrap();
+        let store = Store::<Themed>::load_from(path.clone());
+        assert_eq!(store.data.borrow().width, 500);
+        assert!(store.data.borrow().theme_options.is_empty());
+        store.save().unwrap();
+        assert!(bad.is_dir());
+        let kept = copies(&path);
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert_eq!(kept[0].0, path.with_file_name("settings.json.bad.1"));
+        assert_eq!(kept[0].1, text.as_bytes());
+    }
+
+    /// A calculator state saved before the budget, of `n` long calculations
+    /// (each History item in `"s"."m"."h"` and again in `"x"."hc"`, as
+    /// [`nine_long_calculations`]).
+    fn long_calculations(n: usize) -> String {
+        let nine: Value = serde_json::from_str(&nine_long_calculations()).unwrap();
+        let mut state = nine.clone();
+        let items = Value::Array(nine["s"]["m"]["h"].as_array().unwrap()[..n].to_vec());
+        state["s"]["m"]["h"] = items.clone();
+        state["x"]["hc"] = items;
+        state.to_string()
+    }
+
+    /// Astra's twenty-first review, #3: a calculator state saved before the
+    /// budget, between 3 and 4 MiB, was fitted as it loaded (its oldest
+    /// History left out), the load said nothing was lost, and the file
+    /// under 4 MiB was kept nowhere: the next save replaced the only whole
+    /// copy. It is kept aside first; the save writes the fitted state.
+    #[test]
+    fn a_fitted_calculator_state_is_kept_aside_first() {
+        let path = tmp("fitted");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let state = (1..=9)
+            .map(long_calculations)
+            .find(|s| {
+                let len = json_len(&json!(s));
+                len > calcvm::MAX_STATE_BYTES && (len as u64) < MAX_SETTINGS_BYTES - 4096
+            })
+            .expect("a state between 3 and 4 MiB");
+        let text =
+            serde_json::to_vec_pretty(&json!({ "width": 500, "pages": { "calculator": state } }))
+                .unwrap();
+        assert!((text.len() as u64) < MAX_SETTINGS_BYTES);
+        std::fs::write(&path, &text).unwrap();
+        let store = Store::<App>::load_from(path.clone());
+        let fitted = calcvm::fit_state(&state).unwrap();
+        assert_ne!(fitted, state);
+        assert_eq!(store.page_state("calculator"), Some(json!(fitted)));
+        let kept = copies(&path);
+        assert_eq!(
+            kept.len(),
+            1,
+            "{:?}",
+            kept.iter().map(|k| &k.0).collect::<Vec<_>>()
+        );
+        assert_eq!(kept[0].1, text);
+        store.save().unwrap();
+        let again = Store::<App>::load_from(path.clone());
+        assert_eq!(again.page_state("calculator"), Some(json!(fitted)));
+        assert_eq!(copies(&path).len(), 1, "the saved file loads whole");
+    }
+
+    /// Round 21's sweep of the sizes compared (item 1): whether a load kept
+    /// the file aside before the next save trims it was decided by the
+    /// file's length as read, not by what that save writes. A file written
+    /// compact, 2.1 MB, a save writes 4.7 MB and must leave its deep page
+    /// out: it is kept aside first.
+    #[test]
+    fn a_file_the_next_save_would_trim_is_kept_aside_first() {
+        let path = tmp("trimmed");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let calculator = "c".repeat(2 << 20);
+        let text = serde_json::to_vec(&json!({
+            "width": 500,
+            "pages": { "calculator": calculator, "deep": deep_page() },
+        }))
+        .unwrap();
+        assert!((text.len() as u64) < MAX_SETTINGS_BYTES);
+        std::fs::write(&path, &text).unwrap();
+        let store = Store::<App>::load_from(path.clone());
+        let kept = copies(&path);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].1, text);
+        let e = store.save().unwrap_err();
+        assert!(e.contains("pages.deep"), "{e}");
+        let again = Store::<App>::load_from(path.clone());
+        assert_eq!(again.page_state("calculator"), Some(json!(calculator)));
+    }
+
+    /// The coordinator's ruling, round 21: a settings file GMNB couldn't
+    /// keep aside is never written over; that session's changes aren't
+    /// saved, with a note. Here every name is taken.
+    #[test]
+    fn a_file_that_cant_be_kept_aside_is_never_written_over() {
+        let path = tmp("held");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let bad = bad_copy_path(&path);
+        std::fs::write(&bad, b"taken").unwrap();
+        for n in 1..100 {
+            std::fs::write(format!("{}.{n}", bad.display()), b"taken").unwrap();
+        }
+        let text = format!(
+            r#"{{"width": 500, "theme_options": {{"t": {{"x": "{}"}}}}}}"#,
+            "x".repeat(17 << 10)
+        );
+        std::fs::write(&path, &text).unwrap();
+        let store = Store::<Themed>::load_from(path.clone());
+        assert_eq!(store.data.borrow().width, 500);
+        store.data.borrow_mut().width = 640;
+        let e = store.save().unwrap_err();
+        assert!(e.contains("not saved"), "{e}");
+        assert_eq!(std::fs::read(&path).unwrap(), text.as_bytes());
+        // A file that loads whole is saved as ever.
+        std::fs::write(&path, br#"{"width": 500}"#).unwrap();
+        let store = Store::<Themed>::load_from(path.clone());
+        store.data.borrow_mut().width = 640;
+        store.save().unwrap();
+        assert_eq!(Store::<Themed>::load_from(path).data.borrow().width, 640);
     }
 
     /// A named pipe in settings.json's place: GMNB starts at once, with
