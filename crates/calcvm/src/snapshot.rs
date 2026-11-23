@@ -1490,7 +1490,7 @@ impl ApplicationSnapshot {
         // The History taken out (each list written as null), what's left
         // is the base. "s"."m"."h" is the "hm" history, so it goes with it.
         let current = x.history_mode;
-        let mut lists = [x.standard_history.take(), x.scientific_history.take()];
+        let lists = [x.standard_history.take(), x.scientific_history.take()];
         if current.is_some() {
             standard.calc_manager.history_items = None;
         }
@@ -1532,22 +1532,50 @@ impl ApplicationSnapshot {
         let tie = usize::from(shown.or(current) == Some(CalculatorMode::Standard));
         let mut dropped = [0, 0];
         let mut kept = sizes.each_ref().map(|s| s.iter().sum::<usize>());
-        while len(base, dropped) > budget && dropped != all {
+        let mut drop_one = |dropped: &mut [usize; 2]| {
             let i = match kept[0].cmp(&kept[1]) {
                 std::cmp::Ordering::Greater => 0,
                 std::cmp::Ordering::Less => 1,
                 std::cmp::Ordering::Equal => tie,
             };
+            // (Of a list with items left: the other's, once one is empty.)
+            let i = if dropped[i] < all[i] { i } else { 1 - i };
             kept[i] -= sizes[i][dropped[i]];
             dropped[i] += 1;
+        };
+        while len(base, dropped) > budget && dropped != all {
+            drop_one(&mut dropped);
         }
         let expected = len(base, dropped);
-        for (items, dropped) in lists.iter_mut().zip(dropped) {
-            if let Some(items) = items {
-                items.drain(..dropped);
-            }
+        self.keep_history(&lists, current, dropped);
+        let mut text = self.to_json().to_string();
+        debug_assert_eq!(json_string_len(&text), expected);
+        // The text as written is what is measured last (round 21's sweep of
+        // the sizes compared: the lengths above are worked out item by item):
+        // past the budget for all that, the next oldest item goes, and the
+        // text is measured again.
+        while json_string_len(&text) > budget && dropped != all {
+            drop_one(&mut dropped);
+            self.keep_history(&lists, current, dropped);
+            text = self.to_json().to_string();
         }
-        let [standard_history, scientific_history] = lists;
+        text
+    }
+
+    /// The History lists of `lists` written into the snapshot, the oldest
+    /// `dropped` items of each left out (`current`: whose history
+    /// `"s"."m"."h"` is).
+    fn keep_history(
+        &mut self,
+        lists: &[Option<Vec<CalcManagerHistoryItem>>; 2],
+        current: Option<CalculatorMode>,
+        dropped: [usize; 2],
+    ) {
+        let [standard_history, scientific_history] = [0, 1].map(|i| {
+            lists[i]
+                .as_ref()
+                .map(|items| items[dropped[i].min(items.len())..].to_vec())
+        });
         if let (Some(standard), Some(x)) =
             (self.standard_calculator.as_mut(), self.extension.as_mut())
         {
@@ -1561,9 +1589,6 @@ impl ApplicationSnapshot {
             x.standard_history = standard_history;
             x.scientific_history = scientific_history;
         }
-        let text = self.to_json().to_string();
-        debug_assert_eq!(json_string_len(&text), expected);
-        text
     }
 }
 
