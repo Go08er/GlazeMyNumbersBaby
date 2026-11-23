@@ -191,12 +191,17 @@ yours to edit, delete or replace.
   stopped before it saved its settings.)
 - **Never over anything, never through a link.** A folder is written into
   a new hidden folder in the themes folder (`.gmnb-new-…`, a name no theme
-  can have, so no list shows it, with GMNB's mark in it; one a GMNB that
-  stopped left behind is cleared away an hour later, and nothing else
-  named `.gmnb-…` is) and renamed into place only if nothing is at
-  its name by then (`RENAME_NOREPLACE`: not even an empty folder is
-  replaced). Each file is created new, and nothing follows a link where a
-  theme's folder or one of its files goes.
+  can have, so no list shows it) and renamed into place only if nothing is
+  at its name by then (`RENAME_NOREPLACE`: not even an empty folder is
+  replaced); a folder it replaces goes to `.gmnb-old-…` first. GMNB marks
+  each such folder (a file `.gmnb-made` in it): a new one as it makes it,
+  an old one once it is found still as GMNB wrote it. One a GMNB
+  that stopped left behind is cleared away, at a start or a restore, once
+  it is an hour old, and only if it is a folder (not a link) with a name
+  of exactly that form (`.gmnb-new-` or `.gmnb-old-`, a theme's id and
+  three numbers) and the mark in it: nothing else is removed, a backup of
+  yours named `.gmnb-…` included. Each file is created new, and nothing
+  follows a link where a theme's folder or one of its files goes.
 - **If a folder can't be written** (a read-only home, a full disk), GMNB
   uses its own copy of the theme for that run, says so on stderr, and
   tries again the next time it starts. A run that touches no saved state
@@ -1400,14 +1405,19 @@ What a call does with what it is given:
   in device pixels, the translations included: a shape that lies past
   10^5 of the window (what the blurs and shadows open carry onto it
   counted) is left out, as GTK would draw nothing of it there; a shape
-  handed GTK that reaches past 5 × 10^5 from the layer's origin, where it
-  is drawn and, in a blur under a turn, a mirror or an uneven scale, where
-  GTK 4.24 draws it again, is refused (an error at that line), but a rect
-  of any paint and a picture, which GTK draws however far they reach.
-  (GTK's renderers hand Cairo what they draw of a path, which holds
-  coordinates to 2^23 = 8,388,608: a fill of a curve past that crashed
-  the software, GL and Vulkan renderers alike, and strokes, rounded rects,
-  borders and turned box shadows past it the software one.)
+  handed GTK that reaches past 2^22 = 4,194,304 from the layer's origin,
+  where it is drawn and, in a blur under a turn, a mirror or an uneven
+  scale, where GTK 4.24 draws it again, is refused (an error at that
+  line), but a rect of any paint, a picture and text, which GTK draws
+  however far they reach (text, scaled, turned or in a blur, drew to
+  1.8 × 10^7 on every renderer). A horizon, a circle of a radius of 10^6 across the
+  window, is drawn. (GTK's renderers hand Cairo what they draw of a path,
+  which holds coordinates to 2^23 = 8,388,608, twice the bound: a
+  fill of a curve past it crashed the software, GL and Vulkan renderers
+  alike, from 8,388,600 on screen (under a turn, the GL and Vulkan ones
+  from 2^23 in the shape's own turned frame: at 45 degrees, from
+  5.9 × 10^6 on screen), and a turned box shadow past it the software
+  one.)
 - `draw:text`'s font is laid onto `text.body` of the style; `nil` is that
   font as it is. A font that can't be read is noted and the rest of it
   used.
@@ -1606,13 +1616,12 @@ In `settings.json`, beside the existing keys:
   and onto its step, as 0.3 did. Options the theme no longer has are kept,
   not deleted.
 - All themes' saved options take 16 KiB at most together. A change that
-  would pass that makes room only of what is no longer any theme's: first
-  the options of themes that aren't installed (never a built-in theme's,
-  nor the chosen theme's), then options an installed theme no longer has
-  (known of the themes loaded this run). If that isn't room enough, the
-  change isn't saved (nor shown: an action's changes are saved all
-  together, or none of them), what was saved stays, and Settings says
-  *couldn't save this option: too many saved options*.
+  would pass that isn't saved (nor shown: an action's changes are saved
+  all together, or none of them), and what was saved stays: nothing saved
+  is ever let go to make room, a theme's that isn't installed or an option
+  its theme no longer has included. Settings says *couldn't save this
+  option: too many saved options* until an option is saved, another theme
+  is chosen, or the theme's rows are built again.
 - `sound` (boolean, default `true`) and `sound_volume` (0 to 1, default
   0.5) are the app's, not a theme's.
 - Each of these loads by itself: one mistyped entry costs only that entry,
@@ -1754,20 +1763,31 @@ The rules:
    A compile can't be stopped, so one still running when the theme is
    chosen again (or reloaded) runs to its end; a load of the same bytes
    meanwhile waits for it and takes the module from memory, rather than
-   compiling them a second time at once.
-   **A compile that ended GMNB isn't started again at start.** Before
-   each compile GMNB writes a marker, `$XDG_STATE_HOME/gmnb/compiling`,
-   naming the theme and its modules (a hash of each one's bytes), and
-   takes it away as the compile ends, however it ends, or as GMNB quits.
-   If GMNB starts and finds the marker for the theme it starts with and
-   the same modules, the last run ended while it compiled them (an
-   allocation past GMNB's memory ends the program, and so may a fault in
-   the compiler): this start doesn't compile them, but shows the base
-   look, the theme still chosen but failed, and Settings says "GMNB quit
-   while compiling this theme's modules last time; choose it again or
-   Reload to try once more". Choosing it again, or *Reload*, compiles
-   them (and clears the marker); a module rebuilt, or another theme
-   chosen, is compiled as any is. A screenshot's run writes no marker.
+   compiling them a second time at once. A compile whose theme is given
+   up meanwhile (another theme chosen, the base look) still writes what
+   it compiled to the disk as it ends, as any compile does, and the next
+   load of those bytes reads it.
+   **A compile that ended GMNB isn't started again at start.** Each run
+   that compiles writes a marker of its own in
+   `$XDG_STATE_HOME/gmnb/compiling/`, naming the theme and every module
+   its load read (a hash of each one's bytes, those the run had in memory
+   too), and holds it locked while the compile runs; it takes the marker
+   away as the compile ends, however it ends, or as GMNB quits once what
+   it writes to the disk is done. A marker that no run holds is one whose
+   run ended without taking it away. If GMNB starts and finds one for the
+   theme it starts with and the same modules, the run before ended while
+   it compiled them (an allocation past GMNB's memory ends the program, and
+   so may a fault in the compiler): this start doesn't compile them, but
+   shows the base look, the theme still chosen but failed, and Settings
+   says "GMNB quit while compiling this theme's modules last time; press
+   Reload, or choose another theme and then this one". Only *Reload*, or
+   choosing the theme, compiles them again; the theme put back with the
+   same bytes does not, a module rebuilt into other bytes does. A marker
+   another GMNB holds (two sessions sharing the folder) is that GMNB's,
+   and changes nothing here. If GMNB starting with the theme saved can't
+   write its marker, it compiles nothing and says "GMNB couldn't record
+   this compile; press Reload to compile it". A screenshot's run writes no
+   marker.
 2. **What a module may be.** A core WebAssembly module of WebAssembly 2.0
    (bulk memory, reference types to functions, multiple results, sign
    extension, saturating conversions, SIMD): what `rustc` makes for
@@ -1931,8 +1951,11 @@ as `module_cache` in `settings.json`).
   The folder is made `0700`, its files `0600`.
 - **When:** a theme being applied reads its modules from there instead of
   compiling them, on the compile thread; those it compiled are written
-  after the theme has switched in. Nothing is read or written at any
-  other time, and nothing watches the folder.
+  there once they are handed over, while the theme switches in, or after
+  it: also when the theme is no longer wanted by then (another chosen
+  meanwhile), the modules being the same whoever asks for them next.
+  Nothing is read or written at any other time, and nothing watches the
+  folder.
 - **What is trusted:** only a file GMNB wrote, for exactly these bytes,
   with this GMNB and this wasmtime on this machine. Its header says which
   (both are worked out again and compared, never taken from the file),
@@ -1995,7 +2018,7 @@ says so beside *Open themes folder*.
 | Events kept per layer; longest kept | 32; 5 s |
 | Images: formats | PNG, JPEG, WebP, GIF |
 | Animations: file; frame size; frames; count | 8 MiB; 1024×1024; 2048; 4 |
-| Animations: counted against "Images: total decoded" | By what playing one holds: a GIF 4¼ of its frames (4 and its largest frame at a byte a pixel, and an eighth more, if that is larger: a GIF's frames may be larger than its canvas), a WebP 5, an animated PNG 6 (a frame is width × height × 4 bytes); a file of one frame, that frame |
+| Animations: counted against "Images: total decoded" | By what playing one holds: a GIF 4¼ of its frames (4 and its largest frame at a byte a pixel, and an eighth more, if that is larger: a GIF's frames may be larger than its canvas), a WebP 5, an animated PNG 6 (a frame is width × height × 4 bytes), and for a GIF or an animated PNG with a frame that asks for the canvas to be put back as it was before it, the largest such frame's rectangle at 4 bytes a pixel, kept to put back; a file of one frame, that frame |
 | Animations: frames shown; decoding | 30 a second; a quarter of one core, all animations together |
 | Pixel pictures: size; count; changes | 512×512; 4; 30 a second each |
 | Sounds: count; length; all together | 32; 4 s; 8 MiB (43 s) |
@@ -2039,7 +2062,7 @@ for a picture of 2 MiB).
 | GMNB's memory passes 3.5 GiB, read after a frame that drew a theme's layer or the graph | The session (History, Memory, the equations, the window's size) is saved at once, and the theme switched off: the base look, a toast ("Theme ‘Name’ was switched off: GMNB's memory reached 3.6 GB"), and Settings says why. A theme chosen and waiting for its modules then isn't switched in, and is told so by its name, apart from the theme switched off ("Theme ‘Name’ wasn't switched in: GMNB's memory reached 3.6 GB"); Settings says why of it, and its modules are watched as a theme's that didn't load. The theme stays chosen: the next start loads it again. |
 | The window's frames run under 10 a second over 10 s of them, or two take more than 0.5 s within 10 s of each other, on this computer (the frame-rate floor) | The theme is switched off (the base look) and unselected: Settings' choice is the base look, saved. A toast ("Theme ‘Name’ was switched off: too slow on this computer (6.2 frames a second)"), and Settings marks the theme "Too slow on this computer", with a switch to use it anyway. |
 | GMNB's memory reaches 4 GiB all the same | An allocation fails, and GMNB exits (Rust and GLib end the program when they can't allocate; on the software renderer, what can't be drawn for want of memory is left out, with a warning, until then). The settings were saved as they changed, and the session when the backstop tripped. |
-| GMNB ends while it compiles a theme's modules (an allocation failed, or it was killed), and starts again with that theme and the same modules | That start doesn't compile them: the base look, the theme still chosen but failed, and Settings says "GMNB quit while compiling this theme's modules last time; choose it again or Reload to try once more". Choosing it again, or *Reload*, compiles them. The marker is `$XDG_STATE_HOME/gmnb/compiling` (see [Modules](#modules), rule 1). |
+| GMNB ends while it compiles a theme's modules (an allocation failed, or it was killed), and starts again with that theme and the same modules | That start doesn't compile them: the base look, the theme still chosen but failed, and Settings says "GMNB quit while compiling this theme's modules last time; press Reload, or choose another theme and then this one". Reload, or choosing the theme, compiles them; the theme put back with the same bytes doesn't. The markers are in `$XDG_STATE_HOME/gmnb/compiling/`, one a run (see [Modules](#modules), rule 1); one that can't be written at start compiles nothing ("GMNB couldn't record this compile; press Reload to compile it"). |
 | A font or image can't be read or is too big | The theme loads without it; a note. |
 | An animation or sound can't be read, is too big, or isn't what its first bytes promise | The same: drawing it draws nothing, playing it plays nothing; a note. |
 | A picture's file has a sound header and can't be decoded | It has its size and draws nothing; a note, when it is first drawn. |

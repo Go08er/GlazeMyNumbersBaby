@@ -356,6 +356,11 @@ const BLUR_CALL: f64 = 0.2;
 /// over one pixel, 59 MB, (2 × 1,410)² pixels at 7.4 bytes each.
 const SURFACE_GROWTH: f64 = 1.41;
 
+/// The most times a call is charged for being drawn inside nested
+/// shadows ([`Meter::copies`]): past any frame's allowance whatever it
+/// costs once, and finite.
+const MAX_COPIES: f64 = 1e12;
+
 /// `push_shadow`: each of its shadows, besides its blur's surface: what it
 /// draws of what is seen.
 const SHADOW_DRAWN: f64 = 13.0;
@@ -374,11 +379,19 @@ pub const OFF_WINDOW: f64 = 1.0e5;
 /// px): a fill with a curve whose points passed that both ways crashed
 /// every renderer, Cairo, GL and Vulkan alike (from 8,388,600 px), a turned
 /// box shadow the software one (from 8.4 x 10^6), and strokes, rounded
-/// rects and borders past it, among others, the software one too. A
-/// sixteenth of that, about. A rect of any paint, a picture and a clip GTK
-/// draws however far they reach (none crashed at 10^7, turned or not; a
-/// rounded clip neither).
-pub const DRAWN_REACH: f64 = 5.0e5;
+/// rects and borders past it, among others, the software one too. Half of
+/// that, 2^22 = 4,194,304: a margin of two under that fixed-point limit,
+/// and no lower, for a 0.3 theme's arc or circle across the window (a
+/// horizon) reaches millions of pixels and GTK draws it (the coordinator's
+/// eighteenth round: at 5 x 10^5, a sixteenth, 29,988 of 100,000 fuzz
+/// frames f94e5d3 drew were refused). Under a turn the GL and Vulkan
+/// renderers hand Cairo a fill in its own turned frame, where 2^23 comes
+/// at a reach on screen down to 2^23 / sqrt(2): a margin of 1.41 there (a
+/// curve fill under 45 degrees crashed both from 5,900,040; measured at
+/// 15 to 75 degrees, in a blur too). A rect of any paint, a picture and a
+/// clip GTK draws however far they reach (none crashed at 10^7, turned or
+/// not; a rounded clip neither).
+pub const DRAWN_REACH: f64 = 4_194_304.0;
 
 /// What the meter says of the shape it just took (16-G1).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -389,6 +402,42 @@ pub(crate) enum Verdict {
     Off,
     /// Refused: reaching this many device pixels, past [`DRAWN_REACH`].
     Far(f64),
+}
+
+/// Whether `op` draws a shape (and has a place on the screen, 16-G1).
+fn is_shape(op: &Op) -> bool {
+    matches!(
+        op,
+        Op::Rect { .. }
+            | Op::RoundedRect { .. }
+            | Op::Circle { .. }
+            | Op::Fill { .. }
+            | Op::Stroke { .. }
+            | Op::Border { .. }
+            | Op::Shadow { .. }
+            | Op::Text { .. }
+            | Op::Glyph { .. }
+            | Op::Image { .. }
+            | Op::Animation { .. }
+            | Op::Tile { .. }
+    )
+}
+
+/// Whether GTK may hand Cairo `op` as curves it can't draw far out: every
+/// shape but a rect, a picture or text, which GTK draws however far they
+/// reach (16-G1). Text was measured so in round 18: scaled, turned and in a
+/// blur, on Cairo, GL and Vulkan, none crashed to 1.8 x 10^7 device px (a
+/// glyph of the readout is drawn as text is).
+fn curved(op: &Op) -> bool {
+    !matches!(
+        op,
+        Op::Rect { .. }
+            | Op::Image { .. }
+            | Op::Tile { .. }
+            | Op::Animation { .. }
+            | Op::Text { .. }
+            | Op::Glyph { .. }
+    )
 }
 
 /// x' = a x + c y + e, y' = b x + d y + f.
@@ -666,6 +715,11 @@ fn may_push(op: &Op, uniform: bool) -> bool {
         | Op::Border { .. }
         | Op::Shadow { .. } => !uniform,
         Op::Rect { paint, .. } | Op::RoundedRect { paint, .. } if affine(paint) => !uniform,
+        // (A call left out's stand-in: as its kind, 18-C1.)
+        Op::Ensure { kind, .. } => match kind {
+            crate::draw::Ensure::Affine | crate::draw::Ensure::AffineUniform => !uniform,
+            crate::draw::Ensure::Identity | crate::draw::Ensure::Translate => true,
+        },
         _ => true,
     }
 }
@@ -848,6 +902,15 @@ fn drawn_nothing(op: &Op) -> bool {
             paint,
         } => *radius <= 0.0 || circle_vanishes(*center, *radius, !matches!(paint, Paint::Color(_))),
         Op::Text { text, .. } => text.is_empty(),
+        // A stand-in for a path's call (18-C1) is a fill pushed and popped
+        // with nothing in it: GTK makes no node of it (it only makes GTK's
+        // frame what the call would have), and an effect around it holds
+        // nothing of it. The others are nodes of no colour: a colour, a
+        // gradient.
+        Op::Ensure {
+            kind: crate::draw::Ensure::Identity,
+            ..
+        } => true,
         _ => false,
     }
 }
@@ -918,6 +981,7 @@ pub fn shape_box(op: &Op, glyphs: [f64; 4]) -> Option<[f64; 4]> {
     }
     match op {
         Op::Rect { rect, .. }
+        | Op::Ensure { rect, .. }
         | Op::RoundedRect { rect, .. }
         | Op::Image { rect, .. }
         | Op::Animation { rect, .. }
@@ -1055,6 +1119,10 @@ struct Level {
     /// The bytes the surfaces of the levels inside it held at once, at
     /// most ([`SURFACE_HELD`]).
     inner_held: f64,
+    /// How many times what is drawn inside it is drawn: a shadow's, its
+    /// shadows and one (Cairo draws its child once for each shadow and
+    /// once itself), every other level's once ([`Meter::copies`]).
+    copies: f64,
 }
 
 /// A surface a level blurs: points for each [`REFERENCE_AREA`] of it; how
@@ -1773,6 +1841,50 @@ impl Meter {
         }
     }
 
+    /// Whether GTK may push a frame of its own as it is handed `op` now
+    /// ([`may_push`]): a call left out then has a stand-in (18-C1).
+    pub(crate) fn may_push_now(&self, op: &Op) -> bool {
+        let uniform = self.history.as_deref().is_none_or(|p| p.uniform_back);
+        may_push(op, uniform)
+    }
+
+    /// About a pixel of what can be seen, in the layer's coordinates as they
+    /// are now: where a call left out has its stand-in for GTK's state
+    /// ([`Op::Ensure`], 18-C1). `None` where the transform has no inverse.
+    pub(crate) fn inside_pixel(&self) -> Option<Rect> {
+        let [x0, y0, x1, y1] = self.reachable();
+        if !(x0 <= x1 && y0 <= y1) {
+            return None;
+        }
+        let at = [
+            x0,
+            y0,
+            (x0 + 1.0).min(x1).max(x0),
+            (y0 + 1.0).min(y1).max(y0),
+        ];
+        let [a, b, c, e] = self.m.inverse()?.bound(at);
+        let r = [
+            a as f32,
+            b as f32,
+            (c - a).max(1e-3) as f32,
+            (e - b).max(1e-3) as f32,
+        ];
+        r.iter().all(|v| v.is_finite()).then_some(r)
+    }
+
+    /// A shape of `local` is left out ([`Verdict::Off`]): in a mask's mask,
+    /// a stand-in keeps the mask a node of GTK's ([`Meter::stand_in`]), and
+    /// it counts as drawn there.
+    fn left_out(&mut self, local: [f64; 4]) {
+        if local[2] > local[0]
+            && local[3] > local[1]
+            && self.levels.iter().any(|l| l.mask_part.is_some())
+            && let Some(level) = self.levels.last_mut()
+        {
+            level.drew = true;
+        }
+    }
+
     /// A stand-in for what a mask's mask had, all of it left out ([`Verdict::Off`]):
     /// a rect of a pixel, through the transform in force, twice
     /// [`OFF_WINDOW`] off what can be seen, so that GTK still makes a mask
@@ -1865,7 +1977,23 @@ impl Meter {
             let uniform = self.history.as_deref().is_none_or(|p| p.uniform_back);
             self.strong |= may_push(op, uniform);
         }
-        self.take_op(op)
+        // Inside shadows, charged as many times as Cairo draws it: each
+        // `push_shadow` draws what it holds once for each of its shadows
+        // and once itself, so nested ones multiply (Astra's eighteenth
+        // review, C2, and Claude's, also in 0.3: added once, 12 nested
+        // shadows were charged 15.7% of a frame and took 6.9 s). A push's
+        // own charge is of the levels around it, and a pop's too, once it
+        // has closed: the fewer copies of before and after.
+        let (spent, copies) = (self.spent, self.copies());
+        let taken = self.take_op(op);
+        let copies = copies.min(self.copies());
+        if copies > 1.0 {
+            self.spent = spent + (self.spent - spent) * copies;
+            if taken.is_ok() && self.spent > self.allowance {
+                return Err(self.spent / self.allowance);
+            }
+        }
+        taken
     }
 
     fn take_op(&mut self, op: &Op) -> Result<(), f64> {
@@ -1881,6 +2009,20 @@ impl Meter {
             return Ok(());
         }
         let glyphs = self.glyphs;
+        // Where it is, said first (Astra's eighteenth review, C5): a shape
+        // left out (past 10^5 of what can be seen, 16-G1) is charged
+        // nothing, its crossings, dashes and font included. (A box shadow's
+        // place is its boxes on the layer, worked out with its charge.)
+        if is_shape(op)
+            && !matches!(op, Op::Shadow { .. })
+            && let Some(local) = shape_box(op, glyphs)
+            && self.verdict_of(local, None, curved(op)) == Verdict::Off
+        {
+            self.picture = 0.0;
+            self.verdict = Verdict::Off;
+            self.left_out(local);
+            return Ok(());
+        }
         // A turn or slant in force: a gradient drawn under it runs across
         // the axes whatever its own angle.
         let turned = self.m.turned();
@@ -2051,6 +2193,7 @@ impl Meter {
                 self.open(SHADOW_DRAWN * list.len() as f64, reach, None, false);
                 if let Some(level) = self.levels.last_mut() {
                     level.reach_g = reach_g;
+                    level.copies = list.len() as f64 + 1.0;
                 }
                 // Each blurred one over its surface, at its blur in the
                 // layer's pixels (Gemini's fifth review, item 10: charged
@@ -2108,6 +2251,11 @@ impl Meter {
                 return Ok(());
             }
             Op::Rect { paint: p, .. } => (paint(p, turned), shape_box(op, glyphs)),
+            // (A pixel of no colour: what GTK's state is, 18-C1.)
+            Op::Ensure { .. } => (
+                paint(&Paint::Color([0.0; 4]), turned),
+                shape_box(op, glyphs),
+            ),
             Op::RoundedRect {
                 rect,
                 radius,
@@ -2184,9 +2332,22 @@ impl Meter {
                 }
                 (BOX_SHADOW, Some(b))
             }
-            Op::Text { paint: p, .. } | Op::Glyph { paint: p, .. } => {
+            Op::Text {
+                text,
+                font,
+                paint: p,
+                ..
+            } => {
+                // Its font, which the toolkit may have to make, and its
+                // characters, now that it is known to be drawn (C5); none
+                // of none (replay lays out nothing of it: Astra's thirteenth
+                // review, item 4).
+                if !text.is_empty() {
+                    self.text(font, text)?;
+                }
                 (text_weight(p, turned), shape_box(op, glyphs))
             }
+            Op::Glyph { paint: p, .. } => (text_weight(p, turned), shape_box(op, glyphs)),
             Op::Image { .. } | Op::Animation { .. } => (IMAGE, shape_box(op, glyphs)),
             Op::Tile { .. } => {
                 // (Charged with the picture's own pixels, if it is seen.)
@@ -2202,21 +2363,9 @@ impl Meter {
         // (A rect or a picture GTK draws however far it reaches; the rest
         // it may hand Cairo as curves: a path's, a rounded corner's, a
         // circle's, a glyph's.)
-        let curved = !matches!(
-            op,
-            Op::Rect { .. } | Op::Image { .. } | Op::Tile { .. } | Op::Animation { .. }
-        );
-        self.verdict = self.verdict_of(local, shadow_seen.map(|(.., both)| both), curved);
+        self.verdict = self.verdict_of(local, shadow_seen.map(|(.., both)| both), curved(op));
         if self.verdict == Verdict::Off {
-            // (In a mask's mask, a stand-in keeps the mask a node of GTK's:
-            // `Meter::stand_in`. It counts as drawn there.)
-            if local[2] > local[0]
-                && local[3] > local[1]
-                && self.levels.iter().any(|l| l.mask_part.is_some())
-                && let Some(level) = self.levels.last_mut()
-            {
-                level.drew = true;
-            }
+            self.left_out(local);
             return Ok(());
         }
         // (A box of no area is no node in GTK.)
@@ -2352,7 +2501,16 @@ impl Meter {
             locals: Vec::new(),
             born: [u32::MAX; 2],
             inner_held: 0.0,
+            copies: 1.0,
         });
+    }
+
+    /// How many times what is drawn now is drawn: the shadows' and one of
+    /// each `push_shadow` open, together, at most [`MAX_COPIES`].
+    fn copies(&self) -> f64 {
+        self.levels
+            .iter()
+            .fold(1.0, |c: f64, l| (c * l.copies).min(MAX_COPIES))
     }
 
     /// The level just opened blurs `surfaces`.

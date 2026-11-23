@@ -660,38 +660,87 @@ fn round17_an_option_that_cant_be_saved_says_so() {
     assert!(saved["theme_options"].get("modules").is_none(), "{saved}");
 }
 
-/// Claude's seventeenth review (modules), 17-CB1, the guard against a
-/// compile that ends GMNB: killed while its theme's module compiles (as a
-/// compile past GMNB's memory ended it, at every start), GMNB leaves the
-/// marker naming the theme and the module. The next start doesn't compile
-/// it: the base look, the theme still the one chosen but failed, with the
-/// note, and no compile, engine or thread; it ends as it should and the
-/// marker stays, for the start after. Reload in Settings compiles it again
-/// (its own marker meanwhile), and GMNB quitting as it should while that
-/// compile runs takes the marker away.
-#[test]
-fn round17_a_compile_that_ended_gmnb_is_not_started_again_at_start() {
-    let display = display_or_skip!();
-    let profile = Profile::new("compile-guard");
+/// This profile's compile markers (`$XDG_STATE_HOME/gmnb/compiling/`, one
+/// a run: `compile_guard.rs`), each one's name and what it says.
+fn markers(profile: &Profile) -> Vec<(String, String)> {
+    let Ok(entries) = std::fs::read_dir(profile.path("state/gmnb/compiling")) else {
+        return Vec::new();
+    };
+    let mut found: Vec<(String, String)> = entries
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().to_string();
+            (!name.starts_with('.') && e.file_type().ok()?.is_file())
+                .then(|| (name, std::fs::read_to_string(e.path()).unwrap_or_default()))
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+/// Waits up to `secs` for `ready`.
+fn wait_until(secs: u64, mut ready: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(secs);
+    while !ready() {
+        if Instant::now() > deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    true
+}
+
+/// A profile whose saved theme is `modules`, its module the slow one.
+fn slow_profile(name: &str) -> Profile {
+    let profile = Profile::new(name);
     std::fs::write(profile.module(), cliff_module()).unwrap();
     let settings = profile.path("config/gmnb/settings.json");
     std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
     std::fs::write(&settings, r#"{"active_theme":"modules"}"#).unwrap();
-    let marker = profile.path("state/gmnb/compiling");
-    let appears = |marker: &std::path::Path| {
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while !marker.exists() && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        marker.exists()
-    };
+    profile
+}
+
+/// GMNB killed (as an abort ends it) while its saved theme's module
+/// compiles: the marker it leaves.
+fn killed_compiling(display: &Path, profile: &Profile) -> (String, String) {
     {
-        let _app = Running::start(&display, &profile, &[("GMNB_STEPS", "wait:30000;quit")]);
-        assert!(appears(&marker), "no marker as its module compiled");
+        let _app = Running::start(display, profile, &[("GMNB_STEPS", "wait:30000;quit")]);
+        assert!(
+            wait_until(20, || !markers(profile).is_empty()),
+            "no marker as its module compiled"
+        );
         std::thread::sleep(Duration::from_millis(1500));
-        // (Ended as an abort ends it: killed, as `Running` is dropped.)
     }
-    let was = std::fs::read_to_string(&marker).unwrap();
+    let left = markers(profile);
+    assert_eq!(left.len(), 1, "{left:?}");
+    left.into_iter().next().unwrap()
+}
+
+const GUARD_NOTE: &str = "GMNB quit while compiling this theme's modules last time; press \
+                          Reload, or choose another theme and then this one";
+
+fn compiled_nothing(stats: &str) {
+    let modules = module_stats(stats);
+    for part in ["compiles: 0", "threads: 0", "instances: 0", "from_disk: 0"] {
+        assert!(modules.contains(part), "compiled: {part}: {stats}");
+    }
+}
+
+/// Claude's seventeenth review (modules), 17-CB1, the guard against a
+/// compile that ends GMNB, as the eighteenth reviews have it: killed while
+/// its theme's module compiles (as a compile past GMNB's memory ended it,
+/// at every start), GMNB leaves its marker, of the theme and the module.
+/// The next start doesn't compile it: the base look, the theme still the
+/// one chosen but failed, with the note, no compile, engine or thread; it
+/// ends as it should and the marker, not its own, stays, for the start
+/// after. Reload in Settings compiles it again (the old marker gone, its
+/// own in place), and GMNB quitting as it should while that compile runs
+/// takes its marker away once it is done (Astra's B4: not before).
+#[test]
+fn round18_a_compile_that_ended_gmnb_is_not_started_again_at_start() {
+    let display = display_or_skip!();
+    let profile = slow_profile("guard");
+    let (name, was) = killed_compiling(&display, &profile);
     let lines: Vec<&str> = was.lines().collect();
     assert_eq!(lines.len(), 2, "{was:?}");
     assert_eq!(lines[0], "modules", "{was:?}");
@@ -700,8 +749,6 @@ fn round17_a_compile_that_ended_gmnb_is_not_started_again_at_start() {
         "{was:?}"
     );
 
-    let note = "GMNB quit while compiling this theme's modules last time; choose it again or \
-                Reload to try once more";
     let app = Running::start(
         &display,
         &profile,
@@ -714,23 +761,16 @@ fn round17_a_compile_that_ended_gmnb_is_not_started_again_at_start() {
     let stats = app.line("theme: Stats");
     let err = app.finish();
     assert!(
-        report.contains(&format!("The base look is showing: {note}")),
+        report.contains(&format!("The base look is showing: {GUARD_NOTE}")),
         "{report}"
     );
-    // (Its engine made, as reading the theme makes it; nothing compiled.)
-    let modules = module_stats(&stats);
-    for part in ["compiles: 0", "threads: 0", "instances: 0", "from_disk: 0"] {
-        assert!(modules.contains(part), "compiled again: {part}: {stats}");
-    }
+    compiled_nothing(&stats);
     assert!(!err.contains("gmnb theme modules:"), "the theme ran: {err}");
+    let settings = profile.path("config/gmnb/settings.json");
     let saved: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap();
     assert_eq!(saved["active_theme"], "modules", "{saved}");
-    assert_eq!(
-        std::fs::read_to_string(&marker).ok().as_deref(),
-        Some(was.as_str()),
-        "the start that honoured the marker took it away"
-    );
+    assert_eq!(markers(&profile), [(name.clone(), was.clone())]);
 
     let app = Running::start(
         &display,
@@ -744,12 +784,11 @@ fn round17_a_compile_that_ended_gmnb_is_not_started_again_at_start() {
         ],
     );
     let stats = app.line("theme: Stats");
-    // (The compile Reload started, its marker in place: the same theme
-    // and module.)
-    assert_eq!(
-        std::fs::read_to_string(&marker).ok().as_deref(),
-        Some(was.as_str())
-    );
+    // (Reload's compile, its own marker in place, the last run's gone.)
+    let now = markers(&profile);
+    assert_eq!(now.len(), 1, "{now:?}");
+    assert_ne!(now[0].0, name);
+    assert_eq!(now[0].1, was);
     let err = app.finish();
     let modules = module_stats(&stats);
     assert!(
@@ -758,9 +797,263 @@ fn round17_a_compile_that_ended_gmnb_is_not_started_again_at_start() {
     );
     assert!(!err.contains("panicked"), "{err}");
     assert!(
-        !marker.exists(),
+        markers(&profile).is_empty(),
         "GMNB quit as it should, and the marker of its compile stayed"
     );
+}
+
+/// Astra's eighteenth review, B1 (and Claude's CB2): a theme whose modules
+/// the session had partly compiled (a module of the theme before, in
+/// memory) ended GMNB as the rest compiled; the next start, cold, read all
+/// of them, and the marker named only those compiled: compiled again,
+/// ended again. The marker names every module the load read.
+#[test]
+fn round18_a_warm_session_then_a_cold_start_is_guarded() {
+    let display = display_or_skip!();
+    let profile = Profile::new("warm");
+    let shared = module(1);
+    std::fs::write(profile.theme().join("modules/shared.wasm"), &shared).unwrap();
+    std::fs::write(profile.module(), cliff_module()).unwrap();
+    std::fs::write(
+        profile.theme().join("theme.luau"),
+        "local shared = gmnb.module(\"modules/shared.wasm\")\n\
+         local paint = gmnb.module(\"modules/paint.wasm\")\n\
+         return { api = 1, name = \"Modules\" }",
+    )
+    .unwrap();
+    let first = profile.path("data/gmnb/themes/first");
+    std::fs::create_dir_all(first.join("modules")).unwrap();
+    std::fs::write(first.join("modules/shared.wasm"), &shared).unwrap();
+    std::fs::write(
+        first.join("theme.luau"),
+        "local shared = gmnb.module(\"modules/shared.wasm\")\n\
+         return { api = 1, name = \"First\" }",
+    )
+    .unwrap();
+    let settings = profile.path("config/gmnb/settings.json");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    std::fs::write(&settings, r#"{"active_theme":"first"}"#).unwrap();
+    {
+        let _app = Running::start(
+            &display,
+            &profile,
+            &[(
+                "GMNB_STEPS",
+                "settings;wait:1500;choose:modules;wait:30000;quit",
+            )],
+        );
+        assert!(
+            wait_until(25, || markers(&profile)
+                .iter()
+                .any(|(_, t)| t.starts_with("modules\n"))),
+            "no marker for the theme chosen"
+        );
+        std::thread::sleep(Duration::from_millis(1500));
+    }
+    let left = markers(&profile);
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert_eq!(left[0].1.lines().count(), 3, "both modules: {left:?}");
+    let app = Running::start(
+        &display,
+        &profile,
+        &[
+            ("GMNB_THEME_STATS", "1500"),
+            ("GMNB_STEPS", "settings;wait:300;report;wait:1500;quit"),
+        ],
+    );
+    let report = app.line("GMNB_STEPS: report");
+    let stats = app.line("theme: Stats");
+    app.finish();
+    assert!(report.contains(GUARD_NOTE), "{report}");
+    compiled_nothing(&stats);
+}
+
+/// Astra's eighteenth review, B2: two GMNBs, on two buses, keep one state
+/// folder. The one whose compile ended first took away the one marker
+/// there, the other's; that one then ending GMNB left none. Each run has
+/// its own, held under a lock: the run whose compile ends removes its own
+/// alone, and a held marker (a run still compiling) guards no start.
+#[test]
+fn round18_runs_sharing_a_state_folder_keep_their_own_markers() {
+    let display = display_or_skip!();
+    let profile = slow_profile("shared");
+    let b = Running::start(&display, &profile, &[("GMNB_STEPS", "wait:30000;quit")]);
+    assert!(wait_until(20, || markers(&profile).len() == 1), "no marker");
+    let theirs = markers(&profile);
+    // The same theme, the same modules, while B compiles them: compiled.
+    let a = Running::start(
+        &display,
+        &profile,
+        &[
+            ("GMNB_THEME_STATS", "2500"),
+            ("GMNB_STEPS", "wait:3000;quit"),
+        ],
+    );
+    let stats = a.line("theme: Stats");
+    assert!(
+        wait_until(10, || markers(&profile).len() == 2),
+        "{:?}",
+        markers(&profile)
+    );
+    let err = a.finish();
+    assert!(
+        module_stats(&stats).contains("threads: 1"),
+        "a held marker guarded a start: {stats}\n{err}"
+    );
+    assert!(!err.contains(GUARD_NOTE), "{err}");
+    assert_eq!(markers(&profile), theirs, "B's marker went with A's");
+    drop(b);
+    let app = Running::start(
+        &display,
+        &profile,
+        &[
+            ("GMNB_THEME_STATS", "1500"),
+            ("GMNB_STEPS", "wait:1800;quit"),
+        ],
+    );
+    let stats = app.line("theme: Stats");
+    let err = app.finish();
+    compiled_nothing(&stats);
+    assert!(err.contains(GUARD_NOTE), "{err}");
+}
+
+/// Astra's eighteenth review, D4: a start whose marker couldn't be written
+/// (the state folder full, or not writable) compiled unguarded, and a
+/// compile that ended GMNB ended every start again. GMNB starting with the
+/// theme saved compiles nothing then, and says so; Reload compiles it.
+#[test]
+fn round18_a_marker_that_cant_be_written_compiles_nothing_at_start() {
+    let display = display_or_skip!();
+    let profile = Profile::new("unrecorded");
+    std::fs::create_dir_all(profile.path("state/gmnb")).unwrap();
+    std::fs::write(profile.path("state/gmnb/compiling"), "not a folder").unwrap();
+    let settings = profile.path("config/gmnb/settings.json");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    std::fs::write(&settings, r#"{"active_theme":"modules"}"#).unwrap();
+    let app = Running::start(
+        &display,
+        &profile,
+        &[
+            ("GMNB_THEME_STATS", "1500"),
+            ("GMNB_STEPS", "settings;wait:300;report;wait:1500;quit"),
+        ],
+    );
+    let report = app.line("GMNB_STEPS: report");
+    let stats = app.line("theme: Stats");
+    app.finish();
+    assert!(
+        report.contains("GMNB couldn't record this compile; press Reload to compile it"),
+        "{report}"
+    );
+    compiled_nothing(&stats);
+    let app = Running::start(
+        &display,
+        &profile,
+        &[
+            ("GMNB_THEME_STATS", "2500"),
+            (
+                "GMNB_STEPS",
+                "settings;wait:500;press:wc-reload-theme;wait:2500;quit",
+            ),
+        ],
+    );
+    let stats = app.line("theme: Stats");
+    app.finish();
+    assert!(module_stats(&stats).contains("threads: 1"), "{stats}");
+}
+
+/// Astra's eighteenth review, D5: with GMNB started guarded and Settings
+/// open, the theme put back with the very same bytes (its folder replaced
+/// by a copy, as an install does) was loaded again, and the load compiled
+/// them: GMNB ended again. Settings' watch compiles a guarded theme only
+/// if its modules are no longer those bytes. (A guarded theme is a failed
+/// one, and a module changed in place reloads no failed theme: 17-D4's
+/// Known line.)
+#[test]
+fn round18_the_same_bytes_put_back_compile_nothing() {
+    let display = display_or_skip!();
+    let profile = slow_profile("same-bytes");
+    killed_compiling(&display, &profile);
+    let app = Running::start(
+        &display,
+        &profile,
+        &[
+            ("GMNB_THEME_STATS", "11000"),
+            (
+                "GMNB_STEPS",
+                "settings;wait:500;report;wait:4500;report;wait:5000;report;wait:1500;quit",
+            ),
+        ],
+    );
+    app.line("GMNB_STEPS: report");
+    // The folder replaced by a copy of it, as an install replaces it.
+    let theme = profile.theme();
+    let away = theme.with_file_name("modules.away");
+    let put_back = |module: &[u8]| {
+        std::fs::rename(&theme, &away).unwrap();
+        std::thread::sleep(Duration::from_millis(1500));
+        std::fs::create_dir_all(theme.join("modules")).unwrap();
+        std::fs::copy(away.join("theme.luau"), theme.join("theme.luau")).unwrap();
+        std::fs::write(theme.join("modules/paint.wasm"), module).unwrap();
+        std::fs::remove_dir_all(&away).unwrap();
+    };
+    put_back(&cliff_module());
+    assert!(wait_until(20, || app
+        .stderr()
+        .matches("GMNB_STEPS: report")
+        .count()
+        >= 2));
+    // Other bytes: compiled.
+    put_back(&module(1));
+    let stats = app.line("theme: Stats");
+    let err = app.finish();
+    let reports: Vec<&str> = err
+        .lines()
+        .filter(|l| l.contains("GMNB_STEPS: report"))
+        .collect();
+    assert_eq!(reports.len(), 3, "{err}");
+    assert!(reports[1].contains(GUARD_NOTE), "{}\n{err}", reports[1]);
+    assert!(!reports[2].contains(GUARD_NOTE), "{}\n{err}", reports[2]);
+    let modules = module_stats(&stats);
+    assert!(
+        modules.contains("compiles: 1") && modules.contains("threads: 1"),
+        "the same bytes compiled, or the new ones didn't: {stats}\n{err}"
+    );
+}
+
+/// Astra's eighteenth review, D6: a named pipe where a marker is, and one
+/// where settings.json is (as in 0.3), held GMNB's start till something
+/// wrote to them. Neither holds it now.
+#[test]
+fn round18_pipes_for_a_marker_and_for_settings_dont_hold_the_start() {
+    let display = display_or_skip!();
+    let profile = Profile::new("pipes");
+    let fifo = |path: &Path| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let c = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+        // SAFETY: a path of the test's own.
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0, "{path:?}");
+    };
+    fifo(&profile.path("state/gmnb/compiling/1-1"));
+    fifo(&profile.path("config/gmnb/settings.json"));
+    let started = Instant::now();
+    let app = Running::start(
+        &display,
+        &profile,
+        &[
+            ("GMNB_THEME", "modules"),
+            ("GMNB_THEME_STATS", "1000"),
+            ("GMNB_STEPS", "wait:1200;quit"),
+        ],
+    );
+    let stats = app.line("theme: Stats");
+    let err = app.finish();
+    assert!(
+        started.elapsed() < Duration::from_secs(30),
+        "held: {:?}\n{err}",
+        started.elapsed()
+    );
+    assert!(module_stats(&stats).contains("threads: 1"), "{stats}");
 }
 
 /// Saved as the theme, it is shown at start with its modules ready: its

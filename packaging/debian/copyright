@@ -58,6 +58,15 @@ Comment: KDE's blur protocol, in the wayland-protocols-plasma crate that cargo
  it and built into the dgmnb binary (winit asks KWin to blur behind a window
  with it). The whole file is in THIRD-PARTY-LICENSES.txt.
 
+Files: winit-*/src/keyboard.rs cursor-icon-*/src/lib.rs
+Copyright: 2017, 2021 World Wide Web Consortium (MIT, ERCIM, Keio, Beihang)
+           2018, 2023 World Wide Web Consortium (MIT, ERCIM, Keio, Beihang)
+License: W3C-20150513
+Comment: winit's Key and KeyCode, and cursor-icon's CursorIcon, are drawn from
+ W3C's UI Events and CSS specifications; both crates are fetched by cargo at
+ build time (Cargo.lock) and built into the dgmnb binary. Their notices, the
+ W3C licence and short notice, are in THIRD-PARTY-LICENSES.txt whole.
+
 Files: apps/dgmnb/assets/fonts/*
 Copyright: 2016 The Inter Project Authors (https://github.com/rsms/inter)
            2022-2025 The Noto Project Authors (https://github.com/notofonts)
@@ -200,3 +209,38 @@ License: LGPL-2.1-or-later
  .
  On Debian systems, the complete text of the GNU Lesser General Public License
  version 2.1 can be found in /usr/share/common-licenses/LGPL-2.1.
+
+License: W3C-20150513
+ By obtaining and/or copying this work, you (the licensee) agree that you have
+ read, understood, and will comply with the following terms and conditions.
+ .
+ Permission to copy, modify, and distribute this work, with or without
+ modification, for any purpose and without fee or royalty is hereby granted,
+ provided that you include the following on ALL copies of the work or portions
+ thereof, including modifications:
+ .
+ - The full text of this NOTICE in a location viewable to users of the
+   redistributed or derivative work.
+ - Any pre-existing intellectual property disclaimers, notices, or terms and
+   conditions. If none exist, the W3C Software and Document Short Notice should
+   be included.
+ - Notice of any changes or modifications, through a copyright statement on the
+   new code or document such as "This software or document includes material
+   copied from or derived from [title and URI of the W3C document]. Copyright ©
+   [YEAR] W3C® (MIT, ERCIM, Keio, Beihang)."
+ .
+ Disclaimers
+ .
+ THIS WORK IS PROVIDED "AS IS," AND COPYRIGHT HOLDERS MAKE NO REPRESENTATIONS OR
+ WARRANTIES, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO, WARRANTIES OF
+ MERCHANTABILITY OR FITNESS FOR ANY PARTICULAR PURPOSE OR THAT THE USE OF THE
+ SOFTWARE OR DOCUMENT WILL NOT INFRINGE ANY THIRD PARTY PATENTS, COPYRIGHTS,
+ TRADEMARKS OR OTHER RIGHTS.
+ .
+ COPYRIGHT HOLDERS WILL NOT BE LIABLE FOR ANY DIRECT, INDIRECT, SPECIAL OR
+ CONSEQUENTIAL DAMAGES ARISING OUT OF ANY USE OF THE SOFTWARE OR DOCUMENT.
+ .
+ The name and trademarks of copyright holders may NOT be used in advertising or
+ publicity pertaining to the work without specific, written prior permission.
+ Title to copyright in this work will at all times remain with copyright
+ holders.

@@ -574,12 +574,26 @@ fn make_room(dir: &OwnedFd, incoming: u64, cap: u64, generation: u64) -> bool {
     let mut kept = Vec::new();
     let mut total: u64 = 0;
     let mut under_way: u64 = 0;
-    let (files, all) = our_files(dir);
+    // (Listed, and each looked at, while the setting stands, held: nothing
+    // of the folder begins after a turn-off has returned. Astra's
+    // eighteenth review, B3.)
+    let (files, all) = {
+        let Some(_setting) = standing(generation) else {
+            return false;
+        };
+        our_files(dir)
+    };
     if !all {
         return false;
     }
     for (name, kind) in files {
-        let st = match rustix::fs::statat(dir, &name, AtFlags::SYMLINK_NOFOLLOW) {
+        let looked = {
+            let Some(_setting) = standing(generation) else {
+                return false;
+            };
+            rustix::fs::statat(dir, &name, AtFlags::SYMLINK_NOFOLLOW)
+        };
+        let st = match looked {
             Ok(st) => st,
             Err(Errno::NOENT) => continue,
             Err(_) => return false,
@@ -896,10 +910,19 @@ enum Put {
     Failed(String),
 }
 
+/// How much of a file is written at a time, each piece while the setting
+/// stands ([`put`]): what a turn-off may wait for.
+const PIECE: usize = 64 << 10;
+
 /// Writes `head` and `payload` as `name` in `dir`: into a temporary file
-/// of its own, flushed to the disk, then renamed over it, while the setting
-/// of `generation` stands (held as it is: [`standing`]). `Err`: why it
-/// couldn't be (the folder can't be written, or the setting has changed).
+/// of its own, flushed to the disk, then renamed over it. Each step (the
+/// file made, each piece written, the flush, the rename) is begun while the
+/// setting of `generation` stands, held as it is ([`standing`]): none
+/// begins once a turn-off has returned, which waits at most for one piece
+/// or the flush under way (Astra's eighteenth review, B3: asked once
+/// first, a turn-off then returned, and the file was made, written and
+/// flushed after it). `Err`: why it couldn't be (the folder can't be
+/// written, or the setting has changed; a temporary file made goes).
 fn put(
     dir: &OwnedFd,
     name: &str,
@@ -907,11 +930,12 @@ fn put(
     (head, payload): (&[u8], &[u8]),
     generation: u64,
 ) -> Result<(), Put> {
-    if standing(generation).is_none() {
-        return Err(Put::Off);
-    }
     let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     let mut attempts = 0;
+    #[cfg(test)]
+    if let Some(meanwhile) = tests::BEFORE_CREATE.with(std::cell::Cell::take) {
+        meanwhile();
+    }
     let (temp, fd) = loop {
         let temp = format!(
             ".{}.{}.{}.tmp",
@@ -919,7 +943,15 @@ fn put(
             std::process::id(),
             TEMP.fetch_add(1, Ordering::Relaxed)
         );
-        match rustix::fs::openat(dir, &temp, flags, Mode::RUSR | Mode::WUSR) {
+        let made = {
+            let Some(_setting) = standing(generation) else {
+                return Err(Put::Off);
+            };
+            #[cfg(test)]
+            tests::CREATES.fetch_add(1, Ordering::SeqCst);
+            rustix::fs::openat(dir, &temp, flags, Mode::RUSR | Mode::WUSR)
+        };
+        match made {
             Ok(fd) => break (temp, fd),
             Err(Errno::EXIST) if attempts < 16 => attempts += 1,
             Err(Errno::NOENT) => return Err(Put::Gone),
@@ -927,13 +959,20 @@ fn put(
         }
     };
     let mut file = File::from(fd);
-    let written = file
-        .write_all(head)
-        .and_then(|()| file.write_all(payload))
-        .and_then(|()| file.sync_all());
+    let mut step = |op: &mut dyn FnMut(&mut File) -> std::io::Result<()>| -> Result<(), Put> {
+        let Some(_setting) = standing(generation) else {
+            return Err(Put::Off);
+        };
+        op(&mut file).map_err(|e| Put::Failed(format!("it can't be written ({e})")))
+    };
+    let written = head
+        .chunks(PIECE)
+        .chain(payload.chunks(PIECE))
+        .try_for_each(|piece| step(&mut |f: &mut File| f.write_all(piece)))
+        .and_then(|()| step(&mut |f: &mut File| f.sync_all()));
     drop(file);
     let done = match written {
-        Err(e) => Err(Put::Failed(format!("it can't be written ({e})"))),
+        Err(e) => Err(e),
         Ok(()) => match standing(generation) {
             None => Err(Put::Off),
             Some(_setting) => rustix::fs::renameat(dir, &temp, dir, name)
@@ -1243,11 +1282,17 @@ mod tests {
             const { std::cell::Cell::new(None) };
         /// The compiled images a write has copied (serialised).
         pub(super) static COPIED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+        /// And what happens before a write makes its temporary file.
+        pub(super) static BEFORE_CREATE: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+            const { std::cell::Cell::new(None) };
         /// And what happens as a read has removed a bad file, before it
         /// lets go of the folder's lock.
         pub(super) static BAD_GONE: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
             const { std::cell::Cell::new(None) };
     }
+
+    /// The temporary files writes have made (any thread's).
+    pub(super) static CREATES: AtomicU64 = AtomicU64::new(0);
 
     /// The setting is the process's: the tests that change it take turns.
     fn setting() -> MutexGuard<'static, ()> {
@@ -2038,6 +2083,50 @@ mod tests {
         assert!(wrote && path.exists(), "dropped, the cache on ({took:?})");
         assert!(took < Duration::from_millis(900), "{took:?}");
         set(None);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Astra's eighteenth review, B3: nothing of the folder begins after
+    /// `turn_off()` has returned. A write paused just before it makes its
+    /// temporary file, the cache turned off meanwhile (the turn-off returns,
+    /// the write holding the folder's lock: nothing removed), then let go:
+    /// it makes no file, writes nothing, and nothing is left. It asked once,
+    /// before, and made, wrote and flushed the file after the turn-off.
+    #[test]
+    fn nothing_begins_after_the_turn_off_returns() {
+        let _turn = setting();
+        let (base, _opened) = scratch("after-off");
+        let folder = base.join("gmnb/modules");
+        let at = Folder::new(&base, "gmnb/modules");
+        let engine = wasmtime::Engine::default();
+        let compiled = wasmtime::Module::new(&engine, b"\0asm\x01\0\0\0").unwrap();
+        let module = [6u8; 32];
+        set(Some(at));
+        let mut session = Session::now().expect("on");
+        let returned = std::rc::Rc::new(std::cell::Cell::new(None));
+        let creates = std::rc::Rc::new(std::cell::Cell::new(0));
+        {
+            let (returned, creates) = (returned.clone(), creates.clone());
+            BEFORE_CREATE.with(|h| {
+                h.set(Some(Box::new(move || {
+                    let removal = turn_off();
+                    returned.set(Some(removal.is_some()));
+                    creates.set(CREATES.load(Ordering::SeqCst));
+                })))
+            });
+        }
+        let wrote = session.write(&module, &compiled);
+        assert_eq!(returned.get(), Some(false), "the write held the lock");
+        assert_eq!(
+            CREATES.load(Ordering::SeqCst),
+            creates.get(),
+            "a temporary file made after the turn-off returned"
+        );
+        assert!(!wrote);
+        let left: Vec<_> = std::fs::read_dir(&folder)
+            .map(|d| d.flatten().map(|e| e.file_name()).collect())
+            .unwrap_or_default();
+        assert!(left.is_empty(), "{left:?}");
         let _ = std::fs::remove_dir_all(&base);
     }
 

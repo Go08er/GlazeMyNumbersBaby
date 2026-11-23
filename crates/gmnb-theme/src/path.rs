@@ -29,6 +29,12 @@ pub enum Segment {
     Circle(f32, f32, f32),
     /// SVG path data (`gsk_path_parse`), checked by [`svg_segments`].
     Svg(Rc<str>),
+    /// SVG path data GTK's parser makes no path of (a comma before a
+    /// command, or at the end: 17-CE1), checked to its end as any is: its
+    /// bytes and segments count, as an `Svg`'s, but it is no part of the
+    /// path's shape, nothing of it is handed GTK, and the contour it is in
+    /// goes on past it (Astra's eighteenth review, C4, and Claude's, CC2).
+    NoPath(Rc<str>),
 }
 
 /// A path as it was when it was drawn.
@@ -324,8 +330,10 @@ fn read_values(
                 // where the path is taken. 17-CE1.)
                 if bounds.is_none() {
                     DRAWS_NOTHING.with(|n| n.set(true));
+                    (Segment::NoPath(text), cost)
+                } else {
+                    (Segment::Svg(text), cost)
                 }
-                (Segment::Svg(text), cost)
             }
             _ => return Err(bad(NOT_A_PATH)),
         };
@@ -660,13 +668,19 @@ impl Pen {
             // An arc of a radius of 0 is a line, and one whose ends are the
             // same point none (SVG F.6.2, as GTK reads it: its ends and
             // radii as its builder has them, floats): it was a box of twice
-            // its radius round its ends (Astra's fourteenth review; a
-            // radius that is 0 as a float, Astra's seventeenth, 17-C1).
-            _ if v[0] as f32 == 0.0 || v[1] as f32 == 0.0 => {
+            // its radius round its ends (Astra's fourteenth review).
+            _ if v[0] == 0.0 || v[1] == 0.0 => {
                 let end = pt(v[5], v[6]);
                 self.run(&[], end);
                 end
             }
+            // A radius that is 0 only as a float (written, but under the
+            // least float): GTK's builder works the arc out of floats and
+            // draws nothing of it, no line either, and stays where it is,
+            // at the arc's start: no box, no length (Claude's eighteenth
+            // review, CC3; 17-C1 took it for a line). The data's own point
+            // moves to its end, as GTK's parser's does.
+            _ if v[0] as f32 == 0.0 || v[1] as f32 == 0.0 => pt(v[5], v[6]),
             _ if float(pt(v[5], v[6])) == self.built => pt(v[5], v[6]),
             _ => {
                 // An arc: its radii, grown to reach from one end to the
@@ -959,6 +973,12 @@ fn svg_walk(d: &str, edges: bool) -> Result<(usize, f64, Pen), String> {
     // The furthest, of all of them (an arc's points can be its radius
     // from its centre, which is its radius from its ends).
     let mut furthest = 0.0f64;
+    // Data GTK's parser makes no path of (a comma before a command, or at
+    // the end): read to its end all the same, and refused for what 0.3
+    // refused anywhere in it (Astra's eighteenth review, C4, and Claude's,
+    // CC2: the read stopped at the comma, and what came after it, a NUL
+    // among it, went to GTK unread).
+    let mut no_path = false;
     skip(&mut i, false);
     while i < b.len() {
         let command = b[i];
@@ -1003,11 +1023,7 @@ fn svg_walk(d: &str, edges: bool) -> Result<(usize, f64, Pen), String> {
                 // had drawn nothing; Claude's seventeenth review, the meter,
                 // 17-CE1). Its commands so far count as segments.
                 if comma {
-                    let nothing = Pen {
-                        edges: pen.edges.as_ref().map(|_| Vec::new()),
-                        ..Pen::default()
-                    };
-                    return Ok((count.max(1), 0.0, nothing));
+                    no_path = true;
                 }
                 break;
             }
@@ -1068,6 +1084,13 @@ fn svg_walk(d: &str, edges: bool) -> Result<(usize, f64, Pen), String> {
     }
     if count == 0 {
         return Err("empty path data".into());
+    }
+    if no_path {
+        let nothing = Pen {
+            edges: pen.edges.as_ref().map(|_| Vec::new()),
+            ..Pen::default()
+        };
+        return Ok((count.max(1), 0.0, nothing));
     }
     Ok((count, furthest, pen))
 }
@@ -1434,6 +1457,7 @@ fn handed(segment: &Segment) -> bool {
     match segment {
         Segment::Circle(_, _, r) => *r > 0.0,
         Segment::Svg(d) => svg_segments(d).is_ok(),
+        Segment::NoPath(_) => false,
         _ => true,
     }
 }
@@ -1491,6 +1515,7 @@ pub fn bounds(path: &Path) -> Option<[f32; 4]> {
                 pen.own();
                 continue;
             }
+            Segment::NoPath(_) => continue,
         };
         // (Of a curve of no length GTK keeps nothing: no contour opens for
         // it, and the pen stays where it was.)
@@ -1538,6 +1563,7 @@ pub fn gtk_guesses(path: &Path) -> bool {
             false
         }
         Segment::Svg(d) => svg_walk(d, false).is_ok_and(|(_, _, pen)| pen.guessed),
+        Segment::NoPath(_) => false,
         _ => false,
     })
 }
@@ -1663,6 +1689,7 @@ pub fn stroke_bounds_capped(
                 }
                 continue;
             }
+            Segment::NoPath(_) => continue,
             Segment::Svg(d) => {
                 pen.end(false);
                 open = false;
@@ -1750,6 +1777,7 @@ pub fn length(path: &Path) -> f64 {
                 sum += svg_length(d).unwrap_or(0.0);
                 pen.own();
             }
+            Segment::NoPath(_) => {}
         }
     }
     total + sum
@@ -1823,6 +1851,7 @@ fn edges(path: &Path) -> Vec<[f64; 4]> {
                 svg.extend(svg_edges(d));
                 pen.own();
             }
+            Segment::NoPath(_) => {}
         }
         if out.len() + boxes.len() + svg.len() > MAX_EDGES {
             break;
@@ -1959,6 +1988,7 @@ pub fn reach(path: &Path) -> f32 {
             }
             Segment::Circle(x, y, r) => far(&[*x, *y]) + r,
             Segment::Svg(d) => svg_reach(d).map_or(SVG_REACH, |(_, r)| r) as f32,
+            Segment::NoPath(_) => 0.0,
         })
         .fold(0.0, f32::max)
 }
@@ -2255,7 +2285,9 @@ mod tests {
     /// grow it to about 763 000 (it was checked in doubles, at about 1.49
     /// million, and refused); the second's, two floats apart though their
     /// numbers are 10^-8 apart, to about 3.81 million (checked at 5, it was
-    /// taken). And a radius that is 0 as a float is a line, as GTK has it.
+    /// taken). A radius of 0 is a line; one that is 0 only as a float
+    /// GTK draws nothing of, and its builder stays at the arc's start
+    /// (Claude's eighteenth review, CC3: it was taken for a line).
     #[test]
     fn r17_arc() {
         assert!(
@@ -2274,6 +2306,18 @@ mod tests {
         let (_, reach) = svg_reach("M0 100.000004 A1 5e-12 0 0 1 0 100.0000189").unwrap();
         assert!((1.52e6..1.54e6).contains(&reach), "{reach}");
         assert_eq!(svg_segments("M0 0 A1e-46 5 0 0 1 10 0"), Ok(2));
+        // (Nothing of it: the box of the move alone; a line from where the
+        // builder stayed, not from the arc's end.)
+        assert_eq!(
+            super::svg_shape("M0 0 A1e-46 5 0 0 1 10 0").unwrap().2,
+            Some([0.0; 4])
+        );
+        assert_eq!(
+            super::svg_shape("M0 0 A1e-46 5 0 0 1 10 0 L5 5").unwrap().2,
+            Some([0.0, 0.0, 5.0, 5.0])
+        );
+        let line = super::svg_shape("M0 0 A0 5 0 0 1 10 0").unwrap().2;
+        assert!(line.is_some_and(|b| b[2] >= 10.0), "{line:?}");
     }
 
     /// Each number finite was not enough: an arc of radius 10^12 hung the

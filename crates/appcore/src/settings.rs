@@ -145,9 +145,13 @@ impl<T: Serialize + DeserializeOwned + Default> Store<T> {
                     }
                     data
                 }
-                // Too big to copy in memory: move it aside.
+                // Too big to copy in memory: move it aside. (Not a file at
+                // all, a pipe: left as it is, the next save puts a file in
+                // its place.)
                 None => {
-                    let _ = std::fs::rename(&path, bad_copy_path(&path));
+                    if std::fs::metadata(&path).is_ok_and(|m| m.is_file()) {
+                        let _ = std::fs::rename(&path, bad_copy_path(&path));
+                    }
                     T::default()
                 }
             },
@@ -443,10 +447,24 @@ pub fn from_value_lenient<T: Serialize + DeserializeOwned + Default>(
     (t, false)
 }
 
-/// Read a whole file unless it's larger than `max` bytes.
+/// Opening a file without waiting for it (`O_NONBLOCK`, Linux's value on
+/// every processor GMNB is built for): a pipe with no writer opens at once.
+const OPEN_NONBLOCK: i32 = 0o4000;
+
+/// Read a whole file unless it's larger than `max` bytes, or isn't a
+/// regular file. Opened without blocking: a named pipe in its place held
+/// GMNB's start till something wrote to it (Astra's eighteenth review, D6,
+/// as in 0.3); a link to a file is followed, as 0.3 followed it (a
+/// settings file kept elsewhere).
 pub fn read_bounded(path: &Path, max: u64) -> Option<Vec<u8>> {
-    let file = std::fs::File::open(path).ok()?;
-    if file.metadata().ok()?.len() > max {
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(OPEN_NONBLOCK)
+        .open(path)
+        .ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > max {
         return None;
     }
     let mut buf = Vec::new();
@@ -894,5 +912,35 @@ mod tests {
             .collect();
         assert_eq!(extra.len(), 34, "{e}");
         assert_eq!(extra.last().unwrap().as_str(), "extra33");
+    }
+
+    /// A named pipe in settings.json's place: GMNB starts at once, with
+    /// the defaults, and the pipe is left as it is (Astra's eighteenth
+    /// review, D6: the start waited for something to write to it, as 0.3
+    /// did). A save then puts a file in its place.
+    #[test]
+    fn a_pipe_for_settings_is_no_settings_and_no_wait() {
+        use std::os::unix::fs::FileTypeExt;
+        let path = tmp("fifo");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let c = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+        // SAFETY: a path of the test's own.
+        assert_eq!(unsafe { mkfifo(c.as_ptr(), 0o600) }, 0, "mkfifo");
+        unsafe extern "C" {
+            fn mkfifo(path: *const std::ffi::c_char, mode: u32) -> i32;
+        }
+        let started = std::time::Instant::now();
+        let store: Store<App> = Store::load_from(path.clone());
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        assert_eq!(store.data.borrow().width, App::default().width);
+        assert!(!path.with_file_name("settings.json.bad").exists());
+        assert!(
+            std::fs::symlink_metadata(&path)
+                .unwrap()
+                .file_type()
+                .is_fifo()
+        );
+        store.save().unwrap();
+        assert!(std::fs::metadata(&path).unwrap().is_file());
     }
 }

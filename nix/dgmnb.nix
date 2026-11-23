@@ -50,8 +50,10 @@ rustPlatform.buildRustPackage {
     description = "Don't Glaze My Numbers, Baby: the lean, software-drawn twin of GMNB";
     homepage = "https://github.com/Go08er/GlazeMyNumbersBaby";
     # MIT code; the embedded Inter and Noto subsets are OFL-1.1; KDE's blur
-    # protocol built into it (blur.xml) is LGPL-2.1-or-later; the rest are
-    # the crates compiled in (THIRD-PARTY-LICENSES.txt).
+    # protocol built into it (blur.xml) is LGPL-2.1-or-later; winit's and
+    # cursor-icon's keys and cursors, from W3C specifications, are
+    # W3C-20150513; the rest are the crates compiled in
+    # (THIRD-PARTY-LICENSES.txt).
     license = with lib.licenses; [
       mit
       ofl
@@ -62,6 +64,13 @@ rustPlatform.buildRustPackage {
       unicode-30
       zlib
       lgpl21Plus
+      # winit's and cursor-icon's W3C notices; not in lib.licenses.
+      {
+        spdxId = "W3C-20150513";
+        fullName = "W3C Software Notice and Document License (2015-05-13)";
+        url = "https://www.w3.org/copyright/software-license-2015/";
+        free = true;
+      }
       # webpki-roots' data; not in lib.licenses.
       {
         spdxId = "CDLA-Permissive-2.0";

@@ -337,6 +337,16 @@ ramp, the picture it last made): give each field you draw a slot.
 | `render(slot, cols, rows, channels, glide, mix, scale, offset, width, height)` | Colours the slot's field into its picture (premultiplied RGBA at part 3): the snapshot, or with `glide` 1 the snapshot `mix` of the way to the one after it. 1; 2 for a field it doesn't take, a width past 16,384 or more than 262,144 pixels (a height isn't held to 16,384: `size` above); **0 if the slot has no ramp**. |
 | `made(slot)` | How many colours the slot's ramp has: 0 when it has none. |
 
+> **`render`'s pixel count is worked out in 32 bits.** For a size whose
+> `width × height` is 2³² or more, the product wraps, and a wrapped count
+> of 262,144 or less is taken: `render` answers 1 and colours as many of
+> the slot's own pixels as the wrapped count makes whole rows of (none for
+> 16,384 × 262,144; the whole picture for 4,096 × 1,048,640), never a
+> pixel outside the slot. The module's bytes are what GMNB ships (Swirls'
+> `paint.wasm`, Aurora's light), so it stays so in 0.4: pass only a size
+> `size` gave you (a height never past 262,144), as Swirls and Aurora do,
+> and `picture:take` bounds the picture again.
+
 ```lua
 local paint = gmnb.module("paint.wasm")      -- modules/field
 local picture = paint:picture()
@@ -827,7 +837,7 @@ These rows join [the contract's table](theming.md#limits-and-what-happens-when-a
 |---|---|
 | Images: formats | PNG, JPEG, WebP, GIF (the existing rows for size and count apply) |
 | Animations: file; frame size; frames; count | 8 MiB; 1024×1024; 2048; 4 |
-| Animations: counted against "Images: total decoded" | By what playing one holds: a GIF 4¼ of its frames (4 and its largest frame at a byte a pixel, and an eighth more, if that is larger: a GIF's frames may be larger than its canvas), a WebP 5, an animated PNG 6 (a frame is width × height × 4 bytes); a file of one frame, that frame |
+| Animations: counted against "Images: total decoded" | By what playing one holds: a GIF 4¼ of its frames (4 and its largest frame at a byte a pixel, and an eighth more, if that is larger: a GIF's frames may be larger than its canvas), a WebP 5, an animated PNG 6 (a frame is width × height × 4 bytes), and for a GIF or an animated PNG with a frame that asks for the canvas to be put back as it was before it, the largest such frame's rectangle at 4 bytes a pixel, kept to put back; a file of one frame, that frame |
 | Animations: frames shown; decoding | 30 a second; a quarter of one core, all animations together |
 | Pixel pictures: size; count; changes | 512×512; 4; 30 a second each |
 | Module pictures: count; size; changes | 4; any shape of up to 262 144 pixels, 1 to 16 384 a side; 30 a second per layer ([Modules](theming.md#modules)) |

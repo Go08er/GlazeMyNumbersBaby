@@ -53,7 +53,7 @@ def locked(rev):
 def listed():
     """The crates cargo-sources.json vendors: (name, version) to the
     archive's sha256, with any entry that isn't one as an error."""
-    crates, errors, sums = {}, [], {}
+    crates, errors, sums, config = {}, [], {}, 0
     for entry in json.loads(SOURCES.read_text()):
         dest = entry.get("dest", "")
         if entry["type"] == "archive":
@@ -67,13 +67,21 @@ def listed():
         elif entry["type"] == "inline" and entry.get("dest-filename") == ".cargo-checksum.json":
             sums[dest] = json.loads(entry["contents"]).get("package")
         elif entry["type"] == "inline" and dest == "cargo" and entry.get("dest-filename") == "config":
-            pass  # the source replacement pointing cargo at the vendored crates
+            # The source replacement pointing cargo at the vendored crates.
+            config += 1
+            contents = entry.get("contents", "")
+            if "replace-with" not in contents or "cargo/vendor" not in contents:
+                errors.append("cargo/config doesn't point crates.io at cargo/vendor")
         else:
             errors.append(f"an entry this doesn't know: {json.dumps(entry)[:120]}")
     for (name, version), sha in crates.items():
         dest = f"cargo/vendor/{name}-{version}"
         if sums.get(dest) != sha:
             errors.append(f"{name} {version}: its .cargo-checksum.json doesn't give {sha}")
+    # (Without it the offline build looks for crates.io: Astra's eighteenth
+    # review, E3.)
+    if config != 1:
+        errors.append(f"{config} cargo/config source replacements, not one")
     return crates, errors
 
 
@@ -106,8 +114,11 @@ def pins():
 
 def main():
     crates, errors = listed()
+    # Both manifests, whichever locks are checked (E3: a REV asked, HEAD or
+    # a tag, skipped them).
+    pinned = pins()
     revs = [(f"{rev} (asked)", rev) for rev in sys.argv[1:]] or [
-        (f"{name}'s pin, {commit[:12]}", commit) for name, commit in pins()
+        (f"{name}'s pin, {commit[:12]}", commit) for name, commit in pinned
     ]
     for what, rev in revs:
         lock = locked(rev)

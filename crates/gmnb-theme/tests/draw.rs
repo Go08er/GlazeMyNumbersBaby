@@ -614,7 +614,7 @@ fn scales_one_inside_another_stay_within_what_can_be_drawn() {
             true,
         ),
         // (A stroke from the window out to 9 x 10^7 on screen: within 0.3's
-        // reach, past what GTK is handed of a shape since 16-G1, 5 x 10^5;
+        // reach, past what GTK is handed of a shape since 16-G1, 2^22;
         // to 4 x 10^5, drawn.)
         (
             "draw:scale(1e3) draw:stroke(gmnb.path():move_to(0, 0):line_to(400, 0), 1, '#fff')",
@@ -643,7 +643,7 @@ fn scales_one_inside_another_stay_within_what_can_be_drawn() {
         if let Err(failure) = result {
             let why = message(failure);
             assert!(
-                why.contains("10^8") || why.contains("5 × 10^5"),
+                why.contains("10^8") || why.contains("4,194,304 at most"),
                 "{body}: {why}"
             );
         }
@@ -709,7 +709,7 @@ fn scales_one_inside_another_stay_within_what_can_be_drawn() {
 /// (SVG data reaches no further than 10^6: its own test, in `path.rs`.)
 /// (Drawn under `scale(0.01)`: on the screen within 10^5 of the window,
 /// as 16-G1 hands GTK only what is, and refuses a fill with a curve that
-/// reaches past 5 x 10^5.)
+/// reaches past 2^22.)
 #[test]
 fn circles_and_rounded_corners_far_out_are_drawn_as_curves() {
     let (theme, _d) = background(
@@ -4490,12 +4490,17 @@ fn a_blend_carried_onto_the_window_is_charged() {
         cost(blend) - cost(rects)
     };
     let plain = weight("");
-    for open in [
-        "draw:push_blur(100)",
-        "draw:push_shadow({ { x = 50, y = 0, blur = 20, color = '#00000080' } })",
+    // (Inside a shadow, twice: Cairo draws what it holds once for its
+    // shadow and once itself, 18-C2.)
+    for (open, times) in [
+        ("draw:push_blur(100)", 1.0),
+        (
+            "draw:push_shadow({ { x = 50, y = 0, blur = 20, color = '#00000080' } })",
+            2.0,
+        ),
     ] {
         assert!(
-            (weight(open) - plain).abs() < 1e-9,
+            (weight(open) - times * plain).abs() < 1e-9,
             "{open}: {} against {plain}",
             weight(open)
         );
@@ -4854,7 +4859,7 @@ fn a_uniform_scale_is_one_whose_every_step_is() {
 /// `scale(2)` from half that); a turned box shadow, a stroke of a curve, a
 /// rounded rect and a border past it the software one. What lies past 10^5
 /// of the window is left out (GTK draws nothing of it there, and it is
-/// charged nothing); a shape GTK is handed may reach 5 x 10^5 at most, where
+/// charged nothing); a shape GTK is handed may reach 2^22 = 4,194,304 at most, where
 /// it is drawn and where a blur under a turn has it drawn again, but a rect
 /// or a picture (none crashed at 10^7, turned or not, in any paint). The
 /// meter's fuzz runs these through GTK first (`G1_CASES`).
@@ -4876,16 +4881,30 @@ fn shapes_gtk_cant_draw_are_left_out_or_refused() {
         // (Within the bound where meant, past it where a blur GTK mirrors
         // draws it again: scale(-800, 1) twice is scale(640000, 1).)
         "draw:scale(-800, 1) draw:push_blur(0) draw:fill(gmnb.path():move_to(0, 0):curve_to(100, 10, 200, 20, 500, 30):line_to(0, 40), '#ffffff') draw:pop()",
+        // (Just past 2^22.)
+        "draw:fill(gmnb.path():curve_to(28, 69.18, 1, 0, -4.2e6, 1):line_to(4.2e6, 33.06), '#35c2e946')",
     ] {
         let got = drawn(body);
         assert!(
-            got.as_ref().is_err_and(|m| m.contains("5 × 10^5")),
+            got.as_ref().is_err_and(|m| m.contains("4,194,304 at most")),
             "{body}: {got:?}"
         );
     }
     // Drawn: a rect however far, the same mirrored fill with no blur, an
-    // ordinary card under a turn and an uneven scale in a blur.
+    // ordinary card under a turn and an uneven scale in a blur; and within
+    // 2^22, what 0.3 drew and a bound of 5 x 10^5 refused (the eighteenth
+    // round): a horizon, a circle of radius 10^6 whose top is the window's
+    // middle (2 x 10^6 down), a fill and a stroke of a curve to 4 x 10^6,
+    // a turned box shadow about 3.9 x 10^6 long on screen, in a blur too.
     for body in [
+        "draw:circle(48, 1000036, 1e6, '#335577')",
+        // (Text, however far it reaches: none crashed GTK to 1.8 x 10^7.)
+        "draw:save() draw:scale(1e5, 1e5) draw:text('Wg', 0, 0.0002, { size = 20 }, '#ffffff') draw:restore()",
+        "draw:fill(gmnb.path():curve_to(28, 69.18, 1, 0, -4e6, 1):line_to(4e6, 33.06), '#35c2e946')",
+        "draw:stroke(gmnb.path():move_to(31.4, 4e6):curve_to(13, -42.8, 0, 62, 109, 0), 2, '#ff0000')",
+        "draw:translate(48, 36) draw:rotate(-11.87) draw:scale(1.643, 1.774) draw:translate(-48, -36) \
+         draw:shadow(5.2, -13.7, 52.9, 2.2e6, 63.8, { x = -30.07, y = -0.56, blur = 11.64, spread = 26, color = '#6228474c' })",
+        "draw:push_blur(5) draw:fill(gmnb.path():curve_to(28, 69.18, 1, 0, -4e6, 1):line_to(4e6, 33.06), '#35c2e946') draw:pop()",
         "draw:rect(-500, -500, 1e7, 1e7, gmnb.radial({ colors = { '#ffffff1a', '#ffffff00' } }))",
         "draw:translate(48, 36) draw:rotate(30) draw:translate(-48, -36) draw:rect(-1e7, -10, 2e7, 20, '#ff0000')",
         "draw:scale(-800, 1) draw:fill(gmnb.path():move_to(0, 0):curve_to(100, 10, 200, 20, 500, 30):line_to(0, 40), '#ffffff')",
@@ -4896,11 +4915,26 @@ fn shapes_gtk_cant_draw_are_left_out_or_refused() {
     }
     // Left out: past 10^5 of the window, however far, with nothing of it
     // handed GTK.
+    // (Each with its stand-in for GTK's state, a pixel of no colour:
+    // 18-C1.)
+    let drawing = |ops: Vec<Op>| -> Vec<Op> {
+        ops.into_iter()
+            .filter(|op| !matches!(op, Op::Ensure { .. }))
+            .collect()
+    };
     let ops = drawn(
         "draw:circle(2e5, 10, 5, '#ffffff') draw:fill(gmnb.path():move_to(0, 5e6):curve_to(1e7, 5e6, -1e7, 6e6, 1e7, 7e6), '#ffffff') \
          draw:rect(10, 10, 5, 5, '#ffffff')",
     )
     .unwrap();
+    assert_eq!(
+        ops.iter()
+            .filter(|op| matches!(op, Op::Ensure { .. }))
+            .count(),
+        2,
+        "{ops:?}"
+    );
+    let ops = drawing(ops);
     assert_eq!(ops.len(), 1, "{ops:?}");
     // A mask whose mask is all left out keeps a stand-in: an inverted mask
     // of nothing would draw its source as it is, one of what is off the
@@ -4910,6 +4944,7 @@ fn shapes_gtk_cant_draw_are_left_out_or_refused() {
          draw:rect(0, 0, 10, 10, '#ffffff') draw:pop()",
     )
     .unwrap();
+    let ops = drawing(ops);
     assert!(
         matches!(&ops[..], [Op::PushMask(_), Op::Rect { rect, paint: Paint::Color(c) }, Op::Pop, Op::Rect { .. }, Op::Pop]
             if rect[0] < -1.0e5 && c[3] > 0.0 && c[3] < 0.01),
@@ -5086,7 +5121,6 @@ fn svg_data_with_a_comma_gtk_refuses_draws_nothing() {
         "M0 0,L10 10",
         "M0 0 L1 1,Z",
         "M0,0,",
-        "M0 0 L90 70, L1e999 0",
     ] {
         let (theme, _d) = background(
             "svg-comma",
@@ -5189,4 +5223,159 @@ fn a_small_blur_reaches_as_far_as_gtks_passes_carry_it() {
         c[0] <= 7.0 && c[1] <= 7.0 && c[2] >= 33.0 && c[3] >= 33.0,
         "{c:?}"
     );
+}
+
+/// Astra's eighteenth review, C5: a shape left out (past 10^5 of what can
+/// be seen: 16-G1's cull) is charged nothing, its crossings, dashes and
+/// font included: the verdict comes before them. A dashed stroke of 16,000
+/// dashes, a fill of many crossing edges and text in fonts of its own
+/// there cost nothing; the same on the window does.
+#[test]
+fn r18_what_is_left_out_is_charged_nothing() {
+    let far = "draw:translate(3e5, 0)";
+    let stroke = "draw:stroke(gmnb.path():move_to(0, 10):line_to(16000, 10), { width = 1, dash = { 0.5, 0.5 } }, '#ffffff')";
+    let mut zigzag = String::from("gmnb.path():move_to(0, 0)");
+    for i in 0..400 {
+        zigzag.push_str(&format!(":line_to({}, {})", (i * 7) % 90, (i * 13) % 70));
+    }
+    let fill = format!("draw:fill({zigzag}:close(), '#ffffff')");
+    let texts: String = (0..12)
+        .map(|i| {
+            format!(
+                "draw:text('a b c', 0, 20, {{ size = {} }}, '#ffffff') ",
+                9 + i
+            )
+        })
+        .collect();
+    for body in [stroke.to_string(), fill.clone(), texts.clone()] {
+        let (theme, _d) = background("culled-cost", "", &format!("{far} {body}"));
+        let drawn = run(&theme).map_err(message).expect("drawn");
+        assert!(
+            drawn
+                .list
+                .ops
+                .iter()
+                .all(|op| matches!(op, Op::Translate(..) | Op::Ensure { .. })),
+            "{body}"
+        );
+        // (But its stand-in for GTK's state, a pixel: 18-C1.)
+        assert!(
+            theme.api().frame_cost() < 1e-4,
+            "charged, left out: {body}: {}",
+            theme.api().frame_cost()
+        );
+        let (theme, _d) = background("seen-cost", "", &body);
+        run(&theme).map_err(message).expect("drawn");
+        assert!(theme.api().frame_cost() > 0.0, "{body}");
+    }
+}
+
+/// A path's call left out (16-G1's cull) inside blurs under a turn: its
+/// stand-in (18-C1) is a fill GTK makes no node of, so the blurs around it
+/// hold nothing of it and cost what they cost empty. Charged as a pixel, it
+/// gave each blur a surface (one GTK 4.24 turns twice, charged anywhere it
+/// may land): of the fuzz's frames, 3 more were refused and 30 charged
+/// more than 4 times b691bef's (round 18's base-against-head check), and
+/// 2,487 of 1,006,069 were charged bytes for a frame GTK has no node of.
+#[test]
+fn r18_a_paths_stand_in_holds_no_effect_open() {
+    let turn = "draw:translate(48, 36) draw:rotate(75) draw:translate(-48, -36)";
+    let fill = "draw:translate(-1e7, -8e8) draw:fill(gmnb.path():move_to(0, 0):line_to(90, 0):line_to(0, 70):close(), '#ffffff')";
+    let cost = |inside: &str| {
+        let body = format!(
+            "draw:save() {turn} draw:push_blur(18) draw:push_blur(10) {inside} draw:pop() draw:pop() draw:restore()"
+        );
+        let (theme, _d) = background("stand-in-blur", "", &body);
+        let drawn = run(&theme).map_err(message).expect("drawn");
+        (theme.api().frame_cost(), drawn.list.ops)
+    };
+    let (empty, _) = cost("");
+    let (left_out, ops) = cost(fill);
+    assert!(
+        ops.iter().any(|op| matches!(
+            op,
+            Op::Ensure {
+                kind: gmnb_theme::draw::Ensure::Identity,
+                ..
+            }
+        )),
+        "the fill has its stand-in: {ops:?}"
+    );
+    assert!(
+        left_out <= empty + 1e-6,
+        "charged {left_out}, the blurs empty {empty}"
+    );
+}
+
+/// Astra's eighteenth review, C2, and Claude's, also in 0.3: Cairo draws
+/// what a `push_shadow` holds once for each of its shadows and once itself,
+/// so shadows nested `d` deep draw it 2^d times (one shadow each), 3^d (two
+/// each); the meter added each level's once. Measured as Claude had it, 12
+/// deep of one shadow around a rect took Cairo 6.9 s and was charged 15.7%.
+/// Charged now by the copies: each level of one shadow about doubles the
+/// cost, of two about triples it, and 12 deep is past the allowance.
+#[test]
+fn r18_nested_shadows_are_charged_by_the_copies_drawn() {
+    let nested = |depth: usize, shadows: usize| {
+        let one = "{ x = 2, y = 2, blur = 4, color = '#00000080' }";
+        let list = vec![one; shadows].join(", ");
+        let open = format!("draw:push_shadow({{ {list} }}) ").repeat(depth);
+        let close = "draw:pop() ".repeat(depth);
+        format!("{open}draw:rect(10, 10, 60, 40, '#336699') {close}")
+    };
+    let cost = |body: &str| {
+        let (theme, _d) = background("nested-shadows", "", body);
+        run(&theme)
+            .map(|_| theme.api().frame_cost())
+            .map_err(message)
+    };
+    let mut last = cost(&nested(0, 1)).unwrap();
+    for depth in 1..=6 {
+        let now = cost(&nested(depth, 1)).unwrap();
+        assert!(now > 1.8 * last, "depth {depth}: {now} after {last}");
+        last = now;
+    }
+    let (two3, two4) = (cost(&nested(3, 2)).unwrap(), cost(&nested(4, 2)).unwrap());
+    assert!(two4 > 2.7 * two3, "{two3} {two4}");
+    let deep = cost(&nested(12, 1));
+    assert!(
+        deep.as_ref().is_err_and(|e| e.contains("would cost")),
+        "{deep:?}"
+    );
+}
+
+/// Astra's eighteenth review, C4, and Claude's, CC2: SVG data GTK makes no
+/// path of (17-CE1's comma) is read to its end, as 0.3 read it, and
+/// refused for what 0.3 refused anywhere in it: the read stopped at the
+/// comma, and what followed, a NUL or a number past a float among it, went
+/// to GTK unread. It is a segment of its own (`Segment::NoPath`): its
+/// bytes and segments count, it is no part of the shape, nothing of it is
+/// handed GTK, and the contour it is in goes on past it.
+#[test]
+fn r18_svg_data_gtk_makes_no_path_of_is_read_to_its_end() {
+    for d in ["M0 0 L10 10,\\0", "M0 0 L90 70, L1e999 0", "M0 0 L1 1, Q 2"] {
+        let (theme, _d) = background(
+            "svg-no-path",
+            "",
+            &format!("draw:fill(gmnb.svg_path('{d}'), '#ffffff')"),
+        );
+        let drawn = run(&theme).map_err(message);
+        assert!(drawn.is_err(), "{d}: {drawn:?}");
+    }
+    let (theme, _d) = background(
+        "svg-no-path-ok",
+        "",
+        "draw:stroke(gmnb.svg_path('M0 0 L50 0,'):line_to(10, 10), 2, '#ffffff')",
+    );
+    let drawn = run(&theme).map_err(message).expect("drawn");
+    let Some(Op::Stroke { path, .. }) = drawn.list.ops.first() else {
+        panic!("{:?}", drawn.list.ops);
+    };
+    assert!(
+        matches!(path.segments[0], Segment::NoPath(_)),
+        "{:?}",
+        path.segments
+    );
+    // (GTK's builder never moved: the line from its start, (0, 0).)
+    assert_eq!(gmnb_theme::path::bounds(path), Some([0.0, 0.0, 10.0, 10.0]));
 }

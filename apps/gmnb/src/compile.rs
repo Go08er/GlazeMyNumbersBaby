@@ -47,7 +47,11 @@ pub fn start(job: Job, token: u64, theme: &str) -> Option<Compiled> {
         Some(job)
     });
     let job = waits?;
-    crate::compile_guard::compiling(theme, &job.hashes());
+    // (Its marker: one that can't be written leaves the compile
+    // unrecorded, but for GMNB's start, `Hub::load`'s to decide.)
+    if let Err(e) = crate::compile_guard::compiling(theme, &job.hashes()) {
+        eprintln!("gmnb: the compile's marker couldn't be written: {e}");
+    }
     // The thread is left to end by itself, once it has handed its work
     // over.
     let refused = job.spawn(move |done| arrived(token, done)).err();
@@ -137,8 +141,9 @@ fn start_wait() -> Duration {
 }
 
 /// [`now`], waiting `wait` at most.
-fn now_within(job: Job, token: u64, theme: &str, wait: Duration) -> Option<Compiled> {
-    crate::compile_guard::compiling(theme, &job.hashes());
+/// (Its marker is written by the caller, which decides what one that
+/// can't be written comes to: `Hub::load`.)
+fn now_within(job: Job, token: u64, _theme: &str, wait: Duration) -> Option<Compiled> {
     let handed = hand_off(
         |deliver| {
             job.spawn(move |done| {

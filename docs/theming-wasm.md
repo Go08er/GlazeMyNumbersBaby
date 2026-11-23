@@ -24,10 +24,13 @@ the layers, options, sounds) is [theming.md](theming.md) and
 ## The folder
 
 ```
-~/.local/share/gmnb/themes/mytheme/
+${XDG_DATA_HOME:-$HOME/.local/share}/gmnb/themes/mytheme/
   theme.wasm        the theme: its table, and its hooks
   fonts/ images/ sounds/   whatever its table and its calls name
 ```
+
+(The Flatpak keeps its themes in a folder of its own: Settings → Theme →
+*Open themes folder* opens it.)
 
 - A folder with `theme.wasm` and no `theme.luau` is a theme. (With both, the
   folder runs its Luau, and only the module's `draw_background` takes the
@@ -86,10 +89,13 @@ Copy it out and make it yours:
    ```sh
    cd mytheme
    cargo build --release --target wasm32-unknown-unknown
-   mkdir -p ~/.local/share/gmnb/themes/mytheme
+   themes="${XDG_DATA_HOME:-$HOME/.local/share}/gmnb/themes"
+   mkdir -p "$themes/mytheme"
    cp target/wasm32-unknown-unknown/release/mytheme.wasm \
-      ~/.local/share/gmnb/themes/mytheme/theme.wasm
+      "$themes/mytheme/theme.wasm"
    ```
+
+   (In the Flatpak, put it in the folder *Open themes folder* opens.)
 4. Choose it in Settings. While Settings is open, each build copied in
    reloads it.
 
@@ -276,7 +282,7 @@ for bit as Luau's. Luau computes `x ^ 2`, `^ 3` and `^ 0.5` as `x * x`,
 
 | Import | Luau | SDK (`drawing::`) |
 |---|---|---|
-| `paint_color(r, g, b, a) -> i32`, `paint_gradient(kind, colors, n, stops, n_stops, placement) -> i32` | a colour; `gmnb.linear`, `radial`, `conic` | `Paint::color`, `Paint::gradient` |
+| `paint_color(r, g, b, a) -> i32`, `paint_gradient(kind, colors, n, stops, n_stops, placement) -> i32` | a colour; `gmnb.linear`, `radial`, `conic` | `sdk::Paint::color`, `sdk::Paint::gradient` (`Paint` is the crate's own, not `drawing::`'s) |
 | `rect`, `rounded_rect`, `circle` | `draw:rect`, `rounded_rect`, `circle` | `rect`, `rounded_rect(4)`, `circle` |
 | `fill(path, n, paint, rule)` | `draw:fill` (`rule` 0 winding, 1 even-odd) | `fill` |
 | `stroke(path, n, width, paint)`, `stroke_with(path, n, width, cap, join, dash, n_dash, dash_offset, paint)` | `draw:stroke` | `stroke`, `stroke_with` |
@@ -285,8 +291,8 @@ for bit as Luau's. Luau computes `x ^ 2`, `^ 3` and `^ 0.5` as `x * x`,
 | `text(text, len, x, y, font, paint)`, `text_size(text, len, font, out)` | `draw:text`, `draw:text_size` (the font a table, as a frame; 0 for none) | `text`, `text_size` |
 | `glyph(previous, index, paint)` | `draw:glyph` | `glyph` |
 | `image(picture, x, y, w, h, filter)`, `image_with(…, filter, time, looped)`, `tile(…)` | `draw:image` (with `time` and `loop`), `draw:tile` | `image`, `image_at`, `tile` |
-| `push_clip`, `push_opacity`, `push_blur`, `push_mask(mode)`, `push_blend(mode)`, `push_shadow(shadows)`, `pop` | the same | the same |
-| `save`, `restore`, `translate`, `scale(sx, sy)`, `rotate` | the same | the same |
+| `push_clip`, `push_opacity`, `push_blur`, `push_mask(mode)`, `push_blend(mode)`, `push_shadow(shadows)`, `pop` | the same | `push_clip` (no rounding), `push_clip_round` (every corner one radius), `push_clip_corners` (four); the rest the same |
+| `save`, `restore`, `translate`, `scale(sx, sy)`, `rotate` | the same | the same, but `scale(s)` (both ways) and `scale_xy(sx, sy)` |
 
 `paint_gradient`'s `colors` are `n` colours of four `f32` each (16 bytes, as
 colours come out of the host: not the four `f64` a colour goes in as), its
@@ -341,8 +347,9 @@ call's text). Its lines go to the theme's log, as Luau's `print` and
 `gmnb.warn` do, and are kept as theirs are: the latest 200 lines between
 looks (GMNB looks after each hook), within 16 KiB, the older dropped. A
 theme with both files has one log, its Luau's lines and its module's in
-the order they were printed, kept by that one rule; Settings shows the
-last 200 of the theme's notes, its printed lines among them.
+the order they were printed, kept by that one rule. Settings shows the
+latest 20 distinct notes of the theme, its printed lines among them (a
+line the same as a note kept already isn't added again).
 
 ### Pictures
 
@@ -449,6 +456,7 @@ What a call refuses that Luau's has no counterpart for, and the words it says
 | A 65,537th paint in one call (`paint_color`, `paint_gradient`; a call is a hook's, or one `module:call` of a theme with both files) | `more than 65536 paints in one call` |
 | A paint once every number has been given (2,147,483,647 while the theme is loaded: none is given twice) | `the module has made 2147483647 paints, all it may while its theme is loaded (load the theme again to make more)` |
 | A picture's number that isn't one of the theme's | `not a picture of this theme` |
+| `picture_ready`'s or `picture_take`'s number that isn't a picture the theme fills (one `picture_new` made; in a theme with both files, also one its Luau's `module:picture()` made): an image's, an animation's, one of `pixels_new`, or none at all (0 isn't refused: it answers 0) | `not a picture the theme fills` |
 | An SVG handle this start didn't make | `not a path: its SVG data is missing` |
 | A code naming nothing (a rule, cap, join, mode, filter) | `no such rule` (`cap`, `join`, `mode`, `filter`) |
 | A flag that isn't 0 or 1 (`glyph`'s `previous` among them; `glyph_number`, which only asks, answers NaN for one instead) | `dark is 0 or 1`, `previous is 0 or 1`, `` `loop` is true or false `` |

@@ -131,6 +131,19 @@ pub struct Listed {
     pub error: Option<String>,
 }
 
+/// Why a theme is loaded ([`Hub::load`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Load {
+    /// GMNB starting: its modules waited for a while, the guard asked.
+    Start,
+    /// The user's choice, or Reload: a guarded theme is compiled again.
+    Chosen,
+    /// This run's own choice (`GMNB_STEPS`' `theme:`, the bench).
+    Run,
+    /// A watch: a module changed, the theme's folder gone or back.
+    Watch,
+}
+
 /// Counters for the gates (`GMNB_THEME_STATS`): what theming costs.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Stats {
@@ -226,6 +239,12 @@ pub struct Hub {
     /// [`Hub::set_run_theme`]), not Settings' saved one: the floor
     /// unselecting it leaves the saved choice as it is.
     run_choice: Cell<bool>,
+    /// The theme GMNB started with that its last run ended compiling (its
+    /// id and the hashes of its modules then), not compiled at start and
+    /// failed; compiled again only when the user chooses it or reloads it,
+    /// not when it is read again with the same modules (17-CB1's guard,
+    /// [`crate::compile_guard`]; Astra's eighteenth review, D5).
+    guarded: RefCell<Option<(String, Vec<u64>)>>,
     /// Why the chosen theme isn't the one showing.
     error: RefCell<Option<String>>,
     /// What the theme's author should know, latest last.
@@ -243,10 +262,6 @@ pub struct Hub {
     /// changes them.
     store: Rc<crate::settings::Store>,
     run_options: RefCell<Vec<(String, String)>>,
-    /// Of each theme loaded this run, the options it has: what may go to
-    /// make room for an option saved is only what its theme no longer has
-    /// (17-E2, [`Hub::known_options`]).
-    declared: RefCell<BTreeMap<String, BTreeSet<String>>>,
     opacity: Cell<f32>,
     system_accent: Cell<bool>,
     accent_override: Option<Option<[f32; 3]>>,
@@ -441,13 +456,13 @@ impl Hub {
             loads: Cell::new(0),
             active: RefCell::new(String::new()),
             run_choice: Cell::new(config.run_choice),
+            guarded: RefCell::new(None),
             error: RefCell::new(None),
             notes: RefCell::default(),
             style_failed: Cell::new(false),
             styled: Cell::new(false),
             store: config.store,
             run_options: RefCell::new(config.run_options),
-            declared: RefCell::default(),
             opacity: Cell::new(config.opacity),
             system_accent: Cell::new(config.system_accent),
             accent_override: config.accent,
@@ -538,7 +553,7 @@ impl Hub {
         }
         // At start a theme's modules are waited for (no flash of another
         // look), bounded by what may be compiled.
-        hub.load(&config.theme, true);
+        hub.load(&config.theme, Load::Start);
         hub
     }
 
@@ -727,7 +742,7 @@ impl Hub {
             || self.failed.borrow().is_some()
             || self.pending.borrow().is_some();
         if (loaded && !there) || (self.missing.get() && there) {
-            self.load(&id, false);
+            self.load(&id, Load::Watch);
             return true;
         }
         false
@@ -825,8 +840,7 @@ impl Hub {
     /// choice, which it saves.
     pub fn set_theme(&self, id: &str) {
         self.run_choice.set(false);
-        crate::compile_guard::chosen();
-        self.load(id, false);
+        self.load(id, Load::Chosen);
     }
 
     /// The same for this run alone (`GMNB_STEPS`' `theme:`, the bench), as
@@ -839,7 +853,7 @@ impl Hub {
     /// a module changed, a theme gone or back) build them again themselves.
     pub fn set_run_theme(&self, id: &str) {
         self.run_choice.set(true);
-        self.load(id, false);
+        self.load(id, Load::Run);
         if self.pending.borrow().is_none() {
             let style = self.style();
             tell_all(&self.switch_subscribers, &style);
@@ -854,20 +868,27 @@ impl Hub {
         self.loads.get()
     }
 
-    /// Runs the chosen theme's file again (Settings' Reload, and the
-    /// folder watch when one of its modules changed).
+    /// Runs the chosen theme's file again: Settings' Reload, the user's.
     pub fn reload(&self) {
         let id = self.active();
-        crate::compile_guard::chosen();
-        self.load(&id, false);
+        self.load(&id, Load::Chosen);
+    }
+
+    /// Runs the chosen theme's file again as Settings' watch on its folder
+    /// does when one of its modules changed: a theme GMNB started with that
+    /// its last run ended compiling is compiled only if its modules are no
+    /// longer those bytes ([`Hub::reload`] compiles it whatever they are).
+    pub fn reload_watched(&self) {
+        let id = self.active();
+        self.load(&id, Load::Watch);
     }
 
     /// Loads the theme `id` ("" or "base": the base look) and shows it.
     /// The theme's file runs first, beside the theme showing; if it has
     /// modules to compile, the theme showing stays until they are ready
-    /// (`wait`: they are waited for here, as at start, and the start's
+    /// (at start, `Load::Start`, they are waited for here, and the start's
     /// guard is asked first: [`crate::compile_guard`]).
-    fn load(&self, id: &str, wait: bool) {
+    fn load(&self, id: &str, why: Load) {
         let id = if id == themes::BASE_ID { "" } else { id };
         *self.active.borrow_mut() = id.to_string();
         // A theme still compiling is given up for this one.
@@ -886,21 +907,64 @@ impl Hub {
                 (Some(loaded), job, files)
             }
         };
+        // The user chose it or reloaded it: a theme guarded since GMNB
+        // started is compiled again, its markers gone.
+        if why == Load::Chosen && !id.is_empty() {
+            crate::compile_guard::retry(id);
+            self.guarded.borrow_mut().take_if(|g| g.0 == id);
+        }
         if let Some(job) = job {
-            // GMNB starting, and the last run ended as it compiled the
-            // same modules of this theme: not compiled again, but the
-            // theme failed, the base look showing, till it is chosen again
-            // or reloaded (Claude's seventeenth review, modules, 17-CB1: a
-            // compile that ended GMNB ended every start after).
-            if wait && crate::compile_guard::quit_compiling(id, &job.hashes()) {
-                eprintln!("gmnb: theme “{id}”: {}", crate::compile_guard::NOTE);
-                let note = themes::LoadError::Read(crate::compile_guard::NOTE.to_string());
-                self.switch(id, Some(Err(note)), files);
+            let hashes = job.hashes();
+            // GMNB starting, and a run that ended as it compiled the same
+            // modules of this theme left its marker: not compiled again,
+            // but the theme failed, the base look showing, till the user
+            // chooses it again or reloads it (Claude's seventeenth review,
+            // modules, 17-CB1: a compile that ended GMNB ended every start
+            // after). Read again by a watch with those very modules, it
+            // stays so (Astra's eighteenth review, D5: each such read
+            // compiled them, and ended GMNB again).
+            let guarded = match why {
+                Load::Start => crate::compile_guard::quit_compiling(id, &hashes),
+                Load::Watch => self
+                    .guarded
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|(g, h)| g == id && *h == hashes),
+                Load::Chosen | Load::Run => false,
+            };
+            if guarded {
+                *self.guarded.borrow_mut() = Some((id.to_string(), hashes));
+                let note = crate::compile_guard::NOTE;
+                if self.error.borrow().as_deref() != Some(note) || self.active() != id {
+                    eprintln!("gmnb: theme “{id}”: {note}");
+                    let note = themes::LoadError::Read(note.to_string());
+                    self.switch(id, Some(Err(note)), files);
+                } else {
+                    *self.active.borrow_mut() = id.to_string();
+                }
                 return;
+            }
+            self.guarded.borrow_mut().take_if(|g| g.0 == id);
+            // The compile's marker, before it starts: at start, for the
+            // theme saved, one that can't be written is no compile (17-CB1's
+            // guard, Astra's eighteenth review, D4: unguarded, it ended
+            // every start again); elsewhere the compile goes on
+            // unrecorded.
+            if why == Load::Start
+                && let Err(e) = crate::compile_guard::compiling(id, &hashes)
+            {
+                eprintln!("gmnb: the compile's marker couldn't be written: {e}");
+                if !self.run_choice.get() {
+                    let note = crate::compile_guard::UNRECORDED;
+                    eprintln!("gmnb: theme “{id}”: {note}");
+                    let note = themes::LoadError::Read(note.to_string());
+                    self.switch(id, Some(Err(note)), files);
+                    return;
+                }
             }
             // (At start, waited for a while: past it the base look shows,
             // and the compile arrives as `start`'s do. R-B.)
-            let refused = if wait {
+            let refused = if why == Load::Start {
                 crate::compile::now(job, token, id)
             } else {
                 crate::compile::start(job, token, id)
@@ -1039,10 +1103,6 @@ impl Hub {
                     self.tell(&format!("Theme “{id}” isn't installed"));
                 }
                 Some(Ok(theme)) => {
-                    self.declared.borrow_mut().insert(
-                        id.to_string(),
-                        theme.def.options.iter().map(|o| o.id.clone()).collect(),
-                    );
                     self.register_fonts(&theme);
                     self.notes.borrow_mut().extend(theme.notes.list.clone());
                     if let Some(measure) = self.measure.borrow().as_ref() {
@@ -1302,27 +1362,15 @@ impl Hub {
         let theme = theme.as_ref()?;
         let def = theme.def.options.iter().find(|o| o.id == id)?;
         let run = self.run_options.borrow();
-        let value = match run.iter().find(|(o, _)| o == id) {
+        // (The last given of it, as `option_values` has it: Astra's
+        // eighteenth review, D7/L3, the first was taken here.)
+        let value = match run.iter().rfind(|(o, _)| o == id) {
             Some((_, text)) => Some(run_value(def, text)),
             None => self.store.data.borrow().option_of(&theme.source.id, id),
         };
         value
             .and_then(|v| def.accept(&v))
             .or_else(|| def.default.clone())
-    }
-
-    /// What is known of the themes as an option is saved (17-E2): those
-    /// installed (the themes folder's, the built-in ones, and the theme
-    /// chosen, which comes back when its folder does), and the options of
-    /// each loaded this run.
-    pub fn known_options(&self) -> crate::settings::Known {
-        let mut installed: BTreeSet<String> = self.sources().into_iter().map(|s| s.id).collect();
-        installed.extend(themes::BUILT_IN.iter().map(|b| b.id.to_string()));
-        installed.insert(self.active());
-        crate::settings::Known {
-            installed: Some(installed),
-            declared: self.declared.borrow().clone(),
-        }
     }
 
     /// Changes one of the loaded theme's options (the caller has saved it
@@ -3551,17 +3599,17 @@ mod tests {
             )
             .unwrap();
             let store = Rc::new(crate::settings::Store::ephemeral());
-            let nothing = crate::settings::Known::default();
-            store.data.borrow_mut().set_option(
-                "opt",
-                "pick",
-                &OptionValue::Text("b".into()),
-                &nothing,
-            );
+            store
+                .data
+                .borrow_mut()
+                .set_option("opt", "pick", &OptionValue::Text("b".into()));
             let hub = Hub::new(Config {
                 theme: "opt".to_string(),
                 store: store.clone(),
-                run_options: vec![("on".to_string(), "true".to_string())],
+                run_options: vec![
+                    ("on".to_string(), "false".to_string()),
+                    ("on".to_string(), "true".to_string()),
+                ],
                 opacity: 1.0,
                 system_accent: false,
                 accent: Some(None),
@@ -3582,7 +3630,11 @@ mod tests {
             assert_eq!(
                 hub.option_value("on"),
                 Some(OptionValue::Bool(true)),
-                "the run's own"
+                "the run's own, the last given of it (18-D7)"
+            );
+            assert_eq!(
+                hub.option_values().get("on"),
+                Some(&OptionValue::Bool(true))
             );
             // Let go of by the store: the default.
             store.data.borrow_mut().theme_options.remove("opt");
@@ -3595,18 +3647,12 @@ mod tests {
             store
                 .data
                 .borrow_mut()
-                .set_option("opt", "on", &OptionValue::Bool(false), &nothing);
+                .set_option("opt", "on", &OptionValue::Bool(false));
             hub.set_option("on", OptionValue::Bool(false), false);
             assert_eq!(
                 hub.option_value("on"),
                 Some(OptionValue::Bool(false)),
                 "the user's"
-            );
-            let known = hub.known_options();
-            assert!(known.installed.as_ref().is_some_and(|i| i.contains("opt")));
-            assert_eq!(
-                known.declared.get("opt"),
-                Some(&BTreeSet::from(["pick".to_string(), "on".to_string()]))
             );
         });
     }
