@@ -71,6 +71,7 @@
 //! interrupt's reach: they must bound their own work, and must not call
 //! script functions except through [`Engine::call`].
 
+mod cairo_model;
 pub mod check;
 mod convert;
 pub mod cost;

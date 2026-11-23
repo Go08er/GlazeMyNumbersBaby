@@ -834,7 +834,24 @@ pub fn replay(s: &gtk::Snapshot, list: &DisplayList, scene: &Scene) {
                 None => s.push_clip(&rect(*r)),
             },
             Op::PushOpacity(opacity) => s.push_opacity(f64::from(*opacity)),
-            Op::PushBlur(radius) => s.push_blur(f64::from(radius.max(0.0))),
+            Op::PushBlur(radius) => {
+                // GTK's own frame pushed first where `push_blur` would push
+                // one: `gtk_snapshot_push_blur` takes the state in force
+                // before it does, and GTK 4.24 then draws what is in a blur
+                // under a turn, a mirror or an uneven scale with that
+                // transform applied twice (16-CC1). A shadow of nothing,
+                // pushed and popped, makes the same check as the blur's and
+                // pushes the frame where it fails (`push_shadows` takes its
+                // state after it), and GTK makes no node of it; then the
+                // blur finds a positive uniform scale and draws what is in
+                // it once, where it is meant to be. Under a positive uniform
+                // scale nothing is pushed, and the blur is made as 0.3 made
+                // it (the owner's decision, round 19: turned, mirrored and
+                // unevenly scaled blurs draw where the theme means them).
+                s.push_shadow(&[gsk::Shadow::new(gdk::RGBA::TRANSPARENT, 0.0, 0.0, 0.0)]);
+                s.pop();
+                s.push_blur(f64::from(radius.max(0.0)))
+            }
             Op::PushShadow(shadows) => {
                 let list: Vec<gsk::Shadow> = shadows
                     .iter()

@@ -54,14 +54,13 @@
 //! with paths whose lines have no move before them (Gemini's fifteenth
 //! review: their box left out the origin GTK starts them from), 3,217: a
 //! fill from the origin, seen and charged nothing (2,955), and a blend
-//! around it charged nothing (262). From round 15's R-A, a blur pushed under
-//! a turn, a mirror or an uneven scale holds what GTK 4.24 draws transformed
-//! twice, which the meter charges too: where the model (of a GTK drawing it
-//! once) sees nothing, that is counted beside the simplifications, and
-//! frames the meter refuses for it are counted apart. Since 16-CC1 it is
-//! charged so whatever came before the blur (a clip, a shadow): 36 refused,
-//! of blurs one in another under 2 by 0.5 turned 30 (GTK draws them
-//! stretched 8 and 16 times one way), of 197,420 cases.
+//! around it charged nothing (262). From round 15's R-A to round 19, a blur
+//! pushed under a turn, a mirror or an uneven scale held what GTK 4.24 drew
+//! transformed twice, which the meter charged too, counted beside the
+//! simplifications (36 refused of 197,420 cases, after 16-CC1). Since round
+//! 19 replay pushes GTK's own frame before each blur, so GTK draws it once,
+//! as the model does: of 197,456 cases, the 59 counted for it are each
+//! within a simplification above, and none is refused.
 
 use std::fmt::Write as _;
 use std::time::Duration;
@@ -694,22 +693,6 @@ fn nothing_drawn(shape: &str, [x, y, w, h]: [f64; 4]) -> String {
     }
 }
 
-/// Whether GTK 4.24 may draw what the levels hold transformed twice (R-A,
-/// the owner's ruling on round 15's finding; 16-CC1, the rule since): a
-/// blur among them pushed under a transform that is a turn, a mirror or an
-/// uneven scale, whatever came before it. GTK 4.24's `gtk_snapshot_push_blur`
-/// reads the state before its check pushes a frame of it, so it does unless
-/// a call before it pushed one first, which the meter doesn't model (a
-/// clip may, under a turn or a mirror; a shadow, under any of them): it
-/// charges both, always. The model is of a GTK that draws it once.
-fn turned_twice(t: &Transform, kinds: &[Kind]) -> bool {
-    let [a, b, c, d, ..] = steps(&t.levels).0;
-    let turned = b.abs() > 1e-9 || c.abs() > 1e-9;
-    let mirrored = a < 0.0 || d < 0.0;
-    let uneven = (a - d).abs() > 1e-9;
-    (turned || mirrored || uneven) && kinds.contains(&Kind::Blur)
-}
-
 fn steps(list: &[Step]) -> Aff {
     list.iter().fold(Aff::ID, |m, s| m.then(s.aff()))
 }
@@ -737,9 +720,6 @@ struct Case {
     /// Nothing seen, but something within the meter's simplifications
     /// (below): which.
     simplified: Option<&'static str>,
-    /// GTK 4.24 draws what its levels hold transformed twice
-    /// ([`turned_twice`]).
-    twice: bool,
 }
 
 /// A level, outermost first, as the model takes it.
@@ -1086,8 +1066,6 @@ fn case(
     };
     let simplified = if verdict != Verdict::Nothing || !drawn_shape {
         None
-    } else if turned_twice(t, kinds) {
-        Some("a blur GTK 4.24 turns twice is charged where GTK draws it too")
     } else if run(true, true, [true, false, false]) {
         Some("a mask cuts nothing")
     } else if run(true, true, [false, true, false]) {
@@ -1108,7 +1086,6 @@ fn case(
         lua,
         verdict,
         simplified,
-        twice: turned_twice(t, kinds),
     })
 }
 
@@ -1215,7 +1192,6 @@ fn the_meter_charges_what_the_model_sees_and_nothing_else() {
     // drawn); a shadow's copy and what it copies are one box; a turned clip
     // is its box.
     let mut simplified = Vec::new();
-    let mut refused_twice: Vec<String> = Vec::new();
     let mut refused_copies: Vec<String> = Vec::new();
     let mut counted = [0usize; 2];
     let mut identity: Vec<(Drawn, Drawn)> = Vec::new();
@@ -1344,12 +1320,6 @@ fn the_meter_charges_what_the_model_sees_and_nothing_else() {
             );
             let ((a, ab), (b, bb)) = match (without, with) {
                 (Ok(a), Ok(b)) => (*a, *b),
-                // (Charged where GTK 4.24 draws it, transformed twice or
-                // more: refused where that is dearer than may be. R-A.)
-                (_, Err(_)) if c.twice => {
-                    refused_twice.push(what);
-                    continue;
-                }
                 // (Inside a shadow, charged as many times as Cairo draws
                 // it, once for each shadow and once itself: refused where
                 // that is dearer than may be. 18-C2.)
@@ -1414,14 +1384,12 @@ fn the_meter_charges_what_the_model_sees_and_nothing_else() {
     let total = counted[0] + counted[1] + unsure;
     let report = format!(
         "{total} cases: {} seen, {} nothing, {unsure} the model can't tell; {} failures; {} charged \
-         within the meter's simplifications; {} refused, where GTK 4.24 draws them transformed \
-         twice or more, as dearer than a frame may be; {} refused inside a shadow, charged as \
-         many times as Cairo draws them",
+         within the meter's simplifications; {} refused inside a shadow, charged as many times as \
+         Cairo draws them",
         counted[0],
         counted[1],
         failures.len(),
         simplified.len(),
-        refused_twice.len(),
         refused_copies.len()
     );
     if let Some(path) = std::env::var_os("GMNB_MATRIX_OUT") {

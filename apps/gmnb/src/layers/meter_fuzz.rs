@@ -283,7 +283,8 @@ impl Rng {
             return match self.below(6) {
                 // (A curve from the window out past Cairo's 2^23 px, as the
                 // fills that crashed GTK's renderers; and the same in a blur
-                // GTK draws twice transformed: 16-G1.)
+                // under a turn, which GTK 4.24 drew twice transformed before
+                // round 19's push: 16-G1.)
                 4 => format!(
                     "draw:fill(gmnb.path():curve_to({}, {}, {}, {}, {:?}, {}):line_to({:?}, {}), {})",
                     self.num(),
@@ -510,8 +511,9 @@ impl Rng {
                 inner(self)
             ),
             // A blur right under a turn, a mirror or an uneven scale round
-            // the window's middle (GTK 4.24 transforms what is in it twice:
-            // R-A).
+            // the window's middle (GTK 4.24 transforms what is in it twice,
+            // R-A, unless GTK's frame is pushed first, as replay does since
+            // round 19).
             8 => format!(
                 "draw:save() draw:translate(48, 36) {} draw:translate(-48, -36) draw:push_blur({:?}) {} draw:pop() draw:restore()",
                 match self.below(3) {
@@ -628,8 +630,9 @@ impl Rng {
         }
     }
 
-    /// A transform GTK 4.24 draws a blur's content under twice: a turn, a
-    /// mirror, an uneven scale (R-A).
+    /// A transform GTK 4.24 would draw a blur's content under twice: a turn,
+    /// a mirror, an uneven scale (R-A; replay pushes GTK's frame first since
+    /// round 19).
     fn doubling(&mut self) -> String {
         match self.below(5) {
             0 => format!("draw:rotate({:?})", self.uniform(-180.0, 180.0)),
@@ -689,7 +692,6 @@ fn known(class: &str) -> bool {
         || class.starts_with("mask: none of GTK's")
         || class.ends_with("(GTK's)")
         || class.ends_with("(GTK's floats)")
-        || class.ends_with("(R-A's)")
         || class.ends_with("(a still that doesn't decode)")
 }
 
@@ -713,57 +715,6 @@ fn vanishes(op: &Op, ours: [f64; 4]) -> bool {
 /// A fill or a stroke GTK's builder draws to a point it never set of.
 fn guessed(op: &Op) -> bool {
     matches!(op, Op::Fill { path, .. } | Op::Stroke { path, .. } if gmnb_theme::path::gtk_guesses(path))
-}
-
-/// Whether `ops` push a blur under a turn, a mirror or an uneven scale:
-/// GTK 4.24's `gtk_snapshot_push_blur` takes the transform in force from
-/// the state it had before it made the transform node for it, and so
-/// transforms what is drawn in the blur twice (R-A, the owner's ruling: the
-/// meter charges it there, and where a GTK fixed would draw it: there, it
-/// may hold bytes where GTK has no node).
-fn blur_turned(ops: &[Op]) -> bool {
-    // The linear part of the transform in force, and those saved.
-    let (mut m, mut saved) = ([1.0f64, 0.0, 0.0, 1.0], Vec::new());
-    let then = |m: [f64; 4], n: [f64; 4]| {
-        [
-            m[0] * n[0] + m[2] * n[1],
-            m[1] * n[0] + m[3] * n[1],
-            m[0] * n[2] + m[2] * n[3],
-            m[1] * n[2] + m[3] * n[3],
-        ]
-    };
-    for op in ops {
-        match op {
-            Op::Scale(x, y) => m = then(m, [f64::from(*x), 0.0, 0.0, f64::from(*y)]),
-            Op::Rotate(d) => {
-                let (s, c) = f64::from(*d).to_radians().sin_cos();
-                m = then(m, [c, s, -s, c]);
-            }
-            Op::Save
-            | Op::PushClip { .. }
-            | Op::PushOpacity(_)
-            | Op::PushShadow(_)
-            | Op::PushMask(_)
-            | Op::PushBlend(_) => saved.push(m),
-            Op::PushBlur(_) => {
-                let simple = m[1].abs() < 1e-9
-                    && m[2].abs() < 1e-9
-                    && m[0] > 0.0
-                    && (m[0] - m[3]).abs() < 1e-9;
-                if !simple {
-                    return true;
-                }
-                saved.push(m);
-            }
-            Op::Restore | Op::Pop => m = saved.pop().unwrap_or([1.0, 0.0, 0.0, 1.0]),
-            _ => {}
-        }
-        // (A mask or a blend: two parts, one pop each.)
-        if matches!(op, Op::PushMask(_) | Op::PushBlend(_)) {
-            saved.push(m);
-        }
-    }
-    false
 }
 
 /// Each mask in `ops`: where its mask part's ops are, its source's, and its
@@ -1422,8 +1373,6 @@ fn check(
             let b = corners(&node.bounds());
             let seen = b[2] > 0.0 && b[3] > 0.0 && b[0] < f64::from(W) && b[1] < f64::from(H);
             if seen && cost == 0.0 && inks(renderer, &node, [0.0, 0.0, W, H]) {
-                // (A blur GTK 4.24 turns twice is charged where it draws it
-                // too: R-A. No class of its own.)
                 found.add("frame: drawn on the window, charged nothing".into(), || {
                     format!("cost {cost}, held {held}, GTK's box {b:?}\n  in: {case}")
                 });
@@ -1532,9 +1481,7 @@ fn check(
                 .iter()
                 .filter(drawn)
                 .any(|op| matches!(op, Op::Text { .. }) && none(std::slice::from_ref(op)));
-            let class = if blur_turned(&list.ops) {
-                "frame: a blur GTK 4.24 turns twice, charged where a GTK fixed would draw it too (R-A's)"
-            } else if texts
+            let class = if texts
                 || blank
                 || estimated
                 || parts.iter().any(|&(no_mask, text, _)| no_mask && text)

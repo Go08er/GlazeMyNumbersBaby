@@ -1324,7 +1324,7 @@ the layer's; paints may be colours or gradients everywhere.
 | `draw:tile(image, x, y, w, h, options?)` | `push_repeat` + `append_texture` + `pop`: the image repeated at its own size. Of `options` only `filter` is read, and only on a screen of more pixels than the window's: `"nearest"` keeps its pixels hard there, as `draw:image`'s does (the default, `"linear"`, is smooth) |
 | `draw:push_clip(x, y, w, h, radius?)` | `push_clip` / `push_rounded_clip` |
 | `draw:push_opacity(opacity)` | `push_opacity` |
-| `draw:push_blur(radius)` | `push_blur`. GTK 4.24 draws what is in a blur pushed under a turn, a mirror or an uneven scale with that transform applied twice, unless something drawn since they came made it push a frame of its own first: a blur under `rotate(15)` holds what it draws turned by 30 (in every renderer; blurs one in another turn it once more each). GMNB hands it to GTK as it is, as 0.3 did, and a blur under a turn, a mirror or an uneven scale is charged where GTK 4.24 draws it and where a fixed GTK would, always, whatever was drawn before it (the charge takes every place GTK may have pushed its frame); a blur opened inside one is held to its 1,000 pixels on screen as GTK draws it too. Translations and positive uniform scales (each step the same both ways) are never drawn twice. A card of 200 × 100 under `rotate(15)` and `push_blur(8)` costs some 2% of a 760 × 640 window's frame (1.2% unturned). |
+| `draw:push_blur(radius)` | `push_blur`, after a `push_shadow` of one shadow of nothing and its `pop`, which has GTK push its own frame first wherever `push_blur` would (under a turn, a mirror or an uneven scale) and draws nothing. A turned, mirrored or unevenly scaled blur draws what it holds as written, where it is meant to be, and is charged there. (GTK 4.24's own `push_blur` takes the state in force before it pushes that frame, and so applies the transform twice: a blur under `rotate(15)` holds what it draws turned by 30, in every renderer. GMNB works around it. 0.3 didn't, so a 0.3 theme that turns, mirrors or unevenly scales a blur draws it where it is meant to be in 0.4, not where 0.3 showed it.) A card of 200 × 100 under `rotate(15)` and `push_blur(8)` costs some 1.7% of a 760 × 640 window's frame (1.2% unturned). |
 | `draw:push_shadow(shadows)` | `push_shadow` |
 | `draw:push_mask(mode)` | `push_mask`: draw the mask, `pop`, draw what shows through it, `pop`. Modes: `"alpha"` (default), `"inverted-alpha"`, `"luminance"`, `"inverted-luminance"` |
 | `draw:push_blend(mode)` | `push_blend`: draw what is underneath, `pop`, draw what is blended onto it, `pop` |
@@ -1406,10 +1406,8 @@ What a call does with what it is given:
   10^5 of the window (what the blurs and shadows open carry onto it
   counted) is left out, as GTK would draw nothing of it there; a shape
   handed GTK that reaches past 2^22 = 4,194,304 from the layer's origin,
-  where it is drawn and, in a blur under a turn, a mirror or an uneven
-  scale, where GTK 4.24 draws it again, is refused (an error at that
-  line), but a rect of any paint, a picture and text, which GTK draws
-  however far they reach (text, scaled, turned or in a blur, drew to
+  where it is drawn, is refused (an error at that line), but a rect of
+  any paint, a picture and text, which GTK draws however far they reach (text, scaled, turned or in a blur, drew to
   1.8 × 10^7 on every renderer). A horizon, a circle of a radius of 10^6 across the
   window, is drawn. (GTK's renderers hand Cairo what they draw of a path,
   which holds coordinates to 2^23 = 8,388,608, twice the bound: a
@@ -1417,7 +1415,22 @@ What a call does with what it is given:
   alike, from 8,388,600 on screen (under a turn, the GL and Vulkan ones
   from 2^23 in the shape's own turned frame: at 45 degrees, from
   5.9 × 10^6 on screen), and a turned box shadow past it the software
-  one.)
+  one.) Two more things end the software renderer (Cairo's limits, in
+  0.3 too), and a frame that would hand it either is refused when `draw`
+  returns, naming the call: a `push_shadow`'s blurred copy with a side
+  past 2^14 = 16,384 pixels in its own coordinates (Cairo makes no
+  surface past 32,767, and GTK then draws on nothing and ends: the copy's
+  is what can be seen of the shadow in its own units, grown by its blur,
+  which under a turn and a scale that shrinks one way can be tens of
+  thousands of pixels wide on a small window; a blur's own surface past
+  32,767 draws nothing, and isn't refused); and a radial gradient under a
+  turn in a mask of luminance, inverted luminance or inverted alpha whose
+  pattern the software renderer can't place (the transform from the
+  surface's pixels to the gradient's own space past half of pixman's
+  16.16 range, after Cairo's own fitting: a gradient's centre hundreds of
+  thousands of pixels from the surface it is drawn into, the more so the
+  thinner its ellipse). In a blur, which GTK draws in its own frame, such
+  a gradient is drawn unturned, and isn't refused.
 - `draw:text`'s font is laid onto `text.body` of the style; `nil` is that
   font as it is. A font that can't be read is noted and the rest of it
   used.
@@ -2189,7 +2202,7 @@ itself, takes seconds a frame at the cap for blurs and shadows.)
 | A dash of a dashed `draw:stroke` (an on-interval of the pattern, however little of the layer it covers; the pattern's length over the path's: a path's points and control points joined, a circle or arc as its whole) | 0.015 a unit (a butt-capped dash is 1, another cap's 3) up to 262 144 units a frame, 0.2 a dash past them, and 0.01 more for each pixel of width of a round or square cap; not by area | 66 000 butt-capped; 15 000 round at 2 px, 1000 at 100 px |
 | A filled or stroked path's lines (a curve's control points joined) that lie across each other: each pair whose boxes meet (a stroke's grown by half its width; a line and the one it is joined to are no pair), and four for each pair that crosses; not by area | 0.002 a unit stroked; 0.00035 filled | 500 000; 2 800 000 units |
 | `push_blur(r)`: over the surface it blurs (what is seen of what is drawn in it, as far as the blur reaches, 1.41 r and 3 px on screen at least, grown again by as much on every side, however little of it is seen; `r` in the layer's pixels as drawn), and for each seen at all, not by area (0 for no blur) | 152; 0.2 | 3 at 100, 6 at 1; over one pixel, 39 at 100, 4 at 300 |
-| `push_shadow`: each shadow over what is seen; and each blurred one over its surface, as a blur's (what is drawn moved by its offset on the layer), at its blur in the layer's pixels, and 0.2. Its spread is drawn by nothing (`push_shadow` has none: GTK is given a shadow's colour, offset and blur), and costs nothing | 13; 79 | 5 at 100 |
+| `push_shadow`: each shadow over what is seen; and each blurred one over its surface, as a blur's (what is drawn moved by its offset on the layer), at its blur in the layer's pixels, and 0.2. Its spread is drawn by nothing (`push_shadow` has none: GTK is given a shadow's colour, offset and blur), and costs nothing. What a `push_shadow` inside another holds is charged once for each of its shadows and once more (the software renderer draws it that many times), each level further in multiplying again, at most 10^12 times; what a single level holds, once | 13; 79 | 5 at 100 |
 
 The built-in themes' busiest frames, at rest and mid-animation (their
 tests assert it, Swirls' at every size from 300 × 400 to 3840 × 2160):

@@ -1504,12 +1504,14 @@ end } } }
     }
 
     /// Astra's eighteenth review, C1: a call left out (16-G1's cull, past
-    /// 10^5 of the window) under a turn was handed GTK nothing, so GTK no
-    /// longer pushed the frame of its own it pushed as 0.3 handed it the
-    /// call, and a blur after it, which GTK 4.24 then draws twice turned
-    /// (R-A), moved. Its stand-in (`Op::Ensure`) has GTK push that frame and
-    /// draw nothing: what GTK draws is 0.3's, pixel for pixel, and without
-    /// it, not.
+    /// 10^5 of the window) was handed GTK nothing, so GTK no longer pushed
+    /// the frame of its own it pushed as 0.3 handed it the call, and a blur
+    /// after it moved (GTK 4.24 drew it twice turned) or was made in other
+    /// units. Its stand-in (`Op::Ensure`) has GTK push that frame and draw
+    /// nothing: what GTK draws is 0.3's, pixel for pixel. Under a turn,
+    /// replay's own push before the blur (round 19) pushes that frame too;
+    /// under a uniform scale it pushes none, and without the stand-in the
+    /// blur is made in the window's pixels, not the call's frame's.
     #[test]
     fn a_call_left_out_leaves_gtk_as_the_call_would() {
         let named = std::env::var_os("GMNB_TEST_WAYLAND_DISPLAY")
@@ -1538,14 +1540,157 @@ end } } }
             return;
         }
         gtk::init().expect("GTK on the test's display");
-        let dir = std::env::temp_dir().join(format!("gmnb-stand-in-{}", std::process::id()));
+        let pango = pangocairo::FontMap::default().create_context();
+        let cache = replay::Cache::default();
+        let renderer = gsk::CairoRenderer::new();
+        renderer
+            .realize(None::<&gdk::Surface>)
+            .expect("the renderer");
+        // (The transform, where the fill left out begins, and the rect.)
+        for (n, (transform, far_x, rect)) in [
+            (
+                "draw:translate(48, 36) draw:rotate(30) draw:translate(-48, -36)",
+                2e5f32,
+                "30, 20, 30, 20",
+            ),
+            ("draw:scale(0.5, 0.5)", 4e5, "60, 40, 60, 40"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let dir =
+                std::env::temp_dir().join(format!("gmnb-stand-in-{}-{n}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let theme = theme_in(
+                &dir,
+                &format!(
+                    "return {{ api = 1, name = 'C1', layers = {{ background = {{ draw = function(draw)
+                        draw:save() {transform}
+                        draw:fill(gmnb.path():move_to({far_x}, 0):line_to({far_x} + 10, 0):line_to({far_x}, 10):close(), '#ffffff')
+                        draw:push_blur(2) draw:rect({rect}, '#3366cc') draw:pop()
+                        draw:restore()
+                    end }} }} }}"
+                ),
+            );
+            let drawn = theme
+                .draw(
+                    LayerKind::Background,
+                    &Ctx::default(),
+                    &gmnb_theme::layer::Frame::sized(96.0, 72.0),
+                )
+                .expect("drawn");
+            let ensure = drawn
+                .list
+                .ops
+                .iter()
+                .position(|op| matches!(op, Op::Ensure { .. }))
+                .expect("a stand-in for the fill left out");
+            assert!(matches!(
+                drawn.list.ops[ensure],
+                Op::Ensure {
+                    kind: gmnb_theme::draw::Ensure::Identity,
+                    ..
+                }
+            ));
+            let far = Op::Fill {
+                path: Rc::new(gmnb_theme::path::Path {
+                    segments: vec![
+                        gmnb_theme::path::Segment::MoveTo(far_x, 0.0),
+                        gmnb_theme::path::Segment::LineTo(far_x + 10.0, 0.0),
+                        gmnb_theme::path::Segment::LineTo(far_x, 10.0),
+                        gmnb_theme::path::Segment::Close,
+                    ],
+                }),
+                paint: gmnb_theme::types::Paint::Color([1.0; 4]),
+                rule: gmnb_theme::draw::FillRule::Winding,
+            };
+            let with = |at: Option<Op>| {
+                let mut ops = drawn.list.ops.clone();
+                match at {
+                    Some(op) => ops[ensure] = op,
+                    None => {
+                        ops.remove(ensure);
+                    }
+                }
+                gmnb_theme::draw::DisplayList { ops }
+            };
+            let pixels = |list: &gmnb_theme::draw::DisplayList| {
+                let scene = replay::Scene {
+                    cache: &cache,
+                    theme: Some(&theme),
+                    pango: &pango,
+                    glyphs: [&[], &[]],
+                    scale: 1.0,
+                };
+                let s = gtk::Snapshot::new();
+                replay::replay(&s, list, &scene);
+                let node = s.to_node().expect("a node");
+                let texture = renderer
+                    .render_texture(&node, Some(&graphene::Rect::new(0.0, 0.0, 96.0, 72.0)));
+                let mut out = vec![0u8; 96 * 72 * 4];
+                texture.download(&mut out, 96 * 4);
+                out
+            };
+            let ours = pixels(&drawn.list);
+            let as_0_3 = pixels(&with(Some(far)));
+            let bare = pixels(&with(None));
+            let _ = std::fs::remove_dir_all(&dir);
+            assert!(
+                ours == as_0_3,
+                "{transform}: the stand-in left GTK otherwise than the call"
+            );
+            if n == 1 {
+                assert!(
+                    bare != as_0_3,
+                    "{transform}: the probe tells nothing: GTK drew the same without it"
+                );
+            }
+        }
+        renderer.unrealize();
+    }
+
+    /// Round 19 (the owner's decision): GTK 4.24's `push_blur` under a turn,
+    /// a mirror or an uneven scale takes the state it read before its check
+    /// pushed a frame, so what the blur holds was drawn transformed twice
+    /// (R-A). Replay pushes GTK's own frame first: a blur of nothing under
+    /// `rotate(30)` about the window's middle leaves a rect beside it where
+    /// it is with no blur at all, pixel for pixel. (Without the push, GTK
+    /// draws it turned 60.)
+    #[test]
+    fn a_turned_blur_is_drawn_where_it_is_meant() {
+        let named = std::env::var_os("GMNB_TEST_WAYLAND_DISPLAY")
+            .or_else(|| std::env::var_os("DGMNB_TEST_WAYLAND_DISPLAY"));
+        let Some(display) = named else {
+            eprintln!("GMNB_TEST_WAYLAND_DISPLAY not set; skipped");
+            return;
+        };
+        if std::env::var_os("GMNB_TURNED_BLUR_CHILD").is_none() {
+            let me = std::env::current_exe().expect("the test's own path");
+            let status = Command::new(me)
+                .args([
+                    "--exact",
+                    "layers::tests::a_turned_blur_is_drawn_where_it_is_meant",
+                    "--nocapture",
+                    "--test-threads=1",
+                ])
+                .env("WAYLAND_DISPLAY", display)
+                .env("GMNB_TURNED_BLUR_CHILD", "1")
+                .env("GDK_BACKEND", "wayland")
+                .env("GSK_RENDERER", "cairo")
+                .env("GTK_A11Y", "none")
+                .status()
+                .expect("the test run again");
+            assert!(status.success(), "the rendering process failed: {status}");
+            return;
+        }
+        gtk::init().expect("GTK on the test's display");
+        let dir = std::env::temp_dir().join(format!("gmnb-turned-blur-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let theme = theme_in(
             &dir,
-            "return { api = 1, name = 'C1', layers = { background = { draw = function(draw)
+            "return { api = 1, name = 'R19', layers = { background = { draw = function(draw)
                 draw:save() draw:translate(48, 36) draw:rotate(30) draw:translate(-48, -36)
-                draw:fill(gmnb.path():move_to(2e5, 0):line_to(200010, 0):line_to(2e5, 10):close(), '#ffffff')
-                draw:push_blur(2) draw:rect(30, 20, 30, 20, '#3366cc') draw:pop()
+                draw:push_blur(0) draw:rect(60, 40, 20, 12, '#3366cc') draw:pop()
                 draw:restore()
             end } } }",
         );
@@ -1556,39 +1701,21 @@ end } } }
                 &gmnb_theme::layer::Frame::sized(96.0, 72.0),
             )
             .expect("drawn");
-        let ensure = drawn
+        let blur = drawn
             .list
             .ops
             .iter()
-            .position(|op| matches!(op, Op::Ensure { .. }))
-            .expect("a stand-in for the fill left out");
-        assert!(matches!(
-            drawn.list.ops[ensure],
-            Op::Ensure {
-                kind: gmnb_theme::draw::Ensure::Identity,
-                ..
-            }
-        ));
-        let far = Op::Fill {
-            path: Rc::new(gmnb_theme::path::Path {
-                segments: vec![
-                    gmnb_theme::path::Segment::MoveTo(2e5, 0.0),
-                    gmnb_theme::path::Segment::LineTo(200_010.0, 0.0),
-                    gmnb_theme::path::Segment::LineTo(2e5, 10.0),
-                    gmnb_theme::path::Segment::Close,
-                ],
-            }),
-            paint: gmnb_theme::types::Paint::Color([1.0; 4]),
-            rule: gmnb_theme::draw::FillRule::Winding,
-        };
-        let with = |at: Option<Op>| {
+            .position(|op| matches!(op, Op::PushBlur(_)))
+            .expect("the blur");
+        assert!(
+            matches!(drawn.list.ops[blur + 2], Op::Pop),
+            "{:?}",
+            drawn.list.ops
+        );
+        let unblurred = {
             let mut ops = drawn.list.ops.clone();
-            match at {
-                Some(op) => ops[ensure] = op,
-                None => {
-                    ops.remove(ensure);
-                }
-            }
+            ops.remove(blur + 2);
+            ops.remove(blur);
             gmnb_theme::draw::DisplayList { ops }
         };
         let pango = pangocairo::FontMap::default().create_context();
@@ -1614,18 +1741,20 @@ end } } }
             texture.download(&mut out, 96 * 4);
             out
         };
-        let ours = pixels(&drawn.list);
-        let as_0_3 = pixels(&with(Some(far)));
-        let bare = pixels(&with(None));
+        let (blurred, plain) = (pixels(&drawn.list), pixels(&unblurred));
         renderer.unrealize();
         let _ = std::fs::remove_dir_all(&dir);
+        let inked = |p: &[u8]| p.chunks(4).filter(|px| px[3] > 0).count();
         assert!(
-            ours == as_0_3,
-            "the stand-in left GTK otherwise than the call"
+            inked(&plain) > 200,
+            "the rect is on the window: {}",
+            inked(&plain)
         );
         assert!(
-            bare != as_0_3,
-            "the probe tells nothing: GTK drew the same without it"
+            blurred == plain,
+            "the blur moved what it holds: {} px inked against {}",
+            inked(&blurred),
+            inked(&plain)
         );
     }
 
