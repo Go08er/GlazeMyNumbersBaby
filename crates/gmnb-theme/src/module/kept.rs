@@ -72,7 +72,11 @@
 //!   one thing that may run on after it is a write's flush of its own
 //!   temporary file, made with the setting let go, so that a turn-off on
 //!   the main thread never waits for the disk (Claude's nineteenth review,
-//!   L2); the write then publishes nothing and removes it.
+//!   L2); the write then publishes nothing and removes it. And a write or
+//!   a clean-up already waiting for the folder's lock may take it once
+//!   more after the turn-off, and lets it go at once, touching nothing
+//!   (Astra's twentieth review, item 3: the promise is what is read,
+//!   written or removed, not the lock).
 //! - Once it has returned, a read opens nothing more of the folder, sets
 //!   no file's time and hands over nothing it read: it opens the folder
 //!   and its file, and reads it, while the setting stands, held as it is,
@@ -111,7 +115,10 @@
 //! it opens it and asks for its lock, without waiting); nothing runs at
 //! rest (no timer, no watcher, no pass outside a compile). Off ([`set`]`(None)`,
 //! the library's default), nothing of the folder is read, written or
-//! looked at. Turning it off ([`turn_off`])
+//! looked at; once [`turn_off`] has returned, nothing in it is read,
+//! written or removed but by its own removal (a write or a clean-up already
+//! waiting may take its lock once more, and lets it go at once). Turning
+//! it off ([`turn_off`])
 //! removes GMNB's files there, on a thread of its own, what the folder held
 //! as it was turned off: its lock is taken then, with one try that doesn't
 //! wait (the folder opened, and nothing else of the disk), and held till

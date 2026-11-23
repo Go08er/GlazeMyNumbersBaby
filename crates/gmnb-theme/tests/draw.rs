@@ -5435,16 +5435,16 @@ fn r19_a_single_shadow_level_charges_its_content_once() {
 
 /// Round 19, the coordinator's decisions 2 and 3 (Cairo's limits, which end
 /// the process in 0.3 too, measured on GTK 4.24's software renderer with
-/// gdb), as the meter checks them since round 19's batch (the coordinator's
-/// Option A, in place of a model of the renderer): a radial gradient of more
-/// than one colour under a turn in a mask of luminance or inverted, its
-/// centre or radius past 2^14 pixels, and a shadow whose blur's surface
-/// would pass 2^14 a side in its own coordinates, are refused; what is well
-/// within them is drawn, and so is what 0.3 crashed on in a blur under a
-/// turn that replay's push has GTK draw in the blur's own frame. In the
-/// meter fuzz's frame (96 x 72), as the fuzz found them.
+/// gdb), refused till round 20; since the owner's decision then, Known, as
+/// in 0.3: a radial gradient under a turn in a mask of luminance or
+/// inverted, and a shadow whose blur's surface passes Cairo's side, are
+/// taken. (Only a blur's own surface past it, a case replay's push brought,
+/// is refused: `r19_a_blur_past_the_software_renderers_side_is_refused`.)
+/// What 0.3 crashed on in a blur under a turn is drawn: replay's push has
+/// GTK draw it in the blur's own frame. In the meter fuzz's frame (96 x
+/// 72), as the fuzz found them.
 #[test]
-fn r19_what_the_software_renderer_cannot_draw_is_refused() {
+fn r19_the_renderers_limits_0_3_has_are_known_and_taken() {
     let at = |case: &str, x: f64| -> Result<(f64, f64), String> {
         charged(
             "cairo-limits",
@@ -5492,12 +5492,10 @@ fn r19_what_the_software_renderer_cannot_draw_is_refused() {
         r#"draw:fill(gmnb.path():curve_to(0.0, 1.0021945040766056, -133.99534992917086, 95.8759276615625, -134612.82045067873, -19.306204773917628):line_to({X}, 0.0005585353637214363), gmnb.radial({ at = { 0.8572386200754449, 0.489089177037609 }, radius = 'farthest-corner', colors = { '#520bf27c', '#39148801' } }))  draw:pop() "#,
         r#"draw:stroke(gmnb.path():move_to(10, 10), 39.9038027753725, gmnb.linear({ from = { -9.097202640370405, 0.5 }, to = { 59.92893366461047, 0.0 }, colors = { '#c6539d7a', '#5e2d3139' } }))  draw:restore() "#,
     );
-    // (Its radius is past 2^14 whatever `x`, 164,406 px at 1,000: the
-    // shape reaches to -134,613. Cairo drew it to 2.5 x 10^6, inside the
-    // margin.)
+    // (Cairo drew it to 2.5 x 10^6 and aborts from 3 x 10^6, as 0.3's did:
+    // Known.)
     for x in [1_000.0, 500_000.0, 3_000_000.0] {
-        let e = at(radial_in_mask, x).unwrap_err();
-        assert!(e.contains("a radial gradient under a turn"), "{x}: {e}");
+        at(radial_in_mask, x).unwrap_or_else(|e| panic!("{x}: {e}"));
     }
     // A curve's fill under scale(0.0077, -0.6) and rotate(171) in a blur
     // holding a shadow (crash-21002-20671): in 0.3 the shadow's blur surface
@@ -5526,20 +5524,16 @@ fn r19_what_the_software_renderer_cannot_draw_is_refused() {
     // A shadow under scale(s, 1) and rotate(45) over the window: its blur's
     // surface is the window's clip in its own units, 48,044 px wide under
     // scale(0.001, 1), where Cairo refuses it and GTK ends on a null context
-    // (SIGSEGV, with the push and without), and 24,044 under scale(0.002, 1),
-    // which GTK draws: refused, inside 2^14's margin. Under scale(0.004, 1)
-    // drawn.
+    // (SIGSEGV, with the push and without, and in 0.3): Known, taken.
     let shadow_turned = |s: &str| {
         format!(
             "draw:scale({s}, 1) draw:rotate(45) draw:push_shadow({{ {{ x = 0, y = 0, blur = 4, color = '#000000' }} }}) \
              draw:rect(0, 0, 1e7, 50, '#ff0000') draw:pop()"
         )
     };
-    for s in ["0.001", "0.002"] {
-        let e = at(&shadow_turned(s), 0.0).unwrap_err();
-        assert!(e.contains("blur's surface would be"), "{s}: {e}");
+    for s in ["0.001", "0.002", "0.004"] {
+        at(&shadow_turned(s), 0.0).unwrap_or_else(|e| panic!("{s}: {e}"));
     }
-    at(&shadow_turned("0.004"), 0.0).unwrap();
 }
 
 /// Astra's eighteenth review, C4, and Claude's, CC2: SVG data GTK makes no
@@ -5612,47 +5606,17 @@ fn r19_a_blur_past_the_software_renderers_side_is_refused() {
     }
 }
 
-/// Astra's nineteenth review, C2–C4: what GTK draws nothing of the
-/// renderer's limits don't refuse. A shadow of a colour GTK takes as clear
-/// (an alpha under 255 / 65535, `gdk_color_is_clear`) it doesn't draw; one
-/// inside an opacity of 0 it doesn't either (it makes a node of no colour
-/// in its place); a radial gradient of one colour it makes a colour (in a
-/// pad, its default). The model refused each where it would refuse it drawn.
+/// Astra's nineteenth review, C3: a blur inside an opacity of 0 GTK
+/// doesn't draw (it makes a node of no colour in its place), and the
+/// software renderer's limits don't refuse it; the same seen, refused.
 #[test]
 fn r19_what_gtk_draws_nothing_of_is_not_refused() {
-    let shadow = |color: &str| {
-        format!(
-            "draw:save() draw:scale(0.001, 1) draw:rotate(45) \
-             draw:push_shadow({{ {{ x = 0, y = 0, blur = 4, color = '{color}' }} }}) \
-             draw:rect(0, 0, 1e7, 50, '#ff0000') draw:pop() draw:restore()"
-        )
-    };
+    let blur = "draw:save() draw:scale(0.002, 1) draw:rotate(10) draw:push_blur(4) \
+                draw:rect(0, 0, 1e5, 50, '#ff0000') draw:pop() draw:restore()";
     let at = |body: &str| charged("drawn-nothing", body, 96.0, 72.0);
-    // Drawn (an alpha of 1/255 is past GTK's clear): refused.
-    let e = at(&shadow("#00000001")).unwrap_err();
-    assert!(
-        e.contains("a shadow whose blur's surface would be 48044 x 96"),
-        "{e}"
-    );
-    // Clear, or at an opacity of 0: taken.
-    at(&shadow("#00000000")).unwrap();
-    at(&format!(
-        "draw:push_opacity(0) {} draw:pop()",
-        shadow("#000000")
-    ))
-    .unwrap();
-    // A radial gradient 40,000 px off under a turn in a luminance mask: of
-    // two colours refused, of one taken.
-    let radial = |colors: &str| {
-        format!(
-            "draw:push_mask('luminance') draw:rect(0, 0, 96, 72, '#ffffff') draw:pop() \
-             draw:save() draw:rotate(30) draw:rect(0, 0, 96, 72, gmnb.radial({{ center = {{ 40000, 0 }}, \
-             radius = 10, colors = {{ {colors} }} }})) draw:restore() draw:pop()"
-        )
-    };
-    let e = at(&radial("'#ffffff', '#000000'")).unwrap_err();
-    assert!(e.contains("a radial gradient under a turn"), "{e}");
-    at(&radial("'#ffffff', '#ffffff'")).unwrap();
+    let e = at(blur).unwrap_err();
+    assert!(e.contains("a blur whose surface would be"), "{e}");
+    at(&format!("draw:push_opacity(0) {blur} draw:pop()")).unwrap();
 }
 
 /// Claude's nineteenth review, CC2 (Medium), and Astra's, C6: what nested
@@ -5746,5 +5710,70 @@ fn r19_a_shadows_own_surface_is_charged() {
     assert!(
         turned.0 > 10.0 * plain.0 && turned.1 > 1.0e6,
         "{turned:?} {plain:?}"
+    );
+}
+
+/// Astra's twentieth review, C1, and Claude's, M1: the software renderer
+/// makes a blur's surface of its node's box, all that was handed GTK in it
+/// whether it is seen or not, met with the clip in the blur's own units;
+/// the meter's was of what was seen. Under `scale(0.002, 1)` and
+/// `rotate(10)` a blur of a rect at 0 and one at 47,000 (off the window)
+/// makes one of 47,022 x 62: the frame was taken and drawn blank, and in a
+/// luminance mask the process ended. Refused; without the far rect, taken.
+#[test]
+fn r20_a_blurs_surface_holds_all_it_was_handed() {
+    let frame = |mask: &str, far: &str| {
+        let blur = format!(
+            "draw:save() draw:scale(0.002, 1) draw:rotate(10) draw:push_blur(4) \
+             draw:rect(0, 0, 10, 50, '#ff0000') {far} draw:pop() draw:restore()"
+        );
+        let body = match mask {
+            "" => blur,
+            mode => format!(
+                "draw:push_mask('{mode}') draw:rect(0, 0, 96, 72, '#ffffff') draw:pop() {blur} draw:pop()"
+            ),
+        };
+        charged("blur-handed", &body, 96.0, 72.0)
+    };
+    for mask in ["", "luminance"] {
+        let e = frame(mask, "draw:rect(47000, 0, 10, 50, '#ff0000')").unwrap_err();
+        assert!(
+            e.contains("a blur whose surface would be 47022 x 62"),
+            "{mask}: {e}"
+        );
+        frame(mask, "").unwrap_or_else(|e| panic!("{mask}: {e}"));
+    }
+}
+
+/// Astra's twentieth review, C3: what nested shadows hold inside an opacity
+/// of 0 was charged as many times as Cairo draws it, though GTK draws none
+/// of it (it collects the opacity to a node of no colour). No copies are
+/// charged there; its boxes stay.
+#[test]
+fn r20_no_copies_are_charged_inside_an_opacity_of_0() {
+    let mut zigzag = String::from("gmnb.path():move_to(0, 0)");
+    for i in 0..200 {
+        zigzag.push_str(&format!(":line_to({}, {})", (i * 7) % 90, (i * 13) % 70));
+    }
+    let body = format!("draw:fill({zigzag}:close(), '#336699')");
+    let cost = |depth: usize, opacity: &str| {
+        let open =
+            "draw:push_shadow({ { x = 2, y = 2, blur = 0, color = '#00000080' } }) ".repeat(depth);
+        charged(
+            "hidden-copies",
+            &format!(
+                "draw:push_opacity({opacity}) {open}{body} {}draw:pop()",
+                "draw:pop() ".repeat(depth)
+            ),
+            96.0,
+            72.0,
+        )
+        .unwrap()
+        .0
+    };
+    let (hidden, one, shown) = (cost(6, "0"), cost(1, "0"), cost(6, "1"));
+    assert!(
+        hidden < 2.0 * one && shown > 10.0 * hidden,
+        "{hidden} {one} {shown}"
     );
 }

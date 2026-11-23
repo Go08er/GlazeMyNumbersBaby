@@ -45,6 +45,8 @@ lock_api	Copyright 2016 Amanieu d'Antras
 lock_api	Copyright 2018 Amanieu d'Antras
 log	Copyright 2014-2015 The Rust Project Developers. See the COPYRIGHT
 log	Copyright 2015 The Rust Project Developers. See the COPYRIGHT
+luau0-src	Copyright (C) 1994-2008 Lua.org, PUC-Rio.  All rights reserved.
+luau0-src	Copyright (c) 2019-2023 Roblox Corporation
 memoffset	Copyright (c) 2020 Gilad Naaman, Ralf Jung
 num-bigint	Copyright 2013-2014 The Rust Project Developers. See the COPYRIGHT
 num-integer	Copyright 2013-2014 The Rust Project Developers. See the COPYRIGHT

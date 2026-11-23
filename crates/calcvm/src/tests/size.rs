@@ -216,6 +216,33 @@ fn nine_long_calculations_keep_their_newest_items() {
     );
 }
 
+/// A state saved before the budget, fitted as the settings load it
+/// ([`crate::fit_state`], Astra's twentieth review, D2): what the page's
+/// own save writes once it is restored, within the budget; a state a
+/// restore ignores is not fitted.
+#[test]
+fn a_state_saved_before_the_budget_is_fitted_as_the_page_saves_it() {
+    let standard: Vec<Value> = (1..=5).map(small_item).collect();
+    let mut state = long_calculation().clone();
+    state["s"]["m"]["h"] = Value::Array(vec![long_item(); 9]);
+    state["x"]["hs"] = Value::Array(standard);
+    state["x"]["mem"] = json!(["7", "1.5"]);
+    let saved = state.to_string();
+    assert!(json_string_len(&saved) > 7_000_000);
+    let fitted = crate::fit_state(&saved).unwrap();
+    assert!(json_string_len(&fitted) <= MAX_STATE_BYTES);
+    let mut page = new_vm();
+    page.restore_state(&saved);
+    assert_eq!(fitted, page.save_state());
+    let mut again = new_vm();
+    again.restore_state(&fitted);
+    assert_eq!(again.history().len(), 3);
+    assert_eq!(again.memory(), page.memory());
+    for ignored in ["", "{", "[]", r#"{"v":1}"#] {
+        assert_eq!(crate::fit_state(ignored), None, "{ignored}");
+    }
+}
+
 /// Six in each mode (a Standard item this long only comes from a saved
 /// state: Standard mode evaluates at each operator), 14 MB as saved
 /// before. The larger History loses its oldest first, so the two end

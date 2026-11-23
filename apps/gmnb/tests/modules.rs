@@ -868,6 +868,67 @@ fn round18_a_warm_session_then_a_cold_start_is_guarded() {
     compiled_nothing(&stats);
 }
 
+/// The owner's decision in round 20: a theme whose compile ends GMNB (Claude's
+/// twentieth review, a module whose optimised compile aborts at 4 GiB) may
+/// end it once, and is then marked and not compiled again till the user
+/// asks. Chosen in Settings, its compile ending GMNB (an abort, the test's
+/// hook), the next start shows the base look and the theme failed, with the
+/// note, chosen still, and compiles nothing. (Killed, the same: above.)
+#[test]
+fn round20_a_theme_chosen_in_settings_whose_compile_ended_gmnb_is_marked() {
+    let display = display_or_skip!();
+    let profile = Profile::new("aborted");
+    std::fs::write(profile.module(), cliff_module()).unwrap();
+    let mut app = Running::start(
+        &display,
+        &profile,
+        &[
+            ("GMNB_TEST_ABORT_COMPILE_MS", "300"),
+            (
+                "GMNB_STEPS",
+                "settings;wait:1500;choose:modules;wait:30000;quit",
+            ),
+        ],
+    );
+    let mut ended = None;
+    assert!(
+        wait_until(30, || {
+            ended = app.child.try_wait().unwrap();
+            ended.is_some()
+        }),
+        "GMNB didn't end"
+    );
+    let err = app.finish();
+    use std::os::unix::process::ExitStatusExt as _;
+    assert_eq!(ended.unwrap().signal(), Some(libc::SIGABRT), "{err}");
+    let left = markers(&profile);
+    assert_eq!(left.len(), 1, "{left:?} {err}");
+    assert!(left[0].1.starts_with("modules\n"), "{left:?}");
+
+    let app = Running::start(
+        &display,
+        &profile,
+        &[
+            ("GMNB_THEME_STATS", "1500"),
+            ("GMNB_STEPS", "settings;wait:300;report;wait:1500;quit"),
+        ],
+    );
+    let report = app.line("GMNB_STEPS: report");
+    let stats = app.line("theme: Stats");
+    let err = app.finish();
+    assert!(
+        report.contains(&format!("The base look is showing: {GUARD_NOTE}")),
+        "{report}"
+    );
+    compiled_nothing(&stats);
+    assert!(!err.contains("gmnb theme modules:"), "the theme ran: {err}");
+    let saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(profile.path("config/gmnb/settings.json")).unwrap())
+            .unwrap();
+    assert_eq!(saved["active_theme"], "modules", "{saved}");
+    assert_eq!(markers(&profile), left);
+}
+
 /// Astra's eighteenth review, B2: two GMNBs, on two buses, keep one state
 /// folder. The one whose compile ended first took away the one marker
 /// there, the other's; that one then ending GMNB left none. Each run has
@@ -1536,6 +1597,47 @@ fn keeping_compiled_themes_turned_off_removes_them_and_keeps_nothing_more() {
         assert!(stats.contains(part), "{part}: {stats}");
     }
     assert_eq!(kept(&profile).len(), 1);
+}
+
+/// The full-scope review of 9e091e0 (Astra's, Medium; its probe): in a
+/// screenshot's run, which keeps no compiled module (its cache off),
+/// Settings' *Keep compiled themes on disk* showed the saved setting, on,
+/// and turned off, on and off it set the user's folder of them and removed
+/// what GMNB kept there. In such a run the row shows it off and can't be
+/// changed, and what is kept stays.
+#[test]
+fn round20_a_screenshots_run_leaves_the_kept_modules_alone() {
+    let display = display_or_skip!();
+    let profile = Profile::new("shot-switch");
+    run_modules(&display, &profile, "quit", &[]);
+    let files = kept(&profile);
+    assert_eq!(files.len(), 1);
+    let shot = profile.path("shot.png");
+    let app = Running::start(
+        &display,
+        &profile,
+        &[
+            ("GMNB_THEME", "modules"),
+            ("GMNB_SCREENSHOT", shot.to_str().unwrap()),
+            ("GMNB_SCREENSHOT_DELAY_MS", "6000"),
+            (
+                "GMNB_STEPS",
+                "settings;switch:wc-module-cache:off;switch:wc-module-cache:on;\
+                 switch:wc-module-cache:off",
+            ),
+        ],
+    );
+    let err = app.finish();
+    assert!(shot.exists(), "no screenshot: {err}");
+    assert_eq!(err.matches("GMNB_STEPS: switched").count(), 3, "{err}");
+    assert_eq!(
+        err.matches("GMNB_STEPS: switched (now off, insensitive)")
+            .count(),
+        3,
+        "{err}"
+    );
+    assert_eq!(kept(&profile), files, "{err}");
+    assert_eq!(saved_module_cache(&profile), Some(true));
 }
 
 /// A theme that is its `theme.wasm` alone (`{ api = 1, name = "Alone" }` in

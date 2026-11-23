@@ -20,7 +20,10 @@ makedepends=('cargo' 'gtk4' 'libadwaita' 'wayland' 'libxkbcommon')
 # C++ (ring, Luau). base-devel's gcc builds both.
 options=('!lto' '!debug')
 source=("$pkgbase-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-# The v0.3.0 tag tarball's checksum.
+# The v0.3.0 tag tarball's checksum. At a tag, ('SKIP') (the tag's PKGBUILD
+# can't hold the sum of the archive it is in; the Packages workflow requires
+# it there, checks the archive's tree against the tag's and writes the
+# .SRCINFO with its sum), pinned in a commit after the tag.
 sha256sums=('9b83816738f6b9e5aa7d7355c1db90885583f6f49b4679c0cb12822833fc84ba')
 
 _src="GlazeMyNumbersBaby-$pkgver"

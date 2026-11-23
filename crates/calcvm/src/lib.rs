@@ -46,6 +46,23 @@ mod tests;
 pub use buttons::{BIN_END, BIN_START, Button};
 pub use snapshot::MAX_STATE_BYTES;
 
+/// A saved state as the calculator page's next save writes it: restored,
+/// then saved, within [`MAX_STATE_BYTES`], its oldest History left out (see
+/// "Size" in the `snapshot` module). `None`: a state a restore ignores (the
+/// calculator left as it is). For a state saved before the budget,
+/// normalised as it is loaded, before a save that leaves out a section past
+/// its budget can drop it whole (Astra's twentieth review, D2).
+pub fn fit_state(state: &str) -> Option<String> {
+    let mut snapshot = snapshot::ApplicationSnapshot::from_json(state).ok()?;
+    snapshot.leave_out_unrestorable();
+    snapshot::SnapshotValidator::validate_protocol(&snapshot).ok()?;
+    snapshot::SnapshotValidator::mode(&snapshot).ok()?;
+    snapshot.standard_calculator.as_ref()?;
+    let mut calculator = CalculatorViewModel::new();
+    calculator.restore_state(state);
+    Some(calculator.save_state())
+}
+
 use standard_vm::{OpKind, StandardCalculatorViewModel, cmd};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

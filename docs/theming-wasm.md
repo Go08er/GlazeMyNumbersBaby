@@ -411,7 +411,7 @@ line the same as a note kept already isn't added again).
 | Import | Luau | SDK (`sounds::`) |
 |---|---|---|
 | `sound_synth(recipe) -> i32` | `gmnb.synth(recipe)` in a hook (the recipe a table, as a frame) | `synth` |
-| `sound_file(file, len, gain) -> i32` | `gmnb.sound(file, { gain })` in a hook (`gain` NaN for none) | `file` |
+| `sound_file(file, len, gain) -> i32` | `gmnb.sound(file, { gain })` in a hook (`gain` NaN for none; an infinite one is noted and the default gain used, as Luau's is, not a trap: the one call whose number that isn't finite doesn't trap) | `file` |
 
 For a sound worked out later (from an option, say). Its id is the next free
 one; 32 sounds in all; the same recipe again is the same sound; it plays
@@ -458,7 +458,7 @@ What a call refuses that Luau's has no counterpart for, and the words it says
 | What | Refused with |
 |---|---|
 | A pointer and length not inside the module's memory (but `picture_take`'s pixels: noted, and 0) | `N bytes at X aren't in the module's memory` (a value: `a value at X that isn't in its memory`) |
-| A frame that isn't one value within the caps (a call's value is read to four times the values its Luau call takes, a recipe to 1,024, and refused past them before any is made) | the reason: `a value of N bytes (the cap is …)`, `more than N values in all`, a frame that ends inside its value, an unknown tag, a key twice, … |
+| A frame that isn't one value within the caps (a call's value is read to four times the values its Luau call takes, a recipe to 1,024: each list's or table's count is checked before any of its entries is made, and the entries before it in the value are made by then, so `["a", "b", [true]]` with room for 4 makes both texts before the inner list is refused) | the reason: `a value of N bytes (the cap is …)`, `more than N values in all`, a frame that ends inside its value, an unknown tag, a key twice, … |
 | Text that isn't UTF-8 | `text that isn't UTF-8` (SVG data: `SVG path data that isn't UTF-8`) |
 | `print`'s text, of which only the first 1,024 bytes are read: a byte in them that isn't UTF-8, or a text that ends inside a character | `text that isn't UTF-8`, and nothing is printed. A character the 1,024th byte cuts, the text going on past it, isn't a refusal: the line ends before it. Bytes past the 1,024th aren't read. |
 | A file's path, a colour's text, a note's name or an option's id past 4,096 bytes; SVG data past 1 MiB | `text of more than 4096 bytes`; `SVG path data of more than 1 MiB` |

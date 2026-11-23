@@ -22,7 +22,7 @@
 //! a larger window, more.
 
 use crate::draw::{BlendMode, Filter, LineCap, LineJoin, MaskMode, Op, Rect, Stroke};
-use crate::types::{Extent, GradientKind, Paint, Shadow};
+use crate::types::{GradientKind, Paint, Shadow};
 
 /// The area the weights are of: the window they were measured in.
 pub const REFERENCE_AREA: f64 = 760.0 * 640.0;
@@ -865,14 +865,15 @@ fn gtk_blur_reach(radius: f64) -> f64 {
     (radius * 3.0 * std::f64::consts::TAU.sqrt() / 4.0 * 1.5 + 0.5).floor()
 }
 
-/// The most pixels a side an effect's surface may have in its own
-/// coordinates, and how far from what it is drawn into a radial gradient's
-/// centre or radius may lie where the software renderer can't place it:
-/// half of Cairo's `MAX_IMAGE_SIZE`, 32,767 (round 19's batch, the
-/// coordinator's Option A). Past Cairo's side it makes no surface: a blur
-/// then draws nothing and leaves the window blank, and in a mask of
-/// luminance or inverted, or as a shadow's, the process ends (Claude's
-/// nineteenth review, CC1; round 18's crash classes, in 0.3 too).
+/// The most pixels a side a blur's surface may have in its own
+/// coordinates: half of Cairo's `MAX_IMAGE_SIZE`, 32,767. Past Cairo's side
+/// it makes none: the blur then draws nothing and leaves the window blank,
+/// and in a mask of luminance or inverted the process ends (Claude's
+/// nineteenth review, CC1: a case replay's push before a blur brought).
+/// The software renderer's other limits, in 0.3 too (a radial gradient
+/// under a turn in such a mask, a shadow's blurred copy past its side, a
+/// picture shrunk hard, through GTK's texture-scale surface), are Known, as
+/// in 0.3 (the owner's decision, round 20).
 pub(crate) const SURFACE_SIDE: f64 = 16_384.0;
 
 /// GTK's colour of nothing (`gdk_color_is_clear`, GTK 4.24): an alpha under
@@ -916,6 +917,15 @@ fn shadow_surface(t: &Affine, b: [f64; 4], m: &Affine, blur: f64) -> Option<[f64
         (xs * (user[2] - user[0] + 2.0 * by)).trunc(),
         (ys * (user[3] - user[1] + 2.0 * by)).trunc(),
     ])
+}
+
+/// The surface the software renderer blurs a blur of `l` into
+/// (`gsk_blur_node_draw`, GTK 4.24): the clip's extents (`clip`, on the
+/// layer) in the blur's frame, grown by its reach, met with its node's box
+/// there (all that was handed GTK in it, seen or not), grown so too.
+fn blur_surface(l: &Local, clip: Option<[f64; 4]>) -> Option<[f64; 4]> {
+    let by = gtk_blur_reach(0.5 * l.radius);
+    meet(grow(l.inv.bound(clip?), by), grow(l.handed?, by))
 }
 
 /// A side past [`SURFACE_SIDE`], as a refusal says it.
@@ -1101,13 +1111,9 @@ struct Level {
     /// An opacity of 0: GTK draws nothing of what is in it, and makes a
     /// node of no colour over its box instead (`gtk_snapshot_collect_opacity`).
     hidden: bool,
-    /// Either part of a mask of luminance, inverted luminance or inverted
-    /// alpha: the software renderer ends the process on a pattern it can't
-    /// make inside one ([`Meter::radial_out_of_place`]).
-    fatal: bool,
-    /// A shadow's blurs that make a surface of their own, as written: one
-    /// GTK draws ([`clear`]) and blurs.
-    shadow_blurs: Vec<f64>,
+    /// The box around all that was handed GTK inside it, seen or not (its
+    /// node's box, as GTK makes it), in the layer's coordinates.
+    handed: Option<[f64; 4]>,
 }
 
 /// A surface a level blurs: points for each [`REFERENCE_AREA`] of it; how
@@ -1141,6 +1147,12 @@ struct Local {
     radius: f64,
     /// The box around what is drawn in it, in the frame's units.
     content: Option<[f64; 4]>,
+    /// The box around all that was handed GTK in it, seen or not, in the
+    /// frame's units: the blur node's box, which with the clip there sizes
+    /// the surface the software renderer makes (Astra's twentieth review,
+    /// C1; Claude's, M1: of what was seen alone, a rect off the window
+    /// left the surface of 47,296 pixels charged as small).
+    handed: Option<[f64; 4]>,
 }
 
 /// One frame's account.
@@ -1188,7 +1200,7 @@ pub(crate) struct Meter {
     /// What it says of the shape it took last ([`Verdict`]).
     verdict: Verdict,
     /// Why the frame is refused, past what the software renderer can draw
-    /// ([`SURFACE_SIDE`], [`Meter::radial_out_of_place`]): the error a
+    /// ([`SURFACE_SIDE`]): the error a
     /// charge returned then says so, not the frame's cost.
     pub(crate) refused: Option<String>,
 }
@@ -1556,6 +1568,7 @@ impl Meter {
                 inv,
                 radius: r * largest,
                 content: None,
+                handed: None,
             })
             .filter(|l| l.radius.is_finite() && r > 0.0)
             .into_iter()
@@ -1771,15 +1784,10 @@ impl Meter {
         // has closed: the fewer copies of before and after.
         let (spent, copies) = (self.spent, self.copies());
         let taken = self.take_op(op);
-        if taken.is_ok()
-            && matches!(self.verdict, Verdict::Drawn)
-            && let Some(why) = self.radial_out_of_place(op)
-        {
-            self.refused.get_or_insert(why);
-            return Err(0.0);
-        }
         let copies = copies.min(self.copies());
-        if copies > 1.0 {
+        // (Inside an opacity of 0 GTK draws nothing of it, and Cairo none
+        // of the copies: Astra's twentieth review, C3.)
+        if copies > 1.0 && !self.hidden() {
             self.spent = spent + (self.spent - spent) * copies;
             if taken.is_ok() && self.spent > self.allowance {
                 return Err(self.spent / self.allowance);
@@ -1935,12 +1943,7 @@ impl Meter {
                 if let Some(level) = self.levels.last_mut() {
                     // (A clear one GTK doesn't draw: Astra's nineteenth
                     // review, C2.)
-                    let drawn = list.iter().filter(|s| !clear(s.color));
-                    level.copies = drawn.clone().count() as f64 + 1.0;
-                    level.shadow_blurs = drawn
-                        .filter(|s| s.blur > 0.0)
-                        .map(|s| f64::from(s.blur))
-                        .collect();
+                    level.copies = list.iter().filter(|s| !clear(s.color)).count() as f64 + 1.0;
                 }
                 // Each blurred one over its surface, at its blur in the
                 // layer's pixels (Gemini's fifth review, item 10: charged
@@ -1968,13 +1971,8 @@ impl Meter {
                     Op::PushMask(mode) => mask_weight(*mode),
                     _ => 0.0,
                 };
-                let fatal = matches!(op, Op::PushMask(mode) if *mode != MaskMode::Alpha);
                 self.open(weight, [0.0; 4], None, blend);
                 self.open(0.0, [0.0; 4], None, false);
-                let n = self.levels.len();
-                for level in &mut self.levels[n - 2..] {
-                    level.fatal = fatal;
-                }
                 if let (Op::PushMask(mode), Some(level)) = (op, self.levels.last_mut()) {
                     level.mask_part = Some(*mode);
                 }
@@ -2098,6 +2096,15 @@ impl Meter {
             self.left_out(local);
             return Ok(());
         }
+        // Handed GTK, seen or not: in the boxes of the nodes around it.
+        let handed = match shadow_seen {
+            Some((_, meant)) => meant,
+            None => self.m.bound(local),
+        };
+        self.hand(handed, |l: &Local, m: &Affine| match shadow_seen {
+            Some((_, meant)) => l.inv.bound(meant),
+            None => l.inv.then(m).bound(local),
+        });
         // (A box of no area is no node in GTK.)
         if local[2] > local[0]
             && local[3] > local[1]
@@ -2192,72 +2199,19 @@ impl Meter {
         }
     }
 
-    /// A radial gradient the software renderer can't place, as a refusal
-    /// says it: one of more than one colour (GTK makes one of a single
-    /// colour a colour), under a turn in the surface it is drawn into,
-    /// inside a mask of luminance, inverted luminance or inverted alpha,
-    /// its centre or its radius past [`SURFACE_SIDE`] pixels there. Cairo
-    /// can't hand pixman its pattern (its matrix past 16.16) and gives the
-    /// mask nothing, on which GTK ends the process (round 18's crash class,
-    /// in 0.3 too). In a blur it is drawn in the blur's own frame, unturned
-    /// (replay's push before it, round 19).
-    fn radial_out_of_place(&self, op: &Op) -> Option<String> {
-        let paint = match op {
-            Op::Rect { paint, .. }
-            | Op::RoundedRect { paint, .. }
-            | Op::Circle { paint, .. }
-            | Op::Fill { paint, .. }
-            | Op::Stroke { paint, .. }
-            | Op::Text { paint, .. }
-            | Op::Glyph { paint, .. } => paint,
-            _ => return None,
-        };
-        let Paint::Gradient(g) = paint else {
-            return None;
-        };
-        if !matches!(g.kind, GradientKind::Radial)
-            || g.colors.len() < 2
-            || g.colors.iter().all(|c| *c == g.colors[0])
-            || !self.levels.iter().any(|l| l.fatal)
-            || self.hidden()
-        {
-            return None;
+    /// `b`, on the layer, is handed GTK now (in each blur's frame, as
+    /// `framed` puts it): in the box of the level it is drawn in, and in
+    /// the frames of the blurs open.
+    fn hand(&mut self, b: [f64; 4], framed: impl Fn(&Local, &Affine) -> [f64; 4]) {
+        let m = self.m;
+        if let Some(level) = self.levels.last_mut() {
+            level.handed = Some(union(level.handed, b));
         }
-        let t = self.layer_to_surface().then(&self.m);
-        if !t.turned() {
-            return None;
-        }
-        // Where replay places it: in the shape's box.
-        let [x0, y0, x1, y1] = shape_box(op, self.glyphs)?;
-        let (x, y, w, h) = (x0, y0, x1 - x0, y1 - y0);
-        let (cx, cy) = match g.pixels.center {
-            Some([cx, cy]) => (f64::from(cx), f64::from(cy)),
-            None => (x + f64::from(g.at[0]) * w, y + f64::from(g.at[1]) * h),
-        };
-        let (rx, ry) = match g.pixels.radius {
-            Some(r) => (f64::from(r), f64::from(g.pixels.radius_y.unwrap_or(r))),
-            None => {
-                let (l, r) = ((cx - x).abs(), (x + w - cx).abs());
-                let (t, b) = ((cy - y).abs(), (y + h - cy).abs());
-                let corner = std::f64::consts::SQRT_2;
-                match g.extent {
-                    Extent::ClosestSide => (l.min(r), t.min(b)),
-                    Extent::FarthestSide => (l.max(r), t.max(b)),
-                    Extent::ClosestCorner => (l.min(r) * corner, t.min(b) * corner),
-                    Extent::FarthestCorner => (l.max(r) * corner, t.max(b) * corner),
-                }
+        for level in &mut self.levels {
+            for l in &mut level.locals {
+                l.handed = Some(union(l.handed, framed(l, &m)));
             }
-        };
-        let [px, py, _, _] = t.bound([cx, cy, cx, cy]);
-        let radius = rx.max(ry) * t.magnitude();
-        (px.abs() > SURFACE_SIDE || py.abs() > SURFACE_SIDE || radius > SURFACE_SIDE).then(|| {
-            format!(
-                "a radial gradient under a turn in a mask of luminance or inverted, its centre at \
-                 ({px:.0}, {py:.0}) and its radius {radius:.0} pixels in what it is drawn into, which \
-                 the software renderer can't place past 16384 (held to here; past pixman's 16.16, \
-                 the process ends)"
-            )
-        })
+        }
     }
 
     fn open(&mut self, weight: f64, reach: Reach, clip: Option<Option<[f64; 4]>>, whole: bool) {
@@ -2278,8 +2232,7 @@ impl Meter {
             inner_held: 0.0,
             copies: 1.0,
             hidden: false,
-            fatal: false,
-            shadow_blurs: Vec::new(),
+            handed: None,
         });
     }
 
@@ -2338,6 +2291,35 @@ impl Meter {
                 None => {}
             }
         }
+        // Handed GTK, seen or not: its node's box, grown by its reach, is
+        // in the boxes of the nodes around it.
+        if let Some(h) = level.handed {
+            let grown = reach_out(h, level.reach);
+            if let Some(outer) = self.levels.last_mut() {
+                outer.handed = Some(union(outer.handed, grown));
+            }
+            for outer in &mut self.levels {
+                for l in &mut outer.locals {
+                    l.handed = Some(union(l.handed, l.inv.bound(grown)));
+                }
+            }
+        }
+        // What the software renderer can't make ([`SURFACE_SIDE`]): a
+        // blur's surface in its own frame, its node's box met with the clip
+        // there, seen or not.
+        if !level.hidden && !self.hidden() {
+            let clip = self.seen_clip(self.reachable());
+            for l in &level.locals {
+                if let Some([x0, y0, x1, y1]) = blur_surface(l, clip) {
+                    let sides = [(x1 - x0).ceil(), (y1 - y0).ceil()];
+                    if sides.iter().any(|v| *v > SURFACE_SIDE) {
+                        self.refused
+                            .get_or_insert(surface_refusal("a blur whose surface", sides));
+                        return Err(0.0);
+                    }
+                }
+            }
+        }
         if level.content.is_none() {
             self.surfaces_held(level.inner_held);
             return Ok(());
@@ -2391,41 +2373,6 @@ impl Meter {
         // What can be seen where the level's node is drawn: the clips
         // around it (a blur's own surface is cut to it).
         let clip = self.seen_clip(self.reachable());
-        // What the software renderer can't make ([`SURFACE_SIDE`]): a
-        // blur's surface, in its own frame (below); a shadow's copy's, its
-        // clip's extents in its own units (`gsk_shadow_node_draw` clips to
-        // its node's box first).
-        if !level.hidden && !self.hidden() {
-            for l in &level.locals {
-                let by = gtk_blur_reach(0.5 * l.radius);
-                let at = (|| {
-                    let clip = grow(l.inv.bound(clip?), by);
-                    let seen = grow(l.inv.bound(level.content?), by);
-                    meet(meet(grow(l.content?, by), seen)?, clip)
-                })();
-                if let Some([x0, y0, x1, y1]) = at {
-                    let sides = [(x1 - x0).ceil(), (y1 - y0).ceil()];
-                    if sides.iter().any(|v| *v > SURFACE_SIDE) {
-                        self.refused
-                            .get_or_insert(surface_refusal("a blur whose surface", sides));
-                        return Err(0.0);
-                    }
-                }
-            }
-            if let Some(b) = reached {
-                let to = self.layer_to_surface();
-                let t = to.then(&level.m);
-                for &blur in &level.shadow_blurs {
-                    if let Some(sides) = shadow_surface(&t, to.bound(b), &level.m, blur)
-                        && sides.iter().any(|v| *v > SURFACE_SIDE)
-                    {
-                        self.refused
-                            .get_or_insert(surface_refusal("a shadow whose blur's surface", sides));
-                        return Err(0.0);
-                    }
-                }
-            }
-        }
         for s in &level.surfaces {
             let surface = level.content.and_then(|[x0, y0, x1, y1]| {
                 let [dx, dy] = s.shift;
@@ -2447,13 +2394,7 @@ impl Meter {
                         let own = level
                             .locals
                             .iter()
-                            .filter_map(|l| {
-                                let by = gtk_blur_reach(0.5 * l.radius);
-                                let clip = grow(l.inv.bound(clip?), by);
-                                let seen = grow(l.inv.bound(level.content?), by);
-                                let at = meet(meet(grow(l.content?, by), seen)?, clip)?;
-                                Some(area(Some(at)))
-                            })
+                            .map(|l| area(blur_surface(l, clip)))
                             .fold(0.0, f64::max);
                         (own, own)
                     }

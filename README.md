@@ -258,7 +258,12 @@ nix/         package.nix, dgmnb.nix, NixOS module, Flatpak tooling
 Until it is tagged, a release is marked unreleased: `type="development"`
 in the metainfo files, `UNRELEASED` in `debian/changelog`. Tagging means
 dating it there and in the Fedora `%changelog`; the `Packages` workflow
-refuses a tag that's still marked.
+refuses a tag that's still marked. The `PKGBUILD` at the tag has
+`sha256sums=('SKIP')` (it can't hold the sum of the archive it is in, and
+the workflow refuses a tag where it doesn't): the workflow checks GitHub's
+archive of the tag against the tag's tree and writes the `.SRCINFO`, and a
+`PKGBUILD`, with the archive's sum, which a commit after the tag pins, as
+0.3.0's was pinned.
 
 `nix run .#flatpak` reuses the canonical Flatpak manifest verbatim, only
 swapping its source for an offline tarball with every crate vendored by Nix.
