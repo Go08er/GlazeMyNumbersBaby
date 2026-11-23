@@ -1216,6 +1216,7 @@ fn the_meter_charges_what_the_model_sees_and_nothing_else() {
     // is its box.
     let mut simplified = Vec::new();
     let mut refused_twice: Vec<String> = Vec::new();
+    let mut refused_copies: Vec<String> = Vec::new();
     let mut counted = [0usize; 2];
     let mut identity: Vec<(Drawn, Drawn)> = Vec::new();
     for t in transforms() {
@@ -1349,6 +1350,13 @@ fn the_meter_charges_what_the_model_sees_and_nothing_else() {
                     refused_twice.push(what);
                     continue;
                 }
+                // (Inside a shadow, charged as many times as Cairo draws
+                // it, once for each shadow and once itself: refused where
+                // that is dearer than may be. 18-C2.)
+                (_, Err(_)) if c.kinds.contains(&Kind::Shadow) => {
+                    refused_copies.push(what);
+                    continue;
+                }
                 (a, b) => {
                     failures.push(format!("{what}: {:?}: refused {a:?} {b:?}", c.verdict));
                     continue;
@@ -1407,12 +1415,14 @@ fn the_meter_charges_what_the_model_sees_and_nothing_else() {
     let report = format!(
         "{total} cases: {} seen, {} nothing, {unsure} the model can't tell; {} failures; {} charged \
          within the meter's simplifications; {} refused, where GTK 4.24 draws them transformed \
-         twice or more, as dearer than a frame may be",
+         twice or more, as dearer than a frame may be; {} refused inside a shadow, charged as \
+         many times as Cairo draws them",
         counted[0],
         counted[1],
         failures.len(),
         simplified.len(),
-        refused_twice.len()
+        refused_twice.len(),
+        refused_copies.len()
     );
     if let Some(path) = std::env::var_os("GMNB_MATRIX_OUT") {
         std::fs::write(

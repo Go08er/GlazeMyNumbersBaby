@@ -2491,7 +2491,7 @@ pub(crate) fn take_path_with(
                 .segments
                 .iter()
                 .map(|s| match s {
-                    path::Segment::Svg(d) => d.len(),
+                    path::Segment::Svg(d) | path::Segment::NoPath(d) => d.len(),
                     _ => 0,
                 })
                 .sum();

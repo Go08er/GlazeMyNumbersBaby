@@ -4490,12 +4490,17 @@ fn a_blend_carried_onto_the_window_is_charged() {
         cost(blend) - cost(rects)
     };
     let plain = weight("");
-    for open in [
-        "draw:push_blur(100)",
-        "draw:push_shadow({ { x = 50, y = 0, blur = 20, color = '#00000080' } })",
+    // (Inside a shadow, twice: Cairo draws what it holds once for its
+    // shadow and once itself, 18-C2.)
+    for (open, times) in [
+        ("draw:push_blur(100)", 1.0),
+        (
+            "draw:push_shadow({ { x = 50, y = 0, blur = 20, color = '#00000080' } })",
+            2.0,
+        ),
     ] {
         assert!(
-            (weight(open) - plain).abs() < 1e-9,
+            (weight(open) - times * plain).abs() < 1e-9,
             "{open}: {} against {plain}",
             weight(open)
         );
@@ -5098,7 +5103,6 @@ fn svg_data_with_a_comma_gtk_refuses_draws_nothing() {
         "M0 0,L10 10",
         "M0 0 L1 1,Z",
         "M0,0,",
-        "M0 0 L90 70, L1e999 0",
     ] {
         let (theme, _d) = background(
             "svg-comma",
@@ -5241,4 +5245,77 @@ fn r18_what_is_left_out_is_charged_nothing() {
         run(&theme).map_err(message).expect("drawn");
         assert!(theme.api().frame_cost() > 0.0, "{body}");
     }
+}
+
+/// Astra's eighteenth review, C2, and Claude's, also in 0.3: Cairo draws
+/// what a `push_shadow` holds once for each of its shadows and once itself,
+/// so shadows nested `d` deep draw it 2^d times (one shadow each), 3^d (two
+/// each); the meter added each level's once. Measured as Claude had it, 12
+/// deep of one shadow around a rect took Cairo 6.9 s and was charged 15.7%.
+/// Charged now by the copies: each level of one shadow about doubles the
+/// cost, of two about triples it, and 12 deep is past the allowance.
+#[test]
+fn r18_nested_shadows_are_charged_by_the_copies_drawn() {
+    let nested = |depth: usize, shadows: usize| {
+        let one = "{ x = 2, y = 2, blur = 4, color = '#00000080' }";
+        let list = vec![one; shadows].join(", ");
+        let open = format!("draw:push_shadow({{ {list} }}) ").repeat(depth);
+        let close = "draw:pop() ".repeat(depth);
+        format!("{open}draw:rect(10, 10, 60, 40, '#336699') {close}")
+    };
+    let cost = |body: &str| {
+        let (theme, _d) = background("nested-shadows", "", body);
+        run(&theme)
+            .map(|_| theme.api().frame_cost())
+            .map_err(message)
+    };
+    let mut last = cost(&nested(0, 1)).unwrap();
+    for depth in 1..=6 {
+        let now = cost(&nested(depth, 1)).unwrap();
+        assert!(now > 1.8 * last, "depth {depth}: {now} after {last}");
+        last = now;
+    }
+    let (two3, two4) = (cost(&nested(3, 2)).unwrap(), cost(&nested(4, 2)).unwrap());
+    assert!(two4 > 2.7 * two3, "{two3} {two4}");
+    let deep = cost(&nested(12, 1));
+    assert!(
+        deep.as_ref().is_err_and(|e| e.contains("would cost")),
+        "{deep:?}"
+    );
+}
+
+/// Astra's eighteenth review, C4, and Claude's, CC2: SVG data GTK makes no
+/// path of (17-CE1's comma) is read to its end, as 0.3 read it, and
+/// refused for what 0.3 refused anywhere in it: the read stopped at the
+/// comma, and what followed, a NUL or a number past a float among it, went
+/// to GTK unread. It is a segment of its own (`Segment::NoPath`): its
+/// bytes and segments count, it is no part of the shape, nothing of it is
+/// handed GTK, and the contour it is in goes on past it.
+#[test]
+fn r18_svg_data_gtk_makes_no_path_of_is_read_to_its_end() {
+    for d in ["M0 0 L10 10,\\0", "M0 0 L90 70, L1e999 0", "M0 0 L1 1, Q 2"] {
+        let (theme, _d) = background(
+            "svg-no-path",
+            "",
+            &format!("draw:fill(gmnb.svg_path('{d}'), '#ffffff')"),
+        );
+        let drawn = run(&theme).map_err(message);
+        assert!(drawn.is_err(), "{d}: {drawn:?}");
+    }
+    let (theme, _d) = background(
+        "svg-no-path-ok",
+        "",
+        "draw:stroke(gmnb.svg_path('M0 0 L50 0,'):line_to(10, 10), 2, '#ffffff')",
+    );
+    let drawn = run(&theme).map_err(message).expect("drawn");
+    let Some(Op::Stroke { path, .. }) = drawn.list.ops.first() else {
+        panic!("{:?}", drawn.list.ops);
+    };
+    assert!(
+        matches!(path.segments[0], Segment::NoPath(_)),
+        "{:?}",
+        path.segments
+    );
+    // (GTK's builder never moved: the line from its start, (0, 0).)
+    assert_eq!(gmnb_theme::path::bounds(path), Some([0.0, 0.0, 10.0, 10.0]));
 }

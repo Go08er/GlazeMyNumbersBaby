@@ -490,6 +490,9 @@ fn to_path(path: &Path) -> gsk::Path {
                     b.add_path(&parsed);
                 }
             }
+            // (Data GTK makes no path of: nothing of it handed GTK, and the
+            // contour goes on. 18-C4.)
+            Segment::NoPath(_) => {}
         }
     }
     b.to_path()

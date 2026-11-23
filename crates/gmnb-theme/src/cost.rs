@@ -356,6 +356,11 @@ const BLUR_CALL: f64 = 0.2;
 /// over one pixel, 59 MB, (2 × 1,410)² pixels at 7.4 bytes each.
 const SURFACE_GROWTH: f64 = 1.41;
 
+/// The most times a call is charged for being drawn inside nested
+/// shadows ([`Meter::copies`]): past any frame's allowance whatever it
+/// costs once, and finite.
+const MAX_COPIES: f64 = 1e12;
+
 /// `push_shadow`: each of its shadows, besides its blur's surface: what it
 /// draws of what is seen.
 const SHADOW_DRAWN: f64 = 13.0;
@@ -1091,6 +1096,10 @@ struct Level {
     /// The bytes the surfaces of the levels inside it held at once, at
     /// most ([`SURFACE_HELD`]).
     inner_held: f64,
+    /// How many times what is drawn inside it is drawn: a shadow's, its
+    /// shadows and one (Cairo draws its child once for each shadow and
+    /// once itself), every other level's once ([`Meter::copies`]).
+    copies: f64,
 }
 
 /// A surface a level blurs: points for each [`REFERENCE_AREA`] of it; how
@@ -1914,7 +1923,23 @@ impl Meter {
             let uniform = self.history.as_deref().is_none_or(|p| p.uniform_back);
             self.strong |= may_push(op, uniform);
         }
-        self.take_op(op)
+        // Inside shadows, charged as many times as Cairo draws it: each
+        // `push_shadow` draws what it holds once for each of its shadows
+        // and once itself, so nested ones multiply (Astra's eighteenth
+        // review, C2, and Claude's, also in 0.3: added once, 12 nested
+        // shadows were charged 15.7% of a frame and took 6.9 s). A push's
+        // own charge is of the levels around it, and a pop's too, once it
+        // has closed: the fewer copies of before and after.
+        let (spent, copies) = (self.spent, self.copies());
+        let taken = self.take_op(op);
+        let copies = copies.min(self.copies());
+        if copies > 1.0 {
+            self.spent = spent + (self.spent - spent) * copies;
+            if taken.is_ok() && self.spent > self.allowance {
+                return Err(self.spent / self.allowance);
+            }
+        }
+        taken
     }
 
     fn take_op(&mut self, op: &Op) -> Result<(), f64> {
@@ -2114,6 +2139,7 @@ impl Meter {
                 self.open(SHADOW_DRAWN * list.len() as f64, reach, None, false);
                 if let Some(level) = self.levels.last_mut() {
                     level.reach_g = reach_g;
+                    level.copies = list.len() as f64 + 1.0;
                 }
                 // Each blurred one over its surface, at its blur in the
                 // layer's pixels (Gemini's fifth review, item 10: charged
@@ -2416,7 +2442,16 @@ impl Meter {
             locals: Vec::new(),
             born: [u32::MAX; 2],
             inner_held: 0.0,
+            copies: 1.0,
         });
+    }
+
+    /// How many times what is drawn now is drawn: the shadows' and one of
+    /// each `push_shadow` open, together, at most [`MAX_COPIES`].
+    fn copies(&self) -> f64 {
+        self.levels
+            .iter()
+            .fold(1.0, |c: f64, l| (c * l.copies).min(MAX_COPIES))
     }
 
     /// The level just opened blurs `surfaces`.
