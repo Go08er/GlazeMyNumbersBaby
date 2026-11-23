@@ -624,7 +624,8 @@ impl Recorder {
         // What it costs to draw: past the frame's allowance, the frame
         // is dropped (as past any cap).
         if let Err(share) = self.meter.take(&op) {
-            return Err(self.over(what, too_dear(share)));
+            let why = self.meter.refused.take().unwrap_or_else(|| too_dear(share));
+            return Err(self.over(what, why));
         }
         // Where it is on the screen (16-G1): left out past `OFF_WINDOW` of
         // the window, as GTK draws nothing of it there; refused, handed GTK,
@@ -666,7 +667,8 @@ impl Recorder {
                 {
                     let stand_in = Op::Ensure { kind, rect };
                     if let Err(share) = self.meter.take(&stand_in) {
-                        return Err(self.over(what, too_dear(share)));
+                        let why = self.meter.refused.take().unwrap_or_else(|| too_dear(share));
+                        return Err(self.over(what, why));
                     }
                     self.ops.push(stand_in);
                 }
@@ -677,7 +679,7 @@ impl Recorder {
                     what,
                     format!(
                         "drawn {} pixels from the layer's origin on screen, where GTK can't draw it (2^22 = 4,194,304 at most, \
-                         but a rect or a picture)",
+                         but a rect, a picture or text)",
                         reach.round()
                     ),
                 ));
@@ -1792,7 +1794,8 @@ impl Api {
             rec.ops.clear();
             rec.open.clear();
             rec.mask_parts.clear();
-            return Err(format!("draw: {}", too_dear(share)));
+            let why = rec.meter.refused.take().unwrap_or_else(|| too_dear(share));
+            return Err(format!("draw: {why}"));
         }
         if let Some(limit) = rec.meter.offscreen_over() {
             let held = rec.meter.offscreen();
@@ -1820,19 +1823,6 @@ impl Api {
             rec.note(format!(
                 "{pushes} pushes and {saves} saves were left open when draw returned; they were closed"
             ));
-        }
-        // What the software renderer can't draw: an effect's surface past
-        // 2^14 a side in its own coordinates, a radial gradient it can't
-        // place under a turn in a mask or a shadow (round 19, the
-        // coordinator's decisions 2 and 3: Cairo's limits, past which the
-        // process ends, in 0.3 too).
-        let (visible, window, density, glyphs) = rec.meter.cairo_view();
-        if let Err(refused) = crate::cairo_model::check(&rec.ops, visible, window, density, glyphs)
-        {
-            rec.ops.clear();
-            rec.open.clear();
-            rec.mask_parts.clear();
-            return Err(format!("{}: {}", refused.call, refused.why));
         }
         Ok(DisplayList {
             ops: std::mem::take(&mut rec.ops),

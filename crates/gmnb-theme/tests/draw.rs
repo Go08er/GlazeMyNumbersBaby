@@ -5435,13 +5435,14 @@ fn r19_a_single_shadow_level_charges_its_content_once() {
 
 /// Round 19, the coordinator's decisions 2 and 3 (Cairo's limits, which end
 /// the process in 0.3 too, measured on GTK 4.24's software renderer with
-/// gdb), as they stand with replay's push before a blur: a radial gradient
-/// Cairo can't hand pixman, under a turn in a mask of luminance or
-/// inverted, and a shadow whose blur's surface would pass 2^14 a side in its
-/// own coordinates, are refused; what is well within them is drawn, and so
-/// is what 0.3 crashed on in a blur under a turn that the push has GTK draw
-/// in the blur's own frame. In the meter fuzz's frame (96 x 72), as the fuzz
-/// found them.
+/// gdb), as the meter checks them since round 19's batch (the coordinator's
+/// Option A, in place of a model of the renderer): a radial gradient of more
+/// than one colour under a turn in a mask of luminance or inverted, its
+/// centre or radius past 2^14 pixels, and a shadow whose blur's surface
+/// would pass 2^14 a side in its own coordinates, are refused; what is well
+/// within them is drawn, and so is what 0.3 crashed on in a blur under a
+/// turn that replay's push has GTK draw in the blur's own frame. In the
+/// meter fuzz's frame (96 x 72), as the fuzz found them.
 #[test]
 fn r19_what_the_software_renderer_cannot_draw_is_refused() {
     let at = |case: &str, x: f64| -> Result<(f64, f64), String> {
@@ -5491,11 +5492,13 @@ fn r19_what_the_software_renderer_cannot_draw_is_refused() {
         r#"draw:fill(gmnb.path():curve_to(0.0, 1.0021945040766056, -133.99534992917086, 95.8759276615625, -134612.82045067873, -19.306204773917628):line_to({X}, 0.0005585353637214363), gmnb.radial({ at = { 0.8572386200754449, 0.489089177037609 }, radius = 'farthest-corner', colors = { '#520bf27c', '#39148801' } }))  draw:pop() "#,
         r#"draw:stroke(gmnb.path():move_to(10, 10), 39.9038027753725, gmnb.linear({ from = { -9.097202640370405, 0.5 }, to = { 59.92893366461047, 0.0 }, colors = { '#c6539d7a', '#5e2d3139' } }))  draw:restore() "#,
     );
-    for x in [500_000.0, 2_500_000.0] {
-        at(radial_in_mask, x).unwrap_or_else(|e| panic!("{x}: {e}"));
+    // (Its radius is past 2^14 whatever `x`, 164,406 px at 1,000: the
+    // shape reaches to -134,613. Cairo drew it to 2.5 x 10^6, inside the
+    // margin.)
+    for x in [1_000.0, 500_000.0, 3_000_000.0] {
+        let e = at(radial_in_mask, x).unwrap_err();
+        assert!(e.contains("a radial gradient under a turn"), "{x}: {e}");
     }
-    let e = at(radial_in_mask, 3_000_000.0).unwrap_err();
-    assert!(e.contains("a radial gradient under a turn"), "{e}");
     // A curve's fill under scale(0.0077, -0.6) and rotate(171) in a blur
     // holding a shadow (crash-21002-20671): in 0.3 the shadow's blur surface
     // was 17,883 px wide at a control point of 2 x 10^5 (drawn) and 35,699
@@ -5573,4 +5576,175 @@ fn r18_svg_data_gtk_makes_no_path_of_is_read_to_its_end() {
     );
     // (GTK's builder never moved: the line from its start, (0, 0).)
     assert_eq!(gmnb_theme::path::bounds(path), Some([0.0, 0.0, 10.0, 10.0]));
+}
+
+/// Claude's nineteenth review, CC1 (Medium): with replay's push, a blur
+/// under a turn and a scale that shrinks one way makes its surface in its
+/// own frame, where what it holds can be tens of thousands of pixels wide;
+/// past Cairo's 32,767 the software renderer makes none, and leaves the
+/// window blank (in a mask of luminance or inverted, the process ends). The
+/// model of the renderer left a blur's surface out. A blur's surface past
+/// 2^14 a side in its own coordinates is refused, everywhere: under
+/// `scale(0.002, 1)` and `rotate(10)` a rect 10^5 wide makes one of 47,296 x
+/// 62 (as gdb measured it); 10^4 wide, drawn.
+#[test]
+fn r19_a_blur_past_the_software_renderers_side_is_refused() {
+    let blur = |w: &str, mask: &str| {
+        let body = format!(
+            "draw:save() draw:scale(0.002, 1) draw:rotate(10) draw:push_blur(4) \
+             draw:rect(0, 0, {w}, 50, '#ff0000') draw:pop() draw:restore()"
+        );
+        let body = match mask {
+            "" => body,
+            mode => format!(
+                "draw:push_mask('{mode}') draw:rect(0, 0, 96, 72, '#ffffff') draw:pop() {body} draw:pop()"
+            ),
+        };
+        charged("blur-side", &body, 96.0, 72.0)
+    };
+    for mask in ["", "luminance", "inverted-alpha"] {
+        let e = blur("1e5", mask).unwrap_err();
+        assert!(
+            e.contains("a blur whose surface would be 47296 x 62 pixels"),
+            "{mask}: {e}"
+        );
+        blur("1e4", mask).unwrap_or_else(|e| panic!("{mask}: {e}"));
+    }
+}
+
+/// Astra's nineteenth review, C2–C4: what GTK draws nothing of the
+/// renderer's limits don't refuse. A shadow of a colour GTK takes as clear
+/// (an alpha under 255 / 65535, `gdk_color_is_clear`) it doesn't draw; one
+/// inside an opacity of 0 it doesn't either (it makes a node of no colour
+/// in its place); a radial gradient of one colour it makes a colour (in a
+/// pad, its default). The model refused each where it would refuse it drawn.
+#[test]
+fn r19_what_gtk_draws_nothing_of_is_not_refused() {
+    let shadow = |color: &str| {
+        format!(
+            "draw:save() draw:scale(0.001, 1) draw:rotate(45) \
+             draw:push_shadow({{ {{ x = 0, y = 0, blur = 4, color = '{color}' }} }}) \
+             draw:rect(0, 0, 1e7, 50, '#ff0000') draw:pop() draw:restore()"
+        )
+    };
+    let at = |body: &str| charged("drawn-nothing", body, 96.0, 72.0);
+    // Drawn (an alpha of 1/255 is past GTK's clear): refused.
+    let e = at(&shadow("#00000001")).unwrap_err();
+    assert!(
+        e.contains("a shadow whose blur's surface would be 48044 x 96"),
+        "{e}"
+    );
+    // Clear, or at an opacity of 0: taken.
+    at(&shadow("#00000000")).unwrap();
+    at(&format!(
+        "draw:push_opacity(0) {} draw:pop()",
+        shadow("#000000")
+    ))
+    .unwrap();
+    // A radial gradient 40,000 px off under a turn in a luminance mask: of
+    // two colours refused, of one taken.
+    let radial = |colors: &str| {
+        format!(
+            "draw:push_mask('luminance') draw:rect(0, 0, 96, 72, '#ffffff') draw:pop() \
+             draw:save() draw:rotate(30) draw:rect(0, 0, 96, 72, gmnb.radial({{ center = {{ 40000, 0 }}, \
+             radius = 10, colors = {{ {colors} }} }})) draw:restore() draw:pop()"
+        )
+    };
+    let e = at(&radial("'#ffffff', '#000000'")).unwrap_err();
+    assert!(e.contains("a radial gradient under a turn"), "{e}");
+    at(&radial("'#ffffff', '#ffffff'")).unwrap();
+}
+
+/// Claude's nineteenth review, CC2 (Medium), and Astra's, C6: what nested
+/// shadows left open hold was charged once as the frame ended, not as many
+/// times as Cairo draws it (14 levels left open were taken at 40.9% of a
+/// frame, and took Cairo 109.5 s). Left open, they are closed as a pop
+/// closes them: charged as popped.
+#[test]
+fn r19_shadows_left_open_are_charged_as_popped() {
+    let mut zigzag = String::from("gmnb.path():move_to(0, 0)");
+    for i in 0..200 {
+        zigzag.push_str(&format!(":line_to({}, {})", (i * 7) % 90, (i * 13) % 70));
+    }
+    let body = format!("draw:fill({zigzag}:close(), '#336699')");
+    for depth in [2, 4, 6] {
+        let open =
+            "draw:push_shadow({ { x = 2, y = 2, blur = 0, color = '#00000080' } }) ".repeat(depth);
+        let popped = charged(
+            "shadows-popped",
+            &format!("{open}{body} {}", "draw:pop() ".repeat(depth)),
+            96.0,
+            72.0,
+        )
+        .unwrap();
+        let left = charged("shadows-left", &format!("{open}{body}"), 96.0, 72.0).unwrap();
+        assert!(
+            (left.0 - popped.0).abs() <= 1e-9 * popped.0 && left.1 == popped.1,
+            "{depth}: left open {left:?}, popped {popped:?}"
+        );
+    }
+}
+
+/// Astra's nineteenth review, C2: a clear shadow (`gdk_color_is_clear`) is
+/// no copy: GTK's software renderer skips it, and draws what the level
+/// holds once for each shadow it draws and once itself. Six nested levels
+/// of a clear shadow were charged 2^6 copies; they cost what one level of
+/// a drawn one does, about.
+#[test]
+fn r19_clear_shadows_are_no_copies() {
+    let mut zigzag = String::from("gmnb.path():move_to(0, 0)");
+    for i in 0..200 {
+        zigzag.push_str(&format!(":line_to({}, {})", (i * 7) % 90, (i * 13) % 70));
+    }
+    let body = format!("draw:fill({zigzag}:close(), '#336699')");
+    let cost = |color: &str, depth: usize| {
+        let open =
+            format!("draw:push_shadow({{ {{ x = 2, y = 2, blur = 0, color = '{color}' }} }}) ")
+                .repeat(depth);
+        charged(
+            "clear-copies",
+            &format!("{open}{body} {}", "draw:pop() ".repeat(depth)),
+            96.0,
+            72.0,
+        )
+        .unwrap()
+        .0
+    };
+    let (clear, drawn, one) = (
+        cost("#00000000", 6),
+        cost("#00000080", 6),
+        cost("#00000080", 1),
+    );
+    assert!(
+        clear < 2.0 * one && drawn > 10.0 * clear,
+        "{clear} {drawn} {one}"
+    );
+}
+
+/// Astra's nineteenth review, C7: a blurred shadow's surface is the clip's
+/// extents in its own units at the transform's scales
+/// (`gsk_cairo_blur_start_drawing`), which under a turn and a scale that
+/// shrinks one way is far larger than its box on the screen; it was charged
+/// as that box (its side alone was checked). Under `scale(0.02, 1)` and
+/// `rotate(45)`, a shadow blurred by 4 over the 96 x 72 window blurs about
+/// 2,400 x 96 pixels: charged and held for them.
+#[test]
+fn r19_a_shadows_own_surface_is_charged() {
+    let shadow = |t: &str| {
+        charged(
+            "shadow-own",
+            &format!(
+                "draw:save() {t} draw:push_shadow({{ {{ x = 0, y = 0, blur = 4, color = '#000000' }} }}) \
+                 draw:rect(0, 0, 1e5, 50, '#ff0000') draw:pop() draw:restore()"
+            ),
+            96.0,
+            72.0,
+        )
+        .unwrap()
+    };
+    let (turned, plain) = (shadow("draw:scale(0.02, 1) draw:rotate(45)"), shadow(""));
+    assert!(
+        turned.0 > 10.0 * plain.0 && turned.1 > 1.0e6,
+        "{turned:?} {plain:?}"
+    );
 }

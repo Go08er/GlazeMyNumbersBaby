@@ -22,7 +22,7 @@
 //! a larger window, more.
 
 use crate::draw::{BlendMode, Filter, LineCap, LineJoin, MaskMode, Op, Rect, Stroke};
-use crate::types::{GradientKind, Paint, Shadow};
+use crate::types::{Extent, GradientKind, Paint, Shadow};
 
 /// The area the weights are of: the window they were measured in.
 pub const REFERENCE_AREA: f64 = 760.0 * 640.0;
@@ -558,17 +558,16 @@ fn normalize_angle(angle: f32) -> f32 {
 const HISTORY: usize = 64;
 
 /// GTK 4.24's snapshot goes on in a frame of its own (an "autopush")
-/// wherever a call's check of the transform in force fails, and
-/// `gtk_snapshot_push_blur` gives the blur the transform of the state its
-/// check read before it pushed one: under a turn, a mirror or an uneven
-/// scale, what is drawn in the blur is transformed twice. Which calls push
-/// a frame is replay's to say, and the meter doesn't model it (16-CC1:
-/// its model pushed for four kinds of call replay hands GTK nothing of, or
-/// hands with a weaker check, and a blur GTK transforms twice was then
-/// charged as single, 1.1% of 40 conics GTK took 461 ms over). GTK's frame
-/// can be anywhere in the transform's history with a call between; the
-/// meter takes every such place in doubt, and charges what depends on it
-/// as the dearest of them.
+/// wherever a call's check of the transform in force fails, and what is
+/// drawn after is drawn in that frame: a blur's surface is made in its
+/// units, and a box shadow's box in its scales (replay pushes the frame
+/// before each blur itself, round 19, so a blur is drawn once, where it is
+/// meant). Which calls push a frame is replay's to say, and the meter
+/// doesn't model it (16-CC1: its model pushed for four kinds of call replay
+/// hands GTK nothing of, or hands with a weaker check). GTK's frame can be
+/// anywhere in the transform's history with a call between; the meter
+/// takes every such place in doubt, and charges what depends on it as the
+/// dearest of them.
 ///
 /// A piece of the history: steps taken with no call between them (GTK
 /// pushes no frame inside it), or translations with calls between them.
@@ -866,6 +865,76 @@ fn gtk_blur_reach(radius: f64) -> f64 {
     (radius * 3.0 * std::f64::consts::TAU.sqrt() / 4.0 * 1.5 + 0.5).floor()
 }
 
+/// The most pixels a side an effect's surface may have in its own
+/// coordinates, and how far from what it is drawn into a radial gradient's
+/// centre or radius may lie where the software renderer can't place it:
+/// half of Cairo's `MAX_IMAGE_SIZE`, 32,767 (round 19's batch, the
+/// coordinator's Option A). Past Cairo's side it makes no surface: a blur
+/// then draws nothing and leaves the window blank, and in a mask of
+/// luminance or inverted, or as a shadow's, the process ends (Claude's
+/// nineteenth review, CC1; round 18's crash classes, in 0.3 too).
+pub(crate) const SURFACE_SIDE: f64 = 16_384.0;
+
+/// GTK's colour of nothing (`gdk_color_is_clear`, GTK 4.24): an alpha under
+/// 255 / 65535. A shadow of one GTK doesn't draw, nor blur.
+fn clear(c: [f32; 4]) -> bool {
+    c[3] < 255.0 / 65535.0
+}
+
+/// The surface the software renderer blurs a shadow's copy into
+/// (`gsk_cairo_blur_start_drawing`, GTK 4.24), its sides in pixels: the
+/// clip's extents in the shadow's own units, grown by its blur's reach on
+/// each side, at the scales of `t`, from the theme's coordinates to the
+/// pixels of what it is drawn into (its column's length, and the rest of
+/// its determinant), where the shadow's node is clipped to `b` (its box met
+/// with what can be seen, in those pixels). `blur` as written; GTK takes it
+/// in the positive uniform scale of `m`, the transform in force, if it is
+/// one (else in a frame of its own, at 1). `None`: a blur too small for a
+/// surface (half of it, so taken, a pixel at most).
+fn shadow_surface(t: &Affine, b: [f64; 4], m: &Affine, blur: f64) -> Option<[f64; 2]> {
+    let [a, _, _, d, _, _] = m.0;
+    let s = if !m.turned() && a > 0.0 && (a - d).abs() <= 1e-9 * a {
+        a
+    } else {
+        1.0
+    };
+    if 0.5 * blur * s <= 1.0 {
+        return None;
+    }
+    let user = t.inverse()?.bound(b);
+    let [ta, tb, tc, td, _, _] = t.0;
+    let det = (ta * td - tb * tc).abs();
+    let (xs, ys) = if ta != 0.0 || tb != 0.0 {
+        let xs = ta.hypot(tb);
+        (xs, det / xs)
+    } else {
+        let ys = tc.hypot(td);
+        (det / ys, ys)
+    };
+    let by = gtk_blur_reach(0.5 * blur * s) / s;
+    Some([
+        (xs * (user[2] - user[0] + 2.0 * by)).trunc(),
+        (ys * (user[3] - user[1] + 2.0 * by)).trunc(),
+    ])
+}
+
+/// A side past [`SURFACE_SIDE`], as a refusal says it.
+fn surface_refusal(what: &str, [w, h]: [f64; 2]) -> String {
+    let side = |v: f64| {
+        if v < 1e9 {
+            format!("{v:.0}")
+        } else {
+            format!("{v:.3e}")
+        }
+    };
+    format!(
+        "{what} would be {} x {} pixels in its own coordinates, past the 16384 a side the \
+         software renderer is held to here (Cairo makes none past 32767)",
+        side(w),
+        side(h)
+    )
+}
+
 /// GTK's box of a box shadow (`gsk_outset_shadow_node_new` and
 /// `gsk_inset_shadow_node_new`, GTK 4.24): an inset one, its box; an outset
 /// one, its box grown on each side as far as its spread and its blur's
@@ -1029,6 +1098,16 @@ struct Level {
     /// once itself), every other level's once; the outermost shadow's
     /// aren't charged ([`Meter::copies`]).
     copies: f64,
+    /// An opacity of 0: GTK draws nothing of what is in it, and makes a
+    /// node of no colour over its box instead (`gtk_snapshot_collect_opacity`).
+    hidden: bool,
+    /// Either part of a mask of luminance, inverted luminance or inverted
+    /// alpha: the software renderer ends the process on a pattern it can't
+    /// make inside one ([`Meter::radial_out_of_place`]).
+    fatal: bool,
+    /// A shadow's blurs that make a surface of their own, as written: one
+    /// GTK draws ([`clear`]) and blurs.
+    shadow_blurs: Vec<f64>,
 }
 
 /// A surface a level blurs: points for each [`REFERENCE_AREA`] of it; how
@@ -1040,6 +1119,8 @@ struct Surface {
     weight: f64,
     growth: f64,
     shift: [f64; 2],
+    /// A shadow's blurred copy's: its blur, as written ([`shadow_surface`]).
+    shadow: Option<f64>,
 }
 
 /// A blur's own coordinates: GTK's frame its node is in (the transform node
@@ -1106,6 +1187,10 @@ pub(crate) struct Meter {
     charged_area: f64,
     /// What it says of the shape it took last ([`Verdict`]).
     verdict: Verdict,
+    /// Why the frame is refused, past what the software renderer can draw
+    /// ([`SURFACE_SIDE`], [`Meter::radial_out_of_place`]): the error a
+    /// charge returned then says so, not the frame's cost.
+    pub(crate) refused: Option<String>,
 }
 
 /// What the toolkit makes a font of: a family list, a size, a weight, a
@@ -1152,6 +1237,7 @@ impl Meter {
             // what it can show.
             allowance: POINTS * scale * area(Some(visible)).max(REFERENCE_AREA) / REFERENCE_AREA,
             spent: 0.0,
+            refused: None,
             dash_units: 0.0,
             picture: 0.0,
             fonts: Vec::new(),
@@ -1166,18 +1252,6 @@ impl Meter {
             charged_area: 0.0,
             verdict: Verdict::Drawn,
         }
-    }
-
-    /// What the software renderer's model needs of the frame
-    /// ([`crate::cairo_model::check`]): the region that can be seen, the
-    /// window, the device pixels to the layer's pixel, and the glyphs' box.
-    pub(crate) fn cairo_view(&self) -> ([f64; 4], [f64; 4], f64, [f64; 4]) {
-        (
-            self.visible,
-            self.offscreen.surface,
-            self.offscreen.density,
-            self.glyphs,
-        )
     }
 
     /// The box around all the frame charged over ([`Meter::charged`]).
@@ -1697,6 +1771,13 @@ impl Meter {
         // has closed: the fewer copies of before and after.
         let (spent, copies) = (self.spent, self.copies());
         let taken = self.take_op(op);
+        if taken.is_ok()
+            && matches!(self.verdict, Verdict::Drawn)
+            && let Some(why) = self.radial_out_of_place(op)
+        {
+            self.refused.get_or_insert(why);
+            return Err(0.0);
+        }
         let copies = copies.min(self.copies());
         if copies > 1.0 {
             self.spent = spent + (self.spent - spent) * copies;
@@ -1783,8 +1864,12 @@ impl Meter {
                 }
                 return Ok(());
             }
-            Op::PushOpacity(_) => {
+            Op::PushOpacity(o) => {
                 self.open(OPACITY, [0.0; 4], None, false);
+                if let Some(level) = self.levels.last_mut() {
+                    // (GTK's opacity, clamped to 0 to 1: 0 draws nothing.)
+                    level.hidden = o.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater);
+                }
                 return Ok(());
             }
             Op::PushBlur(r) => {
@@ -1812,6 +1897,7 @@ impl Meter {
                         weight: BLUR_SURFACE,
                         growth: SURFACE_GROWTH * device,
                         shift: [0.0, 0.0],
+                        shadow: None,
                     }));
                 }
                 return Ok(());
@@ -1847,7 +1933,14 @@ impl Meter {
                 });
                 self.open(SHADOW_DRAWN * list.len() as f64, reach, None, false);
                 if let Some(level) = self.levels.last_mut() {
-                    level.copies = list.len() as f64 + 1.0;
+                    // (A clear one GTK doesn't draw: Astra's nineteenth
+                    // review, C2.)
+                    let drawn = list.iter().filter(|s| !clear(s.color));
+                    level.copies = drawn.clone().count() as f64 + 1.0;
+                    level.shadow_blurs = drawn
+                        .filter(|s| s.blur > 0.0)
+                        .map(|s| f64::from(s.blur))
+                        .collect();
                 }
                 // Each blurred one over its surface, at its blur in the
                 // layer's pixels (Gemini's fifth review, item 10: charged
@@ -1855,11 +1948,12 @@ impl Meter {
                 // 1,000 was one of 0.1).
                 let blurred: Vec<Surface> = list
                     .iter()
-                    .filter(|s| s.blur > 0.0)
+                    .filter(|s| s.blur > 0.0 && !clear(s.color))
                     .map(|s| Surface {
                         weight: SHADOW_SURFACE,
                         growth: SURFACE_GROWTH * f64::from(s.blur) * by,
                         shift: shift(s),
+                        shadow: Some(f64::from(s.blur)),
                     })
                     .collect();
                 self.blurs(blurred.into_iter());
@@ -1874,8 +1968,13 @@ impl Meter {
                     Op::PushMask(mode) => mask_weight(*mode),
                     _ => 0.0,
                 };
+                let fatal = matches!(op, Op::PushMask(mode) if *mode != MaskMode::Alpha);
                 self.open(weight, [0.0; 4], None, blend);
                 self.open(0.0, [0.0; 4], None, false);
+                let n = self.levels.len();
+                for level in &mut self.levels[n - 2..] {
+                    level.fatal = fatal;
+                }
                 if let (Op::PushMask(mode), Some(level)) = (op, self.levels.last_mut()) {
                     level.mask_part = Some(*mode);
                 }
@@ -2072,6 +2171,95 @@ impl Meter {
         Some(b)
     }
 
+    /// Whether what is drawn now is inside an opacity of 0 (GTK draws none
+    /// of it).
+    fn hidden(&self) -> bool {
+        self.levels.iter().any(|l| l.hidden)
+    }
+
+    /// From the layer's coordinates to the pixels of the surface what is
+    /// drawn now is drawn into: the innermost blur's, in its frame's units
+    /// (`gsk_blur_node_draw` draws its child into an image of its own), or
+    /// the window's.
+    fn layer_to_surface(&self) -> Affine {
+        match self.levels.iter().rev().find_map(|l| l.locals.first()) {
+            Some(l) => l.inv,
+            None => {
+                let d = self.offscreen.density;
+                let d = if d > 0.0 { d } else { 1.0 };
+                Affine([d, 0.0, 0.0, d, 0.0, 0.0])
+            }
+        }
+    }
+
+    /// A radial gradient the software renderer can't place, as a refusal
+    /// says it: one of more than one colour (GTK makes one of a single
+    /// colour a colour), under a turn in the surface it is drawn into,
+    /// inside a mask of luminance, inverted luminance or inverted alpha,
+    /// its centre or its radius past [`SURFACE_SIDE`] pixels there. Cairo
+    /// can't hand pixman its pattern (its matrix past 16.16) and gives the
+    /// mask nothing, on which GTK ends the process (round 18's crash class,
+    /// in 0.3 too). In a blur it is drawn in the blur's own frame, unturned
+    /// (replay's push before it, round 19).
+    fn radial_out_of_place(&self, op: &Op) -> Option<String> {
+        let paint = match op {
+            Op::Rect { paint, .. }
+            | Op::RoundedRect { paint, .. }
+            | Op::Circle { paint, .. }
+            | Op::Fill { paint, .. }
+            | Op::Stroke { paint, .. }
+            | Op::Text { paint, .. }
+            | Op::Glyph { paint, .. } => paint,
+            _ => return None,
+        };
+        let Paint::Gradient(g) = paint else {
+            return None;
+        };
+        if !matches!(g.kind, GradientKind::Radial)
+            || g.colors.len() < 2
+            || g.colors.iter().all(|c| *c == g.colors[0])
+            || !self.levels.iter().any(|l| l.fatal)
+            || self.hidden()
+        {
+            return None;
+        }
+        let t = self.layer_to_surface().then(&self.m);
+        if !t.turned() {
+            return None;
+        }
+        // Where replay places it: in the shape's box.
+        let [x0, y0, x1, y1] = shape_box(op, self.glyphs)?;
+        let (x, y, w, h) = (x0, y0, x1 - x0, y1 - y0);
+        let (cx, cy) = match g.pixels.center {
+            Some([cx, cy]) => (f64::from(cx), f64::from(cy)),
+            None => (x + f64::from(g.at[0]) * w, y + f64::from(g.at[1]) * h),
+        };
+        let (rx, ry) = match g.pixels.radius {
+            Some(r) => (f64::from(r), f64::from(g.pixels.radius_y.unwrap_or(r))),
+            None => {
+                let (l, r) = ((cx - x).abs(), (x + w - cx).abs());
+                let (t, b) = ((cy - y).abs(), (y + h - cy).abs());
+                let corner = std::f64::consts::SQRT_2;
+                match g.extent {
+                    Extent::ClosestSide => (l.min(r), t.min(b)),
+                    Extent::FarthestSide => (l.max(r), t.max(b)),
+                    Extent::ClosestCorner => (l.min(r) * corner, t.min(b) * corner),
+                    Extent::FarthestCorner => (l.max(r) * corner, t.max(b) * corner),
+                }
+            }
+        };
+        let [px, py, _, _] = t.bound([cx, cy, cx, cy]);
+        let radius = rx.max(ry) * t.magnitude();
+        (px.abs() > SURFACE_SIDE || py.abs() > SURFACE_SIDE || radius > SURFACE_SIDE).then(|| {
+            format!(
+                "a radial gradient under a turn in a mask of luminance or inverted, its centre at \
+                 ({px:.0}, {py:.0}) and its radius {radius:.0} pixels in what it is drawn into, which \
+                 the software renderer can't place past 16384 (held to here; past pixman's 16.16, \
+                 the process ends)"
+            )
+        })
+    }
+
     fn open(&mut self, weight: f64, reach: Reach, clip: Option<Option<[f64; 4]>>, whole: bool) {
         self.levels.push(Level {
             m: self.m,
@@ -2089,6 +2277,9 @@ impl Meter {
             locals: Vec::new(),
             inner_held: 0.0,
             copies: 1.0,
+            hidden: false,
+            fatal: false,
+            shadow_blurs: Vec::new(),
         });
     }
 
@@ -2200,6 +2391,41 @@ impl Meter {
         // What can be seen where the level's node is drawn: the clips
         // around it (a blur's own surface is cut to it).
         let clip = self.seen_clip(self.reachable());
+        // What the software renderer can't make ([`SURFACE_SIDE`]): a
+        // blur's surface, in its own frame (below); a shadow's copy's, its
+        // clip's extents in its own units (`gsk_shadow_node_draw` clips to
+        // its node's box first).
+        if !level.hidden && !self.hidden() {
+            for l in &level.locals {
+                let by = gtk_blur_reach(0.5 * l.radius);
+                let at = (|| {
+                    let clip = grow(l.inv.bound(clip?), by);
+                    let seen = grow(l.inv.bound(level.content?), by);
+                    meet(meet(grow(l.content?, by), seen)?, clip)
+                })();
+                if let Some([x0, y0, x1, y1]) = at {
+                    let sides = [(x1 - x0).ceil(), (y1 - y0).ceil()];
+                    if sides.iter().any(|v| *v > SURFACE_SIDE) {
+                        self.refused
+                            .get_or_insert(surface_refusal("a blur whose surface", sides));
+                        return Err(0.0);
+                    }
+                }
+            }
+            if let Some(b) = reached {
+                let to = self.layer_to_surface();
+                let t = to.then(&level.m);
+                for &blur in &level.shadow_blurs {
+                    if let Some(sides) = shadow_surface(&t, to.bound(b), &level.m, blur)
+                        && sides.iter().any(|v| *v > SURFACE_SIDE)
+                    {
+                        self.refused
+                            .get_or_insert(surface_refusal("a shadow whose blur's surface", sides));
+                        return Err(0.0);
+                    }
+                }
+            }
+        }
         for s in &level.surfaces {
             let surface = level.content.and_then(|[x0, y0, x1, y1]| {
                 let [dx, dy] = s.shift;
@@ -2216,19 +2442,46 @@ impl Meter {
                 // (16-C2). On the screen, as GL makes it. (The clip's
                 // extents where its node is drawn, grown by its reach, met
                 // with what is drawn in it grown so too.)
-                let own = level
-                    .locals
-                    .iter()
-                    .filter_map(|l| {
-                        let by = gtk_blur_reach(0.5 * l.radius);
-                        let clip = grow(l.inv.bound(clip?), by);
-                        let seen = grow(l.inv.bound(level.content?), by);
-                        let at = meet(meet(grow(l.content?, by), seen)?, clip)?;
-                        Some(area(Some(at)))
-                    })
-                    .fold(0.0, f64::max);
+                let (own, own_held) = match s.shadow {
+                    None => {
+                        let own = level
+                            .locals
+                            .iter()
+                            .filter_map(|l| {
+                                let by = gtk_blur_reach(0.5 * l.radius);
+                                let clip = grow(l.inv.bound(clip?), by);
+                                let seen = grow(l.inv.bound(level.content?), by);
+                                let at = meet(meet(grow(l.content?, by), seen)?, clip)?;
+                                Some(area(Some(at)))
+                            })
+                            .fold(0.0, f64::max);
+                        (own, own)
+                    }
+                    // A shadow's copy's, the clip's extents in its own units
+                    // (Astra's nineteenth review, C7: charged as its side,
+                    // a shadow under a turn and a scale that shrinks one way
+                    // was charged its box on the screen): in the pixels of
+                    // what it is drawn into, and in the layer's.
+                    Some(blur) => {
+                        let to = self.layer_to_surface();
+                        let px = reached
+                            .and_then(|b| {
+                                shadow_surface(&to.then(&level.m), to.bound(b), &level.m, blur)
+                            })
+                            .map_or(0.0, |[w, h]| w * h);
+                        let top = !self.levels.iter().any(|l| !l.locals.is_empty());
+                        (
+                            if top {
+                                px / (d * d).max(f64::MIN_POSITIVE)
+                            } else {
+                                px
+                            },
+                            px,
+                        )
+                    }
+                };
                 // (A shadow's blurs are made one after another.)
-                held = held.max(SURFACE_HELD * (area(surface) * d * d).max(own));
+                held = held.max(SURFACE_HELD * (area(surface) * d * d).max(own_held));
                 self.spent += BLUR_CALL;
                 self.charge(s.weight, surface)?;
                 let screen = area(surface);
@@ -2253,8 +2506,12 @@ impl Meter {
 
     /// The frame is done: what is still open is closed.
     pub(crate) fn finish(&mut self) -> Result<(), f64> {
+        // (As a pop closes it: inside shadows, its charge as many times as
+        // Cairo draws it. Claude's nineteenth review, CC2, and Astra's, C6:
+        // closed here as they were, 14 nested shadows left open were taken
+        // at 40.9% of a frame, and took Cairo 109.5 s.)
         while !self.levels.is_empty() {
-            self.close()?;
+            self.take(&Op::Pop)?;
         }
         Ok(())
     }
@@ -2448,7 +2705,11 @@ impl Meter {
             Op::PushBlur(r) if *r > 0.0 => HELD_BLUR,
             Op::PushShadow(list) if !list.is_empty() => {
                 HELD_SURFACE
-                    + HELD_SHADOW_BLUR * list.iter().filter(|s| s.blur > 0.0).count() as f64
+                    + HELD_SHADOW_BLUR
+                        * list
+                            .iter()
+                            .filter(|s| s.blur > 0.0 && !clear(s.color))
+                            .count() as f64
             }
             Op::PushOpacity(_) | Op::PushBlur(_) | Op::PushShadow(_) => 0.0,
             Op::PushMask(_) | Op::PushBlend(_) => {
