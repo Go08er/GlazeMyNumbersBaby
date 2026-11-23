@@ -210,7 +210,8 @@ yours to edit, delete or replace.
   (`GMNB_SCREENSHOT` without `GMNB_REAL_STORE`) writes nothing: GMNB's own
   copies stand in for the built-in themes that have no folder, and it
   keeps no compiled module (it compiles its theme's modules afresh, and
-  reads and writes none on the disk).
+  reads and writes none on the disk; Settings' *Keep compiled themes on
+  disk* shows off there, can't be changed and leaves what is kept alone).
 - **The list.** Settings lists the base look ("GMNB", which is GMNB itself:
   it has no folder, can't be deleted and is always first), then the
   built-in themes' ids in the order above where there is a folder, then

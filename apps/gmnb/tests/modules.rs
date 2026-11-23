@@ -1538,6 +1538,47 @@ fn keeping_compiled_themes_turned_off_removes_them_and_keeps_nothing_more() {
     assert_eq!(kept(&profile).len(), 1);
 }
 
+/// The full-scope review of 9e091e0 (Astra's, Medium; its probe): in a
+/// screenshot's run, which keeps no compiled module (its cache off),
+/// Settings' *Keep compiled themes on disk* showed the saved setting, on,
+/// and turned off, on and off it set the user's folder of them and removed
+/// what GMNB kept there. In such a run the row shows it off and can't be
+/// changed, and what is kept stays.
+#[test]
+fn round20_a_screenshots_run_leaves_the_kept_modules_alone() {
+    let display = display_or_skip!();
+    let profile = Profile::new("shot-switch");
+    run_modules(&display, &profile, "quit", &[]);
+    let files = kept(&profile);
+    assert_eq!(files.len(), 1);
+    let shot = profile.path("shot.png");
+    let app = Running::start(
+        &display,
+        &profile,
+        &[
+            ("GMNB_THEME", "modules"),
+            ("GMNB_SCREENSHOT", shot.to_str().unwrap()),
+            ("GMNB_SCREENSHOT_DELAY_MS", "6000"),
+            (
+                "GMNB_STEPS",
+                "settings;switch:wc-module-cache:off;switch:wc-module-cache:on;\
+                 switch:wc-module-cache:off",
+            ),
+        ],
+    );
+    let err = app.finish();
+    assert!(shot.exists(), "no screenshot: {err}");
+    assert_eq!(err.matches("GMNB_STEPS: switched").count(), 3, "{err}");
+    assert_eq!(
+        err.matches("GMNB_STEPS: switched (now off, insensitive)")
+            .count(),
+        3,
+        "{err}"
+    );
+    assert_eq!(kept(&profile), files, "{err}");
+    assert_eq!(saved_module_cache(&profile), Some(true));
+}
+
 /// A theme that is its `theme.wasm` alone (`{ api = 1, name = "Alone" }` in
 /// its `gmnb.theme` section) whose `style` prints `said`.
 fn alone(said: &str) -> Vec<u8> {

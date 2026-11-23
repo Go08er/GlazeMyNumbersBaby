@@ -24,7 +24,9 @@
 //!   line `GMNB_STEPS: pressed <class> (<the button's classes>)`;
 //! - `switch:<css class>:on` (or `:off`): the first switch row with that
 //!   class in the window or its dialog set so, as a click sets it
-//!   (Settings' `wc-module-cache`), then a line `GMNB_STEPS: switched`;
+//!   (Settings' `wc-module-cache`), then a line `GMNB_STEPS: switched`
+//!   and what the row then shows, `(now on)` or `(now off)`, and
+//!   `, insensitive` in them when it can't be changed;
 //! - `choose:<id>`: the theme's row in Settings' list chosen, as a click
 //!   on it chooses it (`base`: the base look), and saved as that is;
 //! - `themes`: what Settings lists, a line on stderr: `themes: ` and each
@@ -304,7 +306,15 @@ fn next(win: Rc<Window>, steps: std::cell::RefCell<VecDeque<Step>>, gap: u64) {
             match found {
                 Some(row) => {
                     row.set_active(on);
-                    eprintln!("GMNB_STEPS: switched");
+                    eprintln!(
+                        "GMNB_STEPS: switched (now {}{})",
+                        if row.is_active() { "on" } else { "off" },
+                        if row.is_sensitive() {
+                            ""
+                        } else {
+                            ", insensitive"
+                        }
+                    );
                 }
                 None => eprintln!("GMNB_STEPS: no switch row with class {class}"),
             }

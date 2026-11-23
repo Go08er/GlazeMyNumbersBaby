@@ -654,9 +654,14 @@ impl Hub {
     /// "Keep compiled themes on disk": on, the modules compiled from now
     /// on are kept (those already in memory are not written); off, nothing
     /// more is read or written there, and what GMNB kept is removed on a
-    /// thread of its own (the main thread never waits on the disk).
+    /// thread of its own (the main thread never waits on the disk). In a
+    /// screenshot's run, which keeps none, nothing (its folder is the
+    /// user's).
     pub fn set_module_cache(&self, on: bool) {
         use gmnb_theme::module::kept;
+        if crate::window::ephemeral() {
+            return;
+        }
         if on {
             kept::set(Some(module_folder()));
         } else {
