@@ -374,11 +374,19 @@ pub const OFF_WINDOW: f64 = 1.0e5;
 /// px): a fill with a curve whose points passed that both ways crashed
 /// every renderer, Cairo, GL and Vulkan alike (from 8,388,600 px), a turned
 /// box shadow the software one (from 8.4 x 10^6), and strokes, rounded
-/// rects and borders past it, among others, the software one too. A
-/// sixteenth of that, about. A rect of any paint, a picture and a clip GTK
-/// draws however far they reach (none crashed at 10^7, turned or not; a
-/// rounded clip neither).
-pub const DRAWN_REACH: f64 = 5.0e5;
+/// rects and borders past it, among others, the software one too. Half of
+/// that, 2^22 = 4,194,304: a margin of two under that fixed-point limit,
+/// and no lower, for a 0.3 theme's arc or circle across the window (a
+/// horizon) reaches millions of pixels and GTK draws it (the coordinator's
+/// eighteenth round: at 5 x 10^5, a sixteenth, 29,988 of 100,000 fuzz
+/// frames f94e5d3 drew were refused). Under a turn the GL and Vulkan
+/// renderers hand Cairo a fill in its own turned frame, where 2^23 comes
+/// at a reach on screen down to 2^23 / sqrt(2): a margin of 1.41 there (a
+/// curve fill under 45 degrees crashed both from 5,900,040; measured at
+/// 15 to 75 degrees, in a blur too). A rect of any paint, a picture and a
+/// clip GTK draws however far they reach (none crashed at 10^7, turned or
+/// not; a rounded clip neither).
+pub const DRAWN_REACH: f64 = 4_194_304.0;
 
 /// What the meter says of the shape it just took (16-G1).
 #[derive(Clone, Copy, Debug, PartialEq)]

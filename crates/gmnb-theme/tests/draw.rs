@@ -614,7 +614,7 @@ fn scales_one_inside_another_stay_within_what_can_be_drawn() {
             true,
         ),
         // (A stroke from the window out to 9 x 10^7 on screen: within 0.3's
-        // reach, past what GTK is handed of a shape since 16-G1, 5 x 10^5;
+        // reach, past what GTK is handed of a shape since 16-G1, 2^22;
         // to 4 x 10^5, drawn.)
         (
             "draw:scale(1e3) draw:stroke(gmnb.path():move_to(0, 0):line_to(400, 0), 1, '#fff')",
@@ -643,7 +643,7 @@ fn scales_one_inside_another_stay_within_what_can_be_drawn() {
         if let Err(failure) = result {
             let why = message(failure);
             assert!(
-                why.contains("10^8") || why.contains("5 × 10^5"),
+                why.contains("10^8") || why.contains("4,194,304 at most"),
                 "{body}: {why}"
             );
         }
@@ -709,7 +709,7 @@ fn scales_one_inside_another_stay_within_what_can_be_drawn() {
 /// (SVG data reaches no further than 10^6: its own test, in `path.rs`.)
 /// (Drawn under `scale(0.01)`: on the screen within 10^5 of the window,
 /// as 16-G1 hands GTK only what is, and refuses a fill with a curve that
-/// reaches past 5 x 10^5.)
+/// reaches past 2^22.)
 #[test]
 fn circles_and_rounded_corners_far_out_are_drawn_as_curves() {
     let (theme, _d) = background(
@@ -4854,7 +4854,7 @@ fn a_uniform_scale_is_one_whose_every_step_is() {
 /// `scale(2)` from half that); a turned box shadow, a stroke of a curve, a
 /// rounded rect and a border past it the software one. What lies past 10^5
 /// of the window is left out (GTK draws nothing of it there, and it is
-/// charged nothing); a shape GTK is handed may reach 5 x 10^5 at most, where
+/// charged nothing); a shape GTK is handed may reach 2^22 = 4,194,304 at most, where
 /// it is drawn and where a blur under a turn has it drawn again, but a rect
 /// or a picture (none crashed at 10^7, turned or not, in any paint). The
 /// meter's fuzz runs these through GTK first (`G1_CASES`).
@@ -4876,16 +4876,28 @@ fn shapes_gtk_cant_draw_are_left_out_or_refused() {
         // (Within the bound where meant, past it where a blur GTK mirrors
         // draws it again: scale(-800, 1) twice is scale(640000, 1).)
         "draw:scale(-800, 1) draw:push_blur(0) draw:fill(gmnb.path():move_to(0, 0):curve_to(100, 10, 200, 20, 500, 30):line_to(0, 40), '#ffffff') draw:pop()",
+        // (Just past 2^22.)
+        "draw:fill(gmnb.path():curve_to(28, 69.18, 1, 0, -4.2e6, 1):line_to(4.2e6, 33.06), '#35c2e946')",
     ] {
         let got = drawn(body);
         assert!(
-            got.as_ref().is_err_and(|m| m.contains("5 × 10^5")),
+            got.as_ref().is_err_and(|m| m.contains("4,194,304 at most")),
             "{body}: {got:?}"
         );
     }
     // Drawn: a rect however far, the same mirrored fill with no blur, an
-    // ordinary card under a turn and an uneven scale in a blur.
+    // ordinary card under a turn and an uneven scale in a blur; and within
+    // 2^22, what 0.3 drew and a bound of 5 x 10^5 refused (the eighteenth
+    // round): a horizon, a circle of radius 10^6 whose top is the window's
+    // middle (2 x 10^6 down), a fill and a stroke of a curve to 4 x 10^6,
+    // a turned box shadow about 3.9 x 10^6 long on screen, in a blur too.
     for body in [
+        "draw:circle(48, 1000036, 1e6, '#335577')",
+        "draw:fill(gmnb.path():curve_to(28, 69.18, 1, 0, -4e6, 1):line_to(4e6, 33.06), '#35c2e946')",
+        "draw:stroke(gmnb.path():move_to(31.4, 4e6):curve_to(13, -42.8, 0, 62, 109, 0), 2, '#ff0000')",
+        "draw:translate(48, 36) draw:rotate(-11.87) draw:scale(1.643, 1.774) draw:translate(-48, -36) \
+         draw:shadow(5.2, -13.7, 52.9, 2.2e6, 63.8, { x = -30.07, y = -0.56, blur = 11.64, spread = 26, color = '#6228474c' })",
+        "draw:push_blur(5) draw:fill(gmnb.path():curve_to(28, 69.18, 1, 0, -4e6, 1):line_to(4e6, 33.06), '#35c2e946') draw:pop()",
         "draw:rect(-500, -500, 1e7, 1e7, gmnb.radial({ colors = { '#ffffff1a', '#ffffff00' } }))",
         "draw:translate(48, 36) draw:rotate(30) draw:translate(-48, -36) draw:rect(-1e7, -10, 2e7, 20, '#ff0000')",
         "draw:scale(-800, 1) draw:fill(gmnb.path():move_to(0, 0):curve_to(100, 10, 200, 20, 500, 30):line_to(0, 40), '#ffffff')",

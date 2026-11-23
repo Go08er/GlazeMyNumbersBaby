@@ -1400,14 +1400,18 @@ What a call does with what it is given:
   in device pixels, the translations included: a shape that lies past
   10^5 of the window (what the blurs and shadows open carry onto it
   counted) is left out, as GTK would draw nothing of it there; a shape
-  handed GTK that reaches past 5 × 10^5 from the layer's origin, where it
-  is drawn and, in a blur under a turn, a mirror or an uneven scale, where
-  GTK 4.24 draws it again, is refused (an error at that line), but a rect
-  of any paint and a picture, which GTK draws however far they reach.
-  (GTK's renderers hand Cairo what they draw of a path, which holds
-  coordinates to 2^23 = 8,388,608: a fill of a curve past that crashed
-  the software, GL and Vulkan renderers alike, and strokes, rounded rects,
-  borders and turned box shadows past it the software one.)
+  handed GTK that reaches past 2^22 = 4,194,304 from the layer's origin,
+  where it is drawn and, in a blur under a turn, a mirror or an uneven
+  scale, where GTK 4.24 draws it again, is refused (an error at that
+  line), but a rect of any paint and a picture, which GTK draws however
+  far they reach. A horizon, a circle of a radius of 10^6 across the
+  window, is drawn. (GTK's renderers hand Cairo what they draw of a path,
+  which holds coordinates to 2^23 = 8,388,608, twice the bound: a
+  fill of a curve past it crashed the software, GL and Vulkan renderers
+  alike, from 8,388,600 on screen (under a turn, the GL and Vulkan ones
+  from 2^23 in the shape's own turned frame: at 45 degrees, from
+  5.9 × 10^6 on screen), and a turned box shadow past it the software
+  one.)
 - `draw:text`'s font is laid onto `text.body` of the style; `nil` is that
   font as it is. A font that can't be read is noted and the rest of it
   used.

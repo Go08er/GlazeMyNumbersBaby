@@ -1128,7 +1128,7 @@ fn render_only(case: &str, dir: &Path) {
 /// 16-G1's least case of each class that crashed GTK's renderers: each is
 /// drawn through GTK first in every run (a crash fails it), and refused
 /// with the note or drawn.
-const G1_CASES: [&str; 7] = [
+const G1_CASES: [&str; 13] = [
     "draw:fill(gmnb.path():curve_to(28, 69.18, 1, 0, -1e7, 1):line_to(1e7, 33.06), '#35c2e946')",
     "draw:scale(2, 2) draw:fill(gmnb.path():curve_to(14, 34.59, 0.5, 0, -5e6, 0.5):line_to(5e6, 16.53), '#35c2e946')",
     "draw:translate(48, 36) draw:rotate(-11.87) draw:scale(1.643, 1.774) draw:translate(-48, -36) draw:shadow(5.2, -13.7, 52.9, 4.85e6, 63.8, { x = -30.07, y = -0.56, blur = 11.64, spread = 26, color = '#6228474c' })",
@@ -1136,6 +1136,14 @@ const G1_CASES: [&str; 7] = [
     "draw:push_clip(39.5, 28.9, 77.6, 1e7, 29.4) draw:rounded_rect(-11.8, 46.4, 118, 2.4e8, 1, '#81a85505') draw:pop()",
     "draw:scale(-800, 1) draw:push_blur(0) draw:fill(gmnb.path():move_to(0, 0):curve_to(100, 10, 200, 20, 500, 30):line_to(0, 40), '#ffffff') draw:pop()",
     "draw:rect(-500, -500, 1e7, 1e7, gmnb.radial({ colors = { '#ffffff1a', '#ffffff00' } }))",
+    // Within 2^22, drawn (the eighteenth round's bound): a horizon, curves
+    // filled and stroked to 4 x 10^6, a turned box shadow, a blur of them.
+    "draw:circle(48, 1000036, 1e6, '#335577')",
+    "draw:fill(gmnb.path():curve_to(28, 69.18, 1, 0, -4e6, 1):line_to(4e6, 33.06), gmnb.linear({ from = { 0, 0 }, to = { 100, 0 }, colors = { '#ff0000', '#0000ff' } }))",
+    "draw:stroke(gmnb.path():move_to(31.4, 4e6):curve_to(13, -42.8, 0, 62, 109, 0), 2, '#ff0000')",
+    "draw:translate(48, 36) draw:rotate(-11.87) draw:scale(1.643, 1.774) draw:translate(-48, -36) draw:shadow(5.2, -13.7, 52.9, 2.2e6, 63.8, { x = -30.07, y = -0.56, blur = 11.64, spread = 26, color = '#6228474c' })",
+    "draw:push_blur(5) draw:rounded_rect(-4e6, -10, 8e6, 100, 30, '#81a85505') draw:border(-4e6, 20, 8e6, 40, 12, 3, '#6802ae0d') draw:pop()",
+    "draw:translate(48, 36) draw:rotate(30) draw:translate(-48, -36) draw:fill(gmnb.path():curve_to(28, 69.18, 1, 0, -4e6, 1):line_to(4e6, 33.06), '#ff0000')",
 ];
 
 /// `count` frames from `seed`.
@@ -1176,7 +1184,13 @@ fn fuzz(seed: u64, count: usize, dir: &Path) -> Found {
                 }
                 Err(e) => {
                     let why = format!("{e:?}");
-                    if !why.contains("5 × 10^5") {
+                    // (The first 7 reach past 2^22, refused but the rect;
+                    // the rest are within it, and drawn.)
+                    if i >= 7 {
+                        found.add("g1: refused within 2^22".into(), || {
+                            format!("{why}\n  in: {case}")
+                        });
+                    } else if !why.contains("4,194,304 at most") {
                         found.add("g1: refused, not for its reach".into(), || {
                             format!("{why}\n  in: {case}")
                         });
