@@ -799,7 +799,9 @@ fn region(levels: &[Level], drawn: &Poly, run: Run) -> Vec<Poly> {
                 let by = 1.5 * r;
                 let held = boxed(pieces.iter().flatten().map(|v| inv.apply(*v)));
                 let clip = boxed(window(0.0).into_iter().map(|v| inv.apply(v)));
-                if !held.is_empty() && area(&cut(&grow(&held, by, true), &grow(&clip, by, true))) > 0.0 {
+                if !held.is_empty()
+                    && area(&cut(&grow(&held, by, true), &grow(&clip, by, true))) > 0.0
+                {
                     pieces = vec![window(0.0)];
                 } else {
                     pieces.clear();
@@ -1066,23 +1068,24 @@ fn case(
     }
     lua.push_str("end");
     // The model: from what is drawn outward.
-    let run = |most: bool, blurs, [masks_pass, copies_joined, clips_boxed, blurs_framed]: [bool; 4]| {
-        on_window(
-            &region(
-                &levels,
-                if most { &hi } else { &lo },
-                Run {
-                    most,
-                    blurs,
-                    masks_pass,
-                    copies_joined,
-                    clips_boxed,
-                    blurs_framed,
-                },
-            ),
-            !most,
-        )
-    };
+    let run =
+        |most: bool, blurs, [masks_pass, copies_joined, clips_boxed, blurs_framed]: [bool; 4]| {
+            on_window(
+                &region(
+                    &levels,
+                    if most { &hi } else { &lo },
+                    Run {
+                        most,
+                        blurs,
+                        masks_pass,
+                        copies_joined,
+                        clips_boxed,
+                        blurs_framed,
+                    },
+                ),
+                !most,
+            )
+        };
     const GTK: [bool; 4] = [false; 4];
     let verdict = if !drawn_shape {
         Verdict::Nothing

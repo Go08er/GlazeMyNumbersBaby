@@ -5737,7 +5737,10 @@ fn r20_a_blurs_surface_holds_all_it_was_handed() {
     };
     for mask in ["", "luminance"] {
         let e = frame(mask, "draw:rect(47000, 0, 10, 50, '#ff0000')").unwrap_err();
-        assert!(e.contains("a blur whose surface would be 47022 x 62"), "{mask}: {e}");
+        assert!(
+            e.contains("a blur whose surface would be 47022 x 62"),
+            "{mask}: {e}"
+        );
         frame(mask, "").unwrap_or_else(|e| panic!("{mask}: {e}"));
     }
 }
@@ -5754,8 +5757,8 @@ fn r20_no_copies_are_charged_inside_an_opacity_of_0() {
     }
     let body = format!("draw:fill({zigzag}:close(), '#336699')");
     let cost = |depth: usize, opacity: &str| {
-        let open = "draw:push_shadow({ { x = 2, y = 2, blur = 0, color = '#00000080' } }) "
-            .repeat(depth);
+        let open =
+            "draw:push_shadow({ { x = 2, y = 2, blur = 0, color = '#00000080' } }) ".repeat(depth);
         charged(
             "hidden-copies",
             &format!(
@@ -5769,5 +5772,8 @@ fn r20_no_copies_are_charged_inside_an_opacity_of_0() {
         .0
     };
     let (hidden, one, shown) = (cost(6, "0"), cost(1, "0"), cost(6, "1"));
-    assert!(hidden < 2.0 * one && shown > 10.0 * hidden, "{hidden} {one} {shown}");
+    assert!(
+        hidden < 2.0 * one && shown > 10.0 * hidden,
+        "{hidden} {one} {shown}"
+    );
 }
