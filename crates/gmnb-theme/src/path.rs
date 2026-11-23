@@ -660,13 +660,19 @@ impl Pen {
             // An arc of a radius of 0 is a line, and one whose ends are the
             // same point none (SVG F.6.2, as GTK reads it: its ends and
             // radii as its builder has them, floats): it was a box of twice
-            // its radius round its ends (Astra's fourteenth review; a
-            // radius that is 0 as a float, Astra's seventeenth, 17-C1).
-            _ if v[0] as f32 == 0.0 || v[1] as f32 == 0.0 => {
+            // its radius round its ends (Astra's fourteenth review).
+            _ if v[0] == 0.0 || v[1] == 0.0 => {
                 let end = pt(v[5], v[6]);
                 self.run(&[], end);
                 end
             }
+            // A radius that is 0 only as a float (written, but under the
+            // least float): GTK's builder works the arc out of floats and
+            // draws nothing of it, no line either, and stays where it is,
+            // at the arc's start: no box, no length (Claude's eighteenth
+            // review, CC3; 17-C1 took it for a line). The data's own point
+            // moves to its end, as GTK's parser's does.
+            _ if v[0] as f32 == 0.0 || v[1] as f32 == 0.0 => pt(v[5], v[6]),
             _ if float(pt(v[5], v[6])) == self.built => pt(v[5], v[6]),
             _ => {
                 // An arc: its radii, grown to reach from one end to the
@@ -2255,7 +2261,9 @@ mod tests {
     /// grow it to about 763 000 (it was checked in doubles, at about 1.49
     /// million, and refused); the second's, two floats apart though their
     /// numbers are 10^-8 apart, to about 3.81 million (checked at 5, it was
-    /// taken). And a radius that is 0 as a float is a line, as GTK has it.
+    /// taken). A radius of 0 is a line; one that is 0 only as a float
+    /// GTK draws nothing of, and its builder stays at the arc's start
+    /// (Claude's eighteenth review, CC3: it was taken for a line).
     #[test]
     fn r17_arc() {
         assert!(
@@ -2274,6 +2282,18 @@ mod tests {
         let (_, reach) = svg_reach("M0 100.000004 A1 5e-12 0 0 1 0 100.0000189").unwrap();
         assert!((1.52e6..1.54e6).contains(&reach), "{reach}");
         assert_eq!(svg_segments("M0 0 A1e-46 5 0 0 1 10 0"), Ok(2));
+        // (Nothing of it: the box of the move alone; a line from where the
+        // builder stayed, not from the arc's end.)
+        assert_eq!(
+            super::svg_shape("M0 0 A1e-46 5 0 0 1 10 0").unwrap().2,
+            Some([0.0; 4])
+        );
+        assert_eq!(
+            super::svg_shape("M0 0 A1e-46 5 0 0 1 10 0 L5 5").unwrap().2,
+            Some([0.0, 0.0, 5.0, 5.0])
+        );
+        let line = super::svg_shape("M0 0 A0 5 0 0 1 10 0").unwrap().2;
+        assert!(line.is_some_and(|b| b[2] >= 10.0), "{line:?}");
     }
 
     /// Each number finite was not enough: an arc of radius 10^12 hung the
