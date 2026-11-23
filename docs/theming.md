@@ -163,7 +163,8 @@ mytheme/
 - `theme.luau` is Luau source text, at most 512 KiB. Compiled bytecode is
   refused.
 - A theme cannot `require` other files, and has no `loadstring`, `io`,
-  `os.execute` or `debug`. The rest of Luau's standard library is there.
+  `os.execute` or `debug`, nor `getfenv`, `setfenv` or `newproxy`. The
+  rest of Luau's standard library is there.
 
 ### The themes folder
 
@@ -1359,9 +1360,10 @@ precision, to half a unit). Measured on its software renderer, a circle
 of radius 10^7 took a tenth of a second, one of 10^6 about (10^6, 10^6)
 half that, and an arc of radius 10^10 hung it. So a circle or a rounded
 rectangle (`draw:circle` too) whose points reach past 10^5 is drawn as
-the cubic curves it is made of, which cost no more out there, and which
+the cubic curves it is made of, which cost no more out there; a path's
 count against the frame's path segments as the segments they are (6 for a
-circle, 10 for a rounded rectangle).
+circle, 10 for a rounded rectangle), and a `draw:circle`'s don't (it is
+charged by what it covers, as a call).
 
 Pictures: `gmnb.image("images/stars.png")` loads a PNG, JPEG, WebP or GIF
 from the theme's folder (decoded by the app itself, not by the toolkit's
@@ -1421,23 +1423,35 @@ What a call does with what it is given:
   alike, from 8,388,600 on screen (under a turn, the GL and Vulkan ones
   from 2^23 in the shape's own turned frame: at 45 degrees, from
   5.9 × 10^6 on screen), and a turned box shadow past it the software
-  one.) Two more things end the software renderer (Cairo's limits, in
-  0.3 too), and a frame that would hand it either is refused, naming the
-  call: an effect's surface with a side past 2^14 = 16,384 pixels in its
-  own coordinates, a blur's (what can be seen of what it holds, in its own
-  frame's units, grown by its reach: under a turn and a scale that shrinks
-  one way, tens of thousands of pixels wide on a small window; past
-  Cairo's 32,767 the software renderer makes none, and leaves the window
-  blank, or in a mask of luminance or inverted ends) or a `push_shadow`'s
-  blurred copy's (the clip's extents in the shadow's own units, at its
-  scales; past 32,767 it ends); and a radial gradient of more than one
-  colour under a turn in a mask of luminance, inverted luminance or
-  inverted alpha, its centre or its radius past 2^14 pixels in what it is
-  drawn into (Cairo can't hand its pattern to pixman, whose 16.16 holds
-  32,767, and the renderer ends). What GTK draws nothing of isn't refused:
-  a shadow of a clear colour (an alpha under 255/65535), anything at an
-  opacity of 0, a gradient of one colour. In a blur, which GTK draws in its
-  own frame, a radial gradient is drawn unturned, and isn't refused.
+  one.) One more thing ends the software renderer (a limit of Cairo's, in
+  0.3 too), and a frame that would hand it that is refused, naming the
+  call: a blur's surface with a side past 2^14 = 16,384 pixels in its own
+  coordinates (all that is handed GTK in it, seen or not, in its own
+  frame's units, grown by its reach and met with the window's extents
+  there: under a turn and a scale that shrinks one way, tens of thousands
+  of pixels wide on a small window; past Cairo's 32,767 the software
+  renderer makes none, and leaves the window blank, or in a mask of
+  luminance or inverted ends). What GTK draws nothing of isn't refused: a
+  shadow of a clear colour (an alpha under 255/65535), anything at an
+  opacity of 0, a gradient of one colour. Three more of Cairo's limits end
+  the software renderer, in 0.3 as in 0.4, and aren't refused (Known: the
+  owner's decision in round 20, what 0.3 does there 0.4 does): a
+  `push_shadow`'s blurred copy's surface past 32,767 pixels a side (the
+  clip's extents in the shadow's own units, at its scales: under a turn
+  and a scale that shrinks one way, far more than its box on the screen);
+  a radial gradient of more than one colour under a turn in a mask of
+  luminance, inverted luminance or inverted alpha, its centre or its
+  radius past 2^14 pixels in what it is drawn into (Cairo can't hand its
+  pattern to pixman, whose 16.16 holds 32,767); and a picture shrunk
+  hard, under a turn or a mirror (or a plain scale), which GTK scales
+  through a surface of the clip's extents in the picture's own units: slow
+  and large on the software renderer well before it ends (on a 96 × 72
+  frame, a picture 10^7 across under `rotate(45)` and `scale(s)`: 0.42 s
+  and 592 MB a frame at 0.01, 1.43 s and 2.25 GB at 0.005, 2.31 s and
+  3.49 GB at 0.004; mirrored or plain at 0.004, 1.13 s and 1.73 GB), and
+  past 32,767 (turned, from 0.003) drawn as nothing, or in a mask of
+  luminance or inverted alpha the renderer ends. A thin picture stays
+  small.
 - `draw:text`'s font is laid onto `text.body` of the style; `nil` is that
   font as it is. A font that can't be read is noted and the rest of it
   used.
@@ -2005,8 +2019,11 @@ as `module_cache` in `settings.json`).
 - **Safe to delete**, the whole folder or any file in it: the next start
   compiles again (Aurora then reaches its first frame some 95 ms later:
   209 ms from GMNB's start, against 114 ms with its module kept).
-- **Off:** nothing in the folder is read, written or even looked at, and
-  turning it off removes what GMNB kept there as it was turned off (on a
+- **Off:** once it is turned off, nothing in the folder is read, written
+  or removed (but by that turn-off's own removal); a write or a clean-up
+  of this GMNB's already waiting for the folder's lock may try it once
+  more, and lets it go at once. Turning it off removes what GMNB kept
+  there as it was turned off (on a
   thread of its own, the folder locked from that moment till it is done,
   so no GMNB writes there meanwhile; if another GMNB, or a write of this
   one's, holds the lock just then, nothing goes till the next turn-off).
@@ -2015,9 +2032,8 @@ as `module_cache` in `settings.json`).
   and removes its own file (the flush of that file to the disk may run on
   after the turn-off has returned: GMNB waits for none). A read under way
   opens nothing more of the folder after it, touches no file's time, and
-  hands over nothing it read. Turned on again, it starts
-  empty;
-  turned on again before that removal has run, it keeps what was there.
+  hands over nothing it read. Turned on again, it starts empty; turned
+  on again before that removal has run, it keeps what was there.
 
 DGMNB has no themes and no modules: it keeps nothing of the kind.
 
@@ -2211,24 +2227,24 @@ and a larger window, or a screen of twice the pixels, in proportion to
 its pixels. (GL on llvmpipe, which GTK doesn't choose by
 itself, takes seconds a frame at the cap for blurs and shadows.)
 
-| Over the whole layer | Points | So, at most, a frame |
+| Over the whole layer | Points | So, at most, a frame (as the meter counts it, each over the whole of a 760 × 640 layer but where it says otherwise) |
 |---|---|---|
-| A rectangle in a colour; a linear gradient of 2 stops (each stop past 2, 2.5 more; at least 65 if it runs across the axes, at an angle not a multiple of 90, and 5 along them with a colour that isn't opaque); a radial gradient; a conic one | 1.3; 2.2; 52; 130 | 769; 450 (15 across the axes); 19; 7 |
+| A rectangle in a colour; a linear gradient of 2 stops (each stop past 2, 2.5 more; at least 65 if it runs across the axes, at an angle not a multiple of 90, and 5 along them with a colour that isn't opaque); a radial gradient; a conic one | 1.3; 2.2; 52; 130 | 769; 454 (15 across the axes); 19; 7 |
 | A rounded rectangle | its paint's + 0.3, and 0.02 a pixel of its radius (not by area) | |
 | A path filled or stroked, a circle (a mask on GL): in a colour; with a gradient (a fill's box: its points and control points, an SVG arc's the curves GTK makes of it; a stroke's, GTK's: a rectangle's or a circle's grown by half its width, the rest by its width, or as far as its sharpest mitre reaches, two widths at most) | 12.7 + the paint's; 24 + the paint's | 71; 38 (linear) |
-| A picture scaled into its rectangle (a still, a frame of an animation, a picture a theme or its module fills); tiled | 8.2; 5.5 (and 7 for each 760 × 640 of a tiled picture's own pixels, and 4 for each tile call seen, however small) | 120; 180 |
+| A picture scaled into its rectangle (a still, a frame of an animation, a picture a theme or its module fills); tiled | 8.2; 5.5 (and 7 for each 760 × 640 of a tiled picture's own pixels, and 4 for each tile call seen, however small) | 121; 105 (a small picture: a large one's own pixels cost too, below) |
 | A picture's own pixels, per 760 × 640 of them: smooth and clean (`"trilinear"`); smooth or hard | 43; 16 | a 2048 × 2048 still: 2; 6 |
 | A border; a clip with rounded corners | 1.3; 0.9 (and each rounded or turned clip open adds a quarter to what is drawn inside) | |
 | `draw:shadow`: over GTK's box of it (an inset one's, its box; an outset one's, its box grown on each side as far as its spread and its blur's reach, 2.82 times half its blur rounded up, carry what its offset moves past it) | 4.3 | |
-| And for each one seen at all, not by area, by its blur, from `box_shadow` in `cost.rs` (blurred by 3 or more; 0.3 below it): inset, or outset with the blur and corners swallowing the box | 0.15; 0.5 + 0.035 × blur^1.75 (inset in a box smaller than twice the blur: down to 0.15 of it); 0.001 × the radius squared; outset also 0.00013 a pixel of its box | 400 at 10; 70 at 30; 9 at 100 |
-| And an outset shadow with room for its corners | 1 + 0.022 × the radius + 0.07 × the blur | 300 at 30; 130 at 100 |
+| And for each one seen at all, not by area, by its blur, from `box_shadow` in `cost.rs` (blurred by 3 or more; 0.3 below it): inset, or outset with the blur and corners swallowing the box | 0.15; 0.5 + 0.035 × blur^1.75 (inset in a box smaller than twice the blur: down to 0.15 of it); 0.001 × the radius squared; outset also 0.00013 a pixel of its box | in a box of 300 × 300 (its 4.3 by area with it): 292 at 10; 67 at 30; 8 at 100 |
+| And an outset shadow with room for its corners | 1 + 0.022 × the radius + 0.07 × the blur | 276 at 30 in a box of 120 × 120; 87 at 100 in one of 330 × 330 (its 4.3 by area with it) |
 | Text and glyphs (their box: the font's size by the characters of its widest line and one more, a character outside ASCII two, and three sizes tall for its first line and two for each line more; a glyph, the readout's whole value); with a gradient | 7; 23 + the paint's | |
 | A font past the frame's first 8 (`draw:text`, `draw:text_size`; not by area) | 45 each | 21 more |
 | A character a font has not had yet in the frame, at each scale and turn; a script with a font of its own, in a font (not by area) | 0.35; 20 | |
 | `push_opacity`; `push_mask`; `push_blend` (all that can be seen; 190 for hue, saturation, color and luminosity, 100 for color-dodge, color-burn and soft-light; a mask of `"inverted-alpha"`, 190) | 13; 26; 48 | 76; 38 (5 inverted); 20 |
-| A dash of a dashed `draw:stroke` (an on-interval of the pattern, however little of the layer it covers; the pattern's length over the path's: a path's points and control points joined, a circle or arc as its whole) | 0.015 a unit (a butt-capped dash is 1, another cap's 3) up to 262 144 units a frame, 0.2 a dash past them, and 0.01 more for each pixel of width of a round or square cap; not by area | 66 000 butt-capped; 15 000 round at 2 px, 1000 at 100 px |
+| A dash of a dashed `draw:stroke` (an on-interval of the pattern, however little of the layer it covers; the pattern's length over the path's: a path's points and control points joined, a circle or arc as its whole) | 0.015 a unit (a butt-capped dash is 1, another cap's 3) up to 262 144 units a frame, 0.2 a dash past them, and 0.01 more for each pixel of width of a round or square cap; not by area | in one stroke, 66 663 butt-capped; 15 383 round at 2 px, 952 at 100 px |
 | A filled or stroked path's lines (a curve's control points joined) that lie across each other: each pair whose boxes meet (a stroke's grown by half its width; a line and the one it is joined to are no pair), and four for each pair that crosses; not by area | 0.002 a unit stroked; 0.00035 filled | 500 000; 2 800 000 units |
-| `push_blur(r)`: over the surface it blurs (what is seen of what is drawn in it, as far as the blur reaches, 1.41 r and 3 px on screen at least, grown again by as much on every side, however little of it is seen; `r` in the layer's pixels as drawn; where it is larger, the surface the software renderer makes in the blur's own frame: under a turn, a mirror or an uneven scale, the transform's, so that under `scale(-0.1, 0.1)` a blur over 100 × 100 px on screen blurs some 1,000 × 1,000 of its own, 32% of a 400 × 300 frame, where under `scale(0.1, 0.1)` it is 0.35%), and for each seen at all, not by area (0 for no blur) | 152; 0.2 | 3 at 100, 6 at 1; over one pixel, 39 at 100, 4 at 300 |
+| `push_blur(r)`: over the surface it blurs (what is seen of what is drawn in it, as far as the blur reaches, 1.41 r and 3 px on screen at least, grown again by as much on every side, however little of it is seen; `r` in the layer's pixels as drawn; where it is larger, the surface the software renderer makes in the blur's own frame (all handed GTK in it, seen or not, grown by its reach, met with the window's extents there): under a turn, a mirror or an uneven scale, the transform's, so that under `scale(-0.1, 0.1)` a blur over 100 × 100 px on screen blurs some 1,000 × 1,000 of its own, 32% of a 400 × 300 frame, where under `scale(0.1, 0.1)` it is 0.35%), and for each seen at all, not by area (0 for no blur) | 152; 0.2 | 3 at 100, 6 at 1; over one pixel, 39 at 100, 4 at 300 |
 | `push_shadow`: each shadow over what is seen; and each blurred one over its surface, as a blur's (what is drawn moved by its offset on the layer), at its blur in the layer's pixels, or where it is larger over the surface the software renderer blurs it in (the clip's extents in the shadow's own units, at its scales: under a turn and a scale that shrinks one way, far more than its box on the screen), and 0.2. Its spread is drawn by nothing (`push_shadow` has none: GTK is given a shadow's colour, offset and blur), and costs nothing; a shadow of a clear colour (an alpha under 255/65535) GTK doesn't draw, and costs nothing either. What a `push_shadow` inside another holds is charged once for each of its shadows GTK draws and once more (the software renderer draws it that many times), each level further in multiplying again, at most 10^12 times; what a single level holds, once; and levels left open when `draw` returns are charged as popped | 13; 79 | 5 at 100 |
 
 The built-in themes' busiest frames, at rest and mid-animation (their

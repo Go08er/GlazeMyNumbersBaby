@@ -1278,7 +1278,9 @@ stand is refused for good, as before. Bytes
 equal to the ones it holds change nothing and spend nothing. A picture
 over a limit has no size, and a `set` that returns `false`.
 
-A module picture's `take` premultiplies the module's bytes into the
+A module picture's `take` copies the module's bytes, premultiplied as
+the module gives them (each colour above its pixel's opacity clamped to
+it, not multiplied: `(128, 0, 0, 128)` stays red 128), into the
 pixels of a version the picture let go once nothing holds them any more
 (no draw, no texture): each picture keeps the last two it let go, outside
 the image total, so a picture that changes every frame reuses memory

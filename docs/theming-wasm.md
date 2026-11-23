@@ -411,7 +411,7 @@ line the same as a note kept already isn't added again).
 | Import | Luau | SDK (`sounds::`) |
 |---|---|---|
 | `sound_synth(recipe) -> i32` | `gmnb.synth(recipe)` in a hook (the recipe a table, as a frame) | `synth` |
-| `sound_file(file, len, gain) -> i32` | `gmnb.sound(file, { gain })` in a hook (`gain` NaN for none) | `file` |
+| `sound_file(file, len, gain) -> i32` | `gmnb.sound(file, { gain })` in a hook (`gain` NaN for none; an infinite one is noted and the default gain used, as Luau's is, not a trap: the one call whose number that isn't finite doesn't trap) | `file` |
 
 For a sound worked out later (from an option, say). Its id is the next free
 one; 32 sounds in all; the same recipe again is the same sound; it plays

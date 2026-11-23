@@ -871,8 +871,9 @@ fn gtk_blur_reach(radius: f64) -> f64 {
 /// and in a mask of luminance or inverted the process ends (Claude's
 /// nineteenth review, CC1: a case replay's push before a blur brought).
 /// The software renderer's other limits, in 0.3 too (a radial gradient
-/// under a turn in such a mask, a shadow's blurred copy past its side), are
-/// Known, as in 0.3 (the owner's decision, round 20).
+/// under a turn in such a mask, a shadow's blurred copy past its side, a
+/// picture shrunk hard, through GTK's texture-scale surface), are Known, as
+/// in 0.3 (the owner's decision, round 20).
 pub(crate) const SURFACE_SIDE: f64 = 16_384.0;
 
 /// GTK's colour of nothing (`gdk_color_is_clear`, GTK 4.24): an alpha under
