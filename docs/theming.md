@@ -191,12 +191,17 @@ yours to edit, delete or replace.
   stopped before it saved its settings.)
 - **Never over anything, never through a link.** A folder is written into
   a new hidden folder in the themes folder (`.gmnb-new-…`, a name no theme
-  can have, so no list shows it, with GMNB's mark in it; one a GMNB that
-  stopped left behind is cleared away an hour later, and nothing else
-  named `.gmnb-…` is) and renamed into place only if nothing is at
-  its name by then (`RENAME_NOREPLACE`: not even an empty folder is
-  replaced). Each file is created new, and nothing follows a link where a
-  theme's folder or one of its files goes.
+  can have, so no list shows it) and renamed into place only if nothing is
+  at its name by then (`RENAME_NOREPLACE`: not even an empty folder is
+  replaced); a folder it replaces goes to `.gmnb-old-…` first. GMNB marks
+  each such folder (a file `.gmnb-made` in it): a new one as it makes it,
+  an old one once it is found still as GMNB wrote it. One a GMNB
+  that stopped left behind is cleared away, at a start or a restore, once
+  it is an hour old, and only if it is a folder (not a link) with a name
+  of exactly that form (`.gmnb-new-` or `.gmnb-old-`, a theme's id and
+  three numbers) and the mark in it: nothing else is removed, a backup of
+  yours named `.gmnb-…` included. Each file is created new, and nothing
+  follows a link where a theme's folder or one of its files goes.
 - **If a folder can't be written** (a read-only home, a full disk), GMNB
   uses its own copy of the theme for that run, says so on stderr, and
   tries again the next time it starts. A run that touches no saved state
@@ -1758,7 +1763,10 @@ The rules:
    A compile can't be stopped, so one still running when the theme is
    chosen again (or reloaded) runs to its end; a load of the same bytes
    meanwhile waits for it and takes the module from memory, rather than
-   compiling them a second time at once.
+   compiling them a second time at once. A compile whose theme is given
+   up meanwhile (another theme chosen, the base look) still writes what
+   it compiled to the disk as it ends, as any compile does, and the next
+   load of those bytes reads it.
    **A compile that ended GMNB isn't started again at start.** Each run
    that compiles writes a marker of its own in
    `$XDG_STATE_HOME/gmnb/compiling/`, naming the theme and every module
@@ -1943,8 +1951,11 @@ as `module_cache` in `settings.json`).
   The folder is made `0700`, its files `0600`.
 - **When:** a theme being applied reads its modules from there instead of
   compiling them, on the compile thread; those it compiled are written
-  after the theme has switched in. Nothing is read or written at any
-  other time, and nothing watches the folder.
+  there once they are handed over, while the theme switches in, or after
+  it: also when the theme is no longer wanted by then (another chosen
+  meanwhile), the modules being the same whoever asks for them next.
+  Nothing is read or written at any other time, and nothing watches the
+  folder.
 - **What is trusted:** only a file GMNB wrote, for exactly these bytes,
   with this GMNB and this wasmtime on this machine. Its header says which
   (both are worked out again and compared, never taken from the file),
@@ -2007,7 +2018,7 @@ says so beside *Open themes folder*.
 | Events kept per layer; longest kept | 32; 5 s |
 | Images: formats | PNG, JPEG, WebP, GIF |
 | Animations: file; frame size; frames; count | 8 MiB; 1024×1024; 2048; 4 |
-| Animations: counted against "Images: total decoded" | By what playing one holds: a GIF 4¼ of its frames (4 and its largest frame at a byte a pixel, and an eighth more, if that is larger: a GIF's frames may be larger than its canvas), a WebP 5, an animated PNG 6 (a frame is width × height × 4 bytes); a file of one frame, that frame |
+| Animations: counted against "Images: total decoded" | By what playing one holds: a GIF 4¼ of its frames (4 and its largest frame at a byte a pixel, and an eighth more, if that is larger: a GIF's frames may be larger than its canvas), a WebP 5, an animated PNG 6 (a frame is width × height × 4 bytes), and for a GIF or an animated PNG with a frame that asks for the canvas to be put back as it was before it, the largest such frame's rectangle at 4 bytes a pixel, kept to put back; a file of one frame, that frame |
 | Animations: frames shown; decoding | 30 a second; a quarter of one core, all animations together |
 | Pixel pictures: size; count; changes | 512×512; 4; 30 a second each |
 | Sounds: count; length; all together | 32; 4 s; 8 MiB (43 s) |

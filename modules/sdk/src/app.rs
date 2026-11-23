@@ -7,8 +7,8 @@ pub fn api() -> i32 {
 }
 
 /// `gmnb.warn(message)` (and `print`): a line of the theme's log, which
-/// Settings shows under the theme (the latest few) and GMNB prints. A line
-/// is cut at 1,024 bytes, and 256 lines are kept between looks.
+/// GMNB prints and Settings shows (the latest 20 distinct notes). A line is
+/// cut at 1,024 bytes; the latest 200 within 16 KiB are kept between looks.
 pub fn warn(message: &str) {
     crate::print(message)
 }
