@@ -1,0 +1,67 @@
+# Copyright lines in crates' source files that the licence texts written for them leave out, each
+# read (render.py, SOURCE_NOTICES: it stops on a line found and not here, or here and not found).
+# A crate's name, a tab, the line as it is in the source.
+arbitrary	Copyright © 2019 The Rust Fuzz Project Developers.
+arrayvec	Copyright 2012-2016 The Rust Project Developers. See the COPYRIGHT
+bumpalo	Copyright 2012-2014 The Rust Project Developers. See the COPYRIGHT
+bumpalo	Copyright 2012-2017 The Rust Project Developers. See the COPYRIGHT
+bumpalo	Copyright 2014 The Rust Project Developers. See the COPYRIGHT
+bumpalo	Copyright 2015 The Rust Project Developers. See the COPYRIGHT
+bumpalo	Copyright 2018 The Rust Project Developers. See the COPYRIGHT
+chrono	Copyright 2012-2014 The Rust Project Developers. See the COPYRIGHT
+chrono	Portions copyright (c) 2015, John Nagle.
+cursor-icon	Copyright © 2018 W3C® (MIT, ERCIM, Keio, Beihang)
+errno	Copyright 2015 The Rust Project Developers. See the COPYRIGHT
+flate2	Copyright 2013 The Rust Project Developers. See the COPYRIGHT
+futures-channel	Copyright (c) 2010-2011 Dmitry Vyukov. All rights reserved.
+gimli	Copyright 2016 The rust-dwarf Developers
+glib	Copyright (c) 2020 Igor Aleksanov
+hound	Copyright (C) 2015 Ruud van Asseldonk
+libm	Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+libm	Copyright (C) 2004 by Sun Microsystems, Inc. All rights reserved.
+libm	Copyright (c) 2021-2022 Alexei Sibidanov.
+libm	Copyright 2004 Sun Microsystems, Inc.  All Rights Reserved.
+lock_api	Copyright 2016 Amanieu d'Antras
+lock_api	Copyright 2018 Amanieu d'Antras
+memoffset	Copyright (c) 2020 Gilad Naaman, Ralf Jung
+parking_lot	Copyright 2016 Amanieu d'Antras
+parking_lot_core	Copyright 2016 Amanieu d'Antras
+ring	Copyright (c) 2002, Oracle and/or its affiliates. All rights reserved.
+ring	Copyright (c) 2014, Intel Corporation.
+ring	Copyright (c) 2014, Intel Corporation. All Rights Reserved.
+ring	Copyright (c) 2015, Intel Inc.
+ring	Copyright 1995-2016 The OpenSSL Project Authors. All Rights Reserved.
+ring	Copyright 1999-2016 The OpenSSL Project Authors. All Rights Reserved.
+ring	Copyright 2001-2016 The OpenSSL Project Authors. All Rights Reserved.
+ring	Copyright 2002-2016 The OpenSSL Project Authors. All Rights Reserved.
+ring	Copyright 2014 The BoringSSL Authors
+ring	Copyright 2014-2016 The OpenSSL Project Authors. All Rights Reserved.
+ring	Copyright 2014-2020 The OpenSSL Project Authors. All Rights Reserved.
+ring	Copyright 2015 The BoringSSL Authors
+ring	Copyright 2016 David Judd.
+ring	Copyright 2016 Simon Sapin.
+ring	Copyright 2018 Trent Clarke.
+ring	Copyright 2020 The BoringSSL Authors
+ring	Copyright 2023 The BoringSSL Authors
+ring	Portions Copyright (c) 2014, 2015, Google Inc.
+ring	Portions Copyright (c) 2014, Google Inc.
+ring	Portions Copyright (c) 2016, Google Inc.
+ring	Portions Copyright 2020-2024 Brian Smith.
+rustls-webpki	Copyright 2022 Rafael Fernández López.
+rustls-webpki	Copyright 2023 Daniel McCarney.
+scoped-tls	Copyright 2014-2015 The Rust Project Developers. See the COPYRIGHT
+subtle	Copyright (c) 2016-2018 isis lovecruft, Henry de Valence
+tiny-skia	Copyright 2006 The Android Open Source Project
+tiny-skia	Copyright 2009 The Android Open Source Project
+tiny-skia	Copyright 2011 The Android Open Source Project
+tiny-skia-path	Copyright 2006 The Android Open Source Project
+tiny-skia-path	Copyright 2008 The Android Open Source Project
+unicode-bidi	Copyright 2015 The Servo Project Developers. See the
+unicode-bidi	Copyright 2017 The Servo Project Developers. See the
+unicode-bidi	Copyright 2023 The Mozilla Foundation. See the
+uuid	Copyright 2018 The Uuid Project Developers.
+winit	Copyright © 2017 W3C® (MIT, ERCIM, Keio, Beihang).
+winit	Copyright © 2021 World Wide Web Consortium, (Massachusetts Institute of Technology, European
+zune-core	Copyright (c) 2023.
+zune-jpeg	Copyright (c) 2023.
+zune-jpeg	Copyright (c) 2025.

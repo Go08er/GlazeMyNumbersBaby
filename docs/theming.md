@@ -183,18 +183,20 @@ yours to edit, delete or replace.
   replaces a built-in theme's folder only if the folder is still exactly
   what GMNB wrote (the digests match). A folder you changed is kept,
   without a word. For the new version, delete your folder (or move it
-  aside) and restore.
+  aside: out of the themes folder, or to a name of your own, such as
+  `aurora-mine`, which lists as a theme of yours) and restore.
 - **A folder of yours with a built-in theme's id**, one GMNB didn't write,
   is yours: GMNB never writes to it. (One that is exactly what GMNB
   carries counts as GMNB's: written by another GMNB, or by one that
   stopped before it saved its settings.)
 - **Never over anything, never through a link.** A folder is written into
-  a new hidden folder in the themes folder (`.gmnb-…`, a name no theme can
-  have, so no list shows it) and renamed into place only if nothing is at
+  a new hidden folder in the themes folder (`.gmnb-new-…`, a name no theme
+  can have, so no list shows it, with GMNB's mark in it; one a GMNB that
+  stopped left behind is cleared away an hour later, and nothing else
+  named `.gmnb-…` is) and renamed into place only if nothing is at
   its name by then (`RENAME_NOREPLACE`: not even an empty folder is
   replaced). Each file is created new, and nothing follows a link where a
-  theme's folder or one of its files goes. A hidden folder left behind by a
-  GMNB that stopped while writing is cleared away an hour later.
+  theme's folder or one of its files goes.
 - **If a folder can't be written** (a read-only home, a full disk), GMNB
   uses its own copy of the theme for that run, says so on stderr, and
   tries again the next time it starts. A run that touches no saved state
@@ -279,7 +281,7 @@ What `theme.luau` returns:
 | When | What runs | What the app keeps |
 |---|---|---|
 | The theme is chosen, at start, or on *Reload* | The file, once, top to bottom. Its return value is the theme. | The theme table; fonts registered; the file's locals live until the theme is unloaded. |
-| Right after, if it names [modules](#modules) | Nothing of the theme's: its modules are compiled, on a thread of their own. The theme showing stays until they are ready, and the new one then switches in (at start the window waits for them 2 s at most, then shows in the base look until they are). | The compiled modules: the last 8 in memory for the session, and on disk ([Modules](#modules), rule 1). |
+| Right after, if it names [modules](#modules) | Nothing of the theme's: its modules are compiled, on a thread of their own. The theme showing stays until they are ready, and the new one then switches in (at start the window waits for them 2 s at most, the main loop with it, then shows in the base look until they are; after that nothing waits on a compile). | The compiled modules: the last 8 in memory for the session, and on disk ([Modules](#modules), rule 1). |
 | Right after, and whenever `ctx` changes: light/dark, the desktop's accent, an option, the Background opacity, reduced motion, the desktop's font | `style(ctx)` | The checked result and the style generated from it. Regenerated only if the result differs. |
 | A layer needs a new picture (see [Drawing](#drawing)) | That layer's `draw` | The picture, until the layer next needs one. |
 | Settings shows the theme's options | `visible`, `preview`, an action's `run` | Each tile's picture until `ctx` changes. `visible` and `preview` are asked in passes of a shared budget ([Limits](#limits-and-what-happens-when-a-theme-fails)), never all at once. |
@@ -1330,14 +1332,16 @@ A **stroke** is a width, or `{ width, cap, join, dash, dash_offset }`
 (`GskPathBuilder`) with `move_to`, `line_to`, `quad_to`, `curve_to`,
 `close`, `rect`, `rounded_rect`, `circle`, each returning the path so
 calls chain; or from `gmnb.svg_path("M6 12.5h12")` (`gsk_path_parse`;
-data GTK's parser refuses is an error, a comma before a command or at the
-end among it).
+data GTK's parser refuses is an error; but for a comma before a command
+or at the end, of which GTK makes no path: that draws nothing, and is
+charged nothing, as 0.3 drew nothing of it).
 A circle's radius, and a rounded rectangle's corners in a path, are taken
 up to 10^6 (as is `draw:circle`'s), and SVG data may reach no further than
 10^6 from the origin, every relative step counted, nor have an arc of a
 larger radius (else `gmnb.svg_path` is an error; an arc's radii too small
 for its two ends are grown to reach them, as SVG has it, and it is the grown
-radius that counts): the toolkit's circles,
+radius that counts, worked out as the toolkit does, from its ends and radii
+in single precision): the toolkit's circles,
 corners and arcs cost it more to draw the larger they are in the path's
 own units, and the further from the origin (it works them out in single
 precision, to half a unit). Measured on its software renderer, a circle
@@ -1392,7 +1396,18 @@ What a call does with what it is given:
   furthest point, a shadow with its offset and blur (a glyph is not
   counted). (Given a picture
   10^11 pixels across to shadow, a scale of 10^4 and a rectangle of 10^7,
-  the software renderer crashed.)
+  the software renderer crashed.) The guard covers where GTK draws too,
+  in device pixels, the translations included: a shape that lies past
+  10^5 of the window (what the blurs and shadows open carry onto it
+  counted) is left out, as GTK would draw nothing of it there; a shape
+  handed GTK that reaches past 5 × 10^5 from the layer's origin, where it
+  is drawn and, in a blur under a turn, a mirror or an uneven scale, where
+  GTK 4.24 draws it again, is refused (an error at that line), but a rect
+  of any paint and a picture, which GTK draws however far they reach.
+  (GTK's renderers hand Cairo what they draw of a path, which holds
+  coordinates to 2^23 = 8,388,608: a fill of a curve past that crashed
+  the software, GL and Vulkan renderers alike, and strokes, rounded rects,
+  borders and turned box shadows past it the software one.)
 - `draw:text`'s font is laid onto `text.body` of the style; `nil` is that
   font as it is. A font that can't be read is noted and the rest of it
   used.
@@ -1585,9 +1600,19 @@ In `settings.json`, beside the existing keys:
   that isn't installed falls back to the base look and is kept, so the
   theme returns when its folder does.
 - `theme_options[id]` holds only what the user changed. A saved value that
-  no longer fits its option (wrong type, a choice that is gone, out of
-  range) is ignored and the default used. Options the theme no longer has
-  are kept, not deleted.
+  no longer fits its option (wrong type, a choice that is gone, a colour
+  that isn't one, a number that isn't finite) is ignored and the default
+  used; a slider's number out of its range is brought to the nearer end,
+  and onto its step, as 0.3 did. Options the theme no longer has are kept,
+  not deleted.
+- All themes' saved options take 16 KiB at most together. A change that
+  would pass that makes room only of what is no longer any theme's: first
+  the options of themes that aren't installed (never a built-in theme's,
+  nor the chosen theme's), then options an installed theme no longer has
+  (known of the themes loaded this run). If that isn't room enough, the
+  change isn't saved (nor shown: an action's changes are saved all
+  together, or none of them), what was saved stays, and Settings says
+  *couldn't save this option: too many saved options*.
 - `sound` (boolean, default `true`) and `sound_volume` (0 to 1, default
   0.5) are the app's, not a theme's.
 - Each of these loads by itself: one mistyped entry costs only that entry,
@@ -1605,7 +1630,9 @@ left it. On loading a file with no `theme_options.aurora`:
 `active_theme` is left unset. The four old keys are kept and written
 back unchanged, so going back to 0.2 still finds the palette it had;
 0.3 never reads them again once `theme_options.aurora` exists (the
-migration always makes it, with `living` at least).
+migration makes it, with `living` at least, if the saved options of
+themes have room for it: if they don't, Aurora starts with its own
+defaults, and every other theme's options stay).
 The existing test becomes: `{"theme":"dark","palette":"ember"}` loads with
 `theme == "dark"`, `active_theme == ""`,
 `theme_options.aurora.palette == "ember"`, opacity 1 and Vulkan on.
@@ -1728,6 +1755,19 @@ The rules:
    chosen again (or reloaded) runs to its end; a load of the same bytes
    meanwhile waits for it and takes the module from memory, rather than
    compiling them a second time at once.
+   **A compile that ended GMNB isn't started again at start.** Before
+   each compile GMNB writes a marker, `$XDG_STATE_HOME/gmnb/compiling`,
+   naming the theme and its modules (a hash of each one's bytes), and
+   takes it away as the compile ends, however it ends, or as GMNB quits.
+   If GMNB starts and finds the marker for the theme it starts with and
+   the same modules, the last run ended while it compiled them (an
+   allocation past GMNB's memory ends the program, and so may a fault in
+   the compiler): this start doesn't compile them, but shows the base
+   look, the theme still chosen but failed, and Settings says "GMNB quit
+   while compiling this theme's modules last time; choose it again or
+   Reload to try once more". Choosing it again, or *Reload*, compiles
+   them (and clears the marker); a module rebuilt, or another theme
+   chosen, is compiled as any is. A screenshot's run writes no marker.
 2. **What a module may be.** A core WebAssembly module of WebAssembly 2.0
    (bulk memory, reference types to functions, multiple results, sign
    extension, saturating conversions, SIMD): what `rustc` makes for
@@ -1747,7 +1787,15 @@ The rules:
    values at most; a module's functions have 1,048,576 locals in all, and
    in any one of them the deepest nesting of blocks, loops and `if`s times
    its locals is at most 524,288, and its blocks' parameters and results
-   added up are at most 524,288; its blocks, loops and `if`s nest 4,096
+   added up are at most 524,288; over every function of the module, for
+   each of its locals the compiler's block it is last read or set in (the
+   compiler keeps a value of each local for each of its blocks up to that
+   one, nested or not, branched to or not: a function's entry and exit, a
+   `block`'s end, a loop's body and end, an `if`'s ways and end, a
+   `br_if`'s way on, a branch table's targets, the epoch's checks at the
+   entry and each loop, and an indirect call's or a `table.get`'s checks,
+   counted twice), added up, is at most 16,777,216; its blocks, loops and
+   `if`s nest 4,096
    deep at most, and its loops 256 deep; it has 1,024 loops at most, and
    each function's loops squared, added up, are at most 4,194,304; over
    every loop of the module, its function's locals squared and its own
@@ -1769,9 +1817,11 @@ The rules:
    added up, are at most 262,144; and over every operation the values on
    the operand stack, added up, are at most 16,777,216. A module
    past any of them is left out, with a note saying which. Code from
-   `rustc` is nowhere near them (Aurora's, the largest GMNB ships, comes to
-   under a twentieth of each: its loops nest 4 deep, 13 in a function at
-   most, and 8,928 values are live at its calls). A module's memory grows to 64 MiB at most: past
+   `rustc` is nowhere near them (Aurora's, the largest GMNB ships, has 10
+   values in a type of the 64, 1 table of the 4, and comes to under a
+   twentieth of every other: its loops nest 4 deep, 13 in a function at
+   most, and 8,928 values are live at its calls; the template's types have
+   13 values at most). A module's memory grows to 64 MiB at most: past
    that, `memory.grow` returns −1.
 4. **Time.** A call runs inside the deadline of the hook that makes it,
    on the hook's own processor time: a frame's 8 ms, a `style`'s 50 ms,
@@ -1841,7 +1891,11 @@ The rules:
      once it is gone). Another tile draws what it takes itself, or, if it
      takes nothing, what a layer that has never taken the picture draws,
      never the tile drawn before it.
-   - 4 module pictures per theme, each any shape of up to 262 144 pixels
+   - 4 module pictures per theme (`module:picture`, the modules its Luau
+     names together), and, in a folder with both files, 4 more its own
+     module makes (`picture_new`): the two are counted apart, and every
+     picture of either counts against the theme's one image total. Each
+     is any shape of up to 262 144 pixels
      (16 384 a side). Every version a layer or tile holds is
      counted against the image total, once however many hold it, and
      the earlier versions frames and tiles still show with them (see
@@ -1870,7 +1924,7 @@ as `module_cache` in `settings.json`).
   ago go (two GMNBs writing at once take turns; one that other GMNBs'
   writes under way leave no room for isn't kept that time, and on a file
   system that can't lock the folder nothing is kept). GMNB's own modules
-  take under 1 MiB (Aurora's is 522 KB).
+  take under 1 MiB (Aurora's is 526 KB).
 - **Where:** `$XDG_CACHE_HOME/gmnb/modules` (`~/.cache/gmnb/modules` by
   default; in the Flatpak, the app's own cache folder,
   `~/.var/app/io.github.Go08er.GlazeMyNumbersBaby/cache/gmnb/modules`).
@@ -1896,8 +1950,9 @@ as `module_cache` in `settings.json`).
   thread of its own, the folder locked from that moment till it is done,
   so no GMNB writes there meanwhile; if another GMNB, or a write of this
   one's, holds the lock just then, nothing goes till the next turn-off).
-  No write of this GMNB's lands after it: one waiting for the lock writes
-  nothing, and one under way removes its file. Turned on again, it starts
+  No write of this GMNB's lands after it, nor removes a file kept to make
+  room: one waiting for the lock writes nothing, and one under way stops
+  and removes its own file. Turned on again, it starts
   empty;
   turned on again before that removal has run, it keeps what was there.
 
@@ -1951,7 +2006,7 @@ says so beside *Open themes folder*.
 | A play: `volume`; `rate`; `pan`; `delay` | 0 to 1; 0.5 to 2; −1 to 1; 0 to 1 s |
 | Time: one `sound` call | 2 ms |
 | Modules: count; all together; a module's memory; its tables | 4; 256 KiB, counted before anything is compiled; 64 MiB, declared or grown; 4, of 65,536 elements each at their start, an active segment within them, checked before anything is compiled (65,536 grown) |
-| Modules: what the code asks of the compiler | A type's values: 64; a module's locals: 1,048,576; a function's nesting × locals, and its blocks' values: 524,288 each; a function's nesting: 4,096, its loops nested: 256, its loops: 1,024, squared over the functions: 4,194,304; each loop's locals², and its depth², over the module: 67,108,864 each; branch table entries: 16,384, over the module 65,536; values branches carry: 4,096, over the module 16,384; each branch's (and each `if`'s two ways') locals, over the module: 4,194,304; each loop's back edges² and its depth² × the locals its function sets and one, over the module: 8,388,608 and 33,554,432; each other block's (a function's end too) branches², over the module: 1,073,741,824; each function's indirect calls and table reads², over the module: 16,777,216; values live where the compiler makes a call (calls' arguments and results, loops' headers), over the module: 262,144; values on the operand stack over every operation: 16,777,216 (rule 3) |
+| Modules: what the code asks of the compiler | A type's values: 64; a module's locals: 1,048,576; a function's nesting × locals, and its blocks' values: 524,288 each; each local's last block of the compiler's, over the module: 16,777,216; a function's nesting: 4,096, its loops nested: 256, its loops: 1,024, squared over the functions: 4,194,304; each loop's locals², and its depth², over the module: 67,108,864 each; branch table entries: 16,384, over the module 65,536; values branches carry: 4,096, over the module 16,384; each branch's (and each `if`'s two ways') locals, over the module: 4,194,304; each loop's back edges² and its depth² × the locals its function sets and one, over the module: 8,388,608 and 33,554,432; each other block's (a function's end too) branches², over the module: 1,073,741,824; each function's indirect calls and table reads², over the module: 16,777,216; values live where the compiler makes a call (calls' arguments and results, loops' headers), over the module: 262,144; values on the operand stack over every operation: 16,777,216 (rule 3) |
 | Modules: time; `read` | A call runs inside its hook's deadline; 1 MiB a call |
 | Module pictures: size; count; changes | 262 144 pixels, any shape, 16 384 a side; 4; 30 a second each (counted against "Images: total decoded" at their current size) |
 
@@ -1984,6 +2039,7 @@ for a picture of 2 MiB).
 | GMNB's memory passes 3.5 GiB, read after a frame that drew a theme's layer or the graph | The session (History, Memory, the equations, the window's size) is saved at once, and the theme switched off: the base look, a toast ("Theme ‘Name’ was switched off: GMNB's memory reached 3.6 GB"), and Settings says why. A theme chosen and waiting for its modules then isn't switched in, and is told so by its name, apart from the theme switched off ("Theme ‘Name’ wasn't switched in: GMNB's memory reached 3.6 GB"); Settings says why of it, and its modules are watched as a theme's that didn't load. The theme stays chosen: the next start loads it again. |
 | The window's frames run under 10 a second over 10 s of them, or two take more than 0.5 s within 10 s of each other, on this computer (the frame-rate floor) | The theme is switched off (the base look) and unselected: Settings' choice is the base look, saved. A toast ("Theme ‘Name’ was switched off: too slow on this computer (6.2 frames a second)"), and Settings marks the theme "Too slow on this computer", with a switch to use it anyway. |
 | GMNB's memory reaches 4 GiB all the same | An allocation fails, and GMNB exits (Rust and GLib end the program when they can't allocate; on the software renderer, what can't be drawn for want of memory is left out, with a warning, until then). The settings were saved as they changed, and the session when the backstop tripped. |
+| GMNB ends while it compiles a theme's modules (an allocation failed, or it was killed), and starts again with that theme and the same modules | That start doesn't compile them: the base look, the theme still chosen but failed, and Settings says "GMNB quit while compiling this theme's modules last time; choose it again or Reload to try once more". Choosing it again, or *Reload*, compiles them. The marker is `$XDG_STATE_HOME/gmnb/compiling` (see [Modules](#modules), rule 1). |
 | A font or image can't be read or is too big | The theme loads without it; a note. |
 | An animation or sound can't be read, is too big, or isn't what its first bytes promise | The same: drawing it draws nothing, playing it plays nothing; a note. |
 | A picture's file has a sound header and can't be decoded | It has its size and draws nothing; a note, when it is first drawn. |
@@ -2012,7 +2068,8 @@ transparent, a module's picture before its first `take`, costs nothing
 however it is turned). An effect (`push_opacity`,
 `push_mask`, `push_blur`, `push_shadow`) is charged for the box around
 what was drawn inside it (a blur's grown by its reach, 1.41 times its
-radius, a shadow's as far as its offset moves what is drawn, that way, and its
+radius and 3 pixels on screen at least, as far as the software renderer's
+three box passes carry it, a shadow's as far as its offset moves what is drawn, that way, and its
 blur's reach) when it is popped, and a
 `push_blend` for all that can be seen, or, if none of it can be seen
 through its clips, for what is drawn in it and brought into view by a
@@ -2108,7 +2165,7 @@ itself, takes seconds a frame at the cap for blurs and shadows.)
 | `push_opacity`; `push_mask`; `push_blend` (all that can be seen; 190 for hue, saturation, color and luminosity, 100 for color-dodge, color-burn and soft-light; a mask of `"inverted-alpha"`, 190) | 13; 26; 48 | 76; 38 (5 inverted); 20 |
 | A dash of a dashed `draw:stroke` (an on-interval of the pattern, however little of the layer it covers; the pattern's length over the path's: a path's points and control points joined, a circle or arc as its whole) | 0.015 a unit (a butt-capped dash is 1, another cap's 3) up to 262 144 units a frame, 0.2 a dash past them, and 0.01 more for each pixel of width of a round or square cap; not by area | 66 000 butt-capped; 15 000 round at 2 px, 1000 at 100 px |
 | A filled or stroked path's lines (a curve's control points joined) that lie across each other: each pair whose boxes meet (a stroke's grown by half its width; a line and the one it is joined to are no pair), and four for each pair that crosses; not by area | 0.002 a unit stroked; 0.00035 filled | 500 000; 2 800 000 units |
-| `push_blur(r)`: over the surface it blurs (what is seen of what is drawn in it, as far as the blur reaches, 1.41 r, grown again by 1.41 r on every side, however little of it is seen; `r` in the layer's pixels as drawn), and for each seen at all, not by area (0 for no blur) | 152; 0.2 | 3 at 100, 6 at 1; over one pixel, 39 at 100, 4 at 300 |
+| `push_blur(r)`: over the surface it blurs (what is seen of what is drawn in it, as far as the blur reaches, 1.41 r and 3 px on screen at least, grown again by as much on every side, however little of it is seen; `r` in the layer's pixels as drawn), and for each seen at all, not by area (0 for no blur) | 152; 0.2 | 3 at 100, 6 at 1; over one pixel, 39 at 100, 4 at 300 |
 | `push_shadow`: each shadow over what is seen; and each blurred one over its surface, as a blur's (what is drawn moved by its offset on the layer), at its blur in the layer's pixels, and 0.2. Its spread is drawn by nothing (`push_shadow` has none: GTK is given a shadow's colour, offset and blur), and costs nothing | 13; 79 | 5 at 100 |
 
 The built-in themes' busiest frames, at rest and mid-animation (their

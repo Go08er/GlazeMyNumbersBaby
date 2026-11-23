@@ -1098,6 +1098,17 @@ fn a_path_past_the_frames_segments_is_refused_before_it_is_copied() {
         "",
         "more than 16384 path segments in one frame",
     );
+    // 37 numbers hold 5 segments at least (17-A2, Astra's seventeenth
+    // review, the WebAssembly host: 37 / 9 rounded down, 4, was room for
+    // them, and they were copied, the memory's refusal).
+    let ragged = body.replace("(i32.const 45)", "(i32.const 37)");
+    assert_ne!(ragged, body);
+    refused(
+        "path of 37 numbers past the frame's segments",
+        &ragged,
+        "",
+        "more than 16384 path segments in one frame",
+    );
     // With room for it, the same path is the memory's refusal, as before.
     let roomy = body.replace("(i32.const 10))))", "(i32.const 1))))");
     refused(

@@ -337,7 +337,9 @@ fn each_import_records_the_op_luaus_call_records() {
         plain("translate", &[-0.0, 1e12], None),
         call("draw:restore()", "(call $restore)"),
         plain("circle", &[40.5, 30.25, 9.0], Some("red")),
-        plain("circle", &[200000.0, 10.0, 5.0], Some("red")),
+        // (Reaching past 10^5, given as curves; on the window, so handed
+        // GTK: 16-G1 leaves out what is past 10^5 of it.)
+        plain("circle", &[40.0, 10.0, 150000.0], Some("red")),
         plain("circle", &[5.0, 5.0, -3.0], Some("white")),
         stroke(0, 1.25, "red"),
         stroke(1, 3.0, "white"),

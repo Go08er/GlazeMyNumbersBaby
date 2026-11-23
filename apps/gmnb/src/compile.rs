@@ -22,7 +22,7 @@ thread_local! {
 
 struct Flight {
     running: bool,
-    next: Option<(Job, u64)>,
+    next: Option<(Job, u64, String)>,
 }
 
 /// Compiles `job` on a thread of its own: the hub is handed what it made,
@@ -34,21 +34,25 @@ struct Flight {
 /// on, without bound). A compile let go was one the hub had given up (a
 /// later load's `token` came). `Some`: no thread could be started, and
 /// every module of the job is refused (the caller installs that at once).
-pub fn start(job: Job, token: u64) -> Option<Compiled> {
+/// `theme`: whose modules they are, which the guard against a compile that
+/// ends GMNB names as it starts ([`crate::compile_guard`], 17-CB1).
+pub fn start(job: Job, token: u64, theme: &str) -> Option<Compiled> {
     let waits = FLIGHT.with(|flight| {
         let mut flight = flight.borrow_mut();
         if flight.running {
-            flight.next = Some((job, token));
+            flight.next = Some((job, token, theme.to_string()));
             return None;
         }
         flight.running = true;
         Some(job)
     });
     let job = waits?;
+    crate::compile_guard::compiling(theme, &job.hashes());
     // The thread is left to end by itself, once it has handed its work
     // over.
     let refused = job.spawn(move |done| arrived(token, done)).err();
     if refused.is_some() {
+        crate::compile_guard::ended();
         FLIGHT.with(|flight| flight.borrow_mut().running = false);
     }
     refused
@@ -65,8 +69,17 @@ pub fn let_go() {
 
 /// What a compile thread made, handed to the main loop; then the compile
 /// that waited for it, if one did and the hub still waits for it, starts.
+/// (On the compile's thread, as it ends: its marker goes first.)
 fn arrived(token: u64, done: Compiled) {
+    crate::compile_guard::ended();
     glib::MainContext::default().invoke(move || {
+        // (On the main thread, whose hub and compiles these are: GLib runs
+        // it where it is asked from when no thread holds the main context,
+        // and there `FLIGHT` is another thread's. 17-K5's suspected.)
+        debug_assert!(
+            gtk::is_initialized_main_thread(),
+            "a compile's result handed over off the main thread"
+        );
         if let Some(hub) = Hub::current() {
             hub.compiled(token, done);
         }
@@ -75,9 +88,9 @@ fn arrived(token: u64, done: Compiled) {
             flight.running = false;
             flight.next.take()
         });
-        if let Some((job, token)) = next
+        if let Some((job, token, theme)) = next
             && Hub::current().is_some_and(|hub| hub.waits_for(token))
-            && let Some(refused) = start(job, token)
+            && let Some(refused) = start(job, token, &theme)
             && let Some(hub) = Hub::current()
         {
             hub.compiled(token, refused);
@@ -87,7 +100,12 @@ fn arrived(token: u64, done: Compiled) {
 
 /// How long GMNB starting waits for its theme's modules before it shows the
 /// window in the base look (R-B, the owner's: a compile delays its theme,
-/// never the window for long nor the main loop at all). Ten times the
+/// never the window for long). The start waits on the main thread, the
+/// window not yet shown, and nothing of the main loop runs meanwhile; after
+/// it nothing waits on a compile (Astra's seventeenth review, the module
+/// cache, 17-K2: "never the main loop" it said). It counts from just before
+/// the compile's thread is started: starting that thread isn't bounded
+/// (17-K4, a Known line; it is a fraction of a millisecond). Ten times the
 /// slowest cold compile of a module GMNB ships, measured on the VM
 /// (Aurora's, 0.146 s), and at least 2 s.
 pub const START_WAIT: Duration = Duration::from_secs(2);
@@ -101,8 +119,8 @@ pub const START_WAIT: Duration = Duration::from_secs(2);
 /// [`arrived`], with `token`), one in flight. (The check before compiling
 /// bounds what a compile may take in memory, not in time: the precheck
 /// harness found modules within every cap that took a minute.)
-pub fn now(job: Job, token: u64) -> Option<Compiled> {
-    now_within(job, token, start_wait())
+pub fn now(job: Job, token: u64, theme: &str) -> Option<Compiled> {
+    now_within(job, token, theme, start_wait())
 }
 
 /// [`START_WAIT`]; in the app's own tests, `GMNB_TEST_START_WAIT_MS` if it
@@ -119,14 +137,26 @@ fn start_wait() -> Duration {
 }
 
 /// [`now`], waiting `wait` at most.
-fn now_within(job: Job, token: u64, wait: Duration) -> Option<Compiled> {
+fn now_within(job: Job, token: u64, theme: &str, wait: Duration) -> Option<Compiled> {
+    crate::compile_guard::compiling(theme, &job.hashes());
     let handed = hand_off(
-        |deliver| job.spawn(deliver).map(|_thread| ()),
+        |deliver| {
+            job.spawn(move |done| {
+                // (Ended: its marker goes, in time or late.)
+                crate::compile_guard::ended();
+                deliver(done);
+            })
+            .map(|_thread| ())
+        },
         wait,
         move |done| arrived(token, done),
     );
     match handed {
-        Handed::InTime(done) | Handed::Refused(done) => Some(done),
+        Handed::InTime(done) => Some(done),
+        Handed::Refused(done) => {
+            crate::compile_guard::ended();
+            Some(done)
+        }
         Handed::Late => {
             // What it makes arrives as a compile `start` started does: the
             // flight is its until then.
@@ -247,9 +277,12 @@ pub(crate) mod tests {
                 Ok(())
             },
             wait,
+            // (What it got first, then counted: the count says it is there.
+            // Astra's seventeenth review, the module cache, 17-K5: counted
+            // first, a reader could find the count and not yet what it got.)
             move |made| {
-                l.fetch_add(1, Ordering::SeqCst);
                 *g.lock().unwrap() = Some(made);
+                l.fetch_add(1, Ordering::SeqCst);
             },
         );
         (handed, lates, got)
@@ -405,7 +438,7 @@ pub(crate) mod tests {
         let mut theme = Theme::load(Source::folder("t", &dir), Limits::default()).unwrap();
         let job = theme.prepare_modules().expect("a job");
         let start = std::time::Instant::now();
-        let got = super::now(job, 1);
+        let got = super::now(job, 1, "slow");
         let waited = start.elapsed();
         assert!(got.is_none(), "compiled in {waited:?}");
         assert!(

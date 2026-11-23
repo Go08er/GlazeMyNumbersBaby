@@ -1326,3 +1326,75 @@ fn mistyped_exports_are_left_out_as_absent_ones() {
     assert!(t.style(&ctx(None)).is_ok());
     assert!(t.style(&ctx(Some(0.5))).is_ok());
 }
+
+/// Claude's seventeenth review (the WebAssembly host), 17-CA2: a
+/// `picture_take` refused in `place_keypad` (which runs before the
+/// keypad's frame starts) or in `sound` reaches the theme's notes, as the
+/// guide says. Its note went to the recorder's, which the frame's start
+/// let go before anything took them.
+#[test]
+fn r17_a_picture_take_refused_outside_a_frame_is_noted() {
+    let wat = r#"(module
+  (import "gmnb" "picture_new" (func $new (result i32)))
+  (import "gmnb" "picture_take" (func $take (param i32 i32 i32 i32) (result i32)))
+  (memory (export "memory") 1)
+  (global $p (mut i32) (i32.const 0))
+  ;; 64 x 64 pixels from 65,000: past the module's one page.
+  (func $past (param $at i32)
+    (if (i32.eqz (global.get $p)) (then (global.set $p (call $new))))
+    (drop (call $take (global.get $p) (local.get $at) (i32.const 64) (i32.const 64))))
+  (func (export "place_keypad") (param i32) (result i32)
+    (call $past (i32.const 65000)) (i32.const 0))
+  (func (export "draw_keypad") (param i64) (result f64) (f64.const 0))
+  (func (export "sound") (result i32)
+    (call $past (i32.const 65001)) (i32.const 0)))"#;
+    let d = dir("ca2");
+    let table = encoded(|e| {
+        e.table();
+        e.key("api").number(1.0).key("name").str("CA2");
+        e.key("layers")
+            .table()
+            .key("keypad")
+            .table()
+            .key("pointer")
+            .bool(true)
+            .end()
+            .end();
+        e.end();
+    });
+    let wasm = with_section(wat::parse_str(wat).unwrap(), "gmnb.theme", &table);
+    std::fs::write(d.0.join("theme.wasm"), wasm).unwrap();
+    let theme = Theme::load_ready(Source::folder("ca2", &d.0), Limits::default())
+        .unwrap_or_else(|e| panic!("{e}"));
+    let cells = cells();
+    let keypad = Frame {
+        keys: Some(Keys {
+            pad: 1,
+            layout: 1,
+            cells: &cells,
+        }),
+        ..Frame::sized(30.0, 10.0)
+    };
+    theme
+        .draw(LayerKind::Keypad, &Ctx::default(), &keypad)
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    let notes = format!("{:?}", theme.take_draw_notes());
+    assert!(
+        notes.contains("picture_take: 64×64 at 65000 isn't in the module's memory"),
+        "place_keypad's: {notes}"
+    );
+    // The sound hook's, taken after it, and after a frame between.
+    assert!(
+        theme
+            .sound_choice(&press(10.0), 0.0, &Ctx::default())
+            .is_some()
+    );
+    theme
+        .draw(LayerKind::Keypad, &Ctx::default(), &keypad)
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    let notes = format!("{:?}", theme.take_draw_notes());
+    assert!(
+        notes.contains("picture_take: 64×64 at 65001 isn't in the module's memory"),
+        "sound's: {notes}"
+    );
+}

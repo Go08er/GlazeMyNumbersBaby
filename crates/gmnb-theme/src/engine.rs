@@ -930,22 +930,18 @@ impl Engine {
 
     /// What scripts printed since the last call; the log is then empty.
     pub fn take_log(&self) -> Log {
-        let (lines, dropped) = self.take_stamped();
+        let mut log = self.shared.log.borrow_mut();
+        log.bytes = 0;
         Log {
-            lines: lines.into_iter().map(|(_, line)| line).collect(),
-            dropped,
+            lines: log.lines.drain(..).collect(),
+            dropped: std::mem::take(&mut log.dropped),
         }
     }
 
-    /// [`Engine::take_log`], each line with its [`print_stamp`] (and the
-    /// lines dropped).
-    pub(crate) fn take_stamped(&self) -> (Vec<(u64, String)>, usize) {
-        let mut log = self.shared.log.borrow_mut();
-        log.bytes = 0;
-        (
-            log.lines.drain(..).collect(),
-            std::mem::take(&mut log.dropped),
-        )
+    /// Where the theme's own module prints: this log, with its Luau's
+    /// lines, in the order they were printed and under the same limits.
+    pub(crate) fn log_sink(&self) -> LogSink {
+        LogSink(Rc::clone(&self.shared))
     }
 
     /// The Luau state, for building arguments and the API layer's tables.
@@ -1068,24 +1064,30 @@ impl Drop for Entry<'_> {
     }
 }
 
-/// Where a printed line falls among every line printed on this thread, a
-/// theme's Luau's and its module's alike: one order for a theme's log,
-/// which keeps each apart (Astra's sixteenth review, the WebAssembly host,
-/// 16-A2: a theme with both files had all of its Luau's lines first, then
-/// its module's). A theme never leaves its thread.
-pub(crate) fn print_stamp() -> u64 {
-    thread_local! {
-        static PRINTED: Cell<u64> = const { Cell::new(0) };
+/// An engine's log, for its theme's own module to print to
+/// ([`Engine::log_sink`]): one ring for the theme, the latest
+/// [`Limits::log_lines`] lines within [`Limits::log_bytes`] kept and the
+/// older dropped, counted, whoever printed them (Claude's seventeenth
+/// review, the WebAssembly host, 17-CA1: the module's log of its own kept
+/// its first 256 lines, so Settings showed its stale ones, a hybrid's log
+/// never its module's latest, and a module handed over 16 times Luau's
+/// bytes a look).
+#[derive(Clone)]
+pub(crate) struct LogSink(Rc<Shared>);
+
+impl LogSink {
+    /// `line`, printed now.
+    pub(crate) fn push(&self, line: String) {
+        self.0.log.borrow_mut().push(line);
     }
-    PRINTED.with(|n| {
-        let at = n.get();
-        n.set(at + 1);
-        at
-    })
 }
 
+/// A theme's log, its Luau's lines and its module's in the order they
+/// were printed (Astra's sixteenth review, the WebAssembly host, 16-A2: a
+/// theme with both files had all of its Luau's lines first, then its
+/// module's).
 struct LogBuf {
-    lines: VecDeque<(u64, String)>,
+    lines: VecDeque<String>,
     bytes: usize,
     dropped: usize,
     max_lines: usize,
@@ -1100,7 +1102,7 @@ impl LogBuf {
         while self.lines.len() >= self.max_lines.max(1)
             || (!self.lines.is_empty() && self.bytes + line.len() > self.max_bytes)
         {
-            let Some((_, old)) = self.lines.pop_front() else {
+            let Some(old) = self.lines.pop_front() else {
                 break;
             };
             self.bytes -= old.len();
@@ -1111,7 +1113,7 @@ impl LogBuf {
             return;
         }
         self.bytes += line.len();
-        self.lines.push_back((print_stamp(), line));
+        self.lines.push_back(line);
     }
 }
 

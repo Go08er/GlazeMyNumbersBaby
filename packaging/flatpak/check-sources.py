@@ -77,21 +77,30 @@ def listed():
     return crates, errors
 
 
+# Both apps' manifests: each must be here and build from cargo-sources.json
+# (Astra's seventeenth review, the docs, 17-E6: one that didn't name it was
+# skipped, and its pin never checked).
+APPS = ["io.github.Go08er.GlazeMyNumbersBaby.json", "io.github.Go08er.DontGlazeMyNumbersBaby.json"]
+
+
 def pins():
-    """Each manifest here and the commit its git source pins."""
+    """Each app's manifest and the commit its git source pins."""
     out = []
-    for manifest in sorted(HERE.glob("*.json")):
-        if manifest == SOURCES:
-            continue
+    for name in APPS:
+        manifest = HERE / name
+        if not manifest.exists():
+            sys.exit(f"check-sources: {name} is missing")
+        pinned = None
         for module in json.loads(manifest.read_text()).get("modules", []):
             sources = module.get("sources", [])
             commits = [s["commit"] for s in sources if isinstance(s, dict) and s.get("type") == "git"]
             if "cargo-sources.json" in sources:
                 if len(commits) != 1:
-                    sys.exit(f"check-sources: {manifest.name}: {len(commits)} git sources pinned")
-                out.append((manifest.name, commits[0]))
-    if not out:
-        sys.exit("check-sources: no manifest here uses cargo-sources.json")
+                    sys.exit(f"check-sources: {name}: {len(commits)} git sources pinned")
+                pinned = commits[0]
+        if pinned is None:
+            sys.exit(f"check-sources: {name} doesn't build from cargo-sources.json")
+        out.append((name, pinned))
     return out
 
 

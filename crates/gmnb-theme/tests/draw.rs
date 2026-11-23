@@ -613,9 +613,16 @@ fn scales_one_inside_another_stay_within_what_can_be_drawn() {
             "draw:scale(1e3) draw:fill(gmnb.svg_path('M0 0 L24 0 L0 24 Z'), '#fff')",
             true,
         ),
+        // (A stroke from the window out to 9 x 10^7 on screen: within 0.3's
+        // reach, past what GTK is handed of a shape since 16-G1, 5 x 10^5;
+        // to 4 x 10^5, drawn.)
+        (
+            "draw:scale(1e3) draw:stroke(gmnb.path():move_to(0, 0):line_to(400, 0), 1, '#fff')",
+            true,
+        ),
         (
             "draw:scale(1e3) draw:stroke(gmnb.path():move_to(0, 0):line_to(9e4, 0), 1, '#fff')",
-            true,
+            false,
         ),
         (
             "draw:scale(1e3) draw:stroke(gmnb.path():move_to(0, 0):line_to(1e5, 1), 2, '#fff')",
@@ -634,7 +641,11 @@ fn scales_one_inside_another_stay_within_what_can_be_drawn() {
         let result = run(&theme);
         assert_eq!(result.is_ok(), drawn, "{body}: {result:?}");
         if let Err(failure) = result {
-            assert!(message(failure).contains("10^8"), "{body}");
+            let why = message(failure);
+            assert!(
+                why.contains("10^8") || why.contains("5 × 10^5"),
+                "{body}: {why}"
+            );
         }
     }
     // A shadow's blur is within the cap with the scales in force: blurred
@@ -696,6 +707,9 @@ fn scales_one_inside_another_stay_within_what_can_be_drawn() {
 /// to 10^6, and a circle or a rounded rectangle reaching past 10^5 is
 /// given as the cubic curves it is made of, which cost no more out there.
 /// (SVG data reaches no further than 10^6: its own test, in `path.rs`.)
+/// (Drawn under `scale(0.01)`: on the screen within 10^5 of the window,
+/// as 16-G1 hands GTK only what is, and refuses a fill with a curve that
+/// reaches past 5 x 10^5.)
 #[test]
 fn circles_and_rounded_corners_far_out_are_drawn_as_curves() {
     let (theme, _d) = background(
@@ -703,6 +717,7 @@ fn circles_and_rounded_corners_far_out_are_drawn_as_curves() {
         r##"local p = gmnb.path():circle(1, 2, 50):circle(1, 2, 1e7)
             :rounded_rect(0, 0, 4e7, 4e7, { 1e7, 5, 2e6, 0 }):rounded_rect(1, 2, 30, 40, 99)"##,
         r##"
+        draw:scale(0.01, 0.01)
         draw:circle(3, 4, 10, "#ffffff")
         draw:circle(3, 4, 1e7, "#ffffff")
         draw:circle(1e6, 0, 1, "#ffffff")
@@ -714,9 +729,9 @@ fn circles_and_rounded_corners_far_out_are_drawn_as_curves() {
     let ops = ops(&theme);
     // About the window: the toolkit's own circle.
     assert!(
-        matches!(ops[0], Op::Circle { center: [3.0, 4.0], radius, .. } if radius == 10.0),
+        matches!(ops[1], Op::Circle { center: [3.0, 4.0], radius, .. } if radius == 10.0),
         "{:?}",
-        ops[0]
+        ops[1]
     );
     // Far out, or far reaching: curves, the radius taken up to 10^6.
     let curves = |op: &Op| match op {
@@ -724,22 +739,22 @@ fn circles_and_rounded_corners_far_out_are_drawn_as_curves() {
         other => panic!("{other:?}"),
     };
     assert_eq!(
-        curves(&ops[1]),
+        curves(&ops[2]),
         gmnb_theme::path::circle_curves(3.0, 4.0, 1.0e6)
     );
     assert_eq!(
-        curves(&ops[2]),
+        curves(&ops[3]),
         gmnb_theme::path::circle_curves(1.0e6, 0.0, 1.0)
     );
     let k = 0.552_284_8f32;
     assert_eq!(
-        curves(&ops[2])[..2],
+        curves(&ops[3])[..2],
         [
             Segment::MoveTo(1.0e6 + 1.0, 0.0),
             Segment::CurveTo(1.0e6 + 1.0, k, 1.0e6 + k, 1.0, 1.0e6, 1.0),
         ]
     );
-    let path = curves(&ops[3]);
+    let path = curves(&ops[4]);
     assert_eq!(path[0], Segment::Circle(1.0, 2.0, 50.0));
     assert_eq!(
         path[1..7],
@@ -4831,6 +4846,77 @@ fn a_uniform_scale_is_one_whose_every_step_is() {
     assert!(product > 1.01 * one, "{product} {one}");
 }
 
+/// 16-G1 (Medium): GTK's renderers hand what they draw of a path to Cairo,
+/// and the software one all it draws, and Cairo holds coordinates in 24
+/// bits and 8 (2^23 = 8,388,608 px). A fill of a curve whose points passed
+/// that both ways crashed Cairo, GL and Vulkan alike (from 8,388,600 px, a
+/// colour or a gradient, in a blur or not, by where GTK is handed it: under
+/// `scale(2)` from half that); a turned box shadow, a stroke of a curve, a
+/// rounded rect and a border past it the software one. What lies past 10^5
+/// of the window is left out (GTK draws nothing of it there, and it is
+/// charged nothing); a shape GTK is handed may reach 5 x 10^5 at most, where
+/// it is drawn and where a blur under a turn has it drawn again, but a rect
+/// or a picture (none crashed at 10^7, turned or not, in any paint). The
+/// meter's fuzz runs these through GTK first (`G1_CASES`).
+#[test]
+fn shapes_gtk_cant_draw_are_left_out_or_refused() {
+    let drawn = |body: &str| {
+        let (theme, _d) = background("g1", "", body);
+        run(&theme).map(|d| d.list.ops).map_err(message)
+    };
+    for body in [
+        "draw:fill(gmnb.path():curve_to(28, 69.18, 1, 0, -1e7, 1):line_to(1e7, 33.06), '#35c2e946')",
+        "draw:fill(gmnb.path():curve_to(28, 69.18, 1, 0, -1e7, 1):line_to(1e7, 33.06), gmnb.linear({ from = { 0, 0 }, to = { 100, 0 }, colors = { '#ff0000', '#0000ff' } }))",
+        "draw:scale(2, 2) draw:fill(gmnb.path():curve_to(14, 34.59, 0.5, 0, -5e6, 0.5):line_to(5e6, 16.53), '#35c2e946')",
+        "draw:translate(48, 36) draw:rotate(-11.87) draw:scale(1.643, 1.774) draw:translate(-48, -36) \
+         draw:shadow(5.2, -13.7, 52.9, 4.85e6, 63.8, { x = -30.07, y = -0.56, blur = 11.64, spread = 26, color = '#6228474c' })",
+        "draw:stroke(gmnb.path():move_to(31.4, 8.6e8):curve_to(13, -42.8, 0, 62, 109, 0), 2, '#ff0000')",
+        "draw:rounded_rect(-11.8, 46.4, 118, 2.4e8, 1, '#81a85505')",
+        "draw:border(75.8, 10, 23.8, 7e8, 21.7, 4, '#6802ae0d')",
+        // (Within the bound where meant, past it where a blur GTK mirrors
+        // draws it again: scale(-800, 1) twice is scale(640000, 1).)
+        "draw:scale(-800, 1) draw:push_blur(0) draw:fill(gmnb.path():move_to(0, 0):curve_to(100, 10, 200, 20, 500, 30):line_to(0, 40), '#ffffff') draw:pop()",
+    ] {
+        let got = drawn(body);
+        assert!(
+            got.as_ref().is_err_and(|m| m.contains("5 × 10^5")),
+            "{body}: {got:?}"
+        );
+    }
+    // Drawn: a rect however far, the same mirrored fill with no blur, an
+    // ordinary card under a turn and an uneven scale in a blur.
+    for body in [
+        "draw:rect(-500, -500, 1e7, 1e7, gmnb.radial({ colors = { '#ffffff1a', '#ffffff00' } }))",
+        "draw:translate(48, 36) draw:rotate(30) draw:translate(-48, -36) draw:rect(-1e7, -10, 2e7, 20, '#ff0000')",
+        "draw:scale(-800, 1) draw:fill(gmnb.path():move_to(0, 0):curve_to(100, 10, 200, 20, 500, 30):line_to(0, 40), '#ffffff')",
+        "draw:save() draw:translate(48, 36) draw:rotate(15) draw:scale(3, 1) draw:push_blur(8) \
+         draw:rounded_rect(-100, -50, 200, 100, 12, '#336699') draw:pop() draw:restore()",
+    ] {
+        assert!(drawn(body).is_ok(), "{body}: {:?}", drawn(body));
+    }
+    // Left out: past 10^5 of the window, however far, with nothing of it
+    // handed GTK.
+    let ops = drawn(
+        "draw:circle(2e5, 10, 5, '#ffffff') draw:fill(gmnb.path():move_to(0, 5e6):curve_to(1e7, 5e6, -1e7, 6e6, 1e7, 7e6), '#ffffff') \
+         draw:rect(10, 10, 5, 5, '#ffffff')",
+    )
+    .unwrap();
+    assert_eq!(ops.len(), 1, "{ops:?}");
+    // A mask whose mask is all left out keeps a stand-in: an inverted mask
+    // of nothing would draw its source as it is, one of what is off the
+    // window draws it as GTK did.
+    let ops = drawn(
+        "draw:push_mask('inverted-luminance') draw:circle(2e5, 10, 5, '#ffffff') draw:pop() \
+         draw:rect(0, 0, 10, 10, '#ffffff') draw:pop()",
+    )
+    .unwrap();
+    assert!(
+        matches!(&ops[..], [Op::PushMask(_), Op::Rect { rect, paint: Paint::Color(c) }, Op::Pop, Op::Rect { .. }, Op::Pop]
+            if rect[0] < -1.0e5 && c[3] > 0.0 && c[3] < 0.01),
+        "{ops:?}"
+    );
+}
+
 // ---- Astra's sixteenth review (the meter): its probes --------------------------
 
 /// A preview drawing its circles under translations alone, in a tile.
@@ -4986,28 +5072,77 @@ fn a_scaled_outset_shadow_is_gtks_box() {
     .unwrap();
     assert!(cost > 0.0, "{cost}");
 }
-/// 16-C7: SVG data GTK's parser refuses is refused: a comma after the last
-/// number, or before a command (`gsk_path_parse_full`: replay's fill of it
-/// was dropped, and it was charged). A comma between numbers, or between
-/// sets of one command, is fine.
+/// SVG data with a comma after the last number, or before a command, is
+/// data GTK's parser makes no path of (`gsk_path_parse_full`): it draws
+/// nothing of it, and nothing is charged for it. 16-C7 refused it, and a
+/// 0.3 theme with such data failed where it had drawn nothing (Claude's
+/// seventeenth review, the meter, 17-CE1: taken again, as nothing). A comma
+/// between numbers, or between sets of one command, is fine.
 #[test]
-fn svg_data_with_a_comma_gtk_refuses_is_refused() {
+fn svg_data_with_a_comma_gtk_refuses_draws_nothing() {
     for d in [
         "M0 0 L10 10,",
         "M0 0 L10 10 , ",
         "M0 0,L10 10",
         "M0 0 L1 1,Z",
         "M0,0,",
+        "M0 0 L90 70, L1e999 0",
     ] {
         let (theme, _d) = background(
             "svg-comma",
             "",
-            &format!("draw:fill(gmnb.svg_path('{d}'), '#ffffff')"),
+            &format!(
+                "draw:fill(gmnb.svg_path('{d}'), '#ffffff') draw:stroke(gmnb.svg_path('{d}'), 4, '#ffffff')"
+            ),
         );
-        let e = run(&theme).map(|_| ()).map_err(message);
+        let drawn = run(&theme).map_err(message);
+        assert!(drawn.is_ok(), "{d}: {drawn:?}");
+        assert_eq!(theme.api().frame_cost(), 0.0, "{d}: charged");
+        assert_eq!(
+            gmnb_theme::path::svg_shape(d).unwrap().2,
+            None,
+            "{d}: a box"
+        );
+    }
+    // 0.3-style themes (Claude's seventeenth review, 17-CE1): such a path
+    // made at the top of the file, or in `draw`, loads, the rest of the
+    // layer is drawn, and the theme is told once.
+    for (top, body) in [
+        (
+            "local P = gmnb.svg_path('M0 0 L10 10 L10 0,')",
+            "draw:fill(P, '#ffffff')",
+        ),
+        (
+            "",
+            "draw:fill(gmnb.svg_path('M0 0 L10 10 L10 0,'), '#ffffff')",
+        ),
+    ] {
+        let (theme, _d) = background(
+            "svg-comma-0.3",
+            top,
+            &format!("{body} draw:rect(1, 1, 8, 8, '#ff0000') {body}"),
+        );
+        let drawn = run(&theme).map_err(message).expect("the layer draws");
+        assert_eq!(
+            drawn
+                .list
+                .ops
+                .iter()
+                .filter(|op| matches!(op, Op::Rect { .. }))
+                .count(),
+            1,
+            "{top}: the rest of the layer"
+        );
+        let notes = format!("{:?}", theme.take_draw_notes());
+        assert_eq!(
+            notes.matches("of which GTK makes no path").count(),
+            1,
+            "{notes}"
+        );
+        run(&theme).unwrap();
         assert!(
-            e.as_ref().is_err_and(|m| m.contains("gmnb.svg_path")),
-            "{d}: {e:?}"
+            !format!("{:?}", theme.take_draw_notes()).contains("no path"),
+            "told once"
         );
     }
     for d in [
@@ -5022,6 +5157,10 @@ fn svg_data_with_a_comma_gtk_refuses_is_refused() {
             &format!("draw:fill(gmnb.svg_path('{d}'), '#ffffff')"),
         );
         assert!(run(&theme).is_ok(), "{d}");
+        assert!(
+            theme.api().frame_cost() > 0.0,
+            "{d}: drawn, and charged nothing"
+        );
     }
 }
 

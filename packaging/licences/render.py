@@ -115,6 +115,55 @@ NOT_NOTICES = {
     },
 }
 
+# Copyright lines in a crate's source files whose holder the texts written
+# here for that crate don't name (Astra's seventeenth review, packaging,
+# 17-E3: ring's limb.rs, by David Judd, and debug.rs, by Trent Clarke, were
+# left out). Each one found is in source-notices.txt, read, and written out
+# under its crate; render.py stops on one that isn't listed there, and on
+# one listed that is gone. The files are the crate's sources but for its
+# tests, benches, examples and those of systems and processors the programs
+# aren't built for (they are built for Linux on x86-64 and AArch64), and
+# ring's perlasm scripts (what they make is pregenerated beside them).
+SOURCE_NOTICES = HERE / "source-notices.txt"
+SOURCE_FILE = re.compile(r"\.(rs|c|h|cc|cpp|hpp|inc|S|asm)$")
+NOT_BUILT = re.compile(
+    r"(^|/)(tests?|benches|examples|fuzz|testdata|test_data)/"
+    r"|(^|[/_.-])(windows|win32|win32n|win64|nasm|macos|macosx|darwin|apple|ios|ios32|ios64|android"
+    r"|wasi|redox|fuchsia|haiku|solaris|illumos|netbsd|openbsd|freebsd|dragonfly|emscripten"
+    r"|linux32|armv4|armv7|x86|i686|ppc|ppc64le|s390x|mips|riscv64|loongarch64)([/_.-]|$)",
+    re.I,
+)
+COPYRIGHT_LINE = re.compile(r"copyright\b|\(c\)\s*\d|©", re.I)
+
+# The Wayland protocols DGMNB's bindings are generated from and use, whose
+# <copyright> blocks are written out under their crate (17-E3: the
+# fractional-scale protocol's, © 2022 Kenny Levinsen, was left out):
+# found from what the crates that speak Wayland for DGMNB name of them
+# (USERS), the protocols those need, and the core protocol, and checked
+# against this list (render.py stops on any difference). Plasma's blur.xml
+# is written out whole (EXTRA_FILES).
+WAYLAND_USERS = ["winit", "smithay-client-toolkit", "softbuffer"]
+PROTOCOLS = {
+    "wayland-client": ["wayland.xml"],
+    "wayland-protocols": [
+        "protocols/stable/linux-dmabuf/linux-dmabuf-v1.xml",
+        "protocols/stable/tablet/tablet-v2.xml",
+        "protocols/stable/viewporter/viewporter.xml",
+        "protocols/stable/xdg-shell/xdg-shell.xml",
+        "protocols/staging/cursor-shape/cursor-shape-v1.xml",
+        "protocols/staging/ext-session-lock/ext-session-lock-v1.xml",
+        "protocols/staging/fractional-scale/fractional-scale-v1.xml",
+        "protocols/staging/xdg-activation/xdg-activation-v1.xml",
+        "protocols/unstable/pointer-constraints/pointer-constraints-unstable-v1.xml",
+        "protocols/unstable/primary-selection/primary-selection-unstable-v1.xml",
+        "protocols/unstable/relative-pointer/relative-pointer-unstable-v1.xml",
+        "protocols/unstable/text-input/text-input-unstable-v3.xml",
+        "protocols/unstable/xdg-decoration/xdg-decoration-unstable-v1.xml",
+        "protocols/unstable/xdg-output/xdg-output-unstable-v1.xml",
+    ],
+    "wayland-protocols-wlr": ["wlr-protocols/unstable/wlr-layer-shell-unstable-v1.xml"],
+}
+
 # The names unread_notices() looks for, anywhere in a crate.
 NOTICE = re.compile(r"(un)?licen[cs]e|copying|copyright|notice|authors|patents", re.I)
 
@@ -197,6 +246,109 @@ def unread_notices(data, written):
     return unread
 
 
+def holder(line):
+    """The holder a copyright line names: the line without its years, the
+    words "copyright", "(c)" and "all rights reserved", and what follows a
+    licence's name or a pointer to a file."""
+    h = re.sub(r"(?i)copyright|\(c\)|©|all rights reserved\.?|[0-9]{4}(\s*[-–,]\s*[0-9]{2,4})*,?", " ", line)
+    h = re.sub(r"(?i)\bsee the .*|\bfor (full |the )?licen[cs]e.*|\blicensed under.*|<[^>]*>|\(.*?@.*?\)", " ", h)
+    return " ".join(h.replace(",", " ").split()).strip(" .:-").lower()
+
+
+def source_notices(pkgs, texts):
+    """Each crate's copyright lines (in its sources, SOURCE_FILE and not
+    NOT_BUILT) whose holder isn't in `texts[name]`, what is written for it."""
+    found = {}
+    for name, pkg in sorted(pkgs.items()):
+        root = Path(pkg["manifest_path"]).parent
+        known = words(texts.get(name, "")).lower()
+        lines = {}
+        for path in sorted(root.rglob("*")):
+            rel = path.relative_to(root).as_posix()
+            if not path.is_file() or not SOURCE_FILE.search(rel) or NOT_BUILT.search(rel):
+                continue
+            for text in path.read_text(errors="replace").splitlines()[:80]:
+                if not COPYRIGHT_LINE.search(text) or not re.search(r"\d{4}", text):
+                    continue
+                line = re.sub(r"^[\s/*#;!@-]*", "", text).rstrip("*/ ").strip()
+                if not line or len(line) > 160:
+                    continue
+                h = holder(line)
+                if words(line).lower() in known or (h and h in known):
+                    continue
+                lines.setdefault(line, rel)
+        if lines:
+            found[name] = lines
+    return found
+
+
+def protocol_modules(root):
+    """A protocols crate's modules (its src's `pub mod` paths) and, for each
+    protocol it generates, the module, the XML and the modules it needs."""
+    out = []
+    for f in sorted((root / "src").glob("*.rs")):
+        stack, depth, prev = [] if f.stem == "lib" else [f.stem], 0, ""
+        opened = []
+        for line in f.read_text().splitlines():
+            m = re.match(r"\s*pub mod (\w+)\s*\{", line)
+            if m:
+                stack.append(m.group(1))
+                opened.append(depth)
+            depth += line.count("{") - line.count("}")
+            while opened and depth <= opened[-1]:
+                opened.pop()
+                stack.pop()
+            x = re.search(r'wayland_protocol!\(\s*"\./([^"]+\.xml)"', line)
+            if x:
+                out.append(("::".join(stack), x.group(1), []))
+            elif re.search(r'"\./[^"]+\.xml"', line) and "wayland_protocol" in prev:
+                out.append(("::".join(stack), re.search(r'"\./([^"]+\.xml)"', line).group(1), []))
+            for dep in re.findall(r"crate::([\w:]+)", line):
+                if out and out[-1][0] == "::".join(stack):
+                    out[-1][2].append(dep)
+            prev = line
+    return out
+
+
+def used_protocols(pkgs, workspace):
+    """The XMLs of each protocols crate that the Wayland users name (and
+    what those need), and the core protocol."""
+    roots = {n: Path(p["manifest_path"]).parent for n, p in pkgs.items()}
+    named = set()
+    sources = [roots[u] / "src" for u in WAYLAND_USERS if u in roots] + [workspace / "apps/dgmnb/src"]
+    for src in sources:
+        for f in src.rglob("*.rs"):
+            for crate, path in re.findall(r"protocols(_wlr|_plasma|_misc)?::((?:[a-z_0-9]+::)*[a-z_0-9]+)", f.read_text(errors="replace")):
+                named.add((f"wayland-protocols{crate.replace('_', '-')}", path))
+    used = {"wayland-client": {"wayland.xml"}}
+    for crate in ["wayland-protocols", "wayland-protocols-wlr", "wayland-protocols-misc"]:
+        if crate not in roots:
+            continue
+        modules = protocol_modules(roots[crate])
+        wanted = {p for c, p in named if c == crate}
+        picked = {xml for mod, xml, _ in modules
+                  if any(mod == w or mod.startswith(w + "::") or w.startswith(mod + "::") for w in wanted)}
+        # (And what those need, as the macro's list names them.)
+        more = True
+        while more:
+            more = False
+            for mod, xml, deps in modules:
+                if xml in picked:
+                    for d in deps:
+                        for m2, x2, _ in modules:
+                            if (m2 == d or m2.startswith(d + "::")) and x2 not in picked:
+                                picked.add(x2)
+                                more = True
+        if picked:
+            used[crate] = picked
+    return used
+
+
+def copyright_block(path):
+    m = re.search(r"<copyright>(.*?)</copyright>", path.read_text(), re.S)
+    return textwrap.dedent(m.group(1)).strip("\n") if m else None
+
+
 def main():
     data = json.load(open(sys.argv[1]))
     pkgs = {
@@ -269,6 +421,61 @@ def main():
     for f, crates in SUPPLEMENTS.items():
         names = [f"{n} {v}" for n, v in crates.items()]
         out.append(section(used_by(names), (HERE / "supplements" / f).read_text()))
+
+    # What is written for each crate, to tell which copyright lines of its
+    # sources it already holds.
+    texts = {}
+    for g in groups.values():
+        for c in g["crates"]:
+            texts[c.rsplit(" ", 1)[0]] = texts.get(c.rsplit(" ", 1)[0], "") + "\n" + g["text"]
+    for name, files in EXTRA_FILES.items():
+        src = Path(pkgs[name]["manifest_path"]).parent
+        texts[name] = texts.get(name, "") + "\n" + "\n".join((src / f).read_text() for f in files)
+    for f, crates in SUPPLEMENTS.items():
+        for n in crates:
+            texts[n] = texts.get(n, "") + "\n" + (HERE / "supplements" / f).read_text()
+    found = source_notices(pkgs, texts)
+    if "--found" in sys.argv:
+        for name, lines in found.items():
+            for line in sorted(lines):
+                print(f"{name}\t{line}")
+        return
+    listed = {}
+    for entry in SOURCE_NOTICES.read_text().splitlines():
+        if entry and not entry.startswith("#"):
+            name, line = entry.split("\t", 1)
+            listed.setdefault(name, set()).add(line)
+    errors = []
+    for name in sorted(found.keys() | listed.keys()):
+        new = set(found.get(name, {})) - listed.get(name, set())
+        gone = listed.get(name, set()) - set(found.get(name, {}))
+        errors += [f"{name}: {line!r} (in {found[name][line]}) isn't in source-notices.txt" for line in sorted(new)]
+        errors += [f"{name}: {line!r} is in source-notices.txt and no longer found" for line in sorted(gone)]
+    used = used_protocols(pkgs, ROOT)
+    expected = {c: set(xs) for c, xs in PROTOCOLS.items()}
+    if used != expected:
+        errors.append(f"the Wayland protocols used aren't PROTOCOLS: {sorted((c, sorted(x)) for c, x in used.items())}")
+    if errors:
+        sys.exit("render.py: " + "\n  ".join(errors))
+    for name, lines in found.items():
+        pkg = pkgs[name]
+        out.append(section(
+            f"{name} {pkg['version']}: copyright lines in its sources that the texts above leave out",
+            "\n".join(sorted(lines)),
+        ))
+    for crate, xmls in sorted(used.items()):
+        pkg = pkgs[crate]
+        src = Path(pkg["manifest_path"]).parent
+        body = []
+        for xml in sorted(xmls):
+            block = copyright_block(src / xml)
+            if block is None:
+                sys.exit(f"render.py: {crate} {xml}: no <copyright>")
+            body.append(f"{xml}:\n\n{block}")
+        out.append(section(
+            f"{crate} {pkg['version']}: the copyright notices of the protocols DGMNB is built with",
+            "\n\n".join(body),
+        ))
     written = "\n".join(out)
     unread = unread_notices(data, written)
     if unread:

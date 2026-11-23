@@ -90,19 +90,48 @@ const COMPILE_STACK: usize = 16 << 20;
 /// What the compiler's time and memory grow with, counted before it starts
 /// (see [`precheck`]): Cranelift can't be stopped, and a few kilobytes of
 /// bytes can ask it for gigabytes or hours. Aurora, the largest module GMNB
-/// ships, comes to under a hundredth of each but the values live where the
-/// compiler makes a call (3.4% of [`MAX_LIVE_AT_CALLS`]).
+/// ships, has 10 values in a type of the 64 ([`MAX_ARITY`]: Swirls' paint
+/// too; the template 13) and 1 table of the 4, and comes to under a
+/// twentieth of every other (the values live where the compiler makes a
+/// call, 3.4% of [`MAX_LIVE_AT_CALLS`], the most of them; Claude's
+/// seventeenth review, 17-CE3).
 ///
 /// The values a function type (and so a block) takes or gives.
 const MAX_ARITY: usize = 64;
 /// Locals (a function's parameters among them) in all the module's functions.
 const MAX_LOCALS: u64 = 1 << 20;
-/// A function's deepest nesting of blocks, loops and ifs times its locals:
-/// the compiler keeps a table of the second for each of the first.
+/// A function's deepest nesting of blocks, loops and ifs times its locals.
+/// (The compiler's table of each local's value in each block is per block,
+/// not per level of nesting: one deep, blocks one after another passed this
+/// at next to nothing. That table is [`MAX_LOCAL_BLOCKS`]'s.)
 const MAX_NEST_LOCALS: u64 = 1 << 19;
 /// A function's blocks' parameters and results, added up: each is a value
 /// the compiler makes and passes on.
 const MAX_BLOCK_VALUES: u64 = 1 << 19;
+/// Over every function of the module, for each of its locals, the block
+/// of the compiler's it is last read or set in, added up (Claude's
+/// seventeenth review, modules, 17-CB1: Cranelift 0.123's SSA table,
+/// `variables`, keeps 4 bytes for each local and each block up to the one it
+/// was last touched in, and nothing counted it: blocks one after another,
+/// one deep, none branched to, over locals read at the end, every cap
+/// counted as next to nothing). A block is each the compiler makes, as
+/// wasmtime 36 translates (`code_translator.rs`, `func_environ.rs`): a
+/// function's entry and exit, and the epoch's check at its entry and at
+/// each loop's header; a `block`'s end; a loop's body and end; an `if`'s
+/// two ways and its end; a `br_if`'s way on; each target of a branch
+/// table; a funcref's lazy initialisation and the type's check at a
+/// `call_indirect`, and the first at a `table.get`, each counted twice (they
+/// join two ways, where each local is given a value). Measured through
+/// GMNB's compile path: 28,000 locals over 43,000 blocks (252 KB, 5.3% of
+/// every cap before) took 8.0 s and 4.6 GiB, and past GMNB's 4 GiB ended
+/// it as it started, every time; 16,384 over 16,384, 1.6 s and 1 GiB. At
+/// the cap, 4,096 locals over 4,096 empty blocks, about 0.15 s and 80 MiB;
+/// the modules GMNB ships, and the 47 of the review's toolchains under 256
+/// KiB, reach 1.5% of it at most.
+const MAX_LOCAL_BLOCKS: u64 = 1 << 24;
+/// What the compiler makes for an epoch's check (a new epoch's block, its
+/// continuation, and the full check's own).
+const EPOCH_BLOCKS: u64 = 3;
 /// Over every loop of the module, its function's locals squared, added up:
 /// the time the compiler takes over a loop grows as the square of the
 /// locals it carries.
@@ -545,29 +574,38 @@ fn hash(bytes: &[u8]) -> u64 {
 /// is to be used now (`memory`, `own`), if it hasn't been so (Gemini's
 /// tenth review: the same bytes compiled as a theme's own module, then
 /// named by `gmnb.module`, or under a smaller cap, skipped the check, and
-/// failed as they were instantiated, saying less).
+/// failed as they were instantiated, saying less). The check runs with
+/// the cache let go: another lookup, or a module kept, doesn't wait on it
+/// (Claude's seventeenth review, modules, 17-CB1's efficiency note).
 fn cached(
     hash: u64,
     bytes: &[u8],
     memory: usize,
     own: bool,
 ) -> Option<Result<wasmtime::Module, String>> {
-    let mut cache = CACHE.lock().ok()?;
-    let at = cache
-        .iter()
-        .position(|c| c.hash == hash && *c.bytes == *bytes)?;
-    let mut entry = cache.remove(at);
-    // (Checked, and started, as it is to be used now, once each way.)
-    let checked = if entry.passed.contains(&(memory, own)) {
-        Ok(())
-    } else {
-        precheck(bytes, memory, own).and_then(|()| startable(&entry.module, memory, own))
+    let same = |c: &Cached| c.hash == hash && *c.bytes == *bytes;
+    let (module, passed) = {
+        let mut cache = CACHE.lock().ok()?;
+        let at = cache.iter().position(same)?;
+        // (Used now: the latest, the last to be put out.)
+        let entry = cache.remove(at);
+        let found = (entry.module.clone(), entry.passed.contains(&(memory, own)));
+        cache.push(entry);
+        found
     };
-    if checked.is_ok() && !entry.passed.contains(&(memory, own)) {
+    if passed {
+        return Some(Ok(module));
+    }
+    // Checked, and started, as it is to be used now, once each way (a
+    // check put out of memory meanwhile is made again next time).
+    let checked = precheck(bytes, memory, own).and_then(|()| startable(&module, memory, own));
+    if checked.is_ok()
+        && let Ok(mut cache) = CACHE.lock()
+        && let Some(entry) = cache.iter_mut().find(|c| same(c))
+        && !entry.passed.contains(&(memory, own))
+    {
         entry.passed.push((memory, own));
     }
-    let module = entry.module.clone();
-    cache.push(entry);
     Some(checked.map(|()| module))
 }
 
@@ -917,6 +955,8 @@ struct Cost {
     loop_depth_work: u64,
     /// The values branches carry, added up.
     branch_values: u64,
+    /// Over every function, each local's last block ([`MAX_LOCAL_BLOCKS`]).
+    block_locals: u64,
     /// The values live where the compiler makes a call, added up
     /// ([`MAX_LIVE_AT_CALLS`]); and at every operator
     /// ([`MAX_LIVE_EVERYWHERE`]).
@@ -1079,12 +1119,53 @@ impl Cost {
         // far, and its tables' entries.
         let (mut loops, mut deepest, mut values, mut in_function) = (0u64, 0u64, 0u64, 0u64);
         let (mut entries, mut branched) = (0u64, 0u64);
+        // The compiler's blocks so far (its entry, its exit and the entry's
+        // epoch check), and each local's block when it was last touched;
+        // the SSA table so far, a slot for each local and each block up to
+        // that one ([`MAX_LOCAL_BLOCKS`]).
+        let mut blocks = 2 + EPOCH_BLOCKS;
+        let mut touched = vec![0u64; usize::try_from(locals).unwrap_or(0)];
+        let mut table = locals;
         for op in body
             .get_operators_reader()
             .map_err(bad)?
             .into_iter_with_offsets()
         {
             let (op, offset) = op.map_err(bad)?;
+            // The blocks the compiler makes of it, and the locals it
+            // touches there (17-CB1).
+            blocks = blocks.saturating_add(match &op {
+                Operator::Block { .. } | Operator::Else | Operator::BrIf { .. } => 1,
+                Operator::Loop { .. } => 2 + EPOCH_BLOCKS,
+                Operator::If { .. } => 3,
+                Operator::BrTable { targets } => u64::from(targets.len()) + 1,
+                // (Their checks join two ways, where the compiler gives each
+                // local a value: counted twice. At the cap, 1,000 indirect
+                // calls over 4,096 locals took it 0.56 s and 352 MiB so
+                // counted once.)
+                Operator::CallIndirect { .. } | Operator::ReturnCallIndirect { .. } => 8,
+                Operator::TableGet { .. } => 4,
+                _ => 0,
+            });
+            if let Operator::LocalGet { local_index }
+            | Operator::LocalSet { local_index }
+            | Operator::LocalTee { local_index } = op
+                && let Some(at) = touched.get_mut(local_index as usize)
+                && *at < blocks
+            {
+                table = table.saturating_add(blocks - *at);
+                *at = blocks;
+                let all = self.block_locals.saturating_add(table);
+                peak(&mut self.peaks, "locals' blocks", all, MAX_LOCAL_BLOCKS);
+                if all > MAX_LOCAL_BLOCKS {
+                    return Err(format!(
+                        "has a function whose {locals} locals are carried through {blocks} of \
+                         the compiler's blocks or more: it keeps a value of each local for each \
+                         block up to the one it is last used in, and they may not pass \
+                         {MAX_LOCAL_BLOCKS} added up over the module"
+                    ));
+                }
+            }
             if matches!(
                 op,
                 Operator::CallIndirect { .. }
@@ -1436,6 +1517,7 @@ impl Cost {
                 ));
             }
         }
+        self.block_locals = self.block_locals.saturating_add(table);
         // Its loops' back edges squared, and their depths squared, times the
         // locals it sets and one.
         let carried = sets.saturating_add(1);
@@ -1566,7 +1648,7 @@ fn instantiate(
     let instance = match setup {
         None => wasmtime::Instance::new(&mut store, module, &[]),
         Some(_) => {
-            crate::wasm::linker(module.engine()).and_then(|l| l.instantiate(&mut store, module))
+            crate::wasm::linker_for(module.engine()).and_then(|l| l.instantiate(&mut store, module))
         }
     }
     .map_err(|e| format!("couldn't be started: {}", short(&e)))?;
@@ -1617,7 +1699,7 @@ fn startable(module: &wasmtime::Module, memory: usize, own: bool) -> Result<(), 
     );
     store.limiter(|d| &mut d.limits);
     let started = if own {
-        crate::wasm::linker(module.engine())
+        crate::wasm::linker_for(module.engine())
             .and_then(|l| l.instantiate(&mut store, module))
             .map(|_| ())
     } else {
@@ -1708,6 +1790,12 @@ pub(crate) struct Modules {
     /// own module only if it is made as one ([`crate::wasm::made_as_own`]),
     /// as its bytes are read.
     hybrid: bool,
+    /// Its Luau named `theme.wasm` at the top of its file (a hybrid): one
+    /// made as no theme's own module is then compiled as the others it
+    /// names are, and left out otherwise (Astra's seventeenth review, the
+    /// WebAssembly host, 17-A1: it was compiled and started all the same,
+    /// and a hook that named it later called it).
+    own_named: bool,
 }
 
 impl Modules {
@@ -1728,6 +1816,7 @@ impl Modules {
             setup: None,
             own_bytes: None,
             hybrid: false,
+            own_named: false,
         }
     }
 
@@ -1744,6 +1833,7 @@ impl Modules {
         setup: crate::wasm::Setup,
         bytes: Option<Arc<[u8]>>,
     ) -> Option<usize> {
+        self.own_named = self.slots.iter().any(|s| s.file == file);
         let at = self.name(file)?;
         self.slots[at].own = true;
         self.setup = Some(setup);
@@ -1905,12 +1995,27 @@ impl Modules {
                     }
                 },
             };
+            // A hybrid's `theme.wasm` made as no theme's own module is a
+            // module like the others: compiled only if its Luau named it
+            // at the top of its file (17-A1).
+            if self.slots[at].own && self.hybrid && !crate::wasm::made_as_own(&bytes) {
+                if !self.own_named {
+                    let why = format!(
+                        "is made as no theme's own module (no {} section, export by a hook's \
+                         name or import), and {} doesn't name it at the top of its file; left out",
+                        crate::wasm::SECTION,
+                        crate::theme::THEME_FILE
+                    );
+                    // (Read all the same: rebuilt as one, it is the theme's.)
+                    self.slots[at].read = Some(hash(&bytes));
+                    self.refuse(at, why);
+                    continue;
+                }
+                self.slots[at].own = false;
+            }
             // (What was read: the file may have changed since its size was
             // looked at. The second review's item 4.)
             total += bytes.len() as u64;
-            if self.slots[at].own && self.hybrid && !crate::wasm::made_as_own(&bytes) {
-                self.slots[at].own = false;
-            }
             let hash = hash(&bytes);
             self.slots[at].read = Some(hash);
             match cached(hash, &bytes, self.memory, self.slots[at].own) {
@@ -2122,6 +2227,13 @@ impl Keep {
 }
 
 impl Job {
+    /// The hashes of the modules it will compile, in its order: what the
+    /// app's guard against a compile that ended GMNB names
+    /// (`apps/gmnb/src/compile_guard.rs`, 17-CB1).
+    pub fn hashes(&self) -> Vec<u64> {
+        self.items.iter().map(|i| i.hash).collect()
+    }
+
     /// The bytes it will compile.
     pub fn bytes(&self) -> u64 {
         self.items.iter().map(|i| i.bytes.len() as u64).sum()

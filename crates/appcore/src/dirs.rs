@@ -30,3 +30,8 @@ pub fn config_dir(app: &str) -> PathBuf {
 pub fn cache_dir(app: &str) -> PathBuf {
     xdg("XDG_CACHE_HOME", ".cache").join(app)
 }
+
+/// `$XDG_STATE_HOME/<app>`.
+pub fn state_dir(app: &str) -> PathBuf {
+    xdg("XDG_STATE_HOME", ".local/state").join(app)
+}

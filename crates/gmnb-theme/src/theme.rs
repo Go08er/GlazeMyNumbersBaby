@@ -1234,6 +1234,7 @@ impl Theme {
         let own = (own_bytes.is_some() || source.size(crate::wasm::FILE).is_ok()).then(|| {
             let mut setup = crate::wasm::Setup::new(api.shared().clone());
             setup.lua = Some(engine.lua().weak());
+            setup.log = Some(engine.log_sink());
             modules
                 .borrow_mut()
                 .name_own(crate::wasm::FILE, setup.clone(), own_bytes);
@@ -1448,7 +1449,20 @@ impl Theme {
                 }
             } else if let Some(module) = modules.own_module() {
                 // The draw hooks the theme's own module exports take the
-                // place of its Luau ones.
+                // place of its Luau ones; one of another type than the host
+                // calls is left out, with a note, as for a theme that is
+                // its module alone (Astra's seventeenth review, the
+                // WebAssembly host, 17-A3: it was left out without one).
+                for (_, name) in crate::wasm::DRAWS {
+                    if module.get_export(name).is_some()
+                        && let Some(why) = crate::wasm::mistyped(&module, name)
+                    {
+                        let path = format!("{} ({name})", crate::wasm::FILE);
+                        if !self.notes.list.iter().any(|n| n.path == path) {
+                            self.notes.push(&path, why);
+                        }
+                    }
+                }
                 *self.own_hooks.borrow_mut() = crate::wasm::hooks(&module);
             }
         }
@@ -1607,16 +1621,14 @@ impl Theme {
     }
 
     /// What the theme printed or warned since the last call, its Luau's
-    /// and its own module's in the order they were printed (16-A2).
+    /// and its own module's in the order they were printed (16-A2), in one
+    /// log: its latest lines, as Luau's are kept (17-CA1).
     pub fn take_log(&self) -> Vec<String> {
-        let (mut lines, _) = self.engine.take_stamped();
-        if let Some(own) = &self.own {
-            lines.append(&mut own.log.borrow_mut());
-            lines.sort_by_key(|(at, _)| *at);
-        }
-        lines
+        self.engine
+            .take_log()
+            .lines
             .into_iter()
-            .map(|(_, line)| crate::check::shown(line))
+            .map(crate::check::shown)
             .collect()
     }
 

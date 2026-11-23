@@ -7,10 +7,17 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 json=$(mktemp)
-trap 'rm -f "$json"' EXIT
+# Written beside it and renamed over it once render.py has checked all it
+# writes: a run that stops leaves the tracked file as it was (Astra's
+# seventeenth review, the docs, 17-E5: redirected into it first, a failed
+# run left it empty).
+out=$(mktemp -p . .THIRD-PARTY-LICENSES.XXXXXX)
+trap 'rm -f "$json" "$out"' EXIT
 nix shell --inputs-from . nixpkgs#cargo nixpkgs#cargo-about nixpkgs#python3 -c sh -euc '
   # cargo-about reads every platform'"'"'s crates; fetch them, then stay offline.
   cargo fetch --locked --quiet
   cargo-about generate --frozen -c packaging/licences/about.toml --format json -o "$1"
-  python3 packaging/licences/render.py "$1" > THIRD-PARTY-LICENSES.txt
-' sh "$json"
+  python3 packaging/licences/render.py "$1" > "$2"
+' sh "$json" "$out"
+chmod 644 "$out"
+mv "$out" THIRD-PARTY-LICENSES.txt

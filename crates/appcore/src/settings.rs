@@ -130,18 +130,17 @@ impl<T: Serialize + DeserializeOwned + Default> Store<T> {
                     let text = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
                     let text = String::from_utf8_lossy(text);
                     let mended = matches!(text, std::borrow::Cow::Owned(_));
-                    let (data, complete, unnul) = match read_sections(text.as_bytes()) {
-                        Some((mut value, within)) => {
-                            let unnul = without_nul(&mut value);
+                    let (data, complete) = match read_sections(text.as_bytes()) {
+                        Some((value, within)) => {
                             let (data, whole) = from_value_lenient(value);
-                            (data, whole && within, unnul)
+                            (data, whole && within)
                         }
-                        None => (T::default(), false, false),
+                        None => (T::default(), false),
                     };
                     // A file over what a save writes (one saved before
                     // saves were budgeted) loads whole, but the next save
                     // trims it: kept as well.
-                    if !complete || mended || unnul || bytes.len() as u64 > MAX_SETTINGS_BYTES {
+                    if !complete || mended || bytes.len() as u64 > MAX_SETTINGS_BYTES {
                         let _ = write_atomic(&bad_copy_path(&path), &bytes);
                     }
                     data
@@ -235,12 +234,14 @@ fn over_budget(raw: &RawValue, budget: usize) -> bool {
 /// object, and whether every section was (`None` if it isn't a JSON
 /// object). Sections are split off unparsed, so one over its budget is
 /// never parsed.
-/// Each NUL in `value`'s text, its keys' too, read as U+FFFD, as bytes
-/// that aren't UTF-8 are: no text of the toolkit's may hold one, and a
-/// saved one handed to it (the light-or-dark choice to Settings' switch)
-/// made a debug build panic (Astra's sixteenth review, the app, 16-AD2).
-/// Whether there was one.
-fn without_nul(value: &mut serde_json::Value) -> bool {
+/// Each NUL in `value`'s text, its keys' too, as U+FFFD: whether there was
+/// one. For what a page hands the toolkit as it is restored (no text of the
+/// toolkit's may hold a NUL: glib-rs refuses it with a panic, in a release
+/// build too). settings.json itself is read as it is: a theme's option, an
+/// id or a key is kept exactly (Astra's seventeenth review, the app, 17-D1:
+/// 16-AD2 read every NUL as U+FFFD, and a theme's saved choice `a\0b` came
+/// back as no choice of the theme's).
+pub fn without_nul(value: &mut serde_json::Value) -> bool {
     use serde_json::Value;
     let clean = |s: &str| s.replace('\0', "\u{fffd}");
     match value {
@@ -262,6 +263,23 @@ fn without_nul(value: &mut serde_json::Value) -> bool {
             map.values_mut().fold(any, |any, v| without_nul(v) | any)
         }
         _ => false,
+    }
+}
+
+/// `json` (a page's state kept as JSON text: the calculator's) with each
+/// NUL of its text as U+FFFD ([`without_nul`]); as it is if it has none, or
+/// isn't JSON.
+pub fn json_without_nul(json: &str) -> std::borrow::Cow<'_, str> {
+    if !json.contains("\\u0000") {
+        return std::borrow::Cow::Borrowed(json);
+    }
+    let Ok(mut value) = serde_json::from_str::<serde_json::Value>(json) else {
+        return std::borrow::Cow::Borrowed(json);
+    };
+    if without_nul(&mut value) {
+        std::borrow::Cow::Owned(value.to_string())
+    } else {
+        std::borrow::Cow::Borrowed(json)
     }
 }
 
@@ -526,12 +544,13 @@ mod tests {
         assert_eq!(files.len(), 1);
     }
 
-    /// A NUL in saved text, or in a key, is read as U+FFFD (the toolkit
-    /// takes no text with one: a debug build panicked as Settings showed a
-    /// saved one), and the file as it was is kept aside (Astra's sixteenth
-    /// review, the app, 16-AD2).
+    /// A NUL in saved text, or in a key, is read as it is, and the file is
+    /// not kept aside for it: a theme's option may hold one (Astra's
+    /// seventeenth review, the app, 17-D1: 16-AD2 read each as U+FFFD).
+    /// What a page hands the toolkit is made safe as it is restored
+    /// ([`without_nul`], [`json_without_nul`]).
     #[test]
-    fn a_nul_in_saved_text_is_read_as_a_replacement_character() {
+    fn a_nul_in_saved_text_is_read_as_it_is() {
         let path = tmp("nul");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(
@@ -540,12 +559,19 @@ mod tests {
         )
         .unwrap();
         let store: Store<S> = Store::load_from(path.clone());
-        assert_eq!(store.data.borrow().mode, "dark\u{fffd}x");
+        assert_eq!(store.data.borrow().mode, "dark\0x");
+        let mut page = store
+            .page_state("conv\0")
+            .expect("the page, its key as it was");
+        assert_eq!(page, serde_json::json!({"a": ["b\0"]}));
+        assert!(!bad_copy_path(&path).exists(), "nothing was mended");
+        assert!(without_nul(&mut page));
+        assert_eq!(page, serde_json::json!({"a": ["b\u{fffd}"]}));
         assert_eq!(
-            store.page_state("conv\u{fffd}"),
-            Some(serde_json::json!({"a": ["b\u{fffd}"]}))
+            json_without_nul(r#"{"e":"1\u00002","t":"\\u0000"}"#),
+            "{\"e\":\"1\u{fffd}2\",\"t\":\"\\\\u0000\"}"
         );
-        assert!(bad_copy_path(&path).exists(), "the file as it was");
+        assert_eq!(json_without_nul(r#"{"e":"12"}"#), r#"{"e":"12"}"#);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 

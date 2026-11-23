@@ -113,8 +113,8 @@ pub(crate) const DRAWS: &[(crate::layer::LayerKind, &str)] =
 /// A clock in seconds.
 pub type Clock = Rc<dyn Fn() -> f64>;
 
-/// The most lines `print` keeps between looks, and bytes a line.
-const LOG_LINES: usize = 256;
+/// The most bytes of a line `print` keeps (the log keeps its lines as
+/// Luau's: [`crate::engine::LogSink`]).
 const LOG_LINE_BYTES: usize = 1024;
 /// The most paints one hook call may make.
 const PAINTS: usize = 65_536;
@@ -126,9 +126,9 @@ pub(crate) struct Setup {
     /// The clock `clock()` reads, if not Luau's own (tests, the
     /// slow-machine simulation).
     pub(crate) clock: Rc<RefCell<Option<Clock>>>,
-    /// What `print` printed since the last look, each line with its
-    /// [`crate::engine::print_stamp`].
-    pub(crate) log: Rc<RefCell<Vec<(u64, String)>>>,
+    /// Where `print` prints: the theme's Luau's log, its lines kept as
+    /// Luau's are (none: nowhere).
+    pub(crate) log: Option<crate::engine::LogSink>,
     /// The pictures the module has made, in the order it asked for them,
     /// whichever instance asked: an instance started afresh (after a
     /// failure) is handed these again, in order, before any new one is made,
@@ -155,7 +155,7 @@ impl Setup {
         Setup {
             shared,
             clock: Rc::default(),
-            log: Rc::default(),
+            log: None,
             pictures: Rc::default(),
             lua: None,
             paints_before: Rc::default(),
@@ -472,15 +472,7 @@ impl OwnHook {
 pub(crate) fn hooks(module: &wasmtime::Module) -> Vec<OwnHook> {
     DRAWS
         .iter()
-        .filter(|(_, name)| {
-            module.get_export(name).is_some_and(|e| {
-                e.func().is_some_and(|f| {
-                    f.params().len() == 0
-                        && f.results().len() == 1
-                        && matches!(f.results().next(), Some(wasmtime::ValType::F64))
-                })
-            })
-        })
+        .filter(|(_, name)| module.get_export(name).is_some() && mistyped(module, name).is_none())
         .map(|(layer, name)| OwnHook::new(*layer, name))
         .collect()
 }
@@ -1366,6 +1358,29 @@ fn gradient(
     })
 }
 
+thread_local! {
+    /// This thread's [`linker`], made once for the engine it is of.
+    static LINKER: RefCell<Option<Rc<Linker<Data>>>> = const { RefCell::new(None) };
+}
+
+/// The host's imports, for `engine`: made once a thread for GMNB's one
+/// engine (another's, a test's, is made afresh), not once a start of a
+/// theme's own module (Claude's seventeenth review, the WebAssembly host,
+/// 17-CA's efficiency note: some 100 µs for each start and each check
+/// that one can start, which itself takes 3.7 µs). Its functions keep
+/// nothing of a theme: what they work with is the store's.
+pub(crate) fn linker_for(engine: &Engine) -> wasmtime::Result<Rc<Linker<Data>>> {
+    LINKER.with(|kept| {
+        let mut kept = kept.borrow_mut();
+        if let Some(made) = kept.as_ref().filter(|l| Engine::same(l.engine(), engine)) {
+            return Ok(Rc::clone(made));
+        }
+        let made = Rc::new(linker(engine)?);
+        *kept = Some(Rc::clone(&made));
+        Ok(made)
+    })
+}
+
 /// The host's imports.
 pub(crate) fn linker(engine: &Engine) -> wasmtime::Result<Linker<Data>> {
     let mut l: Linker<Data> = Linker::new(engine);
@@ -1409,10 +1424,8 @@ pub(crate) fn linker(engine: &Engine) -> wasmtime::Result<Linker<Data>> {
                 }
                 Err(_) => return Err(fail("text that isn't UTF-8")),
             };
-            let log = host(&mut c)?.setup.log.clone();
-            let mut log = log.borrow_mut();
-            if log.len() < LOG_LINES {
-                log.push((crate::engine::print_stamp(), line));
+            if let Some(log) = &host(&mut c)?.setup.log {
+                log.push(line);
             }
             Ok(())
         },
@@ -2179,8 +2192,10 @@ pub(crate) fn linker(engine: &Engine) -> wasmtime::Result<Linker<Data>> {
         "glyph",
         |mut c: Caller<'_, Data>, previous: i32, index: f64, p: i32| -> Result<()> {
             let what = "glyph";
-            // 0 or 1, as `glyph_number`'s (Astra's sixteenth review, the
-            // WebAssembly host, 16-A4: any other number was the old value).
+            // 0 or 1, and any other number traps, as a flag does (Astra's
+            // sixteenth review, the WebAssembly host, 16-A4: any other
+            // number was the old value). (`glyph_number`, which only asks,
+            // answers NaN for one: Claude's seventeenth review, 17-CE4.)
             let previous = calls::flag(what, "previous", previous)?;
             let s = shared(&mut c)?;
             let index = s
@@ -2274,7 +2289,13 @@ pub(crate) fn linker(engine: &Engine) -> wasmtime::Result<Linker<Data>> {
             match taken {
                 Ok(taken) => Ok(i32::from(taken)),
                 Err(why) => {
-                    s.recorder.borrow_mut().note(why);
+                    // Through the pictures' notes, which a frame's start
+                    // leaves: one from `place_keypad` (run before the
+                    // keypad's frame starts) or from `sound` went with
+                    // the recorder's at the next frame's start, never
+                    // taken (Claude's seventeenth review, the WebAssembly
+                    // host, 17-CA2).
+                    s.pictures.borrow_mut().note(why);
                     Ok(0)
                 }
             }

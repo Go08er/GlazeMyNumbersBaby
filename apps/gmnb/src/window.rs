@@ -591,14 +591,22 @@ pub fn apply_backdrop(backdrop: &Backdrop, alpha: f32) {
     backdrop.set_alpha(alpha.min(1.0));
 }
 
+/// A screenshot's run: it doesn't touch saved state unless asked to read
+/// it (`GMNB_REAL_STORE`).
+pub fn ephemeral() -> bool {
+    std::env::var_os("GMNB_SCREENSHOT").is_some() && std::env::var_os("GMNB_REAL_STORE").is_none()
+}
+
 /// What the theme hub starts with: the saved settings, and what the
 /// environment asks of this run (docs/theming.md, "Environment hooks"),
 /// which is never saved.
 fn theme_config(
-    settings: &crate::settings::Settings,
+    store: Rc<crate::settings::Store>,
     built_ins: crate::theme::BuiltIns,
 ) -> crate::theme::Config {
-    use gmnb_theme::theme::{BASE_ID, BUILT_IN, DEV_ID, valid_id};
+    use gmnb_theme::theme::{BASE_ID, DEV_ID, valid_id};
+    let settings = store.data.borrow().clone();
+    let settings = &settings;
     let env = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
     let mut run_options = Vec::new();
     let mut theme = settings.active_theme.clone();
@@ -637,20 +645,8 @@ fn theme_config(
     if let Some(options) = env("GMNB_THEME_OPTIONS") {
         run_options.extend(crate::theme::options_from_env(&options));
     }
-    // Every theme with saved options: the built-in ones, and whatever the
-    // settings name.
-    let ids = BUILT_IN
-        .iter()
-        .map(|b| b.id.to_string())
-        .chain(settings.theme_options.keys().cloned())
-        .chain([theme.clone()]);
     crate::theme::Config {
-        saved_options: ids
-            .map(|id| {
-                let options = settings.options_of(&id);
-                (id, options)
-            })
-            .collect(),
+        store,
         theme,
         run_options,
         opacity: crate::settings::backdrop_alpha(settings.background_opacity),
@@ -668,9 +664,8 @@ fn theme_config(
 
 impl Window {
     pub fn new(app: &adw::Application) -> Rc<Self> {
-        let screenshot = std::env::var_os("GMNB_SCREENSHOT").is_some();
         // Screenshots don't touch saved state unless explicitly asked to read it.
-        let ephemeral = screenshot && std::env::var_os("GMNB_REAL_STORE").is_none();
+        let ephemeral = ephemeral();
         let store = Rc::new(if ephemeral {
             let store = Store::ephemeral();
             store.data.borrow_mut().migrate();
@@ -704,7 +699,11 @@ impl Window {
         let settings = store.data.borrow().clone();
         apply_theme_setting(&settings.theme);
         match_text_rendering();
-        let hub = Hub::new(theme_config(&settings, built_ins));
+        // GMNB's own runs guard against a compile that ends them (17-CB1).
+        if !ephemeral {
+            crate::compile_guard::keep_in(&appcore::dirs::state_dir(crate::DATA_DIR));
+        }
+        let hub = Hub::new(theme_config(store.clone(), built_ins));
         crate::theme::follow_portal_accent(&hub);
 
         // Saved (or overridden) sizes are hints: keep them to what a window

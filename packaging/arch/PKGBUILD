@@ -8,9 +8,11 @@ arch=('x86_64' 'aarch64')
 url='https://github.com/Go08er/GlazeMyNumbersBaby'
 # The apps' own code and fonts, Swirls' swirl (adapted from ly's ColorMix,
 # WTFPL), then the crates compiled in (their texts are in
-# THIRD-PARTY-LICENSES.txt). Each package lists its own below.
+# THIRD-PARTY-LICENSES.txt), and the protocol DGMNB asks the compositor for
+# its blur with (KDE's blur.xml, LGPL-2.1-or-later). Each package lists its
+# own below.
 license=('MIT' 'OFL-1.1' 'WTFPL' 'Apache-2.0' 'Apache-2.0 WITH LLVM-exception' 'BSD-2-Clause'
-         'BSD-3-Clause' 'CDLA-Permissive-2.0' 'ISC' 'Unicode-3.0' 'Zlib')
+         'BSD-3-Clause' 'CDLA-Permissive-2.0' 'ISC' 'Unicode-3.0' 'Zlib' 'LGPL-2.1-or-later')
 makedepends=('cargo' 'gtk4' 'libadwaita' 'wayland' 'libxkbcommon')
 # Rust handles its own LTO; makepkg's -flto would also hit the bundled C and
 # C++ (ring, Luau). base-devel's gcc builds both.
@@ -75,8 +77,9 @@ package_gmnb() {
 
 package_dgmnb() {
   pkgdesc="Don't Glaze My Numbers, Baby: the lean, software-drawn twin of GMNB"
+  # (blur.xml, KDE's blur protocol, built into it: LGPL-2.1-or-later.)
   license=('MIT' 'OFL-1.1' 'Apache-2.0' 'BSD-2-Clause' 'BSD-3-Clause' 'CDLA-Permissive-2.0'
-           'ISC' 'Unicode-3.0' 'Zlib')
+           'ISC' 'Unicode-3.0' 'Zlib' 'LGPL-2.1-or-later')
   depends=('wayland' 'libxkbcommon' 'gcc-libs' 'glibc' 'hicolor-icon-theme')
   local app=io.github.Go08er.DontGlazeMyNumbersBaby
   cd "$_src"

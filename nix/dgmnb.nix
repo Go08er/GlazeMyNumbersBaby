@@ -49,7 +49,8 @@ rustPlatform.buildRustPackage {
   meta = {
     description = "Don't Glaze My Numbers, Baby: the lean, software-drawn twin of GMNB";
     homepage = "https://github.com/Go08er/GlazeMyNumbersBaby";
-    # MIT code; the embedded Inter and Noto subsets are OFL-1.1; the rest are
+    # MIT code; the embedded Inter and Noto subsets are OFL-1.1; KDE's blur
+    # protocol built into it (blur.xml) is LGPL-2.1-or-later; the rest are
     # the crates compiled in (THIRD-PARTY-LICENSES.txt).
     license = with lib.licenses; [
       mit
@@ -60,6 +61,7 @@ rustPlatform.buildRustPackage {
       isc
       unicode-30
       zlib
+      lgpl21Plus
       # webpki-roots' data; not in lib.licenses.
       {
         spdxId = "CDLA-Permissive-2.0";

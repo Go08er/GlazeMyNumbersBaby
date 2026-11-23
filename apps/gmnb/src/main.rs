@@ -1,6 +1,7 @@
 mod a11y;
 mod bench;
 mod compile;
+mod compile_guard;
 mod floor;
 mod inert;
 mod keymap;
@@ -177,6 +178,8 @@ fn main() -> glib::ExitCode {
     let (args, theme) = take_theme_arg(std::env::args().collect());
     let _ = THEME_ARG.set(theme.filter(|t| !t.is_empty()));
     let code = app.run_with_args(&args);
+    // Ended as it should: a compile left running didn't end it (17-CB1).
+    compile_guard::quit();
     // A compiled module still being written to the disk, or what GMNB kept
     // there being removed, is finished rather than cut short (a moment at
     // most: one file, or the folder's few).

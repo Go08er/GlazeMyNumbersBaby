@@ -484,6 +484,285 @@ fn probe_saved_appearance() {
     assert!(shown.ends_with("appearance system"), "{shown}\n{err}");
 }
 
+/// Astra's seventeenth review (the app), 17-D1: a theme's choice id may
+/// be any string of up to 64 bytes, a NUL in it too, and the saved one is
+/// the theme's again on the next start, and in the file as it was. 16-AD2
+/// read every NUL of settings.json as U+FFFD, so the saved `a\0b` came back
+/// as `a�b`, no choice of the theme's, and the theme had its default (0.3
+/// kept it). Settings, shown with it, still hands the toolkit no NUL.
+#[test]
+fn round17_choice_id_round_trip() {
+    let display = display_or_skip!();
+    let profile = Profile::new("choice-nul");
+    std::fs::write(
+        profile.theme().join("theme.luau"),
+        r#"
+return {
+    api = 1,
+    name = "Modules",
+    options = { {
+        id = "pick", type = "choice", label = "Pick", default = "c",
+        choices = { { id = "a\0b", label = "AB" }, { id = "c", label = "C" } },
+    } },
+    style = function(ctx)
+        print("pick " .. (if ctx.options.pick == "a\0b" then "kept" else "changed"))
+        return {}
+    end,
+}
+"#,
+    )
+    .unwrap();
+    let settings = profile.path("config/gmnb/settings.json");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    std::fs::write(
+        &settings,
+        r#"{"active_theme":"modules","theme_options":{"modules":{"pick":"a\u0000b"}}}"#,
+    )
+    .unwrap();
+    for run in 0..2 {
+        let app = Running::start(
+            &display,
+            &profile,
+            &[(
+                "GMNB_STEPS",
+                "wait:1500;settings;wait:800;options;close;wait:300;quit",
+            )],
+        );
+        let options = app.line("GMNB_STEPS: options");
+        let err = app.finish();
+        assert!(!err.contains("panicked"), "run {run}: {err}");
+        assert!(
+            err.contains("gmnb theme modules: pick kept"),
+            "run {run}: {err}"
+        );
+        assert!(!err.contains("pick changed"), "run {run}: {err}");
+        assert!(options.contains("Pick"), "run {run}: {options}");
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap();
+        assert_eq!(
+            saved["theme_options"]["modules"]["pick"], "a\0b",
+            "run {run}: {saved}"
+        );
+    }
+    assert!(
+        !profile.path("config/gmnb/settings.json.bad").exists(),
+        "nothing was mended"
+    );
+}
+
+/// 17-D1's other side: settings.json is read as it is, so what a page
+/// hands the toolkit is made safe as it is restored. A NUL in a saved
+/// History item, the calculator's display or an equation (the user's file:
+/// GMNB never writes one) is U+FFFD there; glib-rs refuses a NUL with a
+/// panic, a release build's too, and GMNB stopped as it started.
+#[test]
+fn round17_nul_in_saved_pages_reaches_no_widget() {
+    let display = display_or_skip!();
+    let profile = Profile::new("pages-nul");
+    let settings = profile.path("config/gmnb/settings.json");
+    let app = Running::start(
+        &display,
+        &profile,
+        &[
+            ("GMNB_MODE", "standard"),
+            ("GMNB_STEPS", "keys:12+3=;wait:400;quit"),
+        ],
+    );
+    app.finish();
+    let mut saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap();
+    let mut calc: serde_json::Value =
+        serde_json::from_str(saved["pages"]["calculator"].as_str().unwrap()).unwrap();
+    let item = &mut calc["s"]["m"]["h"][0];
+    item["e"] = "12 \0 + 3 =".into();
+    item["r"] = "1\u{0}5".into();
+    calc["s"]["p"]["d"] = "1\u{0}5".into();
+    saved["pages"]["calculator"] = calc.to_string().into();
+    saved["pages"]["graphing"] = serde_json::json!([{ "text": "x\u{0}+1", "color": 0 }]);
+    saved["width"] = 1400.into();
+    let saved = saved.to_string();
+    for mode in ["standard", "graphing"] {
+        std::fs::write(&settings, &saved).unwrap();
+        let app = Running::start(
+            &display,
+            &profile,
+            &[
+                ("GMNB_MODE", mode),
+                (
+                    "GMNB_STEPS",
+                    "wait:800;settings;wait:500;close;wait:300;quit",
+                ),
+            ],
+        );
+        let err = app.finish();
+        assert!(!err.contains("panicked"), "{mode}: {err}");
+        assert!(err.contains("GMNB_STEPS: closed"), "{mode}: {err}");
+    }
+}
+
+/// Astra's seventeenth review (the docs), 17-E2, in Settings: with the
+/// saved options of themes full of live ones (here a built-in theme's,
+/// which may be installed and is not loaded), an option changed isn't
+/// saved, nothing else is dropped for it, and Settings says so. The
+/// fullest theme's largest option went, and the save said nothing.
+#[test]
+fn round17_an_option_that_cant_be_saved_says_so() {
+    let display = display_or_skip!();
+    let profile = Profile::new("options-full");
+    std::fs::write(
+        profile.theme().join("theme.luau"),
+        r#"return { api = 1, name = "Modules", options = {
+            { id = "on", type = "toggle", label = "On", default = false },
+        } }"#,
+    )
+    .unwrap();
+    let budget = 16 << 10;
+    let mut sprinkles = serde_json::Map::new();
+    let mut options = serde_json::Map::new();
+    for n in 0.. {
+        sprinkles.insert(format!("o{n:04}"), "x".repeat(200).into());
+        options.insert("sprinkles".into(), sprinkles.clone().into());
+        if serde_json::to_vec(&options).unwrap().len() > budget - 300 {
+            break;
+        }
+    }
+    let room = budget - 5 - serde_json::to_vec(&options).unwrap().len();
+    sprinkles.insert("pad".into(), "p".repeat(room - 9).into());
+    options.insert("sprinkles".into(), sprinkles.into());
+    assert_eq!(serde_json::to_vec(&options).unwrap().len(), budget - 5);
+    let settings = profile.path("config/gmnb/settings.json");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    std::fs::write(
+        &settings,
+        serde_json::json!({ "active_theme": "modules", "theme_options": options }).to_string(),
+    )
+    .unwrap();
+    let app = Running::start(
+        &display,
+        &profile,
+        &[(
+            "GMNB_STEPS",
+            "wait:1500;settings;wait:800;switch:wc-option-row:on;wait:500;report;close;wait:300;quit",
+        )],
+    );
+    let report = app.line("GMNB_STEPS: report");
+    let err = app.finish();
+    assert!(
+        report.contains("couldn't save this option: too many saved options"),
+        "{report}\n{err}"
+    );
+    let saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap();
+    assert_eq!(
+        saved["theme_options"]["sprinkles"], options["sprinkles"],
+        "dropped for it"
+    );
+    assert!(saved["theme_options"].get("modules").is_none(), "{saved}");
+}
+
+/// Claude's seventeenth review (modules), 17-CB1, the guard against a
+/// compile that ends GMNB: killed while its theme's module compiles (as a
+/// compile past GMNB's memory ended it, at every start), GMNB leaves the
+/// marker naming the theme and the module. The next start doesn't compile
+/// it: the base look, the theme still the one chosen but failed, with the
+/// note, and no compile, engine or thread; it ends as it should and the
+/// marker stays, for the start after. Reload in Settings compiles it again
+/// (its own marker meanwhile), and GMNB quitting as it should while that
+/// compile runs takes the marker away.
+#[test]
+fn round17_a_compile_that_ended_gmnb_is_not_started_again_at_start() {
+    let display = display_or_skip!();
+    let profile = Profile::new("compile-guard");
+    std::fs::write(profile.module(), cliff_module()).unwrap();
+    let settings = profile.path("config/gmnb/settings.json");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    std::fs::write(&settings, r#"{"active_theme":"modules"}"#).unwrap();
+    let marker = profile.path("state/gmnb/compiling");
+    let appears = |marker: &std::path::Path| {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !marker.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        marker.exists()
+    };
+    {
+        let _app = Running::start(&display, &profile, &[("GMNB_STEPS", "wait:30000;quit")]);
+        assert!(appears(&marker), "no marker as its module compiled");
+        std::thread::sleep(Duration::from_millis(1500));
+        // (Ended as an abort ends it: killed, as `Running` is dropped.)
+    }
+    let was = std::fs::read_to_string(&marker).unwrap();
+    let lines: Vec<&str> = was.lines().collect();
+    assert_eq!(lines.len(), 2, "{was:?}");
+    assert_eq!(lines[0], "modules", "{was:?}");
+    assert!(
+        lines[1].len() == 16 && lines[1].chars().all(|c| c.is_ascii_hexdigit()),
+        "{was:?}"
+    );
+
+    let note = "GMNB quit while compiling this theme's modules last time; choose it again or \
+                Reload to try once more";
+    let app = Running::start(
+        &display,
+        &profile,
+        &[
+            ("GMNB_THEME_STATS", "1500"),
+            ("GMNB_STEPS", "settings;wait:300;report;wait:1500;quit"),
+        ],
+    );
+    let report = app.line("GMNB_STEPS: report");
+    let stats = app.line("theme: Stats");
+    let err = app.finish();
+    assert!(
+        report.contains(&format!("The base look is showing: {note}")),
+        "{report}"
+    );
+    // (Its engine made, as reading the theme makes it; nothing compiled.)
+    let modules = module_stats(&stats);
+    for part in ["compiles: 0", "threads: 0", "instances: 0", "from_disk: 0"] {
+        assert!(modules.contains(part), "compiled again: {part}: {stats}");
+    }
+    assert!(!err.contains("gmnb theme modules:"), "the theme ran: {err}");
+    let saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap();
+    assert_eq!(saved["active_theme"], "modules", "{saved}");
+    assert_eq!(
+        std::fs::read_to_string(&marker).ok().as_deref(),
+        Some(was.as_str()),
+        "the start that honoured the marker took it away"
+    );
+
+    let app = Running::start(
+        &display,
+        &profile,
+        &[
+            ("GMNB_THEME_STATS", "4000"),
+            (
+                "GMNB_STEPS",
+                "settings;wait:800;press:wc-reload-theme;wait:4500;quit",
+            ),
+        ],
+    );
+    let stats = app.line("theme: Stats");
+    // (The compile Reload started, its marker in place: the same theme
+    // and module.)
+    assert_eq!(
+        std::fs::read_to_string(&marker).ok().as_deref(),
+        Some(was.as_str())
+    );
+    let err = app.finish();
+    let modules = module_stats(&stats);
+    assert!(
+        modules.contains("threads: 1"),
+        "Reload compiled nothing: {stats}"
+    );
+    assert!(!err.contains("panicked"), "{err}");
+    assert!(
+        !marker.exists(),
+        "GMNB quit as it should, and the marker of its compile stayed"
+    );
+}
+
 /// Saved as the theme, it is shown at start with its modules ready: its
 /// first `style` (before the window is first shown) already has them.
 #[test]

@@ -505,6 +505,94 @@ end } } }"#;
     }
 }
 
+/// Astra's seventeenth review (the WebAssembly host), 17-A1: a folder's
+/// `theme.wasm` beside its `theme.luau`, made as no theme's own module (no
+/// `gmnb.theme` section, hook export or import), is a module like the
+/// others its Luau names, and so is compiled only if its Luau names it at
+/// the top of its file. One its Luau never named there was compiled and
+/// started all the same, and a hook that named it later called it (a
+/// module first named in a hook is refused, `modules.rs`). It is left out
+/// now, and said so.
+#[test]
+fn r17_ordinary_module_first_named_in_style() {
+    let luau = r#"
+return { api = 1, name = 'T', style = function(ctx)
+	local m = gmnb.module("theme.wasm")
+	local ok, got = pcall(function() return m:call("answer") end)
+	print(if ok then "ran " .. tostring(got) else got)
+	return {}
+end }"#;
+    let wat = r#"(module
+  (memory (export "memory") 1)
+  (func (export "answer") (result i32) i32.const 17))"#;
+    let dir = std::env::temp_dir().join(format!("gmnb-theme-wasm-{}-r17-a1", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("theme.luau"), luau).unwrap();
+    std::fs::write(dir.join("theme.wasm"), wat::parse_str(wat).unwrap()).unwrap();
+    let _d = Dir(dir.clone());
+    let mut t = Theme::load_ready(Source::folder("t", &dir), Limits::default())
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(
+        noted(&t, "doesn't name it at the top of its file; left out"),
+        "{:?}",
+        t.notes
+    );
+    let _ = t.style(&Ctx::default());
+    let log = t.take_log();
+    assert_eq!(log, ["ran nil"], "the call did nothing");
+    let said = format!("{:?}", t.take_draw_notes());
+    assert!(said.contains("theme.wasm was left out"), "{said}");
+    // (Named at the top of its file, it runs: the 16-E2 test above.)
+    let named = format!("local _ = gmnb.module(\"theme.wasm\")\n{luau}");
+    std::fs::write(dir.join("theme.luau"), named).unwrap();
+    let mut t = Theme::load_ready(Source::folder("t", &dir), Limits::default())
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(t.notes.is_empty(), "{:?}", t.notes);
+    let _ = t.style(&Ctx::default());
+    assert_eq!(t.take_log(), ["ran 17"]);
+}
+
+/// Astra's seventeenth review (the WebAssembly host), 17-A3: a hybrid's
+/// `theme.wasm` exporting `draw_background` of another type than the host
+/// calls (here `() -> i32`) has it left out, with a note, as a theme that
+/// is its module alone has: the Luau layer draws. It was left out without
+/// a word.
+#[test]
+fn r17_hybrid_reports_background_signature() {
+    let luau = r#"
+return { api = 1, name = 'T', layers = { background = { draw = function(draw)
+	print("luau")
+end } } }"#;
+    let wat = r#"(module
+  (memory (export "memory") 1)
+  (func (export "draw_background") (result i32) i32.const 0))"#;
+    let dir = std::env::temp_dir().join(format!("gmnb-theme-wasm-{}-r17-a3", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("theme.luau"), luau).unwrap();
+    std::fs::write(dir.join("theme.wasm"), wat::parse_str(wat).unwrap()).unwrap();
+    let _d = Dir(dir.clone());
+    let t = Theme::load_ready(Source::folder("t", &dir), Limits::default())
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(
+        noted(&t, "draw_background isn't () -> f64"),
+        "{:?}",
+        t.notes
+    );
+    assert_eq!(t.notes.list.len(), 1, "one note: {:?}", t.notes);
+    t.draw(
+        LayerKind::Background,
+        &Ctx::default(),
+        &Frame::sized(10.0, 10.0),
+    )
+    .unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(t.take_log(), ["luau"], "the Luau layer draws");
+    // (Loaded again: still one note.)
+    let t = Theme::load_ready(Source::folder("t", &dir), Limits::default()).unwrap();
+    assert_eq!(t.notes.list.len(), 1, "{:?}", t.notes);
+}
+
 /// The same review's item 5: a hybrid's Luau call of its own module is told
 /// the context of the Luau hook it is made from. It was told the context of
 /// the module's own last hook, or (with none) no context at all: dark off.
@@ -564,4 +652,110 @@ end } } }"#;
     )
     .unwrap_or_else(|e| panic!("{e:?}"));
     assert_eq!(t.take_log(), ["before", "inside", "after"]);
+}
+
+/// A module whose `print` writes `count` lines `"<prefix> NNN"` (0 to
+/// `count - 1`), from `draw_background` (300) and from `say` (150), and
+/// `big` 30 lines of 1,024 bytes.
+fn printing_wat(prefix: &str, own_draw: bool) -> String {
+    let data: String = (0..300).map(|i| format!("{prefix} {i:03}")).collect();
+    let width = prefix.len() + 4;
+    let draw = if own_draw {
+        r#"(func (export "draw_background") (result f64) (call $lines (i32.const 300)) (f64.const 0))"#
+    } else {
+        ""
+    };
+    format!(
+        r#"(module
+  (import "gmnb" "print" (func $print (param i32 i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 0) "{data}")
+  (func $lines (param $n i32) (local $i i32)
+    (loop $more
+      (call $print (i32.mul (local.get $i) (i32.const {width})) (i32.const {width}))
+      (local.set $i (i32.add (local.get $i) (i32.const 1)))
+      (br_if $more (i32.lt_u (local.get $i) (local.get $n)))))
+  {draw}
+  (func (export "say") (result i32) (call $lines (i32.const 150)) (i32.const 0))
+  (func (export "big") (result i32) (local $i i32)
+    (memory.fill (i32.const 8192) (i32.const 120) (i32.const 1024))
+    (loop $more
+      (call $print (i32.const 8192) (i32.const 1024))
+      (local.set $i (i32.add (local.get $i) (i32.const 1)))
+      (br_if $more (i32.lt_u (local.get $i) (i32.const 30))))
+    (i32.const 0)))"#
+    )
+}
+
+fn numbered(prefix: &str, from: usize, to: usize) -> Vec<String> {
+    (from..to).map(|i| format!("{prefix} {i:03}")).collect()
+}
+
+/// Claude's seventeenth review (the WebAssembly host), 17-CA1: what a
+/// module prints is kept as Luau's is, in the theme's one log: its latest
+/// 200 lines within 16 KiB, the older dropped. 300 numbered lines from
+/// Luau, from a module, and from a hybrid (150 of each, Luau's first)
+/// keep the last 200 each. The module's log kept its first 256 instead,
+/// so Settings showed its stale lines, a hybrid's log never its module's
+/// latest, and a module handed over 16 times Luau's bytes a look.
+#[test]
+fn r17_print_keeps_the_last_200_lines_from_luau_a_module_and_a_hybrid() {
+    let frame = Frame::sized(10.0, 10.0);
+    // Luau alone.
+    let dir = std::env::temp_dir().join(format!("gmnb-theme-wasm-{}-ca1-luau", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("theme.luau"),
+        r#"return { api = 1, name = 'T', layers = { background = { draw = function(draw)
+	for i = 0, 299 do print(string.format("luau %03d", i)) end
+end } } }"#,
+    )
+    .unwrap();
+    let _luau_dir = Dir(dir.clone());
+    let luau = Theme::load_ready(Source::folder("t", &dir), Limits::default())
+        .unwrap_or_else(|e| panic!("{e}"));
+    luau.draw(LayerKind::Background, &Ctx::default(), &frame)
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(luau.take_log(), numbered("luau", 100, 300));
+
+    // A module alone.
+    let (_d, module) = theme("ca1-module", &printing_wat("wasm", true));
+    assert_eq!(draw(&module, 10.0).unwrap(), Some(0.0));
+    let log = module.take_log();
+    assert_eq!(log, numbered("wasm", 100, 300), "{} lines", log.len());
+    // (And again, from an empty log.)
+    assert_eq!(draw(&module, 10.0).unwrap(), Some(0.0));
+    assert_eq!(module.take_log(), numbered("wasm", 100, 300));
+
+    // Both files: 150 lines of Luau's, then 150 of its module's.
+    let hybrid_luau = r#"
+local m = gmnb.module("theme.wasm")
+return { api = 1, name = 'T', layers = { background = { draw = function(draw)
+	for i = 0, 149 do print(string.format("luau %03d", i)) end
+	m:call("say")
+end } } }"#;
+    let (_h, both) = hybrid("ca1-hybrid", hybrid_luau, &printing_wat("wasm", false));
+    both.draw(LayerKind::Background, &Ctx::default(), &frame)
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    let mut want = numbered("luau", 100, 150);
+    want.extend(numbered("wasm", 0, 150));
+    assert_eq!(both.take_log(), want);
+
+    // And within 16 KiB: of 30 lines of 1,024 bytes, the last 16.
+    let big_luau = r#"
+local m = gmnb.module("theme.wasm")
+return { api = 1, name = 'T', layers = { background = { draw = function(draw)
+	m:call("big")
+end } } }"#;
+    let (_b, big) = hybrid("ca1-big", big_luau, &printing_wat("wasm", false));
+    big.draw(LayerKind::Background, &Ctx::default(), &frame)
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    let log = big.take_log();
+    assert_eq!(log.len(), 16, "{} lines", log.len());
+    assert!(
+        log.iter()
+            .all(|l| l.len() == 1024 && l.bytes().all(|b| b == b'x'))
+    );
+    assert!(Limits::default().log_bytes == 16 * 1024);
 }

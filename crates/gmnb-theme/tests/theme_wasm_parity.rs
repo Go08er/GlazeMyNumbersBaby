@@ -474,7 +474,9 @@ fn rounded_rectangles_borders_shadows_blends_and_turns_are_luaus() {
         );
     }
     let drawn = check("shapes", &s, &Frame::sized(200.0, 100.0));
-    assert_eq!(drawn.list.ops.len(), 4 + 3 + 3 + 1 + 1 + 1 + 15 * 5 + 4);
+    // (The rounded rectangle at 2 x 10^5, past 10^5 of the window, left out
+    // on both sides: 16-G1.)
+    assert_eq!(drawn.list.ops.len(), 4 + 3 + 3 + 1 + 1 + 1 + 15 * 5 + 4 - 1);
 }
 
 #[test]
@@ -795,7 +797,9 @@ fn text_and_its_size_are_luaus() {
         );
     }
     let drawn = check("text", &s, &Frame::sized(200.0, 100.0));
-    assert_eq!(drawn.list.ops.len(), 8);
+    // (The text at 10^9, past 10^5 of the window, left out on both sides:
+    // 16-G1.)
+    assert_eq!(drawn.list.ops.len(), 7);
 }
 
 // ---- Pictures ------------------------------------------------------------------------

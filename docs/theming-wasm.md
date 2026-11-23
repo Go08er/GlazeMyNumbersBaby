@@ -35,7 +35,9 @@ the layers, options, sounds) is [theming.md](theming.md) and
   is the theme's own module, given the host's imports and started afresh
   after a trap, only if it is made as one: a `gmnb.theme` section, an export
   by a hook's name, or an import. With none of those it is a module like
-  any other its Luau names with `gmnb.module`.)
+  any other its Luau names with `gmnb.module`, and, like them, compiled only
+  if the Luau names it at the top of its file: otherwise it is left out,
+  with a note.)
 - Files are named by their path in the folder, as in Luau: never outside it
   (no `..`, no absolute paths, no link leading out).
 - `theme.wasm` counts as one of the theme's modules: 4 at most and 256 KiB
@@ -206,7 +208,8 @@ GMNB knows which hooks a theme has from its exports:
   base look's), an option whose `preview` is one is an option without a
   preview (Settings shows its ordinary selector), one whose `visible` is
   one is always shown, and an `action` of another type leaves the options
-  no actions (no buttons).
+  no actions (no buttons). In a folder with both files, a `draw_background`
+  of another type is noted and left out too: the Luau layer draws.
 
 ## Values
 
@@ -334,8 +337,12 @@ the SDK's constants, `gmnb.ease` its `ease` module. Where Luau raises (text
 that isn't a colour to `hex`, a name that isn't a note), these give 0 or NaN
 (the SDK: `None`, NaN). A `print` line is cut at the last character that
 ends within 1,024 bytes (what it keeps is UTF-8, or the call traps, as any
-call's text), and 256 lines are kept between looks; a theme with both files has one log, its Luau's
-lines and its module's in the order they were printed.
+call's text). Its lines go to the theme's log, as Luau's `print` and
+`gmnb.warn` do, and are kept as theirs are: the latest 200 lines between
+looks (GMNB looks after each hook), within 16 KiB, the older dropped. A
+theme with both files has one log, its Luau's lines and its module's in
+the order they were printed, kept by that one rule; Settings shows the
+last 200 of the theme's notes, its printed lines among them.
 
 ### Pictures
 
@@ -358,6 +365,14 @@ lines and its module's in the order they were printed.
   frame's 8 ms (reading a file of 4 MiB and its header takes some of it).
   Ask again in each hook that draws them: it costs nothing, and after a
   restart the module has forgotten the numbers.
+- **`picture_new` is not asked again.** Each call makes the next of the
+  module's pictures (4 at most: a fifth answers 0), so keep the number it
+  gave for the module's life, in its memory. After a restart, which forgets
+  it, ask for them again in the order they were made: the first call
+  answers the first picture again, the second the second, with what each
+  last took (Aurora's lazy start does this). In a folder with both files,
+  Luau's `module:picture()` has 4 of its own beside these 4, and every
+  picture of either counts against the theme's one image total.
 - A file is read and its header looked at when it is asked for, inside the
   hook's time; its pixels are decoded when it is first drawn, never in a hook.
 - Luau's limits and notes: 16 images (4 MiB a file, 2048 a side), 4
@@ -436,7 +451,7 @@ What a call refuses that Luau's has no counterpart for, and the words it says
 | A picture's number that isn't one of the theme's | `not a picture of this theme` |
 | An SVG handle this start didn't make | `not a path: its SVG data is missing` |
 | A code naming nothing (a rule, cap, join, mode, filter) | `no such rule` (`cap`, `join`, `mode`, `filter`) |
-| A flag that isn't 0 or 1 | `dark is 0 or 1`, `` `loop` is true or false `` |
+| A flag that isn't 0 or 1 (`glyph`'s `previous` among them; `glyph_number`, which only asks, answers NaN for one instead) | `dark is 0 or 1`, `previous is 0 or 1`, `` `loop` is true or false `` |
 | More SVG paths than a start keeps | `more than 1024 SVG paths…`, `more than 1 MiB of SVG path data…` |
 
 And before any call: a theme that is its `theme.wasm` alone and exports more
@@ -487,6 +502,15 @@ double draw_background(void) { /* … */ return __builtin_nan(""); }
 @external("gmnb", "rect") declare function rect(x: f64, y: f64, w: f64, h: f64, paint: i32): void;
 export function draw_background(): f64 { return NaN; }
 ```
+
+AssemblyScript (0.28) imports `env.abort` by default, and gives a module a
+start function whenever it allocates (an array, a string, a class) or has a
+statement at the top of a file; GMNB refuses both. `--use abort=` leaves the
+import out; `--exportStart` makes the start function an export, but GMNB
+never calls it, so the runtime is left unset. So an AssemblyScript theme is
+written without allocating, as the lines above are (they build to no
+import but `gmnb`'s and no start function): numbers, and the module's own
+memory through `load` and `store`.
 
 and write the `gmnb.theme` section with your toolchain's custom-section
 support, in the encoding above.
