@@ -39,7 +39,7 @@ jobs:
     container: archlinux:latest
     steps:
       - name: Toolchain and dependencies
-        run: pacman -Syu --noconfirm --needed base-devel git rust gtk4 libadwaita wayland libxkbcommon
+        run: pacman -Syu --noconfirm --needed base-devel git diffutils rust gtk4 libadwaita wayland libxkbcommon
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: makepkg
         run: |
@@ -51,14 +51,44 @@ jobs:
           case "$GITHUB_REF" in
             refs/tags/*)
               # A release: the archive the PKGBUILD's `source` names (the
-              # tag's, from GitHub) is fetched and checked against its
-              # `sha256sums`, and built (Astra's nineteenth review, E4: the
+              # tag's, from GitHub) is fetched, its tree held to the tag's
+              # checked out, and built (Astra's nineteenth review, E4: the
               # tree checked out was built, its sum skipped, and .SRCINFO
-              # was written from a PKGBUILD nothing had checked).
+              # was written from a PKGBUILD nothing had checked). The tag's
+              # PKGBUILD can't hold the sum of the archive it is in: it has
+              # sha256sums=('SKIP'), and its sum is pinned in a commit after
+              # the tag (as 0.3.0's was); the .SRCINFO and PKGBUILD written
+              # here carry the archive's real sum (Astra's twentieth review,
+              # item 5: the tag's own sum, past the tag, failed every time).
+              grep -qx "sha256sums=('SKIP')" packaging/arch/PKGBUILD || {
+                echo "packaging/arch/PKGBUILD: at a tag its sha256sums is ('SKIP'); the sum is pinned after the tag" >&2
+                exit 1
+              }
               chown -R builder /home/builder/pkg
               cd /home/builder/pkg
               runuser -u builder -- makepkg --verifysource --noconfirm
+              # The archive's tree against the tag's, both as tar streams
+              # unpacked (GitHub's archive and git's are made alike, but
+              # their bytes needn't be): every path, its mode and its
+              # content, a link's target.
+              mkdir -p /tmp/tree/fetched /tmp/tree/tag
+              tar -xzf "gmnb-$ver.tar.gz" -C /tmp/tree/fetched
+              git -C "$GITHUB_WORKSPACE" archive --prefix="GlazeMyNumbersBaby-$ver/" HEAD | tar -x -C /tmp/tree/tag
+              for t in fetched tag; do
+                (cd "/tmp/tree/$t" && find . -printf '%y %m %p -> %l\n' | LC_ALL=C sort) > "/tmp/tree/$t.list"
+              done
+              if ! diff /tmp/tree/fetched.list /tmp/tree/tag.list || ! diff -r --no-dereference /tmp/tree/fetched /tmp/tree/tag; then
+                echo "the tag's archive from GitHub isn't the tag's tree" >&2
+                exit 1
+              fi
+              sum=$(sha256sum "gmnb-$ver.tar.gz" | cut -d' ' -f1)
               runuser -u builder -- makepkg -f --noconfirm
+              # (Written with the archive's sum, and kept for the commit
+              # that pins it.)
+              sed -i "s/^sha256sums=('SKIP')\$/sha256sums=('$sum')/" PKGBUILD
+              grep -qx "sha256sums=('$sum')" PKGBUILD
+              mkdir -p "$GITHUB_WORKSPACE/out"
+              cp PKGBUILD "$GITHUB_WORKSPACE/out/gmnb.PKGBUILD"
               ;;
             *)
               # Same layout as the GitHub tag tarball the PKGBUILD downloads.
@@ -70,7 +100,8 @@ jobs:
               runuser -u builder -- makepkg -f --noconfirm --skipchecksums
               ;;
           esac
-          # (From the PKGBUILD just built: on a tag, the one checked.)
+          # (From the PKGBUILD just built: on a tag, with the sum of the
+          # archive checked.)
           runuser -u builder -- makepkg --printsrcinfo > .SRCINFO
           mkdir -p "$GITHUB_WORKSPACE/out"
           cp ./*.pkg.tar.zst "$GITHUB_WORKSPACE/out/"
