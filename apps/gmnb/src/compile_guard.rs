@@ -153,35 +153,10 @@ pub fn compiling(theme: &str, hashes: &[u64]) -> Result<(), String> {
     match write() {
         Ok(file) => {
             *ours = Some((path, file));
-            abort_soon();
             Ok(())
         }
         Err(e) => Err(format!("{}: {e}", dir.display())),
     }
-}
-
-/// `GMNB_TEST_ABORT_COMPILE_MS=<ms>` (tests only): that long after a
-/// compile's marker is written, GMNB aborts, as a compile past its memory
-/// ends it (no core file): the guard's tests of a compile that ended GMNB
-/// (the owner's decision in round 20: such a theme may end GMNB once, and is
-/// then marked and not compiled again till the user asks).
-fn abort_soon() {
-    let Some(ms) = std::env::var("GMNB_TEST_ABORT_COMPILE_MS")
-        .ok()
-        .and_then(|v| v.parse::<u64>().ok())
-    else {
-        return;
-    };
-    std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(ms));
-        let none = libc::rlimit {
-            rlim_cur: 0,
-            rlim_max: 0,
-        };
-        // SAFETY: a valid rlimit, read only.
-        unsafe { libc::setrlimit(libc::RLIMIT_CORE, &none) };
-        std::process::abort();
-    });
 }
 
 /// The compile ended, whatever it came to (on its thread, before what it

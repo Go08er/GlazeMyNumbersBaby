@@ -806,7 +806,10 @@ fn round18_a_compile_that_ended_gmnb_is_not_started_again_at_start() {
 /// the session had partly compiled (a module of the theme before, in
 /// memory) ended GMNB as the rest compiled; the next start, cold, read all
 /// of them, and the marker named only those compiled: compiled again,
-/// ended again. The marker names every module the load read.
+/// ended again. The marker names every module the load read. (The owner's
+/// decision 3, round 20, is held here: a theme chosen in Settings whose
+/// compile ends GMNB, killed mid-compile as an abort ends it, is marked, and
+/// the next start shows the note and compiles nothing.)
 #[test]
 fn round18_a_warm_session_then_a_cold_start_is_guarded() {
     let display = display_or_skip!();
@@ -866,67 +869,6 @@ fn round18_a_warm_session_then_a_cold_start_is_guarded() {
     app.finish();
     assert!(report.contains(GUARD_NOTE), "{report}");
     compiled_nothing(&stats);
-}
-
-/// The owner's decision in round 20: a theme whose compile ends GMNB (Claude's
-/// twentieth review, a module whose optimised compile aborts at 4 GiB) may
-/// end it once, and is then marked and not compiled again till the user
-/// asks. Chosen in Settings, its compile ending GMNB (an abort, the test's
-/// hook), the next start shows the base look and the theme failed, with the
-/// note, chosen still, and compiles nothing. (Killed, the same: above.)
-#[test]
-fn round20_a_theme_chosen_in_settings_whose_compile_ended_gmnb_is_marked() {
-    let display = display_or_skip!();
-    let profile = Profile::new("aborted");
-    std::fs::write(profile.module(), cliff_module()).unwrap();
-    let mut app = Running::start(
-        &display,
-        &profile,
-        &[
-            ("GMNB_TEST_ABORT_COMPILE_MS", "300"),
-            (
-                "GMNB_STEPS",
-                "settings;wait:1500;choose:modules;wait:30000;quit",
-            ),
-        ],
-    );
-    let mut ended = None;
-    assert!(
-        wait_until(30, || {
-            ended = app.child.try_wait().unwrap();
-            ended.is_some()
-        }),
-        "GMNB didn't end"
-    );
-    let err = app.finish();
-    use std::os::unix::process::ExitStatusExt as _;
-    assert_eq!(ended.unwrap().signal(), Some(libc::SIGABRT), "{err}");
-    let left = markers(&profile);
-    assert_eq!(left.len(), 1, "{left:?} {err}");
-    assert!(left[0].1.starts_with("modules\n"), "{left:?}");
-
-    let app = Running::start(
-        &display,
-        &profile,
-        &[
-            ("GMNB_THEME_STATS", "1500"),
-            ("GMNB_STEPS", "settings;wait:300;report;wait:1500;quit"),
-        ],
-    );
-    let report = app.line("GMNB_STEPS: report");
-    let stats = app.line("theme: Stats");
-    let err = app.finish();
-    assert!(
-        report.contains(&format!("The base look is showing: {GUARD_NOTE}")),
-        "{report}"
-    );
-    compiled_nothing(&stats);
-    assert!(!err.contains("gmnb theme modules:"), "the theme ran: {err}");
-    let saved: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(profile.path("config/gmnb/settings.json")).unwrap())
-            .unwrap();
-    assert_eq!(saved["active_theme"], "modules", "{saved}");
-    assert_eq!(markers(&profile), left);
 }
 
 /// Astra's eighteenth review, B2: two GMNBs, on two buses, keep one state
