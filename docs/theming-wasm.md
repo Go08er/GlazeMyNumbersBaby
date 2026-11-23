@@ -205,7 +205,8 @@ GMNB knows which hooks a theme has from its exports:
 | `action` | `i32` the option, `i32` the action | `i32`: a value (the options to set) | an action's `run` |
 
 - An option, a choice and an action are their index from 0 in the table as
-  written (a choice that isn't one of them is −1).
+  written (a choice that isn't one of them is −1; two choices of one id
+  each have their own).
 - Each runs within its hook's time, as Luau's: `style` 50 ms, a frame 8 ms,
   a keypad's `place` calls 2 ms together, a preview, `visible` or action
   10 ms, `sound` 2 ms ([Limits](theming.md#limits-and-what-happens-when-a-theme-fails)).

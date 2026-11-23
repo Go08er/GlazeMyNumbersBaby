@@ -480,6 +480,10 @@ pub struct Meta {
 pub struct Choice {
     pub id: String,
     pub label: String,
+    /// Its index in the option's `choices` as written, from 0: what a
+    /// module's `preview` is given for it (Astra's twenty-first review, #6:
+    /// found by its id, two choices of one id were both given the first's).
+    pub index: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -757,6 +761,7 @@ fn parse_option(v: &ThemeValue, path: &str, notes: &mut Notes) -> Option<OptionD
                             .filter(|l| !l.trim().is_empty())
                             .unwrap_or_else(|| crate::check::shown(cid.to_string()));
                         choices.push(Choice {
+                            index: i,
                             id: cid.to_string(),
                             label,
                         });
@@ -2059,6 +2064,37 @@ impl Theme {
         ctx: &Ctx,
         density: f32,
     ) -> Result<DisplayList, ThemeError> {
+        // (The first choice of that id: Settings asks by the choice itself,
+        // [`Theme::preview_choice_at`].)
+        let index = match &option.kind {
+            OptionKind::Choice { choices, .. } => {
+                choices.iter().find(|c| c.id == choice).map(|c| c.index)
+            }
+            _ => None,
+        };
+        self.preview_with(option, choice, index, ctx, density)
+    }
+
+    /// [`Theme::preview_at`] of `choice` itself: a module's `preview` is
+    /// given its index as written, also where another choice has its id.
+    pub fn preview_choice_at(
+        &self,
+        option: &OptionDef,
+        choice: &Choice,
+        ctx: &Ctx,
+        density: f32,
+    ) -> Result<DisplayList, ThemeError> {
+        self.preview_with(option, &choice.id, Some(choice.index), ctx, density)
+    }
+
+    fn preview_with(
+        &self,
+        option: &OptionDef,
+        choice: &str,
+        index: Option<usize>,
+        ctx: &Ctx,
+        density: f32,
+    ) -> Result<DisplayList, ThemeError> {
         let OptionKind::Choice {
             preview: Some(hook),
             ..
@@ -2078,7 +2114,8 @@ impl Theme {
                 density,
                 ..draw::Begin::default()
             });
-            let picked = export.choices.iter().position(|c| c == choice);
+            // (Its index as written; a choice not among the option's, -1.)
+            let picked = index.filter(|i| export.choices.get(*i).is_some_and(|c| c == choice));
             let args = [
                 wasmtime::Val::I32(export.option),
                 wasmtime::Val::I32(picked.map_or(-1, |i| i32::try_from(i).unwrap_or(-1))),

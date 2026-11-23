@@ -459,7 +459,7 @@ struct ThemeSettings {
     rows: RefCell<Vec<(gtk::Widget, OptionDef)>>,
     /// Each tile a `preview` draws, with its option and its choice: they
     /// are drawn again when `ctx` changes.
-    tiles: RefCell<Vec<(Tile, OptionDef, String)>>,
+    tiles: RefCell<Vec<(Tile, OptionDef, gmnb_theme::theme::Choice)>>,
     /// The `ctx` the tiles are drawn for: each is drawn once for each.
     tiles_ctx: RefCell<Option<gmnb_theme::Ctx>>,
     /// The calls into the theme still to make (`visible`, `preview`), in
@@ -1435,7 +1435,7 @@ impl ThemeSettings {
                     }
                     self.tiles
                         .borrow_mut()
-                        .push((tile.clone(), def.clone(), choice.id.clone()));
+                        .push((tile.clone(), def.clone(), choice.clone()));
                     let label = gtk::Label::new(Some(&choice.label));
                     label.add_css_class("caption");
                     // A theme's word of 80 letters is wider than Settings:

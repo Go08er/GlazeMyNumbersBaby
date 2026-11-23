@@ -1699,7 +1699,7 @@ impl Hub {
     pub fn preview(
         &self,
         option: &OptionDef,
-        choice: &str,
+        choice: &gmnb_theme::theme::Choice,
         density: f32,
     ) -> Option<(DisplayList, f64)> {
         let result = {
@@ -1707,7 +1707,7 @@ impl Hub {
             let theme = self.theme.borrow();
             let theme = theme.as_ref()?;
             theme
-                .preview_at(option, choice, &ctx, density)
+                .preview_choice_at(option, choice, &ctx, density)
                 .map(|list| (list, theme.api().frame_offscreen()))
         };
         // As after `visible`: a theme that ran out of its memory drawing it

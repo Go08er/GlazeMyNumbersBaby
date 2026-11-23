@@ -1171,6 +1171,87 @@ fn an_action_of_one_theme_isnt_run_by_another() {
     assert!(a.run_action(action, &ctx(None)).is_ok());
 }
 
+/// Astra's twenty-first review, #6: two choices of one id (`x`, labelled A
+/// and B) were both given the first's index, as the preview found it by its
+/// id: the module draws a rect as wide as its choice's index and one, and
+/// Settings, asking by the choice itself, has 1 for A and 2 for B (the ABI's
+/// index in the table as written). Asked by the id, the first. Not refused:
+/// a 0.3 theme sees both, as it did.
+#[test]
+fn two_choices_of_one_id_each_have_their_own_preview_index() {
+    let (_d, t) = load_module(
+        "preview-twins",
+        with_section(
+            wat::parse_str(
+                "(module
+                   (import \"gmnb\" \"paint_color\" (func $paint (param f64 f64 f64 f64) (result i32)))
+                   (import \"gmnb\" \"rect\" (func $rect (param f64 f64 f64 f64 i32)))
+                   (memory (export \"memory\") 1)
+                   (func (export \"preview\") (param $o i32) (param $c i32)
+                     (call $rect (f64.const 0) (f64.const 0)
+                       (f64.convert_i32_s (i32.add (local.get $c) (i32.const 1))) (f64.const 1)
+                       (call $paint (f64.const 1) (f64.const 0) (f64.const 0) (f64.const 1)))))",
+            )
+            .unwrap(),
+            "gmnb.theme",
+            &encoded(|e| {
+                e.table()
+                    .key("api")
+                    .number(1.0)
+                    .key("name")
+                    .str("T")
+                    .key("options")
+                    .list();
+                e.table()
+                    .key("id")
+                    .str("pick")
+                    .key("type")
+                    .str("choice")
+                    .key("choices")
+                    .list()
+                    .table()
+                    .key("id")
+                    .str("x")
+                    .key("label")
+                    .str("A")
+                    .end()
+                    .table()
+                    .key("id")
+                    .str("x")
+                    .key("label")
+                    .str("B")
+                    .end()
+                    .end()
+                    .key("preview")
+                    .bool(true)
+                    .end();
+                e.end().end();
+            }),
+        ),
+    );
+    let t = t.unwrap();
+    let option = &t.def.options[0];
+    let OptionKind::Choice {
+        choices,
+        preview: Some(_),
+    } = &option.kind
+    else {
+        panic!("{:?}", option.kind);
+    };
+    assert_eq!(choices.len(), 2, "{choices:?}");
+    let width = |list: gmnb_theme::DisplayList| match list.ops.as_slice() {
+        [Op::Rect { rect, .. }] => rect[2],
+        ops => panic!("{ops:?}"),
+    };
+    let c = ctx(None);
+    let widths: Vec<f32> = choices
+        .iter()
+        .map(|choice| width(t.preview_choice_at(option, choice, &c, 1.0).unwrap()))
+        .collect();
+    assert_eq!(widths, [1.0, 2.0]);
+    assert_eq!(width(t.preview(option, "x", &c).unwrap()), 1.0);
+}
+
 /// Astra's tenth review, item 3: a choice option whose preview export is
 /// of the wrong type is an option without a preview: one note, and the
 /// ordinary selector (it kept its preview, every tile refused, and
