@@ -4898,6 +4898,8 @@ fn shapes_gtk_cant_draw_are_left_out_or_refused() {
     // a turned box shadow about 3.9 x 10^6 long on screen, in a blur too.
     for body in [
         "draw:circle(48, 1000036, 1e6, '#335577')",
+        // (Text, however far it reaches: none crashed GTK to 1.8 x 10^7.)
+        "draw:save() draw:scale(1e5, 1e5) draw:text('Wg', 0, 0.0002, { size = 20 }, '#ffffff') draw:restore()",
         "draw:fill(gmnb.path():curve_to(28, 69.18, 1, 0, -4e6, 1):line_to(4e6, 33.06), '#35c2e946')",
         "draw:stroke(gmnb.path():move_to(31.4, 4e6):curve_to(13, -42.8, 0, 62, 109, 0), 2, '#ff0000')",
         "draw:translate(48, 36) draw:rotate(-11.87) draw:scale(1.643, 1.774) draw:translate(-48, -36) \

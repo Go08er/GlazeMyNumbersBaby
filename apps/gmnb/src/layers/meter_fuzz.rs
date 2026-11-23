@@ -459,6 +459,25 @@ impl Rng {
                 self.uniform(0.0, 100.0),
                 inner(self)
             ),
+            // (A shadow's offset may carry what it holds near Cairo's
+            // fixed-point limit, 2^23, either way: the eighteenth round.)
+            3 if self.below(4) == 0 => {
+                let near = |rng: &mut Self| {
+                    let r = rng.uniform(4.0e6, 8.6e6);
+                    if rng.below(2) == 0 { r } else { -r }
+                };
+                let (x, y) = match self.below(3) {
+                    0 => (near(self), self.uniform(-5.0, 5.0)),
+                    1 => (self.uniform(-5.0, 5.0), near(self)),
+                    _ => (near(self), near(self)),
+                };
+                format!(
+                    "draw:push_shadow({{ {{ x = {x:?}, y = {y:?}, blur = {:?}, color = {} }} }}) {} draw:pop()",
+                    self.uniform(0.0, 10.0),
+                    self.colour(),
+                    inner(self)
+                )
+            }
             3 => format!(
                 "draw:push_shadow({{ {{ x = {}, y = {}, blur = {:?}, color = {} }} }}) {} draw:pop()",
                 self.num(),

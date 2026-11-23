@@ -1403,8 +1403,9 @@ What a call does with what it is given:
   handed GTK that reaches past 2^22 = 4,194,304 from the layer's origin,
   where it is drawn and, in a blur under a turn, a mirror or an uneven
   scale, where GTK 4.24 draws it again, is refused (an error at that
-  line), but a rect of any paint and a picture, which GTK draws however
-  far they reach. A horizon, a circle of a radius of 10^6 across the
+  line), but a rect of any paint, a picture and text, which GTK draws
+  however far they reach (text, scaled, turned or in a blur, drew to
+  1.8 × 10^7 on every renderer). A horizon, a circle of a radius of 10^6 across the
   window, is drawn. (GTK's renderers hand Cairo what they draw of a path,
   which holds coordinates to 2^23 = 8,388,608, twice the bound: a
   fill of a curve past it crashed the software, GL and Vulkan renderers

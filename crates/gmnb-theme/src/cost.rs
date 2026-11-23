@@ -423,12 +423,20 @@ fn is_shape(op: &Op) -> bool {
     )
 }
 
-/// Whether GTK may hand Cairo `op` as curves: every shape but a rect or a
-/// picture, which GTK draws however far they reach (16-G1).
+/// Whether GTK may hand Cairo `op` as curves it can't draw far out: every
+/// shape but a rect, a picture or text, which GTK draws however far they
+/// reach (16-G1). Text was measured so in round 18: scaled, turned and in a
+/// blur, on Cairo, GL and Vulkan, none crashed to 1.8 x 10^7 device px (a
+/// glyph of the readout is drawn as text is).
 fn curved(op: &Op) -> bool {
     !matches!(
         op,
-        Op::Rect { .. } | Op::Image { .. } | Op::Tile { .. } | Op::Animation { .. }
+        Op::Rect { .. }
+            | Op::Image { .. }
+            | Op::Tile { .. }
+            | Op::Animation { .. }
+            | Op::Text { .. }
+            | Op::Glyph { .. }
     )
 }
 
