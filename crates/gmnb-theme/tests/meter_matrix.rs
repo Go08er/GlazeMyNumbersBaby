@@ -22,10 +22,11 @@
 //! costs nothing, in points and in what the renderer holds off-screen,
 //! unless the meter's own simplifications reach the window (a mask cuts
 //! nothing it holds, and its own drawing counts as drawn; a shadow's copy
-//! and what it copies are one box; a turned clip is its box): those are
-//! counted, not failed. A blend
-//! right around a square that is seen costs something beside the same
-//! levels without it. And scaled by 4 and back before anything, every case
+//! and what it copies are one box; a turned clip is its box), or GTK makes
+//! a blur's surface for it (the window's box in the blur's coordinates met
+//! with the box there of all it holds): those are counted, not failed. A
+//! blend right around a square that is seen costs something beside the
+//! same levels without it. And scaled by 4 and back before anything, every case
 //! costs what it does untransformed.
 //!
 //! What it found, before the fixes: on 08028f0, a clip of no width under a
@@ -60,7 +61,13 @@
 //! simplifications (36 refused of 197,420 cases, after 16-CC1). Since round
 //! 19 replay pushes GTK's own frame before each blur, so GTK draws it once,
 //! as the model does: of 197,456 cases, the 59 counted for it are each
-//! within a simplification above, and none is refused.
+//! within a simplification above, and none is refused. Since round 20 a
+//! blur's surface is charged for all handed to GTK in it, seen or not
+//! (Astra's twentieth review, C1, and Claude's, M1), as GTK makes it: of
+//! 197,454 cases, 2 more are charged though nothing is seen (a square at
+//! the origin in a shadow in a mask in a blur, under `2 by 0.5, turned 30`:
+//! 1.8% of the allowance and 408 kB, and 0.34% and 77 kB), where the boxes
+//! of the window and of what the blur holds meet in its coordinates.
 
 use std::fmt::Write as _;
 use std::time::Duration;
@@ -731,10 +738,13 @@ enum Level {
         hi: Poly,
         mask: bool,
     },
-    /// A blur: the least of its reach and the most.
+    /// A blur: the least of its reach and the most; its frame (what maps
+    /// its coordinates to the window's) and its radius in them.
     Grow {
         lo: f64,
         hi: f64,
+        frame: Aff,
+        r: f64,
     },
     /// A shadow: what is drawn in it, and a copy moved `by`, blurred.
     Copy {
@@ -758,8 +768,14 @@ struct Run {
     /// ... a shadow's copy is one box with what it copies, on the
     /// window (as GTK's own box of a shadow node is, in its coordinates) ...
     copies_joined: bool,
-    /// ... and a turned clip is its box on the window.
+    /// ... a turned clip is its box on the window ...
     clips_boxed: bool,
+    /// ... and a blur's surface is GTK's: the window's box in the blur's
+    /// own coordinates, grown by its reach, met with the box there of all
+    /// it holds (`gsk_blur_node_draw`'s clip extents and node bounds; turned,
+    /// both boxes take in more than the window and what is drawn). Where
+    /// they meet, it is charged as if on the window.
+    blurs_framed: bool,
 }
 
 /// Where what is drawn (`drawn`, on screen) ends up, through `levels`.
@@ -777,7 +793,19 @@ fn region(levels: &[Level], drawn: &Poly, run: Run) -> Vec<Poly> {
                 };
                 pieces = pieces.iter().map(|p| cut(p, &c)).collect();
             }
-            Level::Grow { lo, hi } => {
+            Level::Grow { frame, r, .. } if run.blurs_framed => {
+                let inv = frame.inverse();
+                // GTK's reach, 1.41 r, and a little over.
+                let by = 1.5 * r;
+                let held = boxed(pieces.iter().flatten().map(|v| inv.apply(*v)));
+                let clip = boxed(window(0.0).into_iter().map(|v| inv.apply(v)));
+                if !held.is_empty() && area(&cut(&grow(&held, by, true), &grow(&clip, by, true))) > 0.0 {
+                    pieces = vec![window(0.0)];
+                } else {
+                    pieces.clear();
+                }
+            }
+            Level::Grow { lo, hi, .. } => {
                 let r = if !run.blurs {
                     0.0
                 } else if run.most {
@@ -966,6 +994,8 @@ fn case(
                 levels.push(Level::Grow {
                     lo: blur_lo,
                     hi: blur_hi,
+                    frame: ml,
+                    r: r_blur,
                 });
             }
             Kind::Shadow => {
@@ -1036,7 +1066,7 @@ fn case(
     }
     lua.push_str("end");
     // The model: from what is drawn outward.
-    let run = |most: bool, blurs, [masks_pass, copies_joined, clips_boxed]: [bool; 3]| {
+    let run = |most: bool, blurs, [masks_pass, copies_joined, clips_boxed, blurs_framed]: [bool; 4]| {
         on_window(
             &region(
                 &levels,
@@ -1047,12 +1077,13 @@ fn case(
                     masks_pass,
                     copies_joined,
                     clips_boxed,
+                    blurs_framed,
                 },
             ),
             !most,
         )
     };
-    const GTK: [bool; 3] = [false; 3];
+    const GTK: [bool; 4] = [false; 4];
     let verdict = if !drawn_shape {
         Verdict::Nothing
     } else if run(false, false, GTK) {
@@ -1066,14 +1097,18 @@ fn case(
     };
     let simplified = if verdict != Verdict::Nothing || !drawn_shape {
         None
-    } else if run(true, true, [true, false, false]) {
+    } else if run(true, true, [true, false, false, false]) {
         Some("a mask cuts nothing")
-    } else if run(true, true, [false, true, false]) {
+    } else if run(true, true, [false, true, false, false]) {
         Some("a shadow's copy is one box with what it copies")
-    } else if run(true, true, [false, false, true]) {
+    } else if run(true, true, [false, false, true, false]) {
         Some("a turned clip is its box")
-    } else if run(true, true, [true, true, true]) {
+    } else if run(true, true, [false, false, false, true]) {
+        Some("a blur's surface is GTK's, boxes in its coordinates")
+    } else if run(true, true, [true, true, true, false]) {
         Some("more than one of them")
+    } else if run(true, true, [true, true, true, true]) {
+        Some("more than one of them, a blur's surface boxes in its coordinates")
     } else {
         None
     };
@@ -1190,7 +1225,7 @@ fn the_meter_charges_what_the_model_sees_and_nothing_else() {
     // Charged though nothing is seen, within the meter's simplifications
     // (Known): a mask cuts nothing it holds (and its own drawing counts as
     // drawn); a shadow's copy and what it copies are one box; a turned clip
-    // is its box.
+    // is its box. Or as GTK makes a blur's surface: boxes in its coordinates.
     let mut simplified = Vec::new();
     let mut refused_copies: Vec<String> = Vec::new();
     let mut counted = [0usize; 2];
