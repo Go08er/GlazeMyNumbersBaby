@@ -48,14 +48,30 @@ jobs:
           useradd -m builder
           mkdir -p /home/builder/pkg
           cp packaging/arch/PKGBUILD /home/builder/pkg/
-          # Same layout as the GitHub tag tarball the PKGBUILD downloads.
-          git archive --prefix="GlazeMyNumbersBaby-$ver/" -o "/home/builder/pkg/gmnb-$ver.tar.gz" HEAD
-          chown -R builder /home/builder/pkg
-          cd /home/builder/pkg
+          case "$GITHUB_REF" in
+            refs/tags/*)
+              # A release: the archive the PKGBUILD's `source` names (the
+              # tag's, from GitHub) is fetched and checked against its
+              # `sha256sums`, and built (Astra's nineteenth review, E4: the
+              # tree checked out was built, its sum skipped, and .SRCINFO
+              # was written from a PKGBUILD nothing had checked).
+              chown -R builder /home/builder/pkg
+              cd /home/builder/pkg
+              runuser -u builder -- makepkg --verifysource --noconfirm
+              runuser -u builder -- makepkg -f --noconfirm
+              ;;
+            *)
+              # Same layout as the GitHub tag tarball the PKGBUILD downloads.
+              git archive --prefix="GlazeMyNumbersBaby-$ver/" -o "/home/builder/pkg/gmnb-$ver.tar.gz" HEAD
+              chown -R builder /home/builder/pkg
+              cd /home/builder/pkg
+              # CI builds the checked-out tree, not the release tarball, so
+              # the PKGBUILD's pinned checksum can't match; skip it here only.
+              runuser -u builder -- makepkg -f --noconfirm --skipchecksums
+              ;;
+          esac
+          # (From the PKGBUILD just built: on a tag, the one checked.)
           runuser -u builder -- makepkg --printsrcinfo > .SRCINFO
-          # CI builds the checked-out tree, not the release tarball, so the
-          # PKGBUILD's pinned checksum can't match; skip it here only.
-          runuser -u builder -- makepkg -f --noconfirm --skipchecksums
           mkdir -p "$GITHUB_WORKSPACE/out"
           cp ./*.pkg.tar.zst "$GITHUB_WORKSPACE/out/"
           cp .SRCINFO "$GITHUB_WORKSPACE/out/gmnb.SRCINFO"
@@ -121,6 +137,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # (The tag and the history its lock is read from.)
+          fetch-depth: 0
       - name: No release still marked unreleased
         run: |
           # Until it is tagged, a release is marked unreleased: type="development"
@@ -141,11 +160,33 @@ jobs:
             exit 1
           fi
           python3 packaging/check-versions.py
+          # (Dated as each packaging dates it: the newest metainfo release
+          # and Fedora's newest %changelog entry. Astra's nineteenth review,
+          # E5.)
+          python3 packaging/check-dated.py
+      - name: The Flatpak manifests pin the release, and their vendor list is its lock
+        run: |
+          # (Astra's nineteenth review, E2: nothing checked them at a tag.)
+          python3 packaging/flatpak/check-sources.py --release "$GITHUB_REF_NAME"
+
+  modules:
+    name: The built-in themes' modules, at the tag
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: cachix/install-nix-action@91f6a0f59e94dfb2cfed0f4000f36a68ead1d20c # v31.11.4
+      - name: modules/build.sh --check
+        run: |
+          # The bytes a tag releases are the ones its source builds (Astra's
+          # nineteenth review, E6: CI checks them on main's pushes, and a tag
+          # was never checked).
+          nix develop -c modules/build.sh --check
 
   release:
     name: GitHub release
     if: startsWith(github.ref, 'refs/tags/')
-    needs: [flatpak, arch, debian, fedora, dated]
+    needs: [flatpak, arch, debian, fedora, dated, modules]
     runs-on: ubuntu-latest
     permissions:
       contents: write
