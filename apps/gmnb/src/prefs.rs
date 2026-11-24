@@ -1046,10 +1046,14 @@ impl ThemeSettings {
             );
         }
         if self.tiles_full.get() {
+            // (What they may hold, not what they hold: a tile larger than all
+            // of it alone left them holding nothing, and Settings said "0 MiB":
+            // Claude's round-23 tiles review 2, nit.)
+            let d = self.tiles_density.get();
             lines.push(format!(
-                "Settings: the tiles hold {:.0} MiB off-screen together, their most while \
-                 Settings is open; the rest show a plain stand-in",
-                self.tiles_held() * f64::from(self.tiles_density.get()).powi(2) / 1024.0 / 1024.0
+                "Settings: the tiles may hold {:.0} MiB off-screen together; the rest \
+                 show a plain stand-in",
+                crate::layers::tile::pool_at_one(d) * f64::from(d).powi(2) / 1024.0 / 1024.0
             ));
         }
         self.report.set_text(&lines.join("\n"));
@@ -1272,6 +1276,7 @@ impl ThemeSettings {
                     });
                     if grows > 0.0 && held + grows > crate::layers::tile::pool_at_one(density) {
                         self.tiles_full.set(true);
+                        self.tiles_density.set(density);
                         tile.stand_in();
                         return;
                     }

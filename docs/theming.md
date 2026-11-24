@@ -2520,8 +2520,13 @@ it has. A theme hands GTK new paths each frame (0.3 did too), so at GTK's
 own 15 s, 15 to 45 s of them stayed: on GL on llvmpipe, 30 translucent
 circles of radius 60 drawn each frame took GMNB to 2.96 GB in 30 s, and a
 few more would have met the backstop. GMNB sets `GSK_CACHE_TIMEOUT` to 1 s
-unless it is set: the same theme held 530 MB, its frames no slower (round
-23). The software renderer keeps no such masks.
+unless it is set: the same theme held 530 MB (1.0 GB at 3 s), its frames
+no slower while it moves (round 23). What it costs: two or three seconds
+after the last frame GTK has let all of its cache go, glyphs and pictures
+too, so the first frame after a pause makes them again (on llvmpipe, a
+still theme's first frame after a key press 3.5 s from the last: 21 ms at
+the median, against 5.5 ms at 15 s). The software renderer keeps no such
+masks.
 
 To get out of a theme that makes the window unusable, start GMNB with
 `--theme base` (or `GMNB_THEME=base`): it starts in the base look without

@@ -127,8 +127,11 @@ fn main() -> glib::ExitCode {
     // paths each frame, so 15 to 45 s of them stayed. On llvmpipe, 30
     // translucent circles of radius 60 drawn each frame took GMNB to 2.96 GB
     // in 30 s (past the memory backstop with a few more); at 1 s, 530 MB,
-    // and no frame slower (round 23). Settings' tiles too: each Reload's
-    // stayed. An explicit setting wins; the software renderer has no cache.
+    // and no frame slower while it moves (round 23). Settings' tiles too: each
+    // Reload's stayed. The first frame after a pause makes the cache again (on
+    // llvmpipe 21 ms at the median, against 5.5 ms at 15 s: Claude's round-23
+    // tiles review 2, Low 4). An explicit setting wins; the software renderer
+    // has no cache.
     if std::env::var_os("GSK_CACHE_TIMEOUT").is_none() {
         // SAFETY: first thing in main, before GTK or any other thread starts.
         unsafe { std::env::set_var("GSK_CACHE_TIMEOUT", "1") };
