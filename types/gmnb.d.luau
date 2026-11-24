@@ -1104,12 +1104,13 @@ export type Play = {
 	sound: Sound,
 	-- 0 to 1. Default 1.
 	volume: number?,
-	-- Speed and with it pitch, 1/1024 to 1024 (0.5 an octave down, 2 one
+	-- Speed and with it pitch, 1/1024 or more (0.5 an octave down, 2 one
 	-- up). Default 1.
 	rate: number?,
 	-- -1 left to 1 right. Default 0.
 	pan: number?,
-	-- Seconds before it starts, up to 86 400.
+	-- Seconds before it starts, up to 86 400 (one more than a second
+	-- ahead keeps no sound output going while it waits).
 	delay: number?,
 }
 

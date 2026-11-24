@@ -436,6 +436,81 @@ fn a_delayed_play_keeps_the_output_going() {
 }
 
 #[test]
+fn a_play_seconds_ahead_leaves_the_output_at_rest_until_a_second_before() {
+    // Astra's round-23 sweep review, item 1: a delay of up to a day, waiting
+    // as a voice, kept the output going (mixing silence) all that time.
+    let mut engine = SoundEngine::new(null());
+    let bank = loaded(&mut engine, vec![tone(0.05)]);
+    let ahead = PlayParams {
+        delay: 3.0,
+        ..PlayParams::default()
+    };
+    let asked = Instant::now();
+    assert_eq!(engine.play(&bank, SoundId(1), ahead), Played::Queued);
+    assert!(until(Duration::from_secs(1), || engine.stats().held == 1));
+    let at_rest = engine.stats();
+    assert_eq!(
+        (at_rest.uncorks, at_rest.voices, at_rest.started),
+        (0, 0, 0)
+    );
+    // Flat until about 2 s: no frame mixed, the output never started.
+    let wakes = at_rest.wakes;
+    std::thread::sleep(Duration::from_millis(1700).saturating_sub(asked.elapsed()));
+    let still = engine.stats();
+    assert_eq!((still.null_frames, still.uncorks), (0, 0), "{still:?}");
+    assert_eq!(still.held, 1);
+    assert!(still.wakes - wakes <= 2, "{still:?}");
+    // At 2 s it is a voice and the output starts; it sounds at 3 s (the
+    // voice ends 50 ms later), and the output stops 100 ms after that.
+    assert!(until(Duration::from_secs(3), || engine.stats().voices == 1));
+    let handed = asked.elapsed();
+    let s = engine.stats();
+    assert_eq!((s.held, s.uncorks, s.started), (0, 1, 1), "{s:?}");
+    assert!(handed >= Duration::from_millis(1950), "{handed:?}");
+    assert!(until(Duration::from_secs(3), || engine.stats().voices == 0));
+    let ended = asked.elapsed();
+    assert!(
+        ended >= Duration::from_millis(3000) && ended < Duration::from_millis(3600),
+        "{ended:?}"
+    );
+    assert!(until(Duration::from_secs(3), || engine.stats().corks == 1));
+    // The second of waiting, the sound and the silence: some 55 000
+    // frames, not the 151 000 of three seconds' waiting.
+    let frames = engine.stats().null_frames;
+    assert!((45_000..=66_000).contains(&frames), "{frames} frames");
+}
+
+#[test]
+fn a_held_play_goes_with_another_theme_and_with_sound_off() {
+    let mut engine = SoundEngine::new(null());
+    let bank = loaded(&mut engine, vec![tone(0.05)]);
+    let ahead = PlayParams {
+        delay: 1.5,
+        ..PlayParams::default()
+    };
+    assert_eq!(engine.play(&bank, SoundId(1), ahead), Played::Queued);
+    assert!(until(Duration::from_secs(1), || engine.stats().held == 1));
+    // Another theme's sounds: what was held is dropped at once.
+    let second = loaded(&mut engine, vec![tone(0.05)]);
+    assert_eq!(engine.stats().held, 0);
+    std::thread::sleep(Duration::from_millis(1700));
+    let s = engine.stats();
+    assert_eq!((s.uncorks, s.started, s.null_frames), (0, 0, 0), "{s:?}");
+    // Sound turned off, and on again: nothing held is left to start.
+    assert_eq!(engine.play(&second, SoundId(1), ahead), Played::Queued);
+    assert!(until(Duration::from_secs(1), || engine.stats().held == 1));
+    let tid = thread_of(&engine);
+    engine.set_enabled(false);
+    assert!(thread_gone(tid));
+    engine.set_enabled(true);
+    assert!(until(Duration::from_secs(5), || engine.has_thread()
+        && engine.stats().mixer.is_some()));
+    std::thread::sleep(Duration::from_millis(1700));
+    let s = engine.stats();
+    assert_eq!((s.held, s.uncorks, s.started), (0, 0, 0), "{s:?}");
+}
+
+#[test]
 fn dropping_the_engine_joins_its_thread() {
     let mut engine = SoundEngine::new(null());
     let bank = loaded(&mut engine, vec![tone(2.0)]);

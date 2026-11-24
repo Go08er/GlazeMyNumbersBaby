@@ -692,7 +692,6 @@ fn what_is_wrong_in_the_sounds_table_is_noted() {
         "sounds.toggle.pick: expected one of \"cycle\", \"random\", \"key\"",
         "sounds.toggle.volume: 3 is out of range; using 1",
         "sounds.toggle.rate[1]: 0.0001 is out of range; using 0.0009765625",
-        "sounds.toggle.rate[2]: 2000 is out of range; using 1024",
         "sounds.toggle.pan: expected a number, a range or \"position\"",
         "sounds.toggle.delay: 100000 is out of range; using 86400",
         "sounds.toggle.loop: unknown key",
@@ -719,7 +718,10 @@ fn what_is_wrong_in_the_sounds_table_is_noted() {
     assert_eq!(toggle.sounds, [SoundId(1), SoundId(2)]);
     assert_eq!(toggle.pick, Pick::Cycle);
     assert_eq!(toggle.volume, Varied::One(1.0));
-    assert_eq!(toggle.rate, Varied::Range(1.0 / 1024.0, 1024.0));
+    // A rate has no upper bound of its own (Astra's round-23 sweep
+    // review, item 5): only the lowest, ten octaves down, is kept.
+    assert_eq!(toggle.rate, Varied::Range(1.0 / 1024.0, 2000.0));
+    assert!(!said.contains("sounds.toggle.rate[2]"), "{said}");
     assert_eq!(toggle.pan, Pan::At(Varied::One(0.0)));
     assert_eq!(toggle.delay, 86_400.0);
     // Ten sounds to choose from (0.3 took 8).
@@ -883,8 +885,9 @@ fn what_sound_returns_is_checked() {
     };
     assert_eq!(plays[0].sound, SoundId(2));
     let p = plays[0].params;
-    assert_eq!((p.volume, p.rate, p.pan, p.delay), (1.0, 1024.0, 0.0, 0.0));
-    assert_eq!(notes.len(), 5, "{notes:?}");
+    assert_eq!((p.volume, p.rate, p.pan, p.delay), (1.0, 4000.0, 0.0, 0.0));
+    assert_eq!(notes.len(), 4, "{notes:?}");
+    assert!(!notes.iter().any(|n| n.contains("rate")), "{notes:?}");
     // Six at once (0.3 took four).
     let six = ThemeValue::Array((1..=6).map(sound).collect());
     let (choice, notes) = check(&six);
