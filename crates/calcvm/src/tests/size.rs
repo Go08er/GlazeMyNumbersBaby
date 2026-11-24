@@ -506,7 +506,12 @@ fn the_largest_session_saves_within_its_budget() {
         assert!(vm.paste(&sum_of_ones()));
     }
     let pasted: Value = serde_json::from_str(&vm.save_state()).unwrap();
-    let vm = session_from(pasted, vec![long_item(); 20], vec![long_item(); 20], &memory);
+    let vm = session_from(
+        pasted,
+        vec![long_item(); 20],
+        vec![long_item(); 20],
+        &memory,
+    );
     assert!(!vm.expression().is_empty());
     assert_eq!(held(&vm).map(|h| h.len()), [20, 20]);
     check(&vm, "in progress");

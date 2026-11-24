@@ -1927,7 +1927,9 @@ mod tests {
             match what {
                 "a file" => assert_eq!(std::fs::read(to).unwrap(), b"theirs"),
                 "a link" => assert_eq!(std::fs::read_link(to).unwrap(), Path::new("elsewhere")),
-                "an empty folder" => assert!(m.is_dir() && std::fs::read_dir(to).unwrap().next().is_none()),
+                "an empty folder" => {
+                    assert!(m.is_dir() && std::fs::read_dir(to).unwrap().next().is_none())
+                }
                 _ => assert_eq!(std::fs::read(to.join("theirs")).unwrap(), b"y"),
             }
         };
@@ -1943,7 +1945,10 @@ mod tests {
         ];
         let arrived = |to: &Path, what: &str| match what {
             "file" => assert_eq!(std::fs::read(to).unwrap(), b"mine"),
-            "link" => assert_eq!(std::fs::read_link(to).unwrap(), Path::new("settings elsewhere")),
+            "link" => assert_eq!(
+                std::fs::read_link(to).unwrap(),
+                Path::new("settings elsewhere")
+            ),
             "looping link" => assert_eq!(std::fs::read_link(to).unwrap(), Path::new("from")),
             _ => assert_eq!(std::fs::read(to.join("inside")).unwrap(), b"x"),
         };
@@ -1959,8 +1964,10 @@ mod tests {
                 true
             }
         };
-        let moves: [(&str, fn(&Path, &Path) -> std::io::Result<()>); 2] =
-            [("move_new", move_new), ("move_new_by_link", move_new_by_link)];
+        let moves: [(&str, fn(&Path, &Path) -> std::io::Result<()>); 2] = [
+            ("move_new", move_new),
+            ("move_new_by_link", move_new_by_link),
+        ];
         for (how, move_it) in moves {
             if how == "move_new" && !renameat2 {
                 continue;
@@ -2004,7 +2011,10 @@ mod tests {
         let path = tmp("link");
         let dir = path.parent().unwrap().to_path_buf();
         std::fs::create_dir_all(&dir).unwrap();
-        for to in [Path::new("settings.json"), &dir.join("elsewhere/settings.json")] {
+        for to in [
+            Path::new("settings.json"),
+            &dir.join("elsewhere/settings.json"),
+        ] {
             symlink(to, &path).unwrap();
             let store: Store<App> = Store::load_from(path.clone());
             assert_eq!(store.data.borrow().width, App::default().width);
@@ -2013,7 +2023,10 @@ mod tests {
             store.data.borrow_mut().width = 500;
             store.save().unwrap();
             assert!(std::fs::symlink_metadata(&path).unwrap().is_file());
-            assert_eq!(Store::<App>::load_from(path.clone()).data.borrow().width, 500);
+            assert_eq!(
+                Store::<App>::load_from(path.clone()).data.borrow().width,
+                500
+            );
             std::fs::remove_file(&path).unwrap();
             std::fs::remove_file(&bad).unwrap();
         }
@@ -2219,7 +2232,11 @@ mod tests {
                 .insert("c".into(), json!({"x": "c".repeat(FIELD_BUDGET)}));
             let e = store.save().unwrap_err();
             assert!(e.contains("theme_options (as it was)"), "{start}: {e}");
-            assert_eq!(options(&Store::<Themed>::load_from(path.clone())), b, "{start}");
+            assert_eq!(
+                options(&Store::<Themed>::load_from(path.clone())),
+                b,
+                "{start}"
+            );
             assert!(copies(&path).is_empty());
         }
     }
