@@ -149,6 +149,23 @@ pub const MAX_FONTS_BYTES: u64 = 256 << 20;
 /// 3 s of the main thread and 58 MB (the software renderer; GL much the
 /// same), 16 collections some 1.3 s.
 pub const MAX_FONT_FACES: usize = 16_384;
+/// The named instances a theme's fonts hold together
+/// ([`crate::fontname::instances`]): fontconfig registers each named
+/// instance of a variable font as a face of its own, and the faces of a
+/// collection may all be one font of FreeType's most, 32,511 instances. A
+/// file whose instances would take the theme past this is left out, with a
+/// note. One such file of 24 faces, 258 KB, took the load 38.5 s of the
+/// main thread and crashed GMNB at 4 GiB inside it, at every start (0.3:
+/// 40.2 s, then the same crash; it loaded and drew 2 faces, 64,000
+/// instances, in 3.6 s and 559 MB, and 8 faces, 256,000, in 12.7 s and
+/// 2,028 MB; round 23, the coordinator's ruling 2). This is one font of
+/// FreeType's most and a little more. At it (a start with the theme saved,
+/// the software renderer, main-thread time / peak private memory, against
+/// 0.14 s / 52 MB with no fonts): one face of 32,511 instances 1.63 s /
+/// 306 MB (GL 1.79 s / 456 MB, against 0.35 s / 285 MB), two of 16,384
+/// 1.25 s / 309 MB; with 16,382 one-face files beside, at both bounds,
+/// 4.1 s / 370 MB.
+pub const MAX_FONT_INSTANCES: usize = 32_768;
 pub const MAX_CREDIT_BYTES: u64 = 64 << 10;
 /// A theme's credits files together, in bytes: what 0.3's eight files of
 /// [`MAX_CREDIT_BYTES`] came to. (0.4, round 23: the count of eight is gone,

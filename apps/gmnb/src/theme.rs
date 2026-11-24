@@ -293,8 +293,9 @@ pub struct Hub {
     main: gtk::CssProvider,
     live: gtk::CssProvider,
     windows: RefCell<Vec<glib::WeakRef<gtk::Window>>>,
-    /// The font files added to the font map, and the faces each holds.
-    fonts: RefCell<HashMap<PathBuf, usize>>,
+    /// The font files added to the font map, and the faces and named
+    /// instances each holds.
+    fonts: RefCell<HashMap<PathBuf, FontHeld>>,
     /// How many times a theme was loaded (or unloaded): what a theme's
     /// hooks are good for, and its option tiles', lasts until then.
     epoch: Cell<u64>,
@@ -1411,12 +1412,13 @@ impl Hub {
     /// family: the names are those the map had before this theme's fonts.)
     ///
     /// The theme's fonts hold [`themes::MAX_FONT_FACES`] faces together at
-    /// most, each file counted once, those already in the map from a load
-    /// before with the rest: a file that would take it past them is left
-    /// out, with a note, and once none is left a file isn't read.
+    /// most, and [`themes::MAX_FONT_INSTANCES`] named instances, each file
+    /// counted once, those already in the map from a load before with the
+    /// rest: a file that would take them past either is left out, with a
+    /// note, and once no face is left a file isn't read.
     fn register_fonts(&self, theme: &Theme) {
         let mut taken: Option<HashSet<String>> = None;
-        let (mut faces, mut counted) = (0, HashSet::new());
+        let (mut all, mut counted) = (FontHeld::default(), HashSet::new());
         for file in theme.font_files() {
             let (path, name, known) = match file {
                 FontFile::Path(path) => {
@@ -1428,11 +1430,7 @@ impl Hub {
                 FontFile::Bytes(name, bytes) => {
                     let name = name.rsplit('/').next().unwrap_or(name);
                     match crate::cache_font(&format!("{}-{name}", theme.source.id), bytes) {
-                        Some(path) => (
-                            path,
-                            name.to_string(),
-                            Some(gmnb_theme::fontname::faces(bytes).unwrap_or(1)),
-                        ),
+                        Some(path) => (path, name.to_string(), Some(FontHeld::of(bytes))),
                         None => continue,
                     }
                 }
@@ -1441,7 +1439,7 @@ impl Hub {
                 continue;
             }
             if let Some(held) = self.fonts.borrow().get(&path) {
-                faces += held;
+                all = all.with(*held);
                 continue;
             }
             let past = || {
@@ -1450,25 +1448,36 @@ impl Hub {
                     themes::MAX_FONT_FACES
                 )
             };
-            if faces >= themes::MAX_FONT_FACES {
+            if all.faces >= themes::MAX_FONT_FACES {
                 self.note(&name, past());
                 continue;
             }
             let held = match known {
-                Some(n) => n,
+                Some(held) => held,
                 None => match font_allowed(&path, taken.get_or_insert_with(known_families)) {
-                    Ok(n) => n,
+                    Ok(held) => held,
                     Err(why) => {
                         self.note(&name, why);
                         continue;
                     }
                 },
             };
-            if faces + held > themes::MAX_FONT_FACES {
+            let with = all.with(held);
+            if with.faces > themes::MAX_FONT_FACES {
                 self.note(&name, past());
                 continue;
             }
-            faces += held;
+            if with.instances > themes::MAX_FONT_INSTANCES {
+                self.note(
+                    &name,
+                    format!(
+                        "the theme's fonts hold more than {} named instances together; left out",
+                        themes::MAX_FONT_INSTANCES
+                    ),
+                );
+                continue;
+            }
+            all = with;
             self.fonts.borrow_mut().insert(path.clone(), held);
             crate::add_font_file(&path);
         }
@@ -2961,17 +2970,19 @@ pub(crate) fn known_families() -> HashSet<String> {
 pub(crate) fn font_allowed(
     path: &std::path::Path,
     taken: &HashSet<String>,
-) -> Result<usize, String> {
+) -> Result<FontHeld, String> {
     use std::io::Read;
     let mut bytes = Vec::new();
     std::fs::File::open(path)
         .and_then(|f| f.take(themes::MAX_FONT_BYTES + 1).read_to_end(&mut bytes))
         .map_err(|e| format!("the font can't be read: {e}"))?;
-    let faces = gmnb_theme::fontname::faces(&bytes);
     if themes::is_built_in_file(&bytes) {
-        return Ok(faces.unwrap_or(1));
+        return Ok(FontHeld::of(&bytes));
     }
-    let (Some(families), Some(faces)) = (gmnb_theme::fontname::families(&bytes), faces) else {
+    let (Some(families), Some(_)) = (
+        gmnb_theme::fontname::families(&bytes),
+        gmnb_theme::fontname::faces(&bytes),
+    ) else {
         return Err("not a TrueType or OpenType font whose names can be read; left out".into());
     };
     match gmnb_theme::fontname::clash(&families, taken) {
@@ -2979,7 +2990,34 @@ pub(crate) fn font_allowed(
             "its family “{name}” is already a font of this app or the desktop, and would take \
              its place; left out"
         )),
-        None => Ok(faces),
+        None => Ok(FontHeld::of(&bytes)),
+    }
+}
+
+/// What a font file adds to the toolkit's font map: its faces
+/// ([`gmnb_theme::fontname::faces`]) and its named instances
+/// ([`gmnb_theme::fontname::instances`]), each a face of fontconfig's.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct FontHeld {
+    pub faces: usize,
+    pub instances: usize,
+}
+
+impl FontHeld {
+    /// A font file's, by its bytes (a file that is no font: one face).
+    fn of(bytes: &[u8]) -> FontHeld {
+        FontHeld {
+            faces: gmnb_theme::fontname::faces(bytes).unwrap_or(1),
+            instances: gmnb_theme::fontname::instances(bytes).unwrap_or(0),
+        }
+    }
+
+    /// This and `other` together.
+    fn with(self, other: FontHeld) -> FontHeld {
+        FontHeld {
+            faces: self.faces + other.faces,
+            instances: self.instances + other.instances,
+        }
     }
 }
 
@@ -3802,12 +3840,137 @@ mod tests {
                 assert_eq!(said(&hub), want);
                 let held = |hub: &Hub| {
                     let fonts = hub.fonts.borrow();
-                    (fonts.len(), fonts.values().sum::<usize>())
+                    (fonts.len(), fonts.values().map(|h| h.faces).sum::<usize>())
                 };
                 assert_eq!(held(&hub), (16, themes::MAX_FONT_FACES));
                 hub.reload();
                 assert_eq!(said(&hub), want);
                 assert_eq!(held(&hub), (16, themes::MAX_FONT_FACES));
+            },
+        );
+    }
+
+    /// `font` (a TrueType font's bytes) made variable: an `fvar` of one axis
+    /// (`wght`, 100 to 900) and `n` named instances, each at a weight of its
+    /// own, as round 23's probe font was made.
+    fn variable(font: &[u8], n: usize) -> Vec<u8> {
+        let be16 = |at: usize| usize::from(u16::from_be_bytes([font[at], font[at + 1]]));
+        let be32 = |at: usize| u32::from_be_bytes(font[at..at + 4].try_into().unwrap()) as usize;
+        let mut tables: Vec<([u8; 4], Vec<u8>)> = (0..be16(4))
+            .map(|i| {
+                let r = 12 + 16 * i;
+                let (at, len) = (be32(r + 8), be32(r + 12));
+                (
+                    font[r..r + 4].try_into().unwrap(),
+                    font[at..at + len].to_vec(),
+                )
+            })
+            .filter(|(tag, _)| tag != b"fvar")
+            .collect();
+        let fixed = |x: f64| ((x * 65536.0).round() as i32).to_be_bytes();
+        let mut fvar = Vec::new();
+        for v in [1u16, 0, 16, 2, 1, 20, n as u16, 8] {
+            fvar.extend(v.to_be_bytes());
+        }
+        fvar.extend(b"wght");
+        for v in [100.0, 400.0, 900.0] {
+            fvar.extend(fixed(v));
+        }
+        fvar.extend([0, 0, 1, 0]);
+        for i in 0..n {
+            fvar.extend([0, 2, 0, 0]);
+            fvar.extend(fixed(100.0 + 800.0 * (i + 1) as f64 / (n + 1) as f64));
+        }
+        tables.push((*b"fvar", fvar));
+        tables.sort();
+        let count = tables.len();
+        let (mut range, mut shift) = (1, 0);
+        while range * 2 <= count {
+            range *= 2;
+            shift += 1;
+        }
+        let mut out = font[..4].to_vec();
+        for v in [count, range * 16, shift, count * 16 - range * 16] {
+            out.extend((v as u16).to_be_bytes());
+        }
+        let mut body = Vec::new();
+        for (tag, data) in &tables {
+            out.extend(tag);
+            out.extend(0u32.to_be_bytes());
+            out.extend(((12 + 16 * count + body.len()) as u32).to_be_bytes());
+            out.extend((data.len() as u32).to_be_bytes());
+            body.extend(data);
+            while body.len() % 4 != 0 {
+                body.push(0);
+            }
+        }
+        out.extend(body);
+        out
+    }
+
+    /// A theme's fonts hold [`themes::MAX_FONT_INSTANCES`] named instances
+    /// together at most (a collection's faces counted each, a file named
+    /// twice once): a file that would take them past it is left out, with a
+    /// note, and a font of none is still taken. Reloaded, those already in
+    /// the font map count with the rest. With no bound (round 23's sweep,
+    /// before the coordinator's ruling 2), a collection of 24 faces of one
+    /// font of 32,000 instances, 258 KB, took the load 38.5 s and crashed
+    /// GMNB at 4 GiB inside it, at every start.
+    #[test]
+    fn a_themes_fonts_past_their_named_instances_together_are_left_out() {
+        hub_test(
+            "a_themes_fonts_past_their_named_instances_together_are_left_out",
+            |themes| {
+                let jersey = themes::BUILT_IN
+                    .iter()
+                    .flat_map(|b| b.files.iter())
+                    .find(|(name, _)| name.ends_with("Jersey10-Regular.ttf"))
+                    .unwrap()
+                    .1;
+                // (A family each but a's and b's: a file not yet in the font
+                // map is read against the families there, this theme's from
+                // its load before too.)
+                let one = |family: &str| crate::tests::named(jersey, family);
+                let dir = themes.join("instances");
+                std::fs::create_dir_all(dir.join("f")).unwrap();
+                for (file, bytes) in [
+                    ("a.ttf", variable(&one("Zq Instances"), 32_000)),
+                    ("b.ttc", collection(&variable(&one("Zq Instances"), 384), 2)),
+                    ("c.ttf", variable(&one("Zq Instances C"), 1)),
+                    ("d.ttf", one("Zq Instances D")),
+                ] {
+                    std::fs::write(dir.join("f").join(file), bytes).unwrap();
+                }
+                assert_eq!(
+                    gmnb_theme::fontname::instances(&std::fs::read(dir.join("f/b.ttc")).unwrap()),
+                    Some(768)
+                );
+                std::fs::write(
+                    dir.join(themes::THEME_FILE),
+                    "return { api = 1, name = 'Instances', fonts = { 'f/a.ttf', 'f/b.ttc', \
+                     'f/c.ttf', 'f/d.ttf', 'f/a.ttf' } }",
+                )
+                .unwrap();
+                let hub = hub_with(themes, &[], "instances");
+                let want = [
+                    "c.ttf: the theme's fonts hold more than 32768 named instances \
+                             together; left out",
+                ];
+                let said = |hub: &Hub| -> Vec<String> {
+                    hub.notes().iter().map(ToString::to_string).collect()
+                };
+                assert_eq!(said(&hub), want);
+                let held = |hub: &Hub| {
+                    let fonts = hub.fonts.borrow();
+                    let all = fonts
+                        .values()
+                        .fold(FontHeld::default(), |all, h| all.with(*h));
+                    (fonts.len(), all.faces, all.instances)
+                };
+                assert_eq!(held(&hub), (3, 4, themes::MAX_FONT_INSTANCES));
+                hub.reload();
+                assert_eq!(said(&hub), want);
+                assert_eq!(held(&hub), (3, 4, themes::MAX_FONT_INSTANCES));
             },
         );
     }

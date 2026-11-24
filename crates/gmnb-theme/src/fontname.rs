@@ -172,14 +172,75 @@ pub fn clash<'a>(families: &'a [String], taken: &HashSet<String>) -> Option<&'a 
 /// How many faces a font file's bytes hold, each of which fontconfig
 /// registers: a collection's count (at most [`MOST_FONTS`]), or one;
 /// `None` when the bytes are neither. (A variable font's named instances
-/// are registered too, and not counted here.) What a theme's fonts hold
-/// together is bounded by these ([`crate::theme::MAX_FONT_FACES`]).
+/// are registered too, and counted by [`instances`].) What a theme's fonts
+/// hold together is bounded by these ([`crate::theme::MAX_FONT_FACES`]).
 pub fn faces(bytes: &[u8]) -> Option<usize> {
     match bytes.get(..4)? {
         b"ttcf" => u32_at(bytes, 8).filter(|n| (1..=MOST_FONTS).contains(n)),
         [0, 1, 0, 0] | b"OTTO" | b"true" => Some(1),
         _ => None,
     }
+}
+
+/// The most named instances FreeType takes in one face (`0x7EFF`: past it
+/// a face has none, as its instances are numbered in the face's index).
+pub const MOST_INSTANCES: usize = 0x7EFF;
+
+/// How many named instances a font file's faces hold together: each face's
+/// `fvar` count (at most [`MOST_INSTANCES`]; none without an `fvar`), the
+/// faces of a collection that share one font counted each, as fontconfig
+/// registers each named instance of each face as a face of its own (one
+/// face of 32,000 instances, 258 KB, is 32,002 of its patterns). Counted as
+/// the font declares them, before FreeType has checked them: never fewer
+/// than it registers. `None` when the bytes are not a font ([`faces`]).
+/// What a theme's fonts hold together is bounded by these
+/// ([`crate::theme::MAX_FONT_INSTANCES`]).
+pub fn instances(bytes: &[u8]) -> Option<usize> {
+    let starts: Vec<usize> = match bytes.get(..4)? {
+        b"ttcf" => (0..faces(bytes)?)
+            .map(|i| u32_at(bytes, 12 + 4 * i))
+            .collect::<Option<_>>()?,
+        [0, 1, 0, 0] | b"OTTO" | b"true" => vec![0],
+        _ => return None,
+    };
+    // (Each table directory walked once, however many faces share it.)
+    let mut seen = std::collections::HashMap::new();
+    Some(
+        starts
+            .into_iter()
+            .map(|start| {
+                *seen
+                    .entry(start)
+                    .or_insert_with(|| instances_of(bytes, start))
+            })
+            .sum(),
+    )
+}
+
+/// The named instances of the face whose table directory starts at
+/// `start`: its `fvar`'s count (the largest, if it has two), at most
+/// [`MOST_INSTANCES`]; 0 if it has none, or it can't be read.
+fn instances_of(b: &[u8], start: usize) -> usize {
+    let Some(tables) = start.checked_add(4).and_then(|at| u16_at(b, at)) else {
+        return 0;
+    };
+    let mut most = 0;
+    for i in 0..usize::from(tables) {
+        let Some(record) = start.checked_add(12 + 16 * i) else {
+            break;
+        };
+        let Some(tag) = record.checked_add(4).and_then(|end| b.get(record..end)) else {
+            break;
+        };
+        if tag != b"fvar" {
+            continue;
+        }
+        let count = u32_at(b, record + 8)
+            .and_then(|table| u16_at(b, table.checked_add(12)?))
+            .map_or(0, usize::from);
+        most = most.max(count.min(MOST_INSTANCES));
+    }
+    most
 }
 
 #[cfg(test)]
