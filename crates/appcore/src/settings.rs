@@ -788,27 +788,101 @@ fn keep_aside(path: &Path, how: Aside) -> Result<PathBuf, String> {
     ))
 }
 
-/// `from` moved to `to`, never over what is there (Astra's twenty-first
-/// diff review, #4b: the name was looked at, then renamed onto, which
-/// replaced a file made there between). A file (or a link) is linked at
-/// `to`, which fails where the name is taken (`link(2)`: no copy of a file
-/// too big to read, and one that can't be read is kept too), then its old
-/// name removed; where the filesystem has no links, it is copied to a file
-/// made new there, then removed. A folder is renamed: `rename(2)` puts a
-/// folder only where nothing is, or over an empty folder (a file, a link or
-/// a folder with anything in it there, it fails: `ENOTDIR`, `EEXIST`,
-/// `ENOTEMPTY`), so nothing there is lost.
+/// `from` moved to `to`, never over what is there: `renameat2(2)` with
+/// `RENAME_NOREPLACE`, one step that moves exactly what is at `from` (a
+/// file, a link itself or a folder) and fails where `to` is taken
+/// (`EEXIST`), even by an empty folder. (Astra's twenty-first diff review,
+/// #4b: the name was looked at, then renamed onto, which replaced a file
+/// made there between. Round 22's settings reviews, #3: a file was linked
+/// at `to`, then removed by its name, which was looked up again, so a file
+/// renamed over `from` between the two was removed, and the move said it
+/// was made; and a file that can't be linked, one of another user's where
+/// the kernel protects those, wasn't moved.) Where the filesystem doesn't
+/// take the flag (`EINVAL`: NFS, some FUSE filesystems) or the kernel has
+/// no `renameat2` (`ENOSYS`: before Linux 3.15), [`move_new_by_link`].
 fn move_new(from: &Path, to: &Path) -> std::io::Result<()> {
+    match rename_noreplace(from, to) {
+        Err(e) if matches!(e.raw_os_error(), Some(libc::EINVAL | libc::ENOSYS)) => {
+            move_new_by_link(from, to)
+        }
+        moved => moved,
+    }
+}
+
+/// `renameat2(from, to, RENAME_NOREPLACE)`.
+#[cfg(target_os = "linux")]
+fn rename_noreplace(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = |path: &Path| {
+        std::ffi::CString::new(path.as_os_str().as_bytes())
+            .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))
+    };
+    let (from, to) = (c(from)?, c(to)?);
+    // SAFETY: two NUL-terminated paths that outlive the call. (The system
+    // call itself: glibc's wrapper is 2.28's, and musl's later.)
+    let done = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            libc::AT_FDCWD,
+            from.as_ptr(),
+            libc::AT_FDCWD,
+            to.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    if done == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+/// (Not Linux: no `renameat2`.)
+#[cfg(not(target_os = "linux"))]
+fn rename_noreplace(_: &Path, _: &Path) -> std::io::Result<()> {
+    Err(std::io::Error::from_raw_os_error(libc::ENOSYS))
+}
+
+/// [`move_new`] where `renameat2`'s `RENAME_NOREPLACE` isn't there. A
+/// folder is renamed: `rename(2)` puts a folder only where nothing is, or
+/// over an empty folder (a file, a link or a folder with anything in it
+/// there, it fails: `ENOTDIR`, `EEXIST`, `ENOTEMPTY`), so nothing there is
+/// lost. A file or a link is linked at `to`, which fails where the name is
+/// taken (`link(2)`; where the filesystem has no links, or won't link it,
+/// it is copied to a file made new there instead), then its old name is
+/// removed if it still names what was linked: a file put at `from` since
+/// is left as it is, and so is what was made at `to`, with an error. Only
+/// between that look and the removal, a moment, could a file put at `from`
+/// be removed. A removal that fails takes back what was made at `to`, so a
+/// file that can't be moved leaves no copy each time it is tried.
+fn move_new_by_link(from: &Path, to: &Path) -> std::io::Result<()> {
     use std::io::ErrorKind;
-    if std::fs::symlink_metadata(from)?.is_dir() {
+    use std::os::unix::fs::MetadataExt;
+    let was = std::fs::symlink_metadata(from)?;
+    if was.is_dir() {
         return std::fs::rename(from, to);
     }
-    match std::fs::hard_link(from, to) {
-        Ok(()) => {}
+    let same = |path: &Path| {
+        std::fs::symlink_metadata(path).is_ok_and(|m| m.dev() == was.dev() && m.ino() == was.ino())
+    };
+    let linked = match std::fs::hard_link(from, to) {
+        Ok(()) => true,
         Err(e) if e.kind() == ErrorKind::AlreadyExists => return Err(e),
-        Err(_) => copy_file_new(from, to)?,
+        Err(_) => {
+            copy_file_new(from, to)?;
+            false
+        }
+    };
+    if !(same(from) && (!linked || same(to))) {
+        return Err(std::io::Error::other(
+            "it was replaced as it was moved: both are left as they are",
+        ));
     }
-    std::fs::remove_file(from)
+    let removed = std::fs::remove_file(from);
+    if removed.is_err() {
+        let _ = std::fs::remove_file(to);
+    }
+    removed
 }
 
 /// File `from` copied to `to`, a file made new there, and synced: the same
@@ -1786,39 +1860,103 @@ mod tests {
         assert!(copies(&path).is_empty());
     }
 
-    /// Astra's twenty-first diff review, #4b: a move never takes a name that
-    /// is there. A file isn't moved over a file; a folder only over an empty
-    /// folder (nothing lost), never over a file or one with anything in it.
+    /// Astra's twenty-first diff review, #4b, and round 22's settings
+    /// reviews, #3: a move never takes a name that is there, and moves what
+    /// is at `from` itself. With `renameat2` (`move_new`): a file, a link
+    /// (one that loops too) or a folder, never over anything, not even an
+    /// empty folder. Without it (`move_new_by_link`): a file or a link never
+    /// over anything; a folder only over an empty folder (nothing lost),
+    /// never over a file or one with anything in it.
     #[test]
     fn a_move_never_replaces_what_is_there() {
+        use std::os::unix::fs::symlink;
         let base = tmp("moves");
         let dir = base.parent().unwrap().to_path_buf();
         std::fs::create_dir_all(&dir).unwrap();
         let (from, to) = (dir.join("from"), dir.join("to"));
-        std::fs::write(&from, b"mine").unwrap();
-        std::fs::write(&to, b"theirs").unwrap();
-        assert!(move_new(&from, &to).is_err());
-        assert_eq!(std::fs::read(&from).unwrap(), b"mine");
-        assert_eq!(std::fs::read(&to).unwrap(), b"theirs");
-        std::fs::remove_file(&to).unwrap();
-        move_new(&from, &to).unwrap();
-        assert!(!from.exists());
-        assert_eq!(std::fs::read(&to).unwrap(), b"mine");
-        std::fs::remove_file(&to).unwrap();
-        std::fs::create_dir(&from).unwrap();
-        std::fs::write(from.join("inside"), b"x").unwrap();
-        std::fs::write(&to, b"theirs").unwrap();
-        assert!(move_new(&from, &to).is_err());
-        assert_eq!(std::fs::read(&to).unwrap(), b"theirs");
-        std::fs::remove_file(&to).unwrap();
-        std::fs::create_dir(&to).unwrap();
-        std::fs::write(to.join("theirs"), b"y").unwrap();
-        assert!(move_new(&from, &to).is_err());
-        assert_eq!(std::fs::read(to.join("theirs")).unwrap(), b"y");
-        std::fs::remove_dir_all(&to).unwrap();
-        std::fs::create_dir(&to).unwrap();
-        move_new(&from, &to).unwrap();
-        assert_eq!(std::fs::read(to.join("inside")).unwrap(), b"x");
+        let clear = |path: &Path| match std::fs::symlink_metadata(path) {
+            Ok(m) if m.is_dir() => std::fs::remove_dir_all(path).unwrap(),
+            Ok(_) => std::fs::remove_file(path).unwrap(),
+            Err(_) => {}
+        };
+        // What can be at `to`, each to be left as it is.
+        let taken: [(&str, fn(&Path)); 4] = [
+            ("a file", |to| std::fs::write(to, b"theirs").unwrap()),
+            ("a link", |to| symlink("elsewhere", to).unwrap()),
+            ("an empty folder", |to| std::fs::create_dir(to).unwrap()),
+            ("a folder", |to| {
+                std::fs::create_dir(to).unwrap();
+                std::fs::write(to.join("theirs"), b"y").unwrap();
+            }),
+        ];
+        let unchanged = |to: &Path, what: &str| {
+            let m = std::fs::symlink_metadata(to).unwrap();
+            match what {
+                "a file" => assert_eq!(std::fs::read(to).unwrap(), b"theirs"),
+                "a link" => assert_eq!(std::fs::read_link(to).unwrap(), Path::new("elsewhere")),
+                "an empty folder" => assert!(m.is_dir() && std::fs::read_dir(to).unwrap().next().is_none()),
+                _ => assert_eq!(std::fs::read(to.join("theirs")).unwrap(), b"y"),
+            }
+        };
+        // What can be at `from`, each to be moved as it is.
+        let moved: [(&str, fn(&Path)); 4] = [
+            ("file", |from| std::fs::write(from, b"mine").unwrap()),
+            ("link", |from| symlink("settings elsewhere", from).unwrap()),
+            ("looping link", |from| symlink("from", from).unwrap()),
+            ("folder", |from| {
+                std::fs::create_dir(from).unwrap();
+                std::fs::write(from.join("inside"), b"x").unwrap();
+            }),
+        ];
+        let arrived = |to: &Path, what: &str| match what {
+            "file" => assert_eq!(std::fs::read(to).unwrap(), b"mine"),
+            "link" => assert_eq!(std::fs::read_link(to).unwrap(), Path::new("settings elsewhere")),
+            "looping link" => assert_eq!(std::fs::read_link(to).unwrap(), Path::new("from")),
+            _ => assert_eq!(std::fs::read(to.join("inside")).unwrap(), b"x"),
+        };
+        let probe = (dir.join("probe"), dir.join("probe.moved"));
+        std::fs::write(&probe.0, b"").unwrap();
+        let renameat2 = match rename_noreplace(&probe.0, &probe.1) {
+            Err(e) if matches!(e.raw_os_error(), Some(libc::EINVAL | libc::ENOSYS)) => {
+                eprintln!("(no RENAME_NOREPLACE here: {e}; only the move without it is tried)");
+                false
+            }
+            done => {
+                done.unwrap();
+                true
+            }
+        };
+        let moves: [(&str, fn(&Path, &Path) -> std::io::Result<()>); 2] =
+            [("move_new", move_new), ("move_new_by_link", move_new_by_link)];
+        for (how, move_it) in moves {
+            if how == "move_new" && !renameat2 {
+                continue;
+            }
+            for (what, make) in moved {
+                for (there, put) in taken {
+                    clear(&from);
+                    clear(&to);
+                    make(&from);
+                    put(&to);
+                    let done = move_it(&from, &to);
+                    // (Without renameat2, a folder takes an empty folder's
+                    // place: nothing there is lost.)
+                    if how == "move_new_by_link" && what == "folder" && there == "an empty folder" {
+                        done.unwrap();
+                        arrived(&to, what);
+                        continue;
+                    }
+                    assert!(done.is_err(), "{how}: a {what} over {there}");
+                    unchanged(&to, there);
+                    assert!(std::fs::symlink_metadata(&from).is_ok(), "{how}: {what}");
+                }
+                clear(&to);
+                move_it(&from, &to).unwrap();
+                assert!(std::fs::symlink_metadata(&from).is_err(), "{how}: {what}");
+                arrived(&to, what);
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Astra's twenty-first diff review, #7: `.bad.N` was made from the
