@@ -482,7 +482,8 @@ pub struct Recorder {
     /// all it charged.
     charged: Option<[f64; 4]>,
     charged_area: f64,
-    /// Each blur's own surface in the last finished frame, its sides.
+    /// Each blur's own surface in the last finished frame: how many blurs
+    /// are open around it, its sides.
     blur_surfaces: Vec<(usize, [f64; 2])>,
 }
 
@@ -1814,7 +1815,10 @@ impl Api {
         rec.offscreen = rec.meter.offscreen();
         rec.charged = rec.meter.charged();
         rec.charged_area = rec.meter.charged_area();
-        rec.blur_surfaces = std::mem::take(&mut rec.meter.blur_surfaces);
+        // (In the order the blurs were pushed: the order GTK draws them.)
+        let mut surfaces = std::mem::take(&mut rec.meter.blur_surfaces);
+        surfaces.sort_by_key(|s| s.0);
+        rec.blur_surfaces = surfaces.into_iter().map(|(_, d, s)| (d, s)).collect();
         rec.busiest = rec.busiest.max(rec.cost);
         let left = rec.open.len();
         self.shared.unbalanced.set(left > 0);
@@ -1898,8 +1902,9 @@ impl Api {
     }
 
     /// For the app's tests against GTK's nodes: each blur's own surface in
-    /// the last finished frame, its sides in its frame's pixels, as each
-    /// closed (the innermost first).
+    /// the last finished frame, how many blurs are open around it and its
+    /// sides in its frame's pixels, in the order the blurs were pushed (a
+    /// blur the software renderer makes no surface for, none).
     #[doc(hidden)]
     pub fn frame_blur_surfaces(&self) -> Vec<(usize, [f64; 2])> {
         self.shared.recorder.borrow().blur_surfaces.clone()

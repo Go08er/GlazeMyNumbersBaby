@@ -5884,7 +5884,8 @@ fn r21_a_blurs_surface_is_charged_where_nothing_in_it_is_seen() {
 /// Astra's twentieth review, C3: what nested shadows hold inside an opacity
 /// of 0 was charged as many times as Cairo draws it, though GTK draws none
 /// of it (it collects the opacity to a node of no colour). No copies are
-/// charged there; its boxes stay.
+/// charged there; its boxes stay. (And since Claude's diff review of round
+/// 22, #6, nothing of the shapes', the shadows' or the opacity's own.)
 #[test]
 fn r20_no_copies_are_charged_inside_an_opacity_of_0() {
     let mut zigzag = String::from("gmnb.path():move_to(0, 0)");
@@ -5909,7 +5910,7 @@ fn r20_no_copies_are_charged_inside_an_opacity_of_0() {
     };
     let (hidden, one, shown) = (cost(6, "0"), cost(1, "0"), cost(6, "1"));
     assert!(
-        hidden < 2.0 * one && shown > 10.0 * hidden,
+        hidden <= 2.0 * one && shown > 10.0 * hidden && shown > 0.0,
         "{hidden} {one} {shown}"
     );
 }

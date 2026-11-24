@@ -1605,6 +1605,30 @@ pub fn stroke_bounds_capped(
     mitre: bool,
     square_dashes: bool,
 ) -> Option<[f64; 4]> {
+    stroke_box(path, width, mitre, square_dashes, false)
+}
+
+/// GTK 4.24's own box of a stroke node of `path`, `width` wide (`mitre`:
+/// its joins mitred), `gsk_path_get_stroke_bounds`: each contour's, a
+/// rectangle's and a circle's grown by half the width, a rounded
+/// rectangle's by the width, and the rest's points and control points by
+/// the width, or, mitred, by the mitre limit's four widths
+/// (`gsk_stroke_get_join_width`: replay sets no limit, and GSK's is 4),
+/// whatever its joins are. Past the ink of a mitred stroke, but what GTK
+/// makes a blur's surface of (Claude's diff review of round 22, #3: a
+/// mitred line under a squash, grown by its width, was 10,022 px wide in a
+/// blur's frame where GTK's box was 40,022).
+pub fn gtk_stroke_bounds(path: &Path, width: f64, mitre: bool) -> Option<[f64; 4]> {
+    stroke_box(path, width, mitre, false, true)
+}
+
+fn stroke_box(
+    path: &Path,
+    width: f64,
+    mitre: bool,
+    square_dashes: bool,
+    gtk: bool,
+) -> Option<[f64; 4]> {
     let mut b: Option<[f64; 4]> = None;
     let union = |b: &mut Option<[f64; 4]>, r: [f64; 4]| {
         let n = b.get_or_insert(r);
@@ -1715,10 +1739,10 @@ pub fn stroke_bounds_capped(
         pen.at = to;
     }
     if let Some(l) = lines {
-        let by = if mitre {
-            width.max(width / 2.0 * pen.mitre)
-        } else {
-            width
+        let by = match (mitre, gtk) {
+            (true, true) => 4.0 * width,
+            (true, false) => width.max(width / 2.0 * pen.mitre),
+            (false, _) => width,
         };
         union(&mut b, [l[0] - by, l[1] - by, l[2] + by, l[3] + by]);
     }
