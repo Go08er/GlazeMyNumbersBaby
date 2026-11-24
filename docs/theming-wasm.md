@@ -310,8 +310,9 @@ A radius is four numbers, top left to bottom left (the SDK takes one for
 four); `push_clip` with all four NaN has none. Modes, caps, joins and filters
 are their index in Luau's list (the SDK's enums). The limits are Luau's: 16 384
 path segments, 4 MiB of SVG path data a frame (each use of a path counted),
-256 bytes and 64 calls of text, a `push_blur` to 1,000 on screen and a
-`push_shadow`'s blur to 100 with the scales in force, the frame's cost
+256 bytes and 64 calls of text, a `push_blur` to 1,000 on screen, a
+shadow's blur to 100 as written (`shadow`, `push_shadow`) and a
+`push_shadow`'s to 100 with the scales in force, the frame's cost
 ([Drawing per frame](theming.md#drawing-per-frame)), within the hook's time
 (0.3's 4096 calls a frame, 32 pushes and saves, and blurs to 100 as written
 are gone since 0.4).

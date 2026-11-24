@@ -1327,16 +1327,24 @@ fn shadow(rec: &mut Recorder, what: &str, v: &Value) -> mlua::Result<Shadow> {
     shadow_tree(rec, what, &tree)
 }
 
-/// A Shadow table, as a value tree (within [`SHADOW_VALUES`]): its blur
-/// taken as 100 at most as written, its offsets and spread as ±1000, with a
-/// note, as a style's are (`check::shadow`, kept in round 23). 0.3 refused a
-/// draw call's blur past 100 instead; a `push_shadow`'s is held on screen
-/// too ([`push_shadows`]), a `draw:shadow`'s by the meter.
+/// A Shadow table, as a value tree (within [`SHADOW_VALUES`]): a blur past
+/// 100 as written refuses the frame, as 0.3 refused it (round 23 took it as
+/// 100 with the note left out; Astra's sweep review, item 3: refusals stay
+/// refusals); its offsets and spread are taken as ±1000, as a style's are
+/// (`check::shadow`). A `push_shadow`'s blur is held on screen too
+/// ([`push_shadows`]), a `draw:shadow`'s by the meter.
 pub(crate) fn shadow_tree(
-    _rec: &mut Recorder,
+    rec: &mut Recorder,
     what: &str,
     tree: &ThemeValue,
 ) -> mlua::Result<Shadow> {
+    let blur = tree.get("blur").and_then(ThemeValue::as_f64).unwrap_or(0.0);
+    if blur > check::MAX_BLUR {
+        return Err(rec.over(
+            what,
+            format!("a shadow blurred by more than {} px", check::MAX_BLUR),
+        ));
+    }
     let mut notes = Notes::default();
     check::shadow(tree, "shadow", &mut notes)
         .ok_or_else(|| refused(what, &notes, "expected a shadow { x, y, blur, color }"))

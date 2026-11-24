@@ -896,8 +896,22 @@ fn a_frame_over_a_cap_is_dropped_and_three_switch_the_hook_off() {
         "for i = 1, 33 do draw:text('x', 0, 0, nil, '#fff') draw:text_size('x', nil) end",
         "more than 64 text calls",
     );
-    // (A shadow table's blur is taken as 100 at most as written, with a
-    // note; one of 60 under a scale of 2 is 120 with the scales in force.)
+    // A shadow table's blur past 100 as written refuses the frame, as in
+    // 0.3 (Astra's round-23 sweep review, item 3: the sweep took it as 100,
+    // without a word); one of 60 under a scale of 2 is 120 with the scales
+    // in force.
+    dropped(
+        "shadowblur",
+        "",
+        "draw:shadow(0, 0, 9, 9, 0, { blur = 101, color = '#000' })",
+        "draw:shadow: a shadow blurred by more than 100 px",
+    );
+    dropped(
+        "pushshadowblur-written",
+        "",
+        "draw:push_shadow({ { blur = 2, color = '#000' }, { blur = 400, color = '#000' } })",
+        "draw:push_shadow: a shadow blurred by more than 100 px",
+    );
     dropped(
         "pushshadowblur",
         "",

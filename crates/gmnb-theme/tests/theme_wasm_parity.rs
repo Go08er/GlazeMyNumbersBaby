@@ -1490,6 +1490,49 @@ fn what_luaus_call_refuses_the_import_refuses() {
             format!("(drop (call $svg_path {t}))"),
         );
     });
+    // Refused as in 0.3 (Astra's round-23 sweep review, item 3).
+    add(
+        "shadow too blurred",
+        "a shadow blurred by more than 100 px",
+        &|s| {
+            let sh = s.value(|e| {
+                e.table()
+                    .key("blur")
+                    .number(150.0)
+                    .key("color")
+                    .str("#000000")
+                    .end();
+            });
+            s.both(
+                "draw:shadow(0, 0, 10, 10, 2, { blur = 150, color = '#000000' })",
+                format!(
+                    "(call $shadow {} {} (i32.const {sh}))",
+                    fs(&[0.0, 0.0, 10.0, 10.0]),
+                    fs(&[2.0; 4])
+                ),
+            );
+        },
+    );
+    add(
+        "push_shadow too blurred",
+        "a shadow blurred by more than 100 px",
+        &|s| {
+            let list = s.value(|e| {
+                e.list();
+                e.table()
+                    .key("blur")
+                    .number(150.0)
+                    .key("color")
+                    .str("#000000")
+                    .end();
+                e.end();
+            });
+            s.both(
+                "draw:push_shadow({ { blur = 150, color = '#000000' } })",
+                format!("(call $push_shadow (i32.const {list}))"),
+            );
+        },
+    );
     add("shadow without a colour", "a shadow needs `color`", &|s| {
         let sh = s.value(|e| {
             e.table().key("blur").number(1.0).end();
@@ -1619,7 +1662,7 @@ fn what_luaus_call_refuses_the_import_refuses() {
     for (name, s, words) in &cases {
         both_refuse(name, s, words);
     }
-    // (0.3's dash of 17 lengths, shadow blurred by 150 and nine shadows
-    // are drawn since round 23.)
-    assert_eq!(cases.len(), 22);
+    // (0.3's dash of 17 lengths and nine shadows are drawn since round
+    // 23; a shadow blurred by 150 is refused still.)
+    assert_eq!(cases.len(), 24);
 }
