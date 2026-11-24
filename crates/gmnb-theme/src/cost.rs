@@ -1551,10 +1551,12 @@ enum ClipStep {
 /// to it) is drawn, through `steps` (outermost first), in that frame's
 /// units: the window's, met in the pixels of each surface it is drawn into
 /// (the window's, an outer blur's, a blurred shadow's) with each clip's box
-/// there; an outer blur's surface its clip grown by its reach, in its own
-/// frame (Astra's diff review of round 22, #3: met on the layer, an inner
-/// blur's clip missed the corners of an outer blur's surface turned 45
-/// degrees, where GTK made the inner one's). `None`: nothing is drawn.
+/// there, a pixel more on every side (Cairo keeps a clip's extents in whole
+/// pixels); an outer blur's surface its clip grown by its reach, in its own
+/// frame, its sides rounded up (Astra's diff review of round 22, #3: met on
+/// the layer, an inner blur's clip missed the corners of an outer blur's
+/// surface turned 45 degrees, where GTK made the inner one's). `None`:
+/// nothing is drawn.
 fn clip_in(steps: &[ClipStep], visible: [f64; 4], inv: &Affine) -> Option<[f64; 4]> {
     // (The layer to the surface drawn on, and the clip in its units.)
     let mut to = Affine::IDENTITY;
@@ -1562,14 +1564,16 @@ fn clip_in(steps: &[ClipStep], visible: [f64; 4], inv: &Affine) -> Option<[f64; 
     for s in steps {
         match s {
             ClipStep::Nothing | ClipStep::Unknown(_) => return None,
-            ClipStep::Clip(m, r) => c = meet(c, to.then(m).bound(*r))?,
-            ClipStep::Mask(m, b) => c = meet(c, grow(to.then(m).bound(*b), 1.0))?,
+            ClipStep::Clip(m, r) | ClipStep::Mask(m, r) => {
+                c = meet(c, grow(to.then(m).bound(*r), 1.0))?;
+            }
             ClipStep::Shadow(m, reach) => {
                 c = reach_in(to.then(m).inverse()?.bound(c), *reach);
                 to = m.inverse()?;
             }
             ClipStep::Blur(frame, by) => {
-                c = grow(frame.then(&to.inverse()?).bound(c), *by);
+                let [x0, y0, x1, y1] = grow(frame.then(&to.inverse()?).bound(c), *by);
+                c = [x0, y0, x1 + 1.0, y1 + 1.0];
                 to = *frame;
             }
         }
@@ -2985,7 +2989,11 @@ impl Meter {
         let k = self.copies();
         let k = if k > 1.0 && !self.hidden() { k } else { 1.0 };
         let masks = self.levels.iter().filter(|l| l.mask).count() as f64;
-        let mut pending = match (local, at, level.surfaces.iter().find(|s| s.shadow.is_none())) {
+        let mut pending = match (
+            local,
+            at,
+            level.surfaces.iter().find(|s| s.shadow.is_none()),
+        ) {
             (Some(l), Some(child), Some(s)) if shown && waits => Some(Pending {
                 steps,
                 local: l,

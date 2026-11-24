@@ -209,7 +209,15 @@ fn walk(
         let c = cut(&node.bounds());
         walk(&n.child(), ctm, c, origin, layer, depth, out);
     } else if let Some(n) = node.downcast_ref::<gsk::BlendNode>() {
-        walk(&n.bottom_child(), ctm, Some(clip), origin, layer, depth, out);
+        walk(
+            &n.bottom_child(),
+            ctm,
+            Some(clip),
+            origin,
+            layer,
+            depth,
+            out,
+        );
         walk(&n.top_child(), ctm, Some(clip), origin, layer, depth, out);
     } else if let Some(n) = node.downcast_ref::<gsk::DebugNode>() {
         walk(&n.child(), ctm, Some(clip), origin, layer, depth, out);
@@ -642,9 +650,7 @@ const LEAF_KINDS: [&str; 7] = [
 fn probes() -> Vec<(String, String, [f32; 2], bool)> {
     let squash = "draw:scale(0.002, 1) draw:rotate(10)";
     let squash_y = "draw:scale(1, 0.002) draw:rotate(10)";
-    let seven = |inside: &str| {
-        format!("draw:push_blur(4) {inside} draw:pop() ").repeat(7)
-    };
+    let seven = |inside: &str| format!("draw:push_blur(4) {inside} draw:pop() ").repeat(7);
     let beside = "draw:rect(-40, 0, 10, 640, '#000000') draw:rect(800, 0, 10, 640, '#000000')";
     let mut turns = String::new();
     for i in 0..32 {
@@ -705,7 +711,9 @@ fn probes() -> Vec<(String, String, [f32; 2], bool)> {
     let own: Vec<(&str, String, [f32; 2], bool)> = vec![
         (
             "turned text, each in a save of its own (Astra's #5)",
-            format!("draw:scale(0.002, 1) draw:circle(10, 10, 2, '#ff0000') draw:push_blur(4) {turns} draw:pop()"),
+            format!(
+                "draw:scale(0.002, 1) draw:circle(10, 10, 2, '#ff0000') draw:push_blur(4) {turns} draw:pop()"
+            ),
             [W, H],
             false,
         ),
@@ -720,7 +728,10 @@ fn probes() -> Vec<(String, String, [f32; 2], bool)> {
         ),
         (
             "seven blurs in a mask whose source is empty (Astra's #6)",
-            format!("draw:push_mask('alpha') {} draw:pop() draw:pop()", seven(beside)),
+            format!(
+                "draw:push_mask('alpha') {} draw:pop() draw:pop()",
+                seven(beside)
+            ),
             [760.0, 640.0],
             true,
         ),
@@ -829,7 +840,15 @@ fn measure(
     let mut gtk = Gtk::default();
     if let Some(node) = s.to_node() {
         let window = [0.0, 0.0, f64::from(w), f64::from(h)];
-        walk(&node, Aff::ID, Some(window), [0.0, 0.0], Aff::ID, 0, &mut gtk);
+        walk(
+            &node,
+            Aff::ID,
+            Some(window),
+            [0.0, 0.0],
+            Aff::ID,
+            0,
+            &mut gtk,
+        );
         clears(&node, Aff::ID, &mut gtk);
     }
     Ok((
@@ -900,7 +919,9 @@ fn a_blurs_surface_is_gtks_whatever_lies_between_it_and_what_it_holds() {
                             continue;
                         }
                         let far = match far {
-                            true => format!("draw:translate(12000, 0) {leaf} draw:translate(-12000, 0)"),
+                            true => {
+                                format!("draw:translate(12000, 0) {leaf} draw:translate(-12000, 0)")
+                            }
                             false => String::new(),
                         };
                         let content = format!("{leaf} {far}");
@@ -925,7 +946,12 @@ fn a_blurs_surface_is_gtks_whatever_lies_between_it_and_what_it_holds() {
                         // no turn between the layer and a clip's or a
                         // shape's; GTK's ink of text the meter estimates.)
                         let exact = tname != "turned 30" && kname != "a transform" && leaf_exact;
-                        cases.push((format!("{tname}, {kind}{leaf}, {fname}"), body, [W, H], exact));
+                        cases.push((
+                            format!("{tname}, {kind}{leaf}, {fname}"),
+                            body,
+                            [W, H],
+                            exact,
+                        ));
                     }
                 }
             }
@@ -934,7 +960,12 @@ fn a_blurs_surface_is_gtks_whatever_lies_between_it_and_what_it_holds() {
     for (name, body) in NESTED {
         let moves =
             "draw:rotate(0.1) draw:scale(1.001, 1) draw:rect(0, 0, 1, 1, '#ff000001') ".repeat(70);
-        cases.push((name.to_string(), body.replace("MOVES", &moves), [W, H], true));
+        cases.push((
+            name.to_string(),
+            body.replace("MOVES", &moves),
+            [W, H],
+            true,
+        ));
     }
     for (tname, t) in TRANSFORMS {
         for (name, inner) in NOTHING_MET {
@@ -1036,4 +1067,3 @@ fn a_blurs_surface_is_gtks_whatever_lies_between_it_and_what_it_holds() {
     eprintln!("BLUR MATRIX\n{table}");
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
-
