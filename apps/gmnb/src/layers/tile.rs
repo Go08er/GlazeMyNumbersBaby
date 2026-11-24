@@ -149,15 +149,25 @@ thread_local! {
 /// 4 GiB ceiling within 14 s of scrolling, ended). Set from what GL on
 /// llvmpipe really holds with the pool full, the base look included (round
 /// 23, the owner: well under the 3.5 GiB backstop, a peak of 2 GiB at most),
-/// at its worst. A tile's paths count the whole masks GL keeps of them (the
-/// meter's `atlas_held`: counted as seen, GL kept up to 6 times as much, and
-/// a tile of circles 3 px of each seen at its edge, next to nothing counted,
-/// 393 MB), and with GMNB's 1 s for GTK's cache (`main`) a reload's masks
-/// stay a moment beside the next's. Tiles filling the pool, reloaded every
-/// 3 s twelve times: 1,540 MB at most at a scale of 2 (circles of radius 63,
-/// the largest GTK keeps a mask of there), 653 MB at 1 (radius 96), 577 MB
-/// with circles at the tile's edge. Counted as seen, 128 MiB had come to
-/// 1,981 MB at 2 and 2.4 GB at the edge; 256 MiB to 3.5 GB, 512 MiB to 3.6 GB.
+/// at its worst. What a tile holds is counted high (the coordinator's ruling,
+/// round 23: a full pool only shows stand-ins): its paths count the whole
+/// masks GL may keep of them at any scale the screen may have, fractional
+/// too, and under a turn at the power of two GTK rounds its scale up to (the
+/// meter's `atlas_held`: counted as seen, GL kept up to 6 times as much; a
+/// tile of circles 3 px of each seen at its edge, next to nothing counted,
+/// 393 MB), and its text the glyphs GL caches of it (`glyphs_held`); with
+/// GMNB's 1 s for GTK's cache (`main`) a reload's masks stay a moment beside
+/// the next's. Tiles filling the pool, reloaded every 3 s twelve times
+/// (round 23's third fix round, GL on llvmpipe, private memory): at a scale
+/// of 2, 1,915 MB at most (circles of radius 30.5 at the tile's edge under
+/// `rotate(0.01) scale(1.01)`, whose masks GL keeps at a scale of 4; 1,670
+/// and 1,681 MB run again), 1,671 MB in the tile's middle, 1,173 to 1,540 MB
+/// unturned (radius 63), 1,533 MB at the edge, 613 MB of text; at 1, 684 MB
+/// at most (radius 96), 681 MB at the edge, 621 MB turned, 455 MB of text.
+/// (Fractional screens not run: weston's scales are whole.) Counted as seen,
+/// 128 MiB had come to 1,981 MB at 2 and 2.4 GB at the edge; turned circles
+/// counted unturned to GMNB's ceiling at 2, and a tile's text, counted as
+/// nothing, to the ceiling at 1; 256 MiB to 3.5 GB, 512 MiB to 3.6 GB.
 pub const TILES_OFFSCREEN_BYTES: f64 = 128.0 * 1024.0 * 1024.0;
 
 /// What the tiles may hold together, as at a density of 1, drawn at
