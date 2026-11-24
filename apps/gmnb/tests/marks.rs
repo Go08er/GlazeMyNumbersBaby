@@ -309,9 +309,19 @@ return { api = 1, name = 'Previewed', options = options,
     );
     let mut named = None;
     for _ in 0..6 {
-        let child = start(&display, &profile, true, &[("GMNB_PREFS", "1")]);
-        std::thread::sleep(Duration::from_millis(6000));
-        // Killed outright, inside a frame if one is under way.
+        let child = start(
+            &display,
+            &profile,
+            true,
+            &[("GMNB_PREFS", "1"), ("GMNB_ACTIVE", "1")],
+        );
+        std::thread::sleep(Duration::from_millis(5000));
+        // Killed outright as soon as the marker says a frame is under way
+        // (Claude's round-23 review, Low 7: a kill at a set time missed it).
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while Instant::now() < deadline && !profile.marks().iter().any(|m| !m.is_empty()) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
         let ended = wait(&profile, child, 0);
         assert_eq!(ended.signal, Some(libc::SIGKILL));
         let marks: Vec<String> = profile

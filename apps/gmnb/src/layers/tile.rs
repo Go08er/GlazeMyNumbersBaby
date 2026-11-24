@@ -287,10 +287,6 @@ impl Tile {
         self.imp().held.get()
     }
 
-    /// What the tile shows, drawn at `density` ([`Tile::density`]), and
-    /// what it holds off-screen; `None`: nothing (the preview failed). What
-    /// it holds counts toward what Settings' tiles hold together, at its
-    /// most ([`Tile::held`]).
     /// A plain stand-in in place of its picture (Settings' tiles hold their
     /// pool: [`TILES_OFFSCREEN_BYTES`]): the faint wash of a tile not drawn
     /// yet, its picture let go.
@@ -307,6 +303,10 @@ impl Tile {
         self.queue_draw();
     }
 
+    /// What the tile shows, drawn at `density` ([`Tile::density`]), and
+    /// what it holds off-screen; `None`: nothing (the preview failed). What
+    /// it holds counts toward what Settings' tiles hold together, at its
+    /// most ([`Tile::held`]).
     pub fn set_list(&self, drawn: Option<(DisplayList, f64)>, density: f32) {
         let imp = self.imp();
         imp.pending.set(false);

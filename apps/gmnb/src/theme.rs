@@ -1897,6 +1897,19 @@ impl Hub {
         let Some(used) = self.layers.backstop.check() else {
             return;
         };
+        // Marked, the theme switched off (or kept from switching in), by the
+        // attribution this switch-off makes, before anything else that may
+        // allocate (the save; Claude's round-23 review): nothing marked when
+        // no theme showed or waited (the calculator's own memory), nor for
+        // memory held from a trip before (Low 6: the theme chosen next).
+        if !self.layers.backstop.held_over() {
+            if let Some(p) = self.pending.borrow().as_ref() {
+                crate::marks::memory(&p.id);
+            }
+            if self.with_theme(|t| t.is_some()) {
+                crate::marks::memory(&self.shown());
+            }
+        }
         let used = crate::memory::gigabytes(used);
         eprintln!(
             "gmnb: memory at {used}, near GMNB's {} ceiling: the session is saved",
@@ -1924,17 +1937,6 @@ impl Hub {
             return;
         }
         let ceiling = crate::memory::gigabytes(crate::memory::CEILING);
-        // Marked, the theme switched off (or kept from switching in), by the
-        // attribution this switch-off makes: nothing marked when no theme
-        // showed or waited (the calculator's own memory: round 23).
-        // (Both, when one shows and another waits: Astra's round-23 review,
-        // Low 3.)
-        if let Some(p) = &waited {
-            crate::marks::memory(&p.id);
-        }
-        if showing {
-            crate::marks::memory(&self.shown());
-        }
         let shown = showing.then(|| self.take_unloaded());
         let why = match &waited {
             Some(_) => format!(

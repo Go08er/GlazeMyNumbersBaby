@@ -145,6 +145,10 @@ pub struct Backstop {
     /// The last reading was past the threshold (it is acted on once, until
     /// a reading is under it again).
     over: std::cell::Cell<bool>,
+    /// It has tripped, and no reading has been under the threshold since: a
+    /// trip now is of memory still held from before (GL keeps what it drew
+    /// after a theme is switched off), not of what is drawn now.
+    held_over: std::cell::Cell<bool>,
 }
 
 /// Reads are at least this far apart (seconds): four a second while frames
@@ -162,6 +166,7 @@ impl Default for Backstop {
             last: std::cell::Cell::new(f64::NEG_INFINITY),
             due: std::cell::Cell::new(false),
             over: std::cell::Cell::new(false),
+            held_over: std::cell::Cell::new(false),
         }
     }
 }
@@ -197,7 +202,19 @@ impl Backstop {
     fn trips(&self, used: u64) -> Option<u64> {
         let over = used >= self.threshold;
         let was = self.over.replace(over);
+        if !over {
+            self.held_over.set(false);
+        }
         (over && !was).then_some(used)
+    }
+
+    /// The trip just read is of memory held from a trip before, no reading
+    /// under the threshold between (Claude's round-23 review, Low 6: the theme
+    /// chosen after a switch-off was marked for what GL still held of the one
+    /// before). Asked once a trip; the next trip is held over until a reading
+    /// comes under the threshold.
+    pub fn held_over(&self) -> bool {
+        self.held_over.replace(true)
     }
 }
 

@@ -44,15 +44,16 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 /// What a theme that GMNB quit while drawing says, the next start.
-pub const PAINTING: &str =
-    "GMNB quit while drawing this theme last time; choose it again to use it";
+pub const PAINTING: &str = "GMNB quit while drawing this theme last time; press Reload, or choose another theme and \
+     then this one";
 
 /// What a theme the memory backstop switched off says, the next start.
-pub const MEMORY: &str = "GMNB's memory came near its ceiling with this theme last time; \
-                          choose it again to use it";
+pub const MEMORY: &str = "GMNB's memory came near its ceiling with this theme last time; press \
+                          Reload, or choose another theme and then this one";
 
 /// What a theme that ran out of its own memory says, the next start.
-pub const LUAU: &str = "this theme ran out of its memory last time; choose it again to use it";
+pub const LUAU: &str = "this theme ran out of its memory last time; press Reload, or choose \
+                        another theme and then this one";
 
 /// What each kind of file says first.
 const KIND_PAINTING: &str = "painting";
@@ -234,12 +235,16 @@ fn make(dir: &Path, name: &str, text: &str, locked: bool) -> std::io::Result<(Pa
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
         .open(&temp)?;
-    // (Locked before it has its name: never seen unlocked.)
-    if locked {
-        crate::compile_guard::lock(&file, true)?;
-    }
-    file.write_all(text.as_bytes())?;
-    if let Err(e) = std::fs::rename(&temp, &path) {
+    // (Locked before it has its name: never seen unlocked. What was made
+    // goes if anything after fails: Claude's round-23 review, Low 5.)
+    let done = (|| {
+        if locked {
+            crate::compile_guard::lock(&file, true)?;
+        }
+        file.write_all(text.as_bytes())?;
+        std::fs::rename(&temp, &path)
+    })();
+    if let Err(e) = done {
         let _ = std::fs::remove_file(&temp);
         return Err(e);
     }
