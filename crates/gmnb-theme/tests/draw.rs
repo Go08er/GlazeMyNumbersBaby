@@ -3735,7 +3735,10 @@ fn a_turned_shadow_reaches_as_far_as_it_moves() {
 /// over a 96 × 56 tile hold 215,040 bytes at 1 as seen, and 860,160 at 2.
 /// At 1, each circle (192 px across) is small enough for GL to keep its
 /// whole mask, 4 × 195² bytes (round 23, Astra's tiles review 2): 760,500;
-/// at 2 and 3 (384 and 576 px) GL draws each afresh, and it is as seen.
+/// at 2, on a screen of any scale past 1 (fractional, rounded up), GL may
+/// keep it too, counted as an atlas item, 4 × 259² (Astra's tiles review 3,
+/// #2); at 3 (past 2, 384 px or more) GL draws each afresh, and it is as
+/// seen.
 #[test]
 fn a_tile_is_metered_at_its_scale() {
     let (theme, _d) = load(
@@ -3754,9 +3757,8 @@ fn a_tile_is_metered_at_its_scale() {
             .map_err(|e| e.to_string())
     };
     assert_eq!(at(1.0), Ok(5.0 * 4.0 * 195.0 * 195.0));
-    // Its allowance is as many bytes a device pixel: at 2 and 3 it holds
-    // four and nine times as much, and is drawn; past it, refused.
-    assert_eq!(at(2.0), Ok(860_160.0));
+    // At 3 it holds nine times as much as seen, and is drawn.
+    assert_eq!(at(2.0), Ok(5.0 * 4.0 * 259.0 * 259.0));
     assert_eq!(at(3.0), Ok(1_935_360.0));
     // `preview` is a density of 1.
     assert!(theme.preview(option, "a", &Ctx::default()).is_ok());
@@ -5061,33 +5063,163 @@ fn tile_held(name: &str, body: &str) -> Result<f64, String> {
         .map_err(|e| e.to_string())
 }
 
+/// A preview drawing `body` in a tile at `density`: what it holds.
+fn tile_held_at(name: &str, body: &str, density: f32) -> f64 {
+    let (theme, _d) = load(
+        name,
+        &format!(
+            "return {{ api = 1, name = 'T', options = {{
+                {{ id = 'p', type = 'choice', choices = {{ {{ id = 'a' }} }},
+                  preview = function(draw, frame, choice)
+                      {body}
+                  end }} }} }}"
+        ),
+    );
+    let option = &theme.def.options[0];
+    theme
+        .preview_at(option, "a", &Ctx::default(), density)
+        .map(|_| theme.api().frame_offscreen())
+        .unwrap()
+}
+
+/// `held` is `want`, but for the rounding of a sum of seen parts and the
+/// rest of each mask.
+fn assert_held(held: f64, want: f64) {
+    assert!((held - want).abs() <= 1e-9 * want, "{held} != {want}");
+}
+
 /// A path GL keeps a mask of (its box at most 256 device pixels each way)
 /// holds its whole mask in a preview's tile, however little of it is seen
 /// (Astra's round-23 tiles review 2: circles of radius 127 at the tile's
 /// edge, 3 px of each seen, were counted next to nothing; GL kept 393 MB of
-/// masks for each tile of 1,500, and Settings came to 2.4 GB). At 2, each is
-/// past the atlas's 256 (508 px) and GL draws it afresh: as seen.
+/// masks for each tile of 1,500, and Settings came to 2.4 GB). At 2 the
+/// screen may be of any scale past 1 (fractional, rounded up), where GL
+/// keeps it: its mask as at 2, up to an atlas item (256 px each way, and the
+/// padding). At 3 (past 2), 508 px or more each way, past an atlas item, GL
+/// draws it afresh: as seen.
 #[test]
 fn a_tiles_path_mostly_outside_it_holds_its_whole_mask() {
-    let (theme, _d) = load(
-        "tile-edge",
-        "return { api = 1, name = 'T', options = {
-            { id = 'p', type = 'choice', choices = { { id = 'a' } },
-              preview = function(draw, frame, choice)
-                  for _ = 1, 100 do draw:circle(-124, frame.height / 2, 127, '#336699') end
-              end } } }",
-    );
-    let option = &theme.def.options[0];
-    let at = |density: f32| {
-        theme
-            .preview_at(option, "a", &Ctx::default(), density)
-            .map(|_| theme.api().frame_offscreen())
-            .unwrap()
-    };
+    let body = "for _ = 1, 100 do draw:circle(-124, frame.height / 2, 127, '#336699') end";
     // (254 px across: 4 × 257² bytes each.)
-    assert_eq!(at(1.0), 100.0 * 4.0 * 257.0 * 257.0);
-    let seen = at(2.0);
-    assert!(seen < 100.0 * 8.0 * 4.0 * 3.0 * 56.0 * 4.0, "{seen}");
+    assert_held(
+        tile_held_at("tile-edge", body, 1.0),
+        100.0 * 4.0 * 257.0 * 257.0,
+    );
+    assert_held(
+        tile_held_at("tile-edge", body, 2.0),
+        100.0 * 4.0 * 259.0 * 259.0,
+    );
+    let seen = tile_held_at("tile-edge", body, 3.0);
+    assert!(seen < 100.0 * 8.0 * 4.0 * 3.0 * 56.0 * 9.0, "{seen}");
+}
+
+/// Astra's round-23 tiles review 3, #2: GTK draws at the surface's scale,
+/// fractional and below the whole number GMNB is told, so a path's mask is
+/// counted wherever GTK could keep one: past an atlas item only at the least
+/// scale the screen may be (at 2, more than 1; at 1, anything), its bytes at
+/// the most. At 150%, a circle of 160 px at the tile's edge is 320 at 2 and
+/// was counted as seen, but 240 to GTK, which keeps its mask (4 × 259² bytes
+/// counted, an atlas item). At 1, a circle of 400 px: GTK keeps it at a
+/// scale of 0.6 or less. At 3, the 160 px circle is past an atlas item at
+/// 2 and more: as seen.
+#[test]
+fn a_tiles_path_counts_its_mask_at_any_scale_the_screen_may_have() {
+    let edge = |r: u32| {
+        format!(
+            "for _ = 1, 10 do draw:circle({}, frame.height / 2, {r}, '#336699') end",
+            1 - i64::from(r)
+        )
+    };
+    let item = 4.0 * 259.0 * 259.0;
+    assert_held(tile_held_at("tile-frac-2", &edge(80), 2.0), 10.0 * item);
+    assert_held(tile_held_at("tile-frac-1", &edge(200), 1.0), 10.0 * item);
+    let seen = tile_held_at("tile-frac-3", &edge(80), 3.0);
+    assert!(seen < 10.0 * 8.0 * 9.0 * 2.0 * 56.0, "{seen}");
+}
+
+/// Claude's round-23 tiles review 3, #1: under a turn (one of no whole
+/// number of quarter turns), GTK 4.24 rounds the scale it keeps a path's
+/// mask at up to a power of two each way (`determine_scale_and_subpixel_
+/// grid`): `rotate(0.01) scale(1.01)` kept 2 at a scale of 1 and 4 at 2,
+/// and GL held 3.9 times what was counted (tiles within the pool ended GMNB
+/// at its ceiling at 2). Counted at twice the pixels each way, from the
+/// path's own box: circles of radius 30 at the tile's edge, at 2, 4 × 246²
+/// bytes each (2 × 60 × 1.01 × 2 = 242.4 px each way), against 4 × 125²
+/// unturned; at 1, 4 × 125² against 4 × 64². A turn undone after a call
+/// is one GTK keeps in its chain (its category is the least of its links'):
+/// counted so too; a quarter turn, GTK's dihedral, is no such turn.
+#[test]
+fn a_tiles_path_under_a_turn_counts_the_mask_gtk_rounds_up() {
+    let circles = |turn: &str| {
+        format!(
+            "for _ = 1, 10 do draw:save() draw:translate(-29, frame.height / 2) {turn} \
+             draw:scale(1.01) draw:circle(0, 0, 30, '#336699') draw:restore() end"
+        )
+    };
+    let each = |side: f64| 10.0 * 4.0 * side * side;
+    let turned = circles("draw:rotate(0.01)");
+    let plain = circles("");
+    assert_held(tile_held_at("tile-turn-2", &turned, 2.0), each(246.0));
+    assert_held(tile_held_at("tile-plain-2", &plain, 2.0), each(125.0));
+    assert_held(tile_held_at("tile-turn-1", &turned, 1.0), each(125.0));
+    assert_held(tile_held_at("tile-plain-1", &plain, 1.0), each(64.0));
+    // (Undone after a call: still GTK's general 2D chain.)
+    let undone = circles("draw:rotate(30) draw:rect(0, 0, 1, 1, '#00000001') draw:rotate(-30)");
+    let held = tile_held_at("tile-undone", &undone, 2.0);
+    assert!(held >= each(246.0), "{held}");
+    let quarter = circles("draw:rotate(90)");
+    assert_held(tile_held_at("tile-quarter", &quarter, 2.0), each(125.0));
+    // (Large under a turn: up to an atlas item, 4 × 259² bytes; past it at
+    // the least of its stretches, none.)
+    let big = "draw:translate(-99, 28) draw:rotate(10) draw:circle(0, 0, 100, '#336699')";
+    assert_held(tile_held_at("tile-turn-big", big, 2.0), 4.0 * 259.0 * 259.0);
+    let past = "draw:translate(-139, 28) draw:rotate(10) draw:circle(0, 0, 140, '#336699')";
+    let seen = tile_held_at("tile-turn-past", past, 2.0);
+    assert!(seen < 4.0 * 259.0 * 259.0, "{seen}");
+}
+
+/// Claude's round-23 tiles review 3, #2: a tile's text in a colour held
+/// nothing as counted, but GL caches every glyph of a run it draws any of, a
+/// large one as an image of its own (a tile of 64 texts of 256 bytes near
+/// 512 px held 2 GB on GL; twelve ended GMNB). Each byte of a tile's text is
+/// counted as a glyph, a square of its font's size (or its box's height) at
+/// the scale it is drawn at, twice that each way under a turn, padded: in a
+/// gradient as much again beside what the gradient holds. Not seen at all,
+/// GTK culls it: nothing. The window's layers count none (round 23's
+/// Known, item 6).
+#[test]
+fn a_tiles_text_counts_the_glyphs_gl_caches_of_it() {
+    let text = "draw:text('hello', 4, 4, { size = 40 }, '#ffffff')";
+    let at1 = tile_held_at("tile-text-1", text, 1.0);
+    assert!(at1 >= 5.0 * 4.0 * 43.0 * 43.0, "{at1}");
+    let at2 = tile_held_at("tile-text-2", text, 2.0);
+    assert!(at2 >= 5.0 * 4.0 * 83.0 * 83.0, "{at2}");
+    let turned = tile_held_at(
+        "tile-text-turned",
+        "draw:translate(4, 4) draw:rotate(1) draw:text('hello', 0, 0, { size = 40 }, '#ffffff')",
+        1.0,
+    );
+    assert!(turned >= 5.0 * 4.0 * 83.0 * 83.0, "{turned}");
+    let big = tile_held_at(
+        "tile-text-big",
+        "for s = 1, 8 do draw:text(string.rep('x', 256), 0, 0, { size = 500 + s }, '#ffffff') end",
+        1.0,
+    );
+    assert!(big >= 8.0 * 256.0 * 4.0 * 500.0 * 500.0, "{big}");
+    let gradient = tile_held_at(
+        "tile-text-gradient",
+        "draw:text('hello', 4, 4, { size = 40 }, gmnb.linear({ colors = { '#ffffff', '#000000' } }))",
+        1.0,
+    );
+    assert!(gradient > at1, "{gradient} {at1}");
+    let away = tile_held_at(
+        "tile-text-away",
+        "draw:text('hello', 400, 4, { size = 40 }, '#ffffff')",
+        1.0,
+    );
+    assert_eq!(away, 0.0);
+    let (_, layer) = charged("layer-text", text, 400.0, 300.0).unwrap();
+    assert_eq!(layer, 0.0);
 }
 
 /// 16-C1 (Medium): GTK 4.24 drew a blur's content twice transformed only as
