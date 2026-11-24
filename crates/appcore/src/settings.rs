@@ -811,19 +811,25 @@ fn keep_aside(path: &Path, how: Aside) -> Result<PathBuf, String> {
         name.push(format!(".{n}"));
         PathBuf::from(name)
     }));
-    for to in names {
-        if let Ok(there) = std::fs::symlink_metadata(&to) {
-            // (A copy of the same bytes there already, made by a load with
-            // no save after it, a run killed or one of screenshots, is the
-            // copy: Claude's round-22 review, Low 5, copies piled up, and once
-            // the names were taken every load was held.)
-            if let Aside::Copy(bytes) = how
+    let names: Vec<PathBuf> = names.collect();
+    // A copy of the same bytes there already, made by a load with no save
+    // after it (a run killed, or one of screenshots), is the copy, at any of
+    // the names, a free one before it or not (Claude's round-22 review, Low 5:
+    // copies piled up, and once the names were taken every load was held;
+    // Astra's round-23 review, Low 3: a gap in the names hid it).
+    if let Aside::Copy(bytes) = how {
+        for to in &names {
+            if let Ok(there) = std::fs::symlink_metadata(to)
                 && there.is_file()
                 && there.len() == bytes.len() as u64
-                && read_bounded(&to, there.len()).as_deref() == Some(bytes)
+                && read_bounded(to, there.len()).as_deref() == Some(bytes)
             {
-                return Ok(to);
+                return Ok(to.clone());
             }
+        }
+    }
+    for to in names {
+        if std::fs::symlink_metadata(&to).is_ok() {
             continue;
         }
         let kept = match how {
@@ -1095,12 +1101,19 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     // create_new: never write through something already at the temp name
     // (a stale file or a planted symlink); the final rename replaces `path`
     // itself rather than following a symlink there.
+    // (Readable and writable by its owner whatever the umask, `fchmod` not
+    // being cut by it: Astra's round-23 review, Low 1, under a umask of 0477
+    // a save made a file of mode 0200, which GMNB's next start couldn't read,
+    // and moved aside.)
     let result = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&tmp)
         .and_then(|mut f| {
             use std::io::Write;
+            use std::os::unix::fs::PermissionsExt;
+            let mode = f.metadata()?.permissions().mode() & 0o7777;
+            f.set_permissions(std::fs::Permissions::from_mode(mode | 0o600))?;
             f.write_all(bytes)?;
             f.sync_all()
         })
@@ -2094,6 +2107,51 @@ mod tests {
         let kept = copies(&path);
         assert_eq!(kept.len(), 2);
         assert_eq!(kept[1].1, b"{ not json either");
+        // A gap before the copy hides it from no load (Astra's round-23
+        // review, Low 3): `.bad` gone, `.bad.1` the same bytes.
+        std::fs::remove_file(&kept[0].0).unwrap();
+        let _ = Store::<App>::load_from(path.clone());
+        assert_eq!(copies(&path).len(), 1);
+    }
+
+    /// Astra's round-23 review, Low 1: a save made under a umask of 0477 was
+    /// a file of mode 0200, which the next start couldn't read and moved
+    /// aside. It is readable and writable by its owner, whatever the umask
+    /// (the save made in a process of its own: the umask is the process's).
+    #[test]
+    fn a_save_under_any_umask_reads_back() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = tmp("umask");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "settings::tests::a_save_made_under_a_strict_umask",
+                "--test-threads=1",
+                "--quiet",
+            ])
+            .env("APPCORE_UMASK_SAVE_TO", &path)
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode & 0o600, 0o600, "{mode:o}");
+        let store = Store::<App>::load_from(path.clone());
+        assert_eq!(store.data.borrow().width, 901);
+        assert!(copies(&path).is_empty());
+    }
+
+    /// [`a_save_under_any_umask_reads_back`]'s save, in a process of its
+    /// own (nothing to do otherwise).
+    #[test]
+    fn a_save_made_under_a_strict_umask() {
+        let Some(path) = std::env::var_os("APPCORE_UMASK_SAVE_TO") else {
+            return;
+        };
+        // SAFETY: this process makes no other file.
+        unsafe { libc::umask(0o477) };
+        write_atomic(Path::new(&path), br#"{"width":901}"#).unwrap();
     }
 
     /// Astra's twenty-first diff review, #7: `.bad.N` was made from the
