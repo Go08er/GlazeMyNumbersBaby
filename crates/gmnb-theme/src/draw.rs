@@ -414,6 +414,15 @@ impl DisplayList {
 pub trait TextMeasure {
     /// The width and height of `text` set in `font`, in pixels.
     fn measure(&self, text: &str, font: &Font) -> (f32, f32);
+
+    /// The box of what `text` set in `font` inks, as Pango lays it out for
+    /// the app's replay (x, y, width and height, in pixels from where it is
+    /// set; a width or a height of 0: none), which is GTK's box of its text
+    /// nodes: the cost meter boxes text so (`cost::Meter::set_ink`). `None`:
+    /// not measured, and the meter estimates it.
+    fn ink(&self, _text: &str, _font: &Font) -> Option<[f32; 4]> {
+        None
+    }
 }
 
 /// Half an em a character, 1.2 em a line: what `draw:text_size` answers
@@ -489,6 +498,9 @@ pub struct Recorder {
     /// Each blur's own surface in the last finished frame: how many blurs
     /// are open around it, its sides.
     blur_surfaces: Vec<(usize, [f64; 2])>,
+    /// What measures text as the app lays it out ([`Api::set_measure`]):
+    /// the meter boxes text drawn by what it inks.
+    measure: Option<Rc<dyn TextMeasure>>,
 }
 
 impl Recorder {
@@ -522,6 +534,7 @@ impl Recorder {
             charged: None,
             charged_area: 0.0,
             blur_surfaces: Vec::new(),
+            measure: None,
         }
     }
 
@@ -621,6 +634,20 @@ impl Recorder {
                 what,
                 "drawn more than 10^8 pixels from the layer's origin, with the scales in force",
             ));
+        }
+        // Text, as the app lays it out: GTK's box of it is what it inks
+        // ([`TextMeasure::ink`]), and a gradient's the box it is laid over.
+        if let Op::Text {
+            text, font, paint, ..
+        } = &op
+            && let Some(m) = &self.measure
+            && let Some(ink) = m.ink(text, font)
+        {
+            let logical = matches!(paint, Paint::Gradient(_)).then(|| {
+                let (w, h) = m.measure(text, font);
+                [w, h]
+            });
+            self.meter.set_ink(crate::cost::Ink { ink, logical });
         }
         // What it costs to draw: past the frame's allowance, the frame
         // is dropped (as past any cap).
@@ -1666,6 +1693,7 @@ impl Api {
 
     /// What `draw:text_size` measures with.
     pub fn set_measure(&self, measure: Rc<dyn TextMeasure>) {
+        self.shared.recorder.borrow_mut().measure = Some(measure.clone());
         self.shared.measure.replace(Some(measure));
     }
 

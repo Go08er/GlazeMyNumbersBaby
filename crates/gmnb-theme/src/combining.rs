@@ -86,10 +86,65 @@ const MARKS: &[(u32, u32)] = &[
     (0x1E944, 0x1E94A), (0xE0100, 0xE01EF),
 ];
 
+/// Unicode's format characters (general category Cf, Unicode 16.0.0): the
+/// shaper stacks a mark after one on the letter before it, as if it weren't
+/// there, all but the zero width joiner (Claude's meter review of round
+/// 23's second round, #2: 51 acute accents on an "a", each after a zero
+/// width non-joiner, inked as stacked; so do a word joiner, a soft hyphen,
+/// a byte order mark and a left-to-right mark between them, and a joiner
+/// breaks the stack).
+#[rustfmt::skip]
+const FORMATS: &[(u32, u32)] = &[
+    (0xAD, 0xAD), (0x600, 0x605), (0x61C, 0x61C), (0x6DD, 0x6DD), (0x70F, 0x70F), (0x890, 0x891),
+    (0x8E2, 0x8E2), (0x180E, 0x180E), (0x200B, 0x200F), (0x202A, 0x202E), (0x2060, 0x2064),
+    (0x2066, 0x206F), (0xFEFF, 0xFEFF), (0xFFF9, 0xFFFB), (0x110BD, 0x110BD), (0x110CD, 0x110CD),
+    (0x13430, 0x1343F), (0x1BCA0, 0x1BCA3), (0x1D173, 0x1D17A), (0xE0001, 0xE0001),
+    (0xE0020, 0xE007F),
+];
+
+/// The format characters that ink (the Arabic, Syriac and Kaithi number
+/// signs and marks of the end of a verse, set round the digits after
+/// them): the others the shaper sets as nothing.
+#[rustfmt::skip]
+const FORMATS_INKED: &[(u32, u32)] = &[
+    (0x600, 0x605), (0x6DD, 0x6DD), (0x70F, 0x70F), (0x890, 0x891), (0x8E2, 0x8E2),
+    (0x110BD, 0x110BD), (0x110CD, 0x110CD),
+];
+
+/// Whether `c` is a format character but the zero width joiner: a mark
+/// after it stacks on what is before it ([`FORMATS`]).
+pub(crate) fn is_passed_over(c: char) -> bool {
+    c != '\u{200D}' && within(FORMATS, c)
+}
+
+/// Whether `c` inks nothing, in the fonts the app has: a space of any width
+/// (not the Ogham one, which is a stroke), a tab, a line's end, or a format
+/// character the shaper sets as nothing ([`FORMATS_INKED`]).
+pub(crate) fn is_blank(c: char) -> bool {
+    matches!(
+        c,
+        ' ' | '\t'
+            | '\n'
+            | '\r'
+            | '\u{A0}'
+            | '\u{2000}'..='\u{200A}'
+            | '\u{2028}'
+            | '\u{2029}'
+            | '\u{202F}'
+            | '\u{205F}'
+            | '\u{3000}'
+    ) || (within(FORMATS, c) && !within(FORMATS_INKED, c))
+}
+
 /// Whether `c` is a nonspacing or an enclosing mark.
 pub(crate) fn is_mark(c: char) -> bool {
+    within(MARKS, c)
+}
+
+/// Whether `c` is in one of `ranges` (in order).
+fn within(ranges: &[(u32, u32)], c: char) -> bool {
     let c = u32::from(c);
-    MARKS
+    ranges
         .binary_search_by(|&(a, b)| {
             if b < c {
                 std::cmp::Ordering::Less
@@ -105,6 +160,21 @@ pub(crate) fn is_mark(c: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::is_mark;
+
+    #[test]
+    fn the_format_characters_are_unicodes() {
+        use super::{is_blank, is_passed_over};
+        for c in ['\u{200C}', '\u{2060}', '\u{AD}', '\u{FEFF}', '\u{200E}', '\u{E007F}'] {
+            assert!(is_passed_over(c) && is_blank(c), "{c:?}");
+        }
+        assert!(!is_passed_over('\u{200D}') && is_blank('\u{200D}'));
+        for c in ['\u{600}', '\u{6DD}', '\u{1680}', 'a', '\u{301}'] {
+            assert!(!is_blank(c), "{c:?}");
+        }
+        for c in [' ', '\t', '\u{3000}', '\u{202F}'] {
+            assert!(is_blank(c), "{c:?}");
+        }
+    }
 
     #[test]
     fn the_marks_are_unicodes() {

@@ -1024,17 +1024,27 @@ fn grown_box(p: &Poly, by: f64) -> Poly {
 /// The clip GTK draws a blur in, on screen, through the levels around it
 /// (outermost first): the window; an outer blur's surface past it by its
 /// reach (the blur in it draws into that surface); an outer shadow's copy
-/// too, the clip moved back by its offset and grown by its blur's reach;
-/// an outer clip (not a mask: the meter lets a mask cut nothing) cuts it.
-/// A box, at the most.
+/// too, the clip moved back by its offset and grown by its blur's reach,
+/// in the shadow's frame, where its blurred copy's surface is the clip's
+/// box (`gsk_cairo_blur_start_drawing`: under a turn, past the window's
+/// corners; round 23's second meter round); an outer clip (not a mask: the
+/// meter lets a mask cut nothing) cuts it. A box, at the most.
 fn gtk_clip(outer: &[Level]) -> Poly {
     let mut clip = window(0.0);
     for level in outer {
         match level {
             Level::Grow { hi, .. } => clip = grown_box(&clip, *hi),
-            Level::Copy { by, hi, .. } => {
+            Level::Copy { by, hi, frame, .. } => {
                 let back = grown_box(&shift(&clip, [-by[0], -by[1]]), *hi);
-                clip = boxed(clip.iter().chain(back.iter()).copied());
+                let inv = frame.inverse();
+                let (most, _) = frame.stretch();
+                let l = inv.linear(*by);
+                let own = grown_box(&boxed(clip.iter().map(|v| inv.apply(*v))), hi / most);
+                let own: Poly = shift(&own, [-l[0], -l[1]])
+                    .iter()
+                    .map(|v| frame.apply(*v))
+                    .collect();
+                clip = boxed(clip.iter().chain(back.iter()).chain(own.iter()).copied());
             }
             Level::Clip {
                 hi, mask: false, ..

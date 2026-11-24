@@ -1614,7 +1614,8 @@ pub fn stroke_bounds_capped(
 /// rectangle's by the width, and the rest's points and control points by
 /// the width, or, mitred, by the mitre limit's four widths
 /// (`gsk_stroke_get_join_width`: replay sets no limit, and GSK's is 4),
-/// whatever its joins are. Past the ink of a mitred stroke, but what GTK
+/// whatever its joins are; a rectangle of no size so too, which replay
+/// hands GTK as a dot of lines' (`gsk_standard_contour_get_stroke_bounds`). Past the ink of a mitred stroke, but what GTK
 /// makes a blur's surface of (Claude's diff review of round 22, #3: a
 /// mitred line under a squash, grown by its width, was 10,022 px wide in a
 /// blur's frame where GTK's box was 40,022).
@@ -1688,6 +1689,18 @@ fn stroke_box(
             }
             // Contours of their own, each closed: the lines before them
             // end there, and the current point stays where they left it.
+            // (A rect of no size replay hands GTK as a dot, a move and a
+            // close, which GTK's box of is a contour of lines': grown by its
+            // width, or mitred by four: Claude's meter review of round 23's
+            // second round, #3, half a width, it was 5,012 px wide in a
+            // blur's frame where GTK's box was 40,012.)
+            Segment::Rect(x, y, w, h) if gtk && *w == 0.0 && *h == 0.0 => {
+                pen.end(false);
+                open = false;
+                let by = if mitre { 4.0 * width } else { width };
+                union(&mut b, boxed(*x, *y, 0.0, 0.0, by));
+                continue;
+            }
             Segment::Rect(x, y, w, h) => {
                 pen.end(false);
                 open = false;
