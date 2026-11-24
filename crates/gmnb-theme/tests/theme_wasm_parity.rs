@@ -1037,6 +1037,29 @@ fn pictures_load_and_draw_as_luaus_do() {
             "canvas 4x3"
         ]
     );
+    // On the layer's animation clock ahead of `frame.time` (as at the wake
+    // for an animation's long frame: the coordinator's ruling 4, round 23),
+    // the module's animations play by that clock, as Luau's do: other
+    // frames than at `frame.time`.
+    let shown = |d: &Drawn| -> Vec<u32> {
+        d.list
+            .ops
+            .iter()
+            .filter_map(|op| match op {
+                gmnb_theme::draw::Op::Animation { frame, .. } => Some(*frame),
+                _ => None,
+            })
+            .collect()
+    };
+    now.set(12.0);
+    let ahead = Frame {
+        play: Some((0.35, 0.35)),
+        ..Frame::sized(200.0, 100.0)
+    };
+    let moved = same("pictures ahead", &luau, &wasm, &ctx, &ahead);
+    let by_time = same("pictures by time", &luau, &wasm, &ctx, &frame);
+    assert_ne!(shown(&moved), shown(&by_time));
+    assert_ne!(moved.due, by_time.due);
 }
 
 // ---- The library and ctx.base ---------------------------------------------------------
