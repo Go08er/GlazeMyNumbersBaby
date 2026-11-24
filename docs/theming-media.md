@@ -166,7 +166,12 @@ end
 ```
 
 Frames are shown as the file says, none shorter than 1/50 s (0.3 showed
-at most 30 a second: a faster animation kept its speed and skipped frames).
+at most 30 a second: a faster animation kept its speed and skipped frames),
+and a long one as long as it says: the layer woken for the next frame is
+that far on (`frame.dt` is the wait it asked for). (0.3 held a frame to
+10 s, and moved the layer's clock on a quarter of a second at each wake,
+so a frame of more than that was drawn again and waited again: one of a
+second lasted 2.5 s, one of 10 s some 205 s.)
 
 **Your own clock.** Pass `time` to say where in the animation you are;
 the app then schedules nothing, and what `draw` returns decides as usual.
@@ -203,7 +208,7 @@ while the machine's processors were capped and shared with other work:
 1.3% (GIF), 2.2% (APNG) and 4.5% (WebP) for the soft 480×270 loop, 3.4%
 and 4.5% for the busy GIF and WebP of that size, 5.3%, 5.4% and 8.7% for
 the soft 760×640 loop, and 17.6% for the busy 760×640 WebP, which is
-close to all the quarter allows. A loop that fills the window is best
+close to all of the quarter of a core 0.3 allowed (0.4 allows one core). A loop that fills the window is best
 kept soft, or small and scaled up.
 
 For photographs and film, WebP is six times smaller than GIF. For flat
@@ -548,9 +553,9 @@ An entry is a sound, or a table:
 | `sound` | A sound, or a list of them to choose from (0.3: up to 8) | required |
 | `pick` | How to choose and vary: `"cycle"` (the list in turn), `"random"`, or `"key"` (by the key: the same key always sounds the same) | `"cycle"` |
 | `volume` | 0 to 1, or a range `{ low, high }` | 1 |
-| `rate` | Speed and with it pitch: 0.5 (an octave down) to 2, or a range | 1 |
+| `rate` | Speed and with it pitch: 0.5 is an octave down, 2 one up; from 1/1024 (ten octaves down), with no upper bound of its own (0.3: 0.5 to 2). Or a range | 1 |
 | `pan` | −1 (left) to 1 (right), a range, or `"position"`: where the control is across the window, at 60% width | 0 |
-| `delay` | Seconds to wait before it starts, up to 1 | 0 |
+| `delay` | Seconds to wait before it starts, up to 86 400 (a day; 0.3: 1). A play to start more than a second ahead keeps no sound output going while it waits | 0 |
 
 A range picks a new value for each play: at random, or with
 `pick = "key"` by the key, so that each key keeps its own pitch and place.
@@ -589,7 +594,7 @@ would see (see [Events](theming.md#events)), in window coordinates, with
 | `false` | Play nothing. |
 | a sound | Play it. |
 | `{ sound = …, volume = …, rate = …, pan = …, delay = … }` | Play it that way (single numbers, one sound). |
-| a list of up to 4 of those | Play them together: a click now, a chime in 80 ms. |
+| a list of those | Play them together: a click now, a chime in 80 ms (0.3: up to 4; since 0.4 any number, held by the voices and the queue). |
 
 It has 2 ms, and like a draw hook it is switched off after three
 failures; the table then decides alone. It sees `result` on every page
@@ -848,7 +853,7 @@ These rows join [the contract's table](theming.md#limits-and-what-happens-when-a
 | Sound recipes: layers; effects; layer-seconds over the whole theme | any number (0.3: 8); 4; 64 |
 | Voices at once; plays per event; the same event again | 256 (0.3: 12); any number (0.3: 4); not within 30 ms |
 | A `sounds` entry's list | any number of sounds (0.3: 8) |
-| A play: `volume`; `rate`; `pan`; `delay` | 0 to 1; 1/1024 to 1024 (0.3: 0.5 to 2); −1 to 1; 0 to 86 400 s (0.3: 0 to 1 s) |
+| A play: `volume`; `rate`; `pan`; `delay` | 0 to 1; 1/1024 or more, no upper bound of its own (0.3: 0.5 to 2); −1 to 1; 0 to 86 400 s, a play more than a second ahead held by the sound thread, keeping no output going, until a second before it starts (0.3: 0 to 1 s) |
 | Time: one `sound` call | 2 ms |
 | What the window's layers hold off-screen; the memory of the whole of GMNB | 768 MiB, whatever the window's size (a picture drawn through a mask or an effect counts there; its own pixels are the rows above); 4 GiB, past 3.5 GiB the theme switched off ([theming.md](theming.md#the-memory-of-the-whole-of-gmnb)) |
 
@@ -1246,7 +1251,7 @@ second of the authors' table, the media thread's own processor time
 | 760×640, busy detail | (too big) | (too big) | 17.6% |
 
 It is woken once a frame. Nothing was said to play slower: the busy
-760×640 WebP, the heaviest, keeps under the quarter. The whole app,
+760×640 WebP, the heaviest, keeps under the quarter of a core 0.3 allowed. The whole app,
 painting the window 24 times a second with the software renderer, used
 8 to 12% of a core at 480×270 and 23 to 35% at 760×640: scaling and
 painting a picture costs more than decoding it.
@@ -1622,8 +1627,8 @@ quantum whether or not there is any: measured, 187 wake-ups a second and
 
 | Moment | The sound thread |
 |---|---|
-| A play arrives while corked | Uncorks (a round trip: 0.4 ms median, 3.7 ms worst), then mixes. |
-| While any voice sounds, or a delayed one is waiting | Answers each request with mixed audio. |
+| A play arrives while corked | Uncorks (a round trip: 0.4 ms median, 3.7 ms worst), then mixes. A play to start more than a second ahead is held instead (at most 256, the oldest dropped past them), the output left as it is, and the thread sleeps until a second before it starts; then it is a voice waiting that second, and the output is uncorked for it. |
+| While any voice sounds, or a delayed one is waiting (a second at most) | Answers each request with mixed audio. |
 | The last voice has ended | Feeds silence for 100 ms (so what was written is heard), then corks and **flushes**. |
 | Corked | Nothing. The thread sleeps. |
 
@@ -1654,8 +1659,9 @@ underrun, and the next write lands behind it: in a trial, 263 plays gave
 - The sum is multiplied by the master gain, the Settings volume squared,
   then limited: `x` where `|x| ≤ 0.75`, else
   `sign(x) × (0.75 + 0.25 × tanh((|x| − 0.75) / 0.25))`.
-- Stopping (unload, the switch going off): every voice fades over 1440
-  samples (30 ms); then cork, flush, close.
+- Stopping (unload, the switch going off, another theme's sounds): every
+  voice fades over 1440 samples (30 ms), and what waits to start, held or a
+  voice, is dropped; then cork, flush, close.
 
 **When there is nothing to talk to.** No socket, a refused connection or
 a stream that fails: the sound side is "unavailable". Plays are dropped

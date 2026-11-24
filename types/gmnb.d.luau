@@ -788,8 +788,9 @@ export type Module = {
 	call: (self: Module, name: string, ...number) -> ...number,
 	-- Copies the buffer into its memory at offset.
 	write: (self: Module, offset: number, data: buffer) -> (),
-	-- Copies length bytes of its memory at offset into a new buffer (1 MiB
-	-- at most).
+	-- Copies length bytes of its memory at offset into a new buffer, as
+	-- many as the theme's memory has room for (nil and a note past it;
+	-- 0.3: 1 MiB at most).
 	read: (self: Module, offset: number, length: number) -> buffer?,
 	-- A new picture for it to fill (no size until its first take).
 	picture: (self: Module) -> ModulePicture,
@@ -945,7 +946,8 @@ export type Frame = {
 	height: number,
 	-- Seconds this layer has spent animating; stands still otherwise.
 	time: number,
-	-- Seconds since this layer's previous frame while it animates, else 0.
+	-- Seconds since this layer's previous frame while it animates, else 0;
+	-- at most 0.25, or the wait that frame asked for if that is longer.
 	dt: number,
 	-- False: the desktop asked for reduced motion. Draw a still picture;
 	-- there are no events and requests for more frames are ignored.
@@ -1104,12 +1106,13 @@ export type Play = {
 	sound: Sound,
 	-- 0 to 1. Default 1.
 	volume: number?,
-	-- Speed and with it pitch, 1/1024 to 1024 (0.5 an octave down, 2 one
+	-- Speed and with it pitch, 1/1024 or more (0.5 an octave down, 2 one
 	-- up). Default 1.
 	rate: number?,
 	-- -1 left to 1 right. Default 0.
 	pan: number?,
-	-- Seconds before it starts, up to 86 400.
+	-- Seconds before it starts, up to 86 400 (one more than a second
+	-- ahead keeps no sound output going while it waits).
 	delay: number?,
 }
 

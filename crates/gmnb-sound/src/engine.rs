@@ -20,7 +20,7 @@ use std::thread::{JoinHandle, Thread};
 use std::time::{Duration, Instant};
 
 use crate::bank::{Budget, SoundSource, ThemeSounds, dump_name, prepare};
-use crate::mixer::{MixStats, Mixer, PlayParams, STOP_FADE};
+use crate::mixer::{HOLD, MixStats, Mixer, PlayParams, STOP_FADE};
 use crate::pulse::{self, Hangup, Identity, Output, QUIET_FRAMES, Shared, lock};
 use crate::recipe::limits;
 use crate::table::SoundId;
@@ -277,7 +277,8 @@ pub struct Stats {
     pub queued: u64,
     /// Plays dropped because 64 were waiting.
     pub dropped: u64,
-    /// Plays that became voices.
+    /// Plays that became voices (a held one once it is handed to the
+    /// mixer's voices, a second before it starts).
     pub started: u64,
     /// Plays the sound thread skipped: the sound was not ready, or the
     /// play had waited too long.
@@ -301,6 +302,9 @@ pub struct Stats {
     pub mixer: Option<MixStats>,
     /// Voices sounding or waiting now.
     pub voices: usize,
+    /// Plays held now: to start more than a second from when they came,
+    /// and not yet voices ([`crate::mixer::HOLD`]).
+    pub held: usize,
 }
 
 /// Engine-wide: what every sound thread of this engine adds to.
@@ -688,12 +692,12 @@ impl SoundEngine {
             .worker
             .as_ref()
             .and_then(|w| lock(&w.link.shared).clone());
-        let (mixer, voices) = match &shared {
+        let (mixer, voices, held) = match &shared {
             Some(s) => {
                 let m = s.mixer();
-                (Some(m.stats()), m.voices())
+                (Some(m.stats()), m.voices(), m.held())
             }
-            None => (None, 0),
+            None => (None, 0, 0),
         };
         let (requests, fed_frames) = shared.as_ref().map_or((0, 0), |s| (s.polls(), s.fed()));
         Stats {
@@ -711,6 +715,7 @@ impl SoundEngine {
             fed_frames,
             mixer,
             voices,
+            held,
         }
     }
 
@@ -893,12 +898,15 @@ impl Run {
             while let Ok(p) = self.plays.try_recv() {
                 self.play(p);
             }
+            let due = self.release();
             // One sound, then round again: plays are taken between sounds.
             if let Some((index, source)) = self.jobs.pop_front() {
                 self.make(index, &source);
                 continue;
             }
-            match self.upkeep() {
+            let wait = self.upkeep();
+            let due = due.map(|at| at.saturating_duration_since(Instant::now()));
+            match wait.into_iter().chain(due).min() {
                 Some(wait) => std::thread::park_timeout(wait),
                 None => std::thread::park(),
             }
@@ -1109,8 +1117,9 @@ impl Run {
         else {
             return self.count(&self.counters.skipped);
         };
+        let left = delay.saturating_sub(waited);
         let params = PlayParams {
-            delay: delay.saturating_sub(waited).as_secs_f32(),
+            delay: left.as_secs_f32(),
             ..p.params
         };
         {
@@ -1124,9 +1133,42 @@ impl Run {
                 drop(mixer);
                 return self.count(&self.counters.skipped);
             }
+            // To start more than a second from now: held, the output left
+            // as it is, and handed to the voices a second before its start
+            // ([`Run::release`]).
+            if left > HOLD {
+                return mixer.hold(pcm, params, p.at + delay, Some(p.at));
+            }
             mixer.play_asked(pcm, params, Some(p.at));
         }
         self.count(&self.counters.started);
+        self.wake_output();
+    }
+
+    /// Hands the mixer's held plays that start within a second to its
+    /// voices, and starts the output for them; returns when the next held
+    /// play is due.
+    fn release(&mut self) -> Option<Instant> {
+        let released = {
+            let mut mixer = self.shared.mixer();
+            // Stopping: what the engine's stop leaves held is dropped with
+            // the mixer's voices, never started (as a play, above).
+            if self.link.hangup.asked() {
+                return None;
+            }
+            mixer.release(Instant::now(), LATE)
+        };
+        let add = |counter: &AtomicU64, n: usize| counter.fetch_add(n as u64, Ordering::Relaxed);
+        add(&self.counters.started, released.started);
+        add(&self.counters.skipped, released.late);
+        if released.started > 0 {
+            self.wake_output();
+        }
+        released.next
+    }
+
+    /// Starts the output, if it is stopped, for a voice just started.
+    fn wake_output(&mut self) {
         match &mut self.out {
             Out::Server(out) if out.is_corked() => {
                 self.counters.uncorks.fetch_add(1, Ordering::Relaxed);

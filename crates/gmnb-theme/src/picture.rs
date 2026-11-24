@@ -668,16 +668,19 @@ impl Pictures {
     }
 
     /// Where an animation played on a layer's clock is, at `time` on
-    /// that clock: `time` itself, less what it has fallen behind while
-    /// the app could not decode it at full speed (`slow` times slower;
-    /// 1: it keeps up, and the position is the clock's exactly).
-    pub(crate) fn position(&mut self, id: ImageId, time: f64, slow: f64) -> f64 {
+    /// that clock (`dt` on from its frame before): `time` itself, less what
+    /// it has fallen behind while the app could not decode it at full
+    /// speed (`slow` times slower; 1: it keeps up, and the position is the
+    /// clock's exactly).
+    pub(crate) fn position(&mut self, id: ImageId, time: f64, dt: f64, slow: f64) -> f64 {
         let head = self.playheads.entry(id).or_default();
         if slow > 1.0
             && let Some(last) = head.last
         {
-            // Another layer's clock, or a clock put back, moves nothing.
-            let passed = (time - last).clamp(0.0, crate::sched::MAX_DT);
+            // Another layer's clock, or a clock put back, moves nothing
+            // more than this one's frame did (a long frame's wake moves it
+            // the whole wait: [`crate::sched::Timing::dt`]).
+            let passed = (time - last).clamp(0.0, crate::sched::MAX_DT.max(dt));
             head.lag += passed * (1.0 - 1.0 / slow);
         }
         head.last = Some(time);

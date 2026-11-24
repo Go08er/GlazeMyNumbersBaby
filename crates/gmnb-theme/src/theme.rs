@@ -1617,13 +1617,20 @@ impl Theme {
             .collect()
     }
 
-    /// The theme's credits: each title and its text.
+    /// The theme's credits: each title and its text, the texts within
+    /// [`MAX_CREDITS_BYTES`] together as they are read (a file that has
+    /// grown since the load, past what is left, is left out). (Astra's
+    /// round-23 sweep review, item 4: the total was counted at the load
+    /// only, so nine entries naming one file grown to 64 KiB afterwards
+    /// were 576 KiB read in one call.)
     pub fn credits(&self) -> Vec<(String, String)> {
+        let mut left = MAX_CREDITS_BYTES;
         self.def
             .credits
             .iter()
             .filter_map(|c| {
-                let bytes = self.source.read(&c.file, MAX_CREDIT_BYTES).ok()?;
+                let bytes = self.source.read(&c.file, MAX_CREDIT_BYTES.min(left)).ok()?;
+                left -= bytes.len() as u64;
                 Some((
                     c.title.clone(),
                     crate::check::shown(String::from_utf8_lossy(&bytes).into_owned()),
@@ -2271,6 +2278,7 @@ fn begin(kind: LayerKind, frame: &Frame) -> draw::Begin {
     draw::Begin {
         glyphs,
         time: frame.time,
+        dt: frame.dt,
         motion: frame.motion,
         still: false,
         layer: which << 60 | (place & ((1 << 60) - 1)),

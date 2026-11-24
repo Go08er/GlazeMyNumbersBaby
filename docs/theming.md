@@ -413,7 +413,7 @@ transition = { background = 160, shadow = 220, transform = { ms = 320, ease = "s
 ```
 
 Properties: `background`, `color`, `shadow`, `transform`, `filter`,
-`opacity`. A duration is milliseconds (0 to 5000), or `{ ms, ease }`. Eases:
+`opacity`. A duration is milliseconds (0 to 10⁹; 0.3: 5000), or `{ ms, ease }`. Eases:
 `"linear"`, `"ease"`, `"ease-in"`, `"ease-out"` (the default),
 `"ease-in-out"`, `"spring"` (overshoots a little:
 `cubic-bezier(0.34, 1.56, 0.64, 1)`), or four numbers for a cubic Bézier.
@@ -1205,7 +1205,7 @@ layers = {
 |---|---|
 | `width`, `height` | The layer's size. |
 | `time` | Seconds this layer has spent animating. It stands still whenever the layer isn't being animated. |
-| `dt` | Seconds since this layer's previous frame, **if that frame asked for another** (returned a number) and the clock has run since; else 0. It doesn't matter what caused this frame: an event or a pointer move in the middle of an animation still gets the time since the last frame. Never more than 0.25. Add it up to run your own clock. |
+| `dt` | Seconds since this layer's previous frame, **if that frame asked for another** (returned a number) and the clock has run since; else 0. It doesn't matter what caused this frame: an event or a pointer move in the middle of an animation still gets the time since the last frame. Never more than 0.25, or than the wait that frame asked for if that is longer: a frame that asked for 20 seconds and is drawn 20 seconds later gets 20 (0.3: 0.25 at most, so an animation's frame longer than a quarter of a second, played on the layer's clock, was drawn again and waited again). Add it up to run your own clock. |
 | `motion` | `false`: the desktop asked for reduced motion. Draw a still picture. There are no events, `dt` is 0 and what you return is ignored. |
 | `settled` | `true`: nothing has happened for 45 seconds and the app stopped the clock. Requests for frames wait until something happens. |
 | `active` | The window is the one in use. |
@@ -1841,9 +1841,9 @@ draw:image(picture, x, y, w, h)
 | `gmnb.module(file)` | Names a `.wasm` file of the theme's folder (a path inside it, as for fonts and pictures). The same file again is the same module. At the top of the file only: one named first inside a hook is never compiled, and its calls do nothing (a note). |
 | `module:call(name, ...)` | Calls the function the module exports as `name`. Arguments and results are numbers: an `i32` takes a whole number from −2³¹ to 2³² − 1 (the top half as the same bits), an `i64` a whole number, an `f32` or `f64` any number. Results come back as numbers (an `i32` signed). |
 | `module:write(offset, buffer)` | Copies the buffer into the module's memory at `offset`. |
-| `module:read(offset, length)` | A new buffer of `length` bytes of its memory at `offset`, 1 MiB at most. |
+| `module:read(offset, length)` | A new buffer of `length` bytes of its memory at `offset`, as many as the theme's memory has room for (0.3: 1 MiB at most); past that, or bytes not in its memory, `nil` and a note. |
 | `module:picture()` | A new picture for a module to fill: `{ width, height }` (its size now, 0 × 0 before the first `take`) with `:ready()` and `:take(module, offset, width, height)`. Each call makes another. Drawn by `draw:image` and `draw:tile` like any picture (smooth by default). |
-| `picture:take(module, offset, w, h)` | `w × h × 4` bytes of the module's memory at `offset` become the picture **for the layer taking it** (rule 6): red, green, blue, opacity, **premultiplied** (each colour already multiplied by the opacity, unlike `gmnb.pixels`' `set`), rows from the top. A colour above its pixel's opacity is clamped to it as the bytes are copied. Any shape of up to 262 144 pixels, 1 to 16 384 a side. `true` if it was taken. |
+| `picture:take(module, offset, w, h)` | `w × h × 4` bytes of the module's memory at `offset` become the picture **for the layer taking it** (rule 6): red, green, blue, opacity, **premultiplied** (each colour already multiplied by the opacity, unlike `gmnb.pixels`' `set`), rows from the top. A colour above its pixel's opacity is clamped to it as the bytes are copied. Any shape, 1 to 16 384 a side, its pixels within the image total (0.3: 262 144 pixels at most). `true` if it was taken. |
 | `picture:ready()` | Whether a `take` now would be taken. |
 
 The rules:
@@ -2138,11 +2138,11 @@ says so beside *Open themes folder*.
 | Path segments per frame | 16 384 |
 | SVG path data per frame | 4 MiB, each use of a path counted: a path is read, measured and drawn again at each use, so one long text used again and again costs as much as the text each time |
 | Text per `draw:text` call; text calls per frame | 256 bytes; 64 |
-| Blur radius; shadow blur | A `push_blur`'s radius on screen (through the transform in force, scales and turns, and the window's scale) is at most 1,000 device pixels, as past it the software renderer took hundreds of megabytes and seconds (from 2,000), gigabytes (from 5,000), and crashed (at 10,000); a `push_shadow`'s blur with the scales that enlarge in force at most 100, as in 0.3 (blurred by about a million pixels the software renderer crashed). A shadow table's blur, in a style or a draw call, is taken as 100 at most as written, with a note (0.3 refused a draw call's past it), its offsets and spread as ±1000 (a style's box shadow blurred by 1,000 took the software renderer 3.3 s a frame, by 10,000 1.7 GB and more than 20 s); a `draw:shadow`'s on screen, through the scales, is what its cost bounds (from about 10^4 on screen it costs more than a frame may). 0.3 refused a `push_blur` past 100 as written too
+| Blur radius; shadow blur | A `push_blur`'s radius on screen (through the transform in force, scales and turns, and the window's scale) is at most 1,000 device pixels, as past it the software renderer took hundreds of megabytes and seconds (from 2,000), gigabytes (from 5,000), and crashed (at 10,000); a `push_shadow`'s blur with the scales that enlarge in force at most 100, as in 0.3 (blurred by about a million pixels the software renderer crashed). A shadow table's blur past 100 as written refuses the frame in a draw call (`draw:shadow`, `push_shadow`), as in 0.3, and is taken as 100 in a style, with a note; its offsets and spread are taken as ±1000 (a style's box shadow blurred by 1,000 took the software renderer 3.3 s a frame, by 10,000 1.7 GB and more than 20 s); a `draw:shadow`'s on screen, through the scales, is what its cost bounds (from about 10^4 on screen it costs more than a frame may). 0.3 refused a `push_blur` past 100 as written too
 | Images: file; decoded size; count; total decoded | 32 MiB; 16 384 a side, its pixels within the total; any number; 32 MiB (0.3: 4 MiB; 2048×2048; 16; 32 MiB) |
 | Fonts: file; count; total | 64 MiB; any number; 256 MiB (0.3: 16 MiB; 8; 32 MiB). A font file is read whole for its names, so a file is held to the size of the largest a theme ships (CJK collections), not unbounded |
 | Any string the theme returns or passes to the app | 1 MiB for all the strings of one value together, one string as much (longer: refused; 0.3 refused a string past 4 KiB). A table that names one string or one table again is read at each place, so the 1 MiB and 20,000 values count each place; a line of `print` or `gmnb.warn` is cut short at 16 KiB instead, and the log keeps no more than its last 200 lines and 16 KiB. A NUL character (`"\0"`) in any text GMNB shows (the theme's name, description, author, version and licence, its labels and credits, what it prints, its notes and errors) is shown as `�`; in a name, description, label or title, with a note |
-| A `credits` text file; all of a theme's together | 64 KiB; 512 KiB (0.3: 8 files) |
+| A `credits` text file; all of a theme's together | 64 KiB; 512 KiB, at the load and again as About reads them (a file grown since is left out past it; 0.3: 8 files) |
 | Options: per theme; actions on one; family names in one font | 24; any number (0.3: 4); any number, of any length (0.3: 8, of 128 bytes) |
 | Events kept per layer; longest kept | 256 (0.3: 32); as long as the layer's `events` table says (0.3: 5 s) |
 | Images: formats | PNG, JPEG, WebP, GIF |
@@ -2155,7 +2155,7 @@ says so beside *Open themes folder*.
 | Sound recipes: layers; effects; layer-seconds over the whole theme | any number (0.3: 8); 4; 64 |
 | Voices at once; plays per event; the same event again | 256 (0.3: 12); any number (0.3: 4); not within 30 ms |
 | A `sounds` entry's list | any number of sounds (0.3: 8) |
-| A play: `volume`; `rate`; `pan`; `delay` | 0 to 1; 1/1024 to 1024 (0.3: 0.5 to 2); −1 to 1; 0 to 86 400 s (0.3: 1 s) |
+| A play: `volume`; `rate`; `pan`; `delay` | 0 to 1; 1/1024 or more, no upper bound of its own, as a faster voice only ends sooner (0.3: 0.5 to 2); −1 to 1; 0 to 86 400 s, a play more than a second ahead held by the sound thread, keeping no output going, until a second before it starts (0.3: 1 s) |
 | Time: one `sound` call | 2 ms |
 | Modules: count; all together; a module's memory; its tables | 4; 256 KiB, counted before anything is compiled; 64 MiB, declared or grown; 4, of 65,536 elements each at their start, an active segment within them, checked before anything is compiled (65,536 grown) |
 | Modules: what the code asks of the compiler | A type's values: 64; a module's locals: 1,048,576; a function's nesting × locals, and its blocks' values: 524,288 each; each local's last block of the compiler's, over the module: 16,777,216; a function's nesting: 4,096, its loops nested: 256, its loops: 1,024, squared over the functions: 4,194,304; each loop's locals², and its depth², over the module: 67,108,864 each; branch table entries: 16,384, over the module 65,536; values branches carry: 4,096, over the module 16,384; each branch's (and each `if`'s two ways') locals, over the module: 4,194,304; each loop's back edges² and its depth² × the locals its function sets and one, over the module: 8,388,608 and 33,554,432; each other block's (a function's end too) branches², over the module: 1,073,741,824; each function's indirect calls and table reads², over the module: 16,777,216; values live where the compiler makes a call (calls' arguments and results, loops' headers), over the module: 262,144; values on the operand stack over every operation: 16,777,216 (rule 3) |
@@ -2327,8 +2327,10 @@ Swirls' cost 6% of what a frame may, Sprinkles' 12%, and Aurora's 11%
 (a result just after the equals key, or a new palette's four rays; 9%
 with thirteen keys' rays alive at once, and 20% with eight keys, a result
 and a new palette all at the same moment; Enter held down, a press and a
-result thirty times a second, 32 events alive, 25% at 300 × 400 and 57% at
-760 × 640, its dearest; its background standing, 5.5%:
+result thirty times a second, 60 events alive (all its layer's ring keeps
+of them: 0.3's kept 32, at 25% at 300 × 400 and 57% at 760 × 640), 39% at
+300 × 400 and 87 to 88% at 760 × 640, its dearest (at 33 a second, 76
+events, past 100% there: the frame is refused); its background standing, 5.5%:
 one field behind one mask and a gradient that runs straight down. A ray
 is charged by what it covers, so in a strip of a layer, 200 × 2160, the
 same moment costs 44%. 0.2's four blobs and two arcs, radial gradients

@@ -310,8 +310,9 @@ A radius is four numbers, top left to bottom left (the SDK takes one for
 four); `push_clip` with all four NaN has none. Modes, caps, joins and filters
 are their index in Luau's list (the SDK's enums). The limits are Luau's: 16 384
 path segments, 4 MiB of SVG path data a frame (each use of a path counted),
-256 bytes and 64 calls of text, a `push_blur` to 1,000 on screen and a
-`push_shadow`'s blur to 100 with the scales in force, the frame's cost
+256 bytes and 64 calls of text, a `push_blur` to 1,000 on screen, a
+shadow's blur to 100 as written (`shadow`, `push_shadow`) and a
+`push_shadow`'s to 100 with the scales in force, the frame's cost
 ([Drawing per frame](theming.md#drawing-per-frame)), within the hook's time
 (0.3's 4096 calls a frame, 32 pushes and saves, and blurs to 100 as written
 are gone since 0.4).
@@ -405,7 +406,7 @@ line the same as a note kept already isn't added again).
   nothing and doesn't trap: it answers 0, and Settings shows a note, once a
   picture and reason (`picture_take: picture N: W×H pixels from where it asks
   aren't in the module's memory`, or `picture_take: picture N: W×H; a module's
-  picture is at most 262144 pixels, 1 to 16384 a side`), as Luau's `:take`
+  picture is 1 to 16384 pixels a side`), as Luau's `:take`
   answers false. `pixels_set`'s bytes outside the memory trap;
   of a still or an animation, it answers 0 with a note, as Luau's `set`
   answers false.

@@ -14,7 +14,9 @@
 /// Seconds without anything happening after which the app stops the
 /// clock.
 pub const SETTLE: f64 = 45.0;
-/// The most `frame.dt` ever is.
+/// The most `frame.dt` is, unless the frame before asked for a longer wait
+/// (then the most is that wait: the wake it asked for moves the time on to
+/// it).
 pub const MAX_DT: f64 = 0.25;
 /// A wait of this long or more uses a plain timer, so that a slow drift
 /// doesn't keep the toolkit's frame clock running.
@@ -90,7 +92,11 @@ pub struct Timing {
     pub time: f64,
     /// Seconds since the layer's previous frame, if that frame asked for
     /// another and the clock has run since; else 0. Never more than
-    /// [`MAX_DT`].
+    /// [`MAX_DT`], or than the wait that frame asked for if that is longer:
+    /// a layer woken for an animation's frame 20 s on is 20 s on (Astra's
+    /// round-23 sweep review, item 2: held to a quarter of a second, it drew
+    /// the frame it had again and waited again; 0.3 did so from a frame of
+    /// a quarter of a second to its longest, 10 s).
     pub dt: f64,
 }
 
@@ -101,6 +107,8 @@ pub struct Clock {
     /// When the previous frame was drawn, if it asked for another and the
     /// clock has run since.
     since: Option<f64>,
+    /// The wait that frame asked for, as armed.
+    asked: f64,
     /// The pending request: when it is due.
     due: Option<f64>,
     /// The pending request waits for the conditions.
@@ -131,7 +139,7 @@ impl Clock {
     /// point): what it is told.
     pub fn begin(&mut self, now: f64, c: Conditions) -> Timing {
         let dt = match self.since {
-            Some(then) if c.motion => (now - then).clamp(0.0, MAX_DT),
+            Some(then) if c.motion => (now - then).clamp(0.0, MAX_DT.max(self.asked)),
             _ => 0.0,
         };
         self.time += dt;
@@ -157,6 +165,7 @@ impl Clock {
             0.0
         };
         self.due = Some(now + wait.max(1.0 / MAX_RATE));
+        self.asked = wait.max(1.0 / MAX_RATE);
         if !c.run() {
             self.held = true;
             return Wait::None;
@@ -280,14 +289,58 @@ mod tests {
         let t = c.begin(5.2, RUN);
         assert!((t.dt - 0.2).abs() < 1e-9);
         c.end(5.2, Some(1.0), RUN);
-        // A stall: never more than a quarter of a second.
+        // A stall: never more than the second it asked for.
         let t = c.begin(9.0, RUN);
+        assert_eq!(t.dt, 1.0);
+        assert!((t.time - 1.2).abs() < 1e-9);
+        // After a frame that asked for the next one, never more than a
+        // quarter of a second.
+        c.end(9.0, Some(0.0), RUN);
+        let t = c.begin(13.0, RUN);
         assert_eq!(t.dt, MAX_DT);
-        assert!((t.time - 0.45).abs() < 1e-9);
+        assert!((t.time - 1.45).abs() < 1e-9);
         // The frame asked for no other: time stands still after it.
-        c.end(9.0, None, RUN);
-        assert_eq!(c.begin(12.0, RUN).dt, 0.0);
-        assert!((c.time() - 0.45).abs() < 1e-9);
+        c.end(13.0, None, RUN);
+        assert_eq!(c.begin(16.0, RUN).dt, 0.0);
+        assert!((c.time() - 1.45).abs() < 1e-9);
+    }
+
+    #[test]
+    fn the_wake_an_animations_long_frame_asked_for_moves_the_time_on_to_it() {
+        // Astra's round-23 sweep review, item 2: two frames, of 20 s and
+        // 0.1 s, played on the layer's clock as the draw call plays them
+        // (the frame at the time and a hair, the wait to the next).
+        use crate::draw::EARLY;
+        let line = gmnb_media::Timeline::of_delays(gmnb_media::Format::Gif, 1, 1, &[20.0, 0.1]);
+        let mut c = Clock::new();
+        let mut now = 0.0;
+        let mut shown = Vec::new();
+        for _ in 0..5 {
+            let t = c.begin(now, RUN);
+            let frame = line.frame_at(t.time + EARLY, true);
+            shown.push((frame, t.time));
+            let due = line.due_after(frame, t.time);
+            let Wait::Timer(wait) = c.end(now, due, RUN) else {
+                panic!("{due:?}")
+            };
+            now += wait;
+            assert_eq!(c.fire(now, RUN), Fire::Draw);
+        }
+        let frames: Vec<u32> = shown.iter().map(|s| s.0).collect();
+        assert_eq!(frames, [0, 1, 0, 1, 0], "{shown:?}");
+        assert!((shown[1].1 - 20.0).abs() < 1e-9 && (shown[4].1 - 40.2).abs() < 1e-9);
+        // An event in the middle of the long frame: the time it has been,
+        // and the wake still comes at the frame's end.
+        let mut c = Clock::new();
+        c.begin(0.0, RUN);
+        c.end(0.0, line.due_after(0, 0.0), RUN);
+        let t = c.begin(5.0, RUN);
+        assert_eq!((t.dt, line.frame_at(t.time + EARLY, true)), (5.0, 0));
+        assert_eq!(
+            c.end(5.0, line.due_after(0, t.time), RUN),
+            Wait::Timer(15.0)
+        );
+        assert_eq!(c.begin(20.0, RUN).time, 20.0);
     }
 
     #[test]

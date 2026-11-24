@@ -964,6 +964,40 @@ fn discovery_lists_built_ins_then_the_rest() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// A theme's credits are held to 512 KiB together when they are read, as
+/// at the load: a file that grows afterwards doesn't take them past it
+/// (Astra's round-23 sweep review, item 4).
+#[test]
+fn credits_read_are_held_to_their_total() {
+    use gmnb_theme::theme::{MAX_CREDIT_BYTES, MAX_CREDITS_BYTES};
+    let dir = std::env::temp_dir().join(format!("gmnb-credits-total-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("notes.txt"), "thanks").unwrap();
+    let entries: Vec<String> = (1..=9)
+        .map(|i| format!("{{ title = 'Thanks {i}', file = 'notes.txt' }}"))
+        .collect();
+    std::fs::write(
+        dir.join("theme.luau"),
+        format!(
+            "return {{ api = 1, name = 'Credits', credits = {{ {} }} }}",
+            entries.join(", ")
+        ),
+    )
+    .unwrap();
+    let theme = Theme::load(Source::folder("credits", &dir), Limits::default()).unwrap();
+    assert_eq!(theme.def.credits.len(), 9);
+    assert_eq!(theme.credits().len(), 9);
+    // The file grows to the most one may be, after the load.
+    std::fs::write(dir.join("notes.txt"), "a".repeat(MAX_CREDIT_BYTES as usize)).unwrap();
+    let credits = theme.credits();
+    let read: usize = credits.iter().map(|(_, text)| text.len()).sum();
+    assert_eq!(read as u64, MAX_CREDITS_BYTES, "{} credits", credits.len());
+    assert_eq!(credits.len(), 8);
+    assert_eq!(credits[7].0, "Thanks 8");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Files a theme names stay inside its folder.
 #[test]
 fn theme_files_stay_inside_the_folder() {

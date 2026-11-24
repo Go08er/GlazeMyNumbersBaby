@@ -59,11 +59,19 @@ pub mod limits {
     /// of their own since 0.4, round 23: 0.3 took 4 and 8. The voices and
     /// this queue hold what sounds.)
     pub const QUEUE: usize = 64;
-    /// A play's `rate`, lowest and highest: ten octaves each way, a number
-    /// the mixer's step keeps (0.3: 0.5 to 2, an octave; 0.4, round 23).
-    pub const PLAY_RATE: (f32, f32) = (1.0 / 1024.0, 1024.0);
+    /// A play's `rate`, lowest and highest (0.3: 0.5 to 2, an octave).
+    /// The lowest, ten octaves down, is what keeps a voice moving: a rate
+    /// of 0 (or below) would never end, and at 1/1024 a 4 s sound lasts
+    /// some 68 minutes. The highest is only the largest a float holds (an
+    /// infinite rate is taken as it): the step and the position are
+    /// `f64`, and the index is checked against the sound's length, so a
+    /// faster voice only ends sooner, after its first frame at most
+    /// (0.4, round 23; Astra's sweep review, item 5, dropped 1024).
+    pub const PLAY_RATE: (f32, f32) = (1.0 / 1024.0, f32::MAX);
     /// A play's `delay`, in seconds, at most: a day, what the mixer counts
-    /// in frames (0.3: 1 s; 0.4, round 23).
+    /// in frames (0.3: 1 s; 0.4, round 23). A play to start more than a
+    /// second ahead is held out of the voices until a second before its
+    /// start ([`crate::mixer::HOLD`]), so the wait keeps no output going.
     pub const PLAY_DELAY: f32 = 86_400.0;
 }
 
