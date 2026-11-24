@@ -215,10 +215,10 @@ fn a_logout_while_a_theme_draws_marks_nothing() {
     };
     let profile = Profile::new("logout");
     // Drawn again at once, every frame, and dearly (a frame of it is most of
-    // the time).
+    // the time; some 60% of a frame's allowance, so never refused).
     profile.theme(&layer(
-        "for i = 1, 64 do draw:push_blur(4) draw:rect(i, i, 300, 200, '#336699') draw:pop() end",
-        "return 0",
+        "for i = 1, 40 do draw:push_blur(4) draw:rect(i, i, 300, 200, '#336699') draw:pop() end",
+        "return 1 / 120",
     ));
     let mut seed = std::process::id() as u64;
     for (n, signal) in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP]
@@ -227,12 +227,23 @@ fn a_logout_while_a_theme_draws_marks_nothing() {
         .take(9)
         .enumerate()
     {
-        let child = start(&display, &profile, true, &[]);
-        // A moment that lands anywhere in a frame.
+        // (In use, as a person's window is: layers move.)
+        let child = start(&display, &profile, true, &[("GMNB_ACTIVE", "1")]);
+        // A moment inside a frame: after a while, as soon as the marker says
+        // a frame is under way (Astra's round-23 review, Low 7: sent at a
+        // random moment, the signal wasn't shown to land in one).
         seed = seed
             .wrapping_mul(6364136223846793005)
             .wrapping_add(1442695040888963407);
-        std::thread::sleep(Duration::from_millis(2000 + (seed >> 33) % 1500));
+        std::thread::sleep(Duration::from_millis(1500 + (seed >> 33) % 1500));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !profile.marks().iter().any(|m| !m.is_empty()) {
+            assert!(
+                Instant::now() < deadline,
+                "run {n}: no frame seen under way"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
         // SAFETY: the child's own PID, still ours to signal.
         unsafe { libc::kill(child.id() as i32, signal) };
         let ended = wait(&profile, child, 20_000);
@@ -294,7 +305,7 @@ for i = 1, 8 do
 		end }
 end
 return { api = 1, name = 'Previewed', options = options,
-	layers = { background = { draw = function(draw, frame) draw:rect(0, 0, 10, 10, '#336699') return 0 end } } }",
+	layers = { background = { draw = function(draw, frame) draw:rect(0, 0, 10, 10, '#336699') return 1 / 120 end } } }",
     );
     let mut named = None;
     for _ in 0..6 {
@@ -368,7 +379,7 @@ fn the_memory_backstop_marks_only_the_theme_it_switches_off() {
     );
     assert!(
         next.said
-            .contains("came near its ceiling while this theme was on last time"),
+            .contains("came near its ceiling with this theme last time"),
         "{}",
         next.said
     );

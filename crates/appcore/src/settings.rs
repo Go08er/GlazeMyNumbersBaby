@@ -937,6 +937,14 @@ fn move_new_by_link(from: &Path, to: &Path) -> std::io::Result<()> {
     let linked = match std::fs::hard_link(from, to) {
         Ok(()) => true,
         Err(e) if e.kind() == ErrorKind::AlreadyExists => return Err(e),
+        // A link that can't be linked is made again at `to` (`symlink`
+        // fails where the name is taken), never followed (Claude's round-23
+        // settings review, Low 1: copied through, a link to a pipe held the
+        // start, and one looping or to nothing held every session).
+        Err(_) if was.file_type().is_symlink() => {
+            std::os::unix::fs::symlink(std::fs::read_link(from)?, to)?;
+            false
+        }
         Err(_) => {
             copy_file_new(from, to)?;
             false
@@ -957,7 +965,15 @@ fn move_new_by_link(from: &Path, to: &Path) -> std::io::Result<()> {
 /// File `from` copied to `to`, a file made new there, and synced: the same
 /// length as `from` (else an error, and what was made is removed).
 fn copy_file_new(from: &Path, to: &Path) -> std::io::Result<()> {
-    let mut source = std::fs::File::open(from)?;
+    use std::os::unix::fs::OpenOptionsExt;
+    // (Not through a link, and not waiting on a pipe.)
+    let mut source = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(from)?;
+    if !source.metadata()?.is_file() {
+        return Err(std::io::Error::other("it isn't a file"));
+    }
     let mut made = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -1093,8 +1109,15 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
+    // (A name of this call's own, also across PID namespaces, where a
+    // sandbox's GMNB has the same PID each run: Claude's round-23 settings
+    // review, Low 2.)
+    let unique = {
+        use std::hash::BuildHasher;
+        std::collections::hash_map::RandomState::new().hash_one(SEQ.load(Ordering::Relaxed))
+    };
     let tmp = path.with_file_name(format!(
-        ".{name}.{}.{}.tmp",
+        ".{name}.{}.{}.{unique:016x}.tmp",
         std::process::id(),
         SEQ.fetch_add(1, Ordering::Relaxed)
     ));
@@ -1105,10 +1128,13 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     // being cut by it: Astra's round-23 review, Low 1, under a umask of 0477
     // a save made a file of mode 0200, which GMNB's next start couldn't read,
     // and moved aside.)
-    let result = std::fs::OpenOptions::new()
+    // (What is at the temp name, if this call didn't make it, is never
+    // removed: Claude's round-23 settings review, Low 2.)
+    let made = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(&tmp)
+        .open(&tmp)?;
+    let result = Ok(made)
         .and_then(|mut f| {
             use std::io::Write;
             use std::os::unix::fs::PermissionsExt;

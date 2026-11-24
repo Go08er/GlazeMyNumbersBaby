@@ -928,6 +928,28 @@ impl Hub {
             "" => None,
             id => self.sources().into_iter().find(|s| s.id == id),
         };
+        // GMNB starting (or a watch reading it again), and the theme marked:
+        // a run ended while drawing it, or the memory backstop or its own
+        // memory switched it off (round 23, the owner: once). The base look
+        // and why, the theme still chosen, till the user chooses it again or
+        // reloads it ([`crate::marks`]). Asked before its file runs (Astra's
+        // round-23 review, Low 4: the theme's code ran, and paid what it
+        // allocates, at every start it was kept from).
+        if matches!(why, Load::Start | Load::Watch) && source.is_some() {
+            match crate::marks::ended(id) {
+                Ok(Some(note)) => {
+                    if self.error.borrow().as_deref() != Some(note) || self.active() != id {
+                        eprintln!("gmnb: theme “{id}”: {note}");
+                        self.refuse(id, note, None, None);
+                    } else {
+                        *self.active.borrow_mut() = id.to_string();
+                    }
+                    return;
+                }
+                Ok(None) => {}
+                Err(e) => eprintln!("gmnb: the theme marks couldn't be read: {e}"),
+            }
+        }
         let (loaded, job, files) = match source {
             None => (None, None, None),
             Some(source) => {
@@ -941,26 +963,6 @@ impl Hub {
             crate::compile_guard::retry(id);
             crate::marks::retry(id);
             self.guarded.borrow_mut().take_if(|g| g.0 == id);
-        }
-        // GMNB starting (or a watch reading it again), and the theme marked:
-        // a run ended while drawing it, or the memory backstop or its own
-        // memory switched it off (round 23, the owner: once). The base look
-        // and why, the theme still chosen, till the user chooses it again or
-        // reloads it ([`crate::marks`]).
-        if matches!(why, Load::Start | Load::Watch) && !id.is_empty() && loaded.is_some() {
-            match crate::marks::ended(id) {
-                Ok(Some(note)) => {
-                    if self.error.borrow().as_deref() != Some(note) || self.active() != id {
-                        eprintln!("gmnb: theme “{id}”: {note}");
-                        self.refuse(id, note, loaded.as_ref(), files);
-                    } else {
-                        *self.active.borrow_mut() = id.to_string();
-                    }
-                    return;
-                }
-                Ok(None) => {}
-                Err(e) => eprintln!("gmnb: the theme marks couldn't be read: {e}"),
-            }
         }
         if let Some(job) = job {
             let hashes = job.hashes();
@@ -1562,7 +1564,10 @@ impl Hub {
         };
         self.stats.set(stats);
         if let Some(why) = unload {
-            // The memory limit: the theme is unloaded.
+            // The memory limit: the theme is unloaded, and marked (Astra's
+            // round-23 review, Low 2: a `style` that ran out of memory went
+            // unmarked).
+            crate::marks::luau(&self.shown());
             let name = self.take_unloaded();
             self.error.replace(Some(why));
             self.layers.theme_changed();
@@ -1922,9 +1927,13 @@ impl Hub {
         // Marked, the theme switched off (or kept from switching in), by the
         // attribution this switch-off makes: nothing marked when no theme
         // showed or waited (the calculator's own memory: round 23).
-        match &waited {
-            Some(p) => crate::marks::memory(&p.id),
-            None => crate::marks::memory(&self.shown()),
+        // (Both, when one shows and another waits: Astra's round-23 review,
+        // Low 3.)
+        if let Some(p) = &waited {
+            crate::marks::memory(&p.id);
+        }
+        if showing {
+            crate::marks::memory(&self.shown());
         }
         let shown = showing.then(|| self.take_unloaded());
         let why = match &waited {

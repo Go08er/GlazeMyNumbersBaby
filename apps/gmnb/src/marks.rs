@@ -48,8 +48,8 @@ pub const PAINTING: &str =
     "GMNB quit while drawing this theme last time; choose it again to use it";
 
 /// What a theme the memory backstop switched off says, the next start.
-pub const MEMORY: &str = "GMNB's memory came near its ceiling while this theme was on last \
-                          time; choose it again to use it";
+pub const MEMORY: &str = "GMNB's memory came near its ceiling with this theme last time; \
+                          choose it again to use it";
 
 /// What a theme that ran out of its own memory says, the next start.
 pub const LUAU: &str = "this theme ran out of its memory last time; choose it again to use it";
@@ -132,6 +132,11 @@ pub fn frame_begins(showing: &str) {
 }
 
 fn begins_in(dir: &Path, run: &str, showing: &str) {
+    // (A marker that couldn't be made isn't tried again each frame: Astra's
+    // round-23 review, Low 6.)
+    if FAILED.get() {
+        return;
+    }
     let ids = drawn(showing);
     if ids.is_empty() {
         return;
@@ -241,17 +246,25 @@ fn make(dir: &Path, name: &str, text: &str, locked: bool) -> std::io::Result<(Pa
     Ok((path, file))
 }
 
-/// The files no live run holds in `dir` (but those whose names begin with
-/// `run`, this run's): each one's path, its kind and the themes it names.
+/// The files no live run holds in `dir` (but this run's own paint marker,
+/// `run` begins its name; this run's marks are there too, so that Reload
+/// takes them away: Astra's round-23 review, #1): each one's path, its kind
+/// and the themes it names. A marker left empty, by a run that ended
+/// between frames, goes (Low 6: each such end added a file to every look).
 fn left_in(dir: &Path, run: &str) -> Result<Vec<(PathBuf, String, Vec<String>)>, String> {
-    Ok(crate::compile_guard::abandoned_in(dir, run)?
-        .into_iter()
-        .filter_map(|(path, text)| {
-            let mut lines = text.lines();
-            let kind = lines.next()?.to_string();
-            Some((path, kind, lines.map(str::to_string).collect()))
-        })
-        .collect())
+    Ok(
+        crate::compile_guard::abandoned_in(dir, &format!("{run}paint"))?
+            .into_iter()
+            .filter_map(|(path, text)| {
+                let mut lines = text.lines();
+                let Some(kind) = lines.next() else {
+                    let _ = std::fs::remove_file(&path);
+                    return None;
+                };
+                Some((path, kind.to_string(), lines.map(str::to_string).collect()))
+            })
+            .collect(),
+    )
 }
 
 /// Why `theme` is marked, if it is: what it says in place of loading.
@@ -407,6 +420,16 @@ mod tests {
         assert_eq!(ended_in(&dir, run, "previewed").unwrap(), Some(PAINTING));
         retry_in(&dir, run, "heavy");
         assert_eq!(ended_in(&dir, run, "heavy").unwrap(), None);
+        // This run's own marks are seen (a watch doesn't load the theme
+        // again), and go with a Reload (Astra's round-23 review, #1).
+        mark_in(&dir, run, KIND_LUAU, "mine");
+        assert_eq!(ended_in(&dir, run, "mine").unwrap(), Some(LUAU));
+        retry_in(&dir, run, "mine");
+        assert_eq!(ended_in(&dir, run, "mine").unwrap(), None);
+        // An empty marker of a run that ended between frames goes.
+        std::fs::write(dir.join("5-6-paint"), "").unwrap();
+        assert_eq!(ended_in(&dir, run, "x").unwrap(), None);
+        assert!(!dir.join("5-6-paint").exists());
         // A live run's marker (locked) is no run's left behind.
         let live = File::open(dir.join("1-2-paint")).unwrap();
         crate::compile_guard::lock(&live, true).unwrap();

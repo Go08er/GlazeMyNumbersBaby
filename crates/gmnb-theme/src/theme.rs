@@ -2220,7 +2220,6 @@ fn tile_offscreen(_density: f32) -> f64 {
 }
 
 /// What the recorder is begun with for a frame of `kind`.
-
 fn begin(kind: LayerKind, frame: &Frame) -> draw::Begin {
     let glyphs = frame.value.as_ref().map_or([0, 0], |v| {
         [

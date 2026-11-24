@@ -280,6 +280,9 @@ impl Tile {
     pub fn stand_in(&self) {
         let imp = self.imp();
         imp.pending.set(true);
+        // (Not drawn at any scale: back at one where its picture fitted, it
+        // is drawn again. Astra's round-23 review, Low 5.)
+        imp.drawn_at.set(0.0);
         imp.list.replace(None);
         if let Some(owner) = imp.owner.take() {
             crate::marks::tile_gone(&owner);
