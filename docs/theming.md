@@ -2130,7 +2130,7 @@ says so beside *Open themes folder*.
 | Images: file; decoded size; count; total decoded | 32 MiB; 16 384 a side, its pixels within the total; any number; 32 MiB (0.3: 4 MiB; 2048×2048; 16; 32 MiB) |
 | Fonts: file; count; total | 64 MiB; any number; 256 MiB (0.3: 16 MiB; 8; 32 MiB). A font file is read whole for its names, so a file is held to the size of the largest a theme ships (CJK collections), not unbounded |
 | Any string the theme returns or passes to the app | 1 MiB for all the strings of one value together, one string as much (longer: refused; 0.3 refused a string past 4 KiB). A table that names one string or one table again is read at each place, so the 1 MiB and 20,000 values count each place; a line of `print` or `gmnb.warn` is cut short at 16 KiB instead, and the log keeps no more than its last 200 lines and 16 KiB. A NUL character (`"\0"`) in any text GMNB shows (the theme's name, description, author, version and licence, its labels and credits, what it prints, its notes and errors) is shown as `�`; in a name, description, label or title, with a note |
-| A `credits` text file; all of a theme's together | 64 KiB; 512 KiB (0.3: 8 files) |
+| A `credits` text file; all of a theme's together | 64 KiB; 512 KiB, at the load and again as About reads them (a file grown since is left out past it; 0.3: 8 files) |
 | Options: per theme; actions on one; family names in one font | 24; any number (0.3: 4); any number, of any length (0.3: 8, of 128 bytes) |
 | Events kept per layer; longest kept | 256 (0.3: 32); as long as the layer's `events` table says (0.3: 5 s) |
 | Images: formats | PNG, JPEG, WebP, GIF |
