@@ -1671,6 +1671,9 @@ pub(crate) struct Meter {
     /// doesn't know, so what a blur GTK may transform twice holds is taken
     /// as all that can be seen.
     tile: bool,
+    /// The layer covers its window (a background, an overlay), from the
+    /// window's corner.
+    whole: bool,
     /// The box around all it charged a shape, an effect or a surface over
     /// on the layer, where meant and where GTK draws (for the meter's fuzz:
     /// what GTK inks lies inside it), and the area of all it charged,
@@ -2092,6 +2095,7 @@ impl Meter {
             called: false,
             strong: false,
             tile: false,
+            whole,
             charged: None,
             charged_area: 0.0,
             verdict: Verdict::Drawn,
@@ -3502,15 +3506,16 @@ impl Meter {
     }
 
     /// The window's pixels in the layer's units ([`clip_in`]): from its
-    /// origin, a device pixel wide, where the window's scale is 1, 2 or 4
-    /// (a layer is a widget, placed at whole pixels of the window's, and a
-    /// device pixel is then a power of two of its units, which the meter's
-    /// doubles take exactly); at another scale, or in a preview's tile,
-    /// placed where the meter doesn't know, not known.
+    /// origin, a device pixel wide, for a layer that covers its window, where
+    /// the window's scale is 1, 2 or 4 (a device pixel is then a power of
+    /// two of its units, which the meter's doubles take exactly); for a
+    /// keypad's or a readout's, placed among the window's widgets, at another
+    /// scale, or in a preview's tile, placed where the meter doesn't know, not
+    /// known.
     fn window_grid(&self) -> Grid {
         let d = self.offscreen.density;
         let d = if d.is_finite() && d >= 1.0 { d } else { 1.0 };
-        let known = [1.0, 2.0, 4.0].contains(&d) && !self.tile;
+        let known = [1.0, 2.0, 4.0].contains(&d) && self.whole && !self.tile;
         Grid {
             origin: [known.then_some(0.0); 2],
             step: [1.0 / d; 2],
