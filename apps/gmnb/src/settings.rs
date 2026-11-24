@@ -938,8 +938,9 @@ mod tests {
     /// grows most when written out (short ids, empty text, many themes); the
     /// frame-rate floor's 32 marks, each as long as a mark is; the built-in
     /// record; a theme id of 32 characters; the calculator's state at its
-    /// 3 MiB; 14 equations of 1000 characters that each take six bytes
-    /// escaped; the converter's preferences, far longer than its own.
+    /// 3 MiB; 14 equations of 1000 characters that each take six bytes in
+    /// JSON (`\u0001`); the converter's preferences, far longer than its
+    /// own.
     fn largest_settings(themes: &str) -> Settings {
         use crate::floor::{Caught, MAX_MARKS, Mark};
         let mut s = Settings::default();

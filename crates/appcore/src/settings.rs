@@ -9,13 +9,16 @@
 //! each page state in [`PAGES`]. Each has a budget, in bytes of compact
 //! JSON ([`section_budget`]), and the whole file one, [`MAX_SETTINGS_BYTES`]:
 //!
-//! - a save leaves out a section over its budget, and if the file would
-//!   still be over its own, the pages with the smallest budgets (the
-//!   largest of them first), so a saved file always loads, and reports
-//!   what it left out. The apps' own sections stay within theirs: the
-//!   calculator's state trims its History to fit
-//!   ([`calcvm::MAX_STATE_BYTES`]), and a graph session's 14 equations of
-//!   1000 characters take under 100 KB;
+//! - a save leaves out a section over its budget (a preference, it writes
+//!   as the file holds it, as far as the store knows: as the last save
+//!   wrote it, or the load read it), and if the file would still be over
+//!   its own, the pages with the smallest budgets (the largest of them
+//!   first), so a saved file always loads, and reports what it left out.
+//!   The apps' own sections stay within theirs, and their files within the
+//!   ceiling: the calculator's state trims its History to fit
+//!   ([`calcvm::MAX_STATE_BYTES`]), a graph session's 14 equations of 1000
+//!   characters take under 100 KB, and GMNB's largest file takes 3.29 MB
+//!   (gmnb's `the_largest_settings_gmnb_writes_are_within_every_budget`);
 //! - a load reads files up to [`MAX_READ_BYTES`] and drops only a section
 //!   over its budget (a field of the wrong type only resets itself). A
 //!   calculator state saved before saves were budgeted is fitted as it
@@ -23,20 +26,42 @@
 //!
 //! # What is kept aside
 //!
-//! The file is kept, byte for byte, only where something it holds is
-//! knowingly left out, a closed list (round 22), each where it happens:
+//! What GMNB promises about settings (the owner's decision, 2026-11-23):
+//! whatever 0.3 or 0.4 wrote is never lost. A file edited by hand, written
+//! by another program during a session, a link or another kind of file is
+//! saved as GMNB read it, as in 0.3, with no copy promised. A file 0.3 or
+//! 0.4 wrote loads whole and is saved whole, every section within its
+//! budget (the calculator's largest session saves within its 3 MiB, 0.3's
+//! save too: calcvm's `the_largest_session_saves_within_its_budget`), so
+//! nothing below happens to it; two GMNBs on one file each save their own
+//! whole, and the file is the last one's.
 //!
-//! 1. a load drops a section: over its budget, nested past what the parser
-//!    reads, or of the wrong type (which then takes its default);
+//! Beyond that, the file is kept, byte for byte, only where something it
+//! holds is knowingly left out, a closed list (round 22), each where it
+//! happens:
+//!
+//! 1. a load drops a section: over its budget (a calculator state past its
+//!    save budget that calcvm can't fit is one), nested past what the
+//!    parser reads, or of the wrong type (which then takes its default);
 //! 2. a load fits a calculator state saved before its budget;
 //! 3. a load mends bytes that aren't UTF-8;
-//! 4. the file can't be read (too big, unreadable, or a folder: moved
-//!    aside) or isn't a JSON object (copied);
-//! 5. a save evicts a page the file holds, for the ceiling (copied as the
-//!    file is then, before the save replaces it).
+//! 4. the file can't be read (too big, unreadable, a folder, or a link
+//!    that can't be read through: one that loops, or leads to nothing:
+//!    moved aside, a link itself) or isn't a JSON object (copied);
+//! 5. a save evicts a page, and the file it replaces holds that page, or
+//!    may (it can't be read whole, or as a settings object): copied as it
+//!    is then, before the save replaces it.
 //!
 //! It is kept at the first free name of `<path>.bad`, `<path>.bad.1` …
-//! `<path>.bad.99`, never over one ([`keep_aside`]). Where none can be
+//! `<path>.bad.99`, never over one ([`keep_aside`]); a copy of the same
+//! bytes already at one of those names is the copy, so a file loaded again
+//! with no save between is copied once. A move is one
+//! `renameat2(RENAME_NOREPLACE)`, which moves what is at the name, a link
+//! itself, and never takes a name that is there; where the filesystem
+//! doesn't take that flag, or the kernel has no `renameat2`, a folder is
+//! renamed (only where nothing is, or over an empty folder) and a file or a
+//! link is linked at the new name, then its old name removed if it still
+//! names what was linked ([`move_new`]). Where no copy or move can be
 //! made, the file is never written over: a load holds the session's saves,
 //! a save is skipped, each with a note (the coordinator's ruling, round
 //! 21). Until a load knows what is there (the file read whole and parsed,
@@ -46,9 +71,13 @@
 //! Anything else a save writes otherwise than the file held is written
 //! without a copy, as 0.3 wrote it: a field this version doesn't know, and
 //! in a file edited by hand, a member repeated (the last is read), a number
-//! a 64-bit float doesn't hold exactly (it is read as one), a theme's
-//! options that aren't an object, a built-in theme's record that isn't a
-//! string. Neither 0.3 nor this version writes any of them.
+//! with a fraction or an exponent, or an integer past 64 bits (read as a
+//! 64-bit float, which may not hold it exactly; an integer within 64 bits
+//! is kept exactly, a page's too), a theme's options that aren't an object
+//! (replaced when an option of that theme is saved, or, Aurora's, by the
+//! move from 0.2), an entry of the built-in record that isn't a string
+//! (left out when GMNB records its built-in themes, as it starts). Neither
+//! 0.3 nor this version writes any of them.
 //!
 //! # Sizes, as measured
 //!
@@ -534,7 +563,8 @@ fn entry_len(key: &str, state: &serde_json::Value) -> usize {
 }
 
 /// Leaves out of `value` (a settings object) each section over its save
-/// budget, then, while the file would be over [`MAX_SETTINGS_BYTES`], the
+/// budget (a preference, put back as `saved` holds it, if that is within
+/// it), then, while the file would be over [`MAX_SETTINGS_BYTES`], the
 /// pages with the smallest budgets, the largest of them first (see the
 /// module docs). Each page is measured once, as it is written in its place
 /// ([`entry_len`]), and the file is written once more when they are gone,
