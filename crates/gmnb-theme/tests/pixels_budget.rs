@@ -158,7 +158,7 @@ fn a_picture_changed_every_frame_needs_room_for_the_version_a_draw_holds() {
 /// The peer review's L3: a theme of a 64 × 64 pixel picture (16 KiB), drawn
 /// each frame and set to other bytes on its second frame only; from the
 /// second frame on it asks for `ask`, a new picture, and prints its width.
-/// The image total is a mebibyte, and one image file may be tried.
+/// The image total is a mebibyte.
 fn lazy(name: &str, ask: &str, big: Option<(u32, u32)>) -> (Dir, Theme, Rc<Cell<f64>>) {
     let dir = std::env::temp_dir().join(format!("gmnb-pixels-lazy-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -189,7 +189,6 @@ end }} }} }}"#
     .unwrap();
     let mut limits = Limits::default();
     limits.draw.image_bytes = 1 << 20;
-    limits.draw.images = 1;
     let theme = Theme::load(Source::folder("t", &dir), limits).unwrap_or_else(|e| panic!("{e}"));
     let clock = Rc::new(Cell::new(0.0));
     let held = clock.clone();

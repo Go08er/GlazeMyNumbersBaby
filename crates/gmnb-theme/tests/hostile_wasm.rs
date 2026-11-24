@@ -227,7 +227,7 @@ fn pointers_and_lengths_past_the_memory_are_refused() {
             "dash of a count past any",
             "(call $stroke_with (i32.const 0) (i32.const 0) (f64.const 1) (i32.const 0) (i32.const 0) (i32.const 0) (i32.const -1) (f64.const 0) (local.get $red))".into(),
             String::new(),
-            "a dash takes up to 16 lengths",
+            "numbers aren't in the module's memory",
         ),
         (
             "shadow past memory",
@@ -290,10 +290,10 @@ fn pointers_and_lengths_past_the_memory_are_refused() {
             "aren't in the module's memory",
         ),
         (
-            "file's path too long",
-            "(drop (call $animation_load (i32.const 0) (i32.const 5000)))".into(),
+            "file's path of a length past any",
+            "(drop (call $animation_load (i32.const 0) (i32.const -1)))".into(),
             String::new(),
-            "text of more than 4096 bytes",
+            "aren't in the module's memory",
         ),
         (
             "pixels past memory",
@@ -918,7 +918,8 @@ fn counts_past_their_caps_are_refused() {
         &[],
     );
     draw(&t, &Ctx::default()).unwrap();
-    // Five pictures to fill: the fifth refused with Luau's note (no picture).
+    // Five pictures to fill: all five made (0.3 refused the fifth, with
+    // Luau's note; round 23 dropped the count).
     let (_d, t) = theme(
         "canvases",
         "(local.set $h (i32.const 1)) (loop $next \
@@ -928,12 +929,11 @@ fn counts_past_their_caps_are_refused() {
         &[],
     );
     let drawn = draw(&t, &Ctx::default()).unwrap();
-    assert!(format!("{:?}", drawn.list.ops[4]).contains("0.0, 1.0]"));
+    assert!(!format!("{:?}", drawn.list.ops[4]).contains("0.0, 1.0]"));
     assert!(
+        !notes(&t).iter().any(|n| n.contains("pictures to fill")),
+        "{:?}",
         notes(&t)
-            .iter()
-            .any(|n| n.contains("a theme may make 4 pictures to fill")),
-        "Luau's note"
     );
 }
 
@@ -1008,14 +1008,13 @@ fn a_number_past_a_floats_range_is_the_largest_to_the_colour_imports() {
     }
 }
 
-/// Gemini's fifth review, item 12: a call's value is read to what the call
-/// takes, and refused past it as it is read, before any of it is made. A
-/// shadow's table was read to a hook's caps (20,000 values, 1 MiB of text)
-/// and then held to 64; a recipe of 20,000 values was made into a Luau
-/// table, where no deadline can stop it. Within four times what a shadow
-/// takes it is refused in Luau's words, as before.
+/// Gemini's fifth review, item 12, held a call's value to four times what
+/// the call takes as it was read. 0.4, round 23: it is read to a hook's caps
+/// (20,000 values, 1 MiB of text), a bounded read, and refused past them as
+/// it is read, before any of it is made; within them a shadow past its own
+/// 64 values is refused in Luau's words.
 #[test]
-fn a_calls_value_is_read_to_what_the_call_takes() {
+fn a_calls_value_is_read_to_a_hooks_caps() {
     let shadow = |at: u32| {
         format!(
             "(call $shadow (f64.const 0) (f64.const 0) (f64.const 9) (f64.const 9) (f64.const 0) (f64.const 0) (f64.const 0) (f64.const 0) (i32.const {at}))"
@@ -1031,27 +1030,29 @@ fn a_calls_value_is_read_to_what_the_call_takes() {
         })
     };
     refused(
-        "shadow 1000",
+        "shadow 30000",
         &shadow(16),
-        &data(16, &list(1000)),
-        "more than 256 values in all",
+        &data(16, &list(30_000)),
+        "more than 20000 values in all",
     );
-    refused(
-        "shadow 100",
-        &shadow(16),
-        &data(16, &list(100)),
-        "a table too big or too deep",
-    );
-    // A recipe of 2,000 values: the hook fails, nothing is declared.
+    for n in [100, 1000] {
+        refused(
+            &format!("shadow {n}"),
+            &shadow(16),
+            &data(16, &list(n)),
+            "a table too big or too deep",
+        );
+    }
+    // A recipe of 30,000 values: the hook fails, nothing is declared.
     let recipe = encoded(|e| {
         e.table().key("layers").list();
-        for _ in 0..2000 {
+        for _ in 0..30_000 {
             e.bool(true);
         }
         e.end().end();
     });
     let (_d, t) = theme(
-        "recipe 2000",
+        "recipe 30000",
         "(drop (call $sound_synth (i32.const 16)))",
         &data(16, &recipe),
         &[],
@@ -1059,7 +1060,7 @@ fn a_calls_value_is_read_to_what_the_call_takes() {
     match draw(&t, &Ctx::default()) {
         Err(Failure::Failed(e)) => {
             let text = format!("{e:?}");
-            assert!(text.contains("more than 1024 values in all"), "{text}");
+            assert!(text.contains("more than 20000 values in all"), "{text}");
         }
         other => panic!("{other:?}"),
     }

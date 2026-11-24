@@ -207,7 +207,7 @@ enum Declared {
 struct Sounds {
     list: Vec<Declared>,
     notes: Notes,
-    /// Whether "more than 32 sounds" has been said.
+    /// Whether "more than [`limits::SOUNDS`] sounds" has been said.
     full: bool,
     /// Declaring a module's list ([`declare_own`]): each declaration takes
     /// its place's id, the same sound again too (Astra's fourth review: it
@@ -255,7 +255,7 @@ pub fn register(lua: &Lua, gmnb: &Table) -> mlua::Result<()> {
     let sounds: Shared = Rc::default();
     lua.set_app_data(sounds.clone());
     // The handles given out, by the sound's order from 1; [0] is the
-    // sound that plays nothing (a 33rd sound, say).
+    // sound that plays nothing (one past the most, say).
     let handles: Rc<RefCell<Vec<Table>>> = Rc::new(RefCell::new(vec![handle(lua, 0)?]));
 
     // Called again with the same arguments, both return the same sound at
@@ -1063,17 +1063,16 @@ fn read_recipe(v: &Value, notes: &mut Notes) -> Option<Recipe> {
 
     let layers = get(t, "layers");
     let Value::Table(list) = &layers else {
-        wrong(".layers", "a list of 1 to 8 layers", &layers, notes);
+        wrong(".layers", "a list of layers", &layers, notes);
         return None;
     };
     let n = list.raw_len();
-    if n == 0 || n > limits::LAYERS {
+    // (0.3 took 1 to 8; 0.4, round 23, any number: the theme's
+    // layer-seconds hold what they cost.)
+    if n == 0 {
         notes.push(
             ".layers",
-            format!(
-                "{n} layers; a recipe has 1 to {}. The sound is silent",
-                limits::LAYERS
-            ),
+            "0 layers; a recipe has a layer or more. The sound is silent",
         );
         return None;
     }
@@ -1256,18 +1255,8 @@ fn slot(v: &ThemeValue, path: &str, notes: &mut Notes) -> Option<Slot> {
     let sounds: Vec<SoundId> = match (sound_id(given), given) {
         (Some(id), _) => vec![id],
         (None, ThemeValue::Array(list)) => {
-            if list.len() > limits::ENTRY_SOUNDS {
-                notes.push(
-                    &format!("{path}.sound"),
-                    format!(
-                        "{} sounds; an entry chooses from at most {}. The rest are left out",
-                        list.len(),
-                        limits::ENTRY_SOUNDS
-                    ),
-                );
-            }
             let mut ids = Vec::new();
-            for (i, s) in list.iter().take(limits::ENTRY_SOUNDS).enumerate() {
+            for (i, s) in list.iter().enumerate() {
                 match sound_id(s) {
                     Some(id) => ids.push(id),
                     None => notes.push(&format!("{path}.sound[{}]", i + 1), "expected a sound"),
@@ -1377,19 +1366,8 @@ pub fn parse_choice(v: &ThemeValue, notes: &mut Notes) -> Choice {
         ThemeValue::Nil => Choice::Table,
         ThemeValue::Bool(false) => Choice::Silence,
         ThemeValue::Array(list) => {
-            if list.len() > limits::PLAYS_PER_EVENT {
-                notes.push(
-                    "sound()",
-                    format!(
-                        "{} plays; an event starts at most {}. The rest are left out",
-                        list.len(),
-                        limits::PLAYS_PER_EVENT
-                    ),
-                );
-            }
             let plays: Vec<Play> = list
                 .iter()
-                .take(limits::PLAYS_PER_EVENT)
                 .enumerate()
                 .filter_map(|(i, p)| play(p, &format!("sound()[{}]", i + 1), notes))
                 .collect();

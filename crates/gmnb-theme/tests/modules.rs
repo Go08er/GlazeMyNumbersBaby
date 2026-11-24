@@ -388,12 +388,12 @@ fn wrong_calls_do_nothing_and_are_noted_once_per_call_site() {
         "16 bytes at 65528 don't fit its memory of 65536",
         "it takes an offset (a whole number) and a buffer",
         "8 bytes at 65530 aren't in its memory of 65536",
-        "2097152 bytes; one read is at most 1048576",
+        "2097152 bytes at 0 aren't in its memory of 65536",
         "4×4 at 65520 isn't in its memory of 65536",
-        "16385×1; a module's picture is at most 262144 pixels, 1 to 16384 a side",
-        "0×4; a module's picture is at most 262144 pixels",
-        "600×600; a module's picture is at most 262144 pixels",
-        "4294967295×4294967295; a module's picture is at most 262144 pixels",
+        "16385×1; a module's picture is 1 to 16384 pixels a side",
+        "0×4; a module's picture is 1 to 16384 pixels a side",
+        "600×600 at 0 isn't in its memory of 65536",
+        "4294967295×4294967295; a module's picture is 1 to 16384 pixels a side",
         "picture:take takes a module",
         "1×1 at 65537 isn't in its memory",
     ] {
@@ -965,10 +965,11 @@ fn ready_says_whether_a_take_would_be_taken_and_owes_the_redraw() {
 }
 
 #[test]
-fn a_module_picture_is_any_shape_of_as_many_pixels_as_a_field() {
-    // A field's 262 144 pixels, in whatever shape the window gives it:
-    // Swirls' at 1920×1080 is 533×300, Aurora's light as wide as the
-    // window and a few rows tall.
+fn a_module_picture_is_any_shape_within_its_sides() {
+    // Whatever shape the window gives it: Swirls' at 1920×1080 is 533×300,
+    // Aurora's light as wide as the window and a few rows tall; and more
+    // than a field's 262 144 pixels, which 0.3 held it to (round 23: the
+    // image total holds them).
     let d = dir("picshape");
     d.wat(
         "paint.wasm",
@@ -990,27 +991,24 @@ fn a_module_picture_is_any_shape_of_as_many_pixels_as_a_field() {
         assert(square:take(paint, 0, 512, 512))
         paint:call("fill", 533, 300, 0)
         assert(swirls:take(paint, 0, 533, 300))
-        -- One row more, or one column: over.
-        assert(not swirls:take(paint, 0, 16384, 17))
+        -- One row more: taken (0.3 refused it). One column more than a
+        -- side: over.
+        assert(swirls:take(paint, 0, 16384, 17))
         assert(not swirls:take(paint, 0, 16385, 16))
-        assert(swirls.width == 533 and swirls.height == 300)
+        assert(swirls.width == 16384 and swirls.height == 17)
         "#,
     );
     drawn(&theme);
     assert_eq!(
         theme.api().pictures().decoded_bytes(),
-        (16384 * 16 + 512 * 512 + 533 * 300) * 4
+        (16384 * 16 + 512 * 512 + 16384 * 17) * 4
     );
     let all = notes(&theme);
     told(
         &all,
-        "16384×17; a module's picture is at most 262144 pixels",
+        "16385×16; a module's picture is 1 to 16384 pixels a side",
     );
-    told(
-        &all,
-        "16385×16; a module's picture is at most 262144 pixels",
-    );
-    assert_eq!(all.len(), 2, "{all:?}");
+    assert_eq!(all.len(), 1, "{all:?}");
 }
 
 #[test]
@@ -2131,4 +2129,32 @@ fn a_module_compiled_before_is_checked_as_it_is_used_now() {
         "{:?}",
         theme.notes.list
     );
+}
+
+/// Round 23: `module:read` copies out as much as the theme's Luau heap has
+/// room for (0.3 took 1 MiB a read at most). A read past the room is
+/// refused, as any read that can't be made, with a note: never a memory
+/// error that would unload the theme.
+#[test]
+fn a_read_is_held_to_the_heaps_room() {
+    let d = dir("readroom");
+    d.wat(
+        "paint.wasm",
+        &PAINT.replace(
+            "(memory (export \"memory\") 1)",
+            "(memory (export \"memory\") 160)",
+        ),
+    );
+    let theme = d.background(
+        r#"local paint = gmnb.module("paint.wasm")"#,
+        r#"
+        local two = paint:read(0, 2 * 1048576)
+        assert(two ~= nil and buffer.len(two) == 2 * 1048576)
+        two = nil
+        assert(paint:read(0, 9 * 1048576) == nil)
+        "#,
+    );
+    drawn(&theme);
+    assert!(!theme.is_dead());
+    told(&notes(&theme), "the theme's memory has room for");
 }

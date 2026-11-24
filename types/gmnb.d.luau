@@ -762,8 +762,8 @@ export type ModulePicture = {
 	-- width × height × 4 bytes of the module's memory at offset become
 	-- the picture for this layer: red, green, blue, opacity,
 	-- premultiplied (unlike Pixels' set; a colour above its opacity is
-	-- clamped to it), rows from the top; any shape of up to 262 144
-	-- pixels, 1 to 16 384 a side. Returns false, changing nothing, if it
+	-- clamped to it), rows from the top; any shape, 1 to 16 384 a side,
+	-- its pixels within the theme's image total. Returns false, changing nothing, if it
 	-- isn't ready, or if the bytes aren't in the module's memory (with a
 	-- note). The same bytes as this layer's last again change nothing and
 	-- cost nothing. A draw shows the picture as it was when drawn.
@@ -1088,7 +1088,7 @@ export type SynthEffect = {
 }
 
 export type Recipe = {
-	-- 1 to 8, mixed.
+	-- One or more, mixed.
 	layers: { SynthLayer },
 	-- Up to 4, applied to the mix in order.
 	effects: { SynthEffect }?,
@@ -1104,11 +1104,12 @@ export type Play = {
 	sound: Sound,
 	-- 0 to 1. Default 1.
 	volume: number?,
-	-- Speed and with it pitch, 0.5 to 2. Default 1.
+	-- Speed and with it pitch, 1/1024 to 1024 (0.5 an octave down, 2 one
+	-- up). Default 1.
 	rate: number?,
 	-- -1 left to 1 right. Default 0.
 	pan: number?,
-	-- Seconds before it starts, up to 1.
+	-- Seconds before it starts, up to 86 400.
 	delay: number?,
 }
 
@@ -1117,7 +1118,7 @@ export type Varied = number | { number }
 
 -- What the `sounds` table holds for one event name.
 export type SoundEntry = Sound | false | {
-	-- One sound, or up to 8 to choose from.
+	-- One sound, or a list of them to choose from.
 	sound: Sound | { Sound },
 	-- "cycle" (the default): the list in turn, ranges at random.
 	-- "random": both at random. "key": by the key pressed, so the same
@@ -1162,7 +1163,7 @@ export type Sounds = {
 export type SoundEvent = Event & { pan: number }
 
 -- nil: let the `sounds` table decide. false: play nothing. Else what to
--- play: a sound, one play, or up to 4 plays together.
+-- play: a sound, one play, or a list of plays together.
 export type SoundChoice = nil | false | Sound | Play | { Play }
 
 ---------------------------------------------------------------------------

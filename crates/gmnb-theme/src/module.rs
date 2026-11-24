@@ -78,9 +78,6 @@ const STACK: usize = 512 << 10;
 /// Tables a module may have, and the elements of each.
 const TABLES: usize = 4;
 const TABLE_ELEMENTS: usize = 65_536;
-/// What one `module:read` may copy out, in bytes: the buffer it makes is
-/// in the theme's Luau heap, whose cap unloads the theme.
-pub const READ_BYTES: usize = 1 << 20;
 /// Compiled modules kept for the session.
 const CACHE_SIZE: usize = 8;
 /// Call sites whose wrong calls are noted (one note each).
@@ -2742,6 +2739,18 @@ fn write(
     Ok(())
 }
 
+/// What a Luau buffer takes besides its bytes, at most.
+const BUFFER_HEADER: usize = 64;
+
+/// Bytes the Luau heap has left under its cap (`None`: it has none, as
+/// while the host allocates).
+fn heap_room(lua: &Lua) -> Option<usize> {
+    // (Read by setting it: no allocation runs in between.)
+    let cap = lua.set_memory_limit(0).ok()?;
+    let _ = lua.set_memory_limit(cap);
+    (cap > 0).then(|| cap.saturating_sub(lua.used_memory()))
+}
+
 /// `module:read(offset, length)`: a new buffer.
 fn read(
     lua: &Lua,
@@ -2759,9 +2768,15 @@ fn read(
                 "{what}: {file}: it takes an offset and a length (whole numbers)"
             ));
         };
-        if length > READ_BYTES {
+        // The buffer it makes is in the theme's Luau heap, whose cap is
+        // fatal: a read the heap has no room for is refused here instead,
+        // as any other read that can't be made. (0.3 took 1 MiB a read at
+        // most; 0.4, round 23, what the heap has room for.)
+        if let Some(room) = heap_room(lua)
+            && length.saturating_add(BUFFER_HEADER) > room
+        {
             return Err(format!(
-                "{what}: {file}: {length} bytes; one read is at most {READ_BYTES}"
+                "{what}: {file}: {length} bytes; the theme's memory has room for {room} more"
             ));
         }
         let memory = memory(&mut m, at, &file, what)?;

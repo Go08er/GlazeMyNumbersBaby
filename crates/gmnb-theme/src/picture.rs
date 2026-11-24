@@ -187,19 +187,16 @@ fn evicted(state: &CanvasState, taker: Taker) -> Option<Taker> {
 }
 
 /// Why a module's picture can't be `width × height`, if it can't: 1 to
-/// [`DrawLimits::module_picture_side`] a side, and no more than
-/// [`DrawLimits::module_picture_pixels`] pixels (any shape).
+/// [`DrawLimits::module_picture_side`] a side. (Its pixels are held to the
+/// image total, [`DrawLimits::image_bytes`], with the theme's others: 0.3's
+/// 262,144 pixels at most is gone in 0.4, round 23.)
 pub(crate) fn module_size(limits: &DrawLimits, width: u64, height: u64) -> Result<(), String> {
     let side = u64::from(limits.module_picture_side);
-    let pixels = u64::from(limits.module_picture_pixels);
-    let fits = (1..=side).contains(&width)
-        && (1..=side).contains(&height)
-        && width.checked_mul(height).is_some_and(|n| n <= pixels);
-    if fits {
+    if (1..=side).contains(&width) && (1..=side).contains(&height) {
         Ok(())
     } else {
         Err(format!(
-            "{width}×{height}; a module's picture is at most {pixels} pixels, 1 to {side} a side"
+            "{width}×{height}; a module's picture is 1 to {side} pixels a side"
         ))
     }
 }
@@ -763,15 +760,8 @@ impl Pictures {
             return known;
         }
         let limits = self.limits.clone();
-        // A file that fails has used one of the count too: however a
-        // theme's hooks are written, the app tries at most that many.
-        if self.tried >= limits.images {
-            let note = format!(
-                "gmnb.image: {file}: a theme may load {} images; left out",
-                limits.images
-            );
-            return self.refuse(key, note);
-        }
+        // (0.3 tried 16 files at most, good or bad; 0.4, round 23, any: each
+        // read is the call's own time, of a file of the theme's folder.)
         self.tried += 1;
         let bytes = match self.source.read(file, limits.image_file) {
             Ok(bytes) => bytes,
@@ -825,13 +815,6 @@ impl Pictures {
             return known;
         }
         let limits = self.limits.clone();
-        if self.animations_tried >= limits.animations {
-            let note = format!(
-                "gmnb.animation: {file}: a theme may load {} animations; left out",
-                limits.animations
-            );
-            return self.refuse(key, note);
-        }
         self.animations_tried += 1;
         let bytes = match self.source.read(file, limits.animation_file) {
             Ok(bytes) => Bytes::new(bytes),
@@ -840,7 +823,8 @@ impl Pictures {
         // Its frames are counted and their delays read; none is decoded.
         let caps = AnimLimits {
             side: limits.animation_side,
-            frames: limits.animation_frames,
+            // (As many as the file holds: 0.3 took 2048.)
+            frames: u32::MAX,
         };
         let timeline = match gmnb_media::open(&bytes, &caps) {
             Ok(timeline) => timeline,
@@ -897,13 +881,6 @@ impl Pictures {
         if width > side || height > side {
             let note = format!(
                 "gmnb.pixels: {width}×{height}; a picture the theme fills is at most {side}×{side}"
-            );
-            return self.refuse(key, note);
-        }
-        if self.canvases.values().filter(|c| !c.module).count() >= self.limits.canvases {
-            let note = format!(
-                "gmnb.pixels: a theme may make {} pictures to fill; left out",
-                self.limits.canvases
             );
             return self.refuse(key, note);
         }

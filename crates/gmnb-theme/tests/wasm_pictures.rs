@@ -142,7 +142,9 @@ fn a_modules_pictures_are_taken_at_every_size_the_caps_allow() {
 fn takes_past_a_cap_or_past_the_memory_answer_0_with_a_note_and_change_nothing() {
     let past = MEMORY - 3;
     let bad = [
-        ("513x512", take("$p1", "0", "513", "512")),
+        // (513 × 512 is taken since round 23: 0.3 held a module's picture to
+        // 262,144 pixels. 641 rows of 512 are past the memory.)
+        ("641x512", take("$p1", "0", "641", "512")),
         ("16385x1", take("$p1", "0", "16385", "1")),
         ("1x16385", take("$p1", "0", "1", "16385")),
         ("0x1", take("$p1", "0", "0", "1")),

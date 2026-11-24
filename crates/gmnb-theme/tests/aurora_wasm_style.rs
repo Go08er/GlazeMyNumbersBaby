@@ -267,16 +267,20 @@ fn its_style_takes_the_desktops_font_as_luau_auroras_does() {
             compare(&mut luau, &mut wasm, &c, &format!("{family:?} {size}"));
         }
     }
-    // A family longer than a value's string may be: neither is taken, and
-    // each is one failure of its hook.
+    // A family longer than a value's strings may be in all (1 MiB): Luau's
+    // isn't taken, one failure of its hook. The module (its bytes are
+    // 0.3's) reads 4,096 bytes of a family at most and answers 4,097 `?`
+    // past them, which 0.3 refused as a string past 4 KiB; since round 23
+    // (no cap on one string) its style is taken, of a family no font has.
+    // The two differ only for a desktop font named past 4,096 bytes.
     let c = Ctx {
         options,
-        font: ("x".repeat(5000), 15.0),
+        font: ("x".repeat((1 << 20) + 1), 15.0),
         ..Ctx::default()
     };
-    assert!(luau.style_value(&c).is_err() && wasm.style_value(&c).is_err());
+    assert!(luau.style_value(&c).is_err() && wasm.style_value(&c).is_ok());
     let struck = |t: &Theme| t.def.style.as_ref().unwrap().strikes();
-    assert_eq!((struck(&luau), struck(&wasm)), (1, 1));
+    assert_eq!(struck(&wasm), 0);
 }
 
 /// Two accents with one hex, after another palette and after 32 others:

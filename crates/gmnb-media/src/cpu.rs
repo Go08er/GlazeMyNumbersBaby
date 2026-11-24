@@ -1,6 +1,6 @@
 //! Processor time: what a thread has run, not what the clock on the wall
-//! says. The media thread's quarter of a core is measured in it, so a
-//! machine busy with other things doesn't make an animation rest longer.
+//! says. What the media thread's frames cost is measured in it, so a
+//! machine busy with other things doesn't make an animation play slower.
 
 use std::time::Duration;
 

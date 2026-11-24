@@ -1,7 +1,7 @@
 //! Events (docs/theming.md, "Events"): what happened recently, as data a
 //! draw hook reads from `frame.events`. Each layer keeps its own
 //! [`Ring`]: the kinds its `events` table names, each for as long as it
-//! says (at most [`MAX_LIFE`] seconds), at most [`MAX_EVENTS`] of them.
+//! says, at most [`MAX_EVENTS`] of them.
 //!
 //! Time is the caller's: nothing here reads a clock.
 
@@ -10,10 +10,11 @@ use std::collections::{BTreeMap, VecDeque};
 use crate::draw::Rect;
 use crate::tokens::OptionValue;
 
-/// Events kept per layer.
-pub const MAX_EVENTS: usize = 32;
-/// The longest an event is kept, in seconds.
-pub const MAX_LIFE: f64 = 5.0;
+/// Events kept per layer: what bounds the tables a frame is told them in
+/// (some 1.5 KB of the host's allowance an event). 0.3 kept 32, each for 5 s
+/// at most; 0.4, round 23, 256, each for as long as its layer says (1,024
+/// a layer took 1.5 MB, past the host's 1 MiB, and the frame was refused).
+pub const MAX_EVENTS: usize = 256;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum EventKind {
@@ -260,7 +261,7 @@ impl Ring {
             .iter()
             .filter_map(|(name, kind)| {
                 let life = *events.get(*name)?;
-                (life > 0.0).then(|| (*kind, life.min(MAX_LIFE)))
+                (life > 0.0).then_some((*kind, life))
             })
             .collect();
         Ring {
@@ -382,12 +383,14 @@ mod tests {
     }
 
     #[test]
-    fn at_most_five_seconds_and_thirty_two_events() {
+    fn as_long_as_it_says_and_the_most_events() {
+        // A minute is kept a minute (0.3: 5 s at most).
         let mut r = ring(&[("press", 60.0)]);
         r.push(0.0, press());
-        assert_eq!(r.at(5.0).count(), 1);
-        assert_eq!(r.at(5.01).count(), 0);
-        for i in 0..40 {
+        assert_eq!(r.at(59.9).count(), 1);
+        assert_eq!(r.at(60.01).count(), 0);
+        let n = MAX_EVENTS + 8;
+        for i in 0..n {
             let mut e = press();
             e.x = i as f32;
             r.push(100.0, e);
@@ -395,6 +398,6 @@ mod tests {
         let kept: Vec<f32> = r.at(100.0).map(|(_, e)| e.x).collect();
         assert_eq!(kept.len(), MAX_EVENTS);
         // The oldest went first; the newest is last.
-        assert_eq!((kept[0], kept[31]), (8.0, 39.0));
+        assert_eq!((kept[0], kept[MAX_EVENTS - 1]), (8.0, (n - 1) as f32));
     }
 }

@@ -284,9 +284,9 @@ fn hostile_stills_draw_nothing_and_are_told_once() {
 }
 
 #[test]
-fn a_file_that_fails_has_used_one_of_the_count() {
-    // However a theme's hooks are written, the app tries at most sixteen
-    // image files, good or bad.
+fn a_file_that_fails_is_noted_and_the_rest_are_tried() {
+    // 0.3 tried sixteen image files at most, good or bad; since round 23
+    // there is no count: each read is the call's own time.
     let d = dir("count");
     d.put("ok.png", &fixture("still.png"));
     let theme = d.background(
@@ -298,20 +298,18 @@ fn a_file_that_fails_has_used_one_of_the_count() {
         "##,
     );
     for _ in 0..3 {
-        // Sixteen were looked for; the good one came too late.
-        assert_eq!(drawn(&theme, 0.0).again, Some(0.0));
+        // The good one is found after forty missing.
+        assert!(drawn(&theme, 0.0).again.is_some_and(|w| w > 0.0));
     }
     let told = notes(&theme);
+    // (The notes a theme is told are 32 at most.)
     assert_eq!(
         told.iter().filter(|n| n.contains("missing")).count(),
         32,
         "{told:?}"
     );
-    assert!(
-        told.iter().any(|n| n.contains("may load 16 images")),
-        "{told:?}"
-    );
-    assert!(theme.api().pictures().is_empty());
+    assert!(!told.iter().any(|n| n.contains("may load")), "{told:?}");
+    assert_eq!(theme.api().pictures().len(), 1);
 }
 
 // ---- Animations --------------------------------------------------------------------
@@ -366,21 +364,21 @@ fn animations_load_with_their_frames_counted_and_none_decoded() {
 }
 
 #[test]
-fn animations_are_capped_in_number_size_frames_and_weight() {
+fn animations_are_capped_in_size_and_weight() {
+    // Any number of animations (0.3: 4), of any number of frames (0.3:
+    // 2048): their files' 8 MiB and the image total hold them.
     let d = dir("animcaps");
     for i in 1..=5 {
         d.put(&format!("{i}.gif"), &tiny_gif(4, 4, &[10, 10]));
     }
     let theme = d.load(
         r##"
-        for i = 1, 4 do assert(gmnb.animation(i .. ".gif").frames == 2) end
-        local fifth = gmnb.animation("5.gif")
-        assert(fifth.width == 0 and fifth.frames == nil)
+        for i = 1, 5 do assert(gmnb.animation(i .. ".gif").frames == 2) end
         return { api = 1, name = "T" }
         "##,
     );
     let told = notes(&theme);
-    assert!(told[0].contains("may load 4 animations"), "{told:?}");
+    assert!(told.is_empty(), "{told:?}");
 
     let d = dir("animcaps2");
     let mut heavy = tiny_gif(4, 4, &[10, 10]);
@@ -391,25 +389,23 @@ fn animations_are_capped_in_number_size_frames_and_weight() {
         .put("photo.jpg", &fixture("baseline.jpg"));
     let theme = d.load(
         r##"
-        for _, file in { "wide.gif", "long.gif", "heavy.gif", "photo.jpg" } do
+        for _, file in { "wide.gif", "heavy.gif", "photo.jpg" } do
             local a = gmnb.animation(file)
             assert(a.width == 0 and a.height == 0, file)
         end
-        -- Each used one of the four: there is none left.
-        assert(gmnb.animation("none.gif").width == 0)
+        assert(gmnb.animation("long.gif").frames == 2049)
         return { api = 1, name = "T" }
         "##,
     );
     let told = notes(&theme);
     for part in [
         "wide.gif is 1025×4; an animation is at most 1024×1024",
-        "long.gif has more than 2048 frames",
         "heavy.gif is 8388609 bytes",
         "photo.jpg is a JPEG file; an animation is a GIF, PNG or WebP file",
-        "may load 4 animations",
     ] {
         assert!(told.iter().any(|n| n.contains(part)), "{part}: {told:?}");
     }
+    assert_eq!(told.len(), 3, "{told:?}");
 
     // The image total: a 1024 × 1024 GIF counts as 17 MiB of the 32.
     let d = dir("animcaps3");
@@ -462,8 +458,9 @@ fn an_animation_plays_on_its_layers_clock_and_asks_for_its_next_frame() {
         (0.1, 1, 0.2),
         (0.25, 1, 0.05),
         (0.31, 2, 0.29),
-        // A frame is never asked for within a thirtieth of a second.
-        (0.59, 2, 1.0 / 30.0),
+        // A frame is never asked for within a fiftieth of a second, the
+        // shortest a frame is (0.3: a thirtieth).
+        (0.59, 2, 0.02),
         // The loop wraps to the first frame.
         (0.61, 0, 0.09),
         // Drawn a millisecond before a frame starts (a timer of whole
@@ -473,7 +470,7 @@ fn an_animation_plays_on_its_layers_clock_and_asks_for_its_next_frame() {
         (0.2992, 2, 0.3008),
         (0.5992, 0, 0.1008),
         // Three milliseconds before is too early.
-        (0.097, 0, 1.0 / 30.0),
+        (0.097, 0, 0.02),
         (0.75, 1, 0.15),
         (60.0 * 0.6 + 0.35, 2, 0.25),
     ] {
@@ -775,21 +772,22 @@ fn a_theme_fills_a_picture_from_a_buffer() {
 }
 
 #[test]
-fn pictures_to_fill_are_capped_in_size_number_and_changes() {
+fn pictures_to_fill_are_capped_in_size_and_changes() {
     let d = dir("pixelcaps");
     d.put("big1.png", &png_header(2048, 2048))
         .put("big2.png", &png_header(2048, 2000));
     let theme = d.background(
         r##"
         local small = buffer.create(8)
-        -- Over 512 × 512: no picture, and a `set` that takes nothing.
-        local wide = gmnb.pixels(513, 2)
+        -- Over 16 384 a side (0.3: 512): no picture, and a `set` that
+        -- takes nothing.
+        local wide = gmnb.pixels(16385, 2)
         assert(wide.width == 0 and wide.height == 0 and wide:set(small) == false)
         local made = {}
         for h = 1, 5 do made[h] = gmnb.pixels(1, h) end
-        -- The fifth is one too many.
-        assert(made[4].height == 4 and made[5].height == 0 and made[5]:set(small) == false)
-        assert(gmnb.pixels(512, 512).width == 0)
+        -- Five, and any more (0.3 made four).
+        assert(made[4].height == 4 and made[5].height == 5)
+        assert(gmnb.pixels(513, 512).width == 513)
         -- What isn't a size is an error.
         for _, size in { { 0, 4 }, { 2.5, 4 }, { 4, -1 }, { "4", 4 }, { 4 } } do
             assert(not pcall(gmnb.pixels, size[1], size[2]))
@@ -813,14 +811,14 @@ fn pictures_to_fill_are_capped_in_size_number_and_changes() {
         "##,
     );
     let told = notes(&theme);
-    for part in [
-        "513×2; a picture the theme fills is at most 512×512",
-        "may make 4 pictures to fill",
-    ] {
-        assert!(told.iter().any(|n| n.contains(part)), "{part}: {told:?}");
-    }
-    assert_eq!(theme.api().pictures().len(), 4);
-    assert_eq!(theme.api().pictures().decoded_bytes(), (1 + 2 + 3 + 4) * 4);
+    let part = "16385×2; a picture the theme fills is at most 16384×16384";
+    assert!(told.iter().any(|n| n.contains(part)), "{part}: {told:?}");
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(theme.api().pictures().len(), 6);
+    assert_eq!(
+        theme.api().pictures().decoded_bytes(),
+        (1 + 2 + 3 + 4 + 5) * 4 + 513 * 512 * 4
+    );
     let now = clock(&theme, 7.0);
     for i in 0..3 {
         now.set(7.0 + f64::from(i));

@@ -861,31 +861,6 @@ fn dropped(name: &str, top: &str, body: &str, cap: &str) {
 #[test]
 fn a_frame_over_a_cap_is_dropped_and_three_switch_the_hook_off() {
     dropped(
-        "ops",
-        "",
-        "for i = 1, 4097 do draw:rect(0, 0, 1, 1, '#fff') end",
-        "more than 4096 draw calls",
-    );
-    dropped(
-        "pushes",
-        "",
-        "for i = 1, 33 do draw:push_opacity(0.9) end",
-        "more than 32 pushes",
-    );
-    // A mask is two pushes.
-    dropped(
-        "masks",
-        "",
-        "for i = 1, 17 do draw:push_mask() end",
-        "more than 32 pushes",
-    );
-    dropped(
-        "saves",
-        "",
-        "for i = 1, 33 do draw:save() end",
-        "more than 32 saves",
-    );
-    dropped(
         "segments",
         "local p = gmnb.path() for i = 1, 5000 do p:line_to(i, i) end",
         "for i = 1, 4 do draw:fill(p, '#fff') end",
@@ -921,22 +896,12 @@ fn a_frame_over_a_cap_is_dropped_and_three_switch_the_hook_off() {
         "for i = 1, 33 do draw:text('x', 0, 0, nil, '#fff') draw:text_size('x', nil) end",
         "more than 64 text calls",
     );
-    dropped(
-        "blur",
-        "",
-        "draw:push_blur(100.5)",
-        "a blur of more than 100 px",
-    );
-    dropped(
-        "shadowblur",
-        "",
-        "draw:shadow(0, 0, 9, 9, 0, { blur = 101, color = '#000' })",
-        "a shadow blurred by more than 100 px",
-    );
+    // (A shadow table's blur is taken as 100 at most as written, with a
+    // note; one of 60 under a scale of 2 is 120 with the scales in force.)
     dropped(
         "pushshadowblur",
         "",
-        "draw:push_shadow({ { blur = 2, color = '#000' }, { blur = 400, color = '#000' } })",
+        "draw:scale(2, 2) draw:push_shadow({ { blur = 2, color = '#000' }, { blur = 60, color = '#000' } })",
         "a shadow blurred by more than 100 px",
     );
 }
@@ -1912,10 +1877,10 @@ fn images_come_from_the_themes_folder_within_their_caps() {
     std::fs::create_dir_all(&images).unwrap();
     std::fs::write(images.join("a.png"), png_header(64, 32)).unwrap();
     std::fs::write(images.join("b.jpg"), jpeg_header(300, 200)).unwrap();
-    std::fs::write(images.join("wide.png"), png_header(2049, 10)).unwrap();
+    std::fs::write(images.join("wide.png"), png_header(16_385, 10)).unwrap();
     std::fs::write(images.join("text.png"), b"not a picture").unwrap();
     let mut heavy = png_header(8, 8);
-    heavy.resize((4 << 20) + 1, 0);
+    heavy.resize((32 << 20) + 1, 0);
     std::fs::write(images.join("heavy.png"), heavy).unwrap();
     std::fs::write(d.0.join("outside.png"), png_header(4, 4)).unwrap();
     let theme = load_in(
@@ -1945,9 +1910,9 @@ fn images_come_from_the_themes_folder_within_their_caps() {
         .map(|n| n.message)
         .collect();
     for part in [
-        "wide.png is 2049×10",
+        "wide.png is 16385×10",
         "text.png is not a PNG, JPEG, WebP or GIF picture",
-        "heavy.png is 4194305 bytes",
+        "heavy.png is 33554433 bytes",
         "none.png",
         "outside.png",
         "/etc/passwd",
@@ -1980,7 +1945,7 @@ fn images_come_from_the_themes_folder_within_their_caps() {
         "{notes:?}"
     );
 
-    // Sixteen images, and 32 MiB decoded in all.
+    // Any number of images (0.3: sixteen), and 32 MiB decoded in all.
     let d = dir("manyimages");
     for i in 1..=17 {
         std::fs::write(d.0.join(format!("{i}.png")), png_header(16, 16)).unwrap();
@@ -1991,15 +1956,14 @@ fn images_come_from_the_themes_folder_within_their_caps() {
     let theme = load_in(
         &d,
         r##"
-        for i = 1, 16 do assert(gmnb.image(i .. ".png").width == 16) end
-        assert(gmnb.image("17.png").width == 0)
+        for i = 1, 17 do assert(gmnb.image(i .. ".png").width == 16) end
         return { api = 1, name = "T" }
         "##,
         patient(),
     );
-    assert_eq!(theme.api().pictures().len(), 16);
+    assert_eq!(theme.api().pictures().len(), 17);
     let notes = theme.take_draw_notes();
-    assert!(notes[0].message.contains("may load 16 images"), "{notes:?}");
+    assert!(notes.is_empty(), "{notes:?}");
     let theme = load_in(
         &d,
         r##"
@@ -3427,16 +3391,13 @@ fn a_blur_is_held_to_100_as_written_and_to_1000_on_screen() {
     // surface (some 16 megapixels: a window of 3840 × 2160).
     let ten = format!("draw:scale(10, 10) {}", blur("100"));
     assert!(charged("blur-ten", &ten, 3840.0, 2160.0).is_ok());
-    // Over 100 as written, whatever the scales.
+    // Over 100 as written is drawn where it is within 1,000 on screen
+    // (0.3 refused it whatever the scales; 0.4, round 23).
     let over = failed(
         "blur-written",
         &format!("draw:scale(0.5, 0.5) {}", blur("101")),
     );
-    assert!(
-        over.as_deref()
-            .is_some_and(|m| m.contains("draw:push_blur: a blur of more than 100 px")),
-        "{over:?}"
-    );
+    assert_eq!(over, None);
     // Over 1,000 on screen: just past it, turned, at a window's scale of
     // 2, and Gemini's fourth review's 10^12 (which the frame's cost alone
     // refused too).
@@ -3476,8 +3437,9 @@ fn a_blur_is_held_to_100_as_written_and_to_1000_on_screen() {
         );
     }
     // Gemini's fifth review, item 8: a box shadow's blur, held to 100 as
-    // written as 0.3 held it, drawn at 14,000 on screen (cheaply); held on
-    // screen to 10^6, a sanity cap.
+    // written as 0.3 held it, drawn at 14,000 on screen (cheaply). Its
+    // sanity cap of 10^6 on screen is gone (round 23): the frame's cost
+    // refuses one of 2 × 10^6 first.
     let shadow = |scale: &str, w: &str| {
         format!(
             "draw:scale({scale}, {scale}) draw:shadow(0, 0, {w}, {w}, 0, {{ blur = 100, color = '#000000' }})"
@@ -3486,9 +3448,9 @@ fn a_blur_is_held_to_100_as_written_and_to_1000_on_screen() {
     assert_eq!(failed("box-shadow", &shadow("140", "1000")), None);
     let refused = failed("box-shadow-far", &shadow("20000", "1e-4"));
     assert!(
-        refused.as_deref().is_some_and(|m| m.contains(
-            "draw:shadow: a shadow blurred by more than 1000000 pixels on screen, with the transform in force"
-        )),
+        refused
+            .as_deref()
+            .is_some_and(|m| m.contains("draw:shadow: a frame that would cost")),
         "{refused:?}"
     );
 }

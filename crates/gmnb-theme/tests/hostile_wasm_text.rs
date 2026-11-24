@@ -64,34 +64,27 @@ fn draw(t: &Theme) -> Result<(), String> {
 }
 
 #[test]
-fn text_past_4096_bytes_is_refused_before_it_is_copied() {
-    // (4,097 bytes is inside the one page of memory: it is the length that is
-    // refused, not where it points.)
+fn text_past_4096_bytes_is_read_as_any_other() {
+    // (0.3 refused more than 4,096 bytes before a byte was copied; 0.4,
+    // round 23, reads a text to its length, within the module's memory: what
+    // 8,192 bytes of `a` are, as 4,096 of them are below.)
+    let ok = "(memory.fill (i32.const 0) (i32.const 97) (i32.const 16384))
+        (if (i32.ne (call $color_hex (i32.const 0) (i32.const 8192) (i32.const 16384)) (i32.const 0)) (then unreachable))
+        (if (f64.eq (call $note (i32.const 0) (i32.const 8192)) (call $note (i32.const 0) (i32.const 8192))) (then unreachable))
+        (if (i32.ne (call $kind (i32.const 0) (i32.const 8192)) (i32.const 0)) (then unreachable))
+        (if (i32.ne (call $text (i32.const 0) (i32.const 8192) (i32.const 16384) (i32.const 8)) (i32.const -1)) (then unreachable))";
+    let (_d, t) = theme("long", 1, ok);
+    assert_eq!(draw(&t), Ok(()));
+    // A length that is negative is a huge one, as everywhere: past the
+    // memory, refused before a byte is copied.
     for (call, words) in [
         (
-            "(drop (call $color_hex (i32.const 0) (i32.const 4097) (i32.const 8192)))",
-            "color_hex: text of more than 4096 bytes",
-        ),
-        (
-            "(drop (call $note (i32.const 0) (i32.const 4097)))",
-            "note: text of more than 4096 bytes",
-        ),
-        (
-            "(drop (call $kind (i32.const 0) (i32.const 4097)))",
-            "ctx_option: text of more than 4096 bytes",
-        ),
-        (
-            "(drop (call $number (i32.const 0) (i32.const 4097)))",
-            "ctx_option: text of more than 4096 bytes",
-        ),
-        (
-            "(drop (call $text (i32.const 0) (i32.const 4097) (i32.const 8192) (i32.const 8)))",
-            "ctx_option: text of more than 4096 bytes",
-        ),
-        // A length that is negative is a huge one, as everywhere.
-        (
             "(drop (call $color_hex (i32.const 0) (i32.const -1) (i32.const 8192)))",
-            "color_hex: text of more than 4096 bytes",
+            "aren't in the module's memory",
+        ),
+        (
+            "(drop (call $note (i32.const 0) (i32.const -1)))",
+            "aren't in the module's memory",
         ),
     ] {
         let (_d, t) = theme("past", 1, call);

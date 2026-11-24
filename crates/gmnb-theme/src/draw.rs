@@ -30,16 +30,18 @@ use crate::path::{self, Path};
 use crate::picture::{Canvas, ImageId, PictureKind, Pictures, Taker};
 use crate::types::*;
 
-/// The draw API's caps (docs/theming.md, "Limits").
+/// The draw API's caps (docs/theming.md, "Limits"). (0.4, round 23: a
+/// frame's draw calls, and its pushes and saves open at once, have no
+/// count of their own, nor a blur as written: a hook's deadline and the
+/// meter hold them. Measured with the deadline lifted,
+/// 2^20 rects of a pixel drew in 1.2 s a frame and 0.8 GB (the software
+/// renderer) or 1.25 GB (GL on llvmpipe), 1,024 clips one in another and
+/// 2,048 saves drew; within its 8 ms a Luau hook makes some 5,000 to 8,000
+/// calls, a few hundred clips or a thousand saves. The meter refused 512
+/// opacities one in another, a `draw:shadow` blurred by 1,000 (6 times what a frame may cost) and a
+/// `push_shadow` by 1,000 on screen (1.8 times).)
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DrawLimits {
-    /// Draw calls per `draw`.
-    pub ops: usize,
-    /// Pushes open at once (a mask or a blend counts twice: it takes two
-    /// pops).
-    pub pushes: usize,
-    /// Saves open at once.
-    pub saves: usize,
     /// Path segments per frame, over all paths filled or stroked.
     pub path_segments: usize,
     /// SVG path data per frame, in bytes, over all paths filled or stroked,
@@ -55,65 +57,67 @@ pub struct DrawLimits {
     /// and a gradient fill read it five times, 55 ms): a hook's own deadline
     /// of 8 ms ends such a frame first.
     pub svg_bytes: usize,
-    /// Text per `draw:text` or `draw:text_size` call, in bytes.
+    /// Text per `draw:text` or `draw:text_size` call, in bytes. (Kept in
+    /// round 23, with [`DrawLimits::text_calls`]: together they bound what
+    /// text a frame and each Settings tile hand the toolkit, which the
+    /// meter doesn't price by its length (it charges each glyph once). On GL
+    /// on llvmpipe laid-out text held some 200 bytes a byte: 64 texts of
+    /// 64 KiB a frame held 824 MB, and 64 of 1 MiB passed the 4 GiB ceiling
+    /// (an abort); one `draw:text_size` of 1 MiB took 0.33 s in one call.)
     pub text_bytes: usize,
     /// Text calls per frame.
     pub text_calls: usize,
-    /// A blur's radius and a shadow's blur, in pixels.
-    pub blur: u32,
-    /// An image file, in bytes.
+    /// An image file, in bytes: read whole inside the call that names it,
+    /// one allocation of its size. 0.3 took 4 MiB; 0.4, round 23, 32 MiB,
+    /// the image total (a read of 32 MiB took 31 to 34 ms, of 256 MiB 216 to
+    /// 237 ms, in one call).
     pub image_file: u64,
-    /// An image's width and height, decoded.
+    /// An image's width and height, decoded: within half of Cairo's
+    /// largest surface. 0.3 took 2048; 0.4, round 23, 16,384, the pixels
+    /// held to [`DrawLimits::image_bytes`] (8192 × 1024 and 16,384 × 512, PNG
+    /// and JPEG, drew at 175 MB peak on the software renderer, 372 MB on GL).
     pub image_side: u32,
-    /// Images a theme may load.
-    pub images: usize,
     /// All of a theme's images decoded (four bytes a pixel), in bytes.
+    /// (Since 0.4, round 23, the images, animations and pictures to fill a
+    /// theme may make have no count of their own: 1,024 images, 64
+    /// animations and 1,024 pictures to fill drew within 70 MB on the
+    /// software renderer and 370 MB on GL.)
     pub image_bytes: u64,
-    /// An animation file, in bytes.
+    /// An animation file, in bytes. (Its frames have no count of their own
+    /// since round 23: the file's bytes hold them, and 65,536 were counted in
+    /// 20 to 33 ms, in one call.)
     pub animation_file: u64,
     /// An animation's canvas: its width and height.
     pub animation_side: u32,
-    /// An animation's frames.
-    pub animation_frames: u32,
-    /// Animations a theme may load.
-    pub animations: usize,
-    /// A picture the theme fills (`gmnb.pixels`): its width and height.
+    /// A picture the theme fills (`gmnb.pixels`): its width and height. 0.3
+    /// took 512; 0.4, round 23, 16,384, the pixels held to
+    /// [`DrawLimits::image_bytes`] (16,384 × 512 and 4096 × 2048, set every
+    /// frame, held 209 MB on the software renderer and 436 MB on GL, level).
     pub canvas_side: u32,
-    /// Pictures a theme may make to fill.
-    pub canvases: usize,
-    /// Pictures a theme's modules may fill (`module:picture`).
+    /// Pictures a theme's modules may fill (`module:picture`). (Round 23
+    /// kept it: a module's picture is of no size, and counts for nothing in
+    /// [`DrawLimits::image_bytes`], until its first take, and each call
+    /// makes another.)
     pub module_pictures: usize,
-    /// A module's picture, in pixels: any shape, as many as `draw:field`
-    /// coloured until 0.4, so that a wide window's field fits (Swirls' at
-    /// 1920×1080 is 533×300; Aurora's light is as wide as the window).
-    pub module_picture_pixels: u32,
-    /// A module's picture: its width and height.
+    /// A module's picture: its width and height, any shape within them,
+    /// its pixels held to [`DrawLimits::image_bytes`].
     pub module_picture_side: u32,
 }
 
 impl Default for DrawLimits {
     fn default() -> Self {
         DrawLimits {
-            ops: 4096,
-            pushes: 32,
-            saves: 32,
             path_segments: 16_384,
             svg_bytes: 4 << 20,
             text_bytes: 256,
             text_calls: 64,
-            blur: 100,
-            image_file: 4 << 20,
-            image_side: 2048,
-            images: 16,
+            image_file: 32 << 20,
+            image_side: 16_384,
             image_bytes: 32 << 20,
             animation_file: 8 << 20,
             animation_side: 1024,
-            animation_frames: 2048,
-            animations: 4,
-            canvas_side: 512,
-            canvases: 4,
+            canvas_side: 16_384,
             module_pictures: 4,
-            module_picture_pixels: 262_144,
             module_picture_side: 16_384,
         }
     }
@@ -584,13 +588,6 @@ impl Recorder {
             self.meter.forget_picture();
             return Err(e);
         }
-        if self.ops.len() >= self.limits.ops {
-            self.meter.forget_picture();
-            return Err(self.over(
-                what,
-                format!("more than {} draw calls in one frame", self.limits.ops),
-            ));
-        }
         // A blur's radius on screen, through the transform in force (and
         // GTK's, where it draws twice transformed: 16-C3) and the window's
         // scale: within what the software renderer can blur.
@@ -742,12 +739,6 @@ impl Recorder {
 
     pub(crate) fn open_push(&mut self, what: &str, op: Op, parts: usize) -> mlua::Result<()> {
         self.ready(what)?;
-        if self.pushes + parts > self.limits.pushes {
-            return Err(self.over(
-                what,
-                format!("more than {} pushes open at once", self.limits.pushes),
-            ));
-        }
         let mask = matches!(op, Op::PushMask(_));
         self.push(what, op)?;
         self.pushes += parts;
@@ -767,18 +758,12 @@ impl Recorder {
         }
     }
 
-    /// `draw:push_blur(r)`, `r` as taken (`coord`, at least 0): within the
-    /// blur cap as written, as 0.3 had it (Astra's eighth review, item 1:
-    /// held to it with the scales that enlarge, a blur 0.3 drew under a
-    /// scale and its inverse was refused), and on screen within
-    /// [`MAX_SCREEN_BLUR`] ([`Recorder::push`]).
+    /// `draw:push_blur(r)`, `r` as taken (`coord`, at least 0): on screen
+    /// within [`MAX_SCREEN_BLUR`] ([`Recorder::push`]). (0.3 held it to 100
+    /// as written too; 0.4, round 23, to what is drawn on screen alone.)
     pub(crate) fn push_blur(&mut self, r: f32) -> mlua::Result<()> {
         let what = "push_blur";
         self.ready(what)?;
-        if r > self.limits.blur as f32 {
-            let cap = self.limits.blur;
-            return Err(self.over(what, format!("a blur of more than {cap} px")));
-        }
         self.open_push(what, Op::PushBlur(r), 1)
     }
 
@@ -786,10 +771,6 @@ impl Recorder {
     pub(crate) fn save(&mut self) -> mlua::Result<()> {
         let what = "save";
         self.ready(what)?;
-        if self.saves >= self.limits.saves {
-            let cap = self.limits.saves;
-            return Err(self.over(what, format!("more than {cap} saves open at once")));
-        }
         self.push(what, Op::Save)?;
         self.saves += 1;
         let zoom = self.zoom;
@@ -910,21 +891,16 @@ fn bytes(n: f64) -> String {
 /// it; GL drew them all.
 pub(crate) const MAX_SCREEN_BLUR: f64 = 1000.0;
 
-/// The most a `draw:shadow`'s blur may be on screen, in the same pixels: a
-/// sanity cap (the renderers draw a box shadow's blur cheaply, one of
-/// 30,000 among those measured; what it costs bounds it well before this).
-pub(crate) const MAX_SCREEN_SHADOW_BLUR: f64 = 1.0e6;
-
 /// A blur `op` makes that is held on screen ([`Recorder::push`]): its
 /// radius as written, the most it may be on screen, and what it is called.
 /// (`push_shadow`'s are held to 100 with the scales that enlarge, as 0.3
-/// held them: [`push_shadows`].)
+/// held them: [`push_shadows`]. A `draw:shadow`'s has no cap of its own
+/// since 0.4, round 23: the meter refused one blurred by 1,000, at 6 times
+/// what a frame may cost, and those of 10^4 to 10^7 more so; 0.4 had a
+/// sanity cap of 10^6 on screen, and 0.3 one of 100 as written.)
 fn screen_blur(op: &Op) -> Option<(f32, f64, &'static str)> {
     match op {
         Op::PushBlur(r) => Some((*r, MAX_SCREEN_BLUR, "a blur of")),
-        Op::Shadow { shadow, .. } => {
-            Some((shadow.blur, MAX_SCREEN_SHADOW_BLUR, "a shadow blurred by"))
-        }
         _ => None,
     }
 }
@@ -968,8 +944,10 @@ fn local_reach(op: &Op) -> f32 {
 }
 
 /// The most the scales in force at once that enlarge may multiply sizes
-/// by. With coordinates within [`FAR`] and 4096 calls, every number the
-/// toolkit works out stays a float's, however it folds them.
+/// by. With coordinates within [`FAR`], every number the toolkit works out
+/// stays a float's, however it folds them: a sum of calls' offsets at this
+/// zoom passes a float's range only past 10^16 calls (0.3 counted on its
+/// 4096; a frame's deadline lets a hook make some thousands).
 const MAX_ZOOM: f64 = 1.0e14;
 
 pub(crate) fn coord(what: &str, n: f64) -> mlua::Result<f32> {
@@ -1339,41 +1317,41 @@ pub(crate) fn bounded(what: &str, tree: &ThemeValue, room: usize) -> mlua::Resul
 /// What [`shadow`] takes in a Shadow table, at most.
 pub(crate) const SHADOW_VALUES: usize = 64;
 
-/// A Shadow table; its blur within the cap.
+/// A Shadow table.
 fn shadow(rec: &mut Recorder, what: &str, v: &Value) -> mlua::Result<Shadow> {
     let tree = plain(what, v, 0, &mut { SHADOW_VALUES })?;
     shadow_tree(rec, what, &tree)
 }
 
-/// A Shadow table, as a value tree (within [`SHADOW_VALUES`]); its blur
-/// within the cap.
+/// A Shadow table, as a value tree (within [`SHADOW_VALUES`]): its blur
+/// taken as 100 at most as written, its offsets and spread as ±1000, with a
+/// note, as a style's are (`check::shadow`, kept in round 23). 0.3 refused a
+/// draw call's blur past 100 instead; a `push_shadow`'s is held on screen
+/// too ([`push_shadows`]), a `draw:shadow`'s by the meter.
 pub(crate) fn shadow_tree(
-    rec: &mut Recorder,
+    _rec: &mut Recorder,
     what: &str,
     tree: &ThemeValue,
 ) -> mlua::Result<Shadow> {
-    let blur = tree.get("blur").and_then(ThemeValue::as_f64).unwrap_or(0.0);
-    if blur > f64::from(rec.limits.blur) {
-        return Err(rec.over(
-            what,
-            format!("a shadow blurred by more than {} px", rec.limits.blur),
-        ));
-    }
     let mut notes = Notes::default();
     check::shadow(tree, "shadow", &mut notes)
         .ok_or_else(|| refused(what, &notes, "expected a shadow { x, y, blur, color }"))
 }
 
-/// `draw:push_shadow`'s list: 1 to [`check::MAX_SHADOWS`] shadows.
+/// `draw:push_shadow`'s list: a shadow or more. (0.3 took 1 to 8; 0.4,
+/// round 23, any number: the meter charges each, and refused 1,024 of
+/// them unblurred over the window, at 5.9 times what a frame may cost.)
 pub(crate) fn shadow_count(what: &str, n: usize) -> mlua::Result<()> {
-    if n == 0 || n > check::MAX_SHADOWS {
-        return Err(bad(
-            what,
-            format!("{n} shadows; a list takes 1 to {}", check::MAX_SHADOWS),
-        ));
+    if n == 0 {
+        return Err(bad(what, "0 shadows; a list takes 1 or more"));
     }
     Ok(())
 }
+
+/// The most a `push_shadow`'s blur may be with the scales in force that
+/// enlarge, in the layer's pixels (kept in round 23: past about 10^6 the
+/// software renderer crashed; the meter refuses one of 1,000 first).
+pub(crate) const PUSH_SHADOW_BLUR: f64 = 100.0;
 
 /// `draw:push_shadow(shadows)`, its shadows read: within the blur cap with
 /// the scales in force.
@@ -1384,7 +1362,7 @@ pub(crate) fn push_shadows(rec: &mut Recorder, shadows: Vec<Shadow>) -> mlua::Re
     // anything, however small, crashed the toolkit's software
     // renderer (at a scale of 10^4, a blur of 100; at 10^6, of 4
     // on a screen of twice the pixels).
-    let cap = f64::from(rec.limits.blur);
+    let cap = PUSH_SHADOW_BLUR;
     if shadows.iter().any(|sh| f64::from(sh.blur) * rec.zoom > cap) {
         return Err(rec.over(
             what,
@@ -1491,19 +1469,16 @@ pub(crate) const RULES: [(&str, FillRule); 2] = [
     ("even-odd", FillRule::EvenOdd),
 ];
 
-/// The most lengths a stroke's dash takes.
-pub(crate) const DASHES: usize = 16;
-
 /// A stroke's dash of `n` lengths, the `i`th (from 0) `length(i)`: each at
-/// least 0, and none at all if they never draw or never move on.
+/// least 0, and none at all if they never draw or never move on. (0.3's
+/// 16 lengths at most is gone in 0.4, round 23: the meter charges each
+/// dash a stroke draws, whatever its pattern, and the lengths are read one
+/// by one, as many as the theme's heap or the module's memory holds.)
 pub(crate) fn dash_lengths(
     what: &str,
     n: usize,
     mut length: impl FnMut(usize) -> mlua::Result<f64>,
 ) -> mlua::Result<Vec<f32>> {
-    if n > DASHES {
-        return Err(bad(what, "a dash takes up to 16 lengths"));
-    }
     let mut dash = Vec::with_capacity(n);
     for i in 0..n {
         dash.push(coord(what, length(i)?)?.max(0.0));

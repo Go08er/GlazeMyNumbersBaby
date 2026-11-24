@@ -13,9 +13,8 @@
 //! read: only TrueType and OpenType files (and collections of them, which
 //! the docs name) are accepted, and anything the reader can't fully
 //! account for is refused rather than guessed at: a collection of more
-//! than [`MOST_FONTS`] fonts, a `name` table with more than
-//! [`MOST_NAMES`] records or two `name` tables in one font, family names of
-//! more than [`MOST_NAME_BYTES`] in all, a font with no family name, a
+//! than [`MOST_FONTS`] fonts, two `name` tables in one font, family names
+//! of more than [`MOST_NAME_BYTES`] in all, a font with no family name, a
 //! family name in an encoding that isn't read here.
 
 use std::collections::HashSet;
@@ -24,12 +23,15 @@ use std::collections::HashSet;
 /// typographic family and the WWS family.
 const FAMILY_IDS: [u16; 3] = [1, 16, 21];
 
-/// The most fonts of a collection, and records of a `name` table, read.
-pub const MOST_FONTS: usize = 64;
-pub const MOST_NAMES: usize = 4096;
+/// The most fonts of a collection read: 0.3 took 64; 0.4, round 23, 1,024
+/// (a collection of 4,096 was registered in 1.1 s of the main thread, on
+/// either renderer). A `name` table's records are all read, as many as its
+/// count of 16 bits says (0.3: 4,096 at most): the walk over them is the
+/// file's own length, and what they name is held to [`MOST_NAME_BYTES`].
+pub const MOST_FONTS: usize = 1024;
 /// The most bytes of family names a file's fonts may hold together, counted
 /// before each is decoded. Records and fonts may all point at the same
-/// string, so the counts above don't bound what reading them costs: 64
+/// string, so the counts don't bound what reading them costs: 64
 /// fonts of 4096 records naming one string of 64 KiB, a file of some
 /// 115 KB, asked for 8.6 GB at once (Astra's fourth review). A family name
 /// is a few dozen bytes.
@@ -106,9 +108,6 @@ fn names_of(b: &[u8], start: usize, out: &mut Vec<String>, left: &mut usize) -> 
     let (table, length) = name?;
     let t = b.get(table..table.checked_add(length)?)?;
     let count = usize::from(u16_at(t, 2)?);
-    if count > MOST_NAMES {
-        return None;
-    }
     let strings = usize::from(u16_at(t, 4)?);
     let before = out.len();
     for i in 0..count {
@@ -264,11 +263,6 @@ pub(crate) mod tests {
         assert_eq!(families(&font_with(&[(3, 1, 1, &ok[..3])])), None);
         assert_eq!(families(&font_with(&[(1, 0, 1, b"Caf\x8e")])), None);
         assert_eq!(families(&font_with(&[(3, 1, 1, &[0xd8, 0, 0, 65])])), None);
-        // More records than are read (one of the last is the family).
-        let many: Vec<(u16, u16, u16, &[u8])> = (0..=MOST_NAMES)
-            .map(|i| (3, 1, if i == MOST_NAMES { 1 } else { 4 }, &ok[..]))
-            .collect();
-        assert_eq!(families(&font_with(&many)), None);
         // Two `name` tables in one font.
         let mut twice = font_named("Fine");
         twice[5] = 2;
@@ -285,6 +279,23 @@ pub(crate) mod tests {
             c.extend(vec![0u8; 4 * (count as usize)]);
             assert_eq!(families(&c), None, "{count}");
         }
+    }
+
+    /// A `name` table's records are all read (0.3 refused more than 4096):
+    /// the family among the last of 5000 is found.
+    #[test]
+    fn every_record_is_read() {
+        let (ok, other) = (utf16("Fine"), utf16("x"));
+        let many: Vec<(u16, u16, u16, &[u8])> = (0..5000)
+            .map(|i| {
+                if i == 4999 {
+                    (3, 1, 1, &ok[..])
+                } else {
+                    (3, 1, 4, &other[..])
+                }
+            })
+            .collect();
+        assert_eq!(families(&font_with(&many)), Some(vec!["fine".to_string()]));
     }
 
     /// A collection's every font is read.

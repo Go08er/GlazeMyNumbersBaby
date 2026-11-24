@@ -583,8 +583,6 @@ pub(crate) fn preview_table(
     })
 }
 
-/// The most `place` may scale a cell: what a style's `scale` allows too.
-pub const PLACE_SCALE: f32 = 4.0;
 /// The most the keys may cover together once `place` has scaled them, as a
 /// multiple of what they cover at rest. The toolkit draws each key, its
 /// shadows and its text again at the size it is placed, and none of that
@@ -632,7 +630,10 @@ pub(crate) fn placement(v: &crate::ThemeValue) -> Option<Placement> {
     Some(Placement {
         dx: get("dx", 0.0).clamp(-10_000.0, 10_000.0),
         dy: get("dy", 0.0).clamp(-10_000.0, 10_000.0),
-        scale: get("scale", 1.0).clamp(0.0, PLACE_SCALE),
+        // (0.3's 4 at most is gone in 0.4, round 23: what the keys cover
+        // together is held to [`PLACE_AREA`], which is what costs. The
+        // clamp keeps a number past a float's range finite.)
+        scale: get("scale", 1.0).clamp(0.0, f32::MAX),
         opacity: get("opacity", 1.0).clamp(0.0, 1.0),
     })
 }

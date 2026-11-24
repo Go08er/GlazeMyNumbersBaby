@@ -164,12 +164,17 @@ pub struct Limits {
     pub traceback_bytes: usize,
     /// Tables nested in a converted value.
     pub depth: usize,
-    /// Values in a converted tree, all levels together.
+    /// Values in a converted tree, all levels together. (The reader makes
+    /// a value of each place a table is met: a table met twice is read
+    /// twice, so tables of tables of the same table, 32 deep, would be 2^32
+    /// values read in one call that no deadline can stop. Round 23 kept it
+    /// so.)
     pub nodes: usize,
-    /// One string (or map key) in a converted tree, in bytes: longer ones
-    /// are refused.
-    pub string_bytes: usize,
-    /// All strings and map keys of a converted tree together, in bytes.
+    /// All strings and map keys of a converted tree together, in bytes: the
+    /// bound on one string too. (Luau holds one copy of a string however
+    /// often a table names it, and the reader copies it at each place: a
+    /// list of a million names of one string of 1 MiB would be a terabyte.
+    /// Round 23 kept it so; 0.3's 4 KiB a string is gone.)
     pub total_string_bytes: usize,
     /// WebAssembly modules a theme may name ([`module`]).
     pub modules: usize,
@@ -204,7 +209,6 @@ impl Default for Limits {
             traceback_bytes: 2 << 10,
             depth: 32,
             nodes: 20_000,
-            string_bytes: 4 << 10,
             total_string_bytes: 1 << 20,
             modules: 4,
             module_bytes: 256 << 10,

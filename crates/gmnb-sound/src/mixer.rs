@@ -1,5 +1,5 @@
 //! The mixer (docs/theming-media.md, "The mixer and the stream"): up to
-//! twelve voices, each a rendered sound read at its own speed with its own
+//! 256 voices, each a rendered sound read at its own speed with its own
 //! loudness and place, summed in 32-bit floats, scaled by the master gain
 //! and limited.
 //!
@@ -23,11 +23,12 @@ const KNEE: f32 = 0.75;
 pub struct PlayParams {
     /// 0 to 1.
     pub volume: f32,
-    /// Speed and with it pitch: 0.5 (an octave down) to 2.
+    /// Speed and with it pitch: 0.5 is an octave down, 2 one up
+    /// ([`limits::PLAY_RATE`]).
     pub rate: f32,
     /// -1 (left) to 1 (right).
     pub pan: f32,
-    /// Seconds to wait before it starts, up to 1.
+    /// Seconds to wait before it starts ([`limits::PLAY_DELAY`] at most).
     pub delay: f32,
 }
 
@@ -463,36 +464,42 @@ mod tests {
     }
 
     #[test]
-    fn a_thirteenth_voice_takes_the_oldests_place() {
+    fn a_voice_past_the_most_takes_the_oldests_place() {
+        // (Each voice quiet enough that all of them together stay below the
+        // limiter's knee.)
+        let most = limits::VOICES as i32;
         let mut m = Mixer::new(1.0);
-        for _ in 0..12 {
-            m.play(flat(48_000, 100), PlayParams::default());
+        for _ in 0..most {
+            m.play(flat(48_000, 40), PlayParams::default());
         }
         mix(&mut m, 64);
-        assert_eq!(m.voices(), 12);
-        m.play(flat(48_000, 100), PlayParams::default());
-        assert_eq!(m.voices(), 12);
+        assert_eq!(m.voices(), limits::VOICES);
+        m.play(flat(48_000, 40), PlayParams::default());
+        assert_eq!(m.voices(), limits::VOICES);
         assert_eq!(m.stats().stolen, 1);
-        // The oldest fades over 240 frames: thirteen sound at first, then
-        // twelve.
+        // The oldest fades over 240 frames: one more sounds at first, then
+        // the most.
         let out = mix(&mut m, 480);
-        assert!((out[0] - 1300).abs() <= 2, "{}", out[0]);
-        assert!(out[2 * 120] > 1230 && out[2 * 120] < 1270);
-        assert!((out[2 * 300] - 1200).abs() <= 2);
+        let (all, one_more) = (i32::from(40i16) * most, i32::from(40i16) * (most + 1));
+        assert!((i32::from(out[0]) - one_more).abs() <= 3, "{}", out[0]);
+        let half = i32::from(out[2 * 120]);
+        assert!(half > all && half < one_more, "{half}");
+        assert!((i32::from(out[2 * 300]) - all).abs() <= 3);
     }
 
     #[test]
-    fn a_hundred_plays_at_once_leave_twelve_voices() {
+    fn plays_past_the_most_at_once_leave_the_most_voices() {
+        let most = limits::VOICES;
         let mut m = Mixer::new(1.0);
-        for _ in 0..100 {
-            m.play(flat(4800, 100), PlayParams::default());
+        for _ in 0..most + 88 {
+            m.play(flat(4800, 40), PlayParams::default());
         }
-        assert_eq!(m.voices(), 12);
-        assert_eq!(m.stats().started, 100);
-        assert_eq!(m.stats().most_voices, 12);
+        assert_eq!(m.voices(), most);
+        assert_eq!(m.stats().started, most as u64 + 88);
+        assert_eq!(m.stats().most_voices, most);
         // None of the 88 had sounded, so none fades.
         let out = mix(&mut m, 16);
-        assert!((out[0] - 1200).abs() <= 2);
+        assert!((i32::from(out[0]) - 40 * most as i32).abs() <= 3);
     }
 
     #[test]

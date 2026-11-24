@@ -14,9 +14,11 @@
 //! | ahead | It becomes the frame shown; the frame after it is asked for. |
 //! | neither | It is asked for; the frame shown is drawn meanwhile. When it arrives it becomes the frame shown, [`Player::poll`] names the animation (whoever drew it draws again), and the frame after it is asked for. |
 //!
-//! **The quarter core.** After a frame that took `d` of processor time to
-//! decode and composite, the thread starts no other for `3d`. One thread
-//! serves every animation, so the cap covers them together.
+//! **Its core.** After a frame that took `d` of processor time to decode
+//! and composite, the thread starts no other for `d (1 / SHARE - 1)`:
+//! nothing, now that [`SHARE`] is the whole core (0.3 rested `3d`, a
+//! quarter core). One thread serves every animation, so its core covers
+//! them together.
 //!
 //! **At rest** nothing is asked for, the thread blocks on its queue, and
 //! it is never woken ([`Stats::wakeups`] counts).
@@ -120,7 +122,7 @@ pub struct Stats {
     pub decoded: u64,
     /// The processor time it spent decoding.
     pub busy: Duration,
-    /// The time it rested between frames to keep to its quarter core.
+    /// The time it rested between frames to keep to its [`SHARE`].
     pub rested: Duration,
 }
 
@@ -158,8 +160,10 @@ pub struct Player {
     told_slow: bool,
 }
 
-/// How much of one processor core the thread may take.
-pub const SHARE: f64 = 0.25;
+/// How much of one processor core the thread may take: all of it, as one
+/// thread can (0.3 gave it a quarter; 0.4, round 23, the whole core). What
+/// it can't keep up with plays slower.
+pub const SHARE: f64 = 1.0;
 /// An animation counts towards the load while it was asked for a frame
 /// within this many seconds.
 const PLAYING: f64 = 1.0;
@@ -405,7 +409,7 @@ impl Player {
     }
 
     /// How much slower than its file says an animation must play for the
-    /// thread to keep to its quarter core: 1 unless the animations being
+    /// thread to keep to its [`SHARE`]: 1 unless the animations being
     /// played at `now` take more than that to decode at full speed.
     pub fn slow(&mut self, now: f64) -> f64 {
         let load: f64 = self
@@ -419,8 +423,8 @@ impl Player {
         if slow > 1.05 && !self.told_slow {
             self.told_slow = true;
             self.notes.push(format!(
-                "the theme's animations take {:.0}% of a processor core to decode, and a quarter is \
-                 what they get: they play slower",
+                "the theme's animations take {:.0}% of a processor core to decode, more than the \
+                 one core their thread has: they play slower",
                 load * 100.0
             ));
         }
@@ -498,6 +502,15 @@ impl Asked {
 /// player has gone (the thread ends at once, not after its rest).
 fn rest(rx: &Receiver<Message>, asked: &mut Asked, shared: &Shared, until: Instant) -> bool {
     let from = Instant::now();
+    // (What was asked, and whether the player is still there, even when
+    // there is no rest to take: with the whole core there never is.)
+    loop {
+        match rx.try_recv() {
+            Ok(message) => asked.take(message),
+            Err(TryRecvError::Empty) => break,
+            Err(TryRecvError::Disconnected) => return false,
+        }
+    }
     loop {
         let now = Instant::now();
         if now >= until {
@@ -533,7 +546,7 @@ fn run(rx: Receiver<Message>, shared: &Shared, notify: &(dyn Fn() + Send + Sync)
     }
     let _ended = Ended(shared);
     let mut asked = Asked::default();
-    // Not before this: three times what the last frame took.
+    // Not before this: what the last frame took, times `1 / SHARE - 1`.
     let mut rest_until: Option<Instant> = None;
     loop {
         if asked.wants.is_empty() {
@@ -564,7 +577,7 @@ fn run(rx: Receiver<Message>, shared: &Shared, notify: &(dyn Fn() + Send + Sync)
         let (key, mut index) = asked.wants.remove(0);
         // A frame at a time, with the rest after each: the frames on the
         // way to one far ahead (or, from the start again, to one behind)
-        // are held to the quarter core like any other.
+        // are held to the thread's share like any other.
         let mut cost = Duration::ZERO;
         let mut decoded = 0;
         let result = loop {
@@ -582,7 +595,7 @@ fn run(rx: Receiver<Message>, shared: &Shared, notify: &(dyn Fn() + Send + Sync)
             shared
                 .busy_nanos
                 .fetch_add(took.as_nanos() as u64, Ordering::Relaxed);
-            rest_until = Some(Instant::now() + took * 3);
+            rest_until = Some(Instant::now() + took.mul_f64(1.0 / SHARE - 1.0));
             match step {
                 Ok(Some((pixels, n))) => {
                     decoded += n;

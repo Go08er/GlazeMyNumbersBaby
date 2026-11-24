@@ -1,7 +1,8 @@
 //! A GIF's walk costs by the block: a file made of blocks of a byte or two
-//! is refused before the decoder walks it (round 4, area E: 8 MiB of them
-//! took the decoder 60 to 90 ms of a theme's call), and a real GIF of as
-//! many frames as are allowed, or of one big picture, is not.
+//! (round 4, area E: 8 MiB of them took the decoder 60 to 90 ms of a
+//! theme's call). 0.3 refused such a file before the decoder walked it;
+//! 0.4 (round 23) walks it, within the file's bytes, and a real GIF of as
+//! many frames as are allowed, or of one big picture, is read as before.
 
 use gmnb_media::{AnimLimits, Bytes, open, thread_time};
 
@@ -40,7 +41,7 @@ fn opened(g: Vec<u8>) -> (Result<u32, String>, f64) {
 }
 
 #[test]
-fn a_gif_of_tiny_blocks_is_refused_before_it_is_walked() {
+fn a_gif_of_tiny_blocks_is_walked_within_its_bytes() {
     let filled = |start: Vec<u8>, block: &[u8], end: &[u8]| {
         let mut g = start;
         while g.len() + block.len() + end.len() + 32 < MOST {
@@ -76,9 +77,11 @@ fn a_gif_of_tiny_blocks_is_refused_before_it_is_walked() {
         ),
         ("empty plain texts", filled(head(), &[0x21, 0x01, 0], &[])),
     ] {
-        let (r, took) = opened(g);
-        assert!(r.is_err(), "{name}: {r:?}");
-        assert!(took < 0.02, "{name}: {:.1} ms", took * 1000.0);
+        // (Whatever the decoder makes of it, it is done in about the time
+        // round 4 measured: 60 to 90 ms in a release build. A second is
+        // room for a test build on a busy machine.)
+        let (_, took) = opened(g);
+        assert!(took < 1.0, "{name}: {:.1} ms", took * 1000.0);
     }
 }
 

@@ -28,15 +28,14 @@ fn layers_and_effects_at_and_past_their_caps() {
         ..Recipe::default()
     };
     assert_eq!(render(&with(1, 0)).len(), 480 * 2);
-    assert_eq!(
-        render(&with(limits::LAYERS, limits::EFFECTS)).len(),
-        480 * 2
-    );
-    // One too many of either, or none at all: silence.
-    assert!(render(&with(limits::LAYERS + 1, 0)).is_empty());
+    assert_eq!(render(&with(8, limits::EFFECTS)).len(), 480 * 2);
+    // Layers have no count of their own (0.3: 8 at most): the theme's
+    // layer-seconds hold them.
+    assert_eq!(render(&with(64, 0)).len(), 480 * 2);
+    // One effect too many, or no layer: silence.
     assert!(render(&with(1, limits::EFFECTS + 1)).is_empty());
     assert!(render(&with(0, 0)).is_empty());
-    assert!(!with(0, 1).within_limits() && with(8, 4).within_limits());
+    assert!(!with(0, 1).within_limits() && with(64, 4).within_limits());
 }
 
 #[test]

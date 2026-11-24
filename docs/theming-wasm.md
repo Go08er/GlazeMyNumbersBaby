@@ -237,7 +237,7 @@ what the tag says (little-endian):
 
 GMNB reads it into the same values Luau's would be: a whole number is an
 integer, an empty list an empty table, nil only alone, a key once. Values are
-capped as Luau's are (depth, count, 4 KiB strings), and checked as the frame
+capped as Luau's are (depth, count, 1 MiB of strings in all), and checked as the frame
 is read: its byte count against what any value within the caps could take
 before a byte is copied, then each length and count against what is left
 and against the caps before anything is made for it, so a value past them
@@ -308,11 +308,13 @@ colours come out of the host: not the four `f64` a colour goes in as), its
 
 A radius is four numbers, top left to bottom left (the SDK takes one for
 four); `push_clip` with all four NaN has none. Modes, caps, joins and filters
-are their index in Luau's list (the SDK's enums). The limits are Luau's: 4096
-calls a frame, 32 pushes and saves, 16 384 path segments, 4 MiB of SVG path
-data a frame (each use of a path counted), 256 bytes and 64
-calls of text, blurs to 100 px (and 1,000 on screen), the frame's cost ([Drawing per
-frame](theming.md#drawing-per-frame)).
+are their index in Luau's list (the SDK's enums). The limits are Luau's: 16 384
+path segments, 4 MiB of SVG path data a frame (each use of a path counted),
+256 bytes and 64 calls of text, a `push_blur` to 1,000 on screen and a
+`push_shadow`'s blur to 100 with the scales in force, the frame's cost
+([Drawing per frame](theming.md#drawing-per-frame)), within the hook's time
+(0.3's 4096 calls a frame, 32 pushes and saves, and blurs to 100 as written
+are gone since 0.4).
 
 ### Paths
 
@@ -390,15 +392,16 @@ line the same as a note kept already isn't added again).
   picture of either counts against the theme's one image total.
 - A file is read and its header looked at when it is asked for, inside the
   hook's time; its pixels are decoded when it is first drawn, never in a hook.
-- Luau's limits and notes: 16 images (4 MiB a file, 2048 a side), 4
-  animations (8 MiB, 1024 a side, 2048 frames), 4 pictures to fill (512 a
-  side, 30 changes a second), 4 module pictures (262 144 pixels), 32 MiB
-  decoded in all. A file outside the folder, missing, or not a picture is no
+- Luau's limits and notes: images of 32 MiB a file and 16 384 a side,
+  animations of 8 MiB and 1024 a side, pictures to fill of 16 384 a side (30
+  changes a second), as many of each as the theme names; 4 module pictures
+  (16 384 a side); 32 MiB decoded in all. A file outside the folder, missing, or not a picture is no
   picture, with Luau's note in Settings.
 - `picture_take` and `pixels_set` take bytes of the module's own memory:
   premultiplied for a module picture, not for one from `pixels_new`. A
   `picture_take` whose bytes aren't all in the memory, or whose size a module
-  picture can't be (1 to 16 384 a side, 262 144 pixels at most), takes
+  picture can't be (1 to 16 384 a side; its pixels past the image total are
+  refused as a take is past it), takes
   nothing and doesn't trap: it answers 0, and Settings shows a note, once a
   picture and reason (`picture_take: picture N: W×H pixels from where it asks
   aren't in the module's memory`, or `picture_take: picture N: W×H; a module's
@@ -415,7 +418,7 @@ line the same as a note kept already isn't added again).
 | `sound_file(file, len, gain) -> i32` | `gmnb.sound(file, { gain })` in a hook (`gain` NaN for none; an infinite one is noted and the default gain used, as Luau's is, not a trap: the one call whose number that isn't finite doesn't trap) | `file` |
 
 For a sound worked out later (from an option, say). Its id is the next free
-one; 32 sounds in all; the same recipe again is the same sound; it plays
+one; 256 sounds in all (0.3: 32); the same recipe again is the same sound; it plays
 once it is rendered, as in Luau.
 
 ### What has no import
@@ -459,10 +462,10 @@ What a call refuses that Luau's has no counterpart for, and the words it says
 | What | Refused with |
 |---|---|
 | A pointer and length not inside the module's memory (but `picture_take`'s pixels: noted, and 0) | `N bytes at X aren't in the module's memory` (a value: `a value at X that isn't in its memory`) |
-| A frame that isn't one value within the caps (a call's value is read to four times the values its Luau call takes, a recipe to 1,024: each list's or table's count is checked before any of its entries is made, and the entries before it in the value are made by then, so `["a", "b", [true]]` with room for 4 makes both texts before the inner list is refused) | the reason: `a value of N bytes (the cap is …)`, `more than N values in all`, a frame that ends inside its value, an unknown tag, a key twice, … |
+| A frame that isn't one value within the caps (a call's value is read to a hook's caps, 20,000 values and 1 MiB of text, and then held to what its Luau call takes: each list's or table's count is checked before any of its entries is made, and the entries before it in the value are made by then, so `["a", "b", [true]]` with room for 4 makes both texts before the inner list is refused) | the reason: `a value of N bytes (the cap is …)`, `more than N values in all`, a frame that ends inside its value, an unknown tag, a key twice, … |
 | Text that isn't UTF-8 | `text that isn't UTF-8` (SVG data: `SVG path data that isn't UTF-8`) |
 | `print`'s text, of which only the first 1,024 bytes are read: a byte in them that isn't UTF-8, or a text that ends inside a character | `text that isn't UTF-8`, and nothing is printed. A character the 1,024th byte cuts, the text going on past it, isn't a refusal: the line ends before it. Bytes past the 1,024th aren't read. |
-| A file's path, a colour's text, a note's name or an option's id past 4,096 bytes; SVG data past 1 MiB | `text of more than 4096 bytes`; `SVG path data of more than 1 MiB` |
+| SVG data past 1 MiB (a file's path, a colour's text, a note's name or an option's id is read to its length, within the memory: 0.3 refused one past 4,096 bytes) | `SVG path data of more than 1 MiB` |
 | A paint that isn't one of this call's | `not a paint of this call` |
 | A 65,537th paint in one call (`paint_color`, `paint_gradient`; a call is a hook's, or one `module:call` of a theme with both files) | `more than 65536 paints in one call` |
 | A paint once every number has been given (2,147,483,647 while the theme is loaded: none is given twice) | `the module has made 2147483647 paints, all it may while its theme is loaded (load the theme again to make more)` |
@@ -473,10 +476,10 @@ What a call refuses that Luau's has no counterpart for, and the words it says
 | A flag that isn't 0 or 1 (`glyph`'s `previous` among them; `glyph_number`, which only asks, answers NaN for one instead) | `dark is 0 or 1`, `previous is 0 or 1`, `` `loop` is true or false `` |
 | More SVG paths than a start keeps | `more than 1024 SVG paths…`, `more than 1 MiB of SVG path data…` |
 
-And before any call: a theme that is its `theme.wasm` alone and exports more
-than 4,096 things (of every kind: functions, its memory, …) isn't loaded,
-`theme.wasm exports more than 4096 things`, as one without its `gmnb.theme`
-section isn't.
+And before any call: a theme that is its `theme.wasm` alone without its
+`gmnb.theme` section isn't loaded. (0.3 refused one that exported more than
+4,096 things too; since 0.4 its exports are read as its bytes hold them,
+within the 256 KiB of a theme's modules.)
 
 ## Field numbers
 
