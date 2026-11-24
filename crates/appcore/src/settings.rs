@@ -156,10 +156,11 @@ impl<T: Serialize + DeserializeOwned + Default> Store<T> {
     /// Loads `path` section by section: a field of the wrong type
     /// (`"vulkan": "false"`) falls back to its default, a section over its
     /// budget (see the module docs) is dropped, and the others are kept.
-    /// A load that isn't lossless (see "What a load can't keep" in the
-    /// module docs) first keeps the file aside, byte for byte
-    /// ([`keep_aside`]), since the next save replaces it; one it can't keep
-    /// aside holds this session's saves.
+    /// Where it leaves out something the file holds (the closed list of
+    /// "What is kept aside" in the module docs), it first keeps the file
+    /// aside, byte for byte ([`keep_aside`]), since the next save replaces
+    /// it; one it can't keep aside, or can't look at, holds this session's
+    /// saves.
     pub fn load_from(path: PathBuf) -> Store<T> {
         let mut loaded = serde_json::Map::new();
         let mut on_disk = BTreeSet::new();
