@@ -6154,3 +6154,280 @@ fn r23_nothing_is_charged_in_an_opacity_of_0() {
         "{hidden} {empty} {shown}"
     );
 }
+
+// ---- Round 23, the meter's second round ------------------------------------------------
+
+/// Each blur's surface in a frame: how many blurs are open around it, and
+/// its sides.
+type Surfaces = Vec<(usize, [f64; 2])>;
+
+/// A frame in a window of `w` x `h` at `density` device pixels to the
+/// layer's, with `measure` measuring text if given: its cost, or why it is
+/// refused, and each blur's surface.
+fn drawn_at(
+    name: &str,
+    top: &str,
+    body: &str,
+    [w, h]: [f32; 2],
+    density: f32,
+    measure: Option<Rc<dyn TextMeasure>>,
+) -> Result<(f64, Surfaces), String> {
+    let (theme, _d) = background(name, top, body);
+    if let Some(m) = measure {
+        theme.api().set_measure(m);
+    }
+    let frame = Frame {
+        density,
+        ..Frame::sized(w, h)
+    };
+    theme
+        .draw(LayerKind::Background, &Ctx::default(), &frame)
+        .map(|_| (theme.api().frame_cost(), theme.api().frame_blur_surfaces()))
+        .map_err(message)
+}
+
+/// Claude's meter review of round 23's second round, #1, and Astra's, #1:
+/// replay hands GTK calls that make no node but check the transform in
+/// force, and GTK pushes a frame of the turn for each, which stays: a path's
+/// stand-in (a fill far off, left out), a rounded rect of no colour, a fill
+/// of a path of no area, a stroke of a path of nothing, a circle of a radius
+/// of 10^-40. The meter left each frame out, and boxed a rect after it
+/// unturned, 22 px wide in the blur's frame, where GTK's is 40,022 (GTK's
+/// process ended in a luminance mask, 5 of 5). Refused; without the call,
+/// taken.
+#[test]
+fn r23b_calls_that_make_no_node_keep_the_frame_gtk_pushes() {
+    for (what, call) in [
+        (
+            "stand-in",
+            "draw:fill(gmnb.path():move_to(0, 3e6):line_to(10, 3e6):line_to(10, 3e6 + 10):close(), '#ff0000')",
+        ),
+        (
+            "clear rounded rect",
+            "draw:rounded_rect(0, 0, 4, 4, 1, '#ffffff00')",
+        ),
+        (
+            "fill of no area",
+            "draw:fill(gmnb.path():move_to(0, 0):line_to(10, 0), '#ff0000')",
+        ),
+        (
+            "stroke of nothing",
+            "draw:stroke(gmnb.path(), 2, '#ff0000')",
+        ),
+        (
+            "circle of no box",
+            "draw:circle(1000, 1000, 1e-40, '#ff0000')",
+        ),
+    ] {
+        let body = |call: &str| {
+            format!(
+                "draw:scale(0.002, 1) draw:push_blur(4) draw:rotate(45) {call} draw:rotate(-45) \
+                 draw:rect(20000, -20000, 10, 40000, '#ff0000') draw:pop()"
+            )
+        };
+        r23_refused(what, &body(call), "40022 x 84");
+        let (_, surfaces) = drawn_at(what, "", &body(""), [96.0, 72.0], 1.0, None)
+            .unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert!(
+            surfaces.iter().all(|(_, s)| s[0] < 100.0),
+            "{what}: {surfaces:?}"
+        );
+    }
+}
+
+/// Astra's meter review of round 23's second round, #2 (newly refused): a
+/// clip's edges at whole pixels stay where they are, as Cairo keeps them;
+/// the meter grew each by a pixel, and a clip of [2, 3] under a scale of
+/// 1/8,192 made the blur's surface 24,578 px wide, where Cairo's is 8,194.
+/// Taken, the surface GTK's.
+#[test]
+fn r23b_a_clip_at_whole_pixels_is_cairos() {
+    let (_, surfaces) = drawn_at(
+        "snapped",
+        "",
+        "draw:push_clip(2, 0, 1, 10) draw:scale(1 / 8192, 1) draw:push_blur(1) \
+         draw:rect(0, 0, 32768, 10, '#ff0000') draw:pop() draw:pop()",
+        [96.0, 72.0],
+        1.0,
+        None,
+    )
+    .unwrap();
+    assert_eq!(surfaces, vec![(0, [8194.0, 12.0])]);
+}
+
+/// Astra's meter review of round 23's second round, #3, and Claude's, #4
+/// (newly refused): where what each of a mask's parts surely holds meets,
+/// its node is the two met; the meter took GTK's node of nothing at its
+/// frame's origin in too wherever a part held text, which it estimates, and
+/// a rect at 20,000 met with itself, an "x" beside it, was a surface of
+/// 20,016 px. Taken, its surface the rect's. And text the app measures
+/// (here a measure of a box as Pango's of "Hello" at a size of 40) surely
+/// inks inside its box less a pixel: seven blurs of a mask of it over a
+/// rect, refused at 101% of the allowance, cost what the rects do.
+#[test]
+fn r23b_a_masks_sure_meet_is_not_taken_to_its_origin() {
+    let (_, surfaces) = drawn_at(
+        "sure-meet",
+        "",
+        "draw:scale(0.002, 1) draw:push_blur(1) draw:push_mask('alpha') \
+         draw:rect(20000, 10, 10, 10, '#ffffff') draw:pop() draw:rect(20000, 10, 10, 10, '#ff0000') \
+         draw:text('x', 20012, 10, { size = 8 }, '#ff0000') draw:pop() draw:pop()",
+        [96.0, 72.0],
+        1.0,
+        None,
+    )
+    .unwrap();
+    assert!(
+        surfaces.len() == 1 && surfaces[0].1[0] < 100.0,
+        "{surfaces:?}"
+    );
+    struct Hello;
+    impl TextMeasure for Hello {
+        fn measure(&self, _: &str, font: &Font) -> (f32, f32) {
+            (2.6 * font.size, 1.2 * font.size)
+        }
+        fn ink(&self, _: &str, font: &Font) -> Option<[f32; 4]> {
+            let k = font.size / 40.0;
+            Some([2.0 * k, 9.0 * k, 96.0 * k, 29.0 * k])
+        }
+    }
+    let one = "draw:push_blur(10) draw:push_mask('alpha') \
+               draw:text('Hello', 600, 500, { size = 40 }, '#ffffff') draw:pop() \
+               draw:rect(600, 500, 150, 60, '#ff0000') draw:pop() draw:pop() ";
+    let seven = one.repeat(7);
+    let (cost, surfaces) = drawn_at(
+        "masked-text",
+        "",
+        &seven,
+        [760.0, 640.0],
+        1.0,
+        Some(Rc::new(Hello)),
+    )
+    .unwrap();
+    assert!(cost < 0.2, "{cost}");
+    assert!(
+        surfaces.len() == 7 && surfaces.iter().all(|(_, s)| s[0] < 140.0 && s[1] < 80.0),
+        "{surfaces:?}"
+    );
+}
+
+/// Astra's meter review of round 23's second round, #4 (newly refused):
+/// what inks nothing after the last that does widens text's box nothing;
+/// 48 tabs after an "x" at a size of 64, eight sizes each, were 24,704 px
+/// in the blur's frame. Taken, the surface the "x"'s.
+#[test]
+fn r23b_trailing_tabs_widen_nothing() {
+    let (_, surfaces) = drawn_at(
+        "tabs",
+        "",
+        "draw:scale(0.002, 1) draw:push_blur(1) \
+         draw:text('x' .. string.rep('\\t', 48), 0, 0, { size = 64 }, '#ff0000') draw:pop()",
+        [96.0, 72.0],
+        1.0,
+        None,
+    )
+    .unwrap();
+    assert!(surfaces.iter().all(|(_, s)| s[0] < 200.0), "{surfaces:?}");
+}
+
+/// Astra's meter review of round 23's second round, #5 (newly refused): on
+/// a screen of more pixels than the window's, replay sets each hard-edged
+/// picture in a save of its own, which pops the frame GTK pushes for it:
+/// boxed beside what follows, as text is. 32 such pictures at turns of 45
+/// and -45 degrees are taken at a scale of 2; at 1, where GTK boxes each
+/// frame around the next, refused.
+#[test]
+fn r23b_hard_pictures_on_a_finer_screen_are_boxed_beside_what_follows() {
+    let top = "local grain = gmnb.image(\"grain8.png\")";
+    for (what, call) in [
+        (
+            "image",
+            "draw:image(grain, 0, 0, 16, 16, { filter = 'nearest' })",
+        ),
+        (
+            "tile",
+            "draw:tile(grain, 0, 0, 16, 16, { filter = 'nearest' })",
+        ),
+    ] {
+        let mut turns = String::new();
+        for i in 0..32 {
+            let a = if i % 2 == 0 { 45 } else { -45 };
+            turns += &format!("draw:rotate({a}) {call} ");
+        }
+        let body = format!(
+            "draw:scale(0.002, 1) draw:circle(10, 10, 2, '#ff0000') draw:push_blur(4) {turns} draw:pop()"
+        );
+        let (_, surfaces) = drawn_at(what, top, &body, [96.0, 72.0], 2.0, None)
+            .unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert!(
+            surfaces.len() == 1 && surfaces[0].1[0] < 100.0 && surfaces[0].1[1] < 100.0,
+            "{what}: {surfaces:?}"
+        );
+        assert!(
+            drawn_at(what, top, &body, [96.0, 72.0], 1.0, None).is_err(),
+            "{what}"
+        );
+    }
+}
+
+/// Astra's meter review of round 23's second round, #7: in an opacity of 0
+/// GTK draws no rounded clip, and the meter charges none.
+#[test]
+fn r23b_a_rounded_clip_costs_nothing_in_an_opacity_of_0() {
+    let clips = "draw:push_clip(0, 0, 760, 640, 40) draw:pop() ".repeat(200);
+    let cost = |opacity: &str, body: &str| {
+        charged(
+            "hidden-clips",
+            &format!("draw:push_opacity({opacity}) {body} draw:pop()"),
+            760.0,
+            640.0,
+        )
+        .unwrap()
+        .0
+    };
+    let (hidden, empty, shown) = (cost("0", &clips), cost("0", ""), cost("0.5", &clips));
+    assert!(
+        hidden <= empty + 1e-9 && shown > hidden + 0.1,
+        "{hidden} {empty} {shown}"
+    );
+}
+
+/// Claude's meter review of round 23's second round, #2: text's box takes
+/// in its letter spacing, and marks stacked across a format character (a
+/// zero width non-joiner) as the shaper stacks them. 256 W's spaced 2 em at
+/// a size of 60 ink 45,713 px in the blur's frame (GTK's process ended in a
+/// luminance mask); the meter's box was 15,432. An "a" and 51 acute
+/// accents, each after a non-joiner, at a size of 512 under `scale(0.001,
+/// 6)` ink 35,852 px high; the meter's was 4,620. Refused (the window's
+/// height in the blur's frame cuts both).
+#[test]
+fn r23b_text_takes_its_spacing_and_marks_across_format_characters() {
+    r23_refused(
+        "spacing",
+        "draw:scale(0.002, 1) draw:rotate(10) draw:push_blur(4) \
+         draw:text(string.rep('W', 256), 0, 0, { size = 60, spacing = 2 }, '#ff0000') draw:pop()",
+        "46152 x 143",
+    );
+    r23_refused(
+        "marks-across",
+        "draw:scale(1, 0.002) draw:rotate(10) draw:push_blur(4) draw:scale(0.001, 6) \
+         draw:text('a' .. string.rep('\\u{301}\\u{200C}', 51), 0, 11000, { size = 512 }, '#ff0000') draw:pop()",
+        "130 x 35482",
+    );
+}
+
+/// Claude's meter review of round 23's second round, #3: a rect of no size
+/// in a stroked path is a dot to GTK, a contour of lines' its box grows by
+/// four widths mitred; the meter grew it by half a width, 5,012 px where
+/// GTK's is 40,012 (GTK's process ended in a luminance mask). Refused.
+#[test]
+fn r23b_a_dot_in_a_stroke_is_boxed_as_gtk_boxes_it() {
+    r23_refused(
+        "dot",
+        &format!(
+            "{R23_SQUASH} draw:push_blur(4) draw:scale(5, 0.01) \
+             draw:stroke(gmnb.path():rect(4000, 0, 0, 0), 1000, '#ff0000') draw:pop()"
+        ),
+        "40012 x 92",
+    );
+}

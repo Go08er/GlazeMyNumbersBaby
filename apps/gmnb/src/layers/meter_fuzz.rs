@@ -929,7 +929,7 @@ fn explain(case: &str, dir: &Path) {
     let theme = load(dir, &[case.to_string()], 0);
     theme
         .api()
-        .set_measure(Rc::new(replay::Measure(pango.clone())));
+        .set_measure(Rc::new(replay::Measure::new(pango.clone())));
     let drawn = theme
         .draw(LayerKind::Background, &Ctx::default(), &Frame::sized(w, h))
         .expect("drawn");
@@ -1057,7 +1057,7 @@ fn render_only(case: &str, dir: &Path) {
     let theme = load(dir, &[case.to_string()], 0);
     theme
         .api()
-        .set_measure(Rc::new(replay::Measure(pango.clone())));
+        .set_measure(Rc::new(replay::Measure::new(pango.clone())));
     let drawn = match theme.draw(LayerKind::Background, &Ctx::default(), &Frame::sized(W, H)) {
         Ok(drawn) => drawn,
         Err(e) => {
@@ -1134,7 +1134,7 @@ fn fuzz(seed: u64, count: usize, dir: &Path) -> Found {
         let mut theme = load(dir, &cases, 0);
         theme
             .api()
-            .set_measure(Rc::new(replay::Measure(pango.clone())));
+            .set_measure(Rc::new(replay::Measure::new(pango.clone())));
         let cache = replay::Cache::default();
         for (i, case) in cases.iter().enumerate() {
             match theme.draw(LayerKind::Background, &Ctx::default(), &Frame::sized(W, H)) {
@@ -1168,7 +1168,7 @@ fn fuzz(seed: u64, count: usize, dir: &Path) -> Found {
                     theme = load(dir, &cases, i + 1);
                     theme
                         .api()
-                        .set_measure(Rc::new(replay::Measure(pango.clone())));
+                        .set_measure(Rc::new(replay::Measure::new(pango.clone())));
                 }
             }
         }
@@ -1195,7 +1195,7 @@ fn fuzz(seed: u64, count: usize, dir: &Path) -> Found {
         let mut theme = load(dir, &cases, first);
         theme
             .api()
-            .set_measure(Rc::new(replay::Measure(pango.clone())));
+            .set_measure(Rc::new(replay::Measure::new(pango.clone())));
         for (i, case) in cases.iter().enumerate() {
             // SVG data the meter takes is data GTK's parser takes (16-C7).
             let d = rng.svg();
@@ -1221,7 +1221,7 @@ fn fuzz(seed: u64, count: usize, dir: &Path) -> Found {
                     theme = load(dir, &cases, i + 1);
                     theme
                         .api()
-                        .set_measure(Rc::new(replay::Measure(pango.clone())));
+                        .set_measure(Rc::new(replay::Measure::new(pango.clone())));
                     continue;
                 }
             };

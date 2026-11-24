@@ -969,21 +969,36 @@ fn blur_surface(l: &Local, child: Option<[f64; 4]>, clip: Option<[f64; 4]>) -> O
 /// same box. Under a turn every call that is drawn as a shape checks and
 /// pushes, but text, which replay sets in a save of its own,
 /// [`Meter::hand`].)
-fn folded(level: &Level) -> Option<[f64; 4]> {
-    let mut acc: Option<([f64; 4], Affine)> = None;
+///
+/// And its core ([`Group::core`]), folded so: a box inside a box GTK turns
+/// is inside the box of it turned.
+fn folded(level: &Level) -> (Option<[f64; 4]>, Option<[f64; 4]>) {
+    let mut acc: Option<Folding> = None;
     for g in level.groups.iter().rev() {
-        let mut b = g.boxed;
-        if let Some((inner, frame)) = acc
+        let (mut b, mut core) = (g.boxed, g.core);
+        if let Some((inner, inner_core, frame)) = acc
             && let Some(back) = g.frame.inverse()
         {
-            b = Some(union(b, back.then(&frame).bound(inner)));
+            let t = back.then(&frame);
+            if let Some(inner) = inner {
+                b = Some(union(b, t.bound(inner)));
+            }
+            if let Some(inner) = inner_core {
+                core = Some(union(core, t.bound(inner)));
+            }
         }
-        acc = b.map(|b| (b, g.frame));
+        acc = Some((b, core, g.frame));
     }
-    acc.map(|(b, frame)| match level.base.inverse() {
-        Some(back) => back.then(&frame).bound(b),
-        None => b,
-    })
+    let Some((b, core, frame)) = acc else {
+        return (None, None);
+    };
+    match level.base.inverse() {
+        Some(back) => {
+            let t = back.then(&frame);
+            (b.map(|b| t.bound(b)), core.map(|c| t.bound(c)))
+        }
+        None => (b, core),
+    }
 }
 
 /// GTK's box of a clip (`gsk_rect_intersection`): where `a` and `b` meet, or
@@ -1069,46 +1084,64 @@ fn in_doubt(b: [f64; 4]) -> bool {
 /// Claude's #2; a mask's parts met where GTK's didn't, Astra's #4.)
 ///
 /// And whether its box may be past GTK's ([`Level::inexact`]), given
-/// `inexact` for what it holds.
-fn node_of(level: &Level, child: Option<[f64; 4]>, inexact: bool) -> (Option<[f64; 4]>, bool) {
+/// `inexact` for what it holds, and a box inside GTK's for certain, given
+/// `core` inside what it holds ([`Group::core`]).
+fn node_of(
+    level: &Level,
+    child: Option<[f64; 4]>,
+    core: Option<[f64; 4]>,
+    inexact: bool,
+) -> (Option<[f64; 4]>, bool, Option<[f64; 4]>) {
     let mut node = child;
     let mut inexact = inexact;
+    let mut core = core;
     if level.whole && node.is_none() {
         node = level.zero_at;
         inexact |= level.zero_at.is_some_and(in_doubt);
+        core = None;
     }
-    if let Some((mode, mask, mask_inexact)) = &level.mask_box
+    if let Some((mode, mask, mask_inexact, mask_core)) = &level.mask_box
         && !matches!(mode, MaskMode::InvertedAlpha)
     {
         let zero = level.zero_at.unwrap_or([0.0; 4]);
         let parts = inexact || *mask_inexact;
-        (node, inexact) = match (node, mask) {
+        // (Where what is in each for certain meets, GTK's parts meet.)
+        let sure = core.zip(*mask_core).and_then(|(a, b)| meet(a, b));
+        (node, inexact, core) = match (node, mask) {
             (Some(a), Some(b)) => match meet(a, *b) {
+                Some(m) if sure.is_some() => (Some(m), parts, sure),
                 // (GTK's boxes may not meet where the meter's do: the
-                // dearest of the two.)
-                Some(m) if parts => (Some(union(Some(m), zero)), true),
-                Some(m) => (Some(m), false),
-                None => (Some(zero), parts || in_doubt(zero)),
+                // dearest of the two. Only where the meet is in doubt:
+                // Astra's meter review of round 23's second round, #3, and
+                // Claude's, #4: an estimate of text beside a rect in a part
+                // whose rect met the other's had the meet taken to the
+                // origin, 20,000 px wide in a blur's frame where GTK's node
+                // was 12 x 12.)
+                Some(m) if parts => (Some(union(Some(m), zero)), true, None),
+                Some(m) => (Some(m), false, None),
+                None => (Some(zero), parts || in_doubt(zero), None),
             },
-            _ => (None, false),
+            _ => (None, false, None),
         };
     }
     if let Some(c) = level.node_clip {
         let to_base = level.base.inverse().map(|back| back.then(&level.m));
-        node = match (node, to_base) {
+        (node, core) = match (node, to_base) {
             (Some(a), Some(t)) => {
                 // (In the clip's own frame, as GTK checks it; else its box.)
                 let corners = level.corners.filter(|_| !t.turned());
                 let c = t.bound(c);
+                // (What is surely in what it holds, within it.)
+                let core = core.filter(|_| !t.turned()).and_then(|k| meet(k, c));
                 if clip_holds(c, corners, a) {
-                    Some(a)
+                    (Some(a), core)
                 } else if level.corners.is_some() || c[2] <= c[0] || c[3] <= c[1] {
-                    meet(a, c)
+                    (meet(a, c), core)
                 } else {
-                    Some(gsk_meet(a, c))
+                    (Some(gsk_meet(a, c)), core)
                 }
             }
-            _ => None,
+            _ => (None, None),
         };
     }
     if level.reach.iter().any(|r| *r > 0.0) {
@@ -1131,7 +1164,7 @@ fn node_of(level: &Level, child: Option<[f64; 4]>, inexact: bool) -> (Option<[f6
             .zip(g)
             .map(|(b, g)| [b[0] + g[0], b[1] + g[1], b[2] + g[2], b[3] + g[3]]);
     }
-    (node, inexact)
+    (node, inexact, core.filter(|_| node.is_some()))
 }
 
 /// A side past [`SURFACE_SIDE`], as a refusal says it.
@@ -1228,12 +1261,18 @@ pub fn shape_box(op: &Op, glyphs: [f64; 4]) -> Option<[f64; 4]> {
             // side for each mark of its longest run of marks stacked on a
             // character (Claude's diff review of round 22, #4: GTK's text
             // node is its ink, and 127 marks on an "a" at a size of 512 inked
-            // 22 sizes above it, where the box reached one).
-            let (lines, widest, stacked) = text_lines(text);
-            let w = size * (widest as f64 + 1.0);
+            // 22 sizes above it, where the box reached one). (The app's
+            // replay measures GTK's own box instead: [`Meter::set_ink`].)
+            let (lines, widest, stacked, left) = text_lines(text, f64::from(font.spacing));
+            let w = size * (widest + 1.0);
             let down = 2.0 * size * lines as f64;
             let marks = MARK * size * stacked as f64;
-            Some([x - marks, y - size - marks, x + w + marks, y + down + marks])
+            Some([
+                x - marks - size * left,
+                y - size - marks,
+                x + w + marks,
+                y + down + marks,
+            ])
         }
         Op::Glyph { .. } => Some(glyphs),
         _ => None,
@@ -1242,40 +1281,67 @@ pub fn shape_box(op: &Op, glyphs: [f64; 4]) -> Option<[f64; 4]> {
 
 /// The lines Pango lays `text` out in, as the app's layouts have it (no
 /// width, so no wrapping; `pango_layout_set_text`), how many sizes wide the
-/// widest is, at most, and the most marks stacked on one character
-/// ([`crate::combining`]). A character of ASCII is a size wide, any other
-/// two (a wide one: an ideograph, an emoji; a mark too, which a font that
-/// lacks it draws as a box of its number, 0.85 to 1.2 sizes wide, beside
-/// the one before), never more than its bytes, which 0.3 counted; but a
-/// tab, which goes on to the next of Pango's tab stops, eight spaces apart
-/// (2.6 sizes, GTK 4.24 measured), and the dash of three sizes. A line ends
-/// at a line feed, a carriage return (with the feed after it, if any), a
-/// paragraph separator or a line separator.
-fn text_lines(text: &str) -> (usize, usize, usize) {
-    let (mut lines, mut widest, mut chars) = (1, 0, 0);
+/// widest is as far as it inks, at most, the most marks stacked on one
+/// character ([`crate::combining`]), and how many sizes a letter spacing of
+/// `spacing` (in em, as written: -0.5 to 2) may carry it left of where it
+/// is set. A character of ASCII is a size wide, any other two (a wide one:
+/// an ideograph, an emoji; a mark too, which a font that lacks it draws as
+/// a box of its number, 0.85 to 1.2 sizes wide, beside the one before),
+/// never more than its bytes, which 0.3 counted; but a tab, which goes on to
+/// the next of Pango's tab stops, eight spaces apart (2.6 sizes, GTK 4.24
+/// measured), and the dash of three sizes; and each character to the last
+/// that inks the letter spacing more (Claude's meter review of round 23's
+/// second round, #2: spacing of 2 em was never counted, and 256 W's inked
+/// three times the box). What inks nothing after the last that does
+/// (spaces, tabs, format characters: [`crate::combining::is_blank`]) widens
+/// nothing (Astra's, #4: 48 tabs after an "x", eight sizes each, were 24,704
+/// px wide in a blur's frame, where GTK inked the "x"). A run of marks goes
+/// on over a format character but the zero width joiner, as the shaper's
+/// does. A line ends at a line feed, a carriage return (with the feed after
+/// it, if any), a paragraph separator or a line separator.
+fn text_lines(text: &str, spacing: f64) -> (usize, f64, usize, f64) {
+    use crate::combining::{is_blank, is_mark, is_passed_over};
+    let (mut lines, mut widest, mut left) = (1, 0.0f64, 0.0f64);
+    // (The line so far: its sizes, its characters, and both to the last
+    // that inks.)
+    let (mut width, mut count, mut inked, mut inked_count) = (0.0f64, 0usize, 0.0f64, 0usize);
     let (mut run, mut stacked) = (0, 0);
     let mut after_return = false;
+    let mut end = |inked: f64, n: usize| {
+        widest = widest.max(inked + spacing.max(0.0) * n as f64);
+        left = left.max(-spacing.min(0.0) * n as f64);
+    };
     for c in text.chars() {
-        if crate::combining::is_mark(c) {
+        if is_mark(c) {
             run += 1;
             stacked = stacked.max(run);
-        } else {
+        } else if !is_passed_over(c) {
             run = 0;
         }
         match c {
             '\n' if after_return => {}
             '\n' | '\r' | '\u{2028}' | '\u{2029}' => {
-                widest = widest.max(chars);
-                chars = 0;
+                end(inked, inked_count);
+                (width, count, inked, inked_count) = (0.0, 0, 0.0, 0);
                 lines += 1;
             }
-            '\t' => chars += 8,
-            '\u{2E3B}' => chars += 3,
-            c => chars += if c.is_ascii() { 1 } else { 2 },
+            c => {
+                width += match c {
+                    '\t' => 8.0,
+                    '\u{2E3B}' => 3.0,
+                    c if c.is_ascii() => 1.0,
+                    _ => 2.0,
+                };
+                count += 1;
+                if !is_blank(c) {
+                    (inked, inked_count) = (width, count);
+                }
+            }
         }
         after_return = c == '\r';
     }
-    (lines, widest.max(chars), stacked)
+    end(inked, inked_count);
+    (lines, widest, stacked, left)
 }
 
 /// How far each mark stacked on a character may ink past the box of its
@@ -1288,15 +1354,95 @@ const MARK: f64 = 0.5;
 
 /// GTK's box of a stroke's node ([`crate::path::gtk_stroke_bounds`]), with
 /// its ink's box, `ink`, taken in (square caps of dashes round a circle
-/// reach past GTK's box), and whether that is past GTK's.
-fn stroke_node_box(path: &crate::path::Path, stroke: &Stroke, ink: [f64; 4]) -> ([f64; 4], bool) {
+/// reach past GTK's box), whether that is past GTK's, and GTK's own.
+fn stroke_node_box(
+    path: &crate::path::Path,
+    stroke: &Stroke,
+    ink: [f64; 4],
+) -> ([f64; 4], bool, Option<[f64; 4]>) {
     let w = f64::from(stroke.width.max(0.01));
     match crate::path::gtk_stroke_bounds(path, w, matches!(stroke.join, LineJoin::Miter)) {
         Some(g) => {
             let b = union(Some(g), ink);
-            (b, b != g)
+            (b, b != g, Some(g))
         }
-        None => (ink, true),
+        None => (ink, true, None),
+    }
+}
+
+/// Whether the app's replay hands GTK a call for `op` that checks the
+/// transform in force (`gtk_snapshot_ensure_*`, which pushes a frame of its
+/// own where the check fails), where GTK makes no node of it or the meter
+/// boxes none: a call left out's stand-in ([`Op::Ensure`]: a fill of
+/// nothing, pushed and popped, for a path's), a rounded rect of no colour
+/// (its rounded clip, pushed and popped), a circle GTK's box of has no width
+/// (`append_fill`), a fill of a path of no area in a colour (`append_fill`,
+/// for any path GTK keeps a contour of) and a stroke in a colour, of a path
+/// of nothing too (`append_stroke` checks no bounds). (A gradient's fill or
+/// stroke of nothing replay hands GTK nothing of.)
+fn checked_without_node(op: &Op) -> bool {
+    match op {
+        Op::Ensure { .. } => true,
+        Op::RoundedRect { rect, .. } => rect[2] > 0.0 && rect[3] > 0.0,
+        Op::Circle { radius, .. } => *radius > 0.0,
+        Op::Fill {
+            path,
+            paint: Paint::Color(_),
+            ..
+        } => crate::path::bounds(path).is_some(),
+        Op::Stroke {
+            paint: Paint::Color(_),
+            ..
+        } => true,
+        _ => false,
+    }
+}
+
+/// What the app measured of the text the next operation sets
+/// ([`Meter::set_ink`]): the box of what Pango inks of its layout, from
+/// where it is set (x, y, w, h), and the layout's own size, in whole
+/// pixels, which a gradient's box is laid from.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Ink {
+    pub(crate) ink: [f32; 4],
+    pub(crate) logical: Option<[f32; 2]>,
+}
+
+/// How far GTK's box of text may be past Pango's ink of its layout: GTK
+/// boxes each glyph of a run in its font unhinted, its metrics rounded out
+/// to whole pixels (`gsk_get_glyph_string_extents`), where the app's
+/// layouts set them unhinted and unrounded; and how far inside it the ink
+/// is, for certain (by a pixel either way, and half a pixel more).
+const INK_PAD: f64 = 1.5;
+const INK_CORE: f64 = 1.0;
+
+impl Ink {
+    /// GTK's box of text set at `at`, at least, and a box inside it for
+    /// certain; `None`: it inks nothing, and GTK makes no node of it
+    /// (`gsk_text_node_new2` drops one of no ink).
+    fn boxes(&self, at: [f64; 2]) -> Option<([f64; 4], Option<[f64; 4]>)> {
+        let [x, y, w, h] = self.ink.map(f64::from);
+        if !(w > 0.0 && h > 0.0 && x.is_finite() && y.is_finite() && w.is_finite() && h.is_finite())
+        {
+            return None;
+        }
+        let b = [at[0] + x, at[1] + y, at[0] + x + w, at[1] + y + h];
+        let core = grow(b, -INK_CORE);
+        Some((
+            grow(b, INK_PAD),
+            (core[2] > core[0] && core[3] > core[1]).then_some(core),
+        ))
+    }
+
+    /// The box replay lays a gradient over, of text set at `at`: its
+    /// layout's, a quarter of its height wider on every side (in GTK's
+    /// floats, as replay works it out).
+    fn paint_box(&self, at: [f64; 2]) -> Option<[f64; 4]> {
+        let [w, h] = self.logical?;
+        let (x, y) = (at[0] as f32, at[1] as f32);
+        let pad = h * 0.25;
+        let r = [x - pad, y - pad, w + 2.0 * pad, h + 2.0 * pad];
+        Some(rect_box(&r))
     }
 }
 
@@ -1309,8 +1455,10 @@ fn rect_box(r: &Rect) -> [f64; 4] {
 /// What a push or a save opened.
 #[derive(Debug)]
 struct Level {
-    /// The transform when it opened: given back when it closes.
+    /// The transform when it opened: given back when it closes; and whether
+    /// each of its steps was plain ([`Meter::plain`]).
     m: Affine,
+    plain: bool,
     /// Its history, and whether GTK may have pushed a frame since its last
     /// step, given back too (what GTK pushes inside a state it pops with
     /// it).
@@ -1376,9 +1524,10 @@ struct Level {
     node_clip: Option<[f64; 4]>,
     corners: Option<[f32; 4]>,
     /// A mask's mask, once its part has closed: its mode, its node's box in
-    /// its base's units (the mask's own, the same frame), and whether that
-    /// box may be past GTK's ([`Level::inexact`]).
-    mask_box: Option<(MaskMode, Option<[f64; 4]>, bool)>,
+    /// its base's units (the mask's own, the same frame), whether that box
+    /// may be past GTK's ([`Level::inexact`]), and a box inside GTK's for
+    /// certain ([`Group::core`]).
+    mask_box: Option<MaskBox>,
     /// Its call checks GTK's transform, which pushes a frame of its own
     /// before it where the check fails (a clip, a blur, a shadow of
     /// shadows), and that frame stays after it is popped, whatever it
@@ -1410,14 +1559,27 @@ struct Level {
     /// from there: from the layer's pixels, a reach of 3 under `scale(0.002,
     /// 1)` was 1,500 in a frame of the transform; round 21's matrix).
     own_reach: Option<OwnReach>,
+    /// A shadow's copies, as Cairo draws them ([`ClipStep::Shadow`]).
+    shadow_copies: std::rc::Rc<[ShadowCopy]>,
 }
 
-/// A frame of GTK's in a level ([`Level::groups`]): the layer to it, and the
-/// box of what is drawn in it, in its units.
+/// [`Level::mask_box`]: a mask's mode, its node's box, whether that may be
+/// past GTK's, and a box inside GTK's for certain.
+type MaskBox = (MaskMode, Option<[f64; 4]>, bool, Option<[f64; 4]>);
+
+/// A box at least GTK's, and one inside it for certain ([`Group::core`]),
+/// each if any, and the frame they are in.
+type Folding = (Option<[f64; 4]>, Option<[f64; 4]>, Affine);
+
+/// A frame of GTK's in a level ([`Level::groups`]): the layer to it, the
+/// box of what is drawn in it, in its units, and a box inside GTK's for
+/// certain (its `core`: what is drawn in it that GTK boxes as the meter
+/// does, which a mask's parts meet within for certain).
 #[derive(Clone, Copy, Debug)]
 struct Group {
     frame: Affine,
     boxed: Option<[f64; 4]>,
+    core: Option<[f64; 4]>,
 }
 
 /// [`Level::own_reach`].
@@ -1460,12 +1622,22 @@ struct Local {
     radius: f64,
     /// The box around what is drawn in it, in the frame's units.
     content: Option<[f64; 4]>,
+    /// Whether the frame is GTK's for certain: every place GTK's frame may
+    /// be is at the same scale.
+    sure: bool,
 }
 
 /// One frame's account.
 #[derive(Debug)]
 pub(crate) struct Meter {
     m: Affine,
+    /// Whether each step of the transform in force was one GTK's floats and
+    /// Cairo's doubles take exactly ([`plain`]): a move of a multiple of a
+    /// quarter, a scale of a power of two, no turn. (A product of others may
+    /// be plain in the meter's doubles where GTK's floats aren't: under
+    /// `rotate(45) rotate(-45)` a clip at whole pixels was one Cairo grew a
+    /// pixel each way, the matrix found.)
+    plain: bool,
     levels: Vec<Level>,
     /// What can be seen, in the layer's coordinates: the layer, or for a
     /// keypad or a readout (which may draw beyond itself) the layer grown
@@ -1479,6 +1651,8 @@ pub(crate) struct Meter {
     dash_units: f64,
     /// Points for the picture the next operation draws, by its own size.
     picture: f64,
+    /// What the app measured of the text the next operation sets.
+    ink: Option<Ink>,
     /// The fonts text has been set or measured in this frame.
     fonts: Vec<FontKey>,
     /// The characters set or measured in each of them (by its place in
@@ -1497,6 +1671,9 @@ pub(crate) struct Meter {
     /// doesn't know, so what a blur GTK may transform twice holds is taken
     /// as all that can be seen.
     tile: bool,
+    /// The layer covers its window (a background, an overlay), from the
+    /// window's corner.
+    whole: bool,
     /// The box around all it charged a shape, an effect or a surface over
     /// on the layer, where meant and where GTK draws (for the meter's fuzz:
     /// what GTK inks lies inside it), and the area of all it charged,
@@ -1511,9 +1688,9 @@ pub(crate) struct Meter {
     /// charge returned then says so, not the frame's cost.
     pub(crate) refused: Option<String>,
     /// Each blur's own surface in its frame, its sides: its place among
-    /// the frame's blurs as pushed (the order GTK draws them in), how many
-    /// blurs are open around it, and its sides (for the app's tests of it
-    /// against GTK's nodes).
+    /// the frame's blurs as pushed (the order GTK draws them in, but in a
+    /// mask, whose source GTK draws first), how many blurs are open around
+    /// it, and its sides (for the app's tests of it against GTK's nodes).
     pub(crate) blur_surfaces: Vec<(usize, usize, [f64; 2])>,
     /// The blurs' surfaces that wait on a mask around them ([`Pending`]).
     pending: Vec<Pending>,
@@ -1524,27 +1701,149 @@ pub(crate) struct Meter {
 
 /// A step of the clip Cairo has where a blur is drawn ([`clip_in`]), from
 /// a level around it, outermost first.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 enum ClipStep {
     /// Nothing of it is drawn: a clip of no size or of nothing that can be
     /// seen, a mask GTK makes no node of.
     Nothing,
-    /// A clip's rect as written, in its transform (the layer from it).
-    Clip(Affine, [f64; 4]),
+    /// A clip's rect as written, in its transform (the layer from it), and
+    /// whether that transform's steps were plain ([`Meter::plain`]).
+    Clip(Affine, [f64; 4], bool),
     /// A mask's node's box, in its frame: Cairo clips to it, snapped out to
     /// whole pixels (`gsk_mask_node_draw`, `gdk_cairo_rectangle_snap_to_grid`).
-    Mask(Affine, [f64; 4]),
+    Mask(Affine, [f64; 4], bool),
     /// A mask whose node isn't known yet, the level of it: the blur is in
     /// its mask, and its source is drawn after.
     Unknown(u64),
     /// A shadow, in its transform: what it holds is drawn moved by each
     /// offset, a blurred one into a surface of the clip grown by its reach
     /// (`gsk_shadow_node_draw`, `gsk_cairo_blur_start_drawing`): how far
-    /// that reaches on each side, in its units.
-    Shadow(Affine, Reach),
+    /// that reaches on each side, in its units; each copy it draws; and
+    /// whether its transform's steps were plain.
+    Shadow(Affine, Reach, std::rc::Rc<[ShadowCopy]>, bool),
     /// A blur's surface, the layer to its frame and its reach: what is
-    /// drawn in it is clipped to the clip there grown by that.
-    Blur(Affine, f64),
+    /// drawn in it is clipped to the clip there grown by that. And a box in
+    /// its frame inside its node's for certain, so far (what it holds,
+    /// [`Group::core`], where its frame is GTK's for certain): where the
+    /// clip's extents start inside it, so does its surface, and the pixels
+    /// of the surface are known. And whether its frame's steps were plain.
+    Blur(Affine, f64, Option<[f64; 4]>, bool),
+}
+
+/// A copy a shadow draws of what it holds (`gsk_shadow_node_draw`): its
+/// offset and its blur's reach in the shadow's units (the most at the scales
+/// GTK's frame may be at), and whether it is blurred, into a surface of its
+/// own (where it may be: `needs_blur`, half its blur past a pixel).
+#[derive(Clone, Copy, Debug)]
+struct ShadowCopy {
+    offset: [f64; 2],
+    reach: f64,
+    blurred: bool,
+}
+
+/// The pixels of the surface a clip is drawn on ([`clip_in`]), in the units
+/// its clip is in: where they start on each axis (`None`: not known), and
+/// how wide one is.
+#[derive(Clone, Copy, Debug)]
+struct Grid {
+    origin: [Option<f64>; 2],
+    step: [f64; 2],
+}
+
+/// Whether GTK's floats and Cairo's doubles hold `v` exactly, and its sums
+/// and products with others such by small powers of two: a multiple of a
+/// quarter, under 2^16.
+fn plain(v: f64) -> bool {
+    v.abs() <= 65_536.0 && (v * 4.0).fract() == 0.0
+}
+
+/// Whether `t` takes a box of `r` to one GTK's floats and Cairo's doubles
+/// work out exactly ([`plain`]): no turn, scales of a power of two from a
+/// quarter to four.
+fn plain_map(t: &Affine, r: [f64; 4]) -> bool {
+    let [a, b, c, d, e, f] = t.0;
+    let scale = |v: f64| [0.25, 0.5, 1.0, 2.0, 4.0].contains(&v.abs());
+    b == 0.0
+        && c == 0.0
+        && scale(a)
+        && scale(d)
+        && plain(e)
+        && plain(f)
+        && r.iter().all(|v| plain(*v))
+}
+
+impl Grid {
+    /// A clip of `r`, mapped by `t` into the surface's units, as Cairo keeps
+    /// its extents: snapped out to the surface's whole pixels (Cairo's clip
+    /// and `gdk_cairo_rectangle_snap_to_grid`), its edges at whole pixels
+    /// staying where they are (Astra's meter review of round 23's second
+    /// round, #2: grown a pixel on each side, a clip of [2, 3] carried into a
+    /// blur under `scale(1/8192, 1)` was 24,578 px wide where Cairo's was
+    /// 8,194). Where the surface's pixels aren't known, or GTK's floats and
+    /// the meter's may put an edge on either side of a pixel's (one within
+    /// a millionth of what makes it of one, but where the map and each step
+    /// that made it are [`plain`]), a pixel further out: the dearest. And
+    /// which edges are Cairo's for certain.
+    fn snap(&self, t: &Affine, r: [f64; 4], steps_plain: bool) -> ([f64; 4], [bool; 4]) {
+        let b = t.bound(r);
+        let exact = steps_plain && plain_map(t, r);
+        let [ta, tb, tc, td, te, tf] = t.0;
+        let (mx, my) = (r[0].abs().max(r[2].abs()), r[1].abs().max(r[3].abs()));
+        let size = [
+            ta.abs() * mx + tc.abs() * my + te.abs(),
+            tb.abs() * mx + td.abs() * my + tf.abs(),
+        ];
+        let mut out = b;
+        let mut sure = [false; 4];
+        for (axis, size) in size.into_iter().enumerate() {
+            let (lo, hi, step) = (axis, axis + 2, self.step[axis]);
+            match self.origin[axis] {
+                Some(o) => {
+                    let tol = if exact && plain(o) {
+                        0.0
+                    } else {
+                        1e-6 * (size + o.abs()) / step + 1e-9
+                    };
+                    let (l, h) = ((b[lo] - o) / step, (b[hi] - o) / step);
+                    out[lo] = (l - tol).floor() * step + o;
+                    out[hi] = (h + tol).ceil() * step + o;
+                    sure[lo] = (l - tol).floor() == (l + tol).floor();
+                    sure[hi] = (h - tol).ceil() == (h + tol).ceil();
+                }
+                None => {
+                    out[lo] = b[lo] - step;
+                    out[hi] = b[hi] + step;
+                }
+            }
+        }
+        (out, sure)
+    }
+}
+
+/// Which edges of `t`'s box of a box are where `t` takes edges of it that
+/// are Cairo's for certain, `sure` (left, top, right, bottom): under a turn,
+/// each takes all four.
+fn sure_through(t: &Affine, sure: [bool; 4]) -> [bool; 4] {
+    if t.turned() {
+        let all = sure.iter().all(|s| *s);
+        return [all; 4];
+    }
+    let [a, b, c, d, ..] = t.0;
+    // (Each axis of the box from the one `t` takes it from, flipped where
+    // it mirrors.)
+    let from = |k: f64, axis: usize| {
+        if k > 0.0 {
+            (sure[axis], sure[axis + 2])
+        } else {
+            (sure[axis + 2], sure[axis])
+        }
+    };
+    let (x, y) = if b == 0.0 && c == 0.0 {
+        (from(a, 0), from(d, 1))
+    } else {
+        (from(c, 1), from(b, 0))
+    };
+    [x.0, y.0, x.1, y.1]
 }
 
 /// The clip's extents Cairo has where a blur in the frame `inv` (the layer
@@ -1557,28 +1856,156 @@ enum ClipStep {
 /// the layer, an inner blur's clip missed the corners of an outer blur's
 /// surface turned 45 degrees, where GTK made the inner one's). `None`:
 /// nothing is drawn.
-fn clip_in(steps: &[ClipStep], visible: [f64; 4], inv: &Affine) -> Option<[f64; 4]> {
-    // (The layer to the surface drawn on, and the clip in its units.)
-    let mut to = Affine::IDENTITY;
-    let mut c = visible;
-    for s in steps {
+/// `window`: the window's pixels in the layer's units ([`Meter::window_grid`]).
+/// Through a shadow, each draw of what it holds is followed on its own, as
+/// Cairo makes it ([`ShadowCopy`]), and the boxes they leave are taken
+/// together (Astra's meter review of round 23's second round, #6 made the
+/// clip that met nothing on the window a clip: the copies taken as one
+/// box in a shadow's frame turned 45 degrees took in, for what the shadow
+/// draws where it is, the corners of the window's box past it).
+fn clip_in(steps: &[ClipStep], visible: [f64; 4], inv: &Affine, window: Grid) -> Option<[f64; 4]> {
+    let at = Drawn {
+        to: Affine::IDENTITY,
+        plain: true,
+        grid: window,
+        c: visible,
+        sure: [window.origin.iter().all(Option::is_some); 4],
+    };
+    // (How many draws are followed, at most: past it, a shadow's draws are
+    // taken as one box in its frame, the dearest.)
+    let mut budget = 256;
+    clip_through(steps, at, inv, &mut budget)
+}
+
+/// Where what is drawn is drawn, for [`clip_in`]: the layer to the units of
+/// the surface it is drawn on, that surface's pixels, Cairo's clip there,
+/// and which of its edges are Cairo's for certain.
+#[derive(Clone, Copy, Debug)]
+struct Drawn {
+    to: Affine,
+    plain: bool,
+    grid: Grid,
+    c: [f64; 4],
+    sure: [bool; 4],
+}
+
+fn clip_through(
+    steps: &[ClipStep],
+    mut at: Drawn,
+    inv: &Affine,
+    budget: &mut usize,
+) -> Option<[f64; 4]> {
+    for (i, s) in steps.iter().enumerate() {
         match s {
             ClipStep::Nothing | ClipStep::Unknown(_) => return None,
-            ClipStep::Clip(m, r) | ClipStep::Mask(m, r) => {
-                c = meet(c, grow(to.then(m).bound(*r), 1.0))?;
+            ClipStep::Clip(m, r, plain) | ClipStep::Mask(m, r, plain) => {
+                let (b, b_sure) = at.grid.snap(&at.to.then(m), *r, at.plain && *plain);
+                let met = meet(at.c, b)?;
+                for e in 0..4 {
+                    // (Each edge from the one that cuts, or both, the same.)
+                    let (own, other) = if e < 2 {
+                        (at.c[e] > b[e], b[e] > at.c[e])
+                    } else {
+                        (at.c[e] < b[e], b[e] < at.c[e])
+                    };
+                    at.sure[e] = match (own, other) {
+                        (true, _) => at.sure[e],
+                        (_, true) => b_sure[e],
+                        _ => at.sure[e] || b_sure[e],
+                    };
+                }
+                at.c = met;
             }
-            ClipStep::Shadow(m, reach) => {
-                c = reach_in(to.then(m).inverse()?.bound(c), *reach);
-                to = m.inverse()?;
+            ClipStep::Shadow(m, reach, copies, steps_plain) => {
+                let back = at.to.then(m).inverse()?;
+                // (A pixel of the surface drawn on, in the shadow's units.)
+                let px = back
+                    .linear()
+                    .bound([0.0, 0.0, at.grid.step[0], at.grid.step[1]]);
+                let unknown = Grid {
+                    origin: [None; 2],
+                    step: [px[2] - px[0], px[3] - px[1]],
+                };
+                if copies.len() + 1 > *budget {
+                    // (All its draws as one box in its frame.)
+                    at = Drawn {
+                        to: m.inverse()?,
+                        plain: false,
+                        grid: unknown,
+                        c: reach_in(back.bound(at.c), *reach),
+                        sure: [false; 4],
+                    };
+                    continue;
+                }
+                *budget -= copies.len() + 1;
+                // What it holds is drawn where it is, and moved for each
+                // copy: in the same surface, Cairo's clip moved back by its
+                // offset there; a blurred one into a surface of its own in
+                // the shadow's units, the clip's box there grown by its
+                // reach, moved back so too.
+                let mut draws = vec![at];
+                for k in copies.iter() {
+                    let [dx, dy] = k.offset;
+                    if k.blurred {
+                        let c = grow(back.bound(at.c), k.reach);
+                        draws.push(Drawn {
+                            to: m.inverse()?,
+                            plain: false,
+                            grid: unknown,
+                            c: [c[0] - dx, c[1] - dy, c[2] - dx, c[3] - dy],
+                            sure: [false; 4],
+                        });
+                    } else {
+                        let [sx, sy] = at.to.then(m).shift(dx, dy);
+                        let c = at.c;
+                        let grid = Grid {
+                            origin: [
+                                at.grid.origin[0].map(|o| o - sx),
+                                at.grid.origin[1].map(|o| o - sy),
+                            ],
+                            step: at.grid.step,
+                        };
+                        draws.push(Drawn {
+                            to: at.to,
+                            plain: at.plain && *steps_plain && plain(sx) && plain(sy),
+                            grid,
+                            c: [c[0] - sx, c[1] - sy, c[2] - sx, c[3] - sy],
+                            sure: at.sure,
+                        });
+                    }
+                }
+                let rest = &steps[i + 1..];
+                return draws
+                    .into_iter()
+                    .filter_map(|d| clip_through(rest, d, inv, budget))
+                    .reduce(|a, b| union(Some(a), b));
             }
-            ClipStep::Blur(frame, by) => {
-                let [x0, y0, x1, y1] = grow(frame.then(&to.inverse()?).bound(c), *by);
-                c = [x0, y0, x1 + 1.0, y1 + 1.0];
-                to = *frame;
+            ClipStep::Blur(frame, by, core, plain) => {
+                let t = frame.then(&at.to.inverse()?);
+                let ext = t.bound(at.c);
+                let ext_sure = sure_through(&t, at.sure);
+                // (GTK's surface starts where the clip's extents grown by its
+                // reach do, where its node reaches past them: it holds what
+                // is surely in it, `core`.)
+                let origin = [0, 1].map(|axis| {
+                    (ext_sure[axis] && core.is_some_and(|k| k[axis] <= ext[axis]))
+                        .then_some(ext[axis] - by)
+                });
+                let [x0, y0, x1, y1] = grow(ext, *by);
+                at = Drawn {
+                    to: *frame,
+                    plain: at.plain && *plain,
+                    grid: Grid {
+                        origin,
+                        step: [1.0, 1.0],
+                    },
+                    c: [x0, y0, x1 + 1.0, y1 + 1.0],
+                    sure: [origin[0].is_some(), origin[1].is_some(), false, false],
+                };
             }
         }
     }
-    Some(inv.then(&to.inverse()?).bound(c))
+    Some(inv.then(&at.to.inverse()?).bound(at.c))
 }
 
 /// A blur's surface that waits on a mask around it: the blur is in the
@@ -1641,6 +2068,7 @@ impl Meter {
         };
         Meter {
             m: Affine::IDENTITY,
+            plain: true,
             levels: Vec::new(),
             visible,
             glyphs: rect_box(&glyphs),
@@ -1658,6 +2086,7 @@ impl Meter {
             blurs_pushed: 0,
             dash_units: 0.0,
             picture: 0.0,
+            ink: None,
             fonts: Vec::new(),
             chars: Default::default(),
             scripts: Default::default(),
@@ -1666,6 +2095,7 @@ impl Meter {
             called: false,
             strong: false,
             tile: false,
+            whole,
             charged: None,
             charged_area: 0.0,
             verdict: Verdict::Drawn,
@@ -1754,9 +2184,21 @@ impl Meter {
 
     /// The next operation wasn't drawn (refused before it was charged): its
     /// picture's cost goes with it, not to the operation after (Gemini's
-    /// third review, item 2).
+    /// third review, item 2); so does its text's measure.
     pub(crate) fn forget_picture(&mut self) {
         self.picture = 0.0;
+        self.ink = None;
+    }
+
+    /// The next operation sets text the app measured as GTK lays it out
+    /// ([`crate::TextMeasure::ink`]): its box is GTK's own, not the meter's
+    /// estimate (Claude's meter review of round 23's second round, #2: the
+    /// estimate counted no letter spacing, nor marks stacked across a
+    /// format character, nor a theme's own font, whose glyphs may ink many
+    /// em past where they are set), and the box of what it surely inks
+    /// meets a mask's other part for certain (#4).
+    pub(crate) fn set_ink(&mut self, ink: Ink) {
+        self.ink = Some(ink);
     }
 
     /// What the frame has spent, as a share of its allowance.
@@ -2002,12 +2444,14 @@ impl Meter {
         // GTK's chain may be at a place its frame may be.
         let mut frame = self.m;
         frame.scale(1.0 / largest, 1.0 / largest);
+        let sure = scales.iter().all(|s| *s == largest);
         let locals = frame
             .inverse()
             .map(|inv| Local {
                 inv,
                 radius: r * largest,
                 content: None,
+                sure,
             })
             .filter(|l| l.radius.is_finite() && r > 0.0)
             .into_iter()
@@ -2271,18 +2715,30 @@ impl Meter {
         // review, item 1: a rect of no width turned under two blurs was a
         // box of 14 px, and both blurs' surfaces were charged for it, past
         // a Settings tile's 1 MiB; the tile, its swatch too, was refused).
+        // (Text the app measured: GTK's own box of it, [`Meter::set_ink`].)
+        let measured = self.ink.take().filter(|_| matches!(op, Op::Text { .. }));
         if drawn_nothing(op) {
             self.picture = 0.0;
+            // (Replay may still hand GTK a call that checks its transform,
+            // and the frame it pushes stays: a path's stand-in, a rounded
+            // rect of no colour.)
+            if checked_without_node(op) {
+                self.frame_here();
+            }
             return Ok(());
         }
         let glyphs = self.glyphs;
+        let local_of = |op: &Op| match (op, &measured) {
+            (Op::Text { at, .. }, Some(ink)) => ink.boxes(at.map(f64::from)).map(|b| b.0),
+            _ => shape_box(op, glyphs),
+        };
         // Where it is, said first (Astra's eighteenth review, C5): a shape
         // left out (past 10^5 of what can be seen, 16-G1) is charged
         // nothing, its crossings, dashes and font included. (A box shadow's
         // place is its boxes on the layer, worked out with its charge.)
         if is_shape(op)
             && !matches!(op, Op::Shadow { .. })
-            && let Some(local) = shape_box(op, glyphs)
+            && let Some(local) = local_of(op)
             && self.verdict_of(local, None, curved(op)) == Verdict::Off
         {
             self.picture = 0.0;
@@ -2305,16 +2761,20 @@ impl Meter {
             Op::Translate(dx, dy) => {
                 self.record(op);
                 self.m.translate(f64::from(*dx), f64::from(*dy));
+                self.plain &= plain(f64::from(*dx)) && plain(f64::from(*dy));
                 return Ok(());
             }
             Op::Scale(sx, sy) => {
                 self.record(op);
                 self.m.scale(f64::from(*sx), f64::from(*sy));
+                let two = |v: f32| v != 0.0 && v.abs().log2().fract() == 0.0;
+                self.plain &= two(*sx) && two(*sy);
                 return Ok(());
             }
             Op::Rotate(degrees) => {
                 self.record(op);
                 self.m.rotate(f64::from(*degrees));
+                self.plain &= normalize_angle(*degrees) == 0.0;
                 return Ok(());
             }
             Op::Save => {
@@ -2332,7 +2792,13 @@ impl Meter {
                 } else {
                     meet(self.m.bound(rect_box(rect)), self.reachable())
                 };
-                let weight = if radius.is_some() { ROUNDED_CLIP } else { 0.0 };
+                // (In a node of no colour GTK draws no clip: Astra's meter
+                // review of round 23's second round, #7.)
+                let weight = if radius.is_some() && !hidden {
+                    ROUNDED_CLIP
+                } else {
+                    0.0
+                };
                 // Nothing drawn inside reaches past it; a rounded one
                 // costs its own area.
                 self.charge(weight, clip.and_then(|c| self.seen_clip(c)))?;
@@ -2445,7 +2911,26 @@ impl Meter {
                 if !list.is_empty() {
                     self.own_frame();
                 }
+                // (Each it draws: GTK draws none of a clear colour; one is
+                // blurred where half its blur is past a pixel at a scale
+                // GTK's frame may be at.)
+                let copies: std::rc::Rc<[ShadowCopy]> = list
+                    .iter()
+                    .filter(|s| !clear(s.color))
+                    .map(|s| {
+                        let blur = f64::from(s.blur.max(0.0));
+                        ShadowCopy {
+                            offset: [f64::from(s.x), f64::from(s.y)],
+                            reach: scales
+                                .iter()
+                                .map(|k| gtk_blur_reach(blur * k / 2.0) / k)
+                                .fold(0.0, f64::max),
+                            blurred: scales.iter().any(|k| 0.5 * blur * k > 1.0),
+                        }
+                    })
+                    .collect();
                 if let Some(level) = self.levels.last_mut() {
+                    level.shadow_copies = copies;
                     level.own_reach = (!list.is_empty()).then_some(OwnReach::Shadow(own));
                     // (A clear one GTK doesn't draw: Astra's nineteenth
                     // review, C2.)
@@ -2589,7 +3074,14 @@ impl Meter {
                 if !text.is_empty() {
                     self.text(font, text)?;
                 }
-                (text_weight(p, turned), shape_box(op, glyphs))
+                // (Measured to ink nothing: GTK makes no node of it, nor a
+                // frame, which its save pops.)
+                let local = local_of(op);
+                if local.is_none() {
+                    self.picture = 0.0;
+                    return Ok(());
+                }
+                (text_weight(p, turned), local)
             }
             Op::Glyph { paint: p, .. } => (text_weight(p, turned), shape_box(op, glyphs)),
             Op::Image { .. } | Op::Animation { .. } => (IMAGE, shape_box(op, glyphs)),
@@ -2601,6 +3093,11 @@ impl Meter {
         };
         let picture = std::mem::take(&mut self.picture);
         let Some(local) = local else {
+            // (A fill of a path of no area in a colour, a stroke of a path
+            // of nothing: replay hands GTK the call, which checks.)
+            if checked_without_node(op) {
+                self.frame_here();
+            }
             return Ok(());
         };
         // Where it is on the screen, and how far it reaches there (16-G1).
@@ -2617,6 +3114,9 @@ impl Meter {
         // of the transform it is drawn in).
         // (A stroke's, GTK's box of its node, past its ink where its
         // joins are mitred: Claude's diff review of round 22, #3.)
+        // (And what of it is inside GTK's box for certain, [`Group::core`]:
+        // all of a box GTK makes as the meter does, none of a picture, whose
+        // file may make no texture.)
         let boxed = match op {
             Op::Shadow {
                 rect, shadow: s, ..
@@ -2624,20 +3124,51 @@ impl Meter {
                 let tails = self.tails();
                 self.m.inverse().map(|inv| {
                     let (b, exact) = self.shadow_boxes_into(&inv, rect, s, &tails);
-                    (b, !exact)
+                    (b, exact.then_some(b), !exact)
                 })
             }
-            Op::Stroke { path, stroke, .. } => Some(stroke_node_box(path, stroke, local)),
-            // (Text: an estimate of GTK's ink.)
-            Op::Text { .. } | Op::Glyph { .. } => Some((local, true)),
-            _ => Some((local, false)),
+            Op::Stroke { path, stroke, .. } => {
+                let (b, past, core) = stroke_node_box(path, stroke, local);
+                Some((b, core, past))
+            }
+            // (Text: GTK's ink as the app measured it, a pixel and a half
+            // more, or the meter's estimate of it.)
+            Op::Text { at, paint, .. } => match &measured {
+                Some(ink) => {
+                    let at = at.map(f64::from);
+                    match (paint, ink.boxes(at)) {
+                        (Paint::Gradient(_), Some((b, core))) => {
+                            self.hand_masked_text(b, core, ink.paint_box(at));
+                            None
+                        }
+                        (_, Some((b, core))) => Some((b, core, true)),
+                        (_, None) => None,
+                    }
+                }
+                None => Some((local, None, true)),
+            },
+            Op::Glyph { .. } => Some((local, None, true)),
+            Op::Image { .. } | Op::Animation { .. } | Op::Tile { .. } => Some((local, None, false)),
+            _ => Some((local, Some(local), false)),
         };
         // (Its node's whole box on the layer, seen or not: what GL keeps a
         // mask of, in a preview's tile: [`atlas_held`].)
-        let whole = boxed.map(|(b, _)| self.m.bound(b));
-        if let Some((b, inexact)) = boxed {
-            let own = matches!(op, Op::Text { .. } | Op::Glyph { .. });
-            self.hand(b, own, inexact);
+        let whole = boxed.map(|(b, _, _)| self.m.bound(b));
+        if let Some((b, core, inexact)) = boxed {
+            // (Set in a save of replay's own, which pops the frame GTK
+            // pushes for it: text, and a hard-edged picture on a screen of
+            // more pixels than the window's, Astra's meter review of round
+            // 23's second round, #5.)
+            let own = match op {
+                Op::Text { .. } | Op::Glyph { .. } => true,
+                Op::Image { filter, .. }
+                | Op::Animation { filter, .. }
+                | Op::Tile { filter, .. } => {
+                    *filter == Filter::Nearest && self.offscreen.density > 1.0
+                }
+                _ => false,
+            };
+            self.hand(b, core, own, inexact);
         }
         // (A box of no area is no node in GTK.)
         if local[2] > local[0]
@@ -2751,8 +3282,9 @@ impl Meter {
     /// frame GTK is in, beside what follows, not around it (Astra's diff
     /// review of round 22, #5: 32 texts at turns of 45 and -45 degrees were
     /// each a frame more around the next, the box grown by 1.41 at each, and
-    /// a frame 0.3 drew was refused). `inexact`: its box may be past GTK's.
-    fn hand(&mut self, b: [f64; 4], own: bool, inexact: bool) {
+    /// a frame 0.3 drew was refused). `inexact`: its box may be past GTK's;
+    /// `core`: a box inside GTK's for certain ([`Group::core`]).
+    fn hand(&mut self, b: [f64; 4], core: Option<[f64; 4]>, own: bool, inexact: bool) {
         let m = self.m;
         if let Some(level) = self.levels.last_mut() {
             level.inexact |= inexact;
@@ -2762,21 +3294,91 @@ impl Meter {
                 .filter(|_| own)
                 .and_then(|g| g.frame.inverse())
                 .map(|back| back.then(&m));
+            let add = |g: &mut Group, t: &Affine| {
+                g.boxed = Some(union(g.boxed, t.bound(b)));
+                if let Some(k) = core {
+                    g.core = Some(union(g.core, t.bound(k)));
+                }
+            };
             match (last, into) {
-                (Some(g), _) if g.frame == m => g.boxed = Some(union(g.boxed, b)),
-                (Some(g), Some(t)) => g.boxed = Some(union(g.boxed, t.bound(b))),
+                (Some(g), _) if g.frame == m => add(g, &Affine::IDENTITY),
+                (Some(g), Some(t)) => add(g, &t),
                 _ => level.groups.push(Group {
                     frame: m,
                     boxed: Some(b),
+                    core,
                 }),
             }
+        }
+    }
+
+    /// Text in a gradient, of box `b` and core `core` ([`Ink::boxes`]), is
+    /// handed GTK: replay draws the gradient over `paint` through the text as
+    /// a mask, whose node is the two met in the frame GTK is in, or where
+    /// they don't meet, a node of no size at that frame's origin
+    /// (`gsk_mask_node_new`; the dearest of the two where the meter can't
+    /// tell). Boxed in the frame GTK is in, as text is ([`Meter::hand`]).
+    fn hand_masked_text(&mut self, b: [f64; 4], core: Option<[f64; 4]>, paint: Option<[f64; 4]>) {
+        let origins = self.frame_origins();
+        let m = self.m;
+        let Some(level) = self.levels.last_mut() else {
+            return;
+        };
+        let Some(g) = level.groups.last_mut() else {
+            return;
+        };
+        let (Some(back), Some(p)) = (g.frame.inverse(), paint) else {
+            // (Not known: the text's own box, and GTK's frame's origin.)
+            level.inexact = true;
+            let at = m.inverse().map(|i| i.bound(origins));
+            let into = g.frame.inverse().map(|back| back.then(&m));
+            if let Some(t) = into {
+                g.boxed = Some(union(g.boxed, t.bound(b)));
+                if let Some(at) = at {
+                    g.boxed = Some(union(g.boxed, t.bound(at)));
+                }
+            }
+            return;
+        };
+        let t = back.then(&m);
+        let (b, p, core) = (t.bound(b), t.bound(p), core.map(|c| t.bound(c)));
+        let zero = back.bound(origins);
+        level.inexact = true;
+        let node = match (meet(b, p), core.and_then(|c| meet(c, p))) {
+            (None, _) => zero,
+            (Some(n), Some(sure)) => {
+                g.core = Some(union(g.core, sure));
+                n
+            }
+            (Some(n), None) => union(Some(n), zero),
+        };
+        g.boxed = Some(union(g.boxed, node));
+    }
+
+    /// GTK is handed a call that checks the transform in force and makes no
+    /// node ([`checked_without_node`]): the frame it pushes where the check
+    /// fails stays, the frame of what follows in the level, as a clip's does
+    /// (Claude's meter review of round 23's second round, #1, and Astra's,
+    /// #1: a path's stand-in under a turn of 45 degrees left the rect after
+    /// it boxed 22 px wide in a blur's frame, where GTK's box was 4,022).
+    fn frame_here(&mut self) {
+        let m = self.m;
+        if let Some(level) = self.levels.last_mut()
+            && level.groups.last().is_none_or(|g| g.frame != m)
+        {
+            level.groups.push(Group {
+                frame: m,
+                boxed: None,
+                core: None,
+            });
         }
     }
 
     /// The stand-in for a mask's mask all left out ([`Meter::stand_in`]) is
     /// handed GTK as it is drawn: in the box of its node, charged nothing.
     pub(crate) fn stood_in(&mut self, rect: Rect) {
-        self.hand(rect_box(&rect), false, false);
+        let b = rect_box(&rect);
+        self.hand(b, Some(b), false, false);
     }
 
     fn open(&mut self, weight: f64, reach: Reach, clip: Option<Option<[f64; 4]>>, whole: bool) {
@@ -2789,6 +3391,7 @@ impl Meter {
             .unwrap_or(Affine::IDENTITY);
         self.levels.push(Level {
             m: self.m,
+            plain: self.plain,
             history: self.history.clone(),
             strong: self.strong,
             weight,
@@ -2808,6 +3411,7 @@ impl Meter {
             groups: vec![Group {
                 frame: base,
                 boxed: None,
+                core: None,
             }],
             node_clip: None,
             corners: None,
@@ -2818,6 +3422,7 @@ impl Meter {
             seq: 0,
             zero_at: None,
             own_reach: None,
+            shadow_copies: std::rc::Rc::new([]),
         });
         self.opened += 1;
     }
@@ -2832,6 +3437,7 @@ impl Meter {
             level.groups = vec![Group {
                 frame: m,
                 boxed: None,
+                core: None,
             }];
         }
     }
@@ -2844,19 +3450,28 @@ impl Meter {
     fn clip_steps(&self) -> Vec<ClipStep> {
         let mut steps = Vec::new();
         for (i, level) in self.levels.iter().enumerate() {
-            if level.clip == Some(None) {
-                steps.push(ClipStep::Nothing);
-                continue;
-            }
-            if let (Some(_), Some(r)) = (level.clip, level.node_clip) {
-                steps.push(ClipStep::Clip(level.m, r));
+            // (A clip of no size lets nothing through; one that meets
+            // nothing that can be seen is Cairo's clip in the surface it is
+            // drawn on, which an outer blur's may be past the window:
+            // Astra's meter review of round 23's second round, #6.)
+            match (level.node_clip, level.clip) {
+                (Some(r), _) if !(r[2] > r[0] && r[3] > r[1]) => {
+                    steps.push(ClipStep::Nothing);
+                    continue;
+                }
+                (Some(r), _) => steps.push(ClipStep::Clip(level.m, r, level.plain)),
+                (None, Some(None)) => {
+                    steps.push(ClipStep::Nothing);
+                    continue;
+                }
+                _ => {}
             }
             match (&level.mask_box, level.mask_part) {
                 // (The source of a mask whose mask is closed: its node is
                 // the two met, within the mask's.)
-                (Some((mode, mask, _)), _) if !matches!(mode, MaskMode::InvertedAlpha) => {
+                (Some((mode, mask, ..)), _) if !matches!(mode, MaskMode::InvertedAlpha) => {
                     steps.push(match mask {
-                        Some(b) => ClipStep::Mask(level.base, *b),
+                        Some(b) => ClipStep::Mask(level.base, *b, level.plain),
                         None => ClipStep::Nothing,
                     });
                 }
@@ -2865,13 +3480,49 @@ impl Meter {
                 _ => {}
             }
             if let Some(OwnReach::Shadow(o)) = level.own_reach {
-                steps.push(ClipStep::Shadow(level.m, o));
+                steps.push(ClipStep::Shadow(
+                    level.m,
+                    o,
+                    level.shadow_copies.clone(),
+                    level.plain,
+                ));
             }
             if let Some(l) = level.locals.first() {
-                steps.push(ClipStep::Blur(l.inv, gtk_blur_reach(0.5 * l.radius)));
+                let core = if l.sure {
+                    folded(level).1.map(|k| l.inv.then(&level.base).bound(k))
+                } else {
+                    None
+                };
+                // (Its frame shrunk by GTK's chain's scale: plain where that is
+                // a power of two.)
+                let shrunk =
+                    (level.m.magnitude() / l.inv.inverse().map_or(0.0, |f| f.magnitude())).log2();
+                steps.push(ClipStep::Blur(
+                    l.inv,
+                    gtk_blur_reach(0.5 * l.radius),
+                    core,
+                    level.plain && shrunk.is_finite() && shrunk.fract() == 0.0,
+                ));
             }
         }
         steps
+    }
+
+    /// The window's pixels in the layer's units ([`clip_in`]): from its
+    /// origin, a device pixel wide, for a layer that covers its window, where
+    /// the window's scale is 1, 2 or 4 (a device pixel is then a power of
+    /// two of its units, which the meter's doubles take exactly); for a
+    /// keypad's or a readout's, placed among the window's widgets, at another
+    /// scale, or in a preview's tile, placed where the meter doesn't know, not
+    /// known.
+    fn window_grid(&self) -> Grid {
+        let d = self.offscreen.density;
+        let d = if d.is_finite() && d >= 1.0 { d } else { 1.0 };
+        let known = [1.0, 2.0, 4.0].contains(&d) && self.whole && !self.tile;
+        Grid {
+            origin: [known.then_some(0.0); 2],
+            step: [1.0 / d; 2],
+        }
     }
 
     /// How many times what is drawn now is charged: the shadows' and one of
@@ -2907,6 +3558,7 @@ impl Meter {
         };
         self.offscreen_closes(&level);
         self.m = level.m;
+        self.plain = level.plain;
         self.history = level.history.clone();
         self.strong = level.strong;
         if let Some(outer) = self.levels.last_mut() {
@@ -2936,11 +3588,11 @@ impl Meter {
         // level around it, in its frame (one more where GTK pushed one for
         // it, which stays whether its node is anything or not); a mask's
         // mask's, kept for its source's to meet.
-        let child = folded(&level);
-        let (node, inexact) = node_of(&level, child, level.inexact);
+        let (child, child_core) = folded(&level);
+        let (node, inexact, core) = node_of(&level, child, child_core, level.inexact);
         if let Some(outer) = self.levels.last_mut() {
             match level.mask_part {
-                Some(mode) => outer.mask_box = Some((mode, node, inexact)),
+                Some(mode) => outer.mask_box = Some((mode, node, inexact, core)),
                 None if node.is_some() || level.own => {
                     outer.inexact |= inexact && node.is_some();
                     match outer.groups.last_mut() {
@@ -2948,10 +3600,14 @@ impl Meter {
                             if let Some(n) = node {
                                 g.boxed = Some(union(g.boxed, n));
                             }
+                            if let Some(k) = core {
+                                g.core = Some(union(g.core, k));
+                            }
                         }
                         _ => outer.groups.push(Group {
                             frame: level.base,
                             boxed: node,
+                            core,
                         }),
                     }
                 }
@@ -2979,9 +3635,11 @@ impl Meter {
             .map(|(l, c)| l.inv.then(&level.base).bound(c));
         let depth = self.levels.iter().filter(|l| !l.locals.is_empty()).count();
         let own = match local {
-            Some(l) if shown && !waits => {
-                blur_surface(&l, at, clip_in(&steps, self.visible, &l.inv))
-            }
+            Some(l) if shown && !waits => blur_surface(
+                &l,
+                at,
+                clip_in(&steps, self.visible, &l.inv, self.window_grid()),
+            ),
             _ => None,
         };
         if let Some(own) = own {
@@ -3160,7 +3818,7 @@ impl Meter {
             return Ok(());
         }
         let step = match node {
-            Some(b) => ClipStep::Mask(level.base, b),
+            Some(b) => ClipStep::Mask(level.base, b, level.plain),
             None => ClipStep::Nothing,
         };
         // (The mask's own pop charges as many times as the copies around
@@ -3172,7 +3830,7 @@ impl Meter {
             let p = &mut self.pending[i];
             for s in &mut p.steps {
                 if matches!(s, ClipStep::Unknown(id) if *id == level.id) {
-                    *s = step;
+                    *s = step.clone();
                 }
             }
             if p.steps.iter().any(|s| matches!(s, ClipStep::Unknown(_))) {
@@ -3180,7 +3838,7 @@ impl Meter {
                 continue;
             }
             let p = self.pending.remove(i);
-            let clip = clip_in(&p.steps, self.visible, &p.local.inv);
+            let clip = clip_in(&p.steps, self.visible, &p.local.inv, self.window_grid());
             let Some(own) = blur_surface(&p.local, Some(p.child), clip) else {
                 continue;
             };
@@ -3496,7 +4154,8 @@ impl Meter {
         if per <= 0.0 || self.in_colour_node(Some(level)) {
             return;
         }
-        let b = node_of(level, folded(level), level.inexact)
+        let (child, core) = folded(level);
+        let b = node_of(level, child, core, level.inexact)
             .0
             .map(|n| level.base.bound(n))
             .and_then(|c| meet(c, self.reachable()))

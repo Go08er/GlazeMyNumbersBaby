@@ -49,13 +49,61 @@ pub fn layout(context: &pango::Context, text: &str, font: &Font) -> pango::Layou
     crate::widgets::fit::line_layout(context, text, font, font.size, false)
 }
 
-/// `draw:text_size`, measured by Pango.
-pub struct Measure(pub pango::Context);
+/// `draw:text_size`, measured by Pango; and what text drawn inks, as GTK
+/// boxes it, for the cost meter. Its layouts are kept as replay's are.
+pub struct Measure {
+    context: pango::Context,
+    /// The layouts made, and the context's serial they were made at (a
+    /// theme's fonts added to the font map change it, and the layouts made
+    /// before are made again).
+    layouts: RefCell<(u32, HashMap<String, pango::Layout>)>,
+}
+
+impl Measure {
+    pub fn new(context: pango::Context) -> Measure {
+        Measure {
+            context,
+            layouts: RefCell::default(),
+        }
+    }
+
+    fn layout(&self, text: &str, font: &Font) -> pango::Layout {
+        let key = format!("{text}\u{0}{font:?}");
+        let serial = self.context.serial();
+        {
+            let mut known = self.layouts.borrow_mut();
+            if known.0 != serial {
+                *known = (serial, HashMap::new());
+            }
+            if let Some(known) = known.1.get(&key) {
+                return known.clone();
+            }
+        }
+        let made = layout(&self.context, text, font);
+        let layouts = &mut self.layouts.borrow_mut().1;
+        if layouts.len() >= LAYOUTS {
+            layouts.clear();
+        }
+        layouts.insert(key, made.clone());
+        made
+    }
+}
 
 impl gmnb_theme::TextMeasure for Measure {
     fn measure(&self, text: &str, font: &Font) -> (f32, f32) {
-        let (w, h) = layout(&self.0, text, font).pixel_size();
+        let (w, h) = self.layout(text, font).pixel_size();
         (w as f32, h as f32)
+    }
+
+    /// The layout's ink, as replay sets it (`append_layout` at its origin):
+    /// the box of its runs' ink, which is GTK's box of their text nodes
+    /// (`gsk_text_node_new2`: each run's glyphs' ink, unhinted, as the app
+    /// sets text; rounded out there to whole pixels, which the meter allows
+    /// for).
+    fn ink(&self, text: &str, font: &Font) -> Option<[f32; 4]> {
+        let (ink, _) = self.layout(text, font).extents();
+        let px = |v: i32| v as f32 / pango::SCALE as f32;
+        Some([px(ink.x()), px(ink.y()), px(ink.width()), px(ink.height())])
     }
 }
 

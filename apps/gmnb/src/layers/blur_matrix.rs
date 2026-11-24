@@ -222,10 +222,12 @@ fn walk(
     } else if let Some(n) = node.downcast_ref::<gsk::DebugNode>() {
         walk(&n.child(), ctm, Some(clip), origin, layer, depth, out);
     } else if let Some(n) = node.downcast_ref::<gsk::MaskNode>() {
-        // (Clipped to its box, then its source and its mask.)
+        // (Clipped to its box, then its source and its mask; walked in the
+        // order the theme pushed them, the mask first, as the meter numbers
+        // its blurs: Astra's meter review of round 23's second round, #8.)
         let c = cut(&node.bounds());
-        walk(&n.source(), ctm, c, origin, layer, depth, out);
         walk(&n.mask(), ctm, c, origin, layer, depth, out);
+        walk(&n.source(), ctm, c, origin, layer, depth, out);
     } else if let Some(n) = node.downcast_ref::<gsk::ShadowNode>() {
         // (Clipped to its box; its child drawn moved for each shadow, then
         // as it is. A blurred shadow's copy is drawn into a surface of its
@@ -315,7 +317,7 @@ fn children(node: &gsk::RenderNode) -> Vec<gsk::RenderNode> {
     } else if let Some(n) = node.downcast_ref::<gsk::DebugNode>() {
         vec![n.child()]
     } else if let Some(n) = node.downcast_ref::<gsk::MaskNode>() {
-        vec![n.source(), n.mask()]
+        vec![n.mask(), n.source()]
     } else if let Some(n) = node.downcast_ref::<gsk::ShadowNode>() {
         vec![n.child()]
     } else if let Some(n) = node.downcast_ref::<gsk::BlurNode>() {
@@ -395,7 +397,9 @@ fn stand_ins(list: &DisplayList) -> Vec<[f64; 4]> {
             | Op::PushShadow(_) => saved.push(m),
             Op::PushMask(_) | Op::PushBlend(_) => saved.extend([m, m]),
             Op::Restore | Op::Pop => m = saved.pop().unwrap_or(m),
-            Op::Ensure { rect, .. } => {
+            // (A path's, a fill pushed and popped with nothing in it, GTK
+            // makes no node of.)
+            Op::Ensure { kind, rect } if *kind != gmnb_theme::draw::Ensure::Identity => {
                 let [x, y, w, h] = rect.map(f64::from);
                 out.push(m.bound([x, y, x + w, y + h]));
             }
@@ -405,7 +409,7 @@ fn stand_ins(list: &DisplayList) -> Vec<[f64; 4]> {
     out
 }
 
-const KINDS: [(&str, &str, &str); 21] = [
+const KINDS: [(&str, &str, &str); 26] = [
     ("nothing", "", ""),
     ("a clip", "draw:push_clip(0, 0, 20, 60)", "draw:pop()"),
     (
@@ -490,6 +494,35 @@ const KINDS: [(&str, &str, &str); 21] = [
         "draw:pop()",
     ),
     ("a stand-in", "draw:rect(0, 3e6, 10, 10, '#ff0000')", ""),
+    // (Calls replay hands GTK that make no node, under a turn: the frame
+    // GTK pushes for each stays, the frame of what follows. Claude's meter
+    // review of round 23's second round, #1, and Astra's, #1.)
+    (
+        "a path's stand-in turned before",
+        "draw:save() draw:rotate(30) draw:fill(gmnb.path():move_to(0, 3e6):line_to(10, 3e6):line_to(10, 3e6 + 10):close(), \
+         '#ff0000') draw:rotate(-30)",
+        "draw:restore()",
+    ),
+    (
+        "a clear rounded rect turned before",
+        "draw:save() draw:rotate(30) draw:rounded_rect(0, 0, 4, 4, 1, '#ffffff00') draw:rotate(-30)",
+        "draw:restore()",
+    ),
+    (
+        "a fill of no area turned before",
+        "draw:save() draw:rotate(30) draw:fill(gmnb.path():move_to(0, 0):line_to(10, 0), '#ff0000') draw:rotate(-30)",
+        "draw:restore()",
+    ),
+    (
+        "a stroke of nothing turned before",
+        "draw:save() draw:rotate(30) draw:stroke(gmnb.path(), 2, '#ff0000') draw:rotate(-30)",
+        "draw:restore()",
+    ),
+    (
+        "a circle of no box turned before",
+        "draw:save() draw:rotate(30) draw:circle(1000, 1000, 1e-40, '#ff0000') draw:rotate(-30)",
+        "draw:restore()",
+    ),
     (
         "a clip and a stand-in",
         "draw:push_clip(0, 0, 20, 60) draw:rect(0, 3e6, 10, 10, '#ff0000')",
@@ -600,7 +633,7 @@ const TRANSFORMS: [(&str, &str); 5] = [
 /// widths), a round-joined one, and text, with marks stacked on a letter,
 /// with tabs and dashes of three sizes. Text is the meter's estimate of
 /// GTK's ink: not exact.
-const LEAVES: [(&str, &str, bool); 6] = [
+const LEAVES: [(&str, &str, bool); 9] = [
     ("a rect", "draw:rect(0, 0, 10, 50, '#ff0000')", true),
     (
         "a mitred stroke",
@@ -628,6 +661,26 @@ const LEAVES: [(&str, &str, bool); 6] = [
         "text with tabs and wide dashes",
         "draw:text('\\tx\\t\\t\\u{2E3B}\\u{2E3B}\\u{FDFD}', 0, 0, { size = 16 }, '#ff0000')",
         false,
+    ),
+    // (Round 23's second meter round: letter spacing, marks stacked across
+    // format characters, which a joiner breaks, and a dot stroked mitred,
+    // a contour of lines' to GTK.)
+    (
+        "text spaced 2 em",
+        "draw:text('WiW', 0, 0, { size = 16, spacing = 2 }, '#ff0000')",
+        false,
+    ),
+    (
+        "text with marks across format characters",
+        "draw:text('a' .. string.rep('\\u{301}\\u{200C}', 3) .. string.rep('\\u{301}\\u{2060}', 2) \
+         .. string.rep('\\u{301}\\u{AD}', 2) .. string.rep('\\u{301}\\u{FEFF}', 2) .. string.rep('\\u{301}\\u{200E}', 2) \
+         .. 'o' .. string.rep('\\u{323}\\u{200D}', 4), 0, 0, { size = 16 }, '#ff0000')",
+        false,
+    ),
+    (
+        "a dot stroked",
+        "draw:stroke(gmnb.path():rect(5, 25, 0, 0), 4, '#ff0000')",
+        true,
     ),
 ];
 
@@ -689,6 +742,20 @@ fn probes() -> Vec<(String, String, [f32; 2], bool)> {
              draw:rect(400, 0, 10, 50, '#ffffff') draw:pop() \
              draw:push_shadow({ { x = 0, y = 0, blur = 15.18, color = '#000000' } }) \
              draw:rect(369, 0, 10, 50, '#ff0000') draw:pop() draw:pop() draw:pop()"
+                .into(),
+        ),
+        // (Round 23's second meter round.)
+        (
+            "a clear rounded rect under a turn keeps its frame (Astra's #1, round 2)",
+            "draw:scale(0.1, 1) draw:push_blur(4) draw:rotate(45) draw:rounded_rect(0, 0, 4, 4, 1, '#ffffff00') \
+             draw:rotate(-45) draw:rect(0, 0, 10, 10, '#ff0000') draw:rect(0, 500, 10, 10, '#ff0000') draw:pop()"
+                .into(),
+        ),
+        (
+            "an inner blur in a clip past the window, in an outer one's turned surface (Astra's #6, round 2)",
+            "draw:rotate(45) draw:push_blur(1) draw:rect(-200, -200, 400, 400, '#ff0000') draw:rotate(-45) \
+             draw:push_clip(108, 28, 10, 10) draw:push_blur(1) draw:rect(110, 30, 5, 5, '#ff0000') \
+             draw:pop() draw:pop() draw:pop()"
                 .into(),
         ),
     ];
@@ -799,33 +866,239 @@ fn probes() -> Vec<(String, String, [f32; 2], bool)> {
             [W, H],
             false,
         ),
+        // Round 23's second meter round: the reviews' frames, at a tenth
+        // (the full ones are `tests/draw.rs`'s, each refused or taken).
+        (
+            "a clip at whole pixels under a scale of 1/1024 (Astra's #2, round 2)",
+            "draw:push_clip(2, 0, 1, 10) draw:scale(1 / 1024, 1) draw:push_blur(1) \
+             draw:rect(0, 0, 4096, 10, '#ff0000') draw:pop() draw:pop()"
+                .into(),
+            [W, H],
+            true,
+        ),
+        (
+            "a clip at half pixels under a scale of 1/1024 (Astra's #2, round 2)",
+            "draw:push_clip(2.5, 0.5, 1, 9) draw:scale(1 / 1024, 1) draw:push_blur(1) \
+             draw:rect(0, 0, 4096, 10, '#ff0000') draw:pop() draw:pop()"
+                .into(),
+            [W, H],
+            true,
+        ),
+        (
+            "a clip at whole pixels turned there and back, under a scale of 1/1024 (Astra's #2, round 2)",
+            "draw:rotate(45) draw:rect(0, 0, 1, 1, '#ff000001') draw:rotate(-45) draw:push_clip(2, 0, 1, 10) \
+             draw:scale(1 / 1024, 1) draw:push_blur(1) draw:rect(0, 0, 4096, 10, '#ff0000') draw:pop() draw:pop()"
+                .into(),
+            [W, H],
+            true,
+        ),
+        (
+            "a mask's rects met for certain, an 'x' beside in the source (Astra's #3, round 2)",
+            "draw:scale(0.02, 1) draw:push_blur(1) draw:push_mask('alpha') \
+             draw:rect(2000, 10, 10, 10, '#ffffff') draw:pop() draw:rect(2000, 10, 10, 10, '#ff0000') \
+             draw:text('x', 2012, 10, { size = 8 }, '#ff0000') draw:pop() draw:pop()"
+                .into(),
+            [W, H],
+            false,
+        ),
+        (
+            "seven masks of text over a rect (Claude's #4, round 2)",
+            "draw:push_blur(10) draw:push_mask('alpha') \
+             draw:text('Hello', 600, 500, { size = 40 }, '#ffffff') draw:pop() \
+             draw:rect(600, 500, 150, 60, '#ff0000') draw:pop() draw:pop() "
+                .repeat(7),
+            [760.0, 640.0],
+            false,
+        ),
+        (
+            "text in a gradient, squashed (round 2)",
+            format!(
+                "{squash} draw:push_blur(4) draw:text('Hello', 0, 0, {{ size = 40 }}, \
+                 gmnb.linear({{ angle = 90, colors = {{ '#ff0000', '#0000ff' }} }})) \
+                 draw:rect(2000, 0, 10, 50, '#ff0000') draw:pop()"
+            ),
+            [W, H],
+            false,
+        ),
+        (
+            "an 'x' and 48 tabs, squashed (Astra's #4, round 2)",
+            "draw:scale(0.002, 1) draw:push_blur(1) \
+             draw:text('x' .. string.rep('\\t', 48), 0, 0, { size = 64 }, '#ff0000') draw:pop()"
+                .into(),
+            [W, H],
+            false,
+        ),
+        (
+            "26 W's spaced 2 em, squashed (Claude's #2, round 2)",
+            "draw:scale(0.002, 1) draw:push_blur(4) \
+             draw:text(string.rep('W', 26), 0, 0, { size = 60, spacing = 2 }, '#ff0000') draw:pop()"
+                .into(),
+            [W, H],
+            false,
+        ),
+        (
+            "26 W's spaced -0.5 em, squashed (Claude's #2, round 2)",
+            "draw:scale(0.002, 1) draw:push_blur(4) \
+             draw:text(string.rep('W\\u{200B}', 26), 3000, 0, { size = 60, spacing = -0.5 }, '#ff0000') draw:pop()"
+                .into(),
+            [W, H],
+            false,
+        ),
+        (
+            "a squashed dot stroked mitred (Claude's #3, round 2)",
+            format!(
+                "{squash} draw:push_blur(4) draw:scale(5, 0.01) \
+                 draw:stroke(gmnb.path():rect(400, 0, 0, 0), 100, '#ff0000') draw:pop()"
+            ),
+            [W, H],
+            true,
+        ),
     ];
     out.extend(own.into_iter().map(|(n, b, s, e)| (n.to_string(), b, s, e)));
+    // Claude's #2, round 2: marks stacked across each format character but
+    // a joiner, under a squash the other way.
+    for (fname, f) in [
+        ("a non-joiner", "200C"),
+        ("a word joiner", "2060"),
+        ("a soft hyphen", "AD"),
+        ("a byte order mark", "FEFF"),
+        ("a left-to-right mark", "200E"),
+        ("a joiner", "200D"),
+    ] {
+        out.push((
+            format!("squashed the other way, 51 marks across {fname} (Claude's #2, round 2)"),
+            format!(
+                "{squash_y} draw:push_blur(4) draw:scale(0.001, 6) \
+                 draw:text('a' .. string.rep('\\u{{301}}\\u{{{f}}}', 51), 0, 1100, {{ size = 51 }}, '#ff0000') draw:pop()"
+            ),
+            [W, H],
+            false,
+        ));
+    }
+    // Claude's #1, round 2: calls that make no node, under a turn of 45
+    // degrees, the rect after them turned back.
+    for (cname, call) in [
+        (
+            "a path's stand-in",
+            "draw:fill(gmnb.path():move_to(0, 3e6):line_to(10, 3e6):line_to(10, 3e6 + 10):close(), '#ff0000')",
+        ),
+        (
+            "a clear rounded rect",
+            "draw:rounded_rect(0, 0, 4, 4, 1, '#ffffff00')",
+        ),
+        (
+            "a fill of no area",
+            "draw:fill(gmnb.path():move_to(0, 0):line_to(10, 0), '#ff0000')",
+        ),
+        (
+            "a stroke of nothing",
+            "draw:stroke(gmnb.path(), 2, '#ff0000')",
+        ),
+        (
+            "a circle of no box",
+            "draw:circle(1000, 1000, 1e-40, '#ff0000')",
+        ),
+    ] {
+        for (mname, open, close) in [
+            ("", "", ""),
+            (
+                ", in a luminance mask",
+                "draw:push_mask('luminance') draw:rect(0, 0, 96, 72, '#ffffff') draw:pop() ",
+                " draw:pop()",
+            ),
+        ] {
+            out.push((
+                format!("squashed, {cname} turned before a rect{mname} (Claude's #1, round 2)"),
+                format!(
+                    "{open}draw:save() draw:scale(0.002, 1) draw:push_blur(4) draw:rotate(45) {call} draw:rotate(-45) \
+                     draw:rect(2000, -2000, 10, 4000, '#ff0000') draw:pop() draw:restore(){close}"
+                ),
+                [W, H],
+                true,
+            ));
+        }
+    }
+    out
+}
+
+/// The frames drawn on a screen of twice the window's pixels (Astra's meter
+/// review of round 23's second round, #5): a hard-edged picture is set in
+/// the screen's own pixels, in a save of replay's own, boxed beside what
+/// follows; a smooth one as at 1.
+fn probes_at_2() -> Vec<(String, String, [f32; 2], bool)> {
+    let fill = "local px = buffer.create(64 * 4) buffer.fill(px, 0, 255) pic:set(px) ";
+    let mut out = Vec::new();
+    for (pname, call) in [
+        (
+            "a hard-edged picture",
+            "draw:image(pic, 0, 0, 16, 16, { filter = 'nearest' })",
+        ),
+        (
+            "a hard-edged tile",
+            "draw:tile(pic, 0, 0, 16, 16, { filter = 'nearest' })",
+        ),
+        ("a smooth picture", "draw:image(pic, 0, 0, 16, 16)"),
+    ] {
+        let mut turns = String::new();
+        for i in 0..32 {
+            let a = if i % 2 == 0 { 45 } else { -45 };
+            turns += &format!("draw:rotate({a}) {call} ");
+        }
+        // (A smooth one GTK boxes each frame around the next, as the meter
+        // does: past its allowance.)
+        if !pname.starts_with("a smooth") {
+            out.push((
+                format!("at a scale of 2, 32 turns of {pname} (Astra's #5, round 2)"),
+                format!(
+                    "{fill}draw:scale(0.002, 1) draw:circle(10, 10, 2, '#ff0000') draw:push_blur(4) {turns} draw:pop()"
+                ),
+                [W, H],
+                false,
+            ));
+        }
+        for (tname, t) in TRANSFORMS {
+            out.push((
+                format!("at a scale of 2, {tname}, {pname} and a rect far off"),
+                format!(
+                    "{fill}draw:save() {t} draw:push_blur(4) {call} draw:translate(12000, 0) {call} \
+                     draw:rect(0, 0, 10, 50, '#ff0000') draw:pop() draw:restore()"
+                ),
+                [W, H],
+                tname != "turned 30",
+            ));
+        }
+    }
     out
 }
 
 /// The meter's blurs' surfaces and its stand-ins, and GTK's.
 type Measured = (Vec<(usize, [f64; 2])>, Vec<[f64; 4]>, Gtk);
 
-/// One frame, in a window of `size`: the meter's blurs' surfaces (or why
-/// it refused the frame) and its stand-ins, and GTK's.
+/// One frame, in a window of `size` shown at `scale` (the screen's pixels
+/// to the window's): the meter's blurs' surfaces (or why it refused the
+/// frame) and its stand-ins, and GTK's.
 fn measure(
     dir: &std::path::Path,
     body: &str,
     pango: &gtk::pango::Context,
     [w, h]: [f32; 2],
+    scale: f32,
 ) -> Result<Measured, String> {
     std::fs::write(
         dir.join("theme.luau"),
-        format!("return {{ api = 1, name = 'B', layers = {{ background = {{ draw = function(draw, frame)\n{body}\nend }} }} }}"),
+        format!("local pic = gmnb.pixels(8, 8)\nreturn {{ api = 1, name = 'B', layers = {{ background = {{ draw = function(draw, frame)\n{body}\nend }} }} }}"),
     )
     .unwrap();
     let theme = Theme::load(Source::folder("b", dir), gmnb_theme::Limits::default()).unwrap();
     theme
         .api()
-        .set_measure(Rc::new(replay::Measure(pango.clone())));
+        .set_measure(Rc::new(replay::Measure::new(pango.clone())));
+    let frame = Frame {
+        density: scale,
+        ..Frame::sized(w, h)
+    };
     let drawn = theme
-        .draw(LayerKind::Background, &Ctx::default(), &Frame::sized(w, h))
+        .draw(LayerKind::Background, &Ctx::default(), &frame)
         .map_err(|e| format!("{e:?}"))?;
     let cache = replay::Cache::default();
     let scene = replay::Scene {
@@ -833,16 +1106,19 @@ fn measure(
         theme: Some(&theme),
         pango,
         glyphs: [&[], &[]],
-        scale: 1.0,
+        scale,
     };
     let s = gtk::Snapshot::new();
     replay::replay(&s, &drawn.list, &scene);
     let mut gtk = Gtk::default();
     if let Some(node) = s.to_node() {
-        let window = [0.0, 0.0, f64::from(w), f64::from(h)];
+        // (The window's surface in the screen's pixels: the renderer's
+        // device scale.)
+        let k = f64::from(scale);
+        let window = [0.0, 0.0, k * f64::from(w), k * f64::from(h)];
         walk(
             &node,
-            Aff::ID,
+            Aff([k, 0.0, 0.0, k, 0.0, 0.0]),
             Some(window),
             [0.0, 0.0],
             Aff::ID,
@@ -910,11 +1186,15 @@ fn a_blurs_surface_is_gtks_whatever_lies_between_it_and_what_it_holds() {
                     for (fname, far) in [("near", false), ("near and far", true)] {
                         // (Two blurs of 12,000 px of a squashed frame each,
                         // round the meter's box of stacked marks: past the
-                        // frame's allowance. The notes' new refusals.)
+                        // frame's allowance. The notes' new refusals. And
+                        // under a turn GTK's frame keeps after a call of no
+                        // node, the far rect boxed turned twice in the
+                        // squashed frame, some 12,000 x 8,000 px, which GTK
+                        // makes a surface of too: past it.)
                         if far
-                            && lname == "text with marks stacked"
-                            && kname == "a blur"
                             && tname.starts_with("0.002")
+                            && ((lname == "text with marks stacked" && kname == "a blur")
+                                || kname.ends_with("turned before"))
                         {
                             continue;
                         }
@@ -985,9 +1265,18 @@ fn a_blurs_surface_is_gtks_whatever_lies_between_it_and_what_it_holds() {
         }
     }
     cases.extend(probes());
+    let cases: Vec<(String, String, [f32; 2], bool, f32)> = cases
+        .into_iter()
+        .map(|(n, b, s, e)| (n, b, s, e, 1.0))
+        .chain(
+            probes_at_2()
+                .into_iter()
+                .map(|(n, b, s, e)| (n, b, s, e, 2.0)),
+        )
+        .collect();
     let show = |s: Option<&[f64; 2]>| s.map_or("none".to_string(), |[w, h]| format!("{w} x {h}"));
-    for (what, body, size, exact) in &cases {
-        let (meter, stood, gtk) = match measure(&dir, body, &pango, *size) {
+    for (what, body, size, exact, scale) in &cases {
+        let (meter, stood, gtk) = match measure(&dir, body, &pango, *size, *scale) {
             Ok(m) => m,
             Err(e) => {
                 failures.push(format!("{what}: refused: {e}"));
