@@ -411,12 +411,17 @@ pub fn paint(v: &ThemeValue, path: &str, pixels: bool, notes: &mut Notes) -> Opt
     }
 }
 
-/// A Fill: one paint, or several layered, topmost first. (0.3 took up to
-/// four; 0.4, round 23, as many as the value holds: the toolkit draws each
-/// on the widget, which the frame-rate floor sees.)
+/// A Fill: one paint, or up to [`Fill::MAX`] layered, topmost first.
 pub fn fill(v: &ThemeValue, path: &str, notes: &mut Notes) -> Option<Fill> {
     match list(v) {
         Some(layers) => {
+            if layers.len() > Fill::MAX {
+                notes.push(
+                    path,
+                    format!("{} layers; a fill takes up to {}", layers.len(), Fill::MAX),
+                );
+                return None;
+            }
             let mut out = Vec::with_capacity(layers.len());
             for (i, layer) in layers.iter().enumerate() {
                 out.push(paint(layer, &index(path, i), false, notes)?);
@@ -572,22 +577,31 @@ pub fn spacing(v: &ThemeValue, path: &str, notes: &mut Notes) -> Option<Spacing>
 
 // ---- Fonts -----------------------------------------------------------------
 
+/// The most names a font family list takes. 0.3 took 8; 0.4, 64. The
+/// list is written as the toolkit's `font-family`, a list GTK 4 takes 128
+/// of at most: past that it ends the process (`g_error`, "Only 128
+/// elements in a css array are allowed"), outside any frame, at a start
+/// before the window shows, where no mark can say so next time (Claude's
+/// round-23 sweep review, item 2: 129 families ended GMNB at every start).
+pub const MAX_FAMILIES: usize = 64;
+
 /// A family name that can be written into the stylesheet as a quoted
-/// string: not empty, no control characters. (0.3 took 128 bytes at most,
-/// and 8 names a value; 0.4, round 23, any: a value's strings are 1 MiB in
-/// all at most, `Limits::total_string_bytes`.)
+/// string: not empty, no control characters. (0.3 took 128 bytes at most;
+/// 0.4, round 23, any length: a value's strings are 1 MiB in all at most,
+/// `Limits::total_string_bytes`.)
 pub fn family_ok(name: &str) -> bool {
     !name.trim().is_empty() && !name.chars().any(char::is_control)
 }
 
-/// Font families: one name, or a list to fall back through.
+/// Font families: one name, or a list of up to [`MAX_FAMILIES`] to fall
+/// back through.
 pub fn families(v: &ThemeValue, path: &str, notes: &mut Notes) -> Option<Vec<String>> {
     let names: Vec<&ThemeValue> = match v {
         ThemeValue::String(_) => vec![v],
         other => match list(other) {
-            Some(l) if !l.is_empty() => l.iter().collect(),
+            Some(l) if !l.is_empty() && l.len() <= MAX_FAMILIES => l.iter().collect(),
             _ => {
-                notes.wrong(path, "a font family name, or a list of them", v);
+                notes.wrong(path, "a font family name, or a list of up to 64", v);
                 return None;
             }
         },

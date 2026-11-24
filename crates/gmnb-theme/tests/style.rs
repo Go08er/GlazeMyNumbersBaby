@@ -448,6 +448,52 @@ fn lists_are_taken_whole_and_false_clears() {
     );
 }
 
+/// A font family list takes 64 names, a fill 64 paints; one more is
+/// refused with a note, the base value kept (0.3 refused past 8 and 4).
+/// With none, 129 families or a fill of 130 colours ended GMNB at every
+/// start: GTK 4 takes 128 elements of a CSS list at most and aborts past
+/// that (Claude's round-23 sweep review, item 2).
+#[test]
+fn families_and_paints_past_their_bound_are_refused_with_a_note() {
+    assert_eq!(gmnb_theme::check::MAX_FAMILIES, 64);
+    assert_eq!(Fill::MAX, 64);
+    let style = |families: usize, paints: usize| {
+        let src = format!(
+            "local f, p = {{}}, {{}}
+            for i = 1, {families} do f[i] = 'Fam' .. i end
+            for i = 1, {paints} do p[i] = gmnb.linear({{ angle = i, colors = {{ '#ff000008', '#0000ff08' }} }}) end
+            return {{ fonts = {{ ui = f }}, keys = {{ equals = {{ background = p }} }},
+                      text = {{ body = {{ family = f }} }} }}"
+        );
+        resolve(&ctx(false, 1.0), &value(&src))
+    };
+    let at = style(64, 64);
+    assert!(at.notes.list.is_empty(), "{:#?}", at.notes.list);
+    assert_eq!(at.style.tokens.fonts.ui.len(), 64);
+    assert_eq!(at.style.tokens.text.body.family.len(), 64);
+    assert_eq!(
+        at.style.control("keys.equals").unwrap().background.0.len(),
+        64
+    );
+    let past = style(65, 65);
+    let noted: Vec<String> = past.notes.list.iter().map(|n| n.to_string()).collect();
+    assert_eq!(
+        noted,
+        [
+            "fonts.ui: expected a font family name, or a list of up to 64, got a list",
+            "text.body.family: expected a font family name, or a list of up to 64, got a list",
+            "keys.equals.background: 65 layers; a fill takes up to 64",
+        ],
+        "{noted:#?}"
+    );
+    let base = resolve(&ctx(false, 1.0), &value("return {}"));
+    assert_eq!(past.style.tokens.fonts.ui, base.style.tokens.fonts.ui);
+    assert_eq!(
+        past.style.control("keys.equals").unwrap().background,
+        base.style.control("keys.equals").unwrap().background
+    );
+}
+
 // ---- 5: the limits of loading and `style` -------------------------------------
 
 #[test]

@@ -18,7 +18,7 @@
 //! them instead, so that it never shows another look first.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Instant;
@@ -283,7 +283,8 @@ pub struct Hub {
     main: gtk::CssProvider,
     live: gtk::CssProvider,
     windows: RefCell<Vec<glib::WeakRef<gtk::Window>>>,
-    fonts: RefCell<HashSet<PathBuf>>,
+    /// The font files added to the font map, and the faces each holds.
+    fonts: RefCell<HashMap<PathBuf, usize>>,
     /// How many times a theme was loaded (or unloaded): what a theme's
     /// hooks are good for, and its option tiles', lasts until then.
     epoch: Cell<u64>,
@@ -1363,35 +1364,68 @@ impl Hub {
     /// map, or that isn't a TrueType or OpenType font whose names can be
     /// read, is left out, with a note. (A theme's own fonts may share a
     /// family: the names are those the map had before this theme's fonts.)
+    ///
+    /// The theme's fonts hold [`themes::MAX_FONT_FACES`] faces together at
+    /// most, each file counted once, those already in the map from a load
+    /// before with the rest: a file that would take it past them is left
+    /// out, with a note, and once none is left a file isn't read.
     fn register_fonts(&self, theme: &Theme) {
         let mut taken: Option<HashSet<String>> = None;
+        let (mut faces, mut counted) = (0, HashSet::new());
         for file in theme.font_files() {
-            let path = match file {
+            let (path, name, known) = match file {
                 FontFile::Path(path) => {
-                    if self.fonts.borrow().contains(&path) {
-                        continue;
-                    }
-                    let taken = taken.get_or_insert_with(known_families);
-                    if let Err(why) = font_allowed(&path, taken) {
-                        let name = path
-                            .file_name()
-                            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-                        self.note(&name, why);
-                        continue;
-                    }
-                    path
+                    let name = path
+                        .file_name()
+                        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                    (path, name, None)
                 }
                 FontFile::Bytes(name, bytes) => {
                     let name = name.rsplit('/').next().unwrap_or(name);
                     match crate::cache_font(&format!("{}-{name}", theme.source.id), bytes) {
-                        Some(path) => path,
+                        Some(path) => (
+                            path,
+                            name.to_string(),
+                            Some(gmnb_theme::fontname::faces(bytes).unwrap_or(1)),
+                        ),
                         None => continue,
                     }
                 }
             };
-            if self.fonts.borrow_mut().insert(path.clone()) {
-                crate::add_font_file(&path);
+            if !counted.insert(path.clone()) {
+                continue;
             }
+            if let Some(held) = self.fonts.borrow().get(&path) {
+                faces += held;
+                continue;
+            }
+            let past = || {
+                format!(
+                    "the theme's fonts hold more than {} faces together; left out",
+                    themes::MAX_FONT_FACES
+                )
+            };
+            if faces >= themes::MAX_FONT_FACES {
+                self.note(&name, past());
+                continue;
+            }
+            let held = match known {
+                Some(n) => n,
+                None => match font_allowed(&path, taken.get_or_insert_with(known_families)) {
+                    Ok(n) => n,
+                    Err(why) => {
+                        self.note(&name, why);
+                        continue;
+                    }
+                },
+            };
+            if faces + held > themes::MAX_FONT_FACES {
+                self.note(&name, past());
+                continue;
+            }
+            faces += held;
+            self.fonts.borrow_mut().insert(path.clone(), held);
+            crate::add_font_file(&path);
         }
     }
 
@@ -2877,17 +2911,22 @@ pub(crate) fn known_families() -> HashSet<String> {
 
 /// Whether a theme's font file may join the font map: a TrueType or
 /// OpenType font whose family names are not among those `taken`. (A
-/// built-in theme's own file is its own, whatever the system has.)
-pub(crate) fn font_allowed(path: &std::path::Path, taken: &HashSet<String>) -> Result<(), String> {
+/// built-in theme's own file is its own, whatever the system has.) The
+/// faces it holds, if it may.
+pub(crate) fn font_allowed(
+    path: &std::path::Path,
+    taken: &HashSet<String>,
+) -> Result<usize, String> {
     use std::io::Read;
     let mut bytes = Vec::new();
     std::fs::File::open(path)
         .and_then(|f| f.take(themes::MAX_FONT_BYTES + 1).read_to_end(&mut bytes))
         .map_err(|e| format!("the font can't be read: {e}"))?;
+    let faces = gmnb_theme::fontname::faces(&bytes);
     if themes::is_built_in_file(&bytes) {
-        return Ok(());
+        return Ok(faces.unwrap_or(1));
     }
-    let Some(families) = gmnb_theme::fontname::families(&bytes) else {
+    let (Some(families), Some(faces)) = (gmnb_theme::fontname::families(&bytes), faces) else {
         return Err("not a TrueType or OpenType font whose names can be read; left out".into());
     };
     match gmnb_theme::fontname::clash(&families, taken) {
@@ -2895,7 +2934,7 @@ pub(crate) fn font_allowed(path: &std::path::Path, taken: &HashSet<String>) -> R
             "its family “{name}” is already a font of this app or the desktop, and would take \
              its place; left out"
         )),
-        None => Ok(()),
+        None => Ok(faces),
     }
 }
 
@@ -3641,6 +3680,91 @@ mod tests {
             slow: BTreeMap::new(),
             run_choice: false,
         })
+    }
+
+    /// `font` (a TrueType font's bytes) as a collection of `n` faces, all
+    /// of them its one copy.
+    fn collection(font: &[u8], n: usize) -> Vec<u8> {
+        let head = 12 + 4 * n as u32;
+        let mut out = b"ttcf".to_vec();
+        out.extend(0x0001_0000u32.to_be_bytes());
+        out.extend((n as u32).to_be_bytes());
+        for _ in 0..n {
+            out.extend(head.to_be_bytes());
+        }
+        // The font's table directory, its tables' offsets moved past the
+        // collection's header.
+        let mut f = font.to_vec();
+        let tables = usize::from(u16::from_be_bytes([f[4], f[5]]));
+        for i in 0..tables {
+            let at = 12 + 16 * i + 8;
+            let offset = u32::from_be_bytes(f[at..at + 4].try_into().unwrap()) + head;
+            f[at..at + 4].copy_from_slice(&offset.to_be_bytes());
+        }
+        out.extend(f);
+        out
+    }
+
+    /// A theme's fonts hold [`themes::MAX_FONT_FACES`] faces together at
+    /// most, a file named twice counted once: a file that would take them
+    /// past it is left out, with a note, and once none is left the rest
+    /// aren't read (the last isn't a font, and says only that). Reloaded,
+    /// the faces already in the font map count with the rest, and nothing
+    /// more joins it. With no bound (0.4
+    /// before Claude's round-23 sweep review, item 1), collections of 1,024
+    /// faces, some 33 KB each, froze GMNB as it started and crashed it at
+    /// 4 GiB, at every start: no mark can say so, outside any frame.
+    #[test]
+    fn a_themes_fonts_past_their_faces_together_are_left_out() {
+        hub_test(
+            "a_themes_fonts_past_their_faces_together_are_left_out",
+            |themes| {
+                let jersey = themes::BUILT_IN
+                    .iter()
+                    .flat_map(|b| b.files.iter())
+                    .find(|(name, _)| name.ends_with("Jersey10-Regular.ttf"))
+                    .unwrap()
+                    .1;
+                let one = crate::tests::named(jersey, "Zq Faces");
+                let full = collection(&one, gmnb_theme::fontname::MOST_FONTS);
+                let dir = themes.join("faces");
+                std::fs::create_dir_all(dir.join("f")).unwrap();
+                let mut files = Vec::new();
+                for i in 1..=16 {
+                    files.push(format!("f/{i:02}.ttc"));
+                    std::fs::write(dir.join(files.last().unwrap()), &full).unwrap();
+                }
+                files.insert(1, "f/01.ttc".to_string());
+                std::fs::write(dir.join("f/17.ttf"), &one).unwrap();
+                std::fs::write(dir.join("f/18.ttc"), &full).unwrap();
+                std::fs::write(dir.join("f/19.ttf"), b"OTTO but not a font").unwrap();
+                files.extend(["f/17.ttf", "f/18.ttc", "f/19.ttf"].map(String::from));
+                let list: Vec<String> = files.iter().map(|f| format!("'{f}'")).collect();
+                std::fs::write(
+                    dir.join(themes::THEME_FILE),
+                    format!(
+                        "return {{ api = 1, name = 'Faces', fonts = {{ {} }} }}",
+                        list.join(", ")
+                    ),
+                )
+                .unwrap();
+                let hub = hub_with(themes, &[], "faces");
+                let past = "the theme's fonts hold more than 16384 faces together; left out";
+                let want = ["17.ttf", "18.ttc", "19.ttf"].map(|f| format!("{f}: {past}"));
+                let said = |hub: &Hub| -> Vec<String> {
+                    hub.notes().iter().map(ToString::to_string).collect()
+                };
+                assert_eq!(said(&hub), want);
+                let held = |hub: &Hub| {
+                    let fonts = hub.fonts.borrow();
+                    (fonts.len(), fonts.values().sum::<usize>())
+                };
+                assert_eq!(held(&hub), (16, themes::MAX_FONT_FACES));
+                hub.reload();
+                assert_eq!(said(&hub), want);
+                assert_eq!(held(&hub), (16, themes::MAX_FONT_FACES));
+            },
+        );
     }
 
     /// Astra's sixteenth review (modules), its probe of 16-D1: GMNB

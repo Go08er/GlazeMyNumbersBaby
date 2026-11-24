@@ -614,7 +614,7 @@ fn take_screenshot(win: adw::ApplicationWindow, path: PathBuf, tries: u32) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     /// A widget given the focus that hasn't settled when its tries run out
     /// (still scaled, or still moving) is said so, never said to be where
     /// it was last seen as though it had settled there (Astra's eighth
@@ -685,7 +685,7 @@ mod tests {
     /// `bytes` (a TrueType font) with its `name` table replaced by one that
     /// names the family `family` (appended to the file; the table
     /// directory points to it).
-    fn named(bytes: &[u8], family: &str) -> Vec<u8> {
+    pub(crate) fn named(bytes: &[u8], family: &str) -> Vec<u8> {
         let mut d = bytes.to_vec();
         let text: Vec<u8> = family.encode_utf16().flat_map(u16::to_be_bytes).collect();
         let mut table = vec![0, 0, 0, 3, 0, 42];

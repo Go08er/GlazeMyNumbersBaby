@@ -494,6 +494,26 @@ struct ThemeSettings {
     pending: Rc<RefCell<Option<gtk::glib::SourceId>>>,
 }
 
+/// The most Settings shows of each of a theme's notes (a line it printed
+/// is one), in characters; an ellipsis stands for the rest. The report is
+/// one wrapping label, and the toolkit measures a wrapping label laid out
+/// at its narrowest, a character a line, in time that grows as the square
+/// of a line's length: one note naming a table key of 64 KiB held the main
+/// thread 440 s as Settings opened, 20 of 4,000 bytes 30 s, and in 0.3 a
+/// printed line of 16 KiB (the log's most) 29 s (Claude's round-23 sweep
+/// review, item 3). A note is a line or two; a printed line is also on
+/// stderr, whole.
+pub(crate) const NOTE_SHOWN: usize = 256;
+
+/// `note` as Settings shows it: its first [`NOTE_SHOWN`] characters, and
+/// "…" for the rest.
+pub(crate) fn shown_note(note: &str) -> String {
+    match note.char_indices().nth(NOTE_SHOWN) {
+        Some((at, _)) => format!("{}…", &note[..at]),
+        None => note.to_string(),
+    }
+}
+
 impl ThemeSettings {
     fn new(
         ctx: &Rc<Ctx>,
@@ -868,7 +888,8 @@ impl ThemeSettings {
                 None => first = Some(check.clone()),
             }
             let subtitle = match &l.error {
-                Some(e) => format!("Doesn't load: {e}"),
+                // (Shown as a note is: the row's label wraps too.)
+                Some(e) => shown_note(&format!("Doesn't load: {e}")),
                 None => l.description.clone(),
             };
             // A theme too slow on this computer says so first.
@@ -1030,14 +1051,15 @@ impl ThemeSettings {
         }
     }
 
-    /// The theme's error and its notes (the latest 20), under the list.
+    /// The theme's error and its notes (the latest 20, each at most
+    /// [`NOTE_SHOWN`] characters), under the list.
     fn sync_report(&self) {
         let hub = &self.ctx.hub;
         let mut lines = Vec::new();
         if let Some(e) = hub.error() {
             lines.push(format!("The base look is showing: {e}"));
         }
-        lines.extend(hub.notes().iter().map(|n| n.to_string()));
+        lines.extend(hub.notes().iter().map(|n| shown_note(&n.to_string())));
         if self.options_full.get() {
             lines.push(
                 "Settings: couldn't save this option: too many saved options (the saved \
@@ -2218,6 +2240,22 @@ fn third_party_licences(parent: &impl IsA<gtk::Widget>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A note is shown to its first 256 characters, then "…" (characters,
+    /// not bytes: a cut never splits one).
+    #[test]
+    fn a_note_is_shown_to_its_first_256_characters() {
+        assert_eq!(NOTE_SHOWN, 256);
+        let fits = "x".repeat(256);
+        assert_eq!(shown_note(&fits), fits);
+        assert_eq!(
+            shown_note(&"x".repeat(257)),
+            format!("{}…", "x".repeat(256))
+        );
+        let wide = "\u{4e2d}".repeat(100_000);
+        assert_eq!(shown_note(&wide), format!("{}…", "\u{4e2d}".repeat(256)));
+        assert_eq!(shown_note(""), "");
+    }
 
     /// About → Legal sets every installed theme's credits in labels: up
     /// to 8 files of 64 KiB each. One long word, without a break, took

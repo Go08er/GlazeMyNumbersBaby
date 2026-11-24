@@ -543,6 +543,53 @@ return { api = 1, name = "Long", options = {
     assert!(!err.contains("exceeds AdwBreakpointBin"), "{err}");
 }
 
+/// A theme's notes as long as it can make them: 20 table keys that share
+/// the 1 MiB a theme's strings may come to, each named in a note of its
+/// own. Settings shows the first 256 characters of each, and opens at
+/// once. It showed each whole in its report, one wrapping label, which
+/// the toolkit lays out a character a line to measure, in time that grows
+/// as the square of a line's length: a key of 64 KiB held the main thread
+/// 440 s, these some hours (Claude's round-23 sweep review, item 3).
+#[test]
+fn a_themes_longest_notes_do_not_hold_settings() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    const THEME: &str = r#"
+local t = { api = 1, name = "Noted" }
+for i = 1, 20 do t[string.format("%02d", i) .. string.rep("k", 52000)] = true end
+return t"#;
+    let started = Instant::now();
+    let err = run_until(
+        &display,
+        THEME,
+        &[
+            ("GMNB_STEPS_AFTER_MS", "500"),
+            ("GMNB_STEPS", "settings;wait:500;report;close;quit"),
+        ],
+        60_000,
+        Some("GMNB_STEPS: report"),
+    );
+    let report = err
+        .lines()
+        .find(|l| l.starts_with("GMNB_STEPS: report"))
+        .unwrap_or_else(|| panic!("no report in {:?}: {err:.2000}", started.elapsed()));
+    let lines: Vec<&str> = report
+        .trim_start_matches("GMNB_STEPS: report ")
+        .split(" | ")
+        .collect();
+    assert_eq!(lines.len(), 20, "{report:.2000}");
+    for (i, line) in lines.iter().enumerate() {
+        assert_eq!(*line, format!("{:02}{}…", i + 1, "k".repeat(254)));
+    }
+    assert!(
+        started.elapsed() < Duration::from_secs(20),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
 /// The Background opacity dragged faster than the screen shows it (nine
 /// steps at once, as the toolkit reports a quick drag): the window, and
 /// the theme's `style`, follow once a frame, at the last of them. It

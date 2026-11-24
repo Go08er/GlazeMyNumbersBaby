@@ -367,6 +367,140 @@ fn no_theme_string_reaches_the_stylesheet_as_text() {
     assert!(css::quote_family("").is_none());
 }
 
+/// The elements of a CSS list as written: its commas outside parentheses
+/// and quoted strings, and one.
+fn elements(value: &str) -> usize {
+    let (mut depth, mut quoted, mut n) = (0usize, false, 1);
+    let mut chars = value.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' if quoted => {
+                chars.next();
+            }
+            '"' => quoted = !quoted,
+            '(' if !quoted => depth += 1,
+            ')' if !quoted => depth = depth.saturating_sub(1),
+            ',' if !quoted && depth == 0 => n += 1,
+            _ => {}
+        }
+    }
+    n
+}
+
+/// No list GMNB writes into the stylesheet passes 128 elements, whatever
+/// a style holds: GTK 4 ends the process past that (`g_error`, "Only 128
+/// elements in a css array are allowed"), and a style is written outside
+/// any frame. 129 font families, or a fill of 130 colours, ended GMNB at
+/// every start (Claude's round-23 sweep review, item 2). Here every row
+/// of the schema holds the most it may of each list: 64 families, fills
+/// of 64 gradients (none goes to `background-color`), every state laying
+/// its overlay over one more (a combination of two states adds two), 32
+/// features, 16 axes, 8 shadows and a border, every transition.
+#[test]
+fn no_list_written_passes_what_the_toolkit_takes() {
+    use gmnb_theme::schema::{Kind, ROWS};
+    let fill = format!("{{ {} }}", vec!["G"; Fill::MAX].join(", "));
+    let state = format!("{{ overlay = '#ffffff11', background = {fill} }}");
+    let font = "{ family = F, features = FEAT, variations = VAR }";
+    let shadows = "SH";
+    fn value(kind: &Kind, fill: &str, state: &str, font: &str, shadows: &str) -> Option<String> {
+        let control = |states: &[&str]| {
+            let mut s = format!(
+                "{{ background = {fill}, font = {font}, shadow = {shadows}, border = {{ width = 1, color = '#fff' }}, transition = TR"
+            );
+            for st in states {
+                s.push_str(&format!(", {st} = {state}"));
+            }
+            s.push_str(" }");
+            s
+        };
+        Some(match kind {
+            Kind::Fill => fill.to_string(),
+            Kind::Font => font.to_string(),
+            Kind::Shadows | Kind::TextShadows => shadows.to_string(),
+            Kind::Transition => "TR".to_string(),
+            Kind::State => state.to_string(),
+            Kind::Text => format!("{{ font = {font}, shadow = {shadows} }}"),
+            Kind::Surface => format!("{{ background = {fill}, shadow = {shadows} }}"),
+            Kind::Control => control(&["hover", "active", "checked", "disabled"]),
+            Kind::KeyControl => control(&["hover", "active", "disabled"]),
+            Kind::Field => format!(
+                "{{ background = {fill}, font = {font}, shadow = {shadows}, focus = {state}, error = {state} }}"
+            ),
+            Kind::Opt(inner) => return value(inner, fill, state, font, shadows),
+            Kind::Record(parts) => {
+                let inner: Vec<String> = parts
+                    .iter()
+                    .filter_map(|(name, k)| {
+                        Some(format!(
+                            "{name} = {}",
+                            value(k, fill, state, font, shadows)?
+                        ))
+                    })
+                    .collect();
+                if inner.is_empty() {
+                    return None;
+                }
+                format!("{{ {} }}", inner.join(", "))
+            }
+            _ => return None,
+        })
+    }
+    let mut src = String::from(
+        "local G = gmnb.linear({ angle = 30, colors = { '#ff000008', '#0000ff08' } })
+        local F = {} for i = 1, 64 do F[i] = 'Fam' .. i end
+        local FEAT = {} for i = 1, 32 do FEAT[i] = string.format('ss%02d', i) end
+        local VAR = {} for i = 1, 16 do VAR[string.format('ax%02d', i)] = 1 end
+        local SH = {} for i = 1, 8 do SH[i] = { y = i, blur = 4, color = '#00000022' } end
+        local TR = { background = 100, color = 100, shadow = 100, transform = 100, filter = 100, opacity = 100 }
+        local s = { fonts = { ui = F, display = F } }
+        local function set(path, v)
+            local t = s
+            local parts = string.split(path, '.')
+            for i = 1, #parts - 1 do
+                t[parts[i]] = t[parts[i]] or {}
+                t = t[parts[i]]
+            end
+            t[parts[#parts]] = v
+        end
+",
+    );
+    for row in ROWS {
+        if let Some(v) = value(&row.kind, &fill, &state, font, shadows) {
+            src.push_str(&format!("set('{}', {v})\n", row.path));
+        }
+    }
+    src.push_str("return s");
+    // (The value's every place counted: more than a style may hold, which
+    // isn't what is tested.)
+    let limits = Limits {
+        nodes: 1 << 24,
+        total_string_bytes: 1 << 30,
+        load: std::time::Duration::from_secs(60),
+        memory: 1 << 30,
+        ..Limits::default()
+    };
+    let engine = Engine::with_globals(limits, |lua| {
+        gmnb_theme::library::register(lua, gmnb_theme::library::without_drawing)
+    })
+    .unwrap();
+    let r = resolve(&Ctx::default(), &engine.load("=style", &src).unwrap());
+    let p = css::properties(&r.style);
+    let (name, most) = p
+        .iter()
+        .map(|(name, v)| (name, elements(v)))
+        .max_by_key(|(_, n)| *n)
+        .unwrap();
+    assert!(most <= 128, "{name}: {most} elements");
+    // (What GMNB adds of its own is there: two overlays over 64 paints.)
+    assert_eq!(most, Fill::MAX + 2, "{name}");
+    assert!(
+        name.contains("-checked-") && name.ends_with("background-image"),
+        "{name}"
+    );
+    assert_eq!(elements(&p["--gmnb-window-font-family"]), 64);
+}
+
 // ---- The providers ---------------------------------------------------------------
 
 #[test]

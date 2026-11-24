@@ -169,6 +169,19 @@ pub fn clash<'a>(families: &'a [String], taken: &HashSet<String>) -> Option<&'a 
         .map(String::as_str)
 }
 
+/// How many faces a font file's bytes hold, each of which fontconfig
+/// registers: a collection's count (at most [`MOST_FONTS`]), or one;
+/// `None` when the bytes are neither. (A variable font's named instances
+/// are registered too, and not counted here.) What a theme's fonts hold
+/// together is bounded by these ([`crate::theme::MAX_FONT_FACES`]).
+pub fn faces(bytes: &[u8]) -> Option<usize> {
+    match bytes.get(..4)? {
+        b"ttcf" => u32_at(bytes, 8).filter(|n| (1..=MOST_FONTS).contains(n)),
+        [0, 1, 0, 0] | b"OTTO" | b"true" => Some(1),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
