@@ -1465,16 +1465,13 @@ fn held_enter(load: &dyn Fn() -> Theme) {
             worst = worst.max(theme.api().frame_cost());
         }
         println!("{w}x{h}: {most} events at once, the dearest frame {worst:.3}");
-        assert!(
-            most > 32 && most <= MAX_EVENTS,
-            "{w}x{h}: {most} events at once"
-        );
-        // (Measured, Luau and the module alike: 0.87 to 0.88 of a frame at
-        // 760 × 640 with the 60 events, where the 32 this test kept cost
-        // 0.57; 0.39 to 0.58 at the other sizes. At 33 repeats a second,
-        // 76 events, the module's frames at 760 × 640 are refused, and three
-        // switch its background off: see notes/r23-sweep-fix1-astra-notes.md.)
-        assert!(worst < 0.95, "{w}x{h}: {worst}");
+        assert_eq!(most, MAX_EVENTS, "{w}x{h}: {most} events at once");
+        // (Measured, Luau and the module alike: 0.57 of a frame at 760 × 640
+        // with the ring's 32; with 256 kept, 60 at once cost 0.87 to 0.88,
+        // and at 33 repeats a second, 76 events, the module's frames at
+        // 760 × 640 were refused and three switched its background off:
+        // notes/r23-sweep-fix1-astra-notes.md.)
+        assert!(worst < 0.75, "{w}x{h}: {worst}");
         assert!(
             theme
                 .hooks()

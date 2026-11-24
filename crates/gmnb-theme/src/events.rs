@@ -10,11 +10,13 @@ use std::collections::{BTreeMap, VecDeque};
 use crate::draw::Rect;
 use crate::tokens::OptionValue;
 
-/// Events kept per layer: what bounds the tables a frame is told them in
-/// (some 1.5 KB of the host's allowance an event). 0.3 kept 32, each for 5 s
-/// at most; 0.4, round 23, 256, each for as long as its layer says (1,024
-/// a layer took 1.5 MB, past the host's 1 MiB, and the frame was refused).
-pub const MAX_EVENTS: usize = 256;
+/// Events kept per layer, the newest: what bounds the tables a frame is told
+/// them in (some 1.5 KB of the host's allowance an event), each for as long
+/// as its layer says (0.3: 5 s at most). 32, as 0.3 kept: at 256 (round 23's
+/// sweep), Enter held at 33 repeats a second (GNOME's 30 ms) gave the shipped
+/// Aurora 76 events at once, its frames at 760 × 640 refused and its
+/// background switched off (the coordinator's ruling, 2026-11-24).
+pub const MAX_EVENTS: usize = 32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum EventKind {
