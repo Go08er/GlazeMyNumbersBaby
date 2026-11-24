@@ -364,10 +364,11 @@ impl Tile {
         }
         imp.held_at.set(density);
         // The theme that drew it (the one showing: `Hub::preview`), for the
-        // paint marker, while it holds a picture.
+        // paint marker, while it holds a picture: by what the marks name it,
+        // as it was loaded (`Hub::shown_key`).
         let owner = list
             .as_ref()
-            .and_then(|_| crate::theme::Hub::current().map(|h| h.shown()));
+            .and_then(|_| crate::theme::Hub::current().map(|h| h.shown_key()));
         if let Some(old) = imp.owner.replace(owner.clone()) {
             crate::marks::tile_gone(&old);
         }

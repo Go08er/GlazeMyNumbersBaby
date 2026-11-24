@@ -254,6 +254,48 @@ fn a_theme_that_ends_gmnb_while_drawing_is_drawn_once_till_chosen_again() {
     assert_eq!(chosen.signal, Some(libc::SIGSEGV), "{}", chosen.said);
 }
 
+/// The development folder's theme is marked by the folder it was read from
+/// as it was loaded, not one resolved at each frame: `GMNB_THEME_DIR` a link
+/// retargeted from folder A to folder B while A's theme draws, the frame
+/// that ends GMNB names A (Astra's round-23 tiles review 3, #3: it named B,
+/// whose theme never drew, and A loaded as ever the next start).
+#[test]
+fn a_development_folder_retargeted_while_its_theme_draws_marks_the_folder_read() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    let profile = Profile::new("retarget");
+    profile.theme(&layer(
+        &format!("if frame.time > 4 then {CRASH} end"),
+        "return 1 / 30",
+    ));
+    let other = profile.path("other");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(other.join("theme.luau"), "return { api = 1, name = 'B' }").unwrap();
+    let link = profile.path("link");
+    std::os::unix::fs::symlink(profile.path("theme"), &link).unwrap();
+    let link_s = link.to_string_lossy().to_string();
+    let child = start(
+        &display,
+        &profile,
+        false,
+        &[("GMNB_THEME_DIR", link_s.as_str()), ("GMNB_ACTIVE", "1")],
+    );
+    // (A's theme drawing: a frame under way.)
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !profile.marks().iter().any(|m| !m.is_empty()) {
+        assert!(Instant::now() < deadline, "no frame seen under way");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let moved = profile.path("link.new");
+    std::os::unix::fs::symlink(&other, &moved).unwrap();
+    std::fs::rename(&moved, &link).unwrap();
+    let ended = wait(&profile, child, 30_000);
+    assert_eq!(ended.signal, Some(libc::SIGSEGV), "{}", ended.said);
+    assert_eq!(profile.marks(), [format!("painting\n{}\n", profile.dev())]);
+}
+
 /// A logout (SIGTERM), Ctrl+C (SIGINT) or a closed terminal (SIGHUP) while
 /// a theme draws without rest ends GMNB as closing its window does, between
 /// frames: nothing is marked, whenever it comes (the coordinator's check,

@@ -92,7 +92,8 @@ pub fn keep_in(state: &Path) {
     ));
 }
 
-/// A tile in Settings now holds a picture `theme` drew.
+/// A tile in Settings now holds a picture `theme` drew (what the marks name
+/// it by, [`key`], as the theme was loaded).
 pub fn tile_drawn(theme: &str) {
     if theme.is_empty() {
         return;
@@ -114,12 +115,13 @@ pub fn tile_gone(theme: &str) {
 }
 
 /// The themes a frame may draw: `showing` ("" for the base look), and
-/// those of the tiles alive.
+/// those of the tiles alive, each by what the marks name it, as it was
+/// loaded ([`key`]: no path resolved at a frame, Astra's round-23 tiles
+/// review 3, #3).
 fn drawn(showing: &str) -> Vec<String> {
-    let mut ids: Vec<String> = TILES.with(|t| t.borrow().keys().map(|id| key(id)).collect());
-    let showing = key(showing);
-    if !showing.is_empty() && !ids.contains(&showing) {
-        ids.insert(0, showing);
+    let mut ids: Vec<String> = TILES.with(|t| t.borrow().keys().cloned().collect());
+    if !showing.is_empty() && !ids.iter().any(|id| id == showing) {
+        ids.insert(0, showing.to_string());
     }
     ids
 }
@@ -129,8 +131,9 @@ fn drawn(showing: &str) -> Vec<String> {
 /// the folder too, so that a mark of one folder isn't another's (Astra's
 /// round-23 tiles review 2, #3: folder B showed folder A's note, and
 /// Reload of B cleared A's mark). A `%` or a line's end in the path is
-/// written as `%25` or `%0A`: a line is a theme.
-fn key(theme: &str) -> String {
+/// written as `%25` or `%0A`: a line is a theme. Taken as the theme is
+/// loaded, and carried with it and its tiles ([`crate::theme::Hub::shown_key`]).
+pub fn key(theme: &str) -> String {
     match std::env::var_os("GMNB_THEME_DIR") {
         Some(dir) if theme == "dev" => {
             let dir = std::fs::canonicalize(&dir).unwrap_or_else(|_| PathBuf::from(&dir));
@@ -145,8 +148,8 @@ fn key(theme: &str) -> String {
 }
 
 /// A frame of the window begins: the themes it may draw, with `showing`
-/// the theme showing, are written in this run's marker (made and locked
-/// the first time).
+/// the theme showing ([`key`]), are written in this run's marker (made and
+/// locked the first time).
 pub fn frame_begins(showing: &str) {
     if let Some((dir, run)) = DIR.get() {
         begins_in(dir, run, showing);
@@ -205,29 +208,38 @@ pub fn frame_ends() {
 /// (part of a frame's themes, or the last frame's) names nothing at the next
 /// start, and this run marks no more frames, said once (Astra's round-23
 /// tiles review 2, #4: a short write or a failed clear was let be, and the
-/// write tried again every frame).
+/// write tried again every frame). One that can't be removed either (a state
+/// folder gone read-only) is kept, locked, as this run's: no run takes it
+/// for one left while this one lives, and [`quit`] tries again (review 3,
+/// #5: its lock let go, the last frame's themes were marked at the next
+/// start).
 fn give_up(ours: &mut Option<(PathBuf, File)>, what: &str, e: &std::io::Error) {
-    if let Some((path, file)) = ours.take() {
-        let _ = std::fs::remove_file(&path);
-        drop(file);
+    if let Some((path, file)) = ours.take()
+        && std::fs::remove_file(&path).is_err()
+    {
+        *ours = Some((path, file));
     }
     if !FAILED.replace(true) {
         eprintln!("gmnb: the paint marker couldn't be {what}: {e}; frames aren't marked this run");
     }
 }
 
-/// GMNB ends as it should: this run's marker goes, then its lock.
+/// GMNB ends as it should: this run's marker goes, then its lock; one
+/// that can't be removed is emptied, if it can be, which names nothing.
 pub fn quit() {
     OURS.with(|ours| {
         if let Some((path, file)) = ours.borrow_mut().take() {
-            let _ = std::fs::remove_file(path);
+            if std::fs::remove_file(&path).is_err() {
+                let _ = file.set_len(0);
+            }
             drop(file);
         }
     });
 }
 
-/// The memory backstop switched `theme` off: marked, so that the next
-/// start doesn't load it again.
+/// The memory backstop switched `theme` off (what the marks name it by,
+/// [`key`], as it was loaded): marked, so that the next start doesn't load
+/// it again.
 pub fn memory(theme: &str) {
     mark(KIND_MEMORY, theme);
 }
@@ -252,7 +264,7 @@ fn mark_in(dir: &Path, run: &str, kind: &str, theme: &str) {
     if let Err(e) = make(
         dir,
         &format!("{run}mark-{n}"),
-        &format!("{kind}\n{}\n", key(theme)),
+        &format!("{kind}\n{theme}\n"),
         false,
     ) {
         eprintln!("gmnb: theme “{theme}” couldn't be marked: {e}");
@@ -352,8 +364,30 @@ pub fn retry(theme: &str) {
     }
 }
 
+/// What the runs that take names out of the files left hold, locked, as
+/// they read and rewrite them: one at a time, across processes (Astra's
+/// round-23 tiles review 3, #4: two GMNBs each read a file naming A and B,
+/// each rewrote it from what it read without its own theme, and a name
+/// cleared came back). A dot-file, which no reading takes for a mark.
+const RETRY_LOCK: &str = ".retry.lock";
+
 fn retry_in(dir: &Path, run: &str, theme: &str) {
     let theme = key(theme);
+    // (No folder: nothing left to take a name out of.)
+    let Ok(lock) = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(dir.join(RETRY_LOCK))
+    else {
+        return;
+    };
+    if crate::compile_guard::lock(&lock, true).is_err() {
+        return;
+    }
     let Ok(files) = left_in(dir, run) else {
         return;
     };
@@ -371,7 +405,11 @@ fn retry_in(dir: &Path, run: &str, theme: &str) {
             continue;
         }
         let text = format!("{kind}\n{}\n", rest.join("\n"));
-        let temp = path.with_file_name(".retry.new");
+        // (A name of this run's own, and of the file's.)
+        let name = path
+            .file_name()
+            .map_or_else(Default::default, |n| n.to_string_lossy());
+        let temp = path.with_file_name(format!(".{name}.{run}retry.new"));
         let _ = std::fs::remove_file(&temp);
         let written = OpenOptions::new()
             .write(true)
@@ -385,6 +423,7 @@ fn retry_in(dir: &Path, run: &str, theme: &str) {
             let _ = std::fs::remove_file(&temp);
         }
     }
+    drop(lock);
 }
 
 /// The window's frames mark what they draw ([`frame_begins`],
@@ -399,7 +438,7 @@ pub fn watch(window: &gtk::Window) {
         };
         clock.connect_before_paint(|_| {
             if let Some(hub) = crate::theme::Hub::current() {
-                frame_begins(&hub.shown());
+                frame_begins(&hub.shown_key());
             }
         });
         clock.connect_after_paint(|_| {
@@ -493,5 +532,74 @@ mod tests {
         });
         assert!(!path.exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A marker that can't be cleared, nor removed (a state folder gone
+    /// read-only), stays this run's, locked: no run takes the last frame's
+    /// themes in it for a run's left behind while this one lives; and at
+    /// quit it is emptied, naming nothing (Astra's round-23 tiles review 3,
+    /// #5: its lock let go, the next start marked them).
+    #[test]
+    fn a_marker_that_cant_be_cleared_or_removed_stays_locked_till_quit() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = folder("stuck");
+        let run = "7-7-";
+        begins_in(&dir, run, "shown");
+        let path = OURS
+            .with(|o| o.borrow().as_ref().map(|(p, _)| p.clone()))
+            .unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+        OURS.with(|o| {
+            give_up(
+                &mut o.borrow_mut(),
+                "cleared",
+                &std::io::Error::other("a test's"),
+            )
+        });
+        let kept = OURS.with(|o| o.borrow().is_some());
+        let seen = ended_in(&dir, "8-8-", "shown");
+        quit();
+        let after = ended_in(&dir, "8-8-", "shown");
+        let left = std::fs::read_to_string(&path);
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(kept, "the marker's handle let go");
+        assert_eq!(seen.unwrap(), None);
+        assert_eq!(after.unwrap(), None);
+        assert_eq!(left.unwrap(), "");
+    }
+
+    /// Two runs taking names out of the files left do it one at a time:
+    /// while one holds the lock, the other waits, and each reads what the
+    /// one before wrote (Astra's round-23 tiles review 3, #4: two GMNBs read
+    /// a file naming A and B, each rewrote it from what it read, and a name
+    /// cleared came back).
+    #[test]
+    fn retries_by_two_runs_take_turns() {
+        let dir = folder("turns");
+        std::fs::write(dir.join("1-2-paint"), "painting\na\nb\n").unwrap();
+        let held = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(dir.join(RETRY_LOCK))
+            .unwrap();
+        crate::compile_guard::lock(&held, true).unwrap();
+        let other = {
+            let dir = dir.clone();
+            std::thread::spawn(move || retry_in(&dir, "3-4-", "a"))
+        };
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let meanwhile = std::fs::read_to_string(dir.join("1-2-paint")).unwrap();
+        // (The run that held it rewrites from what it read: without b.)
+        std::fs::write(dir.join("1-2-paint"), "painting\na\n").unwrap();
+        drop(held);
+        other.join().unwrap();
+        let a = ended_in(&dir, "9-9-", "a").unwrap();
+        let b = ended_in(&dir, "9-9-", "b").unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(meanwhile, "painting\na\nb\n", "the other run didn't wait");
+        assert_eq!((a, b), (None, None));
     }
 }
