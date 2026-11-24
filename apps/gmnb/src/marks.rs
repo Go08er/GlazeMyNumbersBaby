@@ -21,6 +21,17 @@
 //!   while a theme may be drawn (a `pwrite`, an `ftruncate`), none in the
 //!   base look with no tiles; no `fsync` (what a crash leaves is in the
 //!   page cache; a power cut may lose it).
+//! - **The load marker.** A load of a theme (GMNB starting with it, the
+//!   user choosing it or reloading it, a watch reading it again, and its
+//!   switching in once its modules are compiled: GMNB's own work for it on
+//!   the main thread, its file run, its fonts added to the toolkit, its
+//!   modules started, its style worked out and written) names it in a file
+//!   of its own there, made locked as the load begins and removed as it
+//!   returns ([`loading`]): a run that ends inside the load leaves it. The
+//!   start's wait for a theme's modules to compile is left to the compile's
+//!   own marker ([`crate::compile_guard`]), which says so. (Round 23, the
+//!   coordinator's ruling 2: a font's faces at their bound took a load some
+//!   3 s, and one that ended GMNB there was marked by nothing.)
 //! - **Marks.** The memory backstop, and Luau's memory, switching a theme
 //!   off write a file of their own there, not locked: the reason and the
 //!   theme.
@@ -30,10 +41,10 @@
 //!   chooses it again or presses Reload ([`retry`], which takes its name
 //!   out of those files).
 //!
-//! Not covered: a crash on a thread of its own outside a frame (the media
-//! thread decoding pictures, the sound thread), a power cut, and a run
-//! killed outright (SIGKILL) while it paints, which leaves a mark of a
-//! theme that didn't end it.
+//! Not covered: a crash on a thread of its own outside a frame or a load
+//! (the media thread decoding pictures, the sound thread), a power cut, and
+//! a run killed outright (SIGKILL) while it paints or loads, which leaves a
+//! mark of a theme that didn't end it.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -55,10 +66,15 @@ pub const MEMORY: &str = "GMNB's memory came near its ceiling with this theme la
 pub const LUAU: &str = "this theme ran out of its memory last time; press Reload, or choose \
                         another theme and then this one";
 
+/// What a theme that GMNB quit while loading says, the next start.
+pub const LOADING: &str = "GMNB quit while loading this theme last time; press Reload, or choose \
+                           another theme and then this one";
+
 /// What each kind of file says first.
 const KIND_PAINTING: &str = "painting";
 const KIND_MEMORY: &str = "memory";
 const KIND_LUAU: &str = "luau";
+const KIND_LOADING: &str = "loading";
 
 /// The folder, and what this run's files' names begin with, once this run
 /// keeps them.
@@ -77,6 +93,15 @@ thread_local! {
     static TILES: RefCell<BTreeMap<String, usize>> = const { RefCell::new(BTreeMap::new()) };
     /// This run's marks so far: each one's name ends with its number.
     static MARKS: Cell<u64> = const { Cell::new(0) };
+    /// The loads under way, and this run's load marker.
+    static LOADS: RefCell<Loads> = const {
+        RefCell::new(Loads {
+            themes: Vec::new(),
+            marker: None,
+        })
+    };
+    /// The load marker could not be made or written: said once.
+    static LOAD_FAILED: Cell<bool> = const { Cell::new(false) };
 }
 
 /// This run keeps its marker and its marks in `state` (GMNB's state
@@ -226,6 +251,16 @@ pub fn quit() {
     });
 }
 
+/// The loads under way ([`loading`]).
+struct Loads {
+    /// The theme each loads, the outermost first (one may begin inside
+    /// another).
+    themes: Vec<String>,
+    /// This run's load marker while there are any: its path, and its open
+    /// file, holding its lock.
+    marker: Option<(PathBuf, File)>,
+}
+
 /// The memory backstop switched `theme` off: marked, so that the next
 /// start doesn't load it again.
 pub fn memory(theme: &str) {
@@ -235,6 +270,111 @@ pub fn memory(theme: &str) {
 /// `theme` ran out of its own memory (Luau's) and was unloaded: marked.
 pub fn luau(theme: &str) {
     mark(KIND_LUAU, theme);
+}
+
+/// A load of a theme under way ([`loading`]): while it is held, the theme is
+/// named in this run's load marker.
+#[must_use = "the load is named only while this is held"]
+pub struct Loading {
+    /// The folder and the run of the marker that names it (none: a run
+    /// that keeps no marks, or the base look, names nothing).
+    at: Option<(PathBuf, String)>,
+}
+
+/// A load of `theme` begins: it is named in this run's load marker (made
+/// locked, as the paint marker is, then written), till the [`Loading`]
+/// returned is dropped, as the load returns; the marker goes then, if no
+/// other load is under way. A run that ends inside the load leaves it, and
+/// the next start shows the base look in the theme's place ([`ended`]). Two
+/// file operations a load, and one as it returns: a load is a choice, a
+/// reload or a start, not a frame.
+pub fn loading(theme: &str) -> Loading {
+    match DIR.get() {
+        Some((dir, run)) => loading_in(dir, run, theme),
+        None => Loading { at: None },
+    }
+}
+
+fn loading_in(dir: &Path, run: &str, theme: &str) -> Loading {
+    if theme.is_empty() {
+        return Loading { at: None };
+    }
+    LOADS.with(|l| l.borrow_mut().themes.push(key(theme)));
+    loads_written(dir, run);
+    Loading {
+        at: Some((dir.to_path_buf(), run.to_string())),
+    }
+}
+
+impl Loading {
+    /// Runs `f` with this load not named meanwhile: the start's wait for
+    /// the theme's modules, which the compile's own marker covers, and says
+    /// so the next start ([`crate::compile_guard`]: a compile that ended
+    /// GMNB is told as that, not as a load).
+    pub fn aside<R>(&self, f: impl FnOnce() -> R) -> R {
+        let Some((dir, run)) = &self.at else {
+            return f();
+        };
+        let id = LOADS.with(|l| l.borrow_mut().themes.pop());
+        loads_written(dir, run);
+        let made = f();
+        if let Some(id) = id {
+            LOADS.with(|l| l.borrow_mut().themes.push(id));
+            loads_written(dir, run);
+        }
+        made
+    }
+}
+
+impl Drop for Loading {
+    fn drop(&mut self) {
+        if let Some((dir, run)) = &self.at {
+            LOADS.with(|l| l.borrow_mut().themes.pop());
+            loads_written(dir, run);
+        }
+    }
+}
+
+/// The load marker says what is loading now: the themes of the loads under
+/// way (a file made anew, locked, then renamed over the one before, so that
+/// the name is never an unlocked file's), or, with none, it goes. One that
+/// can't be made or written leaves the load unnamed, said once.
+fn loads_written(dir: &Path, run: &str) {
+    LOADS.with(|l| {
+        let mut l = l.borrow_mut();
+        let Loads {
+            themes: ids,
+            marker: file,
+        } = &mut *l;
+        if ids.is_empty() {
+            if let Some((path, file)) = file.take() {
+                let _ = std::fs::remove_file(&path);
+                drop(file);
+            }
+            return;
+        }
+        let mut named: Vec<&str> = Vec::new();
+        for id in ids.iter() {
+            if !named.contains(&id.as_str()) {
+                named.push(id);
+            }
+        }
+        let text = format!("{KIND_LOADING}\n{}\n", named.join("\n"));
+        match make(dir, &format!("{run}load"), &text, true) {
+            // (The file before, renamed over, has no name left: its lock
+            // goes with it.)
+            Ok(made) => drop(file.replace(made)),
+            Err(e) => {
+                if let Some((path, old)) = file.take() {
+                    let _ = std::fs::remove_file(&path);
+                    drop(old);
+                }
+                if !LOAD_FAILED.replace(true) {
+                    eprintln!("gmnb: the load marker couldn't be made: {e}; loads aren't marked");
+                }
+            }
+        }
+    });
 }
 
 /// A mark of `kind` for `theme`: a file of its own, not locked.
@@ -333,6 +473,7 @@ fn ended_in(dir: &Path, run: &str, theme: &str) -> Result<Option<&'static str>, 
                 KIND_PAINTING => PAINTING,
                 KIND_MEMORY => MEMORY,
                 KIND_LUAU => LUAU,
+                KIND_LOADING => LOADING,
                 _ => continue,
             };
             // (A crash while painting says so first.)
@@ -492,6 +633,45 @@ mod tests {
             }
         });
         assert!(!path.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A load names its theme in a marker of its own, locked, till it
+    /// returns (a load inside it too, till that returns); a wait set aside
+    /// names nothing meanwhile; the base look names nothing. A marker a run
+    /// left inside a load names its theme as loading, till it is chosen
+    /// again.
+    #[test]
+    fn a_load_names_its_theme_till_it_returns() {
+        let dir = folder("loads");
+        let run = "7-7-";
+        let marker = dir.join(format!("{run}load"));
+        let read = || std::fs::read_to_string(&marker).ok();
+        {
+            let outer = loading_in(&dir, run, "slow");
+            assert_eq!(read().as_deref(), Some("loading\nslow\n"));
+            // Held: never taken for one left, by this run or another.
+            assert_eq!(ended_in(&dir, run, "slow").unwrap(), None);
+            assert_eq!(ended_in(&dir, "8-8-", "slow").unwrap(), None);
+            {
+                let _inner = loading_in(&dir, run, "next");
+                assert_eq!(read().as_deref(), Some("loading\nslow\nnext\n"));
+            }
+            assert_eq!(read().as_deref(), Some("loading\nslow\n"));
+            outer.aside(|| assert_eq!(read(), None));
+            assert_eq!(read().as_deref(), Some("loading\nslow\n"));
+        }
+        assert_eq!(read(), None);
+        let base = loading_in(&dir, run, "");
+        assert_eq!(read(), None);
+        drop(base);
+        // A run that ended inside a load left its marker.
+        std::fs::write(dir.join("3-4-load"), "loading\nslow\n").unwrap();
+        assert_eq!(ended_in(&dir, run, "slow").unwrap(), Some(LOADING));
+        assert_eq!(ended_in(&dir, run, "other").unwrap(), None);
+        retry_in(&dir, run, "slow");
+        assert_eq!(ended_in(&dir, run, "slow").unwrap(), None);
+        assert!(!dir.join("3-4-load").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

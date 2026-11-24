@@ -1067,12 +1067,23 @@ fn read_recipe(v: &Value, notes: &mut Notes) -> Option<Recipe> {
         return None;
     };
     let n = list.raw_len();
-    // (0.3 took 1 to 8; 0.4, round 23, any number: the theme's
-    // layer-seconds hold what they cost.)
+    // (0.3 took 1 to 8. Counted before any is read: each costs its reading,
+    // and no budget counts that; the theme's layer-seconds hold what they
+    // cost to render.)
     if n == 0 {
         notes.push(
             ".layers",
             "0 layers; a recipe has a layer or more. The sound is silent",
+        );
+        return None;
+    }
+    if n > limits::LAYERS {
+        notes.push(
+            ".layers",
+            format!(
+                "{n} layers; a recipe has at most {}. The sound is silent",
+                limits::LAYERS
+            ),
         );
         return None;
     }

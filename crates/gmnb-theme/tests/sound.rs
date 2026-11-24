@@ -442,12 +442,14 @@ local sounds = {
 	gmnb.synth(),
 	gmnb.synth({ layers = { 1, 2 } }),
 	gmnb.synth({ layers = { layer, layer, layer, layer, layer, layer, layer, layer } }),
+	gmnb.synth({ layers = table.create(256, layer) }),
+	gmnb.synth({ layers = table.create(257, layer) }),
 }
 for i, s in sounds do assert(s.kind == "sound" and s.id == i) end
 "#,
     );
     let sounds = theme.sounds().sounds;
-    assert_eq!(sounds.len(), 8);
+    assert_eq!(sounds.len(), 10);
     // (Nine layers are a recipe since 0.4, round 23: 0.3 took 1 to 8.)
     assert!(
         sounds[..7]
@@ -457,6 +459,12 @@ for i, s in sounds do assert(s.kind == "sound" and s.id == i) end
     );
     assert!(matches!(&sounds[1], SoundSource::Synth(r) if r.layers.len() == 9));
     assert!(matches!(&sounds[7], SoundSource::Synth(r) if r.layers.len() == 8));
+    // As many layers as a recipe may have (0.4, round 23: the coordinator's
+    // ruling 5, the worst call some 30 ms), and one more: counted before any
+    // is read, the sound silent.
+    assert!(matches!(&sounds[8], SoundSource::Synth(r) if r.layers.len() == limits::LAYERS));
+    assert_eq!(limits::LAYERS, 256);
+    assert_eq!(sounds[9], SoundSource::Silent);
     let said = notes(&theme).join("\n");
     assert!(!said.contains("sound[2]"), "{said}");
     for part in [
@@ -466,10 +474,13 @@ for i, s in sounds do assert(s.kind == "sound" and s.id == i) end
         "sound[5]: expected a recipe",
         "sound[6]: expected a recipe",
         "sound[7].layers[1]: expected a layer table, got 1",
+        "sound[10].layers: 257 layers; a recipe has at most 256. The sound is silent",
     ] {
         assert!(said.contains(part), "no {part:?} in:\n{said}");
     }
     assert!(!said.contains("sound[8]"));
+    assert!(!said.contains("sound[9]"), "{said}");
+    assert!(!said.contains("sound[10].layers["), "{said}");
     // Silent sounds are made, and play nothing; nine layers sound.
     let made = prepare_all(&sounds);
     assert!(

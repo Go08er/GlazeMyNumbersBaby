@@ -254,6 +254,95 @@ fn a_theme_that_ends_gmnb_while_drawing_is_drawn_once_till_chosen_again() {
     assert_eq!(chosen.signal, Some(libc::SIGSEGV), "{}", chosen.said);
 }
 
+/// A run that ends inside a theme's load (GMNB's own work for it on the main
+/// thread, before any frame: round 23, the coordinator's ruling 2) marks the
+/// theme as one that ends in a frame does: the next start shows the base
+/// look and says why, the theme still chosen, and so does the start after;
+/// Reload loads it again. Ended here as soon as the load marker names the
+/// theme, killed outright (what a crash inside the load leaves is the same
+/// marker), in a load that runs its whole time. That load, let run, fails
+/// on its time and is not marked (ruling 5, A3: it never showed; each
+/// start tries it again, for its 250 ms).
+#[test]
+fn a_theme_that_ends_gmnb_while_loading_is_loaded_once_till_chosen_again() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    let profile = Profile::new("load");
+    profile.theme("local n = 0\nwhile true do n = n + 1 end\nreturn { api = 1, name = 'Slow' }");
+    let loading = |profile: &Profile| {
+        profile
+            .marks()
+            .into_iter()
+            .find(|m| m.starts_with("loading"))
+    };
+    let mut named = None;
+    for _ in 0..6 {
+        let child = start(&display, &profile, true, &[]);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < deadline && loading(&profile).is_none() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let ended = wait(&profile, child, 0);
+        assert_eq!(ended.signal, Some(libc::SIGKILL), "{}", ended.said);
+        if let Some(mark) = loading(&profile) {
+            named = Some(mark);
+            break;
+        }
+        // (The load was over: nothing left; again.)
+        assert!(
+            profile.marks().iter().all(String::is_empty),
+            "{:?}",
+            profile.marks()
+        );
+    }
+    let named = named.expect("no run was killed inside the load");
+    assert_eq!(named, format!("loading\n{}\n", profile.dev()));
+    let quit = [("GMNB_STEPS_AFTER_MS", "3000"), ("GMNB_STEPS", "quit")];
+    for _ in 0..2 {
+        let next = run(&display, &profile, true, &quit, 30_000);
+        assert_eq!(next.code, Some(0), "{}", next.said);
+        assert!(
+            next.said
+                .contains("GMNB quit while loading this theme last time"),
+            "{}",
+            next.said
+        );
+    }
+    assert_eq!(profile.marks(), [named]);
+    // Reloaded in Settings: loaded again, its whole time, and it fails on
+    // it, unmarked; the next start loads it again, and says nothing of a
+    // last time.
+    let chosen = run(
+        &display,
+        &profile,
+        true,
+        &[
+            ("GMNB_STEPS_AFTER_MS", "2000"),
+            (
+                "GMNB_STEPS",
+                "settings;wait:1500;press:wc-reload-theme;wait:1500;quit",
+            ),
+        ],
+        30_000,
+    );
+    assert_eq!(chosen.code, Some(0), "{}", chosen.said);
+    // (Told twice: the start's, of the mark; then Reload's, of its time.)
+    assert_eq!(
+        chosen.said.matches("couldn't be loaded").count(),
+        2,
+        "{}",
+        chosen.said
+    );
+    assert!(profile.marks().is_empty(), "{:?}", profile.marks());
+    let after = run(&display, &profile, true, &quit, 30_000);
+    assert_eq!(after.code, Some(0), "{}", after.said);
+    assert!(!after.said.contains("last time"), "{}", after.said);
+    assert!(after.said.contains("couldn't be loaded"), "{}", after.said);
+    assert!(profile.marks().is_empty(), "{:?}", profile.marks());
+}
+
 /// A logout (SIGTERM), Ctrl+C (SIGINT) or a closed terminal (SIGHUP) while
 /// a theme draws without rest ends GMNB as closing its window does, between
 /// frames: nothing is marked, whenever it comes (the coordinator's check,

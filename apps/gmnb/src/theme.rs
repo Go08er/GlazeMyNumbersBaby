@@ -951,6 +951,13 @@ impl Hub {
                 Err(e) => eprintln!("gmnb: the theme marks couldn't be read: {e}"),
             }
         }
+        // From here to the load's return, the theme is named in the load
+        // marker: a run that ends inside it (its file run, its fonts added,
+        // its modules started, its style worked out) marks it for the next
+        // start, as one that ends in a frame does (round 23, the
+        // coordinator's ruling 2: a theme's fonts at their bound took a load
+        // some 3 s, outside any frame and any mark).
+        let loading = crate::marks::loading(if source.is_some() { id } else { "" });
         let (loaded, job, files) = match source {
             None => (None, None, None),
             Some(source) => {
@@ -1032,7 +1039,9 @@ impl Hub {
             // (At start, waited for a while: past it the base look shows,
             // and the compile arrives as `start`'s do. R-B.)
             let refused = if why == Load::Start {
-                crate::compile::now(job, token, id)
+                // (The wait is the compile's marker's, which tells a compile
+                // that ended GMNB as that: not the load's.)
+                loading.aside(|| crate::compile::now(job, token, id))
             } else {
                 crate::compile::start(job, token, id)
             };
@@ -1108,6 +1117,9 @@ impl Hub {
         else {
             return;
         };
+        // (Its switching in is part of its load: its modules started, its
+        // fonts added, its style worked out.)
+        let _loading = crate::marks::loading(&id);
         self.switch_compiled(&id, theme, done, files);
         let style = self.style();
         tell_all(&self.switch_subscribers, &style);

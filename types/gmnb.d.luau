@@ -1091,7 +1091,7 @@ export type SynthEffect = {
 }
 
 export type Recipe = {
-	-- One or more, mixed.
+	-- 1 to 256, mixed (more: the sound is silent, with a note).
 	layers: { SynthLayer },
 	-- Up to 4, applied to the mix in order.
 	effects: { SynthEffect }?,
