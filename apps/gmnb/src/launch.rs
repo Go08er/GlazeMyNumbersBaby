@@ -32,6 +32,7 @@ pub fn exit_after_first_frame(win: &adw::ApplicationWindow) {
                 // disk is finished, as at any exit.)
                 gmnb_theme::module::kept::settle(std::time::Duration::from_secs(2));
                 crate::compile_guard::quit();
+                crate::marks::quit();
                 std::process::exit(0);
             });
         }

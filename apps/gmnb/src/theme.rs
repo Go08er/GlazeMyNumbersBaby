@@ -939,7 +939,28 @@ impl Hub {
         // started is compiled again, its markers gone.
         if why == Load::Chosen && !id.is_empty() {
             crate::compile_guard::retry(id);
+            crate::marks::retry(id);
             self.guarded.borrow_mut().take_if(|g| g.0 == id);
+        }
+        // GMNB starting (or a watch reading it again), and the theme marked:
+        // a run ended while drawing it, or the memory backstop or its own
+        // memory switched it off (round 23, the owner: once). The base look
+        // and why, the theme still chosen, till the user chooses it again or
+        // reloads it ([`crate::marks`]).
+        if matches!(why, Load::Start | Load::Watch) && !id.is_empty() && loaded.is_some() {
+            match crate::marks::ended(id) {
+                Ok(Some(note)) => {
+                    if self.error.borrow().as_deref() != Some(note) || self.active() != id {
+                        eprintln!("gmnb: theme “{id}”: {note}");
+                        self.refuse(id, note, loaded.as_ref(), files);
+                    } else {
+                        *self.active.borrow_mut() = id.to_string();
+                    }
+                    return;
+                }
+                Ok(None) => {}
+                Err(e) => eprintln!("gmnb: the theme marks couldn't be read: {e}"),
+            }
         }
         if let Some(job) = job {
             let hashes = job.hashes();
@@ -1636,6 +1657,9 @@ impl Hub {
     pub fn attach(&self, window: &impl IsA<gtk::Window>) {
         let window = window.clone().upcast::<gtk::Window>();
         self.windows.borrow_mut().push(window.downgrade());
+        // Its frames say what they draw, for the paint marker, and ask the
+        // memory backstop ([`crate::marks::watch`]).
+        crate::marks::watch(&window);
         // Nothing sounds until the window has been on screen a moment.
         if window.is_mapped() {
             self.on_screen(true);
@@ -1895,6 +1919,13 @@ impl Hub {
             return;
         }
         let ceiling = crate::memory::gigabytes(crate::memory::CEILING);
+        // Marked, the theme switched off (or kept from switching in), by the
+        // attribution this switch-off makes: nothing marked when no theme
+        // showed or waited (the calculator's own memory: round 23).
+        match &waited {
+            Some(p) => crate::marks::memory(&p.id),
+            None => crate::marks::memory(&self.shown()),
+        }
         let shown = showing.then(|| self.take_unloaded());
         let why = match &waited {
             Some(_) => format!(
@@ -1939,6 +1970,8 @@ impl Hub {
         if !self.with_theme(|t| t.is_some_and(|t| t.is_dead())) {
             return;
         }
+        // Marked: the next start doesn't load it again (round 23).
+        crate::marks::luau(&self.shown());
         let name = self.take_unloaded();
         self.error
             .replace(Some("the theme ran out of memory".into()));

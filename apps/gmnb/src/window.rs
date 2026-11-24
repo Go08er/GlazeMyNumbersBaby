@@ -705,6 +705,7 @@ impl Window {
         // GMNB's own runs guard against a compile that ends them (17-CB1).
         if !ephemeral {
             crate::compile_guard::keep_in(&appcore::dirs::state_dir(crate::DATA_DIR));
+            crate::marks::keep_in(&appcore::dirs::state_dir(crate::DATA_DIR));
         }
         let hub = Hub::new(theme_config(store.clone(), built_ins));
         crate::theme::follow_portal_accent(&hub);

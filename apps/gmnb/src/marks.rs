@@ -1,0 +1,424 @@
+//! The marks of themes that ended GMNB, or that GMNB switched off for its
+//! memory, so that it happens once (the owner's decisions, round 23: a
+//! crash while painting, the memory backstop and Luau's memory each mark
+//! the theme; the next start shows the base look and says why, the theme
+//! still chosen, until it is chosen again).
+//!
+//! - **The paint marker.** A run that draws a theme has a file of its own
+//!   in `$XDG_STATE_HOME/gmnb/painting/`, named by its process and the time
+//!   it started, made at the first frame of the window that may draw one,
+//!   locked (an exclusive `flock`) and held till the run ends: the kernel
+//!   lets the lock go as the process dies, so a live run's file is never
+//!   taken for one left behind. As each such frame begins (the frame
+//!   clock's `before-paint`), the ids of the themes it may draw are written
+//!   in it: the theme showing, and each theme a Settings tile in the window
+//!   was drawn by (GTK draws what it cached of them in any frame, a scroll
+//!   too); as it ends (`after-paint`), they are cleared. A run that ends
+//!   inside a frame (a crash in GTK, Cairo or a driver, an abort at the
+//!   memory ceiling) leaves them. One that ends as it should (Quit, the
+//!   window closed, and SIGTERM, SIGINT or SIGHUP, which GMNB takes in its
+//!   main loop, between frames) removes the file. Two syscalls a frame
+//!   while a theme may be drawn (a `pwrite`, an `ftruncate`), none in the
+//!   base look with no tiles; no `fsync` (what a crash leaves is in the
+//!   page cache; a power cut may lose it).
+//! - **Marks.** The memory backstop, and Luau's memory, switching a theme
+//!   off write a file of their own there, not locked: the reason and the
+//!   theme.
+//! - **Read** as GMNB starts, and as a watch reads the theme again: a file
+//!   no live run holds that names the theme shows the base look and a note
+//!   in its place ([`ended`]), the theme still chosen, until the user
+//!   chooses it again or presses Reload ([`retry`], which takes its name
+//!   out of those files).
+//!
+//! Not covered: a crash on a thread of its own outside a frame (the media
+//! thread decoding pictures, the sound thread), a power cut, and a run
+//! killed outright (SIGKILL) while it paints, which leaves a mark of a
+//! theme that didn't end it.
+
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
+use std::fs::{File, OpenOptions};
+use std::io::Write;
+use std::os::unix::fs::{DirBuilderExt, FileExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+/// What a theme that GMNB quit while drawing says, the next start.
+pub const PAINTING: &str =
+    "GMNB quit while drawing this theme last time; choose it again to use it";
+
+/// What a theme the memory backstop switched off says, the next start.
+pub const MEMORY: &str = "GMNB's memory came near its ceiling while this theme was on last \
+                          time; choose it again to use it";
+
+/// What a theme that ran out of its own memory says, the next start.
+pub const LUAU: &str = "this theme ran out of its memory last time; choose it again to use it";
+
+/// What each kind of file says first.
+const KIND_PAINTING: &str = "painting";
+const KIND_MEMORY: &str = "memory";
+const KIND_LUAU: &str = "luau";
+
+/// The folder, and what this run's files' names begin with, once this run
+/// keeps them.
+static DIR: OnceLock<(PathBuf, String)> = OnceLock::new();
+
+thread_local! {
+    /// This run's paint marker: its path, and its open file, holding its
+    /// lock.
+    static OURS: RefCell<Option<(PathBuf, File)>> = const { RefCell::new(None) };
+    /// The marker could not be made: said once.
+    static FAILED: Cell<bool> = const { Cell::new(false) };
+    /// Ids were written for the frame under way.
+    static WRITTEN: Cell<bool> = const { Cell::new(false) };
+    /// The themes that drew a Settings tile alive in the window, and how
+    /// many each.
+    static TILES: RefCell<BTreeMap<String, usize>> = const { RefCell::new(BTreeMap::new()) };
+    /// This run's marks so far: each one's name ends with its number.
+    static MARKS: Cell<u64> = const { Cell::new(0) };
+}
+
+/// This run keeps its marker and its marks in `state` (GMNB's state
+/// folder). A screenshot's run, which saves nothing, and the app's unit
+/// tests keep none.
+pub fn keep_in(state: &Path) {
+    let started = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let _ = DIR.set((
+        state.join("painting"),
+        format!("{}-{started}-", std::process::id()),
+    ));
+}
+
+/// A tile in Settings now holds a picture `theme` drew.
+pub fn tile_drawn(theme: &str) {
+    if theme.is_empty() {
+        return;
+    }
+    TILES.with(|t| *t.borrow_mut().entry(theme.to_string()).or_default() += 1);
+}
+
+/// A tile let go of the picture `theme` drew.
+pub fn tile_gone(theme: &str) {
+    TILES.with(|t| {
+        let mut tiles = t.borrow_mut();
+        if let Some(n) = tiles.get_mut(theme) {
+            *n -= 1;
+            if *n == 0 {
+                tiles.remove(theme);
+            }
+        }
+    });
+}
+
+/// The themes a frame may draw: `showing` ("" for the base look), and
+/// those of the tiles alive.
+fn drawn(showing: &str) -> Vec<String> {
+    let mut ids: Vec<String> = TILES.with(|t| t.borrow().keys().cloned().collect());
+    if !showing.is_empty() && !ids.iter().any(|i| i == showing) {
+        ids.insert(0, showing.to_string());
+    }
+    ids
+}
+
+/// A frame of the window begins: the themes it may draw, with `showing`
+/// the theme showing, are written in this run's marker (made and locked
+/// the first time).
+pub fn frame_begins(showing: &str) {
+    if let Some((dir, run)) = DIR.get() {
+        begins_in(dir, run, showing);
+    }
+}
+
+fn begins_in(dir: &Path, run: &str, showing: &str) {
+    let ids = drawn(showing);
+    if ids.is_empty() {
+        return;
+    }
+    OURS.with(|ours| {
+        let mut ours = ours.borrow_mut();
+        if ours.is_none() {
+            match make(dir, &format!("{run}paint"), "", true) {
+                Ok(made) => *ours = Some(made),
+                Err(e) => {
+                    if !FAILED.replace(true) {
+                        eprintln!("gmnb: the paint marker couldn't be made: {e}");
+                    }
+                    return;
+                }
+            }
+        }
+        if let Some((_, file)) = ours.as_ref() {
+            let text = format!("{KIND_PAINTING}\n{}\n", ids.join("\n"));
+            if file.write_at(text.as_bytes(), 0).is_ok() {
+                WRITTEN.set(true);
+            }
+        }
+    });
+}
+
+/// The frame ended: what it may have drawn is cleared from the marker.
+pub fn frame_ends() {
+    if !WRITTEN.replace(false) {
+        return;
+    }
+    OURS.with(|ours| {
+        if let Some((_, file)) = ours.borrow().as_ref() {
+            let _ = file.set_len(0);
+        }
+    });
+}
+
+/// GMNB ends as it should: this run's marker goes, then its lock.
+pub fn quit() {
+    OURS.with(|ours| {
+        if let Some((path, file)) = ours.borrow_mut().take() {
+            let _ = std::fs::remove_file(path);
+            drop(file);
+        }
+    });
+}
+
+/// The memory backstop switched `theme` off: marked, so that the next
+/// start doesn't load it again.
+pub fn memory(theme: &str) {
+    mark(KIND_MEMORY, theme);
+}
+
+/// `theme` ran out of its own memory (Luau's) and was unloaded: marked.
+pub fn luau(theme: &str) {
+    mark(KIND_LUAU, theme);
+}
+
+/// A mark of `kind` for `theme`: a file of its own, not locked.
+fn mark(kind: &str, theme: &str) {
+    if let Some((dir, run)) = DIR.get() {
+        mark_in(dir, run, kind, theme);
+    }
+}
+
+fn mark_in(dir: &Path, run: &str, kind: &str, theme: &str) {
+    if theme.is_empty() {
+        return;
+    }
+    let n = MARKS.with(|m| m.replace(m.get() + 1));
+    if let Err(e) = make(
+        dir,
+        &format!("{run}mark-{n}"),
+        &format!("{kind}\n{theme}\n"),
+        false,
+    ) {
+        eprintln!("gmnb: theme “{theme}” couldn't be marked: {e}");
+    }
+}
+
+/// A file `name` in `dir` holding `text`, made new (written to a temporary
+/// name, then renamed into place), locked first if `locked`.
+fn make(dir: &Path, name: &str, text: &str, locked: bool) -> std::io::Result<(PathBuf, File)> {
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)?;
+    let path = dir.join(name);
+    let temp = dir.join(format!(".{name}.new"));
+    let _ = std::fs::remove_file(&temp);
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(&temp)?;
+    // (Locked before it has its name: never seen unlocked.)
+    if locked {
+        crate::compile_guard::lock(&file, true)?;
+    }
+    file.write_all(text.as_bytes())?;
+    if let Err(e) = std::fs::rename(&temp, &path) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(e);
+    }
+    Ok((path, file))
+}
+
+/// The files no live run holds in `dir` (but those whose names begin with
+/// `run`, this run's): each one's path, its kind and the themes it names.
+fn left_in(dir: &Path, run: &str) -> Result<Vec<(PathBuf, String, Vec<String>)>, String> {
+    Ok(crate::compile_guard::abandoned_in(dir, run)?
+        .into_iter()
+        .filter_map(|(path, text)| {
+            let mut lines = text.lines();
+            let kind = lines.next()?.to_string();
+            Some((path, kind, lines.map(str::to_string).collect()))
+        })
+        .collect())
+}
+
+/// Why `theme` is marked, if it is: what it says in place of loading.
+/// `Err`: the files there are can't be looked at.
+pub fn ended(theme: &str) -> Result<Option<&'static str>, String> {
+    match DIR.get() {
+        Some((dir, run)) => ended_in(dir, run, theme),
+        None => Ok(None),
+    }
+}
+
+fn ended_in(dir: &Path, run: &str, theme: &str) -> Result<Option<&'static str>, String> {
+    let mut why = None;
+    for (_, kind, themes) in left_in(dir, run)? {
+        if themes.iter().any(|t| t == theme) {
+            let note = match kind.as_str() {
+                KIND_PAINTING => PAINTING,
+                KIND_MEMORY => MEMORY,
+                KIND_LUAU => LUAU,
+                _ => continue,
+            };
+            // (A crash while painting says so first.)
+            if why != Some(PAINTING) {
+                why = Some(note);
+            }
+        }
+    }
+    Ok(why)
+}
+
+/// `theme` is chosen, or reloaded, by the user: its name goes from the
+/// files left (a file that named only it goes).
+pub fn retry(theme: &str) {
+    if let Some((dir, run)) = DIR.get() {
+        retry_in(dir, run, theme);
+    }
+}
+
+fn retry_in(dir: &Path, run: &str, theme: &str) {
+    let Ok(files) = left_in(dir, run) else {
+        return;
+    };
+    for (path, kind, themes) in files {
+        if !themes.iter().any(|t| t == theme) {
+            continue;
+        }
+        let rest: Vec<&str> = themes
+            .iter()
+            .filter(|t| *t != theme)
+            .map(String::as_str)
+            .collect();
+        if rest.is_empty() {
+            let _ = std::fs::remove_file(&path);
+            continue;
+        }
+        let text = format!("{kind}\n{}\n", rest.join("\n"));
+        let temp = path.with_file_name(".retry.new");
+        let _ = std::fs::remove_file(&temp);
+        let written = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(&temp)
+            .and_then(|mut f| f.write_all(text.as_bytes()))
+            .and_then(|()| std::fs::rename(&temp, &path));
+        if written.is_err() {
+            let _ = std::fs::remove_file(&temp);
+        }
+    }
+}
+
+/// The window's frames mark what they draw ([`frame_begins`],
+/// [`frame_ends`]) and ask the memory backstop after each
+/// ([`crate::layers::Layers::painted`]: at most four reads a second): once
+/// `window` is realized, on its frame clock, for as long as it has one.
+pub fn watch(window: &gtk::Window) {
+    use gtk::prelude::*;
+    let hook = |window: &gtk::Window| {
+        let Some(clock) = window.frame_clock() else {
+            return;
+        };
+        clock.connect_before_paint(|_| {
+            if let Some(hub) = crate::theme::Hub::current() {
+                frame_begins(&hub.shown());
+            }
+        });
+        clock.connect_after_paint(|_| {
+            frame_ends();
+            // The backstop reads after every frame of the window, not only
+            // one that snapshots a theme (round 23, the owner: GTK draws
+            // what it cached of a layer or a tile with no snapshot, and the
+            // GL renderer's memory grew to the ceiling unread).
+            if let Some(hub) = crate::theme::Hub::current() {
+                hub.layers().painted();
+            }
+        });
+    };
+    if window.is_realized() {
+        hook(window);
+    } else {
+        window.connect_realize(move |w| hook(w));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A folder of the test's own.
+    fn folder(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("gmnb-marks-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// The marker of a frame under way names the theme showing and the
+    /// themes of the tiles alive (a preview's theme, chosen or not), and is
+    /// cleared as the frame ends; this run's own files are never taken for
+    /// ones left; a file another run left names its themes until each is
+    /// chosen again, the others staying marked; a mark goes the same way.
+    #[test]
+    fn the_marks_name_what_was_drawn_and_go_when_chosen_again() {
+        let dir = folder("names");
+        let run = "9-9-";
+        tile_drawn("previewed");
+        begins_in(&dir, run, "shown");
+        let path = OURS
+            .with(|o| o.borrow().as_ref().map(|(p, _)| p.clone()))
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "painting\nshown\npreviewed\n"
+        );
+        frame_ends();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "");
+        tile_gone("previewed");
+        begins_in(&dir, run, "");
+        assert!(
+            !WRITTEN.get(),
+            "the base look and no tiles: nothing written"
+        );
+        assert_eq!(ended_in(&dir, run, "shown").unwrap(), None);
+        std::fs::write(dir.join("1-2-paint"), "painting\nshown\npreviewed\n").unwrap();
+        mark_in(&dir, "1-3-", KIND_MEMORY, "heavy");
+        assert_eq!(ended_in(&dir, run, "shown").unwrap(), Some(PAINTING));
+        assert_eq!(ended_in(&dir, run, "previewed").unwrap(), Some(PAINTING));
+        assert_eq!(ended_in(&dir, run, "heavy").unwrap(), Some(MEMORY));
+        assert_eq!(ended_in(&dir, run, "other").unwrap(), None);
+        retry_in(&dir, run, "shown");
+        assert_eq!(ended_in(&dir, run, "shown").unwrap(), None);
+        assert_eq!(ended_in(&dir, run, "previewed").unwrap(), Some(PAINTING));
+        retry_in(&dir, run, "heavy");
+        assert_eq!(ended_in(&dir, run, "heavy").unwrap(), None);
+        // A live run's marker (locked) is no run's left behind.
+        let live = File::open(dir.join("1-2-paint")).unwrap();
+        crate::compile_guard::lock(&live, true).unwrap();
+        assert_eq!(ended_in(&dir, run, "previewed").unwrap(), None);
+        drop(live);
+        OURS.with(|o| {
+            if let Some((p, f)) = o.borrow_mut().take() {
+                let _ = std::fs::remove_file(p);
+                drop(f);
+            }
+        });
+        assert!(!path.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

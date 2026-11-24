@@ -7,6 +7,7 @@ mod inert;
 mod keymap;
 mod launch;
 mod layers;
+mod marks;
 mod memory;
 mod paced;
 mod pages;
@@ -149,6 +150,11 @@ fn main() -> glib::ExitCode {
     }
     launch::mark("adw-init");
     let app = adw::Application::builder().application_id(APP_ID).build();
+    // A logout's SIGTERM, Ctrl+C's SIGINT and a closed terminal's SIGHUP end
+    // GMNB as closing its window does, taken in the main loop between frames:
+    // one in a frame waits for it to end, so the paint marker never marks a
+    // theme that didn't end GMNB (round 23).
+    ends_as_closed();
     // GMNB ships no GResources. Without this, GtkApplication's startup adds
     // "<base path>/icons/" to the icon theme, which makes GTK throw away and
     // reload the whole theme a second time.
@@ -185,10 +191,45 @@ fn main() -> glib::ExitCode {
     // Ended as it should: a compile left running didn't end it (17-CB1),
     // and its marker goes only now (Astra's eighteenth review, B4).
     compile_guard::quit();
+    // And its paint marker goes (round 23: a run that ends inside a frame
+    // leaves it, and marks what it was drawing).
+    marks::quit();
     if no_display.get() || SCREENSHOT_REFUSED.load(std::sync::atomic::Ordering::Relaxed) {
         glib::ExitCode::FAILURE
     } else {
         code
+    }
+}
+
+// GLib's own signal source (`glib-unix.h`; GMNB links GLib already, and
+// glib-rs leaves it out): the handler runs in the main loop, never inside
+// a frame.
+unsafe extern "C" {
+    fn g_unix_signal_add(
+        signum: libc::c_int,
+        handler: Option<unsafe extern "C" fn(glib::ffi::gpointer) -> glib::ffi::gboolean>,
+        user_data: glib::ffi::gpointer,
+    ) -> libc::c_uint;
+}
+
+/// SIGTERM, SIGINT and SIGHUP close GMNB's windows (each saves as closing
+/// it does) and quit, in the main loop.
+fn ends_as_closed() {
+    unsafe extern "C" fn close_all(_: glib::ffi::gpointer) -> glib::ffi::gboolean {
+        if let Some(app) =
+            gtk::gio::Application::default().and_then(|a| a.downcast::<gtk::Application>().ok())
+        {
+            for window in app.windows() {
+                window.close();
+            }
+            app.quit();
+        }
+        glib::ffi::GTRUE
+    }
+    for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+        // SAFETY: a plain function and no data; GLib calls it on the main
+        // context's thread, as any source.
+        unsafe { g_unix_signal_add(signal, Some(close_all), std::ptr::null_mut()) };
     }
 }
 

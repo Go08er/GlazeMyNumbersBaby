@@ -23,6 +23,9 @@ mod imp {
         /// The most it has held off-screen, in bytes at a density of 1
         /// ([`super::at_one`]): Settings counts its tiles' together.
         pub held: Cell<f64>,
+        /// The theme that drew its picture, while it holds one (the paint
+        /// marker names it: [`crate::marks::tile_drawn`]).
+        pub owner: RefCell<Option<String>>,
     }
 
     #[glib::object_subclass]
@@ -47,6 +50,9 @@ mod imp {
             // of the `if`, its versions were still alive as the cache was
             // pruned.)
             let had = self.list.take().is_some();
+            if let Some(owner) = self.owner.take() {
+                crate::marks::tile_gone(&owner);
+            }
             if had && let Some(hub) = crate::theme::Hub::current() {
                 hub.layers().cache.prune();
             }
@@ -268,6 +274,17 @@ impl Tile {
         let holds = at_one(holds, density);
         if holds > imp.held.get() {
             imp.held.set(holds);
+        }
+        // The theme that drew it (the one showing: `Hub::preview`), for the
+        // paint marker, while it holds a picture.
+        let owner = list
+            .as_ref()
+            .and_then(|_| crate::theme::Hub::current().map(|h| h.shown()));
+        if let Some(old) = imp.owner.replace(owner.clone()) {
+            crate::marks::tile_gone(&old);
+        }
+        if let Some(owner) = &owner {
+            crate::marks::tile_drawn(owner);
         }
         imp.list.replace(list.map(Rc::new));
         self.queue_draw();

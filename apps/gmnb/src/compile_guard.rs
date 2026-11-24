@@ -97,7 +97,7 @@ fn text(theme: &str, hashes: &[u64]) -> String {
 
 /// `flock` on `file`: exclusive, and waiting, as a compile holds its
 /// marker; shared, and not waiting, as a marker is looked at.
-fn lock(file: &File, compile: bool) -> std::io::Result<()> {
+pub(crate) fn lock(file: &File, compile: bool) -> std::io::Result<()> {
     let how = if compile {
         libc::LOCK_EX
     } else {
@@ -191,7 +191,7 @@ fn abandoned() -> Result<Vec<(PathBuf, String)>, String> {
 }
 
 /// [`abandoned`] in `dir`, but the markers whose names begin with `run`.
-fn abandoned_in(dir: &Path, run: &str) -> Result<Vec<(PathBuf, String)>, String> {
+pub(crate) fn abandoned_in(dir: &Path, run: &str) -> Result<Vec<(PathBuf, String)>, String> {
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
