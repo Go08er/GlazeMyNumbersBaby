@@ -142,16 +142,15 @@ thread_local! {
 /// 4 GiB ceiling within 14 s of scrolling, ended). Set from what GL on
 /// llvmpipe really holds with the pool full, the base look included (round
 /// 23, the owner: well under the 3.5 GiB backstop, a peak of 2 GiB at most),
-/// at its worst: GL keeps each filled path whose box is at most 256 device
-/// pixels as its whole mask, where the pool counts what the tile shows (a
-/// tile of 1,500 circles of radius 127 at a scale of 1: 393 MB of masks for
-/// the 64 MB counted), and with GMNB's 1 s for GTK's cache (`main`) a
-/// reload's masks stay a moment beside the next's. Tiles filling the pool,
-/// reloaded every 3 s twelve times: 1,583 MB at most at a scale of 1
-/// (circles of radius 127), 1,981 MB at 2 (radius 63, the largest GTK keeps
-/// there), 945 MB at 3; at 192 MiB, 2.8 GB at 1 and 2; at 256 MiB, 3.5 GB at
-/// 1; at 512 MiB, 3.6 GB (1,457 MB with 384 tiles of tile-sized circles, no
-/// reload, the measure first taken).
+/// at its worst. A tile's paths count the whole masks GL keeps of them (the
+/// meter's `atlas_held`: counted as seen, GL kept up to 6 times as much, and
+/// a tile of circles 3 px of each seen at its edge, next to nothing counted,
+/// 393 MB), and with GMNB's 1 s for GTK's cache (`main`) a reload's masks
+/// stay a moment beside the next's. Tiles filling the pool, reloaded every
+/// 3 s twelve times: 1,540 MB at most at a scale of 2 (circles of radius 63,
+/// the largest GTK keeps a mask of there), 653 MB at 1 (radius 96), 577 MB
+/// with circles at the tile's edge. Counted as seen, 128 MiB had come to
+/// 1,981 MB at 2 and 2.4 GB at the edge; 256 MiB to 3.5 GB, 512 MiB to 3.6 GB.
 pub const TILES_OFFSCREEN_BYTES: f64 = 128.0 * 1024.0 * 1024.0;
 
 /// What the tiles may hold together, as at a density of 1, drawn at
@@ -291,6 +290,16 @@ impl Tile {
     /// density of 1 ([`at_one`]), whatever densities it was drawn at.
     pub fn held(&self) -> f64 {
         self.imp().held.get()
+    }
+
+    /// Drawn at another scale (the window went to a screen of another): what
+    /// it held at the last goes as it is drawn at this one, so that it is
+    /// counted afresh against the pool there, which past a scale of 2 holds
+    /// fewer bytes at a density of 1 ([`pool_at_one`]; Astra's round-23
+    /// review 2, #1: unchanged, it grew by nothing, and 32 tiles admitted at
+    /// 2 held 2,016 MiB of the device's at 4, where 512 MiB is all).
+    pub fn forget_held(&self) {
+        self.imp().held.set(0.0);
     }
 
     /// A plain stand-in in place of its picture (Settings' tiles hold their

@@ -46,6 +46,13 @@ impl Profile {
         self.0.join(sub)
     }
 
+    /// What a mark names the theme `GMNB_THEME_DIR` runs by: `dev`, and its
+    /// folder (a mark of one folder's theme isn't another's).
+    fn dev(&self) -> String {
+        let dir = std::fs::canonicalize(self.path("theme")).unwrap();
+        format!("dev {}", dir.to_string_lossy())
+    }
+
     /// The theme `GMNB_THEME_DIR` runs.
     fn theme(&self, source: &str) {
         std::fs::write(self.path("theme/theme.luau"), source).unwrap();
@@ -195,7 +202,31 @@ fn a_theme_that_ends_gmnb_while_drawing_is_drawn_once_till_chosen_again() {
     let quit = [("GMNB_STEPS_AFTER_MS", "5000"), ("GMNB_STEPS", "quit")];
     let first = run(&display, &profile, true, &quit, 30_000);
     assert_eq!(first.signal, Some(libc::SIGSEGV), "{}", first.said);
-    assert_eq!(profile.marks(), ["painting\ndev\n"]);
+    assert_eq!(profile.marks(), [format!("painting\n{}\n", profile.dev())]);
+    // Another folder's theme (`dev` as well) isn't the one marked: it loads,
+    // and the mark stays (Astra's round-23 tiles review 2, #3).
+    let other = profile.path("other");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(
+        other.join("theme.luau"),
+        "return { api = 1, name = 'Other' }",
+    )
+    .unwrap();
+    let other = other.to_string_lossy().to_string();
+    let elsewhere = run(
+        &display,
+        &profile,
+        true,
+        &[
+            ("GMNB_THEME_DIR", other.as_str()),
+            ("GMNB_STEPS_AFTER_MS", "3000"),
+            ("GMNB_STEPS", "press:wc-reload-theme;wait:500;quit"),
+        ],
+        30_000,
+    );
+    assert_eq!(elsewhere.code, Some(0), "{}", elsewhere.said);
+    assert!(!elsewhere.said.contains("last time"), "{}", elsewhere.said);
+    assert_eq!(profile.marks(), [format!("painting\n{}\n", profile.dev())]);
     let next = run(&display, &profile, true, &quit, 30_000);
     assert_eq!(next.code, Some(0), "{}", next.said);
     assert!(
@@ -360,7 +391,7 @@ return { api = 1, name = 'Previewed', options = options,
         }
     }
     let named = named.expect("no run was killed inside a frame");
-    assert_eq!(named, "painting\ndev\n");
+    assert_eq!(named, format!("painting\n{}\n", profile.dev()));
     let quit = [("GMNB_STEPS_AFTER_MS", "3000"), ("GMNB_STEPS", "quit")];
     let saved_run = run(&display, &profile, false, &quit, 30_000);
     assert!(!saved_run.said.contains("last time"), "{}", saved_run.said);
@@ -400,7 +431,7 @@ fn the_memory_backstop_marks_only_the_theme_it_switches_off() {
     profile.theme("return { api = 1, name = 'Shown', layers = { background = { draw = function(draw, frame) draw:rect(0, 0, 10, 10, '#336699') end } } }");
     let shown = run(&display, &profile, true, &tripped, 30_000);
     assert!(shown.said.contains("was switched off"), "{}", shown.said);
-    assert_eq!(profile.marks(), ["memory\ndev\n"]);
+    assert_eq!(profile.marks(), [format!("memory\n{}\n", profile.dev())]);
     let next = run(
         &display,
         &profile,

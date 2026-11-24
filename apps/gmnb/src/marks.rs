@@ -116,11 +116,32 @@ pub fn tile_gone(theme: &str) {
 /// The themes a frame may draw: `showing` ("" for the base look), and
 /// those of the tiles alive.
 fn drawn(showing: &str) -> Vec<String> {
-    let mut ids: Vec<String> = TILES.with(|t| t.borrow().keys().cloned().collect());
-    if !showing.is_empty() && !ids.iter().any(|i| i == showing) {
-        ids.insert(0, showing.to_string());
+    let mut ids: Vec<String> = TILES.with(|t| t.borrow().keys().map(|id| key(id)).collect());
+    let showing = key(showing);
+    if !showing.is_empty() && !ids.contains(&showing) {
+        ids.insert(0, showing);
     }
     ids
+}
+
+/// What a marker or a mark names `theme` by: its id; the development
+/// folder's theme (`GMNB_THEME_DIR`'s, whichever folder it is, is `dev`) by
+/// the folder too, so that a mark of one folder isn't another's (Astra's
+/// round-23 tiles review 2, #3: folder B showed folder A's note, and
+/// Reload of B cleared A's mark). A `%` or a line's end in the path is
+/// written as `%25` or `%0A`: a line is a theme.
+fn key(theme: &str) -> String {
+    match std::env::var_os("GMNB_THEME_DIR") {
+        Some(dir) if theme == "dev" => {
+            let dir = std::fs::canonicalize(&dir).unwrap_or_else(|_| PathBuf::from(&dir));
+            let dir = dir
+                .to_string_lossy()
+                .replace('%', "%25")
+                .replace('\n', "%0A");
+            format!("dev {dir}")
+        }
+        _ => theme.to_string(),
+    }
 }
 
 /// A frame of the window begins: the themes it may draw, with `showing`
@@ -155,11 +176,14 @@ fn begins_in(dir: &Path, run: &str, showing: &str) {
                 }
             }
         }
-        if let Some((_, file)) = ours.as_ref() {
-            let text = format!("{KIND_PAINTING}\n{}\n", ids.join("\n"));
-            if file.write_at(text.as_bytes(), 0).is_ok() {
-                WRITTEN.set(true);
-            }
+        let text = format!("{KIND_PAINTING}\n{}\n", ids.join("\n"));
+        let wrote = ours
+            .as_ref()
+            .map(|(_, file)| file.write_all_at(text.as_bytes(), 0));
+        match wrote {
+            Some(Ok(())) => WRITTEN.set(true),
+            Some(Err(e)) => give_up(&mut ours, "written", &e),
+            None => {}
         }
     });
 }
@@ -170,10 +194,26 @@ pub fn frame_ends() {
         return;
     }
     OURS.with(|ours| {
-        if let Some((_, file)) = ours.borrow().as_ref() {
-            let _ = file.set_len(0);
+        let mut ours = ours.borrow_mut();
+        if let Some(Err(e)) = ours.as_ref().map(|(_, file)| file.set_len(0)) {
+            give_up(&mut ours, "cleared", &e);
         }
     });
+}
+
+/// The marker couldn't be written or cleared: it goes, so that what it holds
+/// (part of a frame's themes, or the last frame's) names nothing at the next
+/// start, and this run marks no more frames, said once (Astra's round-23
+/// tiles review 2, #4: a short write or a failed clear was let be, and the
+/// write tried again every frame).
+fn give_up(ours: &mut Option<(PathBuf, File)>, what: &str, e: &std::io::Error) {
+    if let Some((path, file)) = ours.take() {
+        let _ = std::fs::remove_file(&path);
+        drop(file);
+    }
+    if !FAILED.replace(true) {
+        eprintln!("gmnb: the paint marker couldn't be {what}: {e}; frames aren't marked this run");
+    }
 }
 
 /// GMNB ends as it should: this run's marker goes, then its lock.
@@ -212,7 +252,7 @@ fn mark_in(dir: &Path, run: &str, kind: &str, theme: &str) {
     if let Err(e) = make(
         dir,
         &format!("{run}mark-{n}"),
-        &format!("{kind}\n{theme}\n"),
+        &format!("{kind}\n{}\n", key(theme)),
         false,
     ) {
         eprintln!("gmnb: theme “{theme}” couldn't be marked: {e}");
@@ -261,7 +301,10 @@ fn left_in(dir: &Path, run: &str) -> Result<Vec<(PathBuf, String, Vec<String>)>,
         crate::compile_guard::abandoned_in(dir, &format!("{run}paint"))?
             .into_iter()
             .filter_map(|(path, text)| {
-                let mut lines = text.lines();
+                // Whole lines only: a line a write cut short names nothing.
+                let mut lines = text
+                    .split_inclusive('\n')
+                    .filter_map(|l| l.strip_suffix('\n'));
                 let Some(kind) = lines.next() else {
                     let _ = std::fs::remove_file(&path);
                     return None;
@@ -282,9 +325,10 @@ pub fn ended(theme: &str) -> Result<Option<&'static str>, String> {
 }
 
 fn ended_in(dir: &Path, run: &str, theme: &str) -> Result<Option<&'static str>, String> {
+    let theme = key(theme);
     let mut why = None;
     for (_, kind, themes) in left_in(dir, run)? {
-        if themes.iter().any(|t| t == theme) {
+        if themes.contains(&theme) {
             let note = match kind.as_str() {
                 KIND_PAINTING => PAINTING,
                 KIND_MEMORY => MEMORY,
@@ -309,16 +353,17 @@ pub fn retry(theme: &str) {
 }
 
 fn retry_in(dir: &Path, run: &str, theme: &str) {
+    let theme = key(theme);
     let Ok(files) = left_in(dir, run) else {
         return;
     };
     for (path, kind, themes) in files {
-        if !themes.iter().any(|t| t == theme) {
+        if !themes.contains(&theme) {
             continue;
         }
         let rest: Vec<&str> = themes
             .iter()
-            .filter(|t| *t != theme)
+            .filter(|t| **t != theme)
             .map(String::as_str)
             .collect();
         if rest.is_empty() {

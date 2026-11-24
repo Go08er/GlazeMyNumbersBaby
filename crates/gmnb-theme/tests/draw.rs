@@ -1249,9 +1249,11 @@ fn what_the_layers_hold_off_screen_is_capped_whatever_the_size() {
             .map_err(|e| e.to_string())
     };
     let circles = tile("for i = 1, 25 do draw:circle(w / 2, h / 2, w, '#336699') end").unwrap();
+    // Each circle's whole mask, 192 px across, as GL keeps it (4 × 195²
+    // bytes), more than the 43,008 bytes of the tile it covers.
     assert!(
-        (circles - 25.0 * 43_008.0).abs() < 1.0,
-        "25 tile-sized circles, each 43,008 bytes: {circles}"
+        (circles - 25.0 * 152_100.0).abs() < 1.0,
+        "25 tile-sized circles, each 152,100 bytes: {circles}"
     );
     let glassy = tile(
         "draw:push_blur(8) draw:circle(w / 2, h / 2, w, '#336699') draw:pop() \
@@ -3716,8 +3718,10 @@ fn a_turned_shadow_reaches_as_far_as_it_moves() {
 /// Astra's ninth review, item 2: a preview tile is metered at its widget's
 /// scale. Both preview paths took a density of 1, and on a screen of twice
 /// the pixels a tile holds four times what it was counted: five circles
-/// over a 96 × 56 tile hold 215,040 bytes at 1, and 860,160 at 2, past the
-/// tile's 512 KiB; its allowance is now as many bytes a device pixel.
+/// over a 96 × 56 tile hold 215,040 bytes at 1 as seen, and 860,160 at 2.
+/// At 1, each circle (192 px across) is small enough for GL to keep its
+/// whole mask, 4 × 195² bytes (round 23, Astra's tiles review 2): 760,500;
+/// at 2 and 3 (384 and 576 px) GL draws each afresh, and it is as seen.
 #[test]
 fn a_tile_is_metered_at_its_scale() {
     let (theme, _d) = load(
@@ -3735,7 +3739,7 @@ fn a_tile_is_metered_at_its_scale() {
             .map(|_| theme.api().frame_offscreen())
             .map_err(|e| e.to_string())
     };
-    assert_eq!(at(1.0), Ok(215_040.0));
+    assert_eq!(at(1.0), Ok(5.0 * 4.0 * 195.0 * 195.0));
     // Its allowance is as many bytes a device pixel: at 2 and 3 it holds
     // four and nine times as much, and is drawn; past it, refused.
     assert_eq!(at(2.0), Ok(860_160.0));
@@ -5043,6 +5047,35 @@ fn tile_held(name: &str, body: &str) -> Result<f64, String> {
         .map_err(|e| e.to_string())
 }
 
+/// A path GL keeps a mask of (its box at most 256 device pixels each way)
+/// holds its whole mask in a preview's tile, however little of it is seen
+/// (Astra's round-23 tiles review 2: circles of radius 127 at the tile's
+/// edge, 3 px of each seen, were counted next to nothing; GL kept 393 MB of
+/// masks for each tile of 1,500, and Settings came to 2.4 GB). At 2, each is
+/// past the atlas's 256 (508 px) and GL draws it afresh: as seen.
+#[test]
+fn a_tiles_path_mostly_outside_it_holds_its_whole_mask() {
+    let (theme, _d) = load(
+        "tile-edge",
+        "return { api = 1, name = 'T', options = {
+            { id = 'p', type = 'choice', choices = { { id = 'a' } },
+              preview = function(draw, frame, choice)
+                  for _ = 1, 100 do draw:circle(-124, frame.height / 2, 127, '#336699') end
+              end } } }",
+    );
+    let option = &theme.def.options[0];
+    let at = |density: f32| {
+        theme
+            .preview_at(option, "a", &Ctx::default(), density)
+            .map(|_| theme.api().frame_offscreen())
+            .unwrap()
+    };
+    // (254 px across: 4 × 257² bytes each.)
+    assert_eq!(at(1.0), 100.0 * 4.0 * 257.0 * 257.0);
+    let seen = at(2.0);
+    assert!(seen < 100.0 * 8.0 * 4.0 * 3.0 * 56.0 * 4.0, "{seen}");
+}
+
 /// 16-C1 (Medium): GTK 4.24 drew a blur's content twice transformed only as
 /// a fact of its snapshot (a `push_blur` under a turn, a mirror or an uneven
 /// scale, before round 19's push), never because the meter's doubles and
@@ -5055,7 +5088,8 @@ fn translation_only_tile() {
     let moved = "draw:translate(1e6, 0) draw:translate(0.01, 0) draw:translate(-1e6, 0)";
     let circles = "for i = 1, 25 do draw:circle(2 * i, 12, 1, '#ffffff') end";
     let held = tile_held("translation-only-tile", &format!("{moved} {circles}"));
-    assert!(held.as_ref().is_ok_and(|h| *h < 1000.0), "{held:?}");
+    // (Each circle's whole mask, as GL keeps it: 4 × 5² bytes; 2,500 in all.)
+    assert!(held.as_ref().is_ok_and(|h| *h <= 2500.0), "{held:?}");
     // On a window, as unmoved.
     let (moved_cost, _) = charged(
         "translation-only",

@@ -2632,6 +2632,9 @@ impl Meter {
             Op::Text { .. } | Op::Glyph { .. } => Some((local, true)),
             _ => Some((local, false)),
         };
+        // (Its node's whole box on the layer, seen or not: what GL keeps a
+        // mask of, in a preview's tile: [`atlas_held`].)
+        let whole = boxed.map(|(b, _)| self.m.bound(b));
         if let Some((b, inexact)) = boxed {
             let own = matches!(op, Op::Text { .. } | Op::Glyph { .. });
             self.hand(b, own, inexact);
@@ -2648,7 +2651,7 @@ impl Meter {
             None => self.seen_at(self.m.bound(local)),
         };
         self.charged_over(b);
-        self.offscreen_drawn(op, b);
+        self.offscreen_drawn(op, b, whole);
         // A picture drawn at all costs its own pixels too.
         let seen = b.is_some() && !hidden;
         if seen && picture > 0.0 {
@@ -3295,6 +3298,35 @@ pub const OFFSCREEN_BYTES: f64 = (768u64 << 20) as f64;
 /// a gradient, 10.5.
 const HELD_MASK: f64 = 8.0;
 const HELD_MASK_GRADIENT: f64 = 11.0;
+/// What GL keeps of a path it fills or strokes whose box, in device pixels,
+/// is no more than this each way: its whole mask, in an atlas, until it has
+/// gone unused for GTK's cache timeout (GTK 4.24, gsk/gpu/gskgpucachedfill.c
+/// and gskgpucachedstroke.c: the path's box snapped to the pixels, a pixel
+/// of padding round it, 4 bytes a pixel), however little of it is seen. The
+/// layers count what is seen, as the window shows it; a preview's tile, whose
+/// pictures are kept, counts at least the whole mask (round 23, Astra's tiles
+/// review 2: 1,500 circles of radius 127 at a tile's edge, 3 px of each seen,
+/// were counted next to nothing, and GL kept 393 MB of masks for each tile;
+/// Settings with such tiles came to 2.4 GB).
+const ATLAS_ITEM: f64 = 256.0;
+const HELD_ATLAS: f64 = 4.0;
+
+/// The bytes GL keeps of the mask of a path whose node's box on the layer is
+/// `whole`, at `density` device pixels to one of the layer's: none past
+/// [`ATLAS_ITEM`] either way (GL draws such a path afresh each time, as the
+/// layers count it), else its box grown to the pixels and padded.
+fn atlas_held(whole: [f64; 4], density: f64) -> f64 {
+    let (w, h) = (
+        (whole[2] - whole[0]).abs() * density,
+        (whole[3] - whole[1]).abs() * density,
+    );
+    if !(w.is_finite() && h.is_finite()) || w > ATLAS_ITEM || h > ATLAS_ITEM {
+        return 0.0;
+    }
+    // (Snapped outwards, a pixel more each way at most; and GTK's padding.)
+    HELD_ATLAS * (w.ceil() + 3.0) * (h.ceil() + 3.0)
+}
+
 /// A linear gradient of more than 6 stops (GL draws one through a picture
 /// of its own).
 const HELD_RAMP: f64 = 7.0;
@@ -3411,8 +3443,11 @@ impl Meter {
     }
 
     /// `op` draws `b` (seen, in the layer's coordinates): a mask of it, or
-    /// a picture of its gradient, if GL makes one.
-    fn offscreen_drawn(&mut self, op: &Op, b: Option<[f64; 4]>) {
+    /// a picture of its gradient, if GL makes one. In a preview's tile, a
+    /// path filled or stroked holds at least the mask GL keeps of all of it,
+    /// `whole` (its node's box on the layer), however little is seen
+    /// ([`atlas_held`]).
+    fn offscreen_drawn(&mut self, op: &Op, b: Option<[f64; 4]>, whole: Option<[f64; 4]>) {
         if self.in_colour_node(None) {
             return;
         }
@@ -3437,7 +3472,16 @@ impl Meter {
             _ => 0.0,
         };
         if per > 0.0 {
+            let before = self.offscreen.held;
             self.offscreen_hold(per, b);
+            let path = matches!(op, Op::Circle { .. } | Op::Fill { .. } | Op::Stroke { .. });
+            if self.tile && path && b.is_some() {
+                let kept = whole.map_or(0.0, |w| atlas_held(w, self.offscreen.density));
+                let seen = self.offscreen.held - before;
+                if kept > seen {
+                    self.offscreen.held += kept - seen;
+                }
+            }
         }
     }
 

@@ -1091,7 +1091,8 @@ return { api = 1, name = "Dense", options = {
 /// was drawn at, and the pool (128 MiB at 1) with it (Gemini's eleventh
 /// review: each tile kept its most in the bytes of the density it was drawn
 /// at, so after a change of scale the total mixed them: from 1 to 2 and
-/// back, four times what they held).
+/// back, four times what they held). (Circles too large for GL to keep a
+/// mask of at either scale, 384 px across and more: the same at 1 and 2.)
 #[test]
 fn what_tiles_hold_is_counted_at_a_density_of_one() {
     let Some(display) = display() else {
@@ -1102,7 +1103,7 @@ fn what_tiles_hold_is_counted_at_a_density_of_one() {
 return { api = 1, name = "Held", options = {
     { id = "p", type = "choice", label = "P", choices = { { id = "a" }, { id = "b" }, { id = "c" }, { id = "d" } },
       preview = function(draw, frame, choice)
-          for _ = 1, 12 do draw:circle(frame.width / 2, frame.height / 2, frame.width, '#336699') end
+          for _ = 1, 12 do draw:circle(frame.width / 2, frame.height / 2, 2 * frame.width, '#336699') end
       end },
 } }"#;
     let err = run(
@@ -1247,9 +1248,10 @@ return { api = 1, name = "Seven", options = {
 /// (Astra's tenth review, item 3: GL and Vulkan keep what each tile held,
 /// after Settings closes too, and nothing bounded Settings as a whole; the
 /// owner's decision, round 23: one pool, a stand-in past it, nothing
-/// refused). 144 tiles of 96 circles over the whole of each, 4,128,768
-/// bytes: 32 are drawn (the 33rd's drawing would take them past it: let
-/// go).
+/// refused). 144 tiles of 96 circles over the whole of each, each circle's
+/// whole mask as GL keeps it (192 px across: 4 × 195² bytes), 14,601,600
+/// bytes a tile: 9 are drawn (the 10th's drawing would take them past it:
+/// let go).
 #[test]
 fn tiles_past_what_they_may_hold_together_show_a_stand_in() {
     let Some(display) = display() else {
@@ -1291,7 +1293,7 @@ return { api = 1, name = "Full", options = options }"#;
     for (n, at) in tiles.iter().enumerate() {
         assert_eq!(at.len(), 144, "opened {n}: {err}");
         let drawn = at.iter().filter(|a| **a != "-").count();
-        assert_eq!(drawn, 32, "opened {n}: {at:?}");
+        assert_eq!(drawn, 9, "opened {n}: {at:?}");
     }
     let reports: Vec<&str> = err
         .lines()
@@ -1306,7 +1308,7 @@ return { api = 1, name = "Full", options = options }"#;
         );
     }
     // Opened again, its first tiles are drawn again.
-    assert!(err.contains("tile drawn 34"), "{err}");
+    assert!(err.contains("tile drawn 11"), "{err}");
     let held: Vec<f64> = err
         .lines()
         .filter_map(|l| l.strip_prefix("GMNB_STEPS: tiles hold "))
@@ -1318,7 +1320,71 @@ return { api = 1, name = "Full", options = options }"#;
     );
 }
 
-/// The same 144 tiles drawn flat, then each made to hold 4,128,768 bytes by
+/// Moved to a screen of a higher scale, the tiles are counted afresh against
+/// the pool there, which past 2 holds fewer bytes at a density of 1 (Astra's
+/// round-23 tiles review 2, #1: redrawn unchanged, a tile grew by nothing,
+/// and the 32 tiles drawn at 2 held 2,016 MiB of the device's at 4, where
+/// 512 MiB is all). 144 tiles of 96 circles too large for GL to keep masks
+/// of (4,128,768 bytes a tile at 1, as seen): at 2, 32 are drawn; at 4, 8.
+#[test]
+fn tiles_moved_to_a_higher_scale_keep_within_the_pool_there() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    const THEME: &str = r#"
+local options = {}
+for i = 1, 9 do
+	local choices = {}
+	for j = 1, 16 do choices[j] = { id = "c" .. j } end
+	options[i] = { id = "o" .. i, type = "choice", label = "O" .. i, choices = choices,
+		preview = function(draw, frame, choice)
+			for _ = 1, 96 do draw:circle(frame.width / 2, frame.height / 2, 2 * frame.width, '#336699') end
+		end }
+end
+return { api = 1, name = "Moved", options = options }"#;
+    let err = run(
+        &display,
+        THEME,
+        &[
+            ("GMNB_TEST_TILE_SCALE", "2"),
+            (
+                "GMNB_STEPS",
+                "settings;wait:4000;tiles;tilescale:4;wait:6000;tiles;close;quit",
+            ),
+        ],
+        60_000,
+    );
+    let at: Vec<Vec<&str>> = err
+        .lines()
+        .filter_map(|l| l.strip_prefix("GMNB_STEPS: tiles drawn at "))
+        .map(|l| l.split_whitespace().collect())
+        .collect();
+    assert_eq!(at.len(), 2, "{err}");
+    assert_eq!(
+        at[0].iter().filter(|a| **a == "2").count(),
+        32,
+        "{:?}",
+        at[0]
+    );
+    assert_eq!(
+        at[1].iter().filter(|a| **a == "4").count(),
+        8,
+        "{:?}",
+        at[1]
+    );
+    assert!(at[1].iter().all(|a| *a == "4" || *a == "-"), "{:?}", at[1]);
+    let held: Vec<f64> = err
+        .lines()
+        .filter_map(|l| l.strip_prefix("GMNB_STEPS: tiles hold "))
+        .filter_map(|l| l.strip_suffix(" bytes")?.parse().ok())
+        .collect();
+    assert_eq!(held.len(), 2, "{err}");
+    // At a density of 1: the pool at 4 is 32 MiB of it.
+    assert!(held[1] <= 32.0 * 1024.0 * 1024.0, "{held:?}");
+}
+
+/// The same 144 tiles drawn flat, then each made to hold 14,601,600 bytes by
 /// an option changed while Settings stays open: drawn again, they hold no
 /// more than their pool together either; the tiles whose drawing would take
 /// them past it show a plain stand-in, and the report says why, once
@@ -1359,7 +1425,7 @@ return { api = 1, name = "Growing", options = options }"#;
         .collect();
     assert_eq!(held.len(), 2, "{err}");
     assert_eq!(held[0], 0.0, "{err}");
-    assert_eq!(held[1], 32.0 * 4_128_768.0, "{err}");
+    assert_eq!(held[1], 9.0 * 96.0 * 4.0 * 195.0 * 195.0, "{err}");
     let reports: Vec<&str> = err
         .lines()
         .filter(|l| l.starts_with("GMNB_STEPS: report"))

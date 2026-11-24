@@ -1259,7 +1259,12 @@ impl ThemeSettings {
                     // (Gemini's eleventh review: kept in the bytes of the
                     // density each was drawn at, after a change of scale the
                     // total mixed scales). Nothing is refused, and the theme
-                    // stays as it is.
+                    // stays as it is. Drawn at another scale than its last,
+                    // it is counted afresh there ([`Tile::forget_held`]).
+                    let drawn_at = tile.drawn_at();
+                    if drawn_at > 0.0 && drawn_at != density {
+                        tile.forget_held();
+                    }
                     let held = self.tiles_held();
                     let drawn = self.ctx.hub.preview(&option, &choice, density);
                     let grows = drawn.as_ref().map_or(0.0, |(_, holds)| {
