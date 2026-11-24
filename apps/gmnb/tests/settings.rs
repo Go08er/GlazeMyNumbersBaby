@@ -1625,7 +1625,10 @@ return { api = 1, name = "Acts", options = {
         .filter_map(|l| l.strip_prefix("GMNB_STEPS: tiles hold "))
         .filter_map(|l| l.strip_suffix(" bytes")?.parse().ok())
         .collect();
-    assert_eq!(held, [7.0 * 215_040.0, 7.0 * 215_040.0], "{err}");
+    // (7 tiles of 5 circles, each its whole mask as GL keeps it: 4 × 195²
+    // bytes, round 23.)
+    let tiles = 7.0 * 5.0 * 4.0 * 195.0 * 195.0;
+    assert_eq!(held, [tiles, tiles], "{err}");
 }
 
 /// The built-in themes' tiles, all of them, hold far less than Settings'

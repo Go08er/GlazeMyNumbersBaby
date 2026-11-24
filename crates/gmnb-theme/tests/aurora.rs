@@ -1397,10 +1397,11 @@ fn dragging_the_colour_does_not_work_the_other_tiles_out_again() {
 
 /// Enter held down: the keyboard repeats the equals key thirty times a
 /// second, and each repeat is a press and a result; the background keeps
-/// up with them all, as many as the layer's ring of events holds (all 60 of
-/// a second's repeats: 0.3's ring held 32), at any window size, and no
-/// frame is dropped (three would switch the background off). (Astra's
-/// round-23 sweep review, item 6: the test kept only the last 32.)
+/// up with them all, as many as the layer's ring of events holds (its 32,
+/// as 0.3's: the ring itself, not a copy of its rule), at any window size,
+/// and no frame is dropped (three would switch the background off).
+/// (Astra's round-23 sweep review, item 6: the test kept the last 32 by a
+/// rule of its own.)
 #[test]
 fn enter_held_down_drops_no_frame() {
     held_enter(&|| {
