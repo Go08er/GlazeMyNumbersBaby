@@ -35,7 +35,18 @@ pub const MOST_FONTS: usize = 1024;
 /// fonts of 4096 records naming one string of 64 KiB, a file of some
 /// 115 KB, asked for 8.6 GB at once (Astra's fourth review). A family name
 /// is a few dozen bytes.
+///
+/// Each family record is counted its string's bytes and [`RECORD_BYTES`]
+/// more, so that this bounds the strings made as well as their bytes.
 pub const MOST_NAME_BYTES: usize = 1 << 20;
+/// What a family record is counted besides its bytes: about what the
+/// string made of it costs (a `String` of 24 bytes and its allocation's
+/// least). Counted at nothing, a record of no length made a string for
+/// nothing: one face listed 1,024 times in a collection, its `name` table
+/// 65,535 empty family records, made 67 million strings at the load, some
+/// 1.6 GB and more as their vector grew (round 23, the sweep's first fix;
+/// at 32 bytes a record, [`MOST_NAME_BYTES`] holds 32,768 at most).
+pub const RECORD_BYTES: usize = 32;
 
 fn u16_at(b: &[u8], at: usize) -> Option<u16> {
     Some(u16::from_be_bytes(
@@ -122,8 +133,9 @@ fn names_of(b: &[u8], start: usize, out: &mut Vec<String>, left: &mut usize) -> 
         );
         let from = strings.checked_add(off)?;
         let raw = t.get(from..from.checked_add(len)?)?;
-        // (Counted before anything is made of it.)
-        *left = left.checked_sub(raw.len())?;
+        // (Counted before anything is made of it, with the string it
+        // makes.)
+        *left = left.checked_sub(raw.len() + RECORD_BYTES)?;
         let text = match (platform, encoding) {
             // Unicode, Windows (symbol or Unicode): UTF-16 big-endian.
             (0, _) | (3, 0 | 1) => {
@@ -167,7 +179,9 @@ pub(crate) mod tests {
         let mut strings = Vec::new();
         let mut table = vec![0, 0];
         table.extend((records.len() as u16).to_be_bytes());
-        table.extend((6 + 12 * records.len() as u16).to_be_bytes());
+        // (Where the strings start, as 16 bits: past 5,460 records it
+        // wraps, which only records of no length can stand.)
+        table.extend(((6 + 12 * records.len()) as u16).to_be_bytes());
         for (platform, encoding, id, text) in records {
             for v in [
                 *platform,
@@ -296,6 +310,44 @@ pub(crate) mod tests {
             })
             .collect();
         assert_eq!(families(&font_with(&many)), Some(vec!["fine".to_string()]));
+    }
+
+    /// A family record of no length is counted as the string it makes:
+    /// [`MOST_NAME_BYTES`] bounds the strings too.
+    #[test]
+    fn empty_family_records_are_counted() {
+        // One face of 65,535 empty family records: 0 bytes of names, but
+        // as many strings.
+        let empty: Vec<(u16, u16, u16, &[u8])> = vec![(3, 1, 1, &[][..]); 65_535];
+        let face = font_with(&empty);
+        assert_eq!(families(&face), None);
+        // Within the bytes, as many as there is room for, and no more.
+        let most = MOST_NAME_BYTES / RECORD_BYTES;
+        assert_eq!(
+            families(&font_with(&empty[..most])),
+            Some(vec![String::new()])
+        );
+        assert_eq!(families(&font_with(&empty[..most + 1])), None);
+        // That face 1,024 times in one collection (67 million strings
+        // before): refused after the first 32,768 records.
+        let count = MOST_FONTS as u32;
+        let mut c = b"ttcf\0\x01\0\0".to_vec();
+        c.extend(count.to_be_bytes());
+        let at = 12 + 4 * count as usize;
+        for _ in 0..count {
+            c.extend((at as u32).to_be_bytes());
+        }
+        let mut f = face.clone();
+        let table = u32::from_be_bytes(f[20..24].try_into().unwrap()) as usize;
+        f[20..24].copy_from_slice(&((table + at) as u32).to_be_bytes());
+        c.extend(f);
+        let t = std::time::Instant::now();
+        assert_eq!(families(&c), None);
+        assert!(
+            t.elapsed() < std::time::Duration::from_secs(1),
+            "{:?}",
+            t.elapsed()
+        );
     }
 
     /// A collection's every font is read.
