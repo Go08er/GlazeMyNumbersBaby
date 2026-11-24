@@ -137,6 +137,18 @@ pub const MAX_FONT_BYTES: u64 = 64 << 20;
 /// software renderer, and 512 small fonts added nothing seen; a font the
 /// toolkit holds is the file's, mapped, not the process's own memory).
 pub const MAX_FONTS_BYTES: u64 = 256 << 20;
+/// The faces a theme's fonts hold together (a collection's each, a plain
+/// font's one; [`crate::fontname::faces`]): GMNB adds them to the toolkit's
+/// font map as the theme loads, on its main thread, before the window shows
+/// at a start, where no mark can say so next time. A file whose faces would
+/// take the theme past this is left out, with a note. 0.3 took 8 files of
+/// 64 faces at most (512); 0.4, round 23, took any number within 256 MiB,
+/// and collections of 1,024 faces, some 33 KB each, made 8 million: the
+/// start froze, and at 4 GiB GMNB crashed, at every start (Claude's sweep
+/// review, item 1). At this bound, 16,384 one-face files took the load some
+/// 3 s of the main thread and 58 MB (the software renderer; GL much the
+/// same), 16 collections some 1.3 s.
+pub const MAX_FONT_FACES: usize = 16_384;
 pub const MAX_CREDIT_BYTES: u64 = 64 << 10;
 /// A theme's credits files together, in bytes: what 0.3's eight files of
 /// [`MAX_CREDIT_BYTES`] came to. (0.4, round 23: the count of eight is gone,

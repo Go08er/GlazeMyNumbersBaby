@@ -280,7 +280,7 @@ What `theme.luau` returns:
 | `name` | string, required | Shown in Settings. |
 | `description` | string | Shown in Settings, under the theme's name. |
 | `author`, `version`, `license` | string | The theme's own record: read, and shown nowhere. |
-| `fonts` | list of file paths | Font files (TrueType or OpenType) in the theme's folder. They become available to this app only, under the family names inside them. A font whose family name the app already has (the base look's, the desktop's, an earlier theme's) is left out with a note, for a font stays in the app until it quits and would take the place of the one it is named after, whichever theme is chosen next; so is a file that is not a TrueType or OpenType font, or whose family names come to more than 1 MiB together. |
+| `fonts` | list of file paths | Font files (TrueType or OpenType) in the theme's folder. They become available to this app only, under the family names inside them. A font whose family name the app already has (the base look's, the desktop's, an earlier theme's) is left out with a note, for a font stays in the app until it quits and would take the place of the one it is named after, whichever theme is chosen next; so is a file that is not a TrueType or OpenType font, or whose family names come to more than 1 MiB together, and, in the list's order, a file that would take the theme's fonts past 16,384 faces together (a collection's each, a plain font's one; past that one isn't read). |
 | `credits` | list of `{ title, file }` | Shown in About → Legal while the theme is installed: a heading, and a text file from the theme's folder. For font licences. |
 | `options` | list | What Settings offers. See [Options](#options). |
 | `style` | function | `style(ctx)` → the style table. See the [reference](#reference-tokens). |
@@ -2128,7 +2128,7 @@ says so beside *Open themes folder*.
 | Text per `draw:text` call; text calls per frame | 256 bytes; 64 |
 | Blur radius; shadow blur | A `push_blur`'s radius on screen (through the transform in force, scales and turns, and the window's scale) is at most 1,000 device pixels, as past it the software renderer took hundreds of megabytes and seconds (from 2,000), gigabytes (from 5,000), and crashed (at 10,000); a `push_shadow`'s blur with the scales that enlarge in force at most 100, as in 0.3 (blurred by about a million pixels the software renderer crashed). A shadow table's blur, in a style or a draw call, is taken as 100 at most as written, with a note (0.3 refused a draw call's past it), its offsets and spread as ±1000 (a style's box shadow blurred by 1,000 took the software renderer 3.3 s a frame, by 10,000 1.7 GB and more than 20 s); a `draw:shadow`'s on screen, through the scales, is what its cost bounds (from about 10^4 on screen it costs more than a frame may). 0.3 refused a `push_blur` past 100 as written too
 | Images: file; decoded size; count; total decoded | 32 MiB; 16 384 a side, its pixels within the total; any number; 32 MiB (0.3: 4 MiB; 2048×2048; 16; 32 MiB) |
-| Fonts: file; count; total | 64 MiB; any number; 256 MiB (0.3: 16 MiB; 8; 32 MiB). A font file is read whole for its names, so a file is held to the size of the largest a theme ships (CJK collections), not unbounded |
+| Fonts: file; count; faces; total | 64 MiB; any number; 16,384 faces together (a collection's each, at most 1,024 in one; a plain font's one), a file that would take them past it left out with a note; 256 MiB (0.3: 16 MiB; 8; 64 a collection, 512 in all; 32 MiB). A font file is read whole for its names, so a file is held to the size of the largest a theme ships (CJK collections), not unbounded; its faces join the font map as the theme loads, outside any frame (at 16,384 one-face files, some 3 s of the main thread) |
 | Any string the theme returns or passes to the app | 1 MiB for all the strings of one value together, one string as much (longer: refused; 0.3 refused a string past 4 KiB). A table that names one string or one table again is read at each place, so the 1 MiB and 20,000 values count each place; a line of `print` or `gmnb.warn` is cut short at 16 KiB instead, and the log keeps no more than its last 200 lines and 16 KiB. A NUL character (`"\0"`) in any text GMNB shows (the theme's name, description, author, version and licence, its labels and credits, what it prints, its notes and errors) is shown as `�`; in a name, description, label or title, with a note |
 | A `credits` text file; all of a theme's together | 64 KiB; 512 KiB (0.3: 8 files) |
 | Options: per theme; actions on one; family names in one font | 24; any number (0.3: 4); any number, of any length (0.3: 8, of 128 bytes) |
@@ -3142,7 +3142,13 @@ toolkit code knows Aurora.
 ### Fonts
 
 - A theme's font files are added to the app's own font map from its
-  folder (`pango_font_map_add_font_file`); a built-in theme served from
+  folder (`pango_font_map_add_font_file`), in the main thread as the
+  theme loads, 16,384 faces at most together (a file that would take it
+  past is left out, with a note; the faces of files a load before added
+  are counted). A collection of 1,024 faces is some 33 KB: with no bound,
+  some thousands of them froze GMNB as it started and crashed it at its
+  4 GiB, at every start; a variable font's named instances are faces too,
+  and not counted. A built-in theme served from
   GMNB's own copy (its folder couldn't be written) has them written to the
   cache directory first, as Outfit was in 0.2. Pango has no call that
   takes a file out of a font map again, so

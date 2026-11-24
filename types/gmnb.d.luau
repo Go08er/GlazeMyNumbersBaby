@@ -1218,7 +1218,8 @@ export type Theme = {
 	author: string?,
 	version: string?,
 	license: string?,
-	-- Font files in the theme's folder to make available by family name.
+	-- Font files in the theme's folder to make available by family name:
+	-- 16,384 faces together at most (a collection's each, a plain font's one).
 	fonts: { string }?,
 	-- Shown in About: a title, and a text file in the theme's folder.
 	credits: { { title: string, file: string } }?,
