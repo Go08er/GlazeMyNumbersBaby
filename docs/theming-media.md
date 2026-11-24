@@ -145,7 +145,9 @@ what is left behind when a frame ends.
   puts the canvas back keeps, is in the [limits table](#limits)).
 
 **Drawing one.** `draw:image(fire, x, y, w, h)` draws the frame that is due
-on the layer's own clock, `frame.time`:
+on the layer's own clock: its time spent animating, as `frame.time` is,
+except that a wait of more than a quarter of a second moves it on the
+whole wait (below):
 
 | The layer | The animation |
 |---|---|
@@ -167,11 +169,15 @@ end
 
 Frames are shown as the file says, none shorter than 1/50 s (0.3 showed
 at most 30 a second: a faster animation kept its speed and skipped frames),
-and a long one as long as it says: the layer woken for the next frame is
-that far on (`frame.dt` is the wait it asked for). (0.3 held a frame to
-10 s, and moved the layer's clock on a quarter of a second at each wake,
-so a frame of more than that was drawn again and waited again: one of a
-second lasted 2.5 s, one of 10 s some 205 s.)
+and a long one as long as it says: a frame of 20 s lasts 20 s. The
+animation's clock moves on by the time that has passed, up to the wait
+the layer asked for, so the layer woken for the next frame finds it due;
+`frame.dt` is still never more than 0.25, and `frame.time` moves on that
+much at such a wake, as in 0.3. While no wait is longer than a quarter of
+a second the two clocks are the same. (0.3 played animations by
+`frame.time`: it held a frame to 10 s, and a frame of more than a quarter
+of a second was drawn again at its wake and waited again: one of a second
+lasted 2.5 s, one of 10 s some 205 s.)
 
 **Your own clock.** Pass `time` to say where in the animation you are;
 the app then schedules nothing, and what `draw` returns decides as usual.
@@ -1205,7 +1211,12 @@ and its next frame is due that much later. At a factor of 1 its position
 is the layer's clock exactly. A note says so, once.
 
 **Scheduling.** A draw of an animation on the layer clock records "next
-frame due in `max(start[i+1] − position, 1/50)`" (`Drawn::due`; 0.3: 1/30). It is
+frame due in `max(start[i+1] − position, 1/50)`" (`Drawn::due`; 0.3: 1/30).
+The position is on the layer's animation clock (`sched::Timing::play`,
+given the draw as `Frame::play`), not `frame.time`: at each frame it moves
+on by the time since the frame before, up to 0.25 s or the wait that frame
+asked for if that is longer, where `frame.time` moves on 0.25 s at most.
+A stall past the wait moves it no further. It is
 kept apart from what the hook returned (a readout's change ends when
 `draw` returns `nil`, whatever it drew); the layer's request is the
 smaller of the two. Everything else is the contract's frame clock: the
@@ -1967,7 +1978,7 @@ field of every frame is theirs to choose:
 | `gmnb-media` `tests/memory.rs` | Under a counting allocator: what playing each format holds against what is charged; what decoding a still holds; nothing allocated for a refused header; malformed files under a cap |
 | `gmnb-reference` `tests/field.rs`, `tests/noise.rs` | The field pass as the app had it until 0.4 against the steps written plainly, byte for byte; a stored hash; the swirl against the shader, and against colours computed coarsely; the cost (ignored: a measurement). `gmnb.noise`'s recipe written out again, and two of its pictures' hashes |
 | `gmnb-theme` `tests/swirls_paint.rs`, `tests/aurora_modules.rs` | `modules/field` (Swirls' paint, Luau Aurora's light) and `modules/grain` against those, byte for byte, after what `picture:take` does to a picture |
-| `gmnb-theme` `tests/media.rs` | The same through a theme: the four kinds of still; hostile files through the draw path; every cap of the limits table hit on purpose; an animation's frames, loop and next frame under a clock the test holds; reduced motion, previews, tiles; "plays slower"; `gmnb.pixels` and its allowance; the calls 0.4 removed, which say so |
+| `gmnb-theme` `tests/media.rs` | The same through a theme: the four kinds of still; hostile files through the draw path; every cap of the limits table hit on purpose; an animation's frames, loop and next frame under a clock the test holds; a frame of 20 s through the layer's clock lasting 20 s, `frame.dt` 0.25 at most; reduced motion, previews, tiles; "plays slower"; `gmnb.pixels` and its allowance; the calls 0.4 removed, which say so |
 | `apps/gmnb` `layers::tests::a_themes_pictures_render` | A still, a tile, a filled picture, an animation's frame and a module's picture through the toolkit's software renderer, colours checked at points, the toolkit's criticals fatal, no media thread started |
 | `apps/gmnb` `theme::tests::theming_installs_no_sources` | The one place the media thread reaches the main loop (`wake`) |
 | The running app (`GMNB_THEME_STATS`) | Media threads ever started (0 for the base look), the thread's wake-ups, frames decoded |

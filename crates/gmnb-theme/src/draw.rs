@@ -469,11 +469,12 @@ pub struct Recorder {
     /// What `draw:text` fonts merge onto.
     base_font: Font,
     notes: Vec<String>,
-    /// The frame's place on its layer's clock, how far it moved since the
-    /// frame before, and whether anything may move: what an animation drawn
-    /// without a `time` plays by.
-    time: f64,
-    dt: f64,
+    /// The frame's place on its layer's animation clock, how far that
+    /// moved since the frame before ([`crate::sched::Timing::play`]), and
+    /// whether anything may move: what an animation drawn without a `time`
+    /// plays by.
+    play: f64,
+    play_dt: f64,
     motion: bool,
     /// A still picture is being drawn (a preview).
     still: bool,
@@ -523,8 +524,8 @@ impl Recorder {
             glyphs: [0, 0],
             base_font: Font::new(&[INTER.to_string()], 15.0, 400.0),
             notes: Vec::new(),
-            time: 0.0,
-            dt: 0.0,
+            play: 0.0,
+            play_dt: 0.0,
             motion: true,
             still: false,
             layer: 0,
@@ -1605,11 +1606,12 @@ pub struct Begin {
     /// How many characters the display's value has, and the value before
     /// it (0 outside the display layer).
     pub glyphs: [u32; 2],
-    /// `frame.time`: seconds the layer has spent animating.
-    pub time: f64,
-    /// `frame.dt`: seconds since the layer's frame before, as its clock
-    /// tells them.
-    pub dt: f64,
+    /// Where the layer's animations are, on its animation clock, and how
+    /// far that moved since the frame before
+    /// ([`crate::sched::Timing::play`]): not `frame.time`, which a long
+    /// wait moves on a quarter of a second.
+    pub play: f64,
+    pub play_dt: f64,
     /// `frame.motion`.
     pub motion: bool,
     /// A still picture is drawn (a preview's tile): animations show their
@@ -1645,8 +1647,8 @@ impl Default for Begin {
     fn default() -> Self {
         Begin {
             glyphs: [0, 0],
-            time: 0.0,
-            dt: 0.0,
+            play: 0.0,
+            play_dt: 0.0,
             motion: true,
             still: false,
             layer: 0,
@@ -1739,8 +1741,8 @@ impl Api {
     pub fn begin(&self, frame: &Begin) {
         let Begin {
             glyphs,
-            time,
-            dt,
+            play,
+            play_dt,
             motion,
             still,
             layer,
@@ -1757,8 +1759,8 @@ impl Api {
             self.shared.pictures.borrow_mut().let_go_of_tiles();
         }
         let mut rec = self.shared.recorder.borrow_mut();
-        rec.time = time;
-        rec.dt = dt;
+        rec.play = play;
+        rec.play_dt = play_dt;
         rec.motion = motion;
         rec.still = still;
         rec.layer = layer;
@@ -2063,7 +2065,7 @@ pub(crate) fn picture_op(s: &Shared, how: &PictureDraw, id: f64, rect: Rect) -> 
                 // next frame.
                 None => {
                     let slow = s.slow.get();
-                    let position = pictures.position(image, rec.time, rec.dt, slow);
+                    let position = pictures.position(image, rec.play, rec.play_dt, slow);
                     // The layer is woken for a frame by a
                     // timer of whole milliseconds, and may
                     // be drawn a hair before the frame

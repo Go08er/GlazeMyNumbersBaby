@@ -1208,7 +1208,7 @@ layers = {
 |---|---|
 | `width`, `height` | The layer's size. |
 | `time` | Seconds this layer has spent animating. It stands still whenever the layer isn't being animated. |
-| `dt` | Seconds since this layer's previous frame, **if that frame asked for another** (returned a number) and the clock has run since; else 0. It doesn't matter what caused this frame: an event or a pointer move in the middle of an animation still gets the time since the last frame. Never more than 0.25, or than the wait that frame asked for if that is longer: a frame that asked for 20 seconds and is drawn 20 seconds later gets 20 (0.3: 0.25 at most, so an animation's frame longer than a quarter of a second, played on the layer's clock, was drawn again and waited again). Add it up to run your own clock. |
+| `dt` | Seconds since this layer's previous frame, **if that frame asked for another** (returned a number) and the clock has run since; else 0. It doesn't matter what caused this frame: an event or a pointer move in the middle of an animation still gets the time since the last frame. Never more than 0.25, however long the wait that frame asked for: a layer woken 20 seconds after asking for 20 is told 0.25, as in 0.3. Add it up to run your own clock. (An [animation](theming-media.md#animated-pictures) drawn on the layer's clock keeps time of its own: its frames last as long as its file says.) |
 | `motion` | `false`: the desktop asked for reduced motion. Draw a still picture. There are no events, `dt` is 0 and what you return is ignored. |
 | `settled` | `true`: nothing has happened for 45 seconds and the app stopped the clock. Requests for frames wait until something happens. |
 | `active` | The window is the one in use. |
@@ -1246,7 +1246,8 @@ The app owns the clock:
 - "Next frame" is the display's refresh, at most 120 a second. A wait of
   1/30 s or more uses a plain timer, so a slow drift doesn't keep the
   toolkit's frame clock running. A request never comes due sooner than
-  asked, to the millisecond, on the layer's own clock (`frame.time`); it
+  asked, to the millisecond, after the frame that asked (not by
+  `frame.time`, which a wait of more than 0.25 s moves on 0.25 s); it
   may come a few milliseconds later.
 - A plain timer is not in step with the screen. A layer that returns
   exactly `1 / 30` on a 60 Hz screen is drawn on every second frame when
