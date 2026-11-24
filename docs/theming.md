@@ -2194,7 +2194,7 @@ for a picture of 2 MiB).
 | The memory limit is hit | The theme is unloaded: the base look, and a toast. It is marked: the next start shows the base look in its place, and Settings says "this theme ran out of its memory last time; press Reload, or choose another theme and then this one", till it is reloaded or chosen again after another. |
 | A frame would have the renderer hold more off-screen than the window's other layers leave it | As past any cap: nothing is drawn for that layer that frame, and its note says how much it would have held. After 3, the hook is switched off. |
 | GMNB's memory passes 3.5 GiB, read after a frame of the window | The session (History, Memory, the equations, the window's size) is saved at once, and the theme switched off: the base look, a toast ("Theme ‘Name’ was switched off: GMNB's memory reached 3.6 GB"), and Settings says why. A theme chosen and waiting for its modules then isn't switched in, and is told so by its name, apart from the theme switched off ("Theme ‘Name’ wasn't switched in: GMNB's memory reached 3.6 GB"); Settings says why of it, and its modules are watched as a theme's that didn't load. The theme switched off (or kept from switching in) is marked: it stays chosen, and the next start shows the base look in its place, and Settings says "GMNB's memory came near its ceiling with this theme last time; press Reload, or choose another theme and then this one", till it is reloaded or chosen again after another. No theme showing or waiting (the calculator's own memory, the graph's): the session is saved, nothing is marked. Nor is a theme chosen after a trip while GMNB's memory is still past 3.5 GiB (what the last theme left): it is switched off too, unmarked, till a reading under 3.5 GiB. |
-| GMNB ends while it draws a frame (GTK, Cairo or a driver crashing on what a theme drew, or an allocation past the ceiling), and starts again | The themes that frame was drawing (the theme showing, and the theme that drew each Settings tile then in the window) are marked: the next start shows the base look in place of each, the theme still chosen, and Settings says "GMNB quit while drawing this theme last time; press Reload, or choose another theme and then this one", till it is reloaded or chosen again after another. The marker is a file a run in `$XDG_STATE_HOME/gmnb/painting/`, locked for the run's life, written as each frame begins and cleared as it ends; a logout (SIGTERM), Ctrl+C (SIGINT) or a closed terminal (SIGHUP) ends GMNB as closing its window does, between frames, and marks nothing. A crash on a thread of its own outside a frame (decoding pictures, sound), a power cut, a run killed outright (SIGKILL) while it draws, and a crash of the calculator's own drawing (the graph's) inside such a frame, aren't told apart: the theme drawn then is marked. |
+| GMNB ends while it draws a frame (GTK, Cairo or a driver crashing on what a theme drew, or an allocation past the ceiling), and starts again | The themes that frame was drawing (the theme showing, and the theme that drew each Settings tile then in the window) are marked: the next start shows the base look in place of each, the theme still chosen, and Settings says "GMNB quit while drawing this theme last time; press Reload, or choose another theme and then this one", till it is reloaded or chosen again after another. The marker is a file a run in `$XDG_STATE_HOME/gmnb/painting/`, locked for the run's life, written as each frame begins and cleared as it ends; a logout (SIGTERM), Ctrl+C (SIGINT) or a closed terminal (SIGHUP) ends GMNB as closing its window does, between frames, and marks nothing. The marker covers the frames of the window, and only while one is drawn: whatever ends GMNB then is taken for that frame's themes, so a run killed outright (SIGKILL), a crash on a thread of its own (decoding pictures, sound) and a crash of the calculator's own drawing (the graph's) inside such a frame mark the themes drawn then too. Between frames nothing is written: a crash on another thread then, or a run killed then, marks nothing. The marker isn't synced to the disk, so after a power cut it may hold what it held, or nothing. |
 | GMNB ends while it loads a theme (its file run, its fonts added to the toolkit, its modules started, its style worked out and written: a library crashing on what the theme gave it, or an allocation past the ceiling), and starts again | The theme is marked: the next start shows the base look in its place, the theme still chosen, and Settings says "GMNB quit while loading this theme last time; press Reload, or choose another theme and then this one", till it is reloaded or chosen again after another. The marker is a file of the load's own in `$XDG_STATE_HOME/gmnb/painting/`, made locked as the load begins (at a start, a choice or a Reload, a watch reading the theme again, and as a theme switches in once its modules are compiled) and removed as it returns; the start's wait for the theme's modules is the compile's marker's (below). A logout, Ctrl+C or a closed terminal is taken after the load, and marks nothing; a run killed outright (SIGKILL) inside a load isn't told apart. |
 | The window's frames run under 10 a second over 10 s of them, or two take more than 0.5 s within 10 s of each other, on this computer (the frame-rate floor) | The theme is switched off (the base look) and unselected: Settings' choice is the base look, saved. A toast ("Theme ‘Name’ was switched off: too slow on this computer (6.2 frames a second)"), and Settings marks the theme "Too slow on this computer", with a switch to use it anyway. |
 | GMNB's memory reaches 4 GiB all the same | An allocation fails, and GMNB exits (Rust and GLib end the program when they can't allocate; on the software renderer, what can't be drawn for want of memory is left out, with a warning, until then). The settings were saved as they changed, and the session when the backstop tripped. |
@@ -2393,18 +2393,33 @@ with Settings open, scrolled through each time: 317 MB, then 447, 578,
 22, on llvmpipe), 384 tiles of 904 tile-sized circles in a blur of 100 took
 GMNB to its 4 GiB ceiling within 14 s of scrolling, and it ended. The pool's
 128 MiB is set from what the renderer really holds with it full, at its
-worst (round 23, GL on llvmpipe, the base look included). GL keeps each
-path it fills or strokes whose box is at most 256 device pixels as its
-whole mask, however little of it a tile shows, so a tile's path counts at
-least that mask (4 bytes a pixel of its box): counted only as seen, a tile
-of 1,500 circles of radius 127 held 393 MB of masks for the 64 MB
-counted, and circles at a tile's edge, 3 px of each seen, next to nothing
-counted, took Settings to 2.4 GB. With tiles that fill the pool, the theme
-reloaded every 3 s twelve times, GMNB's private memory came to 1,540 MB at
-most at a scale of 2 (circles of radius 63, the largest GTK keeps a mask
-of there) and 653 MB at 1 (radius 96), 577 MB with circles at the tiles'
-edge; counted as seen, 128 MiB had come to 1,981 MB at 2, 256 MiB to
-3.5 GB and 512 MiB to 3.6 GB. At GTK's own 15 s for its
+worst (round 23, GL on llvmpipe, the base look included). What a tile
+holds is counted high, since a full pool only shows stand-ins. GL keeps
+each path it fills or strokes whose mask is at most 256 device pixels each
+way as its whole mask, however little of it a tile shows, so a tile's path
+counts at least that mask (4 bytes a pixel of its box, up to 256 each way):
+wherever GTK could keep one at any scale the screen may have (a screen of
+150% is a scale factor of 2 to GMNB, and 1.5 to GTK, which keeps a mask of
+a circle 160 px across there), and under a turn (one of no whole number of
+quarter turns, even undone) at twice the pixels each way, as GTK rounds the
+scale it keeps it at up to a power of two. A tile's text counts the glyphs
+GL caches of it, every glyph of a run whatever is seen of it: each byte a
+square of its font's size at the scale it is drawn at, twice that each way
+under a turn. Counted only as seen, a tile of 1,500 circles of radius 127
+held 393 MB of masks for the 64 MB counted, and circles at a tile's edge,
+3 px of each seen, next to nothing counted, took Settings to 2.4 GB;
+counted unturned, circles under a turn of 0.01 degrees held 3.9 times what
+was counted and took GMNB to its ceiling at a scale of 2; and a tile's
+text, counted as nothing, 2 GB for one tile, twelve to the ceiling. With
+tiles that fill the pool, the theme reloaded every 3 s twelve times,
+GMNB's private memory came at a scale of 2 to 1,915 MB at most (circles at
+the tiles' edge under a turn; 1,670 and 1,681 MB run again), 1,671 MB
+turned in the tiles' middle, 1,173 to 1,540 MB unturned (radius 63, the
+largest GTK keeps a mask of there), 1,533 MB at the edge and 613 MB of
+text; at 1 to 684 MB at most (radius 96), 681 MB at the edge, 621 MB turned
+and 455 MB of text (screens of fractional scales weren't run). Counted as
+seen, 128 MiB had come to 1,981 MB at 2, 256 MiB to 3.5 GB and 512 MiB to
+3.6 GB. At GTK's own 15 s for its
 cache (GMNB sets 1 s: [The memory of the whole of
 GMNB](#the-memory-of-the-whole-of-gmnb)), each reload's masks stayed: a
 pool of 96 MiB grew by 370 MB a reload, to 3.7 GB after twelve. The

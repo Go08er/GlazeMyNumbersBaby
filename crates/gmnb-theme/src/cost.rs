@@ -1459,6 +1459,9 @@ struct Level {
     /// each of its steps was plain ([`Meter::plain`]).
     m: Affine,
     plain: bool,
+    /// Whether a turn GTK keeps as one of no quarter turns was taken
+    /// ([`Meter::slanted`]), given back too.
+    slanted: bool,
     /// Its history, and whether GTK may have pushed a frame since its last
     /// step, given back too (what GTK pushes inside a state it pops with
     /// it).
@@ -1638,6 +1641,13 @@ pub(crate) struct Meter {
     /// `rotate(45) rotate(-45)` a clip at whole pixels was one Cairo grew a
     /// pixel each way, the matrix found.)
     plain: bool,
+    /// Whether a turn that isn't a whole number of quarter turns is among
+    /// the steps of the transform in force, undone or not: GTK's chain of
+    /// it is then a general 2D one (`gsk_transform_get_fine_category` is
+    /// the least of its links': `rotate(45) rotate(-45)` with a call
+    /// between is too), and GL rounds the scale it keeps a path's mask or
+    /// a glyph at up to a power of two ([`atlas_held`], [`glyphs_held`]).
+    slanted: bool,
     levels: Vec<Level>,
     /// What can be seen, in the layer's coordinates: the layer, or for a
     /// keypad or a readout (which may draw beyond itself) the layer grown
@@ -2069,6 +2079,7 @@ impl Meter {
         Meter {
             m: Affine::IDENTITY,
             plain: true,
+            slanted: false,
             levels: Vec::new(),
             visible,
             glyphs: rect_box(&glyphs),
@@ -2775,6 +2786,8 @@ impl Meter {
                 self.record(op);
                 self.m.rotate(f64::from(*degrees));
                 self.plain &= normalize_angle(*degrees) == 0.0;
+                // (GTK's own test, in its floats: `fmodf (angle, 90.0)`.)
+                self.slanted |= normalize_angle(*degrees) % 90.0 != 0.0;
                 return Ok(());
             }
             Op::Save => {
@@ -3151,9 +3164,13 @@ impl Meter {
             Op::Image { .. } | Op::Animation { .. } | Op::Tile { .. } => Some((local, None, false)),
             _ => Some((local, Some(local), false)),
         };
-        // (Its node's whole box on the layer, seen or not: what GL keeps a
-        // mask of, in a preview's tile: [`atlas_held`].)
-        let whole = boxed.map(|(b, _, _)| self.m.bound(b));
+        // (Its node's whole box in its own coordinates, seen or not: what GL
+        // keeps a mask of, in a preview's tile, [`atlas_held`]; of text, the
+        // box its glyphs are set in, [`glyphs_held`].)
+        let own_box = match op {
+            Op::Text { .. } | Op::Glyph { .. } => Some(local),
+            _ => boxed.map(|(b, _, _)| b),
+        };
         if let Some((b, core, inexact)) = boxed {
             // (Set in a save of replay's own, which pops the frame GTK
             // pushes for it: text, and a hard-edged picture on a screen of
@@ -3182,7 +3199,7 @@ impl Meter {
             None => self.seen_at(self.m.bound(local)),
         };
         self.charged_over(b);
-        self.offscreen_drawn(op, b, whole);
+        self.offscreen_drawn(op, b, own_box);
         // A picture drawn at all costs its own pixels too.
         let seen = b.is_some() && !hidden;
         if seen && picture > 0.0 {
@@ -3392,6 +3409,7 @@ impl Meter {
         self.levels.push(Level {
             m: self.m,
             plain: self.plain,
+            slanted: self.slanted,
             history: self.history.clone(),
             strong: self.strong,
             weight,
@@ -3559,6 +3577,7 @@ impl Meter {
         self.offscreen_closes(&level);
         self.m = level.m;
         self.plain = level.plain;
+        self.slanted = level.slanted;
         self.history = level.history.clone();
         self.strong = level.strong;
         if let Some(outer) = self.levels.last_mut() {
@@ -3956,11 +3975,12 @@ pub const OFFSCREEN_BYTES: f64 = (768u64 << 20) as f64;
 /// a gradient, 10.5.
 const HELD_MASK: f64 = 8.0;
 const HELD_MASK_GRADIENT: f64 = 11.0;
-/// What GL keeps of a path it fills or strokes whose box, in device pixels,
+/// What GL keeps of a path it fills or strokes whose mask, in device pixels,
 /// is no more than this each way: its whole mask, in an atlas, until it has
 /// gone unused for GTK's cache timeout (GTK 4.24, gsk/gpu/gskgpucachedfill.c
-/// and gskgpucachedstroke.c: the path's box snapped to the pixels, a pixel
-/// of padding round it, 4 bytes a pixel), however little of it is seen. The
+/// and gskgpucachedstroke.c: the path's own bounds snapped to the pixels at
+/// the scale GTK draws at, a pixel of padding round it, 4 bytes a pixel;
+/// `MAX_ATLAS_ITEM_SIZE`, gskgpucache.c), however little of it is seen. The
 /// layers count what is seen, as the window shows it; a preview's tile, whose
 /// pictures are kept, counts at least the whole mask (round 23, Astra's tiles
 /// review 2: 1,500 circles of radius 127 at a tile's edge, 3 px of each seen,
@@ -3969,20 +3989,105 @@ const HELD_MASK_GRADIENT: f64 = 11.0;
 const ATLAS_ITEM: f64 = 256.0;
 const HELD_ATLAS: f64 = 4.0;
 
-/// The bytes GL keeps of the mask of a path whose node's box on the layer is
-/// `whole`, at `density` device pixels to one of the layer's: none past
-/// [`ATLAS_ITEM`] either way (GL draws such a path afresh each time, as the
-/// layers count it), else its box grown to the pixels and padded.
-fn atlas_held(whole: [f64; 4], density: f64) -> f64 {
-    let (w, h) = (
-        (whole[2] - whole[0]).abs() * density,
-        (whole[3] - whole[1]).abs() * density,
-    );
-    if !(w.is_finite() && h.is_finite()) || w > ATLAS_ITEM || h > ATLAS_ITEM {
+/// The scales a tile drawn at `density` (its widget's scale factor, a whole
+/// number) may be drawn at by GTK: the surface's own, which may be
+/// fractional, rounded up to the whole number GMNB is told (Wayland's
+/// fractional scale, `gdk_fractional_scale_to_int`): more than the whole
+/// number below, at most `density` (at 1, anything up to 1). The least is
+/// that whole number below (0: none), the most `density`.
+fn surface_scales(density: f64) -> (f64, f64) {
+    ((density.ceil() - 1.0).max(0.0), density)
+}
+
+/// How much `m`'s linear part enlarges, at least and at most (its singular
+/// values): GTK's scale each way for a path drawn under it, the turn in
+/// GTK's transform, lies between them (`gsk_transform_to_2d_components`:
+/// a column's length, and the determinant over it).
+fn stretches(m: &Affine) -> (f64, f64) {
+    let [a, b, c, d, ..] = m.0;
+    let most = m.magnitude();
+    let least = if most > 0.0 {
+        (a * d - b * c).abs() / most
+    } else {
+        0.0
+    };
+    (least, most)
+}
+
+/// The bytes GL may keep of the mask of a path whose node's box in its own
+/// coordinates is `own`, drawn under `m` in a tile drawn at `density`
+/// (`slanted`: [`Meter::slanted`]), counted high (the coordinator's ruling,
+/// round 23: a full pool only shows the stand-in, so counting high refuses
+/// nothing; GTK's exact rounding isn't followed):
+///
+/// - Its mask is kept wherever GTK could keep one at any scale the surface
+///   may have ([`surface_scales`]): none only if it is past [`ATLAS_ITEM`]
+///   either way at the least, and its bytes are those at the most, up to
+///   what one atlas item holds. (Astra's round-23 tiles review 3, #2: at
+///   150%, a circle of 160 px is 320 at the whole number, and was counted
+///   as seen, but 240 to GTK, which keeps its mask.)
+/// - Under a general 2D transform (a turn, [`Meter::slanted`]), GTK takes
+///   its scale each way from the transform and rounds it up to a power of
+///   two (`determine_scale_and_subpixel_grid`), and sizes the mask from the
+///   path's own bounds: at most twice as many pixels each way as the
+///   transform's largest stretch makes, four times in all, up to an atlas
+///   item; past it, none only at the least of its stretches (Claude's
+///   round-23 tiles review 3, #1: under `rotate(0.01) scale(1.01)` GL kept
+///   3.9 times what was counted, and tiles within the pool ended GMNB at
+///   its ceiling at a scale of 2).
+fn atlas_held(own: [f64; 4], m: &Affine, slanted: bool, density: f64) -> f64 {
+    let (least, most) = surface_scales(density);
+    let (lo, hi) = if slanted {
+        let (w, h) = ((own[2] - own[0]).abs(), (own[3] - own[1]).abs());
+        let (small, big) = stretches(m);
+        ([w * small, h * small], [2.0 * w * big, 2.0 * h * big])
+    } else {
+        // (Its box on the layer: its own, as GTK scales it each way.)
+        let b = m.bound(own);
+        let wh = [(b[2] - b[0]).abs(), (b[3] - b[1]).abs()];
+        (wh, wh)
+    };
+    if !lo.iter().chain(&hi).all(|v| v.is_finite()) {
+        return 0.0;
+    }
+    if lo.iter().any(|v| v * least > ATLAS_ITEM) {
         return 0.0;
     }
     // (Snapped outwards, a pixel more each way at most; and GTK's padding.)
-    HELD_ATLAS * (w.ceil() + 3.0) * (h.ceil() + 3.0)
+    let side = |v: f64| (v * most).min(ATLAS_ITEM).ceil() + 3.0;
+    HELD_ATLAS * side(hi[0]) * side(hi[1])
+}
+
+/// The bytes GL may keep of the glyphs of a call that sets `bytes` bytes of
+/// text in a font of `size` pixels, in a box of `own` (its own coordinates),
+/// under `m` in a tile drawn at `density`, counted high: GL caches every
+/// glyph of a run it draws any of, each font, size and subpixel place its
+/// own, a large one as an image of its own (gsk_gpu_node_processor_add_
+/// glyph_node, gskgpucachedglyph.c), at the transform's scale (rounded up to
+/// a power of two under a turn, [`Meter::slanted`]). Each byte is taken as a
+/// glyph (no script shapes more glyphs than a character has bytes), and
+/// each glyph as a square of the font's size or the box's height, whichever
+/// is more, at the most the surface's scale may be ([`surface_scales`]),
+/// with GTK's padding (Claude's round-23 tiles review 3, #2: a tile of 64
+/// texts of 256 bytes near 512 px was counted nothing, and GL held 2 GB for
+/// it; twelve ended GMNB). A tile's only: the window's layers count none
+/// (round 23's Known, item 6).
+fn glyphs_held(
+    bytes: usize,
+    size: f64,
+    own: [f64; 4],
+    m: &Affine,
+    slanted: bool,
+    density: f64,
+) -> f64 {
+    let (_, most) = surface_scales(density);
+    let tall = (own[3] - own[1]).abs().max(size);
+    let side = tall * stretches(m).1 * most * if slanted { 2.0 } else { 1.0 };
+    if !side.is_finite() {
+        return 0.0;
+    }
+    let each = side.ceil() + 3.0;
+    HELD_ATLAS * bytes as f64 * each * each
 }
 
 /// A linear gradient of more than 6 stops (GL draws one through a picture
@@ -4102,10 +4207,11 @@ impl Meter {
 
     /// `op` draws `b` (seen, in the layer's coordinates): a mask of it, or
     /// a picture of its gradient, if GL makes one. In a preview's tile, a
-    /// path filled or stroked holds at least the mask GL keeps of all of it,
-    /// `whole` (its node's box on the layer), however little is seen
-    /// ([`atlas_held`]).
-    fn offscreen_drawn(&mut self, op: &Op, b: Option<[f64; 4]>, whole: Option<[f64; 4]>) {
+    /// path filled or stroked holds at least the mask GL may keep of all of
+    /// it, `own` (its node's box in its own coordinates), however little is
+    /// seen ([`atlas_held`]); and text the glyphs GL caches of it
+    /// ([`glyphs_held`]), beside what its paint holds.
+    fn offscreen_drawn(&mut self, op: &Op, b: Option<[f64; 4]>, own: Option<[f64; 4]>) {
         if self.in_colour_node(None) {
             return;
         }
@@ -4129,17 +4235,36 @@ impl Meter {
             },
             _ => 0.0,
         };
+        let before = self.offscreen.held;
         if per > 0.0 {
-            let before = self.offscreen.held;
             self.offscreen_hold(per, b);
-            let path = matches!(op, Op::Circle { .. } | Op::Fill { .. } | Op::Stroke { .. });
-            if self.tile && path && b.is_some() {
-                let kept = whole.map_or(0.0, |w| atlas_held(w, self.offscreen.density));
+        }
+        // (A node not seen at all GTK culls whole.)
+        let (true, Some(_), Some(own)) = (self.tile, b, own) else {
+            return;
+        };
+        let (m, slanted, density) = (
+            self.m,
+            self.slanted || self.m.turned(),
+            self.offscreen.density,
+        );
+        match op {
+            Op::Circle { .. } | Op::Fill { .. } | Op::Stroke { .. } => {
+                let kept = atlas_held(own, &m, slanted, density);
                 let seen = self.offscreen.held - before;
                 if kept > seen {
                     self.offscreen.held += kept - seen;
                 }
             }
+            Op::Text { text, font, .. } => {
+                self.offscreen.held +=
+                    glyphs_held(text.len(), f64::from(font.size), own, &m, slanted, density);
+            }
+            Op::Glyph { .. } => {
+                let size = (own[2] - own[0]).abs().max((own[3] - own[1]).abs());
+                self.offscreen.held += glyphs_held(1, size, own, &m, slanted, density);
+            }
+            _ => {}
         }
     }
 

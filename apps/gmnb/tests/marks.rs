@@ -343,6 +343,61 @@ fn a_theme_that_ends_gmnb_while_loading_is_loaded_once_till_chosen_again() {
     assert!(profile.marks().is_empty(), "{:?}", profile.marks());
 }
 
+/// The development folder's theme is marked by the folder it was read from
+/// as it was loaded, not one resolved at each frame: `GMNB_THEME_DIR` a link
+/// retargeted from folder A to folder B while A's theme draws, the frame
+/// that ends GMNB names A (Astra's round-23 tiles review 3, #3: it named B,
+/// whose theme never drew, and A loaded as ever the next start).
+#[test]
+fn a_development_folder_retargeted_while_its_theme_draws_marks_the_folder_read() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    let profile = Profile::new("retarget");
+    profile.theme(&layer(
+        "draw:rect(0, 0, frame.width, frame.height, '#336699')",
+        "return 1 / 30",
+    ));
+    let other = profile.path("other");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(other.join("theme.luau"), "return { api = 1, name = 'B' }").unwrap();
+    let link = profile.path("link");
+    std::os::unix::fs::symlink(profile.path("theme"), &link).unwrap();
+    let link_s = link.to_string_lossy().to_string();
+    let frame = |profile: &Profile| profile.marks().into_iter().find(|m| !m.is_empty());
+    let child = start(
+        &display,
+        &profile,
+        false,
+        &[("GMNB_THEME_DIR", link_s.as_str()), ("GMNB_ACTIVE", "1")],
+    );
+    // (A's theme drawing: a frame under way; then the link moved to B.)
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while frame(&profile).is_none() {
+        assert!(Instant::now() < deadline, "no frame seen under way");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let moved = profile.path("link.new");
+    std::os::unix::fs::symlink(&other, &moved).unwrap();
+    std::fs::rename(&moved, &link).unwrap();
+    // A's next frame, under way after the move and before the folder's
+    // watch loads B in its place: GMNB killed outright inside it (what a
+    // crash in it leaves is the same marker; a crashing frame drawn after a
+    // while didn't always end GMNB).
+    let moved_at = Instant::now();
+    while frame(&profile).is_none() || moved_at.elapsed() < Duration::from_millis(40) {
+        assert!(
+            moved_at.elapsed() < Duration::from_secs(5),
+            "no frame seen under way after the move"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let ended = wait(&profile, child, 0);
+    assert_eq!(ended.signal, Some(libc::SIGKILL), "{}", ended.said);
+    assert_eq!(profile.marks(), [format!("painting\n{}\n", profile.dev())]);
+}
+
 /// A logout (SIGTERM), Ctrl+C (SIGINT) or a closed terminal (SIGHUP) while
 /// a theme draws without rest ends GMNB as closing its window does, between
 /// frames: nothing is marked, whenever it comes (the coordinator's check,

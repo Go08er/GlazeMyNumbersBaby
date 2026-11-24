@@ -1138,8 +1138,11 @@ return { api = 1, name = "Dense", options = {
 /// was drawn at, and the pool (128 MiB at 1) with it (Gemini's eleventh
 /// review: each tile kept its most in the bytes of the density it was drawn
 /// at, so after a change of scale the total mixed them: from 1 to 2 and
-/// back, four times what they held). (Circles too large for GL to keep a
-/// mask of at either scale, 384 px across and more: the same at 1 and 2.)
+/// back, four times what they held). (Circles wholly in the tile, 40 px
+/// across, counted as seen at either scale, which is more than the mask GL
+/// keeps of each: the same at 1 and 2. One 384 px across is past an atlas
+/// item at 2, but a screen at 1 may be of a scale below it, where GL keeps
+/// its mask: Astra's round-23 tiles review 3, #2.)
 #[test]
 fn what_tiles_hold_is_counted_at_a_density_of_one() {
     let Some(display) = display() else {
@@ -1150,7 +1153,7 @@ fn what_tiles_hold_is_counted_at_a_density_of_one() {
 return { api = 1, name = "Held", options = {
     { id = "p", type = "choice", label = "P", choices = { { id = "a" }, { id = "b" }, { id = "c" }, { id = "d" } },
       preview = function(draw, frame, choice)
-          for _ = 1, 12 do draw:circle(frame.width / 2, frame.height / 2, 2 * frame.width, '#336699') end
+          for _ = 1, 12 do draw:circle(frame.width / 2, frame.height / 2, 20, '#336699') end
       end },
 } }"#;
     let err = run(
@@ -1429,6 +1432,125 @@ return { api = 1, name = "Moved", options = options }"#;
     assert_eq!(held.len(), 2, "{err}");
     // At a density of 1: the pool at 4 is 32 MiB of it.
     assert!(held[1] <= 32.0 * 1024.0 * 1024.0, "{held:?}");
+}
+
+/// A stand-in keeps what its tile held, and the density that was counted
+/// at: moved to another scale, it is counted afresh there, as a tile drawn
+/// is (Astra's and Claude's round-23 tiles reviews 3, #1 and #3: a stand-in
+/// is drawn at no scale, the move skipped it, and at 4 every picture costing
+/// no more at 1 than its charge at 2 was shown, 32 where 8 fit). 144 tiles
+/// of 96 circles too large for GL to keep masks of (4,128,768 bytes a tile
+/// at 1, as seen), 192 with the toggle on: at 2, 32 drawn; the toggle on,
+/// each would grow past the pool, and all show stand-ins; at 4, and the
+/// toggle off again, no more are drawn than fit at 4 (8 of the 96), the
+/// tiles within 32 MiB at a density of 1.
+#[test]
+fn a_stand_in_moved_to_a_higher_scale_is_counted_afresh_there() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    const THEME: &str = r#"
+local options = { { id = "heavy", type = "toggle", label = "Heavy", default = false } }
+for i = 1, 9 do
+	local choices = {}
+	for j = 1, 16 do choices[j] = { id = "c" .. j } end
+	options[#options + 1] = { id = "o" .. i, type = "choice", label = "O" .. i, choices = choices,
+		preview = function(draw, frame, choice)
+			local n = if frame.ctx.options.heavy then 192 else 96
+			for _ = 1, n do draw:circle(frame.width / 2, frame.height / 2, 2 * frame.width, '#336699') end
+		end }
+end
+return { api = 1, name = "Moved", options = options }"#;
+    let err = run(
+        &display,
+        THEME,
+        &[
+            ("GMNB_TEST_TILE_SCALE", "2"),
+            (
+                "GMNB_STEPS",
+                "settings;wait:4000;tiles;switch:wc-option-toggle:on;wait:4000;tiles;\
+                 tilescale:4;wait:6000;tiles;switch:wc-option-toggle:off;wait:4000;tiles;close;quit",
+            ),
+        ],
+        90_000,
+    );
+    let at: Vec<Vec<&str>> = err
+        .lines()
+        .filter_map(|l| l.strip_prefix("GMNB_STEPS: tiles drawn at "))
+        .map(|l| l.split_whitespace().collect())
+        .collect();
+    assert_eq!(at.len(), 4, "{err}");
+    let drawn = |n: usize, d: &str| at[n].iter().filter(|a| **a == d).count();
+    assert_eq!(drawn(0, "2"), 32, "{:?}", at[0]);
+    assert_eq!(drawn(1, "2"), 0, "{:?}", at[1]);
+    assert!(drawn(3, "4") <= 8, "{:?}", at[3]);
+    assert!(at[3].iter().all(|a| *a == "4" || *a == "-"), "{:?}", at[3]);
+    let held: Vec<f64> = err
+        .lines()
+        .filter_map(|l| l.strip_prefix("GMNB_STEPS: tiles hold "))
+        .filter_map(|l| l.strip_suffix(" bytes")?.parse().ok())
+        .collect();
+    assert_eq!(held.len(), 4, "{err}");
+    assert!(held[2] <= 32.0 * 1024.0 * 1024.0, "{held:?}");
+    assert!(held[3] <= 32.0 * 1024.0 * 1024.0, "{held:?}");
+}
+
+/// Settings says tiles show a stand-in while one does: the toggle on, past
+/// the pool, it says so; off again, every picture back, it doesn't (Astra's
+/// round-23 tiles review 3, #6: said from the first stand-in till the rows
+/// were built again).
+#[test]
+fn settings_says_tiles_show_a_stand_in_only_while_one_does() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    const THEME: &str = r#"
+local options = { { id = "heavy", type = "toggle", label = "Heavy", default = false } }
+for i = 1, 9 do
+	local choices = {}
+	for j = 1, 16 do choices[j] = { id = "c" .. j } end
+	options[#options + 1] = { id = "o" .. i, type = "choice", label = "O" .. i, choices = choices,
+		preview = function(draw, frame, choice)
+			if frame.ctx.options.heavy then
+				for _ = 1, 96 do draw:circle(frame.width / 2, frame.height / 2, frame.width, '#336699') end
+			end
+		end }
+end
+return { api = 1, name = "Growing", options = options }"#;
+    let err = run(
+        &display,
+        THEME,
+        &[(
+            "GMNB_STEPS",
+            "settings;wait:3000;switch:wc-option-toggle:on;wait:4000;tiles;report;\
+             switch:wc-option-toggle:off;wait:4000;tiles;report;close;quit",
+        )],
+        60_000,
+    );
+    let at: Vec<Vec<&str>> = err
+        .lines()
+        .filter_map(|l| l.strip_prefix("GMNB_STEPS: tiles drawn at "))
+        .map(|l| l.split_whitespace().collect())
+        .collect();
+    assert_eq!(at.len(), 2, "{err}");
+    assert!(at[0].contains(&"-"), "{:?}", at[0]);
+    assert!(at[1].iter().all(|a| *a != "-"), "{:?}", at[1]);
+    let reports: Vec<&str> = err
+        .lines()
+        .filter(|l| l.starts_with("GMNB_STEPS: report"))
+        .collect();
+    assert_eq!(reports.len(), 2, "{err}");
+    assert_eq!(
+        reports[0].matches("the rest show a plain stand-in").count(),
+        1,
+        "{err}"
+    );
+    assert!(
+        !reports[1].contains("the rest show a plain stand-in"),
+        "{err}"
+    );
 }
 
 /// The same 144 tiles drawn flat, then each made to hold 14,601,600 bytes by

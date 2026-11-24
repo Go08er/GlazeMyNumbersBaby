@@ -476,9 +476,6 @@ struct ThemeSettings {
     closed: std::cell::Cell<bool>,
     /// The options are to be built again ([`ThemeSettings::rebuild_soon`]).
     rebuild_asked: std::cell::Cell<bool>,
-    /// Tiles were left undrawn, past what they may hold together
-    /// ([`crate::layers::tile::TILES_OFFSCREEN_BYTES`]): the report says so.
-    tiles_full: std::cell::Cell<bool>,
     /// An option couldn't be saved: the saved options of themes are full
     /// (17-E2; nothing saved goes to make room, the eighteenth review's
     /// D1). Said in the report till an option is saved, the theme changes
@@ -599,7 +596,6 @@ impl ThemeSettings {
             tiles_epoch: std::cell::Cell::new(0),
             building: std::cell::Cell::new(false),
             closed: std::cell::Cell::new(false),
-            tiles_full: std::cell::Cell::new(false),
             options_full: std::cell::Cell::new(false),
             options_full_fresh: std::cell::Cell::new(false),
             tiles_density: std::cell::Cell::new(1.0),
@@ -1067,7 +1063,7 @@ impl ThemeSettings {
                     .to_string(),
             );
         }
-        if self.tiles_full.get() {
+        if self.tiles_displaced() {
             // (What they may hold, not what they hold: a tile larger than all
             // of it alone left them holding nothing, and Settings said "0 MiB":
             // Claude's round-23 tiles review 2, nit.)
@@ -1146,6 +1142,19 @@ impl ThemeSettings {
             .iter()
             .map(|(tile, ..)| tile.held())
             .sum()
+    }
+
+    /// Whether a tile of these rows shows a stand-in now, its drawing past
+    /// what the tiles may hold together
+    /// ([`crate::layers::tile::TILES_OFFSCREEN_BYTES`]): the report says
+    /// so while one does, not from the first such tile till the rows are
+    /// built again (Astra's round-23 tiles review 3, #6: every picture back,
+    /// an option changed again, the note stayed).
+    fn tiles_displaced(&self) -> bool {
+        self.tiles
+            .borrow()
+            .iter()
+            .any(|(tile, ..)| tile.displaced())
     }
 
     /// The options built again, of the theme now, once the main loop has
@@ -1285,10 +1294,14 @@ impl ThemeSettings {
                     // (Gemini's eleventh review: kept in the bytes of the
                     // density each was drawn at, after a change of scale the
                     // total mixed scales). Nothing is refused, and the theme
-                    // stays as it is. Drawn at another scale than its last,
-                    // it is counted afresh there ([`Tile::forget_held`]).
-                    let drawn_at = tile.drawn_at();
-                    if drawn_at > 0.0 && drawn_at != density {
+                    // stays as it is. Drawn at another scale than what it holds
+                    // was counted at, a stand-in's too, it is counted afresh
+                    // there ([`Tile::forget_held`]; Astra's round-23 tiles
+                    // review 3, #1: a stand-in, drawn at no scale, kept its
+                    // charge at 2, and at 4 every picture costing no more at
+                    // 1 was shown, 32 where 8 fit).
+                    let held_at = tile.held_at();
+                    if held_at > 0.0 && held_at != density {
                         tile.forget_held();
                     }
                     let held = self.tiles_held();
@@ -1297,7 +1310,6 @@ impl ThemeSettings {
                         crate::layers::tile::at_one(*holds, density) - tile.held()
                     });
                     if grows > 0.0 && held + grows > crate::layers::tile::pool_at_one(density) {
-                        self.tiles_full.set(true);
                         self.tiles_density.set(density);
                         tile.stand_in();
                         return;
@@ -1340,7 +1352,6 @@ impl ThemeSettings {
         // until Settings closed, a theme's tiles after another's that had
         // filled it were none drawn, and the base look said so).
         self.tiles.borrow_mut().clear();
-        self.tiles_full.set(false);
         // What was asked of the rows that were is forgotten.
         self.turns.stop();
         self.tiles_ctx.replace(None);
