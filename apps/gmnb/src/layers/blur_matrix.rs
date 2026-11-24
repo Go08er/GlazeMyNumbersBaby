@@ -982,13 +982,22 @@ fn probes() -> Vec<(String, String, [f32; 2], bool)> {
             "a path's stand-in",
             "draw:fill(gmnb.path():move_to(0, 3e6):line_to(10, 3e6):line_to(10, 3e6 + 10):close(), '#ff0000')",
         ),
-        ("a clear rounded rect", "draw:rounded_rect(0, 0, 4, 4, 1, '#ffffff00')"),
+        (
+            "a clear rounded rect",
+            "draw:rounded_rect(0, 0, 4, 4, 1, '#ffffff00')",
+        ),
         (
             "a fill of no area",
             "draw:fill(gmnb.path():move_to(0, 0):line_to(10, 0), '#ff0000')",
         ),
-        ("a stroke of nothing", "draw:stroke(gmnb.path(), 2, '#ff0000')"),
-        ("a circle of no box", "draw:circle(1000, 1000, 1e-40, '#ff0000')"),
+        (
+            "a stroke of nothing",
+            "draw:stroke(gmnb.path(), 2, '#ff0000')",
+        ),
+        (
+            "a circle of no box",
+            "draw:circle(1000, 1000, 1e-40, '#ff0000')",
+        ),
     ] {
         for (mname, open, close) in [
             ("", "", ""),
@@ -1259,7 +1268,11 @@ fn a_blurs_surface_is_gtks_whatever_lies_between_it_and_what_it_holds() {
     let cases: Vec<(String, String, [f32; 2], bool, f32)> = cases
         .into_iter()
         .map(|(n, b, s, e)| (n, b, s, e, 1.0))
-        .chain(probes_at_2().into_iter().map(|(n, b, s, e)| (n, b, s, e, 2.0)))
+        .chain(
+            probes_at_2()
+                .into_iter()
+                .map(|(n, b, s, e)| (n, b, s, e, 2.0)),
+        )
         .collect();
     let show = |s: Option<&[f64; 2]>| s.map_or("none".to_string(), |[w, h]| format!("{w} x {h}"));
     for (what, body, size, exact, scale) in &cases {

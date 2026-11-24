@@ -4,7 +4,9 @@
 //! the letter they are set on, so a run of them inks as far from the line
 //! as it is long (Claude's diff review of round 22, #4: "a" and 30 acute
 //! accents at a size of 40 ink 270 px above the line). A font that lacks
-//! one draws a box of its number beside the one before instead.
+//! one draws a box of its number beside the one before instead. And the
+//! format characters (Cf), which the shaper sets as nothing but a few, and
+//! passes over in a run of marks but the zero width joiner.
 
 /// The marks' ranges, first and last of each, in order.
 #[rustfmt::skip]
@@ -123,16 +125,8 @@ pub(crate) fn is_passed_over(c: char) -> bool {
 pub(crate) fn is_blank(c: char) -> bool {
     matches!(
         c,
-        ' ' | '\t'
-            | '\n'
-            | '\r'
-            | '\u{A0}'
-            | '\u{2000}'..='\u{200A}'
-            | '\u{2028}'
-            | '\u{2029}'
-            | '\u{202F}'
-            | '\u{205F}'
-            | '\u{3000}'
+        ' ' | '\t' | '\n' | '\r' | '\u{A0}' | '\u{2000}'
+            ..='\u{200A}' | '\u{2028}' | '\u{2029}' | '\u{202F}' | '\u{205F}' | '\u{3000}'
     ) || (within(FORMATS, c) && !within(FORMATS_INKED, c))
 }
 
@@ -164,7 +158,14 @@ mod tests {
     #[test]
     fn the_format_characters_are_unicodes() {
         use super::{is_blank, is_passed_over};
-        for c in ['\u{200C}', '\u{2060}', '\u{AD}', '\u{FEFF}', '\u{200E}', '\u{E007F}'] {
+        for c in [
+            '\u{200C}',
+            '\u{2060}',
+            '\u{AD}',
+            '\u{FEFF}',
+            '\u{200E}',
+            '\u{E007F}',
+        ] {
             assert!(is_passed_over(c) && is_blank(c), "{c:?}");
         }
         assert!(!is_passed_over('\u{200D}') && is_blank('\u{200D}'));

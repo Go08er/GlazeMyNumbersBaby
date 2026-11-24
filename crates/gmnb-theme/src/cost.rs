@@ -973,7 +973,7 @@ fn blur_surface(l: &Local, child: Option<[f64; 4]>, clip: Option<[f64; 4]>) -> O
 /// And its core ([`Group::core`]), folded so: a box inside a box GTK turns
 /// is inside the box of it turned.
 fn folded(level: &Level) -> (Option<[f64; 4]>, Option<[f64; 4]>) {
-    let mut acc: Option<(Option<[f64; 4]>, Option<[f64; 4]>, Affine)> = None;
+    let mut acc: Option<Folding> = None;
     for g in level.groups.iter().rev() {
         let (mut b, mut core) = (g.boxed, g.core);
         if let Some((inner, inner_core, frame)) = acc
@@ -1422,7 +1422,8 @@ impl Ink {
     /// (`gsk_text_node_new2` drops one of no ink).
     fn boxes(&self, at: [f64; 2]) -> Option<([f64; 4], Option<[f64; 4]>)> {
         let [x, y, w, h] = self.ink.map(f64::from);
-        if !(w > 0.0 && h > 0.0 && x.is_finite() && y.is_finite() && w.is_finite() && h.is_finite()) {
+        if !(w > 0.0 && h > 0.0 && x.is_finite() && y.is_finite() && w.is_finite() && h.is_finite())
+        {
             return None;
         }
         let b = [at[0] + x, at[1] + y, at[0] + x + w, at[1] + y + h];
@@ -1526,7 +1527,7 @@ struct Level {
     /// its base's units (the mask's own, the same frame), whether that box
     /// may be past GTK's ([`Level::inexact`]), and a box inside GTK's for
     /// certain ([`Group::core`]).
-    mask_box: Option<(MaskMode, Option<[f64; 4]>, bool, Option<[f64; 4]>)>,
+    mask_box: Option<MaskBox>,
     /// Its call checks GTK's transform, which pushes a frame of its own
     /// before it where the check fails (a clip, a blur, a shadow of
     /// shadows), and that frame stays after it is popped, whatever it
@@ -1561,6 +1562,14 @@ struct Level {
     /// A shadow's copies, as Cairo draws them ([`ClipStep::Shadow`]).
     shadow_copies: std::rc::Rc<[ShadowCopy]>,
 }
+
+/// [`Level::mask_box`]: a mask's mode, its node's box, whether that may be
+/// past GTK's, and a box inside GTK's for certain.
+type MaskBox = (MaskMode, Option<[f64; 4]>, bool, Option<[f64; 4]>);
+
+/// A box at least GTK's, and one inside it for certain ([`Group::core`]),
+/// each if any, and the frame they are in.
+type Folding = (Option<[f64; 4]>, Option<[f64; 4]>, Affine);
 
 /// A frame of GTK's in a level ([`Level::groups`]): the layer to it, the
 /// box of what is drawn in it, in its units, and a box inside GTK's for
@@ -1751,7 +1760,13 @@ fn plain(v: f64) -> bool {
 fn plain_map(t: &Affine, r: [f64; 4]) -> bool {
     let [a, b, c, d, e, f] = t.0;
     let scale = |v: f64| [0.25, 0.5, 1.0, 2.0, 4.0].contains(&v.abs());
-    b == 0.0 && c == 0.0 && scale(a) && scale(d) && plain(e) && plain(f) && r.iter().all(|v| plain(*v))
+    b == 0.0
+        && c == 0.0
+        && scale(a)
+        && scale(d)
+        && plain(e)
+        && plain(f)
+        && r.iter().all(|v| plain(*v))
 }
 
 impl Grid {
@@ -1777,14 +1792,14 @@ impl Grid {
         ];
         let mut out = b;
         let mut sure = [false; 4];
-        for axis in 0..2 {
+        for (axis, size) in size.into_iter().enumerate() {
             let (lo, hi, step) = (axis, axis + 2, self.step[axis]);
             match self.origin[axis] {
                 Some(o) => {
                     let tol = if exact && plain(o) {
                         0.0
                     } else {
-                        1e-6 * (size[axis] + o.abs()) / step + 1e-9
+                        1e-6 * (size + o.abs()) / step + 1e-9
                     };
                     let (l, h) = ((b[lo] - o) / step, (b[hi] - o) / step);
                     out[lo] = (l - tol).floor() * step + o;
@@ -3139,7 +3154,9 @@ impl Meter {
             // 23's second round, #5.)
             let own = match op {
                 Op::Text { .. } | Op::Glyph { .. } => true,
-                Op::Image { filter, .. } | Op::Animation { filter, .. } | Op::Tile { filter, .. } => {
+                Op::Image { filter, .. }
+                | Op::Animation { filter, .. }
+                | Op::Tile { filter, .. } => {
                     *filter == Filter::Nearest && self.offscreen.density > 1.0
                 }
                 _ => false,
@@ -3471,7 +3488,8 @@ impl Meter {
                 };
                 // (Its frame shrunk by GTK's chain's scale: plain where that is
                 // a power of two.)
-                let shrunk = (level.m.magnitude() / l.inv.inverse().map_or(0.0, |f| f.magnitude())).log2();
+                let shrunk =
+                    (level.m.magnitude() / l.inv.inverse().map_or(0.0, |f| f.magnitude())).log2();
                 steps.push(ClipStep::Blur(
                     l.inv,
                     gtk_blur_reach(0.5 * l.radius),
@@ -3609,9 +3627,11 @@ impl Meter {
             .map(|(l, c)| l.inv.then(&level.base).bound(c));
         let depth = self.levels.iter().filter(|l| !l.locals.is_empty()).count();
         let own = match local {
-            Some(l) if shown && !waits => {
-                blur_surface(&l, at, clip_in(&steps, self.visible, &l.inv, self.window_grid()))
-            }
+            Some(l) if shown && !waits => blur_surface(
+                &l,
+                at,
+                clip_in(&steps, self.visible, &l.inv, self.window_grid()),
+            ),
             _ => None,
         };
         if let Some(own) = own {
