@@ -128,17 +128,25 @@ thread_local! {
 
 /// What the tiles of one build of Settings' rows may hold off-screen
 /// together (bytes, at a scale of 1; at another, as much for each device
-/// pixel: times its square): 64 tiles at their whole allowance of 1 MiB,
-/// four options of 16. Each build (a theme's rows, built again for another, a
-/// reload, an action's change) counts afresh. A tile whose drawing would
-/// take them past it keeps what it shows; one that holds no more than
-/// before always shows. Each tile is a picture of its own, and on GL and
-/// Vulkan GTK's renderer keeps what it held after it was drawn and scrolled
-/// away (Astra's tenth review, item 3: 0.65 MB for each heavy tile, measured
-/// on llvmpipe and lavapipe; 384 of them, 250 MB more every time Settings
-/// was opened and scrolled through, until it leveled off near 900 MB; with
-/// the bound, five reloads of a heavy theme leveled off near 690 MB).
-pub const TILES_OFFSCREEN_BYTES: f64 = 64.0 * 1024.0 * 1024.0;
+/// pixel: times its square). A tile has no allowance of its own (the owner's
+/// decision, round 23): one whose drawing would take them past it, or that
+/// holds more than all of it alone, shows a plain stand-in in place of its
+/// picture ([`Tile::stand_in`]); one that holds no more than before always
+/// shows; nothing is refused. Each build (a theme's rows, built again for
+/// another, a reload, an action's change) counts afresh. Each tile is a
+/// picture of its own, and on GL and Vulkan GTK's renderer keeps what it
+/// held after it was drawn and scrolled away (Astra's tenth review, item 3:
+/// 0.65 MB for each heavy tile, measured on llvmpipe and lavapipe; 384 of
+/// them, 250 MB more every time Settings was opened and scrolled through;
+/// round 22, with no bound: 384 tiles of 904 circles in a blur, GMNB at its
+/// 4 GiB ceiling within 14 s of scrolling, ended). Set from what GL on
+/// llvmpipe really holds with the pool full at a scale of 2, the base look's
+/// 348 MB included (round 23, the owner: well under the 3.5 GiB backstop, a
+/// peak of 2 GiB at most): full at
+/// a scale of 2, GMNB's private memory came to 1,457 MB at most (tiles of
+/// tile-sized circles, the dearest of four kinds; circles in a blur of 100,
+/// 1,043 MB; at 256 MiB 925 MB, at 64 MiB 473 MB).
+pub const TILES_OFFSCREEN_BYTES: f64 = 512.0 * 1024.0 * 1024.0;
 
 /// `bytes` held off-screen by a tile drawn at `density`, as at a density of
 /// 1: what the tiles hold is kept and counted so, as a window's layers are

@@ -2329,23 +2329,20 @@ again) is drawn again, within what is left; so is one drawn at another
 scale (the window moved to a screen of another scale, its size the same),
 and until it is, a picture drawn at the old scale counts in the new one's
 pixels. A preview tile in Settings
-is no layer of the window's, and Settings may show many: each has 1 MiB
-of its own at a scale of 1 (some two hundred bytes for each of its
-pixels: one blur of 100 over anything in it, whose surface the software
-renderer holds as it blurs, or a blur, a mask and a few circles over the
-whole of it), and as much for each of its device pixels at the scale it
-is shown at (4 MiB at 2), what it
-holds counted in those pixels too; it is drawn at its scale factor (as
-Settings is built, before it is shown, at its window's), and drawn again
-when that changes (every tile's at once, as the window goes to another
-screen, in Settings' passes, as their first drawing was), but not when it
-was drawn at that scale already. The tiles of one build of Settings'
-rows may hold **64 MiB** off-screen together (at a scale of 1; at
-another, as much for each device pixel, so 256 MiB at 2), 64 tiles at
-their whole allowance of 1 MiB, each counted at its most. A tile whose drawing
-would take them past it, drawn for the first time or again (an option
-changed), keeps what it shows, its place or its picture before (a tile
-that holds no more than before always shows), and Settings says so under
+is no layer of the window's, and Settings may show many. A tile has no
+allowance of its own (the owner's decision, round 23): what it holds is
+counted in the device pixels of the scale it is shown at, and all the tiles
+of one build of Settings' rows share **512 MiB** (at a scale of 1; at
+another, as much for each device pixel, so 2 GiB at 2), each counted at
+its most; it is drawn at its scale factor (as Settings is built, before it
+is shown, at its window's), and drawn again when that changes (every
+tile's at once, as the window goes to another screen, in Settings' passes,
+as their first drawing was), but not when it was drawn at that scale
+already. A tile whose drawing would take them past it, drawn for the
+first time or again (an option changed), shows a plain stand-in in place
+of its picture (the faint wash of a tile not drawn yet), and so does a
+tile that would hold more than all of it alone; a tile that holds no more
+than before always shows; nothing is refused, and Settings says so under
 the list, once. The rows built again (another theme, a reload, an
 action's change), it counts afresh: it bounds one theme's set of tiles
 for each build, not all Settings draws while it is open. Why: on GL and
@@ -2355,7 +2352,12 @@ four circles is 0.65 MB; 384 of them, no bound, 250 MB more each time
 Settings was opened and scrolled through, until it leveled off near
 900 MB. Bounded (201 of them fit), a heavy theme loaded again five times
 with Settings open, scrolled through each time: 317 MB, then 447, 578,
-645, 685, 685 and 689 MB (on cairo, nothing is kept). The built-in themes'
+645, 685, 685 and 689 MB (on cairo, nothing is kept). Without any bound (round
+22, on llvmpipe), 384 tiles of 904 tile-sized circles in a blur of 100 took
+GMNB to its 4 GiB ceiling within 14 s of scrolling, and it ended. The pool's
+512 MiB is set from what the renderer really holds with it full at a scale
+of 2 (round 23, GL on llvmpipe, 384 tiles of each kind, Settings scrolled
+through, the base look's 348 MB included): the most GMNB's private memory came to was 1,457 MB with tiles of tile-sized circles (the dearest of the four kinds), 1,043 MB with circles in a blur of 100 (at 256 MiB: 925, 705, 513 MB with masks, 382 MB with opacity groups; at 64 MiB, 355 to 473 MB). The built-in themes'
 tiles hold half a megabyte together (Aurora's) or nothing.
 
 Each kind holds, for each device pixel of what it covers (its box, as

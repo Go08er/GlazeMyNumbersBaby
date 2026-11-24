@@ -1088,7 +1088,7 @@ return { api = 1, name = "Dense", options = {
 }
 
 /// What the tiles hold together is counted at a density of 1, whatever each
-/// was drawn at, and the cap (64 MiB at 1) with it (Gemini's eleventh
+/// was drawn at, and the pool (512 MiB at 1) with it (Gemini's eleventh
 /// review: each tile kept its most in the bytes of the density it was drawn
 /// at, so after a change of scale the total mixed them: from 1 to 2 and
 /// back, four times what they held).
@@ -1241,15 +1241,17 @@ return { api = 1, name = "Seven", options = {
     assert_eq!(at, ["2"; 7], "{err}");
 }
 
-/// Settings' tiles together hold no more off-screen than 64 MiB while it
-/// is open: past it, the tiles not drawn yet keep their place, and the
-/// report says why, once; opened again, it counts afresh (Astra's tenth
-/// review, item 3: GL and Vulkan keep what each tile held, after Settings
-/// closes too, and nothing bounded Settings as a whole). 144 tiles of
-/// twelve circles over the whole of each, 516,096 bytes: 130 are drawn
-/// (the 131st's drawing would take them past it: let go).
+/// Settings' tiles together hold no more off-screen than their pool, 512
+/// MiB, while it is open: past it, the tiles not drawn yet show a plain
+/// stand-in, and the report says why, once; opened again, it counts afresh
+/// (Astra's tenth review, item 3: GL and Vulkan keep what each tile held,
+/// after Settings closes too, and nothing bounded Settings as a whole; the
+/// owner's decision, round 23: one pool, a stand-in past it, nothing
+/// refused). 144 tiles of 96 circles over the whole of each, 4,128,768
+/// bytes: 130 are drawn (the 131st's drawing would take them past it: let
+/// go).
 #[test]
-fn tiles_past_what_they_may_hold_together_keep_their_place() {
+fn tiles_past_what_they_may_hold_together_show_a_stand_in() {
     let Some(display) = display() else {
         eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
         return;
@@ -1264,7 +1266,7 @@ for i = 1, 9 do
 		preview = function(draw, frame, choice)
 			drawn += 1
 			print("tile drawn " .. drawn)
-			for _ = 1, 12 do draw:circle(frame.width / 2, frame.height / 2, frame.width, '#336699') end
+			for _ = 1, 96 do draw:circle(frame.width / 2, frame.height / 2, frame.width, '#336699') end
 		end }
 end
 return { api = 1, name = "Full", options = options }"#;
@@ -1295,7 +1297,7 @@ return { api = 1, name = "Full", options = options }"#;
     assert_eq!(reports.len(), 2, "{err}");
     for report in &reports {
         assert_eq!(
-            report.matches("the rest aren't drawn").count(),
+            report.matches("the rest show a plain stand-in").count(),
             1,
             "{report}"
         );
@@ -1308,15 +1310,15 @@ return { api = 1, name = "Full", options = options }"#;
         .filter_map(|l| l.strip_suffix(" bytes")?.parse().ok())
         .collect();
     assert!(
-        held.iter().all(|h| *h <= 64.0 * 1024.0 * 1024.0),
+        held.iter().all(|h| *h <= 512.0 * 1024.0 * 1024.0),
         "{held:?}"
     );
 }
 
-/// The same 144 tiles drawn flat, then each made to hold 516,096 bytes by
+/// The same 144 tiles drawn flat, then each made to hold 4,128,768 bytes by
 /// an option changed while Settings stays open: drawn again, they hold no
-/// more than 64 MiB together either; the tiles whose drawing would take
-/// them past it keep their picture before, and the report says why, once
+/// more than their pool together either; the tiles whose drawing would take
+/// them past it show a plain stand-in, and the report says why, once
 /// (Astra's eleventh review, item 2: drawn again, a tile was shown whatever
 /// it held, 70.875 MiB together, and nothing was said).
 #[test]
@@ -1333,7 +1335,7 @@ for i = 1, 9 do
 	options[#options + 1] = { id = "o" .. i, type = "choice", label = "O" .. i, choices = choices,
 		preview = function(draw, frame, choice)
 			if frame.ctx.options.heavy then
-				for _ = 1, 12 do draw:circle(frame.width / 2, frame.height / 2, frame.width, '#336699') end
+				for _ = 1, 96 do draw:circle(frame.width / 2, frame.height / 2, frame.width, '#336699') end
 			end
 		end }
 end
@@ -1354,15 +1356,18 @@ return { api = 1, name = "Growing", options = options }"#;
         .collect();
     assert_eq!(held.len(), 2, "{err}");
     assert_eq!(held[0], 0.0, "{err}");
-    assert_eq!(held[1], 130.0 * 516_096.0, "{err}");
+    assert_eq!(held[1], 130.0 * 4_128_768.0, "{err}");
     let reports: Vec<&str> = err
         .lines()
         .filter(|l| l.starts_with("GMNB_STEPS: report"))
         .collect();
     assert_eq!(reports.len(), 2, "{err}");
-    assert!(!reports[0].contains("the rest aren't drawn"), "{err}");
+    assert!(
+        !reports[0].contains("the rest show a plain stand-in"),
+        "{err}"
+    );
     assert_eq!(
-        reports[1].matches("the rest aren't drawn").count(),
+        reports[1].matches("the rest show a plain stand-in").count(),
         1,
         "{err}"
     );
@@ -1387,7 +1392,7 @@ for i = 1, 9 do
 	for j = 1, 16 do choices[j] = { id = "c" .. j } end
 	options[i] = { id = "o" .. i, type = "choice", label = "O" .. i, choices = choices,
 		preview = function(draw, frame, choice)
-			for _ = 1, 12 do draw:circle(frame.width / 2, frame.height / 2, frame.width, '#336699') end
+			for _ = 1, 96 do draw:circle(frame.width / 2, frame.height / 2, frame.width, '#336699') end
 		end }
 end
 return { api = 1, name = "Full", options = options }"#;
@@ -1406,13 +1411,16 @@ return { api = 1, name = "Full", options = options }"#;
         .filter(|l| l.starts_with("GMNB_STEPS: report"))
         .collect();
     assert_eq!(reports.len(), 3, "{err}");
-    assert!(reports[0].contains("the rest aren't drawn"), "{err}");
     assert!(
-        !reports[1].contains("the rest aren't drawn"),
+        reports[0].contains("the rest show a plain stand-in"),
+        "{err}"
+    );
+    assert!(
+        !reports[1].contains("the rest show a plain stand-in"),
         "sprinkles: {err}"
     );
     assert!(
-        !reports[2].contains("the rest aren't drawn"),
+        !reports[2].contains("the rest show a plain stand-in"),
         "the base look: {err}"
     );
     let at: Vec<&str> = err
