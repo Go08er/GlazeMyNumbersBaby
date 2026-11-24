@@ -360,7 +360,8 @@ gmnb.radial({ at = { 0.5, 0.4 }, radius = "farthest-corner", colors = { a, b } }
   `from` and `to` (linear), `center`, `radius` and `radius_y` (radial),
   `center` and `angle` (conic). Pixel placement is refused in `style`.
 
-A **Fill** is one paint, or up to 4 layered, topmost first:
+A **Fill** is one paint, or several layered, topmost first (0.3 took
+up to 4):
 `{ gradient, "#00000033" }`.
 
 ### Shadow, Border, Radius, Spacing
@@ -1260,7 +1261,8 @@ The app owns the clock:
 
 Events are data: a hook reads them from `frame.events` each time it draws.
 An event stays for as many seconds as the layer's `events` table says
-(at most 5), with its `age` growing. At most 32 are kept per layer.
+(0.3 kept it 5 at most), with its `age` growing. At most 256 are kept per
+layer (0.3: 32).
 
 | `kind` | When | Extra fields |
 |---|---|---|
@@ -1993,7 +1995,7 @@ The rules:
      [Theming GMNB in WebAssembly](theming-wasm.md).
    A call that is wrong (a function it doesn't export, arguments that
    aren't numbers or don't fit, an offset or a length outside its memory,
-   a picture over 262 144 pixels or 16 384 a side) does nothing and returns nothing (`take`:
+   a picture over 16 384 a side, or past the image total) does nothing and returns nothing (`take`:
    `false`), with a note once for each place in the theme's code it is
    made from.
 6. **Pictures.** A module's picture is **kept per layer**: one picture
@@ -2026,8 +2028,7 @@ The rules:
      names together), and, in a folder with both files, 4 more its own
      module makes (`picture_new`): the two are counted apart, and every
      picture of either counts against the theme's one image total. Each
-     is any shape of up to 262 144 pixels
-     (16 384 a side). Every version a layer or tile holds is
+     is any shape up to 16 384 a side (0.3: 262 144 pixels at most). Every version a layer or tile holds is
      counted against the image total, once however many hold it, and
      the earlier versions frames and tiles still show with them (see
      [Pixel pictures](theming-media.md#pixel-pictures)); the layers kept
@@ -2116,38 +2117,38 @@ says so beside *Open themes folder*.
 | Time: one `preview`, `visible` or action | 10 ms |
 | Time: Settings' `visible` and `preview` calls together | 10 ms a pass. Once a pass's calls have used it, no more start that pass (the one running keeps its own 10 ms, so a pass is never much over 20 ms); the rest wait for the next pass, an idle callback once the window has drawn and taken its input, while Settings is open. Whether options are shown is asked first, then the tiles, in order. Opening Settings, and each change of `ctx` while it is open, runs one pass at once. |
 | One library call's own work, which the time limit can't stop midway: a plain search (`string.find` with `plain` or a pattern of no magic characters, `string.split`); a pattern search (`find`, `match`, `gmatch`, `gsub`); `table.move` | 2^30 bytes (string × pattern); 2^26 (string bytes × the pattern's longest `[set]`); 2^20 elements. Past them the call is an error. |
-| Draw calls per `draw` | 4096 |
+| Draw calls per `draw` | No count of their own since 0.4 (0.3: 4096): the hook's time limit and the frame's cost hold them. Within its 8 ms a Luau hook makes some 5,000 to 8,000 |
 | What a frame costs to draw | 1000 points for each 760 × 640 of what the layer is charged over (a keypad's or a readout's, the window too), and never fewer than 1000 ([Drawing per frame](#drawing-per-frame)) |
 | What the window's layers hold off-screen | 768 MiB for all the layers on screen together (Settings' preview tiles have none of their own: they share 512 MiB at a scale of 1, past which a tile shows a plain stand-in), whatever the window's size: the masks GL makes of what is filled, and the surfaces the effects are drawn into, by the window's device pixels ([What the layers hold off-screen](#what-the-layers-hold-off-screen)) |
 | The memory of the whole of GMNB | 4 GiB, whatever the theme or the calculation (the kernel's `RLIMIT_DATA`); past 3.5 GiB the session is saved and the theme switched off ([The memory of the whole of GMNB](#the-memory-of-the-whole-of-gmnb)) |
 | What the window's frames cost (the frame-rate floor) | 10 frames a second over 10 s of the theme's frames, and no two frames past 0.5 s within 10 s of each other (one alone is forgiven): what each frame of the window costs to paint, not how often the theme asks for one. Under it the theme is switched off, unselected and marked slow; the user can use it anyway ([The frame-rate floor](#the-frame-rate-floor)) |
-| Open pushes / saves at once | 32 each |
+| Open pushes / saves at once | No count of their own since 0.4 (0.3: 32 each): the hook's time limit holds them, at a few hundred clips or a thousand saves in 8 ms, and the frame's cost the effects |
 | Path segments per frame | 16 384 |
 | SVG path data per frame | 4 MiB, each use of a path counted: a path is read, measured and drawn again at each use, so one long text used again and again costs as much as the text each time |
 | Text per `draw:text` call; text calls per frame | 256 bytes; 64 |
-| Blur radius; shadow blur | 100 px as written (a `push_shadow`'s with the scales that enlarge in force, as in 0.3). New in 0.4: a `push_blur`'s radius on screen (through the transform in force, scales and turns, and the window's scale) is at most 1,000 device pixels, as past it the software renderer took hundreds of megabytes and seconds (from 2,000), gigabytes (from 5,000), and crashed (at 10,000); a `draw:shadow`'s blur on screen at most 1,000,000 (a sanity cap: what it costs to draw bounds it well before) |
-| Images: file; decoded size; count; total decoded | 4 MiB; 2048×2048; 16; 32 MiB |
-| Fonts: file; count; total | 16 MiB; 8; 32 MiB |
-| Any string the theme returns or passes to the app | 4 KiB (longer: refused); a line of `print` or `gmnb.warn` is cut short at 16 KiB instead, and the log keeps no more than its last 200 lines and 16 KiB. A NUL character (`"\0"`) in any text GMNB shows (the theme's name, description, author, version and licence, its labels and credits, what it prints, its notes and errors) is shown as `�`; in a name, description, label or title, with a note |
-| A `credits` text file; entries | 64 KiB; 8 |
-| Options: per theme; actions on one; family names in one font | 24; 4; 8 |
-| Events kept per layer; longest kept | 32; 5 s |
+| Blur radius; shadow blur | A `push_blur`'s radius on screen (through the transform in force, scales and turns, and the window's scale) is at most 1,000 device pixels, as past it the software renderer took hundreds of megabytes and seconds (from 2,000), gigabytes (from 5,000), and crashed (at 10,000); a `push_shadow`'s blur with the scales that enlarge in force at most 100, as in 0.3 (blurred by about a million pixels the software renderer crashed). A shadow table's blur, in a style or a draw call, is taken as 100 at most as written, with a note (0.3 refused a draw call's past it), its offsets and spread as ±1000 (a style's box shadow blurred by 1,000 took the software renderer 3.3 s a frame, by 10,000 1.7 GB and more than 20 s); a `draw:shadow`'s on screen, through the scales, is what its cost bounds (from about 10^4 on screen it costs more than a frame may). 0.3 refused a `push_blur` past 100 as written too
+| Images: file; decoded size; count; total decoded | 32 MiB; 16 384 a side, its pixels within the total; any number; 32 MiB (0.3: 4 MiB; 2048×2048; 16; 32 MiB) |
+| Fonts: file; count; total | 64 MiB; any number; 256 MiB (0.3: 16 MiB; 8; 32 MiB). A font file is read whole for its names, so a file is held to the size of the largest a theme ships (CJK collections), not unbounded |
+| Any string the theme returns or passes to the app | 1 MiB for all the strings of one value together, one string as much (longer: refused; 0.3 refused a string past 4 KiB). A table that names one string or one table again is read at each place, so the 1 MiB and 20,000 values count each place; a line of `print` or `gmnb.warn` is cut short at 16 KiB instead, and the log keeps no more than its last 200 lines and 16 KiB. A NUL character (`"\0"`) in any text GMNB shows (the theme's name, description, author, version and licence, its labels and credits, what it prints, its notes and errors) is shown as `�`; in a name, description, label or title, with a note |
+| A `credits` text file; all of a theme's together | 64 KiB; 512 KiB (0.3: 8 files) |
+| Options: per theme; actions on one; family names in one font | 24; any number (0.3: 4); any number, of any length (0.3: 8, of 128 bytes) |
+| Events kept per layer; longest kept | 256 (0.3: 32); as long as the layer's `events` table says (0.3: 5 s) |
 | Images: formats | PNG, JPEG, WebP, GIF |
-| Animations: file; frame size; frames; count | 8 MiB; 1024×1024; 2048; 4 |
+| Animations: file; frame size; frames; count | 8 MiB; 1024×1024; as many as the file holds (0.3: 2048); any number (0.3: 4) |
 | Animations: counted against "Images: total decoded" | By what playing one holds: a GIF 4¼ of its frames (4 and its largest frame at a byte a pixel, and an eighth more, if that is larger: a GIF's frames may be larger than its canvas), a WebP 5, an animated PNG 6 (a frame is width × height × 4 bytes), and for a GIF or an animated PNG with a frame that asks for the canvas to be put back as it was before it, the largest such frame's rectangle at 4 bytes a pixel, kept to put back; a file of one frame, that frame |
-| Animations: frames shown; decoding | 30 a second; a quarter of one core, all animations together |
-| Pixel pictures: size; count; changes | 512×512; 4; 30 a second each |
-| Sounds: count; length; all together | 32; 4 s; 8 MiB (43 s) |
+| Animations: frames shown; decoding | As the file says, no frame shorter than 1/50 s (0.3: 30 a second); one core, all animations together (0.3: a quarter of one) |
+| Pixel pictures: size; count; changes | 16 384 a side, their pixels within "Images: total decoded" (0.3: 512×512); any number (0.3: 4); 30 a second each |
+| Sounds: count; length; all together | 256 (0.3: 32); 4 s; 8 MiB (43 s) |
 | Sound files: size; kinds | 1 MiB; WAV (8, 16, 24 or 32-bit, or float), Ogg Vorbis; 1 or 2 channels; 8 to 96 kHz |
-| Sound recipes: layers; effects; layer-seconds over the whole theme | 8; 4; 64 |
-| Voices at once; plays per event; the same event again | 12; 4; not within 30 ms |
-| A `sounds` entry's list | 8 sounds |
-| A play: `volume`; `rate`; `pan`; `delay` | 0 to 1; 0.5 to 2; −1 to 1; 0 to 1 s |
+| Sound recipes: layers; effects; layer-seconds over the whole theme | any number (0.3: 8); 4; 64 |
+| Voices at once; plays per event; the same event again | 256 (0.3: 12); any number (0.3: 4); not within 30 ms |
+| A `sounds` entry's list | any number of sounds (0.3: 8) |
+| A play: `volume`; `rate`; `pan`; `delay` | 0 to 1; 1/1024 to 1024 (0.3: 0.5 to 2); −1 to 1; 0 to 86 400 s (0.3: 1 s) |
 | Time: one `sound` call | 2 ms |
 | Modules: count; all together; a module's memory; its tables | 4; 256 KiB, counted before anything is compiled; 64 MiB, declared or grown; 4, of 65,536 elements each at their start, an active segment within them, checked before anything is compiled (65,536 grown) |
 | Modules: what the code asks of the compiler | A type's values: 64; a module's locals: 1,048,576; a function's nesting × locals, and its blocks' values: 524,288 each; each local's last block of the compiler's, over the module: 16,777,216; a function's nesting: 4,096, its loops nested: 256, its loops: 1,024, squared over the functions: 4,194,304; each loop's locals², and its depth², over the module: 67,108,864 each; branch table entries: 16,384, over the module 65,536; values branches carry: 4,096, over the module 16,384; each branch's (and each `if`'s two ways') locals, over the module: 4,194,304; each loop's back edges² and its depth² × the locals its function sets and one, over the module: 8,388,608 and 33,554,432; each other block's (a function's end too) branches², over the module: 1,073,741,824; each function's indirect calls and table reads², over the module: 16,777,216; values live where the compiler makes a call (calls' arguments and results, loops' headers), over the module: 262,144; values on the operand stack over every operation: 16,777,216 (rule 3) |
-| Modules: time; `read` | A call runs inside its hook's deadline; 1 MiB a call |
-| Module pictures: size; count; changes | 262 144 pixels, any shape, 16 384 a side; 4; 30 a second each (counted against "Images: total decoded" at their current size) |
+| Modules: time; `read` | A call runs inside its hook's deadline; as much as the theme's Luau heap has room for (0.3: 1 MiB a call) |
+| Module pictures: size; count; changes | any shape, 16 384 a side (0.3: 262 144 pixels at most); 4; 30 a second each (counted against "Images: total decoded" at their current size) |
 
 Every entry into the theme's code runs under its time limit, the first
 load included. **A time limit is of processor time**: what the theme's

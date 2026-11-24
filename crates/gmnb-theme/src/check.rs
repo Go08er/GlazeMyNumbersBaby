@@ -411,17 +411,12 @@ pub fn paint(v: &ThemeValue, path: &str, pixels: bool, notes: &mut Notes) -> Opt
     }
 }
 
-/// A Fill: one paint, or up to four layered, topmost first.
+/// A Fill: one paint, or several layered, topmost first. (0.3 took up to
+/// four; 0.4, round 23, as many as the value holds: the toolkit draws each
+/// on the widget, which the frame-rate floor sees.)
 pub fn fill(v: &ThemeValue, path: &str, notes: &mut Notes) -> Option<Fill> {
     match list(v) {
         Some(layers) => {
-            if layers.len() > Fill::MAX {
-                notes.push(
-                    path,
-                    format!("{} layers; a fill takes up to {}", layers.len(), Fill::MAX),
-                );
-                return None;
-            }
             let mut out = Vec::with_capacity(layers.len());
             for (i, layer) in layers.iter().enumerate() {
                 out.push(paint(layer, &index(path, i), false, notes)?);
@@ -434,8 +429,17 @@ pub fn fill(v: &ThemeValue, path: &str, notes: &mut Notes) -> Option<Fill> {
 
 // ---- Shadows, borders, radii, spacing ---------------------------------------
 
+/// A style's shadow list, at most. (Kept in round 23: 8 shadows blurred by
+/// 100 on every key took the software renderer 1.3 s a frame, 64 kept it
+/// busy past 20 s; GTK itself takes no more than 64 in a value.)
 pub const MAX_SHADOWS: usize = 8;
-/// The contract's cap on a blur radius, in pixels.
+/// The cap on a shadow table's blur radius as written, in pixels, a
+/// style's and a draw call's alike; and below, its offsets and spread to
+/// ±1000. (Kept in round 23. A style's box shadow on every key, on the
+/// software renderer: blurred by 1,000, 3.3 s a frame; by 10,000, 1.7 GB
+/// and more than 20 s; by 10^6, a `Gsk-CRITICAL` in `gsk_cairo_blur_surface`
+/// and a crash (SIGSEGV). A spread of 10^4 drew (250 MB), one of 10^6 gave
+/// the same critical. GL on llvmpipe drew them all.)
 pub const MAX_BLUR: f64 = 100.0;
 
 pub fn shadow(v: &ThemeValue, path: &str, notes: &mut Notes) -> Option<Shadow> {
@@ -517,7 +521,11 @@ pub fn border(v: &ThemeValue, path: &str, notes: &mut Notes) -> Option<Option<Bo
     }))
 }
 
-const MAX_RADIUS: f64 = 9999.0;
+/// The most a style's radius is taken as: a number past any window, where
+/// the arithmetic stays exact (the draw API's coordinates are held to the
+/// same). 0.3 held it to 9999; 0.4, round 23: the toolkit shrinks radii
+/// that overlap to fit their box, so none past the window's size is seen.
+const MAX_RADIUS: f64 = 1.0e7;
 const MAX_SPACE: f64 = 4096.0;
 
 /// A Radius: a number, or four.
@@ -564,12 +572,12 @@ pub fn spacing(v: &ThemeValue, path: &str, notes: &mut Notes) -> Option<Spacing>
 
 // ---- Fonts -----------------------------------------------------------------
 
-pub const MAX_FAMILIES: usize = 8;
-
 /// A family name that can be written into the stylesheet as a quoted
-/// string: not empty, no control characters, not absurdly long.
+/// string: not empty, no control characters. (0.3 took 128 bytes at most,
+/// and 8 names a value; 0.4, round 23, any: a value's strings are 1 MiB in
+/// all at most, `Limits::total_string_bytes`.)
 pub fn family_ok(name: &str) -> bool {
-    !name.trim().is_empty() && name.len() <= 128 && !name.chars().any(char::is_control)
+    !name.trim().is_empty() && !name.chars().any(char::is_control)
 }
 
 /// Font families: one name, or a list to fall back through.
@@ -577,9 +585,9 @@ pub fn families(v: &ThemeValue, path: &str, notes: &mut Notes) -> Option<Vec<Str
     let names: Vec<&ThemeValue> = match v {
         ThemeValue::String(_) => vec![v],
         other => match list(other) {
-            Some(l) if !l.is_empty() && l.len() <= MAX_FAMILIES => l.iter().collect(),
+            Some(l) if !l.is_empty() => l.iter().collect(),
             _ => {
-                notes.wrong(path, "a font family name, or a list of up to 8", v);
+                notes.wrong(path, "a font family name, or a list of them", v);
                 return None;
             }
         },
@@ -697,7 +705,10 @@ pub fn font(v: &ThemeValue, base: &Font, path: &str, notes: &mut Notes) -> Font 
 
 // ---- Transitions -------------------------------------------------------------
 
-pub const MAX_MS: f64 = 5000.0;
+/// The longest a transition or a motion's time is taken as, in ms: a
+/// number the toolkit's microseconds keep (0.3 held it to 5000; 0.4, round
+/// 23: a long transition only keeps frames coming for as long).
+pub const MAX_MS: f64 = 1.0e9;
 
 fn ease(v: &ThemeValue, path: &str, notes: &mut Notes) -> Option<Ease> {
     if let Some(s) = v.as_str() {

@@ -358,14 +358,11 @@ fn each_import_records_the_op_luaus_call_records() {
 
 #[test]
 fn what_luaus_call_refuses_the_import_refuses() {
-    let saves: Vec<Call> = (0..33)
-        .map(|_| call("draw:save()", "(call $save)"))
-        .collect();
     let cases: Vec<(&str, Vec<Call>, &str)> = vec![
         (
             "blur",
-            vec![plain("push_blur", &[150.0], None)],
-            "a blur of more than 100 px",
+            vec![plain("push_blur", &[1500.0], None)],
+            "a blur of more than 1000 pixels on screen",
         ),
         (
             "restore",
@@ -381,7 +378,6 @@ fn what_luaus_call_refuses_the_import_refuses() {
             ],
             "a push is open inside this save",
         ),
-        ("saves", saves, "more than 32 saves open at once"),
         (
             "zoom",
             vec![

@@ -721,7 +721,7 @@ fn busy_frames(side: u32, count: u32) -> Vec<ApngFrame> {
 }
 
 #[test]
-fn the_thread_takes_a_quarter_of_a_core_at_most() {
+fn the_thread_takes_its_one_core_at_most() {
     let file = apng(192, 192, None, &busy_frames(192, 6), None);
     let (mut p, wake) = player();
     let t = add(&mut p, 1, &file);
@@ -731,7 +731,11 @@ fn the_thread_takes_a_quarter_of_a_core_at_most() {
     let mut shown = 0u64;
     while started.elapsed() < Duration::from_millis(1200) {
         i = t.after(i);
+        // (What arrived since the last poll is taken first: with no rest the
+        // thread may have brought the frame asked for before `seen` was read,
+        // and no other would come.)
         let seen = wake.count();
+        p.poll();
         if p.frame(1, i, started.elapsed().as_secs_f64())
             .unwrap()
             .index
@@ -748,19 +752,19 @@ fn the_thread_takes_a_quarter_of_a_core_at_most() {
         shown > 3 && stats.decoded >= shown / 2,
         "{shown} shown, {stats:?}"
     );
-    // Processor time against the clock on the wall: a quarter, and the
-    // little the first frame was let off.
+    // Processor time against the clock on the wall: one core at most (0.3
+    // held it to a quarter, resting three times each frame's time).
     let share = stats.busy.as_secs_f64() / elapsed.as_secs_f64();
-    assert!(share <= 0.27, "{:.1}% of a core ({stats:?})", share * 100.0);
-    // It rested between frames. (How long is not asserted: a rest the
-    // thread didn't need, because the next frame was asked for late, is
-    // not counted.)
-    assert!(stats.rested > Duration::ZERO, "{stats:?}");
+    assert!(share <= 1.02, "{:.1}% of a core ({stats:?})", share * 100.0);
+    assert!(
+        stats.rested < Duration::from_millis(50),
+        "it rests no more: {stats:?}"
+    );
     assert!(p.slow(elapsed.as_secs_f64()) >= 1.0);
 }
 
 #[test]
-fn the_frames_on_the_way_to_a_far_one_are_held_to_a_quarter_core_too() {
+fn the_frames_on_the_way_to_a_far_one_are_held_to_its_core_too() {
     // A theme's own clock can ask for any frame: one far ahead, or one
     // behind (the file is started again). Every frame on the way is
     // decoded, and the thread rests after each as after any other.
@@ -780,7 +784,7 @@ fn the_frames_on_the_way_to_a_far_one_are_held_to_a_quarter_core_too() {
     assert_eq!(stats.decoded, u64::from(last) + 1, "{stats:?}");
     let share = stats.busy.as_secs_f64() / elapsed.as_secs_f64();
     assert!(
-        share <= 0.3,
+        share <= 1.02,
         "{:.0}% of a core for {} frames on the way ({stats:?})",
         share * 100.0,
         last
@@ -831,16 +835,17 @@ impl Source for Heavy {
 }
 
 #[test]
-fn an_animation_too_heavy_for_a_quarter_core_is_told_how_much_slower_to_play() {
-    // 10 ms of processor time a frame, a frame every 20 ms: half a core
-    // at full speed, twice the thread's share.
+fn an_animation_too_heavy_for_its_core_is_told_how_much_slower_to_play() {
+    // 40 ms of processor time a frame, a frame every 20 ms: two cores at
+    // full speed, twice the thread's one. (0.3's thread had a quarter, and
+    // 10 ms a frame was twice that.)
     let (mut p, wake) = player();
     let t = Arc::new(Timeline::of_delays(Format::Gif, 4, 4, &[0.02; 40]));
     p.open_with(
         1,
         t.clone(),
         vec![0; 64],
-        Box::new(|| Ok(Box::new(Heavy(Duration::from_millis(10))) as Box<dyn Source>)),
+        Box::new(|| Ok(Box::new(Heavy(Duration::from_millis(40))) as Box<dyn Source>)),
     );
     // Nothing has been measured yet: full speed.
     assert_eq!(p.slow(0.0), 1.0);
@@ -866,10 +871,10 @@ fn an_animation_too_heavy_for_a_quarter_core_is_told_how_much_slower_to_play() {
     assert!(notes[0].contains("play slower"), "{notes:?}");
     p.slow(now);
     assert!(p.take_notes().is_empty());
-    // The thread kept to its quarter meanwhile.
+    // The thread kept to its core meanwhile.
     let stats = p.stats();
     let share = stats.busy.as_secs_f64() / started.elapsed().as_secs_f64();
-    assert!(share <= 0.3, "{:.1}% of a core ({stats:?})", share * 100.0);
+    assert!(share <= 1.02, "{:.1}% of a core ({stats:?})", share * 100.0);
     // Once it is no longer played it no longer counts.
     assert_eq!(p.slow(now + 5.0), 1.0);
 }

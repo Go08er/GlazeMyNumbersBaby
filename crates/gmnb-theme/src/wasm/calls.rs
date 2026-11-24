@@ -80,8 +80,6 @@ const SVG_SLOTS: u32 = 2048;
 /// round, and a handle an instance kept from one of a million starts
 /// before was a path of the instance in its slot again).
 const SERIALS: u32 = 1 << 20;
-/// A file's path in the theme's folder, at most (`image_load`, …).
-pub(crate) const FILE_BYTES: usize = 4096;
 
 static NEXT_SERIAL: AtomicU32 = AtomicU32::new(0);
 
@@ -193,44 +191,42 @@ fn numbers(c: &mut Caller<'_, Data>, what: &str, at: i32, n: usize) -> Result<Ve
     if n == 0 {
         return Ok(Vec::new());
     }
-    let bytes = read(c, at, (n * 8) as i32).map_err(|e| fail(format!("{what}: {e}")))?;
+    // (A count whose bytes pass what a memory can be is refused unread: as
+    // `n * 8` it wrapped, and fewer numbers were read than asked for.)
+    let len = n
+        .checked_mul(8)
+        .and_then(|len| i32::try_from(len).ok())
+        .ok_or_else(|| fail(format!("{what}: {n} numbers aren't in the module's memory")))?;
+    let bytes = read(c, at, len).map_err(|e| fail(format!("{what}: {e}")))?;
     Ok(f64s(&bytes))
 }
 
-/// `len` bytes of UTF-8 at `at`, at most `cap` (checked before they are
-/// read).
-fn utf8(c: &mut Caller<'_, Data>, what: &str, at: i32, len: i32, cap: usize) -> Result<String> {
-    let n = len as u32 as usize;
-    if n > cap {
-        return Err(fail(format!("{what}: text of more than {cap} bytes")));
-    }
+/// `len` bytes of UTF-8 at `at`, refused unread if they aren't in the
+/// module's memory (0.3 took 4,096 at most: a file's path is 255 bytes at
+/// most, and the rest is refused by its path).
+fn utf8(c: &mut Caller<'_, Data>, what: &str, at: i32, len: i32) -> Result<String> {
     let bytes = read(c, at, len).map_err(|e| fail(format!("{what}: {e}")))?;
     String::from_utf8(bytes).map_err(|_| fail(format!("{what}: text that isn't UTF-8")))
 }
 
-/// The value at `at` (0: none), read as a hook's value is, of `values`
-/// values at most; held to `room` values and 4 deep where Luau's call holds
-/// its table so. Past `values` it is refused as it is read, before any of
-/// it is made (Gemini's fifth review, item 12: read to a hook's caps,
-/// 20,000 values and 1 MiB of text, it was then held to 64, and a recipe
-/// of 20,000 was made into a Luau table where no deadline stops it).
+/// The value at `at` (0: none), read as a hook's value is, to a hook's
+/// caps (20,000 values, 1 MiB of text) and [`VALUE_DEPTH`] deep; held to
+/// `room` values and 4 deep where Luau's call holds its table so. (Gemini's
+/// fifth review, item 12, held each call's to a few times its room, and its
+/// text to 256 bytes a value, and a recipe to 1,024 values. 0.4, round 23:
+/// what a hook's caps allow is bounded, a few milliseconds' reading.)
 fn value(
     c: &mut Caller<'_, Data>,
     what: &str,
     at: i32,
     room: Option<usize>,
-    values: usize,
 ) -> Result<Option<ThemeValue>> {
     if at == 0 {
         return Ok(None);
     }
     let all = Limits::default();
     let limits = Limits {
-        nodes: values.min(all.nodes),
         depth: VALUE_DEPTH.min(all.depth),
-        total_string_bytes: values
-            .saturating_mul(VALUE_TEXT)
-            .min(all.total_string_bytes),
         ..all
     };
     let memory = host(c)?
@@ -245,18 +241,9 @@ fn value(
     Ok(Some(tree))
 }
 
-/// How deep a call's value may nest, and the text it may hold for each of
-/// its values, at most ([`value`]).
+/// How deep a call's value may nest, at most ([`value`]): what the reader
+/// recurses through (round 23 kept it, as Luau's converter's depth).
 const VALUE_DEPTH: usize = 8;
-const VALUE_TEXT: usize = 256;
-
-/// How many times the values a call's table is held to it may be read as,
-/// at most: within them, what is held to fewer is refused in Luau's words.
-const READ_ROOM: usize = 4;
-
-/// The values a sound's recipe may be ([`value`]): its 8 layers and 4
-/// effects, each field a glide of three, with room to spare.
-const RECIPE_VALUES: usize = 1024;
 
 /// The `i`th of `words` (a name Luau's call takes, by its index there).
 fn code<T: Copy>(what: &str, of: &str, i: i32, words: &[(&str, T)]) -> Result<T> {
@@ -532,13 +519,8 @@ pub(super) fn add(l: &mut Linker<Data>) -> wasmtime::Result<()> {
             let width = draw::stroke_width(what, width).map_err(mlua_error)?;
             let cap = code(what, "cap", cap, &draw::CAPS)?;
             let join = code(what, "join", join, &draw::JOINS)?;
-            // (More lengths than a dash takes are refused unread.)
             let k = n_dash as u32 as usize;
-            let lengths = if k > draw::DASHES {
-                Vec::new()
-            } else {
-                numbers(&mut c, what, dash, k)?
-            };
+            let lengths = numbers(&mut c, what, dash, k)?;
             let dash = draw::dash_lengths(what, k, |i| draw::finite_number(what, lengths[i]))
                 .map_err(mlua_error)?;
             let dash_offset = draw::coord(what, dash_offset).map_err(mlua_error)?;
@@ -622,13 +604,7 @@ pub(super) fn add(l: &mut Linker<Data>) -> wasmtime::Result<()> {
             s.recorder.borrow().ready(what).map_err(mlua_error)?;
             let rect = draw::rect(what, x, y, w, h).map_err(mlua_error)?;
             let radius = draw::radius_of(what, [tl, tr, br, bl]).map_err(mlua_error)?;
-            let tree = value(
-                &mut c,
-                what,
-                shadow,
-                Some(draw::SHADOW_VALUES),
-                READ_ROOM * draw::SHADOW_VALUES,
-            )?;
+            let tree = value(&mut c, what, shadow, Some(draw::SHADOW_VALUES))?;
             let mut rec = s.recorder.borrow_mut();
             let shadow = draw::shadow_tree(&mut rec, what, &tree.unwrap_or(ThemeValue::Nil))
                 .map_err(mlua_error)?;
@@ -650,10 +626,8 @@ pub(super) fn add(l: &mut Linker<Data>) -> wasmtime::Result<()> {
         |mut c: Caller<'_, Data>, list: i32| -> Result<()> {
             let what = "push_shadow";
             let s = shared(&mut c)?;
-            // (The list's shadows, each within its own room, and room for
-            // one too many: the count is refused in Luau's words.)
-            let room = READ_ROOM * (crate::check::MAX_SHADOWS + 1) * draw::SHADOW_VALUES;
-            let entries = match value(&mut c, what, list, None, room)? {
+            // (The list's shadows, each held to its own room below.)
+            let entries = match value(&mut c, what, list, None)? {
                 Some(ThemeValue::Array(entries)) => entries,
                 // A table that isn't a list holds none.
                 Some(ThemeValue::Map(_)) => Vec::new(),
@@ -817,7 +791,7 @@ pub(super) fn add(l: &mut Linker<Data>) -> wasmtime::Result<()> {
             name,
             move |mut c: Caller<'_, Data>, at: i32, len: i32| -> Result<i32> {
                 let what = if animated { "animation" } else { "image" };
-                let file = utf8(&mut c, what, at, len, FILE_BYTES)?;
+                let file = utf8(&mut c, what, at, len)?;
                 let s = shared(&mut c)?;
                 let id = if animated {
                     s.pictures.borrow_mut().animation_file(&file)
@@ -939,8 +913,7 @@ pub(super) fn add(l: &mut Linker<Data>) -> wasmtime::Result<()> {
         "sound_synth",
         |mut c: Caller<'_, Data>, recipe: i32| -> Result<i32> {
             let what = "sound_synth";
-            let recipe =
-                value(&mut c, what, recipe, None, RECIPE_VALUES)?.unwrap_or(ThemeValue::Nil);
+            let recipe = value(&mut c, what, recipe, None)?.unwrap_or(ThemeValue::Nil);
             let entry = ThemeValue::Map(BTreeMap::from([("synth".to_string(), recipe)]));
             declare(&mut c, what, entry)
         },
@@ -951,7 +924,7 @@ pub(super) fn add(l: &mut Linker<Data>) -> wasmtime::Result<()> {
         "sound_file",
         |mut c: Caller<'_, Data>, at: i32, len: i32, gain: f64| -> Result<i32> {
             let what = "sound_file";
-            let file = utf8(&mut c, what, at, len, FILE_BYTES)?;
+            let file = utf8(&mut c, what, at, len)?;
             let mut entry = BTreeMap::from([("file".to_string(), ThemeValue::String(file))]);
             if !gain.is_nan() {
                 entry.insert("gain".into(), ThemeValue::Number(gain));
@@ -979,14 +952,8 @@ fn text_and_font(
     draw::text_fits(&mut rec, what, len as u32 as usize).map_err(mlua_error)?;
     let bytes = read(c, at, len).map_err(|e| fail(format!("{what}: {e}")))?;
     draw::text_and_font_of(&mut rec, what, &bytes, || {
-        value(
-            c,
-            what,
-            font,
-            Some(draw::FONT_VALUES),
-            READ_ROOM * draw::FONT_VALUES,
-        )
-        .map_err(|e| mlua::Error::runtime(e.to_string()))
+        value(c, what, font, Some(draw::FONT_VALUES))
+            .map_err(|e| mlua::Error::runtime(e.to_string()))
     })
     .map_err(mlua_error)
 }

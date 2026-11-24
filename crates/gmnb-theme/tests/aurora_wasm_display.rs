@@ -286,15 +286,16 @@ fn its_display_draws_what_luau_auroras_does() {
     }
 }
 
-/// A value so large that its glow would be blurred past the cap: Luau's
-/// frame fails, and the module's; the next draws the same.
+/// A value so large that its glow is blurred past 0.3's cap of 100 as
+/// written: both draw it, the same (round 23: a blur is held on screen, to
+/// 1,000), as both drew the one below it.
 #[test]
-fn a_glow_past_the_blur_cap_fails_both() {
+fn a_glow_past_the_old_blur_cap_draws_in_both() {
     let (mut luau, mut wasm) = both();
     let c = ctxs(&wasm).remove(0).1;
     luau.style(&c).unwrap();
     wasm.style(&c).unwrap();
-    for (size, fails) in [(340.0f32, true), (330.0, false)] {
+    for (size, fails) in [(340.0f32, false), (330.0, false)] {
         let glyphs = laid(2, 420.0, 140.0, size, true);
         let f = Frame {
             value: Some(DisplayValue {

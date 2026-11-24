@@ -133,13 +133,11 @@ impl Gradient {
     }
 }
 
-/// Up to [`Fill::MAX`] paints, topmost first. Empty: nothing is painted.
+/// Paints, topmost first. Empty: nothing is painted.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Fill(pub Vec<Paint>);
 
 impl Fill {
-    pub const MAX: usize = 4;
-
     pub fn none() -> Fill {
         Fill(Vec::new())
     }

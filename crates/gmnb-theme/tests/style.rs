@@ -386,7 +386,7 @@ fn numbers_out_of_range_are_clamped_with_a_note() {
                         opacity = 3,
                         font = { weight = 5000, size = 0 },
                         shadow = { { blur = 500, color = { r = 2, g = 0, b = 0 } } },
-                        transition = { background = 99999 },
+                        transition = { background = 2e9 },
                     },
                     hover = { fade = -1 },
                 },
@@ -407,7 +407,7 @@ fn numbers_out_of_range_are_clamped_with_a_note() {
     assert_eq!((number.font.weight, number.font.size), (1000.0, 1.0));
     assert_eq!(number.shadow[0].blur, 100.0);
     assert_eq!(number.shadow[0].color, [1.0, 0.0, 0.0, 1.0]);
-    assert_eq!(number.transition.0[0].1, 5000.0);
+    assert_eq!(number.transition.0[0].1, 1.0e9);
     assert_eq!(s.control("keys.func").unwrap().hover.fade, Some(0.0));
 }
 
@@ -476,11 +476,12 @@ fn a_theme_that_does_not_load_is_an_error() {
         )),
         ThemeError::Memory(_)
     ));
-    // A string over 4 KiB is refused, not cut.
+    // Strings over 1 MiB in all are refused, not cut (one alone too: 0.3's
+    // 4 KiB a string is gone).
     assert!(matches!(
         script(load(
             "long",
-            "return { api = 1, name = string.rep('x', 5000) }"
+            "return { api = 1, name = string.rep('x', 1048577) }"
         )),
         ThemeError::Limit(_)
     ));
@@ -525,7 +526,7 @@ fn a_style_that_fails_leaves_the_last_one_standing() {
              local mode = ctx.options.mode
              if mode == 'error' then error('boom') end
              if mode == 'slow' then while true do end end
-             if mode == 'long' then return { fonts = { ui = string.rep('x', 5000) } } end
+             if mode == 'long' then return { fonts = { ui = string.rep('x', 1048577) } } end
              if mode == 'big' then local t = {} while true do t[#t + 1] = string.rep('y', 4096) .. #t end end
              return { keys = { gap = 9 } }
            end }",

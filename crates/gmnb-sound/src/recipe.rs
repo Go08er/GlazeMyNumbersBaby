@@ -19,9 +19,16 @@ pub const DEFAULT_SEED: u32 = 0x9e37_79b9;
 pub mod limits {
     use std::time::Duration;
 
-    /// Sounds a theme may make, good or bad.
-    pub const SOUNDS: usize = 32;
-    /// The longest sound, in seconds.
+    /// Sounds a theme may make, good or bad: what bounds the sound thread's
+    /// work, a sound that is refused once it is made (past the total) being
+    /// made first. 0.3 took 32; 0.4, round 23, 256: 256 of the dearest (4 s
+    /// each, four effects that ring) took the sound thread 6.6 to 7.7 s,
+    /// 1,024 of them 29 to 49 s, and nothing waits for it.
+    pub const SOUNDS: usize = 256;
+    /// The longest sound, in seconds. (Kept in round 23: it bounds a
+    /// recipe's `length`, which sizes the buffer a sound is made in before
+    /// any budget counts it; without it, a `length` of 10^6 s asked for some
+    /// 768 GB at once.)
     pub const SECONDS: f64 = 4.0;
     /// The longest sound, in frames at 48 kHz.
     pub const FRAMES: usize = 192_000;
@@ -34,26 +41,30 @@ pub mod limits {
     pub const FILE_CHANNELS: u16 = 2;
     /// A sound file's sample rate, lowest and highest.
     pub const FILE_RATE: (u32, u32) = (8_000, 96_000);
-    /// A recipe's layers.
-    pub const LAYERS: usize = 8;
-    /// A recipe's effects.
+    /// A recipe's effects. (Kept in round 23: each goes over the whole
+    /// sound, and no budget counts it. A recipe's layers have no count of
+    /// their own since then: [`LAYER_SECONDS`] holds them.)
     pub const EFFECTS: usize = 4;
     /// The layers of all of a theme's recipes together, in seconds.
     pub const LAYER_SECONDS: f64 = 64.0;
-    /// Voices sounding at once.
-    pub const VOICES: usize = 12;
-    /// Plays one event may start.
-    pub const PLAYS_PER_EVENT: usize = 4;
+    /// Voices sounding at once: what bounds the mixer's time in the sound
+    /// stream's callback. 0.3 took 12; 0.4, round 23, 256: a request of 1024
+    /// frames (21 ms of sound) took the mixer 1.7 ms with 256 voices, 4.9
+    /// with 1,024 and 19.6 with 4,096, where it would fall behind.
+    pub const VOICES: usize = 256;
     /// The same event is not played again within this.
     pub const REPEAT: Duration = Duration::from_millis(30);
-    /// Sounds one `sounds` entry may choose from.
-    pub const ENTRY_SOUNDS: usize = 8;
-    /// Plays waiting for the sound thread; one more is dropped.
+    /// Plays waiting for the sound thread; one more is dropped. (An event's
+    /// plays, and the sounds a `sounds` entry chooses from, have no count
+    /// of their own since 0.4, round 23: 0.3 took 4 and 8. The voices and
+    /// this queue hold what sounds.)
     pub const QUEUE: usize = 64;
-    /// A play's `rate`, lowest and highest.
-    pub const PLAY_RATE: (f32, f32) = (0.5, 2.0);
-    /// A play's `delay`, in seconds, at most.
-    pub const PLAY_DELAY: f32 = 1.0;
+    /// A play's `rate`, lowest and highest: ten octaves each way, a number
+    /// the mixer's step keeps (0.3: 0.5 to 2, an octave; 0.4, round 23).
+    pub const PLAY_RATE: (f32, f32) = (1.0 / 1024.0, 1024.0);
+    /// A play's `delay`, in seconds, at most: a day, what the mixer counts
+    /// in frames (0.3: 1 s; 0.4, round 23).
+    pub const PLAY_DELAY: f32 = 86_400.0;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -296,12 +307,10 @@ impl Layer {
 }
 
 impl Recipe {
-    /// Whether the renderer takes it: 1 to 8 layers, at most 4 effects.
+    /// Whether the renderer takes it: a layer or more, at most 4 effects.
     /// (Anything else renders as silence.)
     pub fn within_limits(&self) -> bool {
-        !self.layers.is_empty()
-            && self.layers.len() <= limits::LAYERS
-            && self.effects.len() <= limits::EFFECTS
+        !self.layers.is_empty() && self.effects.len() <= limits::EFFECTS
     }
 
     /// What it counts against a theme's layer-seconds: each layer's

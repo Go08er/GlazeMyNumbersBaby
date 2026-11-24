@@ -108,8 +108,7 @@ pub fn prepare(source: &SoundSource, budget: &mut Budget) -> Result<Vec<i16>, St
         SoundSource::Synth(recipe) => {
             if !recipe.within_limits() {
                 return Err(format!(
-                    "a recipe has 1 to {} layers and at most {} effects",
-                    limits::LAYERS,
+                    "a recipe has a layer or more and at most {} effects",
                     limits::EFFECTS
                 ));
             }
@@ -183,17 +182,22 @@ mod tests {
     }
 
     #[test]
-    fn the_thirty_third_sound_is_left_out() {
-        let sounds = vec![SoundSource::Synth(beep(0.01)); 34];
+    fn a_sound_past_the_most_is_left_out() {
+        let most = limits::SOUNDS;
+        let sounds = vec![SoundSource::Synth(beep(0.01)); most + 2];
         let made = prepare_all(&sounds);
         assert!(
-            made[..32]
+            made[..most]
                 .iter()
                 .all(|m| m.as_ref().is_ok_and(|s| s.len() == 960))
         );
-        assert!(made[32].as_ref().is_err_and(|e| e.contains("more than 32")));
-        assert!(made[33].is_err());
-        // A sound that is refused has used one of the 32 too.
+        assert!(
+            made[most]
+                .as_ref()
+                .is_err_and(|e| e.contains(&format!("more than {most}")))
+        );
+        assert!(made[most + 1].is_err());
+        // A sound that is refused has used one of the most too.
         let mut sounds = vec![SoundSource::Silent; 20];
         sounds.extend(vec![
             SoundSource::File {
@@ -201,7 +205,7 @@ mod tests {
                 data: FileData::Missing("gone.wav: no such file".into()),
                 gain: None,
             };
-            12
+            most - 20
         ]);
         sounds.push(SoundSource::Synth(beep(0.01)));
         let made = prepare_all(&sounds);
@@ -211,11 +215,15 @@ mod tests {
                 .all(|m| m.as_ref().is_ok_and(Vec::is_empty))
         );
         assert!(
-            made[20..32]
+            made[20..most]
                 .iter()
                 .all(|m| m.as_ref().is_err_and(|e| e.contains("no such file")))
         );
-        assert!(made[32].as_ref().is_err_and(|e| e.contains("more than 32")));
+        assert!(
+            made[most]
+                .as_ref()
+                .is_err_and(|e| e.contains(&format!("more than {most}")))
+        );
     }
 
     #[test]
@@ -259,20 +267,23 @@ mod tests {
 
     #[test]
     fn a_recipe_past_its_own_limits_is_refused() {
-        let nine = Recipe {
-            layers: vec![beep(0.01).layers[0].clone(); 9],
-            ..Recipe::default()
-        };
         let none = Recipe::default();
         let five = Recipe {
             effects: vec![crate::recipe::Effect::Drive { amount: 0.1 }; 5],
             ..beep(0.01)
         };
-        for recipe in [nine, none, five] {
+        for recipe in [none, five] {
             assert!(crate::synth::render(&recipe).is_empty());
             let made = prepare_all(&[SoundSource::Synth(recipe)]);
-            assert!(made[0].as_ref().is_err_and(|e| e.contains("layers")));
+            assert!(made[0].as_ref().is_err_and(|e| e.contains("layer")));
         }
+        // Nine layers are a recipe (0.3 took 8 at most).
+        let nine = Recipe {
+            layers: vec![beep(0.01).layers[0].clone(); 9],
+            ..Recipe::default()
+        };
+        assert!(!crate::synth::render(&nine).is_empty());
+        assert!(prepare_all(&[SoundSource::Synth(nine)])[0].is_ok());
     }
 
     #[test]

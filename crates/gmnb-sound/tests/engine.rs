@@ -272,7 +272,7 @@ fn only_the_loaded_banks_ready_sounds_play() {
     let notes = bank.take_notes();
     assert_eq!(notes.len(), 2, "{notes:?}");
     assert_eq!(notes[0].0, SoundId(3));
-    assert!(notes[0].1.contains("layers"));
+    assert!(notes[0].1.contains("a layer or more"));
     assert_eq!(
         notes[1],
         (SoundId(4), "sounds/gone.ogg: no such file".into())
@@ -281,7 +281,7 @@ fn only_the_loaded_banks_ready_sounds_play() {
 }
 
 #[test]
-fn a_hundred_plays_at_once_leave_twelve_voices() {
+fn a_hundred_plays_at_once_are_all_voices() {
     let mut engine = SoundEngine::new(null());
     let bank = loaded(&mut engine, vec![tone(1.5)]);
     // Each to start in half a second: however busy the machine, the sound
@@ -307,11 +307,13 @@ fn a_hundred_plays_at_once_leave_twelve_voices() {
     assert_eq!(stats.queued, queued);
     assert_eq!(stats.queued + stats.dropped, 100);
     // (None was late, unless the machine stood still for half a second.)
+    // All of them sound: fewer than the most voices (0.3 had twelve).
+    const { assert!(100 < limits::VOICES) };
     if stats.skipped == 0 {
-        assert_eq!(stats.voices, 12);
-        assert_eq!(stats.mixer.unwrap().most_voices, 12);
+        assert_eq!(stats.voices as u64, queued);
+        assert_eq!(stats.mixer.unwrap().most_voices as u64, queued);
     }
-    assert!(stats.voices <= 12 && stats.mixer.unwrap().most_voices <= 12);
+    assert!(stats.voices <= limits::VOICES);
     assert_eq!(stats.mixer.unwrap().started, stats.started);
 }
 
@@ -516,16 +518,17 @@ fn sounds_made_later_join_the_bank() {
     // Told again with nothing new: nothing happens.
     engine.extend(&bank, &sounds.sounds);
     assert!(bank.is_settled());
-    // The theme-wide limits go on counting: 32 sounds in all.
+    // The theme-wide limits go on counting: the most sounds in all.
+    let most = limits::SOUNDS as u32;
     sounds
         .sounds
-        .extend((0..40).map(|_| SoundSource::Synth(tone(0.01))));
+        .extend((0..most + 8).map(|_| SoundSource::Synth(tone(0.01))));
     engine.extend(&bank, &sounds.sounds);
     assert!(bank.wait_settled(Duration::from_secs(20)));
-    assert_eq!(bank.state(SoundId(32)), SoundState::Ready);
-    assert_eq!(bank.state(SoundId(33)), SoundState::Unknown);
+    assert_eq!(bank.state(SoundId(most)), SoundState::Ready);
+    assert_eq!(bank.state(SoundId(most + 1)), SoundState::Unknown);
     assert_eq!(
-        engine.play(&bank, SoundId(33), PlayParams::default()),
+        engine.play(&bank, SoundId(most + 1), PlayParams::default()),
         Played::NotReady
     );
 }

@@ -125,10 +125,24 @@ pub const BASE_ID: &str = "base";
 pub const THEME_FILE: &str = "theme.luau";
 /// A theme that is its WebAssembly module alone (`docs/theming-wasm.md`).
 pub const WASM_FILE: &str = crate::wasm::FILE;
-pub const MAX_FONTS: usize = 8;
-pub const MAX_FONT_BYTES: u64 = 16 << 20;
-pub const MAX_FONTS_BYTES: u64 = 32 << 20;
+/// A font file, in bytes: its family names are read from it whole before
+/// it is handed to the toolkit, one allocation of its size that no deadline
+/// stops (past the 4 GiB ceiling, an abort). 0.3 took 16 MiB; 0.4, round
+/// 23, 64 MiB, room for the large CJK collections (a file of 64 MiB added
+/// some 30 MB to the peak, one of 256 MiB some 530 MB).
+pub const MAX_FONT_BYTES: u64 = 64 << 20;
+/// A theme's font files together, in bytes: what a load reads. 0.3 took
+/// 32 MiB and 8 files; 0.4, round 23, 256 MiB and any number of files
+/// (eight of 64 MiB were read one at a time, the peak 177 MB on the
+/// software renderer, and 512 small fonts added nothing seen; a font the
+/// toolkit holds is the file's, mapped, not the process's own memory).
+pub const MAX_FONTS_BYTES: u64 = 256 << 20;
 pub const MAX_CREDIT_BYTES: u64 = 64 << 10;
+/// A theme's credits files together, in bytes: what 0.3's eight files of
+/// [`MAX_CREDIT_BYTES`] came to. (0.4, round 23: the count of eight is gone,
+/// and this holds what About reads of each installed theme, whatever the
+/// count. Each file stays at most [`MAX_CREDIT_BYTES`].)
+pub const MAX_CREDITS_BYTES: u64 = 8 * MAX_CREDIT_BYTES;
 
 /// Whether `bytes` are one of the files GMNB carries for a built-in theme
 /// (the same, byte for byte, in whichever folder it is found).
@@ -606,9 +620,6 @@ pub struct Layer {
     pub unfaded: bool,
 }
 
-/// The longest an event is kept for, in seconds (the contract's 5).
-const MAX_EVENT_SECONDS: f64 = crate::events::MAX_LIFE;
-
 pub const LAYERS: [&str; 4] = ["background", "keypad", "display", "overlay"];
 pub const EVENTS: [&str; 6] = ["press", "result", "error", "show", "option", "mode"];
 
@@ -830,7 +841,9 @@ fn parse_option(v: &ThemeValue, path: &str, notes: &mut Notes) -> Option<OptionD
         let label = text_field(a, "label", &apath, MAX_LABEL, notes);
         let run = function_field(a, "run", &apath, notes);
         match (label, run) {
-            (Some(label), Some(run)) if actions.len() < 4 => actions.push(Action {
+            // (0.3's 4 actions on one option is gone in 0.4, round 23: each
+            // is a button in the option's row, as many as the theme names.)
+            (Some(label), Some(run)) => actions.push(Action {
                 label,
                 tooltip: text_field(a, "tooltip", &apath, MAX_DESCRIPTION, notes),
                 run,
@@ -917,15 +930,9 @@ fn parse_layer(v: &ThemeValue, path: &str, notes: &mut Notes) -> Layer {
         Some(ThemeValue::Map(events)) => {
             for (kind, seconds) in events {
                 match (EVENTS.contains(&kind.as_str()), seconds.as_f64()) {
+                    // (As long as it says: 0.3 kept 5 s at most.)
                     (true, Some(s)) if s > 0.0 => {
-                        let kept = s.min(MAX_EVENT_SECONDS);
-                        if kept < s {
-                            notes.push(
-                                &format!("{dot}events.{kind}"),
-                                format!("{s} is out of range; using {kept}"),
-                            );
-                        }
-                        layer.events.insert(kind.clone(), kept);
+                        layer.events.insert(kind.clone(), s);
                     }
                     (true, _) => notes.push(&format!("{dot}events.{kind}"), "expected seconds"),
                     (false, _) => notes.push(&format!("{dot}events.{kind}"), "unknown event"),
@@ -994,11 +1001,7 @@ pub fn parse(v: &ThemeValue, notes: &mut Notes) -> Result<ThemeDef, LoadError> {
         let path = format!("fonts[{}]", i + 1);
         match f.as_str() {
             Some(file) if safe_relative(file) => {
-                if def.fonts.len() >= MAX_FONTS {
-                    notes.push(&path, format!("more than {MAX_FONTS} fonts; left out"));
-                } else {
-                    def.fonts.push(file.to_string());
-                }
+                def.fonts.push(file.to_string());
             }
             _ => notes.push(&path, "expected a path inside the theme's folder"),
         }
@@ -1017,7 +1020,7 @@ pub fn parse(v: &ThemeValue, notes: &mut Notes) -> Result<ThemeDef, LoadError> {
             .and_then(ThemeValue::as_str)
             .filter(|f| safe_relative(f));
         match (title, file) {
-            (Some(title), Some(file)) if def.credits.len() < 8 => def.credits.push(Credit {
+            (Some(title), Some(file)) => def.credits.push(Credit {
                 title,
                 file: file.to_string(),
             }),
@@ -1553,11 +1556,14 @@ impl Theme {
         let (source, notes) = (&self.source, &mut self.notes);
         self.def.fonts.retain(|file| match source.size(file) {
             Ok(size) if size > MAX_FONT_BYTES => {
-                notes.push(file, format!("{size} bytes; a font file is at most 16 MiB"));
+                notes.push(file, format!("{size} bytes; a font file is at most 64 MiB"));
                 false
             }
             Ok(size) if total + size > MAX_FONTS_BYTES => {
-                notes.push(file, "the theme's fonts are over 32 MiB together; left out");
+                notes.push(
+                    file,
+                    "the theme's fonts are over 256 MiB together; left out",
+                );
                 false
             }
             Ok(size) => {
@@ -1569,6 +1575,7 @@ impl Theme {
                 false
             }
         });
+        let mut total = 0;
         self.def
             .credits
             .retain(|credit| match source.size(&credit.file) {
@@ -1576,7 +1583,17 @@ impl Theme {
                     notes.push(&credit.file, "a credits file is at most 64 KiB; left out");
                     false
                 }
-                Ok(_) => true,
+                Ok(size) if total + size > MAX_CREDITS_BYTES => {
+                    notes.push(
+                        &credit.file,
+                        "the theme's credits are over 512 KiB together; left out",
+                    );
+                    false
+                }
+                Ok(size) => {
+                    total += size;
+                    true
+                }
                 Err(e) => {
                     notes.push(&credit.file, e);
                     false

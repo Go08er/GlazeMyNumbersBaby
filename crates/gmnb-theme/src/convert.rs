@@ -55,13 +55,6 @@ impl Converter<'_> {
 
     fn string(&mut self, s: &LuaString) -> Result<String, Fail> {
         let bytes = s.as_bytes();
-        if bytes.len() > self.limits.string_bytes {
-            return Err(Fail::limit(format!(
-                "a string of {} bytes (the cap is {})",
-                bytes.len(),
-                self.limits.string_bytes
-            )));
-        }
         self.string_bytes += bytes.len();
         if self.string_bytes > self.limits.total_string_bytes {
             return Err(Fail::limit(format!(

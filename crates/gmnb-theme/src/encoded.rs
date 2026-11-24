@@ -4,8 +4,7 @@
 //! (`style`, `sound`, `place_keypad`, `visible`, `action`). It is read into
 //! the very [`ThemeValue`]s the Luau converter (`convert.rs`) makes of the
 //! same Luau values, under the same caps ([`Limits::depth`],
-//! [`Limits::nodes`], [`Limits::string_bytes`],
-//! [`Limits::total_string_bytes`]); the SDK writes it
+//! [`Limits::nodes`], [`Limits::total_string_bytes`]); the SDK writes it
 //! (`modules/sdk/src/value.rs`).
 //!
 //! # The format
@@ -36,8 +35,8 @@
 //!   can't hold one, so nil inside a list or table is refused.
 //! - A table's keys are unique (one given twice is refused), its values
 //!   come out in key order (a map).
-//! - Strings and keys are UTF-8, each at most [`Limits::string_bytes`] and
-//!   all together at most [`Limits::total_string_bytes`]. Lists and tables
+//! - Strings and keys are UTF-8, all together at most
+//!   [`Limits::total_string_bytes`]. Lists and tables
 //!   nest at most [`Limits::depth`] deep, and hold at most
 //!   [`Limits::nodes`] values in all.
 //!
@@ -181,12 +180,6 @@ impl Decoder<'_> {
 
     fn string(&mut self) -> Result<String, Fail> {
         let len = self.count()?;
-        if len > self.limits.string_bytes {
-            return Err(Fail::limit(format!(
-                "a string of {len} bytes (the cap is {})",
-                self.limits.string_bytes
-            )));
-        }
         let total = self.string_bytes.saturating_add(len);
         if total > self.limits.total_string_bytes {
             return Err(Fail::limit(format!(
@@ -517,7 +510,6 @@ mod tests {
         let limits = Limits {
             depth: 3,
             nodes: 6,
-            string_bytes: 4,
             total_string_bytes: 10,
             ..Limits::default()
         };
@@ -543,11 +535,14 @@ mod tests {
         let mut huge = vec![LIST];
         huge.extend_from_slice(&u32::MAX.to_le_bytes());
         assert!(matches!(try_(&huge), Err(ThemeError::Limit(_))));
-        // Strings: 4 bytes each, keys too; 10 in all.
-        assert!(try_(&string("abcd")).is_ok());
-        assert!(matches!(try_(&string("abcde")), Err(ThemeError::Limit(_))));
+        // Strings: 10 bytes in all, keys too, one alone as many together.
+        assert!(try_(&string("abcdefghij")).is_ok());
         assert!(matches!(
-            try_(&table(&[("abcde", vec![TRUE])])),
+            try_(&string("abcdefghijk")),
+            Err(ThemeError::Limit(_))
+        ));
+        assert!(matches!(
+            try_(&table(&[("abcdefghijk", vec![TRUE])])),
             Err(ThemeError::Limit(_))
         ));
         assert!(try_(&list(&[string("abcd"), string("abcd")])).is_ok());

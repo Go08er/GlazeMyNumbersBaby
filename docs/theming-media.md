@@ -165,8 +165,8 @@ draw = function(draw, frame)
 end
 ```
 
-At most 30 frames a second are shown. A faster animation keeps its speed
-and skips frames.
+Frames are shown as the file says, none shorter than 1/50 s (0.3 showed
+at most 30 a second: a faster animation kept its speed and skipped frames).
 
 **Your own clock.** Pass `time` to say where in the animation you are;
 the app then schedules nothing, and what `draw` returns decides as usual.
@@ -185,10 +185,10 @@ animation has one playhead: draw it from one layer, or with the same
 `time` everywhere. (Its first frame is the exception: a preview's tile or
 `draw:tile` can show it while the animation plays elsewhere.)
 
-**What it costs.** Decoding happens off the interface's thread and uses at
-most a quarter of one processor core. If an animation is too heavy for
-that it plays slower rather than using more, and Settings says so under
-the theme. Measured on the development machine, for 2 s loops at 24 frames
+**What it costs.** Decoding happens off the interface's thread, on one
+thread, so at most one processor core (0.3 held it to a quarter of one).
+If an animation is too heavy for that it plays slower, and Settings says
+so under the theme. Measured on the development machine, for 2 s loops at 24 frames
 a second:
 
 | Loop | GIF | APNG | WebP (lossy) |
@@ -545,7 +545,7 @@ An entry is a sound, or a table:
 
 | Field | Meaning | Default |
 |---|---|---|
-| `sound` | A sound, or a list of up to 8 to choose from | required |
+| `sound` | A sound, or a list of them to choose from (0.3: up to 8) | required |
 | `pick` | How to choose and vary: `"cycle"` (the list in turn), `"random"`, or `"key"` (by the key: the same key always sounds the same) | `"cycle"` |
 | `volume` | 0 to 1, or a range `{ low, high }` | 1 |
 | `rate` | Speed and with it pitch: 0.5 (an octave down) to 2, or a range | 1 |
@@ -603,7 +603,7 @@ changes one of the theme's options, none of which the table plays.
 gmnb.synth({
 	gain = 0.5,            -- how loud the finished sound's loudest moment is, 0 to 1
 	length = 1.2,          -- optional: the whole length, echoes included
-	layers = { … },        -- 1 to 8 tones or noises, mixed
+	layers = { … },        -- one or more tones or noises, mixed (0.3: 1 to 8)
 	effects = { … },       -- up to 4, applied to the mix in order
 })
 ```
@@ -700,7 +700,7 @@ it like a synthesised sound; without `gain` it plays as recorded.
   feedback, and a click or a chime on top of it helps nobody.
 - **Reduced motion does not silence sound.** It is a setting about
   movement. The sound switch is the setting about sound.
-- **Overlapping sounds mix.** Up to 12 at once; a thirteenth fades out the
+- **Overlapping sounds mix.** Up to 256 at once (0.3: 12); one more fades out the
   oldest. The same event again within 30 ms is dropped, so a held key
   rattles rather than roars.
 - **No sound system, no fuss.** Without a sound server the app is silent
@@ -838,17 +838,17 @@ These rows join [the contract's table](theming.md#limits-and-what-happens-when-a
 | Limit | Value |
 |---|---|
 | Images: formats | PNG, JPEG, WebP, GIF (the existing rows for size and count apply) |
-| Animations: file; frame size; frames; count | 8 MiB; 1024×1024; 2048; 4 |
+| Animations: file; frame size; frames; count | 8 MiB; 1024×1024; as many as the file holds (0.3: 2048); any number (0.3: 4) |
 | Animations: counted against "Images: total decoded" | By what playing one holds: a GIF 4¼ of its frames (4 and its largest frame at a byte a pixel, and an eighth more, if that is larger: a GIF's frames may be larger than its canvas), a WebP 5, an animated PNG 6 (a frame is width × height × 4 bytes), and for a GIF or an animated PNG with a frame that asks for the canvas to be put back as it was before it, the largest such frame's rectangle at 4 bytes a pixel, kept to put back; a file of one frame, that frame |
-| Animations: frames shown; decoding | 30 a second; a quarter of one core, all animations together |
-| Pixel pictures: size; count; changes | 512×512; 4; 30 a second each |
-| Module pictures: count; size; changes | 4; any shape of up to 262 144 pixels, 1 to 16 384 a side; 30 a second per layer ([Modules](theming.md#modules)) |
-| Sounds: count; length; all together | 32; 4 s; 8 MiB (43 s) |
+| Animations: frames shown; decoding | As the file says, none shorter than 1/50 s (0.3: 30 a second); one core, all animations together (0.3: a quarter of one) |
+| Pixel pictures: size; count; changes | 16 384 a side, their pixels within the image total (0.3: 512×512); any number (0.3: 4); 30 a second each |
+| Module pictures: count; size; changes | 4; any shape, 1 to 16 384 a side, its pixels within the image total (0.3: 262 144 pixels at most); 30 a second per layer ([Modules](theming.md#modules)) |
+| Sounds: count; length; all together | 256 (0.3: 32); 4 s; 8 MiB (43 s) |
 | Sound files: size; kinds | 1 MiB; WAV (8, 16, 24 or 32-bit, or float), Ogg Vorbis; 1 or 2 channels; 8 to 96 kHz |
-| Sound recipes: layers; effects; layer-seconds over the whole theme | 8; 4; 64 |
-| Voices at once; plays per event; the same event again | 12; 4; not within 30 ms |
-| A `sounds` entry's list | 8 sounds |
-| A play: `volume`; `rate`; `pan`; `delay` | 0 to 1; 0.5 to 2; −1 to 1; 0 to 1 s |
+| Sound recipes: layers; effects; layer-seconds over the whole theme | any number (0.3: 8); 4; 64 |
+| Voices at once; plays per event; the same event again | 256 (0.3: 12); any number (0.3: 4); not within 30 ms |
+| A `sounds` entry's list | any number of sounds (0.3: 8) |
+| A play: `volume`; `rate`; `pan`; `delay` | 0 to 1; 1/1024 to 1024 (0.3: 0.5 to 2); −1 to 1; 0 to 86 400 s (0.3: 0 to 1 s) |
 | Time: one `sound` call | 2 ms |
 | What the window's layers hold off-screen; the memory of the whole of GMNB | 768 MiB, whatever the window's size (a picture drawn through a mask or an effect counts there; its own pixels are the rows above); 4 GiB, past 3.5 GiB the theme switched off ([theming.md](theming.md#the-memory-of-the-whole-of-gmnb)) |
 
@@ -969,8 +969,8 @@ Instead:
    contract). Refuse over 4 MiB.
 2. Sniff: `89 50 4E 47 0D 0A 1A 0A` PNG; `FF D8 FF` JPEG; `RIFF….WEBP`
    WebP; `GIF87a` / `GIF89a` GIF. Anything else is refused.
-3. Read the header for the size. Refuse over 2048×2048, or if it would
-   pass the count or the total.
+3. Read the header for the size. Refuse over 16 384 a side (0.3: 2048), or
+   if it would pass the total.
 4. Decode to RGBA8 with the decoder's own limits set to match (`png`
    `Limits`, `zune` `set_max_width/height`, `gif` `MemoryLimit`; for
    WebP see below). PNG: `EXPAND | ALPHA | STRIP_16`. JPEG:
@@ -1030,9 +1030,11 @@ decoder ask for up to 16 MiB that it never touches, for a moment
 
 **A file that fails is remembered.** Asked for again, by the same name,
 it is the same empty picture at no cost and with no second attempt, until
-the theme is reloaded. It has also used one of the count (16 images, 4
-animations, 32 sounds), so a theme can make the app try at most that many
-files, good or bad, however its hooks are written. (A picture that only
+the theme is reloaded. (0.3 counted it against 16 images, 4 animations,
+32 sounds, so that a theme made the app try at most that many files, good
+or bad. Since 0.4 images and animations have no count: each read is the
+call's own time, of a file of the theme's folder; a sound still counts
+against the 256 sounds.) (A picture that only
 the earlier versions frames still show leave no room for is not a file
 that fails: it is refused for now, and made once they have gone; see
 [Pixel pictures](#pixel-pictures).)
@@ -1057,8 +1059,8 @@ now: a time limit is of the processor time the calling thread has run,
 and no picture is decoded inside a call. What the pictures' functions
 still do inside a call is small and bounded by the limits: reading the
 file, reading a header, counting an animation's frames (a millisecond
-or so: a GIF made of more blocks than a picture of its size needs is
-refused before it is walked).
+or so; a GIF of 8 MiB made of blocks of a byte or two, 60 to 90 ms: 0.3
+refused such a file before it was walked).
 It counts against the call like any other work. Measured in the engine,
 the processor time of the whole call: `gmnb.image` of a 2.1 MiB PNG or a
 2.8 MiB JPEG 0.12 ms; `gmnb.animation` of a 2.7 MiB GIF 0.35 ms, of a
@@ -1086,13 +1088,13 @@ time):
    (which must be as many as `acTL` announces); WebP by its `ANMF` chunks
    (which `WebPDecoder::new` must count the same). Measured: 0.9 ms for
    a 9.9 MiB GIF. The GIF decoder's walk costs by the block (about 40 ns
-   each), so its blocks are counted first, without decoding: a GIF of more
-   blocks than one for every 64 bytes plus sixteen for each frame allowed
-   is refused (8 MiB of blocks of a byte or two took the walk 60 to 90 ms).
-   A real GIF's bytes are nearly all in data sub-blocks of 255.
+   each): 8 MiB of blocks of a byte or two took it 60 to 90 ms, within the
+   file's 8 MiB (0.3 counted the blocks first and refused a GIF of more than
+   one for every 64 bytes plus sixteen a frame). A real GIF's bytes are
+   nearly all in data sub-blocks of 255.
 3. Delays: GIF hundredths of a second; APNG `delay_num / delay_den` (a
    denominator of 0 is 100); WebP milliseconds. A delay under 20 ms
-   becomes 100 ms. A delay over 10 s becomes 10 s.
+   becomes 100 ms. A long delay is kept (0.3 held it to 10 s).
 4. Check the limits, and charge the image total with what playing it
    will hold (below).
 
@@ -1171,11 +1173,11 @@ design said four frames for every format.) A file of one frame never
 plays, so no thread or canvas is made for it: it is charged its one
 frame, as a still is.
 
-**The quarter core.** After a frame that took `d` of processor time to
-decode and composite (the thread's own, `CLOCK_THREAD_CPUTIME_ID`: a
-machine busy with other things doesn't make an animation rest longer),
-the thread does not start another for `3d`. One thread serves all the
-theme's animations in turn, so the cap covers them together. The frames
+**Its core.** The thread decodes and composites as fast as it can, its
+one core all the animations' together (0.3 held it to a quarter: after a
+frame that took `d` of processor time, `CLOCK_THREAD_CPUTIME_ID`, it
+started no other for `3d`; the rest is `d (1 / SHARE − 1)`, none now). One
+thread serves all the theme's animations in turn. The frames
 decoded and dropped on the way to one far ahead, or from the start again
 to one behind, are frames like any other: the thread rests after each
 (the first build decoded them back to back, a whole core for as long as
@@ -1191,14 +1193,14 @@ in cost, its first being the dearest, and what counts is what a pass
 takes). It is believed once two dozen frames are in it. The animations
 asked for within the last
 second need, at full speed, the sum of `time a frame / mean delay` of a
-core. If that is more than a quarter, the app tells the theme's clock how
+core. If that is more than one, the app tells the theme's clock how
 much slower to go (`Api::set_slow`): from then on an animation falls
 behind its layer's clock by that factor, frame by frame, none skipped,
 and its next frame is due that much later. At a factor of 1 its position
 is the layer's clock exactly. A note says so, once.
 
 **Scheduling.** A draw of an animation on the layer clock records "next
-frame due in `max(start[i+1] − position, 1/30)`" (`Drawn::due`). It is
+frame due in `max(start[i+1] − position, 1/50)`" (`Drawn::due`; 0.3: 1/30). It is
 kept apart from what the hook returned (a readout's change ends when
 `draw` returns `nil`, whatever it drew); the layer's request is the
 smaller of the two. Everything else is the contract's frame clock: the
@@ -1646,8 +1648,9 @@ underrun, and the next write lands behind it: in a trial, 263 plays gave
 - A voice is a sound, a position, a step (`rate`), two gains
   (`volume × √2 cos θ`, `volume × √2 sin θ`, `θ = (pan + 1) × π / 4`), and a
   start delay. Reading between samples is linear interpolation.
-- 12 voices. A thirteenth takes the place of the oldest, which fades out
-  over 240 samples first.
+- 256 voices (0.3: 12; a mixer request of 21 ms of sound took 1.7 ms with
+  256, 19.6 ms with 4,096). One more takes the place of the oldest, which
+  fades out over 240 samples first.
 - The sum is multiplied by the master gain, the Settings volume squared,
   then limited: `x` where `|x| ≤ 0.75`, else
   `sign(x) × (0.75 + 0.25 × tanh((|x| − 0.75) / 0.25))`.
@@ -1954,7 +1957,7 @@ field of every frame is theirs to choose:
 | Where | What |
 |---|---|
 | `gmnb-media` `tests/stills.rs` | Each decoder with good files of every kind; truncated at every length, the wrong first byte, a header claiming 60 000×60 000 (each format), a GIF frame claiming it inside a small canvas, a WebP whose bitstream claims another size than its header, 4 400 files with a few bytes changed; a decoder that panics |
-| `gmnb-media` `tests/animations.rs` | Frame `i` against hand-written pictures for a GIF, an animated PNG (with and without a first image that is no frame) and an animated WebP, every disposal and blend; delays of 0; the loop; a GIF of 3 000 one-pixel frames; files that announce other than they hold; 1 500 animations with bytes changed. The player: order, the loop, 0 wake-ups at rest (counted), no thread under reduced motion or for a still, the thread gone with its player, a quarter of a core (processor time against the clock), too heavy, a source that fails or panics |
+| `gmnb-media` `tests/animations.rs` | Frame `i` against hand-written pictures for a GIF, an animated PNG (with and without a first image that is no frame) and an animated WebP, every disposal and blend; delays of 0; the loop; a GIF of 3 000 one-pixel frames; files that announce other than they hold; 1 500 animations with bytes changed. The player: order, the loop, 0 wake-ups at rest (counted), no thread under reduced motion or for a still, the thread gone with its player, one core at most (processor time against the clock), too heavy, a source that fails or panics |
 | `gmnb-media` `tests/memory.rs` | Under a counting allocator: what playing each format holds against what is charged; what decoding a still holds; nothing allocated for a refused header; malformed files under a cap |
 | `gmnb-reference` `tests/field.rs`, `tests/noise.rs` | The field pass as the app had it until 0.4 against the steps written plainly, byte for byte; a stored hash; the swirl against the shader, and against colours computed coarsely; the cost (ignored: a measurement). `gmnb.noise`'s recipe written out again, and two of its pictures' hashes |
 | `gmnb-theme` `tests/swirls_paint.rs`, `tests/aurora_modules.rs` | `modules/field` (Swirls' paint, Luau Aurora's light) and `modules/grain` against those, byte for byte, after what `picture:take` does to a picture |

@@ -8,16 +8,16 @@ use crate::sniff::{Format, check_size, png_chunks, probe};
 use crate::stream::webp_frames;
 use crate::{Bytes, Error, broken, shielded};
 
-/// The shortest a frame is shown: at most 30 frames a second reach the
-/// screen. A faster animation keeps its speed and skips frames.
-pub const MIN_SHOWN: f64 = 1.0 / 30.0;
+/// The soonest the next frame is asked for: the shortest a frame can be
+/// ([`SHORTEST`]), so that frames are shown as their file says. (0.3
+/// showed at most 30 a second; 0.4, round 23, as many as the file asks
+/// for, which is never more than 50.)
+pub const MIN_SHOWN: f64 = SHORTEST;
 
 /// A delay shorter than this (in GIFs usually a mistake for "as fast as
 /// possible") is taken as [`SHORT_BECOMES`], as browsers do.
 const SHORTEST: f64 = 0.02;
 const SHORT_BECOMES: f64 = 0.1;
-/// The longest a frame stays.
-const LONGEST: f64 = 10.0;
 
 /// What an animation may be.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,13 +58,15 @@ pub struct Timeline {
     largest: u64,
 }
 
-/// A frame's delay as it is played.
+/// A frame's delay as it is played: as long as the file says (0.3 held a
+/// frame to 10 s at most; 0.4, round 23, to what its format can say: a
+/// GIF's to 655 s, a WebP's or an animated PNG's to some hours).
 fn delay(seconds: f64) -> f64 {
     // (Not a number is no delay at all.)
     if seconds.is_nan() || seconds < SHORTEST {
         SHORT_BECOMES
     } else {
-        seconds.min(LONGEST)
+        seconds
     }
 }
 
@@ -242,74 +244,13 @@ fn too_many(limits: &AnimLimits) -> Error {
     Error::Frames { max: limits.frames }
 }
 
-/// The most blocks a GIF of `len` bytes may have (extensions, image
-/// descriptors and the sub-blocks of both), with [`AnimLimits::frames`] of
-/// `frames`. The decoder's walk costs by the block, about 40 ns each: a
-/// file of 8 MiB made of blocks of a byte or two took it 60 to 90 ms of
-/// the call's 250 (round 4, area E). A real GIF's bytes are nearly all in
-/// data sub-blocks of 255, with a handful of blocks to a frame besides.
-fn most_gif_blocks(len: usize, frames: u32) -> usize {
-    // (Sixteen to a frame: a file of more frames than allowed, each with
-    // a few blocks, is refused by its count of frames, which says more.)
-    len / 64 + 16 * frames as usize + 64
-}
-
-/// Whether a GIF has no more than `most` blocks, counted without decoding
-/// (at most `most` steps). Anything other than what a GIF is made of
-/// stops the count, and the decoder judges the file as before.
-fn gif_blocks_within(b: &[u8], most: usize) -> bool {
-    // A colour table's length, by a packed byte's flag and size.
-    let table = |packed: u8| {
-        if packed & 0x80 != 0 {
-            3usize << ((packed & 7) + 1)
-        } else {
-            0
-        }
-    };
-    let Some(&packed) = b.get(10) else {
-        return true;
-    };
-    let mut at = 13 + table(packed);
-    let mut blocks = 0usize;
-    loop {
-        match b.get(at) {
-            // An extension: its introducer and label.
-            Some(0x21) => at += 2,
-            // An image: its descriptor, colour table and code size.
-            Some(0x2C) => {
-                let Some(&packed) = b.get(at + 9) else {
-                    return true;
-                };
-                at += 10 + table(packed) + 1;
-            }
-            // The trailer, the end of the file, or what the decoder judges.
-            _ => return true,
-        }
-        blocks += 1;
-        // Its sub-blocks, to the empty one that ends them.
-        loop {
-            if blocks > most {
-                return false;
-            }
-            let Some(&n) = b.get(at) else {
-                return true;
-            };
-            blocks += 1;
-            at += 1 + usize::from(n);
-            if n == 0 {
-                break;
-            }
-        }
-    }
-}
+// (0.3 counted a GIF's blocks before the decoder walked them, and refused
+// a file of more than a picture of its size needs. 0.4, round 23: the walk
+// is the file's, held to [`AnimLimits`]' bytes; 8 MiB of blocks of a byte
+// or two took it 60 to 90 ms, a theme's call's own time.)
 
 /// A GIF's frames, by its decoder with frame decoding skipped.
 fn gif(bytes: &Bytes, width: u32, height: u32, limits: &AnimLimits) -> Result<Timeline, Error> {
-    if !gif_blocks_within(bytes, most_gif_blocks(bytes.len(), limits.frames)) {
-        return Err(broken(
-            "the GIF file is made of more blocks than a picture of its size needs",
-        ));
-    }
     let mut options = gif::DecodeOptions::new();
     options.skip_frame_decoding(true);
     let mut decoder = options
@@ -433,15 +374,16 @@ mod tests {
 
     #[test]
     fn delays_are_the_files_within_reason() {
-        // Under 20 ms (0 above all): 100 ms. Over 10 s: 10 s.
+        // Under 20 ms (0 above all): 100 ms. A minute stays a minute (0.3
+        // held it to 10 s).
         let t = line(&[0.0, 0.01, 0.02, 0.5, 60.0]);
         let want = [0.0, 0.1, 0.2, 0.22, 0.72];
         for (i, w) in want.iter().enumerate() {
             assert!((t.start(i as u32) - w).abs() < 1e-9, "frame {i}");
         }
-        assert!((t.duration - 10.72).abs() < 1e-9);
+        assert!((t.duration - 60.72).abs() < 1e-9);
         assert!((line(&[f64::NAN, 0.1]).duration - 0.2).abs() < 1e-9);
-        assert!((t.mean_delay() - 10.72 / 5.0).abs() < 1e-9);
+        assert!((t.mean_delay() - 60.72 / 5.0).abs() < 1e-9);
     }
 
     #[test]
@@ -476,18 +418,18 @@ mod tests {
     }
 
     #[test]
-    fn the_next_frame_is_due_at_its_start_and_never_within_a_thirtieth() {
+    fn the_next_frame_is_due_at_its_start_and_never_within_a_fiftieth() {
         let t = line(&[0.125, 0.25, 0.375]);
         assert_eq!(t.next_due(0.0), Some(0.125));
         assert_eq!(t.next_due(0.25), Some(0.125));
         // The last frame's successor is the first of the next pass.
         assert_eq!(t.next_due(0.5), Some(0.25));
         assert_eq!(t.next_due(0.75 + 0.5), Some(0.25));
-        // Close to a boundary: not sooner than 1/30 s.
+        // Close to a boundary: not sooner than 1/50 s.
         assert_eq!(t.next_due(0.124), Some(MIN_SHOWN));
-        // A 50-a-second animation is shown 30 times a second.
+        // A 50-a-second animation is shown 50 times a second (0.3: 30).
         let fast = line(&[0.02; 10]);
-        assert_eq!(fast.next_due(0.0), Some(MIN_SHOWN));
+        assert_eq!(fast.next_due(0.0), Some(0.02));
         // After a frame of the caller's choosing: a clock that woke a
         // millisecond before frame 1 starts and shows it already waits
         // for frame 2 from where it is.

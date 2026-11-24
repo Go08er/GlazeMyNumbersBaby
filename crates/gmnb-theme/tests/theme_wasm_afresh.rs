@@ -716,12 +716,12 @@ fn a_modules_declared_sounds_have_their_places_ids() {
     assert_eq!(names, ["sounds/a.wav", "sounds/a.wav", "sounds/b.wav"]);
 }
 
-/// Astra's fifth review, item 3: a theme's module may export 4,096 things,
-/// of every kind, whatever their order. Only its functions were counted,
-/// as they came: 4,096 functions and a memory were refused with the memory
-/// last, and taken with it first.
+/// Astra's fifth review, item 3: a theme's module's exports were counted,
+/// of every kind, whatever their order (only its functions had been, as
+/// they came). 0.4, round 23: there is no count; 8,192 functions and a
+/// memory load, the memory first or last.
 #[test]
-fn a_modules_exports_are_counted_whatever_their_kind_and_order() {
+fn a_modules_exports_are_read_whatever_their_count_and_order() {
     let table = encoded(|e| {
         e.table()
             .key("api")
@@ -750,15 +750,8 @@ fn a_modules_exports_are_counted_whatever_their_kind_and_order() {
         loaded.err().map(|e| e.to_string())
     };
     for memory_first in [false, true] {
-        let refused = load("exports-over", 4096, memory_first);
-        assert!(
-            refused
-                .as_deref()
-                .is_some_and(|e| e.contains("exports more than 4096")),
-            "memory first: {memory_first}: {refused:?}"
-        );
         assert_eq!(
-            load("exports-fit", 4095, memory_first),
+            load("exports-many", 8192, memory_first),
             None,
             "memory first: {memory_first}"
         );

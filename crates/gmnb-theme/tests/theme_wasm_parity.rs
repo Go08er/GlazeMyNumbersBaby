@@ -930,7 +930,7 @@ fn pictures_load_and_draw_as_luaus_do() {
     let b2 = i(s.bytes(&other).into());
     s.both(
         format!(
-            "local canvas = gmnb.pixels(4, 3) local wide = gmnb.pixels(600, 2) local again = gmnb.pixels(4, 3) \
+            "local canvas = gmnb.pixels(4, 3) local wide = gmnb.pixels(16385, 2) local again = gmnb.pixels(4, 3) \
              local buf, buf2 = buffer.fromstring('{luau_bytes}'), buffer.fromstring('{other_bytes}') \
              local a, b, c = canvas:set(buf), canvas:set(buf2), canvas:set(buffer.create(5)) \
              local d = wide:set(buf) \
@@ -939,7 +939,7 @@ fn pictures_load_and_draw_as_luaus_do() {
         ),
         format!(
             "(local.set $p (call $pixels_new (f64.const 4) (f64.const 3))) \
-             (local.set $q (call $pixels_new (f64.const 600) (f64.const 2))) \
+             (local.set $q (call $pixels_new (f64.const 16385) (f64.const 2))) \
              (local.set $h (call $pixels_new (f64.const 4) (f64.const 3))) \
              (call $rect (f64.const 100) (f64.const 0) \
                 (f64.convert_i32_s (call $pixels_set (local.get $p) {b1} (i32.const {}))) \
@@ -1455,19 +1455,6 @@ fn what_luaus_call_refuses_the_import_refuses() {
             ),
         );
     });
-    add("dash of 17", "a dash takes up to 16 lengths", &|s| {
-        let dash = s.numbers(&[1.0; 17]);
-        let path = s.numbers(&[1.0, 0.0, 0.0, 2.0, 5.0, 5.0]);
-        s.both(
-            format!(
-                "draw:stroke(gmnb.path():move_to(0, 0):line_to(5, 5), {{ width = 1, dash = {{ {} }} }}, red)",
-                vec!["1"; 17].join(", ")
-            ),
-            format!(
-                "(call $stroke_with (i32.const {path}) (i32.const 6) (f64.const 1) (i32.const 0) (i32.const 0) (i32.const {dash}) (i32.const 17) (f64.const 0) (local.get $red))"
-            ),
-        );
-    });
     add("dash not finite", "a number that isn't finite", &|s| {
         let dash = s.numbers(&[1.0, f64::INFINITY]);
         let path = s.numbers(&[1.0, 0.0, 0.0, 2.0, 5.0, 5.0]);
@@ -1503,28 +1490,6 @@ fn what_luaus_call_refuses_the_import_refuses() {
             format!("(drop (call $svg_path {t}))"),
         );
     });
-    add(
-        "shadow too blurred",
-        "a shadow blurred by more than 100 px",
-        &|s| {
-            let sh = s.value(|e| {
-                e.table()
-                    .key("blur")
-                    .number(150.0)
-                    .key("color")
-                    .str("#000000")
-                    .end();
-            });
-            s.both(
-                "draw:shadow(0, 0, 10, 10, 2, { blur = 150, color = '#000000' })",
-                format!(
-                    "(call $shadow {} {} (i32.const {sh}))",
-                    fs(&[0.0, 0.0, 10.0, 10.0]),
-                    fs(&[2.0; 4])
-                ),
-            );
-        },
-    );
     add("shadow without a colour", "a shadow needs `color`", &|s| {
         let sh = s.value(|e| {
             e.table().key("blur").number(1.0).end();
@@ -1538,23 +1503,7 @@ fn what_luaus_call_refuses_the_import_refuses() {
             ),
         );
     });
-    add("nine shadows", "9 shadows; a list takes 1 to 8", &|s| {
-        let list = s.value(|e| {
-            e.list();
-            for _ in 0..9 {
-                e.table().key("color").str("#000000").end();
-            }
-            e.end();
-        });
-        s.both(
-            format!(
-                "draw:push_shadow({{ {} }})",
-                ["{ color = '#000000' }"; 9].join(", ")
-            ),
-            format!("(call $push_shadow (i32.const {list}))"),
-        );
-    });
-    add("no shadows", "0 shadows; a list takes 1 to 8", &|s| {
+    add("no shadows", "0 shadows; a list takes 1 or more", &|s| {
         let list = s.value(|e| {
             e.list().end();
         });
@@ -1670,5 +1619,7 @@ fn what_luaus_call_refuses_the_import_refuses() {
     for (name, s, words) in &cases {
         both_refuse(name, s, words);
     }
-    assert_eq!(cases.len(), 25);
+    // (0.3's dash of 17 lengths, shadow blurred by 150 and nine shadows
+    // are drawn since round 23.)
+    assert_eq!(cases.len(), 22);
 }

@@ -273,8 +273,8 @@ fn the_contracts_budgets() {
         [250, 50, 8, 10, 10, 10, 2].map(ms)
     );
     assert_eq!(
-        (d.memory, d.strikes, d.string_bytes, d.source_bytes),
-        (8 << 20, 3, 4096, 512 << 10)
+        (d.memory, d.strikes, d.total_string_bytes, d.source_bytes),
+        (8 << 20, 3, 1 << 20, 512 << 10)
     );
     let e = Engine::new(Limits::default()).unwrap();
     let spin = "return function() while true do end end";
@@ -916,22 +916,24 @@ fn deep_and_wide_trees_are_capped() {
         load(&e, "return table.create(30000, 1)"),
         Err(ThemeError::Limit(m)) if m.contains("values")
     ));
-    // Strings: each, and all together.
+    // Strings: all together, one alone as many (0.3's 4 KiB a string is
+    // gone), and one string as often as a table names it.
     let limit = |src: &str, has: &str| match load(&e, src) {
         Err(ThemeError::Limit(m)) if m.contains(has) => {}
         other => panic!("{src}: {other:?}"),
     };
     assert_eq!(
-        load(&e, "return string.rep('s', 4096)"),
-        Ok(ThemeValue::String("s".repeat(4096)))
+        load(&e, "return string.rep('s', 1048576)"),
+        Ok(ThemeValue::String("s".repeat(1 << 20)))
     );
-    limit("return string.rep('s', 4097)", "a string of 4097 bytes");
-    limit(
-        "return {[string.rep('k', 5000)] = 1}",
-        "a string of 5000 bytes",
-    );
+    limit("return string.rep('s', 1048577)", "in all");
+    limit("return {[string.rep('k', 1048577)] = 1}", "in all");
     limit(
         "local t = {} for i = 1, 300 do t[i] = string.rep('s', 4000) .. i end return t",
+        "in all",
+    );
+    limit(
+        "local s = string.rep('s', 65536) local t = {} for i = 1, 17 do t[i] = s end return t",
         "in all",
     );
     match load(&e, "return {['\\255'] = 1}") {

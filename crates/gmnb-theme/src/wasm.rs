@@ -781,9 +781,6 @@ pub(crate) struct Carried {
     pub(crate) exports: HashSet<String>,
 }
 
-/// The most exports a theme's own module's are read of.
-const MAX_EXPORTS: usize = 4096;
-
 /// What `bytes`, a theme's own module, carries ([`Carried`]): its sections
 /// framed as a module's are, one `gmnb.theme` section. Nothing is compiled
 /// and no function body is read.
@@ -807,12 +804,9 @@ pub(crate) fn carried(bytes: &[u8]) -> std::result::Result<Carried, String> {
                 table = Some(c.data().to_vec());
             }
             Payload::ExportSection(reader) => {
-                // Every export, of every kind, before any is read (Astra's
-                // fifth review, item 3: only functions were counted, as they
-                // came, and the order of the entries decided at the edge).
-                if reader.count() as usize > MAX_EXPORTS {
-                    return Err(format!("exports more than {MAX_EXPORTS} things"));
-                }
+                // (0.3 read at most 4,096 exports; 0.4, round 23, as many as
+                // the section holds: its bytes are within the module's, which
+                // are held to `Limits::module_bytes` before this is read.)
                 for export in reader {
                     let export = export.map_err(|e| format!("is not a well-formed module: {e}"))?;
                     if export.kind == ExternalKind::Func {
@@ -1087,18 +1081,11 @@ fn read(c: &mut Caller<'_, Data>, at: i32, len: i32) -> Result<Vec<u8>> {
         .ok_or_else(|| fail(format!("{len} bytes at {at} aren't in the module's memory")))
 }
 
-/// The most bytes of text a call that reads a name or a colour takes: a
-/// colour is at most 9 bytes, a note's name 4 and an option's id 32, so
-/// nothing real comes near it. Checked before a byte is copied (a length is
-/// the module's to choose, up to its whole memory of 64 MiB).
-const TEXT_BYTES: usize = calls::FILE_BYTES;
-
-fn text(c: &mut Caller<'_, Data>, what: &str, at: i32, len: i32) -> Result<String> {
-    if len as u32 as usize > TEXT_BYTES {
-        return Err(fail(format!(
-            "{what}: text of more than {TEXT_BYTES} bytes"
-        )));
-    }
+/// A name or a colour a call reads: `len` bytes at `at`, refused before a
+/// byte is copied if they aren't in the module's memory. (0.3 took 4,096
+/// bytes at most; 0.4, round 23, any length within the memory, which is
+/// held to `Limits::module_memory`: a copy of it is the call's own time.)
+fn text(c: &mut Caller<'_, Data>, _what: &str, at: i32, len: i32) -> Result<String> {
     String::from_utf8(read(c, at, len)?).map_err(|_| fail("text that isn't UTF-8"))
 }
 

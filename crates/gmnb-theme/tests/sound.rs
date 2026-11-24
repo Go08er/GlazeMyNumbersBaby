@@ -448,14 +448,21 @@ for i, s in sounds do assert(s.kind == "sound" and s.id == i) end
     );
     let sounds = theme.sounds().sounds;
     assert_eq!(sounds.len(), 8);
-    assert!(sounds[..7].iter().all(|s| *s == SoundSource::Silent));
+    // (Nine layers are a recipe since 0.4, round 23: 0.3 took 1 to 8.)
+    assert!(
+        sounds[..7]
+            .iter()
+            .enumerate()
+            .all(|(i, s)| (i == 1) != (*s == SoundSource::Silent))
+    );
+    assert!(matches!(&sounds[1], SoundSource::Synth(r) if r.layers.len() == 9));
     assert!(matches!(&sounds[7], SoundSource::Synth(r) if r.layers.len() == 8));
     let said = notes(&theme).join("\n");
+    assert!(!said.contains("sound[2]"), "{said}");
     for part in [
-        "sound[1].layers: 0 layers; a recipe has 1 to 8. The sound is silent",
-        "sound[2].layers: 9 layers",
+        "sound[1].layers: 0 layers; a recipe has a layer or more. The sound is silent",
         "sound[3].effects: 5 effects; a recipe has at most 4. The sound is silent",
-        "sound[4].layers: expected a list of 1 to 8 layers, got nil",
+        "sound[4].layers: expected a list of layers, got nil",
         "sound[5]: expected a recipe",
         "sound[6]: expected a recipe",
         "sound[7].layers[1]: expected a layer table, got 1",
@@ -463,33 +470,41 @@ for i, s in sounds do assert(s.kind == "sound" and s.id == i) end
         assert!(said.contains(part), "no {part:?} in:\n{said}");
     }
     assert!(!said.contains("sound[8]"));
-    // Silent sounds are made, and play nothing.
+    // Silent sounds are made, and play nothing; nine layers sound.
     let made = prepare_all(&sounds);
     assert!(
         made[..7]
             .iter()
-            .all(|m| m.as_ref().is_ok_and(Vec::is_empty))
+            .enumerate()
+            .all(|(i, m)| m.as_ref().is_ok_and(|s| (i == 1) != s.is_empty()))
     );
     assert!(made[7].as_ref().is_ok_and(|s| !s.is_empty()));
 }
 
 #[test]
-fn a_thirty_third_sound_plays_nothing() {
-    let (theme, _folder) = theme(
+fn a_sound_past_the_most_plays_nothing() {
+    let most = limits::SOUNDS;
+    let (theme, _folder) = theme(&format!(
         r#"
 local last
-for i = 1, 40 do
-	last = gmnb.synth({ layers = { { freq = 200 + i } } })
-	assert(last.id == (if i <= 32 then i else 0), "sound " .. i .. " has id " .. last.id)
+for i = 1, {} do
+	last = gmnb.synth({{ layers = {{ {{ freq = 200 + i }} }} }})
+	assert(last.id == (if i <= {most} then i else 0), "sound " .. i .. " has id " .. last.id)
 end
 -- One already made is still found.
-assert(gmnb.synth({ layers = { { freq = 201 } } }).id == 1)
+assert(gmnb.synth({{ layers = {{ {{ freq = 201 }} }} }}).id == 1)
 "#,
-    );
-    assert_eq!(theme.sounds_declared(), 32);
+        most + 8
+    ));
+    assert_eq!(theme.sounds_declared(), most);
     let said = notes(&theme);
-    assert_eq!(said, ["sound: more than 32 sounds; the rest play nothing"]);
-    assert_eq!(theme.sounds().sounds.len(), limits::SOUNDS);
+    assert_eq!(
+        said,
+        [format!(
+            "sound: more than {most} sounds; the rest play nothing"
+        )]
+    );
+    assert_eq!(theme.sounds().sounds.len(), most);
 }
 
 #[test]
@@ -658,11 +673,11 @@ fn what_is_wrong_in_the_sounds_table_is_noted() {
 	operator = "click",
 	func = { rate = 2 },
 	equals = { sound = {} },
-	toggle = { sound = { a, 5, b }, pick = "shuffle", volume = 3, rate = { 0.1, 9 }, pan = "left",
-	           delay = 5, loop = true },
+	toggle = { sound = { a, 5, b }, pick = "shuffle", volume = 3, rate = { 0.0001, 2000 }, pan = "left",
+	           delay = 100000, loop = true },
 	clear = { sound = { a, a, a, a, a, a, a, a, a, a } },
 	backspace = { sound = b, rate = { 1, 2, 3 } },
-	memory = { kind = "sound", id = 99 },
+	memory = { kind = "sound", id = 999 },
 	button = { sound = a, volume = { "quiet", 1 } },
 }"#,
     );
@@ -676,12 +691,11 @@ fn what_is_wrong_in_the_sounds_table_is_noted() {
         "sounds.toggle.sound[2]: expected a sound",
         "sounds.toggle.pick: expected one of \"cycle\", \"random\", \"key\"",
         "sounds.toggle.volume: 3 is out of range; using 1",
-        "sounds.toggle.rate[1]: 0.1 is out of range; using 0.5",
-        "sounds.toggle.rate[2]: 9 is out of range; using 2",
+        "sounds.toggle.rate[1]: 0.0001 is out of range; using 0.0009765625",
+        "sounds.toggle.rate[2]: 2000 is out of range; using 1024",
         "sounds.toggle.pan: expected a number, a range or \"position\"",
-        "sounds.toggle.delay: 5 is out of range; using 1",
+        "sounds.toggle.delay: 100000 is out of range; using 86400",
         "sounds.toggle.loop: unknown key",
-        "sounds.clear.sound: 10 sounds; an entry chooses from at most 8",
         "sounds.backspace.rate: expected a number or a range { low, high }",
         "sounds.memory: expected a sound, false, or",
         "sounds.button.volume[1]: expected a number",
@@ -705,10 +719,12 @@ fn what_is_wrong_in_the_sounds_table_is_noted() {
     assert_eq!(toggle.sounds, [SoundId(1), SoundId(2)]);
     assert_eq!(toggle.pick, Pick::Cycle);
     assert_eq!(toggle.volume, Varied::One(1.0));
-    assert_eq!(toggle.rate, Varied::Range(0.5, 2.0));
+    assert_eq!(toggle.rate, Varied::Range(1.0 / 1024.0, 1024.0));
     assert_eq!(toggle.pan, Pan::At(Varied::One(0.0)));
-    assert_eq!(toggle.delay, 1.0);
-    assert_eq!(entry(EventName::Clear).sounds.len(), limits::ENTRY_SOUNDS);
+    assert_eq!(toggle.delay, 86_400.0);
+    // Ten sounds to choose from (0.3 took 8).
+    assert_eq!(entry(EventName::Clear).sounds.len(), 10);
+    assert!(!said.contains("sounds.clear"), "{said}");
     assert_eq!(entry(EventName::Backspace).rate, Varied::One(1.0));
     assert_eq!(entry(EventName::Button).volume, Varied::One(1.0));
 
@@ -857,7 +873,7 @@ fn what_sound_returns_is_checked() {
     let (choice, notes) = check(&map(vec![
         ("sound", sound(2)),
         ("volume", ThemeValue::Number(1.5)),
-        ("rate", ThemeValue::Int(4)),
+        ("rate", ThemeValue::Int(4000)),
         ("pan", ThemeValue::String("position".into())),
         ("delay", ThemeValue::Number(-1.0)),
         ("pick", ThemeValue::String("key".into())),
@@ -867,13 +883,13 @@ fn what_sound_returns_is_checked() {
     };
     assert_eq!(plays[0].sound, SoundId(2));
     let p = plays[0].params;
-    assert_eq!((p.volume, p.rate, p.pan, p.delay), (1.0, 2.0, 0.0, 0.0));
+    assert_eq!((p.volume, p.rate, p.pan, p.delay), (1.0, 1024.0, 0.0, 0.0));
     assert_eq!(notes.len(), 5, "{notes:?}");
-    // Up to four at once.
+    // Six at once (0.3 took four).
     let six = ThemeValue::Array((1..=6).map(sound).collect());
     let (choice, notes) = check(&six);
-    assert!(matches!(choice, Choice::Plays(p) if p.len() == 4));
-    assert!(notes[0].contains("6 plays; an event starts at most 4"));
+    assert!(matches!(choice, Choice::Plays(p) if p.len() == 6));
+    assert!(notes.is_empty(), "{notes:?}");
     // What is no play leaves the table to decide, with a note.
     for odd in [
         ThemeValue::Bool(true),
@@ -881,7 +897,7 @@ fn what_sound_returns_is_checked() {
         ThemeValue::String("click".into()),
         map(vec![("rate", ThemeValue::Int(1))]),
         ThemeValue::Array(vec![ThemeValue::Int(1)]),
-        sound(99),
+        sound(999),
     ] {
         let (choice, notes) = check(&odd);
         assert_eq!(choice, Choice::Table, "{odd:?}");
