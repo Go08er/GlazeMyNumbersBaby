@@ -148,6 +148,23 @@ thread_local! {
 /// 1,043 MB; at 256 MiB 925 MB, at 64 MiB 473 MB).
 pub const TILES_OFFSCREEN_BYTES: f64 = 512.0 * 1024.0 * 1024.0;
 
+/// What the tiles may hold together, as at a density of 1, drawn at
+/// `density`: [`TILES_OFFSCREEN_BYTES`], so as much again for each device
+/// pixel, up to a scale of 2; past it no more than at 2 in all, so fewer
+/// tiles fit (round 23: the pool full of tile-sized circles at real scales
+/// of 3 and 4 came to 2,403 and 3,541 MB of private memory on GL on llvmpipe,
+/// the second just under the 3.5 GiB backstop; held at 2's, 2,231 and 2,234
+/// MB; at 2, 1,457 MB). The built-in themes' tiles hold a few megabytes at
+/// any scale.
+pub fn pool_at_one(density: f32) -> f64 {
+    let d = if density.is_finite() && density > 0.0 {
+        f64::from(density)
+    } else {
+        1.0
+    };
+    TILES_OFFSCREEN_BYTES * (4.0 / (d * d)).min(1.0)
+}
+
 /// `bytes` held off-screen by a tile drawn at `density`, as at a density of
 /// 1: what the tiles hold is kept and counted so, as a window's layers are
 /// ([`TILES_OFFSCREEN_BYTES`] is at 1; Gemini's eleventh review: kept in
@@ -312,5 +329,23 @@ impl Tile {
         }
         imp.list.replace(list.map(Rc::new));
         self.queue_draw();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The tiles' pool grows with the device pixels up to a scale of 2, and
+    /// no further: as many bytes of the device's past it (round 23).
+    #[test]
+    fn the_pool_stops_growing_past_a_scale_of_two() {
+        let device = |d: f32| pool_at_one(d) * f64::from(d).powi(2);
+        assert_eq!(pool_at_one(1.0), TILES_OFFSCREEN_BYTES);
+        assert_eq!(device(2.0), 4.0 * TILES_OFFSCREEN_BYTES);
+        for d in [2.5, 3.0, 4.0, 8.0] {
+            assert!((device(d) - 4.0 * TILES_OFFSCREEN_BYTES).abs() < 1.0, "{d}");
+        }
+        assert_eq!(pool_at_one(f32::NAN), TILES_OFFSCREEN_BYTES);
     }
 }

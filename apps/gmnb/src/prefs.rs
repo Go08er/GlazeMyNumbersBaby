@@ -1265,7 +1265,7 @@ impl ThemeSettings {
                     let grows = drawn.as_ref().map_or(0.0, |(_, holds)| {
                         crate::layers::tile::at_one(*holds, density) - tile.held()
                     });
-                    if grows > 0.0 && held + grows > crate::layers::tile::TILES_OFFSCREEN_BYTES {
+                    if grows > 0.0 && held + grows > crate::layers::tile::pool_at_one(density) {
                         self.tiles_full.set(true);
                         tile.stand_in();
                         return;

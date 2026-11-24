@@ -2333,8 +2333,10 @@ is no layer of the window's, and Settings may show many. A tile has no
 allowance of its own (the owner's decision, round 23): what it holds is
 counted in the device pixels of the scale it is shown at, and all the tiles
 of one build of Settings' rows share **512 MiB** (at a scale of 1; at
-another, as much for each device pixel, so 2 GiB at 2), each counted at
-its most; it is drawn at its scale factor (as Settings is built, before it
+another, as much for each device pixel, so 2 GiB at 2, and no more than
+that past 2: full at real scales of 3 and 4, a pool that grew on came to
+2.4 and 3.5 GB of private memory on GL on llvmpipe, and held at 2's,
+2.2 GB at both), each counted at its most; it is drawn at its scale factor (as Settings is built, before it
 is shown, at its window's), and drawn again when that changes (every
 tile's at once, as the window goes to another screen, in Settings' passes,
 as their first drawing was), but not when it was drawn at that scale
