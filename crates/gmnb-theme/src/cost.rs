@@ -2809,18 +2809,6 @@ struct Offscreen {
 /// panes) asks for some seven tenths of it, 550 to 580 MB.
 pub const OFFSCREEN_BYTES: f64 = (768u64 << 20) as f64;
 
-/// What one of Settings' preview tiles may have the renderer hold
-/// off-screen at a scale of 1: 1 MiB, some two hundred bytes for each of its
-/// 96 × 56 pixels: one blur of 100 over anything in it, whose surface the
-/// software renderer holds as it blurs (894 kB: Astra's eleventh review, at
-/// 512 KiB a tile 0.3 drew with one blur over a small shape was refused),
-/// or a blur, a mask and a few circles over the whole of it; at another
-/// scale, as much for each device pixel (times the scale squared:
-/// [`crate::theme::Theme::preview_at`]). A tile is no layer of the
-/// window's, and Settings may show many: 4096 tile-sized circles, within a
-/// tile's points, would count 176 MB each.
-pub const PREVIEW_OFFSCREEN_BYTES: f64 = (1u64 << 20) as f64;
-
 /// Bytes held for each device pixel covered (GL on llvmpipe, the whole of a
 /// window of 760 × 640 and of 1600 × 1080, each kind up to 64 times):
 /// a path filled or stroked, or a circle, in a colour: its mask, 7 to 8; with

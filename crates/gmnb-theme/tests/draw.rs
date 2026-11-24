@@ -1260,9 +1260,12 @@ fn what_the_layers_hold_off_screen_is_capped_whatever_the_size() {
     let uhd = at(&glass, 3840.0, 2160.0, LIMIT, 1.0).unwrap();
     assert!(hd < uhd && uhd < 0.75 * LIMIT, "{hd} {uhd}");
 
-    // A preview tile is no layer of the window's, and has 1 MiB of its
-    // own: tile-sized circles, as many as a tile's points buy, are refused;
-    // a blur and a mask over it all are drawn.
+    // A preview tile is no layer of the window's, and has no allowance of
+    // its own (the owner's decision, round 23): what it holds is counted, and
+    // Settings' tiles share one pool, past which a tile shows a plain
+    // stand-in (the app's `layers::tile`). Tile-sized circles, as many as a
+    // tile's points buy, are drawn and counted; a blur and a mask over it all
+    // too.
     let tile = |body: &str| {
         let (theme, _d) = load(
             "offscreen-tile",
@@ -1280,13 +1283,10 @@ fn what_the_layers_hold_off_screen_is_capped_whatever_the_size() {
             .map(|_| theme.api().frame_offscreen())
             .map_err(|e| e.to_string())
     };
-    assert_eq!(gmnb_theme::cost::PREVIEW_OFFSCREEN_BYTES, 1024.0 * 1024.0);
-    // (Said as a tile's, in kB: pf-app's report, the tile's 860 kB and its
-    // 524 kB both read "1 MB", and the window's layers were named.)
-    let e = tile("for i = 1, 25 do draw:circle(w / 2, h / 2, w, '#336699') end").unwrap_err();
+    let circles = tile("for i = 1, 25 do draw:circle(w / 2, h / 2, w, '#336699') end").unwrap();
     assert!(
-        e.contains("hold 1.1 MB off-screen, past the 1.0 MB a Settings tile may"),
-        "{e}"
+        (circles - 25.0 * 43_008.0).abs() < 1.0,
+        "25 tile-sized circles, each 43,008 bytes: {circles}"
     );
     let glassy = tile(
         "draw:push_blur(8) draw:circle(w / 2, h / 2, w, '#336699') draw:pop() \
@@ -3787,7 +3787,9 @@ fn a_tile_is_metered_at_its_scale() {
 /// again, is counted toward what a frame holds off-screen: some 7 bytes a
 /// device pixel of it, for each blur open at once (one after another, one
 /// at a time). A tile's blur of 500 on screen over one pixel held some 15
-/// MB, and was counted 68 KiB, within the tile's 512 KiB.
+/// MB, and was counted 68 KiB, within the tile's 512 KiB. It is counted
+/// whole (a tile has no allowance of its own since round 23: what it holds
+/// counts in Settings' pool).
 #[test]
 fn a_blurs_surface_is_held_while_it_is_blurred() {
     let (theme, _d) = load(
@@ -3800,11 +3802,11 @@ fn a_blurs_surface_is_held_while_it_is_blurred() {
               end } } }",
     );
     for choice in ["a", "b"] {
-        let e = theme
+        theme
             .preview(&theme.def.options[0], choice, &Ctx::default())
-            .unwrap_err()
-            .to_string();
-        assert!(e.contains("off-screen"), "{choice}: {e}");
+            .unwrap();
+        let held = theme.api().frame_offscreen();
+        assert!(held > f64::from(1u32 << 20), "{choice}: {held}");
     }
     // In a window, each in a clip of one pixel: 27 such blurs one after
     // another hold what one does, as the software renderer did; four inside
@@ -4273,10 +4275,24 @@ return {{ api = 1, name = 'T', options = {{
     };
     let swatch = at("", "swatch");
     assert!(swatch.is_ok(), "{swatch:?}");
+    // GTK draws nothing of each; those beside a clip (a clip that meets
+    // nothing) are drawn and hold, and are charged, what GTK allocates for
+    // its node of no size, a line where the two would meet, which both blurs
+    // around it make their surfaces for (1.5 MB: round 22, the reversed
+    // ruling; a tile has no allowance of its own since round 23); the others
+    // cost what the swatch alone does.
     let wrong: Vec<String> = cases
         .iter()
         .map(|(name, body)| (name, at(body, "shape")))
-        .filter(|(_, got)| *got != swatch)
+        .filter(|(name, got)| {
+            if name.contains("clip") {
+                // (Drawn, its blurs' surfaces held and charged.)
+                !matches!((got, &swatch), (Ok((cost, held)), Ok((swatch_cost, _)))
+                    if *held > 0.0 && cost > swatch_cost)
+            } else {
+                *got != swatch
+            }
+        })
         .map(|(name, got)| format!("{name}: {got:?}"))
         .collect();
     assert!(
@@ -4354,7 +4370,7 @@ fn an_opacity_of_0_holds_nothing_in_a_tile() {
 /// for the triangle GTK fills. Boxed without the origin (a flat line), 200
 /// blurs of 100 around it were charged nothing and held nothing, and GTK
 /// took 7 s; 16 of them in a 96 x 56 Settings tile were drawn. Now they are
-/// charged as the same fill with its move: past what a tile may hold.
+/// charged as the same fill with its move: past what a tile may cost.
 #[test]
 fn a_fill_with_no_move_is_charged_from_the_origin() {
     let fill = |path: &str| {
@@ -4386,7 +4402,12 @@ fn a_fill_with_no_move_is_charged_from_the_origin() {
     let with = "gmnb.path():move_to(0, 0):line_to(96, 56):line_to(0, 56):close()";
     let (a, b) = (tile(without), tile(with));
     assert_eq!(a, b, "the same fill, with its move and without");
-    assert!(a.is_err(), "16 blurs of 100 over a 96 x 56 triangle: {a:?}");
+    // (Refused for what drawing them costs; a tile has no off-screen
+    // allowance of its own since round 23.)
+    assert!(
+        a.as_ref().is_err_and(|e| e.contains("cost")),
+        "16 blurs of 100 over a 96 x 56 triangle: {a:?}"
+    );
     // On the window too, with no blur: charged as with its move (it was
     // charged nothing, a shape of no area).
     let window = |path: &str| charged("no-move", &fill(path), 760.0, 640.0);

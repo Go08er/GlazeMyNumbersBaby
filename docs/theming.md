@@ -2140,9 +2140,10 @@ for a picture of 2 MiB).
 | A `draw` fails, runs out of time or exceeds a cap | Nothing is drawn for that layer that frame (the display paints the base way). After 3 failures the hook is switched off until the theme is reloaded, and a toast says so, once. |
 | A `draw` takes more than four times its limit | Switched off at once (a library call the app couldn't interrupt). |
 | `place` fails or runs out of time | The keys stay where they are that frame; `draw` still runs. After 3 failures `place` is switched off. |
-| The memory limit is hit | The theme is unloaded: the base look, and a toast. |
+| The memory limit is hit | The theme is unloaded: the base look, and a toast. It is marked: the next start shows the base look in its place, and Settings says "this theme ran out of its memory last time; choose it again to use it", till it is chosen again or reloaded. |
 | A frame would have the renderer hold more off-screen than the window's other layers leave it | As past any cap: nothing is drawn for that layer that frame, and its note says how much it would have held. After 3, the hook is switched off. |
-| GMNB's memory passes 3.5 GiB, read after a frame that drew a theme's layer or the graph | The session (History, Memory, the equations, the window's size) is saved at once, and the theme switched off: the base look, a toast ("Theme ‘Name’ was switched off: GMNB's memory reached 3.6 GB"), and Settings says why. A theme chosen and waiting for its modules then isn't switched in, and is told so by its name, apart from the theme switched off ("Theme ‘Name’ wasn't switched in: GMNB's memory reached 3.6 GB"); Settings says why of it, and its modules are watched as a theme's that didn't load. The theme stays chosen: the next start loads it again. |
+| GMNB's memory passes 3.5 GiB, read after a frame of the window | The session (History, Memory, the equations, the window's size) is saved at once, and the theme switched off: the base look, a toast ("Theme ‘Name’ was switched off: GMNB's memory reached 3.6 GB"), and Settings says why. A theme chosen and waiting for its modules then isn't switched in, and is told so by its name, apart from the theme switched off ("Theme ‘Name’ wasn't switched in: GMNB's memory reached 3.6 GB"); Settings says why of it, and its modules are watched as a theme's that didn't load. The theme switched off (or kept from switching in) is marked: it stays chosen, and the next start shows the base look in its place, and Settings says "GMNB's memory came near its ceiling while this theme was on last time; choose it again to use it", till it is chosen again or reloaded. No theme showing or waiting (the calculator's own memory, the graph's): the session is saved, nothing is marked. |
+| GMNB ends while it draws a frame (GTK, Cairo or a driver crashing on what a theme drew, or an allocation past the ceiling), and starts again | The themes that frame was drawing (the theme showing, and the theme that drew each Settings tile then in the window) are marked: the next start shows the base look in place of each, the theme still chosen, and Settings says "GMNB quit while drawing this theme last time; choose it again to use it", till it is chosen again or reloaded. The marker is a file a run in `$XDG_STATE_HOME/gmnb/painting/`, locked for the run's life, written as each frame begins and cleared as it ends; a logout (SIGTERM), Ctrl+C (SIGINT) or a closed terminal (SIGHUP) ends GMNB as closing its window does, between frames, and marks nothing. A crash on a thread of its own outside a frame (decoding pictures, sound), a power cut, or a run killed outright (SIGKILL) while it draws, aren't told apart. |
 | The window's frames run under 10 a second over 10 s of them, or two take more than 0.5 s within 10 s of each other, on this computer (the frame-rate floor) | The theme is switched off (the base look) and unselected: Settings' choice is the base look, saved. A toast ("Theme ‘Name’ was switched off: too slow on this computer (6.2 frames a second)"), and Settings marks the theme "Too slow on this computer", with a switch to use it anyway. |
 | GMNB's memory reaches 4 GiB all the same | An allocation fails, and GMNB exits (Rust and GLib end the program when they can't allocate; on the software renderer, what can't be drawn for want of memory is left out, with a warning, until then). The settings were saved as they changed, and the session when the backstop tripped. |
 | GMNB ends while it compiles a theme's modules (an allocation failed, or it was killed), and starts again with that theme and the same modules | That start doesn't compile them: the base look, the theme still chosen but failed, and Settings says "GMNB quit while compiling this theme's modules last time; press Reload, or choose another theme and then this one". Reload, or choosing the theme, compiles them; the theme put back with the same bytes doesn't. The markers are in `$XDG_STATE_HOME/gmnb/compiling/`, one a compile (see [Modules](#modules), rule 1); one that can't be written at start compiles nothing ("GMNB couldn't record this compile; press Reload to compile it"), and so does a folder of them that can't be read ("GMNB couldn't check how its last compile of this theme ended; press Reload to compile it"). |
@@ -2406,14 +2407,18 @@ Three things hold it there:
 
 1. At the source, the limit above: what a theme's frames can make the
    renderer hold, the most a theme could otherwise grow GMNB by.
-2. A backstop. After a frame that painted a theme's layer, or the graph,
-   at most four times a second, GMNB reads its own memory
-   (`/proc/self/statm`: the larger of what is resident and what the
-   ceiling counts). Past 3.5 GiB it saves the session, as closing the
-   window does, and switches the theme off: the base look, a toast, and
-   Settings says why; once the base look is drawn, the allocator's free
-   memory is given back. Nothing is read at rest: only a painted frame
-   asks. (Measured on GL on llvmpipe at 3840 × 2160, the backstop lowered
+2. A backstop. After each frame of the window, at most four times a
+   second, GMNB reads its own memory (`/proc/self/statm`: the larger of
+   what is resident and what the ceiling counts): every frame, not only
+   one that draws a theme's layer afresh, since GTK draws again what it
+   kept of a layer or a Settings tile (a scroll) without asking for it
+   (round 23: on GL on llvmpipe a Settings page of heavy tiles grew to the
+   ceiling between two drawings of them, unread). Past 3.5 GiB it saves
+   the session, as closing the window does, and switches the theme off:
+   the base look, a toast, and Settings says why; the theme is marked, so
+   that the next start doesn't load it again; once the base look is drawn,
+   the allocator's free memory is given back. Nothing is read at rest:
+   only a painted frame asks. (Measured on GL on llvmpipe at 3840 × 2160, the backstop lowered
    to 1.5 GiB: a background of opacity groups, blurs and circles over the
    window, every frame, was switched off at 1.6 GB, and GMNB's resident
    memory fell to 0.75 GB; without the giving back, 1.3 GB. What its

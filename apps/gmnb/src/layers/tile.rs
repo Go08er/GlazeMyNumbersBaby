@@ -266,6 +266,19 @@ impl Tile {
     /// what it holds off-screen; `None`: nothing (the preview failed). What
     /// it holds counts toward what Settings' tiles hold together, at its
     /// most ([`Tile::held`]).
+    /// A plain stand-in in place of its picture (Settings' tiles hold their
+    /// pool: [`TILES_OFFSCREEN_BYTES`]): the faint wash of a tile not drawn
+    /// yet, its picture let go.
+    pub fn stand_in(&self) {
+        let imp = self.imp();
+        imp.pending.set(true);
+        imp.list.replace(None);
+        if let Some(owner) = imp.owner.take() {
+            crate::marks::tile_gone(&owner);
+        }
+        self.queue_draw();
+    }
+
     pub fn set_list(&self, drawn: Option<(DisplayList, f64)>, density: f32) {
         let imp = self.imp();
         imp.pending.set(false);

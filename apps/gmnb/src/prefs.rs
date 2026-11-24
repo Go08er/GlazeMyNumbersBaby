@@ -1048,7 +1048,7 @@ impl ThemeSettings {
         if self.tiles_full.get() {
             lines.push(format!(
                 "Settings: the tiles hold {:.0} MiB off-screen together, their most while \
-                 Settings is open; the rest aren't drawn",
+                 Settings is open; the rest show a plain stand-in",
                 self.tiles_held() * f64::from(self.tiles_density.get()).powi(2) / 1024.0 / 1024.0
             ));
         }
@@ -1250,15 +1250,16 @@ impl ThemeSettings {
                     let window = self.window.upgrade();
                     let density = tile.density(window.as_ref().map(|w| w.upcast_ref()));
                     // What the tiles may hold together (Astra's tenth review,
-                    // item 3): a tile whose drawing would take them past it
-                    // keeps what it shows, its place or the picture before,
-                    // the drawing let go (the eleventh, item 2: one drawn
-                    // again, holding more, was shown whatever it took). One
-                    // that holds no more than before is always shown. All
+                    // item 3; the owner's decision, round 23: one pool, no cap
+                    // a tile): a tile whose drawing would take them past it
+                    // shows a plain stand-in in place of its picture, the
+                    // drawing let go; a tile past the whole pool alone too.
+                    // One that holds no more than before is always shown. All
                     // counted at a density of 1, whatever each was drawn at
                     // (Gemini's eleventh review: kept in the bytes of the
                     // density each was drawn at, after a change of scale the
-                    // total mixed scales).
+                    // total mixed scales). Nothing is refused, and the theme
+                    // stays as it is.
                     let held = self.tiles_held();
                     let drawn = self.ctx.hub.preview(&option, &choice, density);
                     let grows = drawn.as_ref().map_or(0.0, |(_, holds)| {
@@ -1266,6 +1267,7 @@ impl ThemeSettings {
                     });
                     if grows > 0.0 && held + grows > crate::layers::tile::TILES_OFFSCREEN_BYTES {
                         self.tiles_full.set(true);
+                        tile.stand_in();
                         return;
                     }
                     self.tiles_density.set(density);
