@@ -1639,7 +1639,8 @@ Settings → Appearance, top to bottom:
    then the rest; each with its `description`. Below it *Reload*, *Open
    themes folder*, and *Restore built-in themes* while a built-in theme has
    no folder ([The themes folder](#the-themes-folder)). A theme that failed
-   shows its error here; so do its warnings (the latest 20). A theme the
+   shows its error here; so do its warnings (the latest 20, each to its
+   first 256 characters, then "…"). A theme the
    frame-rate floor switched off says "Too slow on this computer" in its
    row, with what caught it and when, and has a *Use anyway* switch there
    ([The frame-rate floor](#the-frame-rate-floor)).

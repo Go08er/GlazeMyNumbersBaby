@@ -359,7 +359,8 @@ looks (GMNB looks after each hook), within 16 KiB, the older dropped. A
 theme with both files has one log, its Luau's lines and its module's in
 the order they were printed, kept by that one rule. Settings shows the
 latest 20 distinct notes of the theme, its printed lines among them (a
-line the same as a note kept already isn't added again).
+line the same as a note kept already isn't added again), each to its
+first 256 characters, then "…".
 
 ### Pictures
 
