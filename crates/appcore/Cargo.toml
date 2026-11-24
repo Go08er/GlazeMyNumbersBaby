@@ -12,5 +12,7 @@ calcvm.workspace = true
 copypaste.workspace = true
 graphing.workspace = true
 unitconv.workspace = true
+# renameat2(2), for a move that never replaces what is there (settings).
+libc = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }

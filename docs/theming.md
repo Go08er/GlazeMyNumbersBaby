@@ -1663,7 +1663,8 @@ In `settings.json`, beside the existing keys:
   first free `settings.json.bad.1`, `.bad.2` …; if none can be made, the
   file is left as it is and that session's changes aren't saved, with a
   note on stderr), and a save that can't write them back writes them as
-  the file held them. A change that
+  the file holds them, as GMNB last saved them (or read them, before its
+  first save). GMNB's own changes never pass it. A change that
   would pass that isn't saved (nor shown: an action's changes are saved
   all together, or none of them), and what was saved stays: nothing saved
   is ever let go to make room, a theme's that isn't installed or an option
@@ -1674,23 +1675,41 @@ In `settings.json`, beside the existing keys:
   0.5) are the app's, not a theme's.
 - Each of these loads by itself: one mistyped entry costs only that entry,
   as with the existing settings.
-- **When GMNB keeps a copy.** GMNB keeps the settings file beside it, byte
-  for byte (`settings.json.bad`, or the first free `.bad.1` … `.bad.99`,
-  never over one), only where it knowingly leaves out something the file
-  holds: a load drops a section (over its budget, nested too deep, or of
-  the wrong type, which then takes its default); a load fits a calculator
-  state saved before its budget; a load mends bytes that aren't UTF-8; the
-  file can't be read (moved there) or isn't a JSON object; a save leaves out
-  a page the file holds to keep the file within its 4 MiB (copied just
-  before that save replaces it). If no copy can be made, the file is left as
-  it is and the saves that would replace it aren't made, with a note on
-  stderr; and until GMNB has read what is there, or found nothing there, it
-  saves nothing over it. Anything else is saved as GMNB reads it, without a
-  copy, as in 0.3: a field this version doesn't know is left out, and in a
-  file edited by hand a key written twice is read as its last, a number is
-  read as a 64-bit float, and a theme's options that aren't an object and a
-  built-in theme's record that isn't a string are replaced. GMNB 0.3 and
-  0.4 write none of these.
+- **What GMNB promises, and when it keeps a copy.** Whatever 0.3 or 0.4
+  wrote is never lost: a file either wrote loads whole and is saved whole,
+  each section within its budget (the largest file GMNB writes takes
+  3.29 MB of the 4 MiB), and with two GMNBs on one file each saves its own
+  whole, the file being the last one's. A file edited by hand, written by
+  another program during a session, a link or another kind of file is
+  saved as GMNB read it, as in 0.3, with no copy promised. Where GMNB
+  knowingly leaves out something such a file holds, it keeps the file
+  beside it first, byte for byte (`settings.json.bad`, or the first free
+  `.bad.1` … `.bad.99`, never over one; a copy of the same bytes there
+  already is the copy): a load drops a section (over its budget, a
+  calculator state past its budget that GMNB can't fit to it included,
+  nested too deep, or of the wrong type, which then takes its default); a
+  load fits a calculator state saved before its budget; a load mends
+  bytes that aren't UTF-8; the file can't be read (moved there: one too
+  big or unreadable, a folder, or a link that loops or leads to nothing,
+  the link itself) or isn't a JSON object; a save leaves out a page that
+  the file it replaces holds, to keep the file within its 4 MiB (copied
+  just before that save replaces it). If no copy can be made, the file is
+  left as it is and the saves that would replace it aren't made, with a
+  note on stderr; and until GMNB has read what is there, or found nothing
+  there, it saves nothing over it. A move never takes a name that is
+  there: it is one `renameat2` with `RENAME_NOREPLACE`, and on a
+  filesystem without that (NFS, some FUSE filesystems) a folder is
+  renamed only where nothing is or over an empty folder, and a file or a
+  link is linked at its new name, then its old name removed if it still
+  names what was linked. Anything else is saved as GMNB reads it, without
+  a copy, as in 0.3: a field this version doesn't know is left out; and
+  in a file edited by hand, a key written twice is read as its last, a
+  number with a fraction or an exponent, or an integer past 64 bits, is
+  read as a 64-bit float (an integer within 64 bits is kept exactly, in a
+  page's state too), a theme's options that aren't an object are replaced
+  when an option of that theme is saved (Aurora's also by the move from
+  0.2), and an entry of the built-in record that isn't a string is left
+  out as GMNB starts. GMNB 0.3 and 0.4 write none of these.
 
 **Coming from 0.2.** People start on the base look, and Aurora is as they
 left it. On loading a file with no `theme_options.aurora`:

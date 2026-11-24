@@ -9,13 +9,16 @@
 //! each page state in [`PAGES`]. Each has a budget, in bytes of compact
 //! JSON ([`section_budget`]), and the whole file one, [`MAX_SETTINGS_BYTES`]:
 //!
-//! - a save leaves out a section over its budget, and if the file would
-//!   still be over its own, the pages with the smallest budgets (the
-//!   largest of them first), so a saved file always loads, and reports
-//!   what it left out. The apps' own sections stay within theirs: the
-//!   calculator's state trims its History to fit
-//!   ([`calcvm::MAX_STATE_BYTES`]), and a graph session's 14 equations of
-//!   1000 characters take under 100 KB;
+//! - a save leaves out a section over its budget (a preference, it writes
+//!   as the file holds it, as far as the store knows: as the last save
+//!   wrote it, or the load read it), and if the file would still be over
+//!   its own, the pages with the smallest budgets (the largest of them
+//!   first), so a saved file always loads, and reports what it left out.
+//!   The apps' own sections stay within theirs, and their files within the
+//!   ceiling: the calculator's state trims its History to fit
+//!   ([`calcvm::MAX_STATE_BYTES`]), a graph session's 14 equations of 1000
+//!   characters take under 100 KB, and GMNB's largest file takes 3.29 MB
+//!   (gmnb's `the_largest_settings_gmnb_writes_are_within_every_budget`);
 //! - a load reads files up to [`MAX_READ_BYTES`] and drops only a section
 //!   over its budget (a field of the wrong type only resets itself). A
 //!   calculator state saved before saves were budgeted is fitted as it
@@ -23,20 +26,42 @@
 //!
 //! # What is kept aside
 //!
-//! The file is kept, byte for byte, only where something it holds is
-//! knowingly left out, a closed list (round 22), each where it happens:
+//! What GMNB promises about settings (the owner's decision, 2026-11-23):
+//! whatever 0.3 or 0.4 wrote is never lost. A file edited by hand, written
+//! by another program during a session, a link or another kind of file is
+//! saved as GMNB read it, as in 0.3, with no copy promised. A file 0.3 or
+//! 0.4 wrote loads whole and is saved whole, every section within its
+//! budget (the calculator's largest session saves within its 3 MiB, 0.3's
+//! save too: calcvm's `the_largest_session_saves_within_its_budget`), so
+//! nothing below happens to it; two GMNBs on one file each save their own
+//! whole, and the file is the last one's.
 //!
-//! 1. a load drops a section: over its budget, nested past what the parser
-//!    reads, or of the wrong type (which then takes its default);
+//! Beyond that, the file is kept, byte for byte, only where something it
+//! holds is knowingly left out, a closed list (round 22), each where it
+//! happens:
+//!
+//! 1. a load drops a section: over its budget (a calculator state past its
+//!    save budget that calcvm can't fit is one), nested past what the
+//!    parser reads, or of the wrong type (which then takes its default);
 //! 2. a load fits a calculator state saved before its budget;
 //! 3. a load mends bytes that aren't UTF-8;
-//! 4. the file can't be read (too big, unreadable, or a folder: moved
-//!    aside) or isn't a JSON object (copied);
-//! 5. a save evicts a page the file holds, for the ceiling (copied as the
-//!    file is then, before the save replaces it).
+//! 4. the file can't be read (too big, unreadable, a folder, or a link
+//!    that can't be read through: one that loops, or leads to nothing:
+//!    moved aside, a link itself) or isn't a JSON object (copied);
+//! 5. a save evicts a page, and the file it replaces holds that page, or
+//!    may (it can't be read whole, or as a settings object): copied as it
+//!    is then, before the save replaces it.
 //!
 //! It is kept at the first free name of `<path>.bad`, `<path>.bad.1` …
-//! `<path>.bad.99`, never over one ([`keep_aside`]). Where none can be
+//! `<path>.bad.99`, never over one ([`keep_aside`]); a copy of the same
+//! bytes already at one of those names is the copy, so a file loaded again
+//! with no save between is copied once. A move is one
+//! `renameat2(RENAME_NOREPLACE)`, which moves what is at the name, a link
+//! itself, and never takes a name that is there; where the filesystem
+//! doesn't take that flag, or the kernel has no `renameat2`, a folder is
+//! renamed (only where nothing is, or over an empty folder) and a file or a
+//! link is linked at the new name, then its old name removed if it still
+//! names what was linked ([`move_new`]). Where no copy or move can be
 //! made, the file is never written over: a load holds the session's saves,
 //! a save is skipped, each with a note (the coordinator's ruling, round
 //! 21). Until a load knows what is there (the file read whole and parsed,
@@ -46,9 +71,13 @@
 //! Anything else a save writes otherwise than the file held is written
 //! without a copy, as 0.3 wrote it: a field this version doesn't know, and
 //! in a file edited by hand, a member repeated (the last is read), a number
-//! a 64-bit float doesn't hold exactly (it is read as one), a theme's
-//! options that aren't an object, a built-in theme's record that isn't a
-//! string. Neither 0.3 nor this version writes any of them.
+//! with a fraction or an exponent, or an integer past 64 bits (read as a
+//! 64-bit float, which may not hold it exactly; an integer within 64 bits
+//! is kept exactly, a page's too), a theme's options that aren't an object
+//! (replaced when an option of that theme is saved, or, Aurora's, by the
+//! move from 0.2), an entry of the built-in record that isn't a string
+//! (left out when GMNB records its built-in themes, as it starts). Neither
+//! 0.3 nor this version writes any of them.
 //!
 //! # Sizes, as measured
 //!
@@ -58,7 +87,7 @@
 //! and as read ([`read_bounded`]).
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -134,16 +163,15 @@ pub struct Store<T> {
     path: PathBuf,
     pub data: RefCell<T>,
     /// The preferences (the top-level fields but [`PAGES`]) as the file
-    /// held them: one that can't be written back within its budget is
-    /// saved as it was ([`Store::save`]).
-    loaded: serde_json::Map<String, serde_json::Value>,
+    /// holds them, as far as this store knows: as the load read them, then
+    /// as each save wrote them. One that can't be written back within its
+    /// budget is saved as it is there ([`Store::save`]; round 22's settings
+    /// reviews, #4: as the load read it, a save in between went back).
+    saved: RefCell<serde_json::Map<String, serde_json::Value>>,
     /// Why this session's saves are skipped: the load couldn't tell what
     /// the file holds, or couldn't keep it aside, and a save would write
     /// over it.
     held: Option<String>,
-    /// The pages the file holds, as this store last read or wrote it: a
-    /// save that evicts one keeps the file aside first.
-    on_disk: RefCell<BTreeSet<String>>,
 }
 
 impl<T: Serialize + DeserializeOwned + Default> Store<T> {
@@ -163,7 +191,6 @@ impl<T: Serialize + DeserializeOwned + Default> Store<T> {
     /// saves.
     pub fn load_from(path: PathBuf) -> Store<T> {
         let mut loaded = serde_json::Map::new();
-        let mut on_disk = BTreeSet::new();
         // Held until the load knows what is there (Astra's twenty-first
         // diff review, #4a: a lookup refused, a folder without search
         // permission, was taken for no file, and a save after wrote over it).
@@ -195,9 +222,6 @@ impl<T: Serialize + DeserializeOwned + Default> Store<T> {
                                 .filter(|(key, _)| *key != PAGES)
                                 .map(|(key, field)| (key.clone(), field.clone()))
                                 .collect();
-                            if let Some(serde_json::Value::Object(pages)) = fields.get(PAGES) {
-                                on_disk = pages.keys().cloned().collect();
-                            }
                         }
                         let (data, whole) = from_value_lenient(read.value);
                         let lost = if !read.within || !whole {
@@ -219,22 +243,18 @@ impl<T: Serialize + DeserializeOwned + Default> Store<T> {
                 };
                 data
             }
-            // Too big to copy in memory, a folder, or unreadable: moved
-            // aside, as 0.3 moved them (Astra's nineteenth review, F3: a
-            // folder was left, and no save could put the file in its
-            // place). A pipe, a socket or a device: left as it is, the next
-            // save puts a file in its place. Nothing to be seen there (a
-            // lookup refused): held.
+            // Too big to copy in memory, a folder, unreadable, or a link
+            // that can't be read through: moved aside ([`keep_unread`]). A
+            // pipe, a socket or a device: left as it is, the next save puts
+            // a file in its place. Nothing to be seen there (a lookup
+            // refused): held.
             Err(e) => {
-                match std::fs::metadata(&path) {
-                    Ok(m) if m.is_file() || m.is_dir() => {
-                        held = kept(
-                            &path,
-                            Aside::Move,
-                            "can't be read (too big, a folder, or unreadable)",
-                        );
-                    }
-                    Ok(_) => held = None,
+                match keep_unread(
+                    &path,
+                    "can't be read (too big, a folder, unreadable, or a link that can't be read \
+                     through)",
+                ) {
+                    Ok(why) => held = why,
                     Err(_) => eprintln!(
                         "settings: {} can't be looked at ({e}): it is left as it is, and this \
                          session's changes aren't saved",
@@ -247,9 +267,8 @@ impl<T: Serialize + DeserializeOwned + Default> Store<T> {
         Store {
             path,
             data: RefCell::new(data),
-            loaded,
+            saved: RefCell::new(loaded),
             held,
-            on_disk: RefCell::new(on_disk),
         }
     }
 
@@ -276,9 +295,8 @@ impl<T: Serialize + DeserializeOwned + Default> Store<T> {
         Store {
             path: PathBuf::new(),
             data: RefCell::new(T::default()),
-            loaded: serde_json::Map::new(),
+            saved: RefCell::new(serde_json::Map::new()),
             held: None,
-            on_disk: RefCell::new(BTreeSet::new()),
         }
     }
 
@@ -304,7 +322,7 @@ impl<T: Serialize + DeserializeOwned + Default> Store<T> {
             bytes,
             left_out,
             evicted,
-        } = fit_sections(&mut value, &self.loaded)
+        } = fit_sections(&mut value, &self.saved.borrow())
             .map_err(|e| format!("could not serialise settings: {e}"))?;
         if bytes.len() as u64 > MAX_SETTINGS_BYTES {
             return Err(format!(
@@ -315,19 +333,20 @@ impl<T: Serialize + DeserializeOwned + Default> Store<T> {
         }
         // A page the file holds evicted: the file kept aside first, as it
         // is now (the module docs' list, 5).
-        if evicted
-            .iter()
-            .any(|page| self.on_disk.borrow().contains(page))
-            && let Some(why) = keep_before_replacing(&self.path)
+        if !evicted.is_empty()
+            && let Some(why) = keep_before_replacing(&self.path, &evicted)
         {
             return Err(why);
         }
         write_atomic(&self.path, &bytes)
             .map_err(|e| format!("could not save settings to {}: {e}", self.path.display()))?;
-        *self.on_disk.borrow_mut() = match value.get(PAGES) {
-            Some(serde_json::Value::Object(pages)) => pages.keys().cloned().collect(),
-            _ => BTreeSet::new(),
-        };
+        if let serde_json::Value::Object(fields) = &value {
+            *self.saved.borrow_mut() = fields
+                .iter()
+                .filter(|(key, _)| *key != PAGES)
+                .map(|(key, field)| (key.clone(), field.clone()))
+                .collect();
+        }
         if left_out.is_empty() {
             Ok(())
         } else {
@@ -425,6 +444,9 @@ fn read_sections(bytes: &[u8]) -> Option<Sections> {
         within &= value.is_some();
         value
     };
+    // (A page past its save budget that can't be fitted to it: as one over
+    // its budget.)
+    let mut unfit = false;
     let mut object = serde_json::Map::new();
     for (key, raw) in fields {
         let pages = (key == PAGES)
@@ -435,11 +457,13 @@ fn read_sections(bytes: &[u8]) -> Option<Sections> {
                 pages
                     .into_iter()
                     .filter_map(|(page, raw)| {
-                        section(raw, load_budget(Some(&page))).map(|state| {
-                            let fit = fit_page(&page, &state);
-                            fitted |= fit.is_some();
-                            (page.clone(), fit.unwrap_or(state))
-                        })
+                        let state = section(raw, load_budget(Some(&page)))?;
+                        let Some((state, fit)) = fit_page(&page, state) else {
+                            unfit = true;
+                            return None;
+                        };
+                        fitted |= fit;
+                        Some((page, state))
                     })
                     .collect(),
             ),
@@ -452,23 +476,29 @@ fn read_sections(bytes: &[u8]) -> Option<Sections> {
     }
     Some(Sections {
         value: Value::Object(object),
-        within,
+        within: within && !unfit,
         fitted,
     })
 }
 
-/// A page's state as loaded, fitted to what a save writes: the
+/// A page's state as loaded, within what a save writes, and whether it was
+/// fitted to it: as it is, if it is within its save budget; the
 /// calculator's, saved before its budget and past it, its oldest History
 /// left out as the page's own save leaves it out (Astra's twentieth review,
 /// D2, also in 0.3: a state past 3 MiB from before 0.4 was dropped whole by
-/// a save made before the calculator was shown). `None`: as it is (any
-/// other, or a state calcvm doesn't read, which the next save leaves out).
-fn fit_page(page: &str, state: &serde_json::Value) -> Option<serde_json::Value> {
-    match state {
-        serde_json::Value::String(saved)
-            if page == CALCULATOR_PAGE && json_len(state) > section_budget(Some(page)) =>
-        {
-            calcvm::fit_state(saved).map(serde_json::Value::String)
+/// a save made before the calculator was shown). `None`: past its save
+/// budget, and not a state calcvm reads, so not fitted, and dropped as a
+/// section over its budget is, the file kept aside first (round 22's
+/// settings reviews, #1, also in 0.3: it was kept, then left out by the
+/// next save, with no copy).
+fn fit_page(page: &str, state: serde_json::Value) -> Option<(serde_json::Value, bool)> {
+    // (Any other page's load budget is its save budget.)
+    if page != CALCULATOR_PAGE || json_len(&state) <= section_budget(Some(page)) {
+        return Some((state, false));
+    }
+    match &state {
+        serde_json::Value::String(saved) => {
+            calcvm::fit_state(saved).map(|fitted| (serde_json::Value::String(fitted), true))
         }
         _ => None,
     }
@@ -533,7 +563,8 @@ fn entry_len(key: &str, state: &serde_json::Value) -> usize {
 }
 
 /// Leaves out of `value` (a settings object) each section over its save
-/// budget, then, while the file would be over [`MAX_SETTINGS_BYTES`], the
+/// budget (a preference, put back as `saved` holds it, if that is within
+/// it), then, while the file would be over [`MAX_SETTINGS_BYTES`], the
 /// pages with the smallest budgets, the largest of them first (see the
 /// module docs). Each page is measured once, as it is written in its place
 /// ([`entry_len`]), and the file is written once more when they are gone,
@@ -544,7 +575,7 @@ fn entry_len(key: &str, state: &serde_json::Value) -> usize {
 /// it over).
 fn fit_sections(
     value: &mut serde_json::Value,
-    loaded: &serde_json::Map<String, serde_json::Value>,
+    saved: &serde_json::Map<String, serde_json::Value>,
 ) -> serde_json::Result<Fitted> {
     use serde_json::Value;
     let mut left_out = Vec::new();
@@ -566,8 +597,8 @@ fn fit_sections(
             if within {
                 return true;
             }
-            // (As the file held it, if it did: what was there stays, D2.)
-            if let Some(was) = loaded
+            // (As the file holds it, if it does: what is there stays, D2.)
+            if let Some(was) = saved
                 .get(key)
                 .filter(|was| json_len(was) <= section_budget(None))
             {
@@ -649,6 +680,7 @@ impl<T: HasPages> Store<T> {
 }
 
 /// How [`keep_aside`] keeps a settings file.
+#[derive(Clone, Copy)]
 enum Aside<'a> {
     /// A copy of these bytes: the file as it was read.
     Copy(&'a [u8]),
@@ -685,31 +717,77 @@ fn kept(path: &Path, how: Aside, why: &str) -> Option<String> {
 
 /// The settings file at `path` read whole ([`read_bounded`]); `None` if its
 /// open finds nothing there; an error if anything else stops it (too big,
-/// not a file, unreadable, a lookup refused).
+/// not a file, unreadable, a lookup refused, a link to nothing: kept aside,
+/// as 0.3 kept it, not replaced by the next save).
 fn read_settings(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
     match read_bounded_or(path, MAX_READ_BYTES) {
         Ok(bytes) => Ok(Some(bytes)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !is_link(path) => Ok(None),
         Err(e) => Err(e),
     }
 }
 
-/// Before a save replaces `path` with less than it holds (the module docs'
-/// list, 5): `path` kept aside as it is now. `None`, or why the save isn't
-/// made.
-fn keep_before_replacing(path: &Path) -> Option<String> {
+/// Before a save that leaves out `evicted` replaces `path` (the module
+/// docs' list, 5): `path` kept aside as it is now, if it holds one of them,
+/// or may (it isn't read whole, or not as a settings object). Decided by the
+/// file the save replaces (round 22's settings reviews, #2: by the pages
+/// the store last read or wrote, a page another program put in the file
+/// since was replaced with no copy, and a file it took out was copied).
+/// `None`, or why the save isn't made.
+fn keep_before_replacing(path: &Path, evicted: &[String]) -> Option<String> {
     let why = "is replaced by a save that leaves out pages it holds, for the file's ceiling";
     match read_settings(path) {
         Ok(None) => None,
-        Ok(Some(bytes)) => kept(path, Aside::Copy(&bytes), why),
-        Err(e) => match std::fs::metadata(path) {
-            Ok(m) if m.is_file() || m.is_dir() => kept(path, Aside::Move, why),
-            Ok(_) => None,
-            Err(_) => Some(format!(
+        Ok(Some(bytes)) if holds_page(&bytes, evicted) => kept(path, Aside::Copy(&bytes), why),
+        Ok(Some(_)) => None,
+        Err(e) => keep_unread(path, why).unwrap_or_else(|_| {
+            Some(format!(
                 "settings not saved to {}: it couldn't be looked at ({e})",
                 path.display()
-            )),
-        },
+            ))
+        }),
+    }
+}
+
+/// What is done with `path`, which a read couldn't take whole: a file or a
+/// folder (too big, unreadable, a folder) is moved aside, as 0.3 moved them
+/// (Astra's nineteenth review, F3: a folder was left, and no save could put
+/// the file in its place); so is a link, however it ends, the link itself
+/// (Claude's round-22 review, Low 2: one that loops can't be looked through,
+/// and held every session's saves; the next save writes a file in its
+/// place). Anything else (a pipe, a socket, a device) is left for a save to
+/// replace. `None`, or why the saves that would replace it are held (it
+/// couldn't be moved); an error: it couldn't be looked at.
+fn keep_unread(path: &Path, why: &str) -> std::io::Result<Option<String>> {
+    let link = is_link(path);
+    match std::fs::metadata(path) {
+        _ if link => Ok(kept(path, Aside::Move, why)),
+        Ok(m) if m.is_file() || m.is_dir() => Ok(kept(path, Aside::Move, why)),
+        Ok(_) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Whether `path` is a link (not followed).
+fn is_link(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
+}
+
+/// Whether settings file `bytes` holds one of `pages`, or may: it isn't a
+/// JSON object, or its `pages` is an object that can't be read (nested too
+/// deep).
+fn holds_page(bytes: &[u8], pages: &[String]) -> bool {
+    let text = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+    let text = String::from_utf8_lossy(text);
+    let Ok(fields) = serde_json::from_str::<BTreeMap<String, &RawValue>>(&text) else {
+        return true;
+    };
+    let Some(held) = fields.get(PAGES) else {
+        return false;
+    };
+    match serde_json::from_str::<BTreeMap<String, serde::de::IgnoredAny>>(held.get()) {
+        Ok(held) => pages.iter().any(|page| held.contains_key(page)),
+        Err(_) => held.get().starts_with('{'),
     }
 }
 
@@ -718,9 +796,11 @@ fn keep_before_replacing(path: &Path) -> Option<String> {
 /// never over one that is taken: every copy and move of a settings file
 /// goes through here (the coordinator, round 21: a `.bad` write's error was
 /// thrown away, Astra's twenty-first review, #2; and a `.bad` there was
-/// written over). A copy is made new and read back, byte for byte; a move
-/// never takes a name that is there ([`move_new`]) and is checked to have
-/// left `path` for it. The name it took, or why none could be.
+/// written over). A copy is made new and read back, byte for byte, unless
+/// one of those names holds the same bytes already (then that one is the
+/// copy); a move never takes a name that is there ([`move_new`]) and is
+/// checked to have left `path` for it. The name it took, or why none could
+/// be.
 fn keep_aside(path: &Path, how: Aside) -> Result<PathBuf, String> {
     use std::io::ErrorKind;
     let bad = bad_copy_path(path);
@@ -732,7 +812,18 @@ fn keep_aside(path: &Path, how: Aside) -> Result<PathBuf, String> {
         PathBuf::from(name)
     }));
     for to in names {
-        if std::fs::symlink_metadata(&to).is_ok() {
+        if let Ok(there) = std::fs::symlink_metadata(&to) {
+            // (A copy of the same bytes there already, made by a load with
+            // no save after it, a run killed or one of screenshots, is the
+            // copy: Claude's round-22 review, Low 5, copies piled up, and once
+            // the names were taken every load was held.)
+            if let Aside::Copy(bytes) = how
+                && there.is_file()
+                && there.len() == bytes.len() as u64
+                && read_bounded(&to, there.len()).as_deref() == Some(bytes)
+            {
+                return Ok(to);
+            }
             continue;
         }
         let kept = match how {
@@ -760,27 +851,101 @@ fn keep_aside(path: &Path, how: Aside) -> Result<PathBuf, String> {
     ))
 }
 
-/// `from` moved to `to`, never over what is there (Astra's twenty-first
-/// diff review, #4b: the name was looked at, then renamed onto, which
-/// replaced a file made there between). A file (or a link) is linked at
-/// `to`, which fails where the name is taken (`link(2)`: no copy of a file
-/// too big to read, and one that can't be read is kept too), then its old
-/// name removed; where the filesystem has no links, it is copied to a file
-/// made new there, then removed. A folder is renamed: `rename(2)` puts a
-/// folder only where nothing is, or over an empty folder (a file, a link or
-/// a folder with anything in it there, it fails: `ENOTDIR`, `EEXIST`,
-/// `ENOTEMPTY`), so nothing there is lost.
+/// `from` moved to `to`, never over what is there: `renameat2(2)` with
+/// `RENAME_NOREPLACE`, one step that moves exactly what is at `from` (a
+/// file, a link itself or a folder) and fails where `to` is taken
+/// (`EEXIST`), even by an empty folder. (Astra's twenty-first diff review,
+/// #4b: the name was looked at, then renamed onto, which replaced a file
+/// made there between. Round 22's settings reviews, #3: a file was linked
+/// at `to`, then removed by its name, which was looked up again, so a file
+/// renamed over `from` between the two was removed, and the move said it
+/// was made; and a file that can't be linked, one of another user's where
+/// the kernel protects those, wasn't moved.) Where the filesystem doesn't
+/// take the flag (`EINVAL`: NFS, some FUSE filesystems) or the kernel has
+/// no `renameat2` (`ENOSYS`: before Linux 3.15), [`move_new_by_link`].
 fn move_new(from: &Path, to: &Path) -> std::io::Result<()> {
+    match rename_noreplace(from, to) {
+        Err(e) if matches!(e.raw_os_error(), Some(libc::EINVAL | libc::ENOSYS)) => {
+            move_new_by_link(from, to)
+        }
+        moved => moved,
+    }
+}
+
+/// `renameat2(from, to, RENAME_NOREPLACE)`.
+#[cfg(target_os = "linux")]
+fn rename_noreplace(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = |path: &Path| {
+        std::ffi::CString::new(path.as_os_str().as_bytes())
+            .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))
+    };
+    let (from, to) = (c(from)?, c(to)?);
+    // SAFETY: two NUL-terminated paths that outlive the call. (The system
+    // call itself: glibc's wrapper is 2.28's, and musl's later.)
+    let done = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            libc::AT_FDCWD,
+            from.as_ptr(),
+            libc::AT_FDCWD,
+            to.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    if done == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+/// (Not Linux: no `renameat2`.)
+#[cfg(not(target_os = "linux"))]
+fn rename_noreplace(_: &Path, _: &Path) -> std::io::Result<()> {
+    Err(std::io::Error::from_raw_os_error(libc::ENOSYS))
+}
+
+/// [`move_new`] where `renameat2`'s `RENAME_NOREPLACE` isn't there. A
+/// folder is renamed: `rename(2)` puts a folder only where nothing is, or
+/// over an empty folder (a file, a link or a folder with anything in it
+/// there, it fails: `ENOTDIR`, `EEXIST`, `ENOTEMPTY`), so nothing there is
+/// lost. A file or a link is linked at `to`, which fails where the name is
+/// taken (`link(2)`; where the filesystem has no links, or won't link it,
+/// it is copied to a file made new there instead), then its old name is
+/// removed if it still names what was linked: a file put at `from` since
+/// is left as it is, and so is what was made at `to`, with an error. Only
+/// between that look and the removal, a moment, could a file put at `from`
+/// be removed. A removal that fails takes back what was made at `to`, so a
+/// file that can't be moved leaves no copy each time it is tried.
+fn move_new_by_link(from: &Path, to: &Path) -> std::io::Result<()> {
     use std::io::ErrorKind;
-    if std::fs::symlink_metadata(from)?.is_dir() {
+    use std::os::unix::fs::MetadataExt;
+    let was = std::fs::symlink_metadata(from)?;
+    if was.is_dir() {
         return std::fs::rename(from, to);
     }
-    match std::fs::hard_link(from, to) {
-        Ok(()) => {}
+    let same = |path: &Path| {
+        std::fs::symlink_metadata(path).is_ok_and(|m| m.dev() == was.dev() && m.ino() == was.ino())
+    };
+    let linked = match std::fs::hard_link(from, to) {
+        Ok(()) => true,
         Err(e) if e.kind() == ErrorKind::AlreadyExists => return Err(e),
-        Err(_) => copy_file_new(from, to)?,
+        Err(_) => {
+            copy_file_new(from, to)?;
+            false
+        }
+    };
+    if !(same(from) && (!linked || same(to))) {
+        return Err(std::io::Error::other(
+            "it was replaced as it was moved: both are left as they are",
+        ));
     }
-    std::fs::remove_file(from)
+    let removed = std::fs::remove_file(from);
+    if removed.is_err() {
+        let _ = std::fs::remove_file(to);
+    }
+    removed
 }
 
 /// File `from` copied to `to`, a file made new there, and synced: the same
@@ -1519,6 +1684,50 @@ mod tests {
         assert_eq!(copies(&path).len(), 1, "the saved file loads whole");
     }
 
+    /// Round 22's settings reviews, #1 (also in 0.3): a calculator state past
+    /// its save budget that calcvm can't fit (a string it doesn't read, a
+    /// state of no mode it has, an object) was kept at the load, the file
+    /// not kept aside, then left out by the next save: lost. It is dropped
+    /// at the load as a section over its budget is, the file kept aside
+    /// first, byte for byte, and the save writes the rest. (No such state is
+    /// one GMNB writes: its largest session saves within the budget, calcvm's
+    /// `the_largest_session_saves_within_its_budget`.)
+    #[test]
+    fn a_calculator_state_past_its_budget_that_cant_be_fitted_is_kept_aside() {
+        let path = tmp("unfit");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut no_mode: Value = serde_json::from_str(&nine_long_calculations()).unwrap();
+        no_mode["m"] = json!(9);
+        let no_mode = no_mode.to_string();
+        assert_eq!(calcvm::fit_state(&no_mode), None);
+        let over = calcvm::MAX_STATE_BYTES + (300 << 10);
+        for state in [
+            json!("x".repeat(over)),
+            json!(no_mode),
+            json!({ "h": "x".repeat(over) }),
+        ] {
+            assert!(json_len(&state) > calcvm::MAX_STATE_BYTES);
+            let text = serde_json::to_vec(&json!({
+                "width": 500,
+                "pages": { "calculator": state, "graphing": equations() },
+            }))
+            .unwrap();
+            std::fs::write(&path, &text).unwrap();
+            let store = Store::<App>::load_from(path.clone());
+            let kept = copies(&path);
+            assert_eq!(kept.len(), 1);
+            assert_eq!(kept[0].1, text);
+            assert_eq!(store.page_state("calculator"), None);
+            assert_eq!(store.data.borrow().width, 500);
+            store.save().unwrap();
+            let again = Store::<App>::load_from(path.clone());
+            assert_eq!(again.data.borrow().width, 500);
+            assert_eq!(again.page_state("graphing"), Some(equations()));
+            assert_eq!(copies(&path).len(), 1, "the saved file loads whole");
+            std::fs::remove_file(&kept[0].0).unwrap();
+        }
+    }
+
     /// Round 21's sweep of the sizes compared (item 1), and round 22's
     /// closed list (5): a file written compact, 2.1 MB, that a save writes
     /// as 4.7 MB must leave its deep page out. The load leaves nothing out
@@ -1550,6 +1759,52 @@ mod tests {
         let again = Store::<App>::load_from(path.clone());
         assert_eq!(again.page_state("calculator"), Some(json!(calculator)));
         assert_eq!(again.page_state("deep"), None);
+    }
+
+    /// Round 22's settings reviews, #2: whether a save that evicts a page
+    /// keeps the file first was decided by the pages the store last read or
+    /// wrote, not by the file it replaces. A page another program put in the
+    /// file since the load was replaced with no copy; and a file it took the
+    /// page out of was copied (with every name taken, the save refused). The
+    /// file the save replaces decides. (GMNB itself never evicts:
+    /// gmnb's `the_largest_settings_gmnb_writes_are_within_every_budget`.)
+    #[test]
+    fn an_evictions_copy_is_decided_by_the_file_it_replaces() {
+        let path = tmp("evict-file");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let calculator = "c".repeat(2 << 20);
+        let with_deep = serde_json::to_vec(&json!({
+            "width": 500,
+            "pages": { "calculator": calculator, "deep": deep_page() },
+        }))
+        .unwrap();
+        let without = serde_json::to_vec(&json!({
+            "width": 400,
+            "pages": { "calculator": calculator },
+        }))
+        .unwrap();
+        // Loaded without `deep`; the file holds it by the save.
+        std::fs::write(&path, &without).unwrap();
+        let store = Store::<App>::load_from(path.clone());
+        store.set_page_state("deep", deep_page());
+        std::fs::write(&path, &with_deep).unwrap();
+        assert!(store.save().unwrap_err().contains("pages.deep"));
+        let kept = copies(&path);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].1, with_deep);
+        std::fs::remove_file(&kept[0].0).unwrap();
+        // Loaded with it; the file no longer holds it by the save: nothing
+        // of it is lost, nothing kept.
+        std::fs::write(&path, &with_deep).unwrap();
+        let store = Store::<App>::load_from(path.clone());
+        std::fs::write(&path, &without).unwrap();
+        assert!(store.save().unwrap_err().contains("pages.deep"));
+        assert!(copies(&path).is_empty());
+        // A file that isn't a settings object may hold anything: kept.
+        std::fs::write(&path, b"{ not json").unwrap();
+        assert!(store.save().unwrap_err().contains("pages.deep"));
+        assert_eq!(copies(&path).len(), 1);
+        assert_eq!(copies(&path)[0].1, b"{ not json");
     }
 
     /// A save evicting a page the file holds, where nothing can be kept:
@@ -1668,39 +1923,177 @@ mod tests {
         assert!(copies(&path).is_empty());
     }
 
-    /// Astra's twenty-first diff review, #4b: a move never takes a name that
-    /// is there. A file isn't moved over a file; a folder only over an empty
-    /// folder (nothing lost), never over a file or one with anything in it.
+    /// Astra's twenty-first diff review, #4b, and round 22's settings
+    /// reviews, #3: a move never takes a name that is there, and moves what
+    /// is at `from` itself. With `renameat2` (`move_new`): a file, a link
+    /// (one that loops too) or a folder, never over anything, not even an
+    /// empty folder. Without it (`move_new_by_link`): a file or a link never
+    /// over anything; a folder only over an empty folder (nothing lost),
+    /// never over a file or one with anything in it.
     #[test]
     fn a_move_never_replaces_what_is_there() {
+        use std::os::unix::fs::symlink;
+        // What makes something at a name, and a move.
+        type Make = fn(&Path);
+        type Move = fn(&Path, &Path) -> std::io::Result<()>;
         let base = tmp("moves");
         let dir = base.parent().unwrap().to_path_buf();
         std::fs::create_dir_all(&dir).unwrap();
         let (from, to) = (dir.join("from"), dir.join("to"));
-        std::fs::write(&from, b"mine").unwrap();
-        std::fs::write(&to, b"theirs").unwrap();
-        assert!(move_new(&from, &to).is_err());
-        assert_eq!(std::fs::read(&from).unwrap(), b"mine");
-        assert_eq!(std::fs::read(&to).unwrap(), b"theirs");
-        std::fs::remove_file(&to).unwrap();
-        move_new(&from, &to).unwrap();
-        assert!(!from.exists());
-        assert_eq!(std::fs::read(&to).unwrap(), b"mine");
-        std::fs::remove_file(&to).unwrap();
-        std::fs::create_dir(&from).unwrap();
-        std::fs::write(from.join("inside"), b"x").unwrap();
-        std::fs::write(&to, b"theirs").unwrap();
-        assert!(move_new(&from, &to).is_err());
-        assert_eq!(std::fs::read(&to).unwrap(), b"theirs");
-        std::fs::remove_file(&to).unwrap();
-        std::fs::create_dir(&to).unwrap();
-        std::fs::write(to.join("theirs"), b"y").unwrap();
-        assert!(move_new(&from, &to).is_err());
-        assert_eq!(std::fs::read(to.join("theirs")).unwrap(), b"y");
-        std::fs::remove_dir_all(&to).unwrap();
-        std::fs::create_dir(&to).unwrap();
-        move_new(&from, &to).unwrap();
-        assert_eq!(std::fs::read(to.join("inside")).unwrap(), b"x");
+        let clear = |path: &Path| match std::fs::symlink_metadata(path) {
+            Ok(m) if m.is_dir() => std::fs::remove_dir_all(path).unwrap(),
+            Ok(_) => std::fs::remove_file(path).unwrap(),
+            Err(_) => {}
+        };
+        // What can be at `to`, each to be left as it is.
+        let taken: [(&str, Make); 4] = [
+            ("a file", |to| std::fs::write(to, b"theirs").unwrap()),
+            ("a link", |to| symlink("elsewhere", to).unwrap()),
+            ("an empty folder", |to| std::fs::create_dir(to).unwrap()),
+            ("a folder", |to| {
+                std::fs::create_dir(to).unwrap();
+                std::fs::write(to.join("theirs"), b"y").unwrap();
+            }),
+        ];
+        let unchanged = |to: &Path, what: &str| {
+            let m = std::fs::symlink_metadata(to).unwrap();
+            match what {
+                "a file" => assert_eq!(std::fs::read(to).unwrap(), b"theirs"),
+                "a link" => assert_eq!(std::fs::read_link(to).unwrap(), Path::new("elsewhere")),
+                "an empty folder" => {
+                    assert!(m.is_dir() && std::fs::read_dir(to).unwrap().next().is_none())
+                }
+                _ => assert_eq!(std::fs::read(to.join("theirs")).unwrap(), b"y"),
+            }
+        };
+        // What can be at `from`, each to be moved as it is.
+        let moved: [(&str, Make); 4] = [
+            ("file", |from| std::fs::write(from, b"mine").unwrap()),
+            ("link", |from| symlink("settings elsewhere", from).unwrap()),
+            ("looping link", |from| symlink("from", from).unwrap()),
+            ("folder", |from| {
+                std::fs::create_dir(from).unwrap();
+                std::fs::write(from.join("inside"), b"x").unwrap();
+            }),
+        ];
+        let arrived = |to: &Path, what: &str| match what {
+            "file" => assert_eq!(std::fs::read(to).unwrap(), b"mine"),
+            "link" => assert_eq!(
+                std::fs::read_link(to).unwrap(),
+                Path::new("settings elsewhere")
+            ),
+            "looping link" => assert_eq!(std::fs::read_link(to).unwrap(), Path::new("from")),
+            _ => assert_eq!(std::fs::read(to.join("inside")).unwrap(), b"x"),
+        };
+        let probe = (dir.join("probe"), dir.join("probe.moved"));
+        std::fs::write(&probe.0, b"").unwrap();
+        let renameat2 = match rename_noreplace(&probe.0, &probe.1) {
+            Err(e) if matches!(e.raw_os_error(), Some(libc::EINVAL | libc::ENOSYS)) => {
+                eprintln!("(no RENAME_NOREPLACE here: {e}; only the move without it is tried)");
+                false
+            }
+            done => {
+                done.unwrap();
+                true
+            }
+        };
+        let moves: [(&str, Move); 2] = [
+            ("move_new", move_new),
+            ("move_new_by_link", move_new_by_link),
+        ];
+        for (how, move_it) in moves {
+            if how == "move_new" && !renameat2 {
+                continue;
+            }
+            for (what, make) in moved {
+                for (there, put) in taken {
+                    clear(&from);
+                    clear(&to);
+                    make(&from);
+                    put(&to);
+                    let done = move_it(&from, &to);
+                    // (Without renameat2, a folder takes an empty folder's
+                    // place: nothing there is lost.)
+                    if how == "move_new_by_link" && what == "folder" && there == "an empty folder" {
+                        done.unwrap();
+                        arrived(&to, what);
+                        continue;
+                    }
+                    assert!(done.is_err(), "{how}: a {what} over {there}");
+                    unchanged(&to, there);
+                    assert!(std::fs::symlink_metadata(&from).is_ok(), "{how}: {what}");
+                }
+                clear(&to);
+                move_it(&from, &to).unwrap();
+                assert!(std::fs::symlink_metadata(&from).is_err(), "{how}: {what}");
+                arrived(&to, what);
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Claude's round-22 review, Low 2 (a change from 0.3): a link at
+    /// settings.json that loops can't be read or looked through, and every
+    /// session's saves were held. The link itself is moved aside, and a save
+    /// writes a file in its place. One to nothing (its file elsewhere gone,
+    /// or not there yet) is moved aside too, as 0.3 kept it, not replaced
+    /// by the save.
+    #[test]
+    fn a_link_that_cant_be_read_through_is_moved_aside() {
+        use std::os::unix::fs::symlink;
+        let path = tmp("link");
+        let dir = path.parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(&dir).unwrap();
+        for to in [
+            Path::new("settings.json"),
+            &dir.join("elsewhere/settings.json"),
+        ] {
+            symlink(to, &path).unwrap();
+            let store: Store<App> = Store::load_from(path.clone());
+            assert_eq!(store.data.borrow().width, App::default().width);
+            let bad = bad_copy_path(&path);
+            assert_eq!(std::fs::read_link(&bad).unwrap(), to, "the link itself");
+            store.data.borrow_mut().width = 500;
+            store.save().unwrap();
+            assert!(std::fs::symlink_metadata(&path).unwrap().is_file());
+            assert_eq!(
+                Store::<App>::load_from(path.clone()).data.borrow().width,
+                500
+            );
+            std::fs::remove_file(&path).unwrap();
+            std::fs::remove_file(&bad).unwrap();
+        }
+        // A link to a file is read through, as 0.3 read it.
+        std::fs::write(dir.join("kept.json"), br#"{"width": 640}"#).unwrap();
+        symlink("kept.json", &path).unwrap();
+        let store: Store<App> = Store::load_from(path.clone());
+        assert_eq!(store.data.borrow().width, 640);
+        assert!(copies(&path).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Claude's round-22 review, Low 5: a file a load keeps aside, loaded
+    /// again with no save between (a run killed, runs of screenshots), was
+    /// copied again each time, till the names were taken and every load was
+    /// held. A copy of the same bytes there already is the copy.
+    #[test]
+    fn a_file_kept_aside_once_is_not_copied_again() {
+        let path = tmp("again");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"{ not json").unwrap();
+        for _ in 0..3 {
+            let _ = Store::<App>::load_from(path.clone());
+        }
+        let kept = copies(&path);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].1, b"{ not json");
+        // Other bytes: a copy of their own.
+        std::fs::write(&path, b"{ not json either").unwrap();
+        let _ = Store::<App>::load_from(path.clone());
+        let _ = Store::<App>::load_from(path.clone());
+        let kept = copies(&path);
+        assert_eq!(kept.len(), 2);
+        assert_eq!(kept[1].1, b"{ not json either");
     }
 
     /// Astra's twenty-first diff review, #7: `.bad.N` was made from the
@@ -1841,6 +2234,44 @@ mod tests {
         let e = again.save().unwrap_err();
         assert!(e.contains("theme_options (as it was)"), "{e}");
         assert_eq!(numbers(&Store::<Themed>::load_from(path)), Some(n));
+    }
+
+    /// Round 22's settings reviews, #4: a preference a save can't write
+    /// within its budget was written as the load read it, not as the last
+    /// save wrote it: options A loaded, B saved, then grown past the budget
+    /// and saved, the file went back to A; started without the field, it
+    /// was left out. It is written as the file holds it, the last save's.
+    /// (GMNB's own options never pass the budget: gmnb's
+    /// `the_largest_settings_gmnb_writes_are_within_every_budget`.)
+    #[test]
+    fn a_preference_past_its_budget_is_saved_as_the_last_save_wrote_it() {
+        let path = tmp("last-save");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let options = |store: &Store<Themed>| store.data.borrow().theme_options.clone();
+        for start in [r#"{"theme_options": {"a": {"x": "A"}}}"#, "{}"] {
+            std::fs::write(&path, start).unwrap();
+            let store = Store::<Themed>::load_from(path.clone());
+            store
+                .data
+                .borrow_mut()
+                .theme_options
+                .insert("b".into(), json!({"x": "B"}));
+            store.save().unwrap();
+            let b = options(&store);
+            store
+                .data
+                .borrow_mut()
+                .theme_options
+                .insert("c".into(), json!({"x": "c".repeat(FIELD_BUDGET)}));
+            let e = store.save().unwrap_err();
+            assert!(e.contains("theme_options (as it was)"), "{start}: {e}");
+            assert_eq!(
+                options(&Store::<Themed>::load_from(path.clone())),
+                b,
+                "{start}"
+            );
+            assert!(copies(&path).is_empty());
+        }
     }
 
     /// Astra's twentieth review, D1: a section past six times its budget as

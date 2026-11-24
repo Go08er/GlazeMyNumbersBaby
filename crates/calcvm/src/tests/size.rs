@@ -460,3 +460,59 @@ fn json_string_lengths_are_serde_jsons() {
         );
     }
 }
+
+/// Round 23 (round 22's settings reviews, finding 1: a calculator state
+/// past its budget that `fit_state` can't fit is left out by a save): the
+/// largest session the app can hold, each mode's History full (20 items,
+/// each the long calculation of 0.72 MB: 29 MB unbudgeted) and memory full
+/// (100 slots of 39 characters), the long calculation shown in each mode
+/// or one of 40 pastes in progress, is saved within the budget, and is a
+/// state `fit_state` reads and gives back as it is: no state the page
+/// saves is one the settings' load has to fit, or one it can't. (0.3's
+/// save, a426f5f, run on the same sessions: within the budget too.)
+#[test]
+fn the_largest_session_saves_within_its_budget() {
+    let slot = "-1.234567890123456789012345678901e+9999";
+    let memory = vec![slot; 100];
+    let full = || session(vec![long_item(); 20], vec![long_item(); 20], &memory);
+    let check = |vm: &CalculatorViewModel, what: &str| {
+        let saved = vm.save_state();
+        let len = json_string_len(&saved);
+        assert!(len <= MAX_STATE_BYTES, "{what}: {len}");
+        assert_eq!(
+            crate::fit_state(&saved).as_deref(),
+            Some(saved.as_str()),
+            "{what}"
+        );
+        let mut restored = new_vm();
+        restored.restore_state(&saved);
+        assert_eq!(restored.memory().len(), 100, "{what}");
+        assert_eq!(restored.save_state(), saved, "{what}");
+    };
+    let mut vm = full();
+    assert_eq!(vm.memory().len(), 100);
+    assert_eq!(held(&vm).map(|h| h.len()), [20, 20]);
+    assert!(unbudgeted(&vm) > 28_000_000, "{}", unbudgeted(&vm));
+    check(&vm, "Scientific");
+    vm.set_mode(CalcMode::Programmer);
+    check(&vm, "Programmer");
+    vm.set_mode(CalcMode::Standard);
+    check(&vm, "Standard");
+    // (Pasted first, then given the Histories and memory: pasting beside
+    // them takes a minute.)
+    let mut vm = new_vm();
+    vm.set_mode(CalcMode::Scientific);
+    for _ in 0..40 {
+        assert!(vm.paste(&sum_of_ones()));
+    }
+    let pasted: Value = serde_json::from_str(&vm.save_state()).unwrap();
+    let vm = session_from(
+        pasted,
+        vec![long_item(); 20],
+        vec![long_item(); 20],
+        &memory,
+    );
+    assert!(!vm.expression().is_empty());
+    assert_eq!(held(&vm).map(|h| h.len()), [20, 20]);
+    check(&vm, "in progress");
+}

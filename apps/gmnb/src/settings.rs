@@ -933,6 +933,133 @@ mod tests {
         assert!(b.contains_key("new") && !b.contains_key("old") && !b.contains_key("huge"));
     }
 
+    /// The largest settings GMNB itself writes: the saved options of
+    /// themes filled through `set_option` till it refuses, in the shape that
+    /// grows most when written out (short ids, empty text, many themes); the
+    /// frame-rate floor's 32 marks, each as long as a mark is; the built-in
+    /// record; a theme id of 32 characters; the calculator's state at its
+    /// 3 MiB; 14 equations of 1000 characters that each take six bytes in
+    /// JSON (`\u0001`); the converter's preferences, far longer than its
+    /// own.
+    fn largest_settings(themes: &str) -> Settings {
+        use crate::floor::{Caught, MAX_MARKS, Mark};
+        let mut s = Settings::default();
+        s.migrate();
+        'fill: for t in 0.. {
+            for o in 0..100 {
+                if !s.set_option(&format!("{themes}{t}"), &format!("{o}"), &text("")) {
+                    break 'fill;
+                }
+            }
+        }
+        let id = |n: usize| format!("{n:0>32}");
+        let marks: BTreeMap<String, Mark> = (0..MAX_MARKS)
+            .map(|n| {
+                let mark = Mark {
+                    files: format!("built-in:sha256:{};code:{:016x}", "f".repeat(64), u64::MAX),
+                    caught: Caught::Frame(0.123_457),
+                    at: i64::MIN,
+                    anyway: true,
+                };
+                (id(n), mark)
+            })
+            .collect();
+        s.set_slow_marks(&marks);
+        let record = gmnb_theme::theme::BUILT_IN
+            .iter()
+            .map(|b| (b.id.to_string(), gmnb_theme::install::digest(b)))
+            .collect();
+        s.set_built_in_record(&record);
+        s.active_theme = id(7);
+        s.pages.insert(
+            appcore::settings::CALCULATOR_PAGE.into(),
+            Value::from("x".repeat(calcvm::MAX_STATE_BYTES - 2)),
+        );
+        let equations: Vec<appcore::graph::SavedEquation> = (0..appcore::graph::MAX_EQUATIONS)
+            .map(|n| appcore::graph::SavedEquation {
+                text: "\u{1}".repeat(appcore::graph::MAX_EQUATION_CHARS),
+                color: usize::MAX - n,
+                style: "dash".into(),
+                hidden: true,
+            })
+            .collect();
+        s.pages.insert(
+            appcore::settings::GRAPHING_PAGE.into(),
+            serde_json::to_value(equations).unwrap(),
+        );
+        let converter = unitconv::view_model::ConverterPreferences {
+            unit_converter: Some("u".repeat(4096)),
+            currency_from: Some("f".repeat(4096)),
+            currency_to: Some("t".repeat(4096)),
+        };
+        s.pages
+            .insert("converter".into(), serde_json::to_value(converter).unwrap());
+        s
+    }
+
+    /// Round 22's settings reviews, #2 and #4: GMNB never puts a preference
+    /// past its budget, nor the file past its 4 MiB as written, so a save
+    /// of what it wrote never writes a preference "as it was" and never
+    /// evicts a page (the store's rules for those are for a file edited by
+    /// hand, or written by another program). Here the largest settings it
+    /// writes are saved: every section within its budget, the file within
+    /// the ceiling with room to spare, and loaded whole. Two GMNBs on one
+    /// file, each with its own largest settings, saving in turn: each save
+    /// writes its own whole (the file is the last one's), none within any
+    /// budget's reach, and nothing is kept aside.
+    #[test]
+    fn the_largest_settings_gmnb_writes_are_within_every_budget() {
+        use appcore::settings::{FIELD_BUDGET, MAX_SETTINGS_BYTES, section_budget};
+        let dir = std::env::temp_dir().join(format!("gmnb-largest-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        let largest = largest_settings("t");
+        let value = serde_json::to_value(&largest).unwrap();
+        let Value::Object(fields) = &value else {
+            unreachable!()
+        };
+        for (key, field) in fields {
+            let len = serde_json::to_vec(field).unwrap().len();
+            if key == appcore::settings::PAGES {
+                for (page, state) in field.as_object().unwrap() {
+                    let len = serde_json::to_vec(state).unwrap().len();
+                    assert!(len <= section_budget(Some(page)), "{page}: {len}");
+                }
+            } else {
+                assert!(len <= FIELD_BUDGET, "{key}: {len}");
+            }
+        }
+        let written = serde_json::to_vec_pretty(&value).unwrap().len() as u64;
+        assert!(written + (512 << 10) < MAX_SETTINGS_BYTES, "{written}");
+        let store = Store::load_from(path.clone());
+        *store.data.borrow_mut() = largest;
+        store.save().expect("within every budget");
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), written);
+
+        // Two GMNBs, A and B, saving in turn.
+        let a = Store::load_from(path.clone());
+        let b = Store::load_from(path.clone());
+        *a.data.borrow_mut() = largest_settings("a");
+        *b.data.borrow_mut() = largest_settings("b");
+        for (store, name) in [(&a, "a"), (&b, "b"), (&a, "a"), (&b, "b")] {
+            store.save().expect("within every budget");
+            let again = Store::load_from(path.clone());
+            let again = again.data.borrow();
+            assert_eq!(
+                serde_json::to_value(&*again).unwrap(),
+                serde_json::to_value(&*store.data.borrow()).unwrap(),
+                "{name}"
+            );
+        }
+        let names: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["settings.json"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// An action's options are saved all at once, or none of them is.
     #[test]
     fn an_actions_options_are_saved_together_or_not_at_all() {
