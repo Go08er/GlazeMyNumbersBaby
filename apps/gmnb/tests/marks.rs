@@ -72,7 +72,7 @@ impl Drop for Profile {
 
 /// GMNB started on `profile`, its theme `GMNB_THEME_DIR`'s if `dev`, with
 /// `env`; its stderr to a file of the profile's.
-fn start(display: &Path, profile: &Profile, dev: bool, env: &[(&str, &str)]) -> Child {
+fn start(display: &Path, profile: &Profile, dev: bool, env: &[(&str, &str)]) -> Running {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_gmnb"));
     for (name, _) in std::env::vars_os() {
         let name = name.to_string_lossy().to_string();
@@ -110,7 +110,27 @@ fn start(display: &Path, profile: &Profile, dev: bool, env: &[(&str, &str)]) -> 
     cmd.stdout(Stdio::null())
         .stderr(err)
         .spawn()
+        .map(|child| Running(Some(child)))
         .expect("GMNB started")
+}
+
+/// A GMNB under test, killed if the test ends first: an assertion failed
+/// mid-run left it running, its profile removed under it.
+struct Running(Option<Child>);
+
+impl Running {
+    fn id(&self) -> u32 {
+        self.0.as_ref().map_or(0, Child::id)
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
 }
 
 /// How a run ended: its exit code, or the signal that ended it; and what
@@ -122,7 +142,8 @@ struct Ended {
 }
 
 /// `child` waited for, at most `ms` (then killed).
-fn wait(profile: &Profile, mut child: Child, ms: u64) -> Ended {
+fn wait(profile: &Profile, mut running: Running, ms: u64) -> Ended {
+    let mut child = running.0.take().expect("a child running");
     let deadline = Instant::now() + Duration::from_millis(ms);
     let status = loop {
         if let Some(status) = child.try_wait().unwrap() {

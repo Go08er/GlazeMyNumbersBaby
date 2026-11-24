@@ -1088,7 +1088,7 @@ return { api = 1, name = "Dense", options = {
 }
 
 /// What the tiles hold together is counted at a density of 1, whatever each
-/// was drawn at, and the pool (512 MiB at 1) with it (Gemini's eleventh
+/// was drawn at, and the pool (128 MiB at 1) with it (Gemini's eleventh
 /// review: each tile kept its most in the bytes of the density it was drawn
 /// at, so after a change of scale the total mixed them: from 1 to 2 and
 /// back, four times what they held).
@@ -1241,14 +1241,14 @@ return { api = 1, name = "Seven", options = {
     assert_eq!(at, ["2"; 7], "{err}");
 }
 
-/// Settings' tiles together hold no more off-screen than their pool, 512
+/// Settings' tiles together hold no more off-screen than their pool, 128
 /// MiB, while it is open: past it, the tiles not drawn yet show a plain
 /// stand-in, and the report says why, once; opened again, it counts afresh
 /// (Astra's tenth review, item 3: GL and Vulkan keep what each tile held,
 /// after Settings closes too, and nothing bounded Settings as a whole; the
 /// owner's decision, round 23: one pool, a stand-in past it, nothing
 /// refused). 144 tiles of 96 circles over the whole of each, 4,128,768
-/// bytes: 130 are drawn (the 131st's drawing would take them past it: let
+/// bytes: 32 are drawn (the 33rd's drawing would take them past it: let
 /// go).
 #[test]
 fn tiles_past_what_they_may_hold_together_show_a_stand_in() {
@@ -1275,7 +1275,10 @@ return { api = 1, name = "Full", options = options }"#;
         THEME,
         &[(
             "GMNB_STEPS",
-            "settings;wait:4000;tiles;report;close;wait:500;settings;wait:4000;tiles;report;close;quit",
+            // (2 s for the first to go: closed, a dialog stays in the window
+            // till its closing is drawn, and a test run beside others drew it
+            // late, its 144 tiles counted with the next's.)
+            "settings;wait:4000;tiles;report;close;wait:2000;settings;wait:4000;tiles;report;close;quit",
         )],
         60_000,
     );
@@ -1288,7 +1291,7 @@ return { api = 1, name = "Full", options = options }"#;
     for (n, at) in tiles.iter().enumerate() {
         assert_eq!(at.len(), 144, "opened {n}: {err}");
         let drawn = at.iter().filter(|a| **a != "-").count();
-        assert_eq!(drawn, 130, "opened {n}: {at:?}");
+        assert_eq!(drawn, 32, "opened {n}: {at:?}");
     }
     let reports: Vec<&str> = err
         .lines()
@@ -1303,14 +1306,14 @@ return { api = 1, name = "Full", options = options }"#;
         );
     }
     // Opened again, its first tiles are drawn again.
-    assert!(err.contains("tile drawn 132"), "{err}");
+    assert!(err.contains("tile drawn 34"), "{err}");
     let held: Vec<f64> = err
         .lines()
         .filter_map(|l| l.strip_prefix("GMNB_STEPS: tiles hold "))
         .filter_map(|l| l.strip_suffix(" bytes")?.parse().ok())
         .collect();
     assert!(
-        held.iter().all(|h| *h <= 512.0 * 1024.0 * 1024.0),
+        held.iter().all(|h| *h <= 128.0 * 1024.0 * 1024.0),
         "{held:?}"
     );
 }
@@ -1356,7 +1359,7 @@ return { api = 1, name = "Growing", options = options }"#;
         .collect();
     assert_eq!(held.len(), 2, "{err}");
     assert_eq!(held[0], 0.0, "{err}");
-    assert_eq!(held[1], 130.0 * 4_128_768.0, "{err}");
+    assert_eq!(held[1], 32.0 * 4_128_768.0, "{err}");
     let reports: Vec<&str> = err
         .lines()
         .filter(|l| l.starts_with("GMNB_STEPS: report"))

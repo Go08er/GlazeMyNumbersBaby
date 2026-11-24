@@ -2119,7 +2119,7 @@ says so beside *Open themes folder*.
 | One library call's own work, which the time limit can't stop midway: a plain search (`string.find` with `plain` or a pattern of no magic characters, `string.split`); a pattern search (`find`, `match`, `gmatch`, `gsub`); `table.move` | 2^30 bytes (string × pattern); 2^26 (string bytes × the pattern's longest `[set]`); 2^20 elements. Past them the call is an error. |
 | Draw calls per `draw` | No count of their own since 0.4 (0.3: 4096): the hook's time limit and the frame's cost hold them. Within its 8 ms a Luau hook makes some 5,000 to 8,000 |
 | What a frame costs to draw | 1000 points for each 760 × 640 of what the layer is charged over (a keypad's or a readout's, the window too), and never fewer than 1000 ([Drawing per frame](#drawing-per-frame)) |
-| What the window's layers hold off-screen | 768 MiB for all the layers on screen together (Settings' preview tiles have none of their own: they share 512 MiB at a scale of 1, past which a tile shows a plain stand-in), whatever the window's size: the masks GL makes of what is filled, and the surfaces the effects are drawn into, by the window's device pixels ([What the layers hold off-screen](#what-the-layers-hold-off-screen)) |
+| What the window's layers hold off-screen | 768 MiB for all the layers on screen together (Settings' preview tiles have none of their own: they share 128 MiB at a scale of 1, past which a tile shows a plain stand-in), whatever the window's size: the masks GL makes of what is filled, and the surfaces the effects are drawn into, by the window's device pixels ([What the layers hold off-screen](#what-the-layers-hold-off-screen)) |
 | The memory of the whole of GMNB | 4 GiB, whatever the theme or the calculation (the kernel's `RLIMIT_DATA`); past 3.5 GiB the session is saved and the theme switched off ([The memory of the whole of GMNB](#the-memory-of-the-whole-of-gmnb)) |
 | What the window's frames cost (the frame-rate floor) | 10 frames a second over 10 s of the theme's frames, and no two frames past 0.5 s within 10 s of each other (one alone is forgiven): what each frame of the window costs to paint, not how often the theme asks for one. Under it the theme is switched off, unselected and marked slow; the user can use it anyway ([The frame-rate floor](#the-frame-rate-floor)) |
 | Open pushes / saves at once | No count of their own since 0.4 (0.3: 32 each): the hook's time limit holds them, at a few hundred clips or a thousand saves in 8 ms, and the frame's cost the effects |
@@ -2347,11 +2347,11 @@ pixels. A preview tile in Settings
 is no layer of the window's, and Settings may show many. A tile has no
 allowance of its own (the owner's decision, round 23): what it holds is
 counted in the device pixels of the scale it is shown at, and all the tiles
-of one build of Settings' rows share **512 MiB** (at a scale of 1; at
-another, as much for each device pixel, so 2 GiB at 2, and no more than
-that past 2: full at real scales of 3 and 4, a pool that grew on came to
-2.4 and 3.5 GB of private memory on GL on llvmpipe, and held at 2's,
-2.2 GB at both), each counted at its most; it is drawn at its scale factor (as Settings is built, before it
+of one build of Settings' rows share **128 MiB** (at a scale of 1; at
+another, as much for each device pixel, so 512 MiB at 2, and no more than
+that past 2: with 512 MiB at 1, full at real scales of 3 and 4, a pool that
+grew on came to 2.4 and 3.5 GB of private memory on GL on llvmpipe, and
+held at 2's, 2.2 GB at both), each counted at its most; it is drawn at its scale factor (as Settings is built, before it
 is shown, at its window's), and drawn again when that changes (every
 tile's at once, as the window goes to another screen, in Settings' passes,
 as their first drawing was), but not when it was drawn at that scale
@@ -2372,10 +2372,22 @@ with Settings open, scrolled through each time: 317 MB, then 447, 578,
 645, 685, 685 and 689 MB (on cairo, nothing is kept). Without any bound (round
 22, on llvmpipe), 384 tiles of 904 tile-sized circles in a blur of 100 took
 GMNB to its 4 GiB ceiling within 14 s of scrolling, and it ended. The pool's
-512 MiB is set from what the renderer really holds with it full at a scale
-of 2 (round 23, GL on llvmpipe, 384 tiles of each kind, Settings scrolled
-through, the base look's 348 MB included): the most GMNB's private memory came to was 1,457 MB with tiles of tile-sized circles (the dearest of the four kinds), 1,043 MB with circles in a blur of 100 (at 256 MiB: 925, 705, 513 MB with masks, 382 MB with opacity groups; at 64 MiB, 355 to 473 MB). The built-in themes'
-tiles hold half a megabyte together (Aurora's) or nothing.
+128 MiB is set from what the renderer really holds with it full, at its
+worst (round 23, GL on llvmpipe, the base look included). GL keeps each
+path it fills whose box is at most 256 device pixels as its whole mask,
+where the pool counts what the tile shows: a tile of 1,500 circles of
+radius 127 holds 393 MB of masks there for the 64 MB counted. With tiles
+that fill the pool, the theme reloaded every 3 s twelve times, GMNB's
+private memory came to 1,583 MB at most at a scale of 1 (circles of radius
+127), 1,981 MB at 2 (radius 63, the largest GTK keeps there) and 945 MB at
+3; at 192 MiB, 2.8 GB at 1 and at 2; at 256 MiB, 3.5 GB at 1, just under
+the backstop; at 512 MiB, 3.6 GB (and 1,457 MB with 384 tiles of
+tile-sized circles scrolled through, no reload). At GTK's own 15 s for its
+cache (GMNB sets 1 s: [The memory of the whole of
+GMNB](#the-memory-of-the-whole-of-gmnb)), each reload's masks stayed: a
+pool of 96 MiB grew by 370 MB a reload, to 3.7 GB after twelve. The
+built-in themes' tiles hold half a megabyte together (Aurora's) or
+nothing.
 
 Each kind holds, for each device pixel of what it covers (its box, as
 [Drawing per frame](#drawing-per-frame) counts it: cut to the clips open
@@ -2496,6 +2508,16 @@ renderer draws are shared with the card, and the ceiling doesn't count
 them (window-sized circles every frame: 162 MB counted, 1.8 GB resident): there the
 limit at the source bounds them, and the backstop, which reads what is
 resident, sees them.
+
+GTK's GL and Vulkan renderers keep each path a frame fills whose box is at
+most 256 pixels, as its whole mask, until it has gone unused for
+`GSK_CACHE_TIMEOUT` seconds, and free a page of such masks only once all of
+it has. A theme hands GTK new paths each frame (0.3 did too), so at GTK's
+own 15 s, 15 to 45 s of them stayed: on GL on llvmpipe, 30 translucent
+circles of radius 60 drawn each frame took GMNB to 2.96 GB in 30 s, and a
+few more would have met the backstop. GMNB sets `GSK_CACHE_TIMEOUT` to 1 s
+unless it is set: the same theme held 530 MB, its frames no slower (round
+23). The software renderer keeps no such masks.
 
 To get out of a theme that makes the window unusable, start GMNB with
 `--theme base` (or `GMNB_THEME=base`): it starts in the base look without

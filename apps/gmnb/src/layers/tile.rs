@@ -140,22 +140,28 @@ thread_local! {
 /// them, 250 MB more every time Settings was opened and scrolled through;
 /// round 22, with no bound: 384 tiles of 904 circles in a blur, GMNB at its
 /// 4 GiB ceiling within 14 s of scrolling, ended). Set from what GL on
-/// llvmpipe really holds with the pool full at a scale of 2, the base look's
-/// 348 MB included (round 23, the owner: well under the 3.5 GiB backstop, a
-/// peak of 2 GiB at most): full at
-/// a scale of 2, GMNB's private memory came to 1,457 MB at most (tiles of
-/// tile-sized circles, the dearest of four kinds; circles in a blur of 100,
-/// 1,043 MB; at 256 MiB 925 MB, at 64 MiB 473 MB).
-pub const TILES_OFFSCREEN_BYTES: f64 = 512.0 * 1024.0 * 1024.0;
+/// llvmpipe really holds with the pool full, the base look included (round
+/// 23, the owner: well under the 3.5 GiB backstop, a peak of 2 GiB at most),
+/// at its worst: GL keeps each filled path whose box is at most 256 device
+/// pixels as its whole mask, where the pool counts what the tile shows (a
+/// tile of 1,500 circles of radius 127 at a scale of 1: 393 MB of masks for
+/// the 64 MB counted), and with GMNB's 1 s for GTK's cache (`main`) a
+/// reload's masks stay a moment beside the next's. Tiles filling the pool,
+/// reloaded every 3 s twelve times: 1,583 MB at most at a scale of 1
+/// (circles of radius 127), 1,981 MB at 2 (radius 63, the largest GTK keeps
+/// there), 945 MB at 3; at 192 MiB, 2.8 GB at 1 and 2; at 256 MiB, 3.5 GB at
+/// 1; at 512 MiB, 3.6 GB (1,457 MB with 384 tiles of tile-sized circles, no
+/// reload, the measure first taken).
+pub const TILES_OFFSCREEN_BYTES: f64 = 128.0 * 1024.0 * 1024.0;
 
 /// What the tiles may hold together, as at a density of 1, drawn at
 /// `density`: [`TILES_OFFSCREEN_BYTES`], so as much again for each device
 /// pixel, up to a scale of 2; past it no more than at 2 in all, so fewer
-/// tiles fit (round 23: the pool full of tile-sized circles at real scales
-/// of 3 and 4 came to 2,403 and 3,541 MB of private memory on GL on llvmpipe,
-/// the second just under the 3.5 GiB backstop; held at 2's, 2,231 and 2,234
-/// MB; at 2, 1,457 MB). The built-in themes' tiles hold a few megabytes at
-/// any scale.
+/// tiles fit (round 23: with 512 MiB at 1, the pool full of tile-sized
+/// circles at real scales of 3 and 4 came to 2,403 and 3,541 MB of private
+/// memory on GL on llvmpipe, the second just under the 3.5 GiB backstop;
+/// held at 2's, 2,231 and 2,234 MB). The built-in themes' tiles hold a few
+/// megabytes at any scale.
 pub fn pool_at_one(density: f32) -> f64 {
     let d = if density.is_finite() && density > 0.0 {
         f64::from(density)

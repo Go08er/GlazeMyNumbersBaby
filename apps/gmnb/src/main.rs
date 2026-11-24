@@ -117,6 +117,19 @@ fn main() -> glib::ExitCode {
         // SAFETY: first thing in main, before GTK or any other thread starts.
         unsafe { std::env::set_var("__GL_YIELD", "USLEEP") };
     }
+    // GTK's GL and Vulkan renderers keep each path they fill whose box is
+    // at most 256 pixels, as its whole mask, until it has gone unused for
+    // GSK_CACHE_TIMEOUT (15 s by default; gsk/gpu/gskgpucachedfill.c), and
+    // free an atlas of them only once all of it has: a theme hands GTK new
+    // paths each frame, so 15 to 45 s of them stayed. On llvmpipe, 30
+    // translucent circles of radius 60 drawn each frame took GMNB to 2.96 GB
+    // in 30 s (past the memory backstop with a few more); at 1 s, 530 MB,
+    // and no frame slower (round 23). Settings' tiles too: each Reload's
+    // stayed. An explicit setting wins; the software renderer has no cache.
+    if std::env::var_os("GSK_CACHE_TIMEOUT").is_none() {
+        // SAFETY: first thing in main, before GTK or any other thread starts.
+        unsafe { std::env::set_var("GSK_CACHE_TIMEOUT", "1") };
+    }
     // "Vulkan acceleration" off: GSK's software renderer, from this launch
     // on (the renderer is picked when the first window is realised). An
     // explicit GSK_RENDERER wins.
