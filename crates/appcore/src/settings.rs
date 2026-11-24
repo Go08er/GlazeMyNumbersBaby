@@ -58,7 +58,7 @@
 //! and as read ([`read_bounded`]).
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -141,9 +141,6 @@ pub struct Store<T> {
     /// the file holds, or couldn't keep it aside, and a save would write
     /// over it.
     held: Option<String>,
-    /// The pages the file holds, as this store last read or wrote it: a
-    /// save that evicts one keeps the file aside first.
-    on_disk: RefCell<BTreeSet<String>>,
 }
 
 impl<T: Serialize + DeserializeOwned + Default> Store<T> {
@@ -163,7 +160,6 @@ impl<T: Serialize + DeserializeOwned + Default> Store<T> {
     /// saves.
     pub fn load_from(path: PathBuf) -> Store<T> {
         let mut loaded = serde_json::Map::new();
-        let mut on_disk = BTreeSet::new();
         // Held until the load knows what is there (Astra's twenty-first
         // diff review, #4a: a lookup refused, a folder without search
         // permission, was taken for no file, and a save after wrote over it).
@@ -195,9 +191,6 @@ impl<T: Serialize + DeserializeOwned + Default> Store<T> {
                                 .filter(|(key, _)| *key != PAGES)
                                 .map(|(key, field)| (key.clone(), field.clone()))
                                 .collect();
-                            if let Some(serde_json::Value::Object(pages)) = fields.get(PAGES) {
-                                on_disk = pages.keys().cloned().collect();
-                            }
                         }
                         let (data, whole) = from_value_lenient(read.value);
                         let lost = if !read.within || !whole {
@@ -249,7 +242,6 @@ impl<T: Serialize + DeserializeOwned + Default> Store<T> {
             data: RefCell::new(data),
             loaded,
             held,
-            on_disk: RefCell::new(on_disk),
         }
     }
 
@@ -278,7 +270,6 @@ impl<T: Serialize + DeserializeOwned + Default> Store<T> {
             data: RefCell::new(T::default()),
             loaded: serde_json::Map::new(),
             held: None,
-            on_disk: RefCell::new(BTreeSet::new()),
         }
     }
 
@@ -315,19 +306,13 @@ impl<T: Serialize + DeserializeOwned + Default> Store<T> {
         }
         // A page the file holds evicted: the file kept aside first, as it
         // is now (the module docs' list, 5).
-        if evicted
-            .iter()
-            .any(|page| self.on_disk.borrow().contains(page))
-            && let Some(why) = keep_before_replacing(&self.path)
+        if !evicted.is_empty()
+            && let Some(why) = keep_before_replacing(&self.path, &evicted)
         {
             return Err(why);
         }
         write_atomic(&self.path, &bytes)
             .map_err(|e| format!("could not save settings to {}: {e}", self.path.display()))?;
-        *self.on_disk.borrow_mut() = match value.get(PAGES) {
-            Some(serde_json::Value::Object(pages)) => pages.keys().cloned().collect(),
-            _ => BTreeSet::new(),
-        };
         if left_out.is_empty() {
             Ok(())
         } else {
@@ -705,14 +690,19 @@ fn read_settings(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
     }
 }
 
-/// Before a save replaces `path` with less than it holds (the module docs'
-/// list, 5): `path` kept aside as it is now. `None`, or why the save isn't
-/// made.
-fn keep_before_replacing(path: &Path) -> Option<String> {
+/// Before a save that leaves out `evicted` replaces `path` (the module
+/// docs' list, 5): `path` kept aside as it is now, if it holds one of them,
+/// or may (it isn't read whole, or not as a settings object). Decided by the
+/// file the save replaces (round 22's settings reviews, #2: by the pages
+/// the store last read or wrote, a page another program put in the file
+/// since was replaced with no copy, and a file it took out was copied).
+/// `None`, or why the save isn't made.
+fn keep_before_replacing(path: &Path, evicted: &[String]) -> Option<String> {
     let why = "is replaced by a save that leaves out pages it holds, for the file's ceiling";
     match read_settings(path) {
         Ok(None) => None,
-        Ok(Some(bytes)) => kept(path, Aside::Copy(&bytes), why),
+        Ok(Some(bytes)) if holds_page(&bytes, evicted) => kept(path, Aside::Copy(&bytes), why),
+        Ok(Some(_)) => None,
         Err(e) => match std::fs::metadata(path) {
             Ok(m) if m.is_file() || m.is_dir() => kept(path, Aside::Move, why),
             Ok(_) => None,
@@ -721,6 +711,24 @@ fn keep_before_replacing(path: &Path) -> Option<String> {
                 path.display()
             )),
         },
+    }
+}
+
+/// Whether settings file `bytes` holds one of `pages`, or may: it isn't a
+/// JSON object, or its `pages` is an object that can't be read (nested too
+/// deep).
+fn holds_page(bytes: &[u8], pages: &[String]) -> bool {
+    let text = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+    let text = String::from_utf8_lossy(text);
+    let Ok(fields) = serde_json::from_str::<BTreeMap<String, &RawValue>>(&text) else {
+        return true;
+    };
+    let Some(held) = fields.get(PAGES) else {
+        return false;
+    };
+    match serde_json::from_str::<BTreeMap<String, serde::de::IgnoredAny>>(held.get()) {
+        Ok(held) => pages.iter().any(|page| held.contains_key(page)),
+        Err(_) => held.get().starts_with('{'),
     }
 }
 
@@ -1605,6 +1613,52 @@ mod tests {
         let again = Store::<App>::load_from(path.clone());
         assert_eq!(again.page_state("calculator"), Some(json!(calculator)));
         assert_eq!(again.page_state("deep"), None);
+    }
+
+    /// Round 22's settings reviews, #2: whether a save that evicts a page
+    /// keeps the file first was decided by the pages the store last read or
+    /// wrote, not by the file it replaces. A page another program put in the
+    /// file since the load was replaced with no copy; and a file it took the
+    /// page out of was copied (with every name taken, the save refused). The
+    /// file the save replaces decides. (GMNB itself never evicts:
+    /// gmnb's `the_largest_settings_gmnb_writes_are_within_every_budget`.)
+    #[test]
+    fn an_evictions_copy_is_decided_by_the_file_it_replaces() {
+        let path = tmp("evict-file");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let calculator = "c".repeat(2 << 20);
+        let with_deep = serde_json::to_vec(&json!({
+            "width": 500,
+            "pages": { "calculator": calculator, "deep": deep_page() },
+        }))
+        .unwrap();
+        let without = serde_json::to_vec(&json!({
+            "width": 400,
+            "pages": { "calculator": calculator },
+        }))
+        .unwrap();
+        // Loaded without `deep`; the file holds it by the save.
+        std::fs::write(&path, &without).unwrap();
+        let store = Store::<App>::load_from(path.clone());
+        store.set_page_state("deep", deep_page());
+        std::fs::write(&path, &with_deep).unwrap();
+        assert!(store.save().unwrap_err().contains("pages.deep"));
+        let kept = copies(&path);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].1, with_deep);
+        std::fs::remove_file(&kept[0].0).unwrap();
+        // Loaded with it; the file no longer holds it by the save: nothing
+        // of it is lost, nothing kept.
+        std::fs::write(&path, &with_deep).unwrap();
+        let store = Store::<App>::load_from(path.clone());
+        std::fs::write(&path, &without).unwrap();
+        assert!(store.save().unwrap_err().contains("pages.deep"));
+        assert!(copies(&path).is_empty());
+        // A file that isn't a settings object may hold anything: kept.
+        std::fs::write(&path, b"{ not json").unwrap();
+        assert!(store.save().unwrap_err().contains("pages.deep"));
+        assert_eq!(copies(&path).len(), 1);
+        assert_eq!(copies(&path)[0].1, b"{ not json");
     }
 
     /// A save evicting a page the file holds, where nothing can be kept:
