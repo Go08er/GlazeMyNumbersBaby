@@ -693,7 +693,7 @@ impl Rig {
             Theme::load(Source::folder("t", &self.dir), limits).map_err(|e| e.to_string())?;
         theme
             .api()
-            .set_measure(Rc::new(replay::Measure(self.pango.clone())));
+            .set_measure(Rc::new(replay::Measure::new(self.pango.clone())));
         Ok(theme)
     }
 

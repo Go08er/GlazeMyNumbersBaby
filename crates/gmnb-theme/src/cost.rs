@@ -1454,8 +1454,10 @@ fn rect_box(r: &Rect) -> [f64; 4] {
 /// What a push or a save opened.
 #[derive(Debug)]
 struct Level {
-    /// The transform when it opened: given back when it closes.
+    /// The transform when it opened: given back when it closes; and whether
+    /// each of its steps was plain ([`Meter::plain`]).
     m: Affine,
+    plain: bool,
     /// Its history, and whether GTK may have pushed a frame since its last
     /// step, given back too (what GTK pushes inside a state it pops with
     /// it).
@@ -1620,6 +1622,13 @@ struct Local {
 #[derive(Debug)]
 pub(crate) struct Meter {
     m: Affine,
+    /// Whether each step of the transform in force was one GTK's floats and
+    /// Cairo's doubles take exactly ([`plain`]): a move of a multiple of a
+    /// quarter, a scale of a power of two, no turn. (A product of others may
+    /// be plain in the meter's doubles where GTK's floats aren't: under
+    /// `rotate(45) rotate(-45)` a clip at whole pixels was one Cairo grew a
+    /// pixel each way, the matrix found.)
+    plain: bool,
     levels: Vec<Level>,
     /// What can be seen, in the layer's coordinates: the layer, or for a
     /// keypad or a readout (which may draw beyond itself) the layer grown
@@ -1667,9 +1676,9 @@ pub(crate) struct Meter {
     /// charge returned then says so, not the frame's cost.
     pub(crate) refused: Option<String>,
     /// Each blur's own surface in its frame, its sides: its place among
-    /// the frame's blurs as pushed (the order GTK draws them in), how many
-    /// blurs are open around it, and its sides (for the app's tests of it
-    /// against GTK's nodes).
+    /// the frame's blurs as pushed (the order GTK draws them in, but in a
+    /// mask, whose source GTK draws first), how many blurs are open around
+    /// it, and its sides (for the app's tests of it against GTK's nodes).
     pub(crate) blur_surfaces: Vec<(usize, usize, [f64; 2])>,
     /// The blurs' surfaces that wait on a mask around them ([`Pending`]).
     pending: Vec<Pending>,
@@ -1685,26 +1694,28 @@ enum ClipStep {
     /// Nothing of it is drawn: a clip of no size or of nothing that can be
     /// seen, a mask GTK makes no node of.
     Nothing,
-    /// A clip's rect as written, in its transform (the layer from it).
-    Clip(Affine, [f64; 4]),
+    /// A clip's rect as written, in its transform (the layer from it), and
+    /// whether that transform's steps were plain ([`Meter::plain`]).
+    Clip(Affine, [f64; 4], bool),
     /// A mask's node's box, in its frame: Cairo clips to it, snapped out to
     /// whole pixels (`gsk_mask_node_draw`, `gdk_cairo_rectangle_snap_to_grid`).
-    Mask(Affine, [f64; 4]),
+    Mask(Affine, [f64; 4], bool),
     /// A mask whose node isn't known yet, the level of it: the blur is in
     /// its mask, and its source is drawn after.
     Unknown(u64),
     /// A shadow, in its transform: what it holds is drawn moved by each
     /// offset, a blurred one into a surface of the clip grown by its reach
     /// (`gsk_shadow_node_draw`, `gsk_cairo_blur_start_drawing`): how far
-    /// that reaches on each side, in its units; and each copy it draws.
-    Shadow(Affine, Reach, std::rc::Rc<[ShadowCopy]>),
+    /// that reaches on each side, in its units; each copy it draws; and
+    /// whether its transform's steps were plain.
+    Shadow(Affine, Reach, std::rc::Rc<[ShadowCopy]>, bool),
     /// A blur's surface, the layer to its frame and its reach: what is
     /// drawn in it is clipped to the clip there grown by that. And a box in
     /// its frame inside its node's for certain, so far (what it holds,
     /// [`Group::core`], where its frame is GTK's for certain): where the
     /// clip's extents start inside it, so does its surface, and the pixels
-    /// of the surface are known.
-    Blur(Affine, f64, Option<[f64; 4]>),
+    /// of the surface are known. And whether its frame's steps were plain.
+    Blur(Affine, f64, Option<[f64; 4]>, bool),
 }
 
 /// A copy a shadow draws of what it holds (`gsk_shadow_node_draw`): its
@@ -1752,12 +1763,12 @@ impl Grid {
     /// blur under `scale(1/8192, 1)` was 24,578 px wide where Cairo's was
     /// 8,194). Where the surface's pixels aren't known, or GTK's floats and
     /// the meter's may put an edge on either side of a pixel's (one within
-    /// a millionth of what makes it of one, but where the map is [`plain`]),
-    /// a pixel further out: the dearest. And which edges are Cairo's for
-    /// certain.
-    fn snap(&self, t: &Affine, r: [f64; 4]) -> ([f64; 4], [bool; 4]) {
+    /// a millionth of what makes it of one, but where the map and each step
+    /// that made it are [`plain`]), a pixel further out: the dearest. And
+    /// which edges are Cairo's for certain.
+    fn snap(&self, t: &Affine, r: [f64; 4], steps_plain: bool) -> ([f64; 4], [bool; 4]) {
         let b = t.bound(r);
-        let exact = plain_map(t, r);
+        let exact = steps_plain && plain_map(t, r);
         let [ta, tb, tc, td, te, tf] = t.0;
         let (mx, my) = (r[0].abs().max(r[2].abs()), r[1].abs().max(r[3].abs()));
         let size = [
@@ -1837,6 +1848,7 @@ fn sure_through(t: &Affine, sure: [bool; 4]) -> [bool; 4] {
 fn clip_in(steps: &[ClipStep], visible: [f64; 4], inv: &Affine, window: Grid) -> Option<[f64; 4]> {
     let at = Drawn {
         to: Affine::IDENTITY,
+        plain: true,
         grid: window,
         c: visible,
         sure: [window.origin.iter().all(Option::is_some); 4],
@@ -1853,6 +1865,7 @@ fn clip_in(steps: &[ClipStep], visible: [f64; 4], inv: &Affine, window: Grid) ->
 #[derive(Clone, Copy, Debug)]
 struct Drawn {
     to: Affine,
+    plain: bool,
     grid: Grid,
     c: [f64; 4],
     sure: [bool; 4],
@@ -1867,8 +1880,8 @@ fn clip_through(
     for (i, s) in steps.iter().enumerate() {
         match s {
             ClipStep::Nothing | ClipStep::Unknown(_) => return None,
-            ClipStep::Clip(m, r) | ClipStep::Mask(m, r) => {
-                let (b, b_sure) = at.grid.snap(&at.to.then(m), *r);
+            ClipStep::Clip(m, r, plain) | ClipStep::Mask(m, r, plain) => {
+                let (b, b_sure) = at.grid.snap(&at.to.then(m), *r, at.plain && *plain);
                 let met = meet(at.c, b)?;
                 for e in 0..4 {
                     // (Each edge from the one that cuts, or both, the same.)
@@ -1885,7 +1898,7 @@ fn clip_through(
                 }
                 at.c = met;
             }
-            ClipStep::Shadow(m, reach, copies) => {
+            ClipStep::Shadow(m, reach, copies, steps_plain) => {
                 let back = at.to.then(m).inverse()?;
                 // (A pixel of the surface drawn on, in the shadow's units.)
                 let px = back
@@ -1899,6 +1912,7 @@ fn clip_through(
                     // (All its draws as one box in its frame.)
                     at = Drawn {
                         to: m.inverse()?,
+                        plain: false,
                         grid: unknown,
                         c: reach_in(back.bound(at.c), *reach),
                         sure: [false; 4],
@@ -1918,6 +1932,7 @@ fn clip_through(
                         let c = grow(back.bound(at.c), k.reach);
                         draws.push(Drawn {
                             to: m.inverse()?,
+                            plain: false,
                             grid: unknown,
                             c: [c[0] - dx, c[1] - dy, c[2] - dx, c[3] - dy],
                             sure: [false; 4],
@@ -1934,6 +1949,7 @@ fn clip_through(
                         };
                         draws.push(Drawn {
                             to: at.to,
+                            plain: at.plain && *steps_plain && plain(sx) && plain(sy),
                             grid,
                             c: [c[0] - sx, c[1] - sy, c[2] - sx, c[3] - sy],
                             sure: at.sure,
@@ -1946,7 +1962,7 @@ fn clip_through(
                     .filter_map(|d| clip_through(rest, d, inv, budget))
                     .reduce(|a, b| union(Some(a), b));
             }
-            ClipStep::Blur(frame, by, core) => {
+            ClipStep::Blur(frame, by, core, plain) => {
                 let t = frame.then(&at.to.inverse()?);
                 let ext = t.bound(at.c);
                 let ext_sure = sure_through(&t, at.sure);
@@ -1960,6 +1976,7 @@ fn clip_through(
                 let [x0, y0, x1, y1] = grow(ext, *by);
                 at = Drawn {
                     to: *frame,
+                    plain: at.plain && *plain,
                     grid: Grid {
                         origin,
                         step: [1.0, 1.0],
@@ -2033,6 +2050,7 @@ impl Meter {
         };
         Meter {
             m: Affine::IDENTITY,
+            plain: true,
             levels: Vec::new(),
             visible,
             glyphs: rect_box(&glyphs),
@@ -2724,16 +2742,20 @@ impl Meter {
             Op::Translate(dx, dy) => {
                 self.record(op);
                 self.m.translate(f64::from(*dx), f64::from(*dy));
+                self.plain &= plain(f64::from(*dx)) && plain(f64::from(*dy));
                 return Ok(());
             }
             Op::Scale(sx, sy) => {
                 self.record(op);
                 self.m.scale(f64::from(*sx), f64::from(*sy));
+                let two = |v: f32| v != 0.0 && v.abs().log2().fract() == 0.0;
+                self.plain &= two(*sx) && two(*sy);
                 return Ok(());
             }
             Op::Rotate(degrees) => {
                 self.record(op);
                 self.m.rotate(f64::from(*degrees));
+                self.plain &= normalize_angle(*degrees) == 0.0;
                 return Ok(());
             }
             Op::Save => {
@@ -3345,6 +3367,7 @@ impl Meter {
             .unwrap_or(Affine::IDENTITY);
         self.levels.push(Level {
             m: self.m,
+            plain: self.plain,
             history: self.history.clone(),
             strong: self.strong,
             weight,
@@ -3412,7 +3435,7 @@ impl Meter {
                     steps.push(ClipStep::Nothing);
                     continue;
                 }
-                (Some(r), _) => steps.push(ClipStep::Clip(level.m, r)),
+                (Some(r), _) => steps.push(ClipStep::Clip(level.m, r, level.plain)),
                 (None, Some(None)) => {
                     steps.push(ClipStep::Nothing);
                     continue;
@@ -3424,7 +3447,7 @@ impl Meter {
                 // the two met, within the mask's.)
                 (Some((mode, mask, ..)), _) if !matches!(mode, MaskMode::InvertedAlpha) => {
                     steps.push(match mask {
-                        Some(b) => ClipStep::Mask(level.base, *b),
+                        Some(b) => ClipStep::Mask(level.base, *b, level.plain),
                         None => ClipStep::Nothing,
                     });
                 }
@@ -3433,7 +3456,12 @@ impl Meter {
                 _ => {}
             }
             if let Some(OwnReach::Shadow(o)) = level.own_reach {
-                steps.push(ClipStep::Shadow(level.m, o, level.shadow_copies.clone()));
+                steps.push(ClipStep::Shadow(
+                    level.m,
+                    o,
+                    level.shadow_copies.clone(),
+                    level.plain,
+                ));
             }
             if let Some(l) = level.locals.first() {
                 let core = if l.sure {
@@ -3441,10 +3469,14 @@ impl Meter {
                 } else {
                     None
                 };
+                // (Its frame shrunk by GTK's chain's scale: plain where that is
+                // a power of two.)
+                let shrunk = (level.m.magnitude() / l.inv.inverse().map_or(0.0, |f| f.magnitude())).log2();
                 steps.push(ClipStep::Blur(
                     l.inv,
                     gtk_blur_reach(0.5 * l.radius),
                     core,
+                    level.plain && shrunk.is_finite() && shrunk.fract() == 0.0,
                 ));
             }
         }
@@ -3452,14 +3484,15 @@ impl Meter {
     }
 
     /// The window's pixels in the layer's units ([`clip_in`]): from its
-    /// origin, a device pixel wide, where the window's scale is a whole
-    /// number (a layer is a widget, placed at whole pixels of the window's);
-    /// where it isn't, or in a preview's tile, placed where the meter
-    /// doesn't know, not known.
+    /// origin, a device pixel wide, where the window's scale is 1, 2 or 4
+    /// (a layer is a widget, placed at whole pixels of the window's, and a
+    /// device pixel is then a power of two of its units, which the meter's
+    /// doubles take exactly); at another scale, or in a preview's tile,
+    /// placed where the meter doesn't know, not known.
     fn window_grid(&self) -> Grid {
         let d = self.offscreen.density;
         let d = if d.is_finite() && d >= 1.0 { d } else { 1.0 };
-        let known = d.fract() == 0.0 && !self.tile;
+        let known = [1.0, 2.0, 4.0].contains(&d) && !self.tile;
         Grid {
             origin: [known.then_some(0.0); 2],
             step: [1.0 / d; 2],
@@ -3499,6 +3532,7 @@ impl Meter {
         };
         self.offscreen_closes(&level);
         self.m = level.m;
+        self.plain = level.plain;
         self.history = level.history.clone();
         self.strong = level.strong;
         if let Some(outer) = self.levels.last_mut() {
@@ -3756,7 +3790,7 @@ impl Meter {
             return Ok(());
         }
         let step = match node {
-            Some(b) => ClipStep::Mask(level.base, b),
+            Some(b) => ClipStep::Mask(level.base, b, level.plain),
             None => ClipStep::Nothing,
         };
         // (The mask's own pop charges as many times as the copies around

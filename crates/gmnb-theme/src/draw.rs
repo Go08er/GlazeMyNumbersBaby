@@ -1818,7 +1818,8 @@ impl Api {
         rec.offscreen = rec.meter.offscreen();
         rec.charged = rec.meter.charged();
         rec.charged_area = rec.meter.charged_area();
-        // (In the order the blurs were pushed: the order GTK draws them.)
+        // (In the order the blurs were pushed: the order GTK draws them,
+        // but a mask's, whose source GTK draws before its mask.)
         let mut surfaces = std::mem::take(&mut rec.meter.blur_surfaces);
         surfaces.sort_by_key(|s| s.0);
         rec.blur_surfaces = surfaces.into_iter().map(|(_, d, s)| (d, s)).collect();

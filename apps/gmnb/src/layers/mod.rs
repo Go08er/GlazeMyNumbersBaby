@@ -1264,7 +1264,7 @@ fn frames_arrived() {
 
 /// Measures `draw:text_size` with the widget's Pango context.
 pub fn measure(widget: &impl IsA<gtk::Widget>) -> Rc<dyn TextMeasure> {
-    Rc::new(replay::Measure(widget.pango_context()))
+    Rc::new(replay::Measure::new(widget.pango_context()))
 }
 
 #[cfg(test)]
@@ -1778,7 +1778,7 @@ end } } }
         let theme = theme_in(&dir.join("every"), &source);
         theme
             .api()
-            .set_measure(Rc::new(replay::Measure(pango.clone())));
+            .set_measure(Rc::new(replay::Measure::new(pango.clone())));
         let cell = |i: usize, hovered: bool, checked: bool| KeyCell {
             id: Some(i as u32),
             kind: KeyKind::Number,
