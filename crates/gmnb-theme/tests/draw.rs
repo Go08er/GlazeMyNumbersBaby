@@ -5905,7 +5905,8 @@ fn r21_a_blurs_surface_is_charged_where_nothing_in_it_is_seen() {
 /// Astra's twentieth review, C3: what nested shadows hold inside an opacity
 /// of 0 was charged as many times as Cairo draws it, though GTK draws none
 /// of it (it collects the opacity to a node of no colour). No copies are
-/// charged there; its boxes stay.
+/// charged there; its boxes stay. (And since Claude's diff review of round
+/// 22, #6, nothing of the shapes', the shadows' or the opacity's own.)
 #[test]
 fn r20_no_copies_are_charged_inside_an_opacity_of_0() {
     let mut zigzag = String::from("gmnb.path():move_to(0, 0)");
@@ -5930,7 +5931,230 @@ fn r20_no_copies_are_charged_inside_an_opacity_of_0() {
     };
     let (hidden, one, shown) = (cost(6, "0"), cost(1, "0"), cost(6, "1"));
     assert!(
-        hidden < 2.0 * one && shown > 10.0 * hidden,
+        hidden <= 2.0 * one && shown > 10.0 * hidden && shown > 0.0,
         "{hidden} {one} {shown}"
+    );
+}
+
+/// Round 23 (the two diff reviews of round 22): frames whose blur GTK makes
+/// a surface of past the software renderer's side, which the meter boxed
+/// smaller than GTK's nodes, each under `scale(0.002, 1)` and `rotate(10)`
+/// (or `scale(1, 0.002)`), alone and in a luminance mask (where GTK's
+/// process ends). Each is refused, naming the blur's surface as GTK makes it
+/// (`layers::blur_matrix` holds the meter's boxes to GTK's own at a tenth of
+/// the size); fd663d3 took each, its surface 22 px wide or less.
+fn r23_refused(name: &str, body: &str, sides: &str) {
+    for mask in ["", "luminance"] {
+        let body = match mask {
+            "" => format!("draw:save() {body} draw:restore()"),
+            mode => format!(
+                "draw:push_mask('{mode}') draw:rect(0, 0, 96, 72, '#ffffff') draw:pop() \
+                 draw:save() {body} draw:restore() draw:pop()"
+            ),
+        };
+        let e = charged(name, &body, 96.0, 72.0).unwrap_err();
+        assert!(
+            e.contains(&format!("a blur whose surface would be {sides} pixels")),
+            "{name} {mask}: {e}"
+        );
+    }
+}
+
+const R23_SQUASH: &str = "draw:scale(0.002, 1) draw:rotate(10)";
+
+/// Claude's #1 (B1, B2, B3) and Astra's #2: a rounded clip hands on what it
+/// holds whole unchanged, a node of no size too (a clip's line, a mask's
+/// point): the meter's rounded clip met it with the clip's box and dropped
+/// it, and the blur's box past it to a rect 40,000 away was 22 px wide,
+/// where GTK's is 40,022. Without the far rect, taken.
+#[test]
+fn r23_a_rounded_clip_hands_on_a_node_of_no_size() {
+    let line = "draw:push_clip(0, 0, 20, 60) draw:rect(-100, 0, 10, 50, '#ff0000') draw:pop()";
+    let point = "draw:push_mask('alpha') draw:rect(0, 100, 10, 10, '#ffffff') draw:pop() \
+                 draw:rect(0, 0, 10, 10, '#ff0000') draw:pop()";
+    for (what, radius, inner) in [("B1", 2, line), ("B2", 2, point), ("B3", 0, line)] {
+        let body = |far: &str| {
+            format!(
+                "{R23_SQUASH} draw:push_blur(4) {far} draw:push_clip(-5, -5, 30, 70, {radius}) {inner} \
+                 draw:pop() draw:pop()"
+            )
+        };
+        r23_refused(
+            what,
+            &body("draw:rect(40000, 0, 10, 50, '#ff0000')"),
+            "40022 x 62",
+        );
+        charged(
+            what,
+            &format!("draw:save() {} draw:restore()", body("")),
+            96.0,
+            72.0,
+        )
+        .unwrap_or_else(|e| panic!("{what}: {e}"));
+    }
+    // (Astra's: a plain clip's line where it would meet a rect beside it,
+    // in a rounded clip, beside a rect at the origin.)
+    r23_refused(
+        "astra-2",
+        &format!(
+            "{R23_SQUASH} draw:push_blur(4) draw:rect(0, 0, 10, 50, '#ff0000') \
+             draw:push_clip(39950, -10, 100, 80, 4) draw:push_clip(39940, 0, 5, 50) \
+             draw:rect(40000, 0, 10, 50, '#ff0000') draw:pop() draw:pop() draw:pop()"
+        ),
+        "40012 x 62",
+    );
+}
+
+/// Claude's #2 and Astra's #2: a blend whose parts hold nothing is GTK's node
+/// of two of no colour over (0, 0, 0, 0), at its frame's origin; the meter's
+/// was no node, and a blur's box was the rect's alone.
+#[test]
+fn r23_an_empty_blend_is_a_node_at_its_frames_origin() {
+    r23_refused(
+        "empty-blend",
+        &format!(
+            "{R23_SQUASH} draw:push_blur(4) draw:rect(40000, 0, 10, 50, '#ff0000') \
+             draw:push_blend('screen') draw:pop() draw:pop() draw:pop()"
+        ),
+        "40022 x 62",
+    );
+}
+
+/// Claude's #3: GTK's box of a mitred stroke grows its points by the mitre
+/// limit's four widths (replay sets none; GSK's is 4), whatever its joins;
+/// the meter's grew a line by its width, 10,022 px where GTK's surface is
+/// 40,022 x 92.
+#[test]
+fn r23_a_mitred_stroke_is_boxed_as_gtk_boxes_it() {
+    r23_refused(
+        "mitred",
+        &format!(
+            "{R23_SQUASH} draw:push_blur(4) draw:scale(5, 0.01) \
+             draw:stroke(gmnb.path():move_to(4000, 0):line_to(4002, 0), 1000, '#ff0000') draw:pop()"
+        ),
+        "40022 x 92",
+    );
+}
+
+/// Claude's #4: GTK's text node is its ink, and 127 acute accents on an "a"
+/// at a size of 512 ink 22 sizes above it; the meter's box reached one, a
+/// surface of 144 x 4,002 where GTK's is 13 x 34,481. Each mark stacked on a
+/// letter grows the box by half a size on every side.
+#[test]
+fn r23_marks_stacked_on_a_letter_are_boxed() {
+    r23_refused(
+        "marks",
+        "draw:scale(1, 0.002) draw:rotate(10) draw:push_blur(4) draw:scale(0.001, 3) \
+         draw:text('a' .. string.rep('\\u{301}', 127), 0, 11000, { size = 512 }, '#ff0000') draw:pop()",
+        "176 x 35482",
+    );
+}
+
+/// Astra's #1: a clip pushed under a turn has GTK push a frame of the turn
+/// first, and that frame stays after the clip is popped, empty or not: what
+/// follows is drawn in it, and boxed turned. The meter left the frame out
+/// with the clip of nothing, and boxed two rects 40,000 apart 22 px wide.
+#[test]
+fn r23_a_clip_of_nothing_keeps_the_frame_gtk_pushed_for_it() {
+    r23_refused(
+        "kept-frame",
+        "draw:scale(0.002, 1) draw:push_blur(4) draw:rotate(45) draw:push_clip(0, 0, 1, 1) draw:pop() \
+         draw:rotate(-45) draw:rect(0, 0, 10, 10, '#ff0000') draw:rect(0, 40000, 10, 10, '#ff0000') draw:pop()",
+        "20028 x 84",
+    );
+}
+
+/// Astra's #5 (a frame 0.3 drew, newly refused): replay sets each text in
+/// a save of its own, so GTK boxes each in its frame beside what follows;
+/// the meter made each turn a frame around the next, the box grown by 1.41
+/// at each of 32 turns of 45 degrees, a surface of 48,012 x 84, and refused
+/// the frame. Taken, its surface 46 x 58 (GTK's, 21 x 25).
+#[test]
+fn r23_text_in_a_save_of_its_own_is_boxed_beside_what_follows() {
+    let mut turns = String::new();
+    for i in 0..32 {
+        let a = if i % 2 == 0 { 45 } else { -45 };
+        turns += &format!("draw:rotate({a}) draw:text('x', 0, 0, {{ size = 16 }}, '#ffffff') ");
+    }
+    let (theme, _d) = background(
+        "turned-text",
+        "",
+        &format!(
+            "draw:save() draw:scale(0.002, 1) draw:circle(10, 10, 2, '#ff0000') draw:push_blur(4) \
+             {turns} draw:pop() draw:restore()"
+        ),
+    );
+    theme
+        .draw(
+            LayerKind::Background,
+            &Ctx::default(),
+            &Frame::sized(96.0, 72.0),
+        )
+        .map_err(message)
+        .unwrap();
+    let surfaces = theme.api().frame_blur_surfaces();
+    assert!(
+        surfaces.len() == 1 && surfaces[0].1[0] < 100.0 && surfaces[0].1[1] < 100.0,
+        "{surfaces:?}"
+    );
+}
+
+/// Astra's #6 (a frame 0.3 drew, newly refused): Cairo clips what a mask
+/// holds to the mask's node, its source's met with its mask's, and seven
+/// blurs over two rects beside a 760 x 640 window in a mask of a pixel make
+/// surfaces of 13 x 13; the meter charged each its surface met with the
+/// window, 1,064 points, and refused the frame. In the mask's mask, a
+/// blur's surface waits for the source; where that is empty, GTK draws
+/// nothing of the mask. Each taken at a hundredth of the allowance or less.
+#[test]
+fn r23_blurs_in_a_mask_take_its_clip() {
+    let beside = "draw:rect(-40, 0, 10, 640, '#000000') draw:rect(800, 0, 10, 640, '#000000')";
+    let seven = format!("draw:push_blur(4) {beside} draw:pop() ").repeat(7);
+    let pixel = "draw:rect(0, 0, 1, 1, '#ffffff')";
+    for body in [
+        format!("draw:push_mask('alpha') {pixel} draw:pop() {seven} draw:pop()"),
+        format!("draw:push_mask('alpha') {seven} draw:pop() draw:pop()"),
+        format!("draw:push_mask('alpha') {seven} draw:pop() {pixel} draw:pop()"),
+    ] {
+        let (cost, _) =
+            charged("masked-blurs", &body, 760.0, 640.0).unwrap_or_else(|e| panic!("{body}: {e}"));
+        assert!(cost < 0.01, "{cost} {body}");
+    }
+    // (Without the mask, GTK makes seven surfaces of the window: refused.)
+    assert!(charged("unmasked-blurs", &seven, 760.0, 640.0).is_err());
+}
+
+/// Claude's diff review of round 22, #6: in an opacity of 0 GTK makes a
+/// node of no colour of what it holds, and draws none of it; the meter
+/// still charged each shape its own (its area, its dashes and crossings, a
+/// box shadow's blur), a blend all the window and the opacity its group.
+/// None of it now: inside, a frame of them costs what the empty opacity
+/// does; seen, as before.
+#[test]
+fn r23_nothing_is_charged_in_an_opacity_of_0() {
+    let mut zigzag = String::from("gmnb.path():move_to(0, 0)");
+    for i in 0..400 {
+        zigzag.push_str(&format!(":line_to({}, {})", (i * 7) % 760, (i * 13) % 640));
+    }
+    let inside = format!(
+        "draw:push_blend('hue') draw:rect(0, 0, 760, 640, '#ff0000') draw:pop() \
+         draw:rect(0, 0, 760, 640, '#00ff00') draw:pop() \
+         draw:stroke({zigzag}, {{ width = 3, dash = {{ 1, 1 }} }}, '#0000ff') \
+         draw:shadow(10, 10, 300, 300, 40, {{ x = 0, y = 0, blur = 60, color = '#000000' }})"
+    );
+    let cost = |opacity: &str, body: &str| {
+        charged(
+            "hidden-own",
+            &format!("draw:push_opacity({opacity}) {body} draw:pop()"),
+            760.0,
+            640.0,
+        )
+        .unwrap()
+        .0
+    };
+    let (hidden, empty, shown) = (cost("0", &inside), cost("0", ""), cost("0.5", &inside));
+    assert!(
+        hidden <= empty + 1e-9 && shown > 0.05,
+        "{hidden} {empty} {shown}"
     );
 }

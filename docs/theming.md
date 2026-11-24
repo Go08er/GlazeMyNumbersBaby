@@ -1428,10 +1428,24 @@ What a call does with what it is given:
   call: a blur's surface with a side past 2^14 = 16,384 pixels in its own
   coordinates (the box GTK's nodes make of all that is handed GTK in it,
   seen or not: what is drawn under one transform boxed together in its
-  frame, then turned with it; a clip or a mask in it cutting it as GTK's
-  cut it, one that meets nothing still a node of no size, where the two
-  would meet or, a mask's, at its frame's origin; in its own frame's
-  units, grown by its reach and met with the window's extents there; charged and held so too, where nothing in it is seen: under a
+  frame, then turned with it, and the frame a clip, a blur or a shadow had
+  GTK push before it still the frame of what follows once it is popped,
+  whatever it held; text, which is set in a save of its own, boxed in the
+  frame GTK is in, beside what follows; a clip or a mask in it cutting it
+  as GTK's cut it, what a clip holds whole handed on unchanged (a node of
+  no size too, in a rounded clip as in a plain one), one that meets
+  nothing still a node of no size, where the two would meet or, a mask's,
+  at its frame's origin, and a mask's there too where its parts' boxes are
+  the meter's estimates; a blend whose parts hold nothing a node of no
+  size at its frame's origin; a stroke's box GTK's own, its points grown
+  by four widths where its joins are mitred; text's GTK's ink as the meter
+  estimates it, half a size more on every side for each mark stacked on a
+  character; in its own frame's units, grown by its reach and met with
+  the clip's extents there as Cairo has them: the window's, an outer
+  blur's surface in that blur's own frame, each clip's box in the pixels
+  of the surface it is drawn on, a mask's node, which for a blur in the
+  mask's mask is known once its source is drawn, and only then is the
+  blur's surface checked, charged and held; charged and held so too, where nothing in it is seen: under a
   turn and a scale that shrinks one way, tens of thousands
   of pixels wide on a small window; past Cairo's 32,767 the software
   renderer makes none, and leaves the window blank, or in a mask of
@@ -2285,13 +2299,13 @@ itself, takes seconds a frame at the cap for blurs and shadows.)
 | `draw:shadow`: over GTK's box of it (an inset one's, its box; an outset one's, its box grown on each side as far as its spread and its blur's reach, 2.82 times half its blur rounded up, carry what its offset moves past it) | 4.3 | |
 | And for each one seen at all, not by area, by its blur, from `box_shadow` in `cost.rs` (blurred by 3 or more; 0.3 below it): inset, or outset with the blur and corners swallowing the box | 0.15; 0.5 + 0.035 × blur^1.75 (inset in a box smaller than twice the blur: down to 0.15 of it); 0.001 × the radius squared; outset also 0.00013 a pixel of its box | in a box of 300 × 300 (its 4.3 by area with it): 292 at 10; 67 at 30; 8 at 100 |
 | And an outset shadow with room for its corners | 1 + 0.022 × the radius + 0.07 × the blur | 276 at 30 in a box of 120 × 120; 87 at 100 in one of 330 × 330 (its 4.3 by area with it) |
-| Text and glyphs (their box: the font's size by the characters of its widest line and one more, a character outside ASCII two, and three sizes tall for its first line and two for each line more; a glyph, the readout's whole value); with a gradient | 7; 23 + the paint's | |
+| Text and glyphs (their box: the font's size by the characters of its widest line and one more, a character outside ASCII two, a tab eight, the three-em dash three, and three sizes tall for its first line and two for each line more, and half a size more on every side for each mark of the longest run stacked on one character; a glyph, the readout's whole value); with a gradient | 7; 23 + the paint's | |
 | A font past the frame's first 8 (`draw:text`, `draw:text_size`; not by area) | 45 each | 21 more |
 | A character a font has not had yet in the frame, at each scale and turn; a script with a font of its own, in a font (not by area) | 0.35; 20 | |
-| `push_opacity`; `push_mask`; `push_blend` (all that can be seen; 190 for hue, saturation, color and luminosity, 100 for color-dodge, color-burn and soft-light; a mask of `"inverted-alpha"`, 190) | 13; 26; 48 | 76; 38 (5 inverted); 20 |
+| `push_opacity`; `push_mask`; `push_blend` (all that can be seen; 190 for hue, saturation, color and luminosity, 100 for color-dodge, color-burn and soft-light; a mask of `"inverted-alpha"`, 190). An opacity of 0, and all inside it, costs nothing but its fonts and their scripts: GTK makes a node of no colour of it, and draws none of it | 13; 26; 48 | 76; 38 (5 inverted); 20 |
 | A dash of a dashed `draw:stroke` (an on-interval of the pattern, however little of the layer it covers; the pattern's length over the path's: a path's points and control points joined, a circle or arc as its whole) | 0.015 a unit (a butt-capped dash is 1, another cap's 3) up to 262 144 units a frame, 0.2 a dash past them, and 0.01 more for each pixel of width of a round or square cap; not by area | in one stroke, 66 663 butt-capped; 15 383 round at 2 px, 952 at 100 px |
 | A filled or stroked path's lines (a curve's control points joined) that lie across each other: each pair whose boxes meet (a stroke's grown by half its width; a line and the one it is joined to are no pair), and four for each pair that crosses; not by area | 0.002 a unit stroked; 0.00035 filled | 500 000; 2 800 000 units |
-| `push_blur(r)`: over the surface it blurs (what is seen of what is drawn in it, as far as the blur reaches, 1.41 r and 3 px on screen at least, grown again by as much on every side, however little of it is seen; `r` in the layer's pixels as drawn; where it is larger, or where nothing in it is seen, the surface the software renderer makes in the blur's own frame (the box GTK's nodes make of all handed GTK in it, seen or not: what is drawn under one transform boxed together in its frame, then turned with it; a clip or a mask in it cutting it as GTK's cut it, one that meets nothing still a node of no size, where the two would meet or, a mask's, at its frame's origin; grown by its reach, met with the window's extents there): under a turn, a mirror or an uneven scale, the transform's, so that under `scale(-0.1, 0.1)` a blur over 100 × 100 px on screen blurs some 1,000 × 1,000 of its own, 32% of a 400 × 300 frame, where under `scale(0.1, 0.1)` it is 0.35%), and for each seen at all, not by area (0 for no blur) | 152; 0.2 | 3 at 100, 6 at 1; over one pixel, 39 at 100, 4 at 300 |
+| `push_blur(r)`: over the surface it blurs (what is seen of what is drawn in it, as far as the blur reaches, 1.41 r and 3 px on screen at least, grown again by as much on every side, however little of it is seen; `r` in the layer's pixels as drawn; where it is larger, or where nothing in it is seen, the surface the software renderer makes in the blur's own frame (the box GTK's nodes make of all handed GTK in it, seen or not, as the side check above has it: what is drawn under one transform boxed together in its frame, then turned with it, a clip's, a blur's or a shadow's frame kept after it, text beside what follows; a clip or a mask in it cutting it as GTK's cut it, what a clip holds whole handed on, one that meets nothing still a node of no size, where the two would meet or, a mask's, at its frame's origin, and a blend of nothing there too; grown by its reach, met with the clip's extents there, an outer blur's surface in its own frame and a mask's node, which a blur in the mask's mask waits for): under a turn, a mirror or an uneven scale, the transform's, so that under `scale(-0.1, 0.1)` a blur over 100 × 100 px on screen blurs some 1,000 × 1,000 of its own, 32% of a 400 × 300 frame, where under `scale(0.1, 0.1)` it is 0.35%), and for each seen at all, not by area (0 for no blur) | 152; 0.2 | 3 at 100, 6 at 1; over one pixel, 39 at 100, 4 at 300 |
 | `push_shadow`: each shadow over what is seen; and each blurred one over its surface, as a blur's (what is drawn moved by its offset on the layer), at its blur in the layer's pixels, or where it is larger over the surface the software renderer blurs it in (the clip's extents in the shadow's own units, at its scales: under a turn and a scale that shrinks one way, far more than its box on the screen), and 0.2. Its spread is drawn by nothing (`push_shadow` has none: GTK is given a shadow's colour, offset and blur), and costs nothing; a shadow of a clear colour (an alpha under 255/65535) GTK doesn't draw, and costs nothing either. What a `push_shadow` inside another holds is charged once for each of its shadows GTK draws and once more (the software renderer draws it that many times), each level further in multiplying again, at most 10^12 times; what a single level holds, once; and levels left open when `draw` returns are charged as popped | 13; 79 | 5 at 100 |
 
 The built-in themes' busiest frames, at rest and mid-animation (their
