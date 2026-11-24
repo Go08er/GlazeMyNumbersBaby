@@ -413,7 +413,7 @@ transition = { background = 160, shadow = 220, transform = { ms = 320, ease = "s
 ```
 
 Properties: `background`, `color`, `shadow`, `transform`, `filter`,
-`opacity`. A duration is milliseconds (0 to 5000), or `{ ms, ease }`. Eases:
+`opacity`. A duration is milliseconds (0 to 10⁹; 0.3: 5000), or `{ ms, ease }`. Eases:
 `"linear"`, `"ease"`, `"ease-in"`, `"ease-out"` (the default),
 `"ease-in-out"`, `"spring"` (overshoots a little:
 `cubic-bezier(0.34, 1.56, 0.64, 1)`), or four numbers for a cubic Bézier.
@@ -1829,9 +1829,9 @@ draw:image(picture, x, y, w, h)
 | `gmnb.module(file)` | Names a `.wasm` file of the theme's folder (a path inside it, as for fonts and pictures). The same file again is the same module. At the top of the file only: one named first inside a hook is never compiled, and its calls do nothing (a note). |
 | `module:call(name, ...)` | Calls the function the module exports as `name`. Arguments and results are numbers: an `i32` takes a whole number from −2³¹ to 2³² − 1 (the top half as the same bits), an `i64` a whole number, an `f32` or `f64` any number. Results come back as numbers (an `i32` signed). |
 | `module:write(offset, buffer)` | Copies the buffer into the module's memory at `offset`. |
-| `module:read(offset, length)` | A new buffer of `length` bytes of its memory at `offset`, 1 MiB at most. |
+| `module:read(offset, length)` | A new buffer of `length` bytes of its memory at `offset`, as many as the theme's memory has room for (0.3: 1 MiB at most); past that, or bytes not in its memory, `nil` and a note. |
 | `module:picture()` | A new picture for a module to fill: `{ width, height }` (its size now, 0 × 0 before the first `take`) with `:ready()` and `:take(module, offset, width, height)`. Each call makes another. Drawn by `draw:image` and `draw:tile` like any picture (smooth by default). |
-| `picture:take(module, offset, w, h)` | `w × h × 4` bytes of the module's memory at `offset` become the picture **for the layer taking it** (rule 6): red, green, blue, opacity, **premultiplied** (each colour already multiplied by the opacity, unlike `gmnb.pixels`' `set`), rows from the top. A colour above its pixel's opacity is clamped to it as the bytes are copied. Any shape of up to 262 144 pixels, 1 to 16 384 a side. `true` if it was taken. |
+| `picture:take(module, offset, w, h)` | `w × h × 4` bytes of the module's memory at `offset` become the picture **for the layer taking it** (rule 6): red, green, blue, opacity, **premultiplied** (each colour already multiplied by the opacity, unlike `gmnb.pixels`' `set`), rows from the top. A colour above its pixel's opacity is clamped to it as the bytes are copied. Any shape, 1 to 16 384 a side, its pixels within the image total (0.3: 262 144 pixels at most). `true` if it was taken. |
 | `picture:ready()` | Whether a `take` now would be taken. |
 
 The rules:
@@ -2315,8 +2315,10 @@ Swirls' cost 6% of what a frame may, Sprinkles' 12%, and Aurora's 11%
 (a result just after the equals key, or a new palette's four rays; 9%
 with thirteen keys' rays alive at once, and 20% with eight keys, a result
 and a new palette all at the same moment; Enter held down, a press and a
-result thirty times a second, 32 events alive, 25% at 300 × 400 and 57% at
-760 × 640, its dearest; its background standing, 5.5%:
+result thirty times a second, 60 events alive (all its layer's ring keeps
+of them: 0.3's kept 32, at 25% at 300 × 400 and 57% at 760 × 640), 39% at
+300 × 400 and 87 to 88% at 760 × 640, its dearest (at 33 a second, 76
+events, past 100% there: the frame is refused); its background standing, 5.5%:
 one field behind one mask and a gradient that runs straight down. A ray
 is charged by what it covers, so in a strip of a layer, 200 × 2160, the
 same moment costs 44%. 0.2's four blobs and two arcs, radial gradients

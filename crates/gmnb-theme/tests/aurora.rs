@@ -9,7 +9,9 @@
 mod common;
 
 use gmnb_theme::draw::{DisplayList, Filter, MaskMode, Op, Rect};
-use gmnb_theme::events::{Cause, Event, EventKind, KeyKind, Page, Source as PressSource, Via};
+use gmnb_theme::events::{
+    Cause, Event, EventKind, KeyKind, MAX_EVENTS, Page, Ring, Source as PressSource, Via,
+};
 use gmnb_theme::layer::{Drawn, Failure, Frame, LayerKind};
 use gmnb_theme::theme::{self, Source, Theme};
 use gmnb_theme::types::*;
@@ -1395,38 +1397,64 @@ fn dragging_the_colour_does_not_work_the_other_tiles_out_again() {
 
 /// Enter held down: the keyboard repeats the equals key thirty times a
 /// second, and each repeat is a press and a result; the background keeps
-/// up with them all, 32 events at a time, at any window size, and no frame
-/// is dropped (three would switch the background off).
+/// up with them all, as many as the layer's ring of events holds (all 60 of
+/// a second's repeats: 0.3's ring held 32), at any window size, and no
+/// frame is dropped (three would switch the background off). (Astra's
+/// round-23 sweep review, item 6: the test kept only the last 32.)
 #[test]
 fn enter_held_down_drops_no_frame() {
+    held_enter(&|| {
+        let theme = aurora();
+        assert!(
+            !theme
+                .hooks()
+                .iter()
+                .any(|(n, _, _)| n.ends_with("(theme.wasm)"))
+        );
+        theme
+    });
+}
+
+/// The same, of the shipped Aurora, whose background is its module's.
+#[test]
+fn enter_held_down_drops_no_frame_of_the_module() {
+    held_enter(&|| {
+        let theme = Theme::load_ready(Source::built_in("aurora").unwrap(), common::limits())
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert!(theme.notes.is_empty(), "{:#?}", theme.notes);
+        theme
+    });
+}
+
+/// Enter held for a second, then let go, through the layer's own ring.
+fn held_enter(load: &dyn Fn() -> Theme) {
     for (w, h) in [
         (300.0f32, 400.0f32),
         (760.0, 640.0),
         (1920.0, 1080.0),
         (3840.0, 2160.0),
     ] {
-        let mut theme = aurora();
+        let mut theme = load();
         let c = ctx(&theme, true, &[]);
         theme.style(&c).unwrap();
         let mut press_e = press(121, KeyKind::Equals, w * 0.5, h * 0.9);
         press_e.via = Some(Via::Keyboard);
         let mut result_e = outcome(EventKind::Result, w);
         result_e.via = Some(Via::Keyboard);
-        let mut worst = 0.0f64;
+        let lives = &theme.layer(LayerKind::Background).unwrap().events;
+        let mut ring = Ring::new(lives);
+        let (mut worst, mut most, mut repeated) = (0.0f64, 0, 0);
         for frame in 0..120 {
             let now = frame as f64 / 60.0;
             let repeats = ((now * 30.0).floor() as i64 + 1).min(30);
-            let born: Vec<f64> = (0..repeats)
-                .flat_map(|k| [k as f64 / 30.0, k as f64 / 30.0])
-                .collect();
-            let skip = born.len().saturating_sub(32);
-            let events: Vec<(f64, &Event)> = born
-                .iter()
-                .enumerate()
-                .skip(skip)
-                .map(|(i, at)| (now - at, if i % 2 == 0 { &press_e } else { &result_e }))
-                .filter(|(age, _)| *age < 1.15)
-                .collect();
+            while repeated < repeats {
+                let at = repeated as f64 / 30.0;
+                assert!(ring.push(at, press_e.clone()));
+                assert!(ring.push(at, result_e.clone()));
+                repeated += 1;
+            }
+            let events: Vec<(f64, &Event)> = ring.at(now).collect();
+            most = most.max(events.len());
             let f = Frame {
                 time: now,
                 dt: 1.0 / 60.0,
@@ -1436,7 +1464,17 @@ fn enter_held_down_drops_no_frame() {
             ok(theme.draw(LayerKind::Background, &c, &f));
             worst = worst.max(theme.api().frame_cost());
         }
-        assert!(worst < 0.75, "{w}x{h}: {worst}");
+        println!("{w}x{h}: {most} events at once, the dearest frame {worst:.3}");
+        assert!(
+            most > 32 && most <= MAX_EVENTS,
+            "{w}x{h}: {most} events at once"
+        );
+        // (Measured, Luau and the module alike: 0.87 to 0.88 of a frame at
+        // 760 × 640 with the 60 events, where the 32 this test kept cost
+        // 0.57; 0.39 to 0.58 at the other sizes. At 33 repeats a second,
+        // 76 events, the module's frames at 760 × 640 are refused, and three
+        // switch its background off: see notes/r23-sweep-fix1-astra-notes.md.)
+        assert!(worst < 0.95, "{w}x{h}: {worst}");
         assert!(
             theme
                 .hooks()

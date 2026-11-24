@@ -208,7 +208,7 @@ while the machine's processors were capped and shared with other work:
 1.3% (GIF), 2.2% (APNG) and 4.5% (WebP) for the soft 480×270 loop, 3.4%
 and 4.5% for the busy GIF and WebP of that size, 5.3%, 5.4% and 8.7% for
 the soft 760×640 loop, and 17.6% for the busy 760×640 WebP, which is
-close to all the quarter allows. A loop that fills the window is best
+close to all of the quarter of a core 0.3 allowed (0.4 allows one core). A loop that fills the window is best
 kept soft, or small and scaled up.
 
 For photographs and film, WebP is six times smaller than GIF. For flat
@@ -1251,7 +1251,7 @@ second of the authors' table, the media thread's own processor time
 | 760×640, busy detail | (too big) | (too big) | 17.6% |
 
 It is woken once a frame. Nothing was said to play slower: the busy
-760×640 WebP, the heaviest, keeps under the quarter. The whole app,
+760×640 WebP, the heaviest, keeps under the quarter of a core 0.3 allowed. The whole app,
 painting the window 24 times a second with the software renderer, used
 8 to 12% of a core at 480×270 and 23 to 35% at 760×640: scaling and
 painting a picture costs more than decoding it.

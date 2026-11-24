@@ -788,8 +788,9 @@ export type Module = {
 	call: (self: Module, name: string, ...number) -> ...number,
 	-- Copies the buffer into its memory at offset.
 	write: (self: Module, offset: number, data: buffer) -> (),
-	-- Copies length bytes of its memory at offset into a new buffer (1 MiB
-	-- at most).
+	-- Copies length bytes of its memory at offset into a new buffer, as
+	-- many as the theme's memory has room for (nil and a note past it;
+	-- 0.3: 1 MiB at most).
 	read: (self: Module, offset: number, length: number) -> buffer?,
 	-- A new picture for it to fill (no size until its first take).
 	picture: (self: Module) -> ModulePicture,

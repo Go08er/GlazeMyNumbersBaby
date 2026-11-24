@@ -406,7 +406,7 @@ line the same as a note kept already isn't added again).
   nothing and doesn't trap: it answers 0, and Settings shows a note, once a
   picture and reason (`picture_take: picture N: W×H pixels from where it asks
   aren't in the module's memory`, or `picture_take: picture N: W×H; a module's
-  picture is at most 262144 pixels, 1 to 16384 a side`), as Luau's `:take`
+  picture is 1 to 16384 pixels a side`), as Luau's `:take`
   answers false. `pixels_set`'s bytes outside the memory trap;
   of a still or an animation, it answers 0 with a note, as Luau's `set`
   answers false.
