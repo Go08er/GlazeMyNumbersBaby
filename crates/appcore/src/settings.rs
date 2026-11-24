@@ -425,6 +425,9 @@ fn read_sections(bytes: &[u8]) -> Option<Sections> {
         within &= value.is_some();
         value
     };
+    // (A page past its save budget that can't be fitted to it: as one over
+    // its budget.)
+    let mut unfit = false;
     let mut object = serde_json::Map::new();
     for (key, raw) in fields {
         let pages = (key == PAGES)
@@ -435,11 +438,13 @@ fn read_sections(bytes: &[u8]) -> Option<Sections> {
                 pages
                     .into_iter()
                     .filter_map(|(page, raw)| {
-                        section(raw, load_budget(Some(&page))).map(|state| {
-                            let fit = fit_page(&page, &state);
-                            fitted |= fit.is_some();
-                            (page.clone(), fit.unwrap_or(state))
-                        })
+                        let state = section(raw, load_budget(Some(&page)))?;
+                        let Some((state, fit)) = fit_page(&page, state) else {
+                            unfit = true;
+                            return None;
+                        };
+                        fitted |= fit;
+                        Some((page, state))
                     })
                     .collect(),
             ),
@@ -452,23 +457,29 @@ fn read_sections(bytes: &[u8]) -> Option<Sections> {
     }
     Some(Sections {
         value: Value::Object(object),
-        within,
+        within: within && !unfit,
         fitted,
     })
 }
 
-/// A page's state as loaded, fitted to what a save writes: the
+/// A page's state as loaded, within what a save writes, and whether it was
+/// fitted to it: as it is, if it is within its save budget; the
 /// calculator's, saved before its budget and past it, its oldest History
 /// left out as the page's own save leaves it out (Astra's twentieth review,
 /// D2, also in 0.3: a state past 3 MiB from before 0.4 was dropped whole by
-/// a save made before the calculator was shown). `None`: as it is (any
-/// other, or a state calcvm doesn't read, which the next save leaves out).
-fn fit_page(page: &str, state: &serde_json::Value) -> Option<serde_json::Value> {
-    match state {
-        serde_json::Value::String(saved)
-            if page == CALCULATOR_PAGE && json_len(state) > section_budget(Some(page)) =>
-        {
-            calcvm::fit_state(saved).map(serde_json::Value::String)
+/// a save made before the calculator was shown). `None`: past its save
+/// budget, and not a state calcvm reads, so not fitted, and dropped as a
+/// section over its budget is, the file kept aside first (round 22's
+/// settings reviews, #1, also in 0.3: it was kept, then left out by the
+/// next save, with no copy).
+fn fit_page(page: &str, state: serde_json::Value) -> Option<(serde_json::Value, bool)> {
+    // (Any other page's load budget is its save budget.)
+    if page != CALCULATOR_PAGE || json_len(&state) <= section_budget(Some(page)) {
+        return Some((state, false));
+    }
+    match &state {
+        serde_json::Value::String(saved) => {
+            calcvm::fit_state(saved).map(|fitted| (serde_json::Value::String(fitted), true))
         }
         _ => None,
     }
@@ -1517,6 +1528,50 @@ mod tests {
         let again = Store::<App>::load_from(path.clone());
         assert_eq!(again.page_state("calculator"), Some(json!(fitted)));
         assert_eq!(copies(&path).len(), 1, "the saved file loads whole");
+    }
+
+    /// Round 22's settings reviews, #1 (also in 0.3): a calculator state past
+    /// its save budget that calcvm can't fit (a string it doesn't read, a
+    /// state of no mode it has, an object) was kept at the load, the file
+    /// not kept aside, then left out by the next save: lost. It is dropped
+    /// at the load as a section over its budget is, the file kept aside
+    /// first, byte for byte, and the save writes the rest. (No such state is
+    /// one GMNB writes: its largest session saves within the budget, calcvm's
+    /// `the_largest_session_saves_within_its_budget`.)
+    #[test]
+    fn a_calculator_state_past_its_budget_that_cant_be_fitted_is_kept_aside() {
+        let path = tmp("unfit");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut no_mode: Value = serde_json::from_str(&nine_long_calculations()).unwrap();
+        no_mode["m"] = json!(9);
+        let no_mode = no_mode.to_string();
+        assert_eq!(calcvm::fit_state(&no_mode), None);
+        let over = calcvm::MAX_STATE_BYTES + (300 << 10);
+        for state in [
+            json!("x".repeat(over)),
+            json!(no_mode),
+            json!({ "h": "x".repeat(over) }),
+        ] {
+            assert!(json_len(&state) > calcvm::MAX_STATE_BYTES);
+            let text = serde_json::to_vec(&json!({
+                "width": 500,
+                "pages": { "calculator": state, "graphing": equations() },
+            }))
+            .unwrap();
+            std::fs::write(&path, &text).unwrap();
+            let store = Store::<App>::load_from(path.clone());
+            let kept = copies(&path);
+            assert_eq!(kept.len(), 1);
+            assert_eq!(kept[0].1, text);
+            assert_eq!(store.page_state("calculator"), None);
+            assert_eq!(store.data.borrow().width, 500);
+            store.save().unwrap();
+            let again = Store::<App>::load_from(path.clone());
+            assert_eq!(again.data.borrow().width, 500);
+            assert_eq!(again.page_state("graphing"), Some(equations()));
+            assert_eq!(copies(&path).len(), 1, "the saved file loads whole");
+            std::fs::remove_file(&kept[0].0).unwrap();
+        }
     }
 
     /// Round 21's sweep of the sizes compared (item 1), and round 22's
