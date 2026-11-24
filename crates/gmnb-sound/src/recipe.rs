@@ -42,9 +42,19 @@ pub mod limits {
     /// A sound file's sample rate, lowest and highest.
     pub const FILE_RATE: (u32, u32) = (8_000, 96_000);
     /// A recipe's effects. (Kept in round 23: each goes over the whole
-    /// sound, and no budget counts it. A recipe's layers have no count of
-    /// their own since then: [`LAYER_SECONDS`] holds them.)
+    /// sound, and no budget counts it.)
     pub const EFFECTS: usize = 4;
+    /// A recipe's layers. [`LAYER_SECONDS`] holds what they cost to render,
+    /// but each is read into a layer as the theme's call is made, before any
+    /// budget counts it, and one call can't be stopped. 0.3 took 8; the
+    /// round-23 sweep any number, and 400,000 made one call of 7 s (Astra's
+    /// sweep review); put back (the coordinator's ruling 5) where the worst
+    /// call stays under some 50 ms: a layer whose every table holds the 64
+    /// keys the reader looks at took some 120 µs to read (256 of them, one
+    /// call of 30 to 37 ms; 2,048, 257 to 295 ms), a layer as the guide
+    /// writes one, every field given, some 16 µs. Past it the sound is
+    /// silent, with a note.
+    pub const LAYERS: usize = 256;
     /// The layers of all of a theme's recipes together, in seconds.
     pub const LAYER_SECONDS: f64 = 64.0;
     /// Voices sounding at once: what bounds the mixer's time in the sound

@@ -608,7 +608,7 @@ changes one of the theme's options, none of which the table plays.
 gmnb.synth({
 	gain = 0.5,            -- how loud the finished sound's loudest moment is, 0 to 1
 	length = 1.2,          -- optional: the whole length, echoes included
-	layers = { … },        -- one or more tones or noises, mixed (0.3: 1 to 8)
+	layers = { … },        -- 1 to 256 tones or noises, mixed (0.3: 1 to 8)
 	effects = { … },       -- up to 4, applied to the mix in order
 })
 ```
@@ -850,7 +850,7 @@ These rows join [the contract's table](theming.md#limits-and-what-happens-when-a
 | Module pictures: count; size; changes | 4; any shape, 1 to 16 384 a side, its pixels within the image total (0.3: 262 144 pixels at most); 30 a second per layer ([Modules](theming.md#modules)) |
 | Sounds: count; length; all together | 256 (0.3: 32); 4 s; 8 MiB (43 s) |
 | Sound files: size; kinds | 1 MiB; WAV (8, 16, 24 or 32-bit, or float), Ogg Vorbis; 1 or 2 channels; 8 to 96 kHz |
-| Sound recipes: layers; effects; layer-seconds over the whole theme | any number (0.3: 8); 4; 64 |
+| Sound recipes: layers; effects; layer-seconds over the whole theme | 256 (0.3: 8); 4; 64 |
 | Voices at once; plays per event; the same event again | 256 (0.3: 12); any number (0.3: 4); not within 30 ms |
 | A `sounds` entry's list | any number of sounds (0.3: 8) |
 | A play: `volume`; `rate`; `pan`; `delay` | 0 to 1; 1/1024 or more, no upper bound of its own (0.3: 0.5 to 2); −1 to 1; 0 to 86 400 s, a play more than a second ahead held by the sound thread, keeping no output going, until a second before it starts (0.3: 0 to 1 s) |
@@ -1587,7 +1587,11 @@ read with the Rust one before suspecting the arithmetic.
 recipe may ask for (eight 4 s layers with FM, vibrato, tremolo and a
 gliding filter, and four effects) took 298 ms: 9.3 ms per layer-second.
 With 64 layer-seconds and 43 s of sound per theme, rendering everything a
-theme may declare stays near one second, on the sound thread.
+theme may declare stays near one second, on the sound thread. Reading a
+recipe is the `gmnb.synth` call's own work, on the main thread, before
+any of this: some 4 µs a layer of a field or two, 16 µs one with every
+field given, 120 µs one whose every table holds the 64 keys the reader
+looks at; at 256 layers, one call of some 30 ms at most.
 
 ### Sound files
 

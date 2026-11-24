@@ -2156,7 +2156,7 @@ says so beside *Open themes folder*.
 | Pixel pictures: size; count; changes | 16 384 a side, their pixels within "Images: total decoded" (0.3: 512×512); any number (0.3: 4); 30 a second each |
 | Sounds: count; length; all together | 256 (0.3: 32); 4 s; 8 MiB (43 s) |
 | Sound files: size; kinds | 1 MiB; WAV (8, 16, 24 or 32-bit, or float), Ogg Vorbis; 1 or 2 channels; 8 to 96 kHz |
-| Sound recipes: layers; effects; layer-seconds over the whole theme | any number (0.3: 8); 4; 64 |
+| Sound recipes: layers; effects; layer-seconds over the whole theme | 256 (0.3: 8); 4; 64 |
 | Voices at once; plays per event; the same event again | 256 (0.3: 12); any number (0.3: 4); not within 30 ms |
 | A `sounds` entry's list | any number of sounds (0.3: 8) |
 | A play: `volume`; `rate`; `pan`; `delay` | 0 to 1; 1/1024 or more, no upper bound of its own, as a faster voice only ends sooner (0.3: 0.5 to 2); −1 to 1; 0 to 86 400 s, a play more than a second ahead held by the sound thread, keeping no output going, until a second before it starts (0.3: 1 s) |
