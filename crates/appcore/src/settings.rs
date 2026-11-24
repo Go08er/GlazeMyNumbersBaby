@@ -134,9 +134,11 @@ pub struct Store<T> {
     path: PathBuf,
     pub data: RefCell<T>,
     /// The preferences (the top-level fields but [`PAGES`]) as the file
-    /// held them: one that can't be written back within its budget is
-    /// saved as it was ([`Store::save`]).
-    loaded: serde_json::Map<String, serde_json::Value>,
+    /// holds them, as far as this store knows: as the load read them, then
+    /// as each save wrote them. One that can't be written back within its
+    /// budget is saved as it is there ([`Store::save`]; round 22's settings
+    /// reviews, #4: as the load read it, a save in between went back).
+    saved: RefCell<serde_json::Map<String, serde_json::Value>>,
     /// Why this session's saves are skipped: the load couldn't tell what
     /// the file holds, or couldn't keep it aside, and a save would write
     /// over it.
@@ -240,7 +242,7 @@ impl<T: Serialize + DeserializeOwned + Default> Store<T> {
         Store {
             path,
             data: RefCell::new(data),
-            loaded,
+            saved: RefCell::new(loaded),
             held,
         }
     }
@@ -268,7 +270,7 @@ impl<T: Serialize + DeserializeOwned + Default> Store<T> {
         Store {
             path: PathBuf::new(),
             data: RefCell::new(T::default()),
-            loaded: serde_json::Map::new(),
+            saved: RefCell::new(serde_json::Map::new()),
             held: None,
         }
     }
@@ -295,7 +297,7 @@ impl<T: Serialize + DeserializeOwned + Default> Store<T> {
             bytes,
             left_out,
             evicted,
-        } = fit_sections(&mut value, &self.loaded)
+        } = fit_sections(&mut value, &self.saved.borrow())
             .map_err(|e| format!("could not serialise settings: {e}"))?;
         if bytes.len() as u64 > MAX_SETTINGS_BYTES {
             return Err(format!(
@@ -313,6 +315,13 @@ impl<T: Serialize + DeserializeOwned + Default> Store<T> {
         }
         write_atomic(&self.path, &bytes)
             .map_err(|e| format!("could not save settings to {}: {e}", self.path.display()))?;
+        if let serde_json::Value::Object(fields) = &value {
+            *self.saved.borrow_mut() = fields
+                .iter()
+                .filter(|(key, _)| *key != PAGES)
+                .map(|(key, field)| (key.clone(), field.clone()))
+                .collect();
+        }
         if left_out.is_empty() {
             Ok(())
         } else {
@@ -540,7 +549,7 @@ fn entry_len(key: &str, state: &serde_json::Value) -> usize {
 /// it over).
 fn fit_sections(
     value: &mut serde_json::Value,
-    loaded: &serde_json::Map<String, serde_json::Value>,
+    saved: &serde_json::Map<String, serde_json::Value>,
 ) -> serde_json::Result<Fitted> {
     use serde_json::Value;
     let mut left_out = Vec::new();
@@ -562,8 +571,8 @@ fn fit_sections(
             if within {
                 return true;
             }
-            // (As the file held it, if it did: what was there stays, D2.)
-            if let Some(was) = loaded
+            // (As the file holds it, if it does: what is there stays, D2.)
+            if let Some(was) = saved
                 .get(key)
                 .filter(|was| json_len(was) <= section_budget(None))
             {
@@ -1950,6 +1959,40 @@ mod tests {
         let e = again.save().unwrap_err();
         assert!(e.contains("theme_options (as it was)"), "{e}");
         assert_eq!(numbers(&Store::<Themed>::load_from(path)), Some(n));
+    }
+
+    /// Round 22's settings reviews, #4: a preference a save can't write
+    /// within its budget was written as the load read it, not as the last
+    /// save wrote it: options A loaded, B saved, then grown past the budget
+    /// and saved, the file went back to A; started without the field, it
+    /// was left out. It is written as the file holds it, the last save's.
+    /// (GMNB's own options never pass the budget: gmnb's
+    /// `the_largest_settings_gmnb_writes_are_within_every_budget`.)
+    #[test]
+    fn a_preference_past_its_budget_is_saved_as_the_last_save_wrote_it() {
+        let path = tmp("last-save");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let options = |store: &Store<Themed>| store.data.borrow().theme_options.clone();
+        for start in [r#"{"theme_options": {"a": {"x": "A"}}}"#, "{}"] {
+            std::fs::write(&path, start).unwrap();
+            let store = Store::<Themed>::load_from(path.clone());
+            store
+                .data
+                .borrow_mut()
+                .theme_options
+                .insert("b".into(), json!({"x": "B"}));
+            store.save().unwrap();
+            let b = options(&store);
+            store
+                .data
+                .borrow_mut()
+                .theme_options
+                .insert("c".into(), json!({"x": "c".repeat(FIELD_BUDGET)}));
+            let e = store.save().unwrap_err();
+            assert!(e.contains("theme_options (as it was)"), "{start}: {e}");
+            assert_eq!(options(&Store::<Themed>::load_from(path.clone())), b, "{start}");
+            assert!(copies(&path).is_empty());
+        }
     }
 
     /// Astra's twentieth review, D1: a section past six times its budget as
