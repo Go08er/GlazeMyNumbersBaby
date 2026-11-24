@@ -677,6 +677,98 @@ fn an_animation_the_app_cant_keep_up_with_plays_slower() {
     assert_eq!(frame_of(&drawn(&theme, quarter(21))).0, 1);
 }
 
+/// Runs `theme`'s background `times` frames on a layer clock as the app
+/// runs it (`Clock::begin`, the frame, `draw`, `Clock::end` with the sooner
+/// of what `draw` returned and the animation's next frame, the timer, then
+/// `Clock::fire`), from `now`: each frame's animation frame, its moment
+/// from the first, and the `frame.dt` it was told. `by_time`: the frame is
+/// given no animation clock (`play: None`), and animations play by
+/// `frame.time`, as in 0.3.
+fn on_a_clock(theme: &Theme, times: usize, by_time: bool) -> Vec<(u32, f64, f64)> {
+    use gmnb_theme::sched::{Clock, Conditions, Fire, Wait};
+    const RUN: Conditions = Conditions {
+        mapped: true,
+        active: true,
+        motion: true,
+        settled: false,
+    };
+    let mut c = Clock::new();
+    let start = 1000.0;
+    let mut now = start;
+    let mut shown = Vec::new();
+    for _ in 0..times {
+        let t = c.begin(now, RUN);
+        let frame = Frame {
+            time: t.time,
+            dt: t.dt,
+            play: (!by_time).then_some((t.play, t.play_dt)),
+            ..Frame::sized(400.0, 300.0)
+        };
+        let d = run(theme, &frame).unwrap_or_else(|e| panic!("at {}: {e:?}", now - start));
+        shown.push((frame_of(&d).0, now - start, t.dt));
+        let next = match (d.again, d.due) {
+            (Some(again), Some(due)) => Some(again.min(due)),
+            (again, due) => again.or(due),
+        };
+        let Wait::Timer(wait) = c.end(now, next, RUN) else {
+            panic!("at {}: {next:?}", now - start)
+        };
+        now += wait;
+        assert_eq!(c.fire(now, RUN), Fire::Draw);
+    }
+    shown
+}
+
+#[test]
+fn an_animations_long_frame_lasts_as_long_as_its_file_says_and_frame_dt_a_quarter_at_most() {
+    // The coordinator's ruling 4, round 23: a frame of 20 s, then one of
+    // 0.1 s, drawn on the layer's clock by a `draw` that returns nil (the
+    // layer waits for the animation's next frame) and is told `frame.dt`
+    // as 0.3 told it, never more than a quarter of a second.
+    let d = dir("long");
+    d.put("a.gif", &tiny_gif(4, 4, &[2000, 10]));
+    let theme = d.background(
+        r#"local a = gmnb.animation("a.gif")"#,
+        r#"
+        assert(frame.dt >= 0 and frame.dt <= 0.25, "frame.dt " .. frame.dt)
+        draw:image(a, 0, 0, 4, 4)
+        "#,
+    );
+    let shown = on_a_clock(&theme, 6, false);
+    let frames: Vec<u32> = shown.iter().map(|s| s.0).collect();
+    assert_eq!(frames, [0, 1, 0, 1, 0, 1], "{shown:?}");
+    // Frame 1 after 20 s, frame 0 again 0.1 s on, and so on: one wake a
+    // frame.
+    for ((_, at, _), want) in shown.iter().zip([0.0, 20.0, 20.1, 40.1, 40.2, 60.2]) {
+        assert!((at - want).abs() < 1e-6, "{shown:?}");
+    }
+    // `frame.dt`: a quarter of a second at the end of each long frame.
+    let dts: Vec<f64> = shown.iter().map(|s| s.2).collect();
+    for (got, want) in dts.iter().zip([0.0, 0.25, 0.1, 0.25, 0.1, 0.25]) {
+        assert!((got - want).abs() < 1e-6, "{dts:?}");
+    }
+    // Played by `frame.time` instead (0.3's way), the wake at 20 s finds
+    // the frame a quarter of a second on: it draws frame 0 again and
+    // waits 19.75 s more.
+    let by_time = on_a_clock(&theme, 3, true);
+    assert_eq!(
+        by_time.iter().map(|s| s.0).collect::<Vec<_>>(),
+        [0, 0, 0],
+        "{by_time:?}"
+    );
+    assert!((by_time[2].1 - 39.75).abs() < 1e-6, "{by_time:?}");
+    // An animation the app can't keep up with (half as fast as its file
+    // asks) shows each frame twice as long: the 20 s frame 40 s.
+    theme.api().set_slow(2.0);
+    let slowed = on_a_clock(&theme, 3, false);
+    assert_eq!(
+        slowed.iter().map(|s| s.0).collect::<Vec<_>>(),
+        [0, 1, 0],
+        "{slowed:?}"
+    );
+    assert!((slowed[1].1 - 40.0).abs() < 1e-6 && (slowed[2].1 - 40.2).abs() < 1e-6);
+}
+
 // ---- Pictures a theme fills ----------------------------------------------------------
 
 #[test]

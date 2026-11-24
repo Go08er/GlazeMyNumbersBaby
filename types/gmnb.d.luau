@@ -804,7 +804,8 @@ export type ImageOptions = {
 	-- smooth. "nearest": hard pixels.
 	filter: ("trilinear" | "linear" | "nearest")?,
 	-- Animations: where in the animation, in seconds. Left out, the
-	-- layer's clock, and the app schedules the next frame itself. Under
+	-- layer's clock, and the app schedules the next frame itself (each
+	-- frame as long as the file says, past `frame.dt`'s 0.25). Under
 	-- reduced motion and in a preview the first frame is shown whatever
 	-- this says.
 	time: number?,
@@ -947,7 +948,7 @@ export type Frame = {
 	-- Seconds this layer has spent animating; stands still otherwise.
 	time: number,
 	-- Seconds since this layer's previous frame while it animates, else 0;
-	-- at most 0.25, or the wait that frame asked for if that is longer.
+	-- never more than 0.25, however long a wait that frame asked for.
 	dt: number,
 	-- False: the desktop asked for reduced motion. Draw a still picture;
 	-- there are no events and requests for more frames are ignored.

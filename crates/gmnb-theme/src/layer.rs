@@ -154,8 +154,15 @@ pub struct DisplayValue<'a> {
 pub struct Frame<'a> {
     pub width: f32,
     pub height: f32,
+    /// `frame.time` and `frame.dt` ([`crate::sched::Timing`]).
     pub time: f64,
     pub dt: f64,
+    /// Where the animations the layer draws on its clock are, and how far
+    /// that moved since the frame before: the layer's animation clock, which
+    /// the theme isn't told ([`crate::sched::Timing::play`] and
+    /// [`crate::sched::Timing::play_dt`]). `None`: `time` and `dt`, as in
+    /// 0.3 (a frame made without a [`crate::sched::Clock`]).
+    pub play: Option<(f64, f64)>,
     pub motion: bool,
     pub settled: bool,
     pub active: bool,
@@ -185,6 +192,7 @@ impl Frame<'_> {
             height,
             time: 0.0,
             dt: 0.0,
+            play: None,
             motion: true,
             settled: false,
             active: true,

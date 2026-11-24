@@ -2287,10 +2287,11 @@ fn begin(kind: LayerKind, frame: &Frame) -> draw::Begin {
             None => r,
         }
     });
+    let (play, play_dt) = frame.play.unwrap_or((frame.time, frame.dt));
     draw::Begin {
         glyphs,
-        time: frame.time,
-        dt: frame.dt,
+        play,
+        play_dt,
         motion: frame.motion,
         still: false,
         layer: which << 60 | (place & ((1 << 60) - 1)),

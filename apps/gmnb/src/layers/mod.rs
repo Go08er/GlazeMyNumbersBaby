@@ -1079,6 +1079,7 @@ impl Instance {
                 height: size.1,
                 time: timing.time,
                 dt: timing.dt,
+                play: Some((timing.play, timing.play_dt)),
                 motion: c.motion,
                 settled: c.settled,
                 active: c.active,
