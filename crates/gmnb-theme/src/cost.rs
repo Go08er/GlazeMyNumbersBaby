@@ -3305,12 +3305,6 @@ impl Meter {
         }
     }
 
-    /// GTK is handed a call that checks the transform in force and makes no
-    /// node ([`checked_without_node`]): the frame it pushes where the check
-    /// fails stays, the frame of what follows in the level, as a clip's does
-    /// (Claude's meter review of round 23's second round, #1, and Astra's,
-    /// #1: a path's stand-in under a turn of 45 degrees left the rect after
-    /// it boxed 22 px wide in a blur's frame, where GTK's box was 4,022).
     /// Text in a gradient, of box `b` and core `core` ([`Ink::boxes`]), is
     /// handed GTK: replay draws the gradient over `paint` through the text as
     /// a mask, whose node is the two met in the frame GTK is in, or where
@@ -3354,6 +3348,12 @@ impl Meter {
         g.boxed = Some(union(g.boxed, node));
     }
 
+    /// GTK is handed a call that checks the transform in force and makes no
+    /// node ([`checked_without_node`]): the frame it pushes where the check
+    /// fails stays, the frame of what follows in the level, as a clip's does
+    /// (Claude's meter review of round 23's second round, #1, and Astra's,
+    /// #1: a path's stand-in under a turn of 45 degrees left the rect after
+    /// it boxed 22 px wide in a blur's frame, where GTK's box was 4,022).
     fn frame_here(&mut self) {
         let m = self.m;
         if let Some(level) = self.levels.last_mut()

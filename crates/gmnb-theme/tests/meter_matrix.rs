@@ -101,6 +101,14 @@
 //! its frame's origin, which the blurs around make their surfaces of: with
 //! the square, they may make less (each charged less or held less with it
 //! than without it).
+//! Since round 23's second meter round a clip that meets nothing on the
+//! window is still Cairo's clip in the surface it is drawn on, and a
+//! shadow's draws are followed one by one; the model's blurred copy is the
+//! clip's box in the shadow's frame, as GTK's surface for it is (under a turn
+//! of 45 degrees, past the window's corners: two cases the model said were
+//! nothing). Of 197,454 cases, 6,117 are counted: 3,563 for GTK's boxes,
+//! 1,129 for masks, 426 for copies, 105 for more than one, 894 for an empty
+//! blend.
 //! (`layers::blur_matrix` in the app holds the surface to GTK's nodes.)
 
 use std::fmt::Write as _;
