@@ -214,22 +214,18 @@ impl<T: Serialize + DeserializeOwned + Default> Store<T> {
                 };
                 data
             }
-            // Too big to copy in memory, a folder, or unreadable: moved
-            // aside, as 0.3 moved them (Astra's nineteenth review, F3: a
-            // folder was left, and no save could put the file in its
-            // place). A pipe, a socket or a device: left as it is, the next
-            // save puts a file in its place. Nothing to be seen there (a
-            // lookup refused): held.
+            // Too big to copy in memory, a folder, unreadable, or a link
+            // that can't be read through: moved aside ([`keep_unread`]). A
+            // pipe, a socket or a device: left as it is, the next save puts
+            // a file in its place. Nothing to be seen there (a lookup
+            // refused): held.
             Err(e) => {
-                match std::fs::metadata(&path) {
-                    Ok(m) if m.is_file() || m.is_dir() => {
-                        held = kept(
-                            &path,
-                            Aside::Move,
-                            "can't be read (too big, a folder, or unreadable)",
-                        );
-                    }
-                    Ok(_) => held = None,
+                match keep_unread(
+                    &path,
+                    "can't be read (too big, a folder, unreadable, or a link that can't be read \
+                     through)",
+                ) {
+                    Ok(why) => held = why,
                     Err(_) => eprintln!(
                         "settings: {} can't be looked at ({e}): it is left as it is, and this \
                          session's changes aren't saved",
@@ -654,6 +650,7 @@ impl<T: HasPages> Store<T> {
 }
 
 /// How [`keep_aside`] keeps a settings file.
+#[derive(Clone, Copy)]
 enum Aside<'a> {
     /// A copy of these bytes: the file as it was read.
     Copy(&'a [u8]),
@@ -690,11 +687,12 @@ fn kept(path: &Path, how: Aside, why: &str) -> Option<String> {
 
 /// The settings file at `path` read whole ([`read_bounded`]); `None` if its
 /// open finds nothing there; an error if anything else stops it (too big,
-/// not a file, unreadable, a lookup refused).
+/// not a file, unreadable, a lookup refused, a link to nothing: kept aside,
+/// as 0.3 kept it, not replaced by the next save).
 fn read_settings(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
     match read_bounded_or(path, MAX_READ_BYTES) {
         Ok(bytes) => Ok(Some(bytes)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !is_link(path) => Ok(None),
         Err(e) => Err(e),
     }
 }
@@ -712,15 +710,37 @@ fn keep_before_replacing(path: &Path, evicted: &[String]) -> Option<String> {
         Ok(None) => None,
         Ok(Some(bytes)) if holds_page(&bytes, evicted) => kept(path, Aside::Copy(&bytes), why),
         Ok(Some(_)) => None,
-        Err(e) => match std::fs::metadata(path) {
-            Ok(m) if m.is_file() || m.is_dir() => kept(path, Aside::Move, why),
-            Ok(_) => None,
-            Err(_) => Some(format!(
+        Err(e) => keep_unread(path, why).unwrap_or_else(|_| {
+            Some(format!(
                 "settings not saved to {}: it couldn't be looked at ({e})",
                 path.display()
-            )),
-        },
+            ))
+        }),
     }
+}
+
+/// What is done with `path`, which a read couldn't take whole: a file or a
+/// folder (too big, unreadable, a folder) is moved aside, as 0.3 moved them
+/// (Astra's nineteenth review, F3: a folder was left, and no save could put
+/// the file in its place); so is a link, however it ends, the link itself
+/// (Claude's round-22 review, Low 2: one that loops can't be looked through,
+/// and held every session's saves; the next save writes a file in its
+/// place). Anything else (a pipe, a socket, a device) is left for a save to
+/// replace. `None`, or why the saves that would replace it are held (it
+/// couldn't be moved); an error: it couldn't be looked at.
+fn keep_unread(path: &Path, why: &str) -> std::io::Result<Option<String>> {
+    let link = is_link(path);
+    match std::fs::metadata(path) {
+        _ if link => Ok(kept(path, Aside::Move, why)),
+        Ok(m) if m.is_file() || m.is_dir() => Ok(kept(path, Aside::Move, why)),
+        Ok(_) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Whether `path` is a link (not followed).
+fn is_link(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
 }
 
 /// Whether settings file `bytes` holds one of `pages`, or may: it isn't a
@@ -746,9 +766,11 @@ fn holds_page(bytes: &[u8], pages: &[String]) -> bool {
 /// never over one that is taken: every copy and move of a settings file
 /// goes through here (the coordinator, round 21: a `.bad` write's error was
 /// thrown away, Astra's twenty-first review, #2; and a `.bad` there was
-/// written over). A copy is made new and read back, byte for byte; a move
-/// never takes a name that is there ([`move_new`]) and is checked to have
-/// left `path` for it. The name it took, or why none could be.
+/// written over). A copy is made new and read back, byte for byte, unless
+/// one of those names holds the same bytes already (then that one is the
+/// copy); a move never takes a name that is there ([`move_new`]) and is
+/// checked to have left `path` for it. The name it took, or why none could
+/// be.
 fn keep_aside(path: &Path, how: Aside) -> Result<PathBuf, String> {
     use std::io::ErrorKind;
     let bad = bad_copy_path(path);
@@ -760,7 +782,18 @@ fn keep_aside(path: &Path, how: Aside) -> Result<PathBuf, String> {
         PathBuf::from(name)
     }));
     for to in names {
-        if std::fs::symlink_metadata(&to).is_ok() {
+        if let Ok(there) = std::fs::symlink_metadata(&to) {
+            // (A copy of the same bytes there already, made by a load with
+            // no save after it, a run killed or one of screenshots, is the
+            // copy: Claude's round-22 review, Low 5, copies piled up, and once
+            // the names were taken every load was held.)
+            if let Aside::Copy(bytes) = how
+                && there.is_file()
+                && there.len() == bytes.len() as u64
+                && read_bounded(&to, there.len()).as_deref() == Some(bytes)
+            {
+                return Ok(to);
+            }
             continue;
         }
         let kept = match how {
@@ -1957,6 +1990,64 @@ mod tests {
             }
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Claude's round-22 review, Low 2 (a change from 0.3): a link at
+    /// settings.json that loops can't be read or looked through, and every
+    /// session's saves were held. The link itself is moved aside, and a save
+    /// writes a file in its place. One to nothing (its file elsewhere gone,
+    /// or not there yet) is moved aside too, as 0.3 kept it, not replaced
+    /// by the save.
+    #[test]
+    fn a_link_that_cant_be_read_through_is_moved_aside() {
+        use std::os::unix::fs::symlink;
+        let path = tmp("link");
+        let dir = path.parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(&dir).unwrap();
+        for to in [Path::new("settings.json"), &dir.join("elsewhere/settings.json")] {
+            symlink(to, &path).unwrap();
+            let store: Store<App> = Store::load_from(path.clone());
+            assert_eq!(store.data.borrow().width, App::default().width);
+            let bad = bad_copy_path(&path);
+            assert_eq!(std::fs::read_link(&bad).unwrap(), to, "the link itself");
+            store.data.borrow_mut().width = 500;
+            store.save().unwrap();
+            assert!(std::fs::symlink_metadata(&path).unwrap().is_file());
+            assert_eq!(Store::<App>::load_from(path.clone()).data.borrow().width, 500);
+            std::fs::remove_file(&path).unwrap();
+            std::fs::remove_file(&bad).unwrap();
+        }
+        // A link to a file is read through, as 0.3 read it.
+        std::fs::write(dir.join("kept.json"), br#"{"width": 640}"#).unwrap();
+        symlink("kept.json", &path).unwrap();
+        let store: Store<App> = Store::load_from(path.clone());
+        assert_eq!(store.data.borrow().width, 640);
+        assert!(copies(&path).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Claude's round-22 review, Low 5: a file a load keeps aside, loaded
+    /// again with no save between (a run killed, runs of screenshots), was
+    /// copied again each time, till the names were taken and every load was
+    /// held. A copy of the same bytes there already is the copy.
+    #[test]
+    fn a_file_kept_aside_once_is_not_copied_again() {
+        let path = tmp("again");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"{ not json").unwrap();
+        for _ in 0..3 {
+            let _ = Store::<App>::load_from(path.clone());
+        }
+        let kept = copies(&path);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].1, b"{ not json");
+        // Other bytes: a copy of their own.
+        std::fs::write(&path, b"{ not json either").unwrap();
+        let _ = Store::<App>::load_from(path.clone());
+        let _ = Store::<App>::load_from(path.clone());
+        let kept = copies(&path);
+        assert_eq!(kept.len(), 2);
+        assert_eq!(kept[1].1, b"{ not json either");
     }
 
     /// Astra's twenty-first diff review, #7: `.bad.N` was made from the
