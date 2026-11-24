@@ -1933,6 +1933,9 @@ mod tests {
     #[test]
     fn a_move_never_replaces_what_is_there() {
         use std::os::unix::fs::symlink;
+        // What makes something at a name, and a move.
+        type Make = fn(&Path);
+        type Move = fn(&Path, &Path) -> std::io::Result<()>;
         let base = tmp("moves");
         let dir = base.parent().unwrap().to_path_buf();
         std::fs::create_dir_all(&dir).unwrap();
@@ -1943,7 +1946,7 @@ mod tests {
             Err(_) => {}
         };
         // What can be at `to`, each to be left as it is.
-        let taken: [(&str, fn(&Path)); 4] = [
+        let taken: [(&str, Make); 4] = [
             ("a file", |to| std::fs::write(to, b"theirs").unwrap()),
             ("a link", |to| symlink("elsewhere", to).unwrap()),
             ("an empty folder", |to| std::fs::create_dir(to).unwrap()),
@@ -1964,7 +1967,7 @@ mod tests {
             }
         };
         // What can be at `from`, each to be moved as it is.
-        let moved: [(&str, fn(&Path)); 4] = [
+        let moved: [(&str, Make); 4] = [
             ("file", |from| std::fs::write(from, b"mine").unwrap()),
             ("link", |from| symlink("settings elsewhere", from).unwrap()),
             ("looping link", |from| symlink("from", from).unwrap()),
@@ -1994,7 +1997,7 @@ mod tests {
                 true
             }
         };
-        let moves: [(&str, fn(&Path, &Path) -> std::io::Result<()>); 2] = [
+        let moves: [(&str, Move); 2] = [
             ("move_new", move_new),
             ("move_new_by_link", move_new_by_link),
         ];
