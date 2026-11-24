@@ -23,6 +23,13 @@ mod imp {
         /// The most it has held off-screen, in bytes at a density of 1
         /// ([`super::at_one`]): Settings counts its tiles' together.
         pub held: Cell<f64>,
+        /// The density `held` was counted at (0: nothing held yet), apart
+        /// from `drawn_at`: a stand-in shows no picture but keeps what it
+        /// held (Astra's round-23 tiles review 3, #1).
+        pub held_at: Cell<f32>,
+        /// It shows a stand-in, its drawing past what the tiles may hold
+        /// together ([`super::Tile::stand_in`]).
+        pub displaced: Cell<bool>,
         /// The theme that drew its picture, while it holds one (the paint
         /// marker names it: [`crate::marks::tile_drawn`]).
         pub owner: RefCell<Option<String>>,
@@ -287,19 +294,35 @@ impl Tile {
     }
 
     /// The most it has held off-screen since it was made, in bytes at a
-    /// density of 1 ([`at_one`]), whatever densities it was drawn at.
+    /// density of 1 ([`at_one`]), counted at [`Tile::held_at`].
     pub fn held(&self) -> f64 {
         self.imp().held.get()
     }
 
-    /// Drawn at another scale (the window went to a screen of another): what
-    /// it held at the last goes as it is drawn at this one, so that it is
-    /// counted afresh against the pool there, which past a scale of 2 holds
-    /// fewer bytes at a density of 1 ([`pool_at_one`]; Astra's round-23
-    /// review 2, #1: unchanged, it grew by nothing, and 32 tiles admitted at
-    /// 2 held 2,016 MiB of the device's at 4, where 512 MiB is all).
+    /// The density [`Tile::held`] was counted at (0: nothing held yet):
+    /// kept through a stand-in, whose `drawn_at` is 0.
+    pub fn held_at(&self) -> f32 {
+        self.imp().held_at.get()
+    }
+
+    /// Whether it shows a stand-in, its drawing past what the tiles may hold
+    /// together ([`Tile::stand_in`]), till it is drawn again.
+    pub fn displaced(&self) -> bool {
+        self.imp().displaced.get()
+    }
+
+    /// Drawn at another scale than what it holds was counted at (the window
+    /// went to a screen of another): what it held goes as it is drawn at
+    /// this one, so that it is counted afresh against the pool there, which
+    /// past a scale of 2 holds fewer bytes at a density of 1 ([`pool_at_one`];
+    /// Astra's round-23 review 2, #1: unchanged, it grew by nothing, and 32
+    /// tiles admitted at 2 held 2,016 MiB of the device's at 4, where 512 MiB
+    /// is all). A stand-in's too (review 3, #1: drawn at no scale, it kept
+    /// its charge at 2, and at 4 a picture costing no more at 1 was shown
+    /// whatever the pool there).
     pub fn forget_held(&self) {
         self.imp().held.set(0.0);
+        self.imp().held_at.set(0.0);
     }
 
     /// A plain stand-in in place of its picture (Settings' tiles hold their
@@ -308,8 +331,10 @@ impl Tile {
     pub fn stand_in(&self) {
         let imp = self.imp();
         imp.pending.set(true);
+        imp.displaced.set(true);
         // (Not drawn at any scale: back at one where its picture fitted, it
-        // is drawn again. Astra's round-23 review, Low 5.)
+        // is drawn again. Astra's round-23 review, Low 5. What it holds, and
+        // the density that was counted at, stay: `held_at`.)
         imp.drawn_at.set(0.0);
         imp.list.replace(None);
         if let Some(owner) = imp.owner.take() {
@@ -325,12 +350,19 @@ impl Tile {
     pub fn set_list(&self, drawn: Option<(DisplayList, f64)>, density: f32) {
         let imp = self.imp();
         imp.pending.set(false);
+        imp.displaced.set(false);
         imp.drawn_at.set(density);
         let (list, holds) = drawn.map_or((None, 0.0), |(list, holds)| (Some(list), holds));
         let holds = at_one(holds, density);
+        // (What it held at another density is no count at this one: Settings
+        // forgot it first, [`Tile::forget_held`].)
+        if imp.held_at.get() != density {
+            imp.held.set(0.0);
+        }
         if holds > imp.held.get() {
             imp.held.set(holds);
         }
+        imp.held_at.set(density);
         // The theme that drew it (the one showing: `Hub::preview`), for the
         // paint marker, while it holds a picture.
         let owner = list
