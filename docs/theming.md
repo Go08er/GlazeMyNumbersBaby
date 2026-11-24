@@ -360,9 +360,10 @@ gmnb.radial({ at = { 0.5, 0.4 }, radius = "farthest-corner", colors = { a, b } }
   `from` and `to` (linear), `center`, `radius` and `radius_y` (radial),
   `center` and `angle` (conic). Pixel placement is refused in `style`.
 
-A **Fill** is one paint, or several layered, topmost first (0.3 took
-up to 4):
-`{ gradient, "#00000033" }`.
+A **Fill** is one paint, or up to 64 layered, topmost first (0.3 took
+up to 4; a longer list is refused with a note, and the base value stays):
+`{ gradient, "#00000033" }`. (Each layer above the solid bottom one is a
+layer of the toolkit's `background-image`, which ends GMNB past 128.)
 
 ### Shadow, Border, Radius, Spacing
 
@@ -389,8 +390,10 @@ up to 4):
 
 - Every field is optional and fonts merge field by field:
   `font = { size = 22 }` changes only the size.
-- `family` is a name or a list of names to fall back through. Font files
-  in the theme's `fonts` list are known by the family name inside the file.
+- `family` is a name or a list of up to 64 names to fall back through
+  (0.3: 8; a longer list is refused with a note, and the base value stays:
+  the toolkit ends GMNB past 128). Font files in the theme's `fonts` list
+  are known by the family name inside the file.
 - `spacing` is letter spacing in em. `features` are OpenType tags
   (`"tnum"`, or `"ss01=0"` to switch one off). `variations` set a variable
   font's axes.
@@ -2131,7 +2134,7 @@ says so beside *Open themes folder*.
 | Fonts: file; count; faces; total | 64 MiB; any number; 16,384 faces together (a collection's each, at most 1,024 in one; a plain font's one), a file that would take them past it left out with a note; 256 MiB (0.3: 16 MiB; 8; 64 a collection, 512 in all; 32 MiB). A font file is read whole for its names, so a file is held to the size of the largest a theme ships (CJK collections), not unbounded; its faces join the font map as the theme loads, outside any frame (at 16,384 one-face files, some 3 s of the main thread) |
 | Any string the theme returns or passes to the app | 1 MiB for all the strings of one value together, one string as much (longer: refused; 0.3 refused a string past 4 KiB). A table that names one string or one table again is read at each place, so the 1 MiB and 20,000 values count each place; a line of `print` or `gmnb.warn` is cut short at 16 KiB instead, and the log keeps no more than its last 200 lines and 16 KiB. A NUL character (`"\0"`) in any text GMNB shows (the theme's name, description, author, version and licence, its labels and credits, what it prints, its notes and errors) is shown as `�`; in a name, description, label or title, with a note |
 | A `credits` text file; all of a theme's together | 64 KiB; 512 KiB (0.3: 8 files) |
-| Options: per theme; actions on one; family names in one font | 24; any number (0.3: 4); any number, of any length (0.3: 8, of 128 bytes) |
+| Options: per theme; actions on one; family names in one font; paints in one fill | 24; any number (0.3: 4); 64, of any length (0.3: 8, of 128 bytes); 64 (0.3: 4). Past them a list is refused with a note: the toolkit ends GMNB at more than 128 elements of a list it is written as, and a state's overlays add two to a fill |
 | Events kept per layer; longest kept | 256 (0.3: 32); as long as the layer's `events` table says (0.3: 5 s) |
 | Images: formats | PNG, JPEG, WebP, GIF |
 | Animations: file; frame size; frames; count | 8 MiB; 1024×1024; as many as the file holds (0.3: 2048); any number (0.3: 4) |

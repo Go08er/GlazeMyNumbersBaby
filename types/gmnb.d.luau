@@ -50,7 +50,7 @@ export type Gradient = {
 
 export type Paint = Color | Gradient
 
--- One paint, or layers of them, topmost first.
+-- One paint, or up to 64 layers of them, topmost first.
 export type Fill = Paint | { Paint }
 
 export type Shadow = {
@@ -73,7 +73,7 @@ export type Radius = number | { number }
 export type Spacing = number | { number }
 
 export type Font = {
-	-- A family name, or several to fall back through. Names only: the font
+	-- A family name, or up to 64 to fall back through. Names only: the font
 	-- files come from the theme's `fonts` list or the system.
 	family: (string | { string })?,
 	-- Pixels.
@@ -222,7 +222,7 @@ export type Colors = {
 	series: ({ Rgba } | { string })?,
 }
 
--- Font families: one name, or several to fall back through.
+-- Font families: one name, or up to 64 to fall back through.
 export type Fonts = {
 	-- Everything but the readout.
 	ui: (string | { string })?,
