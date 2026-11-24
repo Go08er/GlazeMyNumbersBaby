@@ -945,7 +945,8 @@ export type Frame = {
 	height: number,
 	-- Seconds this layer has spent animating; stands still otherwise.
 	time: number,
-	-- Seconds since this layer's previous frame while it animates, else 0.
+	-- Seconds since this layer's previous frame while it animates, else 0;
+	-- at most 0.25, or the wait that frame asked for if that is longer.
 	dt: number,
 	-- False: the desktop asked for reduced motion. Draw a still picture;
 	-- there are no events and requests for more frames are ignored.

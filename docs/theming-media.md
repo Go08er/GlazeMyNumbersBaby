@@ -166,7 +166,12 @@ end
 ```
 
 Frames are shown as the file says, none shorter than 1/50 s (0.3 showed
-at most 30 a second: a faster animation kept its speed and skipped frames).
+at most 30 a second: a faster animation kept its speed and skipped frames),
+and a long one as long as it says: the layer woken for the next frame is
+that far on (`frame.dt` is the wait it asked for). (0.3 held a frame to
+10 s, and moved the layer's clock on a quarter of a second at each wake,
+so a frame of more than that was drawn again and waited again: one of a
+second lasted 2.5 s, one of 10 s some 205 s.)
 
 **Your own clock.** Pass `time` to say where in the animation you are;
 the app then schedules nothing, and what `draw` returns decides as usual.

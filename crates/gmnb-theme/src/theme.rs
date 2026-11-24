@@ -2271,6 +2271,7 @@ fn begin(kind: LayerKind, frame: &Frame) -> draw::Begin {
     draw::Begin {
         glyphs,
         time: frame.time,
+        dt: frame.dt,
         motion: frame.motion,
         still: false,
         layer: which << 60 | (place & ((1 << 60) - 1)),

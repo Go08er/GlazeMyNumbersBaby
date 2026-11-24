@@ -1205,7 +1205,7 @@ layers = {
 |---|---|
 | `width`, `height` | The layer's size. |
 | `time` | Seconds this layer has spent animating. It stands still whenever the layer isn't being animated. |
-| `dt` | Seconds since this layer's previous frame, **if that frame asked for another** (returned a number) and the clock has run since; else 0. It doesn't matter what caused this frame: an event or a pointer move in the middle of an animation still gets the time since the last frame. Never more than 0.25. Add it up to run your own clock. |
+| `dt` | Seconds since this layer's previous frame, **if that frame asked for another** (returned a number) and the clock has run since; else 0. It doesn't matter what caused this frame: an event or a pointer move in the middle of an animation still gets the time since the last frame. Never more than 0.25, or than the wait that frame asked for if that is longer: a frame that asked for 20 seconds and is drawn 20 seconds later gets 20 (0.3: 0.25 at most, so an animation's frame longer than a quarter of a second, played on the layer's clock, was drawn again and waited again). Add it up to run your own clock. |
 | `motion` | `false`: the desktop asked for reduced motion. Draw a still picture. There are no events, `dt` is 0 and what you return is ignored. |
 | `settled` | `true`: nothing has happened for 45 seconds and the app stopped the clock. Requests for frames wait until something happens. |
 | `active` | The window is the one in use. |
