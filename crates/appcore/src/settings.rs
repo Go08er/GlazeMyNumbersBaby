@@ -21,26 +21,44 @@
 //!   calculator state saved before saves were budgeted is fitted as it
 //!   loads, as the page's own save fits it (its oldest History left out).
 //!
-//! # What a load can't keep
+//! # What is kept aside
 //!
-//! A load that isn't lossless (a section dropped, a calculator state
-//! fitted, bytes that aren't UTF-8 mended, or anything the next save would
-//! write otherwise: a field left out, a page that puts the file over its
-//! ceiling as written) first keeps the file, byte for byte, at the first
-//! free name of `<path>.bad`, `<path>.bad.1` … ([`keep_aside`]; a file it
-//! can't read, or a folder in its place, is moved there). If nothing can be
-//! kept there, the file is never written over: that session's saves are
-//! skipped, with a note (the coordinator's ruling, round 21).
+//! The file is kept, byte for byte, only where something it holds is
+//! knowingly left out, a closed list (round 22), each where it happens:
+//!
+//! 1. a load drops a section: over its budget, nested past what the parser
+//!    reads, or of the wrong type (which then takes its default);
+//! 2. a load fits a calculator state saved before its budget;
+//! 3. a load mends bytes that aren't UTF-8;
+//! 4. the file can't be read (too big, unreadable, or a folder: moved
+//!    aside) or isn't a JSON object (copied);
+//! 5. a save evicts a page the file holds, for the ceiling (copied as the
+//!    file is then, before the save replaces it).
+//!
+//! It is kept at the first free name of `<path>.bad`, `<path>.bad.1` …
+//! `<path>.bad.99`, never over one ([`keep_aside`]). Where none can be
+//! made, the file is never written over: a load holds the session's saves,
+//! a save is skipped, each with a note (the coordinator's ruling, round
+//! 21). Until a load knows what is there (the file read whole and parsed,
+//! or kept aside; or none: its open finds nothing), the session's saves
+//! are held too: a lookup refused isn't taken for no file.
+//!
+//! Anything else a save writes otherwise than the file held is written
+//! without a copy, as 0.3 wrote it: a field this version doesn't know, and
+//! in a file edited by hand, a member repeated (the last is read), a number
+//! a 64-bit float doesn't hold exactly (it is read as one), a theme's
+//! options that aren't an object, a built-in theme's record that isn't a
+//! string. Neither 0.3 nor this version writes any of them.
 //!
 //! # Sizes, as measured
 //!
 //! A section is measured in compact JSON, its budget's unit, at the load
-//! and at the save alike ([`json_len`]); the file, as written
-//! ([`fit_sections`] measures each eviction by writing the file again) and
-//! as read ([`read_bounded`]).
+//! and at the save alike ([`json_len`]); the file, as written (an eviction
+//! measures each page once, as it is written in its place: [`fit_sections`])
+//! and as read ([`read_bounded`]).
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -119,9 +137,13 @@ pub struct Store<T> {
     /// held them: one that can't be written back within its budget is
     /// saved as it was ([`Store::save`]).
     loaded: serde_json::Map<String, serde_json::Value>,
-    /// Why this session's saves are skipped: the load couldn't keep the
-    /// file aside, and a save would write over what it couldn't keep.
+    /// Why this session's saves are skipped: the load couldn't tell what
+    /// the file holds, or couldn't keep it aside, and a save would write
+    /// over it.
     held: Option<String>,
+    /// The pages the file holds, as this store last read or wrote it: a
+    /// save that evicts one keeps the file aside first.
+    on_disk: RefCell<BTreeSet<String>>,
 }
 
 impl<T: Serialize + DeserializeOwned + Default> Store<T> {
@@ -140,89 +162,93 @@ impl<T: Serialize + DeserializeOwned + Default> Store<T> {
     /// aside holds this session's saves.
     pub fn load_from(path: PathBuf) -> Store<T> {
         let mut loaded = serde_json::Map::new();
-        let mut held = None;
-        let mut keep = |how: Aside, why: &str| match keep_aside(&path, how) {
-            Ok(to) => eprintln!(
-                "settings: {} {why}: kept as {}",
-                path.display(),
-                to.display()
-            ),
-            Err(e) => {
-                eprintln!(
-                    "settings: {} {why}, and couldn't be kept aside ({e}): it is left as it is, \
-                     and this session's changes aren't saved",
-                    path.display()
-                );
-                held = Some(format!(
-                    "settings not saved to {}: it couldn't be kept aside before a save replaced \
-                     what the load couldn't keep ({e})",
-                    path.display()
-                ));
+        let mut on_disk = BTreeSet::new();
+        // Held until the load knows what is there (Astra's twenty-first
+        // diff review, #4a: a lookup refused, a folder without search
+        // permission, was taken for no file, and a save after wrote over it).
+        let mut held = Some(format!(
+            "settings not saved to {}: what is there couldn't be read, and a save would replace it",
+            path.display()
+        ));
+        let data = match read_settings(&path) {
+            Ok(None) => {
+                held = None;
+                T::default()
             }
-        };
-        let data = match std::fs::symlink_metadata(&path) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => T::default(),
-            _ => match read_bounded(&path, MAX_READ_BYTES) {
-                Some(bytes) => {
-                    // A byte-order mark an editor put first is read past,
-                    // and bytes that aren't UTF-8 (a damaged file) are read
-                    // as U+FFFD where they are: either took the whole file
-                    // for one that isn't JSON, every setting lost (round 5,
-                    // area E). What was changed so is kept aside.
-                    let text = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
-                    let text = String::from_utf8_lossy(text);
-                    let mended = matches!(text, std::borrow::Cow::Owned(_));
-                    let (data, lost) = match read_sections(text.as_bytes()) {
-                        Some(read) => {
-                            if let serde_json::Value::Object(fields) = &read.value {
-                                loaded = fields
-                                    .iter()
-                                    .filter(|(key, _)| *key != PAGES)
-                                    .map(|(key, field)| (key.clone(), field.clone()))
-                                    .collect();
+            Ok(Some(bytes)) => {
+                // A byte-order mark an editor put first is read past,
+                // and bytes that aren't UTF-8 (a damaged file) are read
+                // as U+FFFD where they are: either took the whole file
+                // for one that isn't JSON, every setting lost (round 5,
+                // area E). What was changed so is kept aside.
+                let text = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
+                let text = String::from_utf8_lossy(text);
+                // What the load leaves out, a flag where it does (the module
+                // docs' list).
+                let mended = matches!(text, std::borrow::Cow::Owned(_));
+                let (data, lost) = match read_sections(text.as_bytes()) {
+                    Some(read) => {
+                        if let serde_json::Value::Object(fields) = &read.value {
+                            loaded = fields
+                                .iter()
+                                .filter(|(key, _)| *key != PAGES)
+                                .map(|(key, field)| (key.clone(), field.clone()))
+                                .collect();
+                            if let Some(serde_json::Value::Object(pages)) = fields.get(PAGES) {
+                                on_disk = pages.keys().cloned().collect();
                             }
-                            let (data, whole) = from_value_lenient(read.value.clone());
-                            let lost = if !whole || !read.within {
-                                Some("couldn't be read whole")
-                            } else if read.fitted {
-                                Some(
-                                    "holds a calculator state saved before its budget, fitted to it",
-                                )
-                            } else if !saves_back(&data, &read.value, &loaded) {
-                                Some("holds what the next save would write otherwise")
-                            } else {
-                                None
-                            };
-                            (data, lost)
                         }
-                        None => (T::default(), Some("isn't a JSON object")),
-                    };
-                    if let Some(why) = lost.or(mended.then_some("holds bytes that aren't UTF-8")) {
-                        keep(Aside::Copy(&bytes), why);
+                        let (data, whole) = from_value_lenient(read.value);
+                        let lost = if !read.within || !whole {
+                            Some(
+                                "lost a section (over its budget, nested too deep, or of the wrong type)",
+                            )
+                        } else if read.fitted {
+                            Some("holds a calculator state saved before its budget, fitted to it")
+                        } else {
+                            None
+                        };
+                        (data, lost)
                     }
-                    data
-                }
-                // Too big to copy in memory, a folder, or unreadable: moved
-                // aside, as 0.3 moved them (Astra's nineteenth review, F3: a
-                // folder was left, and no save could put the file in its
-                // place). (A pipe, a socket or a device: left as it is, the
-                // next save puts a file in its place.)
-                None => {
-                    if std::fs::metadata(&path).is_ok_and(|m| m.is_file() || m.is_dir()) {
-                        keep(
+                    None => (T::default(), Some("isn't a JSON object")),
+                };
+                held = match lost.or(mended.then_some("holds bytes that aren't UTF-8")) {
+                    Some(why) => kept(&path, Aside::Copy(&bytes), why),
+                    None => None,
+                };
+                data
+            }
+            // Too big to copy in memory, a folder, or unreadable: moved
+            // aside, as 0.3 moved them (Astra's nineteenth review, F3: a
+            // folder was left, and no save could put the file in its
+            // place). A pipe, a socket or a device: left as it is, the next
+            // save puts a file in its place. Nothing to be seen there (a
+            // lookup refused): held.
+            Err(e) => {
+                match std::fs::metadata(&path) {
+                    Ok(m) if m.is_file() || m.is_dir() => {
+                        held = kept(
+                            &path,
                             Aside::Move,
                             "can't be read (too big, a folder, or unreadable)",
                         );
                     }
-                    T::default()
+                    Ok(_) => held = None,
+                    Err(_) => eprintln!(
+                        "settings: {} can't be looked at ({e}): it is left as it is, and this \
+                         session's changes aren't saved",
+                        path.display()
+                    ),
                 }
-            },
+                T::default()
+            }
         };
         Store {
             path,
             data: RefCell::new(data),
             loaded,
             held,
+            on_disk: RefCell::new(on_disk),
         }
     }
 
@@ -251,6 +277,7 @@ impl<T: Serialize + DeserializeOwned + Default> Store<T> {
             data: RefCell::new(T::default()),
             loaded: serde_json::Map::new(),
             held: None,
+            on_disk: RefCell::new(BTreeSet::new()),
         }
     }
 
@@ -272,7 +299,11 @@ impl<T: Serialize + DeserializeOwned + Default> Store<T> {
         }
         let mut value = serde_json::to_value(&*self.data.borrow())
             .map_err(|e| format!("could not serialise settings: {e}"))?;
-        let (bytes, left_out) = fit_sections(&mut value, &self.loaded)
+        let Fitted {
+            bytes,
+            left_out,
+            evicted,
+        } = fit_sections(&mut value, &self.loaded)
             .map_err(|e| format!("could not serialise settings: {e}"))?;
         if bytes.len() as u64 > MAX_SETTINGS_BYTES {
             return Err(format!(
@@ -281,8 +312,21 @@ impl<T: Serialize + DeserializeOwned + Default> Store<T> {
                 bytes.len()
             ));
         }
+        // A page the file holds evicted: the file kept aside first, as it
+        // is now (the module docs' list, 5).
+        if evicted
+            .iter()
+            .any(|page| self.on_disk.borrow().contains(page))
+            && let Some(why) = keep_before_replacing(&self.path)
+        {
+            return Err(why);
+        }
         write_atomic(&self.path, &bytes)
             .map_err(|e| format!("could not save settings to {}: {e}", self.path.display()))?;
+        *self.on_disk.borrow_mut() = match value.get(PAGES) {
+            Some(serde_json::Value::Object(pages)) => pages.keys().cloned().collect(),
+            _ => BTreeSet::new(),
+        };
         if left_out.is_empty() {
             Ok(())
         } else {
@@ -429,57 +473,6 @@ fn fit_page(page: &str, state: &serde_json::Value) -> Option<serde_json::Value> 
     }
 }
 
-/// Whether the next save of `data` writes back every section the load read
-/// (`read`) as it was: within the ceiling as written, nothing left out,
-/// nothing changed (a number as a number: `1e3` is `1000.0`). (Round 21's
-/// sweep of the sizes compared: the file's length as read stood for what
-/// the next save writes, so a compact file that save trimmed was kept
-/// nowhere.)
-fn saves_back<T: Serialize>(
-    data: &T,
-    read: &serde_json::Value,
-    loaded: &serde_json::Map<String, serde_json::Value>,
-) -> bool {
-    use serde_json::Value;
-    let Ok(mut saved) = serde_json::to_value(data) else {
-        return false;
-    };
-    let Ok((bytes, left_out)) = fit_sections(&mut saved, loaded) else {
-        return false;
-    };
-    if !left_out.is_empty() || bytes.len() as u64 > MAX_SETTINGS_BYTES {
-        return false;
-    }
-    let (Value::Object(saved), Value::Object(read)) = (&saved, read) else {
-        return false;
-    };
-    read.iter()
-        .all(|(key, field)| match (field, saved.get(key)) {
-            (Value::Object(pages), Some(Value::Object(kept))) if key == PAGES => pages
-                .iter()
-                .all(|(page, state)| kept.get(page).is_some_and(|k| same(k, state))),
-            (field, Some(kept)) => same(kept, field),
-            (_, None) => false,
-        })
-}
-
-/// `a` and `b` the same value, a number as a number (`1000` is `1000.0`).
-fn same(a: &serde_json::Value, b: &serde_json::Value) -> bool {
-    use serde_json::Value;
-    match (a, b) {
-        (Value::Number(x), Value::Number(y)) => {
-            x == y || x.as_f64().is_some_and(|x| Some(x) == y.as_f64())
-        }
-        (Value::Array(x), Value::Array(y)) => {
-            x.len() == y.len() && x.iter().zip(y).all(|(a, b)| same(a, b))
-        }
-        (Value::Object(x), Value::Object(y)) => {
-            x.len() == y.len() && x.iter().all(|(k, v)| y.get(k).is_some_and(|w| same(v, w)))
-        }
-        _ => a == b,
-    }
-}
-
 /// The compact JSON length of `value`.
 fn json_len(value: &serde_json::Value) -> usize {
     struct Count(usize);
@@ -497,14 +490,61 @@ fn json_len(value: &serde_json::Value) -> usize {
     count.0
 }
 
+/// What [`fit_sections`] makes of a settings object: the file, what it
+/// left out, and of that the pages it evicted for the ceiling.
+struct Fitted {
+    bytes: Vec<u8>,
+    left_out: Vec<String>,
+    evicted: Vec<String>,
+}
+
+/// The length of page `key`'s entry, `state`, as a save writes it in its
+/// place (two levels in: four spaces, the key, `": "`, the value with four
+/// more spaces after each of its line breaks), without what is between it
+/// and the next.
+fn entry_len(key: &str, state: &serde_json::Value) -> usize {
+    struct Count {
+        bytes: usize,
+        breaks: usize,
+    }
+    impl std::io::Write for Count {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.bytes += buf.len();
+            self.breaks += buf.iter().filter(|b| **b == b'\n').count();
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut count = Count {
+        bytes: 0,
+        breaks: 0,
+    };
+    let _ = serde::Serialize::serialize(
+        state,
+        &mut serde_json::Serializer::with_formatter(
+            &mut count,
+            serde_json::ser::PrettyFormatter::new(),
+        ),
+    );
+    4 + json_len(&serde_json::Value::from(key)) + 2 + count.bytes + 4 * count.breaks
+}
+
 /// Leaves out of `value` (a settings object) each section over its save
 /// budget, then, while the file would be over [`MAX_SETTINGS_BYTES`], the
 /// pages with the smallest budgets, the largest of them first (see the
-/// module docs). Returns the file and what was left out.
+/// module docs). Each page is measured once, as it is written in its place
+/// ([`entry_len`]), and the file is written once more when they are gone,
+/// to be sure (Astra's and Claude's twenty-first diff reviews, #1 and #3:
+/// writing the file again after each page went took a load 10 s for 40,000
+/// pages, and past terabytes for 600,000; round 21's own, also in 0.3: an
+/// estimate of each page's compact length went on past the page that put
+/// it over).
 fn fit_sections(
     value: &mut serde_json::Value,
     loaded: &serde_json::Map<String, serde_json::Value>,
-) -> serde_json::Result<(Vec<u8>, Vec<String>)> {
+) -> serde_json::Result<Fitted> {
     use serde_json::Value;
     let mut left_out = Vec::new();
     if let Value::Object(fields) = value {
@@ -539,30 +579,59 @@ fn fit_sections(
         });
     }
     let mut bytes = serde_json::to_vec_pretty(value)?;
+    let mut evicted = Vec::new();
     if bytes.len() as u64 > MAX_SETTINGS_BYTES
         && let Some(Value::Object(pages)) = value.get(PAGES)
     {
-        let mut order: Vec<(usize, usize, String)> = pages
+        let mut order: Vec<(usize, usize, String, usize)> = pages
             .iter()
-            .map(|(page, state)| (section_budget(Some(page)), json_len(state), page.clone()))
+            .map(|(page, state)| {
+                (
+                    section_budget(Some(page)),
+                    json_len(state),
+                    page.clone(),
+                    entry_len(page, state),
+                )
+            })
             .collect();
         order.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)).then(a.2.cmp(&b.2)));
-        // Each page left out, the file is measured as it is written again
-        // (Astra's twenty-first review, #1, also in 0.3: an estimate, the
-        // length written less each page's compact length, went on past the
-        // page that put it over, the calculator's after it).
-        for (_, _, page) in order {
-            if bytes.len() as u64 <= MAX_SETTINGS_BYTES {
-                break;
+        let mut order = order.into_iter();
+        let mut left = pages.len();
+        // (Written again only when the measure says it is within: once, as
+        // the measure is the writer's, which a test holds it to.)
+        while bytes.len() as u64 > MAX_SETTINGS_BYTES && left > 0 {
+            let mut size = bytes.len();
+            let mut gone = Vec::new();
+            for (_, _, page, entry) in order.by_ref() {
+                // Its entry and the `,\n` before or after it; the last one,
+                // with the `{\n` and `\n  }` around it (`{}` is left).
+                size = size.saturating_sub(if left > 1 { entry + 2 } else { entry + 4 });
+                left -= 1;
+                gone.push(page);
+                if size as u64 <= MAX_SETTINGS_BYTES {
+                    break;
+                }
             }
             if let Some(Value::Object(pages)) = value.get_mut(PAGES) {
-                pages.remove(&page);
+                for page in &gone {
+                    pages.remove(page);
+                }
             }
-            left_out.push(format!("{PAGES}.{page}"));
+            left_out.extend(gone.iter().map(|page| format!("{PAGES}.{page}")));
+            evicted.extend(gone);
             bytes = serde_json::to_vec_pretty(value)?;
+            debug_assert!(
+                bytes.len() == size,
+                "an eviction's measure ({size}) isn't what is written ({})",
+                bytes.len()
+            );
         }
     }
-    Ok((bytes, left_out))
+    Ok(Fitted {
+        bytes,
+        left_out,
+        evicted,
+    })
 }
 
 impl<T: HasPages> Store<T> {
@@ -582,9 +651,65 @@ impl<T: HasPages> Store<T> {
 enum Aside<'a> {
     /// A copy of these bytes: the file as it was read.
     Copy(&'a [u8]),
-    /// The file itself, renamed (one too big to read, a folder, one that
-    /// can't be read).
+    /// The file itself, under another name (one too big to read, a folder,
+    /// one that can't be read).
     Move,
+}
+
+/// `path` kept aside ([`keep_aside`]) because it `why` (said on stderr):
+/// `None`, or why the saves that would replace it are held.
+fn kept(path: &Path, how: Aside, why: &str) -> Option<String> {
+    match keep_aside(path, how) {
+        Ok(to) => {
+            eprintln!(
+                "settings: {} {why}: kept as {}",
+                path.display(),
+                to.display()
+            );
+            None
+        }
+        Err(e) => {
+            eprintln!(
+                "settings: {} {why}, and couldn't be kept aside ({e}): it is left as it is, and \
+                 what would replace it isn't saved",
+                path.display()
+            );
+            Some(format!(
+                "settings not saved to {}: it {why}, and couldn't be kept aside first ({e})",
+                path.display()
+            ))
+        }
+    }
+}
+
+/// The settings file at `path` read whole ([`read_bounded`]); `None` if its
+/// open finds nothing there; an error if anything else stops it (too big,
+/// not a file, unreadable, a lookup refused).
+fn read_settings(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
+    match read_bounded_or(path, MAX_READ_BYTES) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Before a save replaces `path` with less than it holds (the module docs'
+/// list, 5): `path` kept aside as it is now. `None`, or why the save isn't
+/// made.
+fn keep_before_replacing(path: &Path) -> Option<String> {
+    let why = "is replaced by a save that leaves out pages it holds, for the file's ceiling";
+    match read_settings(path) {
+        Ok(None) => None,
+        Ok(Some(bytes)) => kept(path, Aside::Copy(&bytes), why),
+        Err(e) => match std::fs::metadata(path) {
+            Ok(m) if m.is_file() || m.is_dir() => kept(path, Aside::Move, why),
+            Ok(_) => None,
+            Err(_) => Some(format!(
+                "settings not saved to {}: it couldn't be looked at ({e})",
+                path.display()
+            )),
+        },
+    }
 }
 
 /// Keeps settings file `path` aside before anything replaces it, at the
@@ -593,20 +718,25 @@ enum Aside<'a> {
 /// goes through here (the coordinator, round 21: a `.bad` write's error was
 /// thrown away, Astra's twenty-first review, #2; and a `.bad` there was
 /// written over). A copy is made new and read back, byte for byte; a move
-/// is checked to have left `path` for that name. The name it took, or why
-/// none could be.
+/// never takes a name that is there ([`move_new`]) and is checked to have
+/// left `path` for it. The name it took, or why none could be.
 fn keep_aside(path: &Path, how: Aside) -> Result<PathBuf, String> {
     use std::io::ErrorKind;
     let bad = bad_copy_path(path);
-    let names = std::iter::once(bad.clone())
-        .chain((1..100).map(|n| PathBuf::from(format!("{}.{n}", bad.display()))));
+    // (Each name from the path's own bytes: Astra's twenty-first diff
+    // review, #7, a name not in UTF-8 was written otherwise.)
+    let names = std::iter::once(bad.clone()).chain((1..100).map(|n| {
+        let mut name = bad.clone().into_os_string();
+        name.push(format!(".{n}"));
+        PathBuf::from(name)
+    }));
     for to in names {
         if std::fs::symlink_metadata(&to).is_ok() {
             continue;
         }
         let kept = match how {
             Aside::Copy(bytes) => copy_new(&to, bytes),
-            Aside::Move => std::fs::rename(path, &to).and_then(|()| {
+            Aside::Move => move_new(path, &to).and_then(|()| {
                 if std::fs::symlink_metadata(path).is_err()
                     && std::fs::symlink_metadata(&to).is_ok()
                 {
@@ -627,6 +757,52 @@ fn keep_aside(path: &Path, how: Aside) -> Result<PathBuf, String> {
         "{} and the 99 names after it are taken",
         bad.display()
     ))
+}
+
+/// `from` moved to `to`, never over what is there (Astra's twenty-first
+/// diff review, #4b: the name was looked at, then renamed onto, which
+/// replaced a file made there between). A file (or a link) is linked at
+/// `to`, which fails where the name is taken (`link(2)`: no copy of a file
+/// too big to read, and one that can't be read is kept too), then its old
+/// name removed; where the filesystem has no links, it is copied to a file
+/// made new there, then removed. A folder is renamed: `rename(2)` puts a
+/// folder only where nothing is, or over an empty folder (a file, a link or
+/// a folder with anything in it there, it fails: `ENOTDIR`, `EEXIST`,
+/// `ENOTEMPTY`), so nothing there is lost.
+fn move_new(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::io::ErrorKind;
+    if std::fs::symlink_metadata(from)?.is_dir() {
+        return std::fs::rename(from, to);
+    }
+    match std::fs::hard_link(from, to) {
+        Ok(()) => {}
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => return Err(e),
+        Err(_) => copy_file_new(from, to)?,
+    }
+    std::fs::remove_file(from)
+}
+
+/// File `from` copied to `to`, a file made new there, and synced: the same
+/// length as `from` (else an error, and what was made is removed).
+fn copy_file_new(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut source = std::fs::File::open(from)?;
+    let mut made = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(to)?;
+    let copied = (|| {
+        let n = std::io::copy(&mut source, &mut made)?;
+        made.sync_all()?;
+        if n == source.metadata()?.len() && n == std::fs::metadata(to)?.len() {
+            Ok(())
+        } else {
+            Err(std::io::Error::other("it isn't the length it was"))
+        }
+    })();
+    if copied.is_err() {
+        let _ = std::fs::remove_file(to);
+    }
+    copied
 }
 
 /// `bytes` written to `to`, a file made new there (never one that is), then
@@ -703,19 +879,35 @@ const OPEN_NONBLOCK: i32 = 0o4000;
 /// as in 0.3); a link to a file is followed, as 0.3 followed it (a
 /// settings file kept elsewhere).
 pub fn read_bounded(path: &Path, max: u64) -> Option<Vec<u8>> {
+    read_bounded_or(path, max).ok()
+}
+
+/// [`read_bounded`], with what stopped it: the open's error as it is (one
+/// that finds nothing: `NotFound`), or `InvalidData` for a file too big or
+/// not a regular one.
+fn read_bounded_or(path: &Path, max: u64) -> std::io::Result<Vec<u8>> {
     use std::os::unix::fs::OpenOptionsExt;
     let file = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(OPEN_NONBLOCK)
-        .open(path)
-        .ok()?;
-    let meta = file.metadata().ok()?;
+        .open(path)?;
+    let meta = file.metadata()?;
     if !meta.is_file() || meta.len() > max {
-        return None;
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "too big, or not a file",
+        ));
     }
     let mut buf = Vec::new();
-    file.take(max + 1).read_to_end(&mut buf).ok()?;
-    (buf.len() as u64 <= max).then_some(buf)
+    file.take(max + 1).read_to_end(&mut buf)?;
+    if buf.len() as u64 <= max {
+        Ok(buf)
+    } else {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "too big",
+        ))
+    }
 }
 
 /// Write `bytes` to `path` via a temp file unique to this process and call,
@@ -1236,7 +1428,11 @@ mod tests {
     fn copies(path: &Path) -> Vec<(PathBuf, Vec<u8>)> {
         let bad = bad_copy_path(path);
         std::iter::once(bad.clone())
-            .chain((1..100).map(|n| PathBuf::from(format!("{}.{n}", bad.display()))))
+            .chain((1..100).map(|n| {
+                let mut name = bad.clone().into_os_string();
+                name.push(format!(".{n}"));
+                PathBuf::from(name)
+            }))
             .filter(|p| p.is_file())
             .map(|p| {
                 let bytes = std::fs::read(&p).unwrap();
@@ -1322,13 +1518,14 @@ mod tests {
         assert_eq!(copies(&path).len(), 1, "the saved file loads whole");
     }
 
-    /// Round 21's sweep of the sizes compared (item 1): whether a load kept
-    /// the file aside before the next save trims it was decided by the
-    /// file's length as read, not by what that save writes. A file written
-    /// compact, 2.1 MB, a save writes 4.7 MB and must leave its deep page
-    /// out: it is kept aside first.
+    /// Round 21's sweep of the sizes compared (item 1), and round 22's
+    /// closed list (5): a file written compact, 2.1 MB, that a save writes
+    /// as 4.7 MB must leave its deep page out. The load leaves nothing out
+    /// and keeps nothing; the save that evicts the page keeps the file
+    /// first, as it is then, and one after, the page no longer in the file,
+    /// keeps nothing more.
     #[test]
-    fn a_file_the_next_save_would_trim_is_kept_aside_first() {
+    fn a_save_that_evicts_a_page_the_file_holds_keeps_it_first() {
         let path = tmp("trimmed");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let calculator = "c".repeat(2 << 20);
@@ -1340,13 +1537,187 @@ mod tests {
         assert!((text.len() as u64) < MAX_SETTINGS_BYTES);
         std::fs::write(&path, &text).unwrap();
         let store = Store::<App>::load_from(path.clone());
+        assert!(copies(&path).is_empty());
+        let e = store.save().unwrap_err();
+        assert!(e.contains("pages.deep"), "{e}");
         let kept = copies(&path);
         assert_eq!(kept.len(), 1);
         assert_eq!(kept[0].1, text);
         let e = store.save().unwrap_err();
         assert!(e.contains("pages.deep"), "{e}");
+        assert_eq!(copies(&path).len(), 1);
         let again = Store::<App>::load_from(path.clone());
         assert_eq!(again.page_state("calculator"), Some(json!(calculator)));
+        assert_eq!(again.page_state("deep"), None);
+    }
+
+    /// A save evicting a page the file holds, where nothing can be kept:
+    /// the file isn't written over (the closed list, 5, as a load's).
+    #[test]
+    fn a_save_that_cant_keep_what_it_evicts_writes_nothing() {
+        let path = tmp("evict-held");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let text = serde_json::to_vec(&json!({
+            "pages": { "calculator": "c".repeat(2 << 20), "deep": deep_page() },
+        }))
+        .unwrap();
+        std::fs::write(&path, &text).unwrap();
+        let store = Store::<App>::load_from(path.clone());
+        let bad = bad_copy_path(&path);
+        std::fs::write(&bad, b"taken").unwrap();
+        for n in 1..100 {
+            let mut name = bad.clone().into_os_string();
+            name.push(format!(".{n}"));
+            std::fs::write(PathBuf::from(name), b"taken").unwrap();
+        }
+        let e = store.save().unwrap_err();
+        assert!(e.contains("couldn't be kept aside"), "{e}");
+        assert_eq!(std::fs::read(&path).unwrap(), text);
+    }
+
+    /// Each page an eviction leaves out is measured once, as it is written
+    /// in its place: what the measure takes off is what the file loses,
+    /// byte for byte, whatever the page holds (escapes, other scripts, empty
+    /// and nested lists and objects, numbers), the last page too.
+    #[test]
+    fn an_evictions_measure_is_what_is_written() {
+        let pages = json!({
+            "a": "plain",
+            "b \"q\" \u{1F600}": "tab\tnew\nline \u{e9} \\ \u{1}",
+            "c": [],
+            "d": {},
+            "e": [1, 2.5, -3e-7, true, null, [[], {}], {"k": [1, {"l": "m"}]}],
+            "f": { "x": { "y": { "z": [0, 0, 0] } } },
+            "g": deep_page(),
+        });
+        let written = |pages: &Value| {
+            serde_json::to_vec_pretty(&json!({ "mode": "m", PAGES: pages }))
+                .unwrap()
+                .len()
+        };
+        let Value::Object(all) = &pages else {
+            unreachable!()
+        };
+        let whole = written(&pages);
+        for (key, state) in all {
+            let mut less = all.clone();
+            less.remove(key);
+            assert_eq!(
+                whole - (entry_len(key, state) + 2),
+                written(&Value::Object(less)),
+                "{key}"
+            );
+            let one = json!({ key.clone(): state.clone() });
+            assert_eq!(
+                written(&one) - (entry_len(key, state) + 4),
+                written(&json!({})),
+                "{key}"
+            );
+        }
+    }
+
+    /// Claude's twenty-first diff review, #3 (and Astra's #1): writing the
+    /// file again after each page went took a load 10 s, and a save, for
+    /// 40,000 pages of 100 characters (4.56 MB), and 169 s for 80,000. Each
+    /// page is now measured once: the save of 80,000 leaves out the fewest
+    /// that put it within the ceiling, at once.
+    #[test]
+    fn many_small_pages_are_evicted_at_once() {
+        let path = tmp("many");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let pages: serde_json::Map<String, Value> = (0..80_000)
+            .map(|n| (format!("p{n:06}"), json!("x".repeat(100))))
+            .collect();
+        std::fs::write(&path, serde_json::to_vec(&json!({ PAGES: pages })).unwrap()).unwrap();
+        let start = std::time::Instant::now();
+        let store = Store::<App>::load_from(path.clone());
+        assert!(store.save().unwrap_err().contains("pages.p"));
+        let took = start.elapsed();
+        assert!(took < std::time::Duration::from_secs(20), "{took:?}");
+        let written = std::fs::read(&path).unwrap();
+        assert!(written.len() as u64 <= MAX_SETTINGS_BYTES);
+        // The fewest: one page more would have put it over.
+        let entry = entry_len("p000000", &json!("x".repeat(100))) + 2;
+        assert!(written.len() + entry > MAX_SETTINGS_BYTES as usize);
+        assert_eq!(copies(&path).len(), 1);
+    }
+
+    /// Astra's twenty-first diff review, #4a: with the folder's search
+    /// permission off, the lookup was refused, the load took it for no file
+    /// and held nothing, and a save once it was back wrote over the file.
+    /// Until a load knows what is there, saves are held.
+    #[test]
+    fn a_file_that_cant_be_looked_at_is_never_written_over() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = tmp("unlooked");
+        let dir = path.parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&path, br#"{"mode":"kept"}"#).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let refused = std::fs::metadata(&path).is_err();
+        let store = Store::<App>::load_from(path.clone());
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        if !refused {
+            // (Run where permissions aren't checked: nothing to show.)
+            return;
+        }
+        store.data.borrow_mut().mode = "new".into();
+        assert!(store.save().is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), br#"{"mode":"kept"}"#);
+        assert!(copies(&path).is_empty());
+    }
+
+    /// Astra's twenty-first diff review, #4b: a move never takes a name that
+    /// is there. A file isn't moved over a file; a folder only over an empty
+    /// folder (nothing lost), never over a file or one with anything in it.
+    #[test]
+    fn a_move_never_replaces_what_is_there() {
+        let base = tmp("moves");
+        let dir = base.parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(&dir).unwrap();
+        let (from, to) = (dir.join("from"), dir.join("to"));
+        std::fs::write(&from, b"mine").unwrap();
+        std::fs::write(&to, b"theirs").unwrap();
+        assert!(move_new(&from, &to).is_err());
+        assert_eq!(std::fs::read(&from).unwrap(), b"mine");
+        assert_eq!(std::fs::read(&to).unwrap(), b"theirs");
+        std::fs::remove_file(&to).unwrap();
+        move_new(&from, &to).unwrap();
+        assert!(!from.exists());
+        assert_eq!(std::fs::read(&to).unwrap(), b"mine");
+        std::fs::remove_file(&to).unwrap();
+        std::fs::create_dir(&from).unwrap();
+        std::fs::write(from.join("inside"), b"x").unwrap();
+        std::fs::write(&to, b"theirs").unwrap();
+        assert!(move_new(&from, &to).is_err());
+        assert_eq!(std::fs::read(&to).unwrap(), b"theirs");
+        std::fs::remove_file(&to).unwrap();
+        std::fs::create_dir(&to).unwrap();
+        std::fs::write(to.join("theirs"), b"y").unwrap();
+        assert!(move_new(&from, &to).is_err());
+        assert_eq!(std::fs::read(to.join("theirs")).unwrap(), b"y");
+        std::fs::remove_dir_all(&to).unwrap();
+        std::fs::create_dir(&to).unwrap();
+        move_new(&from, &to).unwrap();
+        assert_eq!(std::fs::read(to.join("inside")).unwrap(), b"x");
+    }
+
+    /// Astra's twenty-first diff review, #7: `.bad.N` was made from the
+    /// path as text, so a name not in UTF-8 was kept under another. It is
+    /// made from the path's own bytes.
+    #[test]
+    fn a_copy_of_a_name_not_in_utf8_keeps_its_bytes() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = tmp("bytes").parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(std::ffi::OsStr::from_bytes(b"settings\xff.json"));
+        std::fs::write(&path, b"{ not json").unwrap();
+        let bad = bad_copy_path(&path);
+        std::fs::write(&bad, b"taken").unwrap();
+        let _ = Store::<App>::load_from(path.clone());
+        let mut one = bad.into_os_string();
+        one.push(".1");
+        assert_eq!(std::fs::read(PathBuf::from(one)).unwrap(), b"{ not json");
     }
 
     /// The coordinator's ruling, round 21: a settings file GMNB couldn't

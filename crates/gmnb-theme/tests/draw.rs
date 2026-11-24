@@ -4286,6 +4286,69 @@ return {{ api = 1, name = 'T', options = {{
     );
 }
 
+/// Astra's twenty-first diff review, #5: an opacity of 0 was charged what
+/// it holds off-screen though GTK makes a node of no colour in its place
+/// (no surface, no copies): 28 of them, each over two 1 x 56 rects beside
+/// the tile, were 1,053,696 bytes, past the 1 MiB a 96 x 56 Settings tile
+/// may hold, and refused. They hold nothing, in a clip and turned too; in
+/// each effect (whose own surface GTK makes for the node of no colour as
+/// for any), one holds less than the same at 0.5.
+#[test]
+fn an_opacity_of_0_holds_nothing_in_a_tile() {
+    let group = |alpha: &str, around: (&str, &str)| {
+        format!(
+            "{} draw:push_opacity({alpha}) draw:rect(-10, 0, 1, 56, '#ffffff') \
+             draw:rect(110, 0, 1, 56, '#ffffff') draw:pop() {} ",
+            around.0, around.1
+        )
+    };
+    let at = |body: &str| {
+        let d = dir("opacity-0-tile");
+        std::fs::write(
+            d.0.join("theme.luau"),
+            format!(
+                "return {{ api = 1, name = 'T', options = {{
+    {{ id = 'p', type = 'choice', choices = {{ {{ id = 'a' }} }},
+      preview = function(draw, frame, choice) {body} end }} }} }}"
+            ),
+        )
+        .unwrap();
+        let theme = Theme::load_ready(Source::folder("t", &d.0), patient()).unwrap();
+        theme
+            .preview_at(&theme.def.options[0], "a", &Ctx::default(), 1.0)
+            .map(|_| theme.api().frame_offscreen())
+            .map_err(|e| e.to_string())
+    };
+    for around in [
+        ("", ""),
+        ("draw:push_clip(-20, 0, 140, 56)", "draw:pop()"),
+        (
+            "draw:save() draw:translate(48, 28) draw:rotate(30)",
+            "draw:restore()",
+        ),
+    ] {
+        assert_eq!(at(&group("0", around).repeat(28)), Ok(0.0), "{around:?}");
+    }
+    for around in [
+        ("draw:push_blur(2)", "draw:pop()"),
+        (
+            "draw:push_shadow({ { x = 1, y = 1, blur = 2, color = '#00000080' } })",
+            "draw:pop()",
+        ),
+        ("draw:push_blend('screen') draw:pop()", "draw:pop()"),
+        (
+            "draw:push_mask('alpha') draw:rect(0, 0, 96, 56, '#ffffff') draw:pop()",
+            "draw:pop()",
+        ),
+    ] {
+        let (none, half) = (at(&group("0", around)), at(&group("0.5", around)));
+        assert!(
+            matches!((&none, &half), (Ok(n), Ok(h)) if n < h),
+            "{around:?}: {none:?} {half:?}"
+        );
+    }
+}
+
 /// Gemini's fifteenth review: a path's lines with no move before them start
 /// at the origin, as GTK draws them, and a gradient fill of them is charged
 /// for the triangle GTK fills. Boxed without the origin (a flat line), 200

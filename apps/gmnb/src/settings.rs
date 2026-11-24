@@ -368,6 +368,44 @@ mod tests {
         OptionValue::Text(s.into())
     }
 
+    /// A settings file 0.3 (a426f5f) wrote itself: its own code saving 0.2's
+    /// palette brought forward, options of each kind, the built-in record,
+    /// and the calculator's, graphing's and converter's pages as those
+    /// pages save them (`tests/data/settings-written-by-0.3.json`). Loaded,
+    /// brought forward and recorded as GMNB starts, then saved: everything
+    /// in it is there as it was, and no copy is made (round 22, Astra's
+    /// diff review #2: what `migrate` replaces, an `aurora` that isn't an
+    /// object, and what the built-in record leaves out, one that isn't a
+    /// string, are never written by 0.3 or by this version).
+    #[test]
+    fn a_file_0_3_wrote_is_saved_back_as_it_was() {
+        let text = include_str!("../tests/data/settings-written-by-0.3.json");
+        let dir = std::env::temp_dir().join(format!("gmnb-written-by-03-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        std::fs::write(&path, text).unwrap();
+        let store = Store::load_from(path.clone());
+        store.data.borrow_mut().migrate();
+        let record = store.data.borrow().built_in_record();
+        assert!(!store.data.borrow_mut().set_built_in_record(&record));
+        store.save().unwrap();
+        let before: Value = serde_json::from_str(text).unwrap();
+        let after: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let (Value::Object(before), Value::Object(after)) = (before, after) else {
+            panic!("not objects");
+        };
+        for (key, field) in &before {
+            assert_eq!(after.get(key), Some(field), "{key}");
+        }
+        let names: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["settings.json"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Coming from 0.2 (docs/theming.md, "How options are saved"): the
     /// base look, Aurora as it was left, an opaque GPU window.
     #[test]

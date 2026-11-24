@@ -1427,9 +1427,11 @@ What a call does with what it is given:
   0.3 too), and a frame that would hand it that is refused, naming the
   call: a blur's surface with a side past 2^14 = 16,384 pixels in its own
   coordinates (the box GTK's nodes make of all that is handed GTK in it,
-  seen or not, a clip or a mask in it cutting it as GTK's cut it, in its
-  own frame's units, grown by its reach and met with the window's extents
-  there; charged and held so too, where nothing in it is seen: under a
+  seen or not: what is drawn under one transform boxed together in its
+  frame, then turned with it; a clip or a mask in it cutting it as GTK's
+  cut it, one that meets nothing still a node of no size, where the two
+  would meet or, a mask's, at its frame's origin; in its own frame's
+  units, grown by its reach and met with the window's extents there; charged and held so too, where nothing in it is seen: under a
   turn and a scale that shrinks one way, tens of thousands
   of pixels wide on a small window; past Cairo's 32,767 the software
   renderer makes none, and leaves the window blank, or in a mask of
@@ -1672,6 +1674,23 @@ In `settings.json`, beside the existing keys:
   0.5) are the app's, not a theme's.
 - Each of these loads by itself: one mistyped entry costs only that entry,
   as with the existing settings.
+- **When GMNB keeps a copy.** GMNB keeps the settings file beside it, byte
+  for byte (`settings.json.bad`, or the first free `.bad.1` … `.bad.99`,
+  never over one), only where it knowingly leaves out something the file
+  holds: a load drops a section (over its budget, nested too deep, or of
+  the wrong type, which then takes its default); a load fits a calculator
+  state saved before its budget; a load mends bytes that aren't UTF-8; the
+  file can't be read (moved there) or isn't a JSON object; a save leaves out
+  a page the file holds to keep the file within its 4 MiB (copied just
+  before that save replaces it). If no copy can be made, the file is left as
+  it is and the saves that would replace it aren't made, with a note on
+  stderr; and until GMNB has read what is there, or found nothing there, it
+  saves nothing over it. Anything else is saved as GMNB reads it, without a
+  copy, as in 0.3: a field this version doesn't know is left out, and in a
+  file edited by hand a key written twice is read as its last, a number is
+  read as a 64-bit float, and a theme's options that aren't an object and a
+  built-in theme's record that isn't a string are replaced. GMNB 0.3 and
+  0.4 write none of these.
 
 **Coming from 0.2.** People start on the base look, and Aurora is as they
 left it. On loading a file with no `theme_options.aurora`:
@@ -2252,7 +2271,7 @@ itself, takes seconds a frame at the cap for blurs and shadows.)
 | `push_opacity`; `push_mask`; `push_blend` (all that can be seen; 190 for hue, saturation, color and luminosity, 100 for color-dodge, color-burn and soft-light; a mask of `"inverted-alpha"`, 190) | 13; 26; 48 | 76; 38 (5 inverted); 20 |
 | A dash of a dashed `draw:stroke` (an on-interval of the pattern, however little of the layer it covers; the pattern's length over the path's: a path's points and control points joined, a circle or arc as its whole) | 0.015 a unit (a butt-capped dash is 1, another cap's 3) up to 262 144 units a frame, 0.2 a dash past them, and 0.01 more for each pixel of width of a round or square cap; not by area | in one stroke, 66 663 butt-capped; 15 383 round at 2 px, 952 at 100 px |
 | A filled or stroked path's lines (a curve's control points joined) that lie across each other: each pair whose boxes meet (a stroke's grown by half its width; a line and the one it is joined to are no pair), and four for each pair that crosses; not by area | 0.002 a unit stroked; 0.00035 filled | 500 000; 2 800 000 units |
-| `push_blur(r)`: over the surface it blurs (what is seen of what is drawn in it, as far as the blur reaches, 1.41 r and 3 px on screen at least, grown again by as much on every side, however little of it is seen; `r` in the layer's pixels as drawn; where it is larger, or where nothing in it is seen, the surface the software renderer makes in the blur's own frame (the box GTK's nodes make of all handed GTK in it, seen or not, a clip or a mask in it cutting it as GTK's cut it, grown by its reach, met with the window's extents there): under a turn, a mirror or an uneven scale, the transform's, so that under `scale(-0.1, 0.1)` a blur over 100 × 100 px on screen blurs some 1,000 × 1,000 of its own, 32% of a 400 × 300 frame, where under `scale(0.1, 0.1)` it is 0.35%), and for each seen at all, not by area (0 for no blur) | 152; 0.2 | 3 at 100, 6 at 1; over one pixel, 39 at 100, 4 at 300 |
+| `push_blur(r)`: over the surface it blurs (what is seen of what is drawn in it, as far as the blur reaches, 1.41 r and 3 px on screen at least, grown again by as much on every side, however little of it is seen; `r` in the layer's pixels as drawn; where it is larger, or where nothing in it is seen, the surface the software renderer makes in the blur's own frame (the box GTK's nodes make of all handed GTK in it, seen or not: what is drawn under one transform boxed together in its frame, then turned with it; a clip or a mask in it cutting it as GTK's cut it, one that meets nothing still a node of no size, where the two would meet or, a mask's, at its frame's origin; grown by its reach, met with the window's extents there): under a turn, a mirror or an uneven scale, the transform's, so that under `scale(-0.1, 0.1)` a blur over 100 × 100 px on screen blurs some 1,000 × 1,000 of its own, 32% of a 400 × 300 frame, where under `scale(0.1, 0.1)` it is 0.35%), and for each seen at all, not by area (0 for no blur) | 152; 0.2 | 3 at 100, 6 at 1; over one pixel, 39 at 100, 4 at 300 |
 | `push_shadow`: each shadow over what is seen; and each blurred one over its surface, as a blur's (what is drawn moved by its offset on the layer), at its blur in the layer's pixels, or where it is larger over the surface the software renderer blurs it in (the clip's extents in the shadow's own units, at its scales: under a turn and a scale that shrinks one way, far more than its box on the screen), and 0.2. Its spread is drawn by nothing (`push_shadow` has none: GTK is given a shadow's colour, offset and blur), and costs nothing; a shadow of a clear colour (an alpha under 255/65535) GTK doesn't draw, and costs nothing either. What a `push_shadow` inside another holds is charged once for each of its shadows GTK draws and once more (the software renderer draws it that many times), each level further in multiplying again, at most 10^12 times; what a single level holds, once; and levels left open when `draw` returns are charged as popped | 13; 79 | 5 at 100 |
 
 The built-in themes' busiest frames, at rest and mid-animation (their

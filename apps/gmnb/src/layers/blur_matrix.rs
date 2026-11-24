@@ -325,7 +325,7 @@ const KINDS: [(&str, &str, &str); 16] = [
 /// compared, the inner's too (Astra's diff review of round 21, item 8 and
 /// its suspected case: under a turn between them, GTK bounds the inner's
 /// child in the inner's frame, grows it, and turns the box).
-const NESTED: [(&str, &str); 5] = [
+const NESTED: [(&str, &str); 8] = [
     (
         "a turn of 45 between two blurs (Astra's probe)",
         "draw:push_blur(4) draw:translate(48, 36) draw:rotate(45) draw:push_blur(4) \
@@ -350,6 +350,23 @@ const NESTED: [(&str, &str); 5] = [
         "a mirror between two blurs",
         "draw:push_blur(4) draw:translate(96, 0) draw:scale(-1, 1) draw:push_blur(4) \
          draw:rect(0, 0, 10, 10, '#ff0000') draw:rect(50, 40, 10, 10, '#ff0000') draw:pop() draw:pop()",
+    ),
+    // Claude's diff review of round 21, suspected: a box shadow's box in a
+    // blur's frame, and the history past the places the meter walks.
+    (
+        "an outset box shadow moved far, turned in a blur",
+        "draw:translate(48, 36) draw:rotate(30) draw:push_blur(4) \
+         draw:shadow(-10, -10, 20, 20, 4, { x = 300, y = 0, blur = 10, spread = 4, color = '#000000' }) draw:pop()",
+    ),
+    (
+        "an inset box shadow, squashed and turned in a blur",
+        "draw:scale(0.002, 1) draw:rotate(10) draw:push_blur(4) \
+         draw:shadow(0, 0, 10, 50, 2, { inset = true, x = 4, y = 0, blur = 6, spread = 2, color = '#000000' }) draw:pop()",
+    ),
+    (
+        "seventy turns drawn between under a squash, then a blur",
+        "draw:scale(0.002, 1) draw:rotate(10) MOVES draw:push_blur(4) \
+         draw:rect(0, 0, 10, 50, '#ff0000') draw:pop()",
     ),
 ];
 
@@ -516,7 +533,9 @@ fn a_blurs_surface_is_gtks_whatever_lies_between_it_and_what_it_holds() {
         }
     }
     for (name, body) in NESTED {
-        cases.push((name.to_string(), body.to_string(), true));
+        let moves =
+            "draw:rotate(0.1) draw:scale(1.001, 1) draw:rect(0, 0, 1, 1, '#ff000001') ".repeat(70);
+        cases.push((name.to_string(), body.replace("MOVES", &moves), true));
     }
     for (tname, t) in TRANSFORMS {
         for (name, inner) in NOTHING_MET {
