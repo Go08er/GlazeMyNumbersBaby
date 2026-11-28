@@ -156,6 +156,7 @@ Active remote dev environment: **`protonvm`** (intentionally swapped from `goobv
 4. **Drawing (§6):**
    - Generous caps return: 16,384 draw ops per frame, and push/save nesting of 64.
    - `push_blur`, `draw:shadow` and `push_shadow` clamp a blur or shadow radius past 100 px to 100, with a note, instead of refusing the frame.
+   - *(Owner, 2026-11-28 afternoon:)* `push_blur` also clamps at 1,000 px on screen, with the scale in force (its old on-screen refusal, now a clamp). Shadows get no on-screen bound beyond `DRAWN_REACH`.
    - Drop `OFF_WINDOW` culling, `Op::Ensure` and `SURFACE_SIDE`. Keep `FAR`, `DEVICE_REACH` and `DRAWN_REACH`.
    - Prune the dead geometry in `path.rs` and the unused `draw::Api` cost getters.
 5. **Theme routes and the SDK (§3):**
@@ -165,7 +166,7 @@ Active remote dev environment: **`protonvm`** (intentionally swapped from `goobv
    - Fix `Font::write` with empty `features`/`variations`.
    - Keep the `aurora-0.3/` and `swirls-0.3/` fixtures for the 0.3-upgrade tests, the standalone `grain.wasm` fixture for `docs_examples.rs`, and the `libm` feature in `modules/{sdk,aurora}`.
    - Delete `api_diff.rs` and `sprinkles_diff.rs`.
-6. **Font caps from round 23:** Drop the 32,768 named-instance cap, the 16,384 faces cap and the `RECORD_BYTES` name-table charge (§1: crafted Fontconfig inputs are out of scope). Keep 0.3's caps: 8 font files, 16 MiB each, 32 MiB together.
+6. **Font caps from round 23:** Drop the 32,768 named-instance cap, the 16,384 faces cap and the `RECORD_BYTES` name-table charge (§1: crafted Fontconfig inputs are out of scope). Keep round 23's font sizes: 64 MiB a file, 256 MiB together, any number of files. *(Owner, 2026-11-28 afternoon: this supersedes the earlier "keep 0.3's caps: 8 font files, 16 MiB each, 32 MiB together", which assumed the branch still had them.)*
 7. **Other theme caps:**
    - Keep: sound-recipe `LAYERS = 256`, `MAX_EVENTS = 32`, `NOTE_SHOWN = 256`, `MAX_CREDITS_BYTES = 512 KiB`, and `MAX_FAMILIES = 64` / `Fill::MAX = 64` (GTK aborts past 128 CSS list items).
    - Drop: `DrawLimits::module_pictures = 4`. The 32 MiB `image_bytes` budget bounds module pictures.
