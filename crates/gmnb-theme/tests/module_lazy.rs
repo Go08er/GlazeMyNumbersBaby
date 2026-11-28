@@ -5,9 +5,8 @@
 //! module at the top of its file make no engine, install no signal
 //! handler, make no timer and start no thread; Swirls applied makes one
 //! compile of its paint, and Aurora applied after it one more, of its
-//! grain: its light is Swirls' paint byte for byte, compiled once. One
-//! test in a process of its own (this file), since the engine is the
-//! process's.
+//! theme.wasm. One test in a process of its own (this file), since the
+//! engine is the process's.
 
 use std::time::Duration;
 
@@ -182,31 +181,6 @@ fn nothing_is_made_until_a_theme_with_modules_is_applied() {
     assert!(module::stats().calls > applied.calls);
     assert_eq!(module::stats().timeouts, 0);
 
-    // Luau Aurora (tests/themes/aurora-luau, the built-in until 0.4)
-    // applied: its light, the very bytes of Swirls' paint, taken from
-    // memory; its grain compiled, on a thread of its own; both started.
-    // Drawn, it calls them.
-    let luau = Source::folder(
-        "aurora",
-        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/themes/aurora-luau"),
-    );
-    let aurora = Theme::load_ready(luau, limits.clone()).unwrap();
-    assert!(aurora.modules_ready());
-    let both = module::stats();
-    assert_eq!(
-        (both.engines, both.compiles, both.instances, both.threads),
-        (1, 3, 5, 3)
-    );
-    aurora
-        .draw(
-            LayerKind::Background,
-            &Ctx::default(),
-            &Frame::sized(760.0, 640.0),
-        )
-        .unwrap();
-    assert!(module::stats().calls > both.calls);
-    assert_eq!(module::stats().timeouts, 0);
-
     // The built-in Aurora applied: its theme.wasm compiled, on a thread of
     // its own, and started (the one engine still). Drawn, it is called.
     let aurora = Theme::load_ready(Source::built_in("aurora").unwrap(), limits).unwrap();
@@ -214,7 +188,7 @@ fn nothing_is_made_until_a_theme_with_modules_is_applied() {
     let own = module::stats();
     assert_eq!(
         (own.engines, own.compiles, own.instances, own.threads),
-        (1, 4, 6, 4)
+        (1, 3, 4, 3)
     );
     aurora
         .draw(

@@ -26,24 +26,6 @@ pub fn limits() -> Limits {
     }
 }
 
-/// Luau Aurora's folder (`tests/themes/aurora-luau`): the theme.luau the
-/// built-in Aurora was until 0.4, with its light, grain and fonts. The
-/// built-in Aurora is its WebAssembly port (modules/aurora); this is the
-/// reference the oracles (`aurora_wasm_*.rs`) hold it to, and what the
-/// tests of Luau Aurora's own machinery (`aurora.rs`, `aurora_modules.rs`)
-/// run.
-#[allow(dead_code)]
-pub fn aurora_luau_dir() -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/themes/aurora-luau")
-}
-
-/// Luau Aurora ([`aurora_luau_dir`]) under Aurora's id, as the built-in
-/// was: a profile's saved options for `aurora` reach it.
-#[allow(dead_code)]
-pub fn aurora_luau() -> gmnb_theme::theme::Source {
-    gmnb_theme::theme::Source::folder("aurora", &aurora_luau_dir())
-}
-
 /// The ramp Swirls' paint is coloured through on a window of `opacity`, as
 /// the theme makes it (its `thinned`; the picture its paint makes doesn't
 /// carry its ramp, as a field's picture did): `bands` (the warm, the cool,
@@ -53,7 +35,7 @@ pub fn aurora_luau() -> gmnb_theme::theme::Source {
 /// `smooth((o − 0.5) / 0.5)`. `tests/swirls.rs` holds every pixel of the
 /// paint drawn to it at each twentieth of opacity.
 #[allow(dead_code)] // (css.rs and swirls.rs)
-pub fn swirls_ramp(bands: [[f32; 4]; 3], opacity: f32) -> gmnb_reference::Ramp {
+pub fn swirls_ramp(bands: [[f32; 4]; 3], opacity: f32) -> Ramp {
     let o = (f64::from(opacity) * 64.0).ceil() / 64.0;
     let smooth = |t: f64| {
         let t = t.clamp(0.0, 1.0);
@@ -67,12 +49,81 @@ pub fn swirls_ramp(bands: [[f32; 4]; 3], opacity: f32) -> gmnb_reference::Ramp {
     // (gmnb.alpha: the colour's own opacity times the one given.)
     let at = |c: [f32; 4], x: f64| [c[0], c[1], c[2], (c[3] * x as f32).clamp(0.0, 1.0)];
     let [a, b, ground] = bands;
-    gmnb_reference::Ramp::new(
+    Ramp::new(
         &[at(a, bright), at(b, bright), at(ground, dark)],
         [0.08, 0.92],
         true,
     )
-    .unwrap()
+}
+
+/// A ramp as `modules/field` colours its paint through it (`gmnb.ramp`'s
+/// until 0.4): for each band, 256 colours from the band's own to the next
+/// one's, its own up to the fraction `edge[0]`, the next one's from
+/// `edge[1]` on and a smooth step between, each premultiplied RGBA8 (each
+/// channel `floor(c × 255 + 0.5)`); after the last colour the first again
+/// if it is a `cycle`. What Swirls' paint is held to (`tests/swirls.rs`,
+/// `tests/css.rs`).
+#[allow(dead_code)] // (css.rs and swirls.rs)
+pub struct Ramp {
+    cycle: bool,
+    colors: usize,
+    table: Vec<[u8; 4]>,
+}
+
+#[allow(dead_code)]
+impl Ramp {
+    pub fn new(colors: &[[f32; 4]], edge: [f32; 2], cycle: bool) -> Ramp {
+        let n = colors.len();
+        let [e0, e1] = edge;
+        let bands = if cycle { n } else { n - 1 };
+        let mut table = Vec::with_capacity(bands * 256);
+        for band in 0..bands {
+            let (a, b) = (colors[band], colors[(band + 1) % n]);
+            for k in 0..256 {
+                let f = (k as f32 + 0.5) / 256.0;
+                let t = if e0 == e1 {
+                    if f < e0 { 0.0 } else { 1.0 }
+                } else {
+                    ((f - e0) / (e1 - e0)).clamp(0.0, 1.0)
+                };
+                let s = t * t * (3.0 - 2.0 * t);
+                let mix = |i: usize| a[i] + (b[i] - a[i]) * s;
+                let alpha = mix(3);
+                let byte = |c: f32| (c * 255.0 + 0.5).floor() as u8;
+                table.push([
+                    byte(mix(0) * alpha),
+                    byte(mix(1) * alpha),
+                    byte(mix(2) * alpha),
+                    byte(alpha),
+                ]);
+            }
+        }
+        Ramp {
+            cycle,
+            colors: n,
+            table,
+        }
+    }
+
+    /// How many colours the ramp was made of.
+    pub fn colors(&self) -> usize {
+        self.colors
+    }
+
+    /// The colour at `position` (a band and the fraction of the way
+    /// through it), as the field pass finds it: premultiplied RGBA8.
+    pub fn at(&self, position: f32) -> [u8; 4] {
+        let n = self.colors as f32;
+        let p = if position.is_finite() { position } else { 0.0 };
+        let (p, bands) = if self.cycle {
+            (p - n * (p / n).floor(), n)
+        } else {
+            (p.clamp(0.0, n - 1.0), n - 1.0)
+        };
+        let band = p.floor().clamp(0.0, bands - 1.0);
+        let entry = ((p - band) * 256.0).floor().clamp(0.0, 255.0);
+        self.table[(band * 256.0 + entry) as usize]
+    }
 }
 
 /// Where two values first differ, value for value: the same kind, each

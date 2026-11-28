@@ -556,43 +556,19 @@ fn the_built_in_themes_load_from_their_folders() {
 // ---- Aurora: the copies older GMNBs wrote, and its module (0.4) -------------------------
 
 /// 0.3's Aurora as GMNB 0.3 carried it: v0.3.0's theme.luau, byte for byte
-/// (`tests/themes/aurora-0.3`), and its fonts (the same bytes then as now).
+/// (`tests/themes/aurora-0.3`), and its fonts (the same bytes then as now:
+/// the built-in Aurora's).
 const AURORA_0_3: BuiltIn = BuiltIn {
     id: "aurora",
     source: Some(include_str!("themes/aurora-0.3/theme.luau")),
     files: &[
         (
             "fonts/Outfit-Variable.ttf",
-            include_bytes!("themes/aurora-luau/fonts/Outfit-Variable.ttf"),
+            include_bytes!("../../../apps/gmnb/themes/aurora/fonts/Outfit-Variable.ttf"),
         ),
         (
             "fonts/OFL-Outfit.txt",
-            include_bytes!("themes/aurora-luau/fonts/OFL-Outfit.txt"),
-        ),
-    ],
-};
-
-/// Aurora as it was built in between (0.4's phase 3): Luau, with its light
-/// and grain modules (`tests/themes/aurora-luau`, the reference now).
-const AURORA_LUAU: BuiltIn = BuiltIn {
-    id: "aurora",
-    source: Some(include_str!("themes/aurora-luau/theme.luau")),
-    files: &[
-        (
-            "fonts/Outfit-Variable.ttf",
-            include_bytes!("themes/aurora-luau/fonts/Outfit-Variable.ttf"),
-        ),
-        (
-            "fonts/OFL-Outfit.txt",
-            include_bytes!("themes/aurora-luau/fonts/OFL-Outfit.txt"),
-        ),
-        (
-            "light.wasm",
-            include_bytes!("themes/aurora-luau/light.wasm"),
-        ),
-        (
-            "grain.wasm",
-            include_bytes!("themes/aurora-luau/grain.wasm"),
+            include_bytes!("../../../apps/gmnb/themes/aurora/fonts/OFL-Outfit.txt"),
         ),
     ],
 };
@@ -644,15 +620,14 @@ fn load_and_draw(
     (t, drawn)
 }
 
-/// A copy of 0.3's Aurora that GMNB 0.3 wrote, or of the Luau Aurora with
-/// its light and grain modules that came between, still as it was written:
+/// A copy of 0.3's Aurora that GMNB 0.3 wrote, still as it was written:
 /// the next start replaces it with Aurora's module alone, and says nothing.
 /// The folder is then exactly what this GMNB writes (no theme.luau,
 /// light.wasm or grain.wasm left behind, nothing beside it), recorded, and
 /// loads as the module; the start after leaves it be.
 #[test]
 fn a_copy_gmnb_wrote_of_an_older_aurora_becomes_its_module() {
-    for (name, old) in [("0.3", &AURORA_0_3), ("phase 3", &AURORA_LUAU)] {
+    for (name, old) in [("0.3", &AURORA_0_3)] {
         let f = Folder::new(&format!("aurora-from-{}", name.replace(' ', "-")));
         // What the older GMNB did: wrote it, and recorded its digest (the
         // digest is read as 0.3 read it: install.rs's reading of a folder
@@ -706,16 +681,11 @@ fn a_copy_gmnb_wrote_of_an_older_aurora_becomes_its_module() {
 /// as it is. 0.3's Aurora and 0.3's Swirls call `gmnb.ramp` (and Aurora
 /// `gmnb.noise`) at the top of their files, which 0.4 removed: such a copy
 /// doesn't load, and says why, naming the call and what to use instead (a
-/// module the theme ships), not a crash. Phase 3's Aurora, which made its
-/// light and grain in modules of its own, loads and draws.
+/// module the theme ships), not a crash.
 #[test]
 fn a_changed_copy_of_an_older_built_in_is_never_written_over_and_says_why_it_broke() {
     use gmnb_theme::removed::RAMP;
-    for (name, old, broke) in [
-        ("0.3 Aurora", &AURORA_0_3, true),
-        ("phase 3 Aurora", &AURORA_LUAU, false),
-        ("0.3 Swirls", &SWIRLS_0_3, true),
-    ] {
+    for (name, old) in [("0.3 Aurora", &AURORA_0_3), ("0.3 Swirls", &SWIRLS_0_3)] {
         let id = old.id;
         let f = Folder::new(&format!("mine-{}", name.replace(' ', "-")));
         let then = install::install(&f.themes(), std::slice::from_ref(old), &Record::new());
@@ -754,21 +724,14 @@ fn a_changed_copy_of_an_older_built_in_is_never_written_over_and_says_why_it_bro
             assert!(!f.theme(&format!("{id}/{module}")).exists(), "{name}");
         }
 
-        if broke {
-            // Why it broke, said where a theme that doesn't load says it
-            // (Settings' list, the note when it is chosen).
-            let why = match Theme::load_ready(Source::folder(id, &f.theme(id)), roomy()) {
-                Ok(_) => panic!("{name} loaded"),
-                Err(e) => e.to_string(),
-            };
-            assert!(why.contains(RAMP), "{name}: {why}");
-            assert!(why.contains("modules/field"), "{name}: {why}");
-        } else {
-            let (t, drawn) = load_and_draw(&f.theme(id));
-            assert!(!t.is_wasm_only(), "{name}");
-            assert!(t.notes.is_empty(), "{name}: {:?}", t.notes);
-            assert!(drawn.is_ok(), "{name}: {drawn:?}");
-        }
+        // Why it broke, said where a theme that doesn't load says it
+        // (Settings' list, the note when it is chosen).
+        let why = match Theme::load_ready(Source::folder(id, &f.theme(id)), roomy()) {
+            Ok(_) => panic!("{name} loaded"),
+            Err(e) => e.to_string(),
+        };
+        assert!(why.contains(RAMP), "{name}: {why}");
+        assert!(why.contains("modules/field"), "{name}: {why}");
     }
 }
 
@@ -856,46 +819,4 @@ fn auroras_copy_missing_its_module_is_one_error_and_kept() {
         Err(e) => panic!("{e}"),
         Ok(_) => panic!("loaded"),
     }
-}
-
-/// A folder with both a theme.luau and a theme.wasm is a Luau theme, as
-/// before (M1's hybrid): Luau Aurora's files dropped into the module's
-/// folder load as Luau Aurora (its table, style, sounds, keypad, display
-/// and tiles), with the module's `draw_background` drawing its background
-/// in place of the Luau one; nothing said. The folder is the user's from
-/// then on.
-#[test]
-fn a_folder_with_both_files_is_luau_with_the_modules_background() {
-    let f = Folder::new("aurora-both");
-    let first = install::install(&f.themes(), &BUILT_IN, &Record::new());
-    for (path, bytes) in [
-        ("theme.luau", AURORA_LUAU.source.unwrap().as_bytes()),
-        (
-            "light.wasm",
-            include_bytes!("themes/aurora-luau/light.wasm").as_slice(),
-        ),
-        (
-            "grain.wasm",
-            include_bytes!("themes/aurora-luau/grain.wasm").as_slice(),
-        ),
-    ] {
-        fs::write(f.theme("aurora").join(path), bytes).unwrap();
-    }
-    let (t, drawn) = load_and_draw(&f.theme("aurora"));
-    assert!(!t.is_wasm_only() && t.notes.is_empty(), "{:?}", t.notes);
-    assert_eq!(t.def.meta.name, "Aurora");
-    assert!(
-        t.hooks()
-            .iter()
-            .any(|(name, _, _)| name.ends_with("(theme.wasm)")),
-        "the module draws the background: {:?}",
-        t.hooks()
-    );
-    assert!(drawn.is_ok(), "{drawn:?}");
-    let pass = install::install(&f.themes(), &BUILT_IN, &first.record);
-    assert!(
-        pass.updated.is_empty() && pass.failed.is_empty(),
-        "{pass:?}"
-    );
-    assert!(f.theme("aurora/theme.luau").is_file());
 }

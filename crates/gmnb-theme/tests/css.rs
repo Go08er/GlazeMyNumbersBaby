@@ -1530,7 +1530,7 @@ struct Swirl {
 }
 
 /// Every entry of `ramp`'s table, its colour and its opacity.
-fn entries(ramp: &gmnb_reference::Ramp) -> Vec<Rgba> {
+fn entries(ramp: &common::Ramp) -> Vec<Rgba> {
     (0..ramp.colors() * 256)
         .map(|k| {
             let [r, g, b, a] = ramp.at((k as f32 + 0.5) / 256.0);
@@ -1557,7 +1557,7 @@ fn paint_ramp(
     theme: &mut Theme,
     ctx: &Ctx,
     clock: &std::rc::Rc<std::cell::Cell<f64>>,
-) -> std::rc::Rc<gmnb_reference::Ramp> {
+) -> std::rc::Rc<common::Ramp> {
     use gmnb_theme::draw::Op;
     use gmnb_theme::layer::{Frame, LayerKind};
     clock.set(clock.get() + 1.0);

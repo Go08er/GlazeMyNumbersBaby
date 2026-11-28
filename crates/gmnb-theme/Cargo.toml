@@ -34,6 +34,3 @@ wasmparser = { version = "=0.236.1", default-features = false, features = ["std"
 [dev-dependencies]
 # The tests' modules, written as text.
 wat = "=1.236.1"
-# The field pass and gmnb.noise's recipe as GMNB had them until 0.4: what
-# the modules that replace them (modules/field, modules/grain) are held to.
-gmnb-reference.workspace = true

@@ -2,8 +2,7 @@
 //! implementers"): what a file is, by its first bytes; stills decoded to
 //! RGBA; and animations (GIF, APNG, animated WebP) streamed frame by frame
 //! on one thread, which takes one core at most. (The field pass,
-//! the app's until 0.4, is a theme's module now: `modules/field`; the
-//! tests keep it as it was in `crates/gmnb-reference`.)
+//! the app's until 0.4, is a theme's module now: `modules/field`.)
 //!
 //! No toolkit and no script engine: bytes in, RGBA bytes out. The app
 //! turns them into textures.

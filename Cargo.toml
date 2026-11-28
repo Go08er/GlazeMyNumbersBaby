@@ -13,7 +13,6 @@ members = [
     "crates/appcore",
     "crates/gmnb-theme",
     "crates/gmnb-media",
-    "crates/gmnb-reference",
     "crates/gmnb-sound",
     "apps/gmnb",
     "apps/dgmnb",
@@ -38,7 +37,6 @@ calcvm = { path = "crates/calcvm" }
 appcore = { path = "crates/appcore" }
 gmnb-theme = { path = "crates/gmnb-theme" }
 gmnb-media = { path = "crates/gmnb-media" }
-gmnb-reference = { path = "crates/gmnb-reference" }
 gmnb-sound = { path = "crates/gmnb-sound" }
 
 # Arbitrary-precision math is painfully slow unoptimised; keep tests usable.
@@ -60,11 +58,6 @@ opt-level = 3
 
 # Theme pictures: decoding.
 [profile.dev.package.gmnb-media]
-opt-level = 3
-
-# The field pass the modules' tests compare against, at the speed it ran
-# in the app.
-[profile.dev.package.gmnb-reference]
 opt-level = 3
 
 [profile.release]

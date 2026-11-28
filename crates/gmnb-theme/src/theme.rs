@@ -39,8 +39,7 @@ pub struct BuiltIn {
 pub static BUILT_IN: [BuiltIn; 3] = [
     // Aurora is its theme.wasm alone (0.4; docs/experiment-wasm-only.md):
     // built from modules/aurora by modules/build.sh, its table in the
-    // module. Its Luau source, the reference the module is held to, is in
-    // crates/gmnb-theme/tests/themes/aurora-luau.
+    // module.
     BuiltIn {
         id: "aurora",
         source: None,

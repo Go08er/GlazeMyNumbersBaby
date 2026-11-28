@@ -73,10 +73,10 @@ impl Paint {
 /// only what `size` answers (a height never past 262,144), and `picture:take`
 /// bounds the product again. The fix is one line
 /// (`(1..=MAX_PIXELS / width).contains(&height)` for `height >= 1 &&
-/// width * height <= MAX_PIXELS`) and changes the bytes of `paint.wasm`,
-/// `light.wasm` and Aurora's `theme.wasm`, so it waits for a decision with
-/// Swirls' measurements: run with `--ignored` to see it fail, and take the
-/// `ignore` off with the fix.
+/// width * height <= MAX_PIXELS`) and changes the bytes of `paint.wasm`
+/// and Aurora's `theme.wasm`, so it waits for a decision with Swirls'
+/// measurements: run with `--ignored` to see it fail, and take the `ignore`
+/// off with the fix.
 #[test]
 #[ignore = "S0-E-1: the field module wraps width x height in 32 bits (fix changes paint.wasm)"]
 fn a_size_whose_pixel_count_wraps_is_refused() {

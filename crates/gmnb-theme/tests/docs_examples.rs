@@ -403,7 +403,7 @@ end }} }} }}"#
 fn the_grain_example_runs_as_written_through_the_real_module() {
     let d = dir("grain");
     std::fs::copy(
-        root().join("crates/gmnb-theme/tests/themes/aurora-luau/grain.wasm"),
+        root().join("crates/gmnb-theme/tests/themes/grain/grain.wasm"),
         d.0.join("grain.wasm"),
     )
     .unwrap();

@@ -7,10 +7,10 @@
 #                      theme as its own module alone, with modules/sdk, its
 #                      table in its gmnb.theme section)
 #   modules/field  ->  apps/gmnb/themes/swirls/paint.wasm  (Swirls' paint)
-#                      crates/gmnb-theme/tests/themes/aurora-luau/light.wasm
-#   modules/grain  ->  crates/gmnb-theme/tests/themes/aurora-luau/grain.wasm
-#                      (the light and the grain of Luau Aurora, the
-#                      reference the module is held to, kept in the tests)
+#   modules/grain  ->  crates/gmnb-theme/tests/themes/grain/grain.wasm
+#                      (the module docs/theming-media.md's "Grain through a
+#                      module" example runs through; Aurora compiles the
+#                      same source into its own module)
 #   modules/template -> crates/gmnb-theme/tests/themes/template/theme.wasm
 #                      (the template theme docs/theming-wasm.md walks
 #                      through: a test theme, not a built-in)
@@ -87,8 +87,7 @@ status=0
 for pair in \
   "aurora:apps/gmnb/themes/aurora/theme.wasm" \
   "field:apps/gmnb/themes/swirls/paint.wasm" \
-  "field:crates/gmnb-theme/tests/themes/aurora-luau/light.wasm" \
-  "grain:crates/gmnb-theme/tests/themes/aurora-luau/grain.wasm" \
+  "grain:crates/gmnb-theme/tests/themes/grain/grain.wasm" \
   "template:crates/gmnb-theme/tests/themes/template/theme.wasm" \
   "tour:crates/gmnb-theme/tests/themes/tour/theme.wasm"; do
   crate=${pair%%:*}; dest=$root/${pair#*:}
