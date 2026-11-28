@@ -266,16 +266,12 @@ pub struct Hub {
     frame_ctx: RefCell<Ctx>,
     /// Measures `draw:text_size`, once a window is there to measure in.
     measure: RefCell<Option<Rc<dyn TextMeasure>>>,
-    /// The layers whose hook was switched off, and the user told.
-    told_off: RefCell<HashSet<LayerKind>>,
     /// The theme's sounds.
     sound: RefCell<Voice>,
     /// Since when the window has been on screen.
     on_screen: Cell<Option<Instant>>,
     /// Settings' Sound rows, told when what they say changes.
     sound_subscribers: RefCell<Vec<SoundSubscriber>>,
-    /// The theme's `sound` was switched off, and the user told.
-    told_sound_off: Cell<bool>,
     /// `GMNB_SOUND_TRACE`: a line on stderr for each event sound hears.
     trace: bool,
 }
@@ -423,11 +419,9 @@ impl Hub {
             layers: Layers::new(),
             frame_ctx: RefCell::new(ctx.clone()),
             measure: RefCell::new(None),
-            told_off: RefCell::default(),
             sound: RefCell::new(voice),
             on_screen: Cell::new(None),
             sound_subscribers: RefCell::default(),
-            told_sound_off: Cell::new(false),
             trace: std::env::var_os("GMNB_SOUND_TRACE").is_some(),
         });
         hub.layers.set_hub(&hub);
@@ -975,7 +969,6 @@ impl Hub {
         self.nothing_on();
         // Nothing of the theme that was keeps running; the layers of the
         // one that is start afresh, and its sounds are made.
-        self.told_off.borrow_mut().clear();
         self.show_afresh();
     }
 
@@ -998,7 +991,6 @@ impl Hub {
     /// The theme was loaded or unloaded: the sound engine is handed its
     /// sounds (or lets the last theme's go).
     fn sounds_changed(&self) {
-        self.told_sound_off.set(false);
         let notes = {
             let theme = self.theme.borrow();
             self.sound.borrow_mut().load(theme.as_ref())
@@ -1115,12 +1107,11 @@ impl Hub {
         // What the theme's `sound` printed, noted, made, did wrong, or came
         // to (its prints waited for a draw or a style, which a theme with no
         // layers at rest never had: Gemini's second review, item 5).
-        let (name, dead) = self.with_theme(|t| match t {
-            Some(t) => {
+        let dead = self.with_theme(|t| {
+            t.is_some_and(|t| {
                 self.hear(t);
-                (t.def.meta.name.clone(), t.is_dead())
-            }
-            None => (String::new(), false),
+                t.is_dead()
+            })
         });
         if let Some(e) = &asked.failed {
             eprintln!("gmnb: sound: {e}");
@@ -1132,10 +1123,6 @@ impl Hub {
                     hub.unload_dead();
                 }
             });
-        } else if asked.switched_off && !self.told_sound_off.replace(true) {
-            self.tell(&format!(
-                "Theme “{name}”: its sound function failed and was switched off"
-            ));
         }
     }
 
@@ -1393,15 +1380,15 @@ impl Hub {
         };
         self.stats.set(stats);
         if let Some(why) = unload {
-            // The memory limit: the theme is unloaded, for this session (the
-            // next start loads it again).
+            // An internal error stopped its engine: the theme is unloaded,
+            // for this session (the next start loads it again).
             let name = self.take_unloaded();
             self.nothing_on();
             self.error.replace(Some(why));
             self.layers.theme_changed();
             self.sounds_changed();
             self.tell(&format!(
-                "Theme “{name}” was unloaded: it ran out of memory"
+                "Theme “{name}” was unloaded: an internal error stopped it"
             ));
             self.unloaded();
             return self.apply(false);
@@ -1542,7 +1529,7 @@ impl Hub {
             let theme = theme.as_ref()?;
             theme.preview_choice_at(option, choice, &ctx, density)
         };
-        // As after `visible`: a theme that ran out of its memory drawing it
+        // As after `visible`: a theme whose engine stopped drawing it
         // is unloaded (Gemini's second review, item 2).
         self.after_settings_hook();
         match result {
@@ -1634,9 +1621,9 @@ impl Hub {
 
     /// After a hook of the theme's that Settings called (an option's
     /// `visible`, an action): what it printed, noted and made taken in, and,
-    /// if it ran out of its memory there, the theme unloaded once Settings'
-    /// pass is done, as after a draw (the Gemini review, item 2: a theme with
-    /// no layers stayed loaded, at its limit, until something restyled it).
+    /// if an internal error stopped its engine there, the theme unloaded once
+    /// Settings' pass is done, as after a draw (the Gemini review, item 2: a
+    /// theme with no layers stayed loaded until something restyled it).
     fn after_settings_hook(&self) {
         let dead = self.with_theme(|t| {
             t.is_some_and(|t| {
@@ -1654,18 +1641,14 @@ impl Hub {
     }
 
     /// A layer's hook failed. The frame draws nothing; the author gets a
-    /// note. A hook that has been switched off is said so to the user,
-    /// once; a theme that hit its memory limit is unloaded. Both happen
+    /// note. A theme whose engine an internal error stopped is unloaded,
     /// after the frame being painted: this is called from a `snapshot`.
     pub fn layer_failed(&self, kind: LayerKind, failure: Failure) {
         if let Failure::Failed(e) = &failure {
             eprintln!("gmnb: layers.{}.draw: {e}", kind.name());
             self.note(&format!("layers.{}.draw", kind.name()), e.to_string());
         }
-        let (dead, off, name) = self.with_theme(|t| match t {
-            None => (false, false, String::new()),
-            Some(t) => (t.is_dead(), !t.draws(kind), t.def.meta.name.clone()),
-        });
+        let dead = self.with_theme(|t| t.is_some_and(Theme::is_dead));
         self.layers.sync_drawn();
         if dead {
             self.layers.after_frame(|| {
@@ -1673,20 +1656,10 @@ impl Hub {
                     hub.unload_dead();
                 }
             });
-        } else if off && self.told_off.borrow_mut().insert(kind) {
-            let message = format!(
-                "Theme “{name}”: its {} drawing failed and was switched off",
-                kind.name()
-            );
-            self.layers.after_frame(move || {
-                if let Some(hub) = Hub::current() {
-                    hub.tell(&message);
-                }
-            });
         }
     }
 
-    /// Unloads a theme that hit its memory limit while drawing.
+    /// Unloads a theme whose engine an internal error stopped.
     fn unload_dead(&self) {
         if !self.with_theme(|t| t.is_some_and(|t| t.is_dead())) {
             return;
@@ -1695,17 +1668,17 @@ impl Hub {
         let name = self.take_unloaded();
         self.nothing_on();
         self.error
-            .replace(Some("the theme ran out of memory".into()));
+            .replace(Some("an internal error stopped the theme".into()));
         self.layers.theme_changed();
         self.sounds_changed();
         self.tell(&format!(
-            "Theme “{name}” was unloaded: it ran out of memory"
+            "Theme “{name}” was unloaded: an internal error stopped it"
         ));
         self.apply(false);
         self.unloaded();
     }
 
-    /// The theme showing taken out, to be unloaded (its memory, GMNB's): its
+    /// The theme showing taken out, to be unloaded: its
     /// source kept as that of a theme that failed, so that its folder going
     /// is told as for one that didn't load, and its `theme.wasm` watched
     /// meanwhile; its name, which the user is told (Gemini's third review,
@@ -1723,7 +1696,7 @@ impl Hub {
         name
     }
 
-    /// A theme was unloaded (its memory, GMNB's): what was good for it (its
+    /// A theme was unloaded: what was good for it (its
     /// hooks' handles, Settings' tiles) lasts no longer, and Settings, if it
     /// is open, shows the options there are now, once what unloaded it is
     /// done (its handlers not within it). It showed the unloaded theme's
@@ -1737,12 +1710,6 @@ impl Hub {
                 tell_all(&hub.switch_subscribers, &style);
             }
         });
-    }
-
-    /// Each hook of the loaded theme's layers: its name, its failures and
-    /// whether it was switched off.
-    pub fn hooks(&self) -> Vec<(String, u32, bool)> {
-        self.with_theme(|t| t.map_or_else(Vec::new, |t| t.hooks()))
     }
 
     fn sync_window(&self, window: &gtk::Window, style: &Style) {

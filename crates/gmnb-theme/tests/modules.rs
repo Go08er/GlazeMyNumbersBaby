@@ -4,24 +4,13 @@
 //! is made for a theme without modules is `module_lazy.rs`'s, a process of
 //! its own.
 
-use std::time::Duration;
-
 use gmnb_theme::layer::{Drawn, Failure, Frame, LayerKind};
 use gmnb_theme::module;
 use gmnb_theme::theme::{Source, Theme};
 use gmnb_theme::{Ctx, Limits, ThemeError};
 
-/// The real frame deadline (8 ms), and room everywhere a test isn't about
-/// time: the machine these run on is shared.
 fn limits() -> Limits {
-    let long = Duration::from_secs(20);
-    Limits {
-        load: long,
-        style: long,
-        preview: long,
-        action: long,
-        ..Limits::default()
-    }
+    Limits::default()
 }
 
 struct Dir(std::path::PathBuf);
@@ -119,16 +108,6 @@ fn told(all: &[String], part: &str) {
     assert!(all.iter().any(|n| n.contains(part)), "{part}: {all:?}");
 }
 
-/// What the background's draw hook has failed, and whether it is off.
-fn strikes(theme: &Theme) -> (u32, bool) {
-    theme
-        .hooks()
-        .into_iter()
-        .find(|(name, _, _)| name == "background.draw")
-        .map(|(_, n, off)| (n, off))
-        .unwrap()
-}
-
 /// `fill(w, h, out)`: the `w × h` picture at `out`, pixel (x, y) =
 /// (7x, 13y, 3(x + y), 255) (each byte wrapping), and its size in bytes.
 /// `bump()` adds one to the number at 0 and returns it; `spin(s)` never
@@ -210,7 +189,6 @@ fn a_hook_never_runs_before_its_modules_are_ready() {
         );
         assert!(theme.style(&Ctx::default()).is_err());
     }
-    assert_eq!(strikes(&theme), (0, false));
     assert!(theme.take_log().is_empty());
     let job = theme.prepare_modules().expect("a module to compile");
     assert!(job.bytes() > 0);
@@ -224,7 +202,6 @@ fn a_hook_never_runs_before_its_modules_are_ready() {
     assert_eq!(drawn(&theme).again, Some(1.0));
     assert!(theme.style(&Ctx::default()).is_ok());
     assert_eq!(theme.take_log(), ["draw ran", "style ran"]);
-    assert_eq!(strikes(&theme), (0, false));
 }
 
 #[test]

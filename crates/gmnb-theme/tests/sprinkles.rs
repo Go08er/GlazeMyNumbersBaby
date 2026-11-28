@@ -22,7 +22,7 @@ use gmnb_theme::picture::{ImageId, PictureKind, Pixels};
 use gmnb_theme::states::over;
 use gmnb_theme::theme::{self, Source, Theme};
 use gmnb_theme::types::*;
-use gmnb_theme::{Ctx, Limits, OptionValue, Style};
+use gmnb_theme::{Ctx, OptionValue, Style};
 
 const FLAVOURS: [&str; 5] = ["strawberry", "blueberry", "matcha", "lemon", "caramel"];
 
@@ -392,9 +392,15 @@ fn sprinkles_layers_draw_within_their_limits() {
     let theme = sprinkles();
     assert_eq!(
         theme
-            .hooks()
+            .def
+            .layers
             .iter()
-            .map(|h| h.0.as_str())
+            .flat_map(|(name, l)| {
+                [("draw", l.draw.is_some()), ("place", l.place.is_some())]
+                    .into_iter()
+                    .filter(|(_, has)| *has)
+                    .map(move |(hook, _)| format!("{name}.{hook}"))
+            })
             .collect::<Vec<_>>(),
         [
             "background.draw",
@@ -1073,17 +1079,12 @@ fn sprinkles_layers_draw_within_their_limits() {
          fountain {overlay_ms:.3} ms, keypad stacking with a hop and crumbs {keypad_ms:.3} ms, \
          display mid-result {display_ms:.3} ms, and {icing_ms:.3} ms for a frame that makes the icing anew"
     );
-    // The limit is 8 ms a frame; a frame is a small part of it.
-    let limit = Limits::default().frame.as_secs_f64() * 1000.0;
+    // A hook had 8 ms a frame before GMNB stopped timing them; a frame is
+    // a small part of it.
+    let limit = 8.0;
     for ms in [background_ms, overlay_ms, keypad_ms, display_ms, icing_ms] {
         assert!(ms < limit / 4.0, "{ms}");
     }
-    assert!(
-        theme
-            .hooks()
-            .iter()
-            .all(|(_, strikes, off)| *strikes == 0 && !off)
-    );
     let notes = theme.take_draw_notes();
     assert!(notes.is_empty(), "{notes:?}");
     assert!(theme.take_log().is_empty());

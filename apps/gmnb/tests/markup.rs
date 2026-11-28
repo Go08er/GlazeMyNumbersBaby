@@ -143,9 +143,8 @@ fn markup_trouble(err: &str) -> Vec<&str> {
         .collect()
 }
 
-/// A theme whose name is markup, and whose background fails to draw on
-/// every press: after the third, the toast that says it was switched off
-/// names it, as text.
+/// A theme whose name is markup, and whose `style` fails: the toast that
+/// says it has a problem names it, as text.
 #[test]
 fn a_themes_name_in_a_toast_is_text() {
     let Some(display) = display() else {
@@ -156,12 +155,12 @@ fn a_themes_name_in_a_toast_is_text() {
 return {
 	api = 1,
 	name = '<span size="99999999">W</span>',
-	layers = { background = { draw = function() error("no", 0) end, events = { press = 1 } } },
+	style = function(ctx) error("no", 0) end,
 }"#;
-    let steps = "keys:1;keys:2;keys:3;keys:4;wait:1500;quit";
+    let steps = "keys:1;wait:1500;quit";
     let (closed, err) = run(&display, THEME, &[("GMNB_STEPS", steps)], 30_000);
     assert!(
-        err.contains("its background drawing failed and was switched off"),
+        err.contains("has a problem"),
         "the toast was never asked for: {err}"
     );
     assert_eq!(closed, Some(true), "GMNB did not close well: {err}");

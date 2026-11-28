@@ -5,7 +5,6 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::time::Duration;
 
 use gmnb_theme::draw::Op;
 use gmnb_theme::layer::{Frame, LayerKind};
@@ -13,16 +12,7 @@ use gmnb_theme::theme::{Source, Theme};
 use gmnb_theme::{Ctx, Limits, OptionValue};
 
 fn patient() -> Limits {
-    Limits {
-        load: Duration::from_secs(20),
-        style: Duration::from_secs(20),
-        frame: Duration::from_secs(20),
-        place: Duration::from_secs(20),
-        preview: Duration::from_secs(20),
-        visible: Duration::from_secs(20),
-        action: Duration::from_secs(20),
-        ..Limits::default()
-    }
+    Limits::default()
 }
 
 struct Dir(PathBuf);

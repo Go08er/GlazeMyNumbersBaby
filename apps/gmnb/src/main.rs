@@ -266,14 +266,11 @@ fn activate(app: &adw::Application) {
         let w = win.clone();
         glib::timeout_add_local_once(Duration::from_millis(300), move || {
             let start = std::time::Instant::now();
-            // (A span measures this thread's processor time.)
-            let cpu = gmnb_theme::Span::new(Duration::ZERO);
             prefs::show(&w);
             if std::env::var_os("GMNB_THEME_STATS").is_some() {
                 eprintln!(
-                    "theme: Settings built in {:.1} ms ({:.1} ms of processor time)",
-                    start.elapsed().as_secs_f64() * 1000.0,
-                    cpu.used().as_secs_f64() * 1000.0
+                    "theme: Settings built in {:.1} ms",
+                    start.elapsed().as_secs_f64() * 1000.0
                 );
             }
         });
@@ -311,8 +308,6 @@ fn activate(app: &adw::Application) {
         glib::timeout_add_local_once(Duration::from_millis(after), move || {
             let hub = &w.ctx().hub;
             eprintln!("theme: {:?}", hub.stats());
-            // Each layer hook: its failures, and whether it was switched off.
-            eprintln!("theme hooks: {:?}", hub.hooks());
             eprintln!("sound: {}", hub.sound_report());
         });
     }
@@ -647,7 +642,7 @@ pub(crate) mod tests {
     /// links, a theme file's table comes back and its hook runs.
     #[test]
     fn theme_engine_links() {
-        use gmnb_theme::{Budget, Engine, Limits, ThemeValue};
+        use gmnb_theme::{Engine, Limits, ThemeValue};
         let engine = Engine::new(Limits::default()).unwrap();
         let theme = engine
             .load(
@@ -661,7 +656,7 @@ pub(crate) mod tests {
             .and_then(ThemeValue::as_function)
             .unwrap();
         assert_eq!(
-            engine.call(style, Budget::Style, "dark"),
+            engine.call(style, "dark"),
             Ok(ThemeValue::String("dark".into()))
         );
     }

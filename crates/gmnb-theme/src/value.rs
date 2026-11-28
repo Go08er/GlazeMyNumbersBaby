@@ -169,17 +169,11 @@ fn is_name(s: &str) -> bool {
         && !RESERVED.contains(&s)
 }
 
-/// A script function the host can call ([`Engine::call`]) under a
-/// deadline: a hook. It lives in its engine's registry and only that engine
-/// calls it (another refuses it); it may outlive the engine, harmlessly.
-///
-/// Each handle counts its failed calls; once there are
-/// [`Limits::strikes`] of them it is disabled, and calling it fails at once
-/// with [`ThemeError::Disabled`]. Clones share the count.
+/// A script function the host can call ([`Engine::call`]): a hook. It
+/// lives in its engine's registry and only that engine calls it (another
+/// refuses it); it may outlive the engine, harmlessly.
 ///
 /// [`Engine::call`]: crate::Engine::call
-/// [`Limits::strikes`]: crate::Limits::strikes
-/// [`ThemeError::Disabled`]: crate::ThemeError::Disabled
 #[derive(Clone)]
 pub struct FunctionHandle(pub(crate) Rc<Hook>);
 
@@ -187,17 +181,17 @@ pub(crate) struct Hook {
     pub(crate) engine: u64,
     pub(crate) body: Body,
     pub(crate) label: String,
-    pub(crate) strikes: Cell<u32>,
-    pub(crate) disabled: Cell<bool>,
+    /// Switched off: what it calls can't be had (an export of the theme's
+    /// own module that it doesn't have as GMNB calls it).
+    pub(crate) off: Cell<bool>,
 }
 
 /// What a hook is.
 pub(crate) enum Body {
     /// A Luau function, in its engine's registry.
     Lua(mlua::RegistryKey),
-    /// An export of the theme's own module (`theme.wasm`, the experiment:
-    /// docs/experiment-wasm-only.md): the theme calls it ([`crate::theme`]),
-    /// never the engine. It fails and is struck as a Luau hook is.
+    /// An export of the theme's own module (`theme.wasm`): the theme calls
+    /// it ([`crate::theme`]), never the engine.
     Own(crate::wasm::Export),
 }
 
@@ -210,8 +204,7 @@ impl FunctionHandle {
             engine: owner,
             body: Body::Own(export),
             label,
-            strikes: Cell::new(0),
-            disabled: Cell::new(false),
+            off: Cell::new(false),
         }))
     }
 
@@ -228,20 +221,9 @@ impl FunctionHandle {
         }
     }
 
-    /// Switches it off without a failure (what it calls can't be had).
+    /// Switches it off (what it calls can't be had).
     pub(crate) fn switch_off(&self) {
-        self.0.disabled.set(true);
-    }
-
-    /// Counts a failed call: off after `limit` of them, or at once after
-    /// one that ran past four times its limit (`overran`).
-    pub(crate) fn failed(&self, limit: u32, overran: bool) {
-        let h = &self.0;
-        let strikes = h.strikes.get().saturating_add(1);
-        h.strikes.set(strikes);
-        if strikes >= limit || overran {
-            h.disabled.set(true);
-        }
+        self.0.off.set(true);
     }
 
     /// Where the function was defined, for messages: its name if Luau knows
@@ -250,14 +232,10 @@ impl FunctionHandle {
         &self.0.label
     }
 
-    /// Failed calls so far.
-    pub fn strikes(&self) -> u32 {
-        self.0.strikes.get()
-    }
-
-    /// Whether it failed too often to be called again.
+    /// Whether it is switched off: an export of the theme's own module that
+    /// can't be called as GMNB calls it.
     pub fn is_disabled(&self) -> bool {
-        self.0.disabled.get()
+        self.0.off.get()
     }
 }
 

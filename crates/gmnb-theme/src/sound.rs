@@ -14,7 +14,6 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::time::Duration;
 
 use gmnb_sound::{
     Curve, Effect, Entry, Env, EventName, FileData, Filter, FilterKind, Fm, Glide, Layer, Lfo, Pan,
@@ -27,9 +26,6 @@ use crate::ThemeValue;
 use crate::check::{Note, Notes};
 use crate::events::{Action, Cause, Event, EventKind, KeyKind, Page, Via};
 use crate::theme::{Theme, safe_relative};
-
-/// The time one `sound(event, ctx)` call has (`Budget::Custom`).
-pub const HOOK_TIME: Duration = Duration::from_millis(2);
 
 // ---- Events, as sound takes them ------------------------------------------------
 
@@ -129,10 +125,8 @@ pub struct Decision {
     pub by: By,
     /// The event's name in the table (what the 30 ms rule goes by).
     pub name: Option<EventName>,
-    /// The theme's `sound` failed for this event (the table decided), and
-    /// whether that failure switched it off.
+    /// The theme's `sound` failed for this event (the table decided).
     pub failed: Option<crate::ThemeError>,
-    pub switched_off: bool,
 }
 
 /// What an event plays: "From event to sound", steps 1 to 4, as the app
@@ -157,7 +151,6 @@ pub fn decide(
         by: By::Nobody,
         name: event_name(event),
         failed: None,
-        switched_off: false,
     };
     if !answers(event) {
         return d;
@@ -172,10 +165,7 @@ pub fn decide(
             return d;
         }
         Some(Ok(Choice::Table)) | None => {}
-        Some(Err(e)) => {
-            d.failed = Some(e);
-            d.switched_off = !theme.asks_sound();
-        }
+        Some(Err(e)) => d.failed = Some(e),
     }
     let Some(name) = d.name else {
         return d;
@@ -379,23 +369,20 @@ impl Theme {
         shared(self.engine().lua()).map_or(0, |s| s.borrow().list.len())
     }
 
-    /// Whether the theme has a `sound` function that is still called (it
-    /// is switched off after three failures, or one that ran four times
-    /// its 2 ms).
+    /// Whether the theme has a `sound` function that is called (an export
+    /// of the theme's own module that is switched off isn't).
     pub fn asks_sound(&self) -> bool {
         self.def.sound.as_ref().is_some_and(|f| !f.is_disabled())
     }
 
     /// Runs the theme's `sound(event, ctx)` for one event ("From event to
     /// sound", step 2): `event` in window coordinates, given with `age` 0
-    /// and `pan`, where it happened across the window (-1 to 1); within
-    /// [`HOOK_TIME`]. `None`: the theme has no such function, or it has
-    /// been switched off.
+    /// and `pan`, where it happened across the window (-1 to 1). `None`:
+    /// the theme has no such function, or it has been switched off.
     ///
     /// What it returned is checked ([`parse_choice`]); what was wrong with
-    /// it goes to the sound notes ([`Theme::take_sound_notes`]). A failure
-    /// counts against the function, as a draw hook's does: the `sounds`
-    /// table decides for that event.
+    /// it goes to the sound notes ([`Theme::take_sound_notes`]). On a
+    /// failure the `sounds` table decides for that event.
     pub fn sound_choice(
         &self,
         event: &Event,
@@ -421,12 +408,11 @@ impl Theme {
         let engine = self.engine();
         if hook.own_export().is_some() {
             // The theme's own module's `sound`: the event is its event 0.
-            let span = crate::Span::new(HOOK_TIME);
             let told = crate::wasm::Told::Sound {
                 event,
                 pan: pan.clamp(-1.0, 1.0),
             };
-            let asked = self.call_own(hook, span, &[], &told, ctx);
+            let asked = self.call_own(hook, &[], &told, ctx);
             return Some(asked.map(|r| r.value()));
         }
         let asked = (|| {
@@ -436,11 +422,7 @@ impl Theme {
                 crate::layer::write_event(engine.lua(), t, 0.0, event)?;
                 t.raw_set("pan", pan.clamp(-1.0, 1.0))
             })?;
-            engine.call(
-                hook,
-                crate::Budget::Custom(HOOK_TIME),
-                (told.table().clone(), ctx),
-            )
+            engine.call(hook, (told.table().clone(), ctx))
         })();
         Some(asked)
     }
@@ -534,9 +516,8 @@ pub(crate) fn declare_own(engine: &crate::Engine, list: &ThemeValue, notes: &mut
 /// `gmnb.synth` or `gmnb.sound` in `lua`, as Luau's call would: its id
 /// (`None`: the handle has none). At load, and from a hook (`sound_synth`,
 /// `sound_file`). They are the ones [`register`] kept, not what the global
-/// `gmnb` holds: a theme's Luau may rebind that, and a module's hook runs
-/// under no Luau deadline, so its Luau would run unstopped (the peer
-/// review's L1).
+/// `gmnb` holds: a theme's Luau may rebind that, and a module's hook would
+/// run the theme's Luau then (the peer review's L1).
 pub(crate) fn declare_one(lua: &Lua, entry: &ThemeValue) -> mlua::Result<Option<i64>> {
     let synth: mlua::Function = lua.named_registry_value(SYNTH)?;
     let sound: mlua::Function = lua.named_registry_value(SOUND)?;

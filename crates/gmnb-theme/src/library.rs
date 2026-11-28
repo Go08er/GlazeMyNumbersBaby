@@ -97,51 +97,14 @@ fn with_alpha(c: Rgb, a: f32) -> Rgba {
     [c[0], c[1], c[2], a]
 }
 
-/// Runs `f`, which reads and builds only small values of a fixed most
-/// size for the script (a colour, a gradient), with the heap cap lifted
-/// for the while.
-///
-/// Under a cap mlua wraps every store, and every field name it looks up,
-/// in a protected call, in case the allocation fails: a colour table then
-/// costs five of them, and a theme makes dozens of colours and gradients a
-/// frame. Lifted, they are plain (Aurora's background with thirteen pulses
-/// went from 0.55 ms to 0.2 ms a frame).
-///
-/// The cap is back when `f` returns, and it is checked then: if what was
-/// built took the heap over it, the call fails with the memory error the
-/// allocation would have raised. So the cap holds through these functions
-/// too, to within the one value a call builds (a theme that keeps what
-/// they return in a table it made beforehand allocates nothing itself).
-fn uncapped<R>(lua: &Lua, f: impl FnOnce() -> mlua::Result<R>) -> mlua::Result<R> {
-    struct Restore<'a>(&'a Lua, usize);
-    impl Drop for Restore<'_> {
-        fn drop(&mut self) {
-            let _ = self.0.set_memory_limit(self.1);
-        }
-    }
-    let cap = lua.set_memory_limit(0)?;
-    let result = {
-        let _restore = Restore(lua, cap);
-        f()
-    };
-    if cap != 0 && lua.used_memory() > cap {
-        return Err(mlua::Error::MemoryError(
-            "the theme's heap is over its cap".into(),
-        ));
-    }
-    result
-}
-
-/// A library function that runs with the heap cap lifted ([`uncapped`]):
-/// every one of them reads and builds only small values of a fixed most
-/// size.
+/// A library function.
 fn light<A, R, F>(lua: &Lua, f: F) -> mlua::Result<Function>
 where
     A: mlua::FromLuaMulti,
     R: mlua::IntoLuaMulti,
     F: Fn(&Lua, A) -> mlua::Result<R> + mlua::MaybeSend + 'static,
 {
-    lua.create_function(move |lua, args: A| uncapped(lua, || f(lua, args)))
+    lua.create_function(f)
 }
 
 fn color_table(lua: &Lua, c: Rgba) -> mlua::Result<Table> {

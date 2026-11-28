@@ -24,21 +24,20 @@ const BANDS: [&str; 8] = [
 ];
 const GLASS: [&str; 3] = ["clear", "smoked", "panel"];
 
-/// The limits a theme really has when `GMNB_REAL_LIMITS` is set (run so
-/// with `--release` on a quiet machine, to hold the real budget). Otherwise
-/// four times the frame's limit: these tests run wherever the code is
-/// built (CI's runners, the packages' builders, unoptimised builds), and a
-/// slow machine there is not a slow theme. Four times still catches a
-/// frame gone badly wrong.
 fn limits() -> Limits {
-    let real = Limits::default();
+    Limits::default()
+}
+
+/// What a frame is timed against, in milliseconds: the 8 ms a hook had
+/// before GMNB stopped timing them (docs/directions.md, §12), or four times
+/// it unless `GMNB_REAL_LIMITS` is set (run so with `--release` on a quiet
+/// machine): these tests run wherever the code is built, and a slow
+/// machine there is not a slow theme.
+fn frame_ms() -> f64 {
     if std::env::var_os("GMNB_REAL_LIMITS").is_some() {
-        real
+        8.0
     } else {
-        Limits {
-            frame: real.frame * 4,
-            ..real
-        }
+        32.0
     }
 }
 
@@ -305,9 +304,15 @@ fn the_paint_flows_while_it_may_and_stands_when_it_may_not() {
     let theme = swirls();
     assert_eq!(
         theme
-            .hooks()
+            .def
+            .layers
             .iter()
-            .map(|h| h.0.as_str())
+            .flat_map(|(name, l)| {
+                [("draw", l.draw.is_some()), ("place", l.place.is_some())]
+                    .into_iter()
+                    .filter(|(_, has)| *has)
+                    .map(move |(hook, _)| format!("{name}.{hook}"))
+            })
             .collect::<Vec<_>>(),
         [
             "background.draw",
@@ -425,12 +430,6 @@ fn the_paint_flows_while_it_may_and_stands_when_it_may_not() {
     assert_eq!(
         draw_at(&theme, LayerKind::Background, &calm, &f).again,
         None
-    );
-    assert!(
-        theme
-            .hooks()
-            .iter()
-            .all(|(_, strikes, off)| *strikes == 0 && !off)
     );
 }
 
@@ -782,7 +781,7 @@ fn the_glass_moves_smoothly_with_the_slider() {
 /// eight times over), and nothing is refused.
 #[test]
 fn the_background_stays_within_its_limits_at_any_size() {
-    let limit = limits().frame.as_secs_f64() * 1000.0;
+    let limit = frame_ms();
     let mut report = Vec::new();
     for (w, h) in [
         (300.0, 400.0),
@@ -857,14 +856,6 @@ fn the_background_stays_within_its_limits_at_any_size() {
             limit * 0.75
         };
         assert!(worst < most, "{w}x{h}: a frame took {worst:.2} ms");
-        assert!(
-            theme
-                .hooks()
-                .iter()
-                .all(|(_, strikes, off)| *strikes == 0 && !off),
-            "{w}x{h}: {:?}",
-            theme.hooks()
-        );
         let notes = theme.take_draw_notes();
         assert!(notes.is_empty(), "{w}x{h}: {notes:?}");
     }
@@ -990,7 +981,7 @@ fn what_a_frame_costs() {
     // average on the machine this was written on, and with six stirs and
     // a ripple alive at once a quarter; here they are held to a quarter
     // and a half, for a machine that is busy or slower.
-    let limit = limits().frame.as_secs_f64() * 1000.0;
+    let limit = frame_ms();
     for (times, share) in [
         (&flowing, 4.0),
         (&typing, 2.0),
@@ -1001,12 +992,6 @@ fn what_a_frame_costs() {
         let (mean, worst) = mean_and_worst(times);
         assert!(mean < limit / share && worst < limit, "{mean} {worst}");
     }
-    assert!(
-        theme
-            .hooks()
-            .iter()
-            .all(|(_, strikes, off)| *strikes == 0 && !off)
-    );
 }
 
 /// A window dragged larger and smaller, a new size every frame for
@@ -1041,12 +1026,6 @@ fn a_window_being_resized_keeps_its_memory() {
         most / 1024
     );
     assert!(most < 4 << 20, "{most} bytes");
-    assert!(
-        theme
-            .hooks()
-            .iter()
-            .all(|(_, strikes, off)| *strikes == 0 && !off)
-    );
 }
 
 /// A calculator keypad's cells, 6 rows of 4.
@@ -1224,12 +1203,6 @@ fn the_readouts_figures_are_paint_behind_a_mask() {
     let d = draw(&held, 0.0, value(&now, &old, Role::Calculator, false, None));
     assert_eq!((fields(&d), d.again), (1, None));
 
-    assert!(
-        theme
-            .hooks()
-            .iter()
-            .all(|(_, strikes, off)| *strikes == 0 && !off)
-    );
     let notes = theme.take_draw_notes();
     assert!(notes.is_empty(), "{notes:?}");
 }
@@ -1284,12 +1257,6 @@ fn readouts_drawn_together_each_paint_their_own_slice() {
         }
         let notes = theme.take_draw_notes();
         assert!(notes.is_empty(), "{notes:?}");
-        assert!(
-            theme
-                .hooks()
-                .iter()
-                .all(|(_, strikes, off)| *strikes == 0 && !off)
-        );
     }
 }
 
@@ -1356,13 +1323,6 @@ fn a_copy_whose_paint_is_missing_or_broken_draws_no_paint_and_says_so() {
         let tile = theme.preview(&option, "party", &c).unwrap();
         assert!(
             !tile.ops.iter().any(|op| matches!(op, Op::Image { .. })),
-            "{case}"
-        );
-        assert!(
-            theme
-                .hooks()
-                .iter()
-                .all(|(_, strikes, off)| *strikes == 0 && !off),
             "{case}"
         );
         // What its author is told of the calls that did nothing.
@@ -1724,14 +1684,6 @@ fn a_machine_that_becomes_busy_makes_the_paint_coarser_not_a_hook_that_is_switch
         coarse = draw(i as f64 / 30.0);
     }
     assert!(coarse < fine, "{coarse} {fine}");
-    assert!(
-        theme
-            .hooks()
-            .iter()
-            .all(|(_, strikes, off)| *strikes == 0 && !off),
-        "{:?}",
-        theme.hooks()
-    );
 }
 
 /// A machine that stays busy must not have the paint go finer and coarser
@@ -1768,7 +1720,6 @@ fn a_machine_that_stays_busy_does_not_have_the_paint_pump_between_coarse_and_fin
         let finer = widths.windows(2).filter(|w| w[1] > w[0] + 1).count();
         println!("{mean}: {finer} finer, {widths:?}");
         assert!(finer <= 1, "{mean}: {finer} times finer: {widths:?}");
-        assert!(theme.hooks().iter().all(|(_, s, off)| *s == 0 && !off));
     }
 }
 

@@ -1361,12 +1361,7 @@ end } } }
     fn theme_in(dir: &std::path::Path, source: &str) -> Theme {
         std::fs::create_dir_all(dir).expect("a folder for the test's theme");
         std::fs::write(dir.join("theme.luau"), source).expect("the test's theme");
-        let limits = Limits {
-            load: Duration::from_secs(20),
-            frame: Duration::from_secs(20),
-            ..Limits::default()
-        };
-        match Theme::load_ready(Source::folder("t", dir), limits) {
+        match Theme::load_ready(Source::folder("t", dir), Limits::default()) {
             Ok(theme) => theme,
             Err(e) => panic!("{e}"),
         }

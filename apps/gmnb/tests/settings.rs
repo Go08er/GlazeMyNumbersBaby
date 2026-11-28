@@ -268,81 +268,6 @@ return { api = 1, name = "Tiles", options = options }"#;
     );
 }
 
-/// A theme with as many options and tiles as it may have (24 options of
-/// 16 choices), each `visible` and each `preview` spinning 6 ms (on
-/// `os.clock`, Luau's monotonic clock): 2.4 s of the theme's code in all. Settings used to make every call
-/// before it was shown, holding the window for all of it (3.8 s with
-/// hooks just under their 10 ms), and as long again on every change of
-/// `ctx`. Now its calls share 10 ms a pass, and what doesn't fit waits
-/// for a pass of its own: Settings is up after one pass, no pass is much
-/// longer than its budget and one call, and every call is made in the end,
-/// none of them failed or noted.
-#[test]
-fn settings_never_holds_the_window_for_a_slow_theme() {
-    let Some(display) = display() else {
-        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
-        return;
-    };
-    let err = run(
-        &display,
-        SLOW,
-        &[
-            ("GMNB_PREFS", "1"),
-            ("GMNB_THEME_STATS", "1"),
-            ("GMNB_STEPS_AFTER_MS", "20000"),
-            ("GMNB_STEPS", "quit"),
-        ],
-        60_000,
-    );
-    // The processor time Settings took to show itself.
-    let built: f64 = err
-        .lines()
-        .find_map(|l| {
-            l.split_once("Settings built in ")?
-                .1
-                .split_once("(")?
-                .1
-                .split_once(" ms")?
-                .0
-                .parse()
-                .ok()
-        })
-        .unwrap_or_else(|| panic!("Settings never opened: {err}"));
-    assert!(
-        built < 600.0,
-        "Settings took {built} ms of processor time to open"
-    );
-    // Everything asked and answered: 24 rows' `visible` and 384 tiles.
-    let line = err
-        .lines()
-        .find(|l| l.contains("Settings has its answers"))
-        .unwrap_or_else(|| panic!("Settings never had its answers: {err}"));
-    let numbers: Vec<f64> = line
-        .split(|c: char| !(c.is_ascii_digit() || c == '.'))
-        .filter_map(|n| n.parse().ok())
-        .collect();
-    let [calls, passes, longest] = numbers[..] else {
-        panic!("{line}");
-    };
-    assert!(calls >= 408.0, "{line}");
-    // Many passes (about 250 on an idle machine; a spin that loses the
-    // processor costs its pass less of its budget, and more fit).
-    assert!(passes > 10.0, "{line}");
-    // A pass's budget, the one call that may start just before it runs
-    // out, and the app's own work between calls.
-    assert!(longest <= 22.0, "{line}");
-    let tiles = err
-        .lines()
-        .filter(|l| l.starts_with("gmnb theme dev: tile "))
-        .count();
-    assert!(tiles >= 384, "{tiles} tiles drawn");
-    let notes: Vec<&str> = err
-        .lines()
-        .filter(|l| l.starts_with("note: ") && !l.starts_with("note: print: "))
-        .collect();
-    assert!(notes.is_empty(), "the slow hooks failed: {notes:?}");
-}
-
 /// One change of an option costs one pass: whether each row is shown is
 /// asked in the pass that draws the tiles again for the style the change
 /// made (it was a pass of its own after it, a second budget in the same
@@ -706,9 +631,9 @@ fn fits(display: &Path, size: &str) {
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 
-/// The theme of the tests above that time Settings: 24 options of 16
-/// choices, each `visible` and `preview` spinning 6 ms on `os.clock`.
-/// Each tile it draws says so.
+/// A theme whose Settings calls take a while: 24 options of 16 choices,
+/// each `visible` and `preview` spinning 6 ms on `os.clock`. Each tile it
+/// draws says so.
 const SLOW: &str = r#"
 local function spin(ms)
 	local t = os.clock()

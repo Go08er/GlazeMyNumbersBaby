@@ -20,7 +20,7 @@
 //! An animation's frames are counted, none decoded. The pixels are made
 //! when the app first draws the picture ([`Pictures::still`],
 //! [`Pictures::animation`]), after the hook that drew it has returned:
-//! decoding is never inside a call's time limit, and a theme that is only
+//! decoding is never inside a theme's call, and a theme that is only
 //! listed, or loads pictures it doesn't draw, decodes nothing.
 //!
 //! A picture that can't be had (not there, not a picture, too big, one

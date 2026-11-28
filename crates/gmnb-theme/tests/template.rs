@@ -149,7 +149,17 @@ fn the_template_loads_alone_with_its_table_and_hooks() {
         "{:?}",
         option.kind
     );
-    let hooks: Vec<String> = t.hooks().into_iter().map(|(name, _, _)| name).collect();
+    let hooks: Vec<String> = t
+        .def
+        .layers
+        .iter()
+        .flat_map(|(name, l)| {
+            [("draw", l.draw.is_some()), ("place", l.place.is_some())]
+                .into_iter()
+                .filter(|(_, has)| *has)
+                .map(move |(hook, _)| format!("{name}.{hook}"))
+        })
+        .collect();
     assert_eq!(hooks, ["background.draw", "display.draw", "keypad.draw"]);
     // (Its `style` is the export: the next test calls it.)
     assert!(t.def.style.is_some());
@@ -270,11 +280,5 @@ fn the_templates_layers_draw_what_its_luau_twin_draws() {
     assert!(drawn > 500, "{drawn}");
     for theme in [&t, &luau] {
         assert!(theme.take_draw_notes().is_empty());
-        assert!(
-            theme
-                .hooks()
-                .iter()
-                .all(|(_, strikes, off)| *strikes == 0 && !off)
-        );
     }
 }

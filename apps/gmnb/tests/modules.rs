@@ -239,8 +239,8 @@ fn module_stats(line: &str) -> &str {
     &rest[..rest.find('}').map_or(rest.len(), |i| i + 1)]
 }
 
-const NONE: &str = "modules: Stats { engines: 0, compiles: 0, instances: 0, calls: 0, timeouts: 0, \
-                    timers: 0, threads: 0, arms: 0, alive: 0 }";
+const NONE: &str =
+    "modules: Stats { engines: 0, compiles: 0, instances: 0, calls: 0, threads: 0, alive: 0 }";
 
 /// A module whose compile takes the compiler many seconds within every cap
 /// (`compile.rs`'s `slow_module`: a loop of 1,176 locals it changes, 77
@@ -661,13 +661,7 @@ fn a_theme_with_modules_is_ready_at_start() {
         "the background drew: {err}"
     );
     let modules = module_stats(&stats);
-    for part in [
-        "engines: 1",
-        "compiles: 1",
-        "instances: 1",
-        "threads: 1",
-        "timeouts: 0",
-    ] {
+    for part in ["engines: 1", "compiles: 1", "instances: 1", "threads: 1"] {
         assert!(modules.contains(part), "{part}: {stats}");
     }
     assert!(stats.contains("machines: 1"), "{stats}");
@@ -675,7 +669,7 @@ fn a_theme_with_modules_is_ready_at_start() {
 
 /// Chosen in Settings, it switches in once its modules have compiled, and
 /// no hook of it runs before. Settings' list (which runs its file) and
-/// the base look before it made no engine, timer or thread.
+/// the base look before it made no engine or thread.
 #[test]
 fn a_theme_with_modules_chosen_in_settings_switches_in_when_they_are_ready() {
     let display = display_or_skip!();

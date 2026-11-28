@@ -1,13 +1,12 @@
-//! What Settings paces, so that neither a theme nor a slider holds the
-//! window (docs/theming.md, "Limits, and what happens when a theme
-//! fails"):
+//! What Settings paces, so that the window draws and takes its input
+//! between the theme's calls and a slider's changes:
 //!
-//! - [`Turns`]: the theme's `visible` and `preview` calls, in passes that
-//!   share one budget ([`Limits::settings`]). The first pass runs at once
-//!   (but for what comes many at a time from outside Settings: a tile's
-//!   scale changing); what doesn't fit waits for the next, an idle
-//!   callback, after the window has drawn and taken its input. Whether rows are shown is asked
-//!   first, then the tiles, each in order.
+//! - [`Turns`]: the theme's `visible` and `preview` calls, one a pass. The
+//!   first pass runs at once (but for what comes many at a time from
+//!   outside Settings: a tile's scale changing); each of the rest is an
+//!   idle callback of its own, after the window has drawn and taken its
+//!   input. Whether rows are shown is asked first, then the tiles, each in
+//!   order.
 //! - [`OnceAFrame`]: the latest value of something that changes faster
 //!   than the screen (the Background opacity being dragged), applied once
 //!   a frame.
@@ -16,13 +15,11 @@
 //! Settings itself, and [`Turns::stop`] removes it when Settings closes; a
 //! value waiting for its frame is applied at once when its widget goes
 //! off screen ([`OnceAFrame::flush`]).
-//!
-//! [`Limits::settings`]: gmnb_theme::Limits::settings
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gtk::glib;
 use gtk::prelude::*;
@@ -81,41 +78,18 @@ impl Queue {
     }
 }
 
-/// How a pass went: what it asked, and the processor time it took.
+/// How a pass went: what it asked, and the time it took.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Pass {
     pub asked: u32,
     pub used: Duration,
 }
 
-/// Runs one pass of `queue`: `answer` for each thing waiting, in order,
-/// until `over` says the pass's budget is used (checked before each call,
-/// so the first always runs and a call never starts once the budget is
-/// gone; each keeps its own limit). `answer` may ask for more.
-pub fn pass(queue: &RefCell<Queue>, over: impl Fn() -> bool, mut answer: impl FnMut(Ask)) -> u32 {
-    let mut asked = 0;
-    loop {
-        if asked > 0 && over() {
-            break;
-        }
-        // (Not borrowed while answering: an answer may ask for more.)
-        let Some(next) = queue.borrow_mut().next() else {
-            break;
-        };
-        answer(next);
-        asked += 1;
-    }
-    asked
-}
-
-/// Settings' calls of the theme, in passes of [`Limits::settings`].
-///
-/// [`Limits::settings`]: gmnb_theme::Limits::settings
+/// Settings' calls of the theme, one a pass.
 pub struct Turns {
     queue: RefCell<Queue>,
     /// The idle callback the next pass runs in, while one is waiting.
     idle: RefCell<Option<glib::SourceId>>,
-    budget: Duration,
 }
 
 impl Turns {
@@ -123,7 +97,6 @@ impl Turns {
         Rc::new(Turns {
             queue: RefCell::default(),
             idle: RefCell::default(),
-            budget: gmnb_theme::Limits::default().settings,
         })
     }
 
@@ -147,12 +120,12 @@ impl Turns {
     /// showed what the first pass made alone).
     /// While a pass is waiting already, what was asked waits for it:
     /// however many changes come in one turn of the main loop, they cost
-    /// one pass's budget there. Not `now`, the first pass waits too: for
-    /// what comes many at a time from outside Settings in one turn (each
-    /// tile's scale changing as the window goes to another screen), each of
-    /// which would else find the queue empty after its own pass, and run
-    /// the next with a budget of its own (Astra's tenth review, item 1: 16
-    /// tiles of 6 ms held the window 96 ms).
+    /// one pass there. Not `now`, the first pass waits too: for what comes
+    /// many at a time from outside Settings in one turn (each tile's scale
+    /// changing as the window goes to another screen), each of which would
+    /// else find the queue empty after its own pass, and run one of its own
+    /// (Astra's tenth review, item 1: 16 tiles of 6 ms held the window
+    /// 96 ms).
     pub fn go(self: &Rc<Self>, now: bool, answer: Rc<dyn Fn(Ask)>, done: Rc<dyn Fn()>) {
         if self.idle.borrow().is_some() {
             return;
@@ -185,19 +158,20 @@ impl Turns {
         *self.idle.borrow_mut() = Some(id);
     }
 
-    /// One pass: whether anything is left.
+    /// One pass, of one call: whether anything is left.
     fn run(&self, answer: &dyn Fn(Ask)) -> bool {
-        if self.queue.borrow().is_empty() {
+        let start = Instant::now();
+        // (Not borrowed while answering: an answer may ask for more.)
+        let Some(next) = self.queue.borrow_mut().next() else {
             return false;
-        }
-        let span = gmnb_theme::Span::new(self.budget);
-        let asked = pass(&self.queue, || span.is_over(), answer);
+        };
+        answer(next);
         let left = self.queue.borrow().len();
         if let Some(hub) = Hub::current() {
             hub.settings_pass(
                 Pass {
-                    asked,
-                    used: span.used(),
+                    asked: 1,
+                    used: start.elapsed(),
                 },
                 left == 0,
             );
@@ -294,64 +268,5 @@ mod tests {
             [Ask::Visible(3), Ask::Visible(1), Ask::Tile(0), Ask::Tile(1)]
         );
         assert!(q.is_empty());
-    }
-
-    /// A pass stops starting calls once its budget is used (the first
-    /// always runs); the rest wait, in order, for the next pass, and
-    /// what was asked during a pass is answered too.
-    #[test]
-    fn a_pass_stops_at_its_budget_and_the_next_carries_on() {
-        let queue = RefCell::new(Queue::default());
-        for n in 0..10 {
-            queue.borrow_mut().ask(Ask::Tile(n));
-        }
-        // Each call "costs" 4 of a budget of 10: the third starts at 8.
-        let spent = Cell::new(0);
-        let answered = RefCell::new(Vec::new());
-        let mut passes = Vec::new();
-        while !queue.borrow().is_empty() {
-            spent.set(0);
-            let asked = pass(
-                &queue,
-                || spent.get() >= 10,
-                |ask| {
-                    spent.set(spent.get() + 4);
-                    answered.borrow_mut().push(ask);
-                    // The second tile, answered, asks for row 7.
-                    if ask == Ask::Tile(1) {
-                        queue.borrow_mut().ask(Ask::Visible(7));
-                    }
-                },
-            );
-            passes.push(asked);
-        }
-        assert_eq!(passes, [3, 3, 3, 2]);
-        let answered = answered.into_inner();
-        // (Asked during the first pass, it is that pass's third call.)
-        assert_eq!(answered[2], Ask::Visible(7));
-        let tiles: Vec<usize> = answered
-            .iter()
-            .filter_map(|a| match a {
-                Ask::Tile(n) => Some(*n),
-                Ask::Visible(_) => None,
-            })
-            .collect();
-        assert_eq!(tiles, (0..10).collect::<Vec<_>>());
-    }
-
-    /// A call slower than the whole budget still runs, one a pass: the
-    /// queue is never stuck behind it.
-    #[test]
-    fn a_call_slower_than_the_budget_runs_one_a_pass() {
-        let queue = RefCell::new(Queue::default());
-        for n in 0..3 {
-            queue.borrow_mut().ask(Ask::Tile(n));
-        }
-        let mut passes = Vec::new();
-        while !queue.borrow().is_empty() {
-            let spent = Cell::new(0);
-            passes.push(pass(&queue, || spent.get() >= 10, |_| spent.set(25)));
-        }
-        assert_eq!(passes, [1, 1, 1]);
     }
 }

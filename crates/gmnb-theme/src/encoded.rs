@@ -53,7 +53,6 @@
 
 use std::collections::BTreeMap;
 
-use crate::error::cap;
 use crate::{Limits, ThemeError, ThemeValue};
 
 pub const NIL: u8 = 0;
@@ -80,7 +79,6 @@ pub fn max_bytes(limits: &Limits) -> usize {
 /// and that many bytes. Refused if it isn't all inside the memory, or is
 /// longer than any value within the caps.
 pub fn read(memory: &[u8], at: u32, limits: &Limits) -> Result<Vec<u8>, ThemeError> {
-    crate::engine::reading_a_value();
     let at = at as usize;
     let outside = || ThemeError::Unsupported(format!("a value at {at} that isn't in its memory"));
     let head = at.checked_add(4).filter(|end| *end <= memory.len());
@@ -132,7 +130,7 @@ pub fn decode(frame: &[u8], limits: &Limits) -> Result<ThemeValue, ThemeError> {
         nodes: 1,
         string_bytes: 0,
     };
-    let value = d.value(0, true).map_err(|f| f.into_error(limits))?;
+    let value = d.value(0, true).map_err(Fail::into_error)?;
     if d.at != body.len() {
         return Err(ThemeError::Unsupported(format!(
             "{} bytes after the value",
@@ -256,8 +254,7 @@ impl Decoder<'_> {
             };
             if map.contains_key(&key) {
                 return Err(Fail::unsupported(format!(
-                    "a table with the key {:?} twice",
-                    cap(&key, 64)
+                    "a table with the key {key:?} twice"
                 )));
             }
             map.insert(key, value);
@@ -312,7 +309,7 @@ impl Fail {
         self
     }
 
-    fn into_error(self, limits: &Limits) -> ThemeError {
+    fn into_error(self) -> ThemeError {
         let located = |m: String, path: Vec<Seg>| {
             let mut s = m;
             s.push_str(" at value");
@@ -322,11 +319,11 @@ impl Fail {
                         s.push('.');
                         s.push_str(k);
                     }
-                    Seg::Key(k) => s.push_str(&format!("[{:?}]", cap(k, 64))),
+                    Seg::Key(k) => s.push_str(&format!("[{k:?}]")),
                     Seg::Index(i) => s.push_str(&format!("[{i}]")),
                 }
             }
-            cap(&s, limits.message_bytes)
+            s
         };
         match self {
             Fail::Limit(m, path) => ThemeError::Limit(located(m, path)),

@@ -2,10 +2,9 @@
 //! docs/experiment-wasm-only.md). Its hooks are its exports
 //! (`draw_background() -> f64`, …); it reads its frame and context and
 //! draws through the host's imports ([`IMPORTS`], module `"gmnb"`), which
-//! land in the same recorder, pictures, caps and costs a Luau theme's
-//! calls do. It is compiled, checked, limited and timed as the theme's
-//! modules are (`module.rs`): the same job and cache, store limits, epoch
-//! and the thread's CPU timer, armed once a hook call.
+//! land in the same recorder and pictures a Luau theme's calls do. It is
+//! compiled and checked as the theme's modules are (`module.rs`): the same
+//! job and cache.
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashSet};
 use std::rc::Rc;
@@ -14,7 +13,6 @@ use wasmtime::{Caller, Engine, Linker, Memory, Val, ValType};
 
 use crate::check::Notes;
 use crate::draw::{self, Filter, MaskMode, Op, PictureDraw, Shared};
-use crate::engine::Span;
 use crate::events::Event;
 use crate::layer::{DisplayValue, Frame, KeyCell, LayerKind};
 use crate::module::{self, Data, Modules};
@@ -108,9 +106,6 @@ pub(crate) fn offers(name: &str) -> bool {
 /// A clock in seconds.
 pub type Clock = Rc<dyn Fn() -> f64>;
 
-/// The most bytes of a line `print` keeps (the log keeps its lines as
-/// Luau's: [`crate::engine::LogSink`]).
-const LOG_LINE_BYTES: usize = 1024;
 /// The most paints one hook call may make.
 const PAINTS: usize = 65_536;
 
@@ -435,20 +430,15 @@ impl Returned {
 }
 
 /// Calls `export` of the theme's own module with `args`, told `told` and
-/// `ctx`, within `span`: what it gave back. A value it gave back is copied
-/// out of its memory and read (within `limits`' caps) inside the span: a
-/// call it takes past the deadline is the call's timeout, as reading back
-/// a Luau hook's value is. A trap or a timeout starts the module afresh at
-/// its next call; a value it can't hand over in time doesn't (its memory is
-/// as the call left it), and past its time is a timeout whatever it handed
-/// over. Holding, a strike, switching off: the caller's.
-#[allow(clippy::too_many_arguments)]
+/// `ctx`: what it gave back, copied out of its memory and read (within
+/// `limits`' caps). A trap starts the module afresh at its next call; a
+/// value it can't hand over doesn't (its memory is as the call left it).
+/// Holding and switching off: the caller's.
 pub(crate) fn call(
     modules: &RefCell<Modules>,
     export: &str,
     args: &[Val],
     returns: Returns,
-    span: Span,
     told: &Told,
     ctx: &Ctx,
     limits: &Limits,
@@ -462,45 +452,25 @@ pub(crate) fn call(
         .instance
         .get_func(&mut live.store, export)
         .ok_or_else(|| ThemeError::Unsupported(format!("{FILE} exports no {export}")))?;
-    if span.is_over() {
-        return Err(ThemeError::Timeout(span.limit()));
-    }
     if let Some(host) = live.store.data_mut().host.as_mut() {
         host.begin(told, ctx);
-    }
-    live.store.data_mut().span = Some(span);
-    live.store.set_epoch_deadline(1);
-    if !module::arm_timer(span.left()) {
-        live.store.data_mut().span = None;
-        return Err(ThemeError::Unsupported(format!(
-            "{FILE}: this system can't time a module's call, so none is made"
-        )));
     }
     module::count_call();
     let mut results = [Val::I32(0)];
     let wanted = usize::from(returns != Returns::Nothing);
     let result = func.call(&mut live.store, args, &mut results[..wanted]);
-    module::disarm_timer();
-    live.store.data_mut().span = None;
     let memory = live.store.data().host.as_ref().and_then(|h| h.memory);
     if let Some(host) = live.store.data_mut().host.as_mut() {
         host.end();
     }
     if let Err(e) = result {
-        // Judged by the span: the timer may be a tick late.
-        let over = span.is_over();
         m.own_failed(at);
-        return if over {
-            module::count_timeout();
-            Err(ThemeError::Timeout(span.limit()))
-        } else {
-            Err(ThemeError::Runtime {
-                message: format!("{FILE}: {export}: {}", error_text(&e)),
-                traceback: String::new(),
-            })
-        };
+        return Err(ThemeError::Runtime {
+            message: format!("{FILE}: {export}: {}", error_text(&e)),
+            traceback: String::new(),
+        });
     }
-    let returned = match (returns, &results[0]) {
+    match (returns, &results[0]) {
         (Returns::Nothing, _) => Ok(Returned::Nothing),
         (Returns::Again, Val::F64(bits)) => {
             let again = f64::from_bits(*bits);
@@ -528,18 +498,7 @@ pub(crate) fn call(
         _ => Err(ThemeError::Unsupported(format!(
             "{FILE}: {export} gave back a value of the wrong type"
         ))),
-    };
-    if span.is_over() {
-        // The call came back, but past its time (reading what it handed over
-        // took the rest of it, or the timer was a tick late): a timeout like
-        // any other, so the module starts afresh at its next call, and is
-        // counted as one. Judged before what it handed over: a value it
-        // can't hand over doesn't hide the timeout (the peer review's L2).
-        m.own_failed(at);
-        module::count_timeout();
-        return Err(ThemeError::Timeout(span.limit()));
     }
-    returned
 }
 
 /// `e`, saying what it is about.
@@ -901,11 +860,7 @@ fn error_text(e: &wasmtime::Error) -> String {
         Some(trap) => trap.to_string(),
         None => format!("{e:#}"),
     };
-    let text = text.replace('\n', " | ");
-    match text.char_indices().nth(300) {
-        Some((at, _)) => format!("{}…", &text[..at]),
-        None => text,
-    }
+    text.replace('\n', " | ")
 }
 
 // ---- The imports ---------------------------------------------------------------------
@@ -1242,36 +1197,12 @@ pub(crate) fn linker(engine: &Engine) -> wasmtime::Result<Linker<Data>> {
         G,
         "print",
         |mut c: Caller<'_, Data>, at: i32, len: i32| -> Result<()> {
-            // Its bytes are in the module's memory, as every call's are,
-            // and then the line is cut (Gemini's eleventh review: the length
-            // was cut as a signed number first, so one past 2^31 printed
-            // nothing and one past the memory's end a line of its start).
-            let memory = host(&mut c)?
-                .memory
-                .ok_or_else(|| fail("the module has no memory"))?;
-            let (start, n) = (at as u32 as usize, len as u32 as usize);
-            if start
-                .checked_add(n)
-                .is_none_or(|end| end > memory.data_size(&c))
-            {
-                return Err(fail(format!(
-                    "{n} bytes at {start} aren't in the module's memory"
-                )));
-            }
-            // Cut at the last character that ends within 1,024 bytes; what
-            // is kept is UTF-8, or the call traps, as every call's text
-            // (Astra's sixteenth review, the WebAssembly host, 16-A3: it was
-            // cut inside a character, and what wasn't UTF-8 became U+FFFD).
-            let kept = n.min(LOG_LINE_BYTES);
-            let bytes = read(&mut c, at, kept as i32)?;
-            let line = match std::str::from_utf8(&bytes) {
-                Ok(text) => text.to_owned(),
-                // (A character cut by the cut, the text going on past it.)
-                Err(e) if e.error_len().is_none() && n > kept => {
-                    String::from_utf8_lossy(&bytes[..e.valid_up_to()]).into_owned()
-                }
-                Err(_) => return Err(fail("text that isn't UTF-8")),
-            };
+            // Its bytes are in the module's memory, as every call's are
+            // (Gemini's eleventh review: the length was taken as a signed
+            // number first, so one past 2^31 printed nothing), and UTF-8, or
+            // the call traps, as every call's text.
+            let bytes = read(&mut c, at, len)?;
+            let line = String::from_utf8(bytes).map_err(|_| fail("text that isn't UTF-8"))?;
             if let Some(log) = &host(&mut c)?.setup.log {
                 log.push(line);
             }

@@ -19,7 +19,7 @@ use crate::module;
 use crate::picture::Pictures;
 use crate::style::{Resolved, resolve};
 use crate::tokens::{Colors, Ctx, OptionValue, Tokens};
-use crate::{Budget, Engine, FunctionHandle, HostTable, Limits, Span, ThemeError, ThemeValue};
+use crate::{Engine, FunctionHandle, HostTable, Limits, ThemeError, ThemeValue};
 
 // ---- Where themes are ------------------------------------------------------
 
@@ -461,7 +461,7 @@ impl Source {
                 wasm()
             }
             None => self
-                .read(THEME_FILE, limits.source_bytes as u64)
+                .read(THEME_FILE, u64::MAX)
                 .map(Written::Luau)
                 .map_err(LoadError::Read),
         }
@@ -1489,15 +1489,11 @@ impl Theme {
     }
 
     /// Calls `hook`, an export of the theme's own module, as
-    /// [`Engine::call_in`] calls a Luau hook: not while the module is being
-    /// compiled (no strike), nor once it is off or its span is over; a
-    /// failure (a trap, the deadline, a value it can't hand over) counts
-    /// against it, and it is off after [`Limits::strikes`] of them or one
-    /// that ran past four times its limit.
+    /// [`Engine::call`] calls a Luau hook: not while the module is being
+    /// compiled, nor once it is off.
     pub(crate) fn call_own(
         &self,
         hook: &FunctionHandle,
-        span: Span,
         args: &[wasmtime::Val],
         told: &crate::wasm::Told,
         ctx: &Ctx,
@@ -1514,51 +1510,33 @@ impl Theme {
             ));
         }
         if hook.is_disabled() {
-            return Err(ThemeError::Disabled(hook.strikes()));
+            return Err(ThemeError::Unsupported(format!(
+                "{} is switched off: {} doesn't have it as GMNB calls it",
+                export.name,
+                crate::wasm::FILE
+            )));
         }
         if !self.modules_ready() {
             return Err(ThemeError::Unsupported(module::HELD.into()));
         }
-        if span.is_over() {
-            return Err(ThemeError::Timeout(span.limit()));
-        }
-        let limits = self.engine.limits();
-        let result = crate::wasm::call(
+        crate::wasm::call(
             &self.modules,
             export.name,
             args,
             export.returns(),
-            span,
             told,
             ctx,
-            limits,
-        );
-        if result.is_err() {
-            hook.failed(limits.strikes, span.past(span.limit().saturating_mul(4)));
-        }
-        result
+            self.engine.limits(),
+        )
     }
 
     /// A failure of `hook`, a hook of the theme's own module whose fallback
     /// hides it (`visible`: the row is shown; `place_keypad`: the keys stay
-    /// where they are), that struck it (it had `before` strikes): its first
-    /// failure, and its switching off, are told the theme's author through
-    /// the bounded notes (Astra's sixth review, item 2: neither was, and
-    /// docs/theming-wasm.md says Settings shows a refused call).
-    fn tell_failure(&self, hook: &FunctionHandle, before: u32, e: &ThemeError) {
-        if hook.strikes() <= before {
-            return;
-        }
-        if before == 0 {
-            self.api.note(format!("{}: {e}", hook.label()));
-        }
-        if hook.is_disabled() {
-            self.api.note(format!(
-                "{}: switched off after {} failures",
-                hook.label(),
-                hook.strikes()
-            ));
-        }
+    /// where they are): told the theme's author through the notes (Astra's
+    /// sixth review, item 2: it wasn't, and docs/theming-wasm.md says
+    /// Settings shows a refused call). Each message once.
+    fn tell_failure(&self, hook: &FunctionHandle, e: &ThemeError) {
+        self.api.note(format!("{}: {e}", hook.label()));
     }
 
     /// Drops the fonts and credits that can't be read or are too big: the
@@ -1655,19 +1633,18 @@ impl Theme {
         &self.engine
     }
 
-    /// Whether the theme hit its memory limit (or mlua panicked): it is
-    /// to be unloaded.
+    /// Whether a panic inside mlua stopped the theme's engine: it is to be
+    /// unloaded.
     pub fn is_dead(&self) -> bool {
         self.engine.is_dead()
     }
 
     /// What the theme printed or warned since the last call, its Luau's
     /// and its own module's in the order they were printed (16-A2), in one
-    /// log: its latest lines, as Luau's are kept (17-CA1).
+    /// log.
     pub fn take_log(&self) -> Vec<String> {
         self.engine
             .take_log()
-            .lines
             .into_iter()
             .map(crate::check::shown)
             .collect()
@@ -1765,13 +1742,12 @@ impl Theme {
         match &self.def.style {
             None => Ok(ThemeValue::Map(BTreeMap::new())),
             Some(style) if style.own_export().is_some() => {
-                let span = self.engine.span(Budget::Style);
                 let told = crate::wasm::Told::Nothing;
-                Ok(self.call_own(style, span, &[], &told, ctx)?.value())
+                Ok(self.call_own(style, &[], &told, ctx)?.value())
             }
             Some(style) => {
                 self.fill_ctx(ctx)?;
-                self.engine.call(style, Budget::Style, self.ctx.table())
+                self.engine.call(style, self.ctx.table())
             }
         }
     }
@@ -1783,13 +1759,11 @@ impl Theme {
             return true;
         };
         if let Some(export) = visible.own_export() {
-            let span = self.engine.span(Budget::Visible);
             let args = [wasmtime::Val::I32(export.option)];
             let told = crate::wasm::Told::Nothing;
-            let before = visible.strikes();
-            let shown = self.call_own(visible, span, &args, &told, ctx);
+            let shown = self.call_own(visible, &args, &told, ctx);
             if let Err(e) = &shown {
-                self.tell_failure(visible, before, e);
+                self.tell_failure(visible, e);
             }
             return !matches!(shown.map(|r| r.value()), Ok(ThemeValue::Bool(false)));
         }
@@ -1800,8 +1774,7 @@ impl Theme {
             return true;
         };
         !matches!(
-            self.engine
-                .call(visible, Budget::Visible, (options, self.ctx.table())),
+            self.engine.call(visible, (options, self.ctx.table())),
             Ok(ThemeValue::Bool(false))
         )
     }
@@ -1815,13 +1788,12 @@ impl Theme {
     ) -> Result<BTreeMap<String, OptionValue>, ThemeError> {
         let changed = match action.run.own_export() {
             Some(export) => {
-                let span = self.engine.span(Budget::Action);
                 let args = [
                     wasmtime::Val::I32(export.option),
                     wasmtime::Val::I32(export.action),
                 ];
                 let told = crate::wasm::Told::Nothing;
-                self.call_own(&action.run, span, &args, &told, ctx)?.value()
+                self.call_own(&action.run, &args, &told, ctx)?.value()
             }
             None => {
                 self.fill_ctx(ctx)?;
@@ -1830,8 +1802,7 @@ impl Theme {
                     .table()
                     .raw_get::<Value>("options")
                     .unwrap_or(Value::Nil);
-                self.engine
-                    .call(&action.run, Budget::Action, (options, self.ctx.table()))?
+                self.engine.call(&action.run, (options, self.ctx.table()))?
             }
         };
         let mut out = BTreeMap::new();
@@ -1880,13 +1851,9 @@ impl Theme {
     }
 
     /// Runs a layer's hooks for one frame: `place` for each cell of a
-    /// keypad (not under reduced motion; all of them within
-    /// [`Limits::place`]), then `draw` (within [`Limits::frame`]).
+    /// keypad (not under reduced motion), then `draw`.
     ///
-    /// A `draw` that fails, runs out of time or goes over a cap draws
-    /// nothing and counts against the hook: after [`Limits::strikes`]
-    /// failures, or one that ran four times its limit, the hook is off
-    /// ([`Failure::Off`]) until the theme is loaded again.
+    /// A `draw` that fails or goes over a cap draws nothing that frame.
     pub fn draw(&self, kind: LayerKind, ctx: &Ctx, frame: &Frame) -> Result<Drawn, Failure> {
         let Some(layer) = self.layer(kind) else {
             return Err(Failure::Off);
@@ -1907,13 +1874,12 @@ impl Theme {
         if let (Some(place), Some(keys), true) = (&layer.place, &frame.keys, frame.motion)
             && !place.is_disabled()
         {
-            let span = self.engine.span(Budget::Place);
             let mut places = Vec::with_capacity(keys.cells.len());
             for i in 0..keys.cells.len() {
                 let Some(cell) = frames.cell(keys.pad, i) else {
                     break;
                 };
-                match self.engine.call_in(place, &span, (cell, frames.table())) {
+                match self.engine.call(place, (cell, frames.table())) {
                     Ok(v) => places.push(layer::placement(&v)),
                     // One failure ends this frame's placing: the cells
                     // stay where they are.
@@ -1927,9 +1893,7 @@ impl Theme {
             drawn.places = places;
         }
         self.api.begin(&begin(kind, frame));
-        let result = self
-            .engine
-            .call(hook, Budget::Frame, (self.api.table(), frames.table()));
+        let result = self.engine.call(hook, (self.api.table(), frames.table()));
         let again = match result {
             Ok(v) => v,
             Err(e) => {
@@ -1939,10 +1903,7 @@ impl Theme {
         };
         match self.api.finish() {
             Ok(list) => drawn.list = list,
-            Err(cap) => {
-                self.engine.strike(hook);
-                return Err(Failure::Failed(ThemeError::Limit(cap)));
-            }
+            Err(cap) => return Err(Failure::Failed(ThemeError::Limit(cap))),
         }
         drawn.again = again.as_f64();
         // An animation drawn on the layer's clock asks for its next frame
@@ -1955,8 +1916,7 @@ impl Theme {
     /// [`Theme::draw`] of a theme that is its module alone: its layer's
     /// `draw` (`hook`) and its keypad's `place` are the module's exports,
     /// run as Luau's are. `place` runs for each cell (not under reduced
-    /// motion) within one [`Limits::place`], a failure ending the frame's
-    /// placing; then `draw`, within [`Limits::frame`].
+    /// motion), a failure ending the frame's placing; then `draw`.
     fn draw_alone(
         &self,
         layer: &Layer,
@@ -1973,17 +1933,15 @@ impl Theme {
             && !place.is_disabled()
             && place.own_export().is_some()
         {
-            let span = self.engine.span(Budget::Place);
             let mut places = Vec::with_capacity(keys.cells.len());
             for i in 0..keys.cells.len() {
                 let cell = [Val::I32(i32::try_from(i).unwrap_or(i32::MAX))];
-                let before = place.strikes();
-                match self.call_own(place, span, &cell, &told, ctx) {
+                match self.call_own(place, &cell, &told, ctx) {
                     Ok(v) => places.push(layer::placement(&v.value())),
                     // One failure ends this frame's placing: the cells
                     // stay where they are.
                     Err(e) => {
-                        self.tell_failure(place, before, &e);
+                        self.tell_failure(place, &e);
                         places.clear();
                         break;
                     }
@@ -2001,8 +1959,7 @@ impl Theme {
             _ => Vec::new(),
         };
         self.api.begin(&begin(kind, frame));
-        let span = self.engine.span(Budget::Frame);
-        let again = match self.call_own(hook, span, &args, &told, ctx) {
+        let again = match self.call_own(hook, &args, &told, ctx) {
             Ok(r) => r.again(),
             Err(e) => {
                 self.api.abandon();
@@ -2011,10 +1968,7 @@ impl Theme {
         };
         match self.api.finish() {
             Ok(list) => drawn.list = list,
-            Err(cap) => {
-                self.engine.strike(hook);
-                return Err(Failure::Failed(ThemeError::Limit(cap)));
-            }
+            Err(cap) => return Err(Failure::Failed(ThemeError::Limit(cap))),
         }
         drawn.again = again;
         drawn.due = self.api.take_due();
@@ -2101,15 +2055,11 @@ impl Theme {
                 width: w,
                 height: h,
             };
-            let span = self.engine.span(Budget::Preview);
-            if let Err(e) = self.call_own(hook, span, &args, &told, ctx) {
+            if let Err(e) = self.call_own(hook, &args, &told, ctx) {
                 self.api.abandon();
                 return Err(e);
             }
-            return self.api.finish().map_err(|cap| {
-                self.engine.strike(hook);
-                ThemeError::Limit(cap)
-            });
+            return self.api.finish().map_err(ThemeError::Limit);
         }
         self.fill_ctx(ctx)?;
         self.sync_base_font();
@@ -2121,19 +2071,14 @@ impl Theme {
             density,
             ..draw::Begin::default()
         });
-        let result = self.engine.call(
-            hook,
-            Budget::Preview,
-            (self.api.table(), self.preview.table(), choice),
-        );
+        let result = self
+            .engine
+            .call(hook, (self.api.table(), self.preview.table(), choice));
         if let Err(e) = result {
             self.api.abandon();
             return Err(e);
         }
-        self.api.finish().map_err(|cap| {
-            self.engine.strike(hook);
-            ThemeError::Limit(cap)
-        })
+        self.api.finish().map_err(ThemeError::Limit)
     }
 
     /// What the theme's author should know of its drawing since the last
@@ -2159,20 +2104,6 @@ impl Theme {
                 }),
         );
         notes
-    }
-
-    /// Each hook of the theme's layers: its name, its failures so far and
-    /// whether it has been switched off.
-    pub fn hooks(&self) -> Vec<(String, u32, bool)> {
-        let mut out = Vec::new();
-        for (name, layer) in &self.def.layers {
-            for (hook, f) in [("draw", &layer.draw), ("place", &layer.place)] {
-                if let Some(f) = f {
-                    out.push((format!("{name}.{hook}"), f.strikes(), f.is_disabled()));
-                }
-            }
-        }
-        out
     }
 }
 

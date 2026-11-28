@@ -4,7 +4,6 @@
 //! readout's value, a preview's table, and the pictures' and modules').
 
 use std::collections::BTreeSet;
-use std::time::Duration;
 
 use gmnb_theme::events::KeyKind;
 use gmnb_theme::events::{Action, Cause, Event, EventKind, Page, Source as PressSource, Via};
@@ -145,23 +144,14 @@ fn log_of(name: &str, hook: &str, build: impl FnOnce(&Theme) -> Vec<String>) -> 
     std::fs::create_dir_all(&dir).unwrap();
     let d = Dir(dir);
     std::fs::write(d.0.join("theme.luau"), format!("{KEYS}\n{hook}")).unwrap();
-    let theme = Theme::load(
-        Source::folder("t", &d.0),
-        Limits {
-            load: Duration::from_secs(10),
-            frame: Duration::from_secs(10),
-            place: Duration::from_secs(10),
-            ..Limits::default()
-        },
-    )
-    .unwrap_or_else(|e| panic!("{e}"));
+    let theme =
+        Theme::load(Source::folder("t", &d.0), Limits::default()).unwrap_or_else(|e| panic!("{e}"));
     let out = build(&theme);
     assert!(
         out.is_empty(),
-        "{out:?} {:?} {:?} {:?}",
+        "{out:?} {:?} {:?}",
         theme.notes,
-        theme.take_log(),
-        theme.hooks()
+        theme.take_log()
     );
     theme.take_log()
 }

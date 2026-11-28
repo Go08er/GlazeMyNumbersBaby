@@ -503,10 +503,7 @@ fn the_built_in_themes_load_from_their_folders() {
     let sources = theme::discover(Some(&f.themes()), &[], None);
     let ids: Vec<&str> = sources.iter().map(|s| s.id.as_str()).collect();
     assert_eq!(ids, ["aurora", "sprinkles", "swirls"]);
-    let limits = Limits {
-        load: std::time::Duration::from_secs(20),
-        ..Limits::default()
-    };
+    let limits = Limits::default();
     for source in sources {
         assert_eq!(source.origin, Origin::Folder);
         let id = source.id.clone();
@@ -590,16 +587,8 @@ fn aurora() -> &'static BuiltIn {
     BUILT_IN.iter().find(|b| b.id == "aurora").unwrap()
 }
 
-/// Room for an unoptimised build: these tests are of what is installed and
-/// how it loads, not of how quickly.
 fn roomy() -> Limits {
-    let d = Limits::default();
-    Limits {
-        load: d.load * 80,
-        style: d.style * 40,
-        frame: d.frame * 40,
-        ..d
-    }
+    Limits::default()
 }
 
 /// `dir` loaded as Aurora, styled, and its background drawn once.

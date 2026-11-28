@@ -1,5 +1,5 @@
-//! Luau values into [`ThemeValue`]s: raw reads only (no script code runs, so
-//! no deadline is needed), every cap checked before the work it bounds.
+//! Luau values into [`ThemeValue`]s: raw reads only (no script code runs),
+//! every cap checked before the work it bounds.
 
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::c_void;
@@ -7,7 +7,7 @@ use std::ffi::c_void;
 use mlua::{Function, LuaString, Table, Value};
 
 use crate::engine::Engine;
-use crate::error::{cap, classify};
+use crate::error::classify;
 use crate::{FunctionHandle, Limits, ThemeError, ThemeValue};
 
 pub(crate) fn convert(engine: &Engine, value: Value) -> Result<ThemeValue, ThemeError> {
@@ -19,7 +19,7 @@ pub(crate) fn convert(engine: &Engine, value: Value) -> Result<ThemeValue, Theme
         ancestors: Vec::new(),
         functions: HashMap::new(),
     };
-    c.value(value, 0).map_err(|f| f.into_error(c.limits))
+    c.value(value, 0).map_err(Fail::into_error)
 }
 
 struct Converter<'a> {
@@ -201,7 +201,7 @@ impl Converter<'_> {
 enum Fail {
     Limit(String, Vec<Seg>),
     Unsupported(String, Vec<Seg>),
-    /// Raised by mlua (an allocation failing at the heap cap).
+    /// Raised by mlua.
     Lua(mlua::Error),
 }
 
@@ -226,7 +226,7 @@ impl Fail {
         self
     }
 
-    fn into_error(self, limits: &Limits) -> ThemeError {
+    fn into_error(self) -> ThemeError {
         let located = |m: String, path: Vec<Seg>| {
             let mut s = m;
             s.push_str(" at value");
@@ -240,12 +240,12 @@ impl Fail {
                     Seg::Index(i) => s.push_str(&format!("[{i}]")),
                 }
             }
-            cap(&s, limits.message_bytes)
+            s
         };
         match self {
             Fail::Limit(m, path) => ThemeError::Limit(located(m, path)),
             Fail::Unsupported(m, path) => ThemeError::Unsupported(located(m, path)),
-            Fail::Lua(e) => classify(&e, limits),
+            Fail::Lua(e) => classify(&e),
         }
     }
 }

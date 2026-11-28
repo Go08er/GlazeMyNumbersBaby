@@ -8,26 +8,9 @@
 //! |---|---|
 //! | The theme's file runs (applied, or listed by Settings) | `gmnb.module` names a `.wasm` file of the theme's folder. Nothing is read or compiled, and no engine is made. |
 //! | The theme is applied: [`Theme::prepare_modules`] | The files are read and their sizes counted, before anything is compiled. Those compiled earlier this session (the same bytes) are taken from memory. wasmtime's engine is made, the first time any theme has a module to run. |
-//! | On a thread of its own: [`Job::run`] | Each module is checked (no imports, no start function, no more memory than the cap), then compiled and kept in memory. |
+//! | On a thread of its own: [`Job::run`] | Each module is checked (no imports, no start function), then compiled and kept in memory. |
 //! | Back on the theme's thread: [`Theme::install_modules`] | Each module is started (instantiated). The theme's hooks may run from then on, and not before. |
-//! | A hook calls a module | It runs on the hook's thread, inside the hook's own deadline. |
-//!
-//! # What stops a module
-//!
-//! Compiled code checks wasmtime's epoch at every loop and call. The
-//! epoch is moved on by a timer on the calling thread's processor time
-//! (`timer_create` on `CLOCK_THREAD_CPUTIME_ID`, its signal sent to that
-//! thread), armed for what is left of the running hook's deadline by the
-//! hook's first module call and disarmed when the hook returns (the
-//! engine's guarded call): nothing ticks at rest, and a hook's later calls
-//! only set their epoch deadline. A call arms it again only if it has
-//! fired since, or was armed for another span (a nested entry's). When the
-//! epoch moves, the store asks the running hook's [`Span`] whether its time
-//! is up: a tick from another thread's timer, or one early, lets the call
-//! go on (the timer armed again for what is left); one late is a tick late,
-//! and the timeout is judged by the span, never by whether the timer fired.
-//! A call stopped so is the hook's timeout, struck as a Luau timeout is, and
-//! the module starts afresh at its next use (its memory as on load).
+//! | A hook calls a module | It runs on the hook's thread. |
 //!
 //! # The same pixels everywhere
 //!
@@ -41,42 +24,32 @@
 //! # Nothing until a theme has a module
 //!
 //! The base look, and a theme that names no module, never make wasmtime's
-//! engine (so wasmtime's signal handlers are never installed), the timer or
-//! its signal handler, nor start a thread ([`stats`] counts them). Compiled
+//! engine (so wasmtime's signal handlers are never installed), nor start a
+//! thread ([`stats`] counts them). Compiled
 //! code is kept in memory for the session, by its bytes' hash (the last
 //! eight modules).
 //!
 //! [`Theme::prepare_modules`]: crate::theme::Theme::prepare_modules
 //! [`Theme::install_modules`]: crate::theme::Theme::install_modules
 
-use std::cell::{Cell, OnceCell, RefCell};
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 use std::io::Read;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
-use std::time::Duration;
 
 use mlua::{Lua, MultiValue, Table, Value};
 use wasmtime::{Val, ValType};
 
 use crate::Limits;
 use crate::draw::Shared;
-use crate::engine::{Span, running};
-use crate::error::{TIMEOUT_MESSAGE, cap};
 use crate::picture::{ImageId, Refused};
 use crate::theme::{Source, safe_relative};
 
-/// The native stack a module may use.
-const STACK: usize = 512 << 10;
-/// Tables a module may have, and the elements of each.
-const TABLES: usize = 4;
-const TABLE_ELEMENTS: usize = 65_536;
 /// Compiled modules kept for the session.
 const CACHE_SIZE: usize = 8;
-/// Call sites whose wrong calls are noted (one note each).
-const SITES: usize = 64;
 /// The compile thread's stack: Cranelift's own, on a module of the cap.
 const COMPILE_STACK: usize = 16 << 20;
 
@@ -89,10 +62,7 @@ static ENGINES: AtomicU64 = AtomicU64::new(0);
 static COMPILES: AtomicU64 = AtomicU64::new(0);
 static INSTANCES: AtomicU64 = AtomicU64::new(0);
 static CALLS: AtomicU64 = AtomicU64::new(0);
-static TIMEOUTS: AtomicU64 = AtomicU64::new(0);
-static TIMERS: AtomicU64 = AtomicU64::new(0);
 static THREADS: AtomicU64 = AtomicU64::new(0);
-static ARMS: AtomicU64 = AtomicU64::new(0);
 static ALIVE: AtomicU64 = AtomicU64::new(0);
 
 /// What this process has done with modules, for the gates
@@ -106,21 +76,12 @@ pub struct Stats {
     /// Modules compiled (one taken from memory isn't).
     pub compiles: u64,
     /// Modules started: once each as its theme is applied, and again after
-    /// a timeout.
+    /// a theme's own module traps.
     pub instances: u64,
     /// Calls into a module (`module:call`).
     pub calls: u64,
-    /// Calls stopped at their deadline.
-    pub timeouts: u64,
-    /// Timers on a thread's processor time made (one per thread that
-    /// has called a module).
-    pub timers: u64,
     /// Compile threads started.
     pub threads: u64,
-    /// Times a timer was armed: once a hook that calls a module (and again
-    /// after it fires early, or under a nested entry's span), not once a
-    /// call.
-    pub arms: u64,
     /// Modules started and not yet let go (an instance, its store and its
     /// memory): a theme's, while it is applied, previewed or compiling
     /// beside the one showing.
@@ -135,10 +96,7 @@ pub fn stats() -> Stats {
         compiles: get(&COMPILES),
         instances: get(&INSTANCES),
         calls: get(&CALLS),
-        timeouts: get(&TIMEOUTS),
-        timers: get(&TIMERS),
         threads: get(&THREADS),
-        arms: get(&ARMS),
         alive: get(&ALIVE),
     }
 }
@@ -155,9 +113,7 @@ static ENGINE: OnceLock<Result<wasmtime::Engine, String>> = OnceLock::new();
 /// What the engine compiles and runs (see the module's docs).
 fn config() -> wasmtime::Config {
     let mut c = wasmtime::Config::new();
-    c.epoch_interruption(true)
-        .max_wasm_stack(STACK)
-        .cranelift_opt_level(wasmtime::OptLevel::Speed)
+    c.cranelift_opt_level(wasmtime::OptLevel::Speed)
         // The same pixels on every machine.
         .wasm_simd(true)
         .wasm_relaxed_simd(false)
@@ -184,9 +140,8 @@ fn config() -> wasmtime::Config {
         .wasm_backtrace_details(wasmtime::WasmBacktraceDetails::Disable)
         .debug_info(false)
         // The memory's image made as the module compiles, kept with it in
-        // memory: of the span its data segments cover,
-        // when that is under twice their bytes (which the cap on a theme's
-        // modules bounds), or under this, 1 MiB; wasmtime's 16 MiB made an
+        // memory: of the span its data segments cover, when that is under
+        // twice their bytes, or under this, 1 MiB; wasmtime's 16 MiB made an
         // image of 16 MiB of two bytes of data (16-B2's sweep). A sparser
         // one is written into the memory as the module starts.
         .memory_guaranteed_dense_image_size(1 << 20);
@@ -205,183 +160,9 @@ fn engine() -> Result<&'static wasmtime::Engine, String> {
         .map_err(String::clone)
 }
 
-// ---- The timer --------------------------------------------------------------------
-
-/// The signal the timer sends: one of the real-time signals, which
-/// nothing else in GMNB uses.
-fn tick_signal() -> libc::c_int {
-    libc::SIGRTMIN() + 3
-}
-
-/// Ticks of the timers' signal, on any thread: a call can tell that its
-/// thread's timer may have fired since it was armed.
-static TICKS: AtomicU64 = AtomicU64::new(0);
-
-/// The timer's signal: moves the engine's epoch on, and counts the tick
-/// (atomic adds, which wasmtime documents as safe in a signal handler).
-extern "C" fn on_tick(_: libc::c_int) {
-    TICKS.fetch_add(1, Ordering::SeqCst);
-    if let Some(Ok(engine)) = ENGINE.get() {
-        engine.increment_epoch();
-    }
-}
-
-/// Whether the timer's signal handler is installed (once, the first time
-/// a timer is made).
-static HANDLER: OnceLock<bool> = OnceLock::new();
-
-/// A one-shot timer on this thread's processor time, its signal sent to
-/// this thread alone. Armed by a hook's first module call, disarmed when
-/// the hook returns: it never fires at rest, and a thread that waits uses
-/// no processor time.
-struct CpuTimer {
-    id: libc::timer_t,
-}
-
-impl CpuTimer {
-    fn new() -> Option<CpuTimer> {
-        let installed = *HANDLER.get_or_init(|| {
-            // SAFETY: installs a handler that only does an atomic add, for
-            // a signal nothing else uses.
-            unsafe {
-                let mut sa: libc::sigaction = std::mem::zeroed();
-                sa.sa_sigaction = on_tick as *const () as usize;
-                sa.sa_flags = libc::SA_RESTART;
-                libc::sigemptyset(&mut sa.sa_mask);
-                libc::sigaction(tick_signal(), &sa, std::ptr::null_mut()) == 0
-            }
-        });
-        if !installed {
-            return None;
-        }
-        // The signal unblocked on this thread, once: a mask is inherited
-        // across `exec` and by new threads, and with the signal blocked the
-        // timer would stop nothing.
-        // SAFETY: builds a signal set on the stack and changes this
-        // thread's mask by it.
-        let unblocked = unsafe {
-            let mut set: libc::sigset_t = std::mem::zeroed();
-            libc::sigemptyset(&mut set);
-            libc::sigaddset(&mut set, tick_signal());
-            libc::pthread_sigmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut()) == 0
-        };
-        if !unblocked {
-            return None;
-        }
-        // SAFETY: makes a timer whose signal goes to this thread, written
-        // into the local `id`.
-        let id = unsafe {
-            let mut ev: libc::sigevent = std::mem::zeroed();
-            ev.sigev_notify = libc::SIGEV_THREAD_ID;
-            ev.sigev_signo = tick_signal();
-            ev.sigev_notify_thread_id = libc::gettid();
-            let mut id: libc::timer_t = std::ptr::null_mut();
-            if libc::timer_create(libc::CLOCK_THREAD_CPUTIME_ID, &mut ev, &mut id) != 0 {
-                return None;
-            }
-            id
-        };
-        count(&TIMERS);
-        Some(CpuTimer { id })
-    }
-
-    /// Fires after `after` more of this thread's processor time. False:
-    /// it can't be (nothing would stop a call; none is made).
-    fn arm(&self, after: Duration) -> bool {
-        count(&ARMS);
-        self.set(after.max(Duration::from_micros(1)))
-    }
-
-    fn disarm(&self) {
-        self.set(Duration::ZERO);
-    }
-
-    fn set(&self, after: Duration) -> bool {
-        let value = libc::itimerspec {
-            it_interval: libc::timespec {
-                tv_sec: 0,
-                tv_nsec: 0,
-            },
-            it_value: libc::timespec {
-                tv_sec: after.as_secs() as libc::time_t,
-                tv_nsec: after.subsec_nanos() as libc::c_long,
-            },
-        };
-        // SAFETY: the timer is this one's, alive until it is dropped.
-        unsafe { libc::timer_settime(self.id, 0, &value, std::ptr::null_mut()) == 0 }
-    }
-}
-
-impl Drop for CpuTimer {
-    fn drop(&mut self) {
-        // SAFETY: the timer is this one's.
-        unsafe { libc::timer_delete(self.id) };
-    }
-}
-
-thread_local! {
-    /// This thread's timer, made the first time it calls a module (`None`:
-    /// it couldn't be made).
-    static TIMER: OnceCell<Option<CpuTimer>> = const { OnceCell::new() };
-    /// What this thread's timer is armed for, while it is: the span, and
-    /// [`TICKS`] just before it was armed.
-    static ARMED: Cell<Option<(Span, u64)>> = const { Cell::new(None) };
-}
-
-/// `f` with this thread's timer, if it can have one.
-fn with_timer<R>(f: impl FnOnce(&CpuTimer) -> R) -> Option<R> {
-    TIMER.with(|t| t.get_or_init(CpuTimer::new).as_ref().map(f))
-}
-
-/// This thread's timer armed for what is left of `span`, now. False: it
-/// can't be (no call is made then; nothing would stop it).
-fn arm_now(span: &Span) -> bool {
-    // (Read before arming: a tick after it is then never missed.)
-    let ticks = TICKS.load(Ordering::SeqCst);
-    let armed = with_timer(|t| t.arm(span.left())) == Some(true);
-    ARMED.with(|a| a.set(armed.then_some((*span, ticks))));
-    armed
-}
-
-/// This thread's timer armed for `span`, for a module call under it: as
-/// it is, if it is armed for that span and no tick has come since (a
-/// hook's second call and after); else armed now. False: it can't be.
-fn arm_for(span: &Span) -> bool {
-    let still = ARMED
-        .with(Cell::get)
-        .is_some_and(|(armed, ticks)| armed.same(span) && ticks == TICKS.load(Ordering::SeqCst));
-    still || arm_now(span)
-}
-
-/// This thread's timer armed for `left`, for a call of a theme's own
-/// module (`theme.wasm`): false, it can't be (no call is made then).
-pub(crate) fn arm_timer(left: Duration) -> bool {
-    ARMED.with(|a| a.set(None));
-    with_timer(|t| t.arm(left)) == Some(true)
-}
-
-pub(crate) fn disarm_timer() {
-    ARMED.with(|a| a.set(None));
-    with_timer(CpuTimer::disarm);
-}
-
-/// A hook has returned (the engine's outermost entry ended): this thread's
-/// timer is disarmed if one of its module calls armed it. A hook that
-/// called no module costs nothing here, and makes no timer.
-pub(crate) fn hook_returned() {
-    if ARMED.with(|a| a.take()).is_some() {
-        with_timer(CpuTimer::disarm);
-    }
-}
-
 /// One more call of a module (`stats`).
 pub(crate) fn count_call() {
     count(&CALLS);
-}
-
-/// One more timeout (`stats`).
-pub(crate) fn count_timeout() {
-    count(&TIMEOUTS);
 }
 
 // ---- Compiled modules, kept for the session ------------------------------------------
@@ -390,9 +171,8 @@ struct Cached {
     hash: u64,
     bytes: Arc<[u8]>,
     module: wasmtime::Module,
-    /// The [`precheck`]s it has passed: under which memory cap, as a
-    /// theme's own module or not.
-    passed: Vec<(usize, bool)>,
+    /// The [`precheck`]s it has passed: as a theme's own module or not.
+    passed: Vec<bool>,
 }
 
 /// The modules compiled this session, the most recently used last: a
@@ -407,40 +187,35 @@ fn hash(bytes: &[u8]) -> u64 {
 }
 
 /// The module of `bytes` compiled this session, if it was: checked as it
-/// is to be used now (`memory`, `own`), if it hasn't been so (Gemini's
-/// tenth review: the same bytes compiled as a theme's own module, then
-/// named by `gmnb.module`, or under a smaller cap, skipped the check, and
-/// failed as they were instantiated, saying less). The check runs with
-/// the cache let go: another lookup, or a module kept, doesn't wait on it
-/// (Claude's seventeenth review, modules, 17-CB1's efficiency note).
-fn cached(
-    hash: u64,
-    bytes: &[u8],
-    memory: usize,
-    own: bool,
-) -> Option<Result<wasmtime::Module, String>> {
+/// is to be used now (`own`), if it hasn't been so (Gemini's tenth review:
+/// the same bytes compiled as a theme's own module, then named by
+/// `gmnb.module`, skipped the check, and failed as they were instantiated,
+/// saying less). The check runs with the cache let go: another lookup, or
+/// a module kept, doesn't wait on it (Claude's seventeenth review,
+/// modules, 17-CB1's efficiency note).
+fn cached(hash: u64, bytes: &[u8], own: bool) -> Option<Result<wasmtime::Module, String>> {
     let same = |c: &Cached| c.hash == hash && *c.bytes == *bytes;
     let (module, passed) = {
         let mut cache = CACHE.lock().ok()?;
         let at = cache.iter().position(same)?;
         // (Used now: the latest, the last to be put out.)
         let entry = cache.remove(at);
-        let found = (entry.module.clone(), entry.passed.contains(&(memory, own)));
+        let found = (entry.module.clone(), entry.passed.contains(&own));
         cache.push(entry);
         found
     };
     if passed {
         return Some(Ok(module));
     }
-    // Checked, and started, as it is to be used now, once each way (a
-    // check put out of memory meanwhile is made again next time).
-    let checked = precheck(bytes, memory, own).and_then(|()| startable(&module, memory, own));
+    // Checked as it is to be used now, once each way (a check put out of
+    // memory meanwhile is made again next time).
+    let checked = precheck(bytes, own);
     if checked.is_ok()
         && let Ok(mut cache) = CACHE.lock()
         && let Some(entry) = cache.iter_mut().find(|c| same(c))
-        && !entry.passed.contains(&(memory, own))
+        && !entry.passed.contains(&own)
     {
-        entry.passed.push((memory, own));
+        entry.passed.push(own);
     }
     Some(checked.map(|()| module))
 }
@@ -472,7 +247,7 @@ pub fn forget_compiled() {
 
 /// `module`, compiled of `bytes`, which passed [`precheck`] as `passed`
 /// (kept beside the checks it had passed if it is kept already).
-fn remember(hash: u64, bytes: Arc<[u8]>, module: &wasmtime::Module, passed: (usize, bool)) {
+fn remember(hash: u64, bytes: Arc<[u8]>, module: &wasmtime::Module, passed: bool) {
     let Ok(mut cache) = CACHE.lock() else { return };
     let mut checks = vec![passed];
     if let Some(at) = cache
@@ -531,11 +306,11 @@ impl Drop for Flight {
 
 /// Why `bytes` can't be a theme's module, if they can't: checked before
 /// they are compiled. A module may import nothing, have no start function,
-/// and declare no more memory than `memory` bytes (it can't grow past them
-/// either). A theme's own module (`own`, `theme.wasm`: the experiment) may
-/// import functions of `"gmnb"`, only those the host offers
-/// ([`crate::wasm::offers`]; their types are checked when it starts).
-pub(crate) fn precheck(bytes: &[u8], memory: usize, own: bool) -> Result<(), String> {
+/// and its memory is plain 32-bit. A theme's own module (`own`,
+/// `theme.wasm`) may import functions of `"gmnb"`, only those the host
+/// offers ([`crate::wasm::offers`]; their types are checked when it
+/// starts).
+pub(crate) fn precheck(bytes: &[u8], own: bool) -> Result<(), String> {
     use wasmparser::{Encoding, Parser, Payload, TypeRef};
 
     if !bytes.starts_with(b"\0asm") {
@@ -559,8 +334,8 @@ pub(crate) fn precheck(bytes: &[u8], memory: usize, own: bool) -> Result<(), Str
                     if !offered {
                         return Err(format!(
                             "imports {}.{}: {}",
-                            cap(import.module, 64),
-                            cap(import.name, 64),
+                            import.module,
+                            import.name,
                             if own {
                                 "a theme's module imports only functions the host offers (gmnb.*)"
                             } else {
@@ -582,15 +357,6 @@ pub(crate) fn precheck(bytes: &[u8], memory: usize, own: bool) -> Result<(), Str
                                 .into(),
                         );
                     }
-                    let page = 1u64 << m.page_size_log2.unwrap_or(16);
-                    let bytes = m.initial.saturating_mul(page);
-                    if bytes > memory as u64 {
-                        return Err(format!(
-                            "declares {} MiB of memory; a module's memory is at most {} MiB",
-                            bytes >> 20,
-                            memory >> 20
-                        ));
-                    }
                 }
             }
             _ => {}
@@ -601,12 +367,9 @@ pub(crate) fn precheck(bytes: &[u8], memory: usize, own: bool) -> Result<(), Str
 
 // ---- A theme's modules ------------------------------------------------------------------
 
-/// What the running module is told, kept in its store: what its epoch
-/// callback asks, and for a theme's own module what its imports work with.
+/// What the running module is told, kept in its store: for a theme's own
+/// module, what its imports work with.
 pub(crate) struct Data {
-    limits: wasmtime::StoreLimits,
-    /// The running hook's span, while a call runs.
-    pub(crate) span: Option<Span>,
     /// A theme's own module's (`theme.wasm`).
     pub(crate) host: Option<Box<crate::wasm::Host>>,
 }
@@ -624,36 +387,15 @@ impl Drop for Live {
     }
 }
 
-/// Starts `module`, its memory capped at `memory` bytes. It has no start
-/// function (checked before it was compiled), so no code of it runs. A
-/// theme's own module is given the host's imports (`setup`).
+/// Starts `module`. It has no start function (checked before it was
+/// compiled), so no code of it runs. A theme's own module is given the
+/// host's imports (`setup`).
 fn instantiate(
     module: &wasmtime::Module,
-    memory: usize,
     setup: Option<&crate::wasm::Setup>,
 ) -> Result<Live, String> {
-    let limits = store_limits(memory);
     let host = setup.map(|s| Box::new(crate::wasm::Host::new(s.clone())));
-    let mut store = wasmtime::Store::new(
-        module.engine(),
-        Data {
-            limits,
-            span: None,
-            host,
-        },
-    );
-    store.limiter(|d| &mut d.limits);
-    // The epoch moved: the call goes on unless the hook's time is up
-    // (a tick from another thread's timer, or one early, arms this
-    // thread's again for what is left; one that can't be armed again stops
-    // the call, which nothing would stop then).
-    store.epoch_deadline_callback(|ctx| match ctx.data().span {
-        Some(span) if span.is_over() => Err(wasmtime::Trap::Interrupt.into()),
-        Some(span) if arm_now(&span) => Ok(wasmtime::UpdateDeadline::Continue(1)),
-        Some(_) => Err(wasmtime::Trap::Interrupt.into()),
-        None => Ok(wasmtime::UpdateDeadline::Continue(1)),
-    });
-    store.set_epoch_deadline(1);
+    let mut store = wasmtime::Store::new(module.engine(), Data { host });
     let instance = match setup {
         None => wasmtime::Instance::new(&mut store, module, &[]),
         Some(_) => {
@@ -677,46 +419,6 @@ fn instantiate(
     })
 }
 
-/// A store's limits, a module's memory capped at `memory` bytes.
-fn store_limits(memory: usize) -> wasmtime::StoreLimits {
-    wasmtime::StoreLimitsBuilder::new()
-        .memory_size(memory)
-        .instances(1)
-        .memories(1)
-        .tables(TABLES)
-        .table_elements(TABLE_ELEMENTS)
-        .build()
-}
-
-/// Whether `module` starts as [`instantiate`] starts it (under its limits;
-/// a theme's own module given the host's imports), in a store of its own,
-/// let go at once: no code of it runs (it has no start function). Asked
-/// where it was compiled: one that can't start is refused there and
-/// never kept in memory (Astra's
-/// sixteenth review, the modules, 16-B2, as Claude's measured it: a module
-/// of 100 tables compiled, failed to start, and stayed in the session's
-/// cache, 908 MiB held, its pages read-only and past what RLIMIT_DATA
-/// counts).
-fn startable(module: &wasmtime::Module, memory: usize, own: bool) -> Result<(), String> {
-    let mut store = wasmtime::Store::new(
-        module.engine(),
-        Data {
-            limits: store_limits(memory),
-            span: None,
-            host: None,
-        },
-    );
-    store.limiter(|d| &mut d.limits);
-    let started = if own {
-        crate::wasm::linker_for(module.engine())
-            .and_then(|l| l.instantiate(&mut store, module))
-            .map(|_| ())
-    } else {
-        wasmtime::Instance::new(&mut store, module, &[]).map(|_| ())
-    };
-    started.map_err(|e| format!("couldn't be started: {}", short(&e)))
-}
-
 /// Lets go of the module of `bytes` kept in memory (its hash `hash`), if
 /// it is: one that didn't start isn't to be found there again.
 fn forget(hash: u64) {
@@ -736,7 +438,7 @@ fn short(e: &wasmtime::Error) -> String {
         }
         None => format!("{e:#}"),
     };
-    cap(&text.replace('\n', " | "), 300)
+    text.replace('\n', " | ")
 }
 
 enum State {
@@ -746,8 +448,8 @@ enum State {
     Compiling,
     /// Left out, and why.
     Refused(String),
-    /// Compiled; and started, unless a timeout ended it (it is started
-    /// again at its next use).
+    /// Compiled; and started, unless a trap ended it (a theme's own module
+    /// is started again at its next use).
     Ready {
         module: wasmtime::Module,
         live: Option<Box<Live>>,
@@ -772,7 +474,6 @@ pub(crate) struct Modules {
     source: Source,
     max: usize,
     bytes: u64,
-    memory: usize,
     slots: Vec<Slot>,
     /// Files refused before they were given a slot (not `.wasm`, one too
     /// many, named in a hook), each once.
@@ -804,7 +505,6 @@ impl Modules {
             source,
             max: limits.modules,
             bytes: limits.module_bytes,
-            memory: limits.module_memory,
             slots: Vec::new(),
             refused: Vec::new(),
             closed: false,
@@ -858,7 +558,7 @@ impl Modules {
             .ok_or_else(|| "theme.wasm isn't running".to_string())
     }
 
-    /// A hook call of the theme's own module failed: it starts afresh at
+    /// A hook call of the theme's own module trapped: it starts afresh at
     /// its next call (a call stopped midway may have left its memory
     /// half-written).
     pub(crate) fn own_failed(&mut self, at: usize) {
@@ -993,7 +693,7 @@ impl Modules {
             total += bytes.len() as u64;
             let hash = hash(&bytes);
             self.slots[at].read = Some(hash);
-            match cached(hash, &bytes, self.memory, self.slots[at].own) {
+            match cached(hash, &bytes, self.slots[at].own) {
                 Some(Ok(module)) => {
                     self.slots[at].state = State::Ready { module, live: None };
                 }
@@ -1037,7 +737,6 @@ impl Modules {
         Some(Job {
             set: self.set,
             engine,
-            memory: self.memory,
             items,
         })
     }
@@ -1083,7 +782,6 @@ impl Modules {
 
     /// Starts the module of `at` if it is ready and isn't running.
     fn start(&mut self, at: usize) -> Result<(), String> {
-        let memory = self.memory;
         let setup = if self.slots[at].own {
             self.setup.as_ref()
         } else {
@@ -1092,7 +790,7 @@ impl Modules {
         if let State::Ready { module, live } = &mut self.slots[at].state
             && live.is_none()
         {
-            *live = Some(Box::new(instantiate(module, memory, setup)?));
+            *live = Some(Box::new(instantiate(module, setup)?));
         }
         Ok(())
     }
@@ -1103,7 +801,7 @@ impl Modules {
     fn tell(&mut self, lua: &Lua, what: &str, message: String) {
         let site = site(lua);
         let key = format!("{site} {what}");
-        if self.sites.len() >= SITES || !self.sites.insert(key) {
+        if !self.sites.insert(key) {
             return;
         }
         self.notes.push(if site.is_empty() {
@@ -1113,7 +811,7 @@ impl Modules {
         });
     }
 
-    /// The module of `at`, made ready to use: started again if a timeout
+    /// The module of `at`, made ready to use: started again if a trap
     /// ended it. `Err`: why it can't be used (the call does nothing).
     fn ensure(&mut self, at: usize) -> Result<(), String> {
         if let State::Refused(why) = &self.slots[at].state {
@@ -1136,16 +834,6 @@ impl Modules {
             _ => None,
         }
     }
-
-    /// A call of `at` was stopped at its deadline: the module starts
-    /// afresh at its next use (a call stopped midway may have left its
-    /// memory half-written).
-    fn stopped(&mut self, at: usize) {
-        count(&TIMEOUTS);
-        if let State::Ready { live, .. } = &mut self.slots[at].state {
-            *live = None;
-        }
-    }
 }
 
 /// One module to compile.
@@ -1160,14 +848,11 @@ struct Item {
 /// ([`Theme::prepare_modules`](crate::theme::Theme::prepare_modules)): run
 /// it on a thread of its own ([`Job::run`], [`Job::spawn`]), and give what
 /// it made to [`Theme::install_modules`](crate::theme::Theme::install_modules).
-/// It reads no file of the theme's and touches no theme (the only files it
-/// reads or writes are those [`kept`] keeps, when it is on): it can't be
-/// stopped midway, and is bounded by the bytes it was given
-/// ([`Limits::module_bytes`]).
+/// It reads no file of the theme's and touches no theme: it can't be
+/// stopped midway.
 pub struct Job {
     set: u64,
     engine: &'static wasmtime::Engine,
-    memory: usize,
     items: Vec<Item>,
 }
 
@@ -1190,24 +875,22 @@ impl Job {
             .items
             .into_iter()
             .map(|item| {
-                let passed = (self.memory, item.own);
+                let passed = item.own;
                 // A panic in the checks or the compiler is the module
                 // refused, never a compile that doesn't come back.
                 let compiled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    precheck(&item.bytes, self.memory, item.own)?;
+                    precheck(&item.bytes, item.own)?;
                     // One compile of these bytes at a time: one that was
                     // under way when this job was made has put its module in
                     // memory by now (and a theme's two modules of the same
                     // bytes are compiled once).
                     let _flight = flight(item.hash);
-                    if let Some(module) = cached(item.hash, &item.bytes, self.memory, item.own) {
+                    if let Some(module) = cached(item.hash, &item.bytes, item.own) {
                         return module;
                     }
                     count(&COMPILES);
                     let module = wasmtime::Module::new(self.engine, &item.bytes)
                         .map_err(|e| format!("doesn't compile: {}", short(&e)))?;
-                    // One that can't start stays out of the session cache.
-                    startable(&module, self.memory, item.own)?;
                     // Before the flight ends: the job waiting for it finds
                     // the module in memory.
                     remember(item.hash, item.bytes.clone(), &module, passed);
@@ -1412,8 +1095,7 @@ fn shape(
     let live = m.live(at).ok_or("not started")?;
     let Some(func) = live.instance.get_func(&mut live.store, &name) else {
         return Err(format!(
-            "module:call: {file} has no function {:?} to call",
-            cap(&name, 64)
+            "module:call: {file} has no function {name:?} to call"
         ));
     };
     let ty = func.ty(&live.store);
@@ -1438,8 +1120,7 @@ fn shape(
     Ok((func, name, values, ty.results().len()))
 }
 
-/// `module:call(export, ...)`: on this thread, inside the running hook's
-/// deadline.
+/// `module:call(export, ...)`: on this thread, inside the running hook.
 fn call(lua: &Lua, modules: &RefCell<Modules>, args: MultiValue) -> mlua::Result<MultiValue> {
     let mut args = args.into_iter();
     let this = args.next().unwrap_or(Value::Nil);
@@ -1456,49 +1137,15 @@ fn call(lua: &Lua, modules: &RefCell<Modules>, args: MultiValue) -> mlua::Result
             return Ok(MultiValue::new());
         }
     };
-    let running = running(lua);
-    let Some(span) = running.as_ref().and_then(|r| r.span()) else {
-        return Err(mlua::Error::runtime(
-            "module:call can only be called while one of the theme's hooks runs",
-        ));
-    };
-    let timeout = |m: &mut Modules| {
-        m.stopped(at);
-        if let Some(r) = &running {
-            r.stop();
-        }
-        Err(mlua::Error::runtime(TIMEOUT_MESSAGE))
-    };
-    // No time left (a `pcall` around a call that ran out): nothing runs.
-    if span.is_over() {
-        return timeout(&mut m);
-    }
     let Some(live) = m.live(at) else {
         return Ok(MultiValue::new());
     };
     count(&CALLS);
     let mut out = vec![Val::I32(0); results];
-    live.store.data_mut().span = Some(span);
-    // (The deadline first: a tick after it stops the call at its first
-    // check, and one before it is seen by `arm_for`, which arms again.)
-    live.store.set_epoch_deadline(1);
-    // The hook's first call arms the timer; it is disarmed when the hook
-    // returns.
-    let done = arm_for(&span).then(|| func.call(&mut live.store, &values, &mut out));
-    live.store.data_mut().span = None;
-    match done {
-        None => Err(mlua::Error::runtime(
-            "module:call: this system can't time a module's call, so none is made",
-        )),
-        // Judged by the span, however the call ended: the timer may be a
-        // tick late, or another thread's, and a call that came back past
-        // the deadline without a trap is the hook's timeout too, the module
-        // started afresh (the second review's item 2: it went on with its
-        // memory as the late call left it).
-        Some(_) if span.is_over() => timeout(&mut m),
-        Some(Ok(())) => Ok(out.iter().map(result).collect()),
+    match func.call(&mut live.store, &values, &mut out) {
+        Ok(()) => Ok(out.iter().map(result).collect()),
         // A trap: the module keeps its memory.
-        Some(Err(e)) => Err(mlua::Error::runtime(format!(
+        Err(e) => Err(mlua::Error::runtime(format!(
             "module:call: {file}: {name}: {}",
             short(&e)
         ))),
@@ -1557,18 +1204,6 @@ fn write(
     Ok(())
 }
 
-/// What a Luau buffer takes besides its bytes, at most.
-const BUFFER_HEADER: usize = 64;
-
-/// Bytes the Luau heap has left under its cap (`None`: it has none, as
-/// while the host allocates).
-fn heap_room(lua: &Lua) -> Option<usize> {
-    // (Read by setting it: no allocation runs in between.)
-    let cap = lua.set_memory_limit(0).ok()?;
-    let _ = lua.set_memory_limit(cap);
-    (cap > 0).then(|| cap.saturating_sub(lua.used_memory()))
-}
-
 /// `module:read(offset, length)`: a new buffer.
 fn read(
     lua: &Lua,
@@ -1586,17 +1221,6 @@ fn read(
                 "{what}: {file}: it takes an offset and a length (whole numbers)"
             ));
         };
-        // The buffer it makes is in the theme's Luau heap, whose cap is
-        // fatal: a read the heap has no room for is refused here instead,
-        // as any other read that can't be made. (0.3 took 1 MiB a read at
-        // most; 0.4, round 23, what the heap has room for.)
-        if let Some(room) = heap_room(lua)
-            && length.saturating_add(BUFFER_HEADER) > room
-        {
-            return Err(format!(
-                "{what}: {file}: {length} bytes; the theme's memory has room for {room} more"
-            ));
-        }
         let memory = memory(&mut m, at, &file, what)?;
         let live = m.live(at).ok_or("not started")?;
         let bytes = memory.data(&live.store);

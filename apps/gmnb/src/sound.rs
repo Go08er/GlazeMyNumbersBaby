@@ -61,10 +61,8 @@ pub enum Heard {
 /// chose.
 #[derive(Debug, Default, PartialEq)]
 pub struct Asked {
-    /// It failed (or ran out of time): why.
+    /// It failed: why.
     pub failed: Option<String>,
-    /// It has been switched off, by this failure.
-    pub switched_off: bool,
 }
 
 /// The app's theme sounds.
@@ -221,7 +219,6 @@ impl Voice {
         // The theme's own choice first, then its table.
         let decided = decide(theme, &mut loaded.resolver, event, width, ctx);
         asked.failed = decided.failed.as_ref().map(ToString::to_string);
-        asked.switched_off = decided.switched_off;
         // A sound it made just now joins the bank (it plays once it is
         // rendered: this time it may not).
         let declared = theme.sounds_declared();
@@ -444,11 +441,8 @@ return {
         let folder = dir.join("theme");
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(folder.join("theme.luau"), source).unwrap();
-        let limits = Limits {
-            load: Duration::from_secs(20),
-            ..Limits::default()
-        };
-        Theme::load(Source::folder("t", &folder), limits).unwrap_or_else(|e| panic!("{e}"))
+        Theme::load(Source::folder("t", &folder), Limits::default())
+            .unwrap_or_else(|e| panic!("{e}"))
     }
 
     fn null() -> Settings {
@@ -850,24 +844,13 @@ return {
         let (heard, _) = hear(&mut voice, &event(EventKind::Mode, Page::Date));
         assert_eq!(sounds(&heard), [3]);
         // It fails: the table decides (an error has no entry: nothing),
-        // and the third failure switches it off.
-        for i in 0..3 {
+        // each time, and it is asked again.
+        for _ in 0..3 {
             let (heard, asked) = hear(&mut voice, &event(EventKind::Error, Page::Calculator));
             assert_eq!(heard, Heard::Nothing(Some(EventName::Error)));
             assert!(asked.failed.is_some());
-            assert_eq!(asked.switched_off, i == 2);
         }
-        assert!(!theme.asks_sound());
-        let mut running = event(EventKind::Result, Page::Calculator);
-        running.cause = Some(Cause::Operator);
-        let (heard, _) = hear(&mut voice, &running);
-        assert_eq!(heard, Heard::Nothing(None));
-        let calculator = event(EventKind::Result, Page::Calculator);
-        let (heard, asked) = hear(&mut voice, &calculator);
-        assert_eq!(
-            (heard, asked),
-            (Heard::Nothing(Some(EventName::Result)), Asked::default())
-        );
+        assert!(theme.asks_sound());
     }
 
     /// A press to its play takes well under a millisecond on the

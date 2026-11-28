@@ -18,7 +18,7 @@ use std::time::Duration;
 use gmnb_sound::{Effect, EventName, Play, Recipe, SoundId, SoundSource, limits, prepare_all};
 use gmnb_theme::OptionValue;
 use gmnb_theme::events::{Action, EventKind, KeyKind, Page, Source as From};
-use gmnb_theme::sound::{Choice, HOOK_TIME};
+use gmnb_theme::sound::Choice;
 use gmnb_theme::theme::{Source, Theme};
 use stand_in::{By, StandIn};
 
@@ -541,11 +541,10 @@ fn nothing_is_too_long_in_any_palette() {
     assert!(app.notes.is_empty(), "{:?}", app.notes);
 }
 
-// ---- The function's 2 ms -----------------------------------------------------------
+// ---- The function's time ----------------------------------------------------------
 
 #[test]
 fn the_sound_function_stays_inside_its_time() {
-    assert_eq!(HOOK_TIME, Duration::from_millis(2));
     let theme = aurora();
     let hook = theme
         .def
@@ -553,9 +552,8 @@ fn the_sound_function_stays_inside_its_time() {
         .clone()
         .expect("Aurora has a sound function");
     let mut app = StandIn::new(&theme);
-    // `ask` gives the function the 2 ms the app does, of processor time: a
-    // call that ran out of it comes back as an error, and three of those
-    // would switch the function off.
+    // `ask` asks the function as the app does: a call that fails comes back
+    // as an error.
     let mut worst = Duration::ZERO;
     let mut total = Duration::ZERO;
     let mut calls = 0u32;
@@ -604,19 +602,23 @@ fn the_sound_function_stays_inside_its_time() {
         }
     }
     println!(
-        "Aurora's sound function: {calls} calls, {:.1} us each, {:.1} us at worst (it has 2000)",
+        "Aurora's sound function: {calls} calls, {:.1} us each, {:.1} us at worst (a hook had 2000 when GMNB timed them)",
         total.as_secs_f64() * 1e6 / f64::from(calls),
         worst.as_secs_f64() * 1e6
     );
     assert!(calls > 8000);
-    // Not one failure, so it was never near being switched off; and it
+    // Not one failure; and it
     // made no sound of its own on the way (one made there would miss its
     // event).
-    assert_eq!((hook.strikes(), hook.is_disabled()), (0, false));
+    assert!(!hook.is_disabled());
     assert_eq!(theme.sounds_declared(), SOUNDS);
     assert!(app.notes.is_empty(), "{:?}", app.notes);
     assert!(theme.take_sound_notes().is_empty());
     // And with room to spare: on average, under a twentieth of its time
     // (the worst call is only printed: one page fault can be all of it).
-    assert!(total / calls < HOOK_TIME / 20, "{:?}", total / calls);
+    assert!(
+        total / calls < Duration::from_micros(100),
+        "{:?}",
+        total / calls
+    );
 }

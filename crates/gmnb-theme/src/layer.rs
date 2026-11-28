@@ -5,8 +5,7 @@
 //! it into the table a hook reads, refilling in place what it made
 //! before: a frame's own fields every time, a keypad's cells only when
 //! its layout changes, a readout's value only when the value does. All of
-//! it is the host's ([`crate::HostTable`]): outside the theme's heap cap,
-//! read-only to scripts.
+//! it is the host's ([`crate::HostTable`]), read-only to scripts.
 
 use std::collections::HashMap;
 
@@ -232,12 +231,11 @@ pub struct Drawn {
 /// Why a layer drew nothing.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Failure {
-    /// The hook failed (an error, the time limit, a cap): nothing is
-    /// drawn this frame.
+    /// The hook failed (an error, a cap): nothing is drawn this frame.
     Failed(ThemeError),
-    /// The hook has been switched off (three failures, or one that ran
-    /// four times its limit): nothing is drawn until the theme is
-    /// reloaded.
+    /// There is no `draw` to run: no theme, no hook, or an export of the
+    /// theme's own module that is switched off (it can't be called as GMNB
+    /// calls it).
     Off,
 }
 

@@ -110,9 +110,15 @@ fn auroras_layers_draw_within_their_limits() {
     let theme = built_in("aurora", common::limits());
     assert_eq!(
         theme
-            .hooks()
+            .def
+            .layers
             .iter()
-            .map(|h| h.0.as_str())
+            .flat_map(|(name, l)| {
+                [("draw", l.draw.is_some()), ("place", l.place.is_some())]
+                    .into_iter()
+                    .filter(|(_, has)| *has)
+                    .map(move |(hook, _)| format!("{name}.{hook}"))
+            })
             .collect::<Vec<_>>(),
         [
             "background.draw",
@@ -387,15 +393,10 @@ fn auroras_layers_draw_within_their_limits() {
         "aurora, Luau per frame (median of 200): background with 13 pulses {background_ms:.3} ms, \
          keypad with pointer and ripple {keypad_ms:.3} ms, display mid-result {display_ms:.3} ms"
     );
-    // The limit is 8 ms a frame; a frame is a small part of it.
-    let limit = Limits::default().frame.as_secs_f64() * 1000.0;
+    // A hook had 8 ms a frame before GMNB stopped timing them; a frame is
+    // a small part of it.
+    let limit = 8.0;
     assert!(background_ms < limit / 4.0 && keypad_ms < limit / 4.0 && display_ms < limit / 4.0);
-    assert!(
-        theme
-            .hooks()
-            .iter()
-            .all(|(_, strikes, off)| *strikes == 0 && !off)
-    );
     let notes = theme.take_draw_notes();
     assert!(notes.is_empty(), "{notes:?}");
 }

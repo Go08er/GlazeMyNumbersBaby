@@ -558,7 +558,7 @@ fn at_rest_nothing_wakes() {
     );
 }
 
-/// A theme whose `sound` takes a while for each event (1.5 ms of its 2) and
+/// A theme whose `sound` takes a while for each event (1.5 ms) and
 /// whose background, told of presses, prints the ages of the last two it
 /// was told of.
 const DATED: &str = r#"

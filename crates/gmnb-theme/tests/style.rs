@@ -5,7 +5,6 @@
 mod common;
 
 use std::collections::BTreeMap;
-use std::time::Duration;
 
 use appcore::metrics;
 use gmnb_theme::theme::{self, LoadError, Source, Theme};
@@ -40,11 +39,7 @@ fn theme_dir(name: &str, source: &str) -> std::path::PathBuf {
 
 fn load(name: &str, source: &str) -> Result<Theme, LoadError> {
     let dir = theme_dir(name, source);
-    let limits = Limits {
-        load: Duration::from_millis(100),
-        style: Duration::from_millis(50),
-        ..Limits::default()
-    };
+    let limits = Limits::default();
     let theme = Theme::load(Source::folder(name, &dir), limits);
     let _ = std::fs::remove_dir_all(&dir);
     theme

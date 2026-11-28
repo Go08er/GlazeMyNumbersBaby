@@ -2,27 +2,22 @@
 
 use gmnb_theme::Limits;
 
-/// The limits a theme really has when `GMNB_REAL_LIMITS` is set (run so
-/// with `--release` on a quiet machine, to hold the real budgets).
-/// Otherwise four times each hook's time: these tests check what the themes
-/// do, wherever the code is built (CI's runners, the packages' builders,
-/// unoptimised builds), and a slow machine there is not a slow theme. Four
-/// times still catches a hook gone badly wrong. The budgets of `swirls.rs`
-/// keep to the real limits.
+/// The limits a theme has.
 pub fn limits() -> Limits {
-    let real = Limits::default();
+    Limits::default()
+}
+
+/// What a frame of a shipped theme is timed against, in milliseconds: the
+/// 8 ms a hook had before GMNB stopped timing them (docs/directions.md,
+/// §12), or four times it unless `GMNB_REAL_LIMITS` is set (these tests
+/// run wherever the code is built, and a slow machine there is not a slow
+/// theme).
+#[allow(dead_code)] // (aurora.rs)
+pub fn frame_ms() -> f64 {
     if std::env::var_os("GMNB_REAL_LIMITS").is_some() {
-        return real;
-    }
-    Limits {
-        load: real.load * 4,
-        style: real.style * 4,
-        frame: real.frame * 4,
-        preview: real.preview * 4,
-        visible: real.visible * 4,
-        action: real.action * 4,
-        place: real.place * 4,
-        ..real
+        8.0
+    } else {
+        32.0
     }
 }
 

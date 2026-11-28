@@ -3,12 +3,10 @@
 //! has no module (Sprinkles), Aurora and Swirls listed but not applied,
 //! Settings' listing of a theme with modules, and a theme that uses a
 //! module at the top of its file make no engine, install no signal
-//! handler, make no timer and start no thread; Swirls applied makes one
+//! handler and start no thread; Swirls applied makes one
 //! compile of its paint, and Aurora applied after it one more, of its
 //! theme.wasm. One test in a process of its own (this file), since the
 //! engine is the process's.
-
-use std::time::Duration;
 
 use gmnb_theme::layer::{Frame, LayerKind};
 use gmnb_theme::module::{self, Stats};
@@ -36,16 +34,11 @@ const PAINT: &str = r#"
 #[test]
 fn nothing_is_made_until_a_theme_with_modules_is_applied() {
     let none = Stats::default();
-    let signals = [libc::SIGILL, libc::SIGFPE, libc::SIGRTMIN() + 3];
+    let signals = [libc::SIGILL, libc::SIGFPE];
     for s in signals {
         assert_eq!(handler(s), libc::SIG_DFL, "signal {s} before");
     }
-    let limits = Limits {
-        load: Duration::from_secs(20),
-        style: Duration::from_secs(20),
-        frame: Duration::from_secs(20),
-        ..Limits::default()
-    };
+    let limits = Limits::default();
 
     // The built-in theme without modules, applied and drawn; and Aurora
     // and Swirls, which have them, loaded and let go without being applied.
@@ -110,14 +103,12 @@ fn nothing_is_made_until_a_theme_with_modules_is_applied() {
     }
 
     // Applied: the engine (and wasmtime's handlers), one compile on one
-    // thread of its own, one instance; then a call, with this thread's
-    // timer.
+    // thread of its own, one instance; then a call.
     file(&applied);
     let mut t = Theme::load(source.clone(), limits.clone()).unwrap();
     let job = t.prepare_modules().unwrap();
     assert_eq!(module::stats(), Stats { engines: 1, ..none });
     assert_ne!(handler(libc::SIGILL), libc::SIG_DFL, "wasmtime's handler");
-    assert_eq!(handler(libc::SIGRTMIN() + 3), libc::SIG_DFL);
     let (tx, rx) = std::sync::mpsc::channel();
     job.spawn(move |done| tx.send(done).unwrap())
         .unwrap_or_else(|_| panic!("no compile thread"))
@@ -139,15 +130,11 @@ fn nothing_is_made_until_a_theme_with_modules_is_applied() {
             compiles: 1,
             instances: 1,
             calls: 1,
-            timeouts: 0,
-            timers: 1,
             threads: 1,
-            arms: 1,
             alive: 1,
             // (The library keeps nothing on disk unless it is told where.)
         }
     );
-    assert_ne!(handler(libc::SIGRTMIN() + 3), libc::SIG_DFL, "the timer's");
     // Applied again (Reload): taken from memory, a fresh instance.
     let mut again = Theme::load(source, limits.clone()).unwrap();
     assert!(again.prepare_modules().is_none());
@@ -179,7 +166,6 @@ fn nothing_is_made_until_a_theme_with_modules_is_applied() {
         )
         .unwrap();
     assert!(module::stats().calls > applied.calls);
-    assert_eq!(module::stats().timeouts, 0);
 
     // The built-in Aurora applied: its theme.wasm compiled, on a thread of
     // its own, and started (the one engine still). Drawn, it is called.
@@ -198,5 +184,4 @@ fn nothing_is_made_until_a_theme_with_modules_is_applied() {
         )
         .unwrap();
     assert!(module::stats().calls > own.calls);
-    assert_eq!(module::stats().timeouts, 0);
 }

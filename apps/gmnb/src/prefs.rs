@@ -1017,8 +1017,8 @@ impl ThemeSettings {
         }
     }
 
-    /// Asks the theme what is waiting: as much as one pass's budget allows
-    /// now, the rest in passes to come while Settings is open.
+    /// Asks the theme what is waiting: one call now, the rest in passes to
+    /// come while Settings is open.
     fn ask(self: &Rc<Self>) {
         self.go(true);
     }
@@ -2104,10 +2104,7 @@ mod tests {
             ("SIL Open Font License", "OFL-1.1", "ofl"),
             ("WTFPL", "WTFPL", "wtfpl"),
         ];
-        let limits = gmnb_theme::Limits {
-            load: std::time::Duration::from_secs(20),
-            ..Default::default()
-        };
+        let limits = gmnb_theme::Limits::default();
         let mut missing = Vec::new();
         for b in &BUILT_IN {
             let theme = Theme::load(Source::built_in(b.id).unwrap(), limits.clone()).unwrap();
