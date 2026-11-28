@@ -698,10 +698,9 @@ impl Window {
         let settings = store.data.borrow().clone();
         apply_theme_setting(&settings.theme);
         match_text_rendering();
-        // GMNB's own runs guard against a compile that ends them (17-CB1).
+        // GMNB's own runs keep the crash marker of the theme on.
         if !ephemeral {
-            crate::compile_guard::keep_in(&appcore::dirs::state_dir(crate::DATA_DIR));
-            crate::marks::keep_in(&appcore::dirs::state_dir(crate::DATA_DIR));
+            crate::crash::keep_in(&appcore::dirs::state_dir(crate::DATA_DIR));
         }
         let hub = Hub::new(theme_config(store.clone(), built_ins));
         crate::theme::follow_portal_accent(&hub);

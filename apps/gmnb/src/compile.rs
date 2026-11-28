@@ -22,7 +22,7 @@ thread_local! {
 
 struct Flight {
     running: bool,
-    next: Option<(Job, u64, String)>,
+    next: Option<(Job, u64)>,
 }
 
 /// Compiles `job` on a thread of its own: the hub is handed what it made,
@@ -34,29 +34,21 @@ struct Flight {
 /// on, without bound). A compile let go was one the hub had given up (a
 /// later load's `token` came). `Some`: no thread could be started, and
 /// every module of the job is refused (the caller installs that at once).
-/// `theme`: whose modules they are, which the guard against a compile that
-/// ends GMNB names as it starts ([`crate::compile_guard`], 17-CB1).
-pub fn start(job: Job, token: u64, theme: &str) -> Option<Compiled> {
+pub fn start(job: Job, token: u64) -> Option<Compiled> {
     let waits = FLIGHT.with(|flight| {
         let mut flight = flight.borrow_mut();
         if flight.running {
-            flight.next = Some((job, token, theme.to_string()));
+            flight.next = Some((job, token));
             return None;
         }
         flight.running = true;
         Some(job)
     });
     let job = waits?;
-    // (Its marker: one that can't be written leaves the compile
-    // unrecorded, but for GMNB's start, `Hub::load`'s to decide.)
-    if let Err(e) = crate::compile_guard::compiling(theme, &job.hashes()) {
-        eprintln!("gmnb: the compile's marker couldn't be written: {e}");
-    }
     // The thread is left to end by itself, once it has handed its work
     // over.
     let refused = job.spawn(move |done| arrived(token, done)).err();
     if refused.is_some() {
-        crate::compile_guard::ended();
         FLIGHT.with(|flight| flight.borrow_mut().running = false);
     }
     refused
@@ -73,9 +65,8 @@ pub fn let_go() {
 
 /// What a compile thread made, handed to the main loop; then the compile
 /// that waited for it, if one did and the hub still waits for it, starts.
-/// (On the compile's thread, as it ends: its marker goes first.)
+/// (On the compile's thread, as it ends.)
 fn arrived(token: u64, done: Compiled) {
-    crate::compile_guard::ended();
     glib::MainContext::default().invoke(move || {
         // (On the main thread, whose hub and compiles these are: GLib runs
         // it where it is asked from when no thread holds the main context,
@@ -92,9 +83,9 @@ fn arrived(token: u64, done: Compiled) {
             flight.running = false;
             flight.next.take()
         });
-        if let Some((job, token, theme)) = next
+        if let Some((job, token)) = next
             && Hub::current().is_some_and(|hub| hub.waits_for(token))
-            && let Some(refused) = start(job, token, &theme)
+            && let Some(refused) = start(job, token)
             && let Some(hub) = Hub::current()
         {
             hub.compiled(token, refused);
@@ -120,8 +111,8 @@ pub const START_WAIT: Duration = Duration::from_secs(2);
 /// they are ready by then. Past it, `None`: the window shows in the base
 /// look (the hub puts it in place, `Hub::load`), and the compile goes on
 /// and arrives as [`start`]'s do (in [`arrived`], with `token`), one in flight.
-pub fn now(job: Job, token: u64, theme: &str) -> Option<Compiled> {
-    now_within(job, token, theme, start_wait())
+pub fn now(job: Job, token: u64) -> Option<Compiled> {
+    now_within(job, token, start_wait())
 }
 
 /// [`START_WAIT`]; in the app's own tests, `GMNB_TEST_START_WAIT_MS` if it
@@ -138,27 +129,14 @@ fn start_wait() -> Duration {
 }
 
 /// [`now`], waiting `wait` at most.
-/// (Its marker is written by the caller, which decides what one that
-/// can't be written comes to: `Hub::load`.)
-fn now_within(job: Job, token: u64, _theme: &str, wait: Duration) -> Option<Compiled> {
+fn now_within(job: Job, token: u64, wait: Duration) -> Option<Compiled> {
     let handed = hand_off(
-        |deliver| {
-            job.spawn(move |done| {
-                // (Ended: its marker goes, in time or late.)
-                crate::compile_guard::ended();
-                deliver(done);
-            })
-            .map(|_thread| ())
-        },
+        |deliver| job.spawn(deliver).map(|_thread| ()),
         wait,
         move |done| arrived(token, done),
     );
     match handed {
-        Handed::InTime(done) => Some(done),
-        Handed::Refused(done) => {
-            crate::compile_guard::ended();
-            Some(done)
-        }
+        Handed::InTime(done) | Handed::Refused(done) => Some(done),
         Handed::Late => {
             // What it makes arrives as a compile `start` started does: the
             // flight is its until then.
@@ -439,7 +417,7 @@ pub(crate) mod tests {
         let mut theme = Theme::load(Source::folder("t", &dir), Limits::default()).unwrap();
         let job = theme.prepare_modules().expect("a job");
         let start = std::time::Instant::now();
-        let got = super::now(job, 1, "slow");
+        let got = super::now(job, 1);
         let waited = start.elapsed();
         assert!(got.is_none(), "compiled in {waited:?}");
         assert!(

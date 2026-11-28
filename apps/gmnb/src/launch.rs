@@ -28,8 +28,7 @@ pub fn exit_after_first_frame(win: &adw::ApplicationWindow) {
         if let Some(clock) = w.frame_clock() {
             clock.connect_after_paint(|_| {
                 mark("first-frame");
-                crate::compile_guard::quit();
-                crate::marks::quit();
+                crate::crash::quit();
                 std::process::exit(0);
             });
         }

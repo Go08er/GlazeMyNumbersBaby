@@ -132,9 +132,11 @@ pub struct Listed {
 /// Why a theme is loaded ([`Hub::load`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Load {
-    /// GMNB starting: its modules waited for a while, the guard asked.
+    /// GMNB starting: its modules waited for a while, the crash marker
+    /// asked ([`crate::crash`]).
     Start,
-    /// The user's choice, or Reload: a guarded theme is compiled again.
+    /// The user's choice, or Reload: a theme the crash marker kept off is
+    /// loaded again.
     Chosen,
     /// This run's own choice (`GMNB_STEPS`' `theme:`, the bench).
     Run,
@@ -196,9 +198,6 @@ struct Pending {
     /// Which load it is: one that a later choice gave up is let go.
     token: u64,
     id: String,
-    /// What the marks name it by, taken as it was loaded
-    /// ([`crate::marks::key`]).
-    key: String,
     theme: Theme,
     /// Its files as they were loaded ([`Hub::shown_files`]).
     files: Option<String>,
@@ -225,13 +224,6 @@ pub struct Hub {
     /// what its mark is of. (Its folder as it was when the floor caught it
     /// marked the replacement of files replaced while the theme ran.)
     shown_files: RefCell<Option<String>>,
-    /// What the marks name the theme showing by ([`crate::marks::key`]),
-    /// taken as it was loaded: the development folder's theme by the folder
-    /// it was read from, not one resolved at each frame (Astra's round-23
-    /// tiles review 3, #3: retargeted from A to B while A drew, the next
-    /// frame named B; a path resolved each animated frame, twice with
-    /// tiles).
-    shown_key: RefCell<String>,
     /// The chosen theme's source while it failed to load (it shows the base
     /// look): where Settings' watch looks for its module mended.
     failed: RefCell<Option<Source>>,
@@ -247,14 +239,6 @@ pub struct Hub {
     /// [`Hub::set_run_theme`]), not Settings' saved one: the floor
     /// unselecting it leaves the saved choice as it is.
     run_choice: Cell<bool>,
-    /// The theme GMNB started with that its last run ended compiling, or
-    /// whose compile it couldn't record or check (its id, the hashes of its
-    /// modules then, and its note), not compiled at start and failed;
-    /// compiled again only when the user chooses it or reloads it, not when
-    /// it is read again with the same modules (17-CB1's guard,
-    /// [`crate::compile_guard`]; Astra's eighteenth review, D5, and her
-    /// nineteenth, D4).
-    guarded: RefCell<Option<(String, Vec<u64>, &'static str)>>,
     /// Why the chosen theme isn't the one showing.
     error: RefCell<Option<String>>,
     /// What the theme's author should know, latest last.
@@ -448,13 +432,11 @@ impl Hub {
             theme: RefCell::new(None),
             pending: RefCell::new(None),
             shown_files: RefCell::new(None),
-            shown_key: RefCell::new(String::new()),
             failed: RefCell::new(None),
             failed_modules: RefCell::default(),
             loads: Cell::new(0),
             active: RefCell::new(String::new()),
             run_choice: Cell::new(config.run_choice),
-            guarded: RefCell::new(None),
             error: RefCell::new(None),
             notes: RefCell::default(),
             style_failed: Cell::new(false),
@@ -757,16 +739,6 @@ impl Hub {
         self.with_theme(|t| t.map(|t| t.source.id.clone()).unwrap_or_default())
     }
 
-    /// What the marks name the theme showing by, taken as it was loaded
-    /// ([`crate::marks::key`]); "" for the base look.
-    pub fn shown_key(&self) -> String {
-        if self.with_theme(|t| t.is_some()) {
-            self.shown_key.borrow().clone()
-        } else {
-            String::new()
-        }
-    }
-
     /// Why the chosen theme isn't the one showing, if it isn't.
     pub fn error(&self) -> Option<String> {
         self.error.borrow().clone()
@@ -869,41 +841,31 @@ impl Hub {
     }
 
     /// Runs the chosen theme's file again as Settings' watch on its folder
-    /// does when one of its modules changed: a theme GMNB started with that
-    /// its last run ended compiling is compiled only if its modules are no
-    /// longer those bytes ([`Hub::reload`] compiles it whatever they are).
+    /// does when one of its modules changed: a theme the crash marker kept
+    /// off stays off ([`Hub::reload`] loads it whatever the marker says).
     pub fn reload_watched(&self) {
         let id = self.active();
         self.load(&id, Load::Watch);
     }
 
-    /// The theme `id`, read as `loaded`, isn't compiled (the start's guard):
-    /// it failed with `note`, the base look showing, its modules watched as
-    /// a failed theme's are (Astra's nineteenth review, D5: none were, and
-    /// one changed on disk loaded nothing again).
-    fn refuse(
-        &self,
-        id: &str,
-        note: &str,
-        loaded: Option<&Result<Theme, themes::LoadError>>,
-        files: Option<String>,
-    ) {
+    /// The theme `id` is kept off: a run before ended while it was on (the
+    /// crash marker, [`crate::crash`]). It failed, the base look showing, the
+    /// theme still chosen, and the user is told once, by a toast naming it.
+    fn refuse(&self, id: &str) {
+        eprintln!("gmnb: theme “{id}”: {}", crate::crash::NOTE);
         self.switch(
             id,
-            "",
-            Some(Err(themes::LoadError::Read(note.to_string()))),
-            files,
+            Some(Err(themes::LoadError::Read(crate::crash::NOTE.to_string()))),
+            None,
         );
-        if let Some(Ok(theme)) = loaded {
-            self.failed_modules.replace(theme.modules());
-        }
+        self.tell(&crate::crash::told(id));
     }
 
     /// Loads the theme `id` ("" or "base": the base look) and shows it.
     /// The theme's file runs first, beside the theme showing; if it has
     /// modules to compile, the theme showing stays until they are ready
-    /// (at start, `Load::Start`, they are waited for here, and the start's
-    /// guard is asked first: [`crate::compile_guard`]).
+    /// (at start, `Load::Start`, they are waited for here). The crash
+    /// marker names the theme before its file runs ([`crate::crash`]).
     fn load(&self, id: &str, why: Load) {
         let id = if id == themes::BASE_ID { "" } else { id };
         *self.active.borrow_mut() = id.to_string();
@@ -916,37 +878,24 @@ impl Hub {
             "" => None,
             id => self.sources().into_iter().find(|s| s.id == id),
         };
-        // GMNB starting (or a watch reading it again), and the theme marked:
-        // a run ended while drawing it, or the memory backstop or its own
-        // memory switched it off (round 23, the owner: once). The base look
-        // and why, the theme still chosen, till the user chooses it again or
-        // reloads it ([`crate::marks`]). Asked before its file runs (Astra's
-        // round-23 review, Low 4: the theme's code ran, and paid what it
-        // allocates, at every start it was kept from).
-        if matches!(why, Load::Start | Load::Watch) && source.is_some() {
-            match crate::marks::ended(id) {
-                Ok(Some(note)) => {
-                    if self.error.borrow().as_deref() != Some(note) || self.active() != id {
-                        eprintln!("gmnb: theme “{id}”: {note}");
-                        self.refuse(id, note, None, None);
-                    } else {
-                        *self.active.borrow_mut() = id.to_string();
-                    }
-                    return;
-                }
-                Ok(None) => {}
-                Err(e) => eprintln!("gmnb: the theme marks couldn't be read: {e}"),
+        // GMNB starting (or a watch reading it again), and the last run
+        // ended while this theme was on: the base look and why, the theme
+        // still chosen, till the user chooses it again or reloads it. Asked
+        // before its file runs (Astra's round-23 review, Low 4: the theme's
+        // code ran, and paid what it allocates, at every start it was kept
+        // from).
+        if matches!(why, Load::Start | Load::Watch) && source.is_some() && crate::crash::left(id) {
+            if self.error.borrow().as_deref() != Some(crate::crash::NOTE) {
+                self.refuse(id);
             }
+            return;
         }
-        // (What the marks name it by, as its files are read: once a load.)
-        let key = crate::marks::key(id);
-        // From here to the load's return, the theme is named in the load
-        // marker: a run that ends inside it (its file run, its fonts added,
-        // its modules started, its style worked out) marks it for the next
-        // start, as one that ends in a frame does (round 23, the
-        // coordinator's ruling 2: a theme's fonts at their bound took a load
-        // some 3 s, outside any frame and any mark).
-        let loading = crate::marks::loading(if source.is_some() { id } else { "" });
+        // From here, while the theme is on (its file run, its fonts added,
+        // its modules compiled and started, its frames painted), the marker
+        // names it: a run that ends meanwhile keeps it off the next start.
+        if source.is_some() {
+            crate::crash::on(id);
+        }
         let (loaded, job, files) = match source {
             None => (None, None, None),
             Some(source) => {
@@ -954,92 +903,20 @@ impl Hub {
                 (Some(loaded), job, files)
             }
         };
-        // The user chose it or reloaded it: a theme guarded since GMNB
-        // started is compiled again, its markers gone.
-        if why == Load::Chosen && !id.is_empty() {
-            crate::compile_guard::retry(id);
-            crate::marks::retry(id);
-            self.guarded.borrow_mut().take_if(|g| g.0 == id);
-        }
         if let Some(job) = job {
-            let hashes = job.hashes();
-            // GMNB starting, and a run that ended as it compiled the same
-            // modules of this theme left its marker: not compiled again,
-            // but the theme failed, the base look showing, till the user
-            // chooses it again or reloads it (Claude's seventeenth review,
-            // modules, 17-CB1: a compile that ended GMNB ended every start
-            // after). Read again by a watch with those very modules, it
-            // stays so (Astra's eighteenth review, D5: each such read
-            // compiled them, and ended GMNB again).
-            // (Astra's nineteenth review: a start that can't look at the
-            // markers compiles nothing, as one that can't write its own,
-            // B3; a watch's read is guarded too by a marker abandoned since
-            // the start, F1, and stays refused as the start was, unrecorded
-            // or unchecked, D4.)
-            let remembered = self
-                .guarded
-                .borrow()
-                .as_ref()
-                .filter(|(g, h, _)| g == id && *h == hashes)
-                .map(|g| g.2);
-            let guarded = match why {
-                Load::Start => match crate::compile_guard::quit_compiling(id, &hashes) {
-                    Ok(true) => Some(crate::compile_guard::NOTE),
-                    Ok(false) => None,
-                    Err(e) => {
-                        eprintln!("gmnb: the compile markers couldn't be read: {e}");
-                        (!self.run_choice.get()).then_some(crate::compile_guard::UNCHECKED)
-                    }
-                },
-                Load::Watch => remembered.or_else(|| {
-                    matches!(crate::compile_guard::quit_compiling(id, &hashes), Ok(true))
-                        .then_some(crate::compile_guard::NOTE)
-                }),
-                Load::Chosen | Load::Run => None,
-            };
-            if let Some(note) = guarded {
-                *self.guarded.borrow_mut() = Some((id.to_string(), hashes, note));
-                if self.error.borrow().as_deref() != Some(note) || self.active() != id {
-                    eprintln!("gmnb: theme “{id}”: {note}");
-                    self.refuse(id, note, loaded.as_ref(), files);
-                } else {
-                    *self.active.borrow_mut() = id.to_string();
-                }
-                return;
-            }
-            self.guarded.borrow_mut().take_if(|g| g.0 == id);
-            // The compile's marker, before it starts: at start, for the
-            // theme saved, one that can't be written is no compile (17-CB1's
-            // guard, Astra's eighteenth review, D4: unguarded, it ended
-            // every start again); elsewhere the compile goes on
-            // unrecorded.
-            if why == Load::Start
-                && let Err(e) = crate::compile_guard::compiling(id, &hashes)
-            {
-                eprintln!("gmnb: the compile's marker couldn't be written: {e}");
-                if !self.run_choice.get() {
-                    let note = crate::compile_guard::UNRECORDED;
-                    eprintln!("gmnb: theme “{id}”: {note}");
-                    *self.guarded.borrow_mut() = Some((id.to_string(), hashes, note));
-                    self.refuse(id, note, loaded.as_ref(), files);
-                    return;
-                }
-            }
             // (At start, waited for a while: past it the base look shows,
             // and the compile arrives as `start`'s do. R-B.)
             let refused = if why == Load::Start {
-                // (The wait is the compile's marker's, which tells a compile
-                // that ended GMNB as that: not the load's.)
-                loading.aside(|| crate::compile::now(job, token, id))
+                crate::compile::now(job, token)
             } else {
-                crate::compile::start(job, token, id)
+                crate::compile::start(job, token)
             };
             match refused {
                 Some(done) => {
                     let Some(Ok(theme)) = loaded else {
                         unreachable!("a job is a loaded theme's")
                     };
-                    self.switch_compiled(id, &key, theme, done, files);
+                    self.switch_compiled(id, theme, done, files);
                     return;
                 }
                 None => {
@@ -1056,7 +933,6 @@ impl Hub {
                     self.pending.replace(Some(Pending {
                         token,
                         id: id.to_string(),
-                        key,
                         theme,
                         files,
                     }));
@@ -1085,7 +961,7 @@ impl Hub {
                 }
             }
         }
-        self.switch(id, &key, loaded, files);
+        self.switch(id, loaded, files);
     }
 
     /// Whether the theme of the load `token` waits for its modules still
@@ -1102,19 +978,12 @@ impl Hub {
     pub fn compiled(&self, token: u64, done: gmnb_theme::module::Compiled) {
         let pending = self.pending.borrow_mut().take_if(|p| p.token == token);
         let Some(Pending {
-            id,
-            key,
-            theme,
-            files,
-            ..
+            id, theme, files, ..
         }) = pending
         else {
             return;
         };
-        // (Its switching in is part of its load: its modules started, its
-        // fonts added, its style worked out.)
-        let _loading = crate::marks::loading(&id);
-        self.switch_compiled(&id, &key, theme, done, files);
+        self.switch_compiled(&id, theme, done, files);
         let style = self.style();
         tell_all(&self.switch_subscribers, &style);
     }
@@ -1127,7 +996,6 @@ impl Hub {
     fn switch_compiled(
         &self,
         id: &str,
-        key: &str,
         mut theme: Theme,
         done: gmnb_theme::module::Compiled,
         files: Option<String>,
@@ -1137,20 +1005,18 @@ impl Hub {
             .dir()
             .is_some_and(|dir| !themes::is_theme_folder(dir))
         {
-            self.switch(id, key, None, None);
+            self.switch(id, None, None);
         } else {
             theme.install_modules(done);
-            self.switch(id, key, Some(Ok(theme)), files);
+            self.switch(id, Some(Ok(theme)), files);
         }
     }
 
     /// Shows the theme loaded for `id` (`None`: it isn't installed), the
-    /// one showing let go. `key`: what the marks name it by, as it was
-    /// loaded ([`Hub::shown_key`]); `files`: its files as they were loaded.
+    /// one showing let go. `files`: its files as they were loaded.
     fn switch(
         &self,
         id: &str,
-        key: &str,
         loaded: Option<Result<Theme, themes::LoadError>>,
         files: Option<String>,
     ) {
@@ -1187,23 +1053,37 @@ impl Hub {
                     let source = theme.source.clone();
                     self.theme.replace(Some(theme));
                     self.shown_files.replace(files);
-                    self.shown_key.replace(key.to_string());
                     self.recheck_mark(&source);
                 }
                 Some(Err(e)) => {
                     self.failed
                         .replace(self.sources().into_iter().find(|s| s.id == id));
+                    // (One the crash marker kept off says so in a toast of
+                    // its own: `Hub::refuse`.)
+                    let kept_off =
+                        matches!(&e, themes::LoadError::Read(m) if m == crate::crash::NOTE);
                     self.error.replace(Some(e.to_string()));
-                    self.tell(&format!("Theme “{id}” couldn't be loaded"));
+                    if !kept_off {
+                        self.tell(&format!("Theme “{id}” couldn't be loaded"));
+                    }
                 }
             }
         }
+        self.nothing_on();
         // Nothing of the theme that was keeps running; the layers of the
         // one that is start afresh, and its sounds are made. The memory
         // backstop watches it as it did the first.
         self.told_off.borrow_mut().clear();
         self.layers.backstop.rearm();
         self.show_afresh();
+    }
+
+    /// No theme is on (none showing, none waiting for its modules): the
+    /// crash marker goes ([`crate::crash`]).
+    fn nothing_on(&self) {
+        if self.theme.borrow().is_none() && self.pending.borrow().is_none() {
+            crate::crash::off();
+        }
     }
 
     /// What shows now (the theme in `theme`, or the base look with none)
@@ -1616,11 +1496,10 @@ impl Hub {
         };
         self.stats.set(stats);
         if let Some(why) = unload {
-            // The memory limit: the theme is unloaded, and marked (Astra's
-            // round-23 review, Low 2: a `style` that ran out of memory went
-            // unmarked).
-            crate::marks::luau(&self.shown_key());
+            // The memory limit: the theme is unloaded, for this session (the
+            // next start loads it again).
             let name = self.take_unloaded();
+            self.nothing_on();
             self.error.replace(Some(why));
             self.layers.theme_changed();
             self.sounds_changed();
@@ -1714,9 +1593,7 @@ impl Hub {
     pub fn attach(&self, window: &impl IsA<gtk::Window>) {
         let window = window.clone().upcast::<gtk::Window>();
         self.windows.borrow_mut().push(window.downgrade());
-        // Its frames say what they draw, for the paint marker
-        // ([`crate::marks::watch`]), and ask the memory backstop.
-        crate::marks::watch(&window);
+        // Its frames ask the memory backstop.
         backstop_after_paint(&window);
         // Nothing sounds until the window has been on screen a moment.
         if window.is_mapped() {
@@ -1946,19 +1823,6 @@ impl Hub {
         let Some(used) = self.layers.backstop.check() else {
             return;
         };
-        // Marked, the theme switched off (or kept from switching in), by the
-        // attribution this switch-off makes, before anything else that may
-        // allocate (the save; Claude's round-23 review): nothing marked when
-        // no theme showed or waited (the calculator's own memory), nor for
-        // memory held from a trip before (Low 6: the theme chosen next).
-        if !self.layers.backstop.held_over() {
-            if let Some(p) = self.pending.borrow().as_ref() {
-                crate::marks::memory(&p.key);
-            }
-            if self.with_theme(|t| t.is_some()) {
-                crate::marks::memory(&self.shown_key());
-            }
-        }
         let used = crate::memory::gigabytes(used);
         eprintln!(
             "gmnb: memory at {used}, near GMNB's {} ceiling: the session is saved",
@@ -2007,6 +1871,8 @@ impl Hub {
         });
         self.note("memory", why.clone());
         self.error.replace(Some(why));
+        // (For this session: nothing is kept of it, the next start loads it.)
+        self.nothing_on();
         if let Some(name) = &shown {
             self.layers.theme_changed();
             self.sounds_changed();
@@ -2030,9 +1896,9 @@ impl Hub {
         if !self.with_theme(|t| t.is_some_and(|t| t.is_dead())) {
             return;
         }
-        // Marked: the next start doesn't load it again (round 23).
-        crate::marks::luau(&self.shown_key());
+        // (For this session: the next start loads it again.)
         let name = self.take_unloaded();
+        self.nothing_on();
         self.error
             .replace(Some("the theme ran out of memory".into()));
         self.layers.theme_changed();
@@ -2159,7 +2025,7 @@ impl Hub {
         // is its compile started.
         self.pending.replace(None);
         crate::compile::let_go();
-        self.switch("", "", None, None);
+        self.switch("", None, None);
         // (A run's own choice of the saved theme leaves it saved, A4.)
         self.persist_slow((!self.run_choice.get()).then_some(id.as_str()));
         self.tell(&format!(

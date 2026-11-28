@@ -18,9 +18,6 @@ mod imp {
         pub size: Cell<(i32, i32)>,
         /// Not drawn yet: Settings asks for it in a pass to come.
         pub pending: Cell<bool>,
-        /// The theme that drew its picture, while it holds one (the paint
-        /// marker names it: [`crate::marks::tile_drawn`]).
-        pub owner: RefCell<Option<String>>,
     }
 
     #[glib::object_subclass]
@@ -45,9 +42,6 @@ mod imp {
             // of the `if`, its versions were still alive as the cache was
             // pruned.)
             let had = self.list.take().is_some();
-            if let Some(owner) = self.owner.take() {
-                crate::marks::tile_gone(&owner);
-            }
             if had && let Some(hub) = crate::theme::Hub::current() {
                 hub.layers().cache.prune();
             }
@@ -137,18 +131,6 @@ impl Tile {
     pub fn set_list(&self, list: Option<DisplayList>) {
         let imp = self.imp();
         imp.pending.set(false);
-        // The theme that drew it (the one showing: `Hub::preview`), for the
-        // paint marker, while it holds a picture: by what the marks name it,
-        // as it was loaded (`Hub::shown_key`).
-        let owner = list
-            .as_ref()
-            .and_then(|_| crate::theme::Hub::current().map(|h| h.shown_key()));
-        if let Some(old) = imp.owner.replace(owner.clone()) {
-            crate::marks::tile_gone(&old);
-        }
-        if let Some(owner) = &owner {
-            crate::marks::tile_drawn(owner);
-        }
         imp.list.replace(list.map(Rc::new));
         self.queue_draw();
     }
