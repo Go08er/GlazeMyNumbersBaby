@@ -929,7 +929,6 @@ proves not to be enough.
 | Crate | Holds | Depends on |
 |---|---|---|
 | `crates/gmnb-media` (new) | What a file is and how big (`sniff.rs`); decoding stills (`still.rs`); an animation's timeline (`anim.rs`), its frames composited (`stream.rs`), the player and its thread (`player.rs`); the allowance (`bucket.rs`). No toolkit and no Luau: bytes in, RGBA bytes out. | `png`, `zune-jpeg`, `gif`, `image-webp`; `libc` for a thread's processor time |
-| `crates/gmnb-reference` (0.4) | For tests only, in no binary GMNB ships: the field pass and ramps (`field.rs`) and `gmnb.noise`'s recipe (`noise.rs`) as the app had them until 0.4, what `modules/field` and `modules/grain` are held to byte for byte | nothing |
 | `crates/gmnb-sound` (new) | The synthesiser (`synth.rs`); reading sound files (`file.rs`, `resample.rs`); the mixer (`mixer.rs`); the table of sounds by event and how an entry becomes a play (`table.rs`); the PulseAudio client (`pulse.rs`); the engine and its thread (`engine.rs`); for tests only, a stand-in sound server (`standin.rs`, the `stand-in` feature) | `crmath`, `hound`, `lewton`, `pulseaudio` |
 | `crates/gmnb-theme` | `gmnb.synth`, `gmnb.sound`, `gmnb.note`; checking the `sounds` table and what `sound` returns; an event's name, and what an event plays (`decide`: steps 1 to 4 below, which the app and the render example share) (`sound.rs`). It declares and decides; it makes no sound. And the pictures' functions: `gmnb.image`, `gmnb.animation`, `gmnb.pixels` and module pictures' canvases (`picture.rs`), `draw:image`'s options (`draw.rs`): the caps, which frame of an animation is due, the allowances; and what 0.4 removed, which says so (`removed.rs`). It decodes nothing while a theme's code runs. And a theme's WebAssembly modules ([theming.md](theming.md#modules)): `gmnb.module` and its calls, the engine made when first needed, the checks before compiling, the compile job a thread of the app's runs, the timer on a thread's processor time that stops a call at its hook's deadline, the compiled modules kept for the session (`module.rs`). | `gmnb-sound`, for the types; `gmnb-media`; `wasmtime` (Cranelift, the 36 LTS line), `wasmparser` |
 | `apps/gmnb` | Turning bytes into `gdk::MemoryTexture`, owning the animation player, and the one place its thread reaches the main loop (`layers/replay.rs`, `layers/mod.rs`); the one sound engine, handed each theme's sounds, and every event's plays (`src/sound.rs`, held by the hub in `src/theme.rs`); a theme's modules compiled on a thread started for it, and the one place that thread reaches the main loop (`src/compile.rs`), the theme waiting for them beside the one showing (`src/theme.rs`); Settings | both |
@@ -1328,9 +1327,7 @@ Measured in the real engine (sandbox, heap cap, deadline interrupt on):
 
 What `modules/field` does, step for step: the field pass the app ran
 for `draw:field` until 0.4, which a theme's own module may do as it
-likes. GMNB's module is held to it byte for byte
-(`crates/gmnb-theme/tests/swirls_paint.rs` and `aurora_modules.rs`, against
-`crates/gmnb-reference`, which keeps the pass as the app had it).
+likes.
 
 Input: the snapshot (and the one after it), `cols`, `rows`, `channels`, a
 ramp of `n` colours with edges `e0 ≤ e1`, `scale`, `offset`, `mix`,
@@ -1376,10 +1373,7 @@ pixel. The rest is the steps as written, in 32-bit floats, with nothing
 left to the compiler's taste: `floor` is computed in float arithmetic
 alone (adding and taking away 2²³, which is exact), with no branch and
 one conversion to a whole number a pixel, so a row is worked several
-pixels at a time. `crates/gmnb-reference/tests/field.rs` holds the pass equal,
-byte for byte, to these steps written out plainly with the library's own
-`floor` (120 fields, ramps and sizes, over a million pixels), and to a
-stored hash.
+pixels at a time.
 
 Measured for a 760×640 rectangle when the pass was the app's, one
 thread, no hand-written SIMD (release build, the development machine
@@ -1414,8 +1408,7 @@ of the Luau time, and its errors are soft where the other's are broken
 band edges. (Stills of each were made while the design was worked out; they
 are not in the repository.)
 
-As built the same comparison is a test (`crates/gmnb-reference`'s
-`tests/field.rs`, the field computed in Rust): 1.92 / 0.87% at 16 px,
+As built (the field computed in Rust) the same comparison gave 1.92 / 0.87% at 16 px,
 1.14 / 0.18% at 12 px, 0.66 / 0.01% at 8 px; colours 4.42 / 4.94% at
 12 px. With a
 hard-edged ramp every pixel the pass makes is one of the ramp's colours;
@@ -1979,8 +1972,6 @@ field of every frame is theirs to choose:
 | `gmnb-media` `tests/stills.rs` | Each decoder with good files of every kind; truncated at every length, the wrong first byte, a header claiming 60 000×60 000 (each format), a GIF frame claiming it inside a small canvas, a WebP whose bitstream claims another size than its header, 4 400 files with a few bytes changed; a decoder that panics |
 | `gmnb-media` `tests/animations.rs` | Frame `i` against hand-written pictures for a GIF, an animated PNG (with and without a first image that is no frame) and an animated WebP, every disposal and blend; delays of 0; the loop; a GIF of 3 000 one-pixel frames; files that announce other than they hold; 1 500 animations with bytes changed. The player: order, the loop, 0 wake-ups at rest (counted), no thread under reduced motion or for a still, the thread gone with its player, one core at most (processor time against the clock), too heavy, a source that fails or panics |
 | `gmnb-media` `tests/memory.rs` | Under a counting allocator: what playing each format holds against what is charged; what decoding a still holds; nothing allocated for a refused header; malformed files under a cap |
-| `gmnb-reference` `tests/field.rs`, `tests/noise.rs` | The field pass as the app had it until 0.4 against the steps written plainly, byte for byte; a stored hash; the swirl against the shader, and against colours computed coarsely; the cost (ignored: a measurement). `gmnb.noise`'s recipe written out again, and two of its pictures' hashes |
-| `gmnb-theme` `tests/swirls_paint.rs`, `tests/aurora_modules.rs` | `modules/field` (Swirls' paint, Luau Aurora's light) and `modules/grain` against those, byte for byte, after what `picture:take` does to a picture |
 | `gmnb-theme` `tests/media.rs` | The same through a theme: the four kinds of still; hostile files through the draw path; every cap of the limits table hit on purpose; an animation's frames, loop and next frame under a clock the test holds; a frame of 20 s through the layer's clock lasting 20 s, `frame.dt` 0.25 at most; reduced motion, previews, tiles; "plays slower"; `gmnb.pixels` and its allowance; the calls 0.4 removed, which say so |
 | `apps/gmnb` `layers::tests::a_themes_pictures_render` | A still, a tile, a filled picture, an animation's frame and a module's picture through the toolkit's software renderer, colours checked at points, the toolkit's criticals fatal, no media thread started |
 | `apps/gmnb` `theme::tests::theming_installs_no_sources` | The one place the media thread reaches the main loop (`wake`) |

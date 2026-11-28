@@ -7,7 +7,7 @@ call everything a Luau theme can call, with the same limits, and draws what
 the same Luau would draw, op for op. GMNB's own Aurora is such a theme.
 
 What you gain is speed: compiled code takes a fraction of Luau's time for the
-same work (Aurora's background takes about 0.7 ms a frame, Luau Aurora's 1.1
+same work (Aurora's background takes about 0.7 ms a frame, its Luau version took 1.1
 to 1.2 ms, most of it now one picture's drawing), so heavier effects fit a
 frame. A WebAssembly theme needs a build
 step and a compile when first applied in a session (about 90 ms for Aurora's
@@ -28,15 +28,10 @@ ${XDG_DATA_HOME:-$HOME/.local/share}/gmnb/themes/mytheme/
 (The Flatpak keeps its themes in a folder of its own: Settings → Theme →
 *Open themes folder* opens it.)
 
-- A folder with `theme.wasm` and no `theme.luau` is a theme. (With both, the
-  folder runs its Luau, and only the module's `draw_background` takes the
-  place of the Luau's: a way to move one layer at a time. There `theme.wasm`
-  is the theme's own module, given the host's imports and started afresh
-  after a trap, only if it is made as one: a `gmnb.theme` section, an export
-  by a hook's name, or an import. With none of those it is a module like
-  any other its Luau names with `gmnb.module`, and, like them, compiled only
-  if the Luau names it at the top of its file: otherwise it is left out,
-  with a note.)
+- A folder with `theme.wasm` and no `theme.luau` is a theme. A folder with
+  both doesn't load: a theme is one or the other, and GMNB says so ("the
+  folder has both theme.luau and theme.wasm: a theme is one or the other,
+  not both").
 - Files are named by their path in the folder, as in Luau: never outside it
   (no `..`, no absolute paths, no link leading out).
 - `theme.wasm` counts as one of the theme's modules. A theme may have up
@@ -209,8 +204,7 @@ GMNB knows which hooks a theme has from its exports:
   base look's), an option whose `preview` is one is an option without a
   preview (Settings shows its ordinary selector), one whose `visible` is
   one is always shown, and an `action` of another type leaves the options
-  no actions (no buttons). In a folder with both files, a `draw_background`
-  of another type is noted and left out too: the Luau layer draws.
+  no actions (no buttons).
 
 ## Values
 
@@ -349,9 +343,8 @@ that isn't a colour to `hex`, a name that isn't a note), these give 0 or NaN
 ends within 1,024 bytes (what it keeps is UTF-8, or the call traps, as any
 call's text). Its lines go to the theme's log, as Luau's `print` and
 `gmnb.warn` do, and are kept as theirs are: the latest 200 lines between
-looks (GMNB looks after each hook), within 16 KiB, the older dropped. A
-theme with both files has one log, its Luau's lines and its module's in
-the order they were printed, kept by that one rule. Settings shows the
+looks (GMNB looks after each hook), within 16 KiB, the older dropped.
+Settings shows the
 latest 20 distinct notes of the theme, its printed lines among them (a
 line the same as a note kept already isn't added again), each to its
 first 256 characters, then "…".
@@ -382,9 +375,7 @@ first 256 characters, then "…".
   its memory. After a restart, which forgets
   it, ask for them again in the order they were made: the first call
   answers the first picture again, the second the second, with what each
-  last took (Aurora's lazy start does this). In a folder with both files,
-  Luau's `module:picture()` makes its own beside these, and every picture
-  of either counts against the theme's one image total.
+  last took (Aurora's lazy start does this).
 - A file is read and its header looked at when it is asked for, inside the
   hook's time; its pixels are decoded when it is first drawn, never in a hook.
 - Luau's limits and notes: images of 32 MiB a file and 16 384 a side,
@@ -462,10 +453,10 @@ What a call refuses that Luau's has no counterpart for, and the words it says
 | `print`'s text, of which only the first 1,024 bytes are read: a byte in them that isn't UTF-8, or a text that ends inside a character | `text that isn't UTF-8`, and nothing is printed. A character the 1,024th byte cuts, the text going on past it, isn't a refusal: the line ends before it. Bytes past the 1,024th aren't read. |
 | SVG data past 1 MiB (a file's path, a colour's text, a note's name or an option's id is read to its length, within the memory: 0.3 refused one past 4,096 bytes) | `SVG path data of more than 1 MiB` |
 | A paint that isn't one of this call's | `not a paint of this call` |
-| A 65,537th paint in one call (`paint_color`, `paint_gradient`; a call is a hook's, or one `module:call` of a theme with both files) | `more than 65536 paints in one call` |
+| A 65,537th paint in one call (`paint_color`, `paint_gradient`; a call is a hook's) | `more than 65536 paints in one call` |
 | A paint once every number has been given (2,147,483,647 while the theme is loaded: none is given twice) | `the module has made 2147483647 paints, all it may while its theme is loaded (load the theme again to make more)` |
 | A picture's number that isn't one of the theme's | `not a picture of this theme` |
-| `picture_ready`'s or `picture_take`'s number that isn't a picture the theme fills (one `picture_new` made; in a theme with both files, also one its Luau's `module:picture()` made): an image's, an animation's, one of `pixels_new`, or none at all (0 isn't refused: it answers 0) | `not a picture the theme fills` |
+| `picture_ready`'s or `picture_take`'s number that isn't a picture the theme fills (one `picture_new` made): an image's, an animation's, one of `pixels_new`, or none at all (0 isn't refused: it answers 0) | `not a picture the theme fills` |
 | An SVG handle this start didn't make | `not a path: its SVG data is missing` |
 | A code naming nothing (a rule, cap, join, mode, filter) | `no such rule` (`cap`, `join`, `mode`, `filter`) |
 | A flag that isn't 0 or 1 (`glyph`'s `previous` among them; `glyph_number`, which only asks, answers NaN for one instead) | `dark is 0 or 1`, `previous is 0 or 1`, `` `loop` is true or false `` |

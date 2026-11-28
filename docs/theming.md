@@ -10,9 +10,8 @@ on it is also the specification the app is built to.
 - The matching type definitions are [`types/gmnb.d.luau`](../types/gmnb.d.luau).
 - Three themes ship with the app and serve as examples:
   `aurora` (everything a theme can compute; since 0.4 it ships as a
-  WebAssembly module alone, built from `modules/aurora`, and its Luau
-  source, the reference that module is held to, is
-  [`aurora-luau`](../crates/gmnb-theme/tests/themes/aurora-luau/theme.luau)),
+  WebAssembly module alone, built from
+  [`modules/aurora`](../modules/aurora/src/lib.rs)),
   [`sprinkles`](../apps/gmnb/themes/sprinkles/theme.luau) (pictures, keys that
   move, an overlay, a scale of sounds) and
   [`swirls`](../apps/gmnb/themes/swirls/theme.luau) (a picture the theme
@@ -22,6 +21,8 @@ on it is also the specification the app is built to.
   limits, functions and events are also listed here.
 - A theme can instead be one WebAssembly module, `theme.wasm`, calling all
   of this with the same limits: [Theming GMNB in WebAssembly](theming-wasm.md).
+  A theme is one or the other: a folder holding both a `theme.luau` and a
+  `theme.wasm` doesn't load, and Settings says why.
 - A theme may ship WebAssembly modules for work Luau is too slow for
   ([Modules](#modules)).
 
@@ -234,8 +235,7 @@ yours to edit, delete or replace.
   is written, replaced, or put back after being deleted, its folder deleted
   and made again included; and so a theme that is its `theme.wasm` alone and
   didn't load (a build that failed, a copy that stopped half way) loads once
-  the module is mended, and a theme with a `theme.luau` too, loaded without
-  its `theme.wasm` while that was gone, is loaded with it when it is back.
+  the module is mended.
   A module is watched at its own path, as the theme names it (a link is
   watched as itself, not followed: rebuilding the file a link leads to
   needs Reload); one in a folder not made yet (`build/release/paint.wasm`,
@@ -1851,8 +1851,8 @@ The rules:
      takes nothing, what a layer that has never taken the picture draws,
      never the tile drawn before it.
    - Module pictures (`module:picture`, the modules its Luau names
-     together, and, in a folder with both files, its own module's,
-     `picture_new`): as many as it makes, every picture of either counted
+     together, or its own module's `picture_new`): as many as it makes,
+     every picture counted
      against the theme's one image total (0.4 until the owner's decision of
      2026-11-28: 4 of each). Each is any shape up to 16 384 a side (0.3: 262 144 pixels at most). Every version a layer or tile holds is
      counted against the image total, once however many hold it, and
@@ -2021,9 +2021,8 @@ changing the saved choice.
 
 How each of Aurora's effects is made. Since 0.4 the built-in Aurora is a
 WebAssembly module alone (`theme.wasm`, built from `modules/aurora`), the
-same pixels as 0.3's Luau Aurora (whose source stays in the tests as the
-reference, `crates/gmnb-theme/tests/themes/aurora-luau`). "Scripted" below
-is the module's code, as it was the Luau's:
+same pixels as 0.3's Luau Aurora. "Scripted" below is the module's code, as
+it was the Luau's:
 
 | Effect | How | Why |
 |---|---|---|
@@ -2128,9 +2127,7 @@ flake's pinned Rust and `lld`, with `simd128` and nothing relaxed, the
 same bytes from any checkout; `--check` rebuilds it elsewhere and
 compares, and CI runs that. The bytes follow the toolchain's build, so a
 nixpkgs or Rust update must rebuild the modules in the same commit.
-`crates/gmnb-theme/tests/swirls_paint.rs` holds its pictures to the field
-pass it came from (`gmnb_reference::field`, kept for the tests), byte for
-byte. GMNB carries the file with the theme's other files, and writes it into
+GMNB carries the file with the theme's other files, and writes it into
 the theme's folder with them.
 
 Measured (release build, a 760×640 window on the private headless
