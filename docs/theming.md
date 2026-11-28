@@ -236,17 +236,10 @@ yours to edit, delete or replace.
   didn't load (a build that failed, a copy that stopped half way) loads once
   the module is mended, and a theme with a `theme.luau` too, loaded without
   its `theme.wasm` while that was gone, is loaded with it when it is back.
-  A module that is a link to a file in the theme's folder (a build's output
-  folder), or a chain of such links (each of the 40 the loader follows), is
-  followed while its file is gone, too,
-  and while that file's folder is gone; a link to a folder on the way
-  (`current → release-a`) is watched too, also on a link's target's way,
-  and pointed out of the theme's folder it loads the theme again (which
-  leaves that module out, as Reload does); and where such a link's target
-  would be made while it isn't there (`current → target/release`, the build
-  cleaned) is watched, so that the build making it again loads the theme
-  at once; and so is where a module, or a link's target, would be made two
-  folders or more deep (`build/release/paint.wasm`, `build` there). The
+  A module is watched at its own path, as the theme names it (a link is
+  watched as itself, not followed: rebuilding the file a link leads to
+  needs Reload); one in a folder not made yet (`build/release/paint.wasm`,
+  `build` there) is noticed when the build makes it. The
   modules a load names are watched from that load on (Reload, or a
   module changed, naming one in a folder not made yet). Another theme chosen
   before the folder has been still for 300 ms isn't loaded again for it.
@@ -1595,10 +1588,7 @@ Settings → Appearance, top to bottom:
    themes folder*, and *Restore built-in themes* while a built-in theme has
    no folder ([The themes folder](#the-themes-folder)). A theme that failed
    shows its error here; so do its warnings (the latest 20, each to its
-   first 256 characters, then "…"). A theme the
-   frame-rate floor switched off says "Too slow on this computer" in its
-   row, with what caught it and when, and has a *Use anyway* switch there
-   ([The frame-rate floor](#the-frame-rate-floor)).
+   first 256 characters, then "…").
 3. **The chosen theme's options**, one group per `group`.
 4. **Sound**: *Theme sounds* (a switch, on by default) and Volume (50% by
    default). See [Settings](theming-media.md#settings).
@@ -1629,60 +1619,21 @@ In `settings.json`, beside the existing keys:
   used; a slider's number out of its range is brought to the nearer end,
   and onto its step, as 0.3 did. Options the theme no longer has are kept,
   not deleted.
-- All themes' saved options take 16 KiB at most together, measured as
-  GMNB writes them (a number written `1e3` in the file is `1000.0`): a
-  file whose saved options pass it so has them taken as none, the file
-  kept beside it first, byte for byte, as `settings.json.bad` (or the
-  first free `settings.json.bad.1`, `.bad.2` …; if none can be made, the
-  file is left as it is and that session's changes aren't saved, with a
-  note on stderr), and a save that can't write them back writes them as
-  the file holds them, as GMNB last saved them (or read them, before its
-  first save). GMNB's own changes never pass it. A change that
-  would pass that isn't saved (nor shown: an action's changes are saved
-  all together, or none of them), and what was saved stays: nothing saved
-  is ever let go to make room, a theme's that isn't installed or an option
-  its theme no longer has included. Settings says *couldn't save this
-  option: too many saved options* until an option is saved, another theme
-  is chosen, or the theme's rows are built again.
 - `sound` (boolean, default `true`) and `sound_volume` (0 to 1, default
   0.5) are the app's, not a theme's.
 - Each of these loads by itself: one mistyped entry costs only that entry,
   as with the existing settings.
-- **What GMNB promises, and when it keeps a copy.** Whatever 0.3 or 0.4
-  wrote is never lost: a file either wrote loads whole and is saved whole,
-  each section within its budget (the largest file GMNB writes takes
-  3.29 MB of the 4 MiB), and with two GMNBs on one file each saves its own
-  whole, the file being the last one's. A file edited by hand, written by
-  another program during a session, a link or another kind of file is
-  saved as GMNB read it, as in 0.3, with no copy promised. Where GMNB
-  knowingly leaves out something such a file holds, it keeps the file
-  beside it first, byte for byte (`settings.json.bad`, or the first free
-  `.bad.1` … `.bad.99`, never over one; a copy of the same bytes there
-  already is the copy): a load drops a section (over its budget, a
-  calculator state past its budget that GMNB can't fit to it included,
-  nested too deep, or of the wrong type, which then takes its default); a
-  load fits a calculator state saved before its budget; a load mends
-  bytes that aren't UTF-8; the file can't be read (moved there: one too
-  big or unreadable, a folder, or a link that loops or leads to nothing,
-  the link itself) or isn't a JSON object; a save leaves out a page that
-  the file it replaces holds, to keep the file within its 4 MiB (copied
-  just before that save replaces it). If no copy can be made, the file is
-  left as it is and the saves that would replace it aren't made, with a
-  note on stderr; and until GMNB has read what is there, or found nothing
-  there, it saves nothing over it. A move never takes a name that is
-  there: it is one `renameat2` with `RENAME_NOREPLACE`, and on a
-  filesystem without that (NFS, some FUSE filesystems) a folder is
-  renamed only where nothing is or over an empty folder, and a file or a
-  link is linked at its new name, then its old name removed if it still
-  names what was linked. Anything else is saved as GMNB reads it, without
-  a copy, as in 0.3: a field this version doesn't know is left out; and
-  in a file edited by hand, a key written twice is read as its last, a
-  number with a fraction or an exponent, or an integer past 64 bits, is
-  read as a 64-bit float (an integer within 64 bits is kept exactly, in a
-  page's state too), a theme's options that aren't an object are replaced
-  when an option of that theme is saved (Aurora's also by the move from
-  0.2), and an entry of the built-in record that isn't a string is left
-  out as GMNB starts. GMNB 0.3 and 0.4 write none of these.
+- **What GMNB promises.** A file 0.3 wrote loads and is saved back as it
+  was. A settings file is read up to 16 MiB, past a byte-order mark, bytes
+  that aren't UTF-8 read as U+FFFD; a field that is missing, or doesn't fit,
+  takes its default and the others are kept; a calculator session saved
+  before its 3 MiB budget is fitted to it as it loads (its oldest History
+  left out). A file that can't be read (too big, a folder, not a regular
+  file, unreadable) or isn't a JSON object is kept once as
+  `settings.json.bad` (in place of an older one), and the defaults are
+  used. A save writes the whole file to a temporary one and renames it over
+  `settings.json`. A field this version doesn't know is left out of the
+  next save.
 
 **Coming from 0.2.** People start on the base look, and Aurora is as they
 left it. On loading a file with no `theme_options.aurora`:
@@ -1696,9 +1647,7 @@ left it. On loading a file with no `theme_options.aurora`:
 `active_theme` is left unset. The four old keys are kept and written
 back unchanged, so going back to 0.2 still finds the palette it had;
 0.3 never reads them again once `theme_options.aurora` exists (the
-migration makes it, with `living` at least, if the saved options of
-themes have room for it: if they don't, Aurora starts with its own
-defaults, and every other theme's options stay).
+migration makes it, with `living` at least).
 The existing test becomes: `{"theme":"dark","palette":"ember"}` loads with
 `theme == "dark"`, `active_theme == ""`,
 `theme_options.aurora.palette == "ember"`, opacity 1 and Vulkan on.
@@ -1818,33 +1767,9 @@ The rules:
    chosen again (or reloaded) runs to its end; a load of the same bytes
    meanwhile waits for it and takes the module from memory, rather than
    compiling them a second time at once.
-   **A compile that ended GMNB isn't started again at start.** Each
-   compile writes a marker of its own in
-   `$XDG_STATE_HOME/gmnb/compiling/`, naming the theme and every module
-   its load read (a hash of each one's bytes, those the run had in memory
-   too), and holds it locked while it runs; it takes the marker away as
-   the compile ends or as GMNB quits. A marker that no compile holds is
-   one whose run ended without taking it away (a start looks at each
-   without holding it from another's look). If GMNB starts, or loads the
-   theme again as its folder comes back, and finds one for that theme and
-   the same modules, the run before ended while it compiled them (an
-   allocation past GMNB's memory or a compiler fault can end the program).
-   This start doesn't compile them, but
-   shows the base look, the theme still chosen but failed, and Settings
-   says "GMNB quit while compiling this theme's modules last time; press
-   Reload, or choose another theme and then this one". Only *Reload*, or
-   choosing the theme, compiles them again; the theme put back with the
-   same bytes does not, a module rebuilt into other bytes does. A marker
-   another GMNB holds (two sessions sharing the folder) is that GMNB's,
-   and changes nothing here. If GMNB starting with the theme saved can't
-   write its marker, it compiles nothing and says "GMNB couldn't record
-   this compile; press Reload to compile it"; if it can't read the folder
-   of markers, "GMNB couldn't check how its last compile of this theme
-   ended; press Reload to compile it". Either way the theme read again with
-   the same modules stays so till *Reload*. A screenshot's run writes no
-   marker. The guard is a second line against a compiler that fails: it
-   covers one GMNB to a state folder it can list and write, and a power
-   cut before a marker reaches the disk passes it.
+   A compile that ends GMNB (a compiler's abort) leaves the crash marker
+   ([When GMNB ends while a theme is on](#when-gmnb-ends-while-a-theme-is-on)):
+   the next start doesn't compile the theme's modules.
 2. **What a module may be.** A core WebAssembly module of WebAssembly 2.0
    (bulk memory, reference types to functions, multiple results, sign
    extension, saturating conversions, SIMD): what `rustc` makes for
@@ -1966,8 +1891,6 @@ says so beside *Open themes folder*.
 | Time: Settings' `visible` and `preview` calls together | 10 ms a pass. Once a pass's calls have used it, no more start that pass (the one running keeps its own 10 ms, so a pass is never much over 20 ms); the rest wait for the next pass, an idle callback once the window has drawn and taken its input, while Settings is open. Whether options are shown is asked first, then the tiles, in order. Opening Settings, and each change of `ctx` while it is open, runs one pass at once. |
 | One library call's own work, which the time limit can't stop midway: a plain search (`string.find` with `plain` or a pattern of no magic characters, `string.split`); a pattern search (`find`, `match`, `gmatch`, `gsub`); `table.move` | 2^30 bytes (string × pattern); 2^26 (string bytes × the pattern's longest `[set]`); 2^20 elements. Past them the call is an error. |
 | Draw calls per `draw` | 16 384, every call counted (a push, a pop, a transform too; 0.3: 4096). Within its 8 ms a Luau hook makes some 5,000 to 8,000 |
-| The memory of the whole of GMNB | 4 GiB, whatever the theme or the calculation (the kernel's `RLIMIT_DATA`); past 3.5 GiB the session is saved and the theme switched off ([The memory of the whole of GMNB](#the-memory-of-the-whole-of-gmnb)) |
-| What the window's frames cost (the frame-rate floor) | 10 frames a second over 10 s of the theme's frames, and no two frames past 0.5 s within 10 s of each other (one alone is forgiven): what each frame of the window costs to paint, not how often the theme asks for one. Under it the theme is switched off, unselected and marked slow; the user can use it anyway ([The frame-rate floor](#the-frame-rate-floor)) |
 | Open pushes / saves at once | 64, pushes and saves together; `push_mask` and `push_blend` count as two (0.3: 32 each) |
 | Path segments per frame | 16 384 |
 | SVG path data per frame | 4 MiB, each use of a path counted: a path is read, measured and drawn again at each use, so one long text used again and again costs as much as the text each time |
@@ -2019,13 +1942,8 @@ for a picture of 2 MiB).
 | A `draw` fails, runs out of time or exceeds a cap | Nothing is drawn for that layer that frame (the display paints the base way). After 3 failures the hook is switched off until the theme is reloaded, and a toast says so, once. |
 | A `draw` takes more than four times its limit | Switched off at once (a library call the app couldn't interrupt). |
 | `place` fails or runs out of time | The keys stay where they are that frame; `draw` still runs. After 3 failures `place` is switched off. |
-| The memory limit is hit | The theme is unloaded: the base look, and a toast. It is marked: the next start shows the base look in its place, and Settings says "this theme ran out of its memory last time; press Reload, or choose another theme and then this one", till it is reloaded or chosen again after another. |
-| GMNB's memory passes 3.5 GiB, read after a frame of the window | The session (History, Memory, the equations, the window's size) is saved at once, and the theme switched off: the base look, a toast ("Theme ‘Name’ was switched off: GMNB's memory reached 3.6 GB"), and Settings says why. A theme chosen and waiting for its modules then isn't switched in, and is told so by its name, apart from the theme switched off ("Theme ‘Name’ wasn't switched in: GMNB's memory reached 3.6 GB"); Settings says why of it, and its modules are watched as a theme's that didn't load. The theme switched off (or kept from switching in) is marked: it stays chosen, and the next start shows the base look in its place, and Settings says "GMNB's memory came near its ceiling with this theme last time; press Reload, or choose another theme and then this one", till it is reloaded or chosen again after another. No theme showing or waiting (the calculator's own memory, the graph's): the session is saved, nothing is marked. Nor is a theme chosen after a trip while GMNB's memory is still past 3.5 GiB (what the last theme left): it is switched off too, unmarked, till a reading under 3.5 GiB. |
-| GMNB ends while it draws a frame (GTK, Cairo or a driver crashing on what a theme drew, or an allocation past the ceiling), and starts again | The themes that frame was drawing (the theme showing, and the theme that drew each Settings tile then in the window) are marked: the next start shows the base look in place of each, the theme still chosen, and Settings says "GMNB quit while drawing this theme last time; press Reload, or choose another theme and then this one", till it is reloaded or chosen again after another. The marker is a file a run in `$XDG_STATE_HOME/gmnb/painting/`, locked for the run's life, written as each frame begins and cleared as it ends; a logout (SIGTERM), Ctrl+C (SIGINT) or a closed terminal (SIGHUP) ends GMNB as closing its window does, between frames, and marks nothing. The marker covers the frames of the window, and only while one is drawn: whatever ends GMNB then is taken for that frame's themes, so a run killed outright (SIGKILL), a crash on a thread of its own (decoding pictures, sound) and a crash of the calculator's own drawing (the graph's) inside such a frame mark the themes drawn then too. Between frames nothing is written: a crash on another thread then, or a run killed then, marks nothing. The marker isn't synced to the disk, so after a power cut it may hold what it held, or nothing. |
-| GMNB ends while it loads a theme (its file run, its fonts added to the toolkit, its modules started, its style worked out and written: a library crashing on what the theme gave it, or an allocation past the ceiling), and starts again | The theme is marked: the next start shows the base look in its place, the theme still chosen, and Settings says "GMNB quit while loading this theme last time; press Reload, or choose another theme and then this one", till it is reloaded or chosen again after another. The marker is a file of the load's own in `$XDG_STATE_HOME/gmnb/painting/`, made locked as the load begins (at a start, a choice or a Reload, a watch reading the theme again, and as a theme switches in once its modules are compiled) and removed as it returns; the start's wait for the theme's modules is the compile's marker's (below). A logout, Ctrl+C or a closed terminal is taken after the load, and marks nothing; a run killed outright (SIGKILL) inside a load isn't told apart. |
-| The window's frames run under 10 a second over 10 s of them, or two take more than 0.5 s within 10 s of each other, on this computer (the frame-rate floor) | The theme is switched off (the base look) and unselected: Settings' choice is the base look, saved. A toast ("Theme ‘Name’ was switched off: too slow on this computer (6.2 frames a second)"), and Settings marks the theme "Too slow on this computer", with a switch to use it anyway. |
-| GMNB's memory reaches 4 GiB all the same | An allocation fails, and GMNB exits (Rust and GLib end the program when they can't allocate; on the software renderer, what can't be drawn for want of memory is left out, with a warning, until then). The settings were saved as they changed, and the session when the backstop tripped. |
-| GMNB ends while it compiles a theme's modules (an allocation failed, or it was killed), and starts again with that theme and the same modules | That start doesn't compile them: the base look, the theme still chosen but failed, and Settings says "GMNB quit while compiling this theme's modules last time; press Reload, or choose another theme and then this one". Reload, or choosing the theme, compiles them; the theme put back with the same bytes doesn't. The markers are in `$XDG_STATE_HOME/gmnb/compiling/`, one a compile (see [Modules](#modules), rule 1); one that can't be written at start compiles nothing ("GMNB couldn't record this compile; press Reload to compile it"), and so does a folder of them that can't be read ("GMNB couldn't check how its last compile of this theme ended; press Reload to compile it"). |
+| The memory limit is hit | The theme is unloaded: the base look, and a toast. For this session only: the next start loads it again. |
+| GMNB ends unexpectedly while a theme is on (a crash or an abort while it loads, compiles its modules or paints), and starts again | The base look, the theme still chosen, and one toast naming it; Settings says "GMNB quit unexpectedly while this theme was on last time; press Reload, or choose another theme and then this one" ([When GMNB ends while a theme is on](#when-gmnb-ends-while-a-theme-is-on)). |
 | A font or image can't be read or is too big | The theme loads without it; a note. |
 | An animation or sound can't be read, is too big, or isn't what its first bytes promise | The same: drawing it draws nothing, playing it plays nothing; a note. |
 | A picture's file has a sound header and can't be decoded | It has its size and draws nothing; a note, when it is first drawn. |
@@ -2038,156 +1956,23 @@ for a picture of 2 MiB).
 | A module traps | An error in the hook, as a Luau error is. |
 | A module call runs out of time | The hook's timeout: as for a `draw` that runs out of time. The module starts afresh. |
 
-### The memory of the whole of GMNB
+### When GMNB ends while a theme is on
 
-GMNB may not grow past **4 GiB**, whatever the theme or the calculation.
-Two things hold it there:
-
-1. A backstop. After each frame of the window, at most four times a
-   second, GMNB reads its own memory (`/proc/self/statm`: the larger of
-   what is resident and what the ceiling counts): every frame, not only
-   one that draws a theme's layer afresh, since GTK draws again what it
-   kept of a layer or a Settings tile (a scroll) without asking for it
-   (round 23: on GL on llvmpipe a Settings page of heavy tiles grew to the
-   ceiling between two drawings of them, unread). Past 3.5 GiB it saves
-   the session, as closing the window does, and switches the theme off:
-   the base look, a toast, and Settings says why; the theme is marked, so
-   that the next start doesn't load it again (not a theme chosen while the
-   memory is still past it from before: switched off, unmarked, till a
-   reading under it); once the base look is drawn,
-   the allocator's free memory is given back. Nothing is read at rest:
-   only a painted frame asks. (Measured on GL on llvmpipe at 3840 × 2160, the backstop lowered
-   to 1.5 GiB: a background of opacity groups, blurs and circles over the
-   window, every frame, was switched off at 1.6 GB, and GMNB's resident
-   memory fell to 0.75 GB; without the giving back, 1.3 GB. What its
-   allocator keeps mapped, 1.4 GB, still counts against the ceiling, and
-   a theme chosen after it is watched as the first was.)
-   The graph's plots are drawn in frames like any other and meet the same
-   reading; the analysis of a function runs on a worker within its own
-   budget of work and time, and is read only by the frames after it.
-2. The ceiling itself: the kernel's `RLIMIT_DATA` (what the process's
-   private writable memory may come to: its heap, its threads' stacks,
-   the Luau machine, the software renderer's surfaces), set to 4 GiB first
-   thing in `main`, so the installed binary and the Flatpak, which run
-   the same `main`, have it alike (a lower limit GMNB was started with is
-   kept; the hard limit is left as it was). Past it an allocation fails,
-   and GMNB exits: Rust and GLib end a program that can't allocate (on GL
-   on llvmpipe, at a ceiling lowered to 2 GiB for the measurement:
-   `GLib-ERROR: failed to allocate 33177600 bytes`), and the kernel logs
-   `mmap: gmnb (pid): VmData … exceed data ulimit`. The software renderer
-   leaves out what it can't draw for want of memory, with a warning for
-   each, until then. The
-   settings were saved as they changed, and the session when the backstop
-   tripped; a restart has them. A program GMNB starts (the app for
-   folders, from *Open themes folder*) is given back the limit GMNB was
-   started with.
-
-`RLIMIT_AS` would count the address space the GPU drivers reserve and
-never touch (GMNB's address space under the base look: 1.6 GB on NVIDIA's
-Vulkan, 2.1 GB on GL on llvmpipe, 0.6 GB on the software renderer), not
-what they hold. `RLIMIT_DATA` doesn't break them: with the ceiling in force, GMNB on
-NVIDIA's Vulkan (an RTX 3070, driver 595.112.07) ran the base look and the
-three built-in themes at 760 × 640 and 3840 × 2160 with its private
-writable memory at 161 to 187 MB, as without it, and the 4K frosted glass
-and the backgrounds above that ask for all they may at 160 to 180 MB. Most of that is the
-driver's own: 62 MB on the software renderer; on GL on llvmpipe, 515 MB,
-most of it its forty-odd threads' stacks. NVIDIA's buffers for what the
-renderer draws are shared with the card, and the ceiling doesn't count
-them (window-sized circles every frame: 162 MB counted, 1.8 GB resident): there
-the backstop, which reads what is resident, sees them.
-
-GTK's GL and Vulkan renderers keep each path a frame fills whose box is at
-most 256 pixels, as its whole mask, until it has gone unused for
-`GSK_CACHE_TIMEOUT` seconds (GTK's own 15 s; GMNB leaves it as it is), and
-free a page of such masks only once all of it has. A theme that hands GTK
-many new paths every frame holds 15 to 45 s of them: on GL on llvmpipe, 30
-translucent circles of radius 60 drawn each frame took GMNB to 2.96 GB in
-30 s. The backstop above switches such a theme off before the ceiling. The
-software renderer keeps no such masks.
+While a theme loads, compiles its modules and shows, one file,
+`$XDG_STATE_HOME/gmnb/active-theme`, names it. It goes when no theme is on
+(the base look chosen, a theme that fails to load or is unloaded) and when
+GMNB ends as it should: Quit, the window closed, or a logout (SIGTERM),
+Ctrl+C (SIGINT) or a closed terminal (SIGHUP). Choosing another theme names
+that one instead. A crash or an abort while a theme is on (or GMNB killed
+outright) leaves it: the next start with that theme shows the base look,
+the theme still chosen, with one toast naming it, and so does every start
+after, until you choose the theme again or press *Reload*. A run of another
+theme meanwhile (`--theme`, another `GMNB_THEME_DIR` folder) leaves the mark
+as it is. One GMNB per state folder; a screenshot's run writes no marker.
 
 To get out of a theme that makes the window unusable, start GMNB with
 `--theme base` (or `GMNB_THEME=base`): it starts in the base look without
 changing the saved choice.
-
-### The frame-rate floor
-
-Every theme, built-in or imported, Luau or WebAssembly, is held to a floor
-on this computer: **10 frames a second over 10 s of its frames, and no two
-frames past half a second within 10 s of each other.** What is measured is **what a frame of your theme
-costs GMNB, not how often you ask for one.** It is the time the window's
-frame takes to paint: laying it out (your `place`), your hooks, the replay
-of what they drew, and the renderer drawing it. From that GMNB takes the
-time its thread spent waiting for a processor that other programs held. The
-time between frames isn't counted: a theme that returns `1 / 15`, or a
-second, isn't under the floor for asking, and neither is a window the
-compositor didn't ask to draw (hidden, or on another workspace). A frame
-can't take less than its paint, so on screen the window shows a frame or so
-fewer than this counts. A frame's paint still includes what a busy machine
-slows down for it (another program on the same core, a lower clock): that
-can't be told apart from the theme's own.
-
-- **Which frames count:** the main window's frames that paint your theme,
-  whether or not it asked for another. Frames that take half a second
-  under a theme at rest are a frozen window. A theme with no `background`
-  or `overlay` layer (a `style` alone, a `keypad` or `display` layer
-  alone, or one whose layers were switched off) isn't painted by every
-  frame that redraws the window: there, every frame that redraws it counts
-  (the toolkit draws its shadows, gradients and filters on every widget),
-  but for a frame that draws the graph's plot. These frames don't count:
-  - anything in the base look;
-  - frames while your theme's modules compile;
-  - frames while Settings or About is open (a `preview` never marks a
-    theme);
-  - the frames that settle after something made them dearer than your
-    theme's own. That is the first second and the first four frames after
-    your theme switches in, the window is shown, its size changes (until it
-    has stayed the same for that long), the page changes, the style changes
-    (light or dark, the accent, an option, the opacity), a dialog closes,
-    or the machine wakes from sleep.
-- **The two lines:**
-  - **The rate:** after each counted frame, the latest frames whose times
-    add up to 10 s are taken. Under 10 a second of it (their time more than
-    a tenth of a second for each of them), the floor fires. Exactly 10 a
-    second doesn't.
-  - **Two frames:** the first counted frame past 0.5 s is forgiven: a
-    first use (an effect drawn for the first time, which the toolkit and
-    the graphics driver may take a while to prepare), a hiccup. A second
-    one whose paint begins within 10 s of the forgiven one's (exactly 10 s
-    too) fires. One later than that is forgiven in its place. Exactly 0.5 s
-    isn't past the line. Whatever settles the window (above), a switch-in
-    and turning *Use anyway* off forget the forgiven frame. A forgiven
-    frame still counts in the rate: a single hang of 10 s or more is the
-    latest 10 s by itself, and fires the rate at once.
-- **What happens:** the theme is switched off (the base look at once) and
-  unselected: Settings' choice becomes the base look, and is saved (a choice
-  made for one run, `--theme`, leaves the saved one as it was). It is marked
-  slow in the settings with what caught it and when. A toast says so, and
-  Settings marks its row "Too slow on this computer", with what caught it.
-- **Use anyway:** the switch in that row. On, GMNB never switches that
-  theme off for being slow, and it is saved with the settings.
-- **The mark's life:**
-  - Choosing a marked theme again tries it again. If it is still too slow,
-    it is switched off again once its counted frames' times add up to 10 s
-    (or at its second frame past 0.5 s within 10 s), and the mark renewed.
-  - After 300 counted frames above the floor (5 s at 60 a second) the mark
-    goes.
-  - The mark goes when the theme's files change: any of its files'
-    lengths or times, or a file added or removed, among the first 4,096
-    entries of its folder (and folders in it) as they are listed; and, when
-    the theme is next loaded, when the code it runs changed (its
-    `theme.luau`, `theme.wasm` and modules, read as GMNB reads them whatever
-    else its folder holds: a module it leaves out is one left out). In a
-    folder of more than 4,096 entries, a change to a picture, a font or a
-    sound past them doesn't take the mark away: change the theme's code,
-    or choose *Use anyway*.
-  - It goes when the theme is no longer installed (its folder gone, whether
-    or not Settings lists it).
-  - Turning *Use anyway* off watches it afresh, as if it had just been
-    chosen: none of its frames from before counts. So does its mark going
-    while *Use anyway* is on.
-- **Your guard first:** a theme that makes its own paint coarser on a slow
-  machine (as Aurora and Swirls do) has the settling time and 10 s of frames
-  to do it before the floor decides.
 
 ## Versions
 
@@ -2646,11 +2431,9 @@ keyboard is (`a_ring_that_would_hide_the_focus_is_the_base_looks`).
 | `GMNB_DISPLAY_RECT` | Each readout prints where in the window it is (`display rect: x y w h`), for comparing it with DGMNB's. |
 | `GMNB_ACTIVE` | The window counts as the one in use whatever the compositor says. A headless compositor never says so, and layers only animate in a window that is. |
 | `GMNB_POINTER="x,y"` | A pointer position for the first keypad's layer, as now. |
-| `GMNB_BENCH="themes=base,aurora,swirls,base;opacity"` | Measure: each theme switch, and an opacity drag from 1 to 0.1 and back, each to the end of the next painted frame; prints the figures and the hub's counters, then a line `floor: not fired (…)` (or `floor: fired …`), and quits. |
-| `GMNB_SCREENSHOT=<file.png>` | Render the window to a picture once it has settled, then quit; first a line `floor: not fired (…)`. After the frame-rate floor has switched the theme off, no picture is taken (`screenshot failed: the frame-rate floor …`) and GMNB exits with a failure. |
-| `GMNB_FLOOR_TRACE` | A line for each frame of the window the frame-rate floor sees: when it began, the frame clock's time, its paint, its own time (the paint less the thread's wait for a processor) and what the floor made of it. |
-| `GMNB_TEST_FRAME_SECONDS=<s>` | Tests only: every frame the frame-rate floor counts is charged this many seconds, whatever it took. |
-| `GMNB_THEME_STATS` | Print the hub's counters once the window has settled, after 1.2 s or after as many milliseconds as its value: Luau machines, `style` calls, provider loads and their property counts; and for the layers the frames drawn by kind, the milliseconds their hooks and their replay took, the timers and frame callbacks ever armed and alive now, and each hook's failures; and for a theme's animations the media threads ever started (0 in the base look), the thread's wake-ups, the frames it decoded and the processor time they took; and Settings' calls into the theme (made, the passes they were made in, the longest pass in processor time), with a line `Settings has its answers` whenever it has made them all, and the processor time Settings took to open (`GMNB_PREFS=1`); and the frame-rate floor's frames counted, the frames past half a second it forgave, its fires, the dearest counted frame, the lowest rate over 10 s of them and the longest interval between two in a row. |
+| `GMNB_BENCH="themes=base,aurora,swirls,base;opacity"` | Measure: each theme switch, and an opacity drag from 1 to 0.1 and back, each to the end of the next painted frame; prints the figures and the hub's counters, and quits. |
+| `GMNB_SCREENSHOT=<file.png>` | Render the window to a picture once it has settled, then quit. |
+| `GMNB_THEME_STATS` | Print the hub's counters once the window has settled, after 1.2 s or after as many milliseconds as its value: Luau machines, `style` calls, provider loads and their property counts; and for the layers the frames drawn by kind, the milliseconds their hooks and their replay took, the timers and frame callbacks ever armed and alive now, and each hook's failures; and for a theme's animations the media threads ever started (0 in the base look), the thread's wake-ups, the frames it decoded and the processor time they took; and Settings' calls into the theme (made, the passes they were made in, the longest pass in processor time), with a line `Settings has its answers` whenever it has made them all, and the processor time Settings took to open (`GMNB_PREFS=1`). |
 | `GMNB_SOUND=0` | No sound for the run; nothing sound-related is created. `null`: the mixer runs with no sound server, for tests. |
 | `GMNB_SOUND_DUMP=<folder>` | Every sound the theme makes is written there as a WAV file. |
 | `GMNB_DATE_TO=YYYY-MM-DD` | The date page's "To" date (the comparison's "Date with a result"). |
