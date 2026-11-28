@@ -185,3 +185,22 @@ Active remote dev environment: **`protonvm`** (intentionally swapped from `goobv
 11. **LGPL written source offer (§9):** Put it in the top header of `THIRD-PARTY-LICENSES.txt` (via `packaging/licences/render.py`) and in `README.md`'s Licences section:
     > DGMNB includes code generated from `blur.xml` (wayland-protocols-plasma, LGPL-2.1-or-later, © KDE). The complete corresponding source of GMNB and DGMNB, that file and the build scripts included, is at https://github.com/Go08er/GlazeMyNumbersBaby. For at least three years after each release, the same source is also available on request by opening an issue there.
 12. **Branches:** Delete `vm-notes`/`vm-notes-back` (backed up on the desktop). Keep `r23` until `v0.4.0` ships.
+
+---
+
+## 12. Owner Decision: GMNB Doesn't Police Themes (2026-11-28 afternoon)
+
+*The owner's words: "If a theme fails to run, that should be the theme's fault. If a theme is malicious, that should be the user's fault. It is not like KDE or Minecraft are designed to block malicious mods from running." And: "Simpler code that does less checks is simpler code that does less checks." This section supersedes every part of §1 and §3–§11 that keeps a cap, clamp, refusal, time limit, memory limit or switch-off for themes.*
+
+1. **The rule:** GMNB doesn't police themes. A check stays only if it keeps GMNB's *own* code correct (a Rust panic, an overflow or a bad read in GMNB's code) or is the crash marker. If a theme makes GTK, Cairo or anything else crash, GMNB crashes, and the crash marker brings the base look at the next start.
+2. **Delete every cap, clamp and refusal on what a theme draws or loads:**
+   - *Drawing:* the draw-op and nesting caps (§11.4's 16,384 and 64), the blur and shadow clamps (100 px as written, 1,000 px on screen), the style shadow count and blur cap, the shadow-value, path-segment, SVG, text and image caps, the reach checks (`FAR`, `DEVICE_REACH`, `DRAWN_REACH`, `SVG_REACH`, `CONTOUR_REACH`, `MAX_ZOOM`), and the WASM host's counts (paints, SVG paths and slots, serials, value depth and the like). `cost.rs` goes.
+   - *Files and theme content:* font sizes, faces and instances; credits; images, animations, canvases and module pictures; sound recipes (sounds, layers, voices, bytes); CSS list items; events per layer; note truncation; option, choice and label counts and lengths; user theme folders; install tree sizes; source bytes; log caps.
+3. **Runtime:** Only the crash marker stays (§11.3, minus its backstop and Luau-memory bullet). Delete:
+   - the frame-rate floor (`floor.rs`, slow marks, *Use anyway*);
+   - the memory ceiling and backstop (`memory.rs`);
+   - the hook time limits (Luau interrupts, WASM epoch deadlines);
+   - the Luau heap limit, and the WASM memory and table limits.
+4. **Tests:** No theme tests in the repository. The shipped themes (Aurora, Swirls, Sprinkles) must be good. They are checked while someone works on them, with tests kept outside the repository. The calculator, graphing, settings and DGMNB tests stay.
+5. **The review gate (§2):** A missing limit on what a theme asks for is by design, never a finding. Medium+ means a real bug an honest theme author or calculator user hits in GMNB's own code, a broken shipped theme, settings or data loss, or a DGMNB regression.
+6. **Unchanged by this section:** the two theme routes, and the both-files error (§11.5). The SDK and `modules/field` fixes (§11.5) still apply, because they are correctness fixes in code GMNB ships. The Luau and Wasmtime sandboxes stay as the theme API is defined (no file access outside the theme folder, no network, no processes).
