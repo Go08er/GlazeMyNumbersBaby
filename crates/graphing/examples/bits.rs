@@ -2,13 +2,12 @@
 //! angle unit: `cargo run --release -p graphing --example bits [-- --full]`.
 //!
 //! The built-in functions are CORE-MATH's, correctly rounded, so the bits
-//! must not depend on the CPU the code was built for or runs on. A baseline
-//! build carries both CORE-MATH builds (baseline and x86-64-v3, picked at
-//! run time): this runs everything on each, where the CPU allows, and
-//! fails if they differ; stderr names the builds compared. CI also runs it
-//! from an x86-64-v3 build (as GMNB ships) and on an emulated pre-2013 CPU
-//! and compares the output. `--full` prints every value instead of a hash,
-//! for finding a difference.
+//! must not depend on the CPU the code runs on. A baseline build (as GMNB
+//! and DGMNB ship) carries both CORE-MATH builds (baseline and x86-64-v3,
+//! picked at run time): this runs everything on each, where the CPU allows,
+//! and fails if they differ; stderr names the builds compared. CI also runs
+//! it on an emulated pre-2013 CPU (Nehalem) and compares the output.
+//! `--full` prints every value instead of a hash, for finding a difference.
 
 use graphing::TrigUnit;
 use graphing::compile::{Input, Program, compile_str};

@@ -8,8 +8,9 @@
 //! build calls a software fma, two to three times slower on trig-heavy
 //! work. Both are correctly rounded, so they give the same bits.
 //!
-//! When the crate itself is compiled for x86-64-v3 (GMNB's packages), and
-//! on other architectures (aarch64 has FMA natively), there is one build
+//! When the crate itself is compiled for x86-64-v3 (a build with
+//! `-C target-cpu=x86-64-v3`; no GMNB package is), and on other
+//! architectures (aarch64 has FMA natively), there is one build
 //! and no dispatch. The environment's `TARGET_CPU`/`-march=native` is never
 //! used: what a build runs on must not depend on the machine it was made
 //! on.

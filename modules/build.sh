@@ -28,8 +28,7 @@
 # workspace, once did: cargo hashed its absolute path, and the link order
 # followed); one codegen unit, no debug info, stripped, the copy's path
 # remapped to the checkout's names (gmnb/modules/...), and with RUSTFLAGS of
-# its own (the
-# packages' `-C target-cpu=x86-64-v3` means nothing for wasm32): simd128,
+# its own (a host `-C target-cpu=...` means nothing for wasm32): simd128,
 # and no relaxed SIMD (the app turns it off). The bytes depend on the
 # toolchain's build, not only its version, so run it in the dev shell (the
 # flake's pinned rustc, and lld's wasm-ld):

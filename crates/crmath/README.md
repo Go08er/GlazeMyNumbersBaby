@@ -35,7 +35,7 @@ Both are marked `GMNB patch` in the source.
 
 `core-math-sys` compiles the C once, with `-march=$TARGET_CPU`, defaulting
 to the build machine (`native`). CORE-MATH relies on `fma()`; a baseline
-x86-64 build (DGMNB, which must run on any 64-bit PC) can only call it in
+x86-64 build (GMNB and DGMNB, which must run on any 64-bit PC) can only call it in
 software, and trig-heavy plots ran two to three times slower than with an
 FMA build.
 
@@ -44,6 +44,6 @@ for `-march=x86-64-v3` (the v3 entry points renamed `crmath_v3_<f>`), and
 each call takes the v3 build on a CPU that has every v3 feature (checked
 once, cached in an atomic). Both builds are correctly rounded, so the
 results are bit-identical; `GRAPHING_CRMATH=baseline` forces the baseline
-build for testing. A crate compiled for x86-64-v3 (GMNB's packages) and
+build for testing. A crate compiled for x86-64-v3 (none of the packages is) and
 other architectures get one build and direct calls. The build machine's
 CPU never matters.
