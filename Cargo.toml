@@ -16,7 +16,6 @@ members = [
     "crates/gmnb-reference",
     "crates/gmnb-sound",
     "apps/gmnb",
-    "apps/gmnb-launcher",
     "apps/dgmnb",
 ]
 

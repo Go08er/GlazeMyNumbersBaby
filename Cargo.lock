@@ -1456,10 +1456,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "gmnb-launcher"
-version = "0.3.0"
-
-[[package]]
 name = "gmnb-media"
 version = "0.3.0"
 dependencies = [

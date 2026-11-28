@@ -36,9 +36,6 @@ GMNB is a Rust port of the open-source Windows Calculator with a GTK 4
 interface: Standard, Scientific, Programmer, Graphing, Date calculation and
 13 unit converters including live currency rates, with history and memory.
 The original arbitrary-precision engine was ported function-for-function.
-On x86_64 it needs a CPU with AVX2 (x86-64-v3): Intel Core from Haswell
-(2013) or AMD from Excavator (2015) on, though not every Pentium, Celeron
-or Atom. The dgmnb package runs on any 64-bit PC.
 
 Not affiliated with or endorsed by Microsoft.
 
@@ -78,21 +75,13 @@ for f in ${RUSTFLAGS:-}; do
   c=
 done
 export RUSTFLAGS="$flags"
-# On x86_64 GMNB is built for x86-64-v3 (CPUs with AVX2), behind a launcher
-# built for any x86-64 that tells other CPUs so; DGMNB runs anywhere (its
-# CORE-MATH takes an x86-64-v3 build of the C where the CPU has it).
-cargo build --release --locked -p gmnb-launcher
-%ifarch x86_64
-RUSTFLAGS="${RUSTFLAGS:-} -C target-cpu=x86-64-v3" \
-  cargo build --release --locked -p gmnb --target-dir target/v3
-%else
-cargo build --release --locked -p gmnb --target-dir target/v3
-%endif
+# Both apps are built for baseline x86-64; their CORE-MATH picks an x86-64-v3
+# build of the C at run time on CPUs that have it.
+cargo build --release --locked -p gmnb
 cargo build --profile lean --locked -p dgmnb
 
 %install
-install -Dm755 target/release/gmnb-launcher %{buildroot}%{_bindir}/gmnb
-install -Dm755 target/v3/release/gmnb %{buildroot}%{_libexecdir}/gmnb/gmnb
+install -Dm755 target/release/gmnb %{buildroot}%{_bindir}/gmnb
 install -Dm644 packaging/%{app_id}.desktop %{buildroot}%{_datadir}/applications/%{app_id}.desktop
 install -Dm644 packaging/%{app_id}.metainfo.xml %{buildroot}%{_metainfodir}/%{app_id}.metainfo.xml
 install -Dm644 packaging/icons/%{app_id}.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/%{app_id}.svg
@@ -111,7 +100,6 @@ done
 %license LICENSE THIRD-PARTY-LICENSES.txt apps/gmnb/themes/aurora/fonts/OFL-Outfit.txt apps/gmnb/themes/sprinkles/fonts/OFL-Jersey10.txt apps/gmnb/themes/swirls/credits/ColorMix.txt apps/dgmnb/assets/fonts/OFL-Inter.txt apps/dgmnb/assets/fonts/OFL-Noto.txt
 %doc README.md
 %{_bindir}/gmnb
-%{_libexecdir}/gmnb/
 %{_datadir}/applications/%{app_id}.desktop
 %{_metainfodir}/%{app_id}.metainfo.xml
 %{_datadir}/icons/hicolor/scalable/apps/%{app_id}.svg

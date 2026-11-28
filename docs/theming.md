@@ -2404,7 +2404,7 @@ Three things hold it there:
 3. The ceiling itself: the kernel's `RLIMIT_DATA` (what the process's
    private writable memory may come to: its heap, its threads' stacks,
    the Luau machine, the software renderer's surfaces), set to 4 GiB first
-   thing in `main`, so the installed launcher and the Flatpak, which run
+   thing in `main`, so the installed binary and the Flatpak, which run
    the same `main`, have it alike (a lower limit GMNB was started with is
    kept; the hard limit is left as it was). Past it an allocation fails,
    and GMNB exits: Rust and GLib end a program that can't allocate (on GL

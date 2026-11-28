@@ -15,7 +15,7 @@
 //! 3. **The ceiling** ([`set_ceiling`]): the kernel's `RLIMIT_DATA`, what
 //!    the process's private writable memory (its heap, its threads' stacks,
 //!    the driver's own data) may come to, set first thing in `main` (the
-//!    launcher and the Flatpak run it alike). Past it an allocation fails and
+//!    installed binary and the Flatpak run it alike). Past it an allocation fails and
 //!    GMNB exits (Rust and GLib abort on a failed allocation; the software
 //!    renderer leaves out, with a warning, what it can't draw until then):
 //!    the settings are saved as they change, and the session (History,
