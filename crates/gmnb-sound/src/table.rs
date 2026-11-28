@@ -318,7 +318,9 @@ impl Resolver {
     pub fn resolve(&mut self, name: EventName, trigger: Trigger) -> Option<Play> {
         let (found, entry) = self.table.find(name)?;
         let entry = entry.clone();
-        let n = entry.sounds.len() as u32;
+        // (The list's whole length: in `u32` a longer one's would be cut,
+        // and a sound past it chosen.)
+        let n = entry.sounds.len() as u64;
         if n == 0 {
             return None;
         }
@@ -326,10 +328,10 @@ impl Resolver {
         let key = trigger.key.filter(|_| entry.pick == Pick::Key);
         let turn = &mut self.turns[found.slot()];
         let which = match (entry.pick, key) {
-            (_, Some(key)) => key_hash(key, 0) % n,
-            (Pick::Random, None) => xorshift(&mut self.random) % n,
+            (_, Some(key)) => u64::from(key_hash(key, 0)) % n,
+            (Pick::Random, None) => u64::from(xorshift(&mut self.random)) % n,
             (Pick::Cycle | Pick::Key, None) => {
-                let which = *turn % n;
+                let which = u64::from(*turn) % n;
                 *turn = turn.wrapping_add(1);
                 which
             }

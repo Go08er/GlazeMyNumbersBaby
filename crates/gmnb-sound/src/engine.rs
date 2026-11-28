@@ -196,13 +196,13 @@ const REFUSED: u8 = 3;
 
 struct BankInner {
     id: u64,
-    /// One per sound a theme may have; 0 where there is none.
-    states: [AtomicU8; limits::SOUNDS],
+    /// One per sound the theme has made, by its place (grown as it makes
+    /// more); 0 where there is none.
+    states: Mutex<Vec<u8>>,
     /// For the theme's author: which sound, and what about it.
     notes: Mutex<Vec<(SoundId, String)>>,
-    /// Signalled each time a sound leaves `PENDING`.
+    /// Signalled, under `states`, each time a sound leaves `PENDING`.
     settled: Condvar,
-    settle: Mutex<()>,
 }
 
 /// A loaded theme's sounds: what [`SoundEngine::load`] gives and
@@ -215,18 +215,25 @@ impl Bank {
     fn new(id: u64) -> Bank {
         Bank(Arc::new(BankInner {
             id,
-            states: [const { AtomicU8::new(0) }; limits::SOUNDS],
+            states: Mutex::new(Vec::new()),
             notes: Mutex::new(Vec::new()),
             settled: Condvar::new(),
-            settle: Mutex::new(()),
         }))
+    }
+
+    /// The sounds of places `from..to` are to be made (again): pending.
+    fn pending(&self, from: usize, to: usize) {
+        let mut states = lock(&self.0.states);
+        if states.len() < to {
+            states.resize(to, 0);
+        }
+        states[from..to].fill(PENDING);
     }
 
     pub fn state(&self, sound: SoundId) -> SoundState {
         let state = sound
             .index()
-            .and_then(|i| self.0.states.get(i))
-            .map(|s| s.load(Ordering::Acquire));
+            .and_then(|i| lock(&self.0.states).get(i).copied());
         match state {
             Some(PENDING) => SoundState::Pending,
             Some(READY) => SoundState::Ready,
@@ -237,10 +244,7 @@ impl Bank {
 
     /// Whether every sound has been rendered or refused.
     pub fn is_settled(&self) -> bool {
-        self.0
-            .states
-            .iter()
-            .all(|s| s.load(Ordering::Acquire) != PENDING)
+        !lock(&self.0.states).contains(&PENDING)
     }
 
     /// Waits until every sound has been rendered or refused; `false` if
@@ -248,8 +252,8 @@ impl Bank {
     /// never waits.)
     pub fn wait_settled(&self, limit: Duration) -> bool {
         let deadline = Instant::now() + limit;
-        let mut guard = lock(&self.0.settle);
-        while !self.is_settled() {
+        let mut guard = lock(&self.0.states);
+        while guard.contains(&PENDING) {
             let Some(left) = deadline.checked_duration_since(Instant::now()) else {
                 return false;
             };
@@ -443,9 +447,7 @@ impl SoundEngine {
         let bank = Bank::new(self.next_bank);
         self.next_bank += 1;
         let list: Vec<SoundSource> = sounds.sounds.clone();
-        for state in bank.0.states.iter().take(list.len()) {
-            state.store(PENDING, Ordering::Release);
-        }
+        bank.pending(0, list.len());
         self.current = Some((bank.clone(), list, sounds.hook));
         if self.live() && sounds.any() {
             // What the last theme has sounding fades now, not once the
@@ -470,9 +472,7 @@ impl SoundEngine {
         }
         let from = list.len();
         let new: Vec<SoundSource> = sounds[from..].to_vec();
-        for state in bank.0.states.iter().skip(from).take(new.len()) {
-            state.store(PENDING, Ordering::Release);
-        }
+        bank.pending(from, from + new.len());
         list.extend(new.iter().cloned());
         if let Some(w) = &self.worker {
             w.tell(Ctl::Sounds(bank.clone(), from, new));
@@ -501,9 +501,7 @@ impl SoundEngine {
         if self.live() && wanted {
             // The sounds were let go with the thread: all are to be made.
             if let Some((bank, list, _)) = &self.current {
-                for state in bank.0.states.iter().take(list.len()) {
-                    state.store(PENDING, Ordering::Release);
-                }
+                bank.pending(0, list.len());
             }
             self.start();
         } else {
@@ -1030,10 +1028,11 @@ impl Run {
     }
 
     fn settle(&self, bank: &Bank, index: usize, state: u8) {
-        if let Some(s) = bank.0.states.get(index) {
-            s.store(state, Ordering::Release);
+        let mut states = lock(&bank.0.states);
+        if let Some(s) = states.get_mut(index) {
+            *s = state;
         }
-        let _guard = lock(&bank.0.settle);
+        drop(states);
         bank.0.settled.notify_all();
     }
 
@@ -1042,7 +1041,15 @@ impl Run {
         let Some(bank) = self.bank.clone() else {
             return;
         };
-        let id = SoundId(index as u32 + 1);
+        // (A place past what a `SoundId` numbers can't be played: it is
+        // refused.)
+        let Some(id) = index
+            .checked_add(1)
+            .and_then(|n| u32::try_from(n).ok())
+            .map(SoundId)
+        else {
+            return self.settle(&bank, index, REFUSED);
+        };
         if self.pcm.len() <= index {
             self.pcm.resize(index + 1, None);
             self.made.resize(index + 1, None);
@@ -1112,8 +1119,15 @@ impl Run {
             .filter(|b| b.0.id == p.bank)
             .and_then(|_| self.pcm.get(p.sound.index()?)?.clone());
         let waited = p.at.elapsed();
-        let delay = Duration::from_secs_f32(p.params.delay.clamp(0.0, limits::PLAY_DELAY));
-        let (Some(pcm), false, false) = (pcm, waited > delay + LATE, matches!(self.out, Out::None))
+        // (Checked: a delay past what a `Duration` or the clock holds is a
+        // start that never comes, and a play skipped, never a panic.)
+        let start = Duration::try_from_secs_f32(p.params.delay.clamp(0.0, limits::PLAY_DELAY))
+            .ok()
+            .and_then(|delay| Some((delay, p.at.checked_add(delay)?)));
+        let late =
+            start.is_some_and(|(delay, _)| delay.checked_add(LATE).is_some_and(|by| waited > by));
+        let (Some(pcm), Some((delay, start)), false, false) =
+            (pcm, start, late, matches!(self.out, Out::None))
         else {
             return self.count(&self.counters.skipped);
         };
@@ -1137,7 +1151,7 @@ impl Run {
             // as it is, and handed to the voices a second before its start
             // ([`Run::release`]).
             if left > HOLD {
-                return mixer.hold(pcm, params, p.at + delay, Some(p.at));
+                return mixer.hold(pcm, params, start, Some(p.at));
             }
             mixer.play_asked(pcm, params, Some(p.at));
         }

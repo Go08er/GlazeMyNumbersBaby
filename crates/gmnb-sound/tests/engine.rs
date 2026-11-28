@@ -593,19 +593,6 @@ fn sounds_made_later_join_the_bank() {
     // Told again with nothing new: nothing happens.
     engine.extend(&bank, &sounds.sounds);
     assert!(bank.is_settled());
-    // The theme-wide limits go on counting: the most sounds in all.
-    let most = limits::SOUNDS as u32;
-    sounds
-        .sounds
-        .extend((0..most + 8).map(|_| SoundSource::Synth(tone(0.01))));
-    engine.extend(&bank, &sounds.sounds);
-    assert!(bank.wait_settled(Duration::from_secs(20)));
-    assert_eq!(bank.state(SoundId(most)), SoundState::Ready);
-    assert_eq!(bank.state(SoundId(most + 1)), SoundState::Unknown);
-    assert_eq!(
-        engine.play(&bank, SoundId(most + 1), PlayParams::default()),
-        Played::NotReady
-    );
 }
 
 #[test]
@@ -639,7 +626,11 @@ fn every_sound_is_dumped_as_a_wav_file() {
     let dir = scratch("dump");
     let out = dir.join("out/sounds");
     let file = dir.join("tap.wav");
-    std::fs::write(&file, gmnb_sound::wav::encode(&render(&tone(0.01)))).unwrap();
+    std::fs::write(
+        &file,
+        gmnb_sound::wav::encode(&render(&tone(0.01))).unwrap(),
+    )
+    .unwrap();
     let sounds = ThemeSounds {
         sounds: vec![
             SoundSource::Synth(common::click_soft()),
