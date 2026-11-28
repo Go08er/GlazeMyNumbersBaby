@@ -122,7 +122,7 @@ fn an_endless_frame_is_stopped_at_its_deadline_a_strike_each_off_at_three() {
 #[test]
 fn after_a_trap_the_module_starts_afresh_and_keeps_its_pictures() {
     // Its first frame (of a fresh instance) asks for three pictures and
-    // returns how many it got; a frame 1 px wide traps.
+    // returns the last it was handed; a frame 1 px wide traps.
     let (_dir, t) = theme(
         "trap",
         r#"(module
@@ -132,15 +132,15 @@ fn after_a_trap_the_module_starts_afresh_and_keeps_its_pictures() {
           (global $started (mut i32) (i32.const 0))
           (global $got (mut i32) (i32.const 0))
           (func $ask
-            (if (i32.gt_s (call $new) (i32.const 0))
-              (then (global.set $got (i32.add (global.get $got) (i32.const 1))))))
+            (global.set $got (call $new)))
           (func (export "draw_background") (result f64)
             (if (f64.eq (call $frame (i32.const 0)) (f64.const 1)) (then unreachable))
             (if (i32.eqz (global.get $started))
               (then (global.set $started (i32.const 1)) (call $ask) (call $ask) (call $ask)))
             (f64.convert_i32_u (global.get $got))))"#,
     );
-    assert_eq!(draw(&t, 100.0).unwrap(), Some(3.0));
+    let last = draw(&t, 100.0).unwrap();
+    assert!(last.is_some_and(|p| p > 0.0), "{last:?}");
     for round in 1..=2 {
         match draw(&t, 1.0) {
             Err(Failure::Failed(ThemeError::Runtime { message, .. })) => {
@@ -149,9 +149,9 @@ fn after_a_trap_the_module_starts_afresh_and_keeps_its_pictures() {
             other => panic!("{other:?}"),
         }
         assert_eq!(own_hook(&t), Some((round, false)));
-        // Afresh: it asks again, and is handed the same three (a module
-        // may fill four; it would get one new one otherwise, then none).
-        assert_eq!(draw(&t, 100.0).unwrap(), Some(3.0), "round {round}");
+        // Afresh: it asks again, and is handed the same three (three new
+        // ones otherwise, the last of them another).
+        assert_eq!(draw(&t, 100.0).unwrap(), last, "round {round}");
     }
 }
 

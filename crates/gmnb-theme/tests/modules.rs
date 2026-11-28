@@ -1007,7 +1007,7 @@ fn a_module_picture_is_any_shape_within_its_sides() {
 }
 
 #[test]
-fn module_pictures_are_capped_in_number_size_and_the_image_total() {
+fn module_pictures_are_capped_in_size_and_the_image_total() {
     let d = dir("piccaps");
     // A PNG's header: 31.6 MiB of the 32 MiB total, counted.
     let png = |w: u32, h: u32| {
@@ -1051,9 +1051,10 @@ fn module_pictures_are_capped_in_number_size_and_the_image_total() {
             assert(p:take(paint, 0, 16, 16))
             assert(pictures[2]:take(paint, 0, 300, 300))
         end
-        -- The fifth is one too many: no size, takes nothing, never ready.
-        local fifth = pictures[5]
-        assert(fifth.width == 0 and not fifth:take(paint, 0, 1, 1) and not fifth:ready())
+        -- A fifth is made too (no count of its own since the owner's
+        -- decision of 2026-11-28: the image total holds them), of no size
+        -- until its first take.
+        assert(pictures[5].width == 0)
         "#,
     );
     let now = clock(&theme, 10.0);
@@ -1063,7 +1064,7 @@ fn module_pictures_are_capped_in_number_size_and_the_image_total() {
     let total = 2048 * 2048 * 4 + 2048 * 2000 * 4 + 16 * 16 * 4 + 300 * 300 * 4;
     assert_eq!(theme.api().pictures().decoded_bytes(), total);
     let all = notes(&theme);
-    told(&all, "a theme's modules may fill 4 pictures; left out");
+    assert!(!all.iter().any(|n| n.contains("may fill")), "{all:?}");
     told(
         &all,
         "picture:take: 512×512: the theme's pictures would be over 32 MiB decoded",

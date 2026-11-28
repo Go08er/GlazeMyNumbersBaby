@@ -1,7 +1,7 @@
 //! A WebAssembly theme's module pictures (`picture_new`, `picture_ready`,
 //! `picture_take`, `picture_number`), handed what a hostile or careless
 //! module hands them: every size at and past the caps, pointers at and past
-//! the end of its memory, the picture a fifth `picture_new` doesn't make.
+//! the end of its memory, no picture (0).
 //! Each answers as Luau's call answers (`false`/0 and a note), never a trap
 //! and never a read past the module's memory.
 
@@ -189,12 +189,12 @@ fn takes_past_a_cap_or_past_the_memory_answer_0_with_a_note_and_change_nothing()
 }
 
 #[test]
-fn a_fifth_picture_is_no_picture_and_a_take_of_it_is_a_refusal_as_in_luau() {
-    // Luau: `module:picture()` past the fourth is a picture with no id, which
-    // takes nothing, is never ready and draws nothing, all without a fault.
-    // (docs/theming-wasm.md: a picture is a number from 1; 0: no picture.)
+fn no_picture_is_a_refusal_as_in_luau() {
+    // A picture of 0 is none (docs/theming-wasm.md: a picture is a number
+    // from 1; 0: no picture): it takes nothing, is never ready and draws
+    // nothing, all without a fault, as a Luau call on a picture with no id.
     let body = [
-        "(local.set $r (call $picture_new))".to_string(),
+        "(local.set $r (i32.const 0))".to_string(),
         says("(local.get $r)"),
         says("(call $picture_ready (local.get $r))"),
         says(
@@ -205,7 +205,7 @@ fn a_fifth_picture_is_no_picture_and_a_take_of_it_is_a_refusal_as_in_luau() {
         says_number("(call $picture_number (local.get $r) (i32.const 0))"),
     ]
     .join("\n");
-    let (_d, t) = theme("fifth", &body);
+    let (_d, t) = theme("none", &body);
     let drawn = match draw(&t) {
         Ok(drawn) => drawn,
         Err(e) => panic!("a call on no picture failed the frame: {e:?}"),

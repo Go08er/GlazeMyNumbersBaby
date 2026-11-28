@@ -30,16 +30,22 @@ use crate::path::{self, Path};
 use crate::picture::{Canvas, ImageId, PictureKind, Pictures, Taker};
 use crate::types::*;
 
-/// The draw API's caps (docs/theming.md, "Limits"). (0.4, round 23: a
-/// frame's draw calls, and its pushes and saves open at once, have no
-/// count of their own, nor a blur as written: a hook's deadline holds them.
-/// Measured with the deadline lifted,
-/// 2^20 rects of a pixel drew in 1.2 s a frame and 0.8 GB (the software
-/// renderer) or 1.25 GB (GL on llvmpipe), 1,024 clips one in another and
-/// 2,048 saves drew; within its 8 ms a Luau hook makes some 5,000 to 8,000
-/// calls, a few hundred clips or a thousand saves.)
+/// The draw API's caps (docs/theming.md, "Limits"): generous, so that a
+/// theme's bug fails cleanly, with a note naming the cap, long before the
+/// toolkit is in trouble. (Measured in round 23 with no cap and the hook's
+/// deadline lifted: 2^20 rects of a pixel drew in 1.2 s a frame and 0.8 GB
+/// on the software renderer, 1.25 GB on GL on llvmpipe; 1,024 clips one in
+/// another and 2,048 saves drew; within its 8 ms a Luau hook makes some
+/// 5,000 to 8,000 calls.)
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DrawLimits {
+    /// Draw calls per frame, every one counted (a push, a pop, a transform
+    /// too). 0.3 took 4,096; 0.4, 16,384 (the owner's decision of
+    /// 2026-11-28).
+    pub ops: usize,
+    /// Pushes and saves open at once, together (a mask or a blend counts
+    /// twice: it takes two pops). 0.3 took 32 of each; 0.4, 64 in all.
+    pub nesting: usize,
     /// Path segments per frame, over all paths filled or stroked.
     pub path_segments: usize,
     /// SVG path data per frame, in bytes, over all paths filled or stroked,
@@ -91,11 +97,6 @@ pub struct DrawLimits {
     /// [`DrawLimits::image_bytes`] (16,384 × 512 and 4096 × 2048, set every
     /// frame, held 209 MB on the software renderer and 436 MB on GL, level).
     pub canvas_side: u32,
-    /// Pictures a theme's modules may fill (`module:picture`). (Round 23
-    /// kept it: a module's picture is of no size, and counts for nothing in
-    /// [`DrawLimits::image_bytes`], until its first take, and each call
-    /// makes another.)
-    pub module_pictures: usize,
     /// A module's picture: its width and height, any shape within them,
     /// its pixels held to [`DrawLimits::image_bytes`].
     pub module_picture_side: u32,
@@ -104,6 +105,8 @@ pub struct DrawLimits {
 impl Default for DrawLimits {
     fn default() -> Self {
         DrawLimits {
+            ops: 16_384,
+            nesting: 64,
             path_segments: 16_384,
             svg_bytes: 4 << 20,
             text_bytes: 256,
@@ -114,7 +117,6 @@ impl Default for DrawLimits {
             animation_file: 8 << 20,
             animation_side: 1024,
             canvas_side: 16_384,
-            module_pictures: 4,
             module_picture_side: 16_384,
         }
     }
@@ -497,14 +499,10 @@ impl Recorder {
 
     pub(crate) fn push(&mut self, what: &str, op: Op) -> mlua::Result<()> {
         self.ready(what)?;
-        // A blur's radius on screen, through the transform in force and the
-        // window's scale: within what the software renderer can blur.
-        if let Some((blur, most, kind)) = screen_blur(&op)
-            && f64::from(blur) * self.screen.blur_scale() > most
-        {
+        if self.ops.len() >= self.limits.ops {
             return Err(self.over(
                 what,
-                format!("{kind} more than {most} pixels on screen, with the transform in force"),
+                format!("more than {} draw calls in one frame", self.limits.ops),
             ));
         }
         // How far from the layer's origin it is drawn, at most, its own
@@ -565,6 +563,7 @@ impl Recorder {
 
     pub(crate) fn open_push(&mut self, what: &str, op: Op, parts: usize) -> mlua::Result<()> {
         self.ready(what)?;
+        self.nest(what, parts)?;
         self.push(what, op)?;
         self.pushes += parts;
         let zoom = self.zoom;
@@ -579,12 +578,47 @@ impl Recorder {
         }
     }
 
-    /// `draw:push_blur(r)`, `r` as taken (`coord`, at least 0): on screen
-    /// within [`MAX_SCREEN_BLUR`] ([`Recorder::push`]). (0.3 held it to 100
-    /// as written too; 0.4, round 23, to what is drawn on screen alone.)
+    /// Room for `parts` more pushes or saves open at once
+    /// ([`DrawLimits::nesting`]): past it, the frame is dropped.
+    fn nest(&mut self, what: &str, parts: usize) -> mlua::Result<()> {
+        if self.open.len() + parts > self.limits.nesting {
+            let cap = self.limits.nesting;
+            return Err(self.over(
+                what,
+                format!("more than {cap} pushes and saves open at once"),
+            ));
+        }
+        Ok(())
+    }
+
+    /// `draw:push_blur(r)`, `r` as taken (`coord`, at least 0): past
+    /// [`check::MAX_BLUR`] as written, or past [`MAX_SCREEN_BLUR`] on screen
+    /// (through the transform in force and the window's scale), it is
+    /// blurred by that much, and the theme is told once. (0.3 refused a
+    /// blur past 100 as written; 0.4 refused one past 1,000 on screen until
+    /// the owner's decision of 2026-11-28.)
     pub(crate) fn push_blur(&mut self, r: f32) -> mlua::Result<()> {
         let what = "push_blur";
         self.ready(what)?;
+        let written = check::MAX_BLUR as f32;
+        let on_screen = (MAX_SCREEN_BLUR / self.screen.blur_scale()) as f32;
+        let r = if r > written {
+            self.note(format!(
+                "draw:{what}: a blur of more than {written} px is drawn as {written}"
+            ));
+            written
+        } else {
+            r
+        };
+        let r = if r > on_screen {
+            self.note(format!(
+                "draw:{what}: a blur of more than {MAX_SCREEN_BLUR} pixels on screen, with the \
+                 transform in force, is drawn as {MAX_SCREEN_BLUR} there"
+            ));
+            on_screen
+        } else {
+            r
+        };
         self.open_push(what, Op::PushBlur(r), 1)
     }
 
@@ -592,6 +626,7 @@ impl Recorder {
     pub(crate) fn save(&mut self) -> mlua::Result<()> {
         let what = "save";
         self.ready(what)?;
+        self.nest(what, 1)?;
         self.push(what, Op::Save)?;
         self.saves += 1;
         let zoom = self.zoom;
@@ -665,24 +700,15 @@ const FAR: f64 = 1.0e7;
 
 /// The most a `push_blur`'s radius may be on screen, in device pixels (its
 /// radius through the transform in force, scales and turns, and the
-/// window's scale): new in 0.4 (Astra's eighth review, item 1). The
-/// software renderer blurs a surface of what is seen grown by about twice
-/// the radius on every side: a blur of 2,000 over one pixel took it some
-/// 240 MB and 2 s, one of 5,000 1.5 GB and 16 s, and one of 10,000 crashed
-/// it; GL drew them all.
-pub(crate) const MAX_SCREEN_BLUR: f64 = 1000.0;
-
-/// A blur `op` makes that is held on screen ([`Recorder::push`]): its
-/// radius as written, the most it may be on screen, and what it is called.
-/// (`push_shadow`'s are held to 100 with the scales that enlarge, as 0.3
-/// held them: [`push_shadows`]; a `draw:shadow`'s to 100 as written:
+/// window's scale): new in 0.4 (Astra's eighth review, item 1), a blur past
+/// it drawn as this ([`Recorder::push_blur`]). The software renderer blurs
+/// a surface of what is seen grown by about twice the radius on every
+/// side: a blur of 2,000 over one pixel took it some 240 MB and 2 s, one
+/// of 5,000 1.5 GB and 16 s, and one of 10,000 crashed it; GL drew them
+/// all. (`push_shadow`'s are held to 100 with the scales that enlarge, as
+/// 0.3 held them: [`push_shadows`]; a `draw:shadow`'s to 100 as written:
 /// [`shadow_tree`].)
-fn screen_blur(op: &Op) -> Option<(f32, f64, &'static str)> {
-    match op {
-        Op::PushBlur(r) => Some((*r, MAX_SCREEN_BLUR, "a blur of")),
-        _ => None,
-    }
-}
+pub(crate) const MAX_SCREEN_BLUR: f64 = 1000.0;
 
 /// How far from a layer's origin, in its pixels, anything may be drawn,
 /// at most: a call that, with the scales in force, would reach further is
@@ -1101,27 +1127,29 @@ fn shadow(rec: &mut Recorder, what: &str, v: &Value) -> mlua::Result<Shadow> {
     shadow_tree(rec, what, &tree)
 }
 
-/// A Shadow table, as a value tree (within [`SHADOW_VALUES`]): a blur past
-/// 100 as written refuses the frame, as 0.3 refused it (round 23 took it as
-/// 100 with the note left out; Astra's sweep review, item 3: refusals stay
-/// refusals); its offsets and spread are taken as ±1000, as a style's are
-/// (`check::shadow`). A `push_shadow`'s blur is held with the scales in
+/// A Shadow table, as a value tree (within [`SHADOW_VALUES`]), read as a
+/// style's is (`check::shadow`): a blur past [`check::MAX_BLUR`] (100) as
+/// written is taken as 100, and the theme is told once (the owner's
+/// decision of 2026-11-28; 0.3 refused the frame); its offsets and spread
+/// are taken as ±1000. A `push_shadow`'s blur is held with the scales in
 /// force too ([`push_shadows`]).
 pub(crate) fn shadow_tree(
     rec: &mut Recorder,
     what: &str,
     tree: &ThemeValue,
 ) -> mlua::Result<Shadow> {
+    let mut notes = Notes::default();
+    let shadow = check::shadow(tree, "shadow", &mut notes)
+        .ok_or_else(|| refused(what, &notes, "expected a shadow { x, y, blur, color }"))?;
     let blur = tree.get("blur").and_then(ThemeValue::as_f64).unwrap_or(0.0);
     if blur > check::MAX_BLUR {
-        return Err(rec.over(
-            what,
-            format!("a shadow blurred by more than {} px", check::MAX_BLUR),
+        rec.note(format!(
+            "draw:{what}: a shadow blurred by more than {} px is blurred by {}",
+            check::MAX_BLUR,
+            check::MAX_BLUR
         ));
     }
-    let mut notes = Notes::default();
-    check::shadow(tree, "shadow", &mut notes)
-        .ok_or_else(|| refused(what, &notes, "expected a shadow { x, y, blur, color }"))
+    Ok(shadow)
 }
 
 /// `draw:push_shadow`'s list: a shadow or more. (0.3 took 1 to 8; 0.4,
@@ -1138,9 +1166,11 @@ pub(crate) fn shadow_count(what: &str, n: usize) -> mlua::Result<()> {
 /// software renderer crashed).
 pub(crate) const PUSH_SHADOW_BLUR: f64 = 100.0;
 
-/// `draw:push_shadow(shadows)`, its shadows read: within the blur cap with
-/// the scales in force.
-pub(crate) fn push_shadows(rec: &mut Recorder, shadows: Vec<Shadow>) -> mlua::Result<()> {
+/// `draw:push_shadow(shadows)`, its shadows read: each blurred by
+/// [`PUSH_SHADOW_BLUR`] at most with the scales in force, a blur past it
+/// taken as that, and the theme told once (the owner's decision of
+/// 2026-11-28; 0.3 and 0.4 until then refused the frame).
+pub(crate) fn push_shadows(rec: &mut Recorder, mut shadows: Vec<Shadow>) -> mlua::Result<()> {
     let what = "push_shadow";
     // The blur cap is of the layer's pixels, with the scales in
     // force: blurred by a million pixels or so, the shadow of
@@ -1148,11 +1178,15 @@ pub(crate) fn push_shadows(rec: &mut Recorder, shadows: Vec<Shadow>) -> mlua::Re
     // renderer (at a scale of 10^4, a blur of 100; at 10^6, of 4
     // on a screen of twice the pixels).
     let cap = PUSH_SHADOW_BLUR;
-    if shadows.iter().any(|sh| f64::from(sh.blur) * rec.zoom > cap) {
-        return Err(rec.over(
-            what,
-            format!("a shadow blurred by more than {cap} px, with the scales in force"),
+    let most = (cap / rec.zoom) as f32;
+    if shadows.iter().any(|sh| sh.blur > most) {
+        rec.note(format!(
+            "draw:{what}: a shadow blurred by more than {cap} px, with the scales in force, is \
+             blurred by {cap} there"
         ));
+        for sh in &mut shadows {
+            sh.blur = sh.blur.min(most);
+        }
     }
     rec.open_push(what, Op::PushShadow(shadows), 1)
 }

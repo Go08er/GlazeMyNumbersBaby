@@ -382,7 +382,8 @@ pub struct Pictures {
     /// hold (a layer's last frame, Settings' tiles): while one is alive it
     /// counts against the image total, with the pictures as they stand.
     earlier: Vec<Weak<Canvas>>,
-    /// Module pictures made: Luau's modules', and a theme's own module's.
+    /// Module pictures made: Luau's modules', and a theme's own module's
+    /// (what names them).
     module_pictures: usize,
     own_pictures: usize,
     /// Takes premultiplied into fresh memory, and into the pixels of a
@@ -930,16 +931,16 @@ impl Pictures {
     }
 
     /// `module:picture()`: a new picture a module fills, of no size until
-    /// its first `take`. Each call makes another, up to
-    /// [`DrawLimits::module_pictures`].
+    /// its first `take`. Each call makes another (no count of its own since
+    /// the owner's decision of 2026-11-28: the pixels they take are held to
+    /// [`DrawLimits::image_bytes`]).
     pub(crate) fn module_picture(&mut self) -> Option<ImageId> {
         self.module_picture_of(false)
     }
 
     /// A picture a theme's own module (`theme.wasm`, the experiment) fills:
-    /// as [`Pictures::module_picture`], up to as many again. (While a theme
-    /// has a `theme.luau` beside it, its Luau and its own module count their
-    /// pictures apart.)
+    /// as [`Pictures::module_picture`]. (While a theme has a `theme.luau`
+    /// beside it, its Luau and its own module number their pictures apart.)
     pub(crate) fn own_picture(&mut self) -> Option<ImageId> {
         self.module_picture_of(true)
     }
@@ -1010,15 +1011,6 @@ impl Pictures {
         } else {
             &mut self.module_pictures
         };
-        if *count >= self.limits.module_pictures {
-            let note = format!(
-                "{}: a theme's modules may fill {} pictures; left out",
-                if own { "picture_new" } else { "module:picture" },
-                self.limits.module_pictures
-            );
-            self.note(note);
-            return None;
-        }
         *count += 1;
         let name = format!("{}-picture:{}", if own { "own" } else { "module" }, *count);
         let id = self.add(
@@ -1792,7 +1784,6 @@ mod tests {
     ) -> Stats {
         let limits = DrawLimits {
             image_bytes,
-            module_pictures: 3,
             ..DrawLimits::default()
         };
         let mut p = Pictures::new(

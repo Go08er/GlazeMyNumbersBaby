@@ -182,7 +182,9 @@ fn curved_box(op: &Op) -> Option<[f64; 4]> {
         // Its box and where its offset moves it, grown by its spread and
         // what its blur reaches (GTK's, 1.41 times the blur; an inset one
         // is drawn inside its box).
-        Op::Shadow { rect, shadow: s, .. } if !empty(rect) => {
+        Op::Shadow {
+            rect, shadow: s, ..
+        } if !empty(rect) => {
             let b = boxed(rect);
             if s.inset {
                 return Some(b);

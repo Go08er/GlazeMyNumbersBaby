@@ -9,6 +9,7 @@
 //! module.
 use std::path::PathBuf;
 
+use gmnb_theme::draw::Op;
 use gmnb_theme::layer::{
     ChangeKind, DisplayValue, Drawn, Failure, Frame, GlyphBox, Glyphs, LayerKind, Role,
 };
@@ -355,14 +356,52 @@ fn each_import_records_the_op_luaus_call_records() {
     assert_eq!(draw(&luau).unwrap(), draw(&wasm).unwrap());
 }
 
+/// A blur past 100 as written, or past 1,000 pixels on screen, is drawn as
+/// that much by the import as by Luau's call, and both are told so (the
+/// owner's decision of 2026-11-28: they refused the frame).
+#[test]
+fn what_luaus_call_clamps_the_import_clamps() {
+    for (name, calls, blur, words) in [
+        (
+            "blur-written",
+            vec![
+                plain("push_blur", &[1500.0], None),
+                call("draw:pop()", "(call $pop)"),
+            ],
+            100.0,
+            "draw:push_blur: a blur of more than 100 px is drawn as 100",
+        ),
+        (
+            "blur-on-screen",
+            vec![
+                plain("scale", &[20.0, 20.0], None),
+                plain("push_blur", &[60.0], None),
+                call("draw:pop()", "(call $pop)"),
+            ],
+            50.0,
+            "draw:push_blur: a blur of more than 1000 pixels on screen",
+        ),
+    ] {
+        let (_a, luau, _b, wasm) = pair(name, &calls);
+        let (x, y) = (draw(&luau).unwrap(), draw(&wasm).unwrap());
+        assert_eq!(x, y, "{name}");
+        assert!(
+            x.list.ops.contains(&Op::PushBlur(blur)),
+            "{name}: {:?}",
+            x.list.ops
+        );
+        let told = |t: &Theme| -> Vec<String> {
+            t.take_draw_notes().into_iter().map(|n| n.message).collect()
+        };
+        let (a, b) = (told(&luau), told(&wasm));
+        assert_eq!(a, b, "{name}");
+        assert!(a.iter().any(|n| n.contains(words)), "{name}: {a:?}");
+    }
+}
+
 #[test]
 fn what_luaus_call_refuses_the_import_refuses() {
     let cases: Vec<(&str, Vec<Call>, &str)> = vec![
-        (
-            "blur",
-            vec![plain("push_blur", &[1500.0], None)],
-            "a blur of more than 1000 pixels on screen",
-        ),
         (
             "restore",
             vec![call("draw:restore()", "(call $restore)")],

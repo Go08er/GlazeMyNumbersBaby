@@ -11,6 +11,7 @@ use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
 
+use gmnb_theme::draw::Op;
 use gmnb_theme::layer::{Drawn, Failure, Frame, LayerKind};
 use gmnb_theme::picture::ImageId;
 use gmnb_theme::theme::{Source, Theme};
@@ -1428,6 +1429,70 @@ fn both_refuse(name: &str, s: &Script, words: &str) {
     }
 }
 
+/// A shadow table's blur past 100 as written, a `draw:shadow`'s and a
+/// `push_shadow`'s, is taken as 100 by the import as by Luau's call, and
+/// both are told so (the owner's decision of 2026-11-28; 0.3 refused the
+/// frame).
+#[test]
+fn what_luaus_call_clamps_the_import_clamps() {
+    let mut s = Script::new();
+    let sh = s.value(|e| {
+        e.table()
+            .key("blur")
+            .number(150.0)
+            .key("color")
+            .str("#000000")
+            .end();
+    });
+    s.both(
+        "draw:shadow(0, 0, 10, 10, 2, { blur = 150, color = '#000000' })",
+        format!(
+            "(call $shadow {} {} (i32.const {sh}))",
+            fs(&[0.0, 0.0, 10.0, 10.0]),
+            fs(&[2.0; 4])
+        ),
+    );
+    let list = s.value(|e| {
+        e.list();
+        e.table()
+            .key("blur")
+            .number(150.0)
+            .key("color")
+            .str("#000000")
+            .end();
+        e.end();
+    });
+    s.both(
+        "draw:push_shadow({ { blur = 150, color = '#000000' } })",
+        format!("(call $push_shadow (i32.const {list}))"),
+    );
+    s.both("draw:pop()", "(call $pop)");
+    let (_a, luau, _b, wasm) = s.themes("shadow-clamps");
+    let frame = Frame::sized(200.0, 100.0);
+    let x = draw(&luau, &Ctx::default(), &frame).unwrap_or_else(|e| panic!("Luau: {e:?}"));
+    let y = draw(&wasm, &Ctx::default(), &frame).unwrap_or_else(|e| panic!("module: {e:?}"));
+    assert_eq!(x, y);
+    let blurs: Vec<f32> = x
+        .list
+        .ops
+        .iter()
+        .filter_map(|op| match op {
+            Op::Shadow { shadow, .. } => Some(shadow.blur),
+            Op::PushShadow(list) => Some(list[0].blur),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(blurs, [100.0, 100.0], "{:?}", x.list.ops);
+    let (a, b) = (notes(&luau), notes(&wasm));
+    assert_eq!(a, b);
+    for words in [
+        "draw:shadow: a shadow blurred by more than 100 px is blurred by 100",
+        "draw:push_shadow: a shadow blurred by more than 100 px is blurred by 100",
+    ] {
+        assert!(a.iter().any(|n| n.contains(words)), "{words}: {a:?}");
+    }
+}
+
 #[test]
 fn what_luaus_call_refuses_the_import_refuses() {
     let mut cases: Vec<(&str, Script, &str)> = Vec::new();
@@ -1514,49 +1579,6 @@ fn what_luaus_call_refuses_the_import_refuses() {
             format!("(drop (call $svg_path {t}))"),
         );
     });
-    // Refused as in 0.3 (Astra's round-23 sweep review, item 3).
-    add(
-        "shadow too blurred",
-        "a shadow blurred by more than 100 px",
-        &|s| {
-            let sh = s.value(|e| {
-                e.table()
-                    .key("blur")
-                    .number(150.0)
-                    .key("color")
-                    .str("#000000")
-                    .end();
-            });
-            s.both(
-                "draw:shadow(0, 0, 10, 10, 2, { blur = 150, color = '#000000' })",
-                format!(
-                    "(call $shadow {} {} (i32.const {sh}))",
-                    fs(&[0.0, 0.0, 10.0, 10.0]),
-                    fs(&[2.0; 4])
-                ),
-            );
-        },
-    );
-    add(
-        "push_shadow too blurred",
-        "a shadow blurred by more than 100 px",
-        &|s| {
-            let list = s.value(|e| {
-                e.list();
-                e.table()
-                    .key("blur")
-                    .number(150.0)
-                    .key("color")
-                    .str("#000000")
-                    .end();
-                e.end();
-            });
-            s.both(
-                "draw:push_shadow({ { blur = 150, color = '#000000' } })",
-                format!("(call $push_shadow (i32.const {list}))"),
-            );
-        },
-    );
     add("shadow without a colour", "a shadow needs `color`", &|s| {
         let sh = s.value(|e| {
             e.table().key("blur").number(1.0).end();
@@ -1687,6 +1709,7 @@ fn what_luaus_call_refuses_the_import_refuses() {
         both_refuse(name, s, words);
     }
     // (0.3's dash of 17 lengths and nine shadows are drawn since round
-    // 23; a shadow blurred by 150 is refused still.)
-    assert_eq!(cases.len(), 24);
+    // 23; a shadow blurred by 150 is blurred by 100 since the owner's
+    // decision of 2026-11-28: `what_luaus_call_clamps_the_import_clamps`.)
+    assert_eq!(cases.len(), 22);
 }

@@ -651,41 +651,44 @@ fn scales_one_inside_another_stay_within_what_can_be_drawn() {
             );
         }
     }
-    // A shadow's blur is within the cap with the scales in force: blurred
-    // by a million pixels or so (a scale of 10^6 and a blur of 4, on a
-    // screen of twice the pixels), the shadow of a 1 × 1 rect crashed the
-    // software renderer.
-    for (body, drawn) in [
+    // A shadow's blur is held to 100 with the scales in force: blurred by
+    // a million pixels or so (a scale of 10^6 and a blur of 4, on a screen
+    // of twice the pixels), the shadow of a 1 × 1 rect crashed the software
+    // renderer. Past it, it is drawn as 100 there.
+    for (body, blur) in [
         (
             "draw:push_shadow({ { blur = 100, color = '#000' } }) draw:pop()",
-            true,
+            100.0,
         ),
         (
             "draw:scale(2) draw:push_shadow({ { blur = 50, color = '#000' } }) draw:pop()",
-            true,
+            50.0,
         ),
         (
             "draw:scale(1e4) draw:push_shadow({ { blur = 100, color = '#000' } }) draw:pop()",
-            false,
+            0.01,
         ),
         (
             "draw:scale(1e6) draw:push_shadow({ { x = 2, blur = 4, color = '#000' } }) draw:pop()",
-            false,
+            1e-4,
         ),
         (
             "draw:save() draw:scale(1e6) draw:restore() draw:push_shadow({ { blur = 4, color = '#000' } }) draw:pop()",
-            true,
+            4.0,
         ),
     ] {
         let (theme, _d) = background("shadow-zoom", "", body);
-        let result = run(&theme);
-        assert_eq!(result.is_ok(), drawn, "{body}: {result:?}");
-        if let Err(failure) = result {
-            assert!(
-                message(failure).contains("with the scales in force"),
-                "{body}"
-            );
-        }
+        let drawn = run(&theme).unwrap_or_else(|e| panic!("{body}: {}", message(e)));
+        let got = drawn
+            .list
+            .ops
+            .iter()
+            .find_map(|op| match op {
+                Op::PushShadow(s) => Some(s[0].blur),
+                _ => None,
+            })
+            .unwrap();
+        assert!((got - blur).abs() <= 1e-6 * blur, "{body}: {got}");
     }
     // And one more after those three is refused, by itself: a hook that
     // catches the error draws what it drew.
@@ -898,28 +901,74 @@ fn a_frame_over_a_cap_is_dropped_and_three_switch_the_hook_off() {
         "for i = 1, 33 do draw:text('x', 0, 0, nil, '#fff') draw:text_size('x', nil) end",
         "more than 64 text calls",
     );
-    // A shadow table's blur past 100 as written refuses the frame, as in
-    // 0.3 (Astra's round-23 sweep review, item 3: the sweep took it as 100,
-    // without a word); one of 60 under a scale of 2 is 120 with the scales
-    // in force.
+    // 16,384 draw calls a frame, every one counted (the owner's decision
+    // of 2026-11-28).
     dropped(
-        "shadowblur",
+        "ops",
         "",
-        "draw:shadow(0, 0, 9, 9, 0, { blur = 101, color = '#000' })",
-        "draw:shadow: a shadow blurred by more than 100 px",
+        "for i = 1, 16385 do draw:translate(0, 0) end",
+        "draw:translate: more than 16384 draw calls in one frame",
     );
     dropped(
-        "pushshadowblur-written",
+        "ops-rects",
         "",
-        "draw:push_shadow({ { blur = 2, color = '#000' }, { blur = 400, color = '#000' } })",
-        "draw:push_shadow: a shadow blurred by more than 100 px",
+        "for i = 1, 8192 do draw:save() draw:restore() end draw:rect(0, 0, 1, 1, '#fff')",
+        "draw:rect: more than 16384 draw calls in one frame",
+    );
+    // 64 pushes and saves open at once, together; a mask or a blend counts
+    // twice.
+    dropped(
+        "pushes",
+        "",
+        "for i = 1, 65 do draw:push_opacity(0.5) end",
+        "draw:push_opacity: more than 64 pushes and saves open at once",
     );
     dropped(
-        "pushshadowblur",
+        "saves",
         "",
-        "draw:scale(2, 2) draw:push_shadow({ { blur = 2, color = '#000' }, { blur = 60, color = '#000' } })",
-        "a shadow blurred by more than 100 px",
+        "for i = 1, 65 do draw:save() end",
+        "draw:save: more than 64 pushes and saves open at once",
     );
+    dropped(
+        "nested",
+        "",
+        "for i = 1, 21 do draw:save() draw:push_mask('alpha') end draw:push_mask('alpha')",
+        "draw:push_mask: more than 64 pushes and saves open at once",
+    );
+}
+
+/// Up to the caps, a frame is drawn: 16,384 draw calls, 64 pushes and saves
+/// open at once (closed one after another, any number).
+#[test]
+fn a_frame_up_to_the_caps_is_drawn() {
+    for (name, body, ops) in [
+        (
+            "ops",
+            "for i = 1, 16384 do draw:translate(0, 0) end",
+            16_384,
+        ),
+        (
+            "nesting",
+            "for i = 1, 32 do draw:save() draw:push_opacity(0.5) end \
+             draw:rect(0, 0, 1, 1, '#fff') \
+             for i = 1, 32 do draw:pop() draw:restore() end",
+            129,
+        ),
+        (
+            "masks",
+            "for i = 1, 32 do draw:push_mask('alpha') end",
+            32 + 64,
+        ),
+        (
+            "one-after-another",
+            "for i = 1, 1000 do draw:save() draw:push_blur(1) draw:pop() draw:restore() end",
+            4000,
+        ),
+    ] {
+        let (theme, _d) = background(name, "", body);
+        let drawn = run(&theme).unwrap_or_else(|e| panic!("{name}: {}", message(e)));
+        assert_eq!(drawn.list.ops.len(), ops, "{name}");
+    }
 }
 
 /// R7-D-1: dashed strokes are drawn: a dot grid (a dot every 8 px, 7600
@@ -2226,30 +2275,50 @@ fn a_glass_keypad_with_two_shadows_a_key_is_drawn() {
     }
 }
 
-/// Astra's eighth review, item 1: a blur is held to 100 as written, as 0.3
-/// held it, and on screen (its radius through the transform in force, and
-/// the window's scale) to 1,000 pixels. Round 7 held it to 100 with the
-/// scales that enlarge, and so refused blurs 0.3 drew: one of 60 under a
-/// scale of 2 and its inverse (60 on screen), and one of 60 under a scale
-/// of 2 (120). Past 1,000 the software renderer's surface grew to hundreds
-/// of megabytes, and at 10,000 it crashed. Shadows keep 0.3's rule.
+/// Astra's eighth review, item 1, and the owner's decision of 2026-11-28: a
+/// blur is held to 100 as written, as 0.3 held it, and on screen (its
+/// radius through the transform in force, and the window's scale) to 1,000
+/// pixels: past either, it is drawn as that much, and the theme is told
+/// once (0.3 refused the frame past 100 as written; 0.4 until then refused
+/// it past 1,000 on screen). Round 7 held it to 100 with the scales that
+/// enlarge, and so refused blurs 0.3 drew: one of 60 under a scale of 2 and
+/// its inverse (60 on screen), and one of 60 under a scale of 2 (120). Past
+/// 1,000 the software renderer's surface grew to hundreds of megabytes, and
+/// at 10,000 it crashed. Shadows keep 0.3's rule: 100 as written, and a
+/// `push_shadow`'s 100 with the scales that enlarge.
 #[test]
 fn a_blur_is_held_to_100_as_written_and_to_1000_on_screen() {
-    let failed_at = |name: &str, body: &str, density: f32| {
+    // The first blur's radius drawn (a push_blur's, a shadow's), and what
+    // the theme was told.
+    let drawn_at = |name: &str, body: &str, density: f32| {
         let (t, _d) = background(name, "", body);
         let frame = Frame { density, ..frame() };
-        t.draw(LayerKind::Background, &Ctx::default(), &frame)
-            .err()
-            .map(message)
+        let drawn = t
+            .draw(LayerKind::Background, &Ctx::default(), &frame)
+            .unwrap_or_else(|e| panic!("{name}: {}", message(e)));
+        let r = drawn
+            .list
+            .ops
+            .iter()
+            .find_map(|op| match op {
+                Op::PushBlur(r) => Some(*r),
+                Op::PushShadow(s) => Some(s[0].blur),
+                Op::Shadow { shadow, .. } => Some(shadow.blur),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{name}: no blur"));
+        let notes: Vec<String> = t.take_draw_notes().iter().map(|n| n.to_string()).collect();
+        (r, notes)
     };
-    let failed = |name: &str, body: &str| failed_at(name, body, 1.0);
+    let drawn = |name: &str, body: &str| drawn_at(name, body, 1.0);
+    let told = |notes: &[String], words: &str| notes.iter().any(|n| n.contains(words));
     let blur = |r: &str| {
         format!(
             "draw:push_clip(0, 0, 1, 1) draw:push_blur({r}) draw:rect(0, 0, 1e-3, 1e-3, '#ffffff') \
              draw:pop() draw:pop()"
         )
     };
-    // As 0.3 drew them.
+    // As 0.3 drew them, and nothing said.
     for (name, before) in [
         ("blur-inverse", "draw:scale(2, 2) draw:scale(0.5, 0.5)"),
         ("blur-two", "draw:scale(2, 2)"),
@@ -2263,67 +2332,130 @@ fn a_blur_is_held_to_100_as_written_and_to_1000_on_screen() {
             "draw:push_opacity(0.5) draw:scale(50, 50) draw:pop()",
         ),
     ] {
-        assert_eq!(
-            failed(name, &format!("{before} {}", blur("60"))),
-            None,
-            "{name}"
-        );
+        let (r, notes) = drawn(name, &format!("{before} {}", blur("60")));
+        assert_eq!((r, notes.len()), (60.0, 0), "{name}: {notes:?}");
     }
-    // 1,000 on screen is drawn.
-    let ten = format!("draw:scale(10, 10) {}", blur("100"));
-    assert_eq!(failed("blur-ten", &ten), None);
-    // Over 100 as written is drawn where it is within 1,000 on screen
-    // (0.3 refused it whatever the scales; 0.4, round 23).
-    let over = failed(
+    // 1,000 on screen is drawn as it is.
+    let (r, notes) = drawn("blur-ten", &format!("draw:scale(10, 10) {}", blur("100")));
+    assert_eq!((r, notes.len()), (100.0, 0), "{notes:?}");
+    // Over 100 as written: drawn as 100, the theme told.
+    let (r, notes) = drawn(
         "blur-written",
         &format!("draw:scale(0.5, 0.5) {}", blur("101")),
     );
-    assert_eq!(over, None);
+    assert_eq!(r, 100.0);
+    assert!(
+        told(
+            &notes,
+            "draw:push_blur: a blur of more than 100 px is drawn as 100"
+        ),
+        "{notes:?}"
+    );
     // Over 1,000 on screen: just past it, turned, at a window's scale of
-    // 2, and Gemini's fourth review's 10^12.
-    let words =
-        "draw:push_blur: a blur of more than 1000 pixels on screen, with the transform in force";
-    for (name, before, density) in [
-        ("screen-past", "draw:scale(10.01, 10.01)", 1.0),
-        ("screen-turned", "draw:scale(20, 20) draw:rotate(45)", 1.0),
-        ("screen-dense", "draw:scale(6, 6)", 2.0),
-        ("screen-far", "draw:scale(1e10, 1e10)", 1.0),
+    // 2, and Gemini's fourth review's 10^12: drawn as 1,000 there.
+    let words = "draw:push_blur: a blur of more than 1000 pixels on screen, with the transform \
+                 in force, is drawn as 1000 there";
+    for (name, before, density, r, want) in [
+        (
+            "screen-past",
+            "draw:scale(10.01, 10.01)",
+            1.0,
+            "100",
+            1000.0 / 10.01,
+        ),
+        (
+            "screen-turned",
+            "draw:scale(20, 20) draw:rotate(45)",
+            1.0,
+            "60",
+            50.0,
+        ),
+        (
+            "screen-dense",
+            "draw:scale(6, 6)",
+            2.0,
+            "100",
+            1000.0 / 12.0,
+        ),
+        // (A scale is taken within 10^7, as any coordinate.)
+        (
+            "screen-far",
+            "draw:scale(1e10, 1e10)",
+            1.0,
+            "100",
+            1000.0 / 1e7,
+        ),
     ] {
-        let r = if name == "screen-turned" { "60" } else { "100" };
-        let refused = failed_at(name, &format!("{before} {}", blur(r)), density);
+        let (got, notes) = drawn_at(name, &format!("{before} {}", blur(r)), density);
         assert!(
-            refused.as_deref().is_some_and(|m| m.contains(words)),
-            "{name}: {refused:?}"
+            (f64::from(got) - want).abs() <= 1e-5 * want,
+            "{name}: {got}"
         );
+        assert!(told(&notes, words), "{name}: {notes:?}");
     }
     // A shadow's blur is held as 0.3 held it: to 100 with the scales that
-    // enlarge, a smaller one taking nothing back.
+    // enlarge, a smaller one taking nothing back, and drawn as 100 there.
     for (name, before) in [
         ("shadow-two", "draw:scale(2, 2)"),
         ("shadow-inverse", "draw:scale(2, 2) draw:scale(0.5, 0.5)"),
     ] {
-        let refused = failed(
+        let (r, notes) = drawn(
             name,
             &format!(
                 "{before} draw:push_shadow({{ {{ x = 0, y = 0, blur = 60, color = '#000000' }} }}) \
                  draw:rect(0, 0, 1, 1, '#ffffff') draw:pop()"
             ),
         );
+        assert_eq!(r, 50.0, "{name}");
         assert!(
-            refused.as_deref().is_some_and(|m| m.contains(
-                "draw:push_shadow: a shadow blurred by more than 100 px, with the scales in force"
-            )),
-            "{name}: {refused:?}"
+            told(
+                &notes,
+                "draw:push_shadow: a shadow blurred by more than 100 px, with the scales in \
+                 force, is blurred by 100 there"
+            ),
+            "{name}: {notes:?}"
         );
+    }
+    // A shadow table's blur past 100 as written, a `draw:shadow`'s or one
+    // of a `push_shadow`'s: blurred by 100, the theme told (0.3 refused the
+    // frame).
+    for (name, body, words) in [
+        (
+            "box-shadow-written",
+            "draw:shadow(0, 0, 9, 9, 0, { blur = 101, color = '#000' })",
+            "draw:shadow: a shadow blurred by more than 100 px is blurred by 100",
+        ),
+        (
+            "push-shadow-written",
+            "draw:push_shadow({ { blur = 400, color = '#000' }, { blur = 2, color = '#000' } }) draw:pop()",
+            "draw:push_shadow: a shadow blurred by more than 100 px is blurred by 100",
+        ),
+    ] {
+        let (r, notes) = drawn(name, body);
+        assert_eq!(r, 100.0, "{name}");
+        assert!(told(&notes, words), "{name}: {notes:?}");
+    }
+    // Told once: drawn again, nothing more is said.
+    let (t, _d) = background(
+        "blur-told-once",
+        "",
+        &format!(
+            "draw:shadow(0, 0, 9, 9, 0, {{ blur = 300, color = '#000' }}) {}",
+            blur("500")
+        ),
+    );
+    for round in 0..3 {
+        run(&t).unwrap_or_else(|e| panic!("{}", message(e)));
+        let notes = t.take_draw_notes();
+        assert_eq!(notes.len(), if round == 0 { 2 } else { 0 }, "{notes:?}");
     }
     // Gemini's fifth review, item 8: a box shadow's blur, held to 100 as
     // written as 0.3 held it, drawn at 14,000 on screen (cheaply).
-    let shadow = |scale: &str, w: &str| {
-        format!(
-            "draw:scale({scale}, {scale}) draw:shadow(0, 0, {w}, {w}, 0, {{ blur = 100, color = '#000000' }})"
-        )
-    };
-    assert_eq!(failed("box-shadow", &shadow("140", "1000")), None);
+    let (r, notes) = drawn(
+        "box-shadow",
+        "draw:scale(140, 140) draw:shadow(0, 0, 1000, 1000, 0, { blur = 100, color = '#000000' })",
+    );
+    assert_eq!((r, notes.len()), (100.0, 0), "{notes:?}");
 }
 
 /// A background drawing `body` in a `w × h` window: what it drew, or why
@@ -2339,7 +2471,8 @@ fn try_draw(name: &str, body: &str, w: f32, h: f32) -> Result<Drawn, String> {
 /// Astra's ninth review, item 4: how far a transform stretches is its
 /// largest singular value, not its longer column. Under scale(12, 1) and a
 /// turn of 45 degrees both columns are 8.5 long, the stretch 12: a blur of
-/// 90 is 1,080 pixels on screen, and was held to the bound as 766.
+/// 90 is 1,080 pixels on screen, drawn as 1,000 there (a blur of 83.3), and
+/// was held to the bound as 766.
 #[test]
 fn a_turned_stretch_is_as_long_as_its_longest_way() {
     let blur = |r: u32| {
@@ -2348,12 +2481,29 @@ fn a_turned_stretch_is_as_long_as_its_longest_way() {
              draw:rect(0, 0, 0.01, 0.01, '#ffffff') draw:pop() draw:pop()"
         )
     };
-    let e = try_draw("stretched", &blur(90), 3840.0, 2160.0).unwrap_err();
-    assert!(
-        e.contains("a blur of more than 1000 pixels on screen"),
-        "{e}"
-    );
-    assert!(try_draw("stretched-80", &blur(80), 3840.0, 2160.0).is_ok());
+    for (r, want) in [(90, 1000.0 / 12.0), (80, 80.0)] {
+        let drawn = try_draw("stretched", &blur(r), 3840.0, 2160.0).unwrap();
+        assert!(
+            pushed_blurs(&drawn)
+                .first()
+                .is_some_and(|got| (f64::from(*got) - want).abs() < 1e-3),
+            "{r}: {:?}",
+            pushed_blurs(&drawn)
+        );
+    }
+}
+
+/// The radii a frame's `push_blur`s are drawn with, in order.
+fn pushed_blurs(drawn: &Drawn) -> Vec<f32> {
+    drawn
+        .list
+        .ops
+        .iter()
+        .filter_map(|op| match op {
+            Op::PushBlur(r) => Some(*r),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Gemini's seventh review, item 6, and Astra's eleventh, item 1: the reach
@@ -2488,9 +2638,10 @@ fn shapes_gtk_cant_draw_are_refused() {
 
 /// 16-C3: a blur inside another under an uneven scale is held to 1,000
 /// pixels on screen as GTK draws it: under `scale(20, 1)` and a
-/// `push_blur(0)`, a `push_blur(51)` is 1,020 pixels across. (GTK 4.24
-/// drew one of 11 under `scale(10, 1)` 1,100 across, transformed twice;
-/// with replay's push before a blur, round 19, it is 110 across.)
+/// `push_blur(0)`, a `push_blur(51)` is 1,020 pixels across, drawn as 1,000
+/// (a blur of 50). (GTK 4.24 drew one of 11 under `scale(10, 1)` 1,100
+/// across, transformed twice; with replay's push before a blur, round 19,
+/// it is 110 across.)
 #[test]
 fn a_blur_in_a_blur_under_an_uneven_scale_is_held_to_its_reach_as_drawn() {
     let nested = |s: u32, r: u32| {
@@ -2499,16 +2650,11 @@ fn a_blur_in_a_blur_under_an_uneven_scale_is_held_to_its_reach_as_drawn() {
              draw:rect(0, 0, 10, 10, '#ffffff') draw:pop() draw:pop()"
         )
     };
-    let over = try_draw("blur-in-uneven", &nested(20, 51), 400.0, 300.0);
-    assert!(
-        over.as_ref()
-            .is_err_and(|m| m.contains("a blur of more than 1000 pixels on screen")),
-        "{over:?}"
-    );
-    // (At 49, 980 pixels, and 16-C3's 11 under `scale(10, 1)`, 110: drawn.)
-    for (s, r) in [(20, 49), (10, 11)] {
-        let under = try_draw("blur-in-uneven-ok", &nested(s, r), 400.0, 300.0);
-        assert!(under.is_ok(), "{s} {r}: {under:?}");
+    // (At 49, 980 pixels, and 16-C3's 11 under `scale(10, 1)`, 110: drawn
+    // as they are.)
+    for (s, r, want) in [(20, 51, 50.0), (20, 49, 49.0), (10, 11, 11.0)] {
+        let drawn = try_draw("blur-in-uneven", &nested(s, r), 400.0, 300.0).unwrap();
+        assert_eq!(pushed_blurs(&drawn), [0.0, want], "{s} {r}");
     }
 }
 
