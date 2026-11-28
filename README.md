@@ -320,16 +320,9 @@ theme's pictures cost, what a pass of Swirls' paint costs against the field pass
 frame for looking at, the hostile Vorbis files their own test decodes in a child
 process, three comparisons with v0.3.0 (every call of `gmnb` and `draw` with random arguments, Sprinkles through style, every layer, its tiles and its sounds, and what a layer's standing list shows of a picture another layer sets again: each is run on a checkout of v0.3.0 and on this one, and the files it writes compared), Swirls' paint given a size whose pixel count wraps (a Low left until the modules are next rebuilt), the four longest sweeps of the built-in themes, and three sweeps of
 every built-in theme's frames for their cost against the frame cap).
-`cargo run --release -p graphing --example sweep`
-checks graph analysis against about 3,400 generated functions (shifted,
-offset, scaled and stretched variants, close and far centres, jumps,
-incommensurate sums, values beyond a double's range) for claims the
-function's own values contradict, and exits with an error if it finds one;
-`--legacy` checks the earlier sampling engine behind its own check, and
-`--ungated` that engine alone.
-`cargo run --release -p graphing --example oracle` is a second, deliberately
-independent check of the same answers (it shares none of the app's checking
-code, only its formatter and reference evaluator). The D-Bus
+`cargo run --release -p graphing --example oracle` is a deliberately
+independent check of the analysis's answers (it shares none of the app's
+checking code, only its formatter and reference evaluator). The D-Bus
 tests start their own `dbus-daemon` from the dev shell (and skip without
 it). DGMNB's Wayland clipboard test copies text, so it only
 runs against a compositor named in `DGMNB_TEST_WAYLAND_DISPLAY` (a headless
@@ -789,9 +782,8 @@ CI also runs checks that need more than `cargo test --workspace`:
   circle: the enclosure of x/x there doesn't know the two x are one),
   which is joined as proven continuous through point samples. The boundary
   of an explicit inequality (`y < tan x`) is drawn the same way, but
-  implicit plots and inequality regions are unchanged in 0.2: still
-  sampled in floating point (a certified plotter for them is planned for
-  0.3).
+  implicit plots and inequality regions are still sampled in floating
+  point (a certified plotter for them is deferred to v0.5 or later).
 - **Tracing shows only what is determined.** On y = f(x) the traced x is
   the decimal shown, and y comes from f's interval enclosure there, to the
   digits it fixes: the view's precision, as in Windows; up to three more
