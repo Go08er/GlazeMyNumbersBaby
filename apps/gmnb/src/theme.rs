@@ -685,15 +685,14 @@ impl Hub {
         self.error.borrow().clone()
     }
 
-    /// What the theme's author should know: the latest 20.
+    /// What the theme's author should know: every note, each once.
     pub fn notes(&self) -> Vec<Note> {
         // What the sound engine found as it made the theme's sounds.
         let made = self.sound.borrow().take_notes();
         for note in made {
             self.note(&note.path, note.message);
         }
-        let notes = self.notes.borrow();
-        notes[notes.len().saturating_sub(20)..].to_vec()
+        self.notes.borrow().clone()
     }
 
     /// How the user is told that a theme failed.
@@ -1356,8 +1355,6 @@ impl Hub {
                     notes.push(note);
                 }
             }
-            let extra = notes.len().saturating_sub(200);
-            notes.drain(..extra);
         }
         let style = Rc::new(resolved.style);
         let changed = **self.style.borrow() != *style;
@@ -1514,8 +1511,6 @@ impl Hub {
         if !notes.contains(&note) {
             notes.push(note);
         }
-        let extra = notes.len().saturating_sub(200);
-        notes.drain(..extra);
     }
 
     /// Takes in what the theme printed, what its drawing and its sounds

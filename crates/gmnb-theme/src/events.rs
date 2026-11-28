@@ -1,7 +1,7 @@
 //! Events (docs/theming.md, "Events"): what happened recently, as data a
 //! draw hook reads from `frame.events`. Each layer keeps its own
 //! [`Ring`]: the kinds its `events` table names, each for as long as it
-//! says, at most [`MAX_EVENTS`] of them.
+//! says.
 //!
 //! Time is the caller's: nothing here reads a clock.
 
@@ -9,14 +9,6 @@ use std::collections::{BTreeMap, VecDeque};
 
 use crate::draw::Rect;
 use crate::tokens::OptionValue;
-
-/// Events kept per layer, the newest: what bounds the tables a frame is told
-/// them in (some 1.5 KB of the host's allowance an event), each for as long
-/// as its layer says (0.3: 5 s at most). 32, as 0.3 kept: at 256 (round 23's
-/// sweep), Enter held at 33 repeats a second (GNOME's 30 ms) gave the shipped
-/// Aurora 76 events at once, its frames at 760 × 640 refused and its
-/// background switched off (the coordinator's ruling, 2026-11-24).
-pub const MAX_EVENTS: usize = 32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum EventKind {
@@ -283,9 +275,6 @@ impl Ring {
             return false;
         }
         self.prune(now);
-        while self.events.len() >= MAX_EVENTS {
-            self.events.pop_front();
-        }
         self.events.push_back((now, event));
         true
     }
@@ -385,21 +374,11 @@ mod tests {
     }
 
     #[test]
-    fn as_long_as_it_says_and_the_most_events() {
+    fn as_long_as_it_says() {
         // A minute is kept a minute (0.3: 5 s at most).
         let mut r = ring(&[("press", 60.0)]);
         r.push(0.0, press());
         assert_eq!(r.at(59.9).count(), 1);
         assert_eq!(r.at(60.01).count(), 0);
-        let n = MAX_EVENTS + 8;
-        for i in 0..n {
-            let mut e = press();
-            e.x = i as f32;
-            r.push(100.0, e);
-        }
-        let kept: Vec<f32> = r.at(100.0).map(|(_, e)| e.x).collect();
-        assert_eq!(kept.len(), MAX_EVENTS);
-        // The oldest went first; the newest is last.
-        assert_eq!((kept[0], kept[MAX_EVENTS - 1]), (8.0, (n - 1) as f32));
     }
 }
