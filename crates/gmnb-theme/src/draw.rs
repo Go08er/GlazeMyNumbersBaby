@@ -1,7 +1,7 @@
 //! The draw API (docs/theming.md, "The draw API"): what a draw hook calls,
-//! recorded into a bounded display list of typed operations. Nothing here
-//! knows the toolkit: the app replays a [`DisplayList`] into its snapshot,
-//! and tests read it as data.
+//! recorded into a display list of typed operations. Nothing here knows the
+//! toolkit: the app replays a [`DisplayList`] into its snapshot, and tests
+//! read it as data.
 //!
 //! One [`Api`] belongs to one theme. Its `draw` table's functions record
 //! into the [`Recorder`] they share, which only takes calls while a hook
@@ -11,11 +11,11 @@
 //!
 //! - An argument of the wrong type or shape is a Luau error at the call,
 //!   with the theme's line: the hook fails unless it catches it.
-//! - Going over a cap of [`DrawLimits`] is an error too, and it also marks
-//!   the frame: whatever the hook does after (catching the error
-//!   included), [`Api::finish`] fails and nothing is drawn.
-//! - Numbers that aren't finite are refused; opacities, colour parts and
-//!   gradient stops out of range are brought into range without a word.
+//! - Numbers that aren't finite are refused (and one past a float's range
+//!   is a float's largest); opacities, colour parts and gradient stops out
+//!   of range are brought into range without a word. Nothing else is
+//!   bounded: how much a frame draws, how far, and how blurred, is the
+//!   theme's.
 //! - Pushes and saves left open are closed, and noted once.
 
 use std::cell::{Cell, RefCell};
@@ -30,46 +30,9 @@ use crate::path::{self, Path};
 use crate::picture::{Canvas, ImageId, PictureKind, Pictures, Taker};
 use crate::types::*;
 
-/// The draw API's caps (docs/theming.md, "Limits"): generous, so that a
-/// theme's bug fails cleanly, with a note naming the cap, long before the
-/// toolkit is in trouble. (Measured in round 23 with no cap and the hook's
-/// deadline lifted: 2^20 rects of a pixel drew in 1.2 s a frame and 0.8 GB
-/// on the software renderer, 1.25 GB on GL on llvmpipe; 1,024 clips one in
-/// another and 2,048 saves drew; within its 8 ms a Luau hook makes some
-/// 5,000 to 8,000 calls.)
+/// The caps on a theme's pictures (docs/theming.md, "Limits").
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DrawLimits {
-    /// Draw calls per frame, every one counted (a push, a pop, a transform
-    /// too). 0.3 took 4,096; 0.4, 16,384 (the owner's decision of
-    /// 2026-11-28).
-    pub ops: usize,
-    /// Pushes and saves open at once, together (a mask or a blend counts
-    /// twice: it takes two pops). 0.3 took 32 of each; 0.4, 64 in all.
-    pub nesting: usize,
-    /// Path segments per frame, over all paths filled or stroked.
-    pub path_segments: usize,
-    /// SVG path data per frame, in bytes, over all paths filled or stroked,
-    /// every use of it counted: each use is read, measured and drawn again,
-    /// so a path used 16,384 times costs 16,384 times its text. 4 MiB (the
-    /// owner's choice, raised from 1 MiB in the first 0.4 review round): four
-    /// times what a module may keep of it in all (`wasm::calls::SVG_BYTES`);
-    /// an icon is a few hundred bytes. All 4 MiB in one frame (numbers of
-    /// 120 digits: the [`DrawLimits::path_segments`] leave no other way)
-    /// take 4 ms to read and 29 to 38 ms to read, measure and cost drawn as
-    /// fills or strokes, each pass reading the data again (in a release
-    /// build as at opt-level 1; round 16: it was taken for some 7 ms in all,
-    /// and a gradient fill read it five times, 55 ms): a hook's own deadline
-    /// of 8 ms ends such a frame first.
-    pub svg_bytes: usize,
-    /// Text per `draw:text` or `draw:text_size` call, in bytes. (Kept in
-    /// round 23, with [`DrawLimits::text_calls`]: together they bound what
-    /// text a frame and each Settings tile hand the toolkit. On GL
-    /// on llvmpipe laid-out text held some 200 bytes a byte: 64 texts of
-    /// 64 KiB a frame held 824 MB, and 64 of 1 MiB passed the 4 GiB ceiling
-    /// (an abort); one `draw:text_size` of 1 MiB took 0.33 s in one call.)
-    pub text_bytes: usize,
-    /// Text calls per frame.
-    pub text_calls: usize,
     /// An image file, in bytes: read whole inside the call that names it,
     /// one allocation of its size. 0.3 took 4 MiB; 0.4, round 23, 32 MiB,
     /// the image total (a read of 32 MiB took 31 to 34 ms, of 256 MiB 216 to
@@ -105,12 +68,6 @@ pub struct DrawLimits {
 impl Default for DrawLimits {
     fn default() -> Self {
         DrawLimits {
-            ops: 16_384,
-            nesting: 64,
-            path_segments: 16_384,
-            svg_bytes: 4 << 20,
-            text_bytes: 256,
-            text_calls: 64,
             image_file: 32 << 20,
             image_side: 16_384,
             image_bytes: 32 << 20,
@@ -341,7 +298,7 @@ pub enum Op {
 }
 
 /// What one `draw` call drew: balanced (every push popped, every save
-/// restored, in order), within the caps, every number finite.
+/// restored, in order), every number finite.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DisplayList {
     pub ops: Vec<Op>,
@@ -381,20 +338,8 @@ pub struct Recorder {
     /// A hook is running.
     active: bool,
     ops: Vec<Op>,
-    /// What is open, each with [`Recorder::zoom`] as it was when it
-    /// opened (a pop or a restore puts it back, as the toolkit does the
-    /// transform).
-    open: Vec<(Open, f64)>,
-    /// The scales in force that enlarge, multiplied (one that shrinks
-    /// counts as 1): kept within [`MAX_ZOOM`].
-    zoom: f64,
-    pushes: usize,
-    saves: usize,
-    segments: usize,
-    svg_bytes: usize,
-    text_calls: usize,
-    /// The cap this frame went over: the frame is dropped.
-    over: Option<String>,
+    /// What is open, in order: a pop or a restore closes the last.
+    open: Vec<Open>,
     /// How many glyphs the display's value has, and the one before it.
     glyphs: [u32; 2],
     /// What `draw:text` fonts merge onto.
@@ -416,8 +361,6 @@ pub struct Recorder {
     /// Seconds until a picture this frame was refused (a field coloured,
     /// a picture changed, too soon after the last) can be made.
     retry: Option<f64>,
-    /// Where the frame draws on the screen ([`crate::cost::Screen`]).
-    screen: crate::cost::Screen,
 }
 
 impl Recorder {
@@ -427,13 +370,6 @@ impl Recorder {
             active: false,
             ops: Vec::new(),
             open: Vec::new(),
-            zoom: 1.0,
-            pushes: 0,
-            saves: 0,
-            segments: 0,
-            svg_bytes: 0,
-            text_calls: 0,
-            over: None,
             glyphs: [0, 0],
             base_font: Font::new(&[INTER.to_string()], 15.0, 400.0),
             notes: Vec::new(),
@@ -444,7 +380,6 @@ impl Recorder {
             layer: 0,
             due: None,
             retry: None,
-            screen: crate::cost::Screen::default(),
         }
     }
 
@@ -468,169 +403,61 @@ impl Recorder {
         }
     }
 
-    /// The path segments this frame has drawn so far.
-    pub(crate) fn segments(&self) -> usize {
-        self.segments
-    }
-
     pub(crate) fn limits(&self) -> &DrawLimits {
         &self.limits
     }
 
-    /// A call may record: a hook is running and the frame is within its
-    /// caps.
+    /// A call may record: a hook is running.
     pub(crate) fn ready(&self, what: &str) -> mlua::Result<()> {
         if !self.active {
             return Err(bad(what, "can only be called while a draw hook runs"));
         }
-        match &self.over {
-            Some(cap) => Err(mlua::Error::runtime(cap.clone())),
-            None => Ok(()),
-        }
-    }
-
-    /// Going over a cap: an error, and the frame is dropped whatever the
-    /// hook does next.
-    pub(crate) fn over(&mut self, what: &str, cap: impl std::fmt::Display) -> mlua::Error {
-        let message = format!("draw:{what}: {cap}");
-        self.over.get_or_insert_with(|| message.clone());
-        mlua::Error::runtime(message)
+        Ok(())
     }
 
     pub(crate) fn push(&mut self, what: &str, op: Op) -> mlua::Result<()> {
         self.ready(what)?;
-        if self.ops.len() >= self.limits.ops {
-            return Err(self.over(
-                what,
-                format!("more than {} draw calls in one frame", self.limits.ops),
-            ));
-        }
-        // How far from the layer's origin it is drawn, at most, its own
-        // coordinates with the scales in force, as 0.3 had it: past
-        // `DEVICE_REACH` the toolkit's software renderer crashed (a shadow
-        // of a picture 10^11 pixels across). Where the translations in
-        // force have moved the origin doesn't count, as in 0.3 (Astra's
-        // eleventh review, item 1: it refused what lands near the origin).
-        // A glyph is not counted, as in 0.3 (Astra's fourteenth review,
-        // item 2).
-        let local = f64::from(local_reach(&op));
-        if local * self.zoom > DEVICE_REACH {
-            return Err(bad(
-                what,
-                "drawn more than 10^8 pixels from the layer's origin, with the scales in force",
-            ));
-        }
-        // Where it lands on the screen, translations and turns too: a shape
-        // GTK may hand Cairo as curves, past `DRAWN_REACH` from the layer's
-        // origin, crashes GTK's renderers (Cairo's fixed point).
-        if let Some(reach) = self.screen.too_far(&op) {
-            return Err(bad(
-                what,
-                format!(
-                    "drawn {} pixels from the layer's origin on screen, where GTK can't draw it (2^22 = 4,194,304 at most, \
-                     but a rect, a picture or text)",
-                    reach.round()
-                ),
-            ));
-        }
-        self.screen.take(&op);
         self.ops.push(op);
         Ok(())
     }
 
-    /// Opens `parts` pushes (a mask or a blend has two).
     /// `draw:pop()`.
     pub(crate) fn pop(&mut self) -> mlua::Result<()> {
         let what = "pop";
         self.ready(what)?;
         match self.open.last() {
             None => return Err(bad(what, "nothing is pushed")),
-            Some((Open::Save, _)) => {
+            Some(Open::Save) => {
                 return Err(bad(
                     what,
                     "a save is open inside this push; restore it first",
                 ));
             }
-            Some((Open::Push, _)) => {}
+            Some(Open::Push) => {}
         }
         self.push(what, Op::Pop)?;
-        if let Some((_, zoom)) = self.open.pop() {
-            self.zoom = zoom;
-        }
-        self.pushes -= 1;
+        self.open.pop();
         Ok(())
     }
 
+    /// Opens `parts` pushes (a mask or a blend has two).
     pub(crate) fn open_push(&mut self, what: &str, op: Op, parts: usize) -> mlua::Result<()> {
-        self.ready(what)?;
-        self.nest(what, parts)?;
         self.push(what, op)?;
-        self.pushes += parts;
-        let zoom = self.zoom;
-        self.open
-            .extend(std::iter::repeat_n((Open::Push, zoom), parts));
+        self.open.extend(std::iter::repeat_n(Open::Push, parts));
         Ok(())
     }
 
+    /// Something the theme's author should know of this frame: each once.
     pub(crate) fn note(&mut self, message: String) {
-        if self.notes.len() < 32 && !self.notes.contains(&message) {
+        if !self.notes.contains(&message) {
             self.notes.push(message);
         }
     }
 
-    /// Room for `parts` more pushes or saves open at once
-    /// ([`DrawLimits::nesting`]): past it, the frame is dropped.
-    fn nest(&mut self, what: &str, parts: usize) -> mlua::Result<()> {
-        if self.open.len() + parts > self.limits.nesting {
-            let cap = self.limits.nesting;
-            return Err(self.over(
-                what,
-                format!("more than {cap} pushes and saves open at once"),
-            ));
-        }
-        Ok(())
-    }
-
-    /// `draw:push_blur(r)`, `r` as taken (`coord`, at least 0): past
-    /// [`check::MAX_BLUR`] as written, or past [`MAX_SCREEN_BLUR`] on screen
-    /// (through the transform in force and the window's scale), it is
-    /// blurred by that much, and the theme is told once. (0.3 refused a
-    /// blur past 100 as written; 0.4 refused one past 1,000 on screen until
-    /// the owner's decision of 2026-11-28.)
-    pub(crate) fn push_blur(&mut self, r: f32) -> mlua::Result<()> {
-        let what = "push_blur";
-        self.ready(what)?;
-        let written = check::MAX_BLUR as f32;
-        let on_screen = (MAX_SCREEN_BLUR / self.screen.blur_scale()) as f32;
-        let r = if r > written {
-            self.note(format!(
-                "draw:{what}: a blur of more than {written} px is drawn as {written}"
-            ));
-            written
-        } else {
-            r
-        };
-        let r = if r > on_screen {
-            self.note(format!(
-                "draw:{what}: a blur of more than {MAX_SCREEN_BLUR} pixels on screen, with the \
-                 transform in force, is drawn as {MAX_SCREEN_BLUR} there"
-            ));
-            on_screen
-        } else {
-            r
-        };
-        self.open_push(what, Op::PushBlur(r), 1)
-    }
-
     /// `draw:save()`.
     pub(crate) fn save(&mut self) -> mlua::Result<()> {
-        let what = "save";
-        self.ready(what)?;
-        self.nest(what, 1)?;
-        self.push(what, Op::Save)?;
-        self.saves += 1;
-        let zoom = self.zoom;
-        self.open.push((Open::Save, zoom));
+        self.push("save", Op::Save)?;
+        self.open.push(Open::Save);
         Ok(())
     }
 
@@ -640,39 +467,24 @@ impl Recorder {
         self.ready(what)?;
         match self.open.last() {
             None => return Err(bad(what, "nothing is saved")),
-            Some((Open::Push, _)) => {
+            Some(Open::Push) => {
                 return Err(bad(what, "a push is open inside this save; pop it first"));
             }
-            Some((Open::Save, _)) => {}
+            Some(Open::Save) => {}
         }
         self.push(what, Op::Restore)?;
-        if let Some((_, zoom)) = self.open.pop() {
-            self.zoom = zoom;
-        }
-        self.saves -= 1;
+        self.open.pop();
         Ok(())
+    }
+
+    /// `draw:push_blur(r)`, `r` as taken (`coord`, at least 0).
+    pub(crate) fn push_blur(&mut self, r: f32) -> mlua::Result<()> {
+        self.open_push("push_blur", Op::PushBlur(r), 1)
     }
 
     /// `draw:scale(sx, sy)`, each as taken (`coord`).
     pub(crate) fn scale(&mut self, sx: f32, sy: f32) -> mlua::Result<()> {
-        let what = "scale";
-        self.ready(what)?;
-        // Each scale is within the coordinates' range; scales one
-        // inside another multiply, and past a float's range the
-        // toolkit's software renderer stops drawing the whole window.
-        // Only those that enlarge are counted, and a smaller one
-        // takes nothing back: the toolkit folds scales that follow
-        // one another into one, so no run of them may pass the cap.
-        let zoom = self.zoom * f64::from(sx.abs().max(sy.abs())).max(1.0);
-        if zoom > MAX_ZOOM {
-            return Err(bad(
-                what,
-                "scales that together make sizes more than 10^14 times larger",
-            ));
-        }
-        self.push(what, Op::Scale(sx, sy))?;
-        self.zoom = zoom;
-        Ok(())
+        self.push("scale", Op::Scale(sx, sy))
     }
 
     /// `draw:glyph`'s glyph `index` (from 1) of the value, or of the value
@@ -694,69 +506,12 @@ fn bad(what: &str, problem: impl std::fmt::Display) -> mlua::Error {
     mlua::Error::runtime(format!("draw:{what}: {problem}"))
 }
 
-/// The largest coordinate taken: far beyond any window, small enough that
-/// the renderers' arithmetic stays exact.
-const FAR: f64 = 1.0e7;
-
-/// The most a `push_blur`'s radius may be on screen, in device pixels (its
-/// radius through the transform in force, scales and turns, and the
-/// window's scale): new in 0.4 (Astra's eighth review, item 1), a blur past
-/// it drawn as this ([`Recorder::push_blur`]). The software renderer blurs
-/// a surface of what is seen grown by about twice the radius on every
-/// side: a blur of 2,000 over one pixel took it some 240 MB and 2 s, one
-/// of 5,000 1.5 GB and 16 s, and one of 10,000 crashed it; GL drew them
-/// all. (`push_shadow`'s are held to 100 with the scales that enlarge, as
-/// 0.3 held them: [`push_shadows`]; a `draw:shadow`'s to 100 as written:
-/// [`shadow_tree`].)
-pub(crate) const MAX_SCREEN_BLUR: f64 = 1000.0;
-
-/// How far from a layer's origin, in its pixels, anything may be drawn,
-/// at most: a call that, with the scales in force, would reach further is
-/// refused. (Given a picture 10^10 pixels across or more to shadow, the
-/// toolkit's software renderer failed, or crashed; at 10^9 it drew.)
-const DEVICE_REACH: f64 = 1.0e8;
-
-/// How far from the origin, in the units it is drawn in, an operation can
-/// reach, at most (its text: a line of its bytes at its font's size).
-fn local_reach(op: &Op) -> f32 {
-    let far = |c: &[f32]| c.iter().fold(0.0f32, |m, v| m.max(v.abs()));
-    let rect = |r: &Rect| far(&[r[0], r[1], r[0] + r[2], r[1] + r[3]]);
-    let shadow = |s: &Shadow| far(&[s.x, s.y]) + s.spread.abs() + s.blur.abs();
-    match op {
-        Op::Rect { rect: r, .. }
-        | Op::RoundedRect { rect: r, .. }
-        | Op::Image { rect: r, .. }
-        | Op::Tile { rect: r, .. }
-        | Op::Animation { rect: r, .. }
-        | Op::PushClip { rect: r, .. } => rect(r),
-        Op::Border { rect: r, width, .. } => rect(r) + width,
-        Op::Shadow {
-            rect: r, shadow: s, ..
-        } => rect(r) + shadow(s),
-        Op::Circle { center, radius, .. } => far(center) + radius,
-        Op::Fill { path, .. } => path::reach(path),
-        Op::Stroke { path, stroke, .. } => path::reach(path) + stroke.width,
-        Op::Text { text, at, font, .. } => far(at) + font.size * (text.len() as f32 + 1.0),
-        // (A `push_shadow`'s spread is drawn by nothing: the app hands GTK a
-        // shadow's colour, offset and blur.)
-        Op::PushShadow(shadows) => shadows
-            .iter()
-            .map(|s| far(&[s.x, s.y]) + s.blur.abs())
-            .fold(0.0, f32::max),
-        _ => 0.0,
-    }
-}
-
-/// The most the scales in force at once that enlarge may multiply sizes
-/// by. With coordinates within [`FAR`], every number the toolkit works out
-/// stays a float's, however it folds them: a sum of calls' offsets at this
-/// zoom passes a float's range only past 10^16 calls (0.3 counted on its
-/// 4096; a frame's deadline lets a hook make some thousands).
-const MAX_ZOOM: f64 = 1.0e14;
-
+/// A coordinate, a size or any other number a draw call takes: finite, as
+/// a float (one past a float's range is the largest of its sign, as the
+/// WebAssembly host's `finite` has it).
 pub(crate) fn coord(what: &str, n: f64) -> mlua::Result<f32> {
     if n.is_finite() {
-        Ok(n.clamp(-FAR, FAR) as f32)
+        Ok(n.clamp(-f64::from(f32::MAX), f64::from(f32::MAX)) as f32)
     } else {
         Err(bad(what, "a number that isn't finite"))
     }
@@ -784,7 +539,7 @@ fn number(what: &str, v: &Value) -> mlua::Result<f64> {
 }
 
 /// The field names read on every call, made once: reading a table by a
-/// string made on the spot costs an allocation under the heap cap.
+/// string made on the spot costs an allocation.
 pub(crate) struct Keys {
     r: LuaString,
     g: LuaString,
@@ -889,11 +644,14 @@ fn gradient(keys: &Keys, what: &str, t: &Table, kind: &Value) -> mlua::Result<Gr
             match &*k.as_bytes() {
                 b"colors" => {
                     let Value::Table(list) = &v else {
-                        return Err(bad(what, "a gradient needs a list of 2 to 16 colours"));
+                        return Err(bad(what, "a gradient needs a list of 2 or more colours"));
                     };
                     let n = list.raw_len();
-                    if !(2..=16).contains(&n) {
-                        return Err(bad(what, format!("{n} colours; a gradient takes 2 to 16")));
+                    if n < 2 {
+                        return Err(bad(
+                            what,
+                            format!("{n} colours; a gradient takes 2 or more"),
+                        ));
                     }
                     for i in 1..=n {
                         g.colors
@@ -904,11 +662,7 @@ fn gradient(keys: &Keys, what: &str, t: &Table, kind: &Value) -> mlua::Result<Gr
                     let Value::Table(list) = &v else {
                         return Err(bad(what, "a gradient's stops are a list of numbers"));
                     };
-                    // One for each colour, at most: more are not read.
                     let n = list.raw_len();
-                    if n > 16 {
-                        return Err(bad(what, format!("{n} stops; a gradient takes 2 to 16")));
-                    }
                     for i in 1..=n {
                         let s = unit(what, &list.raw_get::<Value>(i)?)?;
                         if g.stops.last().is_some_and(|last| s < *last) {
@@ -954,10 +708,10 @@ fn gradient(keys: &Keys, what: &str, t: &Table, kind: &Value) -> mlua::Result<Gr
     }
     let n = g.colors.len();
     if n < 2 {
-        return Err(bad(what, "a gradient needs a list of 2 to 16 colours"));
+        return Err(bad(what, "a gradient needs a list of 2 or more colours"));
     }
     if g.stops.is_empty() {
-        g.stops = (0..n).map(|i| i as f32 / (n - 1) as f32).collect();
+        g.stops = even_stops(n);
     } else if g.stops.len() != n {
         return Err(bad(
             what,
@@ -965,6 +719,13 @@ fn gradient(keys: &Keys, what: &str, t: &Table, kind: &Value) -> mlua::Result<Gr
         ));
     }
     Ok(g)
+}
+
+/// `n` stops, even, from 0 to 1 (a gradient's own when it gives none; none
+/// for no colours, and 0 for one).
+pub(crate) fn even_stops(n: usize) -> Vec<f32> {
+    let last = n.saturating_sub(1).max(1) as f32;
+    (0..n).map(|i| i as f32 / last).collect()
 }
 
 /// A Paint: a colour or a gradient.
@@ -1003,31 +764,15 @@ pub(crate) fn corner(what: &str, n: f64) -> mlua::Result<f32> {
 
 /// `draw:circle`'s centre and radius, as it takes them.
 pub(crate) fn circle_at(what: &str, x: f64, y: f64, r: f64) -> mlua::Result<([f32; 2], f32)> {
-    Ok((
-        [coord(what, x)?, coord(what, y)?],
-        coord(what, r)?.clamp(0.0, path::MAX_RADIUS),
-    ))
+    Ok(([coord(what, x)?, coord(what, y)?], coord(what, r)?.max(0.0)))
 }
 
-/// `draw:circle`'s op: far from the origin, the curves a circle is made of
-/// (see `path::CONTOUR_REACH`).
-pub(crate) fn circle_op([x, y]: [f32; 2], r: f32, paint: Paint) -> Op {
-    let reach = (x.abs() + r).max(y.abs() + r);
-    if reach > path::CONTOUR_REACH && r > 0.0 {
-        let path = Rc::new(Path {
-            segments: path::circle_curves(x, y, r),
-        });
-        Op::Fill {
-            path,
-            paint,
-            rule: FillRule::Winding,
-        }
-    } else {
-        Op::Circle {
-            center: [x, y],
-            radius: r,
-            paint,
-        }
+/// `draw:circle`'s op.
+pub(crate) fn circle_op(center: [f32; 2], radius: f32, paint: Paint) -> Op {
+    Op::Circle {
+        center,
+        radius,
+        paint,
     }
 }
 
@@ -1049,38 +794,20 @@ fn refused(what: &str, notes: &Notes, fallback: &str) -> mlua::Error {
 }
 
 /// A Shadow table.
-fn shadow(lua: &Lua, rec: &mut Recorder, what: &str, v: &Value) -> mlua::Result<Shadow> {
+fn shadow(lua: &Lua, what: &str, v: &Value) -> mlua::Result<Shadow> {
     let tree = plain(lua, what, v)?;
-    shadow_tree(rec, what, &tree)
+    shadow_tree(what, &tree)
 }
 
-/// A Shadow table, as a value tree, read as a
-/// style's is (`check::shadow`): a blur past [`check::MAX_BLUR`] (100) as
-/// written is taken as 100, and the theme is told once (the owner's
-/// decision of 2026-11-28; 0.3 refused the frame); its offsets and spread
-/// are taken as ±1000. A `push_shadow`'s blur is held with the scales in
-/// force too ([`push_shadows`]).
-pub(crate) fn shadow_tree(
-    rec: &mut Recorder,
-    what: &str,
-    tree: &ThemeValue,
-) -> mlua::Result<Shadow> {
+/// A Shadow table, as a value tree, read as a style's is (`check::shadow`).
+pub(crate) fn shadow_tree(what: &str, tree: &ThemeValue) -> mlua::Result<Shadow> {
     let mut notes = Notes::default();
-    let shadow = check::shadow(tree, "shadow", &mut notes)
-        .ok_or_else(|| refused(what, &notes, "expected a shadow { x, y, blur, color }"))?;
-    let blur = tree.get("blur").and_then(ThemeValue::as_f64).unwrap_or(0.0);
-    if blur > check::MAX_BLUR {
-        rec.note(format!(
-            "draw:{what}: a shadow blurred by more than {} px is blurred by {}",
-            check::MAX_BLUR,
-            check::MAX_BLUR
-        ));
-    }
-    Ok(shadow)
+    check::shadow(tree, "shadow", &mut notes)
+        .ok_or_else(|| refused(what, &notes, "expected a shadow { x, y, blur, color }"))
 }
 
-/// `draw:push_shadow`'s list: a shadow or more. (0.3 took 1 to 8; 0.4,
-/// round 23, any number.)
+/// `draw:push_shadow`'s list: a shadow or more. (0.3 took 1 to 8; 0.4 any
+/// number.)
 pub(crate) fn shadow_count(what: &str, n: usize) -> mlua::Result<()> {
     if n == 0 {
         return Err(bad(what, "0 shadows; a list takes 1 or more"));
@@ -1088,34 +815,9 @@ pub(crate) fn shadow_count(what: &str, n: usize) -> mlua::Result<()> {
     Ok(())
 }
 
-/// The most a `push_shadow`'s blur may be with the scales in force that
-/// enlarge, in the layer's pixels (kept in round 23: past about 10^6 the
-/// software renderer crashed).
-pub(crate) const PUSH_SHADOW_BLUR: f64 = 100.0;
-
-/// `draw:push_shadow(shadows)`, its shadows read: each blurred by
-/// [`PUSH_SHADOW_BLUR`] at most with the scales in force, a blur past it
-/// taken as that, and the theme told once (the owner's decision of
-/// 2026-11-28; 0.3 and 0.4 until then refused the frame).
-pub(crate) fn push_shadows(rec: &mut Recorder, mut shadows: Vec<Shadow>) -> mlua::Result<()> {
-    let what = "push_shadow";
-    // The blur cap is of the layer's pixels, with the scales in
-    // force: blurred by a million pixels or so, the shadow of
-    // anything, however small, crashed the toolkit's software
-    // renderer (at a scale of 10^4, a blur of 100; at 10^6, of 4
-    // on a screen of twice the pixels).
-    let cap = PUSH_SHADOW_BLUR;
-    let most = (cap / rec.zoom) as f32;
-    if shadows.iter().any(|sh| sh.blur > most) {
-        rec.note(format!(
-            "draw:{what}: a shadow blurred by more than {cap} px, with the scales in force, is \
-             blurred by {cap} there"
-        ));
-        for sh in &mut shadows {
-            sh.blur = sh.blur.min(most);
-        }
-    }
-    rec.open_push(what, Op::PushShadow(shadows), 1)
+/// `draw:push_shadow(shadows)`, its shadows read.
+pub(crate) fn push_shadows(rec: &mut Recorder, shadows: Vec<Shadow>) -> mlua::Result<()> {
+    rec.open_push("push_shadow", Op::PushShadow(shadows), 1)
 }
 
 /// `draw:text_size`'s answer for `text` in `font`: what measures text (the
@@ -1156,9 +858,9 @@ pub(crate) fn radius_of(what: &str, corners: [f64; 4]) -> mlua::Result<Radius> {
     Ok(Radius(r))
 }
 
-/// A border's width, as `draw:border` takes it: 0 to 1000.
+/// A border's width, as `draw:border` takes it: 0 or more.
 pub(crate) fn border_width(what: &str, n: f64) -> mlua::Result<f32> {
-    Ok(coord(what, n)?.clamp(0.0, 1000.0))
+    Ok(coord(what, n)?.max(0.0))
 }
 
 fn word<T: Copy>(what: &str, v: &Value, words: &[(&'static str, T)]) -> mlua::Result<T> {
@@ -1178,13 +880,13 @@ fn word<T: Copy>(what: &str, v: &Value, words: &[(&'static str, T)]) -> mlua::Re
     })
 }
 
-/// A stroke's width, as a stroke takes it: above 0, at most 1000.
+/// A stroke's width, as a stroke takes it: above 0.
 pub(crate) fn stroke_width(what: &str, n: f64) -> mlua::Result<f32> {
     let w = coord(what, n)?;
     if w <= 0.0 {
         return Err(bad(what, "a stroke's width must be above 0"));
     }
-    Ok(w.min(1000.0))
+    Ok(w)
 }
 
 /// The stroke a width alone makes (`draw:stroke(path, width, paint)`).
@@ -1216,9 +918,8 @@ pub(crate) const RULES: [(&str, FillRule); 2] = [
 ];
 
 /// A stroke's dash of `n` lengths, the `i`th (from 0) `length(i)`: each at
-/// least 0, and none at all if they never draw or never move on. (0.3's
-/// 16 lengths at most is gone in 0.4, round 23: the lengths are read one
-/// by one, as many as the theme's heap or the module's memory holds.)
+/// least 0. (0.3's 16 lengths at most is gone in 0.4: the lengths are read
+/// one by one, as many as the theme's heap or the module's memory holds.)
 pub(crate) fn dash_lengths(
     what: &str,
     n: usize,
@@ -1227,10 +928,6 @@ pub(crate) fn dash_lengths(
     let mut dash = Vec::with_capacity(n);
     for i in 0..n {
         dash.push(coord(what, length(i)?)?.max(0.0));
-    }
-    // GSK refuses a dash that never draws or never moves on.
-    if dash.iter().sum::<f32>() <= 0.0 {
-        dash.clear();
     }
     Ok(dash)
 }
@@ -1326,10 +1023,6 @@ pub struct Begin {
     /// that readout's): what a field's allowance and last picture are
     /// kept by.
     pub layer: u64,
-    /// The device pixels to the layer's pixel, each way (the window's
-    /// scale): what lands on screen is checked in those
-    /// ([`crate::cost::Screen`]).
-    pub density: f32,
 }
 
 impl Default for Begin {
@@ -1341,7 +1034,6 @@ impl Default for Begin {
             motion: true,
             still: false,
             layer: 0,
-            density: 1.0,
         }
     }
 }
@@ -1429,7 +1121,6 @@ impl Api {
             motion,
             still,
             layer,
-            density,
         } = *frame;
         // A preview's tile: what each tile takes of a module's picture is
         // its own, for that tile only.
@@ -1447,22 +1138,13 @@ impl Api {
         rec.active = true;
         rec.ops.clear();
         rec.open.clear();
-        rec.zoom = 1.0;
-        rec.pushes = 0;
-        rec.saves = 0;
-        rec.segments = 0;
-        rec.svg_bytes = 0;
-        rec.text_calls = 0;
-        rec.over = None;
         rec.glyphs = glyphs;
         rec.notes.clear();
-        rec.screen = crate::cost::Screen::new(density);
     }
 
     /// The hook has returned: what it drew, with whatever it left open
-    /// closed; or the cap it went over (the frame is dropped). Either way
-    /// the recorder takes no more calls.
-    pub fn finish(&self) -> Result<DisplayList, String> {
+    /// closed. The recorder takes no more calls.
+    pub fn finish(&self) -> DisplayList {
         let done = self.finish_frame();
         self.end_tile();
         done
@@ -1479,19 +1161,15 @@ impl Api {
         }
     }
 
-    fn finish_frame(&self) -> Result<DisplayList, String> {
+    fn finish_frame(&self) -> DisplayList {
         let mut rec = self.shared.recorder.borrow_mut();
         rec.active = false;
-        if let Some(cap) = rec.over.take() {
-            rec.ops.clear();
-            rec.open.clear();
-            return Err(cap);
-        }
         let left = rec.open.len();
         self.shared.unbalanced.set(left > 0);
         if left > 0 {
-            let (pushes, saves) = (rec.pushes, rec.saves);
-            while let Some((open, _)) = rec.open.pop() {
+            let saves = rec.open.iter().filter(|o| **o == Open::Save).count();
+            let pushes = left - saves;
+            while let Some(open) = rec.open.pop() {
                 rec.ops.push(match open {
                     Open::Push => Op::Pop,
                     Open::Save => Op::Restore,
@@ -1501,9 +1179,9 @@ impl Api {
                 "{pushes} pushes and {saves} saves were left open when draw returned; they were closed"
             ));
         }
-        Ok(DisplayList {
+        DisplayList {
             ops: std::mem::take(&mut rec.ops),
-        })
+        }
     }
 
     /// Seconds until an animation the finished frame drew on its layer's
@@ -1528,7 +1206,6 @@ impl Api {
             rec.active = false;
             rec.due = None;
             rec.retry = None;
-            rec.over = None;
             rec.ops.clear();
             rec.open.clear();
         }
@@ -1547,7 +1224,7 @@ impl Api {
         let mut notes = std::mem::take(&mut self.shared.recorder.borrow_mut().notes);
         notes.extend(self.shared.pictures.borrow_mut().take_notes());
         let mut told = self.shared.told.borrow_mut();
-        notes.retain(|n| told.len() < 256 && told.insert(n.clone()));
+        notes.retain(|n| told.insert(n.clone()));
         notes
     }
 
@@ -1763,7 +1440,7 @@ fn draw_table(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<Table> {
                 v => word(what, v, &RULES)?,
             };
             let paint = paint(&k, what, &p)?;
-            let path = take_path(&s, what, &path)?;
+            let path = take_path(what, &path)?;
             s.recorder
                 .borrow_mut()
                 .push(what, Op::Fill { path, paint, rule })
@@ -1777,7 +1454,7 @@ fn draw_table(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<Table> {
             s.recorder.borrow().ready(what)?;
             let stroke = stroke(what, &line)?;
             let paint = paint(&k, what, &p)?;
-            let path = take_path(&s, what, &path)?;
+            let path = take_path(what, &path)?;
             s.recorder.borrow_mut().push(
                 what,
                 Op::Stroke {
@@ -1815,7 +1492,7 @@ fn draw_table(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<Table> {
                 let op = Op::Shadow {
                     rect: rect(what, x, y, w, h)?,
                     radius: radius(what, &r)?,
-                    shadow: shadow(lua, &mut rec, what, &sh)?,
+                    shadow: shadow(lua, what, &sh)?,
                 };
                 rec.push(what, op)
             },
@@ -2007,7 +1684,7 @@ fn draw_table(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<Table> {
             rec.ready(what)?;
             let mut shadows = Vec::with_capacity(n);
             for i in 1..=n {
-                shadows.push(shadow(lua, &mut rec, what, &list.raw_get::<Value>(i)?)?);
+                shadows.push(shadow(lua, what, &list.raw_get::<Value>(i)?)?);
             }
             push_shadows(&mut rec, shadows)
         })?,
@@ -2086,8 +1763,8 @@ fn draw_table(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<Table> {
     Ok(t)
 }
 
-/// The text and font of a text call, within the text caps. The font
-/// merges onto the style's body text; what is wrong in it is noted.
+/// The text and font of a text call. The font merges onto the style's body
+/// text; what is wrong in it is noted.
 fn text_and_font(
     lua: &Lua,
     rec: &mut Recorder,
@@ -2104,34 +1781,19 @@ fn text_and_font(
     })
 }
 
-/// A text call's text, within the cap on its bytes: what is checked before
-/// it is read at all.
-pub(crate) fn text_fits(rec: &mut Recorder, what: &str, len: usize) -> mlua::Result<()> {
-    if len > rec.limits.text_bytes {
-        let cap = rec.limits.text_bytes;
-        return Err(rec.over(what, format!("text of more than {cap} bytes")));
-    }
-    Ok(())
-}
-
 /// [`text_and_font`] of the text's `bytes` and its font as a value tree
-/// (`None`: none given), the font read only once the text has passed:
-/// a Luau theme's, or a theme's own module's.
+/// (`None`: none given), the font read once the text has passed: a Luau
+/// theme's, or a theme's own module's.
 pub(crate) fn text_and_font_of(
     rec: &mut Recorder,
     what: &str,
     bytes: &[u8],
     font: impl FnOnce() -> mlua::Result<Option<ThemeValue>>,
 ) -> mlua::Result<(String, Font)> {
-    text_fits(rec, what, bytes.len())?;
-    if rec.text_calls >= rec.limits.text_calls {
-        let cap = rec.limits.text_calls;
-        return Err(rec.over(what, format!("more than {cap} text calls in one frame")));
-    }
-    rec.text_calls += 1;
     let Ok(text) = std::str::from_utf8(bytes) else {
         return Err(bad(what, "text that isn't UTF-8"));
     };
+    // (Pango's text is C text, which ends at a NUL.)
     if text.chars().any(|c| c == '\0') {
         return Err(bad(what, "text with a NUL in it"));
     }
@@ -2149,67 +1811,7 @@ pub(crate) fn text_and_font_of(
     Ok((text.to_string(), font))
 }
 
-/// The path of a fill or a stroke, its segments counted against the cap.
-fn take_path(shared: &Shared, what: &str, v: &Value) -> mlua::Result<Rc<Path>> {
-    take_path_with(shared, what, |room| path::read(v, room))
-}
-
-/// The path `read` reads (in at most the segments it is given room for),
-/// its segments counted against the cap: a Luau theme's path table, or a
-/// theme's own module's path numbers.
-pub(crate) fn take_path_with(
-    shared: &Shared,
-    what: &str,
-    read: impl FnOnce(path::Room) -> Result<(Path, usize), path::Problem>,
-) -> mlua::Result<Rc<Path>> {
-    let room = {
-        let rec = shared.recorder.borrow();
-        path::Room {
-            segments: rec.limits.path_segments.saturating_sub(rec.segments),
-            svg_bytes: rec.limits.svg_bytes.saturating_sub(rec.svg_bytes),
-        }
-    };
-    let _ = path::taken_as_nothing();
-    let read = read(room);
-    let nothing = path::taken_as_nothing();
-    match read {
-        Ok((path, segments)) => {
-            let svg: usize = path
-                .segments
-                .iter()
-                .map(|s| match s {
-                    path::Segment::Svg(d) | path::Segment::NoPath(d) => d.len(),
-                    _ => 0,
-                })
-                .sum();
-            let mut rec = shared.recorder.borrow_mut();
-            rec.segments += segments;
-            rec.svg_bytes += svg;
-            if nothing {
-                rec.note(
-                    "gmnb.svg_path: SVG data with a comma before a command or at the end, of \
-                     which GTK makes no path: that part draws nothing"
-                        .into(),
-                );
-            }
-            Ok(Rc::new(path))
-        }
-        Err(path::Problem::TooLong) => {
-            let mut rec = shared.recorder.borrow_mut();
-            let cap = rec.limits.path_segments;
-            Err(rec.over(what, format!("more than {cap} path segments in one frame")))
-        }
-        Err(path::Problem::TooMuchSvg) => {
-            let mut rec = shared.recorder.borrow_mut();
-            let cap = rec.limits.svg_bytes;
-            Err(rec.over(
-                what,
-                format!(
-                    "more than {} KiB of SVG path data in one frame (each use of a path counts)",
-                    cap >> 10
-                ),
-            ))
-        }
-        Err(path::Problem::Bad(message)) => Err(bad(what, message)),
-    }
+/// The path of a fill or a stroke.
+fn take_path(what: &str, v: &Value) -> mlua::Result<Rc<Path>> {
+    path::read(v).map(Rc::new).map_err(|m| bad(what, m))
 }

@@ -1514,20 +1514,17 @@ impl Hub {
         result
     }
 
-    /// The tile of one choice of an option with a `preview`, shown at
-    /// `density` device pixels to each of its own (its scale): the draw
-    /// API's checks of what lands on screen are in those.
+    /// The tile of one choice of an option with a `preview`.
     pub fn preview(
         &self,
         option: &OptionDef,
         choice: &gmnb_theme::theme::Choice,
-        density: f32,
     ) -> Option<DisplayList> {
         let result = {
             let ctx = self.frame_ctx.borrow();
             let theme = self.theme.borrow();
             let theme = theme.as_ref()?;
-            theme.preview_choice_at(option, choice, &ctx, density)
+            theme.preview_choice(option, choice, &ctx)
         };
         // As after `visible`: a theme whose engine stopped drawing it
         // is unloaded (Gemini's second review, item 2).

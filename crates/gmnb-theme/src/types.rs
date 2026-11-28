@@ -73,7 +73,7 @@ impl Pixels {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Gradient {
     pub kind: GradientKind,
-    /// 2 to 16.
+    /// 2 or more.
     pub colors: Vec<Rgba>,
     /// One per colour, 0 to 1, never decreasing.
     pub stops: Vec<f32>,

@@ -1900,10 +1900,7 @@ impl Theme {
                 return Err(Failure::Failed(e));
             }
         };
-        match self.api.finish() {
-            Ok(list) => drawn.list = list,
-            Err(cap) => return Err(Failure::Failed(ThemeError::Limit(cap))),
-        }
+        drawn.list = self.api.finish();
         drawn.again = again.as_f64();
         // An animation drawn on the layer's clock asks for its next frame
         // itself; what `draw` returned stays what `draw` returned.
@@ -1965,10 +1962,7 @@ impl Theme {
                 return Err(Failure::Failed(e));
             }
         };
-        match self.api.finish() {
-            Ok(list) => drawn.list = list,
-            Err(cap) => return Err(Failure::Failed(ThemeError::Limit(cap))),
-        }
+        drawn.list = self.api.finish();
         drawn.again = again;
         drawn.due = self.api.take_due();
         drawn.retry = self.api.take_retry();
@@ -1976,48 +1970,33 @@ impl Theme {
     }
 
     /// Draws the tile of one choice of a `choice` option with a
-    /// `preview`: a still picture of [`layer::PREVIEW_SIZE`], on a screen
-    /// of one device pixel to the tile's ([`Theme::preview_at`]).
+    /// `preview`: a still picture of [`layer::PREVIEW_SIZE`].
     pub fn preview(
         &self,
         option: &OptionDef,
         choice: &str,
         ctx: &Ctx,
     ) -> Result<DisplayList, ThemeError> {
-        self.preview_at(option, choice, ctx, 1.0)
-    }
-
-    /// [`Theme::preview`], the tile shown at `density` device pixels to
-    /// its own, each way (its widget's scale): what lands on screen, its
-    /// blurs and how far it reaches, is checked in those pixels.
-    pub fn preview_at(
-        &self,
-        option: &OptionDef,
-        choice: &str,
-        ctx: &Ctx,
-        density: f32,
-    ) -> Result<DisplayList, ThemeError> {
         // (The first choice of that id: Settings asks by the choice itself,
-        // [`Theme::preview_choice_at`].)
+        // [`Theme::preview_choice`].)
         let index = match &option.kind {
             OptionKind::Choice { choices, .. } => {
                 choices.iter().find(|c| c.id == choice).map(|c| c.index)
             }
             _ => None,
         };
-        self.preview_with(option, choice, index, ctx, density)
+        self.preview_with(option, choice, index, ctx)
     }
 
-    /// [`Theme::preview_at`] of `choice` itself: a module's `preview` is
-    /// given its index as written, also where another choice has its id.
-    pub fn preview_choice_at(
+    /// [`Theme::preview`] of `choice` itself: a module's `preview` is given
+    /// its index as written, also where another choice has its id.
+    pub fn preview_choice(
         &self,
         option: &OptionDef,
         choice: &Choice,
         ctx: &Ctx,
-        density: f32,
     ) -> Result<DisplayList, ThemeError> {
-        self.preview_with(option, &choice.id, Some(choice.index), ctx, density)
+        self.preview_with(option, &choice.id, Some(choice.index), ctx)
     }
 
     fn preview_with(
@@ -2026,7 +2005,6 @@ impl Theme {
         choice: &str,
         index: Option<usize>,
         ctx: &Ctx,
-        density: f32,
     ) -> Result<DisplayList, ThemeError> {
         let OptionKind::Choice {
             preview: Some(hook),
@@ -2041,7 +2019,6 @@ impl Theme {
             self.api.begin(&draw::Begin {
                 still: true,
                 layer: u64::MAX,
-                density,
                 ..draw::Begin::default()
             });
             // (Its index as written; a choice not among the option's, -1.)
@@ -2058,7 +2035,7 @@ impl Theme {
                 self.api.abandon();
                 return Err(e);
             }
-            return self.api.finish().map_err(ThemeError::Limit);
+            return Ok(self.api.finish());
         }
         self.fill_ctx(ctx)?;
         self.sync_base_font();
@@ -2067,7 +2044,6 @@ impl Theme {
         self.api.begin(&draw::Begin {
             still: true,
             layer: u64::MAX,
-            density,
             ..draw::Begin::default()
         });
         let result = self
@@ -2077,7 +2053,7 @@ impl Theme {
             self.api.abandon();
             return Err(e);
         }
-        self.api.finish().map_err(ThemeError::Limit)
+        Ok(self.api.finish())
     }
 
     /// What the theme's author should know of its drawing since the last
@@ -2130,7 +2106,6 @@ fn begin(kind: LayerKind, frame: &Frame) -> draw::Begin {
         motion: frame.motion,
         still: false,
         layer: which << 60 | (place & ((1 << 60) - 1)),
-        density: frame.density,
     }
 }
 

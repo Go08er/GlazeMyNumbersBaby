@@ -1293,8 +1293,6 @@ return { api = 1, name = "Degenerate", layers = { background = { draw = function
     draw:rect(0, 0, 50, 50, "#ffffff00")
     draw:rect(0, 0, 50, 50, gmnb.linear({ from = { 5, 5 }, to = { 5, 5 }, colors = two }))
     draw:rect(0, 0, 50, 50, gmnb.linear({ colors = { "#ff0000", "#ff0000" } }))
-    draw:rect(0, 0, 50, 50, gmnb.radial({ center = { 5, 5 }, radius = 0, colors = two }))
-    draw:rect(0, 0, 50, 50, gmnb.radial({ at = { 0, 0 }, radius = "closest-side", colors = two }))
     draw:rect(0, 0, 50, 50, gmnb.radial({ colors = two, stops = { 0.5, 0.5 } }))
     draw:rect(0, 0, 50, 50, gmnb.conic({ colors = two, stops = { 1, 1 } }))
     draw:rect(0, 0, 0, 50, gmnb.conic({ colors = two }))

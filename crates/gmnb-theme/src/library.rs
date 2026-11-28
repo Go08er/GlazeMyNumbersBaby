@@ -116,13 +116,14 @@ fn color_table(lua: &Lua, c: Rgba) -> mlua::Result<Table> {
     Ok(t)
 }
 
-fn color_list(what: &str, v: &Value, min: usize, max: usize) -> mlua::Result<Vec<Rgba>> {
+/// A list of `min` colours or more.
+fn color_list(what: &str, v: &Value, min: usize) -> mlua::Result<Vec<Rgba>> {
     let Value::Table(t) = v else {
         return Err(bad(what, "expected a list of colours"));
     };
     let n = t.raw_len();
-    if n < min || n > max {
-        return Err(bad(what, format!("{n} colours; expected {min} to {max}")));
+    if n < min {
+        return Err(bad(what, format!("{n} colours; expected {min} or more")));
     }
     (1..=n)
         .map(|i| color_arg(what, &t.raw_get::<Value>(i)?))
@@ -152,10 +153,10 @@ fn gradient(lua: &Lua, kind: &'static str, spec: Value) -> mlua::Result<Table> {
     let Value::Table(spec) = spec else {
         return Err(bad(kind, "expected a table { colors = { … }, … }"));
     };
-    let colors = color_list(kind, &spec.raw_get::<Value>("colors")?, 2, 16)?;
+    let colors = color_list(kind, &spec.raw_get::<Value>("colors")?, 2)?;
     let n = colors.len();
     let stops: Vec<f32> = match spec.raw_get::<Value>("stops")? {
-        Value::Nil => (0..n).map(|i| i as f32 / (n - 1) as f32).collect(),
+        Value::Nil => crate::draw::even_stops(n),
         Value::Table(given) => {
             if given.raw_len() != n {
                 return Err(bad(kind, format!("expected {n} stops, one per colour")));
@@ -355,7 +356,7 @@ pub fn register(
         "worst_contrast",
         light(lua, |_, (c, against): (Value, Value)| {
             let c = rgb(color_arg("worst_contrast", &c)?);
-            let list: Vec<Rgb> = color_list("worst_contrast", &against, 1, 64)?
+            let list: Vec<Rgb> = color_list("worst_contrast", &against, 1)?
                 .into_iter()
                 .map(rgb)
                 .collect();

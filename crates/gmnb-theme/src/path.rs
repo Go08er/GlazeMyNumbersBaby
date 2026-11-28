@@ -27,14 +27,8 @@ pub enum Segment {
     RoundedRect(f32, f32, f32, f32, Radius),
     /// Centre and radius.
     Circle(f32, f32, f32),
-    /// SVG path data (`gsk_path_parse`), checked by [`svg_segments`].
+    /// SVG path data (`gsk_path_parse`), checked by [`check_svg`].
     Svg(Rc<str>),
-    /// SVG path data GTK's parser makes no path of (a comma before a
-    /// command, or at the end: 17-CE1), checked to its end as any is: its
-    /// bytes and segments count, as an `Svg`'s, but it is no part of the
-    /// path's shape, nothing of it is handed GTK, and the contour it is in
-    /// goes on past it (Astra's eighteenth review, C4, and Claude's, CC2).
-    NoPath(Rc<str>),
 }
 
 /// A path as it was when it was drawn.
@@ -154,7 +148,7 @@ pub(crate) fn register(lua: &Lua, gmnb: &Table) -> mlua::Result<()> {
                 ));
             };
             let text = d.to_str()?;
-            svg_segments(&text).map_err(|e| mlua::Error::runtime(format!("gmnb.svg_path: {e}")))?;
+            check_svg(&text).map_err(|e| mlua::Error::runtime(format!("gmnb.svg_path: {e}")))?;
             let path = lua.create_table_with_capacity(2, 0)?;
             path.raw_seti(1, SVG)?;
             path.raw_seti(2, d.clone())?;
@@ -165,55 +159,16 @@ pub(crate) fn register(lua: &Lua, gmnb: &Table) -> mlua::Result<()> {
     Ok(())
 }
 
-thread_local! {
-    /// The last path read had SVG data GTK makes no path of
-    /// ([`taken_as_nothing`]).
-    static DRAWS_NOTHING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// Whether the path read last had SVG data GTK makes no path of (a comma
-/// before a command or at the end), which draws nothing; asked once.
-pub(crate) fn taken_as_nothing() -> bool {
-    DRAWS_NOTHING.with(|n| n.replace(false))
-}
-
-/// Why a path can't be drawn.
-pub(crate) enum Problem {
-    /// More segments than the frame has room for.
-    TooLong,
-    /// More SVG path data (every use of it counted) than the frame has room
-    /// for: refused before it is read.
-    TooMuchSvg,
-    Bad(String),
-}
-
-/// What a frame has left for the paths it fills and strokes.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Room {
-    /// Segments.
-    pub(crate) segments: usize,
-    /// Bytes of SVG path data.
-    pub(crate) svg_bytes: usize,
-}
-
-/// Reads a path table of at most `room` segments: the path, and how many
-/// segments it counts for (SVG data counts for each of its commands).
-pub(crate) fn read(v: &Value, room: Room) -> Result<(Path, usize), Problem> {
+/// Reads a path table: the path, checked.
+pub(crate) fn read(v: &Value) -> Result<Path, String> {
     let Value::Table(t) = v else {
-        return Err(Problem::Bad(
-            "expected a path (gmnb.path(), gmnb.svg_path())".into(),
-        ));
+        return Err("expected a path (gmnb.path(), gmnb.svg_path())".into());
     };
-    // A segment is at most nine numbers, and counts for one at least (SVG
-    // data has a command): a longer table can't fit (rounded up: 17-A2).
-    if t.raw_len().div_ceil(9) > room.segments {
-        return Err(Problem::TooLong);
-    }
     let values: Vec<Value> = t
         .sequence_values::<Value>()
         .collect::<mlua::Result<_>>()
-        .map_err(|e| Problem::Bad(e.to_string()))?;
-    read_values(&values, room, &|_| None)
+        .map_err(|e| e.to_string())?;
+    read_values(&values, &|_| None)
 }
 
 /// Reads a path given as the numbers a path table holds (a theme's own
@@ -222,539 +177,103 @@ pub(crate) fn read(v: &Value, room: Room) -> Result<(Path, usize), Problem> {
 /// numbers hold a number `svg` gives the data of (`None`: it gives none).
 pub(crate) fn read_numbers(
     numbers: &[f64],
-    room: Room,
     svg: &dyn Fn(f64) -> Option<Rc<str>>,
-) -> Result<(Path, usize), Problem> {
-    if numbers.len().div_ceil(9) > room.segments {
-        return Err(Problem::TooLong);
-    }
+) -> Result<Path, String> {
     let values: Vec<Value> = numbers.iter().map(|n| Value::Number(*n)).collect();
-    read_values(&values, room, svg)
+    read_values(&values, svg)
 }
 
 /// A path table's values, read (`svg`: SVG data a number stands for).
-fn read_values(
-    values: &[Value],
-    room: Room,
-    svg: &dyn Fn(f64) -> Option<Rc<str>>,
-) -> Result<(Path, usize), Problem> {
+fn read_values(values: &[Value], svg: &dyn Fn(f64) -> Option<Rc<str>>) -> Result<Path, String> {
     const NOT_A_PATH: &str = "not a path: it holds something a builder didn't put there";
-    let bad = |m: &str| Problem::Bad(m.to_string());
     let mut at = 0;
     let mut segments = Vec::new();
-    let mut used = 0usize;
-    let mut svg_used = 0usize;
     while at < values.len() {
         let code = match &values[at] {
             Value::Integer(i) => *i,
             Value::Number(n) if n.fract() == 0.0 => *n as i64,
-            _ => return Err(bad(NOT_A_PATH)),
+            _ => return Err(NOT_A_PATH.into()),
         };
         at += 1;
-        let mut n = |what: &str| -> Result<f32, Problem> {
+        let mut n = |what: &str| -> Result<f32, String> {
             let x = match values.get(at) {
                 Some(Value::Integer(i)) => *i as f64,
                 Some(Value::Number(n)) => *n,
-                Some(_) => return Err(Problem::Bad(format!("a path's {what} needs numbers"))),
-                None => return Err(Problem::Bad(format!("a path cut short in its {what}"))),
+                Some(_) => return Err(format!("a path's {what} needs numbers")),
+                None => return Err(format!("a path cut short in its {what}")),
             };
             at += 1;
             if !x.is_finite() {
-                return Err(Problem::Bad(format!(
-                    "a path's {what} has a number that isn't finite"
-                )));
+                return Err(format!("a path's {what} has a number that isn't finite"));
             }
-            Ok(x.clamp(-1.0e7, 1.0e7) as f32)
+            // (As a float: one past its range is the largest of its sign.)
+            Ok(x.clamp(-f64::from(f32::MAX), f64::from(f32::MAX)) as f32)
         };
-        let (segment, cost) = match code {
-            MOVE => (Segment::MoveTo(n("move_to")?, n("move_to")?), 1),
-            LINE => (Segment::LineTo(n("line_to")?, n("line_to")?), 1),
+        let segment = match code {
+            MOVE => Segment::MoveTo(n("move_to")?, n("move_to")?),
+            LINE => Segment::LineTo(n("line_to")?, n("line_to")?),
             QUAD => {
                 let w = "quad_to";
-                (Segment::QuadTo(n(w)?, n(w)?, n(w)?, n(w)?), 1)
+                Segment::QuadTo(n(w)?, n(w)?, n(w)?, n(w)?)
             }
             CURVE => {
                 let w = "curve_to";
-                (
-                    Segment::CurveTo(n(w)?, n(w)?, n(w)?, n(w)?, n(w)?, n(w)?),
-                    1,
-                )
+                Segment::CurveTo(n(w)?, n(w)?, n(w)?, n(w)?, n(w)?, n(w)?)
             }
-            CLOSE => (Segment::Close, 1),
+            CLOSE => Segment::Close,
             RECT => {
                 let w = "rect";
-                (
-                    Segment::Rect(n(w)?, n(w)?, n(w)?.max(0.0), n(w)?.max(0.0)),
-                    1,
-                )
+                Segment::Rect(n(w)?, n(w)?, n(w)?.max(0.0), n(w)?.max(0.0))
             }
             ROUNDED => {
                 let w = "rounded_rect";
                 let (x, y, wd, h) = (n(w)?, n(w)?, n(w)?.max(0.0), n(w)?.max(0.0));
                 let r = [
-                    n(w)?.clamp(0.0, MAX_RADIUS),
-                    n(w)?.clamp(0.0, MAX_RADIUS),
-                    n(w)?.clamp(0.0, MAX_RADIUS),
-                    n(w)?.clamp(0.0, MAX_RADIUS),
+                    n(w)?.max(0.0),
+                    n(w)?.max(0.0),
+                    n(w)?.max(0.0),
+                    n(w)?.max(0.0),
                 ];
-                (Segment::RoundedRect(x, y, wd, h, Radius(r)), 1)
+                Segment::RoundedRect(x, y, wd, h, Radius(r))
             }
             CIRCLE => {
                 let w = "circle";
-                (
-                    Segment::Circle(n(w)?, n(w)?, n(w)?.clamp(0.0, MAX_RADIUS)),
-                    1,
-                )
+                Segment::Circle(n(w)?, n(w)?, n(w)?.max(0.0))
             }
             SVG => {
                 let text: Rc<str> = match values.get(at) {
                     Some(Value::String(d)) => match d.to_str() {
                         Ok(text) => Rc::from(&*text),
-                        Err(_) => return Err(bad("SVG path data that isn't UTF-8")),
+                        Err(_) => return Err("SVG path data that isn't UTF-8".into()),
                     },
                     Some(Value::Number(n)) => match svg(*n) {
                         Some(text) => text,
-                        None => return Err(bad("not a path: its SVG data is missing")),
+                        None => return Err("not a path: its SVG data is missing".into()),
                     },
-                    _ => return Err(bad("not a path: its SVG data is missing")),
+                    _ => return Err("not a path: its SVG data is missing".into()),
                 };
                 at += 1;
-                // (Every use counts, and before the text is read: a long one
-                // used again and again is read, measured and drawn each time.)
-                svg_used = svg_used.saturating_add(text.len());
-                if svg_used > room.svg_bytes {
-                    return Err(Problem::TooMuchSvg);
-                }
-                let (cost, _, bounds) = svg_shape(&text).map_err(Problem::Bad)?;
-                // (Data GTK makes no path of, which draws nothing: noted
-                // where the path is taken. 17-CE1.)
-                if bounds.is_none() {
-                    DRAWS_NOTHING.with(|n| n.set(true));
-                    (Segment::NoPath(text), cost)
-                } else {
-                    (Segment::Svg(text), cost)
-                }
+                Segment::Svg(text)
             }
-            _ => return Err(bad(NOT_A_PATH)),
+            _ => return Err(NOT_A_PATH.into()),
         };
-        // A circle or a rounded rectangle reaching far from the origin is
-        // given as the curves it is made of, and counts as them (6 or 10
-        // segments: counted as one, 16 384 of them had 200 000 lines).
-        let segment = match segment {
-            Segment::Circle(x, y, r) if !near(&[x - r, x + r, y - r, y + r]) => {
-                Err(circle_curves(x, y, r))
-            }
-            Segment::RoundedRect(x, y, w, h, r) if !near(&[x, x + w, y, y + h]) => {
-                Err(rounded_curves(x, y, w, h, &r))
-            }
-            segment => Ok(segment),
-        };
-        let cost = match &segment {
-            Ok(_) => cost,
-            Err(curves) => curves.len(),
-        };
-        used += cost;
-        if used > room.segments {
-            return Err(Problem::TooLong);
-        }
-        match segment {
-            Ok(segment) => segments.push(segment),
-            Err(curves) => segments.extend(curves),
-        }
+        segments.push(segment);
     }
-    Ok((Path { segments }, used))
+    Ok(Path { segments })
 }
 
-/// How far from the origin, in a path's own units, the points of a circle
-/// or a rounded rectangle may be for the toolkit's own shape to be drawn.
-/// Its circles and rounded corners are worked out in single precision to
-/// half a unit, and cost it more the further out they are: twenty circles
-/// of radius 10^6 about (10^6, 10^6) took a second (each 55 ms on the
-/// software renderer, 117 ms on GL), where about the window they took
-/// nothing. Further out a shape is given as cubic curves instead, which
-/// cost no more there than anywhere.
-pub const CONTOUR_REACH: f32 = 1.0e5;
-
-/// How far along its tangent a cubic curve's control point is put for a
-/// quarter circle of radius 1.
-const KAPPA: f32 = 0.552_284_8;
-
-fn near(coords: &[f32]) -> bool {
-    coords.iter().all(|c| c.abs() <= CONTOUR_REACH)
-}
-
-/// A circle as four cubic curves, clockwise from its right, as the
-/// toolkit's own goes.
-pub fn circle_curves(cx: f32, cy: f32, r: f32) -> Vec<Segment> {
-    let k = r * KAPPA;
-    vec![
-        Segment::MoveTo(cx + r, cy),
-        Segment::CurveTo(cx + r, cy + k, cx + k, cy + r, cx, cy + r),
-        Segment::CurveTo(cx - k, cy + r, cx - r, cy + k, cx - r, cy),
-        Segment::CurveTo(cx - r, cy - k, cx - k, cy - r, cx, cy - r),
-        Segment::CurveTo(cx + k, cy - r, cx + r, cy - k, cx + r, cy),
-        Segment::Close,
-    ]
-}
-
-/// A rounded rectangle as lines and cubic curves, clockwise from its top
-/// left, its corners (top left, top right, bottom right, bottom left)
-/// scaled down together when they are too large for it, as the toolkit
-/// does.
-pub fn rounded_curves(x: f32, y: f32, w: f32, h: f32, radius: &Radius) -> Vec<Segment> {
-    let [tl, tr, br, bl] = radius.0;
-    let fit = |len: f32, a: f32, b: f32| if a + b > len { len / (a + b) } else { 1.0 };
-    let f = fit(w, tl, tr)
-        .min(fit(w, bl, br))
-        .min(fit(h, tl, bl))
-        .min(fit(h, tr, br));
-    let [tl, tr, br, bl] = [tl * f, tr * f, br * f, bl * f];
-    let (r, b) = (x + w, y + h);
-    vec![
-        Segment::MoveTo(x + tl, y),
-        Segment::LineTo(r - tr, y),
-        Segment::CurveTo(r - tr + tr * KAPPA, y, r, y + tr - tr * KAPPA, r, y + tr),
-        Segment::LineTo(r, b - br),
-        Segment::CurveTo(r, b - br + br * KAPPA, r - br + br * KAPPA, b, r - br, b),
-        Segment::LineTo(x + bl, b),
-        Segment::CurveTo(x + bl - bl * KAPPA, b, x, b - bl + bl * KAPPA, x, b - bl),
-        Segment::LineTo(x, y + tl),
-        Segment::CurveTo(x, y + tl - tl * KAPPA, x + tl - tl * KAPPA, y, x + tl, y),
-        Segment::Close,
-    ]
-}
-
-/// How far from the origin SVG path data may reach, and how large an
-/// arc's radius may be: far beyond any window.
-pub const SVG_REACH: f64 = 1.0e6;
-
-/// The largest radius of a circle or of a rounded rectangle's corner in a
-/// path (and of `draw:circle`): the toolkit's circles and corners cost it
-/// more the larger they are, in the path's own units (a tenth of a second
-/// each at 10^7, measured, where 10^6 cost nothing more than 10^3).
-pub const MAX_RADIUS: f32 = 1.0e6;
-
-/// Checks SVG path data and counts its segments: the commands of the SVG
-/// path grammar (`MmLlHhVvCcSsQqTtAaZz`), each with as many numbers as it
-/// takes, repeated or not, and no point further than [`SVG_REACH`] from
-/// the origin (counting every relative step) nor an arc's radius larger.
-/// What passes here is what the toolkit's parser is given; anything else
-/// is refused before it gets there.
-pub fn svg_segments(d: &str) -> Result<usize, String> {
-    svg_shape(d).map(|shape| shape.0)
-}
-
-/// [`svg_segments`], and how far from the origin a point of the path can
-/// be, at most.
-pub fn svg_reach(d: &str) -> Result<(usize, f64), String> {
-    svg_shape(d).map(|(count, reach, _)| (count, reach))
-}
-
-/// Where SVG path data's points go, followed command by command: the
-/// current point, where the subpath started, the control point a smooth
-/// curve reflects, and the box around every point and control point, as
-/// GTK's builder keeps them, floats (a curve lies within its control
-/// points; an arc is the cubics GTK makes of it, [`arc_cubics`]).
-#[derive(Default)]
-struct Pen {
-    /// Where the parser is (GTK's, in doubles), and where its path's
-    /// subpath started.
-    at: [f64; 2],
-    start: [f64; 2],
-    /// Where GTK's builder is: the last point it kept, a float (after an
-    /// arc, its last cubic's end as GTK works it out, not the arc's end).
-    built: [f64; 2],
-    /// The last cubic's second control point, and the last quadratic's.
-    cubic: Option<[f64; 2]>,
-    quad: Option<[f64; 2]>,
-    bounds: Option<[f64; 4]>,
-}
-
-/// A point as GTK's builder keeps it: a float.
-fn float(p: [f64; 2]) -> [f64; 2] {
-    p.map(|v| f64::from(v as f32))
-}
-
-impl Pen {
-    /// A line or a curve from where the builder is, along its control
-    /// points `via`, to `to`: in the box, and the builder at its end.
-    fn run(&mut self, via: &[[f64; 2]], to: [f64; 2]) {
-        for p in via.iter().chain([&to]) {
-            self.mark(float(*p));
-        }
-        self.built = float(to);
-    }
-
-    fn mark(&mut self, [x, y]: [f64; 2]) {
-        let b = self.bounds.get_or_insert([x, y, x, y]);
-        *b = [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)];
-    }
-
-    /// One set of numbers of `command` (its arguments, flags as 0 or 1).
-    ///
-    /// `Err`: an arc whose radii, grown to reach from one end to the other
-    /// as the SVG grammar has it, are past [`SVG_REACH`]. Else, for an arc,
-    /// the largest radius it is drawn with.
-    fn go(&mut self, command: u8, v: &[f64; 7], first_of_move: bool) -> Result<f64, String> {
-        let rel = command.is_ascii_lowercase();
-        let [x0, y0] = self.at;
-        let pt = |x: f64, y: f64| if rel { [x0 + x, y0 + y] } else { [x, y] };
-        let (mut cubic, mut quad) = (None, None);
-        let mut grown = 0.0;
-        let end = match command.to_ascii_lowercase() {
-            b'm' => {
-                let p = pt(v[0], v[1]);
-                if first_of_move {
-                    self.start = p;
-                    self.built = float(p);
-                } else {
-                    // A moveto's further pairs are linetos (SVG's grammar),
-                    // drawn as lines.
-                    self.run(&[], p);
-                }
-                p
-            }
-            b'l' => {
-                let end = pt(v[0], v[1]);
-                self.run(&[], end);
-                end
-            }
-            b'h' => {
-                let end = [if rel { x0 + v[0] } else { v[0] }, y0];
-                self.run(&[], end);
-                end
-            }
-            b'v' => {
-                let end = [x0, if rel { y0 + v[0] } else { v[0] }];
-                self.run(&[], end);
-                end
-            }
-            b'c' => {
-                let (c1, c2) = (pt(v[0], v[1]), pt(v[2], v[3]));
-                cubic = Some(c2);
-                let end = pt(v[4], v[5]);
-                self.run(&[c1, c2], end);
-                end
-            }
-            b's' => {
-                let c1 = self
-                    .cubic
-                    .map_or(self.at, |c| [2.0 * x0 - c[0], 2.0 * y0 - c[1]]);
-                let c2 = pt(v[0], v[1]);
-                cubic = Some(c2);
-                let end = pt(v[2], v[3]);
-                self.run(&[c1, c2], end);
-                end
-            }
-            b'q' => {
-                let c = pt(v[0], v[1]);
-                quad = Some(c);
-                let end = pt(v[2], v[3]);
-                self.run(&[c], end);
-                end
-            }
-            b't' => {
-                let c = self
-                    .quad
-                    .map_or(self.at, |c| [2.0 * x0 - c[0], 2.0 * y0 - c[1]]);
-                quad = Some(c);
-                let end = pt(v[0], v[1]);
-                self.run(&[c], end);
-                end
-            }
-            // An arc of a radius of 0 is a line, and one whose ends are the
-            // same point none (SVG F.6.2, as GTK reads it: its ends and
-            // radii as its builder has them, floats).
-            _ if v[0] == 0.0 || v[1] == 0.0 => {
-                let end = pt(v[5], v[6]);
-                self.run(&[], end);
-                end
-            }
-            // A radius that is 0 only as a float (written, but under the
-            // least float): GTK's builder works the arc out of floats and
-            // draws nothing of it, no line either, and stays where it is,
-            // at the arc's start (Claude's eighteenth review, CC3). The
-            // data's own point moves to its end, as GTK's parser's does.
-            _ if v[0] as f32 == 0.0 || v[1] as f32 == 0.0 => pt(v[5], v[6]),
-            _ if float(pt(v[5], v[6])) == self.built => pt(v[5], v[6]),
-            _ => {
-                // An arc: its radii, grown to reach from one end to the
-                // other if they are too small (F.6.6: both by the root of
-                // how far the ends are out of the ellipse, so a long thin
-                // one is grown to a very long one), as GTK's builder grows
-                // them: from where it is to the end as a float, its radii
-                // floats ([`arc_radii`]). Checked and boxed with those
-                // (17-C1: checked in doubles, ends a float apart and 10^-8
-                // apart in their numbers were an arc of a radius of 5 GTK
-                // drew of 3.8 million, and one GTK drew of 763 000 was
-                // refused at 1.49 million).
-                let end = pt(v[5], v[6]);
-                let (from, to) = (self.built, float(end));
-                let chord = ((to[0] - from[0]).powi(2) + (to[1] - from[1]).powi(2)).sqrt();
-                let (rx, ry) = arc_radii(from, to, v[0], v[1], v[2]);
-                let r = rx.max(ry).max(chord / 2.0);
-                if r.is_nan() || r > SVG_REACH {
-                    return Err(format!(
-                        "an arc whose radius, grown to reach its two ends, is past {SVG_REACH:e}"
-                    ));
-                }
-                grown = r;
-                // In the box: the cubics GTK draws it as, their control
-                // points and ends (it was twice its larger radius round its
-                // ends: Astra's fourteenth review), from where GTK's
-                // builder is, to the end as a float.
-                for [c1, c2, to] in arc_cubics(from, to, v[0], v[1], v[2], v[3] != 0.0, v[4] != 0.0)
-                {
-                    self.run(&[c1, c2], to);
-                }
-                end
-            }
-        };
-        // In the box: where GTK's builder is, a moveto's point among them
-        // and never where the pen was before it (Astra's thirteenth
-        // review, item 1: a flat line after `M10 20` was a box from the
-        // origin).
-        self.mark(self.built);
-        self.at = end;
-        self.cubic = cubic;
-        self.quad = quad;
-        Ok(grown)
-    }
-
-    fn close(&mut self) {
-        self.run(&[], self.start);
-        self.at = self.start;
-        self.cubic = None;
-        self.quad = None;
-    }
-}
-
-/// The radii of an SVG arc from `from` to `to` (its radii `rx`, `ry`,
-/// neither 0 as a float, turned by `degrees`) as GTK's builder has them
-/// (`gsk_path_builder_svg_arc_to`, GTK 4.24): floats, grown by SVG's F.6.6
-/// to reach its ends if they are too small (from its ends as floats: where
-/// the builder is, and the end as a float). What [`arc_cubics`] draws it
-/// with, and what an arc's radius is checked, measured and boxed with.
-fn arc_radii(from: [f64; 2], to: [f64; 2], rx: f64, ry: f64, degrees: f64) -> (f64, f64) {
-    use std::f64::consts::PI;
-    let float = |v: f64| f64::from(v as f32);
-    let (sin_phi, cos_phi) = (float(degrees) * PI / 180.0).sin_cos();
-    let (mut rx, mut ry) = (float(rx.abs()), float(ry.abs()));
-    let (mid_x, mid_y) = ((from[0] - to[0]) / 2.0, (from[1] - to[1]) / 2.0);
-    let x1 = cos_phi * mid_x + sin_phi * mid_y;
-    let y1 = -sin_phi * mid_x + cos_phi * mid_y;
-    let lambda = (x1 / rx).powi(2) + (y1 / ry).powi(2);
-    if lambda > 1.0 {
-        let by = lambda.sqrt();
-        (rx, ry) = (float(rx * by), float(ry * by));
-    }
-    (rx, ry)
-}
-
-/// An SVG arc from `from` to `to` (its radii `rx`, `ry`, of which neither
-/// is 0, turned by `degrees`) as GTK makes it
-/// (`gsk_path_builder_svg_arc_to`, GTK 4.24): its centre and radii by SVG's
-/// F.6.5 and F.6.6, then cubics of a quarter turn at most from where it
-/// starts, each as its two control points and its end. None if its ends
-/// are the same point.
-fn arc_cubics(
-    from: [f64; 2],
-    to: [f64; 2],
-    rx: f64,
-    ry: f64,
-    degrees: f64,
-    large: bool,
-    sweep: bool,
-) -> Vec<[[f64; 2]; 3]> {
-    use std::f64::consts::{FRAC_PI_2, PI, TAU};
-    // GTK's steps, in its numbers: its radii are kept as floats (where an
-    // arc's radii are grown to just reach its ends, what is left under the
-    // root below is their rounding, and the centre moves with it).
-    let float = |v: f64| f64::from(v as f32);
-    let (sin_phi, cos_phi) = (float(degrees) * PI / 180.0).sin_cos();
-    let (rx, ry) = arc_radii(from, to, rx, ry, degrees);
-    let (mid_x, mid_y) = ((from[0] - to[0]) / 2.0, (from[1] - to[1]) / 2.0);
-    let x1 = cos_phi * mid_x + sin_phi * mid_y;
-    let y1 = -sin_phi * mid_x + cos_phi * mid_y;
-    let d = (rx * y1).powi(2) + (ry * x1).powi(2);
-    if d == 0.0 || !d.is_finite() {
-        return Vec::new();
-    }
-    // (The product of its radii, squared, in floats, as C has two floats'
-    // products: where its radii were grown to just reach its ends, that
-    // rounding is what is left under the root, and the centre moves with
-    // it: the meter's fuzz against GTK.)
-    let product = (rx as f32) * (ry as f32);
-    let mut k = (f64::from(product * product) / d - 1.0).abs().sqrt();
-    if sweep == large {
-        k = -k;
-    }
-    let (cx1, cy1) = (k * rx * y1 / ry, -k * ry * x1 / rx);
-    let cx = cos_phi * cx1 - sin_phi * cy1 + (from[0] + to[0]) / 2.0;
-    let cy = sin_phi * cx1 + cos_phi * cy1 + (from[1] + to[1]) / 2.0;
-    let (ux, uy) = ((x1 - cx1) / rx, (y1 - cy1) / ry);
-    let (vx, vy) = ((-x1 - cx1) / rx, (-y1 - cy1) / ry);
-    let (u_len, v_len) = (ux.hypot(uy), vx.hypot(vy));
-    if u_len == 0.0 || v_len == 0.0 {
-        return Vec::new();
-    }
-    let mut theta = (ux / u_len).clamp(-1.0, 1.0).acos();
-    if uy < 0.0 {
-        theta = -theta;
-    }
-    let mut delta = ((ux * vx + uy * vy) / (u_len * v_len))
-        .clamp(-1.0, 1.0)
-        .acos();
-    if ux * vy - uy * vx < 0.0 {
-        delta = -delta;
-    }
-    if sweep && delta < 0.0 {
-        delta += TAU;
-    } else if !sweep && delta > 0.0 {
-        delta -= TAU;
-    }
-    // At most four (the sweep is at most a turn).
-    let n = (delta / (FRAC_PI_2 + 0.001)).abs().ceil().min(4.0) as usize;
-    if n == 0 {
-        return Vec::new();
-    }
-    let step = delta / n as f64;
-    let half = step / 2.0;
-    let t = (8.0 / 3.0) * (half / 2.0).sin() * (half / 2.0).sin() / half.sin();
-    let place = |[x, y]: [f64; 2]| {
-        [
-            cx + cos_phi * x - sin_phi * y,
-            cy + sin_phi * x + cos_phi * y,
-        ]
-    };
-    let (mut sin1, mut cos1) = theta.sin_cos();
-    (0..n)
-        .map(|_| {
-            let (sin0, cos0) = (sin1, cos1);
-            theta += step;
-            (sin1, cos1) = theta.sin_cos();
-            let c1 = [rx * (cos0 - t * sin0), ry * (sin0 + t * cos0)];
-            let end = [rx * cos1, ry * sin1];
-            let c2 = [end[0] + rx * (t * sin1), end[1] + ry * (-t * cos1)];
-            [place(c1), place(c2), place(end)]
-        })
-        .collect()
-}
-
-/// [`svg_reach`], and the box around the path's points and control
-/// points: `(x0, y0, x1, y1)`.
-pub fn svg_shape(d: &str) -> Result<(usize, f64, Option<[f64; 4]>), String> {
-    svg_walk(d).map(|(count, reach, pen)| (count, reach, pen.bounds))
-}
-
-fn svg_walk(d: &str) -> Result<(usize, f64, Pen), String> {
-    let mut pen = Pen::default();
+/// Checks SVG path data: the commands of the SVG path grammar
+/// (`MmLlHhVvCcSsQqTtAaZz`), each with as many numbers as it takes,
+/// repeated or not, an arc's flags `0` or `1`, starting with a moveto.
+/// Anything else is refused before it gets to the toolkit's parser. (GTK's
+/// parser makes no path of data with a comma before a command or at the
+/// end: such data draws nothing.)
+pub fn check_svg(d: &str) -> Result<(), String> {
     let b = d.as_bytes();
     let mut i = 0;
     let mut count = 0usize;
     let mut first = true;
-    // (Whether it went past a comma.)
-    let skip = |i: &mut usize, comma: bool| -> bool {
+    let skip = |i: &mut usize, comma: bool| {
         let mut seen = false;
         while *i < b.len() {
             match b[*i] {
@@ -766,10 +285,9 @@ fn svg_walk(d: &str) -> Result<(usize, f64, Pen), String> {
                 _ => break,
             }
         }
-        seen
     };
     // One number: sign, digits, a fraction, an exponent.
-    let num = |i: &mut usize| -> Option<f64> {
+    let num = |i: &mut usize| -> bool {
         let start = *i;
         if *i < b.len() && (b[*i] == b'+' || b[*i] == b'-') {
             *i += 1;
@@ -788,7 +306,7 @@ fn svg_walk(d: &str) -> Result<(usize, f64, Pen), String> {
         }
         if digits == 0 {
             *i = start;
-            return None;
+            return false;
         }
         if *i < b.len() && (b[*i] == b'e' || b[*i] == b'E') {
             let mark = *i;
@@ -805,40 +323,17 @@ fn svg_walk(d: &str) -> Result<(usize, f64, Pen), String> {
                 *i = mark;
             }
         }
-        // Read as GTK's parser does, a double; one the toolkit's builder
-        // would hold as infinite is no number.
-        d[start..*i]
-            .parse::<f64>()
-            .ok()
-            .filter(|n| (*n as f32).is_finite())
+        true
     };
     // An arc's flag: one `0` or `1`, which may run into what follows.
-    let flag = |i: &mut usize| -> Option<f64> {
+    let flag = |i: &mut usize| -> bool {
         if *i < b.len() && (b[*i] == b'0' || b[*i] == b'1') {
             *i += 1;
-            Some(f64::from(b[*i - 1] - b'0'))
+            true
         } else {
-            None
+            false
         }
     };
-    // How far from the origin a point of the path can be, at most: the
-    // largest absolute coordinate, and every relative step added up (a
-    // control point's on top of that), kept within [`SVG_REACH`]; and an
-    // arc's radii within it too. (The toolkit's arcs, and the arcs a
-    // radius too small for its two ends is grown to, cost it more the
-    // larger they are: 10^10 hung it; and a point near a float's
-    // largest made its GL renderer abort.)
-    let mut absolute = 0.0f64;
-    let mut steps = 0.0f64;
-    // The furthest, of all of them (an arc's points can be its radius
-    // from its centre, which is its radius from its ends).
-    let mut furthest = 0.0f64;
-    // Data GTK's parser makes no path of (a comma before a command, or at
-    // the end): read to its end all the same, and refused for what 0.3
-    // refused anywhere in it (Astra's eighteenth review, C4, and Claude's,
-    // CC2: the read stopped at the comma, and what came after it, a NUL
-    // among it, went to GTK unread).
-    let mut no_path = false;
     skip(&mut i, false);
     while i < b.len() {
         let command = b[i];
@@ -864,80 +359,35 @@ fn svg_walk(d: &str) -> Result<(usize, f64, Pen), String> {
         i += 1;
         if arity == 0 {
             count += 1;
-            pen.close();
             skip(&mut i, false);
             continue;
         }
         let mut sets = 0;
         loop {
-            let comma = skip(&mut i, sets > 0);
+            skip(&mut i, sets > 0);
             // Another set of numbers repeats the command; anything else
-            // ends it, but not after a comma: GTK's parser refuses a comma
-            // before a command, or at the end (`gsk_path_parse_full`, GTK
-            // 4.24: replay's fill of it was dropped; Astra's sixteenth
-            // review, 16-C7).
+            // ends it.
             if sets > 0 && (i >= b.len() || b[i].is_ascii_alphabetic()) {
-                // GTK's parser makes no path of it, and so draws nothing of
-                // it: it is taken as that, of no box or reach (16-C7 refused
-                // it, and a 0.3 theme with such data failed where it had
-                // drawn nothing; Claude's seventeenth review, 17-CE1). Its
-                // commands so far count as segments.
-                if comma {
-                    no_path = true;
-                }
                 break;
             }
-            let mut vals = [0.0f64; 7];
-            for (k, val) in vals.iter_mut().enumerate().take(arity) {
+            for k in 0..arity {
                 if k > 0 {
                     skip(&mut i, true);
                 }
                 let at = i;
-                let needs = || {
-                    format!(
+                let read = if arity == 7 && (k == 3 || k == 4) {
+                    flag(&mut i)
+                } else {
+                    num(&mut i)
+                };
+                if !read {
+                    return Err(format!(
                         "{:?} needs {arity} numbers (at byte {})",
                         command as char,
                         at + 1
-                    )
-                };
-                if arity == 7 && (k == 3 || k == 4) {
-                    *val = flag(&mut i).ok_or_else(needs)?;
-                    continue;
+                    ));
                 }
-                *val = num(&mut i).ok_or_else(needs)?;
-                let n = val.abs();
-                let relative = command.is_ascii_lowercase();
-                // What the number is: an arc's radius or its rotation, a
-                // control point's coordinate, or the end's.
-                let (radius, control) = match (command.to_ascii_lowercase(), k) {
-                    (b'a', 0 | 1) => (true, false),
-                    (b'a', 2) => continue,
-                    (b'c', 0..=3) | (b's' | b'q', 0 | 1) => (false, true),
-                    _ => (false, false),
-                };
-                let reach = if radius {
-                    n
-                } else if !relative {
-                    absolute = absolute.max(n);
-                    absolute + steps
-                } else if control {
-                    absolute + steps + n
-                } else {
-                    steps += n;
-                    absolute + steps
-                };
-                if reach > SVG_REACH {
-                    let what = if radius { "an arc's radius" } else { "a point" };
-                    return Err(format!("{what} past {SVG_REACH:e} (at byte {})", at + 1));
-                }
-                furthest = furthest.max(if radius {
-                    absolute + steps + 2.0 * n
-                } else {
-                    reach
-                });
             }
-            let grown = pen.go(command, &vals, sets == 0)?;
-            furthest = furthest.max(absolute + steps + 2.0 * grown);
             sets += 1;
             count += 1;
         }
@@ -945,288 +395,32 @@ fn svg_walk(d: &str) -> Result<(usize, f64, Pen), String> {
     if count == 0 {
         return Err("empty path data".into());
     }
-    if no_path {
-        return Ok((count.max(1), 0.0, Pen::default()));
-    }
-    Ok((count, furthest, pen))
-}
-
-/// The box around a path's points and control points, in its own units:
-/// `(x0, y0, x1, y1)` (a curve lies within its control points). A line or a
-/// curve with no contour open starts one where the pen is, as GTK's builder
-/// does (the origin, to begin with); a rectangle, a rounded one, a circle
-/// or SVG data is a contour of its own, which leaves the pen where it was.
-/// `None`: it has none.
-pub fn bounds(path: &Path) -> Option<[f32; 4]> {
-    let mut b: Option<[f32; 4]> = None;
-    let mut add = |x0: f32, y0: f32, x1: f32, y1: f32| {
-        let n = b.get_or_insert([x0, y0, x1, y1]);
-        *n = [n[0].min(x0), n[1].min(y0), n[2].max(x1), n[3].max(y1)];
-    };
-    // Where the pen is, where the contour open started, and whether one is.
-    let (mut at, mut start, mut open) = ([0.0f32; 2], [0.0f32; 2], false);
-    for s in &path.segments {
-        let points: &[f32] = match s {
-            Segment::MoveTo(x, y) => {
-                (at, start, open) = ([*x, *y], [*x, *y], true);
-                add(*x, *y, *x, *y);
-                continue;
-            }
-            Segment::LineTo(x, y) => &[*x, *y],
-            Segment::QuadTo(a, c, x, y) => &[*a, *c, *x, *y],
-            Segment::CurveTo(a, c, e, f, x, y) => &[*a, *c, *e, *f, *x, *y],
-            Segment::Close => {
-                if open {
-                    (at, open) = (start, false);
-                }
-                continue;
-            }
-            Segment::Rect(x, y, w, h) | Segment::RoundedRect(x, y, w, h, _) => {
-                add(*x, *y, x + w, y + h);
-                open = false;
-                continue;
-            }
-            // (A circle of no radius is no contour: replay hands GTK none.)
-            Segment::Circle(x, y, r) => {
-                if *r > 0.0 {
-                    add(x - r, y - r, x + r, y + r);
-                    open = false;
-                }
-                continue;
-            }
-            Segment::Svg(d) => {
-                if let Ok((_, _, Some([x0, y0, x1, y1]))) = svg_shape(d) {
-                    add(x0 as f32, y0 as f32, x1 as f32, y1 as f32);
-                }
-                open = false;
-                continue;
-            }
-            Segment::NoPath(_) => continue,
-        };
-        if !open {
-            (start, open) = (at, true);
-            add(at[0], at[1], at[0], at[1]);
-        }
-        let (points, _) = points.as_chunks::<2>();
-        for &[x, y] in points {
-            add(x, y, x, y);
-        }
-        if let Some(&end) = points.last() {
-            at = end;
-        }
-    }
-    b
-}
-
-/// How far from the origin, in its own units, a point of the path can be,
-/// at most.
-pub fn reach(path: &Path) -> f32 {
-    let far = |c: &[f32]| c.iter().fold(0.0f32, |m, v| m.max(v.abs()));
-    path.segments
-        .iter()
-        .map(|s| match s {
-            Segment::MoveTo(x, y) | Segment::LineTo(x, y) => far(&[*x, *y]),
-            Segment::QuadTo(a, b, x, y) => far(&[*a, *b, *x, *y]),
-            Segment::CurveTo(a, b, c, d, x, y) => far(&[*a, *b, *c, *d, *x, *y]),
-            Segment::Close => 0.0,
-            Segment::Rect(x, y, w, h) | Segment::RoundedRect(x, y, w, h, _) => {
-                far(&[*x, *y, x + w, y + h])
-            }
-            Segment::Circle(x, y, r) => far(&[*x, *y]) + r,
-            Segment::Svg(d) => svg_reach(d).map_or(SVG_REACH, |(_, r)| r) as f32,
-            Segment::NoPath(_) => 0.0,
-        })
-        .fold(0.0, f32::max)
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Path, Segment, bounds, svg_reach, svg_segments};
-
-    fn svg(d: &str) -> Path {
-        Path {
-            segments: vec![Segment::Svg(d.into())],
-        }
-    }
-
-    fn near(a: [f32; 4], b: [f32; 4]) -> bool {
-        a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-2)
-    }
-
-    /// An SVG arc's box is GTK's: the box of the cubics GTK makes of it,
-    /// their control points too (Astra's fourteenth review: it was twice its
-    /// radius round its ends). A half disc from its left through its top is
-    /// two quarters, their control points in its box's corners; a quarter
-    /// either side of the right has its control points past the circle, as
-    /// GTK's box has them; one of no radius is a line; one whose ends meet,
-    /// nothing.
-    #[test]
-    fn an_svg_arcs_box_is_gtks() {
-        let b = |d: &str| bounds(&svg(d)).unwrap();
-        assert!(
-            near(b("M0 50 A50 50 0 0 1 100 50"), [0.0, 0.0, 100.0, 50.0]),
-            "{:?}",
-            b("M0 50 A50 50 0 0 1 100 50")
-        );
-        let (s, k) = (std::f32::consts::FRAC_1_SQRT_2 * 100.0, 0.552_284_8 * 100.0);
-        assert!(
-            near(
-                b("M70.71068 -70.71068 A100 100 0 0 1 70.71068 70.71068"),
-                [s, -s, s + k * std::f32::consts::FRAC_1_SQRT_2, s]
-            ),
-            "{:?}",
-            b("M70.71068 -70.71068 A100 100 0 0 1 70.71068 70.71068")
-        );
-        assert_eq!(b("M0 0 A0 10 0 0 1 50 0"), [0.0, 0.0, 50.0, 0.0]);
-        assert_eq!(b("M10 10 A5 5 0 0 1 10 10"), [10.0, 10.0, 10.0, 10.0]);
-        // Its radii grown to reach its ends: a half circle of 50.
-        assert!(near(b("M0 0 A1 1 0 0 0 100 0"), [0.0, 0.0, 100.0, 50.0]));
-    }
-
-    /// A path's box holds where GTK starts a contour that has no move before
-    /// it: the origin, or the point the pen was left at (a rectangle, a
-    /// circle or SVG data, each a contour of its own, leave it where it
-    /// was), as GTK's own box of it does (Gemini's fifteenth review: lines
-    /// with no move were boxed without the origin they start from).
-    #[test]
-    fn a_contour_with_no_move_starts_where_the_pen_is() {
-        let path = |segments: Vec<Segment>| Path { segments };
-        // Gemini's: a triangle from the origin, its box GTK's.
-        let triangle = path(vec![
-            Segment::LineTo(760.0, 640.0),
-            Segment::LineTo(0.0, 640.0),
-            Segment::Close,
-        ]);
-        assert_eq!(bounds(&triangle), Some([0.0, 0.0, 760.0, 640.0]));
-        // After a rectangle, a circle or SVG data: from where the pen was.
-        for before in [
-            Segment::Rect(100.0, 100.0, 10.0, 10.0),
-            Segment::Circle(105.0, 105.0, 5.0),
-            Segment::Svg("M100 100 L110 110".into()),
-        ] {
-            let p = path(vec![before.clone(), Segment::LineTo(50.0, 50.0)]);
-            assert_eq!(bounds(&p), Some([0.0, 0.0, 110.0, 110.0]), "{before:?}");
-            let p = path(vec![
-                Segment::MoveTo(20.0, 20.0),
-                before.clone(),
-                Segment::LineTo(50.0, 50.0),
-            ]);
-            assert_eq!(bounds(&p), Some([20.0, 20.0, 110.0, 110.0]), "{before:?}");
-        }
-    }
+    use super::check_svg;
 
     #[test]
-    fn svg_data_is_checked_and_counted() {
-        assert_eq!(svg_segments("M6 12.5h12"), Ok(2));
-        assert_eq!(svg_segments("M0,0 L10,0 10,10 0,10z"), Ok(5));
-        assert_eq!(svg_segments("m1 1c1 2 3 4 5 6 7 8 9 10 11 12Z"), Ok(4));
-        // Flags run into the numbers after them.
-        assert_eq!(svg_segments("M10 10a5 5 0 01-3.5 8.5"), Ok(2));
-        assert_eq!(svg_segments("M1-2.5e1.5.5"), Ok(2));
-        assert!(svg_segments("").is_err());
-        assert!(svg_segments("L1 1").is_err());
-        assert!(svg_segments("M1").is_err());
-        assert!(svg_segments("M1 1 url(x)").is_err());
-        assert!(svg_segments("M1 1 L 1e999 2").is_err());
-        assert!(svg_segments("M10 10a5 5 0 2 1 3 3").is_err());
-    }
-
-    /// Astra's seventeenth review (the meter), 17-C1: an arc's radius,
-    /// grown to reach its ends, is worked out as GTK's builder has it, from
-    /// its ends and radii as floats: the first arc's ends, a float apart,
-    /// grow it to about 763 000 (it was checked in doubles, at about 1.49
-    /// million, and refused); the second's, two floats apart though their
-    /// numbers are 10^-8 apart, to about 3.81 million (checked at 5, it was
-    /// taken). A radius of 0 is a line; one that is 0 only as a float
-    /// GTK draws nothing of, and its builder stays at the arc's start
-    /// (Claude's eighteenth review, CC3: it was taken for a line).
-    #[test]
-    fn r17_arc() {
-        assert!(
-            svg_segments("M0 100.000004 A1 5e-12 0 0 1 0 100.0000189").is_ok(),
-            "{:?}",
-            svg_segments("M0 100.000004 A1 5e-12 0 0 1 0 100.0000189")
-        );
-        let refused = svg_segments("M0 100.00000381 A1 1e-12 0 0 1 0 100.00000382");
-        assert!(
-            refused
-                .as_ref()
-                .is_err_and(|e| e.contains("grown to reach its two ends")),
-            "{refused:?}"
-        );
-        // (Its reach is twice the radius GTK draws it with past its ends.)
-        let (_, reach) = svg_reach("M0 100.000004 A1 5e-12 0 0 1 0 100.0000189").unwrap();
-        assert!((1.52e6..1.54e6).contains(&reach), "{reach}");
-        assert_eq!(svg_segments("M0 0 A1e-46 5 0 0 1 10 0"), Ok(2));
-        // (Nothing of it: the box of the move alone; a line from where the
-        // builder stayed, not from the arc's end.)
-        assert_eq!(
-            super::svg_shape("M0 0 A1e-46 5 0 0 1 10 0").unwrap().2,
-            Some([0.0; 4])
-        );
-        assert_eq!(
-            super::svg_shape("M0 0 A1e-46 5 0 0 1 10 0 L5 5").unwrap().2,
-            Some([0.0, 0.0, 5.0, 5.0])
-        );
-        let line = super::svg_shape("M0 0 A0 5 0 0 1 10 0").unwrap().2;
-        assert!(line.is_some_and(|b| b[2] >= 10.0), "{line:?}");
-    }
-
-    /// Each number finite was not enough: an arc of radius 10^12 hung the
-    /// toolkit on every renderer, and points near a float's largest (or
-    /// relative steps that add up past it) made its GL renderer abort.
-    #[test]
-    fn svg_data_reaches_no_further_than_the_toolkit_draws_cheaply() {
-        // Within reach: drawn.
-        assert_eq!(svg_segments("M-1e6 0 L1e6 0"), Ok(2));
-        assert_eq!(svg_segments("M0 0 A1e6 1e6 0 1 1 10 10"), Ok(2));
-        assert_eq!(svg_segments("m0 0 l5e5 0 5e5 0"), Ok(3));
-        assert_eq!(svg_segments("M0 0 c1e6 0 1e6 1e6 0 1e6"), Ok(2));
-        // An arc's rotation is an angle: any finite one.
-        assert_eq!(svg_segments("M0 0 A5 5 1e30 0 0 10 10"), Ok(2));
-        // Past it: refused.
-        for far in [
+    fn svg_data_is_checked() {
+        for d in [
+            "M6 12.5h12",
+            "M0,0 L10,0 10,10 0,10z",
+            "m1 1c1 2 3 4 5 6 7 8 9 10 11 12Z",
+            // Flags run into the numbers after them.
+            "M10 10a5 5 0 01-3.5 8.5",
+            "M1-2.5e1.5.5",
+            // Any number at all: how far it reaches is the theme's.
             "M0 0 A1e12 1e12 0 1 1 10 10",
-            "M0 0 a3 3e38 0 1 1 10 10",
             "M-3e38 -3e38 L3e38 -3e38 L3e38 3e38 Z",
-            "M0 0 L1.5e6 0",
-            "M0 0 C2e6 0 0 0 1 1",
-            // Relative steps, each within reach, adding up past it.
-            "m0 0 l6e5 0 6e5 0",
-            "m0 0 h4e5 v4e5 h4e5",
-            // An absolute point, then relative steps from it.
-            "M9e5 0 l2e5 0",
-            // A relative control point beyond where the path has got to.
-            "M9e5 0 q2e5 0 0 0",
+            // A comma before a command: GTK's parser makes nothing of it.
+            "M0 0 L1 1,",
         ] {
-            let e = svg_segments(far).unwrap_err();
-            assert!(e.contains("past"), "{far}: {e}");
+            assert_eq!(check_svg(d), Ok(()), "{d}");
         }
-        let long = format!("m0 0{}", " l3e38 3e38".repeat(8));
-        assert!(svg_segments(&long).is_err());
-    }
-
-    /// A radius too small for an arc's two ends is grown to reach them, both
-    /// radii by the root of how far the ends are out of the ellipse: a long
-    /// thin ellipse, its short side across the chord, is grown to a very long
-    /// one, however small its numbers. (R2-E-1: `A 1e6 1e-27 90 1 0 300 10`
-    /// hung the toolkit's software renderer past a minute.)
-    #[test]
-    fn an_arc_grown_past_reach_is_refused() {
-        for far in [
-            "M10 10 A1000000 0.001 90 0 0 300 10",
-            "M10 10 A1000000 0.000000000000000000000000001 90 1 0 300 10",
-            "M10 10 a1 1e-9 135 0 1 300 300",
-        ] {
-            let e = svg_segments(far).unwrap_err();
-            assert!(e.contains("past"), "{far}: {e}");
+        for d in ["", "L1 1", "M1", "M1 1 url(x)", "M10 10a5 5 0 2 1 3 3"] {
+            assert!(check_svg(d).is_err(), "{d}");
         }
-        // The same arcs turned so that the long side is along the chord, and
-        // radii grown a little, are drawn.
-        assert_eq!(svg_segments("M10 10 A1000000 0.001 0 0 0 300 10"), Ok(2));
-        assert_eq!(svg_segments("M0 0 A5 5 0 0 0 10 10"), Ok(2));
-        assert_eq!(svg_segments("M10 10 a1 1e-9 45 0 1 300 300"), Ok(2));
-        assert_eq!(svg_segments("M0 0 A1e-30 1e-30 0 0 0 10 10"), Ok(2));
-        assert_eq!(svg_segments("M0 0 A0 1e-30 90 0 0 3e5 10"), Ok(2));
     }
 }

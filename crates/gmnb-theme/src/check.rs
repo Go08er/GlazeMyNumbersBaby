@@ -311,13 +311,13 @@ pub fn gradient(v: &ThemeValue, path: &str, pixels: bool, notes: &mut Notes) -> 
     };
     let cpath = join(path, "colors");
     let Some(listed) = m.get("colors").and_then(list) else {
-        notes.push(&cpath, "a gradient needs a list of 2 to 16 colours");
+        notes.push(&cpath, "a gradient needs a list of 2 or more colours");
         return None;
     };
-    if !(2..=16).contains(&listed.len()) {
+    if listed.len() < 2 {
         notes.push(
             &cpath,
-            format!("{} colours; a gradient takes 2 to 16", listed.len()),
+            format!("{} colours; a gradient takes 2 or more", listed.len()),
         );
         return None;
     }
@@ -327,7 +327,7 @@ pub fn gradient(v: &ThemeValue, path: &str, pixels: bool, notes: &mut Notes) -> 
     }
     let n = colors.len();
     let stops = match m.get("stops") {
-        None => (0..n).map(|i| i as f32 / (n - 1) as f32).collect(),
+        None => crate::draw::even_stops(n),
         Some(v) => {
             let spath = join(path, "stops");
             let Some(given) = list(v).filter(|l| l.len() == n) else {
@@ -438,14 +438,6 @@ pub fn fill(v: &ThemeValue, path: &str, notes: &mut Notes) -> Option<Fill> {
 /// 100 on every key took the software renderer 1.3 s a frame, 64 kept it
 /// busy past 20 s; GTK itself takes no more than 64 in a value.)
 pub const MAX_SHADOWS: usize = 8;
-/// The cap on a shadow table's blur radius as written, in pixels, a
-/// style's and a draw call's alike; and below, its offsets and spread to
-/// ±1000. (Kept in round 23. A style's box shadow on every key, on the
-/// software renderer: blurred by 1,000, 3.3 s a frame; by 10,000, 1.7 GB
-/// and more than 20 s; by 10^6, a `Gsk-CRITICAL` in `gsk_cairo_blur_surface`
-/// and a crash (SIGSEGV). A spread of 10^4 drew (250 MB), one of 10^6 gave
-/// the same critical. GL on llvmpipe drew them all.)
-pub const MAX_BLUR: f64 = 100.0;
 
 pub fn shadow(v: &ThemeValue, path: &str, notes: &mut Notes) -> Option<Shadow> {
     let m = map(
@@ -476,7 +468,7 @@ pub fn shadow(v: &ThemeValue, path: &str, notes: &mut Notes) -> Option<Shadow> {
     for (key, slot, min, max) in [
         ("x", &mut s.x, -1000.0, 1000.0),
         ("y", &mut s.y, -1000.0, 1000.0),
-        ("blur", &mut s.blur, 0.0, MAX_BLUR),
+        ("blur", &mut s.blur, 0.0, f64::INFINITY),
         ("spread", &mut s.spread, -1000.0, 1000.0),
     ] {
         if let Some(v) = m.get(key) {

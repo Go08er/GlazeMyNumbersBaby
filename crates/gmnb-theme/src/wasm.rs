@@ -500,7 +500,6 @@ pub(crate) fn call(
 /// `e`, saying what it is about.
 pub(crate) fn about(e: ThemeError, what: &str) -> ThemeError {
     match e {
-        ThemeError::Limit(m) => ThemeError::Limit(format!("{what}: {m}")),
         ThemeError::Unsupported(m) => ThemeError::Unsupported(format!("{what}: {m}")),
         other => other,
     }
@@ -895,8 +894,7 @@ fn read(c: &mut Caller<'_, Data>, at: i32, len: i32) -> Result<Vec<u8>> {
 
 /// A name or a colour a call reads: `len` bytes at `at`, refused before a
 /// byte is copied if they aren't in the module's memory. (0.3 took 4,096
-/// bytes at most; 0.4, round 23, any length within the memory, which is
-/// held to `Limits::module_memory`: a copy of it is the call's own time.)
+/// bytes at most; 0.4, any length within the memory.)
 fn text(c: &mut Caller<'_, Data>, _what: &str, at: i32, len: i32) -> Result<String> {
     String::from_utf8(read(c, at, len)?).map_err(|_| fail("text that isn't UTF-8"))
 }
@@ -1099,7 +1097,7 @@ fn gradient(
         })
         .collect::<Result<_>>()?;
     let stops: Vec<f32> = match stops {
-        None => (0..n).map(|i| i as f32 / (n - 1) as f32).collect(),
+        None => draw::even_stops(n),
         Some(given) => {
             let mut stops: Vec<f32> = Vec::with_capacity(n);
             for &s in given {
@@ -1730,9 +1728,9 @@ pub(crate) fn linker(engine: &Engine) -> wasmtime::Result<Linker<Data>> {
          n_stops: i32,
          place: i32|
          -> Result<i32> {
-            if !(2..=16).contains(&n) {
+            if n < 2 {
                 return Err(fail(format!(
-                    "paint_gradient: {n} colours; a gradient takes 2 to 16"
+                    "paint_gradient: {n} colours; a gradient takes 2 or more"
                 )));
             }
             let n = n as usize;
@@ -1741,7 +1739,18 @@ pub(crate) fn linker(engine: &Engine) -> wasmtime::Result<Linker<Data>> {
                     "paint_gradient: expected {n} stops, one per colour"
                 )));
             }
-            let raw = read(&mut c, colors, (n * 16) as i32)?;
+            // (Their bytes, checked: a count whose bytes pass what a memory
+            // can be is refused unread.)
+            let bytes = |each: usize| {
+                n.checked_mul(each)
+                    .and_then(|b| i32::try_from(b).ok())
+                    .ok_or_else(|| {
+                        fail(format!(
+                            "paint_gradient: {n} colours aren't in the module's memory"
+                        ))
+                    })
+            };
+            let raw = read(&mut c, colors, bytes(16)?)?;
             let colors: Vec<[f32; 4]> = raw
                 .as_chunks::<16>()
                 .0
@@ -1762,7 +1771,7 @@ pub(crate) fn linker(engine: &Engine) -> wasmtime::Result<Linker<Data>> {
             let stops = if n_stops == 0 {
                 None
             } else {
-                Some(f64s(&read(&mut c, stops, (n * 8) as i32)?))
+                Some(f64s(&read(&mut c, stops, bytes(8)?)?))
             };
             let place_values = f64s(&read(&mut c, place, 12 * 8)?);
             let mut placement = [f64::NAN; 12];
@@ -1957,7 +1966,7 @@ pub(crate) fn linker(engine: &Engine) -> wasmtime::Result<Linker<Data>> {
             s.recorder.borrow().ready(what).map_err(mlua_error)?;
             let stroke = draw::plain_stroke(draw::stroke_width(what, width).map_err(mlua_error)?);
             let paint = paint(&mut c, what, p)?;
-            let path = calls::path_at(&mut c, &s, what, at, n)?;
+            let path = calls::path_at(&mut c, what, at, n)?;
             let mut rec = s.recorder.borrow_mut();
             rec.push(
                 what,

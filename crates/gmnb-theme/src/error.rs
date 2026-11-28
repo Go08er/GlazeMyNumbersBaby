@@ -8,8 +8,6 @@ pub enum ThemeError {
     /// The script raised an error, or a library call failed. The traceback
     /// may be empty.
     Runtime { message: String, traceback: String },
-    /// A value the host reads is too big for it to hold.
-    Limit(String),
     /// Something the host doesn't take: precompiled bytecode, or a value
     /// with no host form (a mixed or cyclic table, NaN, a coroutine...).
     Unsupported(String),
@@ -39,7 +37,6 @@ impl fmt::Display for ThemeError {
             ThemeError::Runtime { message, traceback } => {
                 format!("error: {message}\n{traceback}")
             }
-            ThemeError::Limit(m) => format!("too big: {m}"),
             ThemeError::Unsupported(m) => format!("not supported: {m}"),
             ThemeError::Internal(m) => format!("internal error (not the theme's): {m}"),
         };

@@ -1065,16 +1065,7 @@ impl ThemeSettings {
             Ask::Tile(n) => {
                 let tile = self.tiles.borrow().get(n).cloned();
                 if let Some((tile, option, choice)) = tile {
-                    // At the scale it is shown at (not on a screen yet, the
-                    // window's: Settings builds its tiles before it is
-                    // presented), for the draw API's checks of what lands on
-                    // screen.
-                    let shown = match self.window.upgrade() {
-                        Some(window) if tile.root().is_none() => window.scale_factor(),
-                        _ => tile.scale_factor(),
-                    };
-                    let drawn = self.ctx.hub.preview(&option, &choice, shown.max(1) as f32);
-                    tile.set_list(drawn);
+                    tile.set_list(self.ctx.hub.preview(&option, &choice));
                 }
             }
         }

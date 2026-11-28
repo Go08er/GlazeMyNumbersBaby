@@ -215,37 +215,18 @@ pub(super) fn flag(what: &str, of: &str, n: i32) -> Result<bool> {
 }
 
 /// The path of `n` numbers at `at` (what a path table holds; SVG data by an
-/// SVG path's handle), its segments counted against the frame's: as
-/// `draw:fill` and `draw:stroke` read a path table. A list too long for the
-/// segments the frame has left is refused unread, as the path reader
-/// refuses it, and charged so (Astra's sixteenth review, the WebAssembly
-/// host, 16-A6: only one past any frame's was; one past what was left was
-/// copied from the memory and converted first).
+/// SVG path's handle): as `draw:fill` and `draw:stroke` read a path table.
 pub(super) fn path_at(
     c: &mut Caller<'_, Data>,
-    s: &Shared,
     what: &str,
     at: i32,
     n: i32,
 ) -> Result<Rc<crate::path::Path>> {
-    let n = n as u32 as usize;
-    let left = {
-        let rec = s.recorder.borrow();
-        rec.limits().path_segments.saturating_sub(rec.segments())
-    };
-    // (A segment is at most nine numbers, and counts for one at least:
-    // `n` of them are `n / 9` segments rounded up at least, 17-A2.)
-    let numbers = if n.div_ceil(9) > left {
-        None
-    } else {
-        Some(numbers(c, what, at, n)?)
-    };
+    let numbers = numbers(c, what, at, n as u32 as usize)?;
     let state = &host(c)?.calls;
-    draw::take_path_with(s, what, |room| match &numbers {
-        Some(numbers) => crate::path::read_numbers(numbers, room, &|x| state.svg(x)),
-        None => Err(crate::path::Problem::TooLong),
-    })
-    .map_err(mlua_error)
+    crate::path::read_numbers(&numbers, &|x| state.svg(x))
+        .map(Rc::new)
+        .map_err(|m| fail(format!("draw:{what}: {m}")))
 }
 
 /// `gmnb.base`'s colours: the named ones in the reference's order, then the
@@ -310,10 +291,15 @@ pub(super) fn add(l: &mut Linker<Data>) -> wasmtime::Result<()> {
             let what = "worst_contrast";
             let x = color(what, r, g, b, a)?;
             let count = n as u32 as usize;
-            if !(1..=64).contains(&count) {
-                return Err(fail(format!("{what}: {n} colours; expected 1 to 64")));
+            if count < 1 {
+                return Err(fail(format!("{what}: {n} colours; expected 1 or more")));
             }
-            let parts = numbers(&mut c, what, list, count * 4)?;
+            // (Four numbers a colour, checked: `numbers` refuses a count
+            // whose bytes pass what a memory can be.)
+            let numbers_n = count.checked_mul(4).ok_or_else(|| {
+                fail(format!("{what}: {n} colours aren't in the module's memory"))
+            })?;
+            let parts = numbers(&mut c, what, list, numbers_n)?;
             let against = parts
                 .as_chunks::<4>()
                 .0
@@ -441,7 +427,7 @@ pub(super) fn add(l: &mut Linker<Data>) -> wasmtime::Result<()> {
             s.recorder.borrow().ready(what).map_err(mlua_error)?;
             let rule = code(what, "rule", rule, &draw::RULES)?;
             let paint = paint(&mut c, what, p)?;
-            let path = path_at(&mut c, &s, what, at, n)?;
+            let path = path_at(&mut c, what, at, n)?;
             let mut rec = s.recorder.borrow_mut();
             rec.push(what, Op::Fill { path, paint, rule })
                 .map_err(mlua_error)
@@ -483,7 +469,7 @@ pub(super) fn add(l: &mut Linker<Data>) -> wasmtime::Result<()> {
                 dash_offset,
             };
             let paint = paint(&mut c, what, p)?;
-            let path = path_at(&mut c, &s, what, at, n)?;
+            let path = path_at(&mut c, what, at, n)?;
             let mut rec = s.recorder.borrow_mut();
             rec.push(
                 what,
@@ -557,8 +543,7 @@ pub(super) fn add(l: &mut Linker<Data>) -> wasmtime::Result<()> {
             let radius = draw::radius_of(what, [tl, tr, br, bl]).map_err(mlua_error)?;
             let tree = value(&mut c, what, shadow)?;
             let mut rec = s.recorder.borrow_mut();
-            let shadow = draw::shadow_tree(&mut rec, what, &tree.unwrap_or(ThemeValue::Nil))
-                .map_err(mlua_error)?;
+            let shadow = draw::shadow_tree(what, &tree.unwrap_or_default()).map_err(mlua_error)?;
             rec.push(
                 what,
                 Op::Shadow {
@@ -589,7 +574,7 @@ pub(super) fn add(l: &mut Linker<Data>) -> wasmtime::Result<()> {
             rec.ready(what).map_err(mlua_error)?;
             let mut shadows = Vec::with_capacity(entries.len());
             for entry in &entries {
-                shadows.push(draw::shadow_tree(&mut rec, what, entry).map_err(mlua_error)?);
+                shadows.push(draw::shadow_tree(what, entry).map_err(mlua_error)?);
             }
             draw::push_shadows(&mut rec, shadows).map_err(mlua_error)
         },
@@ -723,7 +708,7 @@ pub(super) fn add(l: &mut Linker<Data>) -> wasmtime::Result<()> {
             let bytes = read(&mut c, at, len).map_err(|e| fail(format!("{what}: {e}")))?;
             let d = String::from_utf8(bytes)
                 .map_err(|_| fail(format!("{what}: SVG path data that isn't UTF-8")))?;
-            crate::path::svg_segments(&d).map_err(|e| fail(format!("gmnb.svg_path: {e}")))?;
+            crate::path::check_svg(&d).map_err(|e| fail(format!("gmnb.svg_path: {e}")))?;
             host(&mut c)?.calls.add_svg(&d)
         },
     )?;
@@ -893,7 +878,6 @@ fn text_and_font(
 ) -> Result<(String, crate::types::Font)> {
     let mut rec = s.recorder.borrow_mut();
     rec.ready(what).map_err(mlua_error)?;
-    draw::text_fits(&mut rec, what, len as u32 as usize).map_err(mlua_error)?;
     let bytes = read(c, at, len).map_err(|e| fail(format!("{what}: {e}")))?;
     draw::text_and_font_of(&mut rec, what, &bytes, || {
         value(c, what, font).map_err(|e| mlua::Error::runtime(e.to_string()))

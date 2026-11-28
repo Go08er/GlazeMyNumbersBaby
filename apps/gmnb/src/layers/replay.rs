@@ -3,10 +3,9 @@
 //! contract's table names for it (docs/theming.md, "The draw API").
 //!
 //! The list is balanced and finite by construction (`gmnb_theme::draw`).
-//! What the toolkit itself refuses is kept from it here: an empty
-//! rectangle, a circle or a gradient of no radius, an SVG path it can't
-//! parse. Such an operation draws nothing; a push that can't be made
-//! still pushes (a group at full opacity), so that its pop finds it.
+//! An empty rectangle, a circle of no radius and an SVG path GTK can't
+//! parse draw nothing; a push of no shadows still pushes (a group at full
+//! opacity), so that its pop finds it.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -49,8 +48,8 @@ pub fn layout(context: &pango::Context, text: &str, font: &Font) -> pango::Layou
     crate::widgets::fit::line_layout(context, text, font, font.size, false)
 }
 
-/// `draw:text_size`, measured by Pango; and what text drawn inks, as GTK
-/// boxes it, for the cost meter. Its layouts are kept as replay's are.
+/// `draw:text_size`, measured by Pango. Its layouts are kept as replay's
+/// are.
 pub struct Measure {
     context: pango::Context,
     /// The layouts made, and the context's serial they were made at (a
@@ -171,7 +170,12 @@ fn texture_of(
     pixels: impl AsRef<[u8]> + Send + 'static,
     premultiplied: bool,
 ) -> Option<gdk::Texture> {
-    if width == 0 || height == 0 || pixels.as_ref().len() != (width * height * 4) as usize {
+    // (Checked: `width * height * 4` in `u32` wrapped past 4 GiB of pixels,
+    // and GTK takes its sizes as `i32`.)
+    let stride = (width as usize).checked_mul(4)?;
+    let size = stride.checked_mul(height as usize)?;
+    let (w, h) = (i32::try_from(width).ok()?, i32::try_from(height).ok()?);
+    if w == 0 || h == 0 || pixels.as_ref().len() != size {
         return None;
     }
     let format = if premultiplied {
@@ -180,16 +184,7 @@ fn texture_of(
         gdk::MemoryFormat::R8g8b8a8
     };
     let bytes = glib::Bytes::from_owned(pixels);
-    Some(
-        gdk::MemoryTexture::new(
-            width as i32,
-            height as i32,
-            format,
-            &bytes,
-            width as usize * 4,
-        )
-        .upcast(),
-    )
+    Some(gdk::MemoryTexture::new(w, h, format, &bytes, stride).upcast())
 }
 
 /// `GMNB_SCREENSHOT`: a picture of the window is being taken. Animations
@@ -403,9 +398,6 @@ fn stops(g: &Gradient) -> Vec<gsk::ColorStop> {
         .collect()
 }
 
-/// The smallest radius a gradient is given: the toolkit refuses 0.
-const MIN_RADIUS: f32 = 0.001;
-
 /// Appends `paint` over `bounds`, a gradient placed in `frame` (the box
 /// its fractions and its angle refer to).
 fn append_paint(s: &gtk::Snapshot, bounds: &graphene::Rect, frame: draw::Rect, paint: &Paint) {
@@ -478,15 +470,7 @@ fn append_paint(s: &gtk::Snapshot, bounds: &graphene::Rect, frame: draw::Rect, p
                     }
                 }
             };
-            s.append_radial_gradient(
-                bounds,
-                &c,
-                rx.max(MIN_RADIUS),
-                ry.max(MIN_RADIUS),
-                0.0,
-                1.0,
-                &stops,
-            );
+            s.append_radial_gradient(bounds, &c, rx, ry, 0.0, 1.0, &stops);
         }
         GradientKind::Conic => s.append_conic_gradient(bounds, &center(), g.angle, &stops),
     }
@@ -522,21 +506,20 @@ fn to_path(path: &Path) -> gsk::Path {
                     b.add_circle(&graphene::Point::new(*x, *y), *r);
                 }
             }
+            // (Data GTK makes no path of draws nothing, and the contour
+            // goes on.)
             Segment::Svg(d) => {
                 if let Ok(parsed) = gsk::Path::parse(d) {
                     b.add_path(&parsed);
                 }
             }
-            // (Data GTK makes no path of: nothing of it handed GTK, and the
-            // contour goes on. 18-C4.)
-            Segment::NoPath(_) => {}
         }
     }
     b.to_path()
 }
 
 fn to_stroke(stroke: &draw::Stroke) -> gsk::Stroke {
-    let s = gsk::Stroke::new(stroke.width.max(0.01));
+    let s = gsk::Stroke::new(stroke.width);
     s.set_line_cap(match stroke.cap {
         draw::LineCap::Butt => gsk::LineCap::Butt,
         draw::LineCap::Round => gsk::LineCap::Round,
@@ -725,7 +708,7 @@ pub fn replay(s: &gtk::Snapshot, list: &DisplayList, scene: &Scene) {
                 }
                 let outline = rounded(*r, radius);
                 let color = rgba(shadow.color);
-                let blur = shadow.blur.max(0.0);
+                let blur = shadow.blur;
                 if shadow.inset {
                     s.append_inset_shadow(
                         &outline,
@@ -856,12 +839,12 @@ pub fn replay(s: &gtk::Snapshot, list: &DisplayList, scene: &Scene) {
                 // unevenly scaled blurs draw where the theme means them).
                 s.push_shadow(&[gsk::Shadow::new(gdk::RGBA::TRANSPARENT, 0.0, 0.0, 0.0)]);
                 s.pop();
-                s.push_blur(f64::from(radius.max(0.0)))
+                s.push_blur(f64::from(*radius))
             }
             Op::PushShadow(shadows) => {
                 let list: Vec<gsk::Shadow> = shadows
                     .iter()
-                    .map(|sh| gsk::Shadow::new(rgba(sh.color), sh.x, sh.y, sh.blur.max(0.0)))
+                    .map(|sh| gsk::Shadow::new(rgba(sh.color), sh.x, sh.y, sh.blur))
                     .collect();
                 if list.is_empty() {
                     s.push_opacity(1.0);
