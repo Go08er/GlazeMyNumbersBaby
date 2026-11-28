@@ -13,7 +13,7 @@ use gmnb_theme::layer::{
 };
 use gmnb_theme::theme::{Source, Theme};
 use gmnb_theme::types::*;
-use gmnb_theme::{Ctx, Limits, OptionValue};
+use gmnb_theme::{Ctx, OptionValue};
 
 fn message(failure: Failure) -> String {
     match failure {
@@ -58,8 +58,8 @@ fn glyphs(n: usize, x0: f32) -> Glyphs {
 
 // ---- The built-in themes ----------------------------------------------------------------------------
 
-fn built_in(id: &str, limits: Limits) -> Theme {
-    Theme::load_ready(Source::built_in(id).unwrap(), limits).unwrap()
+fn built_in(id: &str) -> Theme {
+    Theme::load_ready(Source::built_in(id).unwrap()).unwrap()
 }
 
 fn aurora_ctx(dark: bool, palette: &str, living: bool) -> Ctx {
@@ -107,7 +107,7 @@ fn median(mut times: Vec<f64>) -> f64 {
 /// taking the processor away for a while fails nothing here.)
 #[test]
 fn auroras_layers_draw_within_their_limits() {
-    let theme = built_in("aurora", common::limits());
+    let theme = built_in("aurora");
     assert_eq!(
         theme
             .def

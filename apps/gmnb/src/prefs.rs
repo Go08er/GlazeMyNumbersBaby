@@ -2095,10 +2095,9 @@ mod tests {
             ("SIL Open Font License", "OFL-1.1", "ofl"),
             ("WTFPL", "WTFPL", "wtfpl"),
         ];
-        let limits = gmnb_theme::Limits::default();
         let mut missing = Vec::new();
         for b in &BUILT_IN {
-            let theme = Theme::load(Source::built_in(b.id).unwrap(), limits.clone()).unwrap();
+            let theme = Theme::load(Source::built_in(b.id).unwrap()).unwrap();
             for (credit, (title, text)) in theme.def.credits.iter().zip(theme.credits()) {
                 let path = format!("apps/gmnb/themes/{}/{}", b.id, credit.file);
                 for (package, list) in [

@@ -28,7 +28,7 @@ fn aurora() -> Theme {
         Some(dir) => Source::folder("aurora", std::path::Path::new(&dir)),
         None => Source::built_in("aurora").unwrap(),
     };
-    let theme = Theme::load_ready(source, common::limits()).unwrap_or_else(|e| panic!("{e}"));
+    let theme = Theme::load_ready(source).unwrap_or_else(|e| panic!("{e}"));
     assert!(theme.notes.is_empty(), "{:#?}", theme.notes);
     theme
 }
@@ -70,10 +70,9 @@ fn ok(r: Result<Drawn, Failure>) -> Drawn {
     }
 }
 
-/// Sets the theme's clock (what its field's allowance of thirty passes a
-/// second runs on) to `now`, and draws the background.
-fn draw_at(theme: &Theme, c: &Ctx, f: &Frame, now: f64) -> Drawn {
-    theme.api().set_clock(std::rc::Rc::new(move || 100.0 + now));
+/// Draws the background. (`_now` was the clock its field's allowance of
+/// thirty passes a second ran on; GMNB has none now.)
+fn draw_at(theme: &Theme, c: &Ctx, f: &Frame, _now: f64) -> Drawn {
     ok(theme.draw(LayerKind::Background, c, f))
 }
 
@@ -705,7 +704,7 @@ fn the_aurora_drifts_while_it_may_and_stands_when_it_may_not() {
         ..Frame::sized(w, h)
     };
     let later = draw_at(&theme, &standing, &f, 5.0);
-    assert_eq!((later.again, later.retry), (None, None));
+    assert_eq!(later.again, None);
     assert_eq!(serial(&later), serial(&first));
     // A pulse plays thirty times a second, over the picture that stands.
     let key = press(5, KeyKind::Number, 170.0, 380.0);
@@ -749,7 +748,6 @@ fn the_aurora_drifts_while_it_may_and_stands_when_it_may_not() {
         };
         let d = draw_at(&theme, &living, &f, t);
         assert_eq!(d.again, Some(0.066), "{i}");
-        assert_eq!(d.retry, None, "{i}");
         let s = serial(&d);
         if s != last {
             changes.push(i);
@@ -773,7 +771,6 @@ fn the_aurora_drifts_while_it_may_and_stands_when_it_may_not() {
     let a = draw_at(&theme, &living, &quiet, 30.0);
     let b = draw_at(&theme, &living, &quiet, 31.0);
     assert_eq!(serial(&a), serial(&b));
-    assert_eq!(b.retry, None);
 
     // A theme just loaded, standing still: there is an aurora in its
     // picture. A good part of the field is lit, and a good part is dark.
@@ -853,7 +850,6 @@ fn the_background_stays_within_its_limits_at_every_window_size() {
             let started = cpu_ms();
             let d = draw_at(&theme, &c, &f, t);
             let ms = cpu_ms() - started;
-            assert_eq!(d.retry, None, "{w}x{h} at {t}");
             let drawn = made_of(&d.list, w, h, &format!("{w}x{h} at {t}"));
             // Never more pixels to colour than a 760 × 640 window's aurora
             // has at two thirds size, and a little over for the rounding.
@@ -1080,7 +1076,7 @@ fn dragging_the_colour_does_not_work_the_other_tiles_out_again() {
 #[test]
 fn enter_held_down_drops_no_frame_of_the_module() {
     held_enter(&|| {
-        let theme = Theme::load_ready(Source::built_in("aurora").unwrap(), common::limits())
+        let theme = Theme::load_ready(Source::built_in("aurora").unwrap())
             .unwrap_or_else(|e| panic!("{e}"));
         assert!(theme.notes.is_empty(), "{:#?}", theme.notes);
         theme

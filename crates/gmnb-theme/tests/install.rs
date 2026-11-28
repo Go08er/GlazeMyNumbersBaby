@@ -8,10 +8,10 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use gmnb_theme::Ctx;
 use gmnb_theme::install::{self, Pass, Record};
 use gmnb_theme::layer::{Frame, LayerKind};
 use gmnb_theme::theme::{self, BUILT_IN, BuiltIn, Origin, Source, Theme};
-use gmnb_theme::{Ctx, Limits};
 
 /// A themes folder of the test's own (gone when dropped).
 struct Folder(PathBuf);
@@ -503,12 +503,11 @@ fn the_built_in_themes_load_from_their_folders() {
     let sources = theme::discover(Some(&f.themes()), &[], None);
     let ids: Vec<&str> = sources.iter().map(|s| s.id.as_str()).collect();
     assert_eq!(ids, ["aurora", "sprinkles", "swirls"]);
-    let limits = Limits::default();
     for source in sources {
         assert_eq!(source.origin, Origin::Folder);
         let id = source.id.clone();
-        let folder = Theme::load_ready(source, limits.clone()).unwrap();
-        let own = Theme::load_ready(theme::Source::built_in(&id).unwrap(), limits.clone()).unwrap();
+        let folder = Theme::load_ready(source).unwrap();
+        let own = Theme::load_ready(theme::Source::built_in(&id).unwrap()).unwrap();
         assert_eq!(folder.def.meta, own.def.meta, "{id}");
         assert!(folder.notes.is_empty(), "{id}: {:?}", folder.notes);
         assert_eq!(folder.def.fonts, own.def.fonts, "{id}");
@@ -587,10 +586,6 @@ fn aurora() -> &'static BuiltIn {
     BUILT_IN.iter().find(|b| b.id == "aurora").unwrap()
 }
 
-fn roomy() -> Limits {
-    Limits::default()
-}
-
 /// `dir` loaded as Aurora, styled, and its background drawn once.
 fn load_and_draw(
     dir: &Path,
@@ -598,7 +593,7 @@ fn load_and_draw(
     Theme,
     Result<gmnb_theme::layer::Drawn, gmnb_theme::layer::Failure>,
 ) {
-    let mut t = Theme::load_ready(Source::folder("aurora", dir), roomy())
+    let mut t = Theme::load_ready(Source::folder("aurora", dir))
         .unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
     let c = Ctx {
         options: theme::complete_options(&t.def.options, &Default::default()),
@@ -715,7 +710,7 @@ fn a_changed_copy_of_an_older_built_in_is_never_written_over_and_says_why_it_bro
 
         // Why it broke, said where a theme that doesn't load says it
         // (Settings' list, the note when it is chosen).
-        let why = match Theme::load_ready(Source::folder(id, &f.theme(id)), roomy()) {
+        let why = match Theme::load_ready(Source::folder(id, &f.theme(id))) {
             Ok(_) => panic!("{name} loaded"),
             Err(e) => e.to_string(),
         };
@@ -803,7 +798,7 @@ fn auroras_copy_missing_its_module_is_one_error_and_kept() {
         .map(|s| s.id)
         .collect();
     assert_eq!(ids, ["sprinkles", "swirls"]);
-    match Theme::load(Source::folder("aurora", &f.theme("aurora")), roomy()) {
+    match Theme::load(Source::folder("aurora", &f.theme("aurora"))) {
         Err(theme::LoadError::Read(m)) => assert!(m.starts_with("theme.wasm: "), "{m}"),
         Err(e) => panic!("{e}"),
         Ok(_) => panic!("loaded"),

@@ -42,9 +42,9 @@ use gmnb_sound::{
     EventName, Mixer, Pan, Pick, Play, Slot, SoundSource, Varied, dump_name, limits, prepare_all,
     wav,
 };
+use gmnb_theme::OptionValue;
 use gmnb_theme::events::{Cause, EventKind, KeyKind, Page};
 use gmnb_theme::theme::{OptionKind, Source, Theme};
-use gmnb_theme::{Limits, OptionValue};
 use stand_in::{By, StandIn};
 
 /// How many of an event are played in its file, and how far apart at
@@ -265,7 +265,7 @@ fn run(theme_path: &Path, out: &Path) -> Result<String, String> {
             theme_path.display()
         ));
     };
-    let theme = Theme::load_ready(Source::folder("dev", &dir), Limits::default())
+    let theme = Theme::load_ready(Source::folder("dev", &dir))
         .map_err(|e| format!("{}: {e}", dir.display()))?;
     std::fs::create_dir_all(out).map_err(|e| format!("{}: {e}", out.display()))?;
     let write = |name: &str, samples: &[i16]| {

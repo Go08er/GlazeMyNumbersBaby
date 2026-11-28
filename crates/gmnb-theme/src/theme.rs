@@ -19,7 +19,7 @@ use crate::module;
 use crate::picture::Pictures;
 use crate::style::{Resolved, resolve};
 use crate::tokens::{Colors, Ctx, OptionValue, Tokens};
-use crate::{Engine, FunctionHandle, HostTable, Limits, ThemeError, ThemeValue};
+use crate::{Engine, FunctionHandle, HostTable, ThemeError, ThemeValue};
 
 // ---- Where themes are ------------------------------------------------------
 
@@ -1037,13 +1037,13 @@ pub struct Listing {
 
 /// What Settings lists: each theme's file is run in a throwaway sandbox
 /// for its name and description, which is then discarded.
-pub fn list(sources: &[Source], limits: &Limits) -> Vec<Listing> {
+pub fn list(sources: &[Source]) -> Vec<Listing> {
     sources
         .iter()
         .map(|source| Listing {
             id: source.id.clone(),
             origin: source.origin,
-            meta: Theme::load(source.clone(), limits.clone())
+            meta: Theme::load(source.clone())
                 .map(|t| t.def.meta.clone())
                 .map_err(|e| e.to_string()),
         })
@@ -1062,7 +1062,7 @@ impl Theme {
     /// it is compiled; its sounds are declared as Luau's `gmnb.synth` and
     /// `gmnb.sound` declare them. Its Luau engine is there, and runs
     /// nothing.
-    pub fn load(source: Source, limits: Limits) -> Result<Theme, LoadError> {
+    pub fn load(source: Source) -> Result<Theme, LoadError> {
         // (A theme that is its module alone: the bytes its table is read
         // from are the ones compiled.)
         let mut own_bytes = None;
@@ -1079,19 +1079,12 @@ impl Theme {
                 TableFrom::Own(value, carried.exports)
             }
         };
-        let pictures = Pictures::new(source.clone(), limits.draw.clone());
+        let pictures = Pictures::new(source.clone());
         let modules = Rc::new(RefCell::new(module::Modules::new(source.clone())));
-        let draw_limits = limits.draw.clone();
         let mut api = None;
         let engine = Engine::with_globals(|lua| {
             library::register(lua, |lua, gmnb| {
-                api = Some(draw::Api::register(
-                    lua,
-                    gmnb,
-                    draw_limits,
-                    pictures,
-                    &modules,
-                )?);
+                api = Some(draw::Api::register(lua, gmnb, pictures, &modules)?);
                 Ok(())
             })
         })
@@ -1215,8 +1208,8 @@ impl Theme {
     /// before it returns: its hooks may run at once. For tools and tests
     /// (the app compiles while the theme showing stays:
     /// `apps/gmnb/src/compile.rs`); a theme without modules is only loaded.
-    pub fn load_ready(source: Source, limits: Limits) -> Result<Theme, LoadError> {
-        let mut theme = Theme::load(source, limits)?;
+    pub fn load_ready(source: Source) -> Result<Theme, LoadError> {
+        let mut theme = Theme::load(source)?;
         theme.compile_modules_now();
         Ok(theme)
     }
@@ -1711,7 +1704,6 @@ impl Theme {
         // An animation drawn on the layer's clock asks for its next frame
         // itself; what `draw` returned stays what `draw` returned.
         drawn.due = self.api.take_due();
-        drawn.retry = self.api.take_retry();
         Ok(drawn)
     }
 
@@ -1770,7 +1762,6 @@ impl Theme {
         drawn.list = self.api.finish();
         drawn.again = again;
         drawn.due = self.api.take_due();
-        drawn.retry = self.api.take_retry();
         Ok(drawn)
     }
 

@@ -385,7 +385,6 @@ mod tests {
     use super::*;
     use gmnb_sound::standin::Server;
     use gmnb_sound::{SoundId, SoundState};
-    use gmnb_theme::Limits;
     use gmnb_theme::events::{Action, Cause, KeyKind, Page, Source as From, Via};
     use gmnb_theme::theme::Source;
     use std::path::{Path, PathBuf};
@@ -441,8 +440,7 @@ return {
         let folder = dir.join("theme");
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(folder.join("theme.luau"), source).unwrap();
-        Theme::load(Source::folder("t", &folder), Limits::default())
-            .unwrap_or_else(|e| panic!("{e}"))
+        Theme::load(Source::folder("t", &folder)).unwrap_or_else(|e| panic!("{e}"))
     }
 
     fn null() -> Settings {

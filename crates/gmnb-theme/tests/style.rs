@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use appcore::metrics;
 use gmnb_theme::theme::{self, LoadError, Source, Theme};
 use gmnb_theme::types::*;
-use gmnb_theme::{Ctx, Engine, Limits, OptionValue, Style, ThemeValue, resolve};
+use gmnb_theme::{Ctx, Engine, OptionValue, Style, ThemeValue, resolve};
 
 fn ctx(dark: bool, opacity: f32) -> Ctx {
     Ctx {
@@ -39,8 +39,7 @@ fn theme_dir(name: &str, source: &str) -> std::path::PathBuf {
 
 fn load(name: &str, source: &str) -> Result<Theme, LoadError> {
     let dir = theme_dir(name, source);
-    let limits = Limits::default();
-    let theme = Theme::load(Source::folder(name, &dir), limits);
+    let theme = Theme::load(Source::folder(name, &dir));
     let _ = std::fs::remove_dir_all(&dir);
     theme
 }
@@ -175,8 +174,8 @@ const PALETTES: [&str; 7] = [
 ];
 
 fn built_in(id: &str) -> Theme {
-    let theme = Theme::load_ready(Source::built_in(id).unwrap(), common::limits())
-        .unwrap_or_else(|e| panic!("{id}: {e}"));
+    let theme =
+        Theme::load_ready(Source::built_in(id).unwrap()).unwrap_or_else(|e| panic!("{id}: {e}"));
     assert!(theme.notes.is_empty(), "{id}: {:#?}", theme.notes);
     theme
 }
@@ -421,7 +420,7 @@ fn discovery_lists_built_ins_then_the_rest() {
     );
     assert_eq!(sources[1].dir(), None);
     assert_eq!(sources[2].dir(), Some(root.join("swirls").as_path()));
-    let listed = theme::list(&sources, &common::limits());
+    let listed = theme::list(&sources);
     assert_eq!(listed[0].meta.as_ref().unwrap().name, "My Aurora");
     assert_eq!(listed[1].meta.as_ref().unwrap().name, "Sprinkles");
     assert_eq!(listed[2].meta.as_ref().unwrap().name, "My Swirls");

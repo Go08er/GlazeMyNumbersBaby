@@ -8,10 +8,10 @@
 //! theme.wasm. One test in a process of its own (this file), since the
 //! engine is the process's.
 
+use gmnb_theme::Ctx;
 use gmnb_theme::layer::{Frame, LayerKind};
 use gmnb_theme::module::{self, Stats};
 use gmnb_theme::theme::{self, Source, Theme};
-use gmnb_theme::{Ctx, Limits};
 
 /// What a signal's handler is now: `SIG_DFL` if none was installed.
 fn handler(signal: libc::c_int) -> usize {
@@ -38,12 +38,11 @@ fn nothing_is_made_until_a_theme_with_modules_is_applied() {
     for s in signals {
         assert_eq!(handler(s), libc::SIG_DFL, "signal {s} before");
     }
-    let limits = Limits::default();
 
     // The built-in theme without modules, applied and drawn; and Aurora
     // and Swirls, which have them, loaded and let go without being applied.
     for b in &theme::BUILT_IN {
-        let mut t = Theme::load(Source::built_in(b.id).unwrap(), limits.clone()).unwrap();
+        let mut t = Theme::load(Source::built_in(b.id).unwrap()).unwrap();
         match b.id {
             // Aurora, its theme.wasm alone: its table read from the module
             // without compiling it.
@@ -83,10 +82,10 @@ fn nothing_is_made_until_a_theme_with_modules_is_applied() {
         "#,
     );
     let source = Source::folder("m", &dir);
-    let listed = theme::list(std::slice::from_ref(&source), &limits);
+    let listed = theme::list(std::slice::from_ref(&source));
     assert_eq!(listed[0].meta.as_ref().unwrap().name, "Modules");
     // Loaded, and dropped without being applied.
-    let loaded = Theme::load(source.clone(), limits.clone()).unwrap();
+    let loaded = Theme::load(source.clone()).unwrap();
     assert_eq!(loaded.modules(), ["paint.wasm"]);
     drop(loaded);
     assert_eq!(module::stats(), none);
@@ -96,7 +95,7 @@ fn nothing_is_made_until_a_theme_with_modules_is_applied() {
     file(&format!(
         "gmnb.module('paint.wasm'):call('bump')\n{applied}"
     ));
-    assert!(Theme::load(source.clone(), limits.clone()).is_err());
+    assert!(Theme::load(source.clone()).is_err());
     assert_eq!(module::stats(), none);
     for s in signals {
         assert_eq!(handler(s), libc::SIG_DFL, "signal {s} with no module run");
@@ -105,7 +104,7 @@ fn nothing_is_made_until_a_theme_with_modules_is_applied() {
     // Applied: the engine (and wasmtime's handlers), one compile on one
     // thread of its own, one instance; then a call.
     file(&applied);
-    let mut t = Theme::load(source.clone(), limits.clone()).unwrap();
+    let mut t = Theme::load(source.clone()).unwrap();
     let job = t.prepare_modules().unwrap();
     assert_eq!(module::stats(), Stats { engines: 1, ..none });
     assert_ne!(handler(libc::SIGILL), libc::SIG_DFL, "wasmtime's handler");
@@ -136,7 +135,7 @@ fn nothing_is_made_until_a_theme_with_modules_is_applied() {
         }
     );
     // Applied again (Reload): taken from memory, a fresh instance.
-    let mut again = Theme::load(source, limits.clone()).unwrap();
+    let mut again = Theme::load(source).unwrap();
     assert!(again.prepare_modules().is_none());
     assert_eq!(module::stats().compiles, 1);
     assert_eq!(module::stats().instances, 2);
@@ -146,7 +145,7 @@ fn nothing_is_made_until_a_theme_with_modules_is_applied() {
     // Swirls applied (`load_ready`, which the tools and tests use): its
     // paint compiled once, on a thread of its own, and started; drawn, it
     // calls it. Still the one engine.
-    let swirls = Theme::load_ready(Source::built_in("swirls").unwrap(), limits.clone()).unwrap();
+    let swirls = Theme::load_ready(Source::built_in("swirls").unwrap()).unwrap();
     assert!(swirls.modules_ready());
     let applied = module::stats();
     assert_eq!(
@@ -169,7 +168,7 @@ fn nothing_is_made_until_a_theme_with_modules_is_applied() {
 
     // The built-in Aurora applied: its theme.wasm compiled, on a thread of
     // its own, and started (the one engine still). Drawn, it is called.
-    let aurora = Theme::load_ready(Source::built_in("aurora").unwrap(), limits).unwrap();
+    let aurora = Theme::load_ready(Source::built_in("aurora").unwrap()).unwrap();
     assert!(aurora.modules_ready());
     let own = module::stats();
     assert_eq!(

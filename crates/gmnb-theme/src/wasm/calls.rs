@@ -727,7 +727,6 @@ pub(super) fn add(l: &mut Linker<Data>) -> wasmtime::Result<()> {
                 } else {
                     s.pictures.borrow_mut().image(&file)
                 };
-                crate::picture::owe_a_frame(&s);
                 id.map_or(Ok(0), |id| super::picture_handle(what, id))
             },
         )?;
@@ -740,7 +739,6 @@ pub(super) fn add(l: &mut Linker<Data>) -> wasmtime::Result<()> {
             let height = crate::picture::pixels_side(height).map_err(mlua_error)?;
             let s = shared(&mut c)?;
             let id = s.pictures.borrow_mut().pixels_picture(width, height);
-            crate::picture::owe_a_frame(&s);
             id.map_or(Ok(0), |id| super::picture_handle("pixels", id))
         },
     )?;
@@ -751,7 +749,7 @@ pub(super) fn add(l: &mut Linker<Data>) -> wasmtime::Result<()> {
         |mut c: Caller<'_, Data>, picture: i32, from: i32, len: i32| -> Result<i32> {
             let what = "pixels_set";
             let s = shared(&mut c)?;
-            // No picture (one over a limit) takes nothing; any other number
+            // No picture (one that has none) takes nothing; any other number
             // that isn't one of the theme's pictures is refused, as the ABI
             // says, before the memory is read (Astra's twelfth review, item
             // 3: one past them was false; the thirteenth's item 6: one below

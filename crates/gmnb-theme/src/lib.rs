@@ -76,7 +76,7 @@ mod wasm;
 pub mod writer;
 
 pub use check::{Note, Notes};
-pub use draw::{DisplayList, DrawLimits, Op, TextMeasure};
+pub use draw::{DisplayList, Op, TextMeasure};
 pub use engine::{Engine, HostTable};
 pub use error::ThemeError;
 pub use style::{Resolved, Style, resolve};
@@ -89,10 +89,3 @@ pub use writer::{Update, Writer};
 pub use gmnb_media as media;
 /// The Luau binding, for the API layer's globals and argument tables.
 pub use mlua;
-
-/// What a theme engine may use; the defaults are docs/theming.md's.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Limits {
-    /// The draw API's caps.
-    pub draw: DrawLimits,
-}

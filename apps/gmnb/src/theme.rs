@@ -28,7 +28,7 @@ use gmnb_theme::events::{Event, EventKind, Page};
 use gmnb_theme::layer::{Drawn, Failure, Frame, LayerKind};
 use gmnb_theme::theme::{self as themes, Action, FontFile, OptionDef, Origin, Source, Theme};
 use gmnb_theme::{
-    Ctx, Limits, Note, OptionValue, Style, TextMeasure, Update, Writer, css, install, schema,
+    Ctx, Note, OptionValue, Style, TextMeasure, Update, Writer, css, install, schema,
 };
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
@@ -601,7 +601,7 @@ impl Hub {
             comes_with: false,
             error: None,
         }];
-        for l in themes::list(&self.sources(), &Limits::default()) {
+        for l in themes::list(&self.sources()) {
             let (name, description, error) = match l.meta {
                 Ok(meta) => (meta.name, meta.description.unwrap_or_default(), None),
                 Err(e) => (l.id.clone(), String::new(), Some(e)),
@@ -817,7 +817,7 @@ impl Hub {
         let (loaded, job) = match source {
             None => (None, None),
             Some(source) => {
-                let mut loaded = Theme::load(source, Limits::default());
+                let mut loaded = Theme::load(source);
                 let job = match &mut loaded {
                     Ok(theme) => theme.prepare_modules(),
                     Err(_) => None,
@@ -1890,7 +1890,7 @@ fn credits(sources: &[Source]) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
     for theme in built_in
         .chain(users)
-        .filter_map(|source| Theme::load(source, Limits::default()).ok())
+        .filter_map(|source| Theme::load(source).ok())
     {
         for credit in theme.credits() {
             if !out.contains(&credit) {

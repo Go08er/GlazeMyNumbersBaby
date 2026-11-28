@@ -13,16 +13,12 @@ use appcore::color::{TEXT_CONTRAST, UI_CONTRAST, contrast};
 use gmnb_theme::states::{Which, over};
 use gmnb_theme::theme::{self, OptionDef, OptionKind, Source, Theme};
 use gmnb_theme::types::*;
-use gmnb_theme::{Ctx, Limits, OptionValue, Style, css};
+use gmnb_theme::{Ctx, OptionValue, Style, css};
 
 const THEMES: [&str; 3] = ["aurora", "sprinkles", "swirls"];
 
-fn limits() -> Limits {
-    Limits::default()
-}
-
 fn built_in(id: &str) -> Theme {
-    Theme::load_ready(Source::built_in(id).unwrap(), limits()).unwrap()
+    Theme::load_ready(Source::built_in(id).unwrap()).unwrap()
 }
 
 /// A small theme of the test's own (docs/theming.md's "A theme in twenty
@@ -57,7 +53,7 @@ fn accent_theme() -> Theme {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("theme.luau"), ACCENT_THEME).unwrap();
-    let theme = Theme::load(Source::folder("typewriter", &dir), limits()).unwrap();
+    let theme = Theme::load(Source::folder("typewriter", &dir)).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
     theme
 }
@@ -1202,7 +1198,7 @@ fn check_drawn(
                     &dump[at.saturating_sub(80)..(at + 40).min(dump.len())]
                 ));
             }
-            for v in [d.again, d.due, d.retry].into_iter().flatten() {
+            for v in [d.again, d.due].into_iter().flatten() {
                 if !v.is_finite() || v < 0.0 {
                     bad.push(format!("{name}: a delay of {v}"));
                 }
@@ -1231,8 +1227,6 @@ fn sweep_layers(id: &str) -> Vec<String> {
     let events = odd_events();
     let sets = draw_sets(&theme);
     let clock = std::rc::Rc::new(std::cell::Cell::new(100.0f64));
-    let read = clock.clone();
-    theme.api().set_clock(std::rc::Rc::new(move || read.get()));
     let value_texts = ["", "0", "-1.5e+9999", "ERROR", &"9".repeat(400)];
     // What each frame is told, besides the size: time, dt, motion, age of
     // the events, how many of them.
@@ -1347,8 +1341,6 @@ fn sweep_layers(id: &str) -> Vec<String> {
                             check_drawn(&theme, &name, r, &mut bad);
                             if failed {
                                 theme = built_in(id);
-                                let again = clock.clone();
-                                theme.api().set_clock(std::rc::Rc::new(move || again.get()));
                                 let _ = theme.style(&ctx);
                                 let _ = theme.take_log();
                             }

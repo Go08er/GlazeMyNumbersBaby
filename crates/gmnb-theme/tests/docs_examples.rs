@@ -9,11 +9,7 @@ use std::path::PathBuf;
 use gmnb_theme::draw::Op;
 use gmnb_theme::layer::{Frame, LayerKind};
 use gmnb_theme::theme::{Source, Theme};
-use gmnb_theme::{Ctx, Limits, OptionValue};
-
-fn patient() -> Limits {
-    Limits::default()
-}
+use gmnb_theme::{Ctx, OptionValue};
 
 struct Dir(PathBuf);
 
@@ -61,7 +57,7 @@ fn block(doc: &str, marker: &str) -> String {
 
 fn load(d: &Dir, source: &str) -> Theme {
     std::fs::write(d.0.join("theme.luau"), source).unwrap();
-    match Theme::load_ready(Source::folder("t", &d.0), patient()) {
+    match Theme::load_ready(Source::folder("t", &d.0)) {
         Ok(t) => t,
         Err(e) => panic!("{e}"),
     }
@@ -478,8 +474,7 @@ return { api = 1, name = 'T', layers = { background = { draw = function(draw, fr
 	draw:tile(picture, 0, 20, 40, 20)
 end } } }"##;
     std::fs::write(d.0.join("theme.luau"), source).unwrap();
-    let theme =
-        Theme::load_ready(Source::folder("t", &d.0), patient()).unwrap_or_else(|e| panic!("{e}"));
+    let theme = Theme::load_ready(Source::folder("t", &d.0)).unwrap_or_else(|e| panic!("{e}"));
     assert!(theme.notes.list.is_empty(), "{:?}", theme.notes);
     let drawn = theme
         .draw(LayerKind::Background, &Ctx::default(), &frame(0.0))

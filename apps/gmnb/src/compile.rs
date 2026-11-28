@@ -402,7 +402,6 @@ pub(crate) mod tests {
     /// started one does). On 43abe79, `now` waited for the whole compile.
     #[test]
     fn a_slow_compile_holds_the_start_no_longer_than_its_wait() {
-        use gmnb_theme::Limits;
         use gmnb_theme::theme::{Source, Theme};
         let dir = std::env::temp_dir().join(format!("gmnb-slow-compile-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -413,7 +412,7 @@ pub(crate) mod tests {
             "local m = gmnb.module('x.wasm')\nreturn { api = 1, name = 'T' }\n",
         )
         .unwrap();
-        let mut theme = Theme::load(Source::folder("t", &dir), Limits::default()).unwrap();
+        let mut theme = Theme::load(Source::folder("t", &dir)).unwrap();
         let job = theme.prepare_modules().expect("a job");
         let start = std::time::Instant::now();
         let got = super::now(job, 1);

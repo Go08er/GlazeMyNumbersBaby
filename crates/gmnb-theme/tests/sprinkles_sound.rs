@@ -105,7 +105,7 @@ const FLAVOURS: [Flavour; 7] = [
 ];
 
 fn sprinkles() -> Theme {
-    Theme::load(Source::built_in("sprinkles").unwrap(), common::limits())
+    Theme::load(Source::built_in("sprinkles").unwrap())
         .unwrap_or_else(|e| panic!("Sprinkles didn't load: {e}"))
 }
 

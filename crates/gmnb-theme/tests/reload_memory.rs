@@ -33,8 +33,8 @@ fn memory() -> (u64, u64, u64) {
 /// `id` loaded as the app loads it on Reload: compiled (from the cache
 /// after the first time), started, styled and drawn once.
 fn reload(id: &str) -> Theme {
-    let mut t = Theme::load_ready(Source::built_in(id).unwrap(), common::limits())
-        .unwrap_or_else(|e| panic!("{id}: {e}"));
+    let mut t =
+        Theme::load_ready(Source::built_in(id).unwrap()).unwrap_or_else(|e| panic!("{id}: {e}"));
     assert!(
         t.modules_ready() && t.notes.is_empty(),
         "{id}: {:?}",

@@ -23,22 +23,21 @@
 //! decoding is never inside a theme's call, and a theme that is only
 //! listed, or loads pictures it doesn't draw, decodes nothing.
 //!
-//! A picture that can't be had (not there, not a picture, too big, one
-//! too many) is an empty one, of no size, which draws nothing; the
-//! theme's author is told in a note. A file whose header is sound and
-//! whose pixels turn out not to be keeps its size and draws nothing,
-//! with a note when that is found. Either way the file has used one of
-//! the count, and is not tried again.
+//! A picture that can't be had (not there, not a picture) is an empty
+//! one, of no size, which draws nothing; the theme's author is told in a
+//! note. A file whose header is sound and whose pixels turn out not to be
+//! keeps its size and draws nothing, with a note when that is found.
+//! Either way the file is not tried again.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::rc::{Rc, Weak};
+use std::rc::Rc;
 use std::sync::Arc;
 
-use gmnb_media::{AnimLimits, Bucket, Bytes, Rgba as Decoded, Timeline};
+use gmnb_media::{AnimLimits, Bytes, Rgba as Decoded, Timeline};
 use mlua::{Lua, Table, Value};
 
-use crate::draw::{DrawLimits, Shared};
+use crate::draw::Shared;
 use crate::theme::Source;
 
 /// Which of a theme's pictures: its place in the theme's [`Pictures`].
@@ -103,29 +102,19 @@ pub struct Canvas {
     pub premultiplied: bool,
 }
 
-/// Earlier versions of the theme's pictures that draws still hold, at
-/// most: past that, a change is refused (as past the image total).
-pub const EARLIER_HELD: usize = 1024;
-
 struct CanvasState {
     /// `gmnb.pixels`': the version standing, shared with each draw of it.
     /// A module's: the version a layer that has never taken it draws (the
     /// last taken anywhere but in a preview).
     canvas: Rc<Canvas>,
-    /// `gmnb.pixels`': how often it may change, 30 times a second, two in
-    /// hand. (A module picture's allowances are its takers'.)
-    allowance: Bucket,
     /// A module's picture (`module:picture`), whose size each `take`
     /// sets; else `gmnb.pixels`'.
     module: bool,
-    /// A module's picture is kept per layer, as a field is: each that has
-    /// taken it, its own allowance and the version it took last. At most
-    /// [`TAKERS`]; past that, the one used longest ago is let go.
-    takers: HashMap<Taker, Took>,
+    /// A module's picture is kept per layer, as a field is: each taker
+    /// that has taken it, and the version it took last.
+    takers: HashMap<Taker, Rc<Canvas>>,
     /// The versions made, for the next one's number.
     versions: u64,
-    /// The clock `takers` is kept by: a tick for each take or draw.
-    used: u64,
     /// A module's picture: the pixels of the last versions it let go
     /// ([`SPARES`] at most). Once nothing else holds one (no draw, no
     /// texture), the next take premultiplies into it rather than into
@@ -136,69 +125,24 @@ struct CanvasState {
 /// The pixels of versions let go that a module's picture keeps to
 /// premultiply its next takes into. Two: in the app the version a take
 /// replaces is still shown (the layer's last frame and its texture hold
-/// it); the one before it is free by then. They are outside the image
-/// total (a picture holds at most this many more of its own size, never
-/// shown), and go with the picture's theme.
+/// it); the one before it is free by then. They go with the picture's
+/// theme.
 const SPARES: usize = 2;
 
-/// Who takes a module's picture, and so whose allowance a take spends and
-/// whose last version it sets.
+/// Who takes a module's picture, and so whose last version it sets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Taker {
     /// A window layer, in the place it is drawn (this readout's, that
     /// keypad's): the draw's own `layer`, as fields' are kept by.
     Layer(u64),
-    /// A preview's tile: no allowance, and nothing it takes changes what a
-    /// window layer draws. Held for that tile's draw only: let go as it
-    /// ends ([`Pictures::let_go_of_tiles`]).
+    /// A preview's tile: nothing it takes changes what a window layer
+    /// draws. Held for that tile's draw only: let go as it ends
+    /// ([`Pictures::let_go_of_tiles`]).
     Preview,
-    /// Any other hook (`style`, `sound`, an action...): an allowance of its
-    /// own, and, as a layer's take does, the version a layer that has
-    /// never taken the picture draws.
+    /// Any other hook (`style`, `sound`, an action...): as a layer's take
+    /// does, it sets the version a layer that has never taken the picture
+    /// draws.
     Outside,
-}
-
-/// One taker's hold on a module's picture.
-struct Took {
-    allowance: Bucket,
-    /// What it took last: what its draws show.
-    last: Rc<Canvas>,
-    /// When it was last used, on its picture's clock.
-    used: u64,
-}
-
-/// Takers of a module's picture kept at once (as `Fields` keeps layers),
-/// besides a preview's tile.
-pub const TAKERS: usize = 32;
-
-/// The taker a picture lets go of for `taker` to take it, if one: the one
-/// used longest ago, if `taker` hasn't taken it and the picture keeps
-/// [`TAKERS`] already. A preview's tile is none of them: it neither lets
-/// one go nor is let go of so (Astra's eighth review, item 4: at 32 a
-/// tile's take let go of the layer used longest ago, which then drew the
-/// version another layer took, its allowance whole again). Its version is
-/// counted as every taker's is.
-fn evicted(state: &CanvasState, taker: Taker) -> Option<Taker> {
-    let kept = || state.takers.iter().filter(|(k, _)| **k != Taker::Preview);
-    if taker == Taker::Preview || state.takers.contains_key(&taker) || kept().count() < TAKERS {
-        return None;
-    }
-    kept().min_by_key(|(_, t)| t.used).map(|(k, _)| *k)
-}
-
-/// Why a module's picture can't be `width × height`, if it can't: 1 to
-/// [`DrawLimits::module_picture_side`] a side. (Its pixels are held to the
-/// image total, [`DrawLimits::image_bytes`], with the theme's others: 0.3's
-/// 262,144 pixels at most is gone in 0.4, round 23.)
-pub(crate) fn module_size(limits: &DrawLimits, width: u64, height: u64) -> Result<(), String> {
-    let side = u64::from(limits.module_picture_side);
-    if (1..=side).contains(&width) && (1..=side).contains(&height) {
-        Ok(())
-    } else {
-        Err(format!(
-            "{width}×{height}; a module's picture is 1 to {side} pixels a side"
-        ))
-    }
 }
 
 /// `bytes` (RGBA) premultiplied as a module's picture is: each colour
@@ -229,7 +173,7 @@ pub(crate) fn premultiply_into(out: &mut Vec<u8>, bytes: &[u8]) {
 /// that never took a module's draws) and each taker's last.
 fn versions(state: &CanvasState) -> Vec<&Rc<Canvas>> {
     let mut all = vec![&state.canvas];
-    all.extend(state.takers.values().map(|t| &t.last));
+    all.extend(state.takers.values());
     all
 }
 
@@ -252,94 +196,6 @@ fn latest(state: &CanvasState) -> &Rc<Canvas> {
         .unwrap_or(&state.canvas)
 }
 
-/// The bytes of `all`, each version once.
-fn distinct_bytes(all: &[&Rc<Canvas>]) -> u64 {
-    let mut seen: Vec<*const Canvas> = Vec::new();
-    let mut bytes = 0;
-    for c in all {
-        if !seen.contains(&Rc::as_ptr(c)) {
-            seen.push(Rc::as_ptr(c));
-            bytes += c.pixels.len() as u64;
-        }
-    }
-    bytes
-}
-
-/// What the bytes a picture's state holds come to.
-fn held(state: &CanvasState) -> u64 {
-    distinct_bytes(&versions(state))
-}
-
-/// Of the versions a picture's state holds, those not among `after` that a
-/// draw holds too (more holds than the state's own): their bytes, and how
-/// many.
-fn leaving(state: &CanvasState, after: &[&Rc<Canvas>]) -> (u64, usize) {
-    let now = versions(state);
-    let mut seen: Vec<*const Canvas> = Vec::new();
-    let (mut bytes, mut n) = (0, 0);
-    for c in &now {
-        let ptr = Rc::as_ptr(c);
-        if seen.contains(&ptr) || after.iter().any(|a| Rc::as_ptr(a) == ptr) {
-            continue;
-        }
-        seen.push(ptr);
-        let own = now.iter().filter(|o| Rc::as_ptr(o) == ptr).count();
-        if Rc::strong_count(c) > own {
-            bytes += c.pixels.len() as u64;
-            n += 1;
-        }
-    }
-    (bytes, n)
-}
-
-/// Whether, of a picture's state (or what it would be: `fallback` and
-/// `takers`), the tile's version is held by the tile alone: an earlier
-/// version once the tile is drawn, if its list holds it then, and so
-/// counted as one already (`Pictures::tiles_alone`).
-fn tile_alone<'a>(
-    fallback: &Rc<Canvas>,
-    takers: impl Iterator<Item = (Taker, &'a Rc<Canvas>)>,
-) -> bool {
-    let takers: Vec<_> = takers.collect();
-    takers.iter().any(|(k, tile)| {
-        *k == Taker::Preview
-            && !Rc::ptr_eq(tile, fallback)
-            && !takers
-                .iter()
-                .any(|(o, v)| *o != Taker::Preview && Rc::ptr_eq(v, tile))
-    })
-}
-
-/// The same, of a picture's state as it stands.
-fn tile_alone_now(state: &CanvasState) -> bool {
-    tile_alone(
-        &state.canvas,
-        state.takers.iter().map(|(k, t)| (*k, &t.last)),
-    )
-}
-
-/// Why a module picture didn't take what it was given.
-pub(crate) enum Refused {
-    /// Too soon after the last change: it can be taken in this many
-    /// seconds.
-    TooSoon(f64),
-    /// Over a cap: the note for the theme's author.
-    Over(String),
-    /// The image total is taken up by earlier versions draws still hold:
-    /// the note, and the layer is owed a frame (they go as frames are
-    /// drawn).
-    Full(String),
-}
-
-/// A take refused for the earlier versions still shown: as many as are
-/// held.
-fn too_many_earlier(width: u32, height: u32) -> Refused {
-    Refused::Full(format!(
-        "picture:take: {width}×{height}: {EARLIER_HELD} earlier versions of the theme's pictures \
-         are still shown"
-    ))
-}
-
 /// How an animation's own clock stands (docs/theming-media.md, "plays
 /// slower"): how far behind the layer's clock it has fallen.
 #[derive(Clone, Copy, Debug, Default)]
@@ -350,38 +206,15 @@ struct Playhead {
     last: Option<f64>,
 }
 
-/// Why a new picture doesn't fit the image total ([`Pictures::charge`]).
-enum NoRoom {
-    /// Not with the pictures as they stand: refused for good.
-    Over,
-    /// Only with the earlier versions draws still hold: refused for now.
-    ForNow,
-}
-
 /// One theme's pictures.
 pub struct Pictures {
     source: Source,
-    limits: DrawLimits,
     list: Vec<Picture>,
     /// What each was asked for by, to give the same one again.
     asked: Vec<(String, ImageId)>,
     /// Requests that failed: asked again, they fail without another look.
     failed: Vec<String>,
-    /// Image files tried, good or bad: each has used one of the count.
-    tried: usize,
-    /// Animation files tried, good or bad.
-    animations_tried: usize,
-    /// Bytes all the theme's pictures are counted as, decoded.
-    decoded: u64,
-    /// Of those, what was charged once for good: stills, animations,
-    /// pictures `gmnb.pixels` fills. (The rest is what module pictures
-    /// hold now: [`Pictures::decoded_from_scratch`].)
-    charged: u64,
     canvases: HashMap<ImageId, CanvasState>,
-    /// Versions of those pictures since changed that draws may still
-    /// hold (a layer's last frame, Settings' tiles): while one is alive it
-    /// counts against the image total, with the pictures as they stand.
-    earlier: Vec<Weak<Canvas>>,
     /// Module pictures made: Luau's modules', and a theme's own module's
     /// (what names them).
     module_pictures: usize,
@@ -394,9 +227,6 @@ pub struct Pictures {
     /// Pictures whose pixels turned out not to be there: not tried again.
     spoiled: Vec<ImageId>,
     notes: Vec<String>,
-    /// A new picture was refused for now ([`Pictures::refused_for_now`]):
-    /// the layer drawing is owed a frame ([`owe_a_frame`]).
-    owed: bool,
 }
 
 /// The size of a PNG, JPEG, WebP or GIF picture, from its header.
@@ -407,19 +237,13 @@ pub fn image_size(bytes: &[u8]) -> Option<(u32, u32)> {
 }
 
 impl Pictures {
-    pub(crate) fn new(source: Source, limits: DrawLimits) -> Pictures {
+    pub(crate) fn new(source: Source) -> Pictures {
         Pictures {
             source,
-            limits,
             list: Vec::new(),
             asked: Vec::new(),
             failed: Vec::new(),
-            tried: 0,
-            animations_tried: 0,
-            decoded: 0,
-            charged: 0,
             canvases: HashMap::new(),
-            earlier: Vec::new(),
             module_pictures: 0,
             own_pictures: 0,
             fresh_buffers: 0,
@@ -427,7 +251,6 @@ impl Pictures {
             playheads: HashMap::new(),
             spoiled: Vec::new(),
             notes: Vec::new(),
-            owed: false,
         }
     }
 
@@ -442,35 +265,6 @@ impl Pictures {
 
     pub fn get(&self, id: ImageId) -> Option<&Picture> {
         self.list.get(id.0 as usize)
-    }
-
-    /// Bytes the theme's pictures are counted as against "Images: total
-    /// decoded".
-    pub fn decoded_bytes(&self) -> u64 {
-        self.decoded
-    }
-
-    /// The same, worked out afresh: what was charged once for good, and
-    /// the versions each module picture holds, each version once. The
-    /// count [`Pictures::decoded_bytes`] keeps as pictures change is
-    /// always this (checked as it changes, in a debug build).
-    pub fn decoded_from_scratch(&self) -> u64 {
-        self.charged
-            + self
-                .canvases
-                .values()
-                .filter(|c| c.module)
-                .map(held)
-                .sum::<u64>()
-    }
-
-    /// The count kept is the count worked out afresh.
-    fn check(&self) {
-        debug_assert_eq!(
-            self.decoded,
-            self.decoded_from_scratch(),
-            "the image total kept is not what the pictures hold"
-        );
     }
 
     /// A still's pixels, decoded now: an image file's (read again, and
@@ -494,7 +288,7 @@ impl Pictures {
                 self.source
                     .read(path)
                     .and_then(|bytes| {
-                        gmnb_media::decode_still(&Bytes::new(bytes), self.limits.image_side)
+                        gmnb_media::decode_still(&Bytes::new(bytes), u32::MAX)
                             .map_err(|e| format!("{path} {e}"))
                     })
                     // The size the theme was told is the size it gets.
@@ -558,9 +352,10 @@ impl Pictures {
     }
 
     /// A note from the app about the theme's pictures (an animation that
-    /// stopped, animations too heavy to play at full speed).
+    /// stopped, animations too heavy to play at full speed): each message
+    /// once until the notes are taken.
     pub fn note(&mut self, note: String) {
-        if self.notes.len() < 32 && !self.notes.contains(&note) {
+        if !self.notes.contains(&note) {
             self.notes.push(note);
         }
     }
@@ -579,22 +374,13 @@ impl Pictures {
     /// The version of a picture the theme fills that a draw by `taker`
     /// shows, shared: what the draw holds. Of a module's, the version that
     /// taker took last; one that has never taken it shows the version
-    /// taken last in a window layer or outside any. (A draw keeps its
-    /// taker's hold from being let go before others'.)
-    pub(crate) fn shown(&mut self, id: ImageId, taker: Taker) -> Option<Rc<Canvas>> {
-        let state = self.canvases.get_mut(&id)?;
+    /// taken last in a window layer or outside any.
+    pub(crate) fn shown(&self, id: ImageId, taker: Taker) -> Option<Rc<Canvas>> {
+        let state = self.canvases.get(&id)?;
         if !state.module {
             return Some(state.canvas.clone());
         }
-        state.used += 1;
-        let now = state.used;
-        Some(match state.takers.get_mut(&taker) {
-            Some(took) => {
-                took.used = now;
-                took.last.clone()
-            }
-            None => state.canvas.clone(),
-        })
+        Some(state.takers.get(&taker).unwrap_or(&state.canvas).clone())
     }
 
     /// The size of a module picture's version that `taker` would draw.
@@ -603,65 +389,10 @@ impl Pictures {
             return (0, 0);
         };
         let c = match state.takers.get(&taker) {
-            Some(took) if state.module => &took.last,
+            Some(last) if state.module => last,
             _ => &state.canvas,
         };
         (c.width, c.height)
-    }
-
-    /// Bytes of earlier versions of the theme's pictures that draws still
-    /// hold, and how many there are.
-    pub fn earlier_bytes(&self) -> (u64, usize) {
-        self.earlier
-            .iter()
-            .filter_map(Weak::upgrade)
-            .fold((0, 0), |(bytes, n), c| {
-                (bytes + c.pixels.len() as u64, n + 1)
-            })
-    }
-
-    /// Why picture `id` can't become `wanted` bytes now, if it can't: the
-    /// theme's pictures as they stand, and the earlier versions draws
-    /// still hold (this one's too, once it is changed, if a draw holds
-    /// it), are kept within the image total and [`EARLIER_HELD`].
-    fn room_for(&mut self, id: ImageId, wanted: u64) -> Result<(), String> {
-        // (Those no draw holds any more are forgotten.)
-        self.earlier.retain(|e| e.strong_count() > 0);
-        let (earlier, count) = self.earlier_bytes();
-        let Some(state) = self.canvases.get(&id) else {
-            return Ok(());
-        };
-        let held = state.canvas.pixels.len() as u64;
-        // (The picture's own table holds no version: only draws do.)
-        let drawn = Rc::strong_count(&state.canvas) > 1;
-        let kept = if drawn { held } else { 0 };
-        if self.decoded - held + wanted + earlier + kept > self.limits.image_bytes {
-            return Err(format!(
-                "the theme's pictures, with the earlier ones still shown, would be over {} MiB \
-                 decoded",
-                self.limits.image_bytes >> 20
-            ));
-        }
-        // (A tile's version the tile alone holds is counted as one to
-        // come.)
-        if drawn && count + self.tiles_alone(id) >= EARLIER_HELD {
-            return Err(format!(
-                "{EARLIER_HELD} earlier versions of the theme's pictures are still shown"
-            ));
-        }
-        Ok(())
-    }
-
-    /// Picture `id` becomes `canvas`: the version it was is kept track
-    /// of while a draw holds it.
-    fn replace(&mut self, id: ImageId, canvas: Canvas) {
-        let Some(state) = self.canvases.get_mut(&id) else {
-            return;
-        };
-        let old = std::mem::replace(&mut state.canvas, Rc::new(canvas));
-        if Rc::strong_count(&old) > 1 {
-            self.earlier.push(Rc::downgrade(&old));
-        }
     }
 
     pub(crate) fn take_notes(&mut self) -> Vec<String> {
@@ -700,13 +431,11 @@ impl Pictures {
         self.failed.iter().any(|k| k == key).then_some(None)
     }
 
+    /// A request that failed, for good: asked again it fails without
+    /// another look, and its note is told once.
     fn refuse(&mut self, key: String, note: String) -> Option<ImageId> {
-        if self.failed.len() < 64 {
-            self.failed.push(key);
-        }
-        if self.notes.len() < 32 {
-            self.notes.push(note);
-        }
+        self.failed.push(key);
+        self.note(note);
         None
     }
 
@@ -723,57 +452,12 @@ impl Pictures {
         Some(id)
     }
 
-    /// Counts `bytes` against the theme's image total, if there is room:
-    /// with the pictures as they stand and the earlier versions draws still
-    /// hold, as a `set` or a `take` counts them (the peer review's L3: a new
-    /// picture was counted with the pictures as they stand alone).
-    fn charge(&mut self, bytes: u64) -> Result<(), NoRoom> {
-        if self.decoded + bytes > self.limits.image_bytes {
-            return Err(NoRoom::Over);
-        }
-        self.earlier.retain(|e| e.strong_count() > 0);
-        let (earlier, _) = self.earlier_bytes();
-        if self.decoded + bytes + earlier > self.limits.image_bytes {
-            return Err(NoRoom::ForNow);
-        }
-        self.decoded += bytes;
-        self.charged += bytes;
-        Ok(())
-    }
-
-    /// A new picture (`gmnb.what`, of `name`: its file or its size) that
-    /// only the earlier versions draws still hold leave no room for: refused
-    /// for now, as a `set` is. Noted, not remembered (asked again, it is
-    /// looked at again), and the layer drawing is owed a frame: the earlier
-    /// versions go as frames are drawn.
-    fn refused_for_now(&mut self, what: &str, name: &str) -> Option<ImageId> {
-        let note = format!(
-            "gmnb.{what}: {name}: the theme's pictures, with the earlier ones still shown, would \
-             be over {} MiB decoded; left out for now",
-            self.limits.image_bytes >> 20
-        );
-        self.note(note);
-        self.owed = true;
-        None
-    }
-
-    fn over_total(&self, what: &str, file: &str) -> String {
-        format!(
-            "gmnb.{what}: {file}: the theme's pictures are over {} MiB decoded; left out",
-            self.limits.image_bytes >> 20
-        )
-    }
-
     /// `gmnb.image(file)`.
     pub(crate) fn image(&mut self, file: &str) -> Option<ImageId> {
         let key = format!("image:{file}");
         if let Some(known) = self.known(&key) {
             return known;
         }
-        let limits = self.limits.clone();
-        // (0.3 tried 16 files at most, good or bad; 0.4, round 23, any: each
-        // read is the call's own time, of a file of the theme's folder.)
-        self.tried += 1;
         let bytes = match self.source.read(file) {
             Ok(bytes) => bytes,
             Err(e) => return self.refuse(key, format!("gmnb.image: {e}")),
@@ -790,24 +474,9 @@ impl Pictures {
             Err(e) => return self.refuse(key, format!("gmnb.image: {file} {e}")),
         };
         let (width, height) = (info.width, info.height);
-        if width == 0 || height == 0 || width > limits.image_side || height > limits.image_side {
-            let note = format!(
-                "gmnb.image: {file} is {width}×{height}; a picture is at most {0}×{0}",
-                limits.image_side
-            );
+        if width == 0 || height == 0 {
+            let note = format!("gmnb.image: {file} is {width}×{height}, a picture of no size");
             return self.refuse(key, note);
-        }
-        match self.charge(u64::from(width) * u64::from(height) * 4) {
-            Ok(()) => {}
-            Err(NoRoom::ForNow) => {
-                // (Not the file's failure: not one of the count.)
-                self.tried -= 1;
-                return self.refused_for_now("image", file);
-            }
-            Err(NoRoom::Over) => {
-                let note = self.over_total("image", file);
-                return self.refuse(key, note);
-            }
         }
         self.add(
             key,
@@ -825,24 +494,20 @@ impl Pictures {
         if let Some(known) = self.known(&key) {
             return known;
         }
-        let limits = self.limits.clone();
-        self.animations_tried += 1;
         let bytes = match self.source.read(file) {
             Ok(bytes) => Bytes::new(bytes),
             Err(e) => return self.refuse(key, format!("gmnb.animation: {e}")),
         };
         // Its frames are counted and their delays read; none is decoded.
         let caps = AnimLimits {
-            side: limits.animation_side,
-            // (As many as the file holds: 0.3 took 2048.)
+            side: u32::MAX,
             frames: u32::MAX,
         };
         let timeline = match gmnb_media::open(&bytes, &caps) {
             Ok(timeline) => timeline,
-            Err(gmnb_media::Error::Size { width, height, max }) => {
-                let note = format!(
-                    "gmnb.animation: {file} is {width}×{height}; an animation is at most {max}×{max}"
-                );
+            Err(gmnb_media::Error::Size { width, height, .. }) => {
+                let note =
+                    format!("gmnb.animation: {file} is {width}×{height}, an animation of no size");
                 return self.refuse(key, note);
             }
             Err(gmnb_media::Error::Frames { max }) => {
@@ -860,17 +525,6 @@ impl Pictures {
             }
             Err(e) => return self.refuse(key, format!("gmnb.animation: {file} {e}")),
         };
-        match self.charge(timeline.charge()) {
-            Ok(()) => {}
-            Err(NoRoom::ForNow) => {
-                self.animations_tried -= 1;
-                return self.refused_for_now("animation", file);
-            }
-            Err(NoRoom::Over) => {
-                let note = self.over_total("animation", file);
-                return self.refuse(key, note);
-            }
-        }
         let (width, height) = (timeline.width, timeline.height);
         self.add(
             key,
@@ -888,13 +542,6 @@ impl Pictures {
         if let Some(known) = self.known(&key) {
             return known;
         }
-        let side = self.limits.canvas_side;
-        if width > side || height > side {
-            let note = format!(
-                "gmnb.pixels: {width}×{height}; a picture the theme fills is at most {side}×{side}"
-            );
-            return self.refuse(key, note);
-        }
         // (Checked: four bytes a pixel of any two sides is past `usize`.)
         let Some(bytes) = (width as usize)
             .checked_mul(height as usize)
@@ -903,16 +550,6 @@ impl Pictures {
             let note = format!("gmnb.pixels: {width}×{height}: more pixels than can be held");
             return self.refuse(key, note);
         };
-        match self.charge(bytes as u64) {
-            Ok(()) => {}
-            Err(NoRoom::ForNow) => {
-                return self.refused_for_now("pixels", &format!("{width}×{height}"));
-            }
-            Err(NoRoom::Over) => {
-                let note = self.over_total("pixels", &format!("{width}×{height}"));
-                return self.refuse(key, note);
-            }
-        }
         let id = self.add(
             key,
             Picture {
@@ -932,11 +569,9 @@ impl Pictures {
                     version: 0,
                     premultiplied: false,
                 }),
-                allowance: Bucket::new(),
                 module: false,
                 takers: HashMap::new(),
                 versions: 0,
-                used: 0,
                 spares: Vec::new(),
             },
         );
@@ -944,16 +579,13 @@ impl Pictures {
     }
 
     /// `module:picture()`: a new picture a module fills, of no size until
-    /// its first `take`. Each call makes another (no count of its own since
-    /// the owner's decision of 2026-11-28: the pixels they take are held to
-    /// [`DrawLimits::image_bytes`]).
+    /// its first `take`. Each call makes another.
     pub(crate) fn module_picture(&mut self) -> Option<ImageId> {
         self.module_picture_of(false)
     }
 
-    /// A picture a theme's own module (`theme.wasm`, the experiment) fills:
-    /// as [`Pictures::module_picture`]. (While a theme has a `theme.luau`
-    /// beside it, its Luau and its own module number their pictures apart.)
+    /// A picture a theme's own module (`theme.wasm`) fills: as
+    /// [`Pictures::module_picture`].
     pub(crate) fn own_picture(&mut self) -> Option<ImageId> {
         self.module_picture_of(true)
     }
@@ -967,15 +599,15 @@ impl Pictures {
 
     /// A buffer for a take of `len` bytes of module picture `id`: the
     /// pixels of a version it let go that nothing holds now, if one is big
-    /// enough and not much bigger (the image total counts a version by its
-    /// bytes: one of a pixel made in the megabyte of a version let go would
-    /// hold that megabyte, counted as four bytes), else a new one.
+    /// enough and not much bigger (a version of a pixel made in the
+    /// megabyte of a version let go would hold that megabyte), else a new
+    /// one.
     fn spare(&mut self, id: ImageId, len: usize) -> Vec<u8> {
         let spares = self.canvases.get_mut(&id).map(|s| &mut s.spares);
         let free = spares.and_then(|spares| {
             let at = spares.iter().position(|b| {
                 std::sync::Arc::strong_count(&b.0) == 1
-                    && (len..=len + len / 4).contains(&b.0.capacity())
+                    && (len..=len.saturating_add(len / 4)).contains(&b.0.capacity())
             })?;
             std::sync::Arc::try_unwrap(spares.remove(at).0).ok()
         });
@@ -1002,14 +634,6 @@ impl Pictures {
                 state.spares.remove(0);
             }
             state.spares.push(pixels);
-        }
-    }
-
-    /// A version made for a take that wasn't taken: its pixels kept to
-    /// take into next time.
-    fn unmade(&mut self, id: ImageId, new: Rc<Canvas>, made: bool) {
-        if made && let Ok(canvas) = Rc::try_unwrap(new) {
-            self.keep_spare(id, canvas.pixels);
         }
     }
 
@@ -1044,83 +668,33 @@ impl Pictures {
                     version: 0,
                     premultiplied: true,
                 }),
-                allowance: Bucket::new(),
                 module: true,
                 takers: HashMap::new(),
                 versions: 0,
-                used: 0,
                 spares: Vec::new(),
             },
         );
         Some(id)
     }
 
-    /// Seconds from `now` until module picture `id` would take a change
-    /// from `taker`: 0 if it would now (and always in a preview; one that
-    /// has never taken it has its whole allowance). Infinite: not a module
-    /// picture.
-    pub(crate) fn module_wait(&self, id: ImageId, taker: Taker, now: f64) -> f64 {
-        match self.canvases.get(&id) {
-            Some(state) if state.module => match (taker, state.takers.get(&taker)) {
-                (Taker::Preview, _) | (_, None) => 0.0,
-                (_, Some(took)) => took.allowance.wait(now),
-            },
-            _ => f64::INFINITY,
-        }
-    }
-
-    /// Of the module pictures but `except`, how many hold a tile's version
-    /// that the tile alone holds: earlier versions to come, counted with
-    /// the earlier ones against [`EARLIER_HELD`], so that letting them go
-    /// never takes the count past it.
-    fn tiles_alone(&self, except: ImageId) -> usize {
-        self.canvases
-            .iter()
-            .filter(|(id, state)| **id != except && state.module && tile_alone_now(state))
-            .count()
-    }
-
     /// A preview's tile has been drawn (or abandoned), or one is about to
     /// be: each module picture lets go of the version the tile took, so
     /// that a tile draws what it takes itself, or, taking nothing, what a
     /// layer that never took the picture draws; never another tile's, and
-    /// nothing is kept for a tile once it is drawn. A version the tile's
-    /// list still holds is counted as an earlier one while it does (it was
-    /// counted as one to come: see [`Pictures::tiles_alone`]).
+    /// nothing is kept for a tile once it is drawn.
     pub(crate) fn let_go_of_tiles(&mut self) {
-        let ids: Vec<ImageId> = self
-            .canvases
-            .iter()
-            .filter(|(_, state)| state.module && state.takers.contains_key(&Taker::Preview))
-            .map(|(id, _)| *id)
-            .collect();
-        for id in ids {
-            let state = self.canvases.get_mut(&id).expect("listed above");
-            let before = held(state);
-            let old = distinct(state);
+        for state in self.canvases.values_mut().filter(|s| s.module) {
             state.takers.remove(&Taker::Preview);
-            let after = distinct(state);
-            self.decoded =
-                self.decoded - before + distinct_bytes(&after.iter().collect::<Vec<_>>());
-            for v in old {
-                // (`old` holds one; the picture none, now.)
-                if !after.iter().any(|a| Rc::ptr_eq(a, &v)) && Rc::strong_count(&v) > 1 {
-                    self.earlier.push(Rc::downgrade(&v));
-                }
-            }
         }
-        self.check();
     }
 
-    /// `picture:take(module, offset, w, h)` by `taker` at `now`: for that
-    /// taker, module picture `id` becomes the `width × height` picture of
-    /// `bytes` (RGBA, premultiplied: each colour is clamped to the pixel's
-    /// opacity as it is copied), if its allowance has a change to give (a
-    /// preview's take is always given one, and changes nothing a window
-    /// layer draws). The same bytes as that taker's last, at the same size,
-    /// change nothing and spend nothing. Every version a taker holds is
-    /// charged to the image total, once however many hold it, and the
-    /// earlier versions draws still hold with them.
+    /// `picture:take(module, offset, w, h)` by `taker`: for that taker,
+    /// module picture `id` becomes the `width × height` picture of `bytes`
+    /// (RGBA, premultiplied: each colour is clamped to the pixel's opacity
+    /// as it is copied). A preview's take changes nothing a window layer
+    /// draws. The same bytes as that taker's last, at the same size, change
+    /// nothing. `Err`: the note for the theme's author (a picture of no
+    /// size, or not a module's).
     pub(crate) fn take_module(
         &mut self,
         id: ImageId,
@@ -1128,323 +702,126 @@ impl Pictures {
         width: u32,
         height: u32,
         bytes: &[u8],
-        now: f64,
-    ) -> Result<(), Refused> {
-        module_size(&self.limits, width.into(), height.into())
-            .map_err(|why| Refused::Over(format!("picture:take: {why}")))?;
-        if !self.canvases.get(&id).is_some_and(|s| s.module) {
-            return Err(Refused::Over(
-                "picture:take was called on something that isn't a module's picture".into(),
+    ) -> Result<(), String> {
+        if width == 0 || height == 0 {
+            return Err(format!(
+                "picture:take: {width}×{height}; a module's picture is 1 or more pixels a side"
             ));
+        }
+        if !self.is_module_picture(id) {
+            return Err(
+                "picture:take was called on something that isn't a module's picture".into(),
+            );
         }
         // (Premultiplied first: then one comparison of bytes says whether
         // they are what the taker shows, quicker than clamping as it
         // compares. Into the pixels of a version let go, if one is free.)
         let mut pixels = self.spare(id, bytes.len());
         premultiply_into(&mut pixels, bytes);
-        let state = self.canvases.get_mut(&id).expect("looked up above");
-        state.used += 1;
-        let tick = state.used;
-        let shown = match state.takers.get(&taker) {
-            Some(took) => &took.last,
-            None => &state.canvas,
-        };
+        let state = &self.canvases[&id];
+        let shown = state.takers.get(&taker).unwrap_or(&state.canvas);
         if (shown.width, shown.height) == (width, height) && shown.pixels[..] == pixels[..] {
-            // Nothing changes and nothing is spent; a taker that hadn't
-            // taken it keeps the version it shows as its own.
-            let added = match state.takers.get_mut(&taker) {
-                Some(took) => {
-                    took.used = tick;
-                    Ok(())
-                }
-                None => Err(()),
-            };
+            // Nothing changes; a taker that hadn't taken it keeps the
+            // version it shows as its own.
             self.keep_spare(id, Bytes::new(pixels));
-            if added.is_err() {
-                self.add_taker(id, taker, width, height)?;
+            let state = self.canvases.get_mut(&id).expect("looked up above");
+            if !state.takers.contains_key(&taker) {
+                let last = state.canvas.clone();
+                state.takers.insert(taker, last);
             }
-            self.check();
             return Ok(());
         }
         // (The same bytes as the version taken last elsewhere: that one,
         // held once.)
         let newest = latest(state);
-        let (new, made) = if (newest.width, newest.height) == (width, height)
+        let new = if (newest.width, newest.height) == (width, height)
             && newest.pixels[..] == pixels[..]
         {
             let newest = newest.clone();
             self.keep_spare(id, Bytes::new(pixels));
-            (newest, false)
+            newest
         } else {
-            let version = state.versions + 1;
-            (
-                Rc::new(Canvas {
-                    width,
-                    height,
-                    pixels: Bytes::new(pixels),
-                    version,
-                    premultiplied: true,
-                }),
-                true,
-            )
+            Rc::new(Canvas {
+                width,
+                height,
+                pixels: Bytes::new(pixels),
+                version: state.versions + 1,
+                premultiplied: true,
+            })
         };
-        // What the picture would hold after, and what that frees.
-        let state = &self.canvases[&id];
-        let evict = evicted(state, taker);
-        let before = held(state);
-        let mut after: Vec<&Rc<Canvas>> = state
-            .takers
-            .iter()
-            .filter(|(k, _)| **k != taker && Some(**k) != evict)
-            .map(|(_, t)| &t.last)
-            .collect();
-        after.push(&new);
-        let fallback_after = if taker == Taker::Preview {
-            &state.canvas
-        } else {
-            &new
-        };
-        after.push(fallback_after);
-        let after_bytes = distinct_bytes(&after);
-        let tile_before = tile_alone_now(state);
-        let tile_after = tile_alone(
-            fallback_after,
-            state
-                .takers
-                .iter()
-                .filter(|(k, _)| **k != taker && Some(**k) != evict)
-                .map(|(k, t)| (*k, &t.last))
-                .chain(std::iter::once((taker, &new))),
-        );
-        // Versions the picture lets go of that draws still hold become
-        // earlier ones, counted while they are.
-        let (gone_bytes, gone) = leaving(state, &after);
-        let total = self.decoded - before + after_bytes;
-        if total > self.limits.image_bytes {
-            self.unmade(id, new, made);
-            return Err(Refused::Over(format!(
-                "picture:take: {width}×{height}: the theme's pictures would be over {} MiB decoded",
-                self.limits.image_bytes >> 20
-            )));
-        }
-        self.earlier.retain(|e| e.strong_count() > 0);
-        let (earlier, count) = self.earlier_bytes();
-        if total + earlier + gone_bytes > self.limits.image_bytes {
-            self.unmade(id, new, made);
-            return Err(Refused::Full(format!(
-                "picture:take: {width}×{height}: the theme's pictures, with the earlier ones still \
-                 shown, would be over {} MiB decoded",
-                self.limits.image_bytes >> 20
-            )));
-        }
-        // (A tile's version the tile alone holds is counted as one to
-        // come.)
-        let tiles = self.tiles_alone(id);
-        let was = count + tiles + usize::from(tile_before);
-        let will = count + gone + tiles + usize::from(tile_after);
-        if will > was && will > EARLIER_HELD {
-            self.unmade(id, new, made);
-            return Err(too_many_earlier(width, height));
-        }
         let state = self.canvases.get_mut(&id).expect("looked up above");
-        let mut allowance = match state.takers.get(&taker) {
-            Some(took) => took.allowance,
-            None => Bucket::new(),
-        };
-        if taker != Taker::Preview && !allowance.take(now) {
-            let wait = allowance.wait(now);
-            self.unmade(id, new, made);
-            return Err(Refused::TooSoon(wait));
-        }
-        // Taken: the picture as it stands now, the versions it let go
-        // counted while draws hold them.
         let old = distinct(state);
         if new.version > state.versions {
             state.versions = new.version;
         }
-        if let Some(k) = evict {
-            state.takers.remove(&k);
-        }
         if taker != Taker::Preview {
             state.canvas = new.clone();
         }
-        state.takers.insert(
-            taker,
-            Took {
-                allowance,
-                last: new,
-                used: tick,
-            },
-        );
+        state.takers.insert(taker, new);
         let (fallback_w, fallback_h) = (state.canvas.width, state.canvas.height);
         let after = distinct(state);
-        self.decoded = self.decoded - before + distinct_bytes(&after.iter().collect::<Vec<_>>());
         for v in old {
-            if after.iter().any(|a| Rc::ptr_eq(a, &v)) {
-                continue;
-            }
-            // (`old` holds one; the picture none, now.)
-            if Rc::strong_count(&v) > 1 {
-                self.earlier.push(Rc::downgrade(&v));
-            }
             // Its pixels, to take into once nothing holds them.
-            self.keep_spare(id, v.pixels.clone());
+            if !after.iter().any(|a| Rc::ptr_eq(a, &v)) {
+                self.keep_spare(id, v.pixels.clone());
+            }
         }
         if let Some(picture) = self.list.get_mut(id.0 as usize) {
             picture.width = fallback_w;
             picture.height = fallback_h;
         }
-        self.check();
         Ok(())
     }
 
-    /// `taker`, which hadn't taken module picture `id`, takes the bytes
-    /// it shows already (`width × height`, the picture's fallback): it
-    /// holds that version as its own, with its whole allowance, the one
-    /// used longest ago let go if the picture keeps as many takers as it
-    /// may. Refused (Full) only if that one's version, still drawn, would
-    /// take the earlier ones past their number.
-    fn add_taker(
-        &mut self,
-        id: ImageId,
-        taker: Taker,
-        width: u32,
-        height: u32,
-    ) -> Result<(), Refused> {
-        self.earlier.retain(|e| e.strong_count() > 0);
-        let count = self.earlier_bytes().1;
-        let tiles = self.tiles_alone(id);
-        let Some(state) = self.canvases.get(&id) else {
-            return Ok(());
-        };
-        let evict = evicted(state, taker);
-        let kept = || {
-            state
-                .takers
-                .iter()
-                .filter(|(k, _)| Some(**k) != evict)
-                .map(|(k, t)| (*k, &t.last))
-                .chain(std::iter::once((taker, &state.canvas)))
-        };
-        let after: Vec<&Rc<Canvas>> = kept()
-            .map(|(_, v)| v)
-            .chain(std::iter::once(&state.canvas))
-            .collect();
-        let (_, gone) = leaving(state, &after);
-        let was = count + tiles + usize::from(tile_alone_now(state));
-        let will = count + gone + tiles + usize::from(tile_alone(&state.canvas, kept()));
-        if will > was && will > EARLIER_HELD {
-            return Err(too_many_earlier(width, height));
-        }
-        let state = self.canvases.get_mut(&id).expect("looked up above");
-        let before = held(state);
-        let old = distinct(state);
-        if let Some(k) = evict {
-            state.takers.remove(&k);
-        }
-        let used = state.used;
-        let last = state.canvas.clone();
-        state.takers.insert(
-            taker,
-            Took {
-                allowance: Bucket::new(),
-                last,
-                used,
-            },
-        );
-        let after = distinct(state);
-        self.decoded = self.decoded - before + distinct_bytes(&after.iter().collect::<Vec<_>>());
-        for v in old {
-            if !after.iter().any(|a| Rc::ptr_eq(a, &v)) && Rc::strong_count(&v) > 1 {
-                self.earlier.push(Rc::downgrade(&v));
-            }
-        }
-        self.check();
-        Ok(())
-    }
-
-    /// `canvas:set(buffer)` at `now`: the picture takes `bytes`, if they
-    /// are as many as it has and it wasn't changed too recently. `Ok` of
-    /// `Err`: refused as too soon, and in how many seconds it would be
-    /// taken. `Err`: refused, with a note for the theme's author: the
-    /// wrong size (`false`), or the image total taken up by earlier
-    /// versions draws still hold (`true`: the layer is owed a frame, as
-    /// they go as frames are drawn).
-    fn set_canvas(
-        &mut self,
-        id: ImageId,
-        bytes: Cow<[u8]>,
-        now: f64,
-    ) -> Result<Result<(), f64>, (String, bool)> {
-        let Some(state) = self.canvases.get(&id) else {
+    /// `canvas:set(buffer)`: the picture takes `bytes`, if they are as many
+    /// as it has. `Ok(false)`: nothing to set (no picture). `Err`: refused,
+    /// with a note for the theme's author (the wrong size, or a picture
+    /// that isn't `gmnb.pixels`').
+    fn set_canvas(&mut self, id: ImageId, bytes: Cow<[u8]>) -> Result<bool, String> {
+        let Some(state) = self.canvases.get_mut(&id) else {
             // A still's or an animation's: false, as ever, and now said
             // (Gemini's tenth review: it said nothing).
             let what = match self.get(id).map(|p| &p.kind) {
                 Some(PictureKind::File(_)) => "a still",
                 Some(PictureKind::Animation(..)) => "an animation",
-                _ => return Ok(Err(f64::INFINITY)),
+                _ => return Ok(false),
             };
-            return Err((
-                format!("gmnb.pixels: set was called on {what}, not a gmnb.pixels picture"),
-                false,
+            return Err(format!(
+                "gmnb.pixels: set was called on {what}, not a gmnb.pixels picture"
             ));
         };
         // (`set` reads the picture off the table it is called on.) A
-        // module's picture changes only by `take`: per layer, clamped,
-        // counted as its layers hold it. No frame would take it: none is
-        // owed.
+        // module's picture changes only by `take`: per layer, clamped.
         if state.module {
-            return Err((
-                "gmnb.pixels: set was called on a module's picture, which changes only by \
-                 picture:take"
+            return Err(
+                "gmnb.pixels: set was called on a module's picture, which changes \
+                        only by picture:take"
                     .into(),
-                false,
-            ));
+            );
         }
         let c = &state.canvas;
         // (What it holds: four bytes a pixel, made so.)
         let want = c.pixels.len();
         if bytes.len() != want {
-            return Err((
-                format!(
-                    "gmnb.pixels: set was given a buffer of {} bytes; a {}×{} picture takes \
-                     {want}",
-                    bytes.len(),
-                    c.width,
-                    c.height
-                ),
-                false,
+            return Err(format!(
+                "gmnb.pixels: set was given a buffer of {} bytes; a {}×{} picture takes {want}",
+                bytes.len(),
+                c.width,
+                c.height
             ));
         }
-        // The bytes it holds already: nothing changes and nothing is
-        // spent.
+        // The bytes it holds already: nothing changes.
         if c.pixels[..] == bytes[..] {
-            return Ok(Ok(()));
+            return Ok(true);
         }
-        let (width, height) = (c.width, c.height);
-        self.room_for(id, want as u64).map_err(|why| {
-            (
-                format!("gmnb.pixels: {width}×{height}: set was refused: {why}"),
-                true,
-            )
-        })?;
-        let state = self.canvases.get_mut(&id).expect("looked up above");
-        if !state.allowance.take(now) {
-            return Ok(Err(state.allowance.wait(now)));
-        }
-        let version = state.canvas.version + 1;
-        self.replace(
-            id,
-            Canvas {
-                width,
-                height,
-                pixels: Bytes::new(bytes.into_owned()),
-                version,
-                premultiplied: false,
-            },
-        );
-        self.check();
-        Ok(Ok(()))
+        state.canvas = Rc::new(Canvas {
+            width: c.width,
+            height: c.height,
+            pixels: Bytes::new(bytes.into_owned()),
+            version: c.version + 1,
+            premultiplied: false,
+        });
+        Ok(true)
     }
 }
 
@@ -1460,34 +837,29 @@ fn number(what: &str, v: &Value) -> mlua::Result<f64> {
     }
 }
 
-/// `gmnb.pixels`'s width or height, `n`: a whole number of pixels, 1 to
-/// 65,536.
+/// `gmnb.pixels`'s width or height, `n`: a whole number of pixels, 1 or
+/// more, as a `u32` (what a picture's size is held in).
 pub(crate) fn pixels_side(n: f64) -> mlua::Result<u32> {
     if !n.is_finite() {
         return Err(bad("pixels", "expected a number"));
     }
-    if n.fract() != 0.0 || !(1.0..=65_536.0).contains(&n) {
+    if n.fract() != 0.0 || n < 1.0 {
         return Err(bad(
             "pixels",
             "a picture's width and height are whole numbers of pixels, 1 or more",
         ));
     }
-    Ok(n as u32)
-}
-
-/// After a new picture is asked for through `s`: if it was refused for now
-/// ([`Pictures::refused_for_now`]), the layer drawing, if one is, is drawn
-/// once more when the earlier versions may have gone, as for a `set`.
-pub(crate) fn owe_a_frame(s: &Shared) {
-    if std::mem::take(&mut s.pictures.borrow_mut().owed) {
-        s.recorder.borrow_mut().retry(1.0 / 30.0);
-    }
+    u32::try_from(n as u64).map_err(|_| {
+        bad(
+            "pixels",
+            format!("{n} pixels a side are more than a picture's size holds"),
+        )
+    })
 }
 
 /// `pixels:set(buffer)` of the picture numbered `id` (as the theme sees it,
 /// from 1): `bytes` become it, if they can ([`Pictures::set_canvas`]).
-/// `false`: too soon (its layer, if one is drawing, is drawn once more when
-/// it can be), or not taken (noted once).
+/// `false`: not taken (noted once).
 pub(crate) fn set_pixels(s: &Shared, id: f64, bytes: Cow<[u8]>) -> mlua::Result<bool> {
     if id.fract() != 0.0 || id < 1.0 || id > f64::from(u32::MAX) {
         return Err(bad(
@@ -1495,30 +867,15 @@ pub(crate) fn set_pixels(s: &Shared, id: f64, bytes: Cow<[u8]>) -> mlua::Result<
             "set was called on something that isn't a picture",
         ));
     }
-    let now = s.now();
     let done = s
         .pictures
         .borrow_mut()
-        .set_canvas(ImageId(id as u32 - 1), bytes, now);
+        .set_canvas(ImageId(id as u32 - 1), bytes);
     match done {
-        Ok(Ok(())) => Ok(true),
-        // Too soon: the old picture stays. If a hook is drawing, its
-        // layer is drawn once more when the picture can be changed.
-        Ok(Err(wait)) => {
-            if wait.is_finite() {
-                s.recorder.borrow_mut().retry(wait.max(1.0 / 60.0));
-            }
-            Ok(false)
-        }
+        Ok(set) => Ok(set),
         // The wrong size: the call does nothing, and says so once.
-        // Earlier versions still shown taking up the image total: the
-        // same, and the layer is owed a frame (they go as frames are
-        // drawn).
-        Err((note, owed)) => {
+        Err(note) => {
             s.pictures.borrow_mut().note(note);
-            if owed {
-                s.recorder.borrow_mut().retry(1.0 / 30.0);
-            }
             Ok(false)
         }
     }
@@ -1614,7 +971,6 @@ pub(crate) fn register(lua: &Lua, gmnb: &Table, shared: &Rc<Shared>) -> mlua::Re
                 } else {
                     s.pictures.borrow_mut().image(&file)
                 };
-                owe_a_frame(&s);
                 handle(lua, &tb, &s, id)
             })?,
         )?;
@@ -1629,7 +985,6 @@ pub(crate) fn register(lua: &Lua, gmnb: &Table, shared: &Rc<Shared>) -> mlua::Re
             // (Asked in a statement of its own: the pictures are free
             // again before the table is made.)
             let id = s.pictures.borrow_mut().pixels_picture(width, height);
-            owe_a_frame(&s);
             match id {
                 None => lua.registry_value::<Table>(&no_canvas),
                 id => h(lua, &tb, &s, id),
@@ -1643,270 +998,11 @@ pub(crate) fn register(lua: &Lua, gmnb: &Table, shared: &Rc<Shared>) -> mlua::Re
 mod tests {
     use super::*;
 
-    /// A small deterministic generator: the model test below is the same on
-    /// every run, and every seed can be run again by itself.
-    struct Rng(u64);
-
-    impl Rng {
-        fn step(&mut self) -> u64 {
-            self.0 ^= self.0 >> 12;
-            self.0 ^= self.0 << 25;
-            self.0 ^= self.0 >> 27;
-            self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
-        }
-
-        fn below(&mut self, n: usize) -> usize {
-            (self.step() % n as u64) as usize
-        }
-    }
-
-    /// A version a draw holds, and what its pixels were when it was drawn:
-    /// a few places in them, not all (a version is never changed, nor its
-    /// pixels written over to make the next).
-    struct Held(Rc<Canvas>, u64);
-
-    fn sig(c: &Canvas) -> u64 {
-        let p = &c.pixels;
-        let mut h = p.len() as u64 ^ (u64::from(c.width) << 32) ^ c.version;
-        for i in (0..p.len())
-            .step_by(4099)
-            .chain(p.len().saturating_sub(64)..p.len())
-        {
-            h = (h ^ u64::from(p[i])).wrapping_mul(0x100_0000_01b3);
-        }
-        h
-    }
-
-    fn hold(c: Rc<Canvas>) -> Held {
-        let s = sig(&c);
-        Held(c, s)
-    }
-
-    /// Which draws hold which versions, as the app's layers and tiles do.
-    #[derive(Default)]
-    struct Holds {
-        /// A layer's last frame: what it drew of each picture.
-        layers: HashMap<u64, Vec<Held>>,
-        /// Settings' tiles, one list each.
-        tiles: Vec<Vec<Held>>,
-    }
-
-    /// What a course came to.
-    #[derive(Default, Debug)]
-    struct Stats {
-        taken: usize,
-        too_soon: usize,
-        over: usize,
-        full: usize,
-        /// The most earlier versions held at once.
-        peak: usize,
-        /// The most takers a picture kept.
-        takers: usize,
-    }
-
-    impl Stats {
-        fn took(&mut self, r: Result<(), Refused>) {
-            match r {
-                Ok(()) => self.taken += 1,
-                Err(Refused::TooSoon(_)) => self.too_soon += 1,
-                Err(Refused::Over(_)) => self.over += 1,
-                Err(Refused::Full(_)) => self.full += 1,
-            }
-        }
-    }
-
-    /// Every invariant the pictures' accounting claims, from outside: what
-    /// is alive is what the pictures count, and no more than the limits
-    /// allow.
-    fn audit(p: &Pictures, ids: &[ImageId], holds: &Holds, stats: &mut Stats, what: &str) {
-        assert_eq!(
-            p.decoded_bytes(),
-            p.decoded_from_scratch(),
-            "{what}: the count kept"
-        );
-        let mut inside: Vec<*const Canvas> = Vec::new();
-        for id in ids {
-            let state = &p.canvases[id];
-            let kept = state
-                .takers
-                .keys()
-                .filter(|k| **k != Taker::Preview)
-                .count();
-            assert!(kept <= TAKERS, "{what}: takers");
-            stats.takers = stats.takers.max(kept);
-            for v in versions(state) {
-                if !inside.contains(&Rc::as_ptr(v)) {
-                    inside.push(Rc::as_ptr(v));
-                }
-            }
-        }
-        let mut outside: Vec<&Rc<Canvas>> = Vec::new();
-        let held = holds
-            .layers
-            .values()
-            .flatten()
-            .chain(holds.tiles.iter().flatten());
-        for Held(v, was) in held {
-            assert_eq!(sig(v), *was, "{what}: a version drawn was changed");
-            if !inside.contains(&Rc::as_ptr(v)) && !outside.iter().any(|o| Rc::ptr_eq(o, v)) {
-                outside.push(v);
-            }
-        }
-        let outside_bytes: u64 = outside.iter().map(|v| v.pixels.len() as u64).sum();
-        stats.peak = stats.peak.max(outside.len());
-        // Each version a draw holds that no picture does is an earlier one,
-        // once, and nothing else is.
-        assert_eq!(
-            p.earlier_bytes(),
-            (outside_bytes, outside.len()),
-            "{what}: the earlier versions"
-        );
-        // Everything alive, each version once, is within the image total.
-        assert!(
-            p.decoded_bytes() + outside_bytes <= p.limits.image_bytes,
-            "{what}: {} + {outside_bytes} over {}",
-            p.decoded_bytes(),
-            p.limits.image_bytes
-        );
-        // The earlier ones and the tiles' to come are within their number.
-        let tiles = p.tiles_alone(ImageId(u32::MAX));
-        assert!(
-            outside.len() + tiles <= EARLIER_HELD,
-            "{what}: {} earlier and {tiles} to come",
-            outside.len()
-        );
-    }
-
-    /// The bytes of a `w × h` picture of one colour, `grey` and its
-    /// friends, with `alpha`.
-    fn flat(w: u32, h: u32, grey: u8, alpha: u8) -> Vec<u8> {
-        (0..w * h)
-            .flat_map(|_| [grey, grey / 2, 200, alpha])
-            .collect()
-    }
-
-    /// A random course of takes, draws, tiles and let-gos over module
-    /// pictures, the pictures' accounting audited after every step. `lets`:
-    /// of ten steps, how many let draws go.
-    fn course(
-        seed: u64,
-        steps: usize,
-        image_bytes: u64,
-        shapes: &[(u32, u32)],
-        palette: usize,
-        lets: usize,
-    ) -> Stats {
-        let limits = DrawLimits {
-            image_bytes,
-            ..DrawLimits::default()
-        };
-        let mut p = Pictures::new(
-            Source::folder("model", std::path::Path::new("/nonexistent")),
-            limits,
-        );
-        let mut ids: Vec<ImageId> = (0..3).map(|_| p.module_picture().unwrap()).collect();
-        // (And a picture a theme fills beside them, whose versions are held,
-        // charged and counted the same way.)
-        let pix = p.pixels_picture(4, 4).unwrap();
-        ids.push(pix);
-        let modules = 3;
-        let mut rng = Rng(seed | 1);
-        let mut holds = Holds::default();
-        let mut stats = Stats::default();
-        let mut now = 0.0;
-        for step in 0..steps {
-            now += [0.0, 1.0 / 60.0, 1.0 / 30.0, 0.5][rng.below(4)];
-            let what = format!("seed {seed}, step {step}");
-            let case = rng.below(10);
-            match case {
-                // A layer's frame: it takes (or not) and draws what it shows.
-                _ if case < (10 - lets) * 6 / 10 => {
-                    let layer = rng.below(40) as u64;
-                    let taker = Taker::Layer(layer);
-                    let mut list = Vec::new();
-                    if rng.below(4) == 0 {
-                        let bytes = flat(4, 4, rng.below(palette) as u8, 255);
-                        let _ = p.set_canvas(pix, Cow::Owned(bytes), now);
-                        list.push(hold(p.shown(pix, taker).unwrap()));
-                    }
-                    for _ in 0..1 + rng.below(2) {
-                        let id = ids[rng.below(modules)];
-                        if rng.below(4) != 0 {
-                            let (w, h) = shapes[rng.below(shapes.len())];
-                            let bytes =
-                                flat(w, h, rng.below(palette) as u8, [255, 128, 0][rng.below(3)]);
-                            let taken = p.take_module(id, taker, w, h, &bytes, now);
-                            let ok = taken.is_ok();
-                            stats.took(taken);
-                            // A take taken is what the layer draws (a take
-                            // refused is no change: what it had).
-                            let shown = p.shown(id, taker).unwrap();
-                            if ok {
-                                assert_eq!((shown.width, shown.height), (w, h), "{what}");
-                                assert_eq!(
-                                    shown.pixels[..],
-                                    premultiplied(&bytes)[..],
-                                    "{what}: a layer draws what it took"
-                                );
-                            }
-                        }
-                        list.push(hold(p.shown(id, taker).unwrap()));
-                    }
-                    // (The layer's last frame is let go as the new one is held.)
-                    holds.layers.insert(layer, list);
-                }
-                // A tile: the last one's take is let go, this one's lasts for it.
-                _ if case < (10 - lets) => {
-                    p.let_go_of_tiles();
-                    let mut list = Vec::new();
-                    for _ in 0..1 + rng.below(2) {
-                        let id = ids[rng.below(modules)];
-                        if rng.below(3) != 0 {
-                            let (w, h) = shapes[rng.below(shapes.len())];
-                            let bytes = flat(w, h, rng.below(palette) as u8, 255);
-                            let taken = p.take_module(id, Taker::Preview, w, h, &bytes, now);
-                            stats.took(taken);
-                        }
-                        list.push(hold(p.shown(id, Taker::Preview).unwrap()));
-                    }
-                    holds.tiles.push(list);
-                    // (And let go as its draw ends.)
-                    p.let_go_of_tiles();
-                }
-                // Another hook takes.
-                _ if rng.below(3) == 0 => {
-                    let id = ids[rng.below(modules)];
-                    let (w, h) = shapes[rng.below(shapes.len())];
-                    let bytes = flat(w, h, rng.below(palette) as u8, 255);
-                    let taken = p.take_module(id, Taker::Outside, w, h, &bytes, now);
-                    stats.took(taken);
-                }
-                // Draws let go.
-                _ => {
-                    for _ in 0..1 + rng.below(8) {
-                        if rng.below(2) == 0 {
-                            holds.layers.remove(&(rng.below(40) as u64));
-                        } else if !holds.tiles.is_empty() {
-                            let at = rng.below(holds.tiles.len());
-                            holds.tiles.swap_remove(at);
-                        }
-                    }
-                }
-            }
-            audit(&p, &ids, &holds, &mut stats, &what);
-        }
-        // Everything let go: nothing is counted that nothing holds.
-        holds = Holds::default();
-        p.let_go_of_tiles();
-        assert_eq!(p.earlier_bytes(), (0, 0), "seed {seed}: let go");
-        audit(
-            &p,
-            &ids,
-            &holds,
-            &mut stats,
-            &format!("seed {seed}, at the end"),
-        );
-        stats
+    fn pictures() -> Pictures {
+        Pictures::new(Source::folder(
+            "model",
+            std::path::Path::new("/nonexistent"),
+        ))
     }
 
     /// The memory the versions a picture holds really take (what they were
@@ -1918,160 +1014,69 @@ mod tests {
             .sum()
     }
 
-    /// The image total counts the bytes of every version: a version of a
-    /// few bytes made in the memory of a version let go that was a megabyte
-    /// would take that megabyte, counted as a few bytes. Each of many
-    /// layers takes a megabyte and then a pixel: what the pictures hold is
-    /// what they count, and not a megabyte a layer.
+    /// A version of a few bytes is not made in the memory of a version let
+    /// go that was a megabyte: each of many layers takes a megabyte and
+    /// then a pixel, and what the picture holds is a pixel a layer, not a
+    /// megabyte.
     #[test]
     fn a_small_version_is_not_made_in_the_memory_of_a_big_one() {
-        let mut p = Pictures::new(
-            Source::folder("model", std::path::Path::new("/nonexistent")),
-            DrawLimits::default(),
-        );
+        let mut p = pictures();
         let id = p.module_picture().unwrap();
         let layers = 20u64;
-        let mut now = 0.0;
         for round in 0..3u8 {
             // Each layer takes a megabyte of its own...
             for layer in 0..layers {
-                now += 1.0;
                 let mut bytes = vec![200u8; 512 * 512 * 4];
                 bytes[0] = layer as u8 + 1;
                 bytes[1] = round;
-                let taken = p.take_module(id, Taker::Layer(layer), 512, 512, &bytes, now);
+                let taken = p.take_module(id, Taker::Layer(layer), 512, 512, &bytes);
                 assert!(taken.is_ok(), "round {round}, layer {layer}");
             }
             // ...and then a pixel of its own.
             for layer in 0..layers {
-                now += 1.0;
                 let bytes = [layer as u8 + 1, round, 7, 255];
-                let taken = p.take_module(id, Taker::Layer(layer), 1, 1, &bytes, now);
+                let taken = p.take_module(id, Taker::Layer(layer), 1, 1, &bytes);
                 assert!(taken.is_ok(), "round {round}, layer {layer}");
             }
-            let (counted, real) = (p.decoded_bytes(), allocated(&p, id));
-            assert_eq!(counted, 4 * layers, "round {round}: a pixel a layer");
             // (A few bytes' worth of room for the allocator's rounding.)
+            let real = allocated(&p, id);
             assert!(
-                real <= 2 * counted + 4096,
-                "round {round}: {counted} bytes counted, {real} allocated"
+                real <= 2 * 4 * layers + 4096,
+                "round {round}: {real} bytes allocated"
             );
         }
     }
 
+    /// What a preview's tile takes is the tile's alone: a layer draws what
+    /// it took last, and one that never took the picture what was taken
+    /// last outside a tile; once the tile is drawn it holds nothing.
     #[test]
-    fn the_accounting_of_module_pictures_holds_over_random_courses() {
-        // A few bytes a picture, and tiles seldom let go: the earlier
-        // versions' number is reached, and held there.
-        let mut peak = 0;
-        let mut full = 0;
-        for seed in 1..=8 {
-            let s = course(seed, 6000, 32 << 20, &[(1, 1)], 256, 1);
-            peak = peak.max(s.peak);
-            full += s.full;
-        }
-        assert!(
-            peak >= EARLIER_HELD - 8 && full > 0,
-            "peak {peak}, full {full}"
-        );
-        // Pictures of a kilobyte or more in a total of a few dozen: the
-        // image total is reached.
-        let mut full = 0;
-        let mut takers = 0;
-        for seed in 1..=12 {
-            let s = course(
-                seed,
-                2000,
-                48 << 10,
-                &[(1, 1), (8, 8), (16, 16), (32, 16)],
-                6,
-                3,
-            );
-            full += s.full + s.over;
-            takers = takers.max(s.takers);
-        }
-        assert!(full > 0, "the image total was never reached");
-        assert_eq!(takers, TAKERS);
-        // Few colours, so that versions are often the same bytes.
-        for seed in 1..=12 {
-            course(seed, 2000, 1 << 20, &[(2, 2), (4, 1), (4, 2)], 2, 3);
-        }
-        // The biggest pictures, of every shape the limits allow and the
-        // sizes just past them, in the whole image total.
-        for seed in 1..=3 {
-            let shapes = [
-                (512, 512),
-                (16_384, 16),
-                (16, 16_384),
-                (1, 1),
-                (3, 5),
-                (511, 513),
-                (513, 512),
-                (16_385, 1),
-                (0, 5),
-            ];
-            let s = course(seed, 400, 32 << 20, &shapes, 3, 3);
-            assert!(s.over > 0 && s.taken > 0, "{s:?}");
-        }
-    }
-    /// Astra's eighth review, item 4: a tile is none of the takers a
-    /// picture keeps. At 32 layers a tile's take let go of the layer used
-    /// longest ago, by either way in (bytes of its own, or the ones it
-    /// shows already), and that layer, which took red last, drew the
-    /// picture's latest (blue), its allowance whole again.
-    #[test]
-    fn a_tiles_take_lets_no_layer_go() {
-        let mut p = Pictures::new(
-            Source::folder("model", std::path::Path::new("/nonexistent")),
-            DrawLimits::default(),
-        );
+    fn a_tiles_take_is_its_own() {
+        let mut p = pictures();
         let id = p.module_picture().unwrap();
         let px = |r: u8, g: u8, b: u8| [r, g, b, 255];
-        // Layer 0 takes twice at once, red last: its two in hand spent.
+        let pixels = |p: &Pictures, taker| p.shown(id, taker).unwrap().pixels.to_vec();
         assert!(
-            p.take_module(id, Taker::Layer(0), 1, 1, &px(9, 9, 9), 0.0)
+            p.take_module(id, Taker::Layer(0), 1, 1, &px(255, 0, 0))
                 .is_ok()
         );
         assert!(
-            p.take_module(id, Taker::Layer(0), 1, 1, &px(255, 0, 0), 0.0)
+            p.take_module(id, Taker::Preview, 1, 1, &px(0, 0, 255))
                 .is_ok()
         );
-        let wait = p.module_wait(id, Taker::Layer(0), 0.0);
-        assert!(wait > 0.0);
-        // Layers 1 to 31 take, blue last: the picture keeps 32 takers.
-        for layer in 1..TAKERS as u64 {
-            let bytes = px(0, 0, layer as u8);
-            assert!(
-                p.take_module(id, Taker::Layer(layer), 1, 1, &bytes, 0.0)
-                    .is_ok()
-            );
-        }
-        let blue = px(0, 0, (TAKERS - 1) as u8);
-        let red = |p: &Pictures| {
-            p.canvases[&id]
-                .takers
-                .get(&Taker::Layer(0))
-                .is_some_and(|t| t.last.pixels[..] == px(255, 0, 0))
-        };
-        // A tile takes what it shows (the fallback), then a colour of its
-        // own: layer 0 keeps its red and its allowance.
-        assert!(p.take_module(id, Taker::Preview, 1, 1, &blue, 0.0).is_ok());
-        assert!(red(&p), "a tile's take of what it shows let layer 0 go");
+        assert_eq!(pixels(&p, Taker::Layer(0)), px(255, 0, 0));
+        assert_eq!(pixels(&p, Taker::Layer(1)), px(255, 0, 0));
+        assert_eq!(pixels(&p, Taker::Preview), px(0, 0, 255));
         p.let_go_of_tiles();
+        assert_eq!(pixels(&p, Taker::Preview), px(255, 0, 0));
+        // A picture of no size is refused, and so is a take of what isn't
+        // a module's picture.
+        assert!(p.take_module(id, Taker::Layer(0), 0, 1, &[]).is_err());
+        let canvas = p.pixels_picture(1, 1).unwrap();
         assert!(
-            p.take_module(id, Taker::Preview, 1, 1, &px(0, 255, 0), 0.0)
-                .is_ok()
+            p.take_module(canvas, Taker::Layer(0), 1, 1, &px(1, 2, 3))
+                .is_err()
         );
-        assert!(red(&p), "a tile's take of its own let layer 0 go");
-        assert_eq!(p.module_wait(id, Taker::Layer(0), 0.0), wait);
-        // A 33rd layer still lets the one used longest ago go, never the
-        // tile.
-        let layer = Taker::Layer(TAKERS as u64);
-        assert!(p.take_module(id, layer, 1, 1, &px(1, 2, 3), 0.0).is_ok());
-        let takers = &p.canvases[&id].takers;
-        assert!(!takers.contains_key(&Taker::Layer(0)));
-        assert!(takers.contains_key(&Taker::Preview) && takers.len() == TAKERS + 1);
-        assert_eq!(p.decoded_bytes(), p.decoded_from_scratch());
     }
 
     /// A pixel a word at a time is a pixel a byte at a time: every colour

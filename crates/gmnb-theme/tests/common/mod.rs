@@ -1,12 +1,5 @@
 //! What the theme tests share.
 
-use gmnb_theme::Limits;
-
-/// The limits a theme has.
-pub fn limits() -> Limits {
-    Limits::default()
-}
-
 /// What a frame of a shipped theme is timed against, in milliseconds: the
 /// 8 ms a hook had before GMNB stopped timing them (docs/directions.md,
 /// §12), or four times it unless `GMNB_REAL_LIMITS` is set (these tests
@@ -210,17 +203,17 @@ pub fn ops_differ(a: &[gmnb_theme::Op], b: &[gmnb_theme::Op]) -> Option<String> 
 }
 
 /// Where two frames of a layer first differ: an op (as [`ops_differ`]),
-/// `again`, `retry`, `due` or a cell's placing; `None` if nowhere.
+/// `again`, `due` or a cell's placing; `None` if nowhere.
 #[allow(dead_code)]
 pub fn drawn_differ(a: &gmnb_theme::layer::Drawn, b: &gmnb_theme::layer::Drawn) -> Option<String> {
     if let Some(d) = ops_differ(&a.list.ops, &b.list.ops) {
         return Some(d);
     }
-    if (a.again, a.retry, a.due) != (b.again, b.retry, b.due) {
+    if (a.again, a.due) != (b.again, b.due) {
         return Some(format!(
-            "again, retry, due {:?} against {:?}",
-            (a.again, a.retry, a.due),
-            (b.again, b.retry, b.due)
+            "again, due {:?} against {:?}",
+            (a.again, a.due),
+            (b.again, b.due)
         ));
     }
     if a.places != b.places {

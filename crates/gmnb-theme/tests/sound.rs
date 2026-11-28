@@ -11,7 +11,6 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use gmnb_sound::{
     Entry, EventName, Pan, Pick, Recipe, Slot, SoundId, SoundSource, Varied, prepare_all, render,
 };
-use gmnb_theme::Limits;
 use gmnb_theme::theme::{Source, Theme};
 
 /// A theme folder of this test's own, with `source` as its theme.luau.
@@ -31,7 +30,7 @@ impl Folder {
     }
 
     fn load(&self) -> Theme {
-        Theme::load(Source::folder("test", &self.0), Limits::default())
+        Theme::load(Source::folder("test", &self.0))
             .unwrap_or_else(|e| panic!("the theme didn't load: {e}"))
     }
 }

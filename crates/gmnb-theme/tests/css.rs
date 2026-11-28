@@ -35,7 +35,7 @@ const FLAVOURS: [&str; 7] = [
 ];
 
 fn built_in(id: &str) -> Theme {
-    Theme::load_ready(Source::built_in(id).unwrap(), common::limits()).unwrap()
+    Theme::load_ready(Source::built_in(id).unwrap()).unwrap()
 }
 
 fn with(theme: &Theme, dark: bool, opacity: f32, options: &[(&str, OptionValue)]) -> Ctx {
@@ -1631,12 +1631,11 @@ fn swirl(
     }
 }
 
-/// Swirls, with a clock for its fields.
+/// Swirls, with a clock the test moves on. (It was what its fields'
+/// allowance ran on; GMNB has none now, and nothing reads it.)
 fn swirls_on_a_clock() -> (Theme, std::rc::Rc<std::cell::Cell<f64>>) {
     let theme = built_in("swirls");
     let clock = std::rc::Rc::new(std::cell::Cell::new(100.0));
-    let read = clock.clone();
-    theme.api().set_clock(std::rc::Rc::new(move || read.get()));
     (theme, clock)
 }
 

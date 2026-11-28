@@ -7,10 +7,10 @@
 //! given), the same pictures, sounds, notes and log.
 use std::path::{Path, PathBuf};
 
+use gmnb_theme::Ctx;
 use gmnb_theme::events::{Event, EventKind, KeyKind, Page};
 use gmnb_theme::layer::{Frame, LayerKind};
 use gmnb_theme::theme::{Source, Theme};
-use gmnb_theme::{Ctx, Limits};
 
 const TWIN: &str = r##"
 local function background(draw, frame)
@@ -155,8 +155,8 @@ fn folder(tag: &str, theme: (&str, &[u8])) -> (Dir, Theme) {
         std::fs::copy(fixtures.join(name), dir.join(name)).unwrap();
     }
     std::fs::write(dir.join("tick.wav"), wav()).unwrap();
-    let t = Theme::load_ready(Source::folder("tour", &dir), Limits::default())
-        .unwrap_or_else(|e| panic!("{tag}: {e}"));
+    let t =
+        Theme::load_ready(Source::folder("tour", &dir)).unwrap_or_else(|e| panic!("{tag}: {e}"));
     assert!(t.notes.is_empty(), "{tag}: {:?}", t.notes);
     (Dir(dir), t)
 }

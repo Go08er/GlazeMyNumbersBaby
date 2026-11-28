@@ -17,16 +17,12 @@ use gmnb_theme::layer::{
 };
 use gmnb_theme::theme::{self, Source, Theme};
 use gmnb_theme::types::*;
-use gmnb_theme::{Ctx, Limits, OptionValue, Style};
+use gmnb_theme::{Ctx, OptionValue, Style};
 
 const BANDS: [&str; 8] = [
     "party", "lava", "lagoon", "orchid", "absinthe", "marble", "system", "custom",
 ];
 const GLASS: [&str; 3] = ["clear", "smoked", "panel"];
-
-fn limits() -> Limits {
-    Limits::default()
-}
 
 /// What a frame is timed against, in milliseconds: the 8 ms a hook had
 /// before GMNB stopped timing them (docs/directions.md, §12), or four times
@@ -43,8 +39,8 @@ fn frame_ms() -> f64 {
 
 /// Swirls, with the limits a theme really has (`limits`).
 fn swirls() -> Theme {
-    let theme = Theme::load_ready(Source::built_in("swirls").unwrap(), limits())
-        .unwrap_or_else(|e| panic!("{e}"));
+    let theme =
+        Theme::load_ready(Source::built_in("swirls").unwrap()).unwrap_or_else(|e| panic!("{e}"));
     assert!(theme.notes.is_empty(), "{:#?}", theme.notes);
     theme
 }
@@ -62,11 +58,9 @@ fn ctx(theme: &Theme, options: &[(&str, OptionValue)]) -> Ctx {
     }
 }
 
-/// Sets the theme's clock (what its fields' allowance of thirty passes a
-/// second runs on) to the frame's own time, and draws.
+/// Draws. (It set the clock its fields' allowance of thirty passes a
+/// second ran on; GMNB has none now.)
 fn draw_at(theme: &Theme, kind: LayerKind, c: &Ctx, f: &Frame) -> Drawn {
-    let now = f.time;
-    theme.api().set_clock(std::rc::Rc::new(move || 100.0 + now));
     ok(theme.draw(kind, c, f))
 }
 
@@ -110,7 +104,6 @@ fn drawn_in_ten_seconds(hertz: f64, early: f64) -> (usize, usize, usize) {
             ..Frame::sized(760.0, 640.0)
         };
         let d = draw_at(&theme, LayerKind::Background, &c, &f);
-        assert_eq!(d.retry, None, "{now}");
         draws += 1;
         pictures.insert(field(&d).0.serial);
         let now_width = field(&d).0.width;
@@ -342,7 +335,6 @@ fn the_paint_flows_while_it_may_and_stands_when_it_may_not() {
     }
     assert_eq!(first.list.ops.len(), 1);
     assert!(next_thirtieth(first.again, 0.0), "{:?}", first.again);
-    assert_eq!(first.retry, None);
     // Drawn again within the same thirtieth (an event came, the style
     // changed): the picture already made, at no cost, and the rest of
     // the wait.
@@ -367,7 +359,6 @@ fn the_paint_flows_while_it_may_and_stands_when_it_may_not() {
             ..Frame::sized(760.0, 640.0)
         };
         let d = draw_at(&theme, LayerKind::Background, &flowing, &f);
-        assert_eq!(d.retry, None, "{t}");
         serials.insert(field(&d).0.serial);
     }
     assert_eq!(serials.len(), 30);
@@ -744,8 +735,7 @@ fn the_glass_moves_smoothly_with_the_slider() {
     // (What a style costs is the app's budget, held in the running app
     // and measured here; this test runs wherever the code is built, with
     // four times the time.)
-    let mut theme =
-        Theme::load_ready(Source::built_in("swirls").unwrap(), common::limits()).unwrap();
+    let mut theme = Theme::load_ready(Source::built_in("swirls").unwrap()).unwrap();
     let mut worst = (0.0f32, String::new());
     let mut slowest = 0.0f64;
     for bands in BANDS {
@@ -832,7 +822,6 @@ fn the_background_stays_within_its_limits_at_any_size() {
             let started = cpu_ms();
             let d = draw_at(&theme, LayerKind::Background, &c, &f);
             let ms = cpu_ms() - started;
-            assert_eq!(d.retry, None, "{w}x{h} at {t}");
             assert!(next_thirtieth(d.again, t), "{w}x{h} at {t}");
             // Never more pixels to colour than a 760 × 640 window has at
             // half size, and a little over for the rounding.
@@ -927,9 +916,8 @@ fn what_a_frame_costs() {
                 ..Frame::sized(760.0, 640.0)
             };
             let started = cpu_ms();
-            let d = draw_at(&theme, LayerKind::Background, &c, &f);
+            draw_at(&theme, LayerKind::Background, &c, &f);
             background.push(cpu_ms() - started);
-            assert_eq!(d.retry, None);
             let f = Frame {
                 time: from + t,
                 dt: 1.0 / 30.0,
@@ -937,9 +925,8 @@ fn what_a_frame_costs() {
                 ..Frame::sized(428.0, 116.0)
             };
             let started = cpu_ms();
-            let d = draw_at(&theme, LayerKind::Display, &c, &f);
+            draw_at(&theme, LayerKind::Display, &c, &f);
             readout.push(cpu_ms() - started);
-            assert_eq!(d.retry, None);
         }
         (background, readout)
     };
@@ -1139,7 +1126,6 @@ fn the_readouts_figures_are_paint_behind_a_mask() {
     assert!(border(&rest) && masked(&rest));
     assert_eq!((count(&rest, false), fields(&rest)), (9, 1));
     assert!(next_thirtieth(rest.again, 0.0), "{:?}", rest.again);
-    assert_eq!(rest.retry, None);
     // A converter's value and a date's result are figures of paint too,
     // with no hairline of the readout's.
     for role in [Role::Converter, Role::Date] {
@@ -1241,10 +1227,6 @@ fn readouts_drawn_together_each_paint_their_own_slice() {
             for (r, solo) in alone.iter().enumerate() {
                 let together = draw_at(&theme, LayerKind::Display, &c, &frame(r, i));
                 let by_itself = draw_at(solo, LayerKind::Display, &c, &frame(r, i));
-                assert_eq!(
-                    together.retry, None,
-                    "{count} readouts, frame {i}, readout {r}"
-                );
                 let (mine, rect) = field(&together);
                 let (own, _) = field(&by_itself);
                 assert_eq!(rect, bands[r]);
@@ -1284,7 +1266,7 @@ fn a_copy_whose_paint_is_missing_or_broken_draws_no_paint_and_says_so() {
         if let Some(bytes) = paint {
             std::fs::write(dir.join("paint.wasm"), bytes).unwrap();
         }
-        let theme = Theme::load_ready(Source::folder("swirls", &dir), limits()).unwrap();
+        let theme = Theme::load_ready(Source::folder("swirls", &dir)).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
         assert!(theme.modules_ready(), "{case}");
         let noted: Vec<_> = theme
@@ -1618,8 +1600,7 @@ fn swirls_advanced(name: &str, advance: &str) -> Theme {
     let (first, rest) = source.split_once('\n').unwrap();
     assert_eq!(first, "--!strict");
     std::fs::write(&file, format!("{first}\n{shim}{rest}")).unwrap();
-    let theme = Theme::load_ready(Source::folder("swirls", &dir), limits())
-        .unwrap_or_else(|e| panic!("{e}"));
+    let theme = Theme::load_ready(Source::folder("swirls", &dir)).unwrap_or_else(|e| panic!("{e}"));
     let _ = std::fs::remove_dir_all(&dir);
     theme
 }

@@ -75,7 +75,7 @@ const HEADER: f32 = 52.0;
 const AWNING: f32 = 36.0;
 
 fn sprinkles() -> Theme {
-    let theme = Theme::load(Source::built_in("sprinkles").unwrap(), common::limits())
+    let theme = Theme::load(Source::built_in("sprinkles").unwrap())
         .unwrap_or_else(|e| panic!("Sprinkles didn't load: {e}"));
     assert!(theme.notes.is_empty(), "{:#?}", theme.notes);
     theme
@@ -106,12 +106,11 @@ fn ok(r: Result<Drawn, Failure>) -> Drawn {
     }
 }
 
-/// A clock the test holds, for the allowance of the pictures the theme
-/// fills: every frame drawn here is a second after the one before.
-fn clock(theme: &Theme) -> impl Fn() + use<> {
+/// A clock the test holds: every frame drawn here is a second after the
+/// one before. (It was what the allowance of the pictures the theme fills
+/// ran on; GMNB has none now, and nothing reads it.)
+fn clock(_theme: &Theme) -> impl Fn() + use<> {
     let now = Rc::new(std::cell::Cell::new(100.0));
-    let read = now.clone();
-    theme.api().set_clock(Rc::new(move || read.get()));
     move || now.set(now.get() + 1.0)
 }
 

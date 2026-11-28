@@ -43,7 +43,7 @@ const PALETTES: [&str; 7] = [
 ];
 
 fn aurora() -> Theme {
-    Theme::load_ready(Source::built_in("aurora").unwrap(), common::limits())
+    Theme::load_ready(Source::built_in("aurora").unwrap())
         .unwrap_or_else(|e| panic!("Aurora didn't load: {e}"))
 }
 

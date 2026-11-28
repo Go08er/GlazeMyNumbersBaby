@@ -30,44 +30,6 @@ use crate::path::{self, Path};
 use crate::picture::{Canvas, ImageId, PictureKind, Pictures, Taker};
 use crate::types::*;
 
-/// The caps on a theme's pictures (docs/theming.md, "Limits").
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DrawLimits {
-    /// An image's width and height, decoded: within half of Cairo's
-    /// largest surface. 0.3 took 2048; 0.4, round 23, 16,384, the pixels
-    /// held to [`DrawLimits::image_bytes`] (8192 × 1024 and 16,384 × 512, PNG
-    /// and JPEG, drew at 175 MB peak on the software renderer, 372 MB on GL).
-    pub image_side: u32,
-    /// All of a theme's images decoded (four bytes a pixel), in bytes.
-    /// (Since 0.4, round 23, the images, animations and pictures to fill a
-    /// theme may make have no count of their own: 1,024 images, 64
-    /// animations and 1,024 pictures to fill drew within 70 MB on the
-    /// software renderer and 370 MB on GL.)
-    pub image_bytes: u64,
-    /// An animation's canvas: its width and height.
-    pub animation_side: u32,
-    /// A picture the theme fills (`gmnb.pixels`): its width and height. 0.3
-    /// took 512; 0.4, round 23, 16,384, the pixels held to
-    /// [`DrawLimits::image_bytes`] (16,384 × 512 and 4096 × 2048, set every
-    /// frame, held 209 MB on the software renderer and 436 MB on GL, level).
-    pub canvas_side: u32,
-    /// A module's picture: its width and height, any shape within them,
-    /// its pixels held to [`DrawLimits::image_bytes`].
-    pub module_picture_side: u32,
-}
-
-impl Default for DrawLimits {
-    fn default() -> Self {
-        DrawLimits {
-            image_side: 16_384,
-            image_bytes: 32 << 20,
-            animation_side: 1024,
-            canvas_side: 16_384,
-            module_picture_side: 16_384,
-        }
-    }
-}
-
 /// How long before its start an animation's frame is shown, if the
 /// layer happens to be drawn then: 2 ms. (No frame is shorter than
 /// 20 ms.)
@@ -323,7 +285,6 @@ enum Open {
 
 /// What the `draw` table's functions record into.
 pub struct Recorder {
-    limits: DrawLimits,
     /// A hook is running.
     active: bool,
     ops: Vec<Op>,
@@ -347,15 +308,11 @@ pub struct Recorder {
     pub(crate) layer: u64,
     /// Seconds until an animation drawn this frame shows its next frame.
     due: Option<f64>,
-    /// Seconds until a picture this frame was refused (a field coloured,
-    /// a picture changed, too soon after the last) can be made.
-    retry: Option<f64>,
 }
 
 impl Recorder {
-    fn new(limits: DrawLimits) -> Recorder {
+    fn new() -> Recorder {
         Recorder {
-            limits,
             active: false,
             ops: Vec::new(),
             open: Vec::new(),
@@ -368,7 +325,6 @@ impl Recorder {
             still: false,
             layer: 0,
             due: None,
-            retry: None,
         }
     }
 
@@ -380,20 +336,6 @@ impl Recorder {
             (true, true) => Taker::Preview,
             (true, false) => Taker::Layer(self.layer),
         }
-    }
-
-    /// A picture was refused for being asked for too soon, and can be
-    /// had in `wait` seconds: if a hook is drawing, its layer is to be
-    /// drawn once more then, so that what stands on screen is never a
-    /// picture the theme has since replaced.
-    pub(crate) fn retry(&mut self, wait: f64) {
-        if self.active {
-            self.retry = Some(self.retry.map_or(wait, |r| r.min(wait)));
-        }
-    }
-
-    pub(crate) fn limits(&self) -> &DrawLimits {
-        &self.limits
     }
 
     /// A call may record: a hook is running.
@@ -960,9 +902,6 @@ fn stroke(what: &str, v: &Value) -> mlua::Result<Stroke> {
 pub(crate) struct Shared {
     pub(crate) recorder: RefCell<Recorder>,
     pub(crate) pictures: RefCell<Pictures>,
-    /// Seconds on a clock that only goes forward: what the allowances of
-    /// pictures that change and of fields are counted by.
-    clock: RefCell<Rc<dyn Fn() -> f64>>,
     /// How much slower than their files say the theme's animations play,
     /// because the app can't decode them faster within its share (1:
     /// they keep up).
@@ -972,23 +911,6 @@ pub(crate) struct Shared {
     told: RefCell<HashSet<String>>,
     /// Whether the last frame recorded left pushes or saves open.
     unbalanced: Cell<bool>,
-}
-
-impl Shared {
-    pub(crate) fn now(&self) -> f64 {
-        let clock = self.clock.borrow().clone();
-        clock()
-    }
-}
-
-/// Seconds since the first time anyone asked: the clock allowances are
-/// counted by unless the app (or a test) sets another.
-fn monotonic() -> f64 {
-    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-    START
-        .get_or_init(std::time::Instant::now)
-        .elapsed()
-        .as_secs_f64()
 }
 
 /// What a hook's frame is, as far as the draw calls need to know.
@@ -1009,8 +931,7 @@ pub struct Begin {
     /// first frame.
     pub still: bool,
     /// A number for the layer in the place it is drawn (this keypad's,
-    /// that readout's): what a field's allowance and last picture are
-    /// kept by.
+    /// that readout's): what a module picture's last version is kept by.
     pub layer: u64,
 }
 
@@ -1041,14 +962,12 @@ impl Api {
     pub(crate) fn register(
         lua: &Lua,
         gmnb: &Table,
-        limits: DrawLimits,
         pictures: Pictures,
         modules: &Rc<RefCell<crate::module::Modules>>,
     ) -> mlua::Result<Api> {
         let shared = Rc::new(Shared {
-            recorder: RefCell::new(Recorder::new(limits)),
+            recorder: RefCell::new(Recorder::new()),
             pictures: RefCell::new(pictures),
-            clock: RefCell::new(Rc::new(monotonic)),
             slow: Cell::new(1.0),
             measure: RefCell::new(None),
             told: RefCell::default(),
@@ -1086,12 +1005,6 @@ impl Api {
         }
     }
 
-    /// The clock the allowances of `canvas:set` and `draw:field` are
-    /// counted by: seconds, only ever forward.
-    pub fn set_clock(&self, clock: Rc<dyn Fn() -> f64>) {
-        self.shared.clock.replace(clock);
-    }
-
     /// How much slower than their files say the theme's animations are to
     /// play from now on (1 or more): what the app's player measured it
     /// can decode within its share of a processor core.
@@ -1123,7 +1036,6 @@ impl Api {
         rec.still = still;
         rec.layer = layer;
         rec.due = None;
-        rec.retry = None;
         rec.active = true;
         rec.ops.clear();
         rec.open.clear();
@@ -1180,21 +1092,12 @@ impl Api {
         self.shared.recorder.borrow_mut().due.take()
     }
 
-    /// Seconds until a picture the finished frame was refused can be made
-    /// (`draw:field` or `canvas:set` past its allowance): the layer is to
-    /// be drawn once more then, whether or not anything may move. `None`:
-    /// nothing was refused.
-    pub fn take_retry(&self) -> Option<f64> {
-        self.shared.recorder.borrow_mut().retry.take()
-    }
-
     /// Abandons a frame (the hook failed): nothing is kept.
     pub fn abandon(&self) {
         {
             let mut rec = self.shared.recorder.borrow_mut();
             rec.active = false;
             rec.due = None;
-            rec.retry = None;
             rec.ops.clear();
             rec.open.clear();
         }
@@ -1292,10 +1195,8 @@ pub(crate) fn picture_op(s: &Shared, how: &PictureDraw, id: f64, rect: Rect) -> 
     let kind = pictures.get(image).map(|p| p.kind.clone());
     // Of a picture the theme fills: the version drawn (a
     // module's, this layer's own: `Pictures::shown`).
-    // Over no area, none: replay draws nothing of it, and a version held
-    // by the list would keep its bytes from the image total (Astra's
-    // thirteenth review, item 2: a layer drawing a 512 x 512 picture at
-    // a width of 0 held its MiB, and another's change of it was refused).
+    // Over no area, none: replay draws nothing of it, and the list holds
+    // no version for nothing.
     let canvas = match kind {
         Some(PictureKind::Canvas) if rect[2] > 0.0 && rect[3] > 0.0 => {
             pictures.shown(image, rec.taker())

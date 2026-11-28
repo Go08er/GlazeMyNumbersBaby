@@ -2,7 +2,7 @@
 //! promise to theme authors, checked on the running engine.
 
 use gmnb_theme::theme::{Source, Theme};
-use gmnb_theme::{Ctx, Limits, Style};
+use gmnb_theme::{Ctx, Style};
 
 struct Dir(std::path::PathBuf);
 impl Drop for Dir {
@@ -21,7 +21,7 @@ fn dir(name: &str) -> Dir {
 fn load(name: &str, source: &str) -> (Theme, Dir) {
     let d = dir(name);
     std::fs::write(d.0.join("theme.luau"), source).unwrap();
-    let t = Theme::load(Source::folder("t", &d.0), Limits::default()).unwrap();
+    let t = Theme::load(Source::folder("t", &d.0)).unwrap();
     (t, d)
 }
 
@@ -207,8 +207,7 @@ return { api = 1, name = "T", layers = {
     assert!(t.def.layers["background"].unfaded);
     assert!(!t.def.layers["display"].unfaded);
     assert!(!t.def.layers["keypad"].unfaded);
-    let built_in =
-        |id: &str| Theme::load_ready(Source::built_in(id).unwrap(), Limits::default()).unwrap();
+    let built_in = |id: &str| Theme::load_ready(Source::built_in(id).unwrap()).unwrap();
     for id in ["aurora", "sprinkles", "swirls"] {
         assert!(built_in(id).def.layers["background"].unfaded, "{id}");
     }

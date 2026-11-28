@@ -11,13 +11,13 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use gmnb_theme::Ctx;
 use gmnb_theme::events::{Event, EventKind, KeyKind, Page};
 use gmnb_theme::layer::{
     ChangeKind, DisplayValue, Frame, GlyphBox, Glyphs, KeyCell, Keys, LayerKind, Role,
 };
 use gmnb_theme::theme::{OptionKind, Source, Theme};
 use gmnb_theme::tokens::OptionValue;
-use gmnb_theme::{Ctx, Limits};
 
 const TWIN: &str = r##"
 local PRESS = 0.4
@@ -89,8 +89,7 @@ impl Drop for Dir {
 
 fn template() -> Theme {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/themes/template");
-    Theme::load_ready(Source::folder("template", &dir), Limits::default())
-        .unwrap_or_else(|e| panic!("{e}"))
+    Theme::load_ready(Source::folder("template", &dir)).unwrap_or_else(|e| panic!("{e}"))
 }
 
 fn twin() -> (Dir, Theme) {
@@ -101,8 +100,7 @@ fn twin() -> (Dir, Theme) {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("theme.luau"), TWIN).unwrap();
-    let t = Theme::load_ready(Source::folder("template", &dir), Limits::default())
-        .unwrap_or_else(|e| panic!("{e}"));
+    let t = Theme::load_ready(Source::folder("template", &dir)).unwrap_or_else(|e| panic!("{e}"));
     assert!(t.notes.is_empty(), "{:?}", t.notes);
     (Dir(dir), t)
 }

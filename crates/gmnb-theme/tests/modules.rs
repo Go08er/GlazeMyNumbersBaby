@@ -7,11 +7,7 @@
 use gmnb_theme::layer::{Drawn, Failure, Frame, LayerKind};
 use gmnb_theme::module;
 use gmnb_theme::theme::{Source, Theme};
-use gmnb_theme::{Ctx, Limits, ThemeError};
-
-fn limits() -> Limits {
-    Limits::default()
-}
+use gmnb_theme::{Ctx, ThemeError};
 
 struct Dir(std::path::PathBuf);
 
@@ -51,7 +47,7 @@ impl Dir {
     /// The theme of `source`, loaded (its modules named, not compiled).
     fn load(&self, source: &str) -> Theme {
         std::fs::write(self.0.join("theme.luau"), source).unwrap();
-        match Theme::load(Source::folder("t", &self.0), limits()) {
+        match Theme::load(Source::folder("t", &self.0)) {
             Ok(theme) => theme,
             Err(e) => panic!("{e}"),
         }

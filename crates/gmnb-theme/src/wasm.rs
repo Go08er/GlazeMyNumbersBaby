@@ -1843,7 +1843,7 @@ pub(crate) fn linker(engine: &Engine) -> wasmtime::Result<Linker<Data>> {
                 let filter = filter(name, f)?;
                 let s = shared(&mut c)?;
                 s.recorder.borrow().ready(name).map_err(mlua_error)?;
-                // No picture (one over the count): it draws nothing.
+                // No picture (one that has none): it draws nothing.
                 if picture == 0 {
                     return Ok(());
                 }
@@ -2029,7 +2029,7 @@ pub(crate) fn linker(engine: &Engine) -> wasmtime::Result<Linker<Data>> {
         G,
         "picture_ready",
         |mut c: Caller<'_, Data>, picture: i32| -> Result<i32> {
-            // No picture (a fifth `picture_new` made none): never ready, as
+            // No picture (a `picture_new` that made none): never ready, as
             // Luau's picture with no id.
             if picture == 0 {
                 return Ok(0);
@@ -2049,7 +2049,7 @@ pub(crate) fn linker(engine: &Engine) -> wasmtime::Result<Linker<Data>> {
          height: i32|
          -> Result<i32> {
             let what = "picture_take";
-            // No picture (a fifth `picture_new` made none): it takes
+            // No picture (a `picture_new` that made none): it takes
             // nothing, as Luau's picture with no id.
             if picture == 0 {
                 return Ok(0);
@@ -2057,14 +2057,10 @@ pub(crate) fn linker(engine: &Engine) -> wasmtime::Result<Linker<Data>> {
             let s = shared(&mut c)?;
             let id = own_picture(&s, what, picture)?;
             let (width, height) = (width as u32 as usize, height as u32 as usize);
-            let limits = s.recorder.borrow().limits().clone();
             // (Its note names the picture and why, not where: one a picture
             // and a reason, however many offsets a module tries. Claude's
             // nineteenth review, A: each offset was a note of its own.)
             let taken = (|| {
-                // (The size is checked before it is multiplied out.)
-                crate::picture::module_size(&limits, width as u64, height as u64)
-                    .map_err(|why| format!("{what}: picture {picture}: {why}"))?;
                 let memory = host(&mut c)
                     .map_err(|e| e.to_string())?
                     .memory
@@ -2088,7 +2084,7 @@ pub(crate) fn linker(engine: &Engine) -> wasmtime::Result<Linker<Data>> {
                 module::take_bytes(&s, id, width, height, pixels)
             })();
             match taken {
-                Ok(taken) => Ok(i32::from(taken)),
+                Ok(()) => Ok(1),
                 Err(why) => {
                     // Through the pictures' notes, which a frame's start
                     // leaves: one from `place_keypad` (run before the

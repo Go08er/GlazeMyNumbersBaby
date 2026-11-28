@@ -649,17 +649,9 @@ struct State {
     /// The display scale it was drawn at (the surface's).
     density: f32,
     dirty: bool,
-    /// The timer is (also) for a picture the last frame was refused as
-    /// too soon: when it fires the layer is drawn again, whatever may
-    /// move.
-    retry: bool,
     /// When the layer's timer last fired and had it drawn: the frame it
     /// is then drawn in is no earlier than that.
     woken: Option<f64>,
-    /// How many frames in a row were drawn because one was owed.
-    retries: u8,
-    /// The frame about to be drawn is one that was owed.
-    owed: bool,
     timer: Option<glib::SourceId>,
     tick: Option<gtk::TickCallbackId>,
 }
@@ -676,11 +668,6 @@ impl State {
         !self.dirty && self.size == size && self.density == density
     }
 }
-
-/// Frames in a row that may be drawn because a picture was refused as
-/// too soon: enough for each of a layer's pictures to have its turn, and
-/// a bound on a hook that is refused whenever it is drawn.
-const OWED_IN_A_ROW: u8 = 4;
 
 /// What a frame of a keypad or a readout is told beside the common
 /// fields.
@@ -784,21 +771,17 @@ impl Instance {
             return;
         };
         let now = now();
-        let (fire, retry) = {
+        let fire = {
             let mut st = self.state.borrow_mut();
             // A one-shot timer is gone once it has fired.
             if st.timer.take().is_some() {
                 layers.count(|s| s.armed = s.armed.saturating_sub(1));
             }
             let c = self.conditions(&layers, now);
-            (st.clock.fire(now, c), std::mem::take(&mut st.retry))
+            st.clock.fire(now, c)
         };
-        if retry || matches!(fire, Fire::Draw | Fire::NotYet) {
-            {
-                let mut st = self.state.borrow_mut();
-                st.owed = retry;
-                st.woken = Some(now);
-            }
+        if matches!(fire, Fire::Draw | Fire::NotYet) {
+            self.state.borrow_mut().woken = Some(now);
             self.redraw();
         }
     }
@@ -872,20 +855,16 @@ impl Instance {
         let Some(layers) = self.layers.upgrade() else {
             return;
         };
-        let (change, retry) = {
+        let change = {
             let mut st = self.state.borrow_mut();
             let c = self.conditions(&layers, now());
             let change = st.clock.conditions(c);
-            let mut retry = false;
             if change == Change::Disarm {
-                // A frame owed for a refused picture is not lost with the
-                // timer: it is drawn now instead.
-                retry = std::mem::take(&mut st.retry);
                 self.disarm(&mut st);
             }
-            (change, retry)
+            change
         };
-        if change == Change::Draw || retry {
+        if change == Change::Draw {
             self.redraw();
         }
     }
@@ -1019,7 +998,6 @@ impl Instance {
                 again,
                 places,
                 due,
-                retry,
             }) => {
                 layers.count(|s| s.frames[slot(self.kind)] += 1);
                 st.picture = Some(Picture {
@@ -1036,33 +1014,7 @@ impl Instance {
                     (Some(again), Some(due)) => Some(again.min(due)),
                     (again, due) => again.or(due),
                 };
-                // A picture the frame was refused as too soon (a module's
-                // picture past its allowance): the layer is drawn once more when
-                // it can be had, also when nothing may move or the hook
-                // asked for nothing, so that what stands is never out of
-                // date. If a frame is coming anyway, that one will do.
-                //
-                // A frame owed makes good what was refused: with two
-                // pictures that takes two, and never many. A hook that is
-                // refused every time it is drawn (it changes one picture
-                // twice a frame) is not drawn for ever on that account:
-                // after a few such frames in a row it waits for
-                // something else to draw it.
-                st.retries = if std::mem::take(&mut st.owed) {
-                    st.retries.saturating_add(1)
-                } else {
-                    0
-                };
-                let wait = match (st.clock.end(now, next, c), retry) {
-                    (Wait::None, Some(seconds)) if st.retries < OWED_IN_A_ROW => {
-                        st.retry = true;
-                        Wait::Timer(seconds)
-                    }
-                    (wait, _) => {
-                        st.retry = false;
-                        wait
-                    }
-                };
+                let wait = st.clock.end(now, next, c);
                 // The wait is from the frame's time, and the timer runs
                 // from this moment. The toolkit rounds a frame's time to
                 // the display's refresh, so it can be some milliseconds
@@ -1080,7 +1032,6 @@ impl Instance {
                 // Nothing is drawn for this layer this frame.
                 layers.count(|s| s.failed += 1);
                 st.picture = None;
-                st.retry = false;
                 let wait = st.clock.end(now, None, c);
                 self.arm(&mut st, wait);
                 drop(st);
@@ -1179,10 +1130,10 @@ mod tests {
     use std::path::PathBuf;
     use std::process::Command;
 
+    use gmnb_theme::Ctx;
     use gmnb_theme::events::KeyKind;
     use gmnb_theme::layer::{DisplayValue, GlyphBox, Glyphs, KeyCell, Keys, Role};
     use gmnb_theme::theme::{Source, Theme};
-    use gmnb_theme::{Ctx, Limits};
     use gtk::{gdk, graphene, gsk};
 
     use super::*;
@@ -1382,7 +1333,7 @@ end } } }
     fn theme_in(dir: &std::path::Path, source: &str) -> Theme {
         std::fs::create_dir_all(dir).expect("a folder for the test's theme");
         std::fs::write(dir.join("theme.luau"), source).expect("the test's theme");
-        match Theme::load_ready(Source::folder("t", dir), Limits::default()) {
+        match Theme::load_ready(Source::folder("t", dir)) {
             Ok(theme) => theme,
             Err(e) => panic!("{e}"),
         }

@@ -11,7 +11,7 @@ use gmnb_theme::layer::{
     ChangeKind, DisplayValue, Frame, GlyphBox, Glyphs, KeyCell, Keys, LayerKind, Role,
 };
 use gmnb_theme::theme::{Source, Theme};
-use gmnb_theme::{Ctx, Limits, OptionValue};
+use gmnb_theme::{Ctx, OptionValue};
 
 struct Dir(std::path::PathBuf);
 
@@ -144,8 +144,7 @@ fn log_of(name: &str, hook: &str, build: impl FnOnce(&Theme) -> Vec<String>) -> 
     std::fs::create_dir_all(&dir).unwrap();
     let d = Dir(dir);
     std::fs::write(d.0.join("theme.luau"), format!("{KEYS}\n{hook}")).unwrap();
-    let theme =
-        Theme::load(Source::folder("t", &d.0), Limits::default()).unwrap_or_else(|e| panic!("{e}"));
+    let theme = Theme::load(Source::folder("t", &d.0)).unwrap_or_else(|e| panic!("{e}"));
     let out = build(&theme);
     assert!(
         out.is_empty(),
@@ -371,8 +370,7 @@ return { api = 1, name = 'T',
         ),
     )
     .unwrap();
-    let mut theme = Theme::load_ready(Source::folder("t", &d.0), Limits::default())
-        .unwrap_or_else(|e| panic!("{e}"));
+    let mut theme = Theme::load_ready(Source::folder("t", &d.0)).unwrap_or_else(|e| panic!("{e}"));
     let ctx = Ctx {
         accent: Some([0.2, 0.4, 0.9]),
         ..Ctx::default()

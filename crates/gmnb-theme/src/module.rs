@@ -44,7 +44,7 @@ use mlua::{Lua, MultiValue, Table, Value};
 use wasmtime::{Val, ValType};
 
 use crate::draw::Shared;
-use crate::picture::{ImageId, Refused};
+use crate::picture::ImageId;
 use crate::theme::{Source, safe_relative};
 
 /// Compiled modules kept for the session.
@@ -1238,11 +1238,10 @@ fn take(
     let Some((at, file)) = which(lua, &mut m, what, &module)? else {
         return Ok(false);
     };
-    // A picture over the count takes nothing.
+    // A picture that has no number takes nothing.
     let Some(picture) = picture_of(&this)? else {
         return Ok(false);
     };
-    let limits = shared.recorder.borrow().limits().clone();
     let taken = (|| {
         let (Some(offset), Some(width), Some(height)) =
             (index(&offset), index(&width), index(&height))
@@ -1251,9 +1250,6 @@ fn take(
                 "{what}: {file}: it takes an offset, a width and a height (whole numbers)"
             ));
         };
-        // (The size is checked before it is multiplied out.)
-        crate::picture::module_size(&limits, width as u64, height as u64)
-            .map_err(|why| format!("{what}: {why}"))?;
         let memory = memory(&mut m, at, &file, what)?;
         let live = m.live(at).ok_or("not started")?;
         let bytes = memory.data(&live.store);
@@ -1274,7 +1270,7 @@ fn take(
         take_bytes(shared, picture, width, height, from)
     })();
     match taken {
-        Ok(taken) => Ok(taken),
+        Ok(()) => Ok(true),
         Err(why) => {
             m.tell(lua, what, why);
             Ok(false)
@@ -1282,52 +1278,34 @@ fn take(
     }
 }
 
-/// `width × height` premultiplied pixels, `from`, become `picture`'s
-/// (checked for size before): `picture:take`'s, a module's or a theme's own
-/// (`theme.wasm`). `Ok(false)`: too soon, the old one stays.
+/// `width × height` premultiplied pixels, `from`, become `picture`'s, for
+/// the taker drawing now (a layer, a preview's tile, another hook):
+/// `picture:take`'s, a module's or a theme's own (`theme.wasm`). `Err`: the
+/// note for the theme's author.
 pub(crate) fn take_bytes(
     shared: &Shared,
     picture: ImageId,
     width: usize,
     height: usize,
     from: &[u8],
-) -> Result<bool, String> {
-    let now = shared.now();
-    // The layer's own (a preview's tile is a still picture, drawn
-    // once: no allowance).
+) -> Result<(), String> {
     let taker = shared.recorder.borrow().taker();
-    match shared.pictures.borrow_mut().take_module(
-        picture,
-        taker,
-        width as u32,
-        height as u32,
-        from,
-        now,
-    ) {
-        Ok(()) => Ok(true),
-        // Too soon: the old picture stays, and a layer drawing is
-        // drawn once more when it can be changed.
-        Err(Refused::TooSoon(wait)) => {
-            if wait.is_finite() {
-                shared.recorder.borrow_mut().retry(wait.max(1.0 / 60.0));
-            }
-            Ok(false)
-        }
-        Err(Refused::Over(why)) => Err(why),
-        // Earlier versions still shown take up the image total: they
-        // go as frames are drawn, so the layer is owed one.
-        Err(Refused::Full(why)) => {
-            shared.recorder.borrow_mut().retry(1.0 / 30.0);
-            Err(why)
-        }
-    }
+    // (The sizes are an `index`'s, `u32` at most, or a module's `i32` read
+    // as `u32`.)
+    let (Ok(width), Ok(height)) = (u32::try_from(width), u32::try_from(height)) else {
+        return Err(format!(
+            "picture:take: {width}×{height}; more pixels a side than a picture's size holds"
+        ));
+    };
+    shared
+        .pictures
+        .borrow_mut()
+        .take_module(picture, taker, width, height, from)
 }
 
-/// `picture:ready()`: whether a `take` now would be taken. When it
-/// wouldn't, a layer drawing is owed a frame for when it would, as after a
-/// refused `take`: a theme that skips its work on `false` is never left
-/// showing a picture it has since moved past. In a preview it always
-/// would (a tile is drawn once: no allowance).
+/// `picture:ready()`: whether a `take` now would be taken: of a module's
+/// picture, always (with no update allowance, a picture changes as often
+/// as it is taken); of anything else, never.
 fn ready(shared: &Shared, this: &Value) -> mlua::Result<bool> {
     let Some(picture) = picture_of(this)? else {
         return Ok(false);
@@ -1337,16 +1315,7 @@ fn ready(shared: &Shared, this: &Value) -> mlua::Result<bool> {
 
 /// [`ready`] of `picture`: a module's or a theme's own.
 pub(crate) fn picture_ready(shared: &Shared, picture: ImageId) -> bool {
-    let taker = shared.recorder.borrow().taker();
-    let now = shared.now();
-    let wait = shared.pictures.borrow().module_wait(picture, taker, now);
-    if wait <= 0.0 {
-        return true;
-    }
-    if wait.is_finite() {
-        shared.recorder.borrow_mut().retry(wait.max(1.0 / 60.0));
-    }
-    false
+    shared.pictures.borrow().is_module_picture(picture)
 }
 
 /// Adds `gmnb.module`. Each module's table is made once and kept, by its

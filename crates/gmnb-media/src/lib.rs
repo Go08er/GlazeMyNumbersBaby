@@ -18,7 +18,6 @@
 //!   its first ([`Player`]).
 
 mod anim;
-pub mod bucket;
 mod cpu;
 mod player;
 mod sniff;
@@ -30,7 +29,6 @@ use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 pub use anim::{AnimLimits, MIN_SHOWN, Timeline, open};
-pub use bucket::Bucket;
 pub use cpu::thread_time;
 pub use player::{Frame, Player, SHARE, Source, Stats, Watch, threads_started};
 pub use sniff::{Format, Info, probe, sniff};
