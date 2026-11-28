@@ -34,9 +34,8 @@ ${XDG_DATA_HOME:-$HOME/.local/share}/gmnb/themes/mytheme/
   not both").
 - Files are named by their path in the folder, as in Luau: never outside it
   (no `..`, no absolute paths, no link leading out).
-- `theme.wasm` counts as one of the theme's modules. A theme may have up
-  to 4 modules totaling 256 KiB, each with up to 64 MiB of memory.
-  See [Modules](theming.md#modules).
+- `theme.wasm` counts as one of the theme's modules: as many as the theme
+  names, of any size. See [Modules](theming.md#modules).
 - While Settings is open, a folder dragged in, changed or deleted shows in
   the list at once; when the chosen theme's `theme.wasm` is rebuilt, the
   theme is loaded again. Build into the folder and look.
@@ -90,9 +89,7 @@ Copy it out and make it yours:
 
 - `RUSTFLAGS="-C target-feature=+simd128"` lets the compiler use SIMD.
   Relaxed SIMD is off in GMNB: don't enable it.
-- The template builds to 16 KB; Aurora to 144 KB. A `theme.wasm` past
-  256 KiB doesn't load (Settings says why), and other modules the theme
-  names share those 256 KiB with it.
+- The template builds to 16 KB; Aurora to 144 KB.
 - Inside GMNB's source, `nix develop -c modules/build.sh` builds the
   template and the built-in modules reproducibly (the same bytes from any
   checkout), and `--check` holds them.
@@ -332,15 +329,11 @@ modules in all, `svg_path` is refused until GMNB is started again.
 `gmnb.white`, `black`, `transparent`, `TEXT_CONTRAST` and `UI_CONTRAST` are
 the SDK's constants, `gmnb.ease` its `ease` module. Where Luau raises (text
 that isn't a colour to `hex`, a name that isn't a note), these give 0 or NaN
-(the SDK: `None`, NaN). A `print` line is cut at the last character that
-ends within 1,024 bytes (what it keeps is UTF-8, or the call traps, as any
-call's text). Its lines go to the theme's log, as Luau's `print` and
-`gmnb.warn` do, and are kept as theirs are: the latest 200 lines between
-looks (GMNB looks after each hook), within 16 KiB, the older dropped.
-Settings shows the
-latest 20 distinct notes of the theme, its printed lines among them (a
-line the same as a note kept already isn't added again), each to its
-first 256 characters, then "…".
+(the SDK: `None`, NaN). A `print` line is UTF-8 (or the call traps, as
+any call's text). Its lines go to the theme's log, as Luau's `print` and
+`gmnb.warn` do, and are kept as theirs are. Settings shows every distinct
+note of the theme, its printed lines among them (a line the same as a
+note kept already isn't added again), whole.
 
 ### Pictures
 
@@ -358,9 +351,9 @@ first 256 characters, then "…".
   again (the same file, the same size), a picture is the same one, at no
   cost.
 - **Where to load them.** A Luau theme loads its pictures at the top of its
-  file, within the load's 250 ms. A WebAssembly theme has no top of the file:
-  load them in `style`, which runs first and has 50 ms, rather than in a
-  frame's 8 ms (reading a file of 4 MiB and its header takes some of it).
+  file. A WebAssembly theme has no top of the file: load them in `style`,
+  which runs first, rather than in a frame (reading a file of 4 MiB and its
+  header takes a few milliseconds).
   Ask again in each hook that draws them: it costs nothing, and after a
   restart the module has forgotten the numbers.
 - **`picture_new` is not asked again.** Each call makes the next of the
@@ -371,21 +364,19 @@ first 256 characters, then "…".
   last took (Aurora's lazy start does this).
 - A file is read and its header looked at when it is asked for, inside the
   hook's time; its pixels are decoded when it is first drawn, never in a hook.
-- Luau's limits and notes: images of 32 MiB a file and 16 384 a side,
-  animations of 8 MiB and 1024 a side, pictures to fill of 16 384 a side (30
-  changes a second), as many of each as the theme names; module pictures of
-  16 384 a side, as many as it makes; 32 MiB decoded in all. A file outside the folder, missing, or not a picture is no
-  picture, with Luau's note in Settings.
+- As in Luau: pictures of any size, as many as the theme names; module
+  pictures as many as it makes, each change taken (0.4 had caps on sides,
+  bytes and changes a second, and a 32 MiB total). A file outside the
+  folder, missing, or not a picture is no picture, with Luau's note in
+  Settings.
 - `picture_take` and `pixels_set` take bytes of the module's own memory:
   premultiplied for a module picture, not for one from `pixels_new`. A
-  `picture_take` whose bytes aren't all in the memory, or whose size a module
-  picture can't be (1 to 16 384 a side; its pixels past the image total are
-  refused as a take is past it), takes
+  `picture_take` whose bytes aren't all in the memory, or of no size, takes
   nothing and doesn't trap: it answers 0, and Settings shows a note, once a
   picture and reason (`picture_take: picture N: W×H pixels from where it asks
-  aren't in the module's memory`, or `picture_take: picture N: W×H; a module's
-  picture is 1 to 16384 pixels a side`), as Luau's `:take`
-  answers false. `pixels_set`'s bytes outside the memory trap;
+  aren't in the module's memory`, or `picture:take: W×H; a module's picture
+  is 1 or more pixels a side`), as Luau's `:take` answers false.
+  `picture_ready` answers 1 for a picture the theme fills. `pixels_set`'s bytes outside the memory trap;
   of a still or an animation, it answers 0 with a note, as Luau's `set`
   answers false.
 
@@ -451,8 +442,7 @@ What a call refuses that Luau's has no counterpart for, and the words it says
 
 And before any call: a theme that is its `theme.wasm` alone without its
 `gmnb.theme` section isn't loaded. (0.3 refused one that exported more than
-4,096 things too; since 0.4 its exports are read as its bytes hold them,
-within the 256 KiB of a theme's modules.)
+4,096 things too; since 0.4 its exports are read as its bytes hold them.)
 
 ## Field numbers
 

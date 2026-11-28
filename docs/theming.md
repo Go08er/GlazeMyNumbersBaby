@@ -150,7 +150,7 @@ mytheme/
 ```
 
 - The folder's name is the theme's **id**: lower-case letters, digits, `-`
-  and `_`, at most 32 characters, starting with a letter or digit. `base`
+  and `_`, starting with a letter or digit. `base`
   (the base look's) and `dev` (the one `GMNB_THEME_DIR`'s theme takes) are
   GMNB's: a folder of either name isn't listed.
 - Every theme lives in the **themes folder**, `$XDG_DATA_HOME/gmnb/themes/<id>/`,
@@ -214,19 +214,16 @@ yours to edit, delete or replace.
   it has no folder, can't be deleted and is always first), then the
   built-in themes' ids in the order above where there is a folder, then
   every other theme folder by id, then `GMNB_THEME_DIR`'s. A theme GMNB
-  put in the folder is marked "Comes with GMNB". Besides the built-in
-  themes and the one chosen (wherever it falls), at most 64 theme folders
-  are listed, the first by id, and
-  loading them for the list takes at most about two seconds in all: a theme
-  after that is listed as not checked, so a folder of thousands of themes
-  can't hold Settings. About → Legal keeps
+  put in the folder is marked "Comes with GMNB". Every theme folder is
+  listed, and each is loaded for the list. About → Legal keeps
   every built-in theme's credits whatever their folders hold: their fonts
   and pictures are in GMNB itself.
 - **Dragged in, it shows.** While Settings is open it watches the themes
   folder and each theme's folder in it: a theme dragged in, deleted, or
   whose `theme.luau` changes shows in the list a moment later (once the
   folder has been still for 300 ms). Only folders named like a theme's id
-  are watched, and no more than are listed. Nothing watches the folder while
+  are watched: those listed, and those that are no theme yet (one being
+  copied in). Nothing watches the folder while
   Settings is closed: GMNB wakes for nothing at rest, and a theme deleted
   then is noticed when Settings next opens or GMNB next starts.
 - **A module rebuilt, it loads again.** While Settings is open, the chosen
@@ -269,7 +266,7 @@ What `theme.luau` returns:
 | `name` | string, required | Shown in Settings. |
 | `description` | string | Shown in Settings, under the theme's name. |
 | `author`, `version`, `license` | string | The theme's own record: read, and shown nowhere. |
-| `fonts` | list of file paths | Font files (TrueType or OpenType) in the theme's folder. They become available to this app only, under the family names inside them. A font whose family name the app already has (the base look's, the desktop's, an earlier theme's) is left out with a note, for a font stays in the app until it quits and would take the place of the one it is named after, whichever theme is chosen next; so is a file that is not a TrueType or OpenType font, or whose family names come to more than 1 MiB together, and, in the list's order, a file that would take the theme's fonts past 16,384 faces together (a collection's each, a plain font's one; past that one isn't read), or past 32,768 named instances together (a variable font's, each a face to the toolkit: a collection's faces each, though they share one font). |
+| `fonts` | list of file paths | Font files (TrueType or OpenType) in the theme's folder. They become available to this app only, under the family names inside them, and stay until GMNB quits: a font named like one the app already has (the base look's, the desktop's, an earlier theme's) takes its place, whichever theme is chosen next, until GMNB restarts. That is the theme's to avoid. A file the font map can't take is left out with a note. |
 | `credits` | list of `{ title, file }` | Shown in About → Legal while the theme is installed: a heading, and a text file from the theme's folder. For font licences. |
 | `options` | list | What Settings offers. See [Options](#options). |
 | `style` | function | `style(ctx)` → the style table. See the [reference](#reference-tokens). |
@@ -1250,8 +1247,8 @@ The app owns the clock:
 
 Events are data: a hook reads them from `frame.events` each time it draws.
 An event stays for as many seconds as the layer's `events` table says
-(0.3 kept it 5 at most), with its `age` growing. At most 256 are kept per
-layer (0.3: 32).
+(0.3 kept it 5 at most), with its `age` growing, however many there are
+(0.3 kept 32 a layer).
 
 | `kind` | When | Extra fields |
 |---|---|---|
@@ -1515,8 +1512,8 @@ Common fields: `id` (letters, digits, `_`; unique in the theme), `label`,
 Changing an option saves it, calls `style` again, and sends an `option`
 event to layers that listen for it.
 
-Limits: 24 options, 16 choices each, labels up to 80 characters,
-descriptions and notes up to 300.
+A theme has as many options, choices and words in its labels as it
+writes.
 
 ### Where Settings puts things
 
@@ -1529,8 +1526,7 @@ Settings → Appearance, top to bottom:
    then the rest; each with its `description`. Below it *Reload*, *Open
    themes folder*, and *Restore built-in themes* while a built-in theme has
    no folder ([The themes folder](#the-themes-folder)). A theme that failed
-   shows its error here; so do its warnings (the latest 20, each to its
-   first 256 characters, then "…").
+   shows its error here; so do its warnings, each once.
 3. **The chosen theme's options**, one group per `group`.
 4. **Sound**: *Theme sounds* (a switch, on by default) and Volume (50% by
    default). See [Settings](theming-media.md#settings).
@@ -1660,15 +1656,13 @@ copy: [Fields through a module](theming-media.md#fields-through-a-module),
 ```lua
 -- Top level: only names the file. Nothing is compiled while Settings lists themes.
 local paint = gmnb.module("paint.wasm")      -- a .wasm in the theme's own folder
-local picture = paint:picture()              -- a picture the module fills, any size up to the cap
+local picture = paint:picture()              -- a picture the module fills, any size
 
 -- In a hook (draw, preview, ...): the module is always ready there.
 paint:write(offset, buf)                     -- copy a Luau buffer into the module's memory
 local n = paint:call("name", 1, 2.5)         -- call an export: numbers in, numbers out
 local buf = paint:read(offset, length)       -- copy bytes out as a Luau buffer (rarely needed)
-if picture:ready() then                      -- false: changed too recently; the last one is drawn
-	picture:take(paint, offset, w, h)        -- w × h × 4 bytes of the module's memory become the picture
-end
+picture:take(paint, offset, w, h)            -- w × h × 4 bytes of the module's memory become the picture
 draw:image(picture, x, y, w, h)
 ```
 
@@ -1679,8 +1673,8 @@ draw:image(picture, x, y, w, h)
 | `module:write(offset, buffer)` | Copies the buffer into the module's memory at `offset`. |
 | `module:read(offset, length)` | A new buffer of `length` bytes of its memory at `offset`; bytes not in its memory, `nil` and a note. |
 | `module:picture()` | A new picture for a module to fill: `{ width, height }` (its size now, 0 × 0 before the first `take`) with `:ready()` and `:take(module, offset, width, height)`. Each call makes another. Drawn by `draw:image` and `draw:tile` like any picture (smooth by default). |
-| `picture:take(module, offset, w, h)` | `w × h × 4` bytes of the module's memory at `offset` become the picture **for the layer taking it** (rule 5): red, green, blue, opacity, **premultiplied** (each colour already multiplied by the opacity, unlike `gmnb.pixels`' `set`), rows from the top. A colour above its pixel's opacity is clamped to it as the bytes are copied. Any shape, 1 to 16 384 a side, its pixels within the image total (0.3: 262 144 pixels at most). `true` if it was taken. |
-| `picture:ready()` | Whether a `take` now would be taken. |
+| `picture:take(module, offset, w, h)` | `w × h × 4` bytes of the module's memory at `offset` become the picture **for the layer taking it** (rule 4): red, green, blue, opacity, **premultiplied** (each colour already multiplied by the opacity, unlike `gmnb.pixels`' `set`), rows from the top. A colour above its pixel's opacity is clamped to it as the bytes are copied. Any shape, 1 or more pixels a side (0.3: 262 144 pixels at most). `true` if it was taken. |
+| `picture:ready()` | Whether a `take` now would be taken: `true` for a module's picture (since 0.4 a picture changes as often as it is taken). |
 
 The rules:
 
@@ -1718,12 +1712,10 @@ The rules:
    It **imports nothing** (it gets no functions from GMNB: it computes,
    and the theme moves bytes in and out), has **no start function**, and
    its memory is plain 32-bit (not 64-bit or shared): the one it exports
-   (as `memory`). GMNB doesn't limit its memory, its tables or how long a
-   call takes: a module that never returns holds GMNB as a Luau loop
-   would.
-3. **Limits.** At most 4 modules and 256 KiB of them per theme, counted
-   before anything is compiled.
-4. **Errors, and starting afresh.** A trap (`unreachable`, a division by
+   (as `memory`). GMNB doesn't limit its memory, its tables, how long a
+   call takes, how many modules a theme has or how big they are: a module
+   that never returns holds GMNB as a Luau loop would.
+3. **Errors, and starting afresh.** A trap (`unreachable`, a division by
    zero, memory out of bounds, a stack too deep) is an error in the hook,
    as a Luau error is: `pcall` catches it. A module the theme's Luau
    calls keeps its memory after a trap.
@@ -1749,48 +1741,30 @@ The rules:
      [Theming GMNB in WebAssembly](theming-wasm.md).
    A call that is wrong (a function it doesn't export, arguments that
    aren't numbers or don't fit, an offset or a length outside its memory,
-   a picture over 16 384 a side, or past the image total) does nothing and returns nothing (`take`:
+   a picture of no size) does nothing and returns nothing (`take`:
    `false`), with a note once for each place in the theme's code it is
    made from.
-5. **Pictures.** A module's picture is **kept per layer**: one picture
+4. **Pictures.** A module's picture is **kept per layer**: one picture
    serves every layer that draws it, a readout here and
    another there, each as if it had the picture to itself.
    - Each layer (in the place it is drawn: this readout, that keypad)
-     that takes it has its own allowance, 30 changes a second, two in
-     hand; `ready()` says whether its own next change would be taken, so
-     that a theme can skip the work when it wouldn't.
-   - What a layer draws is the version it took last: a take of its
-     refused, or skipped, leaves it drawing its own, whatever another
-     layer took since. A refused change, and a `false` from `ready()`,
-     leave the layer owed a frame, so that what stands on screen is never
-     out of date.
+     that takes it holds the version it took last, and draws it,
+     whatever another layer took since. Every take is taken (0.4 had an
+     allowance of 30 changes a second for each).
    - The same bytes as that layer's last again change nothing and cost
      nothing, whatever other layers took meanwhile.
    - A layer that has never taken it draws the version taken last in any
      layer or any other hook: a picture taken once (in `style`, say) is
-     drawn by every layer. Another hook's takes have an allowance of
-     their own.
-   - In a preview (a tile in Settings, drawn once) there is no allowance:
-     `take` is always taken and `ready()` is true. A tile's take is the
-     tile's alone: it changes nothing a window layer draws, and costs it
-     nothing; and it lasts for that tile only, let go as the tile is
-     drawn (its picture is counted while the tile shows it, and no longer
-     once it is gone). Another tile draws what it takes itself, or, if it
-     takes nothing, what a layer that has never taken the picture draws,
-     never the tile drawn before it.
+     drawn by every layer.
+   - In a preview (a tile in Settings, drawn once), a tile's take is the
+     tile's alone: it changes nothing a window layer draws; and it lasts
+     for that tile only, let go as the tile is drawn. Another tile draws
+     what it takes itself, or, if it takes nothing, what a layer that has
+     never taken the picture draws, never the tile drawn before it.
    - Module pictures (`module:picture`, the modules its Luau names
      together, or its own module's `picture_new`): as many as it makes,
-     every picture counted
-     against the theme's one image total (0.4 until the owner's decision of
-     2026-11-28: 4 of each). Each is any shape up to 16 384 a side (0.3: 262 144 pixels at most). Every version a layer or tile holds is
-     counted against the image total, once however many hold it, and
-     the earlier versions frames and tiles still show with them (see
-     [Pixel pictures](theming-media.md#pixel-pictures)); the layers kept
-     per picture are at most 32, and past that the one used longest ago
-     is let go (it draws the picture's latest version until it takes it
-     again, its allowance whole). A tile is none of the 32: its take
-     never lets a layer go.
-6. **The same everywhere.** Relaxed SIMD is off, NaNs are made canonical
+     each any shape (0.3: 262 144 pixels at most).
+5. **The same everywhere.** Relaxed SIMD is off, NaNs are made canonical
    and there are no threads: a module computes the same bytes on every
    machine.
 
@@ -1813,27 +1787,22 @@ not responsible for the actions of third-party themes. Make sure you trust
 the theme author before you use it.** Settings says so beside *Open themes
 folder*.
 
-| Limit | Value |
+GMNB doesn't limit what a theme loads either: its files, fonts, credits,
+pictures, animations, sounds and modules are as many and as big as it
+makes them, and so are its options, labels and notes. What is left is what
+the API means:
+
+| What | Value |
 |---|---|
-| Images: file; decoded size; count; total decoded | 32 MiB; 16 384 a side, its pixels within the total; any number; 32 MiB (0.3: 4 MiB; 2048×2048; 16; 32 MiB) |
-| Fonts: file; count; faces; named instances; total | 64 MiB; any number; 16,384 faces together (a collection's each, at most 1,024 in one; a plain font's one); 32,768 named instances together (a variable font's, at most 32,511 a face, each face of a collection counted, though they share one font); a file that would take them past either left out with a note; 256 MiB (0.3: 16 MiB; 8; 64 a collection, 512 in all; no count of instances; 32 MiB). A font file is read whole for its names, so a file is held to the size of the largest a theme ships (CJK collections), not unbounded; its faces join the font map as the theme loads, outside any frame (at 16,384 one-face files, some 3 s of the main thread; at 32,768 named instances, some 1.1 to 1.5 s and 250 MB more; at both bounds together, some 4 s) |
 | Any string the theme returns or passes to the app | Any length, and a value of any size and depth. A NUL character (`"\0"`) in any text GMNB shows (the theme's name, description, author, version and licence, its labels and credits, what it prints, its notes and errors) is shown as `�`; in a name, description, label or title, with a note |
-| A `credits` text file; all of a theme's together | 64 KiB; 512 KiB, at the load and again as About reads them (a file grown since is left out past it; 0.3: 8 files) |
-| Options: per theme; actions on one | 24; any number (0.3: 4) |
-| Events kept per layer; longest kept | 32, the newest (as 0.3: at 256, Enter held at 33 repeats a second gave Aurora 76 events at once, and its background was switched off); as long as the layer's `events` table says (0.3: 5 s) |
+| Options, choices, actions; labels and descriptions | Any number (0.3: 24 options, 16 choices, 4 actions); any length (0.3: 80 and 300 characters) |
+| Events kept per layer | Every one its `events` table names, for as long as it says (0.3: 32, 5 s) |
 | Images: formats | PNG, JPEG, WebP, GIF |
-| Animations: file; frame size; frames; count | 8 MiB; 1024×1024; as many as the file holds (0.3: 2048); any number (0.3: 4) |
-| Animations: counted against "Images: total decoded" | By what playing one holds: a GIF 4¼ of its frames (4 and its largest frame at a byte a pixel, and an eighth more, if that is larger: a GIF's frames may be larger than its canvas), a WebP 5, an animated PNG 6 (a frame is width × height × 4 bytes), and for a GIF or an animated PNG with a frame that asks for the canvas to be put back as it was before it, the largest such frame's rectangle at 4 bytes a pixel, kept to put back; a file of one frame, that frame |
-| Animations: frames shown; decoding | As the file says, no frame shorter than 1/50 s (0.3: 30 a second); one core, all animations together (0.3: a quarter of one) |
-| Pixel pictures: size; count; changes | 16 384 a side, their pixels within "Images: total decoded" (0.3: 512×512); any number (0.3: 4); 30 a second each |
-| Sounds: count; length; all together | 256 (0.3: 32); 4 s; 8 MiB (43 s) |
-| Sound files: size; kinds | 1 MiB; WAV (8, 16, 24 or 32-bit, or float), Ogg Vorbis; 1 or 2 channels; 8 to 96 kHz |
-| Sound recipes: layers; effects; layer-seconds over the whole theme | 256 (0.3: 8); 4; 64 |
-| Voices at once; plays per event; the same event again | 256 (0.3: 12); any number (0.3: 4); not within 30 ms |
-| A `sounds` entry's list | any number of sounds (0.3: 8) |
-| A play: `volume`; `rate`; `pan`; `delay` | 0 to 1; 1/1024 or more, no upper bound of its own, as a faster voice only ends sooner (0.3: 0.5 to 2); −1 to 1; 0 to 86 400 s, a play more than a second ahead held by the sound thread, keeping no output going, until a second before it starts (0.3: 1 s) |
-| Modules: count; all together | 4; 256 KiB, counted before anything is compiled |
-| Module pictures: size; count; changes | any shape, 16 384 a side (0.3: 262 144 pixels at most); any number, their pixels within "Images: total decoded" (0.4 until the owner's decision of 2026-11-28: 4); 30 a second each (counted against "Images: total decoded" at their current size) |
+| Animations: frames shown; decoding | As the file says, no frame shorter than 1/50 s (a shorter delay plays as 1/10 s, as browsers do; 0.3: 30 a second); on one thread, all animations together, which shows each frame as it is decoded |
+| Pictures, animations, pixel pictures and module pictures: size | 1 or more pixels a side (0.3: 2048, 1024, 512 and 262 144 pixels) |
+| Sound files: kinds | WAV (8, 16, 24 or 32-bit, or float), Ogg Vorbis; 1 or 2 channels; any rate above 0 |
+| The same event again | Not within 30 ms |
+| A play: `volume`; `rate`; `pan`; `delay` | 0 to 1; above 0, no upper bound of its own, as a faster voice only ends sooner (0.3: 0.5 to 2); −1 to 1; 0 or more, a play more than a second ahead held by the sound thread, keeping no output going, until a second before it starts (0.3: 1 s) |
 
 Files (`fonts`, `credits`, `gmnb.image`) are relative
 paths inside the theme's own folder; `..`, absolute paths and links that
@@ -1854,13 +1823,13 @@ frames on a thread of their own); reading a file inside a call is small
 | `place` fails | The keys stay where they are that frame; `draw` still runs. |
 | An internal error stops the theme's engine (a panic inside GMNB's Luau binding) | The theme is unloaded: the base look, and a toast. For this session only: the next start loads it again. |
 | GMNB ends unexpectedly while a theme is on (a crash or an abort while it loads, compiles its modules or paints), and starts again | The base look, the theme still chosen, and one toast naming it; Settings says "GMNB quit unexpectedly while this theme was on last time; press Reload, or choose another theme and then this one" ([When GMNB ends while a theme is on](#when-gmnb-ends-while-a-theme-is-on)). |
-| A font or image can't be read or is too big | The theme loads without it; a note. |
-| An animation or sound can't be read, is too big, or isn't what its first bytes promise | The same: drawing it draws nothing, playing it plays nothing; a note. |
+| A font or image can't be read | The theme loads without it; a note. |
+| An animation or sound can't be read, or isn't what its first bytes promise | The same: drawing it draws nothing, playing it plays nothing; a note. |
 | A picture's file has a sound header and can't be decoded | It has its size and draws nothing; a note, when it is first drawn. |
-| An animation is too heavy to decode in time | It plays slower; a note, once. |
+| An animation is too heavy to decode in time | It shows each frame as it is decoded, passing over what the thread can't keep up with. No note. |
 | `sound` fails | The `sounds` table decides for that event, and Settings notes why. |
 | There is no sound system | Silence. Settings → Sound says so. No toast. |
-| A module can't be read, is over a limit, isn't a module (by its first bytes, or isn't well-formed), imports something it cannot use, has a start function, doesn't compile or can't be started | The theme loads without it: its calls do nothing. A note under the theme in Settings; no toast. |
+| A module can't be read, isn't a module (by its first bytes, or isn't well-formed), imports something it cannot use, has a start function, doesn't compile or can't be started | The theme loads without it: its calls do nothing. A note under the theme in Settings; no toast. |
 | A module is used at the top of the file | The file doesn't load, as for any error there. |
 | A module call is wrong (an export it hasn't, arguments that don't fit, an offset outside its memory) | That call does nothing; a note, once for each place it is made from. |
 | A module traps | An error in the hook, as a Luau error is. |
@@ -1996,7 +1965,7 @@ the theme is built on that.
 | One cost at every window size | **Scripted**: the grid has about 3,600 points whatever the window's size (a point every 12 px at 760×640, every 48 px at 4K), at most 256 a side, and the paint is asked for about 160,000 pixels of picture (`quality`: half size at 760×640, less in a bigger window) | The bands grow with the window, so they are as smooth on the coarser grid, and a frame never costs more. |
 | No frame carries a whole snapshot | **Scripted**: the snapshot *after* the two the picture glides between is worked out a fifth of its rows a frame | A snapshot is 1.6 ms of sines; a fifth of one is 0.3. Only the first frame at a new window size works out a whole one. |
 | A slow machine keeps the theme | **Scripted**: that first snapshot times its first nine rows (`os.clock`). Where a whole one would take over 2.5 ms, the grid and the picture are made coarser by as much as brings it to 1.8 (a busy machine is up to three times slower, and the frame of a new size carries a whole snapshot); and a frame that has used 2.5 ms leaves the oldest disturbances for the next | A slow machine's frames stay smooth. (Until 0.4 a hook that overran its 8 ms three times was switched off for good.) |
-| A frame drawn in between costs nothing | **Scripted**: the layer's clock is quantised to thirtieths of a second. Drawn again inside one (an event came, the colours changed), it has the numbers it had, and so the picture it took: the paint isn't asked again | A module's picture changes 30 times a second at most for each layer; a theme that asks for more is refused and owed a frame (and `ready()` says so before the work is done). |
+| A frame drawn in between costs nothing | **Scripted**: the layer's clock is quantised to thirtieths of a second. Drawn again inside one (an event came, the colours changed), it has the numbers it had, and so the picture it took: the paint isn't asked again | The theme's own pace: a module's picture changes as often as it is taken (0.4's allowance of 30 a second for each layer is gone). |
 | Thirty pictures a second, in step with the screen | **Scripted**: the hook returns the time left of its thirtieth, never a whole thirtieth | A wait of 1/30 s or more is a plain timer (see [Asking for the next frame](#asking-for-the-next-frame)), which is not in step with the screen: the paint ran at 20 pictures a second in one run and 28 in the next. |
 | Stirring, the ripple, the shudder | **Scripted**: a press, a result or an error moves *where the field is looked up* (a twist about the key that swings back; a ring pushed outward from the readout), inside the box of grid points it touches, on both snapshots | The field itself is three sines deep; looking it up somewhere else is four reads and three blends a point, for a few hundred points. |
 | Typing hurries the paint | **Scripted**: each recent press adds to the pace at which the swirl's phase advances, wearing off in a second | A function of the events the layer is handed, with their ages: no state to keep. |
@@ -2004,7 +1973,7 @@ the theme is built on that.
 | How strong the glass is | **Scripted** (`style`): the least strength at which every ink reads over every band, for this set of bands at this window opacity; the glass chosen is never thinner | White on the design's gold is 1.4 to 1. |
 | A pressed key clears | **Declared** (`keys.active` with a thinner background, and a slow `transition` back) | The toolkit animates it. |
 | Figures made of paint | **Scripted** (`display` layer): the glyphs as a mask (`draw:push_mask`), and behind them a second, small field coloured by the same paint: a slice of the swirl as one number a point, kept inside the ramp's first band | With one channel and values between 0 and 1 a three-colour cyclic ramp gives only its first two colours and the blend between them, so no figure is ever dark. One ramp serves both layers. |
-| One picture for all of it | **Scripted**: the paint holds eight fields at once (the background's, one for each size of the figures' slices, the tiles'), and the theme has one picture of it, which every layer takes and draws: a module's picture is kept per layer, so each readout (two on the converter, three in a page's crossfade) and each tile has its own version and allowance | Readouts drawn in the same thirtieth would otherwise take turns with one picture. |
+| One picture for all of it | **Scripted**: the paint holds eight fields at once (the background's, one for each size of the figures' slices, the tiles'), and the theme has one picture of it, which every layer takes and draws: a module's picture is kept per layer, so each readout (two on the converter, three in a page's crossfade) and each tile has its own version | Readouts drawn in the same thirtieth would otherwise take turns with one picture. |
 | System and Freestyle | **Scripted** (`style`, and the paint's ramp): System's bands from the desktop's accent (the accent, kept vivid; the colour as far round the wheel from it as the design's cyan is from its gold; a near-black in the second's hue), Freestyle's from three colour options shown only while it is chosen. Whatever they are, the dark band keeps their hue at the design's near-black and the bright ones are lifted only as far as every blend between them needs to read as a figure on a panel over white paint. A new ramp each time the colours change, written to the paint (which makes its table) when a field is next drawn in it | The glass is made of the dark band and the figures of the bright ones: any colour can be given, so the bands are made fit for both before anything else is worked out. |
 | Every page in the least window, a long figure in its readout | **Declared**: keys and bits with no least size of their own; the readouts' figures name their optical size | The window may be 300×400; a readout shrunk in Inter's smaller cuts would run past its end ([Font](#font)). |
 | The panel's hairline round the readout | **Scripted** (`display` layer, `draw:border`) | The readout's own style has a background and a radius, no border. |
@@ -2262,16 +2231,11 @@ toolkit code knows Aurora.
 
 - A theme's font files are added to the app's own font map from its
   folder (`pango_font_map_add_font_file`), in the main thread as the
-  theme loads, 16,384 faces at most together (a file that would take it
-  past is left out, with a note; the faces of files a load before added
-  are counted). A collection of 1,024 faces is some 33 KB: with no bound,
-  some thousands of them froze GMNB as it started and crashed it at its
-  4 GiB, at every start. A variable font's named instances are faces of
-  their own to fontconfig, and are counted apart, 32,768 at most together
-  (a file past them left out, with a note): one collection of 24 faces of
-  one font of 32,000 instances, 258 KB, took the load 38.5 s and crashed
-  GMNB at 4 GiB inside it, at every start (0.3 the same: 40 s, then the
-  crash). A built-in theme served from
+  theme loads, each file once; one the font map can't take is left out,
+  with a note. Its faces are fontconfig's to count: a font of thousands of
+  faces or named instances takes the load the time fontconfig takes (and
+  GMNB down with it if fontconfig crashes; the crash marker then brings the
+  base look). A built-in theme served from
   GMNB's own copy (its folder couldn't be written) has them written to the
   cache directory first, as Outfit was in 0.2. Pango has no call that
   takes a file out of a font map again, so
@@ -2356,8 +2320,8 @@ long a theme's code runs or how much memory it takes.
 12. Modules (`crates/gmnb-theme/tests/modules.rs`, `module_lazy.rs`; in
     the running app `tests/modules.rs`): a module that fills a picture,
     end to end, hashed; an import, a start function, malformed and
-    truncated files; recursion and traps; `take` at a bad offset; the
-    allowance and the owed frame; a hook never run before its theme's
+    truncated files; recursion and traps; `take` at a bad offset; a hook
+    never run before its theme's
     modules are ready; listing never compiling; the base look and a theme
     with no module making no engine, signal handler or thread
     (`GMNB_THEME_STATS`' `modules`); the watch reloading a theme when one
