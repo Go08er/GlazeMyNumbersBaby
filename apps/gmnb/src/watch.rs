@@ -22,10 +22,6 @@ use gtk::{gio, glib};
 /// again: a folder copied in arrives file by file.
 const SETTLE: Duration = Duration::from_millis(300);
 
-/// How many folders without a `theme.luau` or `theme.wasm` yet are watched besides those
-/// Settings lists: themes being copied in, whose file arrives after them.
-const PENDING: usize = 16;
-
 /// A choice of theme: its id, and which load of it (`Hub::load_number`).
 pub type Chosen = (String, u64);
 
@@ -111,13 +107,9 @@ impl Watch {
     /// load of it, which may name other modules.)
     pub fn sync(self: &Rc<Self>) {
         let mut want = vec![self.dir.clone()];
-        // The folders Settings lists (the built-in themes', the chosen
-        // theme's wherever it falls, and the first of the others by id: the
-        // user's inotify watches are all of theirs, and a hostile folder has
-        // thousands), and the first few that are not themes yet (a theme
-        // being copied in: its file arrives after its folder). A
-        // folder that is no theme never takes a listed theme's place.
-        let listed = theme::discover_keeping(Some(&self.dir), &[], None, &(self.chosen)().0);
+        // The folders Settings lists, and those that are not themes yet (a
+        // theme being copied in: its file arrives after its folder).
+        let listed = theme::discover(Some(&self.dir), &[], None);
         want.extend(listed.iter().filter_map(|s| s.dir().map(Path::to_path_buf)));
         let mut pending: Vec<PathBuf> = Vec::new();
         if let Ok(entries) = std::fs::read_dir(&self.dir) {
@@ -133,7 +125,6 @@ impl Watch {
             }
         }
         pending.sort();
-        pending.truncate(PENDING);
         want.extend(pending);
         // The folders of the chosen theme's modules, a
         // module in a folder of its theme's among them.
@@ -326,14 +317,11 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// What is watched is what Settings lists, and the chosen theme's
-    /// folder wherever it falls: folders that are no theme (yet) sorted
-    /// before the themes never take a listed theme's place, and only the
-    /// first few of them are watched (round 4, area A: the first 67 folders
-    /// by id were watched, whatever they held, and a chosen theme sorted
-    /// late was not).
+    /// What is watched is the themes folder, each theme Settings lists in
+    /// it, the chosen one wherever it falls, and each folder that is no
+    /// theme yet (round 4, area A: a chosen theme sorted late was not).
     #[test]
-    fn the_folders_watched_are_those_listed_and_the_chosen_one() {
+    fn the_folders_watched_are_those_listed_and_those_to_come() {
         let _main = main_loop();
         let dir = std::env::temp_dir().join(format!("gmnb-watch-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -362,16 +350,13 @@ mod tests {
         let has = |id: &str| watched.contains(&dir.join(id));
         assert!(watched.contains(&dir));
         assert!(has("zz-chosen"), "the chosen theme");
-        for i in 0..theme::MAX_USER_FOLDERS {
+        for i in 0..70 {
             assert!(has(&format!("t{i:02}")), "t{i:02}, listed");
         }
-        assert!(
-            !has(&format!("t{:02}", theme::MAX_USER_FOLDERS)),
-            "past the cap"
-        );
-        let pending = (0..20).filter(|i| has(&format!("a{i:02}"))).count();
-        assert_eq!(pending, PENDING);
-        assert_eq!(watched.len(), 1 + 1 + theme::MAX_USER_FOLDERS + PENDING);
+        for i in 0..20 {
+            assert!(has(&format!("a{i:02}")), "a{i:02}, a theme to come");
+        }
+        assert_eq!(watched.len(), 1 + 70 + 1 + 20);
     }
 
     /// A module's folder that a sync Settings asks for (after a load of the

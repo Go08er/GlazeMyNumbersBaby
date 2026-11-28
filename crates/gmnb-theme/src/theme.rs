@@ -196,23 +196,14 @@ pub struct Source {
 }
 
 /// A folder name that is a theme id: lower-case letters, digits, `-` and
-/// `_`, at most 32 characters, starting with a letter or digit.
+/// `_`, starting with a letter or digit.
 pub fn valid_id(id: &str) -> bool {
     let ok = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
     !id.is_empty()
-        && id.len() <= 32
         && id != BASE_ID
         && ok(id.as_bytes()[0])
         && id.bytes().all(|b| ok(b) || b == b'-' || b == b'_')
 }
-
-/// The most theme folders besides the built-in themes' that are listed
-/// (and that Settings watches): a folder with more has the rest left out.
-pub const MAX_USER_FOLDERS: usize = 64;
-
-/// How long, in all, loading the themes for Settings' list (or About's
-/// credits) may take before the rest are left unchecked.
-pub const LIST_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// A path a theme may name inside its own folder: relative, with no `..`
 /// (nor `.`, an empty part, a backslash or a control character).
@@ -239,17 +230,6 @@ pub fn is_theme_folder(dir: &Path) -> bool {
 /// couldn't be written this run, served from GMNB's own copy where they
 /// have no folder. (Settings puts the base look before them all.)
 pub fn discover(themes: Option<&Path>, embedded: &[String], dev_dir: Option<&Path>) -> Vec<Source> {
-    discover_keeping(themes, embedded, dev_dir, "")
-}
-
-/// [`discover`], with the theme `keep` (the one chosen) never among those
-/// left out of a folder of more than [`MAX_USER_FOLDERS`].
-pub fn discover_keeping(
-    themes: Option<&Path>,
-    embedded: &[String],
-    dev_dir: Option<&Path>,
-    keep: &str,
-) -> Vec<Source> {
     let mut folders: Vec<(String, PathBuf)> = Vec::new();
     if let Some(entries) = themes.and_then(|d| std::fs::read_dir(d).ok()) {
         for entry in entries.flatten() {
@@ -264,18 +244,6 @@ pub fn discover_keeping(
         }
     }
     folders.sort();
-    // A hostile folder of thousands of themes is not run, all of them, each
-    // time Settings lists: besides the built-in themes' (never left out) and
-    // the chosen theme's, the first MAX_USER_FOLDERS by id are kept.
-    let mut room = MAX_USER_FOLDERS;
-    folders.retain(|(id, _)| {
-        if id == keep || BUILT_IN.iter().any(|b| b.id == id) {
-            return true;
-        }
-        let fits = room > 0;
-        room = room.saturating_sub(1);
-        fits
-    });
     let mut out = Vec::new();
     for b in &BUILT_IN {
         match folders.iter().position(|(id, _)| id == b.id) {
@@ -541,11 +509,6 @@ pub struct OptionDef {
     pub actions: Vec<Action>,
 }
 
-pub const MAX_OPTIONS: usize = 24;
-pub const MAX_CHOICES: usize = 16;
-pub const MAX_LABEL: usize = 80;
-pub const MAX_DESCRIPTION: usize = 300;
-
 impl OptionDef {
     /// `value` as this option takes it: `None` if it doesn't fit (the
     /// wrong type, a choice that is gone, a colour that isn't one). A
@@ -646,22 +609,9 @@ pub struct ThemeDef {
     pub sound: Option<FunctionHandle>,
 }
 
-fn text_field(
-    m: &ThemeValue,
-    key: &str,
-    path: &str,
-    max: usize,
-    notes: &mut Notes,
-) -> Option<String> {
+fn text_field(m: &ThemeValue, key: &str, path: &str, notes: &mut Notes) -> Option<String> {
     let text = match m.get(key)? {
-        ThemeValue::String(s) if s.chars().count() <= max => s.clone(),
-        ThemeValue::String(s) => {
-            notes.push(
-                &format!("{path}{key}"),
-                format!("longer than {max} characters; cut short"),
-            );
-            s.chars().take(max).collect()
-        }
+        ThemeValue::String(s) => s.clone(),
         other => {
             notes.push(
                 &format!("{path}{key}"),
@@ -699,7 +649,7 @@ fn function_field(
 }
 
 fn option_id(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 32 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
 fn option_value(v: &ThemeValue) -> Option<OptionValue> {
@@ -757,17 +707,10 @@ fn parse_option(v: &ThemeValue, path: &str, notes: &mut Notes) -> Option<OptionD
                 let cpath = format!("{dot}choices[{}].", i + 1);
                 let cid = c.get("id").and_then(ThemeValue::as_str);
                 match cid {
-                    Some(cid) if !cid.is_empty() && cid.len() <= 64 => {
-                        if choices.len() >= MAX_CHOICES {
-                            notes.push(
-                                &format!("{dot}choices"),
-                                format!("more than {MAX_CHOICES} choices; the rest are left out"),
-                            );
-                            break;
-                        }
+                    Some(cid) if !cid.is_empty() => {
                         // Unnamed (absent or blank) it is named by its id: a tile
                         // nothing says the name of can't be heard.
-                        let label = text_field(c, "label", &cpath, MAX_LABEL, notes)
+                        let label = text_field(c, "label", &cpath, notes)
                             .filter(|l| !l.trim().is_empty())
                             .unwrap_or_else(|| crate::check::shown(cid.to_string()));
                         choices.push(Choice {
@@ -837,14 +780,14 @@ fn parse_option(v: &ThemeValue, path: &str, notes: &mut Notes) -> Option<OptionD
         .enumerate()
     {
         let apath = format!("{dot}actions[{}].", i + 1);
-        let label = text_field(a, "label", &apath, MAX_LABEL, notes);
+        let label = text_field(a, "label", &apath, notes);
         let run = function_field(a, "run", &apath, notes);
         match (label, run) {
             // (0.3's 4 actions on one option is gone in 0.4, round 23: each
             // is a button in the option's row, as many as the theme names.)
             (Some(label), Some(run)) => actions.push(Action {
                 label,
-                tooltip: text_field(a, "tooltip", &apath, MAX_DESCRIPTION, notes),
+                tooltip: text_field(a, "tooltip", &apath, notes),
                 run,
             }),
             _ => notes.push(&apath, "an action needs a label and a run function"),
@@ -853,20 +796,14 @@ fn parse_option(v: &ThemeValue, path: &str, notes: &mut Notes) -> Option<OptionD
     let note = matches!(kind, OptionKind::Note);
     // A control with no name (absent or blank) is named by its id: its row,
     // switch, slider or tile would otherwise be read as nothing.
-    let label = text_field(
-        v,
-        "label",
-        &dot,
-        if note { MAX_DESCRIPTION } else { MAX_LABEL },
-        notes,
-    )
-    .filter(|l| note || !l.trim().is_empty())
-    .unwrap_or_else(|| if note { String::new() } else { id.clone() });
+    let label = text_field(v, "label", &dot, notes)
+        .filter(|l| note || !l.trim().is_empty())
+        .unwrap_or_else(|| if note { String::new() } else { id.clone() });
     let mut option = OptionDef {
         id,
         label,
-        description: text_field(v, "description", &dot, MAX_DESCRIPTION, notes),
-        group: text_field(v, "group", &dot, MAX_LABEL, notes),
+        description: text_field(v, "description", &dot, notes),
+        group: text_field(v, "group", &dot, notes),
         default: None,
         visible: function_field(v, "visible", &dot, notes),
         actions,
@@ -982,13 +919,13 @@ pub fn parse(v: &ThemeValue, notes: &mut Notes) -> Result<ThemeDef, LoadError> {
         }
     }
     let mut def = ThemeDef::default();
-    def.meta.name = text_field(v, "name", "", MAX_LABEL, notes)
+    def.meta.name = text_field(v, "name", "", notes)
         .filter(|n| !n.trim().is_empty())
         .ok_or(LoadError::NoName)?;
-    def.meta.description = text_field(v, "description", "", MAX_DESCRIPTION, notes);
-    def.meta.author = text_field(v, "author", "", MAX_LABEL, notes);
-    def.meta.version = text_field(v, "version", "", MAX_LABEL, notes);
-    def.meta.license = text_field(v, "license", "", MAX_LABEL, notes);
+    def.meta.description = text_field(v, "description", "", notes);
+    def.meta.author = text_field(v, "author", "", notes);
+    def.meta.version = text_field(v, "version", "", notes);
+    def.meta.license = text_field(v, "license", "", notes);
 
     for (i, f) in v
         .get("fonts")
@@ -1013,7 +950,7 @@ pub fn parse(v: &ThemeValue, notes: &mut Notes) -> Result<ThemeDef, LoadError> {
         .enumerate()
     {
         let path = format!("credits[{}].", i + 1);
-        let title = text_field(c, "title", &path, MAX_LABEL, notes);
+        let title = text_field(c, "title", &path, notes);
         let file = c
             .get("file")
             .and_then(ThemeValue::as_str)
@@ -1034,10 +971,6 @@ pub fn parse(v: &ThemeValue, notes: &mut Notes) -> Result<ThemeDef, LoadError> {
             Some(listed) => {
                 for (i, o) in listed.iter().enumerate() {
                     let path = format!("options[{}]", i + 1);
-                    if def.options.len() >= MAX_OPTIONS {
-                        notes.push(&path, format!("more than {MAX_OPTIONS} options; left out"));
-                        break;
-                    }
                     if let Some(option) = parse_option(o, &path, notes) {
                         if def.options.iter().any(|d| d.id == option.id) {
                             notes.push(&path, format!("a second option \"{}\"", option.id));
@@ -1146,22 +1079,14 @@ pub struct Listing {
 /// What Settings lists: each theme's file is run in a throwaway sandbox
 /// for its name and description, which is then discarded.
 pub fn list(sources: &[Source], limits: &Limits) -> Vec<Listing> {
-    // The clock starts at the first theme that isn't one of GMNB's own.
-    let mut start = None;
     sources
         .iter()
         .map(|source| Listing {
             id: source.id.clone(),
             origin: source.origin,
-            meta: if !BUILT_IN.iter().any(|b| b.id == source.id)
-                && start.get_or_insert_with(std::time::Instant::now).elapsed() >= LIST_BUDGET
-            {
-                Err("not checked: the themes before it took too long to load".to_string())
-            } else {
-                Theme::load(source.clone(), limits.clone())
-                    .map(|t| t.def.meta.clone())
-                    .map_err(|e| e.to_string())
-            },
+            meta: Theme::load(source.clone(), limits.clone())
+                .map(|t| t.def.meta.clone())
+                .map_err(|e| e.to_string()),
         })
         .collect()
 }
