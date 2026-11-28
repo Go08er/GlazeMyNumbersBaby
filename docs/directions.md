@@ -156,6 +156,7 @@ Active remote dev environment: **`protonvm`** (intentionally swapped from `goobv
 4. **Drawing (§6):**
    - Generous caps return: 16,384 draw ops per frame, and push/save nesting of 64.
    - `push_blur`, `draw:shadow` and `push_shadow` clamp a blur or shadow radius past 100 px to 100, with a note, instead of refusing the frame.
+   - *(Owner, 2026-11-28 afternoon:)* `push_blur` also clamps at 1,000 px on screen, with the scale in force (its old on-screen refusal, now a clamp). Shadows get no on-screen bound beyond `DRAWN_REACH`.
    - Drop `OFF_WINDOW` culling, `Op::Ensure` and `SURFACE_SIDE`. Keep `FAR`, `DEVICE_REACH` and `DRAWN_REACH`.
    - Prune the dead geometry in `path.rs` and the unused `draw::Api` cost getters.
 5. **Theme routes and the SDK (§3):**
@@ -165,7 +166,7 @@ Active remote dev environment: **`protonvm`** (intentionally swapped from `goobv
    - Fix `Font::write` with empty `features`/`variations`.
    - Keep the `aurora-0.3/` and `swirls-0.3/` fixtures for the 0.3-upgrade tests, the standalone `grain.wasm` fixture for `docs_examples.rs`, and the `libm` feature in `modules/{sdk,aurora}`.
    - Delete `api_diff.rs` and `sprinkles_diff.rs`.
-6. **Font caps from round 23:** Drop the 32,768 named-instance cap, the 16,384 faces cap and the `RECORD_BYTES` name-table charge (§1: crafted Fontconfig inputs are out of scope). Keep 0.3's caps: 8 font files, 16 MiB each, 32 MiB together.
+6. **Font caps from round 23:** Drop the 32,768 named-instance cap, the 16,384 faces cap and the `RECORD_BYTES` name-table charge (§1: crafted Fontconfig inputs are out of scope). Keep round 23's font sizes: 64 MiB a file, 256 MiB together, any number of files. *(Owner, 2026-11-28 afternoon: this supersedes the earlier "keep 0.3's caps: 8 font files, 16 MiB each, 32 MiB together", which assumed the branch still had them.)*
 7. **Other theme caps:**
    - Keep: sound-recipe `LAYERS = 256`, `MAX_EVENTS = 32`, `NOTE_SHOWN = 256`, `MAX_CREDITS_BYTES = 512 KiB`, and `MAX_FAMILIES = 64` / `Fill::MAX = 64` (GTK aborts past 128 CSS list items).
    - Drop: `DrawLimits::module_pictures = 4`. The 32 MiB `image_bytes` budget bounds module pictures.
@@ -184,3 +185,24 @@ Active remote dev environment: **`protonvm`** (intentionally swapped from `goobv
 11. **LGPL written source offer (§9):** Put it in the top header of `THIRD-PARTY-LICENSES.txt` (via `packaging/licences/render.py`) and in `README.md`'s Licences section:
     > DGMNB includes code generated from `blur.xml` (wayland-protocols-plasma, LGPL-2.1-or-later, © KDE). The complete corresponding source of GMNB and DGMNB, that file and the build scripts included, is at https://github.com/Go08er/GlazeMyNumbersBaby. For at least three years after each release, the same source is also available on request by opening an issue there.
 12. **Branches:** Delete `vm-notes`/`vm-notes-back` (backed up on the desktop). Keep `r23` until `v0.4.0` ships.
+
+---
+
+## 12. Owner Decision: GMNB Doesn't Police Themes (2026-11-28 afternoon)
+
+*The owner's words: "If a theme fails to run, that should be the theme's fault. If a theme is malicious, that should be the user's fault. It is not like KDE or Minecraft are designed to block malicious mods from running." And: "Simpler code that does less checks is simpler code that does less checks." This section supersedes every part of §1 and §3–§11 that keeps a cap, clamp, refusal, time limit, memory limit or switch-off for themes.*
+
+1. **The rule:** GMNB doesn't police themes. A check stays only if it keeps GMNB's *own* code correct (a Rust panic, an overflow or a bad read in GMNB's code) or is the crash marker. If a theme makes GTK, Cairo or anything else crash, GMNB crashes, and the crash marker brings the base look at the next start.
+2. **Delete every cap, clamp and refusal on what a theme draws or loads:**
+   - *Drawing:* the draw-op and nesting caps (§11.4's 16,384 and 64), the blur and shadow clamps (100 px as written, 1,000 px on screen), the style shadow count and blur cap, the shadow-value, path-segment, SVG, text and image caps, the reach checks (`FAR`, `DEVICE_REACH`, `DRAWN_REACH`, `SVG_REACH`, `CONTOUR_REACH`, `MAX_ZOOM`), and the WASM host's counts (paints, SVG paths and slots, serials, value depth and the like). `cost.rs` goes.
+   - *Files and theme content:* font sizes, faces and instances; credits; images, animations, canvases and module pictures; sound recipes (sounds, layers, voices, bytes); CSS list items; events per layer; note truncation; option, choice and label counts and lengths; user theme folders; install tree sizes; source bytes; log caps.
+3. **Runtime:** Only the crash marker stays (§11.3, minus its backstop and Luau-memory bullet). Delete:
+   - the frame-rate floor (`floor.rs`, slow marks, *Use anyway*);
+   - the memory ceiling and backstop (`memory.rs`);
+   - the hook time limits (Luau interrupts, WASM epoch deadlines);
+   - the Luau heap limit, and the WASM memory and table limits.
+4. **Tests:** No theme tests in the repository. The shipped themes (Aurora, Swirls, Sprinkles) must be good. They are checked while someone works on them, with tests kept outside the repository. The calculator, graphing, settings and DGMNB tests stay.
+5. **The review gate (§2):** A missing limit on what a theme asks for is by design, never a finding. Medium+ means a real bug an honest theme author or calculator user hits in GMNB's own code, a broken shipped theme, settings or data loss, or a DGMNB regression.
+6. **Unchanged by this section:** the two theme routes, and the both-files error (§11.5). The SDK and `modules/field` fixes (§11.5) still apply, because they are correctness fixes in code GMNB ships. The Luau and Wasmtime sandboxes stay as the theme API is defined (no file access outside the theme folder, no network, no processes).
+7. **Also deleted (owner, same afternoon):** the readability rules, so GMNB no longer adds or strengthens a theme's focus treatment or adjusts its contrast (`focus.rs`, *Readability rules*); and the refusal of a theme font whose family name a desktop or GMNB font already has. If a collision changes the base look until GMNB restarts, that is the theme's fault.
+8. **What stays because it isn't a check on the theme:** caches and their sizes, buffer pools, compile-thread stack sizing, the audio backend's buffers and timeouts, media and audio conventions that define playback (GIF short-delay handling, the mono/stereo contract, the synthesiser's documented parameter domains), and §11.9's scheduling (`frame.dt` 0.25 s and the play clock, `START_WAIT`, `HOLD`, `SETTLE`, `MAX_RATE`). These stay unless the owner says otherwise.
