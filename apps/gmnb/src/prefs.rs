@@ -419,15 +419,6 @@ struct ThemeSettings {
     closed: std::cell::Cell<bool>,
     /// The options are to be built again ([`ThemeSettings::rebuild_soon`]).
     rebuild_asked: std::cell::Cell<bool>,
-    /// An option couldn't be saved: the saved options of themes are full
-    /// (17-E2; nothing saved goes to make room, the eighteenth review's
-    /// D1). Said in the report till an option is saved, the theme changes
-    /// or the rows are built again (Astra's eighteenth review, D8: it
-    /// stayed while Settings was open, whatever was saved after).
-    options_full: std::cell::Cell<bool>,
-    /// The rows are built again for the option just refused: the note
-    /// stays through that build.
-    options_full_fresh: std::cell::Cell<bool>,
     pending: Rc<RefCell<Option<gtk::glib::SourceId>>>,
 }
 
@@ -536,8 +527,6 @@ impl ThemeSettings {
             tiles_epoch: std::cell::Cell::new(0),
             building: std::cell::Cell::new(false),
             closed: std::cell::Cell::new(false),
-            options_full: std::cell::Cell::new(false),
-            options_full_fresh: std::cell::Cell::new(false),
             rebuild_asked: std::cell::Cell::new(false),
             pending: Rc::default(),
         });
@@ -865,7 +854,6 @@ impl ThemeSettings {
                     return;
                 }
                 if t.ctx.hub.active() != id {
-                    t.options_full.set(false);
                     t.ctx.hub.set_theme(&id);
                     // (Watched before it is saved and the rows are built.)
                     t.sync_watch();
@@ -929,13 +917,6 @@ impl ThemeSettings {
             lines.push(format!("The base look is showing: {e}"));
         }
         lines.extend(hub.notes().iter().map(|n| shown_note(&n.to_string())));
-        if self.options_full.get() {
-            lines.push(
-                "Settings: couldn't save this option: too many saved options (the saved \
-                 options of themes are 16 KiB at most)"
-                    .to_string(),
-            );
-        }
         self.report.set_text(&lines.join("\n"));
         self.report.set_visible(!lines.is_empty());
     }
@@ -965,23 +946,12 @@ impl ThemeSettings {
         // rows go first in that same pass, not in one of their own.
         self.want_visible();
         // Saved first: what is saved is the store's, which the theme is
-        // told (17-D3). One that can't be saved within the budget isn't,
-        // and changes nothing: Settings says so and shows what is saved
-        // (17-E2; nothing saved goes for it, the eighteenth review's D1).
-        let saved = self
-            .ctx
+        // told (17-D3).
+        self.ctx
             .store
             .data
             .borrow_mut()
             .set_option(&theme, id, &value);
-        if !saved {
-            self.options_full.set(true);
-            self.options_full_fresh.set(true);
-            self.sync_report();
-            self.rebuild_soon();
-            return;
-        }
-        self.options_full.set(false);
         self.ctx.hub.set_option(id, value.clone(), drag);
         if drag {
             persist_at_rest(&self.ctx, &self.pending);
@@ -1124,11 +1094,6 @@ impl ThemeSettings {
         // Settings opened since).
         if self.closed.get() {
             return;
-        }
-        // (The note of an option not saved goes, but in the build its
-        // refusal asked for.)
-        if !self.options_full_fresh.take() {
-            self.options_full.set(false);
         }
         self.building.set(true);
         while let Some(child) = self.options_box.first_child() {
@@ -1537,15 +1502,8 @@ impl ThemeSettings {
                     // One style pass for all that it changes (R3-E-3: an action
                     // that changed 24 options ran the theme's 50 ms `style` 24 times).
                     let changes: Vec<_> = t.ctx.hub.run_action(&action).into_iter().collect();
-                    // All of them saved, or none (17-E2).
-                    let saved = t.ctx.store.data.borrow_mut().set_options(&theme, &changes);
-                    if saved {
-                        t.options_full.set(false);
-                        t.ctx.hub.set_options(changes, false);
-                    } else if !changes.is_empty() {
-                        t.options_full.set(true);
-                        t.options_full_fresh.set(true);
-                    }
+                    t.ctx.store.data.borrow_mut().set_options(&theme, &changes);
+                    t.ctx.hub.set_options(changes, false);
                     t.sync_report();
                     t.building.set(false);
                     t.ctx.store.persist();

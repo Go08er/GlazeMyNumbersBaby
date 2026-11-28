@@ -200,7 +200,6 @@ dependencies = [
  "calcvm",
  "copypaste",
  "graphing",
- "libc",
  "serde",
  "serde_json",
  "unitconv",

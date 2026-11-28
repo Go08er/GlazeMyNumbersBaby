@@ -133,19 +133,6 @@ impl Settings {
         aurora.insert("living".into(), Value::from(self.animated_background));
         self.theme_options
             .insert(AURORA.into(), Value::Object(aurora));
-        // Within the budget of the saved options, or left out (Astra's
-        // seventeenth review, the app, 17-D2: added past the budget, the
-        // save at start left the whole field out, every theme's options
-        // with it). Nothing saved goes for it (the eighteenth, D1): if it
-        // doesn't fit, Aurora has its own defaults.
-        if !fits(&self.theme_options) {
-            self.theme_options.remove(AURORA);
-            eprintln!(
-                "gmnb: 0.2's palette wasn't brought to Aurora's options: the saved options of \
-                 themes would be past their {} KiB with it",
-                appcore::settings::FIELD_BUDGET >> 10
-            );
-        }
     }
 
     /// What is saved of `theme`'s options. Whether each fits its option is
@@ -186,20 +173,13 @@ impl Settings {
         changed
     }
 
-    /// Saves one option of `theme`: whether it was ([`Settings::set_options`]).
-    pub fn set_option(&mut self, theme: &str, id: &str, value: &OptionValue) -> bool {
-        self.set_options(theme, &[(id.to_string(), value.clone())])
+    /// Saves one option of `theme` ([`Settings::set_options`]).
+    pub fn set_option(&mut self, theme: &str, id: &str, value: &OptionValue) {
+        self.set_options(theme, &[(id.to_string(), value.clone())]);
     }
 
-    /// Saves options of `theme` (an action's, all at once): whether they
-    /// were. They weren't if the saved options would be past their budget
-    /// with them: then none is, the options saved stay as they were, and it
-    /// is noted (Settings says so). Nothing saved is ever let go to make
-    /// room (Astra's eighteenth review, D1, D2, and Claude's M1: what the
-    /// fitter took for no theme's, a theme not yet listed or an option not
-    /// yet known, was some theme's live preference).
-    pub fn set_options(&mut self, theme: &str, changes: &[(String, OptionValue)]) -> bool {
-        let before = self.theme_options.clone();
+    /// Saves options of `theme` (an action's, all at once).
+    pub fn set_options(&mut self, theme: &str, changes: &[(String, OptionValue)]) {
         let entry = self
             .theme_options
             .entry(theme.to_string())
@@ -217,28 +197,7 @@ impl Settings {
                 saved.insert(id.clone(), value);
             }
         }
-        if fits(&self.theme_options) {
-            return true;
-        }
-        // (Never the whole field left out of the save: the options as they
-        // were stay. Astra's sixteenth review, the app, 16-AD1.)
-        self.theme_options = before;
-        let ids: Vec<&str> = changes.iter().map(|(id, _)| id.as_str()).collect();
-        eprintln!(
-            "gmnb: theme “{theme}”'s option “{}” wasn't saved: with it, the saved options \
-             of themes would be past their {} KiB",
-            ids.join("”, “"),
-            appcore::settings::FIELD_BUDGET >> 10
-        );
-        false
     }
-}
-
-/// Whether the saved options of themes are within the budget of a
-/// preference (`appcore::settings::FIELD_BUDGET`): past it, a save would
-/// leave the whole field out, every theme's options and Aurora's too.
-fn fits(options: &serde_json::Map<String, Value>) -> bool {
-    serde_json::to_vec(options).is_ok_and(|v| v.len() <= appcore::settings::FIELD_BUDGET)
 }
 
 /// A saved option's value, as a theme is told it (`None`: of no type an
@@ -532,7 +491,9 @@ mod tests {
             appcore::graph::restore(s.pages.get("graphing").cloned())[0].text,
             "sin(x)"
         );
-        assert!(dir.join("settings.json.bad").exists());
+        // (A field that takes its default keeps no copy: only a file that
+        // can't be read, or isn't a JSON object, is kept as `.bad`.)
+        assert!(!dir.join("settings.json.bad").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -649,350 +610,5 @@ mod tests {
         assert_eq!(backdrop_alpha(0.0), MIN_BACKGROUND_OPACITY as f32);
         assert_eq!(backdrop_alpha(7.0), 1.0);
         assert_eq!(backdrop_alpha(f64::NAN), 1.0);
-    }
-
-    /// `theme_options` is one preference under the settings store's
-    /// budget: over it, a save left the whole field out, every theme's
-    /// options with it, and Aurora came from 0.2's keys again (its
-    /// palette back as 0.2 had it). Options of themes that change their
-    /// option ids (here: made from the time) pile up in it.
-    #[test]
-    fn theme_options_stay_within_the_budget_of_a_preference() {
-        let mut s = Settings::default();
-        s.migrate();
-        s.palette = "ember".into(); // 0.2's key, to be ignored once moved
-        s.set_option("aurora", "palette", &text("abyss"));
-        // (A theme whose option ids change: none of those it no longer
-        // has is let go, Astra's eighteenth review, D1; past the budget, a
-        // new one isn't saved.)
-        let churned = (0..400)
-            .filter(|n| {
-                let id = format!("option-{n}-{}", "x".repeat(60));
-                s.set_option("churn", &id, &text("v"))
-            })
-            .count();
-        assert!(churned > 100 && churned < 400, "{churned}");
-        s.active_theme = "aurora".into();
-        let dir = std::env::temp_dir().join(format!("gmnb-budget-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("settings.json");
-        let store = Store::load_from(path.clone());
-        *store.data.borrow_mut() = s;
-        let saved = store.save();
-        let again = Store::load_from(path);
-        again.data.borrow_mut().migrate();
-        let again = again.data.borrow().clone();
-        let _ = std::fs::remove_dir_all(&dir);
-        saved.expect("a save within every budget");
-        assert_eq!(again.options_of("aurora")["palette"], text("abyss"));
-        assert_eq!(again.options_of("churn").len(), churned);
-        assert_eq!(again.active_theme, "aurora");
-    }
-
-    /// Astra's sixteenth review (the app), 16-AD1: saving one option never
-    /// leaves every theme's out. Empty tables of themes no longer there
-    /// (their options dropped) were kept, and once their keys alone passed
-    /// the field's budget, fitting it dropped the option just set too and
-    /// left it over: the save then wrote no `theme_options` at all, and
-    /// Aurora's came from 0.2's keys again. Here hundreds of empty ones and
-    /// Aurora's fit on disk with one small saved toggle; a toggle of one
-    /// more theme passes it, and isn't saved: no table goes for it, not
-    /// even an empty one (Astra's eighteenth review, D1).
-    #[test]
-    fn saving_an_option_never_leaves_every_themes_options_out() {
-        fn size(v: &serde_json::Map<String, Value>) -> usize {
-            serde_json::to_vec(v).unwrap().len()
-        }
-        let mut s = Settings::default();
-        s.migrate();
-        s.theme_options
-            .insert(AURORA.into(), Value::Object(Default::default()));
-        s.set_option("small", "t", &OptionValue::Bool(true));
-        let late = "z".repeat(32);
-        let mut n = 0;
-        while size(&s.theme_options) + 46 <= appcore::settings::FIELD_BUDGET {
-            s.theme_options
-                .insert(format!("{n:032}"), Value::Object(Default::default()));
-            n += 1;
-        }
-        assert!(n > 400, "{n}");
-        assert!(size(&s.theme_options) <= appcore::settings::FIELD_BUDGET);
-        let tables = s.theme_options.len();
-        assert!(!s.set_option(&late, "t", &OptionValue::Bool(true)));
-        assert_eq!(s.theme_options.len(), tables);
-        assert!(size(&s.theme_options) <= appcore::settings::FIELD_BUDGET);
-        // Saved and read again: every theme's options are there.
-        let dir = std::env::temp_dir().join(format!("gmnb-empties-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("settings.json");
-        let store = Store::load_from(path.clone());
-        *store.data.borrow_mut() = s;
-        let saved = store.save();
-        let again = Store::load_from(path);
-        let again = again.data.borrow().clone();
-        let _ = std::fs::remove_dir_all(&dir);
-        saved.expect("a save within every budget");
-        assert!(
-            again
-                .theme_options
-                .get(AURORA)
-                .is_some_and(Value::is_object),
-            "Aurora's, which says 0.2's keys were read, went"
-        );
-        assert_eq!(again.options_of("small")["t"], OptionValue::Bool(true));
-        assert!(again.options_of(&late).is_empty());
-        assert_eq!(again.theme_options.len(), tables);
-    }
-
-    /// Astra's seventeenth review (the app), 17-D2: a `theme_options` just
-    /// within its 16 KiB, with no `aurora` table yet, loads; the migration
-    /// from 0.2 added Aurora's table past the budget, and the save (one at
-    /// start) wrote the file without `theme_options`: every theme's options
-    /// went. The migration is fitted as a saved option is: here it can't
-    /// fit, so Aurora's migrated table is left out (Aurora has its own
-    /// defaults) and every other theme's options stay.
-    #[test]
-    fn round17_migration_preserves_options() {
-        let mut options = serde_json::Map::new();
-        options.insert("other".into(), serde_json::json!({ "flag": true }));
-        let mut n = 0;
-        loop {
-            let mut more = options.clone();
-            more.insert(
-                format!("t{n:04}"),
-                serde_json::json!({ "v": "x".repeat(200) }),
-            );
-            if serde_json::to_vec(&more).unwrap().len() > appcore::settings::FIELD_BUDGET - 10 {
-                break;
-            }
-            options = more;
-            n += 1;
-        }
-        // (Padded to 5 bytes within the budget.)
-        let room =
-            appcore::settings::FIELD_BUDGET - 5 - serde_json::to_vec(&options).unwrap().len();
-        options.insert(
-            "pad".into(),
-            serde_json::json!({ "v": "p".repeat(room - 15) }),
-        );
-        assert_eq!(
-            serde_json::to_vec(&options).unwrap().len(),
-            appcore::settings::FIELD_BUDGET - 5
-        );
-        let json = serde_json::json!({ "theme_options": options, "palette": "ember" }).to_string();
-        let dir = std::env::temp_dir().join(format!("gmnb-migrate-full-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("settings.json");
-        std::fs::write(&path, json).unwrap();
-        let store = Store::load_from(path.clone());
-        store.data.borrow_mut().migrate();
-        let _ = store.save();
-        let again = Store::load_from(path);
-        let again = again.data.borrow().clone();
-        let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(
-            again.options_of("other").get("flag"),
-            Some(&OptionValue::Bool(true)),
-            "{:?}",
-            again.theme_options.keys().take(3).collect::<Vec<_>>()
-        );
-        assert_eq!(
-            again.theme_options.len(),
-            n + 2,
-            "every theme's options, and no more"
-        );
-    }
-
-    /// Astra's seventeenth review (the docs), 17-E2: saving an option never
-    /// drops another installed theme's live preference to make room. Here 11
-    /// themes each have 24 choices saved, of ids of 64 bytes, near the
-    /// budget; one more saved dropped the fullest theme's largest, and the
-    /// save said nothing. It isn't saved now (Settings says so), and every
-    /// one that was stays.
-    #[test]
-    fn round17_a_saved_option_drops_no_live_preference() {
-        let mut s = Settings::default();
-        let id = |t: usize, o: usize| format!("{t:02}{}{o:02}", "i".repeat(60));
-        let mut filled = 0;
-        'fill: for o in 0..24 {
-            for t in 0..11 {
-                let (theme, value) = (format!("theme{t}"), text(&"c".repeat(20)));
-                if !s.set_option(&theme, &id(t, o), &value) {
-                    break 'fill;
-                }
-                filled += 1;
-            }
-        }
-        let before = s.theme_options.clone();
-        let more = (0..400)
-            .map(|k| {
-                let id = format!("more{k}");
-                s.set_option("theme0", &id, &text(&"m".repeat(40)))
-            })
-            .take_while(|saved| *saved)
-            .count();
-        assert!(
-            more < 400,
-            "it fitted {more} more: the probe is past nothing"
-        );
-        for (theme, saved) in &before {
-            for (option, value) in saved.as_object().unwrap() {
-                assert_eq!(
-                    s.theme_options.get(theme).and_then(|t| t.get(option)),
-                    Some(value),
-                    "{theme}.{option} dropped ({filled} filled, {more} more saved)"
-                );
-            }
-        }
-    }
-
-    /// The option just set is kept while it fits, however large; past the
-    /// budget it isn't saved, and nothing saved goes for it: not a theme's
-    /// that isn't installed, not an option its theme no longer has (Astra's
-    /// eighteenth review, D1, D2; Claude's M1: what was taken for no
-    /// theme's was a live one).
-    #[test]
-    fn the_option_just_set_is_kept_while_it_fits() {
-        let mut s = Settings::default();
-        assert!(s.set_option("a", "old", &text(&"o".repeat(9_000))));
-        assert!(!s.set_option("b", "old", &text(&"o".repeat(9_000))));
-        assert_eq!(s.options_of("a")["old"], text(&"o".repeat(9_000)));
-        assert!(s.set_option("b", "new", &text(&"n".repeat(5_000))));
-        assert!(!s.set_option("b", "huge", &text(&"h".repeat(40_000))));
-        assert!(!s.set_option("a", "old", &text(&"o".repeat(12_000))));
-        assert_eq!(s.options_of("a")["old"], text(&"o".repeat(9_000)), "kept");
-        let b = s.options_of("b");
-        assert!(b.contains_key("new") && !b.contains_key("old") && !b.contains_key("huge"));
-    }
-
-    /// The largest settings GMNB itself writes: the saved options of
-    /// themes filled through `set_option` till it refuses, in the shape that
-    /// grows most when written out (short ids, empty text, many themes); the
-    /// built-in record; a theme id of 32 characters; the calculator's state at its
-    /// 3 MiB; 14 equations of 1000 characters that each take six bytes in
-    /// JSON (`\u0001`); the converter's preferences, far longer than its
-    /// own.
-    fn largest_settings(themes: &str) -> Settings {
-        let mut s = Settings::default();
-        s.migrate();
-        'fill: for t in 0.. {
-            for o in 0..100 {
-                if !s.set_option(&format!("{themes}{t}"), &format!("{o}"), &text("")) {
-                    break 'fill;
-                }
-            }
-        }
-        let id = |n: usize| format!("{n:0>32}");
-        let record = gmnb_theme::theme::BUILT_IN
-            .iter()
-            .map(|b| (b.id.to_string(), gmnb_theme::install::digest(b)))
-            .collect();
-        s.set_built_in_record(&record);
-        s.active_theme = id(7);
-        s.pages.insert(
-            appcore::settings::CALCULATOR_PAGE.into(),
-            Value::from("x".repeat(calcvm::MAX_STATE_BYTES - 2)),
-        );
-        let equations: Vec<appcore::graph::SavedEquation> = (0..appcore::graph::MAX_EQUATIONS)
-            .map(|n| appcore::graph::SavedEquation {
-                text: "\u{1}".repeat(appcore::graph::MAX_EQUATION_CHARS),
-                color: usize::MAX - n,
-                style: "dash".into(),
-                hidden: true,
-            })
-            .collect();
-        s.pages.insert(
-            appcore::settings::GRAPHING_PAGE.into(),
-            serde_json::to_value(equations).unwrap(),
-        );
-        let converter = unitconv::view_model::ConverterPreferences {
-            unit_converter: Some("u".repeat(4096)),
-            currency_from: Some("f".repeat(4096)),
-            currency_to: Some("t".repeat(4096)),
-        };
-        s.pages
-            .insert("converter".into(), serde_json::to_value(converter).unwrap());
-        s
-    }
-
-    /// Round 22's settings reviews, #2 and #4: GMNB never puts a preference
-    /// past its budget, nor the file past its 4 MiB as written, so a save
-    /// of what it wrote never writes a preference "as it was" and never
-    /// evicts a page (the store's rules for those are for a file edited by
-    /// hand, or written by another program). Here the largest settings it
-    /// writes are saved: every section within its budget, the file within
-    /// the ceiling with room to spare, and loaded whole. Two GMNBs on one
-    /// file, each with its own largest settings, saving in turn: each save
-    /// writes its own whole (the file is the last one's), none within any
-    /// budget's reach, and nothing is kept aside.
-    #[test]
-    fn the_largest_settings_gmnb_writes_are_within_every_budget() {
-        use appcore::settings::{FIELD_BUDGET, MAX_SETTINGS_BYTES, section_budget};
-        let dir = std::env::temp_dir().join(format!("gmnb-largest-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("settings.json");
-        let largest = largest_settings("t");
-        let value = serde_json::to_value(&largest).unwrap();
-        let Value::Object(fields) = &value else {
-            unreachable!()
-        };
-        for (key, field) in fields {
-            let len = serde_json::to_vec(field).unwrap().len();
-            if key == appcore::settings::PAGES {
-                for (page, state) in field.as_object().unwrap() {
-                    let len = serde_json::to_vec(state).unwrap().len();
-                    assert!(len <= section_budget(Some(page)), "{page}: {len}");
-                }
-            } else {
-                assert!(len <= FIELD_BUDGET, "{key}: {len}");
-            }
-        }
-        let written = serde_json::to_vec_pretty(&value).unwrap().len() as u64;
-        assert!(written + (512 << 10) < MAX_SETTINGS_BYTES, "{written}");
-        let store = Store::load_from(path.clone());
-        *store.data.borrow_mut() = largest;
-        store.save().expect("within every budget");
-        assert_eq!(std::fs::metadata(&path).unwrap().len(), written);
-
-        // Two GMNBs, A and B, saving in turn.
-        let a = Store::load_from(path.clone());
-        let b = Store::load_from(path.clone());
-        *a.data.borrow_mut() = largest_settings("a");
-        *b.data.borrow_mut() = largest_settings("b");
-        for (store, name) in [(&a, "a"), (&b, "b"), (&a, "a"), (&b, "b")] {
-            store.save().expect("within every budget");
-            let again = Store::load_from(path.clone());
-            let again = again.data.borrow();
-            assert_eq!(
-                serde_json::to_value(&*again).unwrap(),
-                serde_json::to_value(&*store.data.borrow()).unwrap(),
-                "{name}"
-            );
-        }
-        let names: Vec<_> = std::fs::read_dir(&dir)
-            .unwrap()
-            .map(|e| e.unwrap().file_name())
-            .collect();
-        assert_eq!(names, ["settings.json"]);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// An action's options are saved all at once, or none of them is.
-    #[test]
-    fn an_actions_options_are_saved_together_or_not_at_all() {
-        let mut s = Settings::default();
-        assert!(s.set_option("a", "kept", &text(&"k".repeat(11_000))));
-        let changes = vec![
-            ("x".to_string(), text(&"x".repeat(3_000))),
-            ("y".to_string(), text(&"y".repeat(3_000))),
-        ];
-        assert!(!s.set_options("b", &changes));
-        assert!(s.options_of("b").is_empty(), "neither");
-        assert!(s.set_options("b", &changes[..1]));
-        assert_eq!(s.options_of("b").len(), 1);
     }
 }

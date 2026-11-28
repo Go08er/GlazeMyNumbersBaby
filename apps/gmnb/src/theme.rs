@@ -74,8 +74,7 @@ pub struct Config {
     /// The theme to use: an id, or "" for the base look.
     pub theme: String,
     /// The settings, whose `theme_options` are what is saved of each
-    /// theme's options: the one source of them, held within its budget
-    /// (17-D3).
+    /// theme's options: the one source of them (17-D3).
     pub store: Rc<crate::settings::Store>,
     /// Options for this run only (`GMNB_THEME_OPTIONS`, `GMNB_PALETTE`):
     /// option id and its value as text.
@@ -216,11 +215,9 @@ pub struct Hub {
     styled: Cell<bool>,
     /// The saved options are the store's, read where they are wanted
     /// (Astra's seventeenth review, the app, 17-D3: the hub kept its own
-    /// copy, every option set in the session and never trimmed, so an option
-    /// the store let go of to stay within its budget stood till GMNB was
-    /// started again, and each look copied the theme's whole table). This
-    /// run's own (`GMNB_THEME_OPTIONS`) are kept apart, till the user
-    /// changes them.
+    /// copy, every option set in the session, and each look copied the
+    /// theme's whole table). This run's own (`GMNB_THEME_OPTIONS`) are kept
+    /// apart, till the user changes them.
     store: Rc<crate::settings::Store>,
     run_options: RefCell<Vec<(String, String)>>,
     opacity: Cell<f32>,
@@ -2867,8 +2864,8 @@ mod tests {
 
     /// Astra's seventeenth review (the app), 17-D3: the theme's saved
     /// options are the store's, the one source of them, read where they are
-    /// wanted: one the store let go of (to stay within its budget) is let go
-    /// of by the theme too, and the theme is told the default. The hub kept
+    /// wanted: one the store lets go of is let go of by the theme too, and
+    /// the theme is told the default. The hub kept
     /// its own copy of every option set in the session, never trimmed. This
     /// run's own (`GMNB_THEME_OPTIONS`) stand apart till the user changes
     /// them.
