@@ -39,8 +39,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use gmnb_sound::{
-    EventName, Mixer, Pan, Pick, Play, Slot, SoundSource, Varied, dump_name, limits, prepare_all,
-    wav,
+    EventName, Mixer, Pan, Pick, Play, Slot, SoundSource, Varied, dump_name, prepare_all, wav,
 };
 use gmnb_theme::OptionValue;
 use gmnb_theme::events::{Cause, EventKind, KeyKind, Page};
@@ -316,11 +315,9 @@ fn run(theme_path: &Path, out: &Path) -> Result<String, String> {
     }
     let _ = writeln!(
         index,
-        "  {} of {} sounds, {:.1} of {} KiB; made in {:.1} ms",
+        "  {} sounds, {:.1} KiB; made in {:.1} ms",
         declared.sounds.len(),
-        limits::SOUNDS,
         total as f64 / 1024.0,
-        limits::TOTAL_BYTES / 1024,
         took.as_secs_f64() * 1000.0
     );
 

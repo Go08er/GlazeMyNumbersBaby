@@ -48,7 +48,9 @@ pub fn resampled_len(frames: usize, from: u32, to: u32) -> usize {
     if from == 0 {
         return 0;
     }
-    ((frames as u64 * u64::from(to) + u64::from(from) / 2) / u64::from(from)) as usize
+    // (Widened: `frames × to` is past `u64` for a long enough sound.)
+    let n = (frames as u128 * u128::from(to) + u128::from(from) / 2) / u128::from(from);
+    usize::try_from(n).unwrap_or(usize::MAX)
 }
 
 /// One channel, from `from` Hz to `to` Hz. What lies before the first

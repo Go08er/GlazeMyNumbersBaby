@@ -1,5 +1,5 @@
-//! The mixer (docs/theming-media.md, "The mixer and the stream"): up to
-//! 256 voices, each a rendered sound read at its own speed with its own
+//! The mixer (docs/theming-media.md, "The mixer and the stream"): its
+//! voices, each a rendered sound read at its own speed with its own
 //! loudness and place, summed in 32-bit floats, scaled by the master gain
 //! and limited.
 //!
@@ -10,10 +10,6 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::recipe::limits;
-
-/// How long a voice that has to make room fades, in frames (5 ms).
-pub const STEAL_FADE: u32 = 240;
 /// How long everything fades when sound stops, in frames (30 ms).
 pub const STOP_FADE: u32 = 1440;
 /// Below this the limiter leaves a sample alone.
@@ -31,12 +27,11 @@ pub const HOLD: Duration = Duration::from_secs(1);
 pub struct PlayParams {
     /// 0 to 1.
     pub volume: f32,
-    /// Speed and with it pitch: 0.5 is an octave down, 2 one up
-    /// ([`limits::PLAY_RATE`]: 1/1024 at least).
+    /// Speed and with it pitch: 0.5 is an octave down, 2 one up; above 0.
     pub rate: f32,
     /// -1 (left) to 1 (right).
     pub pan: f32,
-    /// Seconds to wait before it starts ([`limits::PLAY_DELAY`] at most).
+    /// Seconds to wait before it starts: 0 or more.
     pub delay: f32,
 }
 
@@ -52,17 +47,18 @@ impl Default for PlayParams {
 }
 
 impl PlayParams {
-    /// The same within the limits of a play; a number that is not one
-    /// becomes the default. (A rate has no upper bound of its own: an
-    /// infinite one is the largest a float holds, whose step ends the voice
-    /// after its first frame.)
+    /// The same within what a play's fields mean; a number that is not
+    /// one becomes the default. (A rate is above 0, as a float can say it:
+    /// 0 or less is its least above 0, and an infinite one the largest a
+    /// float holds, whose step ends the voice after its first frame. A
+    /// delay is 0 or more; one past what the clock holds never starts.)
     pub fn clamped(self) -> PlayParams {
         let or = |v: f32, default: f32| if v.is_nan() { default } else { v };
         PlayParams {
             volume: or(self.volume, 1.0).clamp(0.0, 1.0),
-            rate: or(self.rate, 1.0).clamp(limits::PLAY_RATE.0, limits::PLAY_RATE.1),
+            rate: or(self.rate, 1.0).clamp(f32::MIN_POSITIVE, f32::MAX),
             pan: or(self.pan, 0.0).clamp(-1.0, 1.0),
-            delay: or(self.delay, 0.0).clamp(0.0, limits::PLAY_DELAY),
+            delay: or(self.delay, 0.0).max(0.0),
         }
     }
 }
@@ -164,21 +160,16 @@ pub struct Released {
 pub struct MixStats {
     /// Voices started.
     pub started: u64,
-    /// Voices that had to make room for a newer one.
-    pub stolen: u64,
     /// Frames mixed.
     pub frames: u64,
-    /// The most voices sounding or waiting at once (fading ones apart).
+    /// The most voices sounding or waiting at once.
     pub most_voices: usize,
 }
 
 pub struct Mixer {
-    /// Sounding or waiting, oldest first; at most [`limits::VOICES`].
+    /// Sounding, fading or waiting, oldest first.
     voices: Vec<Voice>,
-    /// Making room: fading out, at most [`limits::VOICES`] more.
-    leaving: Vec<Voice>,
-    /// Plays to start more than [`HOLD`] from now, oldest first; at most
-    /// [`limits::VOICES`].
+    /// Plays to start more than [`HOLD`] from now, oldest first.
     held: VecDeque<Held>,
     /// The master gain in use, and the one it is moving to.
     gain: f32,
@@ -210,8 +201,7 @@ impl Mixer {
             gain.clamp(0.0, 1.0)
         };
         Mixer {
-            voices: Vec::with_capacity(limits::VOICES),
-            leaving: Vec::with_capacity(limits::VOICES),
+            voices: Vec::new(),
             held: VecDeque::new(),
             gain,
             gain_to: gain,
@@ -234,9 +224,7 @@ impl Mixer {
         }
     }
 
-    /// Starts a voice. If [`limits::VOICES`] are already going, the oldest
-    /// makes room: it fades out over 240 frames (one that has not started yet
-    /// is simply dropped).
+    /// Starts a voice, beside every other going.
     pub fn play(&mut self, pcm: Arc<[i16]>, params: PlayParams) {
         self.play_asked(pcm, params, None);
     }
@@ -252,17 +240,6 @@ impl Mixer {
     }
 
     fn voice(&mut self, pcm: Arc<[i16]>, p: PlayParams, asked: Option<Instant>) {
-        if self.voices.len() >= limits::VOICES {
-            let mut old = self.voices.remove(0);
-            self.stats.stolen += 1;
-            if old.wait == 0 && old.pos > 0.0 {
-                old.fade(STEAL_FADE);
-                if self.leaving.len() >= limits::VOICES {
-                    self.leaving.remove(0);
-                }
-                self.leaving.push(old);
-            }
-        }
         let theta = (p.pan + 1.0) * std::f32::consts::FRAC_PI_4;
         self.voices.push(Voice {
             pcm,
@@ -282,9 +259,7 @@ impl Mixer {
 
     /// Keeps a play to start at `start` (its `delay` aside) out of the
     /// voices until [`Mixer::release`] finds it within [`HOLD`] of its
-    /// start. At most [`limits::VOICES`] are held: one more drops the
-    /// oldest held, as a voice that has not started is dropped to make
-    /// room. What stops the voices ([`Mixer::stop`], [`Mixer::clear`])
+    /// start. What stops the voices ([`Mixer::stop`], [`Mixer::clear`])
     /// drops the held plays too.
     pub fn hold(
         &mut self,
@@ -295,10 +270,6 @@ impl Mixer {
     ) {
         if pcm.len() < 2 {
             return;
-        }
-        if self.held.len() >= limits::VOICES {
-            self.held.pop_front();
-            self.stats.stolen += 1;
         }
         self.held.push_back(Held {
             pcm,
@@ -343,7 +314,7 @@ impl Mixer {
     pub fn stop(&mut self) {
         self.held.clear();
         self.voices.retain(|v| v.wait == 0);
-        for v in self.voices.iter_mut().chain(self.leaving.iter_mut()) {
+        for v in &mut self.voices {
             v.fade(STOP_FADE);
         }
     }
@@ -352,11 +323,9 @@ impl Mixer {
     pub fn clear(&mut self) {
         self.held.clear();
         self.voices.clear();
-        self.leaving.clear();
     }
 
-    /// Voices sounding or waiting to start (not the ones fading out to
-    /// make room).
+    /// Voices sounding, fading or waiting to start.
     pub fn voices(&self) -> usize {
         self.voices.len()
     }
@@ -364,7 +333,7 @@ impl Mixer {
     /// Whether anything is sounding, fading or waiting (a held play is
     /// not: nothing is mixed for it until it is released).
     pub fn is_active(&self) -> bool {
-        !self.voices.is_empty() || !self.leaving.is_empty()
+        !self.voices.is_empty()
     }
 
     /// Frames of silence mixed since the last voice ended.
@@ -399,11 +368,10 @@ impl Mixer {
                 }
             }
         }
-        for v in self.voices.iter_mut().chain(self.leaving.iter_mut()) {
+        for v in &mut self.voices {
             v.add_to(&mut acc);
         }
         self.voices.retain(|v| !v.ended());
-        self.leaving.retain(|v| !v.ended());
 
         // The master gain, moving in a straight line to where it should
         // be by the end of these frames; then the limiter.
@@ -610,7 +578,7 @@ mod tests {
     }
 
     #[test]
-    fn held_plays_go_with_what_stops_the_voices_and_past_the_most() {
+    fn held_plays_go_with_what_stops_the_voices() {
         let now = Instant::now();
         let later = now + Duration::from_secs(60);
         let mut m = Mixer::new(1.0);
@@ -620,58 +588,38 @@ mod tests {
         m.hold(flat(10, 1000), PlayParams::default(), later, None);
         m.clear();
         assert_eq!(m.held(), 0);
-        // As many as the voices; one more drops the oldest held.
-        for i in 0..=limits::VOICES {
+        // As many as are asked for: none is dropped to make room.
+        for i in 0..300 {
             let start = later + Duration::from_millis(i as u64);
             m.hold(flat(10, 1000), PlayParams::default(), start, None);
         }
-        assert_eq!(m.held(), limits::VOICES);
-        assert_eq!(m.stats().stolen, 1);
+        assert_eq!(m.held(), 300);
         let r = m.release(now, Duration::from_millis(50));
-        let first = later + Duration::from_millis(1) - HOLD;
+        let first = later - HOLD;
         assert_eq!(r.next, Some(first));
         // A sound too short to play is not held.
         m.hold(Arc::from(vec![0i16]), PlayParams::default(), later, None);
-        assert_eq!(m.held(), limits::VOICES);
+        assert_eq!(m.held(), 300);
     }
 
     #[test]
-    fn a_voice_past_the_most_takes_the_oldests_place() {
+    fn every_play_is_a_voice_of_its_own() {
         // (Each voice quiet enough that all of them together stay below the
-        // limiter's knee.)
-        let most = limits::VOICES as i32;
+        // limiter's knee: none makes room for another.)
+        let most = 300;
         let mut m = Mixer::new(1.0);
         for _ in 0..most {
-            m.play(flat(48_000, 40), PlayParams::default());
-        }
-        mix(&mut m, 64);
-        assert_eq!(m.voices(), limits::VOICES);
-        m.play(flat(48_000, 40), PlayParams::default());
-        assert_eq!(m.voices(), limits::VOICES);
-        assert_eq!(m.stats().stolen, 1);
-        // The oldest fades over 240 frames: one more sounds at first, then
-        // the most.
-        let out = mix(&mut m, 480);
-        let (all, one_more) = (i32::from(40i16) * most, i32::from(40i16) * (most + 1));
-        assert!((i32::from(out[0]) - one_more).abs() <= 3, "{}", out[0]);
-        let half = i32::from(out[2 * 120]);
-        assert!(half > all && half < one_more, "{half}");
-        assert!((i32::from(out[2 * 300]) - all).abs() <= 3);
-    }
-
-    #[test]
-    fn plays_past_the_most_at_once_leave_the_most_voices() {
-        let most = limits::VOICES;
-        let mut m = Mixer::new(1.0);
-        for _ in 0..most + 88 {
-            m.play(flat(4800, 40), PlayParams::default());
+            m.play(flat(4800, 20), PlayParams::default());
         }
         assert_eq!(m.voices(), most);
-        assert_eq!(m.stats().started, most as u64 + 88);
+        assert_eq!(m.stats().started, most as u64);
         assert_eq!(m.stats().most_voices, most);
-        // None of the 88 had sounded, so none fades.
         let out = mix(&mut m, 16);
-        assert!((i32::from(out[0]) - 40 * most as i32).abs() <= 3);
+        assert!(
+            (i32::from(out[0]) - 20 * most as i32).abs() <= 3,
+            "{}",
+            out[0]
+        );
     }
 
     #[test]
@@ -776,10 +724,12 @@ mod tests {
         };
         assert_eq!(fast(4096.0).clamped().rate, 4096.0);
         assert_eq!(fast(f32::INFINITY).clamped().rate, f32::MAX);
-        // What keeps a voice moving stays: none of these is 0 or less.
-        for slow in [0.0, -1.0, f32::NEG_INFINITY, 1e-9] {
-            assert_eq!(fast(slow).clamped().rate, 1.0 / 1024.0, "{slow}");
+        // A rate is above 0: 0 or less is the least above it (0.4's
+        // 1/1024 is gone), and a slow one is as slow as it says.
+        for slow in [0.0, -1.0, f32::NEG_INFINITY] {
+            assert_eq!(fast(slow).clamped().rate, f32::MIN_POSITIVE, "{slow}");
         }
+        assert_eq!(fast(1e-9).clamped().rate, 1e-9);
         assert_eq!(fast(f32::NAN).clamped().rate, 1.0);
         for rate in [4096.0, 1e30, f32::MAX, f32::INFINITY] {
             let mut m = Mixer::new(1.0);

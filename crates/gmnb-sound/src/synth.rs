@@ -12,12 +12,28 @@
 use core_math as cr;
 
 use crate::recipe::{
-    Curve, DEFAULT_SEED, Effect, Filter, FilterKind, K, Layer, Recipe, SR, TAU, Wave, limits,
-    samples,
+    Curve, DEFAULT_SEED, Effect, Filter, FilterKind, K, Layer, Recipe, SR, TAU, Wave, samples,
 };
 
 /// The fade at the end of a sound that was trimmed, in samples (5 ms).
 const FADE: usize = 240;
+
+/// The tail: what a recipe whose effects ring (a delay, a reverb) and
+/// that gives no `length` of its own is rendered to, in frames (4 s), or
+/// to its layers' end if that is later; then cut at its silence. This is
+/// what a ring is, not a cap: a recipe's layers and its `length` are as
+/// long as they say. (0.4's 4 s cap on every sound defined it.)
+pub const TAIL: usize = 192_000;
+
+/// `n` samples of silence, if they can be had: a length past what memory
+/// holds is a sound that is silence, not a panic (`vec!` past `isize::MAX`
+/// bytes panics).
+fn zeros(n: usize) -> Option<Vec<f64>> {
+    let mut v = Vec::new();
+    v.try_reserve_exact(n).ok()?;
+    v.resize(n, 0.0);
+    Some(v)
+}
 
 fn shape(curve: Curve, u: f64, e1: f64) -> f64 {
     match curve {
@@ -290,6 +306,7 @@ fn apply(effect: &Effect, left: &mut [f64], right: &mut [f64]) {
     if let Effect::Filter(f) = effect {
         return filter_effect(f, left, right);
     }
+    let len = left.len();
     let both = left.iter_mut().zip(right.iter_mut());
     match *effect {
         Effect::Filter(_) => {}
@@ -299,7 +316,10 @@ fn apply(effect: &Effect, left: &mut [f64], right: &mut [f64]) {
             mix,
             ping_pong,
         } => {
-            let d = samples(time.clamp(0.001, 1.0)).max(1);
+            // (A ring as long as the sound or longer never comes round:
+            // its writes are never read. So it is the sound's length at
+            // most, whatever `time` says, and one sample at least.)
+            let d = samples(time.clamp(0.001, f64::INFINITY)).clamp(1, len.max(1));
             let fb = feedback.clamp(0.0, 0.9);
             let (mut bl, mut br) = (vec![0.0f64; d], vec![0.0f64; d]);
             let mut k = 0;
@@ -363,16 +383,16 @@ fn peak_of(left: &[f64], right: &[f64]) -> f64 {
         .fold(0.0f64, |m, v| m.max(v.abs()))
 }
 
-/// Renders the recipe: interleaved stereo, 48 kHz, at most 4 s. A recipe
-/// with no layers, or with more layers or effects than a recipe may have,
-/// is silence (no samples).
+/// Renders the recipe: interleaved stereo, 48 kHz, as long as its layers
+/// (or its `length`; a ringing one with neither, its [`TAIL`]). A recipe
+/// with no layers is silence (no samples).
 ///
-/// Never panics and never allocates more than a 4 s sound needs, whatever
-/// numbers the recipe holds; ones that are not finite give samples of 0
-/// or nonsense, not an error. (Checking what a theme wrote, with notes for
-/// its author, is the theme engine's work.)
+/// Never panics, whatever numbers the recipe holds: ones that are not
+/// finite give samples of 0 or nonsense, not an error, and a length past
+/// what memory holds is silence. (Checking what a theme wrote, with notes
+/// for its author, is the theme engine's work.)
 pub fn render(r: &Recipe) -> Vec<i16> {
-    if !r.within_limits() {
+    if r.layers.is_empty() {
         return Vec::new();
     }
     let dry = r
@@ -380,18 +400,19 @@ pub fn render(r: &Recipe) -> Vec<i16> {
         .iter()
         .map(|l| samples(l.at).saturating_add(l.samples()))
         .max()
-        .unwrap_or(0)
-        .min(limits::FRAMES);
+        .unwrap_or(0);
     let rings = r
         .effects
         .iter()
         .any(|e| matches!(e, Effect::Delay { .. } | Effect::Reverb { .. }));
     let n = match r.length {
-        Some(s) => samples(s).min(limits::FRAMES),
-        None if rings => limits::FRAMES,
+        Some(s) => samples(s),
+        None if rings => dry.max(TAIL),
         None => dry,
     };
-    let (mut left, mut right) = (vec![0.0f64; n], vec![0.0f64; n]);
+    let (Some(mut left), Some(mut right)) = (zeros(n), zeros(n)) else {
+        return Vec::new();
+    };
     for l in &r.layers {
         render_layer(l, &mut left, &mut right);
     }

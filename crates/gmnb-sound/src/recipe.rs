@@ -15,74 +15,17 @@ pub const K: f64 = 6.907755278982137;
 /// The noise generator's seed when a layer gives none (or 0).
 pub const DEFAULT_SEED: u32 = 0x9e37_79b9;
 
-/// The chapter's limits ("Limits").
+/// What a sound file and the event table hold to: the mono/stereo
+/// contract and the repeat rule (docs/theming-media.md). (0.4's caps on
+/// sounds, layers, effects, lengths, bytes, voices, the queue and a play's
+/// rate and delay are gone: directions §12.)
 pub mod limits {
     use std::time::Duration;
 
-    /// Sounds a theme may make, good or bad: what bounds the sound thread's
-    /// work, a sound that is refused once it is made (past the total) being
-    /// made first. 0.3 took 32; 0.4, round 23, 256: 256 of the dearest (4 s
-    /// each, four effects that ring) took the sound thread 6.6 to 7.7 s,
-    /// 1,024 of them 29 to 49 s, and nothing waits for it.
-    pub const SOUNDS: usize = 256;
-    /// The longest sound, in seconds. (Kept in round 23: it bounds a
-    /// recipe's `length`, which sizes the buffer a sound is made in before
-    /// any budget counts it; without it, a `length` of 10^6 s asked for some
-    /// 768 GB at once.)
-    pub const SECONDS: f64 = 4.0;
-    /// The longest sound, in frames at 48 kHz.
-    pub const FRAMES: usize = 192_000;
-    /// All of a theme's sounds together, as 16-bit stereo samples, in
-    /// bytes (43 s).
-    pub const TOTAL_BYTES: usize = 8 << 20;
-    /// A sound file, in bytes.
-    pub const FILE_BYTES: u64 = 1 << 20;
-    /// A sound file's channels.
+    /// A sound file's channels: mono or stereo.
     pub const FILE_CHANNELS: u16 = 2;
-    /// A sound file's sample rate, lowest and highest.
-    pub const FILE_RATE: (u32, u32) = (8_000, 96_000);
-    /// A recipe's effects. (Kept in round 23: each goes over the whole
-    /// sound, and no budget counts it.)
-    pub const EFFECTS: usize = 4;
-    /// A recipe's layers. [`LAYER_SECONDS`] holds what they cost to render,
-    /// but each is read into a layer as the theme's call is made, before any
-    /// budget counts it, and one call can't be stopped. 0.3 took 8; the
-    /// round-23 sweep any number, and 400,000 made one call of 7 s (Astra's
-    /// sweep review); put back (the coordinator's ruling 5) where the worst
-    /// call stays under some 50 ms: a layer whose every table holds the 64
-    /// keys the reader looks at took some 120 µs to read (256 of them, one
-    /// call of 30 to 37 ms; 2,048, 257 to 295 ms), a layer as the guide
-    /// writes one, every field given, some 16 µs. Past it the sound is
-    /// silent, with a note.
-    pub const LAYERS: usize = 256;
-    /// The layers of all of a theme's recipes together, in seconds.
-    pub const LAYER_SECONDS: f64 = 64.0;
-    /// Voices sounding at once: what bounds the mixer's time in the sound
-    /// stream's callback. 0.3 took 12; 0.4, round 23, 256: a request of 1024
-    /// frames (21 ms of sound) took the mixer 1.7 ms with 256 voices, 4.9
-    /// with 1,024 and 19.6 with 4,096, where it would fall behind.
-    pub const VOICES: usize = 256;
     /// The same event is not played again within this.
     pub const REPEAT: Duration = Duration::from_millis(30);
-    /// Plays waiting for the sound thread; one more is dropped. (An event's
-    /// plays, and the sounds a `sounds` entry chooses from, have no count
-    /// of their own since 0.4, round 23: 0.3 took 4 and 8. The voices and
-    /// this queue hold what sounds.)
-    pub const QUEUE: usize = 64;
-    /// A play's `rate`, lowest and highest (0.3: 0.5 to 2, an octave).
-    /// The lowest, ten octaves down, is what keeps a voice moving: a rate
-    /// of 0 (or below) would never end, and at 1/1024 a 4 s sound lasts
-    /// some 68 minutes. The highest is only the largest a float holds (an
-    /// infinite rate is taken as it): the step and the position are
-    /// `f64`, and the index is checked against the sound's length, so a
-    /// faster voice only ends sooner, after its first frame at most
-    /// (0.4, round 23; Astra's sweep review, item 5, dropped 1024).
-    pub const PLAY_RATE: (f32, f32) = (1.0 / 1024.0, f32::MAX);
-    /// A play's `delay`, in seconds, at most: a day, what the mixer counts
-    /// in frames (0.3: 1 s; 0.4, round 23). A play to start more than a
-    /// second ahead is held out of the voices until a second before its
-    /// start ([`crate::mixer::HOLD`]), so the wait keeps no output going.
-    pub const PLAY_DELAY: f32 = 86_400.0;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -325,23 +268,6 @@ impl Layer {
 }
 
 impl Recipe {
-    /// Whether the renderer takes it: a layer or more, at most 4 effects.
-    /// (Anything else renders as silence.)
-    pub fn within_limits(&self) -> bool {
-        !self.layers.is_empty() && self.effects.len() <= limits::EFFECTS
-    }
-
-    /// What it counts against a theme's layer-seconds: each layer's
-    /// length, none longer than a sound may be.
-    pub fn layer_seconds(&self) -> f64 {
-        let frames: usize = self
-            .layers
-            .iter()
-            .map(|l| l.samples().min(limits::FRAMES))
-            .sum();
-        frames as f64 / SR
-    }
-
     /// A hash of everything in it, the same on every machine and in
     /// every build: what a dumped sound's file is named by.
     pub fn fingerprint(&self) -> u64 {

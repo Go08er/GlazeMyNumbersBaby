@@ -18,7 +18,7 @@ use std::rc::Rc;
 use gmnb_sound::{
     Curve, Effect, Entry, Env, EventName, FileData, Filter, FilterKind, Fm, Glide, Layer, Lfo, Pan,
     Pick, Play, PlayParams, Recipe, Resolver, Slot, SoundId, SoundSource, SoundTable, ThemeSounds,
-    Trigger, Varied, Wave, limits, note_name,
+    Trigger, Varied, Wave, note_name,
 };
 use mlua::{Lua, Table, Value};
 
@@ -197,8 +197,6 @@ enum Declared {
 struct Sounds {
     list: Vec<Declared>,
     notes: Notes,
-    /// Whether "more than [`limits::SOUNDS`] sounds" has been said.
-    full: bool,
     /// Declaring a module's list ([`declare_own`]): each declaration takes
     /// its place's id, the same sound again too (Astra's fourth review: it
     /// took the earlier one's, and every sound after one less than its
@@ -261,21 +259,16 @@ pub fn register(lua: &Lua, gmnb: &Table) -> mlua::Result<()> {
             {
                 return Ok(handles[at + 1].clone());
             }
-            if sounds.list.len() >= limits::SOUNDS {
-                if !sounds.full {
-                    sounds.full = true;
-                    sounds.notes.push(
-                        "sound",
-                        format!("more than {} sounds; the rest play nothing", limits::SOUNDS),
-                    );
-                }
+            // (A sound is numbered as a `SoundId`, a `u32`: past that one
+            // has no number, and plays nothing.)
+            let id = sounds.list.len() + 1;
+            if u32::try_from(id).is_err() {
                 return Ok(handles[0].clone());
             }
             // Its handle first: if that can't be made (the heap full), the
             // sound isn't declared, and the list and the handles stay one
             // for one (the third outside review's item 4: it was listed
             // first, and declared again took a handle past those made).
-            let id = sounds.list.len() + 1;
             let h = handle(lua, id)?;
             sounds.list.push(what);
             for note in notes.list {
@@ -469,7 +462,8 @@ pub(crate) const DECLARED: &str = "declared";
 /// `{ file = name, gain = g }` through `gmnb.sound`, in `engine`. Anything
 /// else is declared as a silent sound (so that the ids after it stay
 /// theirs), with a sound note. Each takes its place's id, the same sound as
-/// an earlier one too; one that can't (past the 32) is noted in `notes`.
+/// an earlier one too; one that can't (past what a `SoundId` numbers) is
+/// noted in `notes`.
 pub(crate) fn declare_own(engine: &crate::Engine, list: &ThemeValue, notes: &mut Notes) {
     let lua = engine.lua();
     let entries: &[ThemeValue] = match list {
@@ -498,11 +492,7 @@ pub(crate) fn declare_own(engine: &crate::Engine, list: &ThemeValue, notes: &mut
                 if id != Some(place) {
                     notes.push(
                         &format!("{DECLARED}[{place}]"),
-                        format!(
-                            "this sound has id {}, not {place}: it is one past the {}",
-                            id.unwrap_or(0),
-                            limits::SOUNDS
-                        ),
+                        format!("this sound has id {}, not {place}", id.unwrap_or(0)),
                     );
                 }
             }
@@ -652,14 +642,7 @@ fn describe(v: &Value) -> String {
         Value::Boolean(b) => b.to_string(),
         Value::Integer(i) => i.to_string(),
         Value::Number(n) => n.to_string(),
-        Value::String(s) => {
-            let text = s.to_string_lossy();
-            let mut short: String = text.chars().take(40).collect();
-            if short.len() < text.len() {
-                short.push('…');
-            }
-            format!("{short:?}")
-        }
+        Value::String(s) => format!("{:?}", s.to_string_lossy()),
         Value::Table(_) => "a table".into(),
         Value::Function(_) => "a function".into(),
         other => format!("a {}", other.type_name()),
@@ -670,21 +653,14 @@ fn wrong(path: &str, want: &str, got: &Value, notes: &mut Notes) {
     notes.push(path, format!("expected {want}, got {}", describe(got)));
 }
 
-/// Notes the keys of `t` that are not in `known` (looking at no more
-/// than a table of this kind could sensibly hold). `list` allows the
+/// Notes the keys of `t` that are not in `known`. `list` allows the
 /// entries 1 to n.
 fn unknown_keys(t: &Table, path: &str, known: &[&str], list: bool, notes: &mut Notes) {
-    let mut seen = 0;
     let _ = t.for_each::<Value, Value>(|k, _| {
-        seen += 1;
-        if seen > 64 {
-            return Err(mlua::Error::runtime("enough"));
-        }
         match &k {
             Value::String(s) => {
                 let key = s.to_string_lossy();
                 if !known.contains(&key.as_str()) {
-                    let key: String = key.chars().take(40).collect();
                     notes.push(&format!("{path}.{key}"), "unknown key");
                 }
             }
@@ -829,8 +805,10 @@ const FILTERS: [(&str, FilterKind); 3] = [
     ("bandpass", FilterKind::Bandpass),
 ];
 
+/// A filter's frequency: hertz, not below 0. (The synthesiser takes 20 to
+/// 20,000 of it: its domain, docs/theming-media.md.)
 fn filter_freq(v: &Value, path: &str, notes: &mut Notes) -> Option<f64> {
-    ranged(v, path, 20.0, 20_000.0, notes)
+    at_least(v, path, 0.0, notes)
 }
 
 /// `{ type, freq, q }`; `kind` is given when the type is already known
@@ -856,7 +834,8 @@ fn filter(t: &Table, path: &str, kind: Option<FilterKind>, notes: &mut Notes) ->
         notes.push(&format!("{path}.freq"), "a filter needs a freq");
     }
     let freq = glide(&v, &format!("{path}.freq"), filter_freq, notes)?;
-    let q = ranged(&get(t, "q"), &format!("{path}.q"), 0.1, 30.0, notes).unwrap_or(0.707);
+    // (The synthesiser takes 0.1 to 30 of it: its domain.)
+    let q = number(&get(t, "q"), &format!("{path}.q"), notes).unwrap_or(0.707);
     Some(Filter { kind, freq, q })
 }
 
@@ -1047,7 +1026,7 @@ fn effect(t: &Table, path: &str, notes: &mut Notes) -> Option<Effect> {
                 }
             };
             Effect::Delay {
-                time: unit("time", 0.001, 1.0, DELAY_TIME, notes),
+                time: unit("time", 0.001, f64::MAX, DELAY_TIME, notes),
                 feedback: unit("feedback", 0.0, 0.9, DELAY_FEEDBACK, notes),
                 mix: unit("mix", 0.0, 1.0, DELAY_MIX, notes),
                 ping_pong,
@@ -1082,8 +1061,7 @@ fn effect(t: &Table, path: &str, notes: &mut Notes) -> Option<Effect> {
 }
 
 /// A recipe as the script wrote it, checked. `None`: the sound is silent
-/// (it is no recipe, or has no layers, or more layers or effects than a
-/// recipe may).
+/// (it is no recipe, or has no layers).
 fn read_recipe(v: &Value, notes: &mut Notes) -> Option<Recipe> {
     let Value::Table(t) = v else {
         wrong("", "a recipe: { layers = { … } }", v, notes);
@@ -1100,7 +1078,7 @@ fn read_recipe(v: &Value, notes: &mut Notes) -> Option<Recipe> {
     if let Some(v) = ranged(&get(t, "gain"), ".gain", 0.0, 1.0, notes) {
         recipe.gain = v;
     }
-    recipe.length = ranged(&get(t, "length"), ".length", 0.0, limits::SECONDS, notes);
+    recipe.length = at_least(&get(t, "length"), ".length", 0.0, notes);
 
     let layers = get(t, "layers");
     let Value::Table(list) = &layers else {
@@ -1108,23 +1086,10 @@ fn read_recipe(v: &Value, notes: &mut Notes) -> Option<Recipe> {
         return None;
     };
     let n = list.raw_len();
-    // (0.3 took 1 to 8. Counted before any is read: each costs its reading,
-    // and no budget counts that; the theme's layer-seconds hold what they
-    // cost to render.)
     if n == 0 {
         notes.push(
             ".layers",
             "0 layers; a recipe has a layer or more. The sound is silent",
-        );
-        return None;
-    }
-    if n > limits::LAYERS {
-        notes.push(
-            ".layers",
-            format!(
-                "{n} layers; a recipe has at most {}. The sound is silent",
-                limits::LAYERS
-            ),
         );
         return None;
     }
@@ -1144,16 +1109,6 @@ fn read_recipe(v: &Value, notes: &mut Notes) -> Option<Recipe> {
         Value::Nil => {}
         Value::Table(list) => {
             let n = list.raw_len();
-            if n > limits::EFFECTS {
-                notes.push(
-                    ".effects",
-                    format!(
-                        "{n} effects; a recipe has at most {}. The sound is silent",
-                        limits::EFFECTS
-                    ),
-                );
-                return None;
-            }
             for i in 1..=n {
                 let path = format!(".effects[{i}]");
                 let v = list.raw_get::<Value>(i).unwrap_or(Value::Nil);
@@ -1205,9 +1160,7 @@ fn sound_id(v: &ThemeValue) -> Option<SoundId> {
         return None;
     }
     match m.get("id") {
-        Some(ThemeValue::Int(id)) if (0..=limits::SOUNDS as i64).contains(id) => {
-            Some(SoundId(*id as u32))
-        }
+        Some(ThemeValue::Int(id)) => u32::try_from(*id).ok().map(SoundId),
         _ => None,
     }
 }
@@ -1249,8 +1202,8 @@ fn play_fields(v: &ThemeValue, path: &str, ranges: bool, entry: &mut Entry, note
     if let Some(volume) = field("volume", 0.0, 1.0, notes) {
         entry.volume = volume;
     }
-    let (slow, fast) = limits::PLAY_RATE;
-    if let Some(rate) = field("rate", slow, fast, notes) {
+    // (A rate is above 0, as an `f32` says it.)
+    if let Some(rate) = field("rate", f32::MIN_POSITIVE, f32::MAX, notes) {
         entry.rate = rate;
     }
     match v.get("pan") {
@@ -1267,7 +1220,7 @@ fn play_fields(v: &ThemeValue, path: &str, ranges: bool, entry: &mut Entry, note
     }
     if let Some(delay) = v.get("delay") {
         let path = format!("{path}.delay");
-        if let Some(delay) = bounded(delay, &path, 0.0, limits::PLAY_DELAY, notes) {
+        if let Some(delay) = bounded(delay, &path, 0.0, f32::MAX, notes) {
             entry.delay = delay;
         }
     }
@@ -1374,7 +1327,7 @@ pub enum Choice {
     Table,
     /// `false`: play nothing.
     Silence,
-    /// Play these together: 1 to 4.
+    /// Play these together: one or more.
     Plays(Vec<Play>),
 }
 

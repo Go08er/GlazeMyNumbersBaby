@@ -15,7 +15,8 @@ mod common;
 
 use std::time::Duration;
 
-use gmnb_sound::{Effect, EventName, Play, Recipe, SoundId, SoundSource, limits, prepare_all};
+use gmnb_sound::synth::TAIL;
+use gmnb_sound::{Effect, EventName, Play, Recipe, SoundId, SoundSource, prepare_all};
 use gmnb_theme::OptionValue;
 use gmnb_theme::events::{Action, Cause, Event, EventKind, KeyKind, Page, Source as From};
 use gmnb_theme::sound::Choice;
@@ -192,21 +193,27 @@ fn the_bank_is_small_and_quick_to_make() {
     let mut layer_seconds = 0.0;
     let mut rooms = 0;
     for (i, recipe) in recipes.iter().enumerate() {
-        layer_seconds += recipe.layer_seconds();
+        // (Each layer as long as it is, none past the tail: 0.4's count.)
+        layer_seconds += recipe
+            .layers
+            .iter()
+            .map(|l| l.samples().min(TAIL))
+            .sum::<usize>() as f64
+            / 48_000.0;
         let room = recipe
             .effects
             .iter()
             .any(|e| matches!(e, Effect::Reverb { .. } | Effect::Delay { .. }));
         if room {
             rooms += 1;
-            let length = recipe.length.unwrap_or(limits::SECONDS);
+            let length = recipe.length.unwrap_or(TAIL as f64 / 48_000.0);
             assert!(length <= 1.5, "sound {}: {length} s in a room", i + 1);
         }
     }
     assert_eq!(rooms, 2, "the ring and the stir");
     assert!(
-        layer_seconds <= limits::LAYER_SECONDS / 10.0,
-        "{layer_seconds} layer-seconds: over a tenth of what a theme may ask for"
+        layer_seconds <= 64.0 / 10.0,
+        "{layer_seconds} layer-seconds: over a tenth of the 64 that 0.4 let a theme ask for"
     );
 
     let started = cpu();
@@ -214,8 +221,8 @@ fn the_bank_is_small_and_quick_to_make() {
     let took = cpu() - started;
     let bytes: usize = made.iter().flatten().map(|s| s.len() * 2).sum();
     assert!(
-        bytes <= limits::TOTAL_BYTES / 10,
-        "{bytes} bytes: over a tenth of what a theme may hold"
+        bytes <= (8 << 20) / 10,
+        "{bytes} bytes: over a tenth of the 8 MiB that 0.4 let a theme hold"
     );
     println!(
         "Swirls' bank: {SOUNDS} sounds, {layer_seconds:.2} layer-seconds, {bytes} bytes, made in {:.1} ms of processor time",
@@ -565,7 +572,7 @@ fn nothing_is_too_long() {
         let p = play.params;
         // Nothing the function returns is out of a play's range.
         assert_eq!(p, p.clamped());
-        let (slow, fast) = limits::PLAY_RATE;
+        let (slow, fast) = (f32::MIN_POSITIVE, f32::MAX);
         assert!(p.rate > slow && p.rate <= fast, "{p:?}");
         p.delay + frames[play.sound.index().unwrap()] as f32 / 48_000.0 / p.rate
     };

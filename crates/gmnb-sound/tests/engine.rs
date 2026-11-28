@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use gmnb_sound::{
     Bank, Env, FileData, Glide, Layer, PlayParams, Played, Recipe, Settings, Sink, SoundEngine,
-    SoundId, SoundSource, SoundState, Status, ThemeSounds, dump_name, limits, render,
+    SoundId, SoundSource, SoundState, Status, ThemeSounds, dump_name, render,
 };
 
 type Lines = Arc<Mutex<Vec<String>>>;
@@ -294,31 +294,28 @@ fn a_hundred_plays_at_once_are_all_voices() {
     for _ in 0..100 {
         match engine.play(&bank, SoundId(1), soon) {
             Played::Queued => queued += 1,
-            Played::Dropped => {}
             other => panic!("{other:?}"),
         }
     }
-    assert!(queued >= limits::QUEUE as u64, "{queued}");
+    // (0.4 queued 64 at most and dropped the rest.)
+    assert_eq!(queued, 100);
     assert!(until(Duration::from_secs(5), || {
         let s = engine.stats();
         s.started + s.skipped == queued
     }));
     let stats = engine.stats();
     assert_eq!(stats.queued, queued);
-    assert_eq!(stats.queued + stats.dropped, 100);
     // (None was late, unless the machine stood still for half a second.)
-    // All of them sound: fewer than the most voices (0.3 had twelve).
-    const { assert!(100 < limits::VOICES) };
+    // All of them sound (0.3 had twelve voices, 0.4 256).
     if stats.skipped == 0 {
         assert_eq!(stats.voices as u64, queued);
         assert_eq!(stats.mixer.unwrap().most_voices as u64, queued);
     }
-    assert!(stats.voices <= limits::VOICES);
     assert_eq!(stats.mixer.unwrap().started, stats.started);
 }
 
 #[test]
-fn a_full_queue_drops_and_nothing_plays_late() {
+fn plays_reached_too_late_are_skipped_and_nothing_plays_late() {
     // A click first; then the largest recipes there can be, which keep
     // the sound thread busy for a good while: a hundred plays arrive
     // while it renders the first of them.
@@ -338,11 +335,9 @@ fn a_full_queue_drops_and_nothing_plays_late() {
             assert!(attempt < 5, "the plays never arrived during the render");
             continue;
         }
+        // Every one is queued (0.4 dropped those past 64).
         let queued = results.iter().filter(|r| **r == Played::Queued).count();
-        let dropped = results.iter().filter(|r| **r == Played::Dropped).count();
-        assert_eq!(queued + dropped, 100);
-        // The queue filled, and the rest were dropped at once.
-        assert!(dropped >= 30, "{dropped} dropped");
+        assert_eq!(queued, 100);
         assert!(bank.wait_settled(Duration::from_secs(60)));
         // By the time the thread got to the queued ones they were late:
         // skipped, not played.
@@ -369,7 +364,7 @@ fn play_never_waits() {
         let t = Instant::now();
         let played = engine.play(&bank, SoundId(1), PlayParams::default());
         times.push(t.elapsed());
-        assert!(matches!(played, Played::Queued | Played::Dropped));
+        assert_eq!(played, Played::Queued);
         if i % 50 == 0 {
             std::thread::sleep(Duration::from_millis(1));
         }

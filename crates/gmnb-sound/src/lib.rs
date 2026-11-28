@@ -41,7 +41,7 @@ pub mod synth;
 pub mod table;
 pub mod wav;
 
-pub use bank::{Budget, FileData, SoundSource, ThemeSounds, dump_name, prepare, prepare_all};
+pub use bank::{FileData, SoundSource, ThemeSounds, dump_name, prepare, prepare_all};
 pub use engine::{
     Bank, Log, Played, Settings, Sink, SoundEngine, SoundState, Stats, Status, StatusHook,
 };

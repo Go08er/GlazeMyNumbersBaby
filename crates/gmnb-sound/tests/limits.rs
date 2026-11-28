@@ -1,12 +1,13 @@
-//! The synthesiser at and past its limits: whatever a recipe holds, the
-//! renderer gives at most 4 s and never panics. (What a theme wrote is
-//! checked before it gets here, by gmnb-theme; this is the renderer's own
-//! footing.)
+//! The synthesiser whatever a recipe holds: a sound is as long as it says
+//! (a ringing one with no length its tail), and the renderer never panics.
+//! (What a theme wrote is checked before it gets here, by gmnb-theme; this
+//! is the renderer's own footing.)
 
 mod common;
 
+use gmnb_sound::synth::TAIL;
 use gmnb_sound::{
-    Curve, Effect, Env, Filter, FilterKind, Fm, Glide, Layer, Lfo, Recipe, Wave, limits, render,
+    Curve, Effect, Env, Filter, FilterKind, Fm, Glide, Layer, Lfo, Recipe, Wave, render,
 };
 
 fn pluck(seconds: f64) -> Layer {
@@ -21,38 +22,36 @@ fn pluck(seconds: f64) -> Layer {
 }
 
 #[test]
-fn layers_and_effects_at_and_past_their_caps() {
+fn any_number_of_layers_and_effects_and_none_is_silence() {
     let with = |layers: usize, effects: usize| Recipe {
         layers: vec![pluck(0.01); layers],
         effects: vec![Effect::Drive { amount: 0.2 }; effects],
         ..Recipe::default()
     };
     assert_eq!(render(&with(1, 0)).len(), 480 * 2);
-    assert_eq!(render(&with(8, limits::EFFECTS)).len(), 480 * 2);
-    // Layers have no count of their own (0.3: 8 at most): the theme's
-    // layer-seconds hold them.
+    // Layers and effects have no count of their own (0.3: 8 layers at
+    // most; 0.4 four effects).
+    assert_eq!(render(&with(8, 5)).len(), 480 * 2);
     assert_eq!(render(&with(64, 0)).len(), 480 * 2);
-    // One effect too many, or no layer: silence.
-    assert!(render(&with(1, limits::EFFECTS + 1)).is_empty());
+    // No layer: silence.
     assert!(render(&with(0, 0)).is_empty());
-    assert!(!with(0, 1).within_limits() && with(64, 4).within_limits());
+    assert!(render(&with(0, 1)).is_empty());
 }
 
 #[test]
-fn a_sound_is_never_longer_than_four_seconds() {
+fn a_sound_is_as_long_as_it_says_and_a_ring_is_its_tail() {
     let frames = |r: &Recipe| render(r).len() / 2;
-    // Layers that would run on are cut at 4 s.
+    // Layers run as long as they are (0.4 cut them at 4 s).
     let long = Recipe {
-        layers: vec![pluck(30.0)],
+        layers: vec![pluck(6.0)],
         ..Recipe::default()
     };
-    assert_eq!(frames(&long), limits::FRAMES);
-    // So is a `length` past it, and a layer that starts beyond it adds
-    // nothing.
+    assert_eq!(frames(&long), 6 * 48_000);
+    // So does a `length`, and a layer that starts in it sounds there.
     let asked = Recipe {
-        length: Some(60.0),
+        length: Some(8.0),
         layers: vec![
-            pluck(30.0),
+            pluck(6.0),
             Layer {
                 at: 5.0,
                 ..pluck(1.0)
@@ -60,8 +59,10 @@ fn a_sound_is_never_longer_than_four_seconds() {
         ],
         ..Recipe::default()
     };
-    assert_eq!(frames(&asked), limits::FRAMES);
-    // A delay that never dies away is stopped at 4 s too.
+    let samples = render(&asked);
+    assert!(samples.len() / 2 <= 8 * 48_000);
+    assert!(samples[2 * 5 * 48_000..].iter().any(|s| *s != 0));
+    // A delay that never dies away, with no length: its tail, 4 s.
     let ringing = Recipe {
         layers: vec![pluck(0.05)],
         effects: vec![Effect::Delay {
@@ -72,8 +73,33 @@ fn a_sound_is_never_longer_than_four_seconds() {
         }],
         ..Recipe::default()
     };
-    assert!(frames(&ringing) <= limits::FRAMES);
+    assert!(frames(&ringing) <= TAIL);
     assert!(frames(&ringing) > 48_000);
+    // A ringing one whose layers run past the tail: to their end.
+    let past = Recipe {
+        layers: vec![pluck(5.0)],
+        ..ringing.clone()
+    };
+    assert!(frames(&past) > TAIL);
+    assert!(frames(&past) <= 5 * 48_000);
+    // A delay longer than the sound comes back never: the sound is its
+    // layers'.
+    let slow = Recipe {
+        layers: vec![pluck(0.05)],
+        effects: vec![Effect::Delay {
+            time: 10.0,
+            feedback: 0.5,
+            mix: 1.0,
+            ping_pong: false,
+        }],
+        length: Some(0.05),
+        ..Recipe::default()
+    };
+    let dry = Recipe {
+        effects: Vec::new(),
+        ..slow.clone()
+    };
+    assert_eq!(render(&slow), render(&dry));
     // `length` shorter than the layers cuts them, with a fade.
     let cut = Recipe {
         length: Some(0.5),
@@ -103,8 +129,8 @@ fn a_sound_is_never_longer_than_four_seconds() {
 
 /// Recipes built straight from numbers a theme can never get past the
 /// checks: not-a-number, infinities, the largest and smallest doubles,
-/// negatives, in every field. Rendering each gives at most 4 s, and never
-/// panics.
+/// negatives, in every field. Rendering each never panics: a length past
+/// what memory holds is silence.
 #[test]
 fn any_numbers_at_all_do_no_harm() {
     let mut seed = 0x1234_5678u32;
@@ -128,7 +154,7 @@ fn any_numbers_at_all_do_no_harm() {
         1e300,
         4.0,
         4.000001,
-        192_000.0,
+        10.0,
         -1e-9,
         0.5,
     ];
@@ -244,7 +270,6 @@ fn any_numbers_at_all_do_no_harm() {
             length: (round % 6 < 2 || round % 5 == 0).then(|| number(0.05)),
         };
         let samples = render(&recipe);
-        assert!(samples.len() <= limits::FRAMES * 2, "{recipe:?}");
         assert!(samples.len().is_multiple_of(2));
         // The same nonsense twice is the same samples.
         if round % 10 == 0 {
@@ -260,17 +285,17 @@ fn any_numbers_at_all_do_no_harm() {
         r.layers[1].at = odd;
         r.layers[2].gain = odd;
         r.gain = odd;
-        assert!(render(&r).len() <= limits::FRAMES * 2);
+        assert!(render(&r).len().is_multiple_of(2));
         let mut r = common::chime_glass();
         r.length = Some(odd);
         r.layers[0].fm.as_mut().unwrap().index.to = odd;
         r.layers[1].detune = odd;
-        assert!(render(&r).len() <= limits::FRAMES * 2);
+        assert!(render(&r).len().is_multiple_of(2));
         let mut r = common::error_buzz();
         r.layers[0].width = odd;
         r.layers[1].filter.as_mut().unwrap().q = odd;
         r.layers[2].freq.as_mut().unwrap().time = Some(odd);
         r.effects = vec![Effect::Drive { amount: odd }];
-        assert!(render(&r).len() <= limits::FRAMES * 2);
+        assert!(render(&r).len().is_multiple_of(2));
     }
 }

@@ -374,7 +374,7 @@ pub fn sounds() -> Vec<(&'static str, Recipe)> {
     v
 }
 
-/// The most a recipe may ask for: eight 4 s layers with everything on,
+/// A heavy recipe (0.4's most): eight 4 s layers with everything on,
 /// four effects.
 pub fn worst() -> Recipe {
     let layer = |i: usize| Layer {

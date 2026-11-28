@@ -8,21 +8,20 @@
 //! which is where the mixing happens. Unloading the theme or switching
 //! sound off fades out what is sounding and lets all of it go.
 //!
-//! [`SoundEngine::play`] never waits: it is one push onto a bounded queue
-//! and one wake.
+//! [`SoundEngine::play`] never waits: it is one push onto a queue and one
+//! wake.
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{JoinHandle, Thread};
 use std::time::{Duration, Instant};
 
-use crate::bank::{Budget, SoundSource, ThemeSounds, dump_name, prepare};
+use crate::bank::{SoundSource, ThemeSounds, dump_name, prepare};
 use crate::mixer::{HOLD, MixStats, Mixer, PlayParams, STOP_FADE};
 use crate::pulse::{self, Hangup, Identity, Output, QUIET_FRAMES, Shared, lock};
-use crate::recipe::limits;
 use crate::table::SoundId;
 
 /// A play still in the queue this long after it was asked for (and after
@@ -172,8 +171,6 @@ pub enum Played {
     NotReady,
     /// The bank is not the one loaded.
     Stale,
-    /// 64 plays were already waiting.
-    Dropped,
 }
 
 /// Where one of a bank's sounds is.
@@ -279,8 +276,6 @@ impl Bank {
 pub struct Stats {
     /// Plays handed to the sound thread.
     pub queued: u64,
-    /// Plays dropped because 64 were waiting.
-    pub dropped: u64,
     /// Plays that became voices (a held one once it is handed to the
     /// mixer's voices, a second before it starts).
     pub started: u64,
@@ -315,7 +310,6 @@ pub struct Stats {
 #[derive(Default)]
 struct Counters {
     queued: AtomicU64,
-    dropped: AtomicU64,
     started: AtomicU64,
     skipped: AtomicU64,
     connects: AtomicU64,
@@ -362,7 +356,7 @@ enum Ctl {
 }
 
 struct Worker {
-    plays: SyncSender<PlayMsg>,
+    plays: Sender<PlayMsg>,
     ctl: Sender<Ctl>,
     thread: Thread,
     join: JoinHandle<()>,
@@ -598,9 +592,9 @@ impl SoundEngine {
         }
     }
 
-    /// Plays one of the bank's sounds. Never waits: one push onto a
-    /// bounded queue and one wake. What is not ready, or one too many, is
-    /// dropped, never played late.
+    /// Plays one of the bank's sounds. Never waits: one push onto the
+    /// queue and one wake. What is not ready is dropped, and what the sound
+    /// thread reaches too late is skipped, never played late.
     pub fn play(&self, bank: &Bank, sound: SoundId, params: PlayParams) -> Played {
         let Some(w) = &self.worker else {
             return Played::Off;
@@ -624,16 +618,14 @@ impl SoundEngine {
             params: params.clamped(),
             at: Instant::now(),
         };
-        match w.plays.try_send(msg) {
+        match w.plays.send(msg) {
             Ok(()) => {
                 self.counters.queued.fetch_add(1, Ordering::Relaxed);
                 w.thread.unpark();
                 Played::Queued
             }
-            Err(_) => {
-                self.counters.dropped.fetch_add(1, Ordering::Relaxed);
-                Played::Dropped
-            }
+            // (The sound thread is gone: nothing takes the play.)
+            Err(_) => Played::Unavailable,
         }
     }
 
@@ -700,7 +692,6 @@ impl SoundEngine {
         let (requests, fed_frames) = shared.as_ref().map_or((0, 0), |s| (s.polls(), s.fed()));
         Stats {
             queued: get(&c.queued),
-            dropped: get(&c.dropped),
             started: get(&c.started),
             skipped: get(&c.skipped),
             connects: get(&c.connects),
@@ -767,7 +758,7 @@ fn thread_id() -> u32 {
 }
 
 fn spawn(settings: &Settings, counters: &Arc<Counters>) -> Option<Worker> {
-    let (plays_tx, plays_rx) = mpsc::sync_channel(limits::QUEUE);
+    let (plays_tx, plays_rx) = mpsc::channel();
     let (ctl_tx, ctl_rx) = mpsc::channel();
     let (done_tx, done_rx) = mpsc::channel();
     let link = Arc::new(Link {
@@ -839,7 +830,6 @@ struct Run {
     made: Vec<Option<SoundSource>>,
     /// Sounds still to make: their place in the bank, and what they are.
     jobs: VecDeque<(usize, SoundSource)>,
-    budget: Budget,
     want_connect: bool,
     scratch: Vec<i16>,
 }
@@ -868,7 +858,6 @@ impl Run {
             pcm: Vec::new(),
             made: Vec::new(),
             jobs: VecDeque::new(),
-            budget: Budget::default(),
             want_connect: false,
             scratch: Vec::new(),
         }
@@ -921,7 +910,6 @@ impl Run {
                     self.pcm.clear();
                     self.made.clear();
                     self.jobs.clear();
-                    self.budget = Budget::default();
                     self.bank = Some(bank);
                     // A theme was loaded: look for the sound system again.
                     self.want_connect = true;
@@ -1054,8 +1042,8 @@ impl Run {
             self.pcm.resize(index + 1, None);
             self.made.resize(index + 1, None);
         }
-        // The same sound as one made already: its samples, shared, neither
-        // made again nor counted again against the theme's limits (Astra's
+        // The same sound as one made already: its samples, shared, not
+        // made again (Astra's
         // fourth review: a module's sound declared twice took its place's
         // id only once listed twice, and was then made twice).
         let same = self
@@ -1074,10 +1062,8 @@ impl Run {
         }
         // A decoder that panics is caught inside; so is anything else
         // here, rather than end the thread.
-        let budget = &mut self.budget;
-        let made =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| prepare(source, budget)))
-                .unwrap_or_else(|_| Err("the sound could not be made".into()));
+        let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| prepare(source)))
+            .unwrap_or_else(|_| Err("the sound could not be made".into()));
         match made {
             Ok(samples) => {
                 if let Some(dir) = &self.settings.dump {
@@ -1121,7 +1107,7 @@ impl Run {
         let waited = p.at.elapsed();
         // (Checked: a delay past what a `Duration` or the clock holds is a
         // start that never comes, and a play skipped, never a panic.)
-        let start = Duration::try_from_secs_f32(p.params.delay.clamp(0.0, limits::PLAY_DELAY))
+        let start = Duration::try_from_secs_f32(p.params.delay.max(0.0))
             .ok()
             .and_then(|delay| Some((delay, p.at.checked_add(delay)?)));
         let late =
