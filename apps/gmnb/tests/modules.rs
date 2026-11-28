@@ -860,65 +860,6 @@ fn a_theme_wasm_rebuilt_while_settings_is_open_reloads_its_theme() {
     assert!(!err.contains("panicked"), "{err}");
 }
 
-/// A theme with both a `theme.luau` and a `theme.wasm` (it loads as Luau,
-/// the module's draw hooks in place of its own), its `theme.wasm` deleted
-/// while Settings is open (a build's clean): loaded again, as Luau alone.
-/// The build then puts the module back: loaded again, with it (the second
-/// review, item 2). The load as Luau alone named no `theme.wasm`, and its
-/// return was never seen.
-#[test]
-fn a_hybrids_theme_wasm_put_back_after_it_went_reloads_the_theme() {
-    let display = display_or_skip!();
-    let profile = Profile::new("hybrid");
-    let theme = profile.path("data/gmnb/themes/hybrid");
-    std::fs::create_dir_all(&theme).unwrap();
-    std::fs::write(
-        theme.join("theme.luau"),
-        "print(\"hybrid loaded\")\nreturn { api = 1, name = \"Hybrid\" }",
-    )
-    .unwrap();
-    let own = wat::parse_str(r#"(module (memory (export "memory") 1))"#).unwrap();
-    std::fs::write(theme.join("theme.wasm"), &own).unwrap();
-    let app = Running::start(
-        &display,
-        &profile,
-        &[
-            ("GMNB_THEME", "hybrid"),
-            ("GMNB_PREFS", "1"),
-            ("GMNB_THEME_STATS", "60000"),
-        ],
-    );
-    let loads = |n: usize| {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while app
-            .stderr()
-            .matches("gmnb theme hybrid: hybrid loaded")
-            .count()
-            < n
-        {
-            assert!(
-                Instant::now() < deadline,
-                "not loaded {n} times: {}",
-                app.stderr()
-            );
-            std::thread::sleep(Duration::from_millis(25));
-        }
-    };
-    loads(1);
-    app.line("theme: Settings built");
-    std::fs::remove_file(theme.join("theme.wasm")).unwrap();
-    loads(2);
-    // A moment for the load as Luau alone to settle, then the build's write.
-    std::thread::sleep(Duration::from_millis(500));
-    let next = theme.join("theme.wasm.new");
-    std::fs::write(&next, &own).unwrap();
-    std::fs::rename(&next, theme.join("theme.wasm")).unwrap();
-    loads(3);
-    let err = app.stderr();
-    drop(app);
-    assert!(!err.contains("panicked"), "{err}");
-}
-
 /// The same for a module a theme names there itself
 /// (`build/release/paint.wasm`).
 #[test]

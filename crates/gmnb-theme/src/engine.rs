@@ -1069,9 +1069,8 @@ impl Drop for Entry<'_> {
 /// [`Limits::log_lines`] lines within [`Limits::log_bytes`] kept and the
 /// older dropped, counted, whoever printed them (Claude's seventeenth
 /// review, the WebAssembly host, 17-CA1: the module's log of its own kept
-/// its first 256 lines, so Settings showed its stale ones, a hybrid's log
-/// never its module's latest, and a module handed over 16 times Luau's
-/// bytes a look).
+/// its first 256 lines, so Settings showed its stale ones, and a module
+/// handed over 16 times Luau's bytes a look).
 #[derive(Clone)]
 pub(crate) struct LogSink(Rc<Shared>);
 
@@ -1082,10 +1081,8 @@ impl LogSink {
     }
 }
 
-/// A theme's log, its Luau's lines and its module's in the order they
-/// were printed (Astra's sixteenth review, the WebAssembly host, 16-A2: a
-/// theme with both files had all of its Luau's lines first, then its
-/// module's).
+/// A theme's log: its Luau's lines, or its own module's, in the order they
+/// were printed.
 struct LogBuf {
     lines: VecDeque<String>,
     bytes: usize,

@@ -790,21 +790,11 @@ pub(crate) struct Modules {
     /// What the theme's own module is given (named with
     /// [`Modules::name_own`]).
     setup: Option<crate::wasm::Setup>,
-    /// The theme's own module's bytes, if they were read already: those its
-    /// table was read from (a theme that is its module alone), compiled so
-    /// rather than read again (the second review's item 3: a file rebuilt
-    /// in between paired one revision's table with another's code).
+    /// The theme's own module's bytes, those its table was read from (a
+    /// theme that is its module alone), compiled so rather than read again
+    /// (the second review's item 3: a file rebuilt in between paired one
+    /// revision's table with another's code).
     own_bytes: Option<Arc<[u8]>>,
-    /// The theme has a `theme.luau` beside its `theme.wasm`: that is its
-    /// own module only if it is made as one ([`crate::wasm::made_as_own`]),
-    /// as its bytes are read.
-    hybrid: bool,
-    /// Its Luau named `theme.wasm` at the top of its file (a hybrid): one
-    /// made as no theme's own module is then compiled as the others it
-    /// names are, and left out otherwise (Astra's seventeenth review, the
-    /// WebAssembly host, 17-A1: it was compiled and started all the same,
-    /// and a hook that named it later called it).
-    own_named: bool,
 }
 
 impl Modules {
@@ -824,30 +814,24 @@ impl Modules {
             sites: HashSet::new(),
             setup: None,
             own_bytes: None,
-            hybrid: false,
-            own_named: false,
         }
     }
 
-    /// Names the theme's own module, `file` (the experiment's
-    /// `theme.wasm`), given `setup`: compiled with the others, counted with
-    /// them, started with the host's imports; compiled from `bytes` if they
-    /// were read already (its table's: a theme that is its module alone).
-    /// Without them the theme has a `theme.luau` too, and `file` is its own
-    /// module only if it is made as one, as its bytes are read. `None`:
-    /// refused (noted).
+    /// Names the theme's own module, `file` (the `theme.wasm` of a theme
+    /// that is its module alone), given `setup`: compiled with the others,
+    /// counted with them, started with the host's imports, and compiled
+    /// from `bytes`, those its table was read from. `None`: refused
+    /// (noted).
     pub(crate) fn name_own(
         &mut self,
         file: &str,
         setup: crate::wasm::Setup,
-        bytes: Option<Arc<[u8]>>,
+        bytes: Arc<[u8]>,
     ) -> Option<usize> {
-        self.own_named = self.slots.iter().any(|s| s.file == file);
         let at = self.name(file)?;
         self.slots[at].own = true;
         self.setup = Some(setup);
-        self.hybrid = bytes.is_none();
-        self.own_bytes = bytes;
+        self.own_bytes = Some(bytes);
         Some(at)
     }
 
@@ -1004,24 +988,6 @@ impl Modules {
                     }
                 },
             };
-            // A hybrid's `theme.wasm` made as no theme's own module is a
-            // module like the others: compiled only if its Luau named it
-            // at the top of its file (17-A1).
-            if self.slots[at].own && self.hybrid && !crate::wasm::made_as_own(&bytes) {
-                if !self.own_named {
-                    let why = format!(
-                        "is made as no theme's own module (no {} section, export by a hook's \
-                         name or import), and {} doesn't name it at the top of its file; left out",
-                        crate::wasm::SECTION,
-                        crate::theme::THEME_FILE
-                    );
-                    // (Read all the same: rebuilt as one, it is the theme's.)
-                    self.slots[at].read = Some(hash(&bytes));
-                    self.refuse(at, why);
-                    continue;
-                }
-                self.slots[at].own = false;
-            }
             // (What was read: the file may have changed since its size was
             // looked at. The second review's item 4.)
             total += bytes.len() as u64;
@@ -1513,11 +1479,6 @@ fn call(lua: &Lua, modules: &RefCell<Modules>, args: MultiValue) -> mlua::Result
     count(&CALLS);
     let mut out = vec![Val::I32(0); results];
     live.store.data_mut().span = Some(span);
-    // (A theme's own module, called from its Luau: its call's paints are
-    // its own, as a hook call's are.)
-    if let Some(host) = live.store.data_mut().host.as_mut() {
-        host.begin_call();
-    }
     // (The deadline first: a tick after it stops the call at its first
     // check, and one before it is seen by `arm_for`, which arms again.)
     live.store.set_epoch_deadline(1);
@@ -1525,9 +1486,6 @@ fn call(lua: &Lua, modules: &RefCell<Modules>, args: MultiValue) -> mlua::Result
     // returns.
     let done = arm_for(&span).then(|| func.call(&mut live.store, &values, &mut out));
     live.store.data_mut().span = None;
-    if let Some(host) = live.store.data_mut().host.as_mut() {
-        host.end_call();
-    }
     match done {
         None => Err(mlua::Error::runtime(
             "module:call: this system can't time a module's call, so none is made",
@@ -1539,19 +1497,11 @@ fn call(lua: &Lua, modules: &RefCell<Modules>, args: MultiValue) -> mlua::Result
         // memory as the late call left it).
         Some(_) if span.is_over() => timeout(&mut m),
         Some(Ok(())) => Ok(out.iter().map(result).collect()),
-        Some(Err(e)) => {
-            // A trap: the theme's own module (a theme with both files whose
-            // Luau calls it) starts afresh, as after a trap in any of its
-            // hooks; a Luau theme's other modules keep their memory (the
-            // fourth review's item 5: the own one kept it too).
-            if m.slots[at].own {
-                m.own_failed(at);
-            }
-            Err(mlua::Error::runtime(format!(
-                "module:call: {file}: {name}: {}",
-                short(&e)
-            )))
-        }
+        // A trap: the module keeps its memory.
+        Some(Err(e)) => Err(mlua::Error::runtime(format!(
+            "module:call: {file}: {name}: {}",
+            short(&e)
+        ))),
     }
 }
 

@@ -433,7 +433,8 @@ impl Source {
 
     /// What the theme is written as: its `theme.luau`'s text; or its
     /// `theme.wasm`'s bytes, for a theme that is its module alone (a folder
-    /// with no `theme.luau`, a built-in theme with no source).
+    /// with no `theme.luau`, a built-in theme with no source). A folder with
+    /// both is neither, and doesn't load.
     fn written(&self, limits: &Limits) -> Result<Written, LoadError> {
         let wasm = || {
             self.read(crate::wasm::FILE, limits.module_bytes)
@@ -445,6 +446,10 @@ impl Source {
                 Some(text) => Ok(Written::Luau(text.as_bytes().to_vec())),
                 None => wasm(),
             },
+            // A theme is its Luau or its module alone, never both.
+            None if self.size(THEME_FILE).is_ok() && self.size(crate::wasm::FILE).is_ok() => {
+                Err(LoadError::Read(BOTH_FILES.to_string()))
+            }
             // (A copy of a built-in theme that is its module alone is one
             // still when its module is missing: what is missing is that.)
             None if self.size(THEME_FILE).is_err()
@@ -462,6 +467,11 @@ impl Source {
         }
     }
 }
+
+/// Why a folder holding both a `theme.luau` and a `theme.wasm` doesn't
+/// load: a theme is one or the other.
+const BOTH_FILES: &str =
+    "the folder has both theme.luau and theme.wasm: a theme is one or the other, not both";
 
 /// What a theme is written as ([`Source::written`]).
 enum Written {
@@ -1154,11 +1164,9 @@ pub struct Theme {
     preview: HostTable,
     /// The theme's WebAssembly modules (`gmnb.module`).
     modules: Rc<RefCell<module::Modules>>,
-    /// The theme's own module (`theme.wasm`, the experiment), if its folder
-    /// has one: what it is given, and the hooks it exports (known once it
-    /// is compiled).
+    /// What the theme's own module (`theme.wasm`) is given, if the theme
+    /// is its module alone.
     own: Option<crate::wasm::Setup>,
-    own_hooks: RefCell<Vec<crate::wasm::OwnHook>>,
     /// The theme is its own module alone (no `theme.luau`): its table came
     /// from the module's `gmnb.theme` section, and its hooks in [`ThemeDef`]
     /// are the module's exports. Its Luau engine is there, empty.
@@ -1265,15 +1273,15 @@ impl Theme {
                 value
             }
         };
-        // The theme's own module, compiled with the others (the
-        // experiment: docs/experiment-wasm-only.md).
-        let own = (own_bytes.is_some() || source.size(crate::wasm::FILE).is_ok()).then(|| {
+        // The theme's own module, if it is its module alone, compiled as
+        // any module is (docs/experiment-wasm-only.md).
+        let own = own_bytes.map(|bytes| {
             let mut setup = crate::wasm::Setup::new(api.shared().clone());
             setup.lua = Some(engine.lua().weak());
             setup.log = Some(engine.log_sink());
             modules
                 .borrow_mut()
-                .name_own(crate::wasm::FILE, setup.clone(), own_bytes);
+                .name_own(crate::wasm::FILE, setup.clone(), bytes);
             setup
         });
         // A theme with modules runs no hook until they are compiled
@@ -1298,7 +1306,6 @@ impl Theme {
             preview,
             modules,
             own,
-            own_hooks: RefCell::default(),
             alone,
         };
         theme.check_files();
@@ -1477,23 +1484,6 @@ impl Theme {
                         .actions
                         .retain(|a| !(a.run.own_export().is_some() && a.run.is_disabled()));
                 }
-            } else if let Some(module) = modules.own_module() {
-                // The draw hooks the theme's own module exports take the
-                // place of its Luau ones; one of another type than the host
-                // calls is left out, with a note, as for a theme that is
-                // its module alone (Astra's seventeenth review, the
-                // WebAssembly host, 17-A3: it was left out without one).
-                for (_, name) in crate::wasm::DRAWS {
-                    if module.get_export(name).is_some()
-                        && let Some(why) = crate::wasm::mistyped(&module, name)
-                    {
-                        let path = format!("{} ({name})", crate::wasm::FILE);
-                        if !self.notes.list.iter().any(|n| n.path == path) {
-                            self.notes.push(&path, why);
-                        }
-                    }
-                }
-                *self.own_hooks.borrow_mut() = crate::wasm::hooks(&module);
             }
         }
     }
@@ -1698,10 +1688,6 @@ impl Theme {
         self.ctx_filled.replace(None);
         self.write_ctx(ctx)?;
         self.ctx_filled.replace(Some(ctx.clone()));
-        // What the theme's own module is told when this Luau calls it.
-        if let Some(own) = &self.own {
-            *own.ctx.borrow_mut() = ctx.clone();
-        }
         Ok(())
     }
 
@@ -1875,9 +1861,6 @@ impl Theme {
 
     /// Whether `kind` has a `draw` hook that is still called.
     pub fn draws(&self, kind: LayerKind) -> bool {
-        if let Some(h) = self.own_hooks.borrow().iter().find(|h| h.layer == kind) {
-            return !h.is_disabled();
-        }
         self.layer(kind)
             .and_then(|l| l.draw.as_ref())
             .is_some_and(|f| !f.is_disabled())
@@ -1905,9 +1888,6 @@ impl Theme {
     /// failures, or one that ran four times its limit, the hook is off
     /// ([`Failure::Off`]) until the theme is loaded again.
     pub fn draw(&self, kind: LayerKind, ctx: &Ctx, frame: &Frame) -> Result<Drawn, Failure> {
-        if let Some(at) = self.own_hooks.borrow().iter().position(|h| h.layer == kind) {
-            return self.draw_own(at, kind, ctx, frame);
-        }
         let Some(layer) = self.layer(kind) else {
             return Err(Failure::Off);
         };
@@ -1967,47 +1947,6 @@ impl Theme {
         drawn.again = again.as_f64();
         // An animation drawn on the layer's clock asks for its next frame
         // itself; what `draw` returned stays what `draw` returned.
-        drawn.due = self.api.take_due();
-        drawn.retry = self.api.take_retry();
-        Ok(drawn)
-    }
-
-    /// [`Theme::draw`] of a layer the theme's own module draws (its hook
-    /// `at`): the same recorder, caps, deadline and strikes as a Luau
-    /// hook's. (M1: no `place`; the background has none.)
-    fn draw_own(
-        &self,
-        at: usize,
-        kind: LayerKind,
-        ctx: &Ctx,
-        frame: &Frame,
-    ) -> Result<Drawn, Failure> {
-        let hooks = self.own_hooks.borrow();
-        let hook = &hooks[at];
-        if hook.is_disabled() {
-            return Err(Failure::Off);
-        }
-        self.sync_base_font();
-        self.api.begin(&begin(kind, frame));
-        let span = self.engine.span(Budget::Frame);
-        let strikes = self.engine.limits().strikes;
-        let again = match crate::wasm::call_draw(&self.modules, hook.export, span, frame, ctx) {
-            Ok(again) => again,
-            Err(e) => {
-                self.api.abandon();
-                hook.strike(strikes, span.past(span.limit().saturating_mul(4)));
-                return Err(Failure::Failed(e));
-            }
-        };
-        let mut drawn = Drawn::default();
-        match self.api.finish() {
-            Ok(list) => drawn.list = list,
-            Err(cap) => {
-                hook.strike(strikes, false);
-                return Err(Failure::Failed(ThemeError::Limit(cap)));
-            }
-        }
-        drawn.again = again;
         drawn.due = self.api.take_due();
         drawn.retry = self.api.take_retry();
         Ok(drawn)
@@ -2232,13 +2171,6 @@ impl Theme {
                     out.push((format!("{name}.{hook}"), f.strikes(), f.is_disabled()));
                 }
             }
-        }
-        for h in self.own_hooks.borrow().iter() {
-            out.push((
-                format!("{}.draw ({})", h.layer.name(), crate::wasm::FILE),
-                h.strikes(),
-                h.is_disabled(),
-            ));
         }
         out
     }

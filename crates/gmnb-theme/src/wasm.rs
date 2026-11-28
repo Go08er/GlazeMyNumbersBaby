@@ -105,11 +105,6 @@ pub(crate) fn offers(name: &str) -> bool {
     IMPORTS.contains(&name) || calls::IMPORTS.contains(&name)
 }
 
-/// The hooks a theme's own module may export, by layer (M1: the
-/// background's).
-pub(crate) const DRAWS: &[(crate::layer::LayerKind, &str)] =
-    &[(crate::layer::LayerKind::Background, "draw_background")];
-
 /// A clock in seconds.
 pub type Clock = Rc<dyn Fn() -> f64>;
 
@@ -144,10 +139,6 @@ pub(crate) struct Setup {
     /// before the module started afresh is none of the new start's (the
     /// third outside review's item 2: each start numbered from 1 again).
     pub(crate) paints_before: Rc<Cell<usize>>,
-    /// The context of the theme's Luau hook that runs now, or ran last
-    /// (`Theme`'s `fill_ctx`): what a call of the module from that Luau is
-    /// told ([`Host::begin_call`]).
-    pub(crate) ctx: Rc<RefCell<Ctx>>,
 }
 
 impl Setup {
@@ -159,7 +150,6 @@ impl Setup {
             pictures: Rc::default(),
             lua: None,
             paints_before: Rc::default(),
-            ctx: Rc::default(),
         }
     }
 }
@@ -259,28 +249,6 @@ impl Host {
             self.ctx = ctx.clone();
         }
         self.forget_paints();
-    }
-
-    /// A call of the module from its theme's Luau begins (`module:call`,
-    /// in a theme with both files whose Luau names `theme.wasm`): told
-    /// nothing, its paints its own, as a hook call's are (the second
-    /// review's item 1: such calls skipped this, a handle from one Luau
-    /// draw was good in the next, and the paints of 66 draws were counted
-    /// as one call's). Its context is that of the Luau hook it is made from
-    /// (the fourth review's item 5: it was the module's last hook's).
-    pub(crate) fn begin_call(&mut self) {
-        self.tell(&Told::Nothing);
-        let ctx = self.setup.ctx.borrow();
-        if self.ctx != *ctx {
-            self.ctx = ctx.clone();
-        }
-        drop(ctx);
-        self.forget_paints();
-    }
-
-    /// It ended.
-    pub(crate) fn end_call(&mut self) {
-        self.end();
     }
 
     /// What a call is told.
@@ -429,80 +397,6 @@ fn readout(v: &DisplayValue) -> Readout {
 }
 
 // ---- The hooks ----------------------------------------------------------------------
-
-/// A hook of a theme's own module: its failures, as a Luau hook's.
-pub(crate) struct OwnHook {
-    pub(crate) layer: crate::layer::LayerKind,
-    pub(crate) export: &'static str,
-    strikes: Cell<u32>,
-    disabled: Cell<bool>,
-}
-
-impl OwnHook {
-    pub(crate) fn new(layer: crate::layer::LayerKind, export: &'static str) -> OwnHook {
-        OwnHook {
-            layer,
-            export,
-            strikes: Cell::new(0),
-            disabled: Cell::new(false),
-        }
-    }
-
-    pub(crate) fn strikes(&self) -> u32 {
-        self.strikes.get()
-    }
-
-    pub(crate) fn is_disabled(&self) -> bool {
-        self.disabled.get()
-    }
-
-    /// A failure: off after `limit` of them, or at once if the call ran
-    /// past four times its limit.
-    pub(crate) fn strike(&self, limit: u32, overran: bool) {
-        let strikes = self.strikes.get().saturating_add(1);
-        self.strikes.set(strikes);
-        if strikes >= limit || overran {
-            self.disabled.set(true);
-        }
-    }
-}
-
-/// The exports of the theme's own module that are draw hooks of the right
-/// type: what its layers draw with.
-pub(crate) fn hooks(module: &wasmtime::Module) -> Vec<OwnHook> {
-    DRAWS
-        .iter()
-        .filter(|(_, name)| module.get_export(name).is_some() && mistyped(module, name).is_none())
-        .map(|(layer, name)| OwnHook::new(*layer, name))
-        .collect()
-}
-
-/// Calls the draw hook `export` of the theme's own module for `frame`,
-/// within `span`: what it returned (`again`; `None` for NaN). The recorder
-/// was begun for the frame; finishing it is the caller's. (M1's hybrid: a
-/// draw hook of no arguments.)
-pub(crate) fn call_draw(
-    modules: &RefCell<Modules>,
-    export: &str,
-    span: Span,
-    frame: &Frame,
-    ctx: &Ctx,
-) -> std::result::Result<Option<f64>, ThemeError> {
-    let limits = Limits::default();
-    match call(
-        modules,
-        export,
-        &[],
-        Returns::Again,
-        span,
-        &Told::Frame(frame),
-        ctx,
-        &limits,
-    )? {
-        Returned::Again(again) => Ok(again),
-        _ => Ok(None),
-    }
-}
 
 /// What an export gives back, by its kind ([`EXPORTS`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -821,39 +715,6 @@ pub(crate) fn carried(bytes: &[u8]) -> std::result::Result<Carried, String> {
         format!("has no {SECTION} section (the theme table a theme's module carries)")
     })?;
     Ok(Carried { table, exports })
-}
-
-/// Whether `bytes`, the `theme.wasm` of a folder that has a `theme.luau`
-/// too, is made as a theme's own module: it carries a [`SECTION`], exports
-/// something by a hook's name ([`EXPORTS`]), or imports anything (only a
-/// theme's own module is given imports, the host's). One made with none of
-/// these is a module like the others its Luau names, whatever its name:
-/// after a trap it keeps its memory (Claude's sixteenth review, the docs,
-/// 16-E2: it was the theme's own by its name alone, and started afresh). A
-/// module that can't be read so is judged by its name, as before: the
-/// precheck says what is wrong with it.
-pub(crate) fn made_as_own(bytes: &[u8]) -> bool {
-    use wasmparser::{Parser, Payload};
-    for payload in Parser::new(0).parse_all(bytes) {
-        match payload {
-            Err(_) => return true,
-            Ok(Payload::CustomSection(c)) if c.name() == SECTION => return true,
-            Ok(Payload::ImportSection(imports)) if imports.count() > 0 => return true,
-            Ok(Payload::ExportSection(exports)) => {
-                for export in exports {
-                    match export {
-                        Err(_) => return true,
-                        Ok(e) if EXPORTS.iter().any(|(name, _, _)| *name == e.name) => {
-                            return true;
-                        }
-                        Ok(_) => {}
-                    }
-                }
-            }
-            Ok(_) => {}
-        }
-    }
-    false
 }
 
 /// Makes the theme table a theme's own module carries ready for
