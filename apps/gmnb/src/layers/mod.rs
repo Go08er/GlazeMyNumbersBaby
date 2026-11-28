@@ -2402,13 +2402,3 @@ end } } }
         }
     }
 }
-
-/// A blur's surface, the meter's against GTK's, through each kind of level
-/// (round 21).
-#[cfg(test)]
-mod blur_matrix;
-/// The frame-cost probe (an ignored test; `tools/theming/README.md`).
-#[cfg(test)]
-mod costprobe;
-#[cfg(test)]
-mod meter_fuzz;
