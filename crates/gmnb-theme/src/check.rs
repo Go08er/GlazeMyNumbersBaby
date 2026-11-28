@@ -587,8 +587,7 @@ pub const MAX_FAMILIES: usize = 64;
 
 /// A family name that can be written into the stylesheet as a quoted
 /// string: not empty, no control characters. (0.3 took 128 bytes at most;
-/// 0.4, round 23, any length: a value's strings are 1 MiB in all at most,
-/// `Limits::total_string_bytes`.)
+/// 0.4, any length.)
 pub fn family_ok(name: &str) -> bool {
     !name.trim().is_empty() && !name.chars().any(char::is_control)
 }

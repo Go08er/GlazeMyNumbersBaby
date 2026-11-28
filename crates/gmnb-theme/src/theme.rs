@@ -1227,7 +1227,7 @@ impl Theme {
                 use crate::wasm::{FILE, SECTION};
                 let carried = crate::wasm::carried(&bytes)
                     .map_err(|why| LoadError::Read(format!("{FILE} {why}")))?;
-                let value = crate::encoded::decode(&carried.table, &limits).map_err(|e| {
+                let value = crate::encoded::decode(&carried.table).map_err(|e| {
                     LoadError::Script(crate::wasm::about(e, &format!("{FILE}'s {SECTION}")))
                 })?;
                 own_bytes = Some(std::sync::Arc::<[u8]>::from(bytes));
@@ -1238,7 +1238,7 @@ impl Theme {
         let modules = Rc::new(RefCell::new(module::Modules::new(source.clone(), &limits)));
         let draw_limits = limits.draw.clone();
         let mut api = None;
-        let engine = Engine::with_globals(limits, |lua| {
+        let engine = Engine::with_globals(|lua| {
             library::register(lua, |lua, gmnb| {
                 api = Some(draw::Api::register(
                     lua,
@@ -1526,7 +1526,6 @@ impl Theme {
             export.returns(),
             told,
             ctx,
-            self.engine.limits(),
         )
     }
 
@@ -1806,17 +1805,17 @@ impl Theme {
             }
         };
         let mut out = BTreeMap::new();
-        if let ThemeValue::Map(m) = changed {
+        if let ThemeValue::Map(m) = &changed {
             for (id, value) in m {
                 let fits = self
                     .def
                     .options
                     .iter()
-                    .find(|o| o.id == id)
-                    .zip(option_value(&value))
+                    .find(|o| o.id == *id)
+                    .zip(option_value(value))
                     .and_then(|(o, v)| o.accept(&v));
                 if let Some(v) = fits {
-                    out.insert(id, v);
+                    out.insert(id.clone(), v);
                 }
             }
         }

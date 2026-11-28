@@ -642,8 +642,8 @@ pub(crate) mod tests {
     /// links, a theme file's table comes back and its hook runs.
     #[test]
     fn theme_engine_links() {
-        use gmnb_theme::{Engine, Limits, ThemeValue};
-        let engine = Engine::new(Limits::default()).unwrap();
+        use gmnb_theme::{Engine, ThemeValue};
+        let engine = Engine::new().unwrap();
         let theme = engine
             .load(
                 "=theme",

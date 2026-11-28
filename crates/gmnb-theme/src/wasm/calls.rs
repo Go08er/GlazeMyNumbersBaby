@@ -35,7 +35,7 @@ use crate::draw::{self, BlendMode, Op, PictureDraw, Shared, Stroke};
 use crate::picture::{ImageId, PictureKind};
 use crate::tokens::{Colors, Tokens};
 use crate::types::Rgba;
-use crate::{Ctx, Limits, ThemeValue};
+use crate::{Ctx, ThemeValue};
 
 /// Every name this file adds to [`super::IMPORTS`].
 pub(super) const IMPORTS: &[&str] = &[
@@ -209,41 +209,19 @@ fn utf8(c: &mut Caller<'_, Data>, what: &str, at: i32, len: i32) -> Result<Strin
     String::from_utf8(bytes).map_err(|_| fail(format!("{what}: text that isn't UTF-8")))
 }
 
-/// The value at `at` (0: none), read as a hook's value is, to a hook's
-/// caps (20,000 values, 1 MiB of text) and [`VALUE_DEPTH`] deep; held to
-/// `room` values and 4 deep where Luau's call holds its table so. (Gemini's
-/// fifth review, item 12, held each call's to a few times its room, and its
-/// text to 256 bytes a value, and a recipe to 1,024 values. 0.4, round 23:
-/// what a hook's caps allow is bounded, a few milliseconds' reading.)
-fn value(
-    c: &mut Caller<'_, Data>,
-    what: &str,
-    at: i32,
-    room: Option<usize>,
-) -> Result<Option<ThemeValue>> {
+/// The value at `at` (0: none), read as a hook's value is.
+fn value(c: &mut Caller<'_, Data>, what: &str, at: i32) -> Result<Option<ThemeValue>> {
     if at == 0 {
         return Ok(None);
     }
-    let all = Limits::default();
-    let limits = Limits {
-        depth: VALUE_DEPTH.min(all.depth),
-        ..all
-    };
     let memory = host(c)?
         .memory
         .ok_or_else(|| fail(format!("{what}: the module has no memory")))?;
-    let tree = crate::encoded::read(memory.data(&*c), at as u32, &limits)
-        .and_then(|frame| crate::encoded::decode(&frame, &limits))
+    let tree = crate::encoded::read(memory.data(&*c), at as u32)
+        .and_then(|frame| crate::encoded::decode(&frame))
         .map_err(|e| fail(format!("{what}: {e}")))?;
-    if let Some(room) = room {
-        draw::bounded(what, &tree, room).map_err(mlua_error)?;
-    }
     Ok(Some(tree))
 }
-
-/// How deep a call's value may nest, at most ([`value`]): what the reader
-/// recurses through (round 23 kept it, as Luau's converter's depth).
-const VALUE_DEPTH: usize = 8;
 
 /// The `i`th of `words` (a name Luau's call takes, by its index there).
 fn code<T: Copy>(what: &str, of: &str, i: i32, words: &[(&str, T)]) -> Result<T> {
@@ -604,7 +582,7 @@ pub(super) fn add(l: &mut Linker<Data>) -> wasmtime::Result<()> {
             s.recorder.borrow().ready(what).map_err(mlua_error)?;
             let rect = draw::rect(what, x, y, w, h).map_err(mlua_error)?;
             let radius = draw::radius_of(what, [tl, tr, br, bl]).map_err(mlua_error)?;
-            let tree = value(&mut c, what, shadow, Some(draw::SHADOW_VALUES))?;
+            let tree = value(&mut c, what, shadow)?;
             let mut rec = s.recorder.borrow_mut();
             let shadow = draw::shadow_tree(&mut rec, what, &tree.unwrap_or(ThemeValue::Nil))
                 .map_err(mlua_error)?;
@@ -626,9 +604,9 @@ pub(super) fn add(l: &mut Linker<Data>) -> wasmtime::Result<()> {
         |mut c: Caller<'_, Data>, list: i32| -> Result<()> {
             let what = "push_shadow";
             let s = shared(&mut c)?;
-            // (The list's shadows, each held to its own room below.)
-            let entries = match value(&mut c, what, list, None)? {
-                Some(ThemeValue::Array(entries)) => entries,
+            let mut tree = value(&mut c, what, list)?;
+            let entries = match tree.as_mut() {
+                Some(ThemeValue::Array(entries)) => std::mem::take(entries),
                 // A table that isn't a list holds none.
                 Some(ThemeValue::Map(_)) => Vec::new(),
                 _ => return Err(fail("draw:push_shadow: expected a list of shadows")),
@@ -638,7 +616,6 @@ pub(super) fn add(l: &mut Linker<Data>) -> wasmtime::Result<()> {
             rec.ready(what).map_err(mlua_error)?;
             let mut shadows = Vec::with_capacity(entries.len());
             for entry in &entries {
-                draw::bounded(what, entry, draw::SHADOW_VALUES).map_err(mlua_error)?;
                 shadows.push(draw::shadow_tree(&mut rec, what, entry).map_err(mlua_error)?);
             }
             draw::push_shadows(&mut rec, shadows).map_err(mlua_error)
@@ -913,7 +890,7 @@ pub(super) fn add(l: &mut Linker<Data>) -> wasmtime::Result<()> {
         "sound_synth",
         |mut c: Caller<'_, Data>, recipe: i32| -> Result<i32> {
             let what = "sound_synth";
-            let recipe = value(&mut c, what, recipe, None)?.unwrap_or(ThemeValue::Nil);
+            let recipe = value(&mut c, what, recipe)?.unwrap_or(ThemeValue::Nil);
             let entry = ThemeValue::Map(BTreeMap::from([("synth".to_string(), recipe)]));
             declare(&mut c, what, entry)
         },
@@ -952,8 +929,7 @@ fn text_and_font(
     draw::text_fits(&mut rec, what, len as u32 as usize).map_err(mlua_error)?;
     let bytes = read(c, at, len).map_err(|e| fail(format!("{what}: {e}")))?;
     draw::text_and_font_of(&mut rec, what, &bytes, || {
-        value(c, what, font, Some(draw::FONT_VALUES))
-            .map_err(|e| mlua::Error::runtime(e.to_string()))
+        value(c, what, font).map_err(|e| mlua::Error::runtime(e.to_string()))
     })
     .map_err(mlua_error)
 }

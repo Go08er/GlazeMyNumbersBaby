@@ -96,12 +96,6 @@ pub use mlua;
 /// What a theme engine may use; the defaults are docs/theming.md's.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Limits {
-    /// Tables nested in a converted value.
-    pub depth: usize,
-    /// Values in a converted tree, all levels together.
-    pub nodes: usize,
-    /// All strings and map keys of a converted tree together, in bytes.
-    pub total_string_bytes: usize,
     /// WebAssembly modules a theme may name ([`module`]).
     pub modules: usize,
     /// All of a theme's module files together, in bytes: counted before
@@ -114,9 +108,6 @@ pub struct Limits {
 impl Default for Limits {
     fn default() -> Self {
         Limits {
-            depth: 32,
-            nodes: 20_000,
-            total_string_bytes: 1 << 20,
             modules: 4,
             module_bytes: 256 << 10,
             draw: DrawLimits::default(),

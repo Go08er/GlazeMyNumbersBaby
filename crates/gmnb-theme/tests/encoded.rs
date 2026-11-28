@@ -6,8 +6,8 @@
 //! hand over at all.
 use std::collections::BTreeMap;
 
+use gmnb_theme::ThemeValue;
 use gmnb_theme::encoded::decode;
-use gmnb_theme::{Limits, ThemeValue};
 
 #[path = "../../../modules/sdk/src/value.rs"]
 #[allow(dead_code)]
@@ -51,7 +51,7 @@ fn what_the_sdk_writes_the_host_reads_as_luau_values() {
         .end();
     e.end();
     let frame = e.finish().expect("one whole value").to_vec();
-    let got = decode(&frame, &Limits::default()).unwrap();
+    let got = decode(&frame).unwrap();
     let zero = match got.get("zero") {
         Some(ThemeValue::Number(z)) => z.to_bits(),
         other => panic!("{other:?}"),
@@ -87,10 +87,7 @@ fn what_the_sdk_writes_the_host_reads_as_luau_values() {
     let mut buf = [0u8; 8];
     let mut e = Encoder::new(&mut buf);
     e.nil();
-    assert_eq!(
-        decode(e.finish().unwrap(), &Limits::default()).unwrap(),
-        ThemeValue::Nil
-    );
+    assert_eq!(decode(e.finish().unwrap()).unwrap(), ThemeValue::Nil);
 }
 
 #[test]

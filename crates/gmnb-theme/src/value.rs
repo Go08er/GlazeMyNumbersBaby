@@ -4,7 +4,7 @@ use std::fmt;
 use std::rc::Rc;
 
 /// A value a script handed the host, converted (by [`Engine::convert`],
-/// [`Engine::load`] and [`Engine::call`]) under the caps of [`Limits`]:
+/// [`Engine::load`] and [`Engine::call`]):
 ///
 /// - Luau numbers are doubles. One that is a whole number in `i64`'s range
 ///   is an [`Int`](ThemeValue::Int) (mlua's rule, so `-0.0` stays a
@@ -24,13 +24,17 @@ use std::rc::Rc;
 ///   one conversion is one handle.
 /// - Anything else (vectors, buffers, coroutines, userdata) is an error.
 ///
+/// A value may nest as deep, and hold as many values, as memory holds:
+/// what walks it (reading it, dropping, copying, comparing and writing it)
+/// keeps a stack of its own, never Rust's.
+///
 /// [`Engine::convert`]: crate::Engine::convert
 /// [`Engine::load`]: crate::Engine::load
 /// [`Engine::call`]: crate::Engine::call
-/// [`Limits`]: crate::Limits
 /// [`ThemeError::Unsupported`]: crate::ThemeError::Unsupported
-#[derive(Clone, Debug)]
+#[derive(Default)]
 pub enum ThemeValue {
+    #[default]
     Nil,
     Bool(bool),
     Int(i64),
@@ -87,36 +91,275 @@ impl ThemeValue {
     }
 }
 
+/// What is left to walk of a list or a table met inside a value, in order:
+/// the walks below keep these on a stack of their own, not Rust's, so a
+/// value may nest as deep as it does.
+enum Items<'a> {
+    List(std::slice::Iter<'a, ThemeValue>),
+    Table(std::collections::btree_map::Iter<'a, String, ThemeValue>),
+}
+
+impl<'a> Items<'a> {
+    /// Of `v`, if it is a list or a table that holds anything.
+    fn of(v: &'a ThemeValue) -> Option<Items<'a>> {
+        match v {
+            ThemeValue::Array(a) if !a.is_empty() => Some(Items::List(a.iter())),
+            ThemeValue::Map(m) if !m.is_empty() => Some(Items::Table(m.iter())),
+            _ => None,
+        }
+    }
+
+    /// The next entry: its key (none in a list) and its value.
+    fn next(&mut self) -> Option<(Option<&'a String>, &'a ThemeValue)> {
+        match self {
+            Items::List(it) => it.next().map(|v| (None, v)),
+            Items::Table(it) => it.next().map(|(k, v)| (Some(k), v)),
+        }
+    }
+}
+
+/// Whether `v` holds other values.
+fn holds(v: &ThemeValue) -> bool {
+    match v {
+        ThemeValue::Array(a) => !a.is_empty(),
+        ThemeValue::Map(m) => !m.is_empty(),
+        _ => false,
+    }
+}
+
+/// Dropped from a stack of its own: a deep value is no deep recursion.
+impl Drop for ThemeValue {
+    fn drop(&mut self) {
+        let mut stack: Vec<ThemeValue> = match self {
+            ThemeValue::Array(a) if a.iter().any(holds) => std::mem::take(a),
+            ThemeValue::Map(m) if m.values().any(holds) => {
+                std::mem::take(m).into_values().collect()
+            }
+            _ => return,
+        };
+        while let Some(mut v) = stack.pop() {
+            match &mut v {
+                ThemeValue::Array(a) => stack.append(a),
+                ThemeValue::Map(m) => stack.extend(std::mem::take(m).into_values()),
+                _ => {}
+            }
+            // `v` holds nothing now: its own drop ends at once.
+        }
+    }
+}
+
+/// Copied from a stack of its own, as it is dropped.
+impl Clone for ThemeValue {
+    fn clone(&self) -> Self {
+        enum Made {
+            List(Vec<ThemeValue>),
+            Table(BTreeMap<String, ThemeValue>, String),
+        }
+        let mut stack: Vec<(Items<'_>, Made)> = Vec::new();
+        let mut next = Some(self);
+        loop {
+            let mut done = None;
+            if let Some(v) = next.take() {
+                match (Items::of(v), v) {
+                    (Some(items), ThemeValue::Array(a)) => {
+                        stack.push((items, Made::List(Vec::with_capacity(a.len()))));
+                    }
+                    (Some(items), _) => {
+                        stack.push((items, Made::Table(BTreeMap::new(), String::new())))
+                    }
+                    (None, v) => done = Some(v.shallow()),
+                }
+            }
+            loop {
+                let Some((items, made)) = stack.last_mut() else {
+                    return done.unwrap_or_default();
+                };
+                if let Some(v) = done.take() {
+                    match made {
+                        Made::List(out) => out.push(v),
+                        Made::Table(out, key) => {
+                            out.insert(std::mem::take(key), v);
+                        }
+                    }
+                }
+                match items.next() {
+                    Some((key, v)) => {
+                        if let (Made::Table(_, at), Some(key)) = (made, key) {
+                            *at = key.clone();
+                        }
+                        next = Some(v);
+                        break;
+                    }
+                    None => {
+                        done = stack.pop().map(|(_, made)| match made {
+                            Made::List(out) => ThemeValue::Array(out),
+                            Made::Table(out, _) => ThemeValue::Map(out),
+                        });
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl ThemeValue {
+    /// A copy of a value that holds no other (a list or a table copied
+    /// is empty).
+    fn shallow(&self) -> ThemeValue {
+        match self {
+            ThemeValue::Nil => ThemeValue::Nil,
+            ThemeValue::Bool(b) => ThemeValue::Bool(*b),
+            ThemeValue::Int(i) => ThemeValue::Int(*i),
+            ThemeValue::Number(n) => ThemeValue::Number(*n),
+            ThemeValue::String(s) => ThemeValue::String(s.clone()),
+            ThemeValue::Function(h) => ThemeValue::Function(h.clone()),
+            ThemeValue::Array(_) => ThemeValue::Array(Vec::new()),
+            ThemeValue::Map(_) => ThemeValue::Map(BTreeMap::new()),
+        }
+    }
+}
+
 /// Functions are equal when they are the same handle; everything else by
-/// value.
+/// value. Compared from a stack of its own.
 impl PartialEq for ThemeValue {
     fn eq(&self, other: &Self) -> bool {
         use ThemeValue::*;
-        match (self, other) {
-            (Nil, Nil) => true,
-            (Bool(a), Bool(b)) => a == b,
-            (Int(a), Int(b)) => a == b,
-            (Number(a), Number(b)) => a == b,
-            (String(a), String(b)) => a == b,
-            (Array(a), Array(b)) => a == b,
-            (Map(a), Map(b)) => a == b,
-            (Function(a), Function(b)) => Rc::ptr_eq(&a.0, &b.0),
-            _ => false,
+        let mut pending = vec![(self, other)];
+        while let Some(pair) = pending.pop() {
+            match pair {
+                (Nil, Nil) => {}
+                (Bool(a), Bool(b)) if a == b => {}
+                (Int(a), Int(b)) if a == b => {}
+                (Number(a), Number(b)) if a == b => {}
+                (String(a), String(b)) if a == b => {}
+                (Function(a), Function(b)) if Rc::ptr_eq(&a.0, &b.0) => {}
+                (Array(a), Array(b)) if a.len() == b.len() => pending.extend(a.iter().zip(b)),
+                (Map(a), Map(b)) if a.len() == b.len() => {
+                    for ((ka, va), (kb, vb)) in a.iter().zip(b) {
+                        if ka != kb {
+                            return false;
+                        }
+                        pending.push((va, vb));
+                    }
+                }
+                _ => return false,
+            }
+        }
+        true
+    }
+}
+
+/// As `#[derive(Debug)]` writes it on one line (`Map({"a": Int(1)})`),
+/// from a stack of its own.
+impl fmt::Debug for ThemeValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut stack: Vec<(Items<'_>, bool)> = Vec::new();
+        let mut next = Some(self);
+        loop {
+            if let Some(v) = next.take() {
+                match v {
+                    ThemeValue::Nil => f.write_str("Nil")?,
+                    ThemeValue::Bool(b) => write!(f, "Bool({b:?})")?,
+                    ThemeValue::Int(i) => write!(f, "Int({i:?})")?,
+                    ThemeValue::Number(n) => write!(f, "Number({n:?})")?,
+                    ThemeValue::String(s) => write!(f, "String({s:?})")?,
+                    ThemeValue::Function(h) => write!(f, "Function({h:?})")?,
+                    ThemeValue::Array(a) => {
+                        f.write_str("Array([")?;
+                        stack.push((Items::List(a.iter()), true));
+                    }
+                    ThemeValue::Map(m) => {
+                        f.write_str("Map({")?;
+                        stack.push((Items::Table(m.iter()), true));
+                    }
+                }
+            }
+            loop {
+                let Some((items, first)) = stack.last_mut() else {
+                    return Ok(());
+                };
+                match items.next() {
+                    Some((key, v)) => {
+                        if !std::mem::replace(first, false) {
+                            f.write_str(", ")?;
+                        }
+                        if let Some(key) = key {
+                            write!(f, "{key:?}: ")?;
+                        }
+                        next = Some(v);
+                        break;
+                    }
+                    None => {
+                        let closing = match items {
+                            Items::List(_) => "])",
+                            Items::Table(_) => "})",
+                        };
+                        f.write_str(closing)?;
+                        stack.pop();
+                    }
+                }
+            }
         }
     }
 }
 
 /// Written as a Luau literal, one entry a line (for messages and theme
-/// authors' tools).
+/// authors' tools), from a stack of its own.
 impl fmt::Display for ThemeValue {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.write(f, 0)
+        let pad = |f: &mut fmt::Formatter<'_>, n: usize| write!(f, "{:width$}", "", width = n * 2);
+        let mut stack: Vec<Items<'_>> = Vec::new();
+        let mut next = Some(self);
+        loop {
+            // Whether a value was written whole (it ends its line).
+            let mut written = false;
+            if let Some(v) = next.take() {
+                match Items::of(v) {
+                    Some(items) => {
+                        f.write_str("{\n")?;
+                        stack.push(items);
+                    }
+                    None => {
+                        v.write_plain(f)?;
+                        written = true;
+                    }
+                }
+            }
+            loop {
+                let depth = stack.len();
+                let Some(items) = stack.last_mut() else {
+                    return Ok(());
+                };
+                if written {
+                    f.write_str(",\n")?;
+                }
+                match items.next() {
+                    Some((key, v)) => {
+                        pad(f, depth)?;
+                        match key {
+                            Some(k) if is_name(k) => write!(f, "{k} = ")?,
+                            Some(k) => write!(f, "[{k:?}] = ")?,
+                            None => {}
+                        }
+                        next = Some(v);
+                        break;
+                    }
+                    None => {
+                        stack.pop();
+                        pad(f, stack.len())?;
+                        f.write_str("}")?;
+                        written = true;
+                    }
+                }
+            }
+        }
     }
 }
 
 impl ThemeValue {
-    fn write(&self, f: &mut fmt::Formatter<'_>, indent: usize) -> fmt::Result {
-        let pad = |f: &mut fmt::Formatter<'_>, n: usize| write!(f, "{:width$}", "", width = n * 2);
+    /// A value that holds no other, as a Luau literal (a list or a table
+    /// that is empty, `{}`).
+    fn write_plain(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             ThemeValue::Nil => f.write_str("nil"),
             ThemeValue::Bool(b) => write!(f, "{b}"),
@@ -124,33 +367,7 @@ impl ThemeValue {
             ThemeValue::Number(n) => write!(f, "{n:?}"),
             ThemeValue::String(s) => write!(f, "{s:?}"),
             ThemeValue::Function(h) => write!(f, "<function {}>", h.label()),
-            ThemeValue::Array(a) if a.is_empty() => f.write_str("{}"),
-            ThemeValue::Map(m) if m.is_empty() => f.write_str("{}"),
-            ThemeValue::Array(a) => {
-                f.write_str("{\n")?;
-                for v in a {
-                    pad(f, indent + 1)?;
-                    v.write(f, indent + 1)?;
-                    f.write_str(",\n")?;
-                }
-                pad(f, indent)?;
-                f.write_str("}")
-            }
-            ThemeValue::Map(m) => {
-                f.write_str("{\n")?;
-                for (k, v) in m {
-                    pad(f, indent + 1)?;
-                    if is_name(k) {
-                        write!(f, "{k} = ")?;
-                    } else {
-                        write!(f, "[{k:?}] = ")?;
-                    }
-                    v.write(f, indent + 1)?;
-                    f.write_str(",\n")?;
-                }
-                pad(f, indent)?;
-                f.write_str("}")
-            }
+            ThemeValue::Array(_) | ThemeValue::Map(_) => f.write_str("{}"),
         }
     }
 }

@@ -18,7 +18,7 @@ use crate::layer::{DisplayValue, Frame, KeyCell, LayerKind};
 use crate::module::{self, Data, Modules};
 use crate::picture::ImageId;
 use crate::types::{Extent, Gradient, GradientKind, Paint, Pixels, Rgba};
-use crate::{Ctx, FunctionHandle, Limits, OptionValue, ThemeError, ThemeValue};
+use crate::{Ctx, FunctionHandle, OptionValue, ThemeError, ThemeValue};
 
 mod calls;
 
@@ -430,8 +430,8 @@ impl Returned {
 }
 
 /// Calls `export` of the theme's own module with `args`, told `told` and
-/// `ctx`: what it gave back, copied out of its memory and read (within
-/// `limits`' caps). A trap starts the module afresh at its next call; a
+/// `ctx`: what it gave back, copied out of its memory and read. A trap
+/// starts the module afresh at its next call; a
 /// value it can't hand over doesn't (its memory is as the call left it).
 /// Holding and switching off: the caller's.
 pub(crate) fn call(
@@ -441,7 +441,6 @@ pub(crate) fn call(
     returns: Returns,
     told: &Told,
     ctx: &Ctx,
-    limits: &Limits,
 ) -> std::result::Result<Returned, ThemeError> {
     let mut m = modules.borrow_mut();
     let Some(at) = m.own() else {
@@ -490,8 +489,8 @@ pub(crate) fn call(
             None => Err(ThemeError::Unsupported(format!(
                 "{FILE}: {export} gave back a value, and the module has no memory"
             ))),
-            Some(memory) => crate::encoded::read(memory.data(&live.store), *at as u32, limits)
-                .and_then(|frame| crate::encoded::decode(&frame, limits))
+            Some(memory) => crate::encoded::read(memory.data(&live.store), *at as u32)
+                .and_then(|frame| crate::encoded::decode(&frame))
                 .map(Returned::Value)
                 .map_err(|e| about(e, &format!("{FILE}: {export}"))),
         },

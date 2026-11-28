@@ -543,36 +543,96 @@ pub(crate) fn declare_one(lua: &Lua, entry: &ThemeValue) -> mlua::Result<Option<
 /// A value of a theme's own module's table, as a Luau value for the recipe
 /// reader. A table's key that is a whole number written out (`"1"`, `"2"`)
 /// is that index: the encoding has no tables that are lists with named
-/// fields too, and a glide `{ from, to, time = s }` is one.
+/// fields too, and a glide `{ from, to, time = s }` is one. Made from a
+/// stack of its own, the tables being made kept in the registry, so a value
+/// may nest as deep as it does.
 fn to_lua(lua: &Lua, v: &ThemeValue) -> mlua::Result<Value> {
-    Ok(match v {
-        ThemeValue::Nil | ThemeValue::Function(_) => Value::Nil,
-        ThemeValue::Bool(b) => Value::Boolean(*b),
-        ThemeValue::Int(i) => Value::Integer(*i),
-        ThemeValue::Number(n) => Value::Number(*n),
-        ThemeValue::String(s) => Value::String(lua.create_string(s)?),
-        ThemeValue::Array(list) => {
-            let t = lua.create_table_with_capacity(list.len(), 0)?;
-            for (i, v) in list.iter().enumerate() {
-                t.raw_set(i + 1, to_lua(lua, v)?)?;
-            }
-            Value::Table(t)
+    enum Items<'a> {
+        List(std::iter::Enumerate<std::slice::Iter<'a, ThemeValue>>),
+        Table(std::collections::btree_map::Iter<'a, String, ThemeValue>),
+    }
+    /// Where the value being made goes in its table.
+    enum At<'a> {
+        Index(usize),
+        Name(&'a str),
+    }
+    struct Making<'a> {
+        table: mlua::RegistryKey,
+        items: Items<'a>,
+        at: Option<At<'a>>,
+    }
+    fn at_key(k: &str) -> At<'_> {
+        match k.parse::<u32>() {
+            Ok(i) if i >= 1 && i.to_string() == k => At::Index(i as usize),
+            _ => At::Name(k),
         }
-        ThemeValue::Map(m) => {
-            let t = lua.create_table()?;
-            for (k, v) in m {
-                let index = k
-                    .parse::<u32>()
-                    .ok()
-                    .filter(|i| *i >= 1 && i.to_string() == *k);
-                match index {
-                    Some(i) => t.raw_set(i, to_lua(lua, v)?)?,
-                    None => t.raw_set(k.as_str(), to_lua(lua, v)?)?,
+    }
+    let mut open: Vec<Making> = Vec::new();
+    let mut next = Some(v);
+    loop {
+        let mut done = None;
+        match next.take() {
+            Some(ThemeValue::Array(list)) if !list.is_empty() => {
+                let t = lua.create_table_with_capacity(list.len(), 0)?;
+                open.push(Making {
+                    table: lua.create_registry_value(t)?,
+                    items: Items::List(list.iter().enumerate()),
+                    at: None,
+                });
+            }
+            Some(ThemeValue::Map(m)) if !m.is_empty() => {
+                let t = lua.create_table()?;
+                open.push(Making {
+                    table: lua.create_registry_value(t)?,
+                    items: Items::Table(m.iter()),
+                    at: None,
+                });
+            }
+            Some(other) => {
+                done = Some(match other {
+                    ThemeValue::Nil | ThemeValue::Function(_) => Value::Nil,
+                    ThemeValue::Bool(b) => Value::Boolean(*b),
+                    ThemeValue::Int(i) => Value::Integer(*i),
+                    ThemeValue::Number(n) => Value::Number(*n),
+                    ThemeValue::String(s) => Value::String(lua.create_string(s)?),
+                    ThemeValue::Array(_) | ThemeValue::Map(_) => Value::Table(lua.create_table()?),
+                });
+            }
+            None => {}
+        }
+        loop {
+            let Some(top) = open.last_mut() else {
+                return Ok(done.unwrap_or(Value::Nil));
+            };
+            if let Some(v) = done.take() {
+                let t: Table = lua.registry_value(&top.table)?;
+                match top.at.take() {
+                    Some(At::Index(i)) => t.raw_set(i, v)?,
+                    Some(At::Name(k)) => t.raw_set(k, v)?,
+                    None => {}
                 }
             }
-            Value::Table(t)
+            let child = match &mut top.items {
+                Items::List(it) => it.next().map(|(i, v)| (At::Index(i + 1), v)),
+                Items::Table(it) => it.next().map(|(k, v)| (at_key(k), v)),
+            };
+            match child {
+                Some((at, v)) => {
+                    top.at = Some(at);
+                    next = Some(v);
+                    break;
+                }
+                None => {
+                    let Some(made) = open.pop() else {
+                        return Ok(Value::Nil);
+                    };
+                    let t: Table = lua.registry_value(&made.table)?;
+                    lua.remove_registry_value(made.table)?;
+                    done = Some(Value::Table(t));
+                }
+            }
         }
-    })
+    }
 }
 
 // ---- Reading a recipe ------------------------------------------------------------

@@ -1,41 +1,227 @@
-//! Luau values into [`ThemeValue`]s: raw reads only (no script code runs),
-//! every cap checked before the work it bounds.
+//! Luau values into [`ThemeValue`]s: raw reads only (no script code runs).
+//!
+//! The walk keeps the tables it is inside on a stack of its own, each in
+//! Luau's registry: not on Rust's stack, nor in mlua's own few thousand
+//! slots, so a value may nest as deep, and hold as many values, as the
+//! theme's heap holds. A table inside itself (a cycle) is refused: a
+//! [`ThemeValue`] can't be one.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::c_void;
 
-use mlua::{Function, LuaString, Table, Value};
+use mlua::{Function, Lua, LuaString, RegistryKey, Table, Value};
 
 use crate::engine::Engine;
 use crate::error::classify;
-use crate::{FunctionHandle, Limits, ThemeError, ThemeValue};
+use crate::{FunctionHandle, ThemeError, ThemeValue};
+
+/// What a function met in a value becomes.
+pub(crate) enum Functions<'a> {
+    /// A hook of `engine`'s (the same function met twice: one handle).
+    Hooks(&'a Engine),
+    /// Refused: a draw call's argument holds none.
+    Refused,
+}
 
 pub(crate) fn convert(engine: &Engine, value: Value) -> Result<ThemeValue, ThemeError> {
-    let mut c = Converter {
-        engine,
-        limits: engine.limits(),
-        nodes: 1,
-        string_bytes: 0,
-        ancestors: Vec::new(),
-        functions: HashMap::new(),
+    read(engine.lua(), value, Functions::Hooks(engine))
+}
+
+/// `value` as a [`ThemeValue`], read as [`ThemeValue`] says, functions in
+/// it made what `functions` says.
+pub(crate) fn read(
+    lua: &Lua,
+    value: Value,
+    functions: Functions<'_>,
+) -> Result<ThemeValue, ThemeError> {
+    let mut r = Reader {
+        lua,
+        functions,
+        handles: HashMap::new(),
+        open: Vec::new(),
+        inside: HashSet::new(),
     };
-    c.value(value, 0).map_err(Fail::into_error)
+    match r.walk(value) {
+        Ok(v) => Ok(v),
+        Err(fail) => {
+            let path: Vec<&Seg> = r.open.iter().filter_map(|o| o.at.as_ref()).collect();
+            Err(fail.located(&path))
+        }
+    }
 }
 
-struct Converter<'a> {
-    engine: &'a Engine,
-    limits: &'a Limits,
-    /// Values so far, counted as their tables are read (before descending).
-    nodes: usize,
-    string_bytes: usize,
-    /// The tables being converted, outermost first: one met again is a cycle.
-    ancestors: Vec<*const c_void>,
+struct Reader<'a> {
+    lua: &'a Lua,
+    functions: Functions<'a>,
     /// Functions already given a handle in this conversion.
-    functions: HashMap<*const c_void, FunctionHandle>,
+    handles: HashMap<*const c_void, FunctionHandle>,
+    /// The tables being read, outermost first.
+    open: Vec<Open>,
+    /// Their addresses: one met again is a cycle.
+    inside: HashSet<*const c_void>,
 }
 
-impl Converter<'_> {
-    fn value(&mut self, v: Value, depth: usize) -> Result<ThemeValue, Fail> {
+/// A table being read.
+struct Open {
+    /// The table, kept in the registry while it is read.
+    table: RegistryKey,
+    address: *const c_void,
+    children: Children,
+    /// Where the child being read is in it.
+    at: Option<Seg>,
+}
+
+enum Children {
+    /// A list of `n`, read from 1.
+    List { n: usize, out: Vec<ThemeValue> },
+    /// A table's keys, in order, and what was read of them.
+    Table {
+        keys: std::vec::IntoIter<String>,
+        out: BTreeMap<String, ThemeValue>,
+    },
+}
+
+impl Reader<'_> {
+    fn walk(&mut self, root: Value) -> Result<ThemeValue, Fail> {
+        let mut next = Some(root);
+        loop {
+            let mut done = None;
+            match next.take() {
+                Some(Value::Table(t)) => done = self.open(t)?,
+                Some(other) => done = Some(self.leaf(other)?),
+                None => {}
+            }
+            // Hand what is done to the table it is in, and find the next
+            // child: the walk is over when no table is open.
+            loop {
+                let Some(top) = self.open.last_mut() else {
+                    return Ok(done.unwrap_or_default());
+                };
+                if let Some(v) = done.take() {
+                    match (&mut top.children, top.at.take()) {
+                        (Children::List { out, .. }, _) => out.push(v),
+                        (Children::Table { out, .. }, Some(Seg::Key(k))) => {
+                            out.insert(k, v);
+                        }
+                        (Children::Table { .. }, _) => {}
+                    }
+                }
+                let at = match &mut top.children {
+                    Children::List { n, out } if out.len() < *n => Some(Seg::Index(out.len() + 1)),
+                    Children::List { .. } => None,
+                    Children::Table { keys, .. } => keys.next().map(Seg::Key),
+                };
+                match at {
+                    Some(at) => {
+                        let table: Table =
+                            self.lua.registry_value(&top.table).map_err(Fail::Lua)?;
+                        let child = match &at {
+                            Seg::Index(i) => table.raw_get::<Value>(*i),
+                            Seg::Key(k) => table.raw_get::<Value>(k.as_str()),
+                        }
+                        .map_err(Fail::Lua)?;
+                        top.at = Some(at);
+                        next = Some(child);
+                        break;
+                    }
+                    None => {
+                        let Some(closed) = self.open.pop() else {
+                            return Ok(ThemeValue::Nil);
+                        };
+                        self.inside.remove(&closed.address);
+                        let _ = self.lua.remove_registry_value(closed.table);
+                        done = Some(match closed.children {
+                            Children::List { out, .. } => ThemeValue::Array(out),
+                            Children::Table { out, .. } => ThemeValue::Map(out),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    /// Starts reading table `t`: its keys are read and checked, and it is
+    /// opened. `Some`: the empty table, done at once.
+    fn open(&mut self, t: Table) -> Result<Option<ThemeValue>, Fail> {
+        let address = t.to_pointer();
+        if self.inside.contains(&address) {
+            return Err(Fail::unsupported("a table inside itself (a cycle)".into()));
+        }
+        // Its keys, raw, nothing of it kept but their bytes and numbers (so
+        // that a table of any size takes no more of mlua's own slots).
+        let mut count = 0usize;
+        let mut names: Vec<Vec<u8>> = Vec::new();
+        let mut indices: Vec<i64> = Vec::new();
+        let mut wrong: Option<Fail> = None;
+        t.for_each::<Value, Value>(|k, _| {
+            count += 1;
+            match k {
+                Value::String(s) => names.push(s.as_bytes().to_vec()),
+                Value::Integer(i) => indices.push(i),
+                Value::Number(_) => {
+                    wrong.get_or_insert_with(|| {
+                        Fail::unsupported("a table key that is a number but not a whole one".into())
+                    });
+                }
+                other => {
+                    wrong.get_or_insert_with(|| {
+                        Fail::unsupported(format!("a table key of type {}", other.type_name()))
+                    });
+                }
+            }
+            Ok(())
+        })
+        .map_err(Fail::Lua)?;
+        if let Some(fail) = wrong {
+            return Err(fail);
+        }
+        if count == 0 {
+            return Ok(Some(ThemeValue::Map(BTreeMap::new())));
+        }
+        let children = if names.is_empty() {
+            // (Keys are unique: all of 1 to n, and n of them, are each.)
+            let outside = |i: &i64| u64::try_from(*i).map_or(true, |i| i < 1 || i > count as u64);
+            if indices.iter().any(outside) {
+                return Err(Fail::unsupported(
+                    "an array whose keys aren't 1 to n (a hole, or a start other than 1)".into(),
+                ));
+            }
+            Children::List {
+                n: count,
+                out: Vec::with_capacity(count),
+            }
+        } else if names.len() < count {
+            return Err(Fail::unsupported(
+                "a table with both array entries and string keys".into(),
+            ));
+        } else {
+            let mut keys = Vec::with_capacity(names.len());
+            for name in names {
+                match String::from_utf8(name) {
+                    Ok(k) => keys.push(k),
+                    Err(_) => return Err(Fail::unsupported("a string that isn't UTF-8".into())),
+                }
+            }
+            // In key order, so that the first error reported doesn't depend
+            // on the table's layout.
+            keys.sort();
+            Children::Table {
+                keys: keys.into_iter(),
+                out: BTreeMap::new(),
+            }
+        };
+        let table = self.lua.create_registry_value(t).map_err(Fail::Lua)?;
+        self.inside.insert(address);
+        self.open.push(Open {
+            table,
+            address,
+            children,
+            at: None,
+        });
+        Ok(None)
+    }
+
+    fn leaf(&mut self, v: Value) -> Result<ThemeValue, Fail> {
         Ok(match v {
             Value::Nil => ThemeValue::Nil,
             Value::Boolean(b) => ThemeValue::Bool(b),
@@ -46,161 +232,36 @@ impl Converter<'_> {
                     "the number {n} (only finite numbers are taken)"
                 )));
             }
-            Value::String(s) => ThemeValue::String(self.string(&s)?),
-            Value::Table(t) => self.table(&t, depth)?,
+            Value::String(s) => ThemeValue::String(string(&s)?),
             Value::Function(f) => ThemeValue::Function(self.function(f)?),
             other => return Err(Fail::unsupported(format!("a {} value", other.type_name()))),
         })
     }
 
-    fn string(&mut self, s: &LuaString) -> Result<String, Fail> {
-        let bytes = s.as_bytes();
-        self.string_bytes += bytes.len();
-        if self.string_bytes > self.limits.total_string_bytes {
-            return Err(Fail::limit(format!(
-                "strings of more than {} bytes in all",
-                self.limits.total_string_bytes
-            )));
-        }
-        match std::str::from_utf8(&bytes) {
-            Ok(s) => Ok(s.to_owned()),
-            Err(_) => Err(Fail::unsupported("a string that isn't UTF-8".into())),
-        }
-    }
-
     fn function(&mut self, f: Function) -> Result<FunctionHandle, Fail> {
+        let Functions::Hooks(engine) = self.functions else {
+            return Err(Fail::unsupported("a function".into()));
+        };
         let p = f.to_pointer();
-        if let Some(h) = self.functions.get(&p) {
+        if let Some(h) = self.handles.get(&p) {
             return Ok(h.clone());
         }
-        let h = self.engine.handle(f).map_err(Fail::Lua)?;
-        self.functions.insert(p, h.clone());
+        let h = engine.handle(f).map_err(Fail::Lua)?;
+        self.handles.insert(p, h.clone());
         Ok(h)
-    }
-
-    fn table(&mut self, t: &Table, depth: usize) -> Result<ThemeValue, Fail> {
-        if depth >= self.limits.depth {
-            return Err(Fail::limit(format!(
-                "tables nested more than {} deep",
-                self.limits.depth
-            )));
-        }
-        let p = t.to_pointer();
-        if self.ancestors.contains(&p) {
-            return Err(Fail::unsupported("a table inside itself (a cycle)".into()));
-        }
-        // Read the entries raw, stopping at the node cap.
-        let room = self.limits.nodes.saturating_sub(self.nodes);
-        let mut entries = Vec::new();
-        let mut full = false;
-        let read = t.for_each::<Value, Value>(|k, v| {
-            if entries.len() >= room {
-                full = true;
-                return Err(mlua::Error::runtime("node cap"));
-            }
-            entries.push((k, v));
-            Ok(())
-        });
-        if full {
-            return Err(Fail::limit(format!(
-                "more than {} values in all",
-                self.limits.nodes
-            )));
-        }
-        read.map_err(Fail::Lua)?;
-        self.nodes += entries.len();
-        if entries.is_empty() {
-            return Ok(ThemeValue::Map(BTreeMap::new()));
-        }
-
-        let n = entries.len();
-        let (mut strings, mut indices, mut stray) = (0, 0, 0);
-        for (k, _) in &entries {
-            match k {
-                Value::String(_) => strings += 1,
-                Value::Integer(i) if *i >= 1 && *i as u64 <= n as u64 => indices += 1,
-                Value::Integer(_) => stray += 1,
-                Value::Number(_) => {
-                    return Err(Fail::unsupported(
-                        "a table key that is a number but not a whole one".into(),
-                    ));
-                }
-                other => {
-                    return Err(Fail::unsupported(format!(
-                        "a table key of type {}",
-                        other.type_name()
-                    )));
-                }
-            }
-        }
-        if strings > 0 && strings < n {
-            return Err(Fail::unsupported(
-                "a table with both array entries and string keys".into(),
-            ));
-        }
-        if strings == 0 && (stray > 0 || indices != n) {
-            return Err(Fail::unsupported(
-                "an array whose keys aren't 1 to n (a hole, or a start other than 1)".into(),
-            ));
-        }
-
-        self.ancestors.push(p);
-        let out = if strings == n {
-            self.map(entries, depth)
-        } else {
-            self.array(entries, depth)
-        };
-        self.ancestors.pop();
-        out
-    }
-
-    fn map(&mut self, entries: Vec<(Value, Value)>, depth: usize) -> Result<ThemeValue, Fail> {
-        let mut keyed = Vec::with_capacity(entries.len());
-        for (k, v) in entries {
-            let Value::String(k) = k else {
-                return Err(Fail::unsupported("a table with mixed keys".into()));
-            };
-            keyed.push((self.string(&k)?, v));
-        }
-        // In key order, so that the first error reported doesn't depend on
-        // the table's layout.
-        keyed.sort_by(|a, b| a.0.cmp(&b.0));
-        let mut map = BTreeMap::new();
-        for (k, v) in keyed {
-            match self.value(v, depth + 1) {
-                Ok(v) => {
-                    map.insert(k, v);
-                }
-                Err(f) => return Err(f.at(Seg::Key(k))),
-            }
-        }
-        Ok(ThemeValue::Map(map))
-    }
-
-    fn array(
-        &mut self,
-        mut entries: Vec<(Value, Value)>,
-        depth: usize,
-    ) -> Result<ThemeValue, Fail> {
-        entries.sort_by_key(|(k, _)| match k {
-            Value::Integer(i) => *i,
-            _ => 0,
-        });
-        let mut out = Vec::with_capacity(entries.len());
-        for (i, (_, v)) in entries.into_iter().enumerate() {
-            out.push(
-                self.value(v, depth + 1)
-                    .map_err(|f| f.at(Seg::Index(i + 1)))?,
-            );
-        }
-        Ok(ThemeValue::Array(out))
     }
 }
 
-/// A conversion failure, with the path to it built on the way out.
+fn string(s: &LuaString) -> Result<String, Fail> {
+    match std::str::from_utf8(&s.as_bytes()) {
+        Ok(s) => Ok(s.to_owned()),
+        Err(_) => Err(Fail::unsupported("a string that isn't UTF-8".into())),
+    }
+}
+
+/// A conversion failure.
 enum Fail {
-    Limit(String, Vec<Seg>),
-    Unsupported(String, Vec<Seg>),
+    Unsupported(String),
     /// Raised by mlua.
     Lua(mlua::Error),
 }
@@ -211,40 +272,28 @@ enum Seg {
 }
 
 impl Fail {
-    fn limit(m: String) -> Self {
-        Fail::Limit(m, Vec::new())
-    }
-
     fn unsupported(m: String) -> Self {
-        Fail::Unsupported(m, Vec::new())
+        Fail::Unsupported(m)
     }
 
-    fn at(mut self, seg: Seg) -> Self {
-        if let Fail::Limit(_, path) | Fail::Unsupported(_, path) = &mut self {
-            path.push(seg);
-        }
-        self
-    }
-
-    fn into_error(self) -> ThemeError {
-        let located = |m: String, path: Vec<Seg>| {
-            let mut s = m;
-            s.push_str(" at value");
-            for seg in path.iter().rev() {
-                match seg {
-                    Seg::Key(k) if is_plain(k) => {
-                        s.push('.');
-                        s.push_str(k);
-                    }
-                    Seg::Key(k) => s.push_str(&format!("[{k:?}]")),
-                    Seg::Index(i) => s.push_str(&format!("[{i}]")),
-                }
-            }
-            s
-        };
+    /// The error, saying where in the value (`path`, outermost first) it is.
+    fn located(self, path: &[&Seg]) -> ThemeError {
         match self {
-            Fail::Limit(m, path) => ThemeError::Limit(located(m, path)),
-            Fail::Unsupported(m, path) => ThemeError::Unsupported(located(m, path)),
+            Fail::Unsupported(m) => {
+                let mut s = m;
+                s.push_str(" at value");
+                for seg in path {
+                    match seg {
+                        Seg::Key(k) if is_plain(k) => {
+                            s.push('.');
+                            s.push_str(k);
+                        }
+                        Seg::Key(k) => s.push_str(&format!("[{k:?}]")),
+                        Seg::Index(i) => s.push_str(&format!("[{i}]")),
+                    }
+                }
+                ThemeError::Unsupported(s)
+            }
             Fail::Lua(e) => classify(&e),
         }
     }
@@ -255,4 +304,95 @@ fn is_plain(k: &str) -> bool {
     c.next()
         .is_some_and(|c| c == '_' || c.is_ascii_alphabetic())
         && c.all(|c| c == '_' || c.is_ascii_alphanumeric())
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{Engine, ThemeError, ThemeValue};
+
+    fn load(source: &str) -> Result<ThemeValue, ThemeError> {
+        Engine::new().unwrap().load("=t", source)
+    }
+
+    /// A table nests as deep as Luau makes it, and holds as many values:
+    /// the walk keeps its tables in the registry, not on Rust's stack or in
+    /// mlua's own slots (a few thousand: a table of 20,000 strings held one
+    /// each before).
+    #[test]
+    fn a_table_nests_as_deep_and_holds_as_much_as_luau_makes_it() {
+        const DEEP: usize = 200_000;
+        let v = load(&format!(
+            "local t = {{ k = 'end' }} for i = 1, {DEEP} do t = {{ t }} end return t"
+        ))
+        .unwrap();
+        let mut depth = 0;
+        let mut at = &v;
+        while let ThemeValue::Array(list) = at {
+            depth += 1;
+            at = &list[0];
+        }
+        assert_eq!(depth, DEEP);
+        assert_eq!(at.get("k").and_then(ThemeValue::as_str), Some("end"));
+        let wide = load(
+            "local t = {} for i = 1, 20000 do t[i] = { name = 'n' .. i, tag = tostring(i) } end \
+             return t",
+        )
+        .unwrap();
+        let ThemeValue::Array(list) = &wide else {
+            panic!("{:?}", wide.type_name())
+        };
+        assert_eq!(list.len(), 20_000);
+        assert_eq!(
+            list[19_999].get("name").and_then(ThemeValue::as_str),
+            Some("n20000")
+        );
+    }
+
+    /// A table inside itself, however deep, is refused, saying where; the
+    /// same table met twice on two paths is read twice.
+    #[test]
+    fn a_cycle_is_refused_and_a_shared_table_read_twice() {
+        let e = load("local t = { a = { b = {} } } t.a.b.c = t return t").unwrap_err();
+        assert!(
+            e.to_string()
+                .contains("a table inside itself (a cycle) at value.a.b.c"),
+            "{e}"
+        );
+        let e = load(
+            "local root = {} local t = root for i = 1, 50000 do t[1] = {} t = t[1] end \
+             t[1] = root return root",
+        )
+        .unwrap_err();
+        assert!(
+            e.to_string().contains("a table inside itself (a cycle)"),
+            "{e}"
+        );
+        let v = load("local s = { 1, 2 } return { x = s, y = s }").unwrap();
+        assert_eq!(v.get("x"), v.get("y"));
+    }
+
+    /// What can't be read is refused as before, and where.
+    #[test]
+    fn what_has_no_host_form_is_refused_where_it_is() {
+        for (source, words) in [
+            (
+                "return { a = { 1, 2, x = 3 } }",
+                "both array entries and string keys at value.a",
+            ),
+            ("return { { 1, nil, 3 } }", "aren't 1 to n"),
+            ("return { [1.5] = true }", "a number but not a whole one"),
+            ("return { [true] = 1 }", "a table key of type boolean"),
+            (
+                "return { list = { 0/0 } }",
+                "only finite numbers are taken) at value.list[1]",
+            ),
+            (
+                "return { ['a b'] = { vector.create(1, 2, 3) } }",
+                "a vector value at value[\"a b\"][1]",
+            ),
+        ] {
+            let e = load(source).unwrap_err().to_string();
+            assert!(e.contains(words), "{source}: {e}");
+        }
+    }
 }

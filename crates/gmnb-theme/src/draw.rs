@@ -1032,62 +1032,12 @@ pub(crate) fn circle_op([x, y]: [f32; 2], r: f32, paint: Paint) -> Op {
 }
 
 /// A plain value tree from a Luau value, for the arguments the style
-/// checks already know how to read (fonts, shadows): small and shallow,
-/// read raw, functions refused.
-fn plain(what: &str, v: &Value, depth: usize, room: &mut usize) -> mlua::Result<ThemeValue> {
-    if *room == 0 || depth > 4 {
-        return Err(bad(what, "a table too big or too deep"));
-    }
-    *room -= 1;
-    Ok(match v {
-        Value::Nil => ThemeValue::Nil,
-        Value::Boolean(b) => ThemeValue::Bool(*b),
-        Value::Integer(i) => ThemeValue::Int(*i),
-        Value::Number(n) if n.is_finite() => ThemeValue::Number(*n),
-        Value::Number(_) => return Err(bad(what, "a number that isn't finite")),
-        Value::String(s) => ThemeValue::String(s.to_str()?.to_string()),
-        Value::Table(t) => {
-            let n = t.raw_len();
-            if n > 0 {
-                let mut list = Vec::with_capacity(n.min(64));
-                for i in 1..=n {
-                    list.push(plain(what, &t.raw_get::<Value>(i)?, depth + 1, room)?);
-                }
-                ThemeValue::Array(list)
-            } else {
-                let mut map = std::collections::BTreeMap::new();
-                let mut problem = None;
-                t.for_each::<Value, Value>(|k, v| {
-                    let converted = match &k {
-                        Value::String(k) => k
-                            .to_str()
-                            .map(|k| k.to_string())
-                            .and_then(|k| plain(what, &v, depth + 1, room).map(|v| (k, v))),
-                        _ => Err(bad(what, "a table with keys that aren't names")),
-                    };
-                    match converted {
-                        Ok((k, v)) => {
-                            map.insert(k, v);
-                        }
-                        Err(e) => {
-                            problem.get_or_insert(e);
-                        }
-                    }
-                    Ok(())
-                })?;
-                if let Some(e) = problem {
-                    return Err(e);
-                }
-                ThemeValue::Map(map)
-            }
-        }
-        other => {
-            return Err(bad(
-                what,
-                format!("a {} where a value was expected", other.type_name()),
-            ));
-        }
-    })
+/// checks already know how to read (fonts, shadows): read as a hook's
+/// value is (`convert.rs`: raw, from a stack of its own, a table inside
+/// itself refused), functions refused.
+fn plain(lua: &Lua, what: &str, v: &Value) -> mlua::Result<ThemeValue> {
+    crate::convert::read(lua, v.clone(), crate::convert::Functions::Refused)
+        .map_err(|e| bad(what, e))
 }
 
 /// The first note of a check, as the call's error.
@@ -1098,36 +1048,13 @@ fn refused(what: &str, notes: &Notes, fallback: &str) -> mlua::Error {
     }
 }
 
-/// A value tree given another way than as a Luau value (a theme's own
-/// module's argument, decoded), held to [`plain`]'s caps as Luau's would be:
-/// at most `room` values, 4 deep.
-pub(crate) fn bounded(what: &str, tree: &ThemeValue, room: usize) -> mlua::Result<()> {
-    fn walk(what: &str, v: &ThemeValue, depth: usize, room: &mut usize) -> mlua::Result<()> {
-        if *room == 0 || depth > 4 {
-            return Err(bad(what, "a table too big or too deep"));
-        }
-        *room -= 1;
-        match v {
-            ThemeValue::Array(list) => list.iter().try_for_each(|v| walk(what, v, depth + 1, room)),
-            ThemeValue::Map(map) => map
-                .values()
-                .try_for_each(|v| walk(what, v, depth + 1, room)),
-            _ => Ok(()),
-        }
-    }
-    walk(what, tree, 0, &mut { room })
-}
-
-/// What [`shadow`] takes in a Shadow table, at most.
-pub(crate) const SHADOW_VALUES: usize = 64;
-
 /// A Shadow table.
-fn shadow(rec: &mut Recorder, what: &str, v: &Value) -> mlua::Result<Shadow> {
-    let tree = plain(what, v, 0, &mut { SHADOW_VALUES })?;
+fn shadow(lua: &Lua, rec: &mut Recorder, what: &str, v: &Value) -> mlua::Result<Shadow> {
+    let tree = plain(lua, what, v)?;
     shadow_tree(rec, what, &tree)
 }
 
-/// A Shadow table, as a value tree (within [`SHADOW_VALUES`]), read as a
+/// A Shadow table, as a value tree, read as a
 /// style's is (`check::shadow`): a blur past [`check::MAX_BLUR`] (100) as
 /// written is taken as 100, and the theme is told once (the owner's
 /// decision of 2026-11-28; 0.3 refused the frame); its offsets and spread
@@ -1881,14 +1808,14 @@ fn draw_table(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<Table> {
     set(
         "shadow",
         lua.create_function(
-            move |_, (_, x, y, w, h, r, sh): (Value, f64, f64, f64, f64, Value, Value)| {
+            move |lua, (_, x, y, w, h, r, sh): (Value, f64, f64, f64, f64, Value, Value)| {
                 let what = "shadow";
                 let mut rec = s.recorder.borrow_mut();
                 rec.ready(what)?;
                 let op = Op::Shadow {
                     rect: rect(what, x, y, w, h)?,
                     radius: radius(what, &r)?,
-                    shadow: shadow(&mut rec, what, &sh)?,
+                    shadow: shadow(lua, &mut rec, what, &sh)?,
                 };
                 rec.push(what, op)
             },
@@ -1900,11 +1827,11 @@ fn draw_table(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<Table> {
     set(
         "text",
         lua.create_function(
-            move |_, (_, text, x, y, font, p): (Value, Value, f64, f64, Value, Value)| {
+            move |lua, (_, text, x, y, font, p): (Value, Value, f64, f64, Value, Value)| {
                 let what = "text";
                 let mut rec = s.recorder.borrow_mut();
                 rec.ready(what)?;
-                let (text, font) = text_and_font(&mut rec, what, &text, &font)?;
+                let (text, font) = text_and_font(lua, &mut rec, what, &text, &font)?;
                 let op = Op::Text {
                     text,
                     at: [coord(what, x)?, coord(what, y)?],
@@ -1918,12 +1845,12 @@ fn draw_table(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<Table> {
     let s = shared.clone();
     set(
         "text_size",
-        lua.create_function(move |_, (_, text, font): (Value, Value, Value)| {
+        lua.create_function(move |lua, (_, text, font): (Value, Value, Value)| {
             let what = "text_size";
             let (text, font) = {
                 let mut rec = s.recorder.borrow_mut();
                 rec.ready(what)?;
-                text_and_font(&mut rec, what, &text, &font)?
+                text_and_font(lua, &mut rec, what, &text, &font)?
             };
             Ok(measure_text(&s, &text, &font))
         })?,
@@ -2069,7 +1996,7 @@ fn draw_table(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<Table> {
     let s = shared.clone();
     set(
         "push_shadow",
-        lua.create_function(move |_, (_, list): (Value, Value)| {
+        lua.create_function(move |lua, (_, list): (Value, Value)| {
             let what = "push_shadow";
             let Value::Table(list) = list else {
                 return Err(bad(what, "expected a list of shadows"));
@@ -2080,7 +2007,7 @@ fn draw_table(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<Table> {
             rec.ready(what)?;
             let mut shadows = Vec::with_capacity(n);
             for i in 1..=n {
-                shadows.push(shadow(&mut rec, what, &list.raw_get::<Value>(i)?)?);
+                shadows.push(shadow(lua, &mut rec, what, &list.raw_get::<Value>(i)?)?);
             }
             push_shadows(&mut rec, shadows)
         })?,
@@ -2162,6 +2089,7 @@ fn draw_table(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<Table> {
 /// The text and font of a text call, within the text caps. The font
 /// merges onto the style's body text; what is wrong in it is noted.
 fn text_and_font(
+    lua: &Lua,
     rec: &mut Recorder,
     what: &str,
     text: &Value,
@@ -2172,12 +2100,9 @@ fn text_and_font(
     };
     text_and_font_of(rec, what, &text.as_bytes(), || match font {
         Value::Nil => Ok(None),
-        v => plain(what, v, 0, &mut { FONT_VALUES }).map(Some),
+        v => plain(lua, what, v).map(Some),
     })
 }
-
-/// What a text call's font table holds, at most.
-pub(crate) const FONT_VALUES: usize = 128;
 
 /// A text call's text, within the cap on its bytes: what is checked before
 /// it is read at all.

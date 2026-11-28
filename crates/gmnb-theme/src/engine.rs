@@ -9,7 +9,7 @@ use mlua::{Function, IntoLuaMulti, Lua, LuaOptions, LuaString, MultiValue, StdLi
 
 use crate::error::{BYTECODE, classify};
 use crate::value::Hook;
-use crate::{FunctionHandle, Limits, ThemeError, ThemeValue};
+use crate::{FunctionHandle, ThemeError, ThemeValue};
 
 /// Luau's standard libraries but `debug` (the theme contract leaves it
 /// out) and `integer` (behind a Luau flag in this version). The base
@@ -36,7 +36,6 @@ static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 pub struct Engine {
     lua: Lua,
     id: u64,
-    limits: Limits,
     shared: Rc<Shared>,
 }
 
@@ -75,15 +74,14 @@ impl Engine {
     }
 
     /// A sandboxed engine with no globals beyond the libraries.
-    pub fn new(limits: Limits) -> Result<Engine, ThemeError> {
-        Engine::with_globals(limits, |_| Ok(()))
+    pub fn new() -> Result<Engine, ThemeError> {
+        Engine::with_globals(|_| Ok(()))
     }
 
     /// A sandboxed engine, with the API layer's globals: `register` runs
     /// after `require` and the rest are removed and `print` replaced, and
     /// before the sandbox closes. Tables it puts in the globals are frozen.
     pub fn with_globals(
-        limits: Limits,
         register: impl FnOnce(&Lua) -> mlua::Result<()>,
     ) -> Result<Engine, ThemeError> {
         let lua = Lua::new_with(libs(), LuaOptions::default()).map_err(|e| classify(&e))?;
@@ -95,7 +93,6 @@ impl Engine {
         let engine = Engine {
             lua,
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
-            limits,
             shared,
         };
         engine.set_up(register).map_err(|e| classify(&e))?;
@@ -272,10 +269,6 @@ impl Engine {
     /// Script functions must only be called through [`Engine::call`].
     pub fn lua(&self) -> &Lua {
         &self.lua
-    }
-
-    pub fn limits(&self) -> &Limits {
-        &self.limits
     }
 
     /// Bytes in the Luau heap.
