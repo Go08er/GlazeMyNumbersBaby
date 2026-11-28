@@ -711,7 +711,13 @@ impl Pictures {
     }
 
     fn add(&mut self, key: String, picture: Picture) -> Option<ImageId> {
-        let id = ImageId(self.list.len() as u32);
+        // (Numbered in `u32`, and the theme's number of it, one more, too:
+        // past that a picture has no number, and is none.)
+        let id = ImageId(
+            u32::try_from(self.list.len())
+                .ok()
+                .filter(|n| *n < u32::MAX)?,
+        );
         self.list.push(picture);
         self.asked.push((key, id));
         Some(id)
@@ -889,7 +895,14 @@ impl Pictures {
             );
             return self.refuse(key, note);
         }
-        let bytes = width as usize * height as usize * 4;
+        // (Checked: four bytes a pixel of any two sides is past `usize`.)
+        let Some(bytes) = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|n| n.checked_mul(4))
+        else {
+            let note = format!("gmnb.pixels: {width}×{height}: more pixels than can be held");
+            return self.refuse(key, note);
+        };
         match self.charge(bytes as u64) {
             Ok(()) => {}
             Err(NoRoom::ForNow) => {
@@ -1389,7 +1402,8 @@ impl Pictures {
             ));
         }
         let c = &state.canvas;
-        let want = c.width as usize * c.height as usize * 4;
+        // (What it holds: four bytes a pixel, made so.)
+        let want = c.pixels.len();
         if bytes.len() != want {
             return Err((
                 format!(

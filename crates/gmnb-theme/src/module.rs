@@ -1286,9 +1286,12 @@ fn take(
         let memory = memory(&mut m, at, &file, what)?;
         let live = m.live(at).ok_or("not started")?;
         let bytes = memory.data(&live.store);
-        let length = width * height * 4;
-        let from = offset
-            .checked_add(length)
+        // (Checked: four bytes a pixel of any two sides is past `usize`,
+        // and then in no memory.)
+        let from = width
+            .checked_mul(height)
+            .and_then(|n| n.checked_mul(4))
+            .and_then(|length| offset.checked_add(length))
             .filter(|end| *end <= bytes.len())
             .map(|end| &bytes[offset..end])
             .ok_or_else(|| {

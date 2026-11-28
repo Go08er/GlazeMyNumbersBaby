@@ -2073,9 +2073,12 @@ pub(crate) fn linker(engine: &Engine) -> wasmtime::Result<Linker<Data>> {
                     .ok_or("the module has no memory")?;
                 let bytes = memory.data(&c);
                 let at = from as u32 as usize;
-                let length = width * height * 4;
-                let pixels = at
-                    .checked_add(length)
+                // (Checked: four bytes a pixel of any two sides is past
+                // `usize`, and then in no memory.)
+                let pixels = width
+                    .checked_mul(height)
+                    .and_then(|n| n.checked_mul(4))
+                    .and_then(|length| at.checked_add(length))
                     .filter(|end| *end <= bytes.len())
                     .map(|end| &bytes[at..end])
                     .ok_or_else(|| {
