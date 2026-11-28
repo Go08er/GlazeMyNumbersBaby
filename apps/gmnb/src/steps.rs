@@ -110,7 +110,6 @@ enum Step {
     FocusedRow,
     Sidebar,
     Slide(String, Vec<f64>),
-    TileScale(f32),
     HoldSwitch(String),
     /// Until the theme shows (its compile done), the bound at most: the
     /// steps after wait for it.
@@ -177,7 +176,6 @@ fn parse(spec: &str) -> VecDeque<Step> {
                 "holdswitch" => Step::HoldSwitch(arg.trim().to_string()),
                 "untilshown" => Step::UntilShown(arg.trim().to_string(), None),
                 "setheldswitch" => Step::SetHeldSwitch(arg.trim() == "on"),
-                "tilescale" => Step::TileScale(arg.trim().parse().ok()?),
                 "focusrow" => Step::FocusRow(arg.trim().to_string()),
                 "anyway" => {
                     let (id, on) = arg.split_once(':')?;
@@ -572,22 +570,9 @@ fn next(win: Rc<Window>, steps: std::cell::RefCell<VecDeque<Step>>, gap: u64) {
                 .collect();
             eprintln!("GMNB_STEPS: options {}", titles.join("; "));
         }
-        Step::TileScale(scale) => {
-            crate::layers::tile::show_at(win.widget().upcast_ref(), scale);
-            // (What the tiles' change ran before the main loop had its
-            // turn is said before this.)
-            eprintln!("GMNB_STEPS: tiles told their scale is {scale}");
-        }
         Step::Tiles => {
-            let at: Vec<String> = crate::layers::tile::drawn_at(win.widget().upcast_ref())
-                .iter()
-                .map(|at| at.map_or_else(|| "-".to_string(), |at| at.to_string()))
-                .collect();
-            eprintln!("GMNB_STEPS: tiles drawn at {}", at.join(" "));
-            eprintln!(
-                "GMNB_STEPS: tiles hold {} bytes",
-                crate::layers::tile::held_in(win.widget().upcast_ref())
-            );
+            let (drawn, all) = crate::layers::tile::drawn_in(win.widget().upcast_ref());
+            eprintln!("GMNB_STEPS: tiles drawn {drawn} of {all}");
         }
         Step::Windows => {
             let shown: Vec<String> = gtk::Window::list_toplevels()

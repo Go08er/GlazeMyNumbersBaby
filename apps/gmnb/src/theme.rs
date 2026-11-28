@@ -1773,23 +1773,19 @@ impl Hub {
     }
 
     /// The tile of one choice of an option with a `preview`, shown at
-    /// `density` device pixels to each of its own (its scale): what it
-    /// holds off-screen, and its blurs, are counted in those (Astra's ninth
-    /// review, item 2: at 1, whatever the screen). With what it holds
-    /// off-screen, in bytes (Settings counts its tiles').
+    /// `density` device pixels to each of its own (its scale): the draw
+    /// API's checks of what lands on screen are in those.
     pub fn preview(
         &self,
         option: &OptionDef,
         choice: &gmnb_theme::theme::Choice,
         density: f32,
-    ) -> Option<(DisplayList, f64)> {
+    ) -> Option<DisplayList> {
         let result = {
             let ctx = self.frame_ctx.borrow();
             let theme = self.theme.borrow();
             let theme = theme.as_ref()?;
-            theme
-                .preview_choice_at(option, choice, &ctx, density)
-                .map(|list| (list, theme.api().frame_offscreen()))
+            theme.preview_choice_at(option, choice, &ctx, density)
         };
         // As after `visible`: a theme that ran out of its memory drawing it
         // is unloaded (Gemini's second review, item 2).

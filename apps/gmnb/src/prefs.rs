@@ -428,9 +428,6 @@ struct ThemeSettings {
     /// The rows are built again for the option just refused: the note
     /// stays through that build.
     options_full_fresh: std::cell::Cell<bool>,
-    /// The density the tiles were last drawn at: what the report counts
-    /// what they hold at (they keep it at a density of 1).
-    tiles_density: std::cell::Cell<f32>,
     pending: Rc<RefCell<Option<gtk::glib::SourceId>>>,
 }
 
@@ -541,7 +538,6 @@ impl ThemeSettings {
             closed: std::cell::Cell::new(false),
             options_full: std::cell::Cell::new(false),
             options_full_fresh: std::cell::Cell::new(false),
-            tiles_density: std::cell::Cell::new(1.0),
             rebuild_asked: std::cell::Cell::new(false),
             pending: Rc::default(),
         });
@@ -1006,17 +1002,6 @@ impl ThemeSettings {
                     .to_string(),
             );
         }
-        if self.tiles_displaced() {
-            // (What they may hold, not what they hold: a tile larger than all
-            // of it alone left them holding nothing, and Settings said "0 MiB":
-            // Claude's round-23 tiles review 2, nit.)
-            let d = self.tiles_density.get();
-            lines.push(format!(
-                "Settings: the tiles may hold {:.0} MiB off-screen together; the rest \
-                 show a plain stand-in",
-                crate::layers::tile::pool_at_one(d) * f64::from(d).powi(2) / 1024.0 / 1024.0
-            ));
-        }
         self.report.set_text(&lines.join("\n"));
         self.report.set_visible(!lines.is_empty());
     }
@@ -1074,32 +1059,6 @@ impl ThemeSettings {
         self.sync_report();
     }
 
-    /// What the tiles of these rows hold off-screen together (bytes at a
-    /// density of 1, [`crate::layers::tile::Tile::held`]), each at its most
-    /// since they were built: Settings' own, as are its tiles (it was a
-    /// global, which a closed Settings could set to nothing under the one
-    /// open: Gemini's ninth review).
-    fn tiles_held(&self) -> f64 {
-        self.tiles
-            .borrow()
-            .iter()
-            .map(|(tile, ..)| tile.held())
-            .sum()
-    }
-
-    /// Whether a tile of these rows shows a stand-in now, its drawing past
-    /// what the tiles may hold together
-    /// ([`crate::layers::tile::TILES_OFFSCREEN_BYTES`]): the report says
-    /// so while one does, not from the first such tile till the rows are
-    /// built again (Astra's round-23 tiles review 3, #6: every picture back,
-    /// an option changed again, the note stayed).
-    fn tiles_displaced(&self) -> bool {
-        self.tiles
-            .borrow()
-            .iter()
-            .any(|(tile, ..)| tile.displaced())
-    }
-
     /// The options built again, of the theme now, once the main loop has
     /// its turn (a control of rows built for a load before it was used:
     /// [`ThemeSettings::changed`]); once, however many such come first.
@@ -1143,29 +1102,6 @@ impl ThemeSettings {
             self.turns.ask(Ask::Tile(n));
         }
         self.tiles_ctx.replace(Some(ctx));
-    }
-
-    /// The tile `n`'s scale changed: it is drawn again, at its scale now,
-    /// in the passes that follow (a tile of the options shown: one of the
-    /// options before is gone, its handler with it). Every tile's changes
-    /// at once (the window on another screen): they wait for the same
-    /// passes, after this turn of the main loop, not each a pass of its own
-    /// in it (Astra's tenth review, item 1). The passes say what they noted.
-    fn rescaled(self: &Rc<Self>, n: usize) {
-        if self.building.get() || self.tiles_epoch.get() != self.ctx.hub.epoch() {
-            return;
-        }
-        // One drawn at the scale it has now isn't drawn again (its first
-        // drawing, at the scale of the window it was to be shown in, as it
-        // goes on screen: Gemini's seventh review).
-        let tile = self.tiles.borrow().get(n).map(|(tile, ..)| tile.clone());
-        let window = self.window.upgrade();
-        if tile.is_some_and(|t| t.drawn_at() == t.density(window.as_ref().map(|w| w.upcast_ref())))
-        {
-            return;
-        }
-        self.turns.ask(Ask::Tile(n));
-        self.go(false);
     }
 
     /// Every row with a `visible`, to be asked again.
@@ -1225,40 +1161,16 @@ impl ThemeSettings {
             Ask::Tile(n) => {
                 let tile = self.tiles.borrow().get(n).cloned();
                 if let Some((tile, option, choice)) = tile {
-                    let window = self.window.upgrade();
-                    let density = tile.density(window.as_ref().map(|w| w.upcast_ref()));
-                    // What the tiles may hold together (Astra's tenth review,
-                    // item 3; the owner's decision, round 23: one pool, no cap
-                    // a tile): a tile whose drawing would take them past it
-                    // shows a plain stand-in in place of its picture, the
-                    // drawing let go; a tile past the whole pool alone too.
-                    // One that holds no more than before is always shown. All
-                    // counted at a density of 1, whatever each was drawn at
-                    // (Gemini's eleventh review: kept in the bytes of the
-                    // density each was drawn at, after a change of scale the
-                    // total mixed scales). Nothing is refused, and the theme
-                    // stays as it is. Drawn at another scale than what it holds
-                    // was counted at, a stand-in's too, it is counted afresh
-                    // there ([`Tile::forget_held`]; Astra's round-23 tiles
-                    // review 3, #1: a stand-in, drawn at no scale, kept its
-                    // charge at 2, and at 4 every picture costing no more at
-                    // 1 was shown, 32 where 8 fit).
-                    let held_at = tile.held_at();
-                    if held_at > 0.0 && held_at != density {
-                        tile.forget_held();
-                    }
-                    let held = self.tiles_held();
-                    let drawn = self.ctx.hub.preview(&option, &choice, density);
-                    let grows = drawn.as_ref().map_or(0.0, |(_, holds)| {
-                        crate::layers::tile::at_one(*holds, density) - tile.held()
-                    });
-                    if grows > 0.0 && held + grows > crate::layers::tile::pool_at_one(density) {
-                        self.tiles_density.set(density);
-                        tile.stand_in();
-                        return;
-                    }
-                    self.tiles_density.set(density);
-                    tile.set_list(drawn, density);
+                    // At the scale it is shown at (not on a screen yet, the
+                    // window's: Settings builds its tiles before it is
+                    // presented), for the draw API's checks of what lands on
+                    // screen.
+                    let shown = match self.window.upgrade() {
+                        Some(window) if tile.root().is_none() => window.scale_factor(),
+                        _ => tile.scale_factor(),
+                    };
+                    let drawn = self.ctx.hub.preview(&option, &choice, shown.max(1) as f32);
+                    tile.set_list(drawn);
                 }
             }
         }
@@ -1406,21 +1318,9 @@ impl ThemeSettings {
                 flow.update_property(&[gtk::accessible::Property::Label(&def.label)]);
                 let (w, h) = PREVIEW_SIZE;
                 for choice in choices {
-                    // Drawn in the passes that follow (`want_tiles`); and
-                    // again when its scale changes (the window moved to a
-                    // screen of another): it is drawn at its scale (Astra's
-                    // ninth review, item 2).
+                    // Drawn in the passes that follow (`want_tiles`).
                     let tile = Tile::new(w, h);
                     tile.set_halign(gtk::Align::Center);
-                    let n = self.tiles.borrow().len();
-                    {
-                        let weak = Rc::downgrade(self);
-                        tile.connect_scale_factor_notify(move |_| {
-                            if let Some(t) = weak.upgrade() {
-                                t.rescaled(n);
-                            }
-                        });
-                    }
                     self.tiles
                         .borrow_mut()
                         .push((tile.clone(), def.clone(), choice.clone()));
