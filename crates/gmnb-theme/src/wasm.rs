@@ -106,9 +106,6 @@ pub(crate) fn offers(name: &str) -> bool {
 /// A clock in seconds.
 pub type Clock = Rc<dyn Fn() -> f64>;
 
-/// The most paints one hook call may make.
-const PAINTS: usize = 65_536;
-
 /// What the host gives a theme's own module, shared by its instances.
 #[derive(Clone)]
 pub(crate) struct Setup {
@@ -998,10 +995,7 @@ fn paint(c: &mut Caller<'_, Data>, what: &str, handle: i32) -> Result<Paint> {
 
 fn add_paint(c: &mut Caller<'_, Data>, p: Paint) -> Result<i32> {
     let h = host(c)?;
-    if h.paints.len() >= PAINTS {
-        return Err(fail(format!("more than {PAINTS} paints in one call")));
-    }
-    let made = h.setup.paints_before.get() + h.paints.len();
+    let made = h.setup.paints_before.get().saturating_add(h.paints.len());
     let Some(number) = handle(made) else {
         return Err(fail(all_paints_made()));
     };
@@ -1033,6 +1027,19 @@ fn all_paints_made() -> String {
          again to make more)",
         i32::MAX
     )
+}
+
+/// The handle a picture is given: its number among the theme's pictures,
+/// from 1 (checked: one past `i32`'s largest has none).
+pub(crate) fn picture_handle(what: &str, id: ImageId) -> Result<i32> {
+    i32::try_from(id.0)
+        .ok()
+        .and_then(|n| n.checked_add(1))
+        .ok_or_else(|| {
+            fail(format!(
+                "{what}: the theme has more pictures than a handle numbers"
+            ))
+        })
 }
 
 fn own_picture(s: &Shared, what: &str, handle: i32) -> Result<ImageId> {
@@ -2002,14 +2009,14 @@ pub(crate) fn linker(engine: &Engine) -> wasmtime::Result<Linker<Data>> {
         h.pictures_asked += 1;
         let (made, s) = (h.setup.pictures.clone(), h.setup.shared.clone());
         // The module's earlier instances' pictures first (a restart).
-        if let Some(id) = made.borrow().get(at) {
-            return Ok(id.0 as i32 + 1);
+        if let Some(id) = made.borrow().get(at).copied() {
+            return picture_handle("picture_new", id);
         }
         let id = s.pictures.borrow_mut().own_picture();
         if let Some(id) = id {
             made.borrow_mut().push(id);
         }
-        Ok(id.map_or(0, |id| id.0 as i32 + 1))
+        id.map_or(Ok(0), |id| picture_handle("picture_new", id))
     })?;
     l.func_wrap(
         G,

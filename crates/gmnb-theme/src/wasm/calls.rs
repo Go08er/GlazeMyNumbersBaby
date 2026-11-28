@@ -15,13 +15,13 @@
 //!   Pictures are the theme's, kept for its life as a Luau theme's are, and
 //!   a picture asked for again (the same file, the same size) is the same
 //!   one: a module started afresh asks again and gets them back. An SVG path
-//!   is the instance's: its handle carries the instance's serial, and one
-//!   from an earlier instance, or one made up, is refused.
+//!   is the instance's: its handle is given once in the process, so one from
+//!   an earlier instance, or one made up, is refused.
 //! - **What goes wrong** is the call's error (a trap: the hook's failure, and
 //!   the module starts afresh at its next call), in Luau's words where Luau
 //!   has the same check.
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -67,101 +67,73 @@ pub(super) const IMPORTS: &[&str] = &[
     "sound_file",
 ];
 
-/// The SVG paths one instance may make, and their text in all.
-pub(crate) const SVG_PATHS: usize = 1024;
-pub(crate) const SVG_BYTES: usize = 1 << 20;
-/// An SVG path's handle: the instance's serial × this, plus its place from 1.
-const SVG_SLOTS: u32 = 2048;
-/// Serials go from 1 (so that no SVG path's handle is below 2049, none the
-/// number of a picture a theme has; a paint's number may be any, since an
-/// instance numbers its paints on from call to call) to this less one
-/// (handles stay under 2^31), each given once in the process: past them,
-/// an instance makes no SVG path (Astra's tenth review, item 5: they came
-/// round, and a handle an instance kept from one of a million starts
-/// before was a path of the instance in its slot again).
-const SERIALS: u32 = 1 << 20;
+/// The next SVG path's handle, in the process: each is given once, from 1
+/// to `i32`'s largest, so that a handle an instance kept from another
+/// start (or another theme) never names a path of this one (Astra's tenth
+/// review, item 5: handles that came round named another start's paths).
+static NEXT_SVG: AtomicU32 = AtomicU32::new(1);
 
-static NEXT_SERIAL: AtomicU32 = AtomicU32::new(0);
+/// A new handle from `next`: the next number, if one is left (checked: past
+/// `i32`'s largest none is).
+fn issue(next: &AtomicU32) -> Option<i32> {
+    let mut n = next.load(Ordering::Relaxed);
+    loop {
+        let after = n.checked_add(1)?;
+        match next.compare_exchange_weak(n, after, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => return i32::try_from(n).ok().filter(|n| *n >= 1),
+            Err(now) => n = now,
+        }
+    }
+}
 
 /// What one instance keeps for these imports.
 pub(super) struct State {
-    /// Its number among the module's instances (an SVG path's handle carries
-    /// it).
-    serial: u32,
-    svgs: Vec<Rc<str>>,
-    svg_bytes: usize,
+    /// Its SVG paths by handle, and the handle of each text.
+    svgs: HashMap<i32, Rc<str>>,
+    handles: HashMap<Rc<str>, i32>,
     /// `ctx.base`, worked out for the context it was last asked under.
     base: Option<(Ctx, Rc<Tokens>)>,
 }
 
 impl State {
     pub(super) fn new() -> State {
-        State::numbered_from(&NEXT_SERIAL)
-    }
-
-    /// A start's state, its serial the next of `serials` (0: none is left).
-    fn numbered_from(serials: &AtomicU32) -> State {
-        let mut n = serials.load(Ordering::Relaxed);
-        let serial = loop {
-            if n >= SERIALS - 1 {
-                break 0;
-            }
-            match serials.compare_exchange_weak(n, n + 1, Ordering::Relaxed, Ordering::Relaxed) {
-                Ok(_) => break n + 1,
-                Err(now) => n = now,
-            }
-        };
         State {
-            serial,
-            svgs: Vec::new(),
-            svg_bytes: 0,
+            svgs: HashMap::new(),
+            handles: HashMap::new(),
             base: None,
         }
     }
 
     /// The SVG data path number `n` stands for, if this instance made it.
     pub(super) fn svg(&self, n: f64) -> Option<Rc<str>> {
-        if n.fract() != 0.0 || !(1.0..2_147_483_648.0).contains(&n) {
+        if n.fract() != 0.0 || !(1.0..=f64::from(i32::MAX)).contains(&n) {
             return None;
         }
-        let n = n as u32;
-        if self.serial == 0 || n / SVG_SLOTS != self.serial {
-            return None;
-        }
-        ((n % SVG_SLOTS) as usize)
-            .checked_sub(1)
-            .and_then(|i| self.svgs.get(i))
-            .cloned()
+        self.svgs.get(&(n as i32)).cloned()
     }
 
     /// A handle for SVG data `d` (checked already): the one it has if it was
     /// made before.
     fn add_svg(&mut self, d: &str) -> Result<i32> {
-        let handle = |i: usize| (self.serial * SVG_SLOTS + i as u32 + 1) as i32;
-        if let Some(i) = self.svgs.iter().position(|s| &**s == d) {
-            return Ok(handle(i));
+        self.add_svg_from(d, &NEXT_SVG)
+    }
+
+    /// [`State::add_svg`], a new handle issued from `next`.
+    fn add_svg_from(&mut self, d: &str, next: &AtomicU32) -> Result<i32> {
+        if let Some(h) = self.handles.get(d) {
+            return Ok(*h);
         }
-        if self.serial == 0 {
+        let Some(h) = issue(next) else {
             return Err(fail(format!(
-                "svg_path: the theme's modules have started {} times since GMNB did, as \
-                 many as SVG paths can be told apart over (restart GMNB to make more)",
-                SERIALS - 1
+                "svg_path: the theme's modules have made {} SVG paths since GMNB started, as \
+                 many as their handles can tell apart (restart GMNB to make more)",
+                i32::MAX
             )));
-        }
-        if self.svgs.len() >= SVG_PATHS {
-            return Err(fail(format!(
-                "svg_path: more than {SVG_PATHS} SVG paths in one start of the module"
-            )));
-        }
-        if self.svg_bytes + d.len() > SVG_BYTES {
-            return Err(fail(format!(
-                "svg_path: more than {} MiB of SVG path data in one start of the module",
-                SVG_BYTES >> 20
-            )));
-        }
-        self.svg_bytes += d.len();
-        self.svgs.push(Rc::from(d));
-        Ok(handle(self.svgs.len() - 1))
+        };
+        let d: Rc<str> = Rc::from(d);
+        self.svgs.insert(h, d.clone());
+        self.handles.insert(d, h);
+        Ok(h)
     }
 
     /// The base tokens for `ctx` (`ctx.base`).
@@ -192,12 +164,13 @@ fn numbers(c: &mut Caller<'_, Data>, what: &str, at: i32, n: usize) -> Result<Ve
         return Ok(Vec::new());
     }
     // (A count whose bytes pass what a memory can be is refused unread: as
-    // `n * 8` it wrapped, and fewer numbers were read than asked for.)
+    // `n * 8` it wrapped, and fewer numbers were read than asked for. The
+    // length is the ABI's `u32`, carried in an `i32`'s bits.)
     let len = n
         .checked_mul(8)
-        .and_then(|len| i32::try_from(len).ok())
+        .and_then(|len| u32::try_from(len).ok())
         .ok_or_else(|| fail(format!("{what}: {n} numbers aren't in the module's memory")))?;
-    let bytes = read(c, at, len).map_err(|e| fail(format!("{what}: {e}")))?;
+    let bytes = read(c, at, len as i32).map_err(|e| fail(format!("{what}: {e}")))?;
     Ok(f64s(&bytes))
 }
 
@@ -747,12 +720,6 @@ pub(super) fn add(l: &mut Linker<Data>) -> wasmtime::Result<()> {
         "svg_path",
         |mut c: Caller<'_, Data>, at: i32, len: i32| -> Result<i32> {
             let what = "svg_path";
-            if len as u32 as usize > SVG_BYTES {
-                return Err(fail(format!(
-                    "{what}: SVG path data of more than {} MiB",
-                    SVG_BYTES >> 20
-                )));
-            }
             let bytes = read(&mut c, at, len).map_err(|e| fail(format!("{what}: {e}")))?;
             let d = String::from_utf8(bytes)
                 .map_err(|_| fail(format!("{what}: SVG path data that isn't UTF-8")))?;
@@ -776,7 +743,7 @@ pub(super) fn add(l: &mut Linker<Data>) -> wasmtime::Result<()> {
                     s.pictures.borrow_mut().image(&file)
                 };
                 crate::picture::owe_a_frame(&s);
-                Ok(id.map_or(0, |id| id.0 as i32 + 1))
+                id.map_or(Ok(0), |id| super::picture_handle(what, id))
             },
         )?;
     }
@@ -789,7 +756,7 @@ pub(super) fn add(l: &mut Linker<Data>) -> wasmtime::Result<()> {
             let s = shared(&mut c)?;
             let id = s.pictures.borrow_mut().pixels_picture(width, height);
             crate::picture::owe_a_frame(&s);
-            Ok(id.map_or(0, |id| id.0 as i32 + 1))
+            id.map_or(Ok(0), |id| super::picture_handle("pixels", id))
         },
     )?;
     // `pixels:set(buffer)` of `len` bytes at `from`.
@@ -938,13 +905,13 @@ fn text_and_font(
 mod tests {
     use super::*;
 
-    /// An instance's SVG paths: the same text is the same handle; at most
-    /// `SVG_PATHS` of them and `SVG_BYTES` of text, each refused past its
-    /// cap; a handle names its path only in the instance that made it.
+    /// An instance's SVG paths: the same text is the same handle; a handle
+    /// names its path only in the instance that made it.
     #[test]
-    fn svg_paths_are_held_to_their_caps_and_to_their_instance() {
+    fn svg_paths_are_held_to_their_instance() {
         let mut a = State::new();
         let h = a.add_svg("M0 0h1").unwrap();
+        assert!(h >= 1);
         assert_eq!(a.add_svg("M0 0h1").unwrap(), h);
         assert_eq!(a.svg(f64::from(h)).as_deref(), Some("M0 0h1"));
         for n in [
@@ -957,39 +924,33 @@ mod tests {
         ] {
             assert_eq!(a.svg(n), None, "{n}");
         }
-        let b = State::new();
+        let mut b = State::new();
         assert_eq!(b.svg(f64::from(h)), None, "another instance's");
-        for i in 1..SVG_PATHS {
-            a.add_svg(&format!("M{i} 0")).unwrap();
-        }
-        let e = a.add_svg("M1 1").unwrap_err().to_string();
-        assert!(e.contains("more than 1024 SVG paths"), "{e}");
-        // (Not checked here: svg_path checks its text before it is kept.)
-        let mut c = State::new();
-        c.add_svg(&"h".repeat(SVG_BYTES - 10)).unwrap();
-        c.add_svg("M0 0h1").unwrap();
-        let e = c.add_svg("M0 0h12").unwrap_err().to_string();
-        assert!(e.contains("more than 1 MiB of SVG path data"), "{e}");
+        // The same text in another instance: a handle of its own.
+        let hb = b.add_svg("M0 0h1").unwrap();
+        assert_ne!(hb, h);
+        assert_eq!(a.svg(f64::from(hb)), None);
     }
 
-    /// Astra's tenth review, item 5: a serial is given once in the process.
-    /// They came round after 1,048,575 starts, and a handle kept from the
-    /// first was a path of the start that had its serial again, in its
-    /// slot. Past them a start makes no SVG path, and saying why (here a
-    /// counter of the test's own, seeded near its end).
+    /// Astra's tenth review, item 5: a handle is given once in the process.
+    /// They came round, and a handle kept from the first start was a path
+    /// of a later one. Past `i32`'s largest a start makes no SVG path, and
+    /// says why (here a counter of the test's own, seeded near its end).
     #[test]
     fn an_svg_paths_handle_is_never_another_starts() {
-        let serials = AtomicU32::new(0);
-        let mut first = State::numbered_from(&serials);
-        let kept = first.add_svg("M0 0h1").unwrap();
-        serials.store(SERIALS - 2, Ordering::Relaxed);
-        let mut last = State::numbered_from(&serials);
-        assert_eq!(last.serial, SERIALS - 1);
-        assert!(last.add_svg("M0 0h2").is_ok());
-        let mut next = State::numbered_from(&serials);
-        let e = next.add_svg("M0 0h3").unwrap_err().to_string();
+        let next = AtomicU32::new(1);
+        let mut first = State::new();
+        let kept = first.add_svg_from("M0 0h1", &next).unwrap();
+        next.store(i32::MAX as u32, Ordering::Relaxed);
+        let mut last = State::new();
+        assert_eq!(last.add_svg_from("M0 0h2", &next).unwrap(), i32::MAX);
+        let mut later = State::new();
+        let e = later.add_svg_from("M0 0h3", &next).unwrap_err().to_string();
         assert!(e.contains("restart GMNB to make more"), "{e}");
-        assert_eq!(next.svg(f64::from(kept)), None, "the first start's path");
+        // (And never again, the counter at its end too.)
+        next.store(u32::MAX, Ordering::Relaxed);
+        assert!(later.add_svg_from("M0 0h4", &next).is_err());
+        assert_eq!(later.svg(f64::from(kept)), None, "the first start's path");
         assert_eq!(first.svg(f64::from(kept)).as_deref(), Some("M0 0h1"));
     }
 }
