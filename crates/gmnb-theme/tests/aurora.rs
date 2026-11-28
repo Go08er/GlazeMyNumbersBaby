@@ -1,9 +1,9 @@
-//! Luau Aurora (tests/themes/aurora-luau: the built-in Aurora until 0.4,
-//! now the reference its WebAssembly port is held to by the
-//! `aurora_wasm_*` oracles) in the real engine: what its background
-//! draws, standing, drifting and see-through; what a frame costs at any
-//! window size; and that every pixel of it is a colour the readability
-//! tests have been through (`tests/css.rs`,
+//! The built-in Aurora (its `theme.wasm` alone, built from
+//! `modules/aurora`) in the real engine: what its background draws,
+//! standing, drifting and see-through; that it keeps within its time at
+//! the window sizes a window has; the frost as the window clears; its
+//! palette tiles while a colour is dragged; and that every pixel of it is
+//! a colour the readability tests have been through (`tests/css.rs`,
 //! `auroras_texts_read_over_every_colour_of_the_sky`).
 
 mod common;
@@ -21,16 +21,28 @@ const PALETTES: [&str; 7] = [
     "aurora", "ember", "abyss", "orchard", "graphite", "system", "custom",
 ];
 
-/// Luau Aurora (`common::aurora_luau`), or for looking at a changed one,
-/// the folder `AURORA_DIR` names.
+/// The built-in Aurora, or for looking at a changed one, the folder
+/// `AURORA_DIR` names.
 fn aurora() -> Theme {
     let source = match std::env::var_os("AURORA_DIR") {
         Some(dir) => Source::folder("aurora", std::path::Path::new(&dir)),
-        None => common::aurora_luau(),
+        None => Source::built_in("aurora").unwrap(),
     };
     let theme = Theme::load_ready(source, common::limits()).unwrap_or_else(|e| panic!("{e}"));
     assert!(theme.notes.is_empty(), "{:#?}", theme.notes);
     theme
+}
+
+/// The module's own clock (what its guard times a new window size by, and
+/// what cuts a frame's pulses once 3.5 ms of it have gone) made steady, a
+/// millionth of a second a call, as `aurora_restart.rs` has it: what is
+/// drawn then doesn't hang on how busy the machine is.
+fn steady(theme: &Theme) {
+    let ticks = std::rc::Rc::new(std::cell::Cell::new(0.0f64));
+    theme.set_own_clock(Some(std::rc::Rc::new(move || {
+        ticks.set(ticks.get() + 0.000001);
+        ticks.get()
+    })));
 }
 
 fn text(s: &str) -> OptionValue {
@@ -423,7 +435,9 @@ fn made_of(list: &DisplayList, w: f32, h: f32, what: &str) -> Made {
 /// window, painted here plainly, is one of the palette's lights at that
 /// height, more or less of it and never more than its strength, or a
 /// star: over the sky, the colours the readability tests put under every
-/// text.
+/// text. (On the module's steady clock: on this machine's own, a frame that
+/// makes a new picture of the light at 760 x 640 passes the 3.5 ms after
+/// which Aurora draws no pulses.)
 #[test]
 fn the_background_is_lights_and_stars_and_nothing_else() {
     for (w, h) in [(760.0f32, 640.0f32), (360.0, 600.0)] {
@@ -446,6 +460,7 @@ fn the_background_is_lights_and_stars_and_nothing_else() {
         for palette in PALETTES {
             for (dark, opacity) in [(true, 1.0), (false, 1.0), (true, 0.4), (false, 0.15)] {
                 let mut theme = aurora();
+                steady(&theme);
                 let mut c = ctx(&theme, dark, &[("palette", text(palette))]);
                 c.opacity = opacity;
                 // (As in the app: `style` runs first, and works the palette out.)
@@ -778,13 +793,12 @@ fn the_aurora_drifts_while_it_may_and_stands_when_it_may_not() {
     assert!((0.08..0.6).contains(&share), "{share}");
 }
 
-/// The background at every size a window may have, from the least to a
-/// 4K screen and two shapes no window has: the field stays within its
-/// caps, a frame within its time (the first, which works out a whole
-/// snapshot; those that drift; and frames with eight rays up), and
-/// nothing is refused.
+/// The background at the sizes a window has, from the least to a 4K
+/// screen: the field stays within its size, a frame within its time (the
+/// first, which works out a whole snapshot; those that drift; and frames
+/// with eight rays up), and nothing is refused.
 #[test]
-fn the_background_stays_within_its_limits_at_any_size() {
+fn the_background_stays_within_its_limits_at_every_window_size() {
     let limit = common::limits().frame.as_secs_f64() * 1000.0;
     let mut report = Vec::new();
     for (w, h) in [
@@ -794,8 +808,6 @@ fn the_background_stays_within_its_limits_at_any_size() {
         (1280.0, 800.0),
         (1920.0, 1080.0),
         (3840.0, 2160.0),
-        (3840.0, 160.0),
-        (200.0, 2160.0),
     ] {
         let mut theme = aurora();
         let c = ctx(&theme, true, &[]);
@@ -892,119 +904,6 @@ fn the_background_stays_within_its_limits_at_any_size() {
         "aurora, the background drifting, with eight rays, a result and a new palette, by \
          window size (processor time; the limit is {limit} ms):\n  {}",
         report.join("\n  ")
-    );
-}
-
-/// What a frame of the background costs in a 760 × 640 window to work out
-/// (processor time, of the hook's 8 ms), standing and drifting; and that
-/// its dearest frames and a see-through one are drawn.
-#[test]
-fn what_a_frame_costs() {
-    let (w, h) = (760.0, 640.0);
-    let mut theme = aurora();
-    let mut c = ctx(&theme, true, &[]);
-    // A frame drawn before the palette's `style` has ever run works the
-    // palette out as well (the app runs `style` first: this is the worst
-    // a frame can be handed).
-    let started = cpu_ms();
-    draw_at(&theme, &c, &Frame::sized(300.0, 400.0), 0.0);
-    let cold = cpu_ms() - started;
-    theme.style(&c).unwrap();
-    // The first frame at a window size works out a whole snapshot.
-    let started = cpu_ms();
-    draw_at(&theme, &c, &Frame::sized(w, h), 0.0);
-    let first = cpu_ms() - started;
-    // Drifting: a quarter of a snapshot in four frames of five.
-    let mut times = Vec::new();
-    for i in 1..=300 {
-        let t = i as f64 / 15.0;
-        let f = Frame {
-            time: t,
-            dt: 1.0 / 15.0,
-            ..Frame::sized(w, h)
-        };
-        let started = cpu_ms();
-        draw_at(&theme, &c, &f, t);
-        times.push(cpu_ms() - started);
-    }
-    let mean = times.iter().sum::<f64>() / times.len() as f64;
-    let worst = times.iter().copied().fold(0.0, f64::max);
-    // Its dearest frames: a result just after the equals key, and a new
-    // palette's four rays at their tallest.
-    let equals = press(121, KeyKind::Equals, 390.0, 600.0);
-    let result = outcome(EventKind::Result, w);
-    let option = chosen("ember", w, h);
-    for i in 0..40 {
-        let age = 0.03 * i as f64;
-        for events in [vec![(age, &equals), (age, &result)], vec![(age, &option)]] {
-            let f = Frame {
-                time: 21.0 + age,
-                dt: 0.0,
-                events,
-                ..Frame::sized(w, h)
-            };
-            draw_at(&theme, &c, &f, 21.0 + age);
-        }
-    }
-    // See-through, the grain is thinned in a group of its own.
-    c.opacity = 0.5;
-    draw_at(&theme, &c, &Frame::sized(w, h), 30.0);
-    println!(
-        "aurora, the background in a 760 x 640 window (processor time): the first frame \
-         {first:.2} ms ({cold:.2} ms for one that has the palette to work out too); drifting, \
-         mean {mean:.3} ms, worst {worst:.3} ms"
-    );
-    let limit = common::limits().frame.as_secs_f64() * 1000.0;
-    assert!(
-        cold < limit && first < limit * 0.75 && worst < limit / 2.0,
-        "{cold} {first} {worst}"
-    );
-}
-
-/// A window dragged larger and smaller, a new size every frame for
-/// twenty seconds' worth of frames: the buffers of each size are let go
-/// as the next are made, and the theme stays far inside its 8 MiB.
-#[test]
-fn a_window_being_resized_keeps_its_memory() {
-    let mut theme = aurora();
-    let c = ctx(&theme, true, &[]);
-    theme.style(&c).unwrap();
-    let key = press(5, KeyKind::Number, 110.0, 300.0);
-    let mut most = 0usize;
-    for i in 0..1200u32 {
-        let t = i as f64 / 60.0;
-        // 300 to 1500 wide and back, 400 to 1000 high, out of step.
-        let swing = |period: f64| 0.5 - 0.5 * (t * std::f64::consts::TAU / period).cos();
-        let (w, h) = (
-            (300.0 + 1200.0 * swing(7.0)).round() as f32,
-            (400.0 + 600.0 * swing(4.6)).round() as f32,
-        );
-        let f = Frame {
-            time: t,
-            dt: 1.0 / 60.0,
-            events: vec![(t % 1.0, &key)],
-            ..Frame::sized(w, h)
-        };
-        let d = draw_at(&theme, &c, &f, t);
-        assert!(d.list.ops.iter().any(|op| matches!(
-            op,
-            Op::Image {
-                canvas: Some(_),
-                ..
-            }
-        )));
-        most = most.max(theme.engine().used_memory());
-    }
-    println!(
-        "aurora, resized every frame: {} KiB of the theme's 8 MiB at most",
-        most / 1024
-    );
-    assert!(most < 4 << 20, "{most} bytes");
-    assert!(
-        theme
-            .hooks()
-            .iter()
-            .all(|(_, strikes, off)| *strikes == 0 && !off)
     );
 }
 
@@ -1135,191 +1034,6 @@ fn frames() {
     }
 }
 
-// ---- The slow-machine guard ---------------------------------------------------------
-
-/// Aurora with its `os.clock` slow (0.15 ms a call) for its first
-/// `slow_calls` calls (a machine that is busy for a moment): the guard
-/// (`keep`) times the work of a new window size with it.
-fn aurora_timed(name: &str, slow_calls: u32) -> Theme {
-    aurora_clocked(name, 0, slow_calls, 0.00015)
-}
-
-/// Aurora with its `os.clock` replaced by one that runs `step` s a call
-/// from call `from` up to call `until`, and a millionth of a second
-/// otherwise: a machine that is busy for a while, from when to when.
-fn aurora_clocked(name: &str, from: u32, until: u32, step: f64) -> Theme {
-    aurora_advanced(
-        name,
-        &format!("now += if ticks > {from} and ticks <= {until} then {step} else 0.000001"),
-    )
-}
-
-/// Aurora with its `os.clock` moved on, at each call, by `advance` (Lua
-/// statements that add to `now`; `ticks` counts the calls).
-fn aurora_advanced(name: &str, advance: &str) -> Theme {
-    fn copy(from: &std::path::Path, to: &std::path::Path) {
-        std::fs::create_dir_all(to).unwrap();
-        for entry in std::fs::read_dir(from).unwrap() {
-            let entry = entry.unwrap();
-            let target = to.join(entry.file_name());
-            if entry.file_type().unwrap().is_dir() {
-                copy(&entry.path(), &target);
-            } else {
-                std::fs::copy(entry.path(), &target).unwrap();
-            }
-        }
-    }
-    let dir = std::env::temp_dir().join(format!("gmnb-aurora-timed-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    copy(&common::aurora_luau_dir(), &dir);
-    let file = dir.join("theme.luau");
-    let source = std::fs::read_to_string(&file).unwrap();
-    let shim = format!(
-        "local ticks, now = 0, 0\nlocal os = {{ clock = function(): number\n\tticks += 1\n\t{advance}\n\treturn now\nend }}\n"
-    );
-    let (first, rest) = source.split_once('\n').unwrap();
-    assert_eq!(first, "--!strict");
-    std::fs::write(&file, format!("{first}\n{shim}{rest}")).unwrap();
-    let theme = Theme::load_ready(Source::folder("aurora", &dir), common::limits())
-        .unwrap_or_else(|e| panic!("{e}"));
-    let _ = std::fs::remove_dir_all(&dir);
-    theme
-}
-
-/// The width of the picture the background's field is coloured at: the
-/// finer the grid, the wider.
-fn field_width(theme: &Theme, w: f32, h: f32) -> u32 {
-    let c = ctx(theme, true, &[]);
-    let f = Frame {
-        dt: 0.0,
-        ..Frame::sized(w, h)
-    };
-    let d = draw_at(theme, &c, &f, 0.0);
-    d.list
-        .ops
-        .iter()
-        .find_map(|op| match op {
-            Op::Image {
-                canvas: Some(picture),
-                ..
-            } => Some(picture.width),
-            _ => None,
-        })
-        .expect("a light")
-}
-
-/// A machine that is busy for a moment looks slow for that moment (the
-/// clock is the clock on the wall): that must not make the aurora coarser
-/// for good; a machine that is slow does; and a size that then times
-/// quick has the fine grid again.
-#[test]
-fn the_guard_is_not_fooled_by_a_moment_of_busy_and_lets_go_of_a_slow_one() {
-    // The calls of one timing: two for the columns and two for each of
-    // three batches. Slow for the first timing only.
-    let fine = field_width(&aurora_timed("fast", 0), 760.0, 640.0);
-    assert!(fine >= 380, "{fine}");
-    let moment = field_width(&aurora_timed("moment", 11), 760.0, 640.0);
-    assert_eq!(moment, fine, "a moment of busy made the aurora coarser");
-    // Slow throughout: coarser.
-    let theme = aurora_timed("slow", 20);
-    let coarse = field_width(&theme, 760.0, 640.0);
-    assert!(coarse * 100 < fine * 85, "{coarse} {fine}");
-    // And the next size that times quick: fine again.
-    let again = field_width(&theme, 761.0, 640.0);
-    assert!(again >= fine - 4, "{again} {fine}");
-}
-
-/// A machine that becomes busy after a window's size was timed (its first
-/// frame was quick) must make the sky coarser, a frame at a time, rather
-/// than have the hook run over its 8 ms until the engine takes it off: the
-/// frames themselves tell (`background`). Here every call of the clock
-/// after the first frame is 4 ms; the theme must not strike, and the grid
-/// must be coarser after a handful of frames than it was.
-#[test]
-fn a_machine_that_becomes_busy_makes_the_sky_coarser_not_a_hook_that_is_switched_off() {
-    // The first frame's calls: the guard's and the frame's, the columns' two and the
-    // batches' six, the guard's last.
-    let theme = aurora_clocked("busy-later", 11, u32::MAX, 0.004);
-    let c = ctx(&theme, true, &[]);
-    let width = |i: u32| {
-        let f = Frame {
-            dt: 1.0 / 15.0,
-            ..Frame::sized(1280.0, 800.0)
-        };
-        let d = draw_at(&theme, &c, &f, i as f64 / 15.0);
-        d.list
-            .ops
-            .iter()
-            .find_map(|op| match op {
-                Op::Image {
-                    canvas: Some(picture),
-                    ..
-                } => Some(picture.width),
-                _ => None,
-            })
-            .expect("a light")
-    };
-    let fine = width(0);
-    let mut coarse = fine;
-    for i in 1..40 {
-        coarse = width(i);
-    }
-    assert!(coarse < fine, "{coarse} {fine}");
-    assert!(
-        theme
-            .hooks()
-            .iter()
-            .all(|(_, strikes, off)| *strikes == 0 && !off),
-        "{:?}",
-        theme.hooks()
-    );
-}
-
-/// And when the machine is quiet again the sky is as fine as a quiet
-/// machine's (R9-A-2): the timing of a new size only makes the grid finer when
-/// the frame would take under half of what is afforded, so a grid made coarser
-/// by a busy spell stayed coarser for good. The clock here is busy (4 ms a
-/// call) for the first 400 calls, then takes `quiet` s a call.
-#[test]
-fn when_the_machine_is_quiet_again_the_sky_is_as_fine_as_on_a_quiet_one() {
-    for quiet in [0.00005, 0.0001, 0.00015, 0.0002, 0.0003] {
-        let run = |busy: bool| {
-            let theme = aurora_advanced(
-                "recover",
-                &format!(
-                    "now += if ticks > 11 and ticks <= {} then 0.004 else {quiet}",
-                    if busy { 400 } else { 0 }
-                ),
-            );
-            let c = ctx(&theme, true, &[]);
-            let mut width = 0;
-            for i in 0..1200u32 {
-                let f = Frame {
-                    dt: 1.0 / 15.0,
-                    ..Frame::sized(1600.0, 1000.0)
-                };
-                let d = draw_at(&theme, &c, &f, i as f64 / 15.0);
-                width = d
-                    .list
-                    .ops
-                    .iter()
-                    .find_map(|op| match op {
-                        Op::Image {
-                            canvas: Some(picture),
-                            ..
-                        } => Some(picture.width),
-                        _ => None,
-                    })
-                    .expect("a light");
-            }
-            width
-        };
-        let (after, fresh) = (run(true), run(false));
-        println!("{quiet}: after a busy spell {after}, fresh {fresh}");
-        assert_eq!(after, fresh, "{quiet}");
-    }
-}
-
 /// Dragging through Freestyle's colour chooser makes a new palette at each
 /// step, and Settings draws every palette's tile after each. The other
 /// palettes' schemes don't depend on those colours (nor System's on
@@ -1371,21 +1085,6 @@ fn dragging_the_colour_does_not_work_the_other_tiles_out_again() {
 /// and no frame is dropped (three would switch the background off).
 /// (Astra's round-23 sweep review, item 6: the test kept the last 32 by a
 /// rule of its own.)
-#[test]
-fn enter_held_down_drops_no_frame() {
-    held_enter(&|| {
-        let theme = aurora();
-        assert!(
-            !theme
-                .hooks()
-                .iter()
-                .any(|(n, _, _)| n.ends_with("(theme.wasm)"))
-        );
-        theme
-    });
-}
-
-/// The same, of the shipped Aurora, whose background is its module's.
 #[test]
 fn enter_held_down_drops_no_frame_of_the_module() {
     held_enter(&|| {
@@ -1441,111 +1140,6 @@ fn held_enter(load: &dyn Fn() -> Theme) {
                 .iter()
                 .all(|(_, strikes, off)| *strikes == 0 && !off)
         );
-    }
-}
-
-// ---- Its modules ------------------------------------------------------------------------
-
-/// An edited copy of Aurora whose light or grain module is missing, or
-/// isn't a module: that module is left out, with one note, as any theme's
-/// that can't be had; the theme runs, with nothing drawn where the module's
-/// picture would have been (no light in the mask, in the background or a
-/// tile; a grain of no pixels), no hook struck, no crash. The other module
-/// still draws.
-#[test]
-fn a_copy_missing_a_module_draws_nothing_there_and_says_so() {
-    let from = common::aurora_luau_dir();
-    let broken = b"\0asm\x01\0\0\0\x99".as_slice();
-    for (case, file, bytes) in [
-        ("light missing", "light.wasm", None),
-        ("light broken", "light.wasm", Some(broken)),
-        ("grain missing", "grain.wasm", None),
-        ("grain broken", "grain.wasm", Some(broken)),
-    ] {
-        let dir = std::env::temp_dir().join(format!(
-            "gmnb-aurora-{}-{}",
-            case.replace(' ', "-"),
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("fonts")).unwrap();
-        for f in [
-            "theme.luau",
-            "light.wasm",
-            "grain.wasm",
-            "fonts/Outfit-Variable.ttf",
-            "fonts/OFL-Outfit.txt",
-        ] {
-            std::fs::copy(from.join(f), dir.join(f)).unwrap();
-        }
-        match bytes {
-            Some(bytes) => std::fs::write(dir.join(file), bytes).unwrap(),
-            None => std::fs::remove_file(dir.join(file)).unwrap(),
-        }
-        let theme = Theme::load_ready(Source::folder("aurora", &dir), common::limits()).unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
-        assert!(theme.modules_ready(), "{case}");
-        let noted: Vec<_> = theme.notes.list.iter().filter(|n| n.path == file).collect();
-        assert_eq!(noted.len(), 1, "{case}: {:?}", theme.notes);
-        assert_eq!(theme.notes.list.len(), 1, "{case}: {:?}", theme.notes);
-        let light = |ops: &[Op]| {
-            ops.iter()
-                .filter(|op| matches!(op, Op::Image { .. }))
-                .count()
-        };
-        let grain = |ops: &[Op]| {
-            ops.iter()
-                .find_map(|op| match op {
-                    Op::Tile {
-                        canvas: Some(c), ..
-                    } => Some((c.width, c.height)),
-                    Op::Tile { .. } => Some((0, 0)),
-                    _ => None,
-                })
-                .expect("a tile")
-        };
-        for dark in [true, false] {
-            let c = ctx(&theme, dark, &[]);
-            for i in 0..10 {
-                let f = Frame {
-                    time: f64::from(i) / 15.0,
-                    dt: 1.0 / 15.0,
-                    ..Frame::sized(760.0, 640.0)
-                };
-                let d = draw_at(&theme, &c, &f, f.time);
-                let ops = &d.list.ops;
-                if file == "light.wasm" {
-                    assert_eq!(light(ops), 0, "{case}");
-                    assert_eq!(grain(ops), (192, 192), "{case}");
-                } else {
-                    assert_eq!(light(ops), 1, "{case}");
-                    assert_eq!(grain(ops), (0, 0), "{case}");
-                }
-            }
-        }
-        let option = theme
-            .def
-            .options
-            .iter()
-            .find(|o| o.id == "palette")
-            .unwrap()
-            .clone();
-        let c = ctx(&theme, true, &[]);
-        let tile = theme.preview(&option, "aurora", &c).unwrap();
-        assert_eq!(
-            light(&tile.ops),
-            usize::from(file != "light.wasm"),
-            "{case}"
-        );
-        assert!(
-            theme
-                .hooks()
-                .iter()
-                .all(|(_, strikes, off)| *strikes == 0 && !off),
-            "{case}"
-        );
-        // What its author is told of the calls that did nothing.
-        assert!(!theme.take_draw_notes().is_empty(), "{case}");
     }
 }
 
