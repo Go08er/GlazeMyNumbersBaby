@@ -46,8 +46,7 @@ Contents
 16. [What is scripted and what is built in](#what-is-scripted-and-what-is-built-in)
 17. [Acceptance: the base look is DGMNB's](#acceptance-the-base-look-is-dgmnbs)
 18. [Acceptance: Aurora carries 0.2 on](#acceptance-aurora-carries-02-on)
-19. [Readability rules](#readability-rules)
-20. [For implementers](#for-implementers)
+19. [For implementers](#for-implementers)
 
 ---------------------------------------------------------------------------
 
@@ -161,7 +160,7 @@ mytheme/
   `~/.var/app/io.github.Go08er.GlazeMyNumbersBaby/data/gmnb/themes/<id>/`.
   No extra permission is needed. Settings → Theme → *Open themes folder*
   opens it either way (see [The themes folder](#the-themes-folder)).
-- `theme.luau` is Luau source text, at most 512 KiB. Compiled bytecode is
+- `theme.luau` is Luau source text, of any length. Compiled bytecode is
   refused.
 - A theme cannot `require` other files, and has no `loadstring`, `io`,
   `os.execute` or `debug`, nor `getfenv`, `setfenv` or `newproxy`. The
@@ -324,7 +323,9 @@ options' functions.
 
 ## Values
 
-All sizes are in logical pixels. Angles are in degrees.
+All sizes are in logical pixels. Angles are in degrees. A number is held
+only to what it means (a colour's part 0 to 1, a size 0 or more, with a
+note); how large it is otherwise is the theme's.
 
 ### Color
 
@@ -342,7 +343,7 @@ gmnb.linear({ angle = 180, colors = { a, b, c }, stops = { 0, 0.3, 1 } })
 gmnb.radial({ at = { 0.5, 0.4 }, radius = "farthest-corner", colors = { a, b } })
 ```
 
-- `colors`: 2 to 16. `stops`: where each sits, 0 to 1, one per colour, never
+- `colors`: 2 or more. `stops`: where each sits, 0 to 1, one per colour, never
   decreasing; left out, they are spread evenly.
 - `angle` (linear) follows CSS: 0 points up, 90 right, 180 down.
 - `at` (radial, conic) is the centre as fractions of the box being painted.
@@ -350,8 +351,7 @@ gmnb.radial({ at = { 0.5, 0.4 }, radius = "farthest-corner", colors = { a, b } }
   `from` and `to` (linear), `center`, `radius` and `radius_y` (radial),
   `center` and `angle` (conic). Pixel placement is refused in `style`.
 
-A **Fill** is one paint, or up to 64 layered, topmost first (0.3 took
-up to 4; a longer list is refused with a note, and the base value stays):
+A **Fill** is one paint, or several layered, topmost first:
 `{ gradient, "#00000033" }`. (Each layer above the solid bottom one is a
 layer of the toolkit's `background-image`, which ends GMNB past 128.)
 
@@ -363,7 +363,7 @@ layer of the toolkit's `background-image`, which ends GMNB past 128.)
 ```
 
 - **Shadow**: `color` is required, the rest default to 0 / `false`. A
-  shadow list has at most 8, topmost first.
+  shadow list is topmost first.
 - **Border** `{ width, color }` is drawn inside the element's edge. It never
   changes the element's size. `border = false` removes a base border.
 - **Radius**: a number, or four (`{ top_left, top_right, bottom_right,
@@ -380,10 +380,9 @@ layer of the toolkit's `background-image`, which ends GMNB past 128.)
 
 - Every field is optional and fonts merge field by field:
   `font = { size = 22 }` changes only the size.
-- `family` is a name or a list of up to 64 names to fall back through
-  (0.3: 8; a longer list is refused with a note, and the base value stays:
-  the toolkit ends GMNB past 128). Font files in the theme's `fonts` list
-  are known by the family name inside the file.
+- `family` is a name or a list of names to fall back through (the
+  toolkit ends GMNB past 128). Font files in the theme's `fonts` list are
+  known by the family name inside the file.
 - `spacing` is letter spacing in em. `features` are OpenType tags
   (`"tnum"`, or `"ss01=0"` to switch one off). `variations` set a variable
   font's axes.
@@ -406,7 +405,7 @@ transition = { background = 160, shadow = 220, transform = { ms = 320, ease = "s
 ```
 
 Properties: `background`, `color`, `shadow`, `transform`, `filter`,
-`opacity`. A duration is milliseconds (0 to 10⁹; 0.3: 5000), or `{ ms, ease }`. Eases:
+`opacity`. A duration is milliseconds (0 or more), or `{ ms, ease }`. Eases:
 `"linear"`, `"ease"`, `"ease-in"`, `"ease-out"` (the default),
 `"ease-in-out"`, `"spring"` (overshoots a little:
 `cubic-bezier(0.34, 1.56, 0.64, 1)`), or four numbers for a cubic Bézier.
@@ -464,8 +463,8 @@ side only where the ring touches the key): keys lie on the window's
 background and whatever the theme draws there, which may be the ring's
 own colour. A ring and an edge 9:1 apart read on anything: on any colour,
 one of the two reaches 3:1. Elsewhere controls lie on the style's own
-surfaces, and the ring is drawn without it. The ring is never hidden: see
-[rule 5](#readability-rules).
+surfaces, and the ring is drawn without it. The ring is drawn as the
+theme writes it: GMNB doesn't widen it or change its colour.
 
 ---------------------------------------------------------------------------
 
@@ -689,9 +688,7 @@ app sets for every family *not* listed.
 
 Aurora uses this to keep the toolkit's switches, sliders and menus
 exactly as 0.2 had them. (Not its focus ring any more: libadwaita's is
-the accent at half opacity, about 2:1 on the page and on a key, and a
-`native` ring is held to [rule 5](#readability-rules) as libadwaita draws
-it.)
+the accent at half opacity, about 2:1 on the page and on a key.)
 
 ### See-through windows
 
@@ -715,9 +712,7 @@ The Background opacity setting (0.1 to 1) is the app's, not the theme's.
   clearer than they are in the night sky, hanging over the desktop, and
   lets its stars and its grain go with the sky. The key is the
   background layer's alone: the other layers are never faded, and it is
-  noted on them. The [readability rules](#readability-rules) hold over
-  whatever such a layer shows over a desktop: Aurora's tests take it
-  from the layer itself. Sprinkles' wall thins with the window and its
+  noted on them. Sprinkles' wall thins with the window and its
   shop window comes in where it was (a frame and a shine on the glass),
   under an awning that stays: from 0.95 down the header *is* the awning,
   in style, so what its title lies on is the style's. Swirls' paint
@@ -1340,26 +1335,9 @@ A **stroke** is a width, or `{ width, cap, join, dash, dash_offset }`
 (`GskPathBuilder`) with `move_to`, `line_to`, `quad_to`, `curve_to`,
 `close`, `rect`, `rounded_rect`, `circle`, each returning the path so
 calls chain; or from `gmnb.svg_path("M6 12.5h12")` (`gsk_path_parse`;
-data GTK's parser refuses is an error; but for a comma before a command
-or at the end, of which GTK makes no path: that draws nothing, and is
-charged nothing, as 0.3 drew nothing of it).
-A circle's radius, and a rounded rectangle's corners in a path, are taken
-up to 10^6 (as is `draw:circle`'s), and SVG data may reach no further than
-10^6 from the origin, every relative step counted, nor have an arc of a
-larger radius (else `gmnb.svg_path` is an error; an arc's radii too small
-for its two ends are grown to reach them, as SVG has it, and it is the grown
-radius that counts, worked out as the toolkit does, from its ends and radii
-in single precision): the toolkit's circles,
-corners and arcs cost it more to draw the larger they are in the path's
-own units, and the further from the origin (it works them out in single
-precision, to half a unit). Measured on its software renderer, a circle
-of radius 10^7 took a tenth of a second, one of 10^6 about (10^6, 10^6)
-half that, and an arc of radius 10^10 hung it. So a circle or a rounded
-rectangle (`draw:circle` too) whose points reach past 10^5 is drawn as
-the cubic curves it is made of, which cost no more out there; a path's
-count against the frame's path segments as the segments they are (6 for a
-circle, 10 for a rounded rectangle), and a `draw:circle`'s don't (it is
-charged by what it covers, as a call).
+data that isn't SVG path data, its commands and their numbers, is an
+error; data GTK's parser makes no path of, a comma before a command or at
+the end, draws nothing, as 0.3 drew nothing of it).
 
 Pictures: `gmnb.image("images/stars.png")` loads a PNG, JPEG, WebP or GIF
 from the theme's folder (decoded by the app itself, not by the toolkit's
@@ -1386,47 +1364,15 @@ What a call does with what it is given:
 - **A wrong argument** (a colour that isn't one, a path that isn't a
   path, a missing paint) is an error at that line, like any error in
   Luau. Unless the hook catches it, the frame fails.
-- **Going over a cap** of the [limits](#limits-and-what-happens-when-a-theme-fails)
-  is an error too, and the frame is dropped whatever the hook does after,
-  catching the error included.
 - **A number that isn't finite** is refused. Opacities, colour parts and
   gradient stops out of range are brought into range without a word;
-  negative sizes and radii count as 0. Coordinates are taken up to
-  10^7 either way, and so is a scale; a `draw:scale` that with the scales
-  already in force would make sizes more than 10^14 times larger is
-  refused too (an error at that line), since one inside another they
-  multiply. (Only those that enlarge are counted: one that shrinks takes
-  nothing back.) (Six of 10^7 are past a float's range, and the toolkit's
-  software renderer, given that and a blur, stopped drawing the whole
-  window.) A `restore`, or the `pop` of a push, gives back the scales
-  made since. And whatever the scales, a call that would draw more than
-  10^8 pixels from the layer's origin is refused (an error at that line):
-  a text by its position and its bytes at its font's size, a path by its
-  furthest point, a shadow with its offset and blur (a glyph is not
-  counted). (Given a picture
-  10^11 pixels across to shadow, a scale of 10^4 and a rectangle of 10^7,
-  the software renderer crashed.) Where it lands on screen counts too, in
-  device pixels, the translations and turns included: a shape that reaches
-  past 2^22 = 4,194,304 from the layer's origin there is refused (an error
-  at that line), on the window or off it, but a rect of any paint, a
-  picture and text, which GTK draws however far they reach (text, scaled,
-  turned or in a blur, drew to 1.8 × 10^7 on every renderer). A horizon, a
-  circle of a radius of 10^6 across the window, is drawn, on screens up to
-  a scale of 2. (GTK's renderers hand Cairo what they draw of a path,
-  which holds coordinates to 2^23 = 8,388,608, twice the bound: a fill of
-  a curve past it crashed the software, GL and Vulkan renderers alike,
-  from 8,388,600 on screen (under a turn, the GL and Vulkan ones from 2^23
-  in the shape's own turned frame: at 45 degrees, from 5.9 × 10^6 on
-  screen), and a turned box shadow past it the software one.) Some of
-  Cairo's limits end the software renderer, in 0.3 as in 0.4, and aren't
-  refused (Known): a blur's or a shadow's surface past 32,767 pixels a
-  side in its own coordinates (under a turn and a scale that shrinks one
-  way, far more than its box on the screen); a radial gradient of more
-  than one colour under a turn in a mask of luminance, inverted luminance
-  or inverted alpha, its centre or its radius past 2^14 pixels in what it
-  is drawn into; and a picture shrunk hard under a turn or a mirror, which
-  GTK scales through a surface of the clip's extents in the picture's own
-  units (slow and large on the software renderer well before it ends).
+  negative sizes and radii count as 0. A number past a float's range is
+  a float's largest. Nothing else is bounded: how many calls a frame
+  makes, how deep it nests, how far it draws, how large its scales, blurs
+  and shadows are, is the theme's, and what the toolkit does with them is
+  the toolkit's (GTK's renderers hand Cairo what they draw of a path,
+  which holds coordinates to 2^23 = 8,388,608 pixels; past it, and past
+  some of Cairo's other limits, a renderer can crash, and GMNB with it).
 - `draw:text`'s font is laid onto `text.body` of the style; `nil` is that
   font as it is. A font that can't be read is noted and the rest of it
   used.
@@ -1453,12 +1399,8 @@ widgets that sit in its grid:
 return `{ dx, dy, scale, opacity }`: the cell is scaled about its centre,
 moved and faded. `nil` leaves it alone; `opacity = 0` skips it. It changes
 the picture only: clicks, focus and screen readers see the key where it
-really is. It is not called under reduced motion. A `scale` is at most 4
-(as a style's is), and the keys placed together may not cover more than
-2¼ times what they cover at rest: past that every `scale` is reduced, all
-by the same share. (The toolkit draws a key, its style's shadows and its
-text again at the size it is placed: 35 keys with eight blurred shadows each, scaled by 20, took 16 s a
-frame, and by 50 over two minutes.)
+really is. It is not called under reduced motion. A `scale` is 0 or more
+and an `opacity` 0 to 1; nothing else is bounded.
 
 ```lua
 -- Keys rise into place when the keypad appears.
@@ -1557,7 +1499,7 @@ Common fields: `id` (letters, digits, `_`; unique in the theme), `label`,
 
 - **`visible(options, ctx)`** returns whether the option is shown now. It
   is asked again after every change. Only `false` hides the option: if
-  the function fails, runs out of its 10 ms or returns anything else, the
+  the function fails or returns anything else, the
   option is shown.
 - **`actions`** are small buttons at the end of an option's row. An
   action's `run(options, ctx)` returns the options to change:
@@ -1735,9 +1677,9 @@ draw:image(picture, x, y, w, h)
 | `gmnb.module(file)` | Names a `.wasm` file of the theme's folder (a path inside it, as for fonts and pictures). The same file again is the same module. At the top of the file only: one named first inside a hook is never compiled, and its calls do nothing (a note). |
 | `module:call(name, ...)` | Calls the function the module exports as `name`. Arguments and results are numbers: an `i32` takes a whole number from −2³¹ to 2³² − 1 (the top half as the same bits), an `i64` a whole number, an `f32` or `f64` any number. Results come back as numbers (an `i32` signed). |
 | `module:write(offset, buffer)` | Copies the buffer into the module's memory at `offset`. |
-| `module:read(offset, length)` | A new buffer of `length` bytes of its memory at `offset`, as many as the theme's memory has room for (0.3: 1 MiB at most); past that, or bytes not in its memory, `nil` and a note. |
+| `module:read(offset, length)` | A new buffer of `length` bytes of its memory at `offset`; bytes not in its memory, `nil` and a note. |
 | `module:picture()` | A new picture for a module to fill: `{ width, height }` (its size now, 0 × 0 before the first `take`) with `:ready()` and `:take(module, offset, width, height)`. Each call makes another. Drawn by `draw:image` and `draw:tile` like any picture (smooth by default). |
-| `picture:take(module, offset, w, h)` | `w × h × 4` bytes of the module's memory at `offset` become the picture **for the layer taking it** (rule 6): red, green, blue, opacity, **premultiplied** (each colour already multiplied by the opacity, unlike `gmnb.pixels`' `set`), rows from the top. A colour above its pixel's opacity is clamped to it as the bytes are copied. Any shape, 1 to 16 384 a side, its pixels within the image total (0.3: 262 144 pixels at most). `true` if it was taken. |
+| `picture:take(module, offset, w, h)` | `w × h × 4` bytes of the module's memory at `offset` become the picture **for the layer taking it** (rule 5): red, green, blue, opacity, **premultiplied** (each colour already multiplied by the opacity, unlike `gmnb.pixels`' `set`), rows from the top. A colour above its pixel's opacity is clamped to it as the bytes are copied. Any shape, 1 to 16 384 a side, its pixels within the image total (0.3: 262 144 pixels at most). `true` if it was taken. |
 | `picture:ready()` | Whether a `take` now would be taken. |
 
 The rules:
@@ -1751,9 +1693,8 @@ The rules:
    most, so that it shows no other look first: past that it shows in the
    base look, and your theme switches in when its modules are ready, as
    when it is chosen in Settings. The engine that compiles them (with
-   wasmtime's signal handlers, and the timer that holds a call to its
-   hook's deadline, and its signal's handler) is made with the first theme
-   that has a module, and kept till GMNB ends. **No hook of a
+   wasmtime's signal handlers) is made with the first theme that has a
+   module, and kept till GMNB ends. **No hook of a
    theme runs before its modules are ready**, and in a hook a module is
    always ready: there is nothing to wait for or test. At the top of the
    file a module can only be named; calling it there is an error.
@@ -1776,25 +1717,16 @@ The rules:
    `wasm32-unknown-unknown`, with `-C target-feature=+simd128` if you like.
    It **imports nothing** (it gets no functions from GMNB: it computes,
    and the theme moves bytes in and out), has **no start function**, and
-   declares at most 64 MiB of memory. Its memory is the one it exports
-   (as `memory`). When the module starts, its store allows up to 4
-   tables with 65,536 elements each. A `table.grow` past that size returns −1.
+   its memory is plain 32-bit (not 64-bit or shared): the one it exports
+   (as `memory`). GMNB doesn't limit its memory, its tables or how long a
+   call takes: a module that never returns holds GMNB as a Luau loop
+   would.
 3. **Limits.** At most 4 modules and 256 KiB of them per theme, counted
-   before anything is compiled. A module's memory grows to 64 MiB at
-   most. Past that, `memory.grow` returns −1.
-4. **Time.** A call runs inside the deadline of the hook that makes it,
-   on the hook's own processor time: a frame's 8 ms, a `style`'s 50 ms,
-   all of them together. One that runs past it is stopped, within a
-   millisecond or so, and is the hook's timeout, with the strikes Luau's
-   own get. A `pcall` around it catches the error, not more time: the
-   hook's deadline has passed, and it ends there. Nothing ticks at rest.
-5. **Errors, and starting afresh.** A trap (`unreachable`, a division by
+   before anything is compiled.
+4. **Errors, and starting afresh.** A trap (`unreachable`, a division by
    zero, memory out of bounds, a stack too deep) is an error in the hook,
-   as a Luau error is: `pcall` catches it; uncaught, it is a strike. After
-   a timeout (a call that comes back past the hook's deadline is one, however
-   it ended) the module starts afresh at its next use, its memory as when
-   it was loaded (it may have been stopped halfway through writing it);
-   after a trap it keeps its memory.
+   as a Luau error is: `pcall` catches it. A module the theme's Luau
+   calls keeps its memory after a trap.
    - **What starts afresh:** the module's memory, and with it everything
      it holds: what the theme wrote with `module:write`, what it worked
      out and kept (tables, ramps, a palette, a random state), its globals.
@@ -1802,19 +1734,15 @@ The rules:
      memory is 0 again: `modules/field`'s `made`).
    - **What is kept:** the theme's Luau and everything in it; the module's
      pictures, as the layers last took them (they go on drawing them, and
-     `take` fills them again); the strikes the hook has.
-   - **What to expect:** after any call that timed out, write again what
-     the module needs before you use it (keep in Luau what you wrote, and
-     write it again when the module says it has nothing). Swirls' `forget`
-     does it.
+     `take` fills them again).
    - **A theme that is its module alone** (`theme.wasm`, with no
      `theme.luau`: the built-in Aurora is one since 0.4) starts the whole
-     module afresh after a trap or a timeout in any of its hooks, at its
-     next call: its memory as on load. Its pictures are handed back to it,
-     in the order it asks for them (`picture_new`), so a restart costs none
-     of its four; their versions stand until it takes them again. A value
-     it can't hand over (a hook's result it wrote wrong) is a strike but
-     no restart. It should start lazily: check a flag in its memory, which
+     module afresh after a trap in any of its hooks, at its next call: its
+     memory as on load (it may have been stopped halfway through writing
+     it). Its pictures are handed back to it, in the order it asks for
+     them (`picture_new`); their versions stand until it takes them again.
+     A value it can't hand over (a hook's result it wrote wrong) is the
+     hook's failure but no restart. It should start lazily: check a flag in its memory, which
      is 0 again after a restart, and work out what it keeps (Aurora: its
      palette, noise and stars) on the first call that needs it. The guide
      to themes that are WebAssembly alone is
@@ -1824,7 +1752,7 @@ The rules:
    a picture over 16 384 a side, or past the image total) does nothing and returns nothing (`take`:
    `false`), with a note once for each place in the theme's code it is
    made from.
-6. **Pictures.** A module's picture is **kept per layer**: one picture
+5. **Pictures.** A module's picture is **kept per layer**: one picture
    serves every layer that draws it, a readout here and
    another there, each as if it had the picture to itself.
    - Each layer (in the place it is drawn: this readout, that keypad)
@@ -1862,45 +1790,36 @@ The rules:
      is let go (it draws the picture's latest version until it takes it
      again, its allowance whole). A tile is none of the 32: its take
      never lets a layer go.
-7. **The same everywhere.** Relaxed SIMD is off, NaNs are made canonical
+6. **The same everywhere.** Relaxed SIMD is off, NaNs are made canonical
    and there are no threads: a module computes the same bytes on every
    machine.
 
 A theme's modules are run by wasmtime (the 36 LTS line) with its
 Cranelift compiler. A module is someone else's machine code, compiled on
-your machine: the limits and the sandbox above are as good as they can
-be made, and the same rule as for any theme holds: trust its author.
+your machine: the sandbox above keeps it from your files, the network and
+other processes, and the same rule as for any theme holds: trust its
+author.
 
 ## Limits, and what happens when a theme fails
 
 A theme is someone else's code running inside the calculator. It gets a
-sandbox with hard limits, and it can only ever affect how GMNB looks and
-sounds. The limits are as good as they can be made, not perfect: a theme
-written to misbehave can still make GMNB slow or use a lot of memory before
-it is stopped. **GMNB is not responsible for the actions of third-party
-themes. Make sure you trust the theme author before you use it.** Settings
-says so beside *Open themes folder*.
+sandbox (no files outside its folder, no network, no processes), and it
+can only ever affect how GMNB looks and sounds. **GMNB doesn't limit what
+a theme draws or how long its hooks take**, nor how much memory its code
+uses: a theme that hangs, or makes the toolkit crash, takes GMNB with it,
+and the crash marker brings the base look at the next start ([When GMNB
+ends while a theme is on](#when-gmnb-ends-while-a-theme-is-on)). **GMNB is
+not responsible for the actions of third-party themes. Make sure you trust
+the theme author before you use it.** Settings says so beside *Open themes
+folder*.
 
 | Limit | Value |
 |---|---|
-| Memory of the theme's Luau machine | 8 MiB of the theme's own; the tables the app builds for a call (`ctx`, a frame) are counted apart, up to 1 MiB more |
-| Time: loading the file | 250 ms |
-| Time: `style` | 50 ms |
-| Time: one `draw` call; all `place` calls of one keypad frame | 8 ms; 2 ms |
-| Time: one `preview`, `visible` or action | 10 ms |
-| Time: Settings' `visible` and `preview` calls together | 10 ms a pass. Once a pass's calls have used it, no more start that pass (the one running keeps its own 10 ms, so a pass is never much over 20 ms); the rest wait for the next pass, an idle callback once the window has drawn and taken its input, while Settings is open. Whether options are shown is asked first, then the tiles, in order. Opening Settings, and each change of `ctx` while it is open, runs one pass at once. |
-| One library call's own work, which the time limit can't stop midway: a plain search (`string.find` with `plain` or a pattern of no magic characters, `string.split`); a pattern search (`find`, `match`, `gmatch`, `gsub`); `table.move` | 2^30 bytes (string × pattern); 2^26 (string bytes × the pattern's longest `[set]`); 2^20 elements. Past them the call is an error. |
-| Draw calls per `draw` | 16 384, every call counted (a push, a pop, a transform too; 0.3: 4096). Within its 8 ms a Luau hook makes some 5,000 to 8,000 |
-| Open pushes / saves at once | 64, pushes and saves together; `push_mask` and `push_blend` count as two (0.3: 32 each) |
-| Path segments per frame | 16 384 |
-| SVG path data per frame | 4 MiB, each use of a path counted: a path is read, measured and drawn again at each use, so one long text used again and again costs as much as the text each time |
-| Text per `draw:text` call; text calls per frame | 256 bytes; 64 |
-| Blur radius; shadow blur | A `push_blur`'s radius is at most 100 as written and 1,000 device pixels on screen (through the transform in force, scales and turns, and the window's scale: past it the software renderer took hundreds of megabytes and seconds from 2,000, gigabytes from 5,000, and crashed at 10,000). A shadow table's blur is at most 100 as written, a style's and a draw call's (`draw:shadow`, `push_shadow`) alike, and a `push_shadow`'s blur at most 100 with the scales that enlarge in force (blurred by about a million pixels the software renderer crashed). Past any of these the blur is drawn as that much, with a note, once: nothing is refused (0.3 refused the frame). A shadow's offsets and spread are taken as ±1000 (a style's box shadow blurred by 1,000 took the software renderer 3.3 s a frame, by 10,000 1.7 GB and more than 20 s) |
 | Images: file; decoded size; count; total decoded | 32 MiB; 16 384 a side, its pixels within the total; any number; 32 MiB (0.3: 4 MiB; 2048×2048; 16; 32 MiB) |
 | Fonts: file; count; faces; named instances; total | 64 MiB; any number; 16,384 faces together (a collection's each, at most 1,024 in one; a plain font's one); 32,768 named instances together (a variable font's, at most 32,511 a face, each face of a collection counted, though they share one font); a file that would take them past either left out with a note; 256 MiB (0.3: 16 MiB; 8; 64 a collection, 512 in all; no count of instances; 32 MiB). A font file is read whole for its names, so a file is held to the size of the largest a theme ships (CJK collections), not unbounded; its faces join the font map as the theme loads, outside any frame (at 16,384 one-face files, some 3 s of the main thread; at 32,768 named instances, some 1.1 to 1.5 s and 250 MB more; at both bounds together, some 4 s) |
-| Any string the theme returns or passes to the app | 1 MiB for all the strings of one value together, one string as much (longer: refused; 0.3 refused a string past 4 KiB). A table that names one string or one table again is read at each place, so the 1 MiB and 20,000 values count each place; a line of `print` or `gmnb.warn` is cut short at 16 KiB instead, and the log keeps no more than its last 200 lines and 16 KiB. A NUL character (`"\0"`) in any text GMNB shows (the theme's name, description, author, version and licence, its labels and credits, what it prints, its notes and errors) is shown as `�`; in a name, description, label or title, with a note |
+| Any string the theme returns or passes to the app | Any length, and a value of any size and depth. A NUL character (`"\0"`) in any text GMNB shows (the theme's name, description, author, version and licence, its labels and credits, what it prints, its notes and errors) is shown as `�`; in a name, description, label or title, with a note |
 | A `credits` text file; all of a theme's together | 64 KiB; 512 KiB, at the load and again as About reads them (a file grown since is left out past it; 0.3: 8 files) |
-| Options: per theme; actions on one; family names in one font; paints in one fill | 24; any number (0.3: 4); 64, of any length (0.3: 8, of 128 bytes); 64 (0.3: 4). Past them a list is refused with a note: the toolkit ends GMNB at more than 128 elements of a list it is written as, and a state's overlays add two to a fill |
+| Options: per theme; actions on one | 24; any number (0.3: 4) |
 | Events kept per layer; longest kept | 32, the newest (as 0.3: at 256, Enter held at 33 repeats a second gave Aurora 76 events at once, and its background was switched off); as long as the layer's `events` table says (0.3: 5 s) |
 | Images: formats | PNG, JPEG, WebP, GIF |
 | Animations: file; frame size; frames; count | 8 MiB; 1024×1024; as many as the file holds (0.3: 2048); any number (0.3: 4) |
@@ -1913,48 +1832,38 @@ says so beside *Open themes folder*.
 | Voices at once; plays per event; the same event again | 256 (0.3: 12); any number (0.3: 4); not within 30 ms |
 | A `sounds` entry's list | any number of sounds (0.3: 8) |
 | A play: `volume`; `rate`; `pan`; `delay` | 0 to 1; 1/1024 or more, no upper bound of its own, as a faster voice only ends sooner (0.3: 0.5 to 2); −1 to 1; 0 to 86 400 s, a play more than a second ahead held by the sound thread, keeping no output going, until a second before it starts (0.3: 1 s) |
-| Time: one `sound` call | 2 ms |
-| Modules: count; all together; a module's memory; its tables | 4; 256 KiB, counted before anything is compiled; 64 MiB, declared or grown; 4, with 65,536 elements each, enforced in the module's store |
-| Modules: time; `read` | A call runs inside its hook's deadline; as much as the theme's Luau heap has room for (0.3: 1 MiB a call) |
+| Modules: count; all together | 4; 256 KiB, counted before anything is compiled |
 | Module pictures: size; count; changes | any shape, 16 384 a side (0.3: 262 144 pixels at most); any number, their pixels within "Images: total decoded" (0.4 until the owner's decision of 2026-11-28: 4); 30 a second each (counted against "Images: total decoded" at their current size) |
 
-Every entry into the theme's code runs under its time limit, the first
-load included. **A time limit is of processor time**: what the theme's
-code has run, not what the clock on the wall says. A machine busy with
-other things doesn't fail a theme that did nothing slow. Reading back
-what a hook returned counts against its call (a table near the caps
-takes some 10 ms to read). Files (`fonts`, `credits`, `gmnb.image`) are relative
+Files (`fonts`, `credits`, `gmnb.image`) are relative
 paths inside the theme's own folder; `..`, absolute paths and links that
 lead outside are refused. The same holds for `gmnb.animation` and
 `gmnb.sound`. A picture is never decoded inside a theme's call (a still
 when it is first drawn, after the hook has returned; an animation's
-frames on a thread of their own); reading a file inside a call counts
-against it like any other work, and is small (a tenth of a millisecond
-for a picture of 2 MiB).
+frames on a thread of their own); reading a file inside a call is small
+(a tenth of a millisecond for a picture of 2 MiB).
 
 | What goes wrong | What the user sees |
 |---|---|
-| The file doesn't load: a syntax error, an error while running, the time or memory limit, no table returned, `api` missing | The base look, and a toast: "Theme ‘Name’ couldn't be loaded". Settings shows the message and the line. Nothing is marked: the theme never showed, and each start tries it again, at the cost of its 250 ms and the one call it was in when they ran out (a recipe's reading, at most some 40 ms; a picture's file read, some 35 ms). |
+| The file doesn't load: a syntax error, an error while running, no table returned, `api` missing | The base look, and a toast: "Theme ‘Name’ couldn't be loaded". Settings shows the message and the line. Nothing is marked: the theme never showed, and each start tries it again. |
 | `api` is newer than the app | The same, with "needs a newer GMNB". |
 | `style` fails | The last style that worked, or the base look. A toast, once. |
 | A value is of the wrong type or a key is unknown | That value's base stays. A note under the theme in Settings; no toast. |
-| A number is out of range | It is clamped. A note. |
-| A `draw` fails, runs out of time or exceeds a cap | Nothing is drawn for that layer that frame (the display paints the base way). After 3 failures the hook is switched off until the theme is reloaded, and a toast says so, once. |
-| A `draw` takes more than four times its limit | Switched off at once (a library call the app couldn't interrupt). |
-| `place` fails or runs out of time | The keys stay where they are that frame; `draw` still runs. After 3 failures `place` is switched off. |
-| The memory limit is hit | The theme is unloaded: the base look, and a toast. For this session only: the next start loads it again. |
+| A number outside what it means (a colour's part past 1, a negative size) | It is brought into it. A note. |
+| A `draw` fails | Nothing is drawn for that layer that frame (the display paints the base way), and Settings notes why. It is called again the next time the layer is drawn. |
+| `place` fails | The keys stay where they are that frame; `draw` still runs. |
+| An internal error stops the theme's engine (a panic inside GMNB's Luau binding) | The theme is unloaded: the base look, and a toast. For this session only: the next start loads it again. |
 | GMNB ends unexpectedly while a theme is on (a crash or an abort while it loads, compiles its modules or paints), and starts again | The base look, the theme still chosen, and one toast naming it; Settings says "GMNB quit unexpectedly while this theme was on last time; press Reload, or choose another theme and then this one" ([When GMNB ends while a theme is on](#when-gmnb-ends-while-a-theme-is-on)). |
 | A font or image can't be read or is too big | The theme loads without it; a note. |
 | An animation or sound can't be read, is too big, or isn't what its first bytes promise | The same: drawing it draws nothing, playing it plays nothing; a note. |
 | A picture's file has a sound header and can't be decoded | It has its size and draws nothing; a note, when it is first drawn. |
 | An animation is too heavy to decode in time | It plays slower; a note, once. |
-| `sound` fails or runs out of time | The `sounds` table decides for that event. After 3 failures the function is switched off; a toast, once. |
+| `sound` fails | The `sounds` table decides for that event, and Settings notes why. |
 | There is no sound system | Silence. Settings → Sound says so. No toast. |
-| A module can't be read, is over a limit, isn't a module (by its first bytes, or isn't well-formed), imports something it cannot use, has a start function, declares more than 64 MiB, doesn't compile or can't be started | The theme loads without it: its calls do nothing. A note under the theme in Settings; no toast. |
+| A module can't be read, is over a limit, isn't a module (by its first bytes, or isn't well-formed), imports something it cannot use, has a start function, doesn't compile or can't be started | The theme loads without it: its calls do nothing. A note under the theme in Settings; no toast. |
 | A module is used at the top of the file | The file doesn't load, as for any error there. |
 | A module call is wrong (an export it hasn't, arguments that don't fit, an offset outside its memory) | That call does nothing; a note, once for each place it is made from. |
 | A module traps | An error in the hook, as a Luau error is. |
-| A module call runs out of time | The hook's timeout: as for a `draw` that runs out of time. The module starts afresh. |
 
 ### When GMNB ends while a theme is on
 
@@ -1997,16 +1906,9 @@ changing the saved choice.
   so a theme that tests for one (`if gmnb.ramp then`) finds it and goes the
   way that fails; a theme that must run on 0.3 and on 0.4 tests for
   `gmnb.module` instead.
-- 0.4 also holds a `push_blur` to 1,000 pixels on screen
-  ([Limits](#limits-and-what-happens-when-a-theme-fails)), where 0.3 held
-  only its radius as written: at the scales that took it past that, the
-  software renderer took hundreds of megabytes and seconds (from 2,000),
-  gigabytes (from 5,000), and crashed (at 10,000). A blur or a shadow's
-  blur past its bound is drawn at the bound, with a note, where 0.3
-  refused the frame.
-- And 0.4 refuses a shape (but a rect, a picture or text) that reaches
-  past 2^22 pixels from the layer's origin on screen, which crashes GTK's
-  renderers; 0.3 handed it to GTK.
+- 0.4 holds a theme to none of 0.3's limits on what it draws or how long
+  its hooks take: a frame 0.3 refused (too many calls, a blur past 100,
+  text past 256 bytes, a hook past its time) draws in 0.4.
 - The base look can change between releases. A theme that returns `{}`
   follows it; that is the point.
 - Added to API 1 this way so far: animations, `gmnb.pixels`, `draw:field`
@@ -2054,7 +1956,7 @@ noise.
 
 | Effect | How | Why |
 |---|---|---|
-| The five flavours, and System and Freestyle | **Scripted** (`style`): a flavour is two colours, and every ink and surface is worked out from them against what it lies on. System's icing is the desktop's accent (`ctx.accent`, GNOME's blue when there is none) and its second colour the one most of the way round the wheel from it; Freestyle's are two colour options, shown only while it is chosen. Either keeps its hue and strength at a lightness icing has | Any colour at all can be an icing, so the readability tables are run for the extreme colours of rule 2 (`sprinkles_own_flavours_read`), all round the accent wheel and for random picks (`sweep.rs`); what the layers paint, in colours from both (`what_glazed_paints_reads`). Schemes are kept by flavour, colours and mode, a few dozen at most. |
+| The five flavours, and System and Freestyle | **Scripted** (`style`): a flavour is two colours, and every ink and surface is worked out from them against what it lies on. System's icing is the desktop's accent (`ctx.accent`, GNOME's blue when there is none) and its second colour the one most of the way round the wheel from it; Freestyle's are two colour options, shown only while it is chosen. Either keeps its hue and strength at a lightness icing has | Any colour at all can be an icing, so its readability is checked for extreme colours (`sprinkles_own_flavours_read`), all round the accent wheel and for random picks (`sweep.rs`); what the layers paint, in colours from both (`what_glazed_paints_reads`). Schemes are kept by flavour, colours and mode, a few dozen at most. |
 | Keys as blocks: a line, a glint, a lip, a hard shadow; pressed, the lip is gone | **Declared** (borders and shadow lists with no blur; no transitions at all) | A state that changes at once is the look. |
 | Short keys, in a window near its least (300×400, where Scientific's keys are fourteen pixels high and Programmer's twelve): a thin line, the lip under the key instead of inside it, the sign one Jersey pixel to the pixel | **Declared** (`keys.short`, below 24 pixels: where a number's capitals no longer fit between its key's lines), its gap 3 | The keys shrink with the window instead of holding it open; what has room at forty pixels has none at fourteen. |
 | The tiled wall | A **still** the theme's script draws (`gmnb.image`, `draw:tile`, hard pixels at scale 2 too) | Four colours, 200 bytes; tiling it costs one node. |
@@ -2093,13 +1995,13 @@ the theme is built on that.
 | The swirl | **Scripted field, coloured by the theme's own module** (`background` layer; `paint.wasm`, [Modules](#modules)): the theme works out the design's bent coordinate on a coarse grid in a Luau `buffer`, five times a second, and writes it to its paint when it changes; the paint glides between two snapshots and colours every pixel through the ramp, thirty times a second, into a picture the layer draws scaled up smoothly (`draw:image`) | The smooth part is cheap to compute coarsely and the sharp part (the bands' edges) is the paint's, per pixel. The same picture per pixel in Luau takes 62 ms a frame. The paint is the field pass that was GMNB's own (`draw:field`, removed in 0.4), pixel for pixel: built from `modules/field` ([Fields through a module](theming-media.md#fields-through-a-module)). |
 | One cost at every window size | **Scripted**: the grid has about 3,600 points whatever the window's size (a point every 12 px at 760×640, every 48 px at 4K), at most 256 a side, and the paint is asked for about 160,000 pixels of picture (`quality`: half size at 760×640, less in a bigger window) | The bands grow with the window, so they are as smooth on the coarser grid, and a frame never costs more. |
 | No frame carries a whole snapshot | **Scripted**: the snapshot *after* the two the picture glides between is worked out a fifth of its rows a frame | A snapshot is 1.6 ms of sines; a fifth of one is 0.3. Only the first frame at a new window size works out a whole one. |
-| A slow machine keeps the theme | **Scripted**: that first snapshot times its first nine rows (`os.clock`). Where a whole one would take over 2.5 ms, the grid and the picture are made coarser by as much as brings it to 1.8 (a busy machine is up to three times slower, and the frame of a new size carries a whole snapshot); and a frame that has used 2.5 ms leaves the oldest disturbances for the next | A hook that overruns its 8 ms three times is switched off for good. |
+| A slow machine keeps the theme | **Scripted**: that first snapshot times its first nine rows (`os.clock`). Where a whole one would take over 2.5 ms, the grid and the picture are made coarser by as much as brings it to 1.8 (a busy machine is up to three times slower, and the frame of a new size carries a whole snapshot); and a frame that has used 2.5 ms leaves the oldest disturbances for the next | A slow machine's frames stay smooth. (Until 0.4 a hook that overran its 8 ms three times was switched off for good.) |
 | A frame drawn in between costs nothing | **Scripted**: the layer's clock is quantised to thirtieths of a second. Drawn again inside one (an event came, the colours changed), it has the numbers it had, and so the picture it took: the paint isn't asked again | A module's picture changes 30 times a second at most for each layer; a theme that asks for more is refused and owed a frame (and `ready()` says so before the work is done). |
 | Thirty pictures a second, in step with the screen | **Scripted**: the hook returns the time left of its thirtieth, never a whole thirtieth | A wait of 1/30 s or more is a plain timer (see [Asking for the next frame](#asking-for-the-next-frame)), which is not in step with the screen: the paint ran at 20 pictures a second in one run and 28 in the next. |
 | Stirring, the ripple, the shudder | **Scripted**: a press, a result or an error moves *where the field is looked up* (a twist about the key that swings back; a ring pushed outward from the readout), inside the box of grid points it touches, on both snapshots | The field itself is three sines deep; looking it up somewhere else is four reads and three blends a point, for a few hundred points. |
 | Typing hurries the paint | **Scripted**: each recent press adds to the pace at which the swirl's phase advances, wearing off in a second | A function of the events the layer is handed, with their ages: no state to keep. |
 | Glass keys and panes; the design's hairline, hover and focus ring | **Declared** (style values) | Box drawing is the toolkit's. |
-| How strong the glass is | **Scripted** (`style`): the least strength at which every ink reads over every band, for this set of bands at this window opacity; the glass chosen is never thinner | White on the design's gold is 1.4 to 1. See [the readability rules](#readability-rules). |
+| How strong the glass is | **Scripted** (`style`): the least strength at which every ink reads over every band, for this set of bands at this window opacity; the glass chosen is never thinner | White on the design's gold is 1.4 to 1. |
 | A pressed key clears | **Declared** (`keys.active` with a thinner background, and a slow `transition` back) | The toolkit animates it. |
 | Figures made of paint | **Scripted** (`display` layer): the glyphs as a mask (`draw:push_mask`), and behind them a second, small field coloured by the same paint: a slice of the swirl as one number a point, kept inside the ramp's first band | With one channel and values between 0 and 1 a three-colour cyclic ramp gives only its first two colours and the blend between them, so no figure is ever dark. One ramp serves both layers. |
 | One picture for all of it | **Scripted**: the paint holds eight fields at once (the background's, one for each size of the figures' slices, the tiles'), and the theme has one picture of it, which every layer takes and draws: a module's picture is kept per layer, so each readout (two on the converter, three in a page's crossfade) and each tile has its own version and allowance | Readouts drawn in the same thirtieth would otherwise take turns with one picture. |
@@ -2108,7 +2010,7 @@ the theme is built on that.
 | The panel's hairline round the readout | **Scripted** (`display` layer, `draw:border`) | The readout's own style has a background and a radius, no border. |
 | Keys swirling into place | **Scripted** (`place`): each key turned about the keypad's middle and brought in, the nearest first | |
 | The tiles in Settings | **Scripted** (`preview`): a 17 × 11 field through each set's ramp (System's and Freestyle's as their colours are now), coloured by the paint | A tile is drawn once and stands, and takes nothing of a window layer's picture. |
-| A paint that stops | **Scripted**: a call of the paint stopped at its deadline starts it afresh, its memory as on load, and the theme isn't told; the paint says so (`render` answers 0, `made` 0 for a slot the theme believes made or gave a ramp, asked too before a new ramp is written), and the theme writes everything again: the next frame is the one a Swirls never stopped draws, flowing or still, with a new ramp or not | An edited copy whose `paint.wasm` is missing or broken: the module is left out, with a note, and no paint is drawn. |
+| A paint that has nothing | **Scripted**: the paint says when it has nothing of what the theme wrote (`render` answers 0, `made` 0 for a slot the theme believes made or gave a ramp, asked too before a new ramp is written), and the theme writes everything again: the next frame is the one it would have drawn, flowing or still, with a new ramp or not | An edited copy whose `paint.wasm` is missing or broken: the module is left out, with a note, and no paint is drawn. |
 | The sounds | **Recipes** (`gmnb.synth`) and a **scripted** choice (`sound`): number keys fall on seven notes of one scale, and a result rings the last three that were typed | |
 | One look in light and in dark | **Scripted**: `style` doesn't read `ctx.dark` | The page it comes from has one look. |
 | A see-through window: ribbons of paint under the glass | **Scripted** (`background` layer with `fade = false`, and `style`): the paint's ramp is made with its bands' own opacities, the dark band's falling to nothing at 0.5 and the bright ones' to two fifths at 0.1 (a ramp for each 64th of opacity); `window.background` is a veil of the dark band under the paint, going from 1 to 0.7, so that the glass and what the faint text needs go from an opaque window's to a see-through one's over that range (by under 0.05 of the glass's opacity a 64th) rather than at once; the glass is as strong as its text needs over that paint and over the desktop, its hairline a little brighter as the paint clears; the figures and tiles stay solid | Faded as a whole, the near-black band laid a grey smoke over the desktop and the colour went with it. With the dark band gone first, the desktop shows clear between ribbons that keep their colour, and the glass is the same glass. |
@@ -2152,8 +2054,8 @@ two arcs, as it measured beside it:
 | Resident memory (the base look: 69 MiB) | 86 to 90 MiB at 760×640 (78 to 82 with GMNB's own pass): some 6 MiB of it the module compiler's own code, read in to compile the paint, and 0.7 to 0.9 MiB the paint's memory (11.5 MiB declared, touched as used) | 81 to 84 MiB living, 79 held still (in these runs: the base look 71, Swirls 84) | 79 MiB living, 77 held still |
 
 `crates/gmnb-theme/tests/swirls.rs` prints the hook's figures
-(`what_a_frame_costs`) and holds the background inside its limits at
-window sizes from 300×400 to 3840×2160; `tests/aurora.rs` does the same
+(`what_a_frame_costs`) and times the background against the 8 ms a frame
+had when GMNB timed hooks, at window sizes from 300×400 to 3840×2160; `tests/aurora.rs` does the same
 for Aurora.
 
 Half of what a living Aurora cost the software renderer was neither its
@@ -2229,9 +2131,8 @@ seven palettes, System and Freestyle, the living background, glass keys,
 glows, ripples, the pointer's light, the cascade, the readout's effects,
 the palette tiles, Outfit), and its author is free to refine any of them.
 The 0.2.0 reference pictures are a starting point to judge it against by
-eye, not a threshold. What is not optional: the [readability
-rules](#readability-rules), the limits, and a still picture under reduced
-motion.
+eye, not a threshold. What is not optional: text that reads on what it
+lies on, and a still picture under reduced motion.
 
 One thing was not refined but made again: the aurora itself. 0.2's was
 four soft blobs of colour behind frosted glass, and looked like purple
@@ -2255,7 +2156,7 @@ Where 0.3's structure changed for the base look, Aurora follows it:
 | Toolkit-drawn text fields | libadwaita's entry | Aurora's `field` values, matched to it by eye |
 | Thresholds and sizes not in `layout` (wide at 620 px, the new-window size) | 0.2's | DGMNB's |
 | The drift's phase | Starts at 0 s when animated | Starts from the still frame (37 s) |
-| Readability under see-through | Judged by eye: a fixed tint under the keys, the readout and the panels, a halo around the rest | A frost of the sky's own colour under every surface that carries text, `plain` panes included, as strong as that palette needs at that opacity to pass the [see-through rule](#readability-rules) over what the window then shows, and no stronger; the graph's canvas turns almost solid |
+| Readability under see-through | Judged by eye: a fixed tint under the keys, the readout and the panels, a halo around the rest | A frost of the sky's own colour under every surface that carries text, `plain` panes included, as strong as that palette needs at that opacity for its text to read over what the window then shows, and no stronger; the graph's canvas turns almost solid |
 | A see-through window | The whole background faded, aurora and all | The sky clears and the aurora stays: its lights hang over the desktop, seven tenths or more of them at any opacity, behind the frosted glass of the keys ([See-through windows](#see-through-windows)) |
 | Glass in the dark | White, thin | Smoked with the sky's own colour: a key dims the aurora behind it and keeps its hue. Thin on keys; thicker on panels and under text straight on the page (the veil), where the small and the coloured text is |
 | Text that steps back (captions, expressions, the number bases' names) | The text colour at about 0.6 whatever the palette: 4.1 to 4.4:1 in the light ones | The least opacity, from 0.62 up, that reaches 4.5:1 on that palette's glass over its sky and over each of its lights |
@@ -2267,151 +2168,6 @@ Where 0.3's structure changed for the base look, Aurora follows it:
 | A pulse | One bloom | A ray of the aurora's own light rising from the key, as high as its note; the equals key's and a result's light the sky round them too; a new palette sends up four, left to right, as its chord plays |
 | A toggle key that is on (2nd, hyp) | The equals key's gradient at 0.85: its small text fell to 2.5:1 in the light palettes | The gradient solid, deepened until the text reaches 4.5:1 |
 | The keyboard's focus ring | The toolkit's: the accent at half opacity, 2 px inside the control, about 2:1 on the page and 2.2:1 on a key | The accent, solid, 2 px a pixel out from the control; round a key, which lies on the aurora itself, a line of the sky's colour along each side, and the accent moved 9:1 from that line, so that one of the two reaches 3:1 or more over the sky, over any light and over any desktop that shows through, at any opacity (rule 5) |
-
-## Readability rules
-
-Built-in themes must pass these; they are tests in `crates/gmnb-theme`
-(and `appcore` for the base colours). They run the real themes in the
-real engine, without a display.
-
-**1. The base colours** (today: DGMNB's `any_accent_stays_readable`). For
-no accent, `#ffff00`, `#000000`, `#ffffff`, `#808080`, `#0000ff` and
-`(0.894, 0.651, 0.404)`, light and dark:
-`on_accent` on `accent` ≥ 4.5; `accent_text` on `bg` and on `surface` ≥ 4.5;
-`fg` on `surface` ≥ 12; every `series` colour on `bg` and on `surface` ≥ 3.
-
-**2. Aurora's palettes** (today: `auroras_palettes_stay_readable` in
-`crates/gmnb-theme/tests/css.rs`). For all seven palettes, and for System and
-Freestyle generated from white, black, `#808080`, `#ffff00`, `#0000ff`,
-`#00ff00` and `#7c4dff` (with the complement, and with the colour twice),
-light and dark: the equals key's text on its gradient's two ends and
-middle ≥ 3; the accent on the background's top and bottom colours ≥ 4.5;
-every graph colour on both ≥ 3; text on both ≥ 4.5. The test calls
-Aurora's own `style` and reads the resolved values.
-
-**3. Every text on what is under it** (new). For the base look and each
-built-in theme, each of its palettes, light and dark, at opacity 1: for
-every pair in a fixed table of (text, the fills beneath it, bottom-most
-last) the text's contrast against the composited fill is at least 4.5,
-or 3 where the text is 24 px or larger (19 px if weight ≥ 700), is an
-icon, a graph line, an operator key's glyph (÷ × − +: a symbol, not
-text to read; DGMNB's own light palette puts them at 4.1 on `surface2`),
-or a selected row's label (the sidebar's current page, the current
-radix: [open point 11](#open-points)). Gradients are checked at both ends and the
-middle. A translucent stack is composited over `window.background`'s
-colours. Disabled text is exempt, as in WCAG. The table covers: each key
-class and `keys.on`; `text_button` at rest and checked; the header title;
-the readout's value and expression; history expression and result;
-sidebar rows at rest and checked; `segmented` and `panel.tabs` items at
-rest and checked; `field` text and placeholder (placeholder: 2.45, see
-open point 9); chips
-and the whimsy chip; lit bits; radix names and values; calendar days at
-rest and checked; the toast; the graph's labels, axes and each series
-colour on the canvas (which lies on the backdrop, not in a `plain`
-container); the readout's value, its error colour and its expression on
-the readout's own scrim; a card's heading. For Aurora the whole table is
-`auroras_page_texts_read`, and `auroras_generated_palettes_read` runs it
-again for System and Freestyle generated from rule 2's colours. For
-Sprinkles it is `sprinkles_page_texts_read`, in each of its seven flavours,
-and `sprinkles_own_flavours_read` runs it again for System and Freestyle
-iced in rule 2's colours (with the complement, and with the colour twice);
-`sweep.rs` runs it for both all round the accent wheel
-(`sprinkles_under_any_accent_reads`) and for random picks
-(`sprinkles_freestyle_random_colours_read`), as it does for Aurora's.
-The table sees a style's fills, not what a layer draws, so a theme whose
-layers paint under text, or paint the text, owes a test of its own:
-Sprinkles' is `what_glazed_paints_reads` (`tests/sprinkles.rs`), which runs
-the layers and holds the header's title and buttons to 4.5 on both
-stripes of the awning its background layer draws, and every colour of
-a glazed number, read out of the icing's picture pixel by pixel, to 3
-on the readout's fill (and digits under 28 px, which are not large
-text, wear no icing), in every flavour and in System and Freestyle in
-colours from rule 2's and round the wheel. The
-bits' indexes need 2.45, as the placeholder does (open point 9):
-`the_bits_indexes_read`.
-
-**Over a background the theme draws.** The table composites over
-`window.background`. A theme whose `background` layer covers that with a
-picture of its own must read over the picture: its `window.background`
-names the picture's colours, and the table is run once more with every
-colour the layer can draw under the window in turn. For Swirls those are
-the 768 entries of its ramp (three bands and every blend between two),
-taken from the ramp its background layer draws through (on a see-through
-window each entry has its own opacity and lies over the veil and the
-desktop, and
-`swirls_reads_at_every_opacity` runs them at every twentieth from 0.1
-to 1):
-`swirls_texts_read_over_every_colour_of_the_field`, for each of its eight
-sets of bands under each of its three strengths of glass;
-`swirls_own_colours_read_over_every_colour_of_the_field` for System and
-Freestyle worked out from rule 2's colours, and (a long sweep, run with
-`--release -- --ignored`)
-`swirls_under_any_accent_read_over_every_colour_of_the_field` from
-colours all round the wheel and sixty at random; and `tests/swirls.rs`
-holds its layers to that table: every pixel they draw, stirred or still,
-is one of those entries, for System and Freestyle as their colours
-change too (`own_colours_paint_in_their_own_ramp`). The figures its `display`
-layer paints are checked the same way, on what they lie on. The plain
-table for Swirls is `swirls_page_texts_read`.
-
-For Aurora they are the sky, each of the palette's lights at its height,
-and every blend of the two (its layer draws the lights through a mask,
-and its pulses into the same mask; `tests/aurora.rs` holds every frame
-to that, pixel by pixel:
-`the_background_is_lights_and_stars_and_nothing_else`), and a star.
-`auroras_texts_read_over_every_colour_of_the_sky` runs the table over
-them at 17 heights and five strengths of the mask, in each of the seven
-palettes and in System and Freestyle from rule 2's colours, light and
-dark; see-through (rule 4) over what the window then shows, the sky
-thinned over a black and a white desktop and the lights as strong as
-the layer draws them there, at seven opacities for the palettes.
-`tests/sweep.rs` does the same round the colour wheel and for random
-pairs of colours.
-
-**4. See-through** (new; 0.2 judged this by eye). The same table at
-opacity 0.1 and 0.5, each stack composited over
-`over(alpha(window.background, opacity), desktop)` for a black and for a
-white desktop. Every pair must reach **3**; in the base look, `fg` pairs
-must reach 4.5 (its scrim is computed to). Halos are not counted. Text
-straight on a page counts wherever the style puts something under it in
-`plain.background`: the base look's scrim, Aurora's frost, Sprinkles' cards
-(solid at every opacity: only its wall thins).
-
-**5. The focus ring** (new). The keyboard's focus is never hidden. For
-the base look and each built-in theme, each palette, light and dark, at
-opacity 1, 0.5 and 0.1 (see-through over a black and a white desktop, as
-rule 4): every ring (`focus`, `date.calendar.focus`,
-`converter.value.focus`) is at least 1 px wide and reaches **3** on what
-it lies on. Around a key: the window's background (for Swirls each of
-the 768 colours of its field), and the key's own fill where the ring is
-inside it, the ring or its `edge` counting. Around a control on the
-page's surfaces (`plain`, the header, the sidebar, a panel, the narrow window's sheet, the card Settings' rows lie on): that
-surface, the ring alone. The calendar's ring: the popover, and a day. A
-converter value's: its pane, and its field. A ring left to the toolkit
-(`native` lists `focus`) is judged as libadwaita draws it: its accent at
-half opacity, 2 px inside the control. The tests are
-`every_focus_ring_reads` (Aurora's and Sprinkles' System and Freestyle
-from rule 2's colours too), `every_focus_ring_reads_at_every_opacity`
-(every twentieth from 0.1 to 1),
-`swirls_focus_ring_reads_over_every_colour_of_the_field` (Swirls' System
-and Freestyle from rule 2's colours, round the wheel and at random in the
-field tests above) and `auroras_focus_ring_reads_over_every_colour_of_the_sky`
-(`tests/css.rs`), and in the running app `tests/focus.rs`, which looks at
-the pixels around a key. A see-through window's backdrop can be any
-colour between the window's and the desktop's, so a ring round a key
-there is kept [9:1 from its edge](#text-surface-control-state).
-
-The same floor holds for every theme, not only the built-in ones, at the
-window's own colours (`crates/gmnb-theme/src/focus.rs`): a ring under
-1 px, or under 3:1 on what it lies on (with its edge around a key; and, for
-`focus`, the header, the sidebar, a panel, the narrow window's sheet, the card (`stock.card` where `native` lists `card`), `stock.window` (Settings is drawn on it) and `plain`, outside its control or
-inside it, the ring alone), is
-the base look's ring instead (2 px just outside the control, in the
-theme's `accent_text`, else its `fg`, else black or white, whichever
-reads), and Settings notes why. A `native` ring that doesn't reach 3:1
-is the app's ring instead, held to the same floor. So `width = 0`, a
-transparent colour, or the colour of the keys, can't hide where the
-keyboard is (`a_ring_that_would_hide_the_focus_is_the_base_looks`).
 
 ## For implementers
 
@@ -2430,7 +2186,7 @@ keyboard is (`a_ring_that_would_hide_the_focus_is_the_base_looks`).
 | `GMNB_POINTER="x,y"` | A pointer position for the first keypad's layer, as now. |
 | `GMNB_BENCH="themes=base,aurora,swirls,base;opacity"` | Measure: each theme switch, and an opacity drag from 1 to 0.1 and back, each to the end of the next painted frame; prints the figures and the hub's counters, and quits. |
 | `GMNB_SCREENSHOT=<file.png>` | Render the window to a picture once it has settled, then quit. |
-| `GMNB_THEME_STATS` | Print the hub's counters once the window has settled, after 1.2 s or after as many milliseconds as its value: Luau machines, `style` calls, provider loads and their property counts; and for the layers the frames drawn by kind, the milliseconds their hooks and their replay took, the timers and frame callbacks ever armed and alive now, and each hook's failures; and for a theme's animations the media threads ever started (0 in the base look), the thread's wake-ups, the frames it decoded and the processor time they took; and Settings' calls into the theme (made, the passes they were made in, the longest pass in processor time), with a line `Settings has its answers` whenever it has made them all, and the processor time Settings took to open (`GMNB_PREFS=1`). |
+| `GMNB_THEME_STATS` | Print the hub's counters once the window has settled, after 1.2 s or after as many milliseconds as its value: Luau machines, `style` calls, provider loads and their property counts; and for the layers the frames drawn by kind, the milliseconds their hooks and their replay took, the timers and frame callbacks ever armed and alive now; and for a theme's animations the media threads ever started (0 in the base look), the thread's wake-ups, the frames it decoded and the processor time they took; and Settings' calls into the theme (made, the passes they were made in, the longest pass), with a line `Settings has its answers` whenever it has made them all, and the time Settings took to open (`GMNB_PREFS=1`). |
 | `GMNB_SOUND=0` | No sound for the run; nothing sound-related is created. `null`: the mixer runs with no sound server, for tests. |
 | `GMNB_SOUND_DUMP=<folder>` | Every sound the theme makes is written there as a WAV file. |
 | `GMNB_DATE_TO=YYYY-MM-DD` | The date page's "To" date (the comparison's "Date with a result"). |
@@ -2488,7 +2244,7 @@ readout). On the date page a day picked and add/subtract switched are
 
 | Where | What |
 |---|---|
-| `crates/gmnb-theme/src/draw.rs` | The `draw` table: every call recorded into a `DisplayList` of typed `Op`s, the caps, the push/save stack |
+| `crates/gmnb-theme/src/draw.rs` | The `draw` table: every call recorded into a `DisplayList` of typed `Op`s, the push/save stack |
 | `…/path.rs`, `…/picture.rs` | Paths (tables of numbers a Luau builder writes; read when drawn) and pictures (a file's header for its size; pixels made when first drawn; an animation's timeline; pictures a theme or its module fills) |
 | `…/removed.rs` | What 0.4 removed (`draw:field`, `gmnb.ramp`, `gmnb.noise`): calls that say so |
 | `…/layer.rs`, `theme.rs` | The frame a hook is told, in host tables kept between frames; `Theme::draw` and `Theme::preview` |
@@ -2531,46 +2287,24 @@ toolkit code knows Aurora.
 
 ### What a frame costs
 
-Measured for the language choice: 1000 frames of 300 calls into the app,
-with the sandbox, memory limit and deadline on, averaged 76 µs. Aurora
-makes 9 draw calls for a still background and 22 with thirteen pulses at
-once, about 30 for a keypad with the pointer over it, and about 115 for
-a nine-digit readout mid-animation in the dark (each digit twice, its
-glow and itself, each inside a save and three transforms).
-
-Measured in the real engine, under the real limits (`tests/draw.rs`,
-medians of 200 frames): the background with thirteen pulses 0.26 ms, a
-keypad with the pointer over it and a ripple 0.13 ms, the readout
-mid-result 0.06 ms; the limit is 8 ms. Most of a frame is the theme
-making colours and gradients: the `gmnb` library's functions therefore
-run with the heap cap lifted (each builds one small value), which more
-than halved the background's frame. The cap is checked as it is put
-back, so it holds through them to within that one value.
+Aurora makes 9 draw calls for a still background and 22 with thirteen
+pulses at once, about 30 for a keypad with the pointer over it, and about
+115 for a nine-digit readout mid-animation in the dark (each digit twice,
+its glow and itself, each inside a save and three transforms). Measured
+in the real engine (`tests/draw.rs`, medians of 200 frames): the
+background with thirteen pulses 0.26 ms, a keypad with the pointer over
+it and a ripple 0.13 ms, the readout mid-result 0.06 ms. GMNB doesn't
+time a frame or count what it draws: a theme's frame takes as long as its
+code does.
 
 ### The sandbox, exactly
 
 mlua 0.12 with the `luau` feature only (no `send`, no JIT). In this order:
-create the machine with a memory limit of 8 MiB; remove `require` and
-`loadstring`; register `gmnb`; call `sandbox(true)`. Load every chunk with
-`ChunkMode::Text`. Run every call into the machine under an interrupt
-that fails once the call's deadline has passed, and keep the deadline in
-force until the call returns to Rust (a `pcall` in the theme can catch
-the interrupt's error once; it must not buy more time).
-
-Luau checks the interrupt only in its own instructions and the pattern
-matcher's steps, never inside a library function's loop. So, before the
-libraries are frozen: the searches and `table.move` refuse work past the
-caps above; and the library functions that call a function they are
-handed (`table.sort`'s comparator or `__lt`, `table.find`'s `__eq`,
-`table.foreach`, `table.foreachi`, `string.format`'s `%*` and
-`__tostring`) call it from Luau, so that one library function can't call
-another once per element with no check between (`print` checks the
-deadline itself between its arguments). `table.sort` compares strings
-from Luau too: two long strings alike to their last byte cost their
-length at each comparison. An error a library function
-raises inside one of these names no line of its own (the traceback has
-the theme's); a comparison that fails inside `table.sort`, of strings or
-tables, says `library:0:`.
+create the machine; remove `require`, `loadstring`, `getfenv`, `setfenv`
+and `newproxy`; register `gmnb`; freeze what the globals reach; call
+`sandbox(true)`. Load every chunk with `ChunkMode::Text`. The machine has
+no memory limit, no interrupt and no deadline: GMNB doesn't limit how
+long a theme's code runs or how much memory it takes.
 
 ### Tests the engine must have
 
@@ -2584,23 +2318,20 @@ tables, says `library:0:`.
 3. A theme returning `{}` resolves to exactly the base `Style`.
 4. Unknown keys and wrong types warn and leave the base value; they never
    fail the theme.
-5. Each limit in the table above, hit on purpose, gives the listed result
-   and leaves the app in the base look or with the hook off.
-6. No theme, or a theme whose hooks return `nil`: no timer and no tick
+5. No theme, or a theme whose hooks return `nil`: no timer and no tick
    callback is installed. The policy is tested with a clock it is handed
    (`sched.rs`: `nil` answers "arm nothing"); the app's sources are
    counted in its code (`theming_installs_no_sources`: a timer or a frame
    callback is made in one function only, from that answer); and the
    running app says how many it ever armed (`GMNB_THEME_STATS`).
-7. The built-in themes type-check against `types/gmnb.d.luau`, and every
+6. The built-in themes type-check against `types/gmnb.d.luau`, and every
    key they return is one the definitions name.
-8. The readability rules above.
-9. Settings: the 0.2 migration, and each entry loading by itself.
-10. Media and sound: the eleven tests in
+7. Settings: the 0.2 migration, and each entry loading by itself.
+8. Media and sound: the eleven tests in
     [the media chapter](theming-media.md#tests) (the synthesiser's test
     vectors, no sound system, the caps, nothing running at rest or in the
     base look, bad files, DGMNB linking none of it).
-11. The themes folder (`crates/gmnb-theme/tests/install.rs`,
+9. The themes folder (`crates/gmnb-theme/tests/install.rs`,
     `apps/gmnb/tests/themes_folder.rs`): the first start writes each
     built-in theme once, exactly; one deleted isn't written again; restore
     brings back only what is missing; an update replaces only a folder
@@ -2612,29 +2343,23 @@ tables, says `library:0:`.
     watching the folder once Settings is closed; and *Open themes folder*
     opening the folder in the app `mimeapps.list` names, on a private bus
     whose stand-in portal GTK would have used and isn't asked.
-12. Settings' calls into a theme (`apps/gmnb/src/paced.rs`, and in the
-    running app `tests/settings.rs`): a theme with 24 options of 16
-    tiles whose hooks each take 6 ms opens Settings in one pass, no pass
-    is much over its budget and one call, every call is made in the end
-    with none failed, none is made once Settings has closed, and the
-    opacity slider moved nine times in one frame calls `style` once.
-13. A background layer on a see-through window (`contract.rs`,
+10. Settings' calls into a theme (`apps/gmnb/src/paced.rs`, and in the
+    running app `tests/settings.rs`): one call a pass, every call made in
+    the end, none once Settings has closed, and the opacity slider moved
+    nine times in one frame calls `style` once.
+11. A background layer on a see-through window (`contract.rs`,
     `a_background_layer_may_thin_itself`; in the running app
     `tests/see_through.rs`): faded with `window.background` unless its
     table says `fade = false`, then at full strength over it; the same
     picture either way on an opaque window; the key noted on any other
     layer.
-14. Modules (`crates/gmnb-theme/tests/modules.rs`, `module_lazy.rs`; in
+12. Modules (`crates/gmnb-theme/tests/modules.rs`, `module_lazy.rs`; in
     the running app `tests/modules.rs`): a module that fills a picture,
-    end to end, hashed; every limit hit on purpose (too many, too large,
-    memory grown past 64 MiB, 65 536 pages declared, an import, a start
-    function, malformed and truncated files); an endless loop in a frame
-    (`Timeout(8ms)`, one strike, three switch the hook off) and in a hook
-    given a load's 250 ms; under `pcall`, and 100 of them; the module
-    afresh after a timeout; recursion and traps; `take` at a bad offset;
-    the allowance and the owed frame; a hook never run before its
-    theme's modules are ready; listing never compiling; the base look and
-    a theme with no module making no engine, signal handler, timer or thread
+    end to end, hashed; an import, a start function, malformed and
+    truncated files; recursion and traps; `take` at a bad offset; the
+    allowance and the owed frame; a hook never run before its theme's
+    modules are ready; listing never compiling; the base look and a theme
+    with no module making no engine, signal handler or thread
     (`GMNB_THEME_STATS`' `modules`); the watch reloading a theme when one
     of its modules changes.
 
@@ -2650,49 +2375,32 @@ Decided here, and worth a second look by the owner:
 3. **"Use the desktop's accent colour"** joins Settings (DGMNB has it).
 4. **Old settings keys are kept**: written back unchanged, so going back
    to 0.2 afterwards finds the palette it had.
-5. **Themes are code.** They are sandboxed, limited and can only change
+5. **Themes are code.** They are sandboxed and can only change
    how GMNB looks and sounds, but installing one is still running someone's
    script, and no protection is complete. GMNB is not responsible for the
    actions of third-party themes; Settings says so beside *Open themes
    folder*, and asks users to make sure they trust the theme author.
-6. **Operator glyphs count as symbols** in the readability rules (3:1).
-   As text (4.5:1) the base look itself would fail: in the light palette
-   `accent_text` on `surface2`, where the operator keys put it, is 4.1:1.
-   The alternative is to move `accent_text` in `appcore`, which changes
-   DGMNB's pixels.
-7. **Theme fonts stay loaded** until the app exits (Pango can add a font
+6. **Theme fonts stay loaded** until the app exits (Pango can add a font
    file to a font map but not take it out).
-8. **Media and sound** have their own list:
+7. **Media and sound** have their own list:
    [Open points](theming-media.md#open-points).
-9. **A placeholder and the bits' indexes need 2.45:1**, not 3. DGMNB's
-   light palette puts `fg_faint` on `surface` at 2.49:1 and on `bg` (the
-   indexes) at 2.46:1, and the base look is DGMNB's. The alternative is to
-   raise `fg_faint` in `appcore`, which changes DGMNB's pixels. On a
-   see-through window the base look deepens the indexes toward `fg_dim`
-   just enough to keep 2.45 over a black desktop (2.28 otherwise), rather
-   than thicken the scrim under every `plain` container for them.
-10. **The base look's text is set as DGMNB sets it** where the pages draw
+8. **The base look's text is set as DGMNB sets it** where the pages draw
    it (`widgets/fit.rs`): unhinted, each glyph at the nearest quarter
    pixel, the capitals centred on a whole pixel, a key's line about
    DGMNB's fractional cell. The toolkit's own labels were hinted (until
-   point 12) and are centred by their line height; on the date page, the converter and the
+   point 9) and are centred by their line height; on the date page, the converter and the
    graph pad those missed the comparison's ink-colour and blur limits by
    a little. The keypads' labels (`widgets/keypad.rs`) and the readouts
    (`widgets/display.rs`) are set the same way, by the same functions.
-11. **A selected row's label counts as a mark** in the readability rules
-    (3:1): the sidebar's current page and the current radix are
-    `accent_text` on the accent at .16, which DGMNB's own colours put at
-    3.6:1 light and 4.4:1 dark. The tint shows the selection too. The
-    alternative is again to move `accent_text` in `appcore`.
-12. **GMNB draws text unhinted, as DGMNB**, whatever the desktop's font
+9. **GMNB draws text unhinted, as DGMNB**, whatever the desktop's font
     settings say ([Text in its place](#text-in-its-place)). It applies to
     every theme and to the dialogs, and to the toolkit's own labels.
-13. **The built-in themes are folders in the themes folder**
+10. **The built-in themes are folders in the themes folder**
     ([The themes folder](#the-themes-folder)). *Restore built-in themes*
     shows only while one of them has no folder. A theme deleted while
     Settings is closed keeps showing until Settings opens or GMNB starts
     again: nothing watches the folder at rest.
-14. ***Open themes folder* in the Flatpak uses the portal's `OpenFile`,
+11. ***Open themes folder* in the Flatpak uses the portal's `OpenFile`,
     not `OpenDirectory`.** As of xdg-desktop-portal 1.22, `OpenDirectory`
     opens the folder that *holds* the one it is given (through
     `org.freedesktop.FileManager1.ShowItems`, the themes folder selected
@@ -2706,26 +2414,18 @@ Decided here, and worth a second look by the owner:
     the portal's name can be started and its OpenURI is version 3 or
     later), sandboxed or not, and the portal then looks the handler up in
     its own environment, or asks.
-15. **Settings' theme calls are paced, not capped**: a theme whose hooks
-    all run just under their limits still gets every tile drawn, about
-    a pass a frame, while Settings is open, rather than blanks after a
-    total. Each change of `ctx` starts the tiles again (an opacity drag
-    redraws a pass a frame).
-16. **The focus ring's floor is judged on what the ring lies on**, not
-    on the control it rings ([rule 5](#readability-rules)): a ring outside
-    a key covers the page, not the key. DGMNB's own ring is `accent_text`
-    touching an equals key filled with `accent`: 1.2:1 to that key (1.1
-    in the dark), 4.5:1 and more to the page. Judged against its key, the
-    base look would fail its own floor. A ring the colour of its key's
-    fill, inside it, is caught.
-17. **A ring's `edge` is drawn around a keypad's keys only**: they are
+12. **Settings' theme calls are paced, not capped**: one call a pass,
+    each pass an idle callback after the window has drawn, while Settings
+    is open, every tile drawn in the end. Each change of `ctx` starts the
+    tiles again.
+13. **A ring's `edge` is drawn around a keypad's keys only**: they are
     the controls that lie straight on the window's background and
     whatever a theme draws there. Elsewhere a control lies on one of the
     style's own surfaces, where a ring of one colour can be checked (the
     toolkit draws an outline in one colour; a second line there would
     need every control's own shadows rewritten). On a see-through window
     the base look's ring has an edge of `bg`, and its colour is moved
-    9:1 from it (rule 5 over a black desktop: 1.15:1 without them in the
-    light palette at 0.5, and an edge alone left 2.15:1 at 0.7), which
+    9:1 from it (over a black desktop: 1.15:1 without them in the light
+    palette at 0.5, and an edge alone left 2.15:1 at 0.7), which
     Sprinkles, whose ring starts from it, keeps. At opacity 1 the
     ring is DGMNB's.

@@ -276,11 +276,11 @@ end
   then draws what the picture holds, the other's). Two layers that set
   the same bytes cost one change. (A module's picture is kept per layer:
   [theming.md](theming.md#modules).)
-- The buffer is yours and counts against the theme's 8 MiB of memory; the
-  picture is the app's and counts against the image budget.
+- The buffer is yours, in the theme's own memory; the picture is the
+  app's and counts against the image budget.
 
-A pixel costs about 17 ns to write and far more to compute, and a `draw`
-call has 8 ms. Measured: one plain write per pixel fills 380×320 in
+A pixel costs about 17 ns to write and far more to compute, and a frame
+at 60 a second has some 16 ms. Measured: one plain write per pixel fills 380×320 in
 2.1 ms; a real effect worked out per pixel in Luau managed 95×80 in
 3.9 ms. So this is for small pictures, pictures that change rarely, and
 pixel art. For a whole window of smooth colour, use a field
@@ -400,13 +400,10 @@ hand): when it wouldn't, skip the work and draw the picture you have, and
 the app draws the layer once more when it can. A take of the bytes the
 layer shows already costs nothing.
 
-**A module that starts afresh.** A module stopped at its hook's deadline
-starts afresh at its next call, its memory as when it was loaded
-([Modules](theming.md#modules), rule 5), and the theme isn't told. For
-`modules/field` that means its ramps are gone: `render` answering 0, or
-`made` 0 for a ramp the theme believes made, is how a theme finds out. It
-then writes everything again (every slot's ramp and snapshots) and asks
-once more. Swirls' `forget` is that.
+**A module that has nothing yet.** `render` answering 0, or `made` 0 for
+a ramp the theme believes made, is how a theme finds out that
+`modules/field` has no ramps: it then writes everything again (every
+slot's ramp and snapshots) and asks once more. Swirls' `forget` is that.
 
 **Moving it.** Changing the field every frame is wasteful: it changes
 slowly. Compute it a few times a second, write the snapshot after it to
@@ -602,8 +599,7 @@ would see (see [Events](theming.md#events)), in window coordinates, with
 | `{ sound = …, volume = …, rate = …, pan = …, delay = … }` | Play it that way (single numbers, one sound). |
 | a list of those | Play them together: a click now, a chime in 80 ms (0.3: up to 4; since 0.4 any number, held by the voices and the queue). |
 
-It has 2 ms, and like a draw hook it is switched off after three
-failures; the table then decides alone. It sees `result` on every page
+When it fails the table decides for that event. It sees `result` on every page
 (the converter gives one with each digit) and with every `cause` (the
 running total `+` shows is `"operator"`), and `option` when the user
 changes one of the theme's options, none of which the table plays.
@@ -860,16 +856,14 @@ These rows join [the contract's table](theming.md#limits-and-what-happens-when-a
 | Voices at once; plays per event; the same event again | 256 (0.3: 12); any number (0.3: 4); not within 30 ms |
 | A `sounds` entry's list | any number of sounds (0.3: 8) |
 | A play: `volume`; `rate`; `pan`; `delay` | 0 to 1; 1/1024 or more, no upper bound of its own (0.3: 0.5 to 2); −1 to 1; 0 to 86 400 s, a play more than a second ahead held by the sound thread, keeping no output going, until a second before it starts (0.3: 0 to 1 s) |
-| Time: one `sound` call | 2 ms |
 
 **A picture is never decoded inside one of the theme's calls.** A still
 is decoded when it is first drawn, after the hook that drew it has
 returned; an animation's frames on a thread of their own. What does
-happen inside the call counts against its time limit like any other work
-done on the theme's behalf: reading a file (a tenth of a millisecond for
-a picture of 2 MiB), counting an animation's frames, copying a buffer in
-`canvas:set`, and a module's call and `picture:take`, which are part of
-drawing. All of it is bounded by the sizes above.
+happen inside the call is small: reading a file (a tenth of a millisecond
+for a picture of 2 MiB), counting an animation's frames, copying a buffer
+in `canvas:set`, and a module's call and `picture:take`, which are part
+of drawing.
 
 | What goes wrong | What the user sees |
 |---|---|
@@ -878,10 +872,10 @@ drawing. All of it is bounded by the sizes above.
 | An animation is too heavy to decode in time | It plays slower. A note, once. |
 | `canvas:set` or a module picture's `take` is called more often than allowed | It returns `false`; the picture's last version is drawn again. The layer is drawn once more when there is room, so what stands is never out of date. No note. |
 | A buffer is the wrong size for its picture | That call does nothing; a note, once per call site. |
-| `draw:field`, `gmnb.ramp` or `gmnb.noise` is called | An error: `removed in GMNB 0.4`, and what to use instead. At the top of the file the theme doesn't load (Settings says why); in a hook, the hook fails, a strike, the same words each time (one note). |
+| `draw:field`, `gmnb.ramp` or `gmnb.noise` is called | An error: `removed in GMNB 0.4`, and what to use instead. At the top of the file the theme doesn't load (Settings says why); in a hook, the hook fails, the same words each time (one note). |
 | A recipe has an unknown key or a value of the wrong type | That value's default is used; a note. A number out of range is clamped; a note. |
 | A recipe has no layers, or more than the limits allow | The sound is silent; a note. |
-| `sound` fails or runs out of time | The `sounds` table decides for that event. After 3 failures the function is switched off; a toast, once. |
+| `sound` fails | The `sounds` table decides for that event; a note. |
 | There is no sound server, or it goes away | Silence. Settings → Sound says "No sound system found". No toast. |
 
 ## What is in API 1 and what is deferred
@@ -930,7 +924,7 @@ proves not to be enough.
 |---|---|---|
 | `crates/gmnb-media` (new) | What a file is and how big (`sniff.rs`); decoding stills (`still.rs`); an animation's timeline (`anim.rs`), its frames composited (`stream.rs`), the player and its thread (`player.rs`); the allowance (`bucket.rs`). No toolkit and no Luau: bytes in, RGBA bytes out. | `png`, `zune-jpeg`, `gif`, `image-webp`; `libc` for a thread's processor time |
 | `crates/gmnb-sound` (new) | The synthesiser (`synth.rs`); reading sound files (`file.rs`, `resample.rs`); the mixer (`mixer.rs`); the table of sounds by event and how an entry becomes a play (`table.rs`); the PulseAudio client (`pulse.rs`); the engine and its thread (`engine.rs`); for tests only, a stand-in sound server (`standin.rs`, the `stand-in` feature) | `crmath`, `hound`, `lewton`, `pulseaudio` |
-| `crates/gmnb-theme` | `gmnb.synth`, `gmnb.sound`, `gmnb.note`; checking the `sounds` table and what `sound` returns; an event's name, and what an event plays (`decide`: steps 1 to 4 below, which the app and the render example share) (`sound.rs`). It declares and decides; it makes no sound. And the pictures' functions: `gmnb.image`, `gmnb.animation`, `gmnb.pixels` and module pictures' canvases (`picture.rs`), `draw:image`'s options (`draw.rs`): the caps, which frame of an animation is due, the allowances; and what 0.4 removed, which says so (`removed.rs`). It decodes nothing while a theme's code runs. And a theme's WebAssembly modules ([theming.md](theming.md#modules)): `gmnb.module` and its calls, the engine made when first needed, the checks before compiling, the compile job a thread of the app's runs, the timer on a thread's processor time that stops a call at its hook's deadline, the compiled modules kept for the session (`module.rs`). | `gmnb-sound`, for the types; `gmnb-media`; `wasmtime` (Cranelift, the 36 LTS line), `wasmparser` |
+| `crates/gmnb-theme` | `gmnb.synth`, `gmnb.sound`, `gmnb.note`; checking the `sounds` table and what `sound` returns; an event's name, and what an event plays (`decide`: steps 1 to 4 below, which the app and the render example share) (`sound.rs`). It declares and decides; it makes no sound. And the pictures' functions: `gmnb.image`, `gmnb.animation`, `gmnb.pixels` and module pictures' canvases (`picture.rs`), `draw:image`'s options (`draw.rs`): the caps, which frame of an animation is due, the allowances; and what 0.4 removed, which says so (`removed.rs`). It decodes nothing while a theme's code runs. And a theme's WebAssembly modules ([theming.md](theming.md#modules)): `gmnb.module` and its calls, the engine made when first needed, the checks before compiling, the compile job a thread of the app's runs, the compiled modules kept for the session (`module.rs`). | `gmnb-sound`, for the types; `gmnb-media`; `wasmtime` (Cranelift, the 36 LTS line), `wasmparser` |
 | `apps/gmnb` | Turning bytes into `gdk::MemoryTexture`, owning the animation player, and the one place its thread reaches the main loop (`layers/replay.rs`, `layers/mod.rs`); the one sound engine, handed each theme's sounds, and every event's plays (`src/sound.rs`, held by the hub in `src/theme.rs`); a theme's modules compiled on a thread started for it, and the one place that thread reaches the main loop (`src/compile.rs`), the theme waiting for them beside the one showing (`src/theme.rs`); Settings | both |
 
 Rules these keep:
@@ -955,7 +949,6 @@ Rules these keep:
   | The playback stream | With the connection, corked | With it |
   | wasmtime's engine, and with it its signal handlers | A theme with modules is applied (its modules are read and counted first) | Never: it serves the session (compiled modules are kept with it, a few, in memory only) |
   | A compile thread | That theme's modules are compiled (one thread for them all) | When they are |
-  | A timer on a thread's processor time, and its signal handler | That thread first calls a module; armed only while a call runs | With the thread |
 
 - Themes never reach any of this directly: a script has no file, socket or
   device access, only the functions here.
@@ -1061,22 +1054,16 @@ lossless WebP up to 1.64 (the picture, and its file once more). Files
 with a few bytes changed, under a cap of 256×256, never held more than
 288 KiB (but for the lossy WebP case above).
 
-**No time is given back.** The first design had `Engine::credit`, to take
-decoding off a call's deadline, because deadlines were of time on the
-wall and a picture was decoded at the `gmnb.image` call. Neither holds
-now: a time limit is of the processor time the calling thread has run,
-and no picture is decoded inside a call. What the pictures' functions
-still do inside a call is small and bounded by the limits: reading the
-file, reading a header, counting an animation's frames (a millisecond
-or so; a GIF of 8 MiB made of blocks of a byte or two, 60 to 90 ms: 0.3
-refused such a file before it was walked).
-It counts against the call like any other work. Measured in the engine,
-the processor time of the whole call: `gmnb.image` of a 2.1 MiB PNG or a
+**No picture is decoded inside a call.** What the pictures' functions do
+inside a call is small: reading the file, reading a header, counting an
+animation's frames (a millisecond or so; a GIF of 8 MiB made of blocks of
+a byte or two, 60 to 90 ms: 0.3 refused such a file before it was
+walked). Measured in the engine, the processor time of the whole call: `gmnb.image` of a 2.1 MiB PNG or a
 2.8 MiB JPEG 0.12 ms; `gmnb.animation` of a 2.7 MiB GIF 0.35 ms, of a
 1.3 MiB animated PNG or a 1.5 MiB WebP 0.09 ms (`gmnb-theme`'s
 `tests/media.rs`, `what_making_a_picture_costs_its_call`). By those
 figures a theme that loads sixteen images and four animations at the top
-of the file spends a few milliseconds of its 250 on them.
+of the file spends a few milliseconds on them.
 
 The four decoders and the code around them add 836 KiB to GMNB's stripped
 release binary (the decoders alone were measured at 664: png 176,
@@ -1318,7 +1305,8 @@ frames in a row at most, so a hook that is refused every time it is drawn
 (it sets one picture twice a frame) is not drawn for ever on that
 account.
 
-Measured in the real engine (sandbox, heap cap, deadline interrupt on):
+Measured in the real engine (with the heap cap and deadline interrupt
+0.3 to 0.4 had):
 17.2 ns per `buffer.writeu32`; 96×80 in 0.13 ms, 190×160 in 0.52 ms,
 380×320 in 2.1 ms. The whole ColorMix effect per pixel, colours included:
 64×54 in 1.8 ms, 95×80 in 3.9 ms, 190×160 in 15.4 ms.

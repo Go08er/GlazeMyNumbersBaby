@@ -3,8 +3,8 @@
 Luau is the easy way to write a theme ([theming.md](theming.md)): one file,
 no build, reloaded as you save. A theme can instead be **one WebAssembly
 module**, `theme.wasm`, built from Rust (or C, Zig, AssemblyScript…). It can
-call everything a Luau theme can call, with the same limits, and draws what
-the same Luau would draw, op for op. GMNB's own Aurora is such a theme.
+call everything a Luau theme can call, and draws what the same Luau would
+draw, op for op. GMNB's own Aurora is such a theme.
 
 What you gain is speed: compiled code takes a fraction of Luau's time for the
 same work (Aurora's background takes about 0.7 ms a frame, its Luau version took 1.1
@@ -196,9 +196,8 @@ GMNB knows which hooks a theme has from its exports:
 - An option, a choice and an action are their index from 0 in the table as
   written (a choice that isn't one of them is −1; two choices of one id
   each have their own).
-- Each runs within its hook's time, as Luau's: `style` 50 ms, a frame 8 ms,
-  a keypad's `place` calls 2 ms together, a preview, `visible` or action
-  10 ms, `sound` 2 ms ([Limits](theming.md#limits-and-what-happens-when-a-theme-fails)).
+- GMNB doesn't time them, nor limit the module's memory or tables
+  ([Limits](theming.md#limits-and-what-happens-when-a-theme-fails)).
 - Exported functions of other types are noted and left out, as if the
   module didn't export them: a `style` of another type is no `style` (the
   base look's), an option whose `preview` is one is an option without a
@@ -224,13 +223,12 @@ what the tag says (little-endian):
 | 7 | integer | `i64` |
 
 GMNB reads it into the same values Luau's would be: a whole number is an
-integer, an empty list an empty table, nil only alone, a key once. Values are
-capped as Luau's are (depth, count, 1 MiB of strings in all), and checked as the frame
-is read: its byte count against what any value within the caps could take
-before a byte is copied, then each length and count against what is left
-and against the caps before anything is made for it, so a value past them
-is refused where it passes them. Something wrong (outside the memory, not
-UTF-8, a key twice, too big) is the hook's failure.
+integer, an empty list an empty table, nil only alone, a key once. A value
+may nest as deep and hold as much as the frame says; it is checked as the
+frame is read: the frame inside the memory before a byte is copied, then
+each length and count against what is left before anything is made for it.
+Something wrong (outside the memory, not UTF-8, a key twice, a frame that
+ends inside its value) is the hook's failure.
 
 The SDK's `value::Encoder` writes frames (`table()`, `key(k)`, `number(n)`,
 `str(s)`, `list()`, `end()`, …), and `gmnb_sdk::give(buffer, |e| …)` writes
@@ -241,7 +239,7 @@ one into a buffer of yours and returns its pointer. Keep the buffer in a
 
 A theme imports functions of the module `"gmnb"`, only these (anything else,
 and the module is refused with a note). Each reaches the code Luau's call
-reaches: the same checks, caps, errors and notes. Numbers are `f64` as Luau's
+reaches: the same checks, errors and notes. Numbers are `f64` as Luau's
 are; colours go in as four `f64` and come out as four `f32`; text, lists and
 tables are a pointer and a length (or a frame) in the module's memory, every
 one checked against the memory before it is read.
@@ -296,13 +294,9 @@ colours come out of the host: not the four `f64` a colour goes in as), its
 
 A radius is four numbers, top left to bottom left (the SDK takes one for
 four); `push_clip` with all four NaN has none. Modes, caps, joins and filters
-are their index in Luau's list (the SDK's enums). The limits are Luau's: 16 384
-path segments, 4 MiB of SVG path data a frame (each use of a path counted),
-256 bytes and 64 calls of text, 16 384 calls a frame and 64 pushes and
-saves open at once, a `push_blur` drawn at 100 as written and 1,000 on
-screen at most, a shadow's blur at 100 as written (`shadow`, `push_shadow`)
-and a `push_shadow`'s at 100 with the scales in force (past them, drawn as
-that, with a note), within the hook's time.
+are their index in Luau's list (the SDK's enums). As for Luau, GMNB doesn't
+limit what a frame draws: how many calls, paths, texts, pushes, how far
+and how blurred.
 
 ### Paths
 
@@ -317,20 +311,19 @@ numbers (1 `move_to`, 2 `line_to`, 3 `quad_to`, 4 `curve_to`, 5 `close`, 6
 The SDK's `Path` holds 128 numbers (about 30 segments: another one is a trap,
 as any index past the end): a longer path is several, or SVG data.
 
-SVG data is checked when it is made and again when it is drawn, as Luau's.
-Its handle goes in a path as code 9 and the handle, before or after builder
-segments, as in Luau. A module keeps 1,024 SVG paths and 1 MiB of their text
-per start (the same text is the same path); a handle from an earlier start is
-refused, and no handle is given twice while GMNB runs: past 1,048,575 starts
-of the themes' modules in all, `svg_path` is refused until GMNB is started
-again.
+SVG data is checked when it is made, as Luau's. Its handle goes in a path
+as code 9 and the handle, before or after builder segments, as in Luau. A
+start of the module keeps every SVG path it makes (the same text is the
+same path); a handle from an earlier start is refused, and no handle is
+given twice while GMNB runs: past 2,147,483,647 SVG paths of the themes'
+modules in all, `svg_path` is refused until GMNB is started again.
 
 ### Colours and the library
 
 | Import | Luau | SDK (`colors::`, `app::`) |
 |---|---|---|
 | `color_hex`, `color_to_hex`, `color_rgb`, `color_hsl`, `color_to_hsl`, `color_mix`, `color_alpha`, `color_over`, `color_complement` | `gmnb.hex`, `to_hex`, `rgb`, `hsl`, `to_hsl`, `mix`, `alpha`, `over`, `complement` | the same names |
-| `color_luminance`, `color_contrast`, `color_worst_contrast`, `color_with_contrast`, `color_gradient_for_text`, `color_readable_gradient` | `gmnb.luminance`, `contrast`, `worst_contrast` (1 to 64 colours), `with_contrast`, `gradient_for_text`, `readable_gradient` | the same names |
+| `color_luminance`, `color_contrast`, `color_worst_contrast`, `color_with_contrast`, `color_gradient_for_text`, `color_readable_gradient` | `gmnb.luminance`, `contrast`, `worst_contrast` (1 colour or more), `with_contrast`, `gradient_for_text`, `readable_gradient` | the same names |
 | `color_base(dark, r, g, b, a, out)` | `gmnb.base(dark, accent)` (accent all NaN for nil) | `base` |
 | `note(name, len) -> f64` | `gmnb.note` | `note` |
 | `api() -> i32` | `gmnb.api` | `app::api` |
@@ -421,26 +414,22 @@ once it is rendered, as in Luau.
 
 ## When something goes wrong
 
-- **A call GMNB refuses** (a number that isn't finite, a cap passed, a
+- **A call GMNB refuses** (a number that isn't finite, a
   pointer outside the memory, text that isn't UTF-8, a handle that isn't
   one; but not `picture_take`'s bytes, above) **traps**: it is the hook's
   failure, and the frame is not drawn. The message says which call and why,
   in Luau's words where Luau has the same check; Settings shows it under the
   theme.
-- **A failure is a strike**, as for Luau: three turn the hook off, and so
-  does one call past four times its time limit.
-- **A trap or a timeout starts the module afresh** (a call that comes back past
-  its time is a timeout too, whatever took the time) at its next call: its
-  memory as when it was loaded (a call stopped halfway may have left it
+- **A trap starts the module afresh** at its next call: its memory as
+  when it was loaded (a call stopped halfway may have left it
   half-written). Its pictures stay the theme's (asked for again, the same
   ones; its module pictures are handed back in the order it asks), while
   its SVG paths go with it. Write the theme so that it can start from
   nothing at any call: work things out lazily, as Aurora does. (A Luau
   theme's modules keep their memory after a trap; a theme's own module
-  doesn't.) Rule 5 of [Modules](theming.md#modules), "Errors, and starting
+  doesn't.) Rule 4 of [Modules](theming.md#modules), "Errors, and starting
   afresh", says what starts afresh and what is kept, for every module.
-- A value GMNB can't read is one strike, without a restart, if the call came
-  back in time. Past its time the call is a timeout, whatever it gave back.
+- A value GMNB can't read is the hook's failure, without a restart.
 
 What a call refuses that Luau's has no counterpart for, and the words it says
 (the call's name first):
@@ -448,19 +437,17 @@ What a call refuses that Luau's has no counterpart for, and the words it says
 | What | Refused with |
 |---|---|
 | A pointer and length not inside the module's memory (but `picture_take`'s pixels: noted, and 0) | `N bytes at X aren't in the module's memory` (a value: `a value at X that isn't in its memory`) |
-| A frame that isn't one value within the caps (a call's value is read to a hook's caps, 20,000 values and 1 MiB of text, and then held to what its Luau call takes: each list's or table's count is checked before any of its entries is made, and the entries before it in the value are made by then, so `["a", "b", [true]]` with room for 4 makes both texts before the inner list is refused) | the reason: `a value of N bytes (the cap is …)`, `more than N values in all`, a frame that ends inside its value, an unknown tag, a key twice, … |
+| A frame that isn't one value (each list's or table's count is checked against what is left before any of its entries is made) | the reason: a frame that ends inside its value, an unknown tag, a key twice, … |
 | Text that isn't UTF-8 | `text that isn't UTF-8` (SVG data: `SVG path data that isn't UTF-8`) |
-| `print`'s text, of which only the first 1,024 bytes are read: a byte in them that isn't UTF-8, or a text that ends inside a character | `text that isn't UTF-8`, and nothing is printed. A character the 1,024th byte cuts, the text going on past it, isn't a refusal: the line ends before it. Bytes past the 1,024th aren't read. |
-| SVG data past 1 MiB (a file's path, a colour's text, a note's name or an option's id is read to its length, within the memory: 0.3 refused one past 4,096 bytes) | `SVG path data of more than 1 MiB` |
+| `print`'s text that isn't UTF-8 | `text that isn't UTF-8`, and nothing is printed. |
 | A paint that isn't one of this call's | `not a paint of this call` |
-| A 65,537th paint in one call (`paint_color`, `paint_gradient`; a call is a hook's) | `more than 65536 paints in one call` |
 | A paint once every number has been given (2,147,483,647 while the theme is loaded: none is given twice) | `the module has made 2147483647 paints, all it may while its theme is loaded (load the theme again to make more)` |
 | A picture's number that isn't one of the theme's | `not a picture of this theme` |
 | `picture_ready`'s or `picture_take`'s number that isn't a picture the theme fills (one `picture_new` made): an image's, an animation's, one of `pixels_new`, or none at all (0 isn't refused: it answers 0) | `not a picture the theme fills` |
 | An SVG handle this start didn't make | `not a path: its SVG data is missing` |
 | A code naming nothing (a rule, cap, join, mode, filter) | `no such rule` (`cap`, `join`, `mode`, `filter`) |
 | A flag that isn't 0 or 1 (`glyph`'s `previous` among them; `glyph_number`, which only asks, answers NaN for one instead) | `dark is 0 or 1`, `previous is 0 or 1`, `` `loop` is true or false `` |
-| More SVG paths than a start keeps | `more than 1024 SVG paths…`, `more than 1 MiB of SVG path data…` |
+| An SVG path once every handle has been given (2,147,483,647 while GMNB runs) | `the theme's modules have made 2147483647 SVG paths since GMNB started…` |
 
 And before any call: a theme that is its `theme.wasm` alone without its
 `gmnb.theme` section isn't loaded. (0.3 refused one that exported more than
