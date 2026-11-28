@@ -581,8 +581,8 @@ pub(crate) fn preview_table(
 
 /// The most the keys may cover together once `place` has scaled them, as a
 /// multiple of what they cover at rest. The toolkit draws each key, its
-/// shadows and its text again at the size it is placed, and none of that
-/// is charged to `draw`: 35 keys of 8 shadows of a blur of 30 scaled by 20
+/// shadows and its text again at the size it is placed, outside `draw`'s
+/// caps: 35 keys of 8 shadows of a blur of 30 scaled by 20
 /// took the software renderer 16 s a frame (by 50, over two minutes).
 pub const PLACE_AREA: f32 = 2.25;
 

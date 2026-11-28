@@ -1334,7 +1334,7 @@ the layer's; paints may be colours or gradients everywhere.
 | `draw:tile(image, x, y, w, h, options?)` | `push_repeat` + `append_texture` + `pop`: the image repeated at its own size. Of `options` only `filter` is read, and only on a screen of more pixels than the window's: `"nearest"` keeps its pixels hard there, as `draw:image`'s does (the default, `"linear"`, is smooth) |
 | `draw:push_clip(x, y, w, h, radius?)` | `push_clip` / `push_rounded_clip` |
 | `draw:push_opacity(opacity)` | `push_opacity` |
-| `draw:push_blur(radius)` | `push_blur`, after a `push_shadow` of one shadow of nothing and its `pop`, which has GTK push its own frame first wherever `push_blur` would (under a turn, a mirror or an uneven scale) and draws nothing. A turned, mirrored or unevenly scaled blur draws what it holds as written, where it is meant to be, and is charged there. (GTK 4.24's own `push_blur` takes the state in force before it pushes that frame, and so applies the transform twice: a blur under `rotate(15)` holds what it draws turned by 30, in every renderer. GMNB works around it. 0.3 didn't, so a 0.3 theme that turns, mirrors or unevenly scales a blur draws it where it is meant to be in 0.4, not where 0.3 showed it.) A card of 200 × 100 under `rotate(15)` and `push_blur(8)` costs some 1.7% of a 760 × 640 window's frame (1.2% unturned). |
+| `draw:push_blur(radius)` | `push_blur`, after a `push_shadow` of one shadow of nothing and its `pop`, which has GTK push its own frame first wherever `push_blur` would (under a turn, a mirror or an uneven scale) and draws nothing. A turned, mirrored or unevenly scaled blur draws what it holds as written, where it is meant to be. (GTK 4.24's own `push_blur` takes the state in force before it pushes that frame, and so applies the transform twice: a blur under `rotate(15)` holds what it draws turned by 30, in every renderer. GMNB works around it. 0.3 didn't, so a 0.3 theme that turns, mirrors or unevenly scales a blur draws it where it is meant to be in 0.4, not where 0.3 showed it.) |
 | `draw:push_shadow(shadows)` | `push_shadow` |
 | `draw:push_mask(mode)` | `push_mask`: draw the mask, `pop`, draw what shows through it, `pop`. Modes: `"alpha"` (default), `"inverted-alpha"`, `"luminance"`, `"inverted-luminance"` |
 | `draw:push_blend(mode)` | `push_blend`: draw what is underneath, `pop`, draw what is blended onto it, `pop` |
@@ -1412,82 +1412,28 @@ What a call does with what it is given:
   furthest point, a shadow with its offset and blur (a glyph is not
   counted). (Given a picture
   10^11 pixels across to shadow, a scale of 10^4 and a rectangle of 10^7,
-  the software renderer crashed.) The guard covers where GTK draws too,
-  in device pixels, the translations included: a shape that lies past
-  10^5 of the window (what the blurs and shadows open carry onto it
-  counted) is left out, as GTK would draw nothing of it there; a shape
-  handed GTK that reaches past 2^22 = 4,194,304 from the layer's origin,
-  where it is drawn, is refused (an error at that line), but a rect of
-  any paint, a picture and text, which GTK draws however far they reach (text, scaled, turned or in a blur, drew to
-  1.8 × 10^7 on every renderer). A horizon, a circle of a radius of 10^6 across the
-  window, is drawn, on screens up to a scale of 2. (GTK's renderers hand Cairo what they draw of a path,
-  which holds coordinates to 2^23 = 8,388,608, twice the bound: a
-  fill of a curve past it crashed the software, GL and Vulkan renderers
-  alike, from 8,388,600 on screen (under a turn, the GL and Vulkan ones
-  from 2^23 in the shape's own turned frame: at 45 degrees, from
-  5.9 × 10^6 on screen), and a turned box shadow past it the software
-  one.) One more thing ends the software renderer (a limit of Cairo's, in
-  0.3 too), and a frame that would hand it that is refused, naming the
-  call: a blur's surface with a side past 2^14 = 16,384 pixels in its own
-  coordinates (the box GTK's nodes make of all that is handed GTK in it,
-  seen or not: what is drawn under one transform boxed together in its
-  frame, then turned with it, and the frame GTK pushes for a call whose
-  check of the transform fails still the frame of what follows, whatever
-  the call made: a clip, a blur or a shadow once it is popped, and a call
-  that makes no node, a rounded rect of no colour, a fill of a path of no
-  area or a stroke of one of nothing in a colour, a circle too small to
-  have a box, a call left out's stand-in; text, which is set in a save of
-  its own, boxed in the frame GTK is in, beside what follows, and so is a
-  `"nearest"` picture or tile on a screen of more pixels than the
-  window's; a clip or a mask in it cutting it as GTK's cut it, what a clip
-  holds whole handed on unchanged (a node of no size too, in a rounded clip
-  as in a plain one), one that meets nothing still a node of no size, where
-  the two would meet or, a mask's, at its frame's origin, and a mask's
-  there too where its parts' boxes may be past GTK's and what each holds
-  for certain doesn't meet; a blend whose parts hold nothing a node of no
-  size at its frame's origin; a stroke's box GTK's own, its points grown
-  by four widths where its joins are mitred, a rect of no size in it a dot
-  grown so too; text's what it inks as the app lays it out for GTK, a pixel
-  and a half more (where nothing measures it, as in the theme crate's own
-  tests, the meter's estimate: its widest line as far as it inks, its
-  letter spacing, and half a size more on every side for each mark stacked
-  on a character, a format character between them but a joiner); in its
-  own frame's units, grown by its reach and met with the clip's extents
-  there as Cairo has them: the window's, an outer blur's surface in that
-  blur's own frame, each draw of a shadow on its own (what it holds where
-  it is, and each copy moved, a blurred one in a surface of its own in the
-  shadow's frame), each clip's box snapped out to the whole pixels of the
-  surface it is drawn on, an edge at a whole pixel staying, a pixel further
-  where GTK's floats may put it either side of one, a mask's node, which
-  for a blur in the mask's mask is known once its source is drawn, and only
-  then is the blur's surface checked, charged and held; charged and held so too, where nothing in it is seen: under a
-  turn and a scale that shrinks one way, tens of thousands
-  of pixels wide on a small window; past Cairo's 32,767 the software
-  renderer makes none, and leaves the window blank, or in a mask of
-  luminance or inverted ends). What GTK draws nothing of isn't refused: a
-  shadow of a clear colour (an alpha under 255/65535), anything at an
-  opacity of 0, a gradient of one colour. Three more of Cairo's limits end
-  the software renderer, in 0.3 as in 0.4, and aren't refused (Known: the
-  owner's decision in round 20, what 0.3 does there 0.4 does): a shadow's
-  blurred surface past 32,767 pixels a side, a `push_shadow`'s copy's (the
-  clip's extents in the shadow's own units, at its scales: under a turn
-  and a scale that shrinks one way, far more than its box on the screen)
-  or a box shadow's parts (`draw:shadow`, blurred, drawn in its own units
-  under a turn: round 21's fuzz, under `rotate(156)` and a scale of 0.008
-  one way, in a mask of luminance);
-  a radial gradient of more than one colour under a turn in a mask of
-  luminance, inverted luminance or inverted alpha, its centre or its
-  radius past 2^14 pixels in what it is drawn into (Cairo can't hand its
-  pattern to pixman, whose 16.16 holds 32,767); and a picture shrunk
-  hard, under a turn or a mirror (or a plain scale), which GTK scales
-  through a surface of the clip's extents in the picture's own units: slow
-  and large on the software renderer well before it ends (on a 96 × 72
-  frame, a picture 10^7 across under `rotate(45)` and `scale(s)`: 0.42 s
-  and 592 MB a frame at 0.01, 1.43 s and 2.25 GB at 0.005, 2.31 s and
-  3.49 GB at 0.004; mirrored or plain at 0.004, 1.13 s and 1.73 GB), and
-  past 32,767 (turned, from 0.003) drawn as nothing, or in a mask of
-  luminance or inverted alpha the renderer ends. A thin picture stays
-  small.
+  the software renderer crashed.) Where it lands on screen counts too, in
+  device pixels, the translations and turns included: a shape that reaches
+  past 2^22 = 4,194,304 from the layer's origin there is refused (an error
+  at that line), on the window or off it, but a rect of any paint, a
+  picture and text, which GTK draws however far they reach (text, scaled,
+  turned or in a blur, drew to 1.8 × 10^7 on every renderer). A horizon, a
+  circle of a radius of 10^6 across the window, is drawn, on screens up to
+  a scale of 2. (GTK's renderers hand Cairo what they draw of a path,
+  which holds coordinates to 2^23 = 8,388,608, twice the bound: a fill of
+  a curve past it crashed the software, GL and Vulkan renderers alike,
+  from 8,388,600 on screen (under a turn, the GL and Vulkan ones from 2^23
+  in the shape's own turned frame: at 45 degrees, from 5.9 × 10^6 on
+  screen), and a turned box shadow past it the software one.) Some of
+  Cairo's limits end the software renderer, in 0.3 as in 0.4, and aren't
+  refused (Known): a blur's or a shadow's surface past 32,767 pixels a
+  side in its own coordinates (under a turn and a scale that shrinks one
+  way, far more than its box on the screen); a radial gradient of more
+  than one colour under a turn in a mask of luminance, inverted luminance
+  or inverted alpha, its centre or its radius past 2^14 pixels in what it
+  is drawn into; and a picture shrunk hard under a turn or a mirror, which
+  GTK scales through a surface of the clip's extents in the picture's own
+  units (slow and large on the software renderer well before it ends).
 - `draw:text`'s font is laid onto `text.body` of the style; `nil` is that
   font as it is. A font that can't be read is noted and the rest of it
   used.
@@ -1518,8 +1464,7 @@ really is. It is not called under reduced motion. A `scale` is at most 4
 (as a style's is), and the keys placed together may not cover more than
 2¼ times what they cover at rest: past that every `scale` is reduced, all
 by the same share. (The toolkit draws a key, its style's shadows and its
-text again at the size it is placed, and `draw`'s cost cap doesn't see
-that: 35 keys with eight blurred shadows each, scaled by 20, took 16 s a
+text again at the size it is placed: 35 keys with eight blurred shadows each, scaled by 20, took 16 s a
 frame, and by 50 over two minutes.)
 
 ```lua
@@ -1980,11 +1925,11 @@ The rules:
      once it is gone). Another tile draws what it takes itself, or, if it
      takes nothing, what a layer that has never taken the picture draws,
      never the tile drawn before it.
-   - 4 module pictures per theme (`module:picture`, the modules its Luau
-     names together), and, in a folder with both files, 4 more its own
-     module makes (`picture_new`): the two are counted apart, and every
-     picture of either counts against the theme's one image total. Each
-     is any shape up to 16 384 a side (0.3: 262 144 pixels at most). Every version a layer or tile holds is
+   - Module pictures (`module:picture`, the modules its Luau names
+     together, and, in a folder with both files, its own module's,
+     `picture_new`): as many as it makes, every picture of either counted
+     against the theme's one image total (0.4 until the owner's decision of
+     2026-11-28: 4 of each). Each is any shape up to 16 384 a side (0.3: 262 144 pixels at most). Every version a layer or tile holds is
      counted against the image total, once however many hold it, and
      the earlier versions frames and tiles still show with them (see
      [Pixel pictures](theming-media.md#pixel-pictures)); the layers kept
@@ -2020,16 +1965,14 @@ says so beside *Open themes folder*.
 | Time: one `preview`, `visible` or action | 10 ms |
 | Time: Settings' `visible` and `preview` calls together | 10 ms a pass. Once a pass's calls have used it, no more start that pass (the one running keeps its own 10 ms, so a pass is never much over 20 ms); the rest wait for the next pass, an idle callback once the window has drawn and taken its input, while Settings is open. Whether options are shown is asked first, then the tiles, in order. Opening Settings, and each change of `ctx` while it is open, runs one pass at once. |
 | One library call's own work, which the time limit can't stop midway: a plain search (`string.find` with `plain` or a pattern of no magic characters, `string.split`); a pattern search (`find`, `match`, `gmatch`, `gsub`); `table.move` | 2^30 bytes (string × pattern); 2^26 (string bytes × the pattern's longest `[set]`); 2^20 elements. Past them the call is an error. |
-| Draw calls per `draw` | No count of their own since 0.4 (0.3: 4096): the hook's time limit and the frame's cost hold them. Within its 8 ms a Luau hook makes some 5,000 to 8,000 |
-| What a frame costs to draw | 1000 points for each 760 × 640 of what the layer is charged over (a keypad's or a readout's, the window too), and never fewer than 1000 ([Drawing per frame](#drawing-per-frame)) |
-| What the window's layers hold off-screen | 768 MiB for all the layers on screen together (Settings' preview tiles have none of their own: they share 128 MiB at a scale of 1, past which a tile shows a plain stand-in), whatever the window's size: the masks GL makes of what is filled, and the surfaces the effects are drawn into, by the window's device pixels ([What the layers hold off-screen](#what-the-layers-hold-off-screen)) |
+| Draw calls per `draw` | 16 384, every call counted (a push, a pop, a transform too; 0.3: 4096). Within its 8 ms a Luau hook makes some 5,000 to 8,000 |
 | The memory of the whole of GMNB | 4 GiB, whatever the theme or the calculation (the kernel's `RLIMIT_DATA`); past 3.5 GiB the session is saved and the theme switched off ([The memory of the whole of GMNB](#the-memory-of-the-whole-of-gmnb)) |
 | What the window's frames cost (the frame-rate floor) | 10 frames a second over 10 s of the theme's frames, and no two frames past 0.5 s within 10 s of each other (one alone is forgiven): what each frame of the window costs to paint, not how often the theme asks for one. Under it the theme is switched off, unselected and marked slow; the user can use it anyway ([The frame-rate floor](#the-frame-rate-floor)) |
-| Open pushes / saves at once | No count of their own since 0.4 (0.3: 32 each): the hook's time limit holds them, at a few hundred clips or a thousand saves in 8 ms, and the frame's cost the effects |
+| Open pushes / saves at once | 64, pushes and saves together; `push_mask` and `push_blend` count as two (0.3: 32 each) |
 | Path segments per frame | 16 384 |
 | SVG path data per frame | 4 MiB, each use of a path counted: a path is read, measured and drawn again at each use, so one long text used again and again costs as much as the text each time |
 | Text per `draw:text` call; text calls per frame | 256 bytes; 64 |
-| Blur radius; shadow blur | A `push_blur`'s radius on screen (through the transform in force, scales and turns, and the window's scale) is at most 1,000 device pixels, as past it the software renderer took hundreds of megabytes and seconds (from 2,000), gigabytes (from 5,000), and crashed (at 10,000); a `push_shadow`'s blur with the scales that enlarge in force at most 100, as in 0.3 (blurred by about a million pixels the software renderer crashed). A shadow table's blur past 100 as written refuses the frame in a draw call (`draw:shadow`, `push_shadow`), as in 0.3, and is taken as 100 in a style, with a note; its offsets and spread are taken as ±1000 (a style's box shadow blurred by 1,000 took the software renderer 3.3 s a frame, by 10,000 1.7 GB and more than 20 s); a `draw:shadow`'s on screen, through the scales, is what its cost bounds (from about 10^4 on screen it costs more than a frame may). 0.3 refused a `push_blur` past 100 as written too
+| Blur radius; shadow blur | A `push_blur`'s radius is at most 100 as written and 1,000 device pixels on screen (through the transform in force, scales and turns, and the window's scale: past it the software renderer took hundreds of megabytes and seconds from 2,000, gigabytes from 5,000, and crashed at 10,000). A shadow table's blur is at most 100 as written, a style's and a draw call's (`draw:shadow`, `push_shadow`) alike, and a `push_shadow`'s blur at most 100 with the scales that enlarge in force (blurred by about a million pixels the software renderer crashed). Past any of these the blur is drawn as that much, with a note, once: nothing is refused (0.3 refused the frame). A shadow's offsets and spread are taken as ±1000 (a style's box shadow blurred by 1,000 took the software renderer 3.3 s a frame, by 10,000 1.7 GB and more than 20 s) |
 | Images: file; decoded size; count; total decoded | 32 MiB; 16 384 a side, its pixels within the total; any number; 32 MiB (0.3: 4 MiB; 2048×2048; 16; 32 MiB) |
 | Fonts: file; count; faces; named instances; total | 64 MiB; any number; 16,384 faces together (a collection's each, at most 1,024 in one; a plain font's one); 32,768 named instances together (a variable font's, at most 32,511 a face, each face of a collection counted, though they share one font); a file that would take them past either left out with a note; 256 MiB (0.3: 16 MiB; 8; 64 a collection, 512 in all; no count of instances; 32 MiB). A font file is read whole for its names, so a file is held to the size of the largest a theme ships (CJK collections), not unbounded; its faces join the font map as the theme loads, outside any frame (at 16,384 one-face files, some 3 s of the main thread; at 32,768 named instances, some 1.1 to 1.5 s and 250 MB more; at both bounds together, some 4 s) |
 | Any string the theme returns or passes to the app | 1 MiB for all the strings of one value together, one string as much (longer: refused; 0.3 refused a string past 4 KiB). A table that names one string or one table again is read at each place, so the 1 MiB and 20,000 values count each place; a line of `print` or `gmnb.warn` is cut short at 16 KiB instead, and the log keeps no more than its last 200 lines and 16 KiB. A NUL character (`"\0"`) in any text GMNB shows (the theme's name, description, author, version and licence, its labels and credits, what it prints, its notes and errors) is shown as `�`; in a name, description, label or title, with a note |
@@ -2050,7 +1993,7 @@ says so beside *Open themes folder*.
 | Time: one `sound` call | 2 ms |
 | Modules: count; all together; a module's memory; its tables | 4; 256 KiB, counted before anything is compiled; 64 MiB, declared or grown; 4, with 65,536 elements each, enforced in the module's store |
 | Modules: time; `read` | A call runs inside its hook's deadline; as much as the theme's Luau heap has room for (0.3: 1 MiB a call) |
-| Module pictures: size; count; changes | any shape, 16 384 a side (0.3: 262 144 pixels at most); 4; 30 a second each (counted against "Images: total decoded" at their current size) |
+| Module pictures: size; count; changes | any shape, 16 384 a side (0.3: 262 144 pixels at most); any number, their pixels within "Images: total decoded" (0.4 until the owner's decision of 2026-11-28: 4); 30 a second each (counted against "Images: total decoded" at their current size) |
 
 Every entry into the theme's code runs under its time limit, the first
 load included. **A time limit is of processor time**: what the theme's
@@ -2077,7 +2020,6 @@ for a picture of 2 MiB).
 | A `draw` takes more than four times its limit | Switched off at once (a library call the app couldn't interrupt). |
 | `place` fails or runs out of time | The keys stay where they are that frame; `draw` still runs. After 3 failures `place` is switched off. |
 | The memory limit is hit | The theme is unloaded: the base look, and a toast. It is marked: the next start shows the base look in its place, and Settings says "this theme ran out of its memory last time; press Reload, or choose another theme and then this one", till it is reloaded or chosen again after another. |
-| A frame would have the renderer hold more off-screen than the window's other layers leave it | As past any cap: nothing is drawn for that layer that frame, and its note says how much it would have held. After 3, the hook is switched off. |
 | GMNB's memory passes 3.5 GiB, read after a frame of the window | The session (History, Memory, the equations, the window's size) is saved at once, and the theme switched off: the base look, a toast ("Theme ‘Name’ was switched off: GMNB's memory reached 3.6 GB"), and Settings says why. A theme chosen and waiting for its modules then isn't switched in, and is told so by its name, apart from the theme switched off ("Theme ‘Name’ wasn't switched in: GMNB's memory reached 3.6 GB"); Settings says why of it, and its modules are watched as a theme's that didn't load. The theme switched off (or kept from switching in) is marked: it stays chosen, and the next start shows the base look in its place, and Settings says "GMNB's memory came near its ceiling with this theme last time; press Reload, or choose another theme and then this one", till it is reloaded or chosen again after another. No theme showing or waiting (the calculator's own memory, the graph's): the session is saved, nothing is marked. Nor is a theme chosen after a trip while GMNB's memory is still past 3.5 GiB (what the last theme left): it is switched off too, unmarked, till a reading under 3.5 GiB. |
 | GMNB ends while it draws a frame (GTK, Cairo or a driver crashing on what a theme drew, or an allocation past the ceiling), and starts again | The themes that frame was drawing (the theme showing, and the theme that drew each Settings tile then in the window) are marked: the next start shows the base look in place of each, the theme still chosen, and Settings says "GMNB quit while drawing this theme last time; press Reload, or choose another theme and then this one", till it is reloaded or chosen again after another. The marker is a file a run in `$XDG_STATE_HOME/gmnb/painting/`, locked for the run's life, written as each frame begins and cleared as it ends; a logout (SIGTERM), Ctrl+C (SIGINT) or a closed terminal (SIGHUP) ends GMNB as closing its window does, between frames, and marks nothing. The marker covers the frames of the window, and only while one is drawn: whatever ends GMNB then is taken for that frame's themes, so a run killed outright (SIGKILL), a crash on a thread of its own (decoding pictures, sound) and a crash of the calculator's own drawing (the graph's) inside such a frame mark the themes drawn then too. Between frames nothing is written: a crash on another thread then, or a run killed then, marks nothing. The marker isn't synced to the disk, so after a power cut it may hold what it held, or nothing. |
 | GMNB ends while it loads a theme (its file run, its fonts added to the toolkit, its modules started, its style worked out and written: a library crashing on what the theme gave it, or an allocation past the ceiling), and starts again | The theme is marked: the next start shows the base look in its place, the theme still chosen, and Settings says "GMNB quit while loading this theme last time; press Reload, or choose another theme and then this one", till it is reloaded or chosen again after another. The marker is a file of the load's own in `$XDG_STATE_HOME/gmnb/painting/`, made locked as the load begins (at a start, a choice or a Reload, a watch reading the theme again, and as a theme switches in once its modules are compiled) and removed as it returns; the start's wait for the theme's modules is the compile's marker's (below). A logout, Ctrl+C or a closed terminal is taken after the load, and marks nothing; a run killed outright (SIGKILL) inside a load isn't told apart. |
@@ -2096,290 +2038,12 @@ for a picture of 2 MiB).
 | A module traps | An error in the hook, as a Luau error is. |
 | A module call runs out of time | The hook's timeout: as for a `draw` that runs out of time. The module starts afresh. |
 
-### Drawing per frame
-
-The caps on what a frame holds still let one frame take the toolkit tens
-of seconds or gigabytes: 1365 blurs of the whole window took the software
-renderer over ten seconds a frame, and 2000 circles over it held 4 GB on
-the GL renderer, which makes a window-sized mask for each. So each call is
-also charged what drawing it costs: its kind's points below, for each
-760 × 640 of the layer it covers (its box, GTK's box of what the app
-hands it where that is no further than what GTK draws, through the
-transforms in force, cut to the clips open and to what can be seen, or
-brought into view by a blur or a shadow open around it; what the app
-draws nothing of, a shape of no size, a rectangle of a colour wholly
-transparent, a module's picture before its first `take`, costs nothing
-however it is turned). An effect (`push_opacity`,
-`push_mask`, `push_blur`, `push_shadow`) is charged for the box around
-what was drawn inside it (a blur's grown by its reach, 1.41 times its
-radius and 3 pixels on screen at least, as far as the software renderer's
-three box passes carry it, a shadow's as far as its offset moves what is drawn, that way, and its
-blur's reach) when it is popped, and a
-`push_blend` for all that can be seen, or, if none of it can be seen
-through its clips, for what is drawn in it and brought into view by a
-blur or a shadow around (the software renderer blends whole layers,
-whatever is in them); what is drawn inside is charged as well. A
-picture drawn at all is also charged its own pixels, however small it is
-drawn (a tiled one too: the toolkit makes a picture of the whole of what it
-repeats, 190 ms for 50 tiles of 10 × 10 px of a 2048 × 2048 still). A
-`draw:shadow` is also charged by its blur, its box and its corners,
-whatever it covers, as the toolkit spends it: an inset one by its blur
-(7 ms at 100, 0.9 at 30, 0.2 at 10, less in a box much smaller than the
-blur) and by the square of its corners' radius (14 ms at 366); an outset one
-whose box the blur and the corners leave room (a radius and one and a half
-blurs under half its shorter side) by its corners, 0.1 to 0.8 ms whatever its
-size; an outset one that they swallow (a key's, a small box, a round one),
-as it does an inset one and for the box it blurs whole (200 of 4 × 4 px
-blurred by 100 took 1.2 s; a key's blur of 30, 1.1 ms; 36 of them are 40%
-of a frame). A rounded rectangle is charged for its corners too (0.02 points a pixel
-of its radius, at most half its shorter side: 400 gradient ones of 200 × 200
-with corners of 100 took 67 ms). A
-clip with rounded corners, or turned, adds a quarter of the cost of what is
-drawn inside it for each such clip open (a rectangle over the window, drawn
-inside 30 of them, took 8 times as long). Text is charged for the fonts it
-is set in: the first 8 of a frame (a size, weight, slant, variations or
-family list each makes one; `draw:text_size` counts as well) are free, each
-further one is 45 points (4.5 ms: 64 texts of 64 weights took 290 ms a
-frame, however little each covered), and for each character a font has not
-yet had in the frame, at each scale and turn (0.35 points: the toolkit makes a glyph of it, 30 µs;
-64 texts of 85 different ideographs, in sizes that change each frame, took
-170 ms) and for each script that needs a font of its own (20 points: ideographs,
-Hangul, emoji, symbols, Arabic's presentation forms, the historic scripts;
-the toolkit finds one at that size: a text of a dozen scripts in each of
-the 8 free fonts took 100 ms). A `push_blend` is charged by its mode
-(hue, saturation, color and luminosity, 190; color-dodge, color-burn and
-soft-light, 100; the rest, 48), and a `push_mask` by its mode too
-(`"inverted-alpha"`, 190, where the window drawn through a mask of 4 × 4 px
-took 15 to 19 ms; the rest, 26). A dashed stroke is also charged for each of its dashes, whatever
-they cover (the toolkit's stroker makes a shape of each, and shapes that
-cross cost more than their number: a zigzag of 2000 lines dashed 0.5 on,
-0.5 off was 14 million of them, a minute of the software renderer). A
-butt-capped dash is one unit and a round- or square-capped one three, at
-0.015 points a unit for the first 262 144 units of a frame, in a window of
-any size, and 0.2 a dash after them; a round or square cap, whose disc is
-as wide as the stroke, also 0.01 for each pixel of the stroke's width
-(measured on the software renderer: a butt-capped dash 0.1 to 0.3 µs, in
-parallel lines or in a graph paper's grid of them crossing, up to 520 000;
-a round-capped one 1.9 to 2 µs at 1.5 px wide, 8.6 at 20, 70 at 100 and
-340 at 600; a dotted graph paper of 40 000 dashes, 5 ms of a frame). So is
-a path whose lines lie across each other, for each pair whose boxes meet
-and more for each pair that crosses (a star of 8000 corners, each joined to
-the one almost opposite, has 16 million crossings: 12 s stroked, 1.5 s
-filled; 8000 thick lines from one point, which cross nowhere, 1.9 s). A
-path whose lines are too many to tell apart in a couple of milliseconds
-(some 1500 that all lie across each other) is charged as the dearest. A
-frame has 1000 points for each 760 × 640 of what its layer is
-charged over (its own area; a keypad's or a readout's, the window's too,
-as below), and never fewer than 1000 (a small layer, or one not yet sized,
-spends little anyway: what it draws is charged only where it can be
-seen); a call that takes it past them is an error, and the frame is
-dropped, as past any cap (that layer draws nothing that frame; the rest
-of the window is drawn). A keypad's or a readout's layer is charged for
-what it draws wherever the window shows it, beyond itself too.
-
-The points are what each kind was measured to cost over the whole of a
-760 × 640 window, on the software renderer (processor time) and on GL
-(memory held while the frame is drawn, on llvmpipe): 1000 are 100 ms of
-the first or 256 MB of the second, whichever the call costs more of.
-Measured at the cap, 49 kinds each as many times as a 760 × 640
-background may draw it: the software renderer took 25 to 125 ms a
-frame (the measurement's own spread is a fifth or so), and GL held at
-most 243 MB more; a frame mixing them near the cap, effects inside
-effects, 110 ms. The cap is a layer's: a window drawn again draws every
-layer's picture, so a theme whose background, overlay and keypad are all
-at their caps costs about three times that a frame (290 ms, measured);
-and a larger window, or a screen of twice the pixels, in proportion to
-its pixels. (GL on llvmpipe, which GTK doesn't choose by
-itself, takes seconds a frame at the cap for blurs and shadows.)
-
-| Over the whole layer | Points | So, at most, a frame (as the meter counts it, each over the whole of a 760 × 640 layer but where it says otherwise) |
-|---|---|---|
-| A rectangle in a colour; a linear gradient of 2 stops (each stop past 2, 2.5 more; at least 65 if it runs across the axes, at an angle not a multiple of 90, and 5 along them with a colour that isn't opaque); a radial gradient; a conic one | 1.3; 2.2; 52; 130 | 769; 454 (15 across the axes); 19; 7 |
-| A rounded rectangle | its paint's + 0.3, and 0.02 a pixel of its radius (not by area) | |
-| A path filled or stroked, a circle (a mask on GL): in a colour; with a gradient (a fill's box: its points and control points, an SVG arc's the curves GTK makes of it; a stroke's, GTK's: a rectangle's or a circle's grown by half its width, the rest by its width, or as far as its sharpest mitre reaches, two widths at most) | 12.7 + the paint's; 24 + the paint's | 71; 38 (linear) |
-| A picture scaled into its rectangle (a still, a frame of an animation, a picture a theme or its module fills); tiled | 8.2; 5.5 (and 7 for each 760 × 640 of a tiled picture's own pixels, and 4 for each tile call seen, however small) | 121; 105 (a small picture: a large one's own pixels cost too, below) |
-| A picture's own pixels, per 760 × 640 of them: smooth and clean (`"trilinear"`); smooth or hard | 43; 16 | a 2048 × 2048 still: 2; 6 |
-| A border; a clip with rounded corners | 1.3; 0.9 (and each rounded or turned clip open adds a quarter to what is drawn inside) | |
-| `draw:shadow`: over GTK's box of it (an inset one's, its box; an outset one's, its box grown on each side as far as its spread and its blur's reach, 2.82 times half its blur rounded up, carry what its offset moves past it) | 4.3 | |
-| And for each one seen at all, not by area, by its blur, from `box_shadow` in `cost.rs` (blurred by 3 or more; 0.3 below it): inset, or outset with the blur and corners swallowing the box | 0.15; 0.5 + 0.035 × blur^1.75 (inset in a box smaller than twice the blur: down to 0.15 of it); 0.001 × the radius squared; outset also 0.00013 a pixel of its box | in a box of 300 × 300 (its 4.3 by area with it): 292 at 10; 67 at 30; 8 at 100 |
-| And an outset shadow with room for its corners | 1 + 0.022 × the radius + 0.07 × the blur | 276 at 30 in a box of 120 × 120; 87 at 100 in one of 330 × 330 (its 4.3 by area with it) |
-| Text and glyphs (their box: what the text inks as the app lays it out, a pixel and a half more on every side; where nothing measures it, the font's size by the characters of its widest line as far as one inks and one more, a character outside ASCII two, a tab eight, the three-em dash three, each with its letter spacing, and three sizes tall for its first line and two for each line more, and half a size more on every side for each mark of the longest run stacked on one character; a glyph, the readout's whole value); with a gradient | 7; 23 + the paint's | |
-| A font past the frame's first 8 (`draw:text`, `draw:text_size`; not by area) | 45 each | 21 more |
-| A character a font has not had yet in the frame, at each scale and turn; a script with a font of its own, in a font (not by area) | 0.35; 20 | |
-| `push_opacity`; `push_mask`; `push_blend` (all that can be seen; 190 for hue, saturation, color and luminosity, 100 for color-dodge, color-burn and soft-light; a mask of `"inverted-alpha"`, 190). An opacity of 0, and all inside it, costs nothing but its fonts and their scripts: GTK makes a node of no colour of it, and draws none of it | 13; 26; 48 | 76; 38 (5 inverted); 20 |
-| A dash of a dashed `draw:stroke` (an on-interval of the pattern, however little of the layer it covers; the pattern's length over the path's: a path's points and control points joined, a circle or arc as its whole) | 0.015 a unit (a butt-capped dash is 1, another cap's 3) up to 262 144 units a frame, 0.2 a dash past them, and 0.01 more for each pixel of width of a round or square cap; not by area | in one stroke, 66 663 butt-capped; 15 383 round at 2 px, 952 at 100 px |
-| A filled or stroked path's lines (a curve's control points joined) that lie across each other: each pair whose boxes meet (a stroke's grown by half its width; a line and the one it is joined to are no pair), and four for each pair that crosses; not by area | 0.002 a unit stroked; 0.00035 filled | 500 000; 2 800 000 units |
-| `push_blur(r)`: over the surface it blurs (what is seen of what is drawn in it, as far as the blur reaches, 1.41 r and 3 px on screen at least, grown again by as much on every side, however little of it is seen; `r` in the layer's pixels as drawn; where it is larger, or where nothing in it is seen, the surface the software renderer makes in the blur's own frame (the box GTK's nodes make of all handed GTK in it, seen or not, as the side check above has it: what is drawn under one transform boxed together in its frame, then turned with it, the frame GTK pushes for a call kept after it (a clip's, a blur's, a shadow's, and one of a call that makes no node), text and a hard-edged picture on a finer screen beside what follows; a clip or a mask in it cutting it as GTK's cut it, what a clip holds whole handed on, one that meets nothing still a node of no size, where the two would meet or, a mask's, at its frame's origin, and a blend of nothing there too; grown by its reach, met with the clip's extents there, an outer blur's surface in its own frame and a mask's node, which a blur in the mask's mask waits for): under a turn, a mirror or an uneven scale, the transform's, so that under `scale(-0.1, 0.1)` a blur over 100 × 100 px on screen blurs some 1,000 × 1,000 of its own, 32% of a 400 × 300 frame, where under `scale(0.1, 0.1)` it is 0.35%), and for each seen at all, not by area (0 for no blur) | 152; 0.2 | 3 at 100, 6 at 1; over one pixel, 39 at 100, 4 at 300 |
-| `push_shadow`: each shadow over what is seen; and each blurred one over its surface, as a blur's (what is drawn moved by its offset on the layer), at its blur in the layer's pixels, or where it is larger over the surface the software renderer blurs it in (the clip's extents in the shadow's own units, at its scales: under a turn and a scale that shrinks one way, far more than its box on the screen), and 0.2. Its spread is drawn by nothing (`push_shadow` has none: GTK is given a shadow's colour, offset and blur), and costs nothing; a shadow of a clear colour (an alpha under 255/65535) GTK doesn't draw, and costs nothing either. What a `push_shadow` inside another holds is charged once for each of its shadows GTK draws and once more (the software renderer draws it that many times), each level further in multiplying again, at most 10^12 times; what a single level holds, once; and levels left open when `draw` returns are charged as popped | 13; 79 | 5 at 100 |
-
-The built-in themes' busiest frames, at rest and mid-animation (their
-tests assert it, Swirls' at every size from 300 × 400 to 3840 × 2160):
-Swirls' cost 6% of what a frame may, Sprinkles' 12%, and Aurora's 11%
-(a result just after the equals key, or a new palette's four rays; 9%
-with thirteen keys' rays alive at once, and 20% with eight keys, a result
-and a new palette all at the same moment; Enter held down, a press and a
-result thirty times a second, 60 events alive (all its layer's ring keeps
-of them: 0.3's kept 32, at 25% at 300 × 400 and 57% at 760 × 640), 39% at
-300 × 400 and 87 to 88% at 760 × 640, its dearest (at 33 a second, 76
-events, past 100% there: the frame is refused); its background standing, 5.5%:
-one field behind one mask and a gradient that runs straight down. A ray
-is charged by what it covers, so in a strip of a layer, 200 × 2160, the
-same moment costs 44%. 0.2's four blobs and two arcs, radial gradients
-all, were a fifth standing and 56% at their dearest).
-`Api::frame_cost` and `Api::busiest_frame` (in `gmnb-theme`) say what the
-last frame cost, and the dearest since the theme was loaded, as a share.
-
-### What the layers hold off-screen
-
-The points a frame may spend grow with the window, and so did what the
-renderer holds while the frame is drawn: GL fills a path or a circle
-through a mask of what it covers, and an effect is drawn into a surface of
-its own. Round 7 measured 64 circles over the window, 0.90 of a frame's
-points at any size: 253 MB more on GL at 760 × 640, 790 MB at
-1600 × 1080, and over 3 GB at 3840 × 2160 (it was stopped there). So the
-layers on screen share **768 MiB** of it, whatever the window's size, and
-whatever its scale (counted in the window's device pixels: a window of
-1920 × 1080 at twice the scale holds what one of 3840 × 2160 does). Each
-frame is told what the window's other layers on screen leave it (their
-pictures stand, and are drawn again with every frame of the window); a
-call that takes it past that is an error, and the frame is dropped, as
-past any cap, its note saying how much it would have held. A picture that
-holds more than the others leave it once they hold more (a page shown
-again) is drawn again, within what is left; so is one drawn at another
-scale (the window moved to a screen of another scale, its size the same),
-and until it is, a picture drawn at the old scale counts in the new one's
-pixels. A preview tile in Settings
-is no layer of the window's, and Settings may show many. A tile has no
-allowance of its own (the owner's decision, round 23): what it holds is
-counted in the device pixels of the scale it is shown at, and all the tiles
-of one build of Settings' rows share **128 MiB** (at a scale of 1; at
-another, as much for each device pixel, so 512 MiB at 2, and no more than
-that past 2: with 512 MiB at 1, full at real scales of 3 and 4, a pool that
-grew on came to 2.4 and 3.5 GB of private memory on GL on llvmpipe, and
-held at 2's, 2.2 GB at both), each counted at its most; it is drawn at its scale factor (as Settings is built, before it
-is shown, at its window's), and drawn again when that changes (every
-tile's at once, as the window goes to another screen, in Settings' passes,
-as their first drawing was), but not when it was drawn at that scale
-already. A tile whose drawing would take them past it, drawn for the
-first time or again (an option changed), shows a plain stand-in in place
-of its picture (the faint wash of a tile not drawn yet), and so does a
-tile that would hold more than all of it alone; a tile that holds no more
-than before always shows; nothing is refused, and Settings says so under
-the list, once. The rows built again (another theme, a reload, an
-action's change), it counts afresh: it bounds one theme's set of tiles
-for each build, not all Settings draws while it is open. Why: on GL and
-Vulkan GTK's renderer keeps what each tile held after it was drawn and
-scrolled away. Measured on llvmpipe and lavapipe, a tile of a blur and
-four circles is 0.65 MB; 384 of them, no bound, 250 MB more each time
-Settings was opened and scrolled through, until it leveled off near
-900 MB. Bounded (201 of them fit), a heavy theme loaded again five times
-with Settings open, scrolled through each time: 317 MB, then 447, 578,
-645, 685, 685 and 689 MB (on cairo, nothing is kept). Without any bound (round
-22, on llvmpipe), 384 tiles of 904 tile-sized circles in a blur of 100 took
-GMNB to its 4 GiB ceiling within 14 s of scrolling, and it ended. The pool's
-128 MiB is set from what the renderer really holds with it full, at its
-worst (round 23, GL on llvmpipe, the base look included). What a tile
-holds is counted high, since a full pool only shows stand-ins. GL keeps
-each path it fills or strokes whose mask is at most 256 device pixels each
-way as its whole mask, however little of it a tile shows, so a tile's path
-counts at least that mask (4 bytes a pixel of its box, up to 256 each way):
-wherever GTK could keep one at any scale the screen may have (a screen of
-150% is a scale factor of 2 to GMNB, and 1.5 to GTK, which keeps a mask of
-a circle 160 px across there), and under a turn (one of no whole number of
-quarter turns, even undone) at twice the pixels each way, as GTK rounds the
-scale it keeps it at up to a power of two. A tile's text counts the glyphs
-GL caches of it, every glyph of a run whatever is seen of it: each byte a
-square of its font's size at the scale it is drawn at, twice that each way
-under a turn. Counted only as seen, a tile of 1,500 circles of radius 127
-held 393 MB of masks for the 64 MB counted, and circles at a tile's edge,
-3 px of each seen, next to nothing counted, took Settings to 2.4 GB;
-counted unturned, circles under a turn of 0.01 degrees held 3.9 times what
-was counted and took GMNB to its ceiling at a scale of 2; and a tile's
-text, counted as nothing, 2 GB for one tile, twelve to the ceiling. With
-tiles that fill the pool, the theme reloaded every 3 s twelve times,
-GMNB's private memory came at a scale of 2 to 1,915 MB at most (circles at
-the tiles' edge under a turn; 1,670 and 1,681 MB run again), 1,671 MB
-turned in the tiles' middle, 1,173 to 1,540 MB unturned (radius 63, the
-largest GTK keeps a mask of there), 1,533 MB at the edge and 613 MB of
-text; at 1 to 684 MB at most (radius 96), 681 MB at the edge, 621 MB turned
-and 455 MB of text (screens of fractional scales weren't run). Counted as
-seen, 128 MiB had come to 1,981 MB at 2, 256 MiB to 3.5 GB and 512 MiB to
-3.6 GB. At GTK's own 15 s for its
-cache (GMNB sets 1 s: [The memory of the whole of
-GMNB](#the-memory-of-the-whole-of-gmnb)), each reload's masks stayed: a
-pool of 96 MiB grew by 370 MB a reload, to 3.7 GB after twelve. The
-built-in themes' tiles hold half a megabyte together (Aurora's) or
-nothing.
-
-Each kind holds, for each device pixel of what it covers (its box, as
-[Drawing per frame](#drawing-per-frame) counts it: cut to the clips open
-and to what can be seen, the window, or the layer where the window isn't
-known; an effect's the box around what was drawn inside it, a blur's and a
-shadow's grown by their reach), what it was measured to
-hold on GL on llvmpipe, the whole of a window of 760 × 640 and of
-1600 × 1080 drawn up to 64 times (the software renderer holds a surface
-only while it draws into it: a tenth or less):
-
-| Kind | Bytes a device pixel |
-|---|---|
-| A path filled or stroked, a circle: in a colour; with a gradient | 8 (7 to 7.9 measured); 11 (10.5) |
-| A linear gradient of more than 6 stops (GL draws one through a picture of its own), more | 7 |
-| `push_opacity` below 1 | 7 (6.7 to 6.9) |
-| `push_blur` above 0 | 13 (11.6 to 13) |
-| `push_shadow`: 7, and 9 for each of its shadows that is blurred | 7 unblurred (6.9 to 7); 16 with one blurred (15 to 16.4) |
-| `push_mask`, `push_blend`; text or a glyph in a gradient (drawn through itself as a mask) | 14 (13.1 to 13.6) |
-| A rectangle, a rounded one, a picture, a border, a `draw:shadow`, a clip (rounded or turned: 0.5 to 1.5 held, however many were open) | nothing |
-
-On NVIDIA's Vulkan a mask holds more (15 bytes a pixel, 20 with a
-gradient) and the effects less (opacity 3 to 4, a blur or a shadow 8.5, a
-blend 7.5), all of it in the process's resident memory, the driver's own
-buffers shared with the card; and on both, a frame drawn while others are
-in flight holds up to twice what one frame counts. The limit is set for
-that: with 1 GiB, the frames below that ask for all of it held 2.0 GB in
-all on llvmpipe and 2.3 GB on NVIDIA.
-
-The software renderer holds none of these as long, but while it blurs it
-holds a surface of what is seen of what the blur draws, as far as the blur
-reaches and that again on every side ([Drawing per
-frame](#drawing-per-frame)): 7 bytes for each device pixel of it (6.7 to
-7.4 measured: a blur of 1,000 over one pixel, 59 MB), for each blur open
-at once (blurs one after another hold one at a time; four inside one
-another, four times as much; a `push_shadow`'s blurred shadows, one at a
-time). GL held none of them. What a frame holds is the more of the two.
-
-An opacity of 1 and a blur of 0 are drawn straight through, and hold
-nothing. What a frame holds is
-`Api::frame_offscreen` (in `gmnb-theme`), in bytes.
-
-Measured in the app at 3840 × 2160, the base look holding 430 MB on GL
-on llvmpipe and 250 MB on NVIDIA's Vulkan: Round 7's 64 circles are
-refused (they would hold 1128 MB), and GMNB stays at the base look's. A
-background asking for nearly all that may be held, every frame, held at
-most 1.85 GB in all on llvmpipe and 1.77 GB on NVIDIA in window-sized
-circles (796 MB by the count), 1.92 GB and 0.96 GB in opacity groups,
-blurs and circles (755 MB), and 135 MB on the software renderer. A theme
-whose four layers each ask for all of it, every frame, ends with all four
-switched off: each layer drawn takes what the others leave, the others are
-refused and struck, and as pictures come and go each takes its turn being
-refused, until each has its three strikes. A
-frosted-glass theme (five lights as large as the window, blurred behind
-three to six panes of glass) holds 550 to 580 MB by this count, some
-seven tenths of what may be held, and drew at 1920 × 1080 and 3840 × 2160 with
-nothing refused (at 3840 × 2160, 1.2 GB in all on llvmpipe and on NVIDIA,
-180 MB on the software renderer). The built-in themes hold little of it:
-every layer at its dearest together, over the frame-cost sweep's windows
-up to 3840 × 2160 (`frame_budget.rs`, which holds it under a third),
-Aurora 188 MB (its sky drawn through one mask over the window, 174 MB,
-and its readout's glow), Sprinkles 61 and Swirls 10.
-
 ### The memory of the whole of GMNB
 
 GMNB may not grow past **4 GiB**, whatever the theme or the calculation.
-Three things hold it there:
+Two things hold it there:
 
-1. At the source, the limit above: what a theme's frames can make the
-   renderer hold, the most a theme could otherwise grow GMNB by.
-2. A backstop. After each frame of the window, at most four times a
+1. A backstop. After each frame of the window, at most four times a
    second, GMNB reads its own memory (`/proc/self/statm`: the larger of
    what is resident and what the ceiling counts): every frame, not only
    one that draws a theme's layer afresh, since GTK draws again what it
@@ -2401,7 +2065,7 @@ Three things hold it there:
    The graph's plots are drawn in frames like any other and meet the same
    reading; the analysis of a function runs on a worker within its own
    budget of work and time, and is read only by the frames after it.
-3. The ceiling itself: the kernel's `RLIMIT_DATA` (what the process's
+2. The ceiling itself: the kernel's `RLIMIT_DATA` (what the process's
    private writable memory may come to: its heap, its threads' stacks,
    the Luau machine, the software renderer's surfaces), set to 4 GiB first
    thing in `main`, so the installed binary and the Flatpak, which run
@@ -2429,24 +2093,17 @@ and the backgrounds above that ask for all they may at 160 to 180 MB. Most of th
 driver's own: 62 MB on the software renderer; on GL on llvmpipe, 515 MB,
 most of it its forty-odd threads' stacks. NVIDIA's buffers for what the
 renderer draws are shared with the card, and the ceiling doesn't count
-them (window-sized circles every frame: 162 MB counted, 1.8 GB resident): there the
-limit at the source bounds them, and the backstop, which reads what is
-resident, sees them.
+them (window-sized circles every frame: 162 MB counted, 1.8 GB resident): there
+the backstop, which reads what is resident, sees them.
 
 GTK's GL and Vulkan renderers keep each path a frame fills whose box is at
 most 256 pixels, as its whole mask, until it has gone unused for
-`GSK_CACHE_TIMEOUT` seconds, and free a page of such masks only once all of
-it has. A theme hands GTK new paths each frame (0.3 did too), so at GTK's
-own 15 s, 15 to 45 s of them stayed: on GL on llvmpipe, 30 translucent
-circles of radius 60 drawn each frame took GMNB to 2.96 GB in 30 s, and a
-few more would have met the backstop. GMNB sets `GSK_CACHE_TIMEOUT` to 1 s
-unless it is set: the same theme held 530 MB (1.0 GB at 3 s), its frames
-no slower while it moves (round 23). What it costs: two or three seconds
-after the last frame GTK has let all of its cache go, glyphs and pictures
-too, so the first frame after a pause makes them again (on llvmpipe, a
-still theme's first frame after a key press 3.5 s from the last: 21 ms at
-the median, against 5.5 ms at 15 s). The software renderer keeps no such
-masks.
+`GSK_CACHE_TIMEOUT` seconds (GTK's own 15 s; GMNB leaves it as it is), and
+free a page of such masks only once all of it has. A theme that hands GTK
+many new paths every frame holds 15 to 45 s of them: on GL on llvmpipe, 30
+translucent circles of radius 60 drawn each frame took GMNB to 2.96 GB in
+30 s. The backstop above switches such a theme off before the ceiling. The
+software renderer keeps no such masks.
 
 To get out of a theme that makes the window unusable, start GMNB with
 `--theme base` (or `GMNB_THEME=base`): it starts in the base look without
@@ -2559,15 +2216,12 @@ can't be told apart from the theme's own.
   ([Limits](#limits-and-what-happens-when-a-theme-fails)), where 0.3 held
   only its radius as written: at the scales that took it past that, the
   software renderer took hundreds of megabytes and seconds (from 2,000),
-  gigabytes (from 5,000), and crashed (at 10,000).
-- And 0.4 charges a blur, and a shadow's blur, by the surface the
-  renderer blurs ([Drawing per frame](#drawing-per-frame)), not by what is
-  seen of it: many blurs inside small clips can cost more than 0.3
-  charged them (40 of 100 in a clip of a hundredth of the window, about
-  12% then, are past a frame's allowance now, as they are in time). What
-  the software renderer holds while it blurs that surface counts toward
-  what a frame holds off-screen too ([What the layers hold
-  off-screen](#what-the-layers-hold-off-screen)).
+  gigabytes (from 5,000), and crashed (at 10,000). A blur or a shadow's
+  blur past its bound is drawn at the bound, with a note, where 0.3
+  refused the frame.
+- And 0.4 refuses a shape (but a rect, a picture or text) that reaches
+  past 2^22 pixels from the layer's origin on screen, which crashes GTK's
+  renderers; 0.3 handed it to GTK.
 - The base look can change between releases. A theme that returns `{}`
   follows it; that is the point.
 - Added to API 1 this way so far: animations, `gmnb.pixels`, `draw:field`

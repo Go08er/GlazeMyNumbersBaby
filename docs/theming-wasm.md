@@ -306,12 +306,11 @@ A radius is four numbers, top left to bottom left (the SDK takes one for
 four); `push_clip` with all four NaN has none. Modes, caps, joins and filters
 are their index in Luau's list (the SDK's enums). The limits are Luau's: 16 384
 path segments, 4 MiB of SVG path data a frame (each use of a path counted),
-256 bytes and 64 calls of text, a `push_blur` to 1,000 on screen, a
-shadow's blur to 100 as written (`shadow`, `push_shadow`) and a
-`push_shadow`'s to 100 with the scales in force, the frame's cost
-([Drawing per frame](theming.md#drawing-per-frame)), within the hook's time
-(0.3's 4096 calls a frame, 32 pushes and saves, and blurs to 100 as written
-are gone since 0.4).
+256 bytes and 64 calls of text, 16 384 calls a frame and 64 pushes and
+saves open at once, a `push_blur` drawn at 100 as written and 1,000 on
+screen at most, a shadow's blur at 100 as written (`shadow`, `push_shadow`)
+and a `push_shadow`'s at 100 with the scales in force (past them, drawn as
+that, with a note), within the hook's time.
 
 ### Paths
 
@@ -381,19 +380,19 @@ first 256 characters, then "…".
   Ask again in each hook that draws them: it costs nothing, and after a
   restart the module has forgotten the numbers.
 - **`picture_new` is not asked again.** Each call makes the next of the
-  module's pictures (4 at most: a fifth answers 0), so keep the number it
-  gave for the module's life, in its memory. After a restart, which forgets
+  module's pictures, so keep the number it gave for the module's life, in
+  its memory. After a restart, which forgets
   it, ask for them again in the order they were made: the first call
   answers the first picture again, the second the second, with what each
   last took (Aurora's lazy start does this). In a folder with both files,
-  Luau's `module:picture()` has 4 of its own beside these 4, and every
-  picture of either counts against the theme's one image total.
+  Luau's `module:picture()` makes its own beside these, and every picture
+  of either counts against the theme's one image total.
 - A file is read and its header looked at when it is asked for, inside the
   hook's time; its pixels are decoded when it is first drawn, never in a hook.
 - Luau's limits and notes: images of 32 MiB a file and 16 384 a side,
   animations of 8 MiB and 1024 a side, pictures to fill of 16 384 a side (30
-  changes a second), as many of each as the theme names; 4 module pictures
-  (16 384 a side); 32 MiB decoded in all. A file outside the folder, missing, or not a picture is no
+  changes a second), as many of each as the theme names; module pictures of
+  16 384 a side, as many as it makes; 32 MiB decoded in all. A file outside the folder, missing, or not a picture is no
   picture, with Luau's note in Settings.
 - `picture_take` and `pixels_set` take bytes of the module's own memory:
   premultiplied for a module picture, not for one from `pixels_new`. A

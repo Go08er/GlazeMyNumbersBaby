@@ -1,18 +1,14 @@
 //! GMNB's memory ceiling: 4 GiB, whatever the theme or the calculation
 //! (docs/theming.md, "Limits": the memory of the whole of GMNB).
 //!
-//! Three layers hold it:
+//! Two layers hold it:
 //!
-//! 1. **At the source**, a theme's frame may have the renderer hold so much
-//!    off-screen and no more, whatever the window's size
-//!    (`gmnb_theme::cost`, "what a frame holds off-screen"): the window's
-//!    layers share it. A frame past it is refused, as past any cap.
-//! 2. **A backstop** ([`Backstop`]): after a frame that painted a theme's
+//! 1. **A backstop** ([`Backstop`]): after a frame that painted a theme's
 //!    layer or the graph, at most four times a second, GMNB reads its own
 //!    memory (`/proc/self/statm`). Past [`BACKSTOP`] the session is saved
 //!    and the theme is switched off (the base look, a toast, and Settings
 //!    says why). Nothing is read at rest: only a painted frame asks.
-//! 3. **The ceiling** ([`set_ceiling`]): the kernel's `RLIMIT_DATA`, what
+//! 2. **The ceiling** ([`set_ceiling`]): the kernel's `RLIMIT_DATA`, what
 //!    the process's private writable memory (its heap, its threads' stacks,
 //!    the driver's own data) may come to, set first thing in `main` (the
 //!    installed binary and the Flatpak run it alike). Past it an allocation fails and
@@ -28,9 +24,8 @@
 //! 187 MB with each built-in theme on NVIDIA's Vulkan at 760 × 640 and
 //! 3840 × 2160; 515 MB under the base look on llvmpipe (most of it its
 //! threads' stacks); 62 MB on the software renderer. NVIDIA's buffers for
-//! what is drawn are shared with the card, and not counted: the limit at
-//! the source bounds them, and the backstop, which reads what is resident,
-//! sees them. Programs GMNB starts (the app for folders) get the limit GMNB
+//! what is drawn are shared with the card, and not counted: the backstop,
+//! which reads what is resident, sees them. Programs GMNB starts (the app for folders) get the limit GMNB
 //! was started with back ([`ceiling_not_inherited`]).
 
 use std::sync::atomic::{AtomicU64, Ordering};
