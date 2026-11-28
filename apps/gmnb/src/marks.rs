@@ -568,9 +568,8 @@ fn retry_in(dir: &Path, run: &str, theme: &str) {
 }
 
 /// The window's frames mark what they draw ([`frame_begins`],
-/// [`frame_ends`]) and ask the memory backstop after each
-/// ([`crate::layers::Layers::painted`]: at most four reads a second): once
-/// `window` is realized, on its frame clock, for as long as it has one.
+/// [`frame_ends`]): once `window` is realized, on its frame clock, for as
+/// long as it has one.
 pub fn watch(window: &gtk::Window) {
     use gtk::prelude::*;
     let hook = |window: &gtk::Window| {
@@ -582,16 +581,7 @@ pub fn watch(window: &gtk::Window) {
                 frame_begins(&hub.shown_key());
             }
         });
-        clock.connect_after_paint(|_| {
-            frame_ends();
-            // The backstop reads after every frame of the window, not only
-            // one that snapshots a theme (round 23, the owner: GTK draws
-            // what it cached of a layer or a tile with no snapshot, and the
-            // GL renderer's memory grew to the ceiling unread).
-            if let Some(hub) = crate::theme::Hub::current() {
-                hub.layers().painted();
-            }
-        });
+        clock.connect_after_paint(|_| frame_ends());
     };
     if window.is_realized() {
         hook(window);

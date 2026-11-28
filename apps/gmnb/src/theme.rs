@@ -1714,9 +1714,10 @@ impl Hub {
     pub fn attach(&self, window: &impl IsA<gtk::Window>) {
         let window = window.clone().upcast::<gtk::Window>();
         self.windows.borrow_mut().push(window.downgrade());
-        // Its frames say what they draw, for the paint marker, and ask the
-        // memory backstop ([`crate::marks::watch`]).
+        // Its frames say what they draw, for the paint marker
+        // ([`crate::marks::watch`]), and ask the memory backstop.
         crate::marks::watch(&window);
+        backstop_after_paint(&window);
         // Nothing sounds until the window has been on screen a moment.
         if window.is_mapped() {
             self.on_screen(true);
@@ -2496,6 +2497,30 @@ impl Hub {
             s.corks,
             voice.subtitle()
         )
+    }
+}
+
+/// The memory backstop reads after every frame of `window`
+/// ([`crate::layers::Layers::painted`]: at most four reads a second), not
+/// only one that snapshots a theme (round 23, the owner: GTK draws what it
+/// cached of a layer or a tile with no snapshot, and the GL renderer's
+/// memory grew to the ceiling unread): once `window` is realized, on its
+/// frame clock, for as long as it has one.
+fn backstop_after_paint(window: &gtk::Window) {
+    let hook = |window: &gtk::Window| {
+        let Some(clock) = window.frame_clock() else {
+            return;
+        };
+        clock.connect_after_paint(|_| {
+            if let Some(hub) = Hub::current() {
+                hub.layers().painted();
+            }
+        });
+    };
+    if window.is_realized() {
+        hook(window);
+    } else {
+        window.connect_realize(move |w| hook(w));
     }
 }
 
