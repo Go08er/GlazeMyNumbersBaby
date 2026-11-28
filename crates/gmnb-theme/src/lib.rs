@@ -72,7 +72,6 @@
 //! script functions except through [`Engine::call`].
 
 pub mod check;
-mod combining;
 mod convert;
 pub mod cost;
 pub mod css;

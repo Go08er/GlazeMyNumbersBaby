@@ -1976,7 +1976,6 @@ impl Theme {
         // itself; what `draw` returned stays what `draw` returned.
         drawn.due = self.api.take_due();
         drawn.retry = self.api.take_retry();
-        drawn.offscreen = self.api.frame_offscreen();
         Ok(drawn)
     }
 
@@ -2018,7 +2017,6 @@ impl Theme {
         drawn.again = again;
         drawn.due = self.api.take_due();
         drawn.retry = self.api.take_retry();
-        drawn.offscreen = self.api.frame_offscreen();
         Ok(drawn)
     }
 
@@ -2089,7 +2087,6 @@ impl Theme {
         drawn.again = again;
         drawn.due = self.api.take_due();
         drawn.retry = self.api.take_retry();
-        drawn.offscreen = self.api.frame_offscreen();
         Ok(drawn)
     }
 
@@ -2106,10 +2103,8 @@ impl Theme {
     }
 
     /// [`Theme::preview`], the tile shown at `density` device pixels to
-    /// its own, each way (its widget's scale): what it holds off-screen,
-    /// and its blurs on screen, are of those pixels (Astra's ninth review,
-    /// item 2: metered at 1 on a screen of 2, a tile held four times what
-    /// it was counted).
+    /// its own, each way (its widget's scale): what lands on screen, its
+    /// blurs and how far it reaches, is checked in those pixels.
     pub fn preview_at(
         &self,
         option: &OptionDef,
@@ -2161,9 +2156,6 @@ impl Theme {
             self.api.begin(&draw::Begin {
                 still: true,
                 layer: u64::MAX,
-                size: [w, h],
-                whole: true,
-                offscreen: tile_offscreen(density),
                 density,
                 ..draw::Begin::default()
             });
@@ -2191,14 +2183,9 @@ impl Theme {
         self.sync_base_font();
         layer::preview_table(&self.engine, &self.preview, w, h, self.ctx.table())?;
         // A tile is a still picture: animations show their first frame.
-        // A tile is no layer of the window's: it has a small allowance of
-        // its own to hold off-screen (Settings may show many).
         self.api.begin(&draw::Begin {
             still: true,
             layer: u64::MAX,
-            size: [w, h],
-            whole: true,
-            offscreen: tile_offscreen(density),
             density,
             ..draw::Begin::default()
         });
@@ -2264,14 +2251,6 @@ impl Theme {
     }
 }
 
-/// What a preview tile may hold off-screen: no cap of its own (the owner's
-/// decision, round 23). What it holds is counted, and Settings' tiles share
-/// one pool (`layers::tile::TILES_OFFSCREEN_BYTES` in the app), past which a
-/// tile shows a plain stand-in in place of its picture: nothing is refused.
-fn tile_offscreen(_density: f32) -> f64 {
-    f64::INFINITY
-}
-
 /// What the recorder is begun with for a frame of `kind`.
 fn begin(kind: LayerKind, frame: &Frame) -> draw::Begin {
     let glyphs = frame.value.as_ref().map_or([0, 0], |v| {
@@ -2288,22 +2267,6 @@ fn begin(kind: LayerKind, frame: &Frame) -> draw::Begin {
         .or(frame.value.as_ref().map(|v| v.readout))
         .unwrap_or(0);
     let which = LayerKind::ALL.iter().position(|k| *k == kind).unwrap_or(0) as u64;
-    // Where a readout's glyphs are: what a `draw:glyph` covers.
-    let glyph_box = frame.value.as_ref().map_or([0.0; 4], |v| {
-        let r = v.glyphs.rect;
-        match v.previous {
-            Some(p) => {
-                let q = p.rect;
-                let (x0, y0) = (r[0].min(q[0]), r[1].min(q[1]));
-                let (x1, y1) = (
-                    (r[0] + r[2]).max(q[0] + q[2]),
-                    (r[1] + r[3]).max(q[1] + q[3]),
-                );
-                [x0, y0, x1 - x0, y1 - y0]
-            }
-            None => r,
-        }
-    });
     let (play, play_dt) = frame.play.unwrap_or((frame.time, frame.dt));
     draw::Begin {
         glyphs,
@@ -2312,11 +2275,6 @@ fn begin(kind: LayerKind, frame: &Frame) -> draw::Begin {
         motion: frame.motion,
         still: false,
         layer: which << 60 | (place & ((1 << 60) - 1)),
-        size: [frame.width, frame.height],
-        whole: matches!(kind, LayerKind::Background | LayerKind::Overlay),
-        glyph_box,
-        window: frame.window,
-        offscreen: frame.offscreen,
         density: frame.density,
     }
 }

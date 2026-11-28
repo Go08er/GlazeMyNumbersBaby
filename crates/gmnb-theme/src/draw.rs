@@ -32,14 +32,12 @@ use crate::types::*;
 
 /// The draw API's caps (docs/theming.md, "Limits"). (0.4, round 23: a
 /// frame's draw calls, and its pushes and saves open at once, have no
-/// count of their own, nor a blur as written: a hook's deadline and the
-/// meter hold them. Measured with the deadline lifted,
+/// count of their own, nor a blur as written: a hook's deadline holds them.
+/// Measured with the deadline lifted,
 /// 2^20 rects of a pixel drew in 1.2 s a frame and 0.8 GB (the software
 /// renderer) or 1.25 GB (GL on llvmpipe), 1,024 clips one in another and
 /// 2,048 saves drew; within its 8 ms a Luau hook makes some 5,000 to 8,000
-/// calls, a few hundred clips or a thousand saves. The meter refused 512
-/// opacities one in another, a `draw:shadow` blurred by 1,000 (6 times what a frame may cost) and a
-/// `push_shadow` by 1,000 on screen (1.8 times).)
+/// calls, a few hundred clips or a thousand saves.)
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DrawLimits {
     /// Path segments per frame, over all paths filled or stroked.
@@ -59,8 +57,7 @@ pub struct DrawLimits {
     pub svg_bytes: usize,
     /// Text per `draw:text` or `draw:text_size` call, in bytes. (Kept in
     /// round 23, with [`DrawLimits::text_calls`]: together they bound what
-    /// text a frame and each Settings tile hand the toolkit, which the
-    /// meter doesn't price by its length (it charges each glyph once). On GL
+    /// text a frame and each Settings tile hand the toolkit. On GL
     /// on llvmpipe laid-out text held some 200 bytes a byte: 64 texts of
     /// 64 KiB a frame held 824 MB, and 64 of 1 MiB passed the 4 GiB ceiling
     /// (an abort); one `draw:text_size` of 1 MiB took 0.33 s in one call.)
@@ -228,49 +225,6 @@ impl BlendMode {
     ];
 }
 
-/// What GTK's snapshot does to its own state as a call is handed it
-/// (`gtk_snapshot_ensure_*`, GTK 4.24): it pushes a frame of its own when
-/// the transform in force is more than the call takes, and what is drawn
-/// after is drawn in that frame. [`Op::Ensure`] has GTK do that and draw
-/// nothing, in the place of a call left out (Astra's eighteenth review,
-/// C1).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Ensure {
-    /// `ensure_identity` (a fill, a stroke, a picture): any transform.
-    Identity,
-    /// `ensure_affine` (a colour, a radial gradient, a border, a box
-    /// shadow, a repeat, a rounded clip): a turn or a slant.
-    Affine,
-    /// `ensure_affine_with_flags`, a positive and uniform scale (a linear
-    /// gradient): a turn, a slant, a mirror or an uneven scale.
-    AffineUniform,
-    /// `ensure_translate` (text, a conic gradient): any scale or turn.
-    Translate,
-}
-
-/// The [`Ensure`] of the first call replay hands GTK for `op` that holds
-/// past it (one made inside a state the op pushes and pops goes with it):
-/// `None` for one that pushes nothing (a save, a push of opacity).
-pub(crate) fn ensure_of(op: &Op) -> Option<Ensure> {
-    Some(match op {
-        Op::Rect { paint, .. } => match paint {
-            Paint::Gradient(g) if matches!(g.kind, GradientKind::Linear) => Ensure::AffineUniform,
-            Paint::Gradient(g) if matches!(g.kind, GradientKind::Conic) => Ensure::Translate,
-            _ => Ensure::Affine,
-        },
-        Op::RoundedRect { .. } | Op::Border { .. } | Op::Shadow { .. } | Op::Tile { .. } => {
-            Ensure::Affine
-        }
-        Op::Circle { .. }
-        | Op::Fill { .. }
-        | Op::Stroke { .. }
-        | Op::Image { .. }
-        | Op::Animation { .. } => Ensure::Identity,
-        Op::Text { .. } | Op::Glyph { .. } => Ensure::Translate,
-        _ => return None,
-    })
-}
-
 /// One recorded draw call. Each maps onto one GtkSnapshot call or a fixed
 /// few (the contract's table); the app's replay is the only reader that
 /// needs the toolkit.
@@ -283,18 +237,6 @@ pub enum Op {
     Rect {
         rect: Rect,
         paint: Paint,
-    },
-    /// GTK's state as the call it stands in for would leave it, and nothing
-    /// drawn: replay hands GTK a call of that [`Ensure`] of no colour over
-    /// `rect` (about a pixel of what can be seen, in the layer's own
-    /// coordinates as they are then). Made in the place of a call left out
-    /// past 10^5 of the window (16-G1), so that GTK pushes the frames it
-    /// pushed as 0.3 handed it the call, and what is drawn after is where
-    /// it was (Astra's eighteenth review, C1: a blur after a call left out
-    /// under a turn moved).
-    Ensure {
-        kind: Ensure,
-        rect: Rect,
     },
     RoundedRect {
         rect: Rect,
@@ -414,15 +356,6 @@ impl DisplayList {
 pub trait TextMeasure {
     /// The width and height of `text` set in `font`, in pixels.
     fn measure(&self, text: &str, font: &Font) -> (f32, f32);
-
-    /// The box of what `text` set in `font` inks, as Pango lays it out for
-    /// the app's replay (x, y, width and height, in pixels from where it is
-    /// set; a width or a height of 0: none), which is GTK's box of its text
-    /// nodes: the cost meter boxes text so (`cost::Meter::set_ink`). `None`:
-    /// not measured, and the meter estimates it.
-    fn ink(&self, _text: &str, _font: &Font) -> Option<[f32; 4]> {
-        None
-    }
 }
 
 /// Half an em a character, 1.2 em a line: what `draw:text_size` answers
@@ -442,10 +375,6 @@ enum Open {
 
 /// What the `draw` table's functions record into.
 pub struct Recorder {
-    /// Each open mask's mask (its place in `open`): whether a shape in it
-    /// was handed GTK, and whether one was left out (16-G1:
-    /// [`crate::cost::Meter::stand_in`]).
-    mask_parts: Vec<(usize, bool, bool)>,
     limits: DrawLimits,
     /// A hook is running.
     active: bool,
@@ -485,31 +414,13 @@ pub struct Recorder {
     /// Seconds until a picture this frame was refused (a field coloured,
     /// a picture changed, too soon after the last) can be made.
     retry: Option<f64>,
-    /// What the frame costs to draw, so far ([`crate::cost`]).
-    meter: crate::cost::Meter,
-    /// The last finished frame's cost, as a share of its allowance; and
-    /// the most any frame has cost since the theme was loaded.
-    cost: f64,
-    busiest: f64,
-    /// What the last finished frame has the renderer hold off-screen, in
-    /// bytes ([`crate::cost::OFFSCREEN_BYTES`]).
-    offscreen: f64,
-    /// The box around all it charged over on the layer, and the area of
-    /// all it charged.
-    charged: Option<[f64; 4]>,
-    charged_area: f64,
-    /// Each blur's own surface in the last finished frame: how many blurs
-    /// are open around it, its sides.
-    blur_surfaces: Vec<(usize, [f64; 2])>,
-    /// What measures text as the app lays it out ([`Api::set_measure`]):
-    /// the meter boxes text drawn by what it inks.
-    measure: Option<Rc<dyn TextMeasure>>,
+    /// Where the frame draws on the screen ([`crate::cost::Screen`]).
+    screen: crate::cost::Screen,
 }
 
 impl Recorder {
     fn new(limits: DrawLimits) -> Recorder {
         Recorder {
-            mask_parts: Vec::new(),
             limits,
             active: false,
             ops: Vec::new(),
@@ -531,14 +442,7 @@ impl Recorder {
             layer: 0,
             due: None,
             retry: None,
-            meter: crate::cost::Meter::default(),
-            cost: 0.0,
-            busiest: 0.0,
-            offscreen: 0.0,
-            charged: None,
-            charged_area: 0.0,
-            blur_surfaces: Vec::new(),
-            measure: None,
+            screen: crate::cost::Screen::default(),
         }
     }
 
@@ -592,27 +496,12 @@ impl Recorder {
     }
 
     pub(crate) fn push(&mut self, what: &str, op: Op) -> mlua::Result<()> {
-        self.push_recorded(what, op).map(|_| ())
-    }
-
-    /// [`Recorder::push`], and whether the call was recorded: `false`, it
-    /// was left out (16-G1's verdict, past 10^5 of what can be seen), and
-    /// GTK is handed nothing of it (Astra's eighteenth review, C3: an
-    /// animation left out still had the layer woken for its next frame).
-    pub(crate) fn push_recorded(&mut self, what: &str, op: Op) -> mlua::Result<bool> {
-        // (Refused before it is charged: what a picture's draw set for the
-        // meter goes with it.)
-        if let Err(e) = self.ready(what) {
-            self.meter.forget_picture();
-            return Err(e);
-        }
-        // A blur's radius on screen, through the transform in force (and
-        // GTK's, where it draws twice transformed: 16-C3) and the window's
-        // scale: within what the software renderer can blur.
+        self.ready(what)?;
+        // A blur's radius on screen, through the transform in force and the
+        // window's scale: within what the software renderer can blur.
         if let Some((blur, most, kind)) = screen_blur(&op)
-            && f64::from(blur) * self.meter.blur_scale() > most
+            && f64::from(blur) * self.screen.blur_scale() > most
         {
-            self.meter.forget_picture();
             return Err(self.over(
                 what,
                 format!("{kind} more than {most} pixels on screen, with the transform in force"),
@@ -623,109 +512,32 @@ impl Recorder {
         // `DEVICE_REACH` the toolkit's software renderer crashed (a shadow
         // of a picture 10^11 pixels across). Where the translations in
         // force have moved the origin doesn't count, as in 0.3 (Astra's
-        // eleventh review, item 1: it refused what lands near the origin;
-        // drawn far off, 10^14 and 10^21 pixels inside a shadow, the
-        // renderers drew nothing there, in a quarter of a second and no
-        // more memory, and the meter charges nothing for it). A glyph is
-        // not counted, as in 0.3 (Astra's fourteenth review, item 2: by
-        // where the whole readout's glyphs are, round 11's, one near the
-        // origin was refused for the others; no harm of a far glyph was
-        // ever measured).
+        // eleventh review, item 1: it refused what lands near the origin).
+        // A glyph is not counted, as in 0.3 (Astra's fourteenth review,
+        // item 2).
         let local = f64::from(local_reach(&op));
         if local * self.zoom > DEVICE_REACH {
-            self.meter.forget_picture();
             return Err(bad(
                 what,
                 "drawn more than 10^8 pixels from the layer's origin, with the scales in force",
             ));
         }
-        // Text, as the app lays it out: GTK's box of it is what it inks
-        // ([`TextMeasure::ink`]), and a gradient's the box it is laid over.
-        if let Op::Text {
-            text, font, paint, ..
-        } = &op
-            && let Some(m) = &self.measure
-            && let Some(ink) = m.ink(text, font)
-        {
-            let logical = matches!(paint, Paint::Gradient(_)).then(|| {
-                let (w, h) = m.measure(text, font);
-                [w, h]
-            });
-            self.meter.set_ink(crate::cost::Ink { ink, logical });
+        // Where it lands on the screen, translations and turns too: a shape
+        // GTK may hand Cairo as curves, past `DRAWN_REACH` from the layer's
+        // origin, crashes GTK's renderers (Cairo's fixed point).
+        if let Some(reach) = self.screen.too_far(&op) {
+            return Err(bad(
+                what,
+                format!(
+                    "drawn {} pixels from the layer's origin on screen, where GTK can't draw it (2^22 = 4,194,304 at most, \
+                     but a rect, a picture or text)",
+                    reach.round()
+                ),
+            ));
         }
-        // What it costs to draw: past the frame's allowance, the frame
-        // is dropped (as past any cap).
-        if let Err(share) = self.meter.take(&op) {
-            let why = self.meter.refused.take().unwrap_or_else(|| too_dear(share));
-            return Err(self.over(what, why));
-        }
-        // Where it is on the screen (16-G1): left out past `OFF_WINDOW` of
-        // the window, as GTK draws nothing of it there; refused, handed GTK,
-        // past `DRAWN_REACH` from the layer's origin, where GTK's renderers
-        // crash (Cairo's fixed point).
-        let shape = !matches!(
-            op,
-            Op::Translate(..)
-                | Op::Scale(..)
-                | Op::Rotate(..)
-                | Op::Save
-                | Op::Restore
-                | Op::Pop
-                | Op::PushClip { .. }
-                | Op::PushOpacity(_)
-                | Op::PushBlur(_)
-                | Op::PushShadow(_)
-                | Op::PushMask(_)
-                | Op::PushBlend(_)
-        );
-        let verdict = self.meter.verdict();
-        if shape {
-            for part in &mut self.mask_parts {
-                match verdict {
-                    crate::cost::Verdict::Drawn => part.1 = true,
-                    crate::cost::Verdict::Off => part.2 = true,
-                    crate::cost::Verdict::Far(_) => {}
-                }
-            }
-        }
-        match verdict {
-            crate::cost::Verdict::Drawn => {}
-            crate::cost::Verdict::Off => {
-                // What GTK's state would be had it been handed the call, a
-                // pixel of what can be seen, of no colour (C1).
-                if let Some(kind) = ensure_of(&op)
-                    && self.meter.may_push_now(&op)
-                    && let Some(rect) = self.meter.inside_pixel()
-                {
-                    let stand_in = Op::Ensure { kind, rect };
-                    if let Err(share) = self.meter.take(&stand_in) {
-                        let why = self.meter.refused.take().unwrap_or_else(|| too_dear(share));
-                        return Err(self.over(what, why));
-                    }
-                    self.ops.push(stand_in);
-                }
-                return Ok(false);
-            }
-            crate::cost::Verdict::Far(reach) => {
-                return Err(bad(
-                    what,
-                    format!(
-                        "drawn {} pixels from the layer's origin on screen, where GTK can't draw it (2^22 = 4,194,304 at most, \
-                         but a rect, a picture or text)",
-                        reach.round()
-                    ),
-                ));
-            }
-        }
-        // And what it has the renderer hold off-screen, against what the
-        // window's layers on screen leave the frame.
-        if let Some(limit) = self.meter.offscreen_over() {
-            let held = self.meter.offscreen();
-            let tile = self.still;
-            return Err(self.over(what, too_much_offscreen(held, limit, tile)));
-        }
+        self.screen.take(&op);
         self.ops.push(op);
-        Ok(true)
+        Ok(())
     }
 
     /// Opens `parts` pushes (a mask or a blend has two).
@@ -743,24 +555,6 @@ impl Recorder {
             }
             Some((Open::Push, _)) => {}
         }
-        // A mask's mask all of whose shapes were left out: a stand-in that
-        // keeps it a mask of GTK's, empty on the window (16-G1).
-        if self
-            .mask_parts
-            .last()
-            .is_some_and(|p| p.0 + 1 == self.open.len())
-            && let Some((_, drawn, left_out)) = self.mask_parts.pop()
-            && left_out
-            && !drawn
-            && let Some(rect) = self.meter.stand_in()
-        {
-            self.ops.push(Op::Rect {
-                rect,
-                paint: Paint::Color([0.0, 0.0, 0.0, 1.0 / 255.0]),
-            });
-            // (In its mask's node's box, as GTK bounds it.)
-            self.meter.stood_in(rect);
-        }
         self.push(what, Op::Pop)?;
         if let Some((_, zoom)) = self.open.pop() {
             self.zoom = zoom;
@@ -771,16 +565,11 @@ impl Recorder {
 
     pub(crate) fn open_push(&mut self, what: &str, op: Op, parts: usize) -> mlua::Result<()> {
         self.ready(what)?;
-        let mask = matches!(op, Op::PushMask(_));
         self.push(what, op)?;
         self.pushes += parts;
         let zoom = self.zoom;
         self.open
             .extend(std::iter::repeat_n((Open::Push, zoom), parts));
-        // (A mask's mask is the push opened last: popped first.)
-        if mask {
-            self.mask_parts.push((self.open.len() - 1, false, false));
-        }
         Ok(())
     }
 
@@ -874,46 +663,6 @@ fn bad(what: &str, problem: impl std::fmt::Display) -> mlua::Error {
 /// the renderers' arithmetic stays exact.
 const FAR: f64 = 1.0e7;
 
-/// The cap on what a frame costs to draw, as the call that passed it is
-/// told.
-fn too_dear(share: f64) -> String {
-    format!(
-        "a frame that would cost {:.0}% of what one may to draw (each call is charged by what \
-         it covers and its kind: see \"Drawing per frame\")",
-        share * 100.0
-    )
-}
-
-/// The cap on what a frame has the renderer hold off-screen, as the call
-/// that passed it is told (`held` and `limit` in bytes; `tile`: a preview's
-/// tile, which has an allowance of its own).
-fn too_much_offscreen(held: f64, limit: f64, tile: bool) -> String {
-    let whose = if tile {
-        "a Settings tile may"
-    } else {
-        "the window's layers on screen leave it"
-    };
-    format!(
-        "a frame that would have the renderer hold {} off-screen, past the {} {whose} (masks, \
-         effects: see \"What the layers hold off-screen\")",
-        bytes(held),
-        bytes(limit)
-    )
-}
-
-/// `n` bytes as told: in kB under a megabyte, and to a tenth under ten, so
-/// that two amounts that differ read differently (a tile's 860 kB against
-/// its 524 kB allowance, both read "1 MB").
-fn bytes(n: f64) -> String {
-    if n < 1.0e6 {
-        format!("{:.0} kB", n / 1.0e3)
-    } else if n < 1.0e7 {
-        format!("{:.1} MB", n / 1.0e6)
-    } else {
-        format!("{:.0} MB", n / 1.0e6)
-    }
-}
-
 /// The most a `push_blur`'s radius may be on screen, in device pixels (its
 /// radius through the transform in force, scales and turns, and the
 /// window's scale): new in 0.4 (Astra's eighth review, item 1). The
@@ -926,10 +675,8 @@ pub(crate) const MAX_SCREEN_BLUR: f64 = 1000.0;
 /// A blur `op` makes that is held on screen ([`Recorder::push`]): its
 /// radius as written, the most it may be on screen, and what it is called.
 /// (`push_shadow`'s are held to 100 with the scales that enlarge, as 0.3
-/// held them: [`push_shadows`]. A `draw:shadow`'s has no cap of its own
-/// since 0.4, round 23: the meter refused one blurred by 1,000, at 6 times
-/// what a frame may cost, and those of 10^4 to 10^7 more so; 0.4 had a
-/// sanity cap of 10^6 on screen, and 0.3 one of 100 as written.)
+/// held them: [`push_shadows`]; a `draw:shadow`'s to 100 as written:
+/// [`shadow_tree`].)
 fn screen_blur(op: &Op) -> Option<(f32, f64, &'static str)> {
     match op {
         Op::PushBlur(r) => Some((*r, MAX_SCREEN_BLUR, "a blur of")),
@@ -951,7 +698,6 @@ fn local_reach(op: &Op) -> f32 {
     let shadow = |s: &Shadow| far(&[s.x, s.y]) + s.spread.abs() + s.blur.abs();
     match op {
         Op::Rect { rect: r, .. }
-        | Op::Ensure { rect: r, .. }
         | Op::RoundedRect { rect: r, .. }
         | Op::Image { rect: r, .. }
         | Op::Tile { rect: r, .. }
@@ -1359,8 +1105,8 @@ fn shadow(rec: &mut Recorder, what: &str, v: &Value) -> mlua::Result<Shadow> {
 /// 100 as written refuses the frame, as 0.3 refused it (round 23 took it as
 /// 100 with the note left out; Astra's sweep review, item 3: refusals stay
 /// refusals); its offsets and spread are taken as ±1000, as a style's are
-/// (`check::shadow`). A `push_shadow`'s blur is held on screen too
-/// ([`push_shadows`]), a `draw:shadow`'s by the meter.
+/// (`check::shadow`). A `push_shadow`'s blur is held with the scales in
+/// force too ([`push_shadows`]).
 pub(crate) fn shadow_tree(
     rec: &mut Recorder,
     what: &str,
@@ -1379,8 +1125,7 @@ pub(crate) fn shadow_tree(
 }
 
 /// `draw:push_shadow`'s list: a shadow or more. (0.3 took 1 to 8; 0.4,
-/// round 23, any number: the meter charges each, and refused 1,024 of
-/// them unblurred over the window, at 5.9 times what a frame may cost.)
+/// round 23, any number.)
 pub(crate) fn shadow_count(what: &str, n: usize) -> mlua::Result<()> {
     if n == 0 {
         return Err(bad(what, "0 shadows; a list takes 1 or more"));
@@ -1390,7 +1135,7 @@ pub(crate) fn shadow_count(what: &str, n: usize) -> mlua::Result<()> {
 
 /// The most a `push_shadow`'s blur may be with the scales in force that
 /// enlarge, in the layer's pixels (kept in round 23: past about 10^6 the
-/// software renderer crashed; the meter refuses one of 1,000 first).
+/// software renderer crashed).
 pub(crate) const PUSH_SHADOW_BLUR: f64 = 100.0;
 
 /// `draw:push_shadow(shadows)`, its shadows read: within the blur cap with
@@ -1511,8 +1256,7 @@ pub(crate) const RULES: [(&str, FillRule); 2] = [
 
 /// A stroke's dash of `n` lengths, the `i`th (from 0) `length(i)`: each at
 /// least 0, and none at all if they never draw or never move on. (0.3's
-/// 16 lengths at most is gone in 0.4, round 23: the meter charges each
-/// dash a stroke draws, whatever its pattern, and the lengths are read one
+/// 16 lengths at most is gone in 0.4, round 23: the lengths are read one
 /// by one, as many as the theme's heap or the module's memory holds.)
 pub(crate) fn dash_lengths(
     what: &str,
@@ -1621,25 +1365,9 @@ pub struct Begin {
     /// that readout's): what a field's allowance and last picture are
     /// kept by.
     pub layer: u64,
-    /// The layer's size, in pixels: what its frame may cost to draw is
-    /// in proportion.
-    pub size: [f32; 2],
-    /// The layer covers its window (the background, the overlay, a
-    /// preview's tile); else (a keypad, a readout) it may draw beyond
-    /// itself, and is charged for what it covers there too.
-    pub whole: bool,
-    /// Where a readout's glyphs are, in the layer's coordinates (x, y,
-    /// w, h): what a `draw:glyph` covers, at most.
-    pub glyph_box: [f32; 4],
-    /// The window, in the layer's coordinates (x, y, w, h), if known:
-    /// what a keypad's or a readout's layer can be seen drawing on.
-    pub window: Option<[f32; 4]>,
-    /// What the frame may have the renderer hold off-screen, in bytes: what
-    /// the window's other layers on screen leave of
-    /// [`crate::cost::OFFSCREEN_BYTES`].
-    pub offscreen: f64,
     /// The device pixels to the layer's pixel, each way (the window's
-    /// scale).
+    /// scale): what lands on screen is checked in those
+    /// ([`crate::cost::Screen`]).
     pub density: f32,
 }
 
@@ -1652,12 +1380,7 @@ impl Default for Begin {
             motion: true,
             still: false,
             layer: 0,
-            size: [0.0, 0.0],
-            whole: true,
-            glyph_box: [0.0; 4],
-            offscreen: crate::cost::OFFSCREEN_BYTES,
             density: 1.0,
-            window: None,
         }
     }
 }
@@ -1710,7 +1433,6 @@ impl Api {
 
     /// What `draw:text_size` measures with.
     pub fn set_measure(&self, measure: Rc<dyn TextMeasure>) {
-        self.shared.recorder.borrow_mut().measure = Some(measure.clone());
         self.shared.measure.replace(Some(measure));
     }
 
@@ -1746,11 +1468,6 @@ impl Api {
             motion,
             still,
             layer,
-            size,
-            whole,
-            glyph_box,
-            window,
-            offscreen,
             density,
         } = *frame;
         // A preview's tile: what each tile takes of a module's picture is
@@ -1769,7 +1486,6 @@ impl Api {
         rec.active = true;
         rec.ops.clear();
         rec.open.clear();
-        rec.mask_parts.clear();
         rec.zoom = 1.0;
         rec.pushes = 0;
         rec.saves = 0;
@@ -1779,13 +1495,7 @@ impl Api {
         rec.over = None;
         rec.glyphs = glyphs;
         rec.notes.clear();
-        rec.meter = crate::cost::Meter::new(size, whole, window, glyph_box, 1.0);
-        rec.meter
-            .set_offscreen(offscreen, f64::from(density), size, whole, window);
-        rec.meter.set_tile(still);
-        rec.offscreen = 0.0;
-        rec.charged = None;
-        rec.charged_area = 0.0;
+        rec.screen = crate::cost::Screen::new(density);
     }
 
     /// The hook has returned: what it drew, with whatever it left open
@@ -1814,35 +1524,8 @@ impl Api {
         if let Some(cap) = rec.over.take() {
             rec.ops.clear();
             rec.open.clear();
-            rec.mask_parts.clear();
             return Err(cap);
         }
-        // What is still open costs what it covers.
-        if let Err(share) = rec.meter.finish() {
-            rec.ops.clear();
-            rec.open.clear();
-            rec.mask_parts.clear();
-            let why = rec.meter.refused.take().unwrap_or_else(|| too_dear(share));
-            return Err(format!("draw: {why}"));
-        }
-        if let Some(limit) = rec.meter.offscreen_over() {
-            let held = rec.meter.offscreen();
-            rec.ops.clear();
-            rec.open.clear();
-            rec.mask_parts.clear();
-            let tile = rec.still;
-            return Err(format!("draw: {}", too_much_offscreen(held, limit, tile)));
-        }
-        rec.cost = rec.meter.share();
-        rec.offscreen = rec.meter.offscreen();
-        rec.charged = rec.meter.charged();
-        rec.charged_area = rec.meter.charged_area();
-        // (In the order the blurs were pushed: the order GTK draws them,
-        // but a mask's, whose source GTK draws before its mask.)
-        let mut surfaces = std::mem::take(&mut rec.meter.blur_surfaces);
-        surfaces.sort_by_key(|s| s.0);
-        rec.blur_surfaces = surfaces.into_iter().map(|(_, d, s)| (d, s)).collect();
-        rec.busiest = rec.busiest.max(rec.cost);
         let left = rec.open.len();
         self.shared.unbalanced.set(left > 0);
         if left > 0 {
@@ -1887,50 +1570,8 @@ impl Api {
             rec.over = None;
             rec.ops.clear();
             rec.open.clear();
-            rec.mask_parts.clear();
         }
         self.end_tile();
-    }
-
-    /// What the last finished frame costs to draw, as a share of what a
-    /// frame of its layer may ([`crate::cost`]): 1 is the cap.
-    pub fn frame_cost(&self) -> f64 {
-        self.shared.recorder.borrow().cost
-    }
-
-    /// The most a frame has cost since the theme was loaded, as a share of
-    /// what one of its layer may.
-    pub fn busiest_frame(&self) -> f64 {
-        self.shared.recorder.borrow().busiest
-    }
-
-    /// What the last finished frame has the renderer hold off-screen, in
-    /// bytes ([`crate::cost::OFFSCREEN_BYTES`]).
-    pub fn frame_offscreen(&self) -> f64 {
-        self.shared.recorder.borrow().offscreen
-    }
-
-    /// For the meter's fuzz: the box around all the last finished frame
-    /// was charged over on the layer, where meant and where GTK draws.
-    #[doc(hidden)]
-    pub fn frame_charged(&self) -> Option<[f64; 4]> {
-        self.shared.recorder.borrow().charged
-    }
-
-    /// For the meter's fuzz: the area of all the last finished frame was
-    /// charged, in the layer's pixels (16-CC1's frame check).
-    #[doc(hidden)]
-    pub fn frame_charged_area(&self) -> f64 {
-        self.shared.recorder.borrow().charged_area
-    }
-
-    /// For the app's tests against GTK's nodes: each blur's own surface in
-    /// the last finished frame, how many blurs are open around it and its
-    /// sides in its frame's pixels, in the order the blurs were pushed (a
-    /// blur the software renderer makes no surface for, none).
-    #[doc(hidden)]
-    pub fn frame_blur_surfaces(&self) -> Vec<(usize, [f64; 2])> {
-        self.shared.recorder.borrow().blur_surfaces.clone()
     }
 
     /// Whether the last finished frame had pushes or saves left open.
@@ -2023,8 +1664,7 @@ pub(crate) fn picture_op(s: &Shared, how: &PictureDraw, id: f64, rect: Rect) -> 
     let image = ImageId(id as u32 - 1);
     let kind = pictures.get(image).map(|p| p.kind.clone());
     // Of a picture the theme fills: the version drawn (a
-    // module's, this layer's own: `Pictures::shown`), and
-    // its pixels are what it costs.
+    // module's, this layer's own: `Pictures::shown`).
     // Over no area, none: replay draws nothing of it, and a version held
     // by the list would keep its bytes from the image total (Astra's
     // thirteenth review, item 2: a layer drawing a 512 x 512 picture at
@@ -2038,12 +1678,6 @@ pub(crate) fn picture_op(s: &Shared, how: &PictureDraw, id: f64, rect: Rect) -> 
     // When the layer is to be drawn again for the next frame of an
     // animation drawn on its clock: told once the call is taken.
     let mut due_next = None;
-    let pixels = match &canvas {
-        Some(c) => f64::from(c.width) * f64::from(c.height),
-        None => pictures
-            .get(image)
-            .map_or(0.0, |p| f64::from(p.width) * f64::from(p.height)),
-    };
     let op = match kind {
         // Of an animation a tile is its first frame.
         _ if tile => Op::Tile {
@@ -2099,20 +1733,10 @@ pub(crate) fn picture_op(s: &Shared, how: &PictureDraw, id: f64, rect: Rect) -> 
         },
     };
     drop(pictures);
-    // What it costs: by what it covers, and (scaled) by its
-    // own pixels. A tile is drawn at its own size, but the
-    // toolkit makes a picture of the whole of what it repeats.
-    if let Op::Image { filter, .. } | Op::Animation { filter, .. } = &op {
-        rec.meter.picture(pixels, *filter);
-    } else if let Op::Tile { .. } = &op {
-        rec.meter.tiled(pixels);
-    }
-    let recorded = rec.push_recorded(name, op)?;
+    rec.push(name, op)?;
     // (Not for one refused, nor one over no area, which nothing shows:
-    // Astra's twelfth review, item 2; nor one left out, Astra's
-    // eighteenth, C3.)
+    // Astra's twelfth review, item 2.)
     if let Some(due) = due_next
-        && recorded
         && rect[2] > 0.0
         && rect[3] > 0.0
     {
@@ -2563,17 +2187,6 @@ pub(crate) fn text_and_font_of(
             font
         }
     };
-    // Its font, which the toolkit may have to make, and its characters:
-    // text measured is charged here; text drawn as the meter takes it, once
-    // it has said where it is, and not if it is left out (Astra's eighteenth
-    // review, C5: charged first, a text 10^5 off the window cost its font),
-    // nor if there is none (replay lays out nothing of none: Astra's
-    // thirteenth review, item 4).
-    if what != "text"
-        && let Err(share) = rec.meter.text(&font, text)
-    {
-        return Err(rec.over(what, too_dear(share)));
-    }
     Ok((text.to_string(), font))
 }
 

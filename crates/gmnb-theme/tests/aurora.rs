@@ -887,18 +887,6 @@ fn the_background_stays_within_its_limits_at_any_size() {
         );
         let notes = theme.take_draw_notes();
         assert!(notes.is_empty(), "{w}x{h}: {notes:?}");
-        // Its busiest frames cost well within what a frame may to draw:
-        // under a third of it in a window of any real shape. (In a strip
-        // a few rays cover everything, and a ray is charged by what it
-        // covers: under a half.)
-        let busiest = theme.api().busiest_frame();
-        report.push(format!(
-            "  the busiest frame cost {:.1}% of what one may",
-            busiest * 100.0
-        ));
-        let strip = w > h * 4.0 || h > w * 4.0;
-        let most = if strip { 0.5 } else { 0.3 };
-        assert!(busiest > 0.0 && busiest < most, "{w}x{h}: {busiest}");
     }
     println!(
         "aurora, the background drifting, with eight rays, a result and a new palette, by \
@@ -907,16 +895,14 @@ fn the_background_stays_within_its_limits_at_any_size() {
     );
 }
 
-/// What a frame of the background costs in a 760 × 640 window: to work
-/// out (processor time, of the hook's 8 ms) and to draw (its share of
-/// what a frame may cost), standing, drifting, see-through, and at its
-/// busiest.
+/// What a frame of the background costs in a 760 × 640 window to work out
+/// (processor time, of the hook's 8 ms), standing and drifting; and that
+/// its dearest frames and a see-through one are drawn.
 #[test]
 fn what_a_frame_costs() {
     let (w, h) = (760.0, 640.0);
     let mut theme = aurora();
     let mut c = ctx(&theme, true, &[]);
-    let share = |theme: &Theme| theme.api().frame_cost() * 100.0;
     // A frame drawn before the palette's `style` has ever run works the
     // palette out as well (the app runs `style` first: this is the worst
     // a frame can be handed).
@@ -928,7 +914,6 @@ fn what_a_frame_costs() {
     let started = cpu_ms();
     draw_at(&theme, &c, &Frame::sized(w, h), 0.0);
     let first = cpu_ms() - started;
-    let standing = share(&theme);
     // Drifting: a quarter of a snapshot in four frames of five.
     let mut times = Vec::new();
     for i in 1..=300 {
@@ -949,13 +934,9 @@ fn what_a_frame_costs() {
     let equals = press(121, KeyKind::Equals, 390.0, 600.0);
     let result = outcome(EventKind::Result, w);
     let option = chosen("ember", w, h);
-    let mut dearest = (0.0f64, 0.0f64);
     for i in 0..40 {
         let age = 0.03 * i as f64;
-        for (which, events) in [vec![(age, &equals), (age, &result)], vec![(age, &option)]]
-            .into_iter()
-            .enumerate()
-        {
+        for events in [vec![(age, &equals), (age, &result)], vec![(age, &option)]] {
             let f = Frame {
                 time: 21.0 + age,
                 dt: 0.0,
@@ -963,33 +944,21 @@ fn what_a_frame_costs() {
                 ..Frame::sized(w, h)
             };
             draw_at(&theme, &c, &f, 21.0 + age);
-            if which == 0 {
-                dearest.0 = dearest.0.max(share(&theme));
-            } else {
-                dearest.1 = dearest.1.max(share(&theme));
-            }
         }
     }
     // See-through, the grain is thinned in a group of its own.
     c.opacity = 0.5;
     draw_at(&theme, &c, &Frame::sized(w, h), 30.0);
-    let clear = share(&theme);
     println!(
         "aurora, the background in a 760 x 640 window (processor time): the first frame \
          {first:.2} ms ({cold:.2} ms for one that has the palette to work out too); drifting, \
-         mean {mean:.3} ms, worst {worst:.3} ms. To draw, of what a frame may cost: standing \
-         {standing:.1}%, see-through {clear:.1}%, a result after = {:.1}%, a new palette {:.1}%",
-        dearest.0, dearest.1
+         mean {mean:.3} ms, worst {worst:.3} ms"
     );
     let limit = common::limits().frame.as_secs_f64() * 1000.0;
     assert!(
         cold < limit && first < limit * 0.75 && worst < limit / 2.0,
         "{cold} {first} {worst}"
     );
-    assert!(standing > 0.0 && standing < 10.0, "{standing}");
-    assert!(clear > 0.0 && clear < 10.0, "{clear}");
-    assert!(dearest.0 < 25.0 && dearest.1 < 25.0, "{dearest:?}");
-    assert!(theme.api().busiest_frame() * 100.0 < 25.0);
 }
 
 /// A window dragged larger and smaller, a new size every frame for
@@ -1444,7 +1413,7 @@ fn held_enter(load: &dyn Fn() -> Theme) {
         result_e.via = Some(Via::Keyboard);
         let lives = &theme.layer(LayerKind::Background).unwrap().events;
         let mut ring = Ring::new(lives);
-        let (mut worst, mut most, mut repeated) = (0.0f64, 0, 0);
+        let (mut most, mut repeated) = (0, 0);
         for frame in 0..120 {
             let now = frame as f64 / 60.0;
             let repeats = ((now * 30.0).floor() as i64 + 1).min(30);
@@ -1463,16 +1432,9 @@ fn held_enter(load: &dyn Fn() -> Theme) {
                 ..Frame::sized(w, h)
             };
             ok(theme.draw(LayerKind::Background, &c, &f));
-            worst = worst.max(theme.api().frame_cost());
         }
-        println!("{w}x{h}: {most} events at once, the dearest frame {worst:.3}");
+        println!("{w}x{h}: {most} events at once");
         assert_eq!(most, MAX_EVENTS, "{w}x{h}: {most} events at once");
-        // (Measured, Luau and the module alike: 0.57 of a frame at 760 × 640
-        // with the ring's 32; with 256 kept, 60 at once cost 0.87 to 0.88,
-        // and at 33 repeats a second, 76 events, the module's frames at
-        // 760 × 640 were refused and three switched its background off:
-        // notes/r23-sweep-fix1-astra-notes.md.)
-        assert!(worst < 0.75, "{w}x{h}: {worst}");
         assert!(
             theme
                 .hooks()

@@ -93,7 +93,7 @@ fn summary(theme: &Theme, drawn: &Result<Drawn, Failure>, verbose: bool, out: &m
             }
             let _ = writeln!(
                 out,
-                "  ops {} {:016x} pictures {:016x} {} again {:?} due {:?} retry {:?} offscreen {} places {:016x}",
+                "  ops {} {:016x} pictures {:016x} {} again {:?} due {:?} retry {:?} places {:016x}",
                 d.list.ops.len(),
                 fnv(all.as_bytes()),
                 fnv(pictures.as_bytes()),
@@ -101,7 +101,6 @@ fn summary(theme: &Theme, drawn: &Result<Drawn, Failure>, verbose: bool, out: &m
                 d.again,
                 d.due,
                 d.retry,
-                d.offscreen,
                 fnv(format!("{:?}", d.places).as_bytes())
             );
         }

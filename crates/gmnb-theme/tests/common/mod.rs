@@ -181,8 +181,5 @@ pub fn drawn_differ(a: &gmnb_theme::layer::Drawn, b: &gmnb_theme::layer::Drawn) 
     if a.places != b.places {
         return Some(format!("places {:?} against {:?}", a.places, b.places));
     }
-    if a.offscreen != b.offscreen {
-        return Some(format!("offscreen {} against {}", a.offscreen, b.offscreen));
-    }
     None
 }

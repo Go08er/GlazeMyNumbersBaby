@@ -26,7 +26,6 @@ use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
-use gmnb_theme::cost::OFFSCREEN_BYTES;
 use gmnb_theme::draw::{DisplayList, Op};
 pub use gmnb_theme::events::{Action, Source};
 use gmnb_theme::events::{Cause, Event, EventKind, KeyKind, Page, Ring, Via};
@@ -68,9 +67,6 @@ pub struct Picture {
     pub places: Rc<Vec<Option<Placement>>>,
     /// What `draw` returned when it drew this: `None` for nil.
     pub again: Option<f64>,
-    /// What it has the renderer hold off-screen, in bytes: the share of
-    /// [`OFFSCREEN_BYTES`] it takes while it is on screen.
-    pub offscreen: f64,
 }
 
 /// What the layers have cost, for the gates (`GMNB_THEME_STATS`).
@@ -252,26 +248,6 @@ impl Layers {
             backstop: crate::memory::Backstop::default(),
             floor: crate::floor::Watch::default(),
         })
-    }
-
-    /// What the pictures of the layers on screen, but `except`'s, have the
-    /// renderer hold off-screen: what is left of [`OFFSCREEN_BYTES`] is
-    /// what `except`'s may.
-    /// `density`: the display scale the window is shown at now, at which
-    /// a picture drawn at another counts until it is drawn again.
-    fn offscreen_left(&self, except: &Instance, density: f32) -> f64 {
-        let others: f64 = self
-            .live()
-            .iter()
-            .filter(|i| !std::ptr::eq(Rc::as_ptr(i), except))
-            .filter(|i| i.widget.upgrade().is_some_and(|w| w.is_mapped()))
-            .filter_map(|i| {
-                let st = i.state.try_borrow().ok()?;
-                // (A picture of a theme since unloaded counts for nothing.)
-                (st.generation == self.generation.get()).then(|| st.held(density))
-            })
-            .sum();
-        (OFFSCREEN_BYTES - others).max(0.0)
     }
 
     /// A frame painted something the memory backstop watches (a theme's
@@ -731,35 +707,14 @@ struct State {
 
 impl State {
     /// Whether the picture standing may be shown again for a frame of
-    /// `size` at the display scale `density`, `left` saying what the other
-    /// layers on screen leave it off-screen: drawn for that size and that
-    /// scale, and holding no more than is left (one drawn while they held
-    /// less, a page shown again, is drawn again, within what is left). At
-    /// another scale (the window moved to another screen, its logical size
-    /// the same), what it holds and its blurs' bound were of the other
-    /// scale's pixels: it is drawn again (Astra's ninth review, item 1: it
-    /// was shown again, charged a quarter of what it held at twice the
-    /// scale, and a blur let in at 1x past the bound at 2x).
-    fn reusable(&self, size: (f32, f32), density: f32, left: impl FnOnce() -> f64) -> bool {
-        if self.dirty || self.size != size || self.density != density {
-            return false;
-        }
-        let held = self.held(density);
-        held == 0.0 || held <= left()
-    }
-
-    /// What its picture has the renderer hold off-screen (bytes), shown
-    /// at the display scale `density`: a picture drawn at another counts in
-    /// the pixels of this one until it is drawn again, so that the layers
-    /// of a window moved to another screen are charged alike, whichever is
-    /// drawn first.
-    fn held(&self, density: f32) -> f64 {
-        let held = self.picture.as_ref().map_or(0.0, |p| p.offscreen);
-        if self.density > 0.0 && density != self.density {
-            held * f64::from(density / self.density).powi(2)
-        } else {
-            held
-        }
+    /// `size` at the display scale `density`: drawn for that size and that
+    /// scale. At another scale (the window moved to another screen, its
+    /// logical size the same), what the draw API checked of where it lands
+    /// on screen (its blurs, its reach) was of the other scale's pixels: it
+    /// is drawn again (Astra's ninth review, item 1: a blur let in at 1x
+    /// past the bound at 2x).
+    fn reusable(&self, size: (f32, f32), density: f32) -> bool {
+        !self.dirty && self.size == size && self.density == density
     }
 }
 
@@ -1040,7 +995,7 @@ impl Instance {
             .and_then(|n| n.surface())
             .map_or(1.0, |surface| surface.scale() as f32);
         let mut st = self.state.borrow_mut();
-        if st.reusable(size, density, || layers.offscreen_left(self, density)) {
+        if st.reusable(size, density) {
             return st.picture.clone();
         }
         // The time of the frame being painted, when there is one.
@@ -1057,16 +1012,6 @@ impl Instance {
         let now = st.woken.take().map_or(now, |woken| now.max(woken));
         let c = self.conditions(&layers, now);
         let timing = st.clock.begin(now, c);
-        // The window, in the layer's own coordinates: what a keypad's or a
-        // readout's drawing is charged for where it can be seen.
-        let window = self.widget.upgrade().and_then(|w| {
-            let root = w.root()?;
-            let b = root.upcast_ref::<gtk::Widget>().compute_bounds(&w)?;
-            Some([b.x(), b.y(), b.width(), b.height()])
-        });
-        // What it may have the renderer hold off-screen, in the window's
-        // device pixels.
-        let offscreen = layers.offscreen_left(self, density);
         let drawn = {
             let State {
                 ring,
@@ -1092,8 +1037,6 @@ impl Instance {
                 },
                 keys: extra.keys,
                 value: extra.value,
-                window,
-                offscreen,
                 density,
             };
             hub.draw_layer(self.kind, &frame)
@@ -1108,14 +1051,12 @@ impl Instance {
                 places,
                 due,
                 retry,
-                offscreen,
             }) => {
                 layers.count(|s| s.frames[slot(self.kind)] += 1);
                 st.picture = Some(Picture {
                     list: Rc::new(list),
                     places: Rc::new(places),
                     again,
-                    offscreen,
                 });
                 // The layer is drawn again when `draw` asked, or when
                 // something it drew is due to change by itself (an
@@ -1283,9 +1224,8 @@ mod tests {
 
     /// A layer's picture drawn at one display scale isn't shown again at
     /// another (the window moved to a screen of another scale, its logical
-    /// size the same): what it holds off-screen, and its blurs' bound, were
-    /// of the other scale's pixels (Astra's ninth review, item 1: shown
-    /// again, it was charged a quarter of what it held at twice the scale).
+    /// size the same): its blurs' bound was of the other scale's pixels
+    /// (Astra's ninth review, item 1).
     #[test]
     fn a_picture_drawn_at_another_display_scale_is_drawn_again() {
         let st = State {
@@ -1293,20 +1233,14 @@ mod tests {
                 list: Rc::new(DisplayList::default()),
                 places: Rc::default(),
                 again: None,
-                offscreen: 1000.0,
             }),
             size: (100.0, 50.0),
             density: 1.0,
             ..State::default()
         };
-        let all = || f64::MAX;
-        assert!(st.reusable((100.0, 50.0), 1.0, all), "at its own scale");
-        assert!(!st.reusable((100.0, 50.0), 2.0, all), "at twice it");
-        assert!(!st.reusable((100.0, 50.0), 1.25, all), "at 1.25 times it");
-        // Until it is drawn again, another layer's picture counts at the
-        // scale shown: four times as much at twice it.
-        assert_eq!(st.held(1.0), 1000.0);
-        assert_eq!(st.held(2.0), 4000.0);
+        assert!(st.reusable((100.0, 50.0), 1.0), "at its own scale");
+        assert!(!st.reusable((100.0, 50.0), 2.0), "at twice it");
+        assert!(!st.reusable((100.0, 50.0), 1.25), "at 1.25 times it");
     }
 
     /// A theme with every layer, each drawing with a part of the draw
@@ -1502,152 +1436,6 @@ end } } }
         format!(
             "local {name} = gmnb.pixels({size}, {size})\n{name}:set(buffer.fromstring(\"{bytes}\"))\n"
         )
-    }
-
-    /// Astra's eighteenth review, C1: a call left out (16-G1's cull, past
-    /// 10^5 of the window) was handed GTK nothing, so GTK no longer pushed
-    /// the frame of its own it pushed as 0.3 handed it the call, and a blur
-    /// after it moved (GTK 4.24 drew it twice turned) or was made in other
-    /// units. Its stand-in (`Op::Ensure`) has GTK push that frame and draw
-    /// nothing: what GTK draws is 0.3's, pixel for pixel. Under a turn,
-    /// replay's own push before the blur (round 19) pushes that frame too;
-    /// under a uniform scale it pushes none, and without the stand-in the
-    /// blur is made in the window's pixels, not the call's frame's.
-    #[test]
-    fn a_call_left_out_leaves_gtk_as_the_call_would() {
-        let named = std::env::var_os("GMNB_TEST_WAYLAND_DISPLAY")
-            .or_else(|| std::env::var_os("DGMNB_TEST_WAYLAND_DISPLAY"));
-        let Some(display) = named else {
-            eprintln!("GMNB_TEST_WAYLAND_DISPLAY not set; skipped");
-            return;
-        };
-        if std::env::var_os("GMNB_STAND_IN_CHILD").is_none() {
-            let me = std::env::current_exe().expect("the test's own path");
-            let status = Command::new(me)
-                .args([
-                    "--exact",
-                    "layers::tests::a_call_left_out_leaves_gtk_as_the_call_would",
-                    "--nocapture",
-                    "--test-threads=1",
-                ])
-                .env("WAYLAND_DISPLAY", display)
-                .env("GMNB_STAND_IN_CHILD", "1")
-                .env("GDK_BACKEND", "wayland")
-                .env("GSK_RENDERER", "cairo")
-                .env("GTK_A11Y", "none")
-                .status()
-                .expect("the test run again");
-            assert!(status.success(), "the rendering process failed: {status}");
-            return;
-        }
-        gtk::init().expect("GTK on the test's display");
-        let pango = pangocairo::FontMap::default().create_context();
-        let cache = replay::Cache::default();
-        let renderer = gsk::CairoRenderer::new();
-        renderer
-            .realize(None::<&gdk::Surface>)
-            .expect("the renderer");
-        // (The transform, where the fill left out begins, and the rect.)
-        for (n, (transform, far_x, rect)) in [
-            (
-                "draw:translate(48, 36) draw:rotate(30) draw:translate(-48, -36)",
-                2e5f32,
-                "30, 20, 30, 20",
-            ),
-            ("draw:scale(0.5, 0.5)", 4e5, "60, 40, 60, 40"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let dir =
-                std::env::temp_dir().join(format!("gmnb-stand-in-{}-{n}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&dir);
-            let theme = theme_in(
-                &dir,
-                &format!(
-                    "return {{ api = 1, name = 'C1', layers = {{ background = {{ draw = function(draw)
-                        draw:save() {transform}
-                        draw:fill(gmnb.path():move_to({far_x}, 0):line_to({far_x} + 10, 0):line_to({far_x}, 10):close(), '#ffffff')
-                        draw:push_blur(2) draw:rect({rect}, '#3366cc') draw:pop()
-                        draw:restore()
-                    end }} }} }}"
-                ),
-            );
-            let drawn = theme
-                .draw(
-                    LayerKind::Background,
-                    &Ctx::default(),
-                    &gmnb_theme::layer::Frame::sized(96.0, 72.0),
-                )
-                .expect("drawn");
-            let ensure = drawn
-                .list
-                .ops
-                .iter()
-                .position(|op| matches!(op, Op::Ensure { .. }))
-                .expect("a stand-in for the fill left out");
-            assert!(matches!(
-                drawn.list.ops[ensure],
-                Op::Ensure {
-                    kind: gmnb_theme::draw::Ensure::Identity,
-                    ..
-                }
-            ));
-            let far = Op::Fill {
-                path: Rc::new(gmnb_theme::path::Path {
-                    segments: vec![
-                        gmnb_theme::path::Segment::MoveTo(far_x, 0.0),
-                        gmnb_theme::path::Segment::LineTo(far_x + 10.0, 0.0),
-                        gmnb_theme::path::Segment::LineTo(far_x, 10.0),
-                        gmnb_theme::path::Segment::Close,
-                    ],
-                }),
-                paint: gmnb_theme::types::Paint::Color([1.0; 4]),
-                rule: gmnb_theme::draw::FillRule::Winding,
-            };
-            let with = |at: Option<Op>| {
-                let mut ops = drawn.list.ops.clone();
-                match at {
-                    Some(op) => ops[ensure] = op,
-                    None => {
-                        ops.remove(ensure);
-                    }
-                }
-                gmnb_theme::draw::DisplayList { ops }
-            };
-            let pixels = |list: &gmnb_theme::draw::DisplayList| {
-                let scene = replay::Scene {
-                    cache: &cache,
-                    theme: Some(&theme),
-                    pango: &pango,
-                    glyphs: [&[], &[]],
-                    scale: 1.0,
-                };
-                let s = gtk::Snapshot::new();
-                replay::replay(&s, list, &scene);
-                let node = s.to_node().expect("a node");
-                let texture = renderer
-                    .render_texture(&node, Some(&graphene::Rect::new(0.0, 0.0, 96.0, 72.0)));
-                let mut out = vec![0u8; 96 * 72 * 4];
-                texture.download(&mut out, 96 * 4);
-                out
-            };
-            let ours = pixels(&drawn.list);
-            let as_0_3 = pixels(&with(Some(far)));
-            let bare = pixels(&with(None));
-            let _ = std::fs::remove_dir_all(&dir);
-            assert!(
-                ours == as_0_3,
-                "{transform}: the stand-in left GTK otherwise than the call"
-            );
-            if n == 1 {
-                assert!(
-                    bare != as_0_3,
-                    "{transform}: the probe tells nothing: GTK drew the same without it"
-                );
-            }
-        }
-        renderer.unrealize();
     }
 
     /// Round 19 (the owner's decision): GTK 4.24's `push_blur` under a turn,
