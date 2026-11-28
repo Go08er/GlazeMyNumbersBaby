@@ -1,7 +1,7 @@
 //! Round 9: what the analysis shows is right or says it can't tell. The
 //! reproducers of R9-M-01..03 (close centres, mixed frames, noise cleanup,
-//! false periods), checked as "correct or unknown": the gate in
-//! `analysis::verify` drops any claim the function contradicts.
+//! false periods), checked as "correct or unknown": the certified analysis
+//! (`certify`) shows only what it proves.
 
 use std::f64::consts::{FRAC_PI_2, PI};
 

@@ -20,9 +20,9 @@
 //! three functions at open domain ends, round 20);
 //! `-- --ignored` adds the kgf set in degrees and grads, more open ends
 //! (shifted, in degrees and grads) and a few hundred
-//! functions of the analysis sweep's pool. `REPLAY_FILTER=text` keeps the
-//! functions whose source contains `text`; `REPLAY_VERBOSE=1` prints every
-//! claim that isn't strong.
+//! functions of the retired analysis sweep's pool. `REPLAY_FILTER=text`
+//! keeps the functions whose source contains `text`; `REPLAY_VERBOSE=1`
+//! prints every claim that isn't strong.
 #![cfg(feature = "mpfr-oracle")]
 
 mod certificates;

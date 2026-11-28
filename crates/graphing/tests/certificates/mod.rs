@@ -1,7 +1,7 @@
 //! The functions whose certificates the replay's tests go through: the
 //! certify corpus (its fixtures and the review rounds' functions) and the
-//! pool (the kgf set in degrees and grads, and the analysis sweep's base
-//! functions, shifted, offset, scaled and stretched). Shared by
+//! pool (the kgf set in degrees and grads, and the retired analysis sweep's
+//! base functions, shifted, offset, scaled and stretched). Shared by
 //! `certify_replay.rs` and `certify_mutants.rs`.
 
 #![allow(dead_code)]
@@ -61,7 +61,7 @@ pub fn corpus() -> Vec<(String, TrigUnit)> {
     out
 }
 
-/// The sweep's base functions (`examples/sweep.rs`), alone and shifted,
+/// The retired analysis sweep's base functions, alone and shifted,
 /// offset, scaled and stretched.
 const BASES: &[&str] = &[
     "x^2",

@@ -118,25 +118,6 @@ pub(crate) fn exact_mul(x: f64, y: f64) -> Option<f64> {
     (mx * my == mp && ex + ey == ep).then_some(p)
 }
 
-/// Whether a·b and c·d are the same real number, exactly (their integer
-/// significands, not FMA residuals, which vanish below the least
-/// subnormal).
-pub(crate) fn same_product(a: f64, b: f64, c: f64, d: f64) -> bool {
-    if ![a, b, c, d].iter().all(|v| v.is_finite()) {
-        return false;
-    }
-    match (a == 0.0 || b == 0.0, c == 0.0 || d == 0.0) {
-        (true, true) => true,
-        (false, false) => {
-            let neg = |x: f64, y: f64| x.is_sign_negative() != y.is_sign_negative();
-            let ((ma, ea), (mb, eb)) = (significand(a), significand(b));
-            let ((mc, ec), (md, ed)) = (significand(c), significand(d));
-            neg(a, b) == neg(c, d) && ma * mb == mc * md && ea + eb == ec + ed
-        }
-        _ => false,
-    }
-}
-
 /// x/y when the double quotient is exact.
 fn exact_div(x: f64, y: f64) -> Option<f64> {
     if y == 0.0 {
@@ -275,47 +256,4 @@ pub(crate) fn pow(a: Expr, b: Expr) -> Expr {
 
 pub(crate) fn call(f: Func, a: Expr) -> Expr {
     Expr::Call(f, vec![a])
-}
-
-/// If `e` is linear in `y` (`e = c·y + r` with `c`, `r` free of `y`),
-/// returns `(c, r)`. `is_var` selects the variable (x or y).
-pub(crate) fn linear_in(e: &Expr, is_var: &dyn Fn(&Expr) -> bool) -> Option<(Expr, Expr)> {
-    if !e.any(is_var) {
-        return Some((num(0.0), e.clone()));
-    }
-    if is_var(e) {
-        return Some((num(1.0), num(0.0)));
-    }
-    match e {
-        Expr::Neg(a) => {
-            let (c, r) = linear_in(a, is_var)?;
-            Some((neg(c), neg(r)))
-        }
-        Expr::Bin(BinOp::Add, a, b) => {
-            let (ca, ra) = linear_in(a, is_var)?;
-            let (cb, rb) = linear_in(b, is_var)?;
-            Some((add(ca, cb), add(ra, rb)))
-        }
-        Expr::Bin(BinOp::Sub, a, b) => {
-            let (ca, ra) = linear_in(a, is_var)?;
-            let (cb, rb) = linear_in(b, is_var)?;
-            Some((sub(ca, cb), sub(ra, rb)))
-        }
-        Expr::Bin(BinOp::Mul, a, b) => {
-            if !a.any(is_var) {
-                let (cb, rb) = linear_in(b, is_var)?;
-                Some((mul((**a).clone(), cb), mul((**a).clone(), rb)))
-            } else if !b.any(is_var) {
-                let (ca, ra) = linear_in(a, is_var)?;
-                Some((mul(ca, (**b).clone()), mul(ra, (**b).clone())))
-            } else {
-                None
-            }
-        }
-        Expr::Bin(BinOp::Div, a, b) if !b.any(is_var) => {
-            let (ca, ra) = linear_in(a, is_var)?;
-            Some((div(ca, (**b).clone()), div(ra, (**b).clone())))
-        }
-        _ => None,
-    }
 }

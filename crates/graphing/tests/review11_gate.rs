@@ -1,14 +1,12 @@
 //! Round 11: what the analysis shows is right or says it can't tell. The
 //! reproducers of R11-M-03 and R11-M-04 and of the extended independent
-//! oracle: narrow peaks the gate samples but used to discard, troughs far
+//! oracle: narrow peaks the analysis samples but used to discard, troughs far
 //! below the doubles between two peaks, holes claimed where a positive
 //! square is 0, and values only the compiled program has (a constant folded
 //! from an exponent whose fraction was lost). Checked as "correct or
 //! unknown"; the last test is the control that ordinary answers stay.
 
-use graphing::analysis::{
-    Interval, KeyGraphFeatures, analyze, analyze_str, analyze_ungated, flags, verify,
-};
+use graphing::analysis::{KeyGraphFeatures, analyze, analyze_str, flags};
 use graphing::compile::CompileOptions;
 use graphing::equation::Equation;
 use graphing::functions::TrigUnit;
@@ -227,30 +225,6 @@ fn removable_trig_holes_are_excluded_or_unknown() {
     assert_eq!(r.domain, "x ∈ ℝ \\ {90 + 180k | k ∈ ℤ}");
 }
 
-/// The gate on its own: told that tan x · cos x is defined everywhere (what
-/// the engine used to say), it finds the cosine under the tangent crossing 0
-/// inside the claimed domain, at a point no double is.
-#[test]
-fn the_gate_finds_singular_points_no_double_hits() {
-    let opts = CompileOptions::default();
-    for src in ["y=tan(x)*cos(x)", "y=tan(2*x+1)*cos(2*x+1)"] {
-        let eq = Equation::parse(src).unwrap();
-        let mut raw = analyze_ungated(&eq, &opts);
-        raw.too_complex_features &= !flags::DOMAIN;
-        raw.data.excluded.clear();
-        raw.data.domain = vec![Interval::all()];
-        raw.domain = "x ∈ ℝ".into();
-        let (_, f) = eq.explicit().unwrap();
-        let (k, r, _) = verify::gate_report(raw, f, &opts);
-        assert!(
-            unknown(&k, flags::DOMAIN),
-            "{src}: kept {} ({:?})",
-            k.domain,
-            r.failures.keys().collect::<Vec<_>>()
-        );
-    }
-}
-
 /// Ordinary answers stay: the new rules leave these as they were.
 #[test]
 fn ordinary_answers_stay() {
@@ -395,36 +369,4 @@ fn touched_trig_holes_are_excluded_or_unknown() {
     }
     // (Poles there were already found.)
     assert_eq!(k("y=1/(x^2-2)^2").domain, "x ∈ ℝ \\ {−√2, √2}");
-}
-
-/// The gate on its own: told that cos² x / cos² x and (1 + cos x) / (1 +
-/// cos x) are defined everywhere (what the engine used to say), it finds
-/// the points no double is and no sign change shows, and drops the domain;
-/// and a touched factor of an argument that isn't affine leaves no definite
-/// domain either.
-#[test]
-fn the_gate_finds_touched_singular_points() {
-    let opts = CompileOptions::default();
-    for src in [
-        "y=cos(x)^2/cos(x)^2",
-        "y=(1+cos(x))/(1+cos(x))",
-        "y=1/cos(x)^2*cos(x)^2",
-        "y=cos(x^2)^2/cos(x^2)^2",
-    ] {
-        let eq = Equation::parse(src).unwrap();
-        let mut raw = analyze_ungated(&eq, &opts);
-        raw.too_complex_features &= !flags::DOMAIN;
-        raw.data.excluded.clear();
-        raw.data.period = None;
-        raw.data.domain = vec![Interval::all()];
-        raw.domain = "x ∈ ℝ".into();
-        let (_, f) = eq.explicit().unwrap();
-        let (k, r, _) = verify::gate_report(raw, f, &opts);
-        assert!(
-            unknown(&k, flags::DOMAIN),
-            "{src}: kept {} ({:?})",
-            k.domain,
-            r.failures.keys().collect::<Vec<_>>()
-        );
-    }
 }

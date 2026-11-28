@@ -1,7 +1,7 @@
 //! Round-11 review: the built-in functions themselves, against their exact
 //! values.
 //!
-//! The analysis gate, the sweep, the oracle and the plotted values all call
+//! The analysis, the oracle and the plotted values all call
 //! the same `functions` and `dd` code, so their agreement says nothing
 //! about it. R11-M-01 was such a case: arccot computed as π/2 − arctan x
 //! cancelled to 0.888·10⁻¹⁵ (and to 0 past 10¹⁶) instead of 1/x. Here each

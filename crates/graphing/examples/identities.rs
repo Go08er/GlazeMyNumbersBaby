@@ -1,7 +1,7 @@
 //! Algebraic identities at extreme arguments: `cargo run --release -p
 //! graphing --example identities [-- FILTER]`. Exits 1 on a disagreement.
 //!
-//! The analysis gate, the sweep and the oracle all evaluate through the same
+//! The analysis, the oracle and the plotted values all evaluate through the same
 //! built-in functions (`functions.rs`, `dd.rs`, `wide.rs`), so their
 //! agreement says nothing about those. Two spellings of one function, both
 //! evaluated by the program the app plots, are independent evidence: here

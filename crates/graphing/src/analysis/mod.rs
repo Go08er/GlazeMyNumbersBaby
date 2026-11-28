@@ -8,20 +8,13 @@
 //!
 //! [`analyze`] shows only what the certified analysis ([`crate::certify`])
 //! proves, row by row: a complete answer, a correct list labelled with
-//! where it is complete, or "unable to calculate" (see `certified`). The
-//! earlier numeric engine (sampling, root finding, limit probing, checked
-//! by [`verify`]) stays as [`analyze_legacy`] for the tools that compare
-//! the two.
+//! where it is complete, or "unable to calculate" (see `certified`).
 
 mod certified;
-mod engine;
 pub mod exact;
 pub mod format;
-pub(crate) mod numeric;
 #[doc(hidden)]
 pub mod truth;
-#[doc(hidden)]
-pub mod verify;
 
 use crate::compile::CompileOptions;
 use crate::equation::{Axis, Equation, EquationKind};
@@ -592,59 +585,6 @@ pub fn analyze_certified(
     }
     let k = certified::features(f, opts, &a, cancel)?;
     Some((k, Some(a)))
-}
-
-/// The earlier numeric engine, checked by [`verify`] (what the panel showed
-/// before the certified analysis). For the tools that compare the two.
-#[doc(hidden)]
-pub fn analyze_legacy(
-    eq: &Equation,
-    opts: &CompileOptions<'_>,
-    cancel: Option<&std::sync::atomic::AtomicBool>,
-) -> Option<KeyGraphFeatures> {
-    let error = |e| Some(KeyGraphFeatures::error(e));
-    match eq.kind() {
-        EquationKind::Function => {}
-        EquationKind::InverseFunction => return error(AnalysisError::VariableIsNotX),
-        EquationKind::Implicit | EquationKind::Inequality => {
-            return error(AnalysisError::AnalysisNotSupported);
-        }
-    }
-    let Some((Axis::X, f)) = eq.explicit() else {
-        return error(AnalysisError::AnalysisCouldNotBePerformed);
-    };
-    let sliders = crate::compile::Sliders::of(eq, opts.variables);
-    let opts = &CompileOptions {
-        trig_unit: opts.trig_unit,
-        variables: &sliders,
-    };
-    match engine::analyze_expr(f, opts, cancel) {
-        Ok(k) => Some(k),
-        Err(engine::Stop::Cancelled) => None,
-        Err(engine::Stop::Error(e)) => error(e),
-    }
-}
-
-/// [`analyze_legacy`] without the check of its claims against the function
-/// ([`verify`]): what the earlier engine alone says. For tests and the
-/// sweep.
-#[doc(hidden)]
-pub fn analyze_ungated(eq: &Equation, opts: &CompileOptions<'_>) -> KeyGraphFeatures {
-    match eq.explicit() {
-        Some((Axis::X, f)) if eq.kind() == EquationKind::Function => {
-            let sliders = crate::compile::Sliders::of(eq, opts.variables);
-            let opts = &CompileOptions {
-                trig_unit: opts.trig_unit,
-                variables: &sliders,
-            };
-            match engine::analyze_expr_ungated(f, opts, None) {
-                Ok(k) => k,
-                Err(engine::Stop::Error(e)) => KeyGraphFeatures::error(e),
-                Err(engine::Stop::Cancelled) => unreachable!("not cancellable"),
-            }
-        }
-        _ => analyze_legacy(eq, opts, None).expect("not cancellable"),
-    }
 }
 
 /// Analyzes a function given as text (`y = …`, `f(x) = …` or a bare

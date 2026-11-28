@@ -1,6 +1,5 @@
 //! The truth about a function, for checking what analysis says about it
-//! (the runtime gate in [`super::verify`] and the adversarial sweep,
-//! `examples/sweep.rs`).
+//! (the oracle example, `examples/oracle.rs`, and the tests).
 //!
 //! * A reference evaluator over the parsed tree ([`reval`]): the compiled
 //!   program's operations, rounding and all, while every operand is a

@@ -4,7 +4,7 @@
 //! the plotter, and (with `--features mpfr-oracle`) the independent MPFR
 //! replay of the certificate and that checker's own evaluation of f.
 //!
-//! The broad tests (`examples/sweep.rs`, `examples/oracle.rs`, the certify
+//! The broad tests (`examples/oracle.rs`, the certify
 //! corpus and its replay) take ordinary functions, shifted and scaled. The
 //! review rounds 12–19 found bugs in a few families they don't reach;
 //! this generates expressions biased toward those (`crossfuzz/generate.rs`):

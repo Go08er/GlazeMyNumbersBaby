@@ -8,16 +8,15 @@
 //! --selftest` plants known false answers into real analyses and exits
 //! with status 1 unless every check catches its own.
 //!
-//! The sweep (`examples/sweep.rs`) runs the runtime gate's own checks, so a
-//! clean sweep can't vouch for those checks. This one shares none of them:
-//! it reads only the public analysis result (what the panel shows, and the
-//! numbers behind it), the panel's formatter (`format_nonzero`), the
+//! The analysis can't vouch for its own checks, so this shares none of
+//! them: it reads only the public analysis result (what the panel shows, and
+//! the numbers behind it), the panel's formatter (`format_nonzero`), the
 //! compiled program, and the reference evaluator
 //! `analysis::truth::reval_typed` for *values* (a double with an unbounded
 //! exponent where an intermediate leaves the doubles), both reading the
-//! literals as the decimals typed, as the app does. Nothing from
-//! `analysis::verify` is used: no noise estimate, rounding bound, sample
-//! set, rule or tolerance of the gate's. What it does share with the app is
+//! literals as the decimals typed, as the app does. Nothing of
+//! the analysis's own checking is used: no noise estimate, rounding bound,
+//! sample set, rule or tolerance of its. What it does share with the app is
 //! arithmetic: CORE-MATH's functions (`crates/crmath`), `dd.rs` under both
 //! evaluators, and the exact folding of literal arithmetic (`big.rs`,
 //! exact rationals rounded once). A wrong primitive
@@ -623,7 +622,7 @@ fn main() {
     }
 }
 
-// ---------------------------------------------------------------- copied from sweep.rs
+// ---------------------------------------------------------------- as the retired sweep example had them
 
 fn transforms() -> Vec<Aff> {
     let mut t: Vec<Aff> = Vec::new();
