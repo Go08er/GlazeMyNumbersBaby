@@ -1149,11 +1149,16 @@ impl Hub {
                     }
                 }
             };
-            if !self.fonts.borrow_mut().insert(path.clone()) {
+            if self.fonts.borrow().contains(&path) {
                 continue;
             }
-            if let Err(e) = crate::add_font_file(&path) {
-                self.note(&name, format!("the font can't be added: {e}; left out"));
+            // (Remembered once it is in the map: a file it refused is
+            // tried again at the next load, mended or not.)
+            match crate::add_font_file(&path) {
+                Ok(()) => {
+                    self.fonts.borrow_mut().insert(path);
+                }
+                Err(e) => self.note(&name, format!("the font can't be added: {e}; left out")),
             }
         }
     }
