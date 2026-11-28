@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use gmnb_theme::draw::{Filter, Op};
 use gmnb_theme::layer::{DisplayValue, Drawn, Failure, Frame, GlyphBox, Glyphs, LayerKind, Role};
+use gmnb_theme::module;
 use gmnb_theme::picture::{EARLIER_HELD, ImageId, TAKERS};
 use gmnb_theme::theme::{Source, Theme};
 use gmnb_theme::{Budget, Ctx, Limits, ThemeError};
@@ -1948,6 +1949,114 @@ fn a_module_compiled_once_isnt_compiled_again() {
     assert_eq!(drawn(&first).again, Some(1.0));
     assert_eq!(drawn(&again).again, Some(1.0));
     assert_eq!(drawn(&first).again, Some(2.0));
+}
+
+/// Cache tests need their own process so concurrent compiles by other
+/// tests can't change the cache order, contents or statistics.
+fn in_cache_test_process(test: &str) -> bool {
+    const CHILD: &str = "GMNB_SESSION_CACHE_TEST";
+    if std::env::var(CHILD).as_deref() == Ok(test) {
+        return true;
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test])
+        .env(CHILD, test)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success()
+            && String::from_utf8_lossy(&output.stdout).contains("1 passed; 0 failed"),
+        "{test}: {}\n{}\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    false
+}
+
+#[test]
+fn the_last_eight_modules_are_kept_in_memory() {
+    if !in_cache_test_process("the_last_eight_modules_are_kept_in_memory") {
+        return;
+    }
+    let d = dir("eight");
+    let load = |tag: i32| {
+        d.wat(
+            "m.wasm",
+            &format!(r#"(module (func (export "tag") (result i32) i32.const {tag}))"#),
+        );
+        let mut theme = d.load(
+            r#"
+            local m = gmnb.module("m.wasm")
+            return { api = 1, name = "T", layers = { background = { draw = function()
+                return m:call("tag")
+            end } } }
+            "#,
+        );
+        let before = module::stats().compiles;
+        theme.compile_modules_now();
+        assert!(theme.modules_ready());
+        assert!(theme.notes.is_empty(), "{:#?}", theme.notes);
+        assert_eq!(drawn(&theme).again, Some(f64::from(tag)));
+        module::stats().compiles - before
+    };
+    for tag in 1..=8 {
+        assert_eq!(load(tag), 1, "{tag}");
+    }
+    assert_eq!(load(1), 0, "the first, used again");
+    assert_eq!(load(9), 1, "a ninth");
+    assert_eq!(load(1), 0, "used since: kept");
+    assert_eq!(load(2), 1, "the least recently used was evicted");
+}
+
+#[test]
+fn a_module_that_cant_start_is_kept_nowhere() {
+    if !in_cache_test_process("a_module_that_cant_start_is_kept_nowhere") {
+        return;
+    }
+    let d = dir("unstartable");
+    d.wat(
+        "m.wasm",
+        r#"(module (memory (export "memory") 1) (table 1 funcref)
+            (func) (elem (i32.const 5) func 0))"#,
+    );
+    for round in 0..2 {
+        let (notes, compiles) = apply_cache_test_module(&d);
+        told(&notes, "couldn't be started");
+        assert_eq!(compiles, 1, "{round}: compiled again, kept nowhere");
+        assert_eq!(module::cached_images().0, 0);
+    }
+}
+
+fn apply_cache_test_module(d: &Dir) -> (Vec<String>, u64) {
+    let mut theme = d.load(
+        r#"local m = gmnb.module("m.wasm")
+        return { api = 1, name = "T" }"#,
+    );
+    let before = module::stats().compiles;
+    theme.compile_modules_now();
+    (notes(&theme), module::stats().compiles - before)
+}
+
+/// A sparse initialization stays small in the session cache.
+#[test]
+fn a_modules_memory_image_is_no_larger_than_its_data_allows() {
+    if !in_cache_test_process("a_modules_memory_image_is_no_larger_than_its_data_allows") {
+        return;
+    }
+    let d = dir("image");
+    d.wat(
+        "m.wasm",
+        r#"(module (memory (export "memory") 1024)
+           (data (i32.const 0) "a") (data (i32.const 16000000) "b")
+           (func (export "b") (result i32) (i32.load8_u (i32.const 16000000))))"#,
+    );
+    let (notes, compiles) = apply_cache_test_module(&d);
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(compiles, 1);
+    let (n, image) = module::cached_images();
+    assert_eq!(n, 1);
+    assert!(image < 1 << 20, "{image} bytes of image");
 }
 
 // ---- Hostile modules on the compile thread ------------------------------------------------

@@ -97,8 +97,6 @@ pub struct Config {
     pub sound_volume: f32,
     /// What became of the built-in themes as GMNB started.
     pub built_ins: BuiltIns,
-    /// Settings' *Keep compiled themes on disk* ([`module_folder`]).
-    pub module_cache: bool,
     /// The themes the frame-rate floor marked slow ([`crate::floor`]).
     pub slow: BTreeMap<String, crate::floor::Mark>,
     /// `theme` is this run's own choice (`--theme`, `GMNB_THEME`,
@@ -359,18 +357,6 @@ pub fn user_dir() -> PathBuf {
     glib::user_data_dir().join(crate::DATA_DIR).join("themes")
 }
 
-/// `$XDG_CACHE_HOME/gmnb/modules`: where compiled modules are kept while
-/// Settings' *Keep compiled themes on disk* is on (in the Flatpak, in the
-/// app's own cache folder). GMNB's two folders in it are checked as they
-/// are opened ([`gmnb_theme::module::kept`]); the cache folder is the
-/// user's.
-pub fn module_folder() -> gmnb_theme::module::kept::Folder {
-    gmnb_theme::module::kept::Folder::new(
-        glib::user_cache_dir(),
-        std::path::Path::new(crate::DATA_DIR).join("modules"),
-    )
-}
-
 /// The built-in themes in the themes folder as GMNB starts
 /// (`gmnb_theme::install::install`): each one never written there is
 /// written, one a newer GMNB carries changed replaces a folder that is
@@ -434,9 +420,6 @@ pub fn restore_built_ins(store: &crate::settings::Store, hub: &Hub) -> Vec<Strin
 
 impl Hub {
     pub fn new(config: Config) -> Rc<Self> {
-        // Only where to keep them is said here: nothing of the folder is
-        // looked at until a compile thread needs it.
-        gmnb_theme::module::kept::set(config.module_cache.then(module_folder));
         let provider = |priority: u32| {
             let p = gtk::CssProvider::new();
             p.connect_parsing_error(|_, section, err| {
@@ -661,25 +644,6 @@ impl Hub {
     pub fn set_system_accent(&self, on: bool) {
         if self.system_accent.replace(on) != on {
             self.apply(false);
-        }
-    }
-
-    /// "Keep compiled themes on disk": on, the modules compiled from now
-    /// on are kept (those already in memory are not written); off, nothing
-    /// more is read or written there, and what GMNB kept is removed on a
-    /// thread of its own (the main thread never waits on the disk). In a
-    /// screenshot's run, which keeps none, nothing (its folder is the
-    /// user's).
-    pub fn set_module_cache(&self, on: bool) {
-        use gmnb_theme::module::kept;
-        if crate::window::ephemeral() {
-            return;
-        }
-        if on {
-            kept::set(Some(module_folder()));
-        } else {
-            // (The thread ends by itself; GMNB's exit waits for it.)
-            drop(kept::turn_off());
         }
     }
 
@@ -3759,7 +3723,6 @@ mod tests {
             sound: false,
             sound_volume: 0.5,
             built_ins: BuiltIns::default(),
-            module_cache: false,
             slow: BTreeMap::new(),
             run_choice: false,
         })
@@ -4036,7 +3999,6 @@ mod tests {
                 sound: false,
                 sound_volume: 0.5,
                 built_ins: BuiltIns::default(),
-                module_cache: false,
                 slow: BTreeMap::new(),
                 run_choice: false,
             });

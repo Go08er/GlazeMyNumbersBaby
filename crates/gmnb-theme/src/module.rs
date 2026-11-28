@@ -8,7 +8,7 @@
 //! |---|---|
 //! | The theme's file runs (applied, or listed by Settings) | `gmnb.module` names a `.wasm` file of the theme's folder. Nothing is read or compiled, and no engine is made. |
 //! | The theme is applied: [`Theme::prepare_modules`] | The files are read and their sizes counted, before anything is compiled. Those compiled earlier this session (the same bytes) are taken from memory. wasmtime's engine is made, the first time any theme has a module to run. |
-//! | On a thread of its own: [`Job::run`] | Each module is checked (no imports, no start function, no more memory than the cap), then read from the disk if it is kept there ([`kept`]), else compiled. Once they are handed over, those compiled are written there. |
+//! | On a thread of its own: [`Job::run`] | Each module is checked (no imports, no start function, no more memory than the cap), then compiled and kept in memory. |
 //! | Back on the theme's thread: [`Theme::install_modules`] | Each module is started (instantiated). The theme's hooks may run from then on, and not before. |
 //! | A hook calls a module | It runs on the hook's thread, inside the hook's own deadline. |
 //!
@@ -44,10 +44,7 @@
 //! engine (so wasmtime's signal handlers are never installed), the timer or
 //! its signal handler, nor start a thread ([`stats`] counts them). Compiled
 //! code is kept in memory for the session, by its bytes' hash (the last
-//! eight modules), and on disk if the app says where ([`kept`]: Settings'
-//! *Keep compiled themes on disk*, on by default; the library's default is
-//! off). Nothing precompiled is loaded but what GMNB itself wrote there,
-//! for the same bytes and the same engine.
+//! eight modules).
 //!
 //! [`Theme::prepare_modules`]: crate::theme::Theme::prepare_modules
 //! [`Theme::install_modules`]: crate::theme::Theme::install_modules
@@ -70,8 +67,6 @@ use crate::engine::{Span, running};
 use crate::error::{TIMEOUT_MESSAGE, cap};
 use crate::picture::{ImageId, Refused};
 use crate::theme::{Source, safe_relative};
-
-pub mod kept;
 
 /// The native stack a module may use.
 const STACK: usize = 512 << 10;
@@ -248,8 +243,6 @@ static TIMERS: AtomicU64 = AtomicU64::new(0);
 static THREADS: AtomicU64 = AtomicU64::new(0);
 static ARMS: AtomicU64 = AtomicU64::new(0);
 static ALIVE: AtomicU64 = AtomicU64::new(0);
-static FROM_DISK: AtomicU64 = AtomicU64::new(0);
-static TO_DISK: AtomicU64 = AtomicU64::new(0);
 
 /// What this process has done with modules, for the gates
 /// (`GMNB_THEME_STATS`): all 0 in the base look and in a theme without a
@@ -259,7 +252,7 @@ pub struct Stats {
     /// wasmtime engines made (0 or 1): with the first, wasmtime's signal
     /// handlers are installed.
     pub engines: u64,
-    /// Modules compiled (one taken from memory or from the disk isn't).
+    /// Modules compiled (one taken from memory isn't).
     pub compiles: u64,
     /// Modules started: once each as its theme is applied, and again after
     /// a timeout.
@@ -281,10 +274,6 @@ pub struct Stats {
     /// memory): a theme's, while it is applied, previewed or compiling
     /// beside the one showing.
     pub alive: u64,
-    /// Modules read from the disk ([`kept`]) instead of compiled.
-    pub from_disk: u64,
-    /// Modules written to the disk once compiled.
-    pub to_disk: u64,
 }
 
 /// What this process has done with modules.
@@ -300,8 +289,6 @@ pub fn stats() -> Stats {
         threads: get(&THREADS),
         arms: get(&ARMS),
         alive: get(&ALIVE),
-        from_disk: get(&FROM_DISK),
-        to_disk: get(&TO_DISK),
     }
 }
 
@@ -345,7 +332,7 @@ fn config() -> wasmtime::Config {
         .wasm_backtrace_details(wasmtime::WasmBacktraceDetails::Disable)
         .debug_info(false)
         // The memory's image made as the module compiles, kept with it in
-        // memory and on the disk: of the span its data segments cover,
+        // memory: of the span its data segments cover,
         // when that is under twice their bytes (which the cap on a theme's
         // modules bounds), or under this, 1 MiB; wasmtime's 16 MiB made an
         // image of 16 MiB of two bytes of data (16-B2's sweep). A sparser
@@ -623,8 +610,8 @@ pub fn cached_images() -> (usize, u64) {
 }
 
 /// Lets go of the modules kept in memory this session: the next theme
-/// applied reads them from the disk, or compiles them, again. For tests and
-/// tools (a cold start without a new process).
+/// applied compiles them again. For tests and tools (a cold start
+/// without a new process).
 pub fn forget_compiled() {
     if let Ok(mut cache) = CACHE.lock() {
         cache.clear();
@@ -1740,8 +1727,8 @@ fn store_limits(memory: usize) -> wasmtime::StoreLimits {
 /// Whether `module` starts as [`instantiate`] starts it (under its limits;
 /// a theme's own module given the host's imports), in a store of its own,
 /// let go at once: no code of it runs (it has no start function). Asked
-/// where it was compiled, or read from the disk: one that can't start is
-/// refused there, never kept in memory nor written to the disk (Astra's
+/// where it was compiled: one that can't start is refused there and
+/// never kept in memory (Astra's
 /// sixteenth review, the modules, 16-B2, as Claude's measured it: a module
 /// of 100 tables compiled, failed to start, and stayed in the session's
 /// cache, 908 MiB held, its pages read-only and past what RLIMIT_DATA
@@ -2265,30 +2252,6 @@ pub struct Compiled {
     results: Vec<(usize, Result<wasmtime::Module, String>)>,
 }
 
-/// What a job writes to the disk once it has handed its modules over:
-/// those it compiled, each with its bytes' SHA-256.
-struct Keep {
-    session: Option<kept::Session>,
-    modules: Vec<(kept::Digest, wasmtime::Module)>,
-}
-
-impl Keep {
-    fn keep(self) {
-        let Some(mut session) = self.session else {
-            return;
-        };
-        for (digest, module) in &self.modules {
-            // (A panic writing one is that one not kept.)
-            let written = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                session.write(digest, module)
-            }));
-            if written.unwrap_or(false) {
-                count(&TO_DISK);
-            }
-        }
-    }
-}
-
 impl Job {
     /// The hashes of every module the load read, in the theme's order,
     /// those the session had compiled already as well as those this job
@@ -2307,30 +2270,16 @@ impl Job {
     }
 
     /// Checks and compiles each module, here and now (call it on a thread
-    /// of its own): read from the disk instead if it is kept there
-    /// ([`kept`]), and those compiled written there before it returns.
+    /// of its own).
     pub fn run(self) -> Compiled {
-        let (compiled, keep) = self.compile();
-        keep.keep();
-        compiled
-    }
-
-    /// [`Job::run`] but for the writing: what it made, and what to write.
-    fn compile(self) -> (Compiled, Keep) {
-        // Off: nothing below looks at any folder.
-        let mut session = kept::Session::now();
-        let mut modules = Vec::new();
         let results = self
             .items
             .into_iter()
             .map(|item| {
-                let mut digest = None;
                 let passed = (self.memory, item.own);
                 // A panic in the checks or the compiler is the module
                 // refused, never a compile that doesn't come back.
                 let compiled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    // Checked first, kept or not: what may be a module is
-                    // this GMNB's to say.
                     precheck(&item.bytes, self.memory, item.own)?;
                     // One compile of these bytes at a time: one that was
                     // under way when this job was made has put its module in
@@ -2340,25 +2289,10 @@ impl Job {
                     if let Some(module) = cached(item.hash, &item.bytes, self.memory, item.own) {
                         return module;
                     }
-                    if let Some(session) = session.as_mut() {
-                        let d = kept::digest(&item.bytes);
-                        // (A panic reading it is a miss.)
-                        let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            session.read(self.engine, &d)
-                        }));
-                        if let Ok(Some(module)) = found {
-                            count(&FROM_DISK);
-                            startable(&module, self.memory, item.own)?;
-                            remember(item.hash, item.bytes.clone(), &module, passed);
-                            return Ok(module);
-                        }
-                        digest = Some(d);
-                    }
                     count(&COMPILES);
                     let module = wasmtime::Module::new(self.engine, &item.bytes)
                         .map_err(|e| format!("doesn't compile: {}", short(&e)))?;
-                    // One that can't start goes no further: not kept in
-                    // memory, nor on the disk.
+                    // One that can't start stays out of the session cache.
                     startable(&module, self.memory, item.own)?;
                     // Before the flight ends: the job waiting for it finds
                     // the module in memory.
@@ -2367,30 +2301,19 @@ impl Job {
                 }));
                 let result = compiled
                     .unwrap_or_else(|_| Err("couldn't be compiled (the compiler failed)".into()));
-                // (Kept in memory as it was made: from memory, the disk or
-                // the compiler.)
-                if let Ok(module) = &result
-                    && let Some(digest) = digest
-                {
-                    modules.push((digest, module.clone()));
-                }
                 (item.slot, result)
             })
             .collect();
-        (
-            Compiled {
-                set: self.set,
-                results,
-            },
-            Keep { session, modules },
-        )
+        Compiled {
+            set: self.set,
+            results,
+        }
     }
 
     /// [`Job::run`] on a thread started for it, gone after; `done` is
-    /// called there with what it made, before what was compiled is written
-    /// to the disk (the theme needn't wait for it). `Err`: no thread could
-    /// be started, and what comes back has every module of the job refused,
-    /// saying so (install it as a job's).
+    /// called there with what it made. `Err`: no thread could be started,
+    /// and what comes back has every module of the job refused, saying so
+    /// (install it as a job's).
     pub fn spawn(
         self,
         done: impl FnOnce(Compiled) + Send + 'static,
@@ -2400,11 +2323,8 @@ impl Job {
         match std::thread::Builder::new()
             .name("gmnb-compile".into())
             .stack_size(COMPILE_STACK)
-            .spawn(move || {
-                let (compiled, keep) = self.compile();
-                done(compiled);
-                keep.keep();
-            }) {
+            .spawn(move || done(self.run()))
+        {
             Ok(thread) => {
                 count(&THREADS);
                 Ok(thread)

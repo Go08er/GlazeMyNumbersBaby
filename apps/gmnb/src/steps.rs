@@ -24,7 +24,7 @@
 //!   line `GMNB_STEPS: pressed <class> (<the button's classes>)`;
 //! - `switch:<css class>:on` (or `:off`): the first switch row with that
 //!   class in the window or its dialog set so, as a click sets it
-//!   (Settings' `wc-module-cache`), then a line `GMNB_STEPS: switched`
+//!   (e.g. `wc-option-toggle`), then a line `GMNB_STEPS: switched`
 //!   and what the row then shows, `(now on)` or `(now off)`, and
 //!   `, insensitive` in them when it can't be changed;
 //! - `choose:<id>`: the theme's row in Settings' list chosen, as a click

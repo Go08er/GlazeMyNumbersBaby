@@ -656,10 +656,6 @@ fn theme_config(
         sound: settings.sound,
         sound_volume: crate::settings::sound_volume(settings.sound_volume),
         built_ins,
-        // (A screenshot's run keeps nothing: it compiles its theme's modules
-        // afresh and writes none to the disk. Astra's nineteenth review: it
-        // read and wrote the user's own folder of them.)
-        module_cache: settings.module_cache && !ephemeral(),
         slow: settings.slow_marks(),
         run_choice,
     }

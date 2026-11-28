@@ -240,7 +240,7 @@ fn module_stats(line: &str) -> &str {
 }
 
 const NONE: &str = "modules: Stats { engines: 0, compiles: 0, instances: 0, calls: 0, timeouts: 0, \
-                    timers: 0, threads: 0, arms: 0, alive: 0, from_disk: 0, to_disk: 0 }";
+                    timers: 0, threads: 0, arms: 0, alive: 0 }";
 
 /// A module whose compile takes the compiler many seconds within every cap
 /// (`compile.rs`'s `slow_module`: a loop of 1,176 locals it changes, 77
@@ -721,7 +721,7 @@ const GUARD_NOTE: &str = "GMNB quit while compiling this theme's modules last ti
 
 fn compiled_nothing(stats: &str) {
     let modules = module_stats(stats);
-    for part in ["compiles: 0", "threads: 0", "instances: 0", "from_disk: 0"] {
+    for part in ["compiles: 0", "threads: 0", "instances: 0"] {
         assert!(modules.contains(part), "compiled: {part}: {stats}");
     }
 }
@@ -1136,32 +1136,6 @@ fn round19_round_17s_marker_file_is_taken_away() {
     assert!(profile.path("state/gmnb/compiling").is_dir());
 }
 
-/// Astra's nineteenth review (suspected, and so): a screenshot's run, which
-/// keeps nothing of the user's (GMNB_SCREENSHOT), wrote its theme's
-/// compiled modules to the user's folder of them (the setting a fresh run
-/// has: on). It keeps none.
-#[test]
-fn round19_a_screenshots_run_keeps_no_compiled_module() {
-    let display = display_or_skip!();
-    let profile = Profile::new("shot-cache");
-    std::fs::write(profile.module(), module(1)).unwrap();
-    let shot = profile.path("shot.png");
-    let app = Running::start(
-        &display,
-        &profile,
-        &[
-            ("GMNB_THEME", "modules"),
-            ("GMNB_SCREENSHOT", shot.to_str().unwrap()),
-        ],
-    );
-    let err = app.finish();
-    assert!(shot.exists(), "no screenshot: {err}");
-    let kept: Vec<_> = std::fs::read_dir(profile.path("cache/gmnb/modules"))
-        .map(|d| d.flatten().map(|e| e.file_name()).collect())
-        .unwrap_or_default();
-    assert!(kept.is_empty(), "{kept:?}");
-}
-
 /// Astra's eighteenth review, D5: with GMNB started guarded and Settings
 /// open, the theme put back with the very same bytes (its folder replaced
 /// by a copy, as an install does) was loaded again, and the load compiled
@@ -1399,187 +1373,6 @@ fn a_module_rebuilt_for_the_theme_left_doesnt_load_the_next_one_again() {
         1,
         "{err}"
     );
-}
-
-// ---- Settings' "Keep compiled themes on disk" ----------------------------------------
-
-/// The modules GMNB keeps in `profile`'s cache folder (`gmnb/modules`):
-/// its `.cwasm` files (and none of anything else of GMNB's).
-fn kept(profile: &Profile) -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(profile.path("cache/gmnb/modules")) else {
-        return Vec::new();
-    };
-    let mut kept: Vec<PathBuf> = entries.map(|e| e.unwrap().path()).collect();
-    for path in &kept {
-        let name = path.file_name().unwrap().to_string_lossy();
-        assert!(
-            name.ends_with(".cwasm") && name.len() == 64 + 6,
-            "only a module's own file is left: {name}"
-        );
-    }
-    kept.sort();
-    kept
-}
-
-/// What `settings.json` of `profile` says of keeping compiled themes.
-fn saved_module_cache(profile: &Profile) -> Option<bool> {
-    let text = std::fs::read_to_string(profile.path("config/gmnb/settings.json")).ok()?;
-    let json: serde_json::Value = serde_json::from_str(&text).ok()?;
-    json["module_cache"].as_bool()
-}
-
-/// GMNB with the theme `modules` (and `more`) until it quits by itself
-/// (`GMNB_STEPS` ends with `quit`): its module counters, and all it wrote to
-/// stderr. Its exit waits for a module still being written.
-fn run_modules(
-    display: &Path,
-    profile: &Profile,
-    steps: &str,
-    more: &[(&str, &str)],
-) -> (String, String) {
-    let mut env = vec![
-        ("GMNB_THEME", "modules"),
-        ("GMNB_THEME_STATS", "1200"),
-        ("GMNB_STEPS_AFTER_MS", "1500"),
-        ("GMNB_STEPS", steps),
-    ];
-    env.extend_from_slice(more);
-    let app = Running::start(display, profile, &env);
-    let stats = app.line("theme: Stats");
-    let err = app.finish();
-    assert!(
-        err.lines().any(|l| l == "gmnb theme modules: style bump 1"),
-        "the theme ran its module: {err}"
-    );
-    (module_stats(&stats).to_string(), err)
-}
-
-/// Compiled once, a theme's module is kept on disk (0600, in a folder of
-/// 0700) and read from there by the next GMNB, not compiled again: the
-/// theme runs it as before.
-#[test]
-fn a_module_compiled_once_is_read_from_the_disk_the_next_time() {
-    use std::os::unix::fs::PermissionsExt;
-    let display = display_or_skip!();
-    let profile = Profile::new("kept");
-    let (stats, err) = run_modules(&display, &profile, "quit", &[]);
-    for part in ["compiles: 1", "from_disk: 0"] {
-        assert!(stats.contains(part), "{part}: {stats}");
-    }
-    let files = kept(&profile);
-    assert_eq!(files.len(), 1, "{files:?} {err}");
-    let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
-    assert_eq!(mode(&files[0]), 0o600);
-    assert_eq!(mode(&profile.path("cache/gmnb/modules")), 0o700);
-
-    let (stats, err) = run_modules(&display, &profile, "quit", &[]);
-    for part in ["compiles: 0", "from_disk: 1", "to_disk: 0", "instances: 1"] {
-        assert!(stats.contains(part), "{part}: {stats}");
-    }
-    assert_eq!(kept(&profile), files, "{err}");
-    assert!(!err.contains("still being compiled"), "{err}");
-}
-
-/// Settings' *Keep compiled themes on disk*, turned off: what GMNB kept
-/// is removed (the folder too), and that is saved. Started with it off,
-/// GMNB compiles, keeps nothing and makes nothing there. Turned on again,
-/// nothing is kept until a module is compiled, and the next start finds
-/// nothing kept: it compiles, and keeps it.
-#[test]
-fn keeping_compiled_themes_turned_off_removes_them_and_keeps_nothing_more() {
-    let display = display_or_skip!();
-    let profile = Profile::new("toggle");
-    let folder = profile.path("cache/gmnb/modules");
-    // On (a new profile's): kept.
-    run_modules(&display, &profile, "quit", &[]);
-    assert_eq!(kept(&profile).len(), 1);
-    assert_eq!(saved_module_cache(&profile), Some(true), "a new profile's");
-
-    // Turned off in Settings (the module was read from the disk at start).
-    let (stats, err) = run_modules(
-        &display,
-        &profile,
-        "switch:wc-module-cache:off;wait:300;quit",
-        &[("GMNB_PREFS", "1")],
-    );
-    assert!(err.contains("GMNB_STEPS: switched"), "{err}");
-    assert!(stats.contains("from_disk: 1"), "{stats}");
-    assert!(
-        !folder.exists(),
-        "removed, with its folder: {:?}",
-        kept(&profile)
-    );
-    assert!(
-        profile.path("cache/gmnb").is_dir(),
-        "the rest of GMNB's cache stays"
-    );
-    assert_eq!(saved_module_cache(&profile), Some(false));
-
-    // Off from the start: compiled, and nothing kept or made there.
-    let (stats, _) = run_modules(&display, &profile, "quit", &[]);
-    for part in ["compiles: 1", "from_disk: 0", "to_disk: 0"] {
-        assert!(stats.contains(part), "{part}: {stats}");
-    }
-    assert!(!folder.exists());
-
-    // Turned on again: nothing is written until a module is compiled.
-    let (_, err) = run_modules(
-        &display,
-        &profile,
-        "switch:wc-module-cache:on;wait:300;quit",
-        &[("GMNB_PREFS", "1")],
-    );
-    assert!(err.contains("GMNB_STEPS: switched"), "{err}");
-    assert_eq!(saved_module_cache(&profile), Some(true));
-    assert!(kept(&profile).is_empty());
-
-    // The next start finds nothing kept: it compiles, and keeps it.
-    let (stats, _) = run_modules(&display, &profile, "quit", &[]);
-    for part in ["compiles: 1", "from_disk: 0"] {
-        assert!(stats.contains(part), "{part}: {stats}");
-    }
-    assert_eq!(kept(&profile).len(), 1);
-}
-
-/// The full-scope review of 9e091e0 (Astra's, Medium; its probe): in a
-/// screenshot's run, which keeps no compiled module (its cache off),
-/// Settings' *Keep compiled themes on disk* showed the saved setting, on,
-/// and turned off, on and off it set the user's folder of them and removed
-/// what GMNB kept there. In such a run the row shows it off and can't be
-/// changed, and what is kept stays.
-#[test]
-fn round20_a_screenshots_run_leaves_the_kept_modules_alone() {
-    let display = display_or_skip!();
-    let profile = Profile::new("shot-switch");
-    run_modules(&display, &profile, "quit", &[]);
-    let files = kept(&profile);
-    assert_eq!(files.len(), 1);
-    let shot = profile.path("shot.png");
-    let app = Running::start(
-        &display,
-        &profile,
-        &[
-            ("GMNB_THEME", "modules"),
-            ("GMNB_SCREENSHOT", shot.to_str().unwrap()),
-            ("GMNB_SCREENSHOT_DELAY_MS", "6000"),
-            (
-                "GMNB_STEPS",
-                "settings;switch:wc-module-cache:off;switch:wc-module-cache:on;\
-                 switch:wc-module-cache:off",
-            ),
-        ],
-    );
-    let err = app.finish();
-    assert!(shot.exists(), "no screenshot: {err}");
-    assert_eq!(err.matches("GMNB_STEPS: switched").count(), 3, "{err}");
-    assert_eq!(
-        err.matches("GMNB_STEPS: switched (now off, insensitive)")
-            .count(),
-        3,
-        "{err}"
-    );
-    assert_eq!(kept(&profile), files, "{err}");
-    assert_eq!(saved_module_cache(&profile), Some(true));
 }
 
 /// A theme that is its `theme.wasm` alone (`{ api = 1, name = "Alone" }` in

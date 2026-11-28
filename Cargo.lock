@@ -1496,8 +1496,6 @@ dependencies = [
  "gmnb-sound",
  "libc",
  "mlua",
- "ring",
- "rustix 1.1.6",
  "wasmparser",
  "wasmtime",
  "wat",

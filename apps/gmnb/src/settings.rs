@@ -51,12 +51,6 @@ pub struct Settings {
     /// Render with GTK's default GPU renderer (Vulkan, or GL where Vulkan
     /// isn't available); off renders in software. Read once at startup.
     pub vulkan: bool,
-    /// "Keep compiled themes on disk": a theme's WebAssembly modules,
-    /// once compiled, are kept in the cache folder
-    /// (`$XDG_CACHE_HOME/gmnb/modules`) and read from there the next time
-    /// GMNB starts with them. Off, nothing there is read, written or
-    /// looked at, and turning it off removes what GMNB kept.
-    pub module_cache: bool,
     /// The themes the frame-rate floor marked slow (`crate::floor`): each
     /// id and its mark, `{"files", "rate" or "frame", "at", "anyway"}`.
     /// Read entry by entry: one that isn't a mark is ignored.
@@ -87,7 +81,6 @@ impl Default for Settings {
             sound_volume: DEFAULT_SOUND_VOLUME,
             background_opacity: 1.0,
             vulkan: true,
-            module_cache: true,
             slow_themes: Default::default(),
             literal_digits: NumberPrecision::DEFAULT,
             mode: "standard".into(),
@@ -643,25 +636,16 @@ mod tests {
         assert_eq!(s.theme, "dark");
     }
 
-    /// "Keep compiled themes on disk": on in a new profile and in a file
-    /// from before it, saved and loaded as it was set, and a mistyped value
-    /// takes its default and costs nothing else.
     #[test]
-    fn keeping_compiled_themes_is_saved_and_restored() {
-        assert!(Settings::default().module_cache);
-        let s = loaded("cache-old", r#"{"theme":"dark","vulkan":false}"#);
-        assert!(s.module_cache);
-        assert!(!s.vulkan);
+    fn a_legacy_module_cache_setting_is_ignored() {
         let s = loaded("cache-off", r#"{"module_cache":false,"theme":"light"}"#);
-        assert!(!s.module_cache);
-        let json = serde_json::to_value(&s).unwrap();
-        assert_eq!(json["module_cache"], false);
-        let again = loaded("cache-again", &json.to_string());
-        assert!(!again.module_cache);
-        assert_eq!(again.theme, "light");
-        let s = loaded("cache-odd", r#"{"module_cache":"no","theme":"dark"}"#);
-        assert!(s.module_cache);
-        assert_eq!(s.theme, "dark");
+        assert_eq!(s.theme, "light");
+        assert!(
+            serde_json::to_value(&s)
+                .unwrap()
+                .get("module_cache")
+                .is_none()
+        );
     }
 
     /// The frame-rate floor's marks: none in a new profile or in a file
