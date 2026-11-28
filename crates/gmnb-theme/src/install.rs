@@ -41,11 +41,6 @@ pub type Record = BTreeMap<String, String>;
 /// and for a file its bytes (`None`: a folder).
 type Tree<'a> = BTreeMap<String, Option<Cow<'a, [u8]>>>;
 
-/// The most a folder may hold for it to be read here (in all, and in
-/// entries): a folder bigger than this is not one GMNB wrote.
-const MAX_TREE_BYTES: u64 = 64 << 20;
-const MAX_TREE_ENTRIES: usize = 4096;
-
 /// What GMNB's hidden folders in the themes folder start with: a folder
 /// being written, or an old one on its way out. No theme id starts with a
 /// dot ([`crate::theme::valid_id`]), so no list shows them.
@@ -114,8 +109,7 @@ pub fn digest(theme: &BuiltIn) -> String {
 
 /// The digest of the folder `dir` as [`digest`] reads one; `None` if it
 /// isn't a folder GMNB could have written (it is a link, or holds one, or
-/// anything but folders and files, a name that isn't UTF-8, or more than a
-/// theme's folder).
+/// anything but folders and files, or a name that isn't UTF-8).
 pub fn folder_digest(dir: &Path) -> Option<String> {
     read_tree(dir).map(|tree| digest_tree(&tree))
 }
@@ -499,7 +493,7 @@ fn read_shape(dir: &Path) -> Option<BTreeMap<String, Option<u64>>> {
         return None;
     }
     let mut shape = BTreeMap::new();
-    let (mut todo, mut bytes) = (vec![String::new()], 0u64);
+    let mut todo = vec![String::new()];
     while let Some(rel) = todo.pop() {
         for entry in fs::read_dir(dir.join(&rel)).ok()? {
             let entry = entry.ok()?;
@@ -509,9 +503,6 @@ fn read_shape(dir: &Path) -> Option<BTreeMap<String, Option<u64>>> {
             } else {
                 format!("{rel}/{name}")
             };
-            if shape.len() >= MAX_TREE_ENTRIES {
-                return None;
-            }
             // (The entry's own type: a link is a link.)
             let kind = entry.file_type().ok()?;
             if kind.is_dir() {
@@ -519,10 +510,6 @@ fn read_shape(dir: &Path) -> Option<BTreeMap<String, Option<u64>>> {
                 todo.push(path);
             } else if kind.is_file() {
                 let size = entry.metadata().ok()?.len();
-                bytes = bytes.checked_add(size)?;
-                if bytes > MAX_TREE_BYTES {
-                    return None;
-                }
                 shape.insert(path, Some(size));
             } else {
                 return None;
@@ -552,8 +539,11 @@ fn read_tree(dir: &Path) -> Option<Tree<'static>> {
         if !file.metadata().ok()?.is_file() {
             return None;
         }
-        let mut bytes = Vec::with_capacity(size as usize);
-        file.take(size + 1).read_to_end(&mut bytes).ok()?;
+        // (Checked: the size is the file system's, as large as it says.)
+        let mut bytes = Vec::with_capacity(usize::try_from(size).ok()?);
+        file.take(size.saturating_add(1))
+            .read_to_end(&mut bytes)
+            .ok()?;
         if bytes.len() as u64 != size {
             return None;
         }
