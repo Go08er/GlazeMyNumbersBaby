@@ -136,3 +136,51 @@ Active remote dev environment: **`protonvm`** (intentionally swapped from `goobv
 5. **Release gate (`v0.4.0`):**
    - Full CI + built-in theme / real-input / DGMNB / `0.3`-upgrade verification.
    - Run **Astra xhigh** under the Decision 1/2 non-malware rubric → fix any real Medium+ bugs → re-verify Astra clean → **Gemini Neon xhigh** confirms clean → bump to `0.4.0`, merge to `main`, and tag **`v0.4.0`**.
+
+---
+
+## 11. Owner Decisions on the Cleanup Details (2026-11-28)
+
+*The open sub-decisions from the v0.4 prep dossier (§4 of `v04-cleanup-prep-map.md` and the scouts' open questions), all accepted by the owner as recommended. These are the owner's decisions, not coordinator rulings.*
+
+1. **Graphing (§8):** Retire `crates/graphing/examples/sweep.rs` with `verify.rs`. Delete `analysis/numeric.rs`, `simplify::linear_in` and `compile::constant_where_defined` once nothing uses them.
+2. **Settings and theme folders (§7):**
+   - Reduce `crates/appcore/src/settings.rs` (shared with DGMNB) to the narrow promise. Drop the size budgets, the eviction loops, `.bad.1..99` and `renameat2`. Keep `calcvm::fit_state` and the NUL stripping.
+   - In `apps/gmnb/src/theme.rs` `module_paths`, drop the 40-link symlink walk.
+3. **Crash marker (§7):**
+   - It marks unexpected exits only: a crash or abort while loading, compiling or painting.
+   - When the 3.5 GiB backstop or Luau's memory limit switches a theme off, that lasts for the session only. A toast says so, and no mark persists. This supersedes the 2026-11-23 "the backstop marks the theme".
+   - One clear toast. The mark stays until the user chooses the theme again or presses Reload.
+   - One file, with no `flock` and no `.retry.lock`.
+   - Reload in Settings also clears a slow mark, even when no file changed.
+4. **Drawing (§6):**
+   - Generous caps return: 16,384 draw ops per frame, and push/save nesting of 64.
+   - `push_blur`, `draw:shadow` and `push_shadow` clamp a blur or shadow radius past 100 px to 100, with a note, instead of refusing the frame.
+   - Drop `OFF_WINDOW` culling, `Op::Ensure` and `SURFACE_SIDE`. Keep `FAR`, `DEVICE_REACH` and `DRAWN_REACH`.
+   - Prune the dead geometry in `path.rs` and the unused `draw::Api` cost getters.
+5. **Theme routes and the SDK (§3):**
+   - A folder holding both `theme.luau` and `theme.wasm` fails to load with a clear error.
+   - Fix the `modules/sdk` bugs (`NaN` sentinel, `Paint::gradient(Some(&[]))`) on the SDK side, with no change to the host ABI.
+   - `math::clamp(lo > hi)` traps, as Rust's `f64::clamp` and Luau do.
+   - Fix `Font::write` with empty `features`/`variations`.
+   - Keep the `aurora-0.3/` and `swirls-0.3/` fixtures for the 0.3-upgrade tests, the standalone `grain.wasm` fixture for `docs_examples.rs`, and the `libm` feature in `modules/{sdk,aurora}`.
+   - Delete `api_diff.rs` and `sprinkles_diff.rs`.
+6. **Font caps from round 23:** Drop the 32,768 named-instance cap, the 16,384 faces cap and the `RECORD_BYTES` name-table charge (§1: crafted Fontconfig inputs are out of scope). Keep 0.3's caps: 8 font files, 16 MiB each, 32 MiB together.
+7. **Other theme caps:**
+   - Keep: sound-recipe `LAYERS = 256`, `MAX_EVENTS = 32`, `NOTE_SHOWN = 256`, `MAX_CREDITS_BYTES = 512 KiB`, and `MAX_FAMILIES = 64` / `Fill::MAX = 64` (GTK aborts past 128 CSS list items).
+   - Drop: `DrawLimits::module_pictures = 4`. The 32 MiB `image_bytes` budget bounds module pictures.
+8. **WASM pre-compile checks (§5):**
+   - Drop the `TableSection`/`ElementSection` pre-compile checks and rely on `store_limits()` at instantiation.
+   - Keep `startable()` and `memory_guaranteed_dense_image_size(1 << 20)`.
+   - The test `hostile_shapes_compile_or_are_refused_on_the_thread_without_harm` stays only if it still passes without the shape caps; otherwise it goes.
+9. **Runtime behaviour:**
+   - Drop `GSK_CACHE_TIMEOUT=1` (it served the Settings tile pool).
+   - Keep the `frame.dt` cap at 0.25 s and the separate animation `play` clock.
+   - Keep `START_WAIT = 2 s`, the 1 s audio `HOLD`, and `SETTLE = 45 s` / `MAX_RATE = 120 Hz`.
+10. **CI (§9):**
+    - Drop the emulated-Nehalem launcher step.
+    - Keep the crmath dispatch and bit-identity check on emulated Nehalem.
+    - Drop its `RUSTFLAGS="-C target-cpu=x86-64-v3"` comparison builds.
+11. **LGPL written source offer (§9):** Put it in the top header of `THIRD-PARTY-LICENSES.txt` (via `packaging/licences/render.py`) and in `README.md`'s Licences section:
+    > DGMNB includes code generated from `blur.xml` (wayland-protocols-plasma, LGPL-2.1-or-later, © KDE). The complete corresponding source of GMNB and DGMNB, that file and the build scripts included, is at https://github.com/Go08er/GlazeMyNumbersBaby. For at least three years after each release, the same source is also available on request by opening an issue there.
+12. **Branches:** Delete `vm-notes`/`vm-notes-back` (backed up on the desktop). Keep `r23` until `v0.4.0` ships.
