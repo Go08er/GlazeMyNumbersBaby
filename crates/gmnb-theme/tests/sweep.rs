@@ -21,7 +21,7 @@ const THEMES: [&str; 3] = ["aurora", "sprinkles", "swirls"];
 /// four times each hook's time. The sweeps check what the themes do, not
 /// how fast the machine running them is (CI's runners and the packages'
 /// builders are slower than the limits are set for, in unoptimised builds
-/// too); `tests/swirls.rs` and `tests/media.rs` hold the budgets.
+/// too); `tests/swirls.rs` holds the budgets.
 fn limits() -> Limits {
     let real = Limits::default();
     if std::env::var_os("GMNB_REAL_LIMITS").is_some() {

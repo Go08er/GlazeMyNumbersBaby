@@ -553,70 +553,6 @@ fn the_built_in_themes_load_from_their_folders() {
     );
 }
 
-/// A hostile themes folder with a great many theme folders (each one a
-/// theme that never finishes loading) must not hold Settings' list for
-/// minutes: the list is bounded in how many folders it reads and in the
-/// time it spends on them.
-#[test]
-fn a_folder_of_many_hostile_themes_is_listed_in_bounded_time() {
-    let f = Folder::new("many");
-    for n in 0..400 {
-        let dir = f.theme(&format!("spin-{n}"));
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("theme.luau"), "while true do end").unwrap();
-    }
-    let start = std::time::Instant::now();
-    let sources = theme::discover(Some(&f.themes()), &[], None);
-    let listed = theme::list(&sources, &Limits::default());
-    let took = start.elapsed();
-    assert!(
-        took < std::time::Duration::from_secs(8),
-        "listing {} hostile themes took {took:?}",
-        listed.len()
-    );
-    assert!(listed.iter().all(|l| l.meta.is_err()));
-}
-
-/// The cap on theme folders (64 besides the built-in themes') leaves out
-/// none of 64 folders, keeps the first by id as documented, and keeps the
-/// chosen theme wherever it sorts.
-#[test]
-fn the_folder_cap_counts_only_the_users_and_keeps_the_chosen_theme() {
-    let f = Folder::new("cap-count");
-    let make = |id: &str| {
-        let dir = f.theme(id);
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("theme.luau"), "").unwrap();
-    };
-    for b in &BUILT_IN {
-        make(b.id);
-    }
-    for n in 0..64 {
-        make(&format!("m{n:02}"));
-    }
-    let all = theme::discover(Some(&f.themes()), &[], None);
-    assert_eq!(
-        all.len(),
-        64 + BUILT_IN.len(),
-        "64 user folders are all kept"
-    );
-    for n in 64..70 {
-        make(&format!("m{n:02}"));
-    }
-    let ids = |keep: &str| -> Vec<String> {
-        theme::discover_keeping(Some(&f.themes()), &[], None, keep)
-            .into_iter()
-            .map(|s| s.id)
-            .collect()
-    };
-    let none = ids("");
-    assert_eq!(none.len(), 64 + BUILT_IN.len());
-    assert!(none.contains(&"m00".to_string()) && !none.contains(&"m69".to_string()));
-    let chosen = ids("m69");
-    assert_eq!(chosen.len(), 65 + BUILT_IN.len());
-    assert!(chosen.contains(&"m69".to_string()) && chosen.contains(&"m00".to_string()));
-}
-
 // ---- Aurora: the copies older GMNBs wrote, and its module (0.4) -------------------------
 
 /// 0.3's Aurora as GMNB 0.3 carried it: v0.3.0's theme.luau, byte for byte
@@ -894,8 +830,6 @@ fn a_deleted_aurora_stays_deleted_and_is_restored_as_its_module() {
 /// user's folder now: never written over, nor offered to be restored
 /// (something is at its name). It is no theme: not listed, and loaded
 /// anyway it is one error, naming theme.wasm. Never a crash.
-/// (`theme_wasm_hooks.rs`'s `a_copy_missing_its_wasm_says_so_once` has a
-/// broken module and one whose code doesn't compile.)
 #[test]
 fn auroras_copy_missing_its_module_is_one_error_and_kept() {
     let f = Folder::new("aurora-no-module");

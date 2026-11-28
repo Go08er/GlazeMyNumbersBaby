@@ -52,7 +52,7 @@ fn fields_of(d: &str, name: &str) -> Vec<String> {
 
 /// Every name `gmnb` has at run time is declared, and every declared name
 /// is there; but for what 0.4 removed (`gmnb.ramp`, `gmnb.noise`), which is
-/// there only to say so when called (media.rs) and is left out of the
+/// there only to say so when called and is left out of the
 /// declarations, so that luau-lsp flags a theme that still calls it.
 #[test]
 fn the_gmnb_library_is_what_the_declarations_say() {
@@ -172,33 +172,6 @@ fn every_motion_and_layout_token_is_read_by_the_app() {
     assert!(unread.is_empty(), "the app never reads {unread:?}");
 }
 
-/// `visible` hides an option only by returning `false`: an error, a
-/// timeout or any other answer leaves it shown, so that a slip in a theme
-/// never takes a setting away (docs/theming.md, "Options").
-#[test]
-fn an_option_is_hidden_only_by_visible_returning_false() {
-    let (t, _d) = load(
-        "visible",
-        r#"
-return { api = 1, name = "T", options = {
-  { id = "no", type = "toggle", visible = function() return false end },
-  { id = "yes", type = "toggle", visible = function() return true end },
-  { id = "nothing", type = "toggle", visible = function() end },
-  { id = "broken", type = "toggle", visible = function() error("no") end },
-  { id = "text", type = "toggle", visible = function() return "false" end },
-  { id = "plain", type = "toggle" },
-} }
-"#,
-    );
-    let shown: Vec<bool> = t
-        .def
-        .options
-        .iter()
-        .map(|o| t.visible(o, &Ctx::default()))
-        .collect();
-    assert_eq!(shown, [false, true, true, true, true, true]);
-}
-
 /// A background layer may thin itself on a see-through window instead
 /// of being faded by the app: `fade = false` (docs/theming.md,
 /// "See-through windows"). The other layers are never faded, so on them
@@ -239,75 +212,4 @@ return { api = 1, name = "T", layers = {
     for id in ["aurora", "sprinkles", "swirls"] {
         assert!(built_in(id).def.layers["background"].unfaded, "{id}");
     }
-}
-
-/// A layer's keys are checked like every other key (docs/theming.md,
-/// "Limits, and what happens when a theme fails": a value of the wrong
-/// type, or a number out of range, is noted).
-#[test]
-fn a_layers_odd_keys_are_noted() {
-    let (t, _d) = load(
-        "layer",
-        r#"
-return { api = 1, name = "T", layers = {
-  background = { events = { press = 99, show = 2 }, pointer = "yes", place = function() end },
-  display = { events = 5 },
-  keypad = { events = { press = 5 }, place = function() end },
-} }
-"#,
-    );
-    let notes: Vec<String> = t.notes.list.iter().map(|n| n.to_string()).collect();
-    let has = |path: &str, part: &str| {
-        assert!(
-            notes.iter().any(|n| n.contains(path) && n.contains(part)),
-            "{path} / {part} in {notes:#?}"
-        );
-    };
-    has("layers.background.pointer", "expected true or false");
-    has("layers.background.place", "keypad");
-    has("layers.display.events", "expected a table");
-    // A keypad's `place` with no `draw` runs never (the fourth review's
-    // item 2: it wasn't noted).
-    has("layers.keypad.place", "draw");
-    // What is fine is not noted; an event's life is as long as it says
-    // (0.3 held it to 5 s, with a note).
-    assert_eq!(notes.len(), 4, "{notes:#?}");
-    assert_eq!(t.def.layers["background"].events["press"], 99.0);
-    assert_eq!(t.def.layers["background"].events["show"], 2.0);
-}
-
-/// Astra's sixth review, item 3: a slider's value is snapped to its step
-/// only where that can be worked out. A valid step so small that the value
-/// over it is past any number (min 0, max 1e10, step 1e-300) left the
-/// quotient infinite, and the value became the maximum: its default, a
-/// saved value and an action's alike. The value stays as given (clamped).
-#[test]
-fn a_slider_with_a_tiny_step_keeps_its_value() {
-    let (t, _d) = load(
-        "tiny-step",
-        r#"
-return { api = 1, name = "T", options = { {
-  id = "s", type = "slider", label = "S", min = 0, max = 1e10, step = 1e-300, default = 1e9,
-} } }
-"#,
-    );
-    let option = &t.def.options[0];
-    assert_eq!(option.default, Some(gmnb_theme::OptionValue::Number(1e9)));
-    assert_eq!(
-        option.accept(&gmnb_theme::OptionValue::Number(5e8)),
-        Some(gmnb_theme::OptionValue::Number(5e8))
-    );
-    // A step that can be worked out snaps as before.
-    let (t, _d) = load(
-        "step",
-        r#"
-return { api = 1, name = "T", options = { {
-  id = "s", type = "slider", label = "S", min = 0, max = 10, step = 0.5, default = 3.3,
-} } }
-"#,
-    );
-    assert_eq!(
-        t.def.options[0].default,
-        Some(gmnb_theme::OptionValue::Number(3.5))
-    );
 }

@@ -7,9 +7,8 @@ use gmnb_theme::Limits;
 /// Otherwise four times each hook's time: these tests check what the themes
 /// do, wherever the code is built (CI's runners, the packages' builders,
 /// unoptimised builds), and a slow machine there is not a slow theme. Four
-/// times still catches a hook gone badly wrong. The engine's own deadline
-/// tests (`engine.rs`) and the budgets of `swirls.rs` and `media.rs` keep
-/// to the real limits.
+/// times still catches a hook gone badly wrong. The budgets of `swirls.rs`
+/// keep to the real limits.
 pub fn limits() -> Limits {
     let real = Limits::default();
     if std::env::var_os("GMNB_REAL_LIMITS").is_some() {
