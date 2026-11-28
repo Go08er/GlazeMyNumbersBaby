@@ -7,15 +7,15 @@
 //!   runs and its fonts are added, and stays while the theme waits for its
 //!   modules and while it shows.
 //! - It goes ([`off`]) when no theme is on any more: the base look chosen,
-//!   a theme that failed to load or isn't installed, the frame-rate floor,
-//!   the memory backstop or Luau's memory switching the theme off (that
-//!   lasts for the session only: nothing is kept of it). Another theme
+//!   a theme that failed to load or isn't installed, the frame-rate floor
+//!   switching it off, a theme unloaded as its Luau ran out of memory (a
+//!   theme's error as any other: nothing is kept of it). Another theme
 //!   chosen writes its own name in its place. It goes too as GMNB ends as
 //!   it should ([`quit`]): Quit, the window closed, and SIGTERM, SIGINT or
 //!   SIGHUP, which GMNB takes in its main loop (`main.rs`).
 //! - A run that ends any other way while a theme is on (a crash in the
 //!   theme's load, a compiler's abort, a crash in GTK, Cairo or a driver as
-//!   it paints, an abort at the memory ceiling, a SIGKILL) leaves it. The
+//!   it paints, an allocation that fails, a SIGKILL) leaves it. The
 //!   next start with that theme shows the base look and one toast naming
 //!   it, the theme still chosen ([`left`], `Hub::load`), and so does every
 //!   start after, until the user chooses the theme again or presses Reload,

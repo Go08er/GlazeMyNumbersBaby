@@ -295,9 +295,6 @@ pub struct Hub {
     front: RefCell<Option<Tell>>,
     /// What was to be told before there was a way to tell it.
     untold: RefCell<Vec<String>>,
-    /// Saves the session (History, Memory, the equations, the window's
-    /// size) now: what the memory backstop does before anything else.
-    save: RefCell<Option<Box<dyn Fn()>>>,
     stats: Cell<Stats>,
     /// The drawing layers' runtime.
     layers: Rc<Layers>,
@@ -466,7 +463,6 @@ impl Hub {
             tell: RefCell::new(None),
             front: RefCell::new(None),
             untold: RefCell::default(),
-            save: RefCell::new(None),
             stats: Cell::default(),
             layers: Layers::new(),
             frame_ctx: RefCell::new(ctx.clone()),
@@ -765,12 +761,6 @@ impl Hub {
         self.tell.replace(Some(Box::new(tell)));
     }
 
-    /// How the session is saved at once (the window's own save, as when it
-    /// closes): for the memory backstop.
-    pub fn set_save(&self, save: impl Fn() + 'static) {
-        self.save.replace(Some(Box::new(save)));
-    }
-
     /// How the marks of slow themes are saved ([`crate::floor`]): with the
     /// theme the floor unselected, if it did. What changed before (a mark
     /// dropped as GMNB started) is saved now.
@@ -927,8 +917,7 @@ impl Hub {
                     // restored) waits for its modules as any other does
                     // (Astra's eighth review, item 1: still taken as
                     // missing, the next change of the folder loaded it
-                    // again, its load waiting dropped, and after the memory
-                    // backstop had let it go, started it again).
+                    // again, its load waiting dropped).
                     self.missing.set(false);
                     self.pending.replace(Some(Pending {
                         token,
@@ -936,13 +925,6 @@ impl Hub {
                         theme,
                         files,
                     }));
-                    // A load of its own: the memory backstop watches it, its
-                    // reading past the threshold acted on again however the
-                    // last load ended (Astra's sixteenth review, the app,
-                    // 16-AD3: armed again only as a theme switched in, after
-                    // a trip a reading while the next one compiled did
-                    // nothing). Its readings keep their pace.
-                    self.layers.backstop.rearm();
                     // Nothing showing (GMNB starting, its wait for the
                     // compile over): the base look meanwhile, put in place
                     // as `switch("")` puts it, the choice and its load kept
@@ -1071,10 +1053,8 @@ impl Hub {
         }
         self.nothing_on();
         // Nothing of the theme that was keeps running; the layers of the
-        // one that is start afresh, and its sounds are made. The memory
-        // backstop watches it as it did the first.
+        // one that is start afresh, and its sounds are made.
         self.told_off.borrow_mut().clear();
-        self.layers.backstop.rearm();
         self.show_afresh();
     }
 
@@ -1593,8 +1573,6 @@ impl Hub {
     pub fn attach(&self, window: &impl IsA<gtk::Window>) {
         let window = window.clone().upcast::<gtk::Window>();
         self.windows.borrow_mut().push(window.downgrade());
-        // Its frames ask the memory backstop.
-        backstop_after_paint(&window);
         // Nothing sounds until the window has been on screen a moment.
         if window.is_mapped() {
             self.on_screen(true);
@@ -1811,83 +1789,6 @@ impl Hub {
                     hub.tell(&message);
                 }
             });
-        }
-    }
-
-    /// The memory backstop's reading, after a frame that painted a theme's
-    /// layer or the graph ([`crate::memory`]): past it, the session is
-    /// saved, and the theme switched off (the base look; Settings says why,
-    /// and a toast), so that GMNB stays clear of its ceiling, past which an
-    /// allocation fails and it exits.
-    pub fn check_memory(&self) {
-        let Some(used) = self.layers.backstop.check() else {
-            return;
-        };
-        let used = crate::memory::gigabytes(used);
-        eprintln!(
-            "gmnb: memory at {used}, near GMNB's {} ceiling: the session is saved",
-            crate::memory::gigabytes(crate::memory::CEILING)
-        );
-        if let Some(save) = self.save.borrow().as_ref() {
-            save();
-        }
-        // Once the next frame is drawn (the base look's, if a theme is
-        // switched off), what the allocator holds free is given back.
-        self.layers.after_frame(crate::memory::give_back);
-        // A theme waiting for its modules doesn't switch in after this, nor
-        // is its compile started; why is said of that choice, and Settings
-        // told (Astra's sixth review, item 4: it was let go silently). It is
-        // kept as the theme that failed, so that its folder going is told as
-        // for one that didn't load, and its modules are watched meanwhile;
-        // and a theme showing, switched off, is told apart (the seventh
-        // reviews, item 1: nothing of it was kept, the toast named its id,
-        // and with a theme showing, all of it, the error too, was of that
-        // one).
-        let waited = self.pending.replace(None);
-        crate::compile::let_go();
-        let showing = self.with_theme(|t| t.is_some());
-        if waited.is_none() && !showing {
-            return;
-        }
-        let ceiling = crate::memory::gigabytes(crate::memory::CEILING);
-        let shown = showing.then(|| self.take_unloaded());
-        let why = match &waited {
-            Some(_) => format!(
-                "GMNB's memory reached {used} while this theme waited for its modules, near the \
-                 {ceiling} GMNB may use: it wasn't switched in"
-            ),
-            None => format!(
-                "GMNB's memory reached {used} while this theme was on, near the {ceiling} GMNB \
-                 may use: the theme was switched off"
-            ),
-        };
-        // (What Settings says of it is of it: not the notes of the theme
-        // switched off.)
-        let waiting = waited.map(|p| {
-            self.failed.replace(Some(p.theme.source.clone()));
-            self.failed_modules.replace(p.theme.modules());
-            self.notes.borrow_mut().clear();
-            p.theme.def.meta.name.clone()
-        });
-        self.note("memory", why.clone());
-        self.error.replace(Some(why));
-        // (For this session: nothing is kept of it, the next start loads it.)
-        self.nothing_on();
-        if let Some(name) = &shown {
-            self.layers.theme_changed();
-            self.sounds_changed();
-            self.tell(&format!(
-                "Theme “{name}” was switched off: GMNB's memory reached {used}"
-            ));
-        }
-        if let Some(name) = waiting {
-            self.tell(&format!(
-                "Theme “{name}” wasn't switched in: GMNB's memory reached {used}"
-            ));
-        }
-        self.unloaded();
-        if shown.is_some() {
-            self.apply(false);
         }
     }
 
@@ -2363,30 +2264,6 @@ impl Hub {
             s.corks,
             voice.subtitle()
         )
-    }
-}
-
-/// The memory backstop reads after every frame of `window`
-/// ([`crate::layers::Layers::painted`]: at most four reads a second), not
-/// only one that snapshots a theme (round 23, the owner: GTK draws what it
-/// cached of a layer or a tile with no snapshot, and the GL renderer's
-/// memory grew to the ceiling unread): once `window` is realized, on its
-/// frame clock, for as long as it has one.
-fn backstop_after_paint(window: &gtk::Window) {
-    let hook = |window: &gtk::Window| {
-        let Some(clock) = window.frame_clock() else {
-            return;
-        };
-        clock.connect_after_paint(|_| {
-            if let Some(hub) = Hub::current() {
-                hub.layers().painted();
-            }
-        });
-    };
-    if window.is_realized() {
-        hook(window);
-    } else {
-        window.connect_realize(move |w| hook(w));
     }
 }
 
@@ -4523,20 +4400,18 @@ mod tests {
     }
 
     /// The other ways to a theme waiting for its modules with nothing
-    /// showing: chosen while the base look is up, after the memory
-    /// backstop switched a theme off, and after the frame-rate floor did.
-    /// Each shows the base look meanwhile, its style in the main provider
-    /// (16-D1).
+    /// showing: chosen while the base look is up, and after the frame-rate
+    /// floor switched a theme off. Each shows the base look meanwhile, its
+    /// style in the main provider (16-D1).
     #[test]
     fn a_theme_waiting_for_its_modules_with_nothing_showing_shows_the_base_look() {
-        hub_test_with(
+        hub_test(
             "a_theme_waiting_for_its_modules_with_nothing_showing_shows_the_base_look",
-            &[("GMNB_TEST_MEMORY_BACKSTOP", "1")],
             |themes| {
                 let (_, text) = base_look(themes);
                 // A slow theme for each way, its module unlike the others'
                 // (one compiled is kept in memory, and not compiled again).
-                for (id, tag) in [("b1", b'1'), ("b2", b'2'), ("b3", b'3')] {
+                for (id, tag) in [("b1", b'1'), ("b3", b'3')] {
                     let dir = slow_theme(themes, id);
                     let mut module = slow_module();
                     // (A custom section, `more1`, `more2` or `more3`, empty.)
@@ -4569,203 +4444,18 @@ mod tests {
                 waits_in_the_base_look(&hub, "b1", "the base look up");
                 wait_for_compiles();
                 drop(hub);
-                // Alpha switched off by the memory backstop.
+                // Alpha switched off by the floor.
                 let hub = hub_with(themes, &[], "a");
                 assert_eq!(hub.shown(), "a");
                 assert!(
                     hub.main.to_str() != text,
                     "Alpha's style is the base look's"
                 );
-                hub.check_memory();
-                assert_eq!(hub.shown(), "", "Alpha wasn't switched off");
-                waits_in_the_base_look(&hub, "b2", "after the backstop");
-                wait_for_compiles();
-                drop(hub);
-                // Alpha switched off by the floor.
-                let hub = hub_with(themes, &[], "a");
-                assert_eq!(hub.shown(), "a");
                 let watched = hub.floor_watched().expect("Alpha watched");
                 hub.floor_caught(watched, crate::floor::Caught::Frame(0.6));
                 run_waiting();
                 assert_eq!(hub.shown(), "", "Alpha wasn't switched off");
                 waits_in_the_base_look(&hub, "b3", "after the floor");
-                wait_for_compiles();
-            },
-        );
-    }
-
-    /// Astra's sixteenth review (the app), 16-AD3: after the memory
-    /// backstop has switched a theme off, a theme chosen next that waits for
-    /// its modules is watched by it too (it was armed again only as a theme
-    /// switched in, so a reading past it while the next one compiled did
-    /// nothing, and it switched in).
-    #[test]
-    fn probe_second_backstop() {
-        hub_test_with(
-            "probe_second_backstop",
-            &[("GMNB_TEST_MEMORY_BACKSTOP", "1")],
-            |themes| {
-                slow_theme(themes, "b");
-                let hub = hub_with(themes, &["a"], "a");
-                assert_eq!(hub.shown(), "a");
-                hub.check_memory();
-                assert_eq!(hub.shown(), "", "a wasn't switched off");
-                hub.set_theme("b");
-                assert!(hub.pending.borrow().is_some(), "b waits for its modules");
-                // (A frame of the graph's drawn while b waits: a reading.)
-                hub.check_memory();
-                assert!(hub.pending.borrow().is_none(), "b's load went on");
-                let why = hub.error().unwrap_or_default();
-                assert!(why.contains("waited for its modules"), "{why:?}");
-                wait_for_compiles();
-                assert_eq!(hub.shown(), "", "b switched in");
-            },
-        );
-    }
-
-    /// The memory backstop, reached while a theme chosen waits for its
-    /// modules: that theme doesn't switch in, and why is told, by its name,
-    /// and said in Settings, which is told (Astra's sixth review, item 4: it
-    /// was let go silently). It is kept as the theme that failed (its folder
-    /// going is told as "isn't installed", its modules watched meanwhile), and
-    /// with another theme showing, that one's switching off is told apart
-    /// from it (the seventh reviews, item 1: nothing of the theme waiting was
-    /// kept, the toast named its id, and with a theme showing, all of it, the
-    /// error too, was of that one).
-    #[test]
-    fn the_memory_backstop_tells_why_a_theme_waiting_for_its_modules_went() {
-        hub_test_with(
-            "the_memory_backstop_tells_why_a_theme_waiting_for_its_modules_went",
-            &[("GMNB_TEST_MEMORY_BACKSTOP", "1")],
-            |themes| {
-                let b = slow_theme(themes, "b");
-                std::fs::write(
-                    b.join(themes::THEME_FILE),
-                    "local slow = gmnb.module(\"slow.wasm\")\nreturn { api = 1, name = \"Beta\" }",
-                )
-                .expect("b named");
-                let alpha = themes.join("a");
-                std::fs::create_dir_all(&alpha).expect("a theme's folder");
-                std::fs::write(
-                    alpha.join(themes::THEME_FILE),
-                    "return { api = 1, name = \"Alpha\" }",
-                )
-                .expect("a theme");
-                // The base look showing.
-                let hub = hub_with(themes, &[], "");
-                let told = Rc::new(Cell::new(0));
-                let settings = gtk::Label::new(None);
-                {
-                    let told = told.clone();
-                    hub.subscribe_switch(&settings, move |_| told.set(told.get() + 1));
-                }
-                hub.set_theme("b");
-                assert!(hub.pending.borrow().is_some(), "b waits for its modules");
-                hub.check_memory();
-                assert!(hub.pending.borrow().is_none());
-                let why = hub.error().unwrap_or_default();
-                assert!(why.contains("GMNB's memory reached"), "{why:?}");
-                run_waiting();
-                assert_eq!(told.get(), 1, "Settings wasn't told");
-                compiled(&hub);
-                assert_eq!(hub.shown(), "");
-                let untold = hub.untold.borrow().clone();
-                assert!(
-                    untold
-                        .iter()
-                        .any(|m| m.contains("Theme “Beta” wasn't switched in")),
-                    "{untold:?}"
-                );
-                assert!(
-                    hub.failed.borrow().as_ref().is_some_and(|s| s.id == "b"),
-                    "b wasn't kept"
-                );
-                let real = std::fs::canonicalize(&b).expect("b's folder");
-                assert!(
-                    hub.module_files().contains(&real.join("slow.wasm")),
-                    "{:?}",
-                    hub.module_files()
-                );
-                // Its compile ended before the next hub (whose loads count
-                // from 1 again) is made.
-                let until = Instant::now() + std::time::Duration::from_secs(30);
-                while compile_threads() > 0 {
-                    assert!(Instant::now() < until, "b's compile never ended");
-                    glib::MainContext::default().iteration(false);
-                    std::thread::sleep(std::time::Duration::from_millis(5));
-                }
-                run_waiting();
-                drop(hub);
-                // b's module made unlike the one compiled, which was kept:
-                // compiled again, it waits.
-                let mut other = slow_module();
-                // (A custom section, `more`, empty.)
-                other.extend_from_slice(&[0, 5, 4, b'm', b'o', b'r', b'e']);
-                std::fs::write(b.join("slow.wasm"), other).expect("b's module");
-                // Alpha showing: its switching off is told apart.
-                let hub = hub_with(themes, &[], "a");
-                assert_eq!(hub.shown(), "a");
-                hub.set_theme("b");
-                assert!(hub.pending.borrow().is_some(), "b waits for its modules");
-                hub.check_memory();
-                assert_eq!(hub.shown(), "");
-                assert_eq!(hub.active(), "b");
-                let untold = hub.untold.borrow().clone();
-                assert!(
-                    untold
-                        .iter()
-                        .any(|m| m.contains("Theme “Alpha” was switched off")),
-                    "{untold:?}"
-                );
-                assert!(
-                    untold
-                        .iter()
-                        .any(|m| m.contains("Theme “Beta” wasn't switched in")),
-                    "{untold:?}"
-                );
-                let why = hub.error().unwrap_or_default();
-                assert!(why.contains("waited for its modules"), "{why:?}");
-                assert!(
-                    hub.failed.borrow().as_ref().is_some_and(|s| s.id == "b"),
-                    "b wasn't kept"
-                );
-                // b's folder gone: "isn't installed".
-                std::fs::remove_dir_all(&b).expect("removed");
-                assert!(hub.sync_installed());
-                assert_eq!(
-                    hub.error().as_deref(),
-                    Some("The theme “b” isn't installed")
-                );
-            },
-        );
-    }
-
-    /// A chosen theme that wasn't installed, back (its folder restored)
-    /// while Settings is open, with modules to compile: the memory backstop
-    /// trips while it waits, and the next change of the folder doesn't start
-    /// it again (Astra's eighth review, item 1: still taken as missing, it
-    /// was loaded again, its compile with it, by the next change that came).
-    #[test]
-    fn a_theme_back_and_failed_by_the_backstop_isnt_started_by_the_next_change() {
-        hub_test_with(
-            "a_theme_back_and_failed_by_the_backstop_isnt_started_by_the_next_change",
-            &[("GMNB_TEST_MEMORY_BACKSTOP", "1")],
-            |themes| {
-                let hub = hub_with(themes, &[], "b");
-                assert_eq!(
-                    hub.error().as_deref(),
-                    Some("The theme “b” isn't installed")
-                );
-                slow_theme(themes, "b");
-                assert!(hub.sync_installed(), "b, back, wasn't loaded");
-                assert!(hub.pending.borrow().is_some(), "b waits for its modules");
-                hub.check_memory();
-                assert!(hub.pending.borrow().is_none());
-                assert!(!hub.sync_installed(), "b was loaded again");
-                assert!(
-                    hub.pending.borrow().is_none(),
-                    "b's compile was asked again"
-                );
                 wait_for_compiles();
             },
         );

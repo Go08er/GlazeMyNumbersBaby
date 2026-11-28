@@ -26,7 +26,7 @@ gmnb-theme.workspace = true
 gmnb-media.workspace = true
 # Theme sounds: the engine the app holds (docs/theming-media.md).
 gmnb-sound.workspace = true
-# The memory ceiling (`RLIMIT_DATA`) and reading GMNB's own memory.
+# Signals taken in the main loop, and the frame-rate floor's schedstat.
 libc = "0.2"
 
 [dev-dependencies]

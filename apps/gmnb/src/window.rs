@@ -1066,16 +1066,6 @@ impl Window {
             });
         }
         {
-            // The memory backstop saves the session as closing does, before
-            // GMNB could reach its ceiling (crate::memory).
-            let weak = Rc::downgrade(&this);
-            this.ctx.hub.set_save(move || {
-                if let Some(w) = weak.upgrade() {
-                    w.persist(&w.win);
-                }
-            });
-        }
-        {
             // The frame-rate floor's marks are saved as they change; a
             // theme it unselected is no longer the saved choice, if it was
             // (the hub names none for a run's own choice, `--theme`, which

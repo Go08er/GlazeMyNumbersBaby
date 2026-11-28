@@ -198,9 +198,6 @@ pub struct Layers {
     /// The last press: when, what a result after it is due to, and how it
     /// was made.
     last_press: Cell<Option<(f64, Cause, Option<Via>)>>,
-    /// The memory ceiling's backstop: what the frames that paint a theme's
-    /// layer (or the graph) have read of GMNB's memory.
-    pub backstop: crate::memory::Backstop,
     /// The frame-rate floor: what the window's frames that paint the
     /// theme cost ([`crate::floor`]).
     pub floor: crate::floor::Watch,
@@ -245,23 +242,8 @@ impl Layers {
             pointer_pressed: Cell::new(f64::NEG_INFINITY),
             key_activated: Cell::new(f64::NEG_INFINITY),
             last_press: Cell::new(None),
-            backstop: crate::memory::Backstop::default(),
             floor: crate::floor::Watch::default(),
         })
-    }
-
-    /// A frame painted something the memory backstop watches (a theme's
-    /// layer, the graph): now and then, once the frame is done, GMNB's
-    /// memory is read, and past the backstop the session is saved and the
-    /// theme switched off ([`crate::memory`]). Nothing is read at rest.
-    pub fn painted(&self) {
-        if self.backstop.painted(now()) {
-            self.after_frame(|| {
-                if let Some(hub) = Hub::current() {
-                    hub.check_memory();
-                }
-            });
-        }
     }
 
     pub fn set_hub(&self, hub: &Rc<Hub>) {
@@ -1157,9 +1139,8 @@ pub fn paint(
         s.replay_ms += ms;
     });
     // The frame being painted paints the theme: the floor counts it (the
-    // graph's frames, which the backstop also reads after, don't).
+    // graph's frames don't).
     hub.layers().floor.painted();
-    hub.layers().painted();
 }
 
 /// A frame of an animation has arrived from the media thread, which

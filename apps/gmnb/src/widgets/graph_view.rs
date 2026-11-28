@@ -155,12 +155,9 @@ mod imp {
 
         fn snapshot(&self, s: &gtk::Snapshot) {
             self.obj().draw(s);
-            // What the graph's plots hold meets the memory backstop as a
-            // theme's layers do (crate::memory): after a frame that drew it.
+            // The frame-rate floor: the plot is the app's cost, not a
+            // theme's style's.
             if let Some(hub) = crate::theme::Hub::current() {
-                hub.layers().painted();
-                // (And the frame-rate floor: the plot is the app's cost,
-                // not a theme's style's.)
                 hub.layers().floor.graph();
             }
         }
