@@ -116,7 +116,7 @@ mod imp {
     fn place(w: &impl IsA<gtk::Widget>, x: f32, y: f32, cw: f32, ch: f32, size: f32, centre: bool) {
         let w = w.as_ref();
         let width = (cw.round() as i32).max(w.measure(gtk::Orientation::Horizontal, -1).0);
-        let height = ((ch / 2.0).round() as i32 * 2).max(0);
+        let height = ((ch / 2.0).round() as i32).saturating_mul(2).max(0);
         let at_x = if centre {
             x + (cw - width as f32) / 2.0
         } else {

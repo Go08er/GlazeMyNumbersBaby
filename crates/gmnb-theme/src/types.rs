@@ -133,22 +133,11 @@ impl Gradient {
     }
 }
 
-/// Up to [`Fill::MAX`] paints, topmost first. Empty: nothing is painted.
+/// Paints, topmost first. Empty: nothing is painted.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Fill(pub Vec<Paint>);
 
 impl Fill {
-    /// The most paints a fill takes. 0.3 took 4; 0.4, 64. Each above the
-    /// solid bottom one is a layer of the toolkit's `background-image`, a
-    /// list GTK 4 takes 128 of at most: past that it ends the process
-    /// (`g_error`, "Only 128 elements in a css array are allowed"), and a
-    /// style is written outside any frame, at a start before the window
-    /// shows, where no mark can say so next time (Claude's round-23 sweep
-    /// review, item 2: a fill of 130 colours ended GMNB at every start).
-    /// A state's overlays add at most two layers (a combination of two
-    /// states), so a fill written is at most 66 layers.
-    pub const MAX: usize = 64;
-
     pub fn none() -> Fill {
         Fill(Vec::new())
     }

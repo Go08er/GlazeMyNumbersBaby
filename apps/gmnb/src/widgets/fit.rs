@@ -452,22 +452,27 @@ pub fn draw_line(
     color: &gtk::gdk::RGBA,
 ) {
     let quarter = |v: f32| (v * 4.0).round() / 4.0;
+    // (Pango's units widened: a line of glyphs of any size, its pen and
+    // offsets, stays in range; an offset is set saturated to `i32`.)
+    let wide = |units: i64| units as f32 / pango::SCALE as f32;
     let mut iter = layout.iter();
     let line = iter.baseline();
     loop {
         if let Some(run) = iter.run_readonly() {
             let (_, logical) = iter.run_extents();
-            let baseline = (baseline + px(iter.run_baseline() - line)).round();
+            let baseline =
+                (baseline + wide(i64::from(iter.run_baseline()) - i64::from(line))).round();
             let origin = quarter(x + px(logical.x()));
             let font = run.item().analysis().font();
             let mut glyphs = run.glyph_string();
-            let mut pen = 0;
+            let mut pen = 0i64;
             for g in glyphs.glyph_info_mut() {
                 let geo = g.geometry_mut();
-                let at = x + px(logical.x()) + px(pen + geo.x_offset());
+                let at = x + px(logical.x()) + wide(pen + i64::from(geo.x_offset()));
                 let want = quarter(at) - origin;
-                geo.set_x_offset((want * pango::SCALE as f32).round() as i32 - pen);
-                pen += geo.width();
+                let offset = ((want * pango::SCALE as f32).round() as i64).saturating_sub(pen);
+                geo.set_x_offset(offset.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32);
+                pen = pen.saturating_add(i64::from(geo.width()));
             }
             let at = gtk::graphene::Point::new(origin, baseline);
             if let Some(node) = gtk::gsk::TextNode::new(&font, &glyphs, color, &at) {

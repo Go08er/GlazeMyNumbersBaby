@@ -850,7 +850,7 @@ fn sweep_styles_of(
                                 continue;
                             }
                         };
-                        if !resolved.notes.list.is_empty() || resolved.notes.dropped > 0 {
+                        if !resolved.notes.list.is_empty() {
                             bad.push(format!("{name}: notes {:?}", resolved.notes));
                         }
                         let log = theme.take_log();

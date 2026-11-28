@@ -343,7 +343,8 @@ impl Tokens {
                                 continue;
                             }
                         };
-                        if let Some(n) = check::number(value, &path, 0.0, 9999.0, notes) {
+                        let (min, max) = check::EXTENT;
+                        if let Some(n) = check::number(value, &path, min, max, notes) {
                             *slot = n as f32;
                         }
                     }

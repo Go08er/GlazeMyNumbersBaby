@@ -354,14 +354,17 @@ mod imp {
         /// As a homogeneous grid: every row (column) as tall as the
         /// tallest key needs, a key over several sharing out its need.
         fn measure(&self, orientation: gtk::Orientation, _for_size: i32) -> (i32, i32, i32, i32) {
-            let gap = self.gap.get();
+            // (Widened: a gap of any size, saturated to `i32`, times the
+            // keys' spans and lines, stays in range; the size asked for is
+            // `i32`'s largest at most.)
+            let gap = i64::from(self.gap.get());
             let (rows, cols) = self.grid.get();
-            let lines = if orientation == gtk::Orientation::Horizontal {
+            let lines = i64::from(if orientation == gtk::Orientation::Horizontal {
                 cols
             } else {
                 rows
-            } as i32;
-            let (mut least, mut natural) = (0, 0);
+            } as i32);
+            let (mut least, mut natural) = (0i64, 0i64);
             for c in self.cells.borrow().iter() {
                 if !c.widget.should_layout() {
                     continue;
@@ -373,11 +376,24 @@ mod imp {
                 }
                 .max(1);
                 let (min, nat, _, _) = c.widget.measure(orientation, -1);
-                let share = |v: i32| ((v - gap * (span - 1)).max(0) + span - 1) / span;
+                let span = i64::from(span);
+                let share = |v: i32| {
+                    (i64::from(v)
+                        .saturating_sub(gap.saturating_mul(span - 1))
+                        .max(0)
+                        + span
+                        - 1)
+                        / span
+                };
                 least = least.max(share(min));
                 natural = natural.max(share(nat));
             }
-            let total = |line: i32| line * lines + gap * (lines - 1).max(0);
+            let total = |line: i64| {
+                let all = line
+                    .saturating_mul(lines)
+                    .saturating_add(gap.saturating_mul((lines - 1).max(0)));
+                i32::try_from(all).unwrap_or(i32::MAX)
+            };
             (total(least), total(natural), -1, -1)
         }
 

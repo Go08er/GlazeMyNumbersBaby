@@ -32,11 +32,11 @@ use crate::types::*;
 #[derive(Clone, Copy, Debug)]
 pub enum Kind {
     Bool,
-    /// Pixels, within a range.
+    /// Pixels, in what they mean (`check::EXTENT`: 0 or more; or any).
     Px(f64, f64),
-    /// A plain number, within a range.
+    /// A plain number, in what it means (0 to 1, 0 or more, any).
     Num(f64, f64),
-    /// Milliseconds, 0 to 5000.
+    /// Milliseconds, 0 or more.
     Ms,
     Color,
     Paint,
@@ -414,11 +414,15 @@ fn record(parts: &[(&'static str, Value)]) -> Value {
 
 // ---- Kinds the rows share --------------------------------------------------
 
-const SIZE: Kind = Kind::Px(0.0, 4096.0);
-const FONT_SIZE: Kind = Kind::Px(1.0, 512.0);
+const SIZE: Kind = Kind::Px(0.0, f64::INFINITY);
+const FONT_SIZE: Kind = Kind::Px(0.0, f64::INFINITY);
 const UNIT: Kind = Kind::Num(0.0, 1.0);
+/// A width, a blur, a scale or a factor: 0 or more.
+const NONNEGATIVE: Kind = Kind::Num(0.0, f64::INFINITY);
+/// Any number.
+const ANY: Kind = Kind::Num(f64::NEG_INFINITY, f64::INFINITY);
 const REVEAL: Kind = Kind::Word(&["always", "hover"]);
-const HEIGHT: Kind = Kind::PxOr("auto", 0.0, 4096.0);
+const HEIGHT: Kind = Kind::PxOr("auto", 0.0, f64::INFINITY);
 const SIZE_FONT: Kind = Kind::Record(&[("size", FONT_SIZE), ("font", Kind::Font)]);
 const SLIDER_TRACK: Kind =
     Kind::Record(&[("height", SIZE), ("color", Kind::Color), ("radius", SIZE)]);
@@ -497,7 +501,7 @@ const MODES_SIZE: Kind = Kind::Record(&[
 /// the rows above it.
 pub static ROWS: &[Row] = &[
     // -- Tokens that derive nothing: icons, motion, layout.
-    row("icons.stroke", Kind::Num(0.0, 64.0), |_| {
+    row("icons.stroke", NONNEGATIVE, |_| {
         px(metrics::shape::ICON_STROKE)
     }),
     row("icons.taper", UNIT, |_| px(0.0)),
@@ -953,14 +957,12 @@ pub static ROWS: &[Row] = &[
     row("display.value.error_color", Kind::Paint, |s| {
         Value::Paint(Paint::Color(s.t.colors.fg))
     }),
-    row("display.value.error_scale", Kind::Num(0.1, 4.0), |_| {
-        px(1.0)
-    }),
+    row("display.value.error_scale", ANY, |_| px(1.0)),
     row(
         "display.value.glow",
         Kind::Opt(&Kind::Record(&[
             ("color", Kind::Color),
-            ("blur", Kind::Num(0.0, 4.0)),
+            ("blur", NONNEGATIVE),
         ])),
         |_| Value::Absent,
     ),
@@ -1277,7 +1279,7 @@ pub static ROWS: &[Row] = &[
         Kind::Record(&[
             ("size", FONT_SIZE),
             ("font", Kind::Font),
-            ("checked_weight", Kind::Num(1.0, 1000.0)),
+            ("checked_weight", ANY),
             ("focus", Kind::FocusRing),
         ]),
         |s| {
@@ -1384,14 +1386,12 @@ pub static ROWS: &[Row] = &[
     row(
         "graph.swatch.glow",
         Kind::Opt(&Kind::Record(&[
-            ("blur", Kind::Px(0.0, 100.0)),
-            ("spread", Kind::Px(-1000.0, 1000.0)),
+            ("blur", SIZE),
+            ("spread", Kind::Px(f64::NEG_INFINITY, f64::INFINITY)),
         ])),
         |_| Value::Absent,
     ),
-    row("graph.swatch.active_scale", Kind::Num(0.0, 4.0), |_| {
-        px(1.0)
-    }),
+    row("graph.swatch.active_scale", NONNEGATIVE, |_| px(1.0)),
     row("graph.swatch.transition", Kind::Transition, |_| {
         Value::Transition(Transition::default())
     }),
@@ -1493,7 +1493,7 @@ pub static ROWS: &[Row] = &[
     }),
     row(
         "graph.canvas.axis",
-        Kind::Record(&[("color", Kind::Color), ("width", Kind::Px(0.0, 64.0))]),
+        Kind::Record(&[("color", Kind::Color), ("width", SIZE)]),
         |s| {
             use metrics::graph::{AXIS_ALPHA, AXIS_WIDTH};
             record(&[
@@ -1511,8 +1511,8 @@ pub static ROWS: &[Row] = &[
     row(
         "graph.canvas.glow",
         Kind::Opt(&Kind::Record(&[
-            ("blur", Kind::Px(0.0, 100.0)),
-            ("width", Kind::Num(0.0, 64.0)),
+            ("blur", SIZE),
+            ("width", NONNEGATIVE),
             ("opacity", UNIT),
         ])),
         |_| Value::Absent,
@@ -1528,7 +1528,7 @@ pub static ROWS: &[Row] = &[
     row(
         "graph.canvas.trace.halo",
         Kind::Opt(&Kind::Record(&[
-            ("grow", Kind::Px(0.0, 64.0)),
+            ("grow", SIZE),
             ("color", Kind::ColorOr("series")),
             ("opacity", UNIT),
         ])),
@@ -1739,7 +1739,8 @@ pub fn check(
             check::number(v, path, *min, *max, notes).map_or_else(keep, Value::Number)
         }
         Kind::Ms => {
-            check::number(v, path, 0.0, check::MAX_MS, notes).map_or_else(keep, Value::Number)
+            let (min, max) = check::EXTENT;
+            check::number(v, path, min, max, notes).map_or_else(keep, Value::Number)
         }
         Kind::Color => check::color(v, path, notes).map_or_else(keep, Value::Color),
         Kind::Paint => check::paint(v, path, false, notes).map_or_else(keep, Value::Paint),
@@ -1774,8 +1775,9 @@ pub fn check(
         }
         Kind::Dash => match check::list(v) {
             Some([dash, gap]) => {
-                let dash = check::number(dash, &format!("{path}[1]"), 0.0, 1000.0, notes);
-                let gap = check::number(gap, &format!("{path}[2]"), 0.0, 1000.0, notes);
+                let (min, max) = check::EXTENT;
+                let dash = check::number(dash, &format!("{path}[1]"), min, max, notes);
+                let gap = check::number(gap, &format!("{path}[2]"), min, max, notes);
                 match (dash, gap) {
                     (Some(d), Some(g)) => Value::Numbers(vec![d, g]),
                     _ => keep(),
@@ -1807,9 +1809,9 @@ pub fn check(
                 present => present.clone(),
             };
             // Wrong, and nothing to fall back on: stay absent.
-            let before = notes.list.len() + notes.dropped;
+            let before = notes.list.len();
             let checked = check(inner, v, &onto, path, also, notes);
-            let noted = notes.list.len() + notes.dropped > before;
+            let noted = notes.list.len() > before;
             if *base == Value::Absent && noted && checked == onto {
                 Value::Absent
             } else {

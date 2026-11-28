@@ -2,8 +2,10 @@
 //! [`crate::types`].
 //!
 //! Nothing here fails. A value of the wrong type or an unknown key is a
-//! [`Note`] and the base value stays; a number out of range is clamped,
-//! with a note. Values that merge (fonts, text, surfaces, controls) are
+//! [`Note`] and the base value stays; a number outside what it means (a
+//! colour's part past 1, a negative size) is brought into it, with a note.
+//! No number is held to a range beyond that: how large a theme makes its
+//! sizes, blurs, gaps and times is the theme's. Values that merge (fonts, text, surfaces, controls) are
 //! checked onto their base, field by field; lists, states and transitions
 //! are taken whole (docs/theming.md, "Resolving a style").
 
@@ -42,23 +44,14 @@ impl std::fmt::Display for Note {
     }
 }
 
-/// The notes of one check, capped ([`Notes::MAX`]): the first are kept and
-/// the rest counted.
+/// The notes of one check.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Notes {
     pub list: Vec<Note>,
-    /// Notes left out, past the cap.
-    pub dropped: usize,
 }
 
 impl Notes {
-    pub const MAX: usize = 200;
-
     pub fn push(&mut self, path: &str, message: impl Into<String>) {
-        if self.list.len() >= Notes::MAX {
-            self.dropped += 1;
-            return;
-        }
         self.list.push(Note {
             path: shown(path.to_string()),
             message: shown(message.into()),
@@ -80,13 +73,7 @@ fn describe(v: &ThemeValue) -> String {
         ThemeValue::Bool(b) => b.to_string(),
         ThemeValue::Int(i) => i.to_string(),
         ThemeValue::Number(n) => n.to_string(),
-        ThemeValue::String(s) => {
-            let mut short: String = s.chars().take(40).collect();
-            if short.len() < s.len() {
-                short.push('…');
-            }
-            format!("{short:?}")
-        }
+        ThemeValue::String(s) => format!("{s:?}"),
         ThemeValue::Array(_) => "a list".into(),
         ThemeValue::Map(_) => "a table".into(),
         ThemeValue::Function(_) => "a function".into(),
@@ -146,7 +133,9 @@ fn unknown_keys(
 
 // ---- Scalars ---------------------------------------------------------------
 
-/// A number, clamped to `min..=max` (with a note).
+/// A number, in what it means: `min..=max` (a part of a colour is 0 to 1,
+/// a size 0 or more: [`ANY`], [`EXTENT`]); one outside is brought into it,
+/// with a note.
 pub fn number(v: &ThemeValue, path: &str, min: f64, max: f64, notes: &mut Notes) -> Option<f64> {
     let Some(n) = v.as_f64() else {
         notes.wrong(path, "a number", v);
@@ -160,8 +149,16 @@ pub fn number(v: &ThemeValue, path: &str, min: f64, max: f64, notes: &mut Notes)
     Some(n)
 }
 
+/// Any number: an offset, an angle, a weight.
+pub const ANY: (f64, f64) = (f64::NEG_INFINITY, f64::INFINITY);
+/// A size, a width, a blur, a time: 0 or more.
+pub const EXTENT: (f64, f64) = (0.0, f64::INFINITY);
+
+/// [`number`] as a float (one past a float's range is the largest of its
+/// sign).
 fn num32(v: &ThemeValue, path: &str, min: f64, max: f64, notes: &mut Notes) -> Option<f32> {
-    number(v, path, min, max, notes).map(|n| n as f32)
+    number(v, path, min, max, notes)
+        .map(|n| n.clamp(-f64::from(f32::MAX), f64::from(f32::MAX)) as f32)
 }
 
 pub fn boolean(v: &ThemeValue, path: &str, notes: &mut Notes) -> Option<bool> {
@@ -281,8 +278,6 @@ fn point(v: &ThemeValue, path: &str, min: f64, max: f64, notes: &mut Notes) -> O
     }
 }
 
-const PX: f64 = 1.0e5;
-
 /// A gradient table, as `gmnb.linear`, `gmnb.radial` and `gmnb.conic`
 /// make them. `pixels`: whether placement in pixels is taken (draw hooks)
 /// or refused (a style).
@@ -360,10 +355,10 @@ pub fn gradient(v: &ThemeValue, path: &str, pixels: bool, notes: &mut Notes) -> 
         pixels: Pixels::default(),
     };
     if let Some(v) = m.get("angle") {
-        g.angle = num32(v, &join(path, "angle"), -36000.0, 36000.0, notes)?;
+        g.angle = num32(v, &join(path, "angle"), ANY.0, ANY.1, notes)?;
     }
     if let Some(v) = m.get("at") {
-        g.at = point(v, &join(path, "at"), -10.0, 10.0, notes)?;
+        g.at = point(v, &join(path, "at"), ANY.0, ANY.1, notes)?;
     }
     for (key, slot) in [
         ("from", &mut g.pixels.from),
@@ -371,7 +366,7 @@ pub fn gradient(v: &ThemeValue, path: &str, pixels: bool, notes: &mut Notes) -> 
         ("center", &mut g.pixels.center),
     ] {
         if let Some(v) = m.get(key) {
-            *slot = Some(point(v, &join(path, key), -PX, PX, notes)?);
+            *slot = Some(point(v, &join(path, key), ANY.0, ANY.1, notes)?);
         }
     }
     match m.get("radius") {
@@ -386,10 +381,18 @@ pub fn gradient(v: &ThemeValue, path: &str, pixels: bool, notes: &mut Notes) -> 
                 return None;
             }
         },
-        Some(v) => g.pixels.radius = Some(num32(v, &join(path, "radius"), 0.0, PX, notes)?),
+        Some(v) => {
+            g.pixels.radius = Some(num32(v, &join(path, "radius"), EXTENT.0, EXTENT.1, notes)?)
+        }
     }
     if let Some(v) = m.get("radius_y") {
-        g.pixels.radius_y = Some(num32(v, &join(path, "radius_y"), 0.0, PX, notes)?);
+        g.pixels.radius_y = Some(num32(
+            v,
+            &join(path, "radius_y"),
+            EXTENT.0,
+            EXTENT.1,
+            notes,
+        )?);
     }
     if !pixels && !g.pixels.is_empty() {
         notes.push(
@@ -411,17 +414,10 @@ pub fn paint(v: &ThemeValue, path: &str, pixels: bool, notes: &mut Notes) -> Opt
     }
 }
 
-/// A Fill: one paint, or up to [`Fill::MAX`] layered, topmost first.
+/// A Fill: one paint, or several layered, topmost first.
 pub fn fill(v: &ThemeValue, path: &str, notes: &mut Notes) -> Option<Fill> {
     match list(v) {
         Some(layers) => {
-            if layers.len() > Fill::MAX {
-                notes.push(
-                    path,
-                    format!("{} layers; a fill takes up to {}", layers.len(), Fill::MAX),
-                );
-                return None;
-            }
             let mut out = Vec::with_capacity(layers.len());
             for (i, layer) in layers.iter().enumerate() {
                 out.push(paint(layer, &index(path, i), false, notes)?);
@@ -433,11 +429,6 @@ pub fn fill(v: &ThemeValue, path: &str, notes: &mut Notes) -> Option<Fill> {
 }
 
 // ---- Shadows, borders, radii, spacing ---------------------------------------
-
-/// A style's shadow list, at most. (Kept in round 23: 8 shadows blurred by
-/// 100 on every key took the software renderer 1.3 s a frame, 64 kept it
-/// busy past 20 s; GTK itself takes no more than 64 in a value.)
-pub const MAX_SHADOWS: usize = 8;
 
 pub fn shadow(v: &ThemeValue, path: &str, notes: &mut Notes) -> Option<Shadow> {
     let m = map(
@@ -465,11 +456,11 @@ pub fn shadow(v: &ThemeValue, path: &str, notes: &mut Notes) -> Option<Shadow> {
         color: color(c, &join(path, "color"), notes)?,
         inset: false,
     };
-    for (key, slot, min, max) in [
-        ("x", &mut s.x, -1000.0, 1000.0),
-        ("y", &mut s.y, -1000.0, 1000.0),
-        ("blur", &mut s.blur, 0.0, f64::INFINITY),
-        ("spread", &mut s.spread, -1000.0, 1000.0),
+    for (key, slot, (min, max)) in [
+        ("x", &mut s.x, ANY),
+        ("y", &mut s.y, ANY),
+        ("blur", &mut s.blur, EXTENT),
+        ("spread", &mut s.spread, ANY),
     ] {
         if let Some(v) = m.get(key) {
             *slot = num32(v, &join(path, key), min, max, notes)?;
@@ -481,19 +472,12 @@ pub fn shadow(v: &ThemeValue, path: &str, notes: &mut Notes) -> Option<Shadow> {
     Some(s)
 }
 
-/// A shadow list: at most [`MAX_SHADOWS`], topmost first.
+/// A shadow list, topmost first.
 pub fn shadows(v: &ThemeValue, path: &str, notes: &mut Notes) -> Option<Vec<Shadow>> {
     let Some(items) = list(v) else {
         notes.wrong(path, "a list of shadows", v);
         return None;
     };
-    if items.len() > MAX_SHADOWS {
-        notes.push(
-            path,
-            format!("{} shadows; a list takes up to {MAX_SHADOWS}", items.len()),
-        );
-        return None;
-    }
     let mut out = Vec::with_capacity(items.len());
     for (i, item) in items.iter().enumerate() {
         out.push(shadow(item, &index(path, i), notes)?);
@@ -513,28 +497,21 @@ pub fn border(v: &ThemeValue, path: &str, notes: &mut Notes) -> Option<Option<Bo
         return None;
     };
     Some(Some(Border {
-        width: num32(w, &join(path, "width"), 0.0, 64.0, notes)?,
+        width: num32(w, &join(path, "width"), EXTENT.0, EXTENT.1, notes)?,
         color: color(c, &join(path, "color"), notes)?,
     }))
 }
 
-/// The most a style's radius is taken as: a number past any window, where
-/// the arithmetic stays exact (the draw API's coordinates are held to the
-/// same). 0.3 held it to 9999; 0.4, round 23: the toolkit shrinks radii
-/// that overlap to fit their box, so none past the window's size is seen.
-const MAX_RADIUS: f64 = 1.0e7;
-const MAX_SPACE: f64 = 4096.0;
-
 /// A Radius: a number, or four.
 pub fn radius(v: &ThemeValue, path: &str, notes: &mut Notes) -> Option<Radius> {
     if v.as_f64().is_some() {
-        return num32(v, path, 0.0, MAX_RADIUS, notes).map(Radius::all);
+        return num32(v, path, EXTENT.0, EXTENT.1, notes).map(Radius::all);
     }
     match list(v) {
         Some(four) if four.len() == 4 => {
             let mut r = [0.0; 4];
             for (i, c) in four.iter().enumerate() {
-                r[i] = num32(c, &index(path, i), 0.0, MAX_RADIUS, notes)?;
+                r[i] = num32(c, &index(path, i), EXTENT.0, EXTENT.1, notes)?;
             }
             Some(Radius(r))
         }
@@ -549,7 +526,7 @@ pub fn radius(v: &ThemeValue, path: &str, notes: &mut Notes) -> Option<Radius> {
 /// bottom, left }`.
 pub fn spacing(v: &ThemeValue, path: &str, notes: &mut Notes) -> Option<Spacing> {
     if v.as_f64().is_some() {
-        return num32(v, path, -MAX_SPACE, MAX_SPACE, notes).map(Spacing::all);
+        return num32(v, path, ANY.0, ANY.1, notes).map(Spacing::all);
     }
     let parts = list(v).filter(|l| l.len() == 2 || l.len() == 4);
     let Some(parts) = parts else {
@@ -558,7 +535,7 @@ pub fn spacing(v: &ThemeValue, path: &str, notes: &mut Notes) -> Option<Spacing>
     };
     let mut n = [0.0; 4];
     for (i, p) in parts.iter().enumerate() {
-        n[i] = num32(p, &index(path, i), -MAX_SPACE, MAX_SPACE, notes)?;
+        n[i] = num32(p, &index(path, i), ANY.0, ANY.1, notes)?;
     }
     Some(if parts.len() == 2 {
         Spacing::vh(n[0], n[1])
@@ -569,14 +546,6 @@ pub fn spacing(v: &ThemeValue, path: &str, notes: &mut Notes) -> Option<Spacing>
 
 // ---- Fonts -----------------------------------------------------------------
 
-/// The most names a font family list takes. 0.3 took 8; 0.4, 64. The
-/// list is written as the toolkit's `font-family`, a list GTK 4 takes 128
-/// of at most: past that it ends the process (`g_error`, "Only 128
-/// elements in a css array are allowed"), outside any frame, at a start
-/// before the window shows, where no mark can say so next time (Claude's
-/// round-23 sweep review, item 2: 129 families ended GMNB at every start).
-pub const MAX_FAMILIES: usize = 64;
-
 /// A family name that can be written into the stylesheet as a quoted
 /// string: not empty, no control characters. (0.3 took 128 bytes at most;
 /// 0.4, any length.)
@@ -584,15 +553,14 @@ pub fn family_ok(name: &str) -> bool {
     !name.trim().is_empty() && !name.chars().any(char::is_control)
 }
 
-/// Font families: one name, or a list of up to [`MAX_FAMILIES`] to fall
-/// back through.
+/// Font families: one name, or a list to fall back through.
 pub fn families(v: &ThemeValue, path: &str, notes: &mut Notes) -> Option<Vec<String>> {
     let names: Vec<&ThemeValue> = match v {
         ThemeValue::String(_) => vec![v],
         other => match list(other) {
-            Some(l) if !l.is_empty() && l.len() <= MAX_FAMILIES => l.iter().collect(),
+            Some(l) if !l.is_empty() => l.iter().collect(),
             _ => {
-                notes.wrong(path, "a font family name, or a list of up to 64", v);
+                notes.wrong(path, "a font family name, or a list of them", v);
                 return None;
             }
         },
@@ -618,7 +586,7 @@ fn tag(s: &str) -> bool {
 /// `"tnum"`, or `"ss01=0"` to switch one off.
 fn feature(s: &str) -> Option<(String, u32)> {
     let (name, value) = match s.split_once('=') {
-        Some((name, value)) => (name, value.parse::<u32>().ok().filter(|v| *v <= 99)?),
+        Some((name, value)) => (name, value.parse::<u32>().ok()?),
         None => (s, 1),
     };
     tag(name).then(|| (name.to_string(), value))
@@ -651,12 +619,12 @@ pub fn font(v: &ThemeValue, base: &Font, path: &str, notes: &mut Notes) -> Font 
         f.family = names;
     }
     if let Some(v) = m.get("size")
-        && let Some(n) = num32(v, &join(path, "size"), 1.0, 512.0, notes)
+        && let Some(n) = num32(v, &join(path, "size"), EXTENT.0, EXTENT.1, notes)
     {
         f.size = n;
     }
     if let Some(v) = m.get("weight")
-        && let Some(n) = num32(v, &join(path, "weight"), 1.0, 1000.0, notes)
+        && let Some(n) = num32(v, &join(path, "weight"), ANY.0, ANY.1, notes)
     {
         f.weight = n;
     }
@@ -666,13 +634,13 @@ pub fn font(v: &ThemeValue, base: &Font, path: &str, notes: &mut Notes) -> Font 
         f.italic = b;
     }
     if let Some(v) = m.get("spacing")
-        && let Some(n) = num32(v, &join(path, "spacing"), -0.5, 2.0, notes)
+        && let Some(n) = num32(v, &join(path, "spacing"), ANY.0, ANY.1, notes)
     {
         f.spacing = n;
     }
     if let Some(v) = m.get("features") {
         let fpath = join(path, "features");
-        let parsed = list(v).filter(|l| l.len() <= 32).and_then(|l| {
+        let parsed = list(v).and_then(|l| {
             l.iter()
                 .map(|t| t.as_str().and_then(feature))
                 .collect::<Option<Vec<_>>>()
@@ -689,11 +657,11 @@ pub fn font(v: &ThemeValue, base: &Font, path: &str, notes: &mut Notes) -> Font 
     if let Some(v) = m.get("variations") {
         let vpath = join(path, "variations");
         match v {
-            ThemeValue::Map(axes) if axes.len() <= 16 && axes.keys().all(|k| tag(k)) => {
+            ThemeValue::Map(axes) if axes.keys().all(|k| tag(k)) => {
                 let mut out = Vec::with_capacity(axes.len());
                 let mut ok = true;
                 for (axis, value) in axes {
-                    match num32(value, &join(&vpath, axis), -1.0e5, 1.0e5, notes) {
+                    match num32(value, &join(&vpath, axis), ANY.0, ANY.1, notes) {
                         Some(n) => out.push((axis.clone(), n)),
                         None => ok = false,
                     }
@@ -709,11 +677,6 @@ pub fn font(v: &ThemeValue, base: &Font, path: &str, notes: &mut Notes) -> Font 
 }
 
 // ---- Transitions -------------------------------------------------------------
-
-/// The longest a transition or a motion's time is taken as, in ms: a
-/// number the toolkit's microseconds keep (0.3 held it to 5000; 0.4, round
-/// 23: a long transition only keeps frames coming for as long).
-pub const MAX_MS: f64 = 1.0e9;
 
 fn ease(v: &ThemeValue, path: &str, notes: &mut Notes) -> Option<Ease> {
     if let Some(s) = v.as_str() {
@@ -732,7 +695,7 @@ fn ease(v: &ThemeValue, path: &str, notes: &mut Notes) -> Option<Ease> {
             let mut b = [0.0; 4];
             for (i, n) in four.iter().enumerate() {
                 // The x of a control point stays within the curve's span.
-                let (min, max) = if i % 2 == 0 { (0.0, 1.0) } else { (-5.0, 5.0) };
+                let (min, max) = if i % 2 == 0 { (0.0, 1.0) } else { ANY };
                 b[i] = num32(n, &index(path, i), min, max, notes)?;
             }
             Some(Ease::Bezier(b))
@@ -769,9 +732,15 @@ pub fn transition(v: &ThemeValue, path: &str, notes: &mut Notes) -> Option<Trans
                     Some(e) => ease(e, &join(&kpath, "ease"), notes)?,
                     None => Ease::EaseOut,
                 };
-                (num32(ms, &join(&kpath, "ms"), 0.0, MAX_MS, notes)?, e)
+                (
+                    num32(ms, &join(&kpath, "ms"), EXTENT.0, EXTENT.1, notes)?,
+                    e,
+                )
             }
-            other => (num32(other, &kpath, 0.0, MAX_MS, notes)?, Ease::EaseOut),
+            other => (
+                num32(other, &kpath, EXTENT.0, EXTENT.1, notes)?,
+                Ease::EaseOut,
+            ),
         };
         out.push((*prop, ms, e));
     }
@@ -789,12 +758,12 @@ pub fn icon(v: &ThemeValue, base: Icon, path: &str, notes: &mut Notes) -> Icon {
     };
     unknown_keys(m, path, &["size", "stroke", "color"], &[], notes);
     if let Some(v) = m.get("size")
-        && let Some(n) = num32(v, &join(path, "size"), 1.0, 512.0, notes)
+        && let Some(n) = num32(v, &join(path, "size"), EXTENT.0, EXTENT.1, notes)
     {
         icon.size = n;
     }
     if let Some(v) = m.get("stroke")
-        && let Some(n) = num32(v, &join(path, "stroke"), 0.0, 64.0, notes)
+        && let Some(n) = num32(v, &join(path, "stroke"), EXTENT.0, EXTENT.1, notes)
     {
         icon.stroke = Some(n);
     }
@@ -825,7 +794,7 @@ pub fn focus_ring(v: &ThemeValue, base: FocusRing, path: &str, notes: &mut Notes
         notes,
     );
     if let Some(v) = m.get("width")
-        && let Some(n) = num32(v, &join(path, "width"), 0.0, 64.0, notes)
+        && let Some(n) = num32(v, &join(path, "width"), EXTENT.0, EXTENT.1, notes)
     {
         ring.width = n;
     }
@@ -835,12 +804,12 @@ pub fn focus_ring(v: &ThemeValue, base: FocusRing, path: &str, notes: &mut Notes
         ring.color = c;
     }
     if let Some(v) = m.get("offset")
-        && let Some(n) = num32(v, &join(path, "offset"), -64.0, 64.0, notes)
+        && let Some(n) = num32(v, &join(path, "offset"), ANY.0, ANY.1, notes)
     {
         ring.offset = n;
     }
     if let Some(v) = m.get("radius")
-        && let Some(n) = num32(v, &join(path, "radius"), 0.0, MAX_RADIUS, notes)
+        && let Some(n) = num32(v, &join(path, "radius"), EXTENT.0, EXTENT.1, notes)
     {
         ring.radius = Some(n);
     }
@@ -892,13 +861,13 @@ pub fn state(v: &ThemeValue, path: &str, notes: &mut Notes) -> Option<State> {
     if let Some(v) = m.get("shadow") {
         s.shadow = shadows(v, &at("shadow"), notes);
     }
-    for (key, slot, min, max) in [
-        ("fade", &mut s.fade, 0.0, 1.0),
-        ("opacity", &mut s.opacity, 0.0, 1.0),
-        ("brightness", &mut s.brightness, 0.0, 4.0),
-        ("saturation", &mut s.saturation, 0.0, 4.0),
-        ("scale", &mut s.scale, 0.0, 4.0),
-        ("rotate", &mut s.rotate, -3600.0, 3600.0),
+    for (key, slot, (min, max)) in [
+        ("fade", &mut s.fade, (0.0, 1.0)),
+        ("opacity", &mut s.opacity, (0.0, 1.0)),
+        ("brightness", &mut s.brightness, EXTENT),
+        ("saturation", &mut s.saturation, EXTENT),
+        ("scale", &mut s.scale, EXTENT),
+        ("rotate", &mut s.rotate, ANY),
     ] {
         if let Some(v) = m.get(key) {
             *slot = num32(v, &at(key), min, max, notes);
@@ -1102,8 +1071,8 @@ pub fn control(
         c.font = font(v, &c.font, &join(path, "font"), notes);
     }
     for (key, slot, max) in [
-        ("min_width", &mut c.min_width, MAX_SPACE),
-        ("min_height", &mut c.min_height, MAX_SPACE),
+        ("min_width", &mut c.min_width, EXTENT.1),
+        ("min_height", &mut c.min_height, EXTENT.1),
         ("opacity", &mut c.opacity, 1.0),
     ] {
         if let Some(v) = m.get(key)
@@ -1194,7 +1163,7 @@ pub fn field(v: &ThemeValue, base: &Field, path: &str, also: &[&str], notes: &mu
         f.font = font(v, &f.font, &join(path, "font"), notes);
     }
     if let Some(v) = m.get("min_height")
-        && let Some(n) = num32(v, &join(path, "min_height"), 0.0, MAX_SPACE, notes)
+        && let Some(n) = num32(v, &join(path, "min_height"), EXTENT.0, EXTENT.1, notes)
     {
         f.min_height = n;
     }

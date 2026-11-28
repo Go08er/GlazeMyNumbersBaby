@@ -360,7 +360,10 @@ mod imp {
                 let _ = node.measure(gtk::Orientation::Horizontal, -1);
                 let _ = node.measure(gtk::Orientation::Vertical, -1);
                 let pad = self.look.borrow().pad_x;
-                let w = (width - 2 * pad as i32).max(0);
+                // (Widened: a padding of any size, saturated to `i32`, and
+                // twice it, stay in range.)
+                let w = (i64::from(width) - 2 * i64::from(pad as i32)).max(0);
+                let w = i32::try_from(w).unwrap_or(i32::MAX);
                 let h = self.obj().expression_height().ceil() as i32;
                 let at = gsk::Transform::new()
                     .translate(&graphene::Point::new(pad, 0.0))
@@ -883,7 +886,7 @@ impl Display {
         if let Some((c, blur)) = look.glow
             && !laid.told.glyphs.is_empty()
         {
-            s.push_blur(f64::from((blur * laid.told.size).clamp(0.0, 100.0)));
+            s.push_blur(f64::from((blur * laid.told.size).max(0.0)));
             append(&rgba(c));
             s.pop();
         }

@@ -223,7 +223,7 @@ pub fn font_features(f: &Font) -> String {
     let parts: Vec<String> = f
         .features
         .iter()
-        .filter_map(|(tag, on)| Some(format!("{} {}", quote_tag(tag)?, on.min(&99))))
+        .filter_map(|(tag, on)| Some(format!("{} {}", quote_tag(tag)?, on)))
         .collect();
     if parts.is_empty() {
         "normal".into()
