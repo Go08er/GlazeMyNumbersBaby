@@ -56,7 +56,6 @@ pub mod encoded;
 mod engine;
 mod error;
 pub mod events;
-pub mod focus;
 pub mod fontname;
 pub mod install;
 pub mod layer;

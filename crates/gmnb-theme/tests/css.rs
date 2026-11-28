@@ -4,6 +4,7 @@
 //! text.
 
 mod common;
+mod focus;
 
 use std::collections::BTreeMap;
 
@@ -1880,7 +1881,7 @@ const RING_SURFACES: [&str; 5] = [
 /// surface, the ring alone. A ring left to the toolkit is judged as
 /// libadwaita draws it.
 fn rings_read(name: &str, style: &Style, behind: &[Rgba]) -> Vec<String> {
-    use gmnb_theme::focus::{self, LEAST_CONTRAST, LEAST_WIDTH};
+    use crate::focus::{self, LEAST_CONTRAST, LEAST_WIDTH};
     let get = |p: &str| style.get(p).cloned();
     let mut bad = Vec::new();
     let mut check = |what: &str, got: f32| {
@@ -2026,7 +2027,7 @@ fn rings_unreadable(styles: Vec<(String, Style)>) -> Vec<String> {
             vec![Some(BLACK), Some(WHITE)]
         };
         for desktop in desktops {
-            let behind = gmnb_theme::focus::backdrop(
+            let behind = focus::backdrop(
                 |p| style.get(p).cloned(),
                 style.tokens.colors.bg,
                 desktop.map(|d| (d, style.opacity)),
@@ -2068,7 +2069,7 @@ fn swirls_focus_ring_reads_over_every_colour_of_the_field() {
             edge: None,
             ..*ring
         };
-        let got = gmnb_theme::focus::worst(&bare, field, false);
+        let got = focus::worst(&bare, field, false);
         assert!(
             got < 1.5,
             "{name}: the bare ring reads ({got:.2}): the edge isn't tested"

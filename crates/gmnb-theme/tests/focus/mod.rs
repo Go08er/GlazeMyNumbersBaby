@@ -1,26 +1,14 @@
-//! The keyboard's focus ring is never hidden (docs/theming.md, readability
-//! rule 5, "The focus ring"). A ring narrower than [`LEAST_WIDTH`], or
-//! one that reaches less than [`LEAST_CONTRAST`] on what it lies on (with
-//! its edge, where that is drawn), is the base look's ring instead, with
-//! a note. A theme can't hide it with `width = 0`, a colour it has made
-//! transparent, or the colour of what is under it.
-//!
-//! What a ring lies on is judged from the style, at the window's own
-//! colours: outside the control, what is around it (for `focus`, the
-//! window's background, which a keypad's keys lie on); inside it, the
-//! control's own fill. A ring left to the toolkit (`native` lists
-//! `focus`) is judged as libadwaita draws it ([`native_ring`]): if that
-//! doesn't read, the app's ring is drawn instead.
-
-use std::collections::BTreeMap;
+//! How the shipped themes' focus rings are measured by `css.rs`'s rule 5:
+//! what a ring lies on, at the window's own colours, and its worst
+//! contrast there. (GMNB itself no longer holds a theme's ring to anything:
+//! docs/directions.md, §12.7.)
+#![allow(dead_code)]
 
 use appcore::color::{UI_CONTRAST, contrast};
-use appcore::metrics;
 
-use crate::check::Notes;
-use crate::states::over;
-use crate::tokens::Tokens;
-use crate::types::*;
+use gmnb_theme::states::over;
+use gmnb_theme::tokens::Tokens;
+use gmnb_theme::types::*;
 
 /// The least width of a ring, in pixels.
 pub const LEAST_WIDTH: f32 = 1.0;
@@ -226,108 +214,6 @@ fn faded(fill: &Fill, opacity: f32) -> Fill {
     )
 }
 
-/// Keeps every ring of a style being resolved visible: a ring that would
-/// hide the keyboard's focus is the base look's ring instead, and a ring
-/// left to the toolkit that wouldn't read is the app's.
-pub fn floor(tokens: &Tokens, values: &mut BTreeMap<&'static str, Value>, notes: &mut Notes) {
-    let behind = backdrop(|p| values.get(p).cloned(), tokens.colors.bg, None);
-    // The toolkit's own ring first: if it doesn't read, the app's is drawn.
-    let native = matches!(values.get("native"), Some(Value::Words(w)) if w.contains(&"focus"));
-    if native {
-        let accent = match values.get("stock.accent") {
-            Some(Value::Color(c)) => *c,
-            _ => tokens.colors.accent_text,
-        };
-        let ring = native_ring(accent);
-        let g = grounds(|p| values.get(p).cloned(), tokens, "focus", &behind);
-        // Inside a key, and on a control of the header, the sidebar or a
-        // panel, whose fill is the surface's where it is transparent
-        // (R5-A-2: the app's ring was judged there, the toolkit's not).
-        let got = worst(&ring, &g.under(&ring), false).min(worst(&ring, &g.surfaces, false));
-        if got < LEAST_CONTRAST {
-            if let Some(Value::Words(w)) = values.get_mut("native") {
-                w.retain(|f| *f != "focus");
-            }
-            notes.push(
-                "native",
-                format!(
-                    "the toolkit's focus ring (the accent at half opacity) reaches {got:.2}:1 on \
-                     what it lies on, under {LEAST_CONTRAST}: the app draws `focus` instead"
-                ),
-            );
-        }
-    }
-    for path in RINGS {
-        let Some(ring) = ring_at(|p| values.get(p).cloned(), path) else {
-            continue;
-        };
-        let grounds = grounds(|p| values.get(p).cloned(), tokens, path, &behind);
-        let why = if ring.width < LEAST_WIDTH {
-            format!("it is {} px wide, under {LEAST_WIDTH}", ring.width)
-        } else {
-            let mut got = worst(&ring, &grounds.under(&ring), grounds.edge);
-            // On a control on one of the page's surfaces (the header, a
-            // panel, the sidebar): the ring alone, with no edge. Outside
-            // the control it lies on the surface; inside it, on the
-            // control's fill, which is the surface where it is transparent
-            // (R4-A-1: a ring inside its control was judged on the keys
-            // only).
-            got = got.min(worst(&ring, &grounds.surfaces, false));
-            if got >= LEAST_CONTRAST {
-                continue;
-            }
-            format!("it reaches {got:.2}:1 on what it lies on, under {LEAST_CONTRAST}")
-        };
-        let fallback = base_ring(tokens, &grounds);
-        set_ring(values, path, fallback);
-        notes.push(
-            path,
-            format!(
-                "the ring would hide the keyboard's focus ({why}): the base look's ring is drawn \
-                 instead"
-            ),
-        );
-    }
-}
-
-/// The base look's ring, 2 px just outside the control, in the theme's
-/// own `accent_text`, or its `fg` if that reads better there, or black or
-/// white if neither reads.
-fn base_ring(tokens: &Tokens, grounds: &Grounds) -> FocusRing {
-    let ring = |color| FocusRing {
-        width: metrics::focus::WIDTH,
-        color,
-        offset: metrics::focus::OFFSET,
-        radius: None,
-        edge: None,
-    };
-    let reads = |color| {
-        let ring = ring(color);
-        worst(&ring, &grounds.outside, false).min(worst(&ring, &grounds.surfaces, false))
-    };
-    let c = &tokens.colors;
-    // Those that read on every ground; else (white on one, black on
-    // another) a grey between them, the one that reads best on the worst.
-    let greys = (0..=16).map(|i| {
-        let v = i as f32 / 16.0;
-        [v, v, v, 1.0]
-    });
-    let best = [c.accent_text, c.fg, BLACK, WHITE]
-        .into_iter()
-        .map(|color| (reads(color), color))
-        .find(|(got, _)| *got >= LEAST_CONTRAST)
-        .map(|(_, color)| color)
-        .unwrap_or_else(|| {
-            [BLACK, WHITE]
-                .into_iter()
-                .chain(greys)
-                .map(|color| (reads(color), color))
-                .fold((-1.0, BLACK), |a, b| if b.0 > a.0 { b } else { a })
-                .1
-        });
-    ring(best)
-}
-
 /// The ring at `path` (a row, or a record's part), in a style whose
 /// values `get` reads.
 pub fn ring_at(get: impl Fn(&str) -> Option<Value>, path: &str) -> Option<FocusRing> {
@@ -340,18 +226,6 @@ pub fn ring_at(get: impl Fn(&str) -> Option<Value>, path: &str) -> Option<FocusR
             _ => None,
         },
         _ => None,
-    }
-}
-
-fn set_ring(values: &mut BTreeMap<&'static str, Value>, path: &str, ring: FocusRing) {
-    if let Some(record) = path.strip_suffix(".focus")
-        && let Some(Value::Record(r)) = values.get_mut(record)
-    {
-        r.insert("focus", Value::FocusRing(ring));
-        return;
-    }
-    if let Some(slot) = values.get_mut(path) {
-        *slot = Value::FocusRing(ring);
     }
 }
 

@@ -619,7 +619,10 @@ pub static ROWS: &[Row] = &[
         let see = s.ctx.opacity() < 1.0;
         let color = if see {
             let rgb = |c: Rgba| [c[0], c[1], c[2]];
-            let apart = crate::focus::EDGE_APART * 1.01;
+            // (A ring and its edge 9:1 apart: on a colour between them,
+            // the contrasts of the two multiply to theirs, so one of them
+            // reaches 3.)
+            let apart = appcore::color::UI_CONTRAST * appcore::color::UI_CONTRAST * 1.01;
             let [r, g, b] = appcore::color::with_contrast(rgb(accent), rgb(bg), apart);
             [r, g, b, accent[3]]
         } else {
