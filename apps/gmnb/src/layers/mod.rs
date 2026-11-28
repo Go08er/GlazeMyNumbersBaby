@@ -1526,7 +1526,7 @@ end } } }
         std::fs::create_dir_all(dir).expect("a folder for the test");
         let font = dir.join("Inter.ttf");
         std::fs::write(&font, crate::INTER).expect("the font");
-        crate::add_font_file(&font);
+        crate::add_font_file(&font).expect("the bundled Inter registers");
         let pango = pangocairo::FontMap::default().create_context();
         let (w, h) = (SIZE.0 as f32, SIZE.1 as f32);
         let ctx = Ctx::default();

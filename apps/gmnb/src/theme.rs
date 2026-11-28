@@ -18,7 +18,7 @@
 //! them instead, so that it never shows another look first.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Instant;
@@ -239,9 +239,8 @@ pub struct Hub {
     main: gtk::CssProvider,
     live: gtk::CssProvider,
     windows: RefCell<Vec<glib::WeakRef<gtk::Window>>>,
-    /// The font files added to the font map, and the faces and named
-    /// instances each holds.
-    fonts: RefCell<HashMap<PathBuf, FontHeld>>,
+    /// The font files added to the font map: each is added once.
+    fonts: RefCell<HashSet<PathBuf>>,
     /// How many times a theme was loaded (or unloaded): what a theme's
     /// hooks are good for, and its option tiles', lasts until then.
     epoch: Cell<u64>,
@@ -1131,82 +1130,32 @@ impl Hub {
     ///
     /// A font stays in the map until the app quits, and is picked by its
     /// family name wherever that is asked for: one named like a font the
-    /// app already has (the base look's, the desktop's) would take its
-    /// place in the base look and in Settings, whichever theme is chosen
-    /// after it (R3-E-1). A theme's font whose family is already in the
-    /// map, or that isn't a TrueType or OpenType font whose names can be
-    /// read, is left out, with a note. (A theme's own fonts may share a
-    /// family: the names are those the map had before this theme's fonts.)
-    ///
-    /// The theme's fonts hold [`themes::MAX_FONT_FACES`] faces together at
-    /// most, and [`themes::MAX_FONT_INSTANCES`] named instances, each file
-    /// counted once, those already in the map from a load before with the
-    /// rest: a file that would take them past either is left out, with a
-    /// note, and once no face is left a file isn't read.
+    /// app already has takes its place until GMNB restarts, whichever theme
+    /// is chosen after it. That is the theme's to avoid (directions §12.7).
+    /// A file the font map can't take is left out, with a note.
     fn register_fonts(&self, theme: &Theme) {
-        let mut taken: Option<HashSet<String>> = None;
-        let (mut all, mut counted) = (FontHeld::default(), HashSet::new());
         for file in theme.font_files() {
-            let (path, name, known) = match file {
+            let (path, name) = match file {
                 FontFile::Path(path) => {
                     let name = path
                         .file_name()
                         .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-                    (path, name, None)
+                    (path, name)
                 }
                 FontFile::Bytes(name, bytes) => {
                     let name = name.rsplit('/').next().unwrap_or(name);
                     match crate::cache_font(&format!("{}-{name}", theme.source.id), bytes) {
-                        Some(path) => (path, name.to_string(), Some(FontHeld::of(bytes))),
+                        Some(path) => (path, name.to_string()),
                         None => continue,
                     }
                 }
             };
-            if !counted.insert(path.clone()) {
+            if !self.fonts.borrow_mut().insert(path.clone()) {
                 continue;
             }
-            if let Some(held) = self.fonts.borrow().get(&path) {
-                all = all.with(*held);
-                continue;
+            if let Err(e) = crate::add_font_file(&path) {
+                self.note(&name, format!("the font can't be added: {e}; left out"));
             }
-            let past = || {
-                format!(
-                    "the theme's fonts hold more than {} faces together; left out",
-                    themes::MAX_FONT_FACES
-                )
-            };
-            if all.faces >= themes::MAX_FONT_FACES {
-                self.note(&name, past());
-                continue;
-            }
-            let held = match known {
-                Some(held) => held,
-                None => match font_allowed(&path, taken.get_or_insert_with(known_families)) {
-                    Ok(held) => held,
-                    Err(why) => {
-                        self.note(&name, why);
-                        continue;
-                    }
-                },
-            };
-            let with = all.with(held);
-            if with.faces > themes::MAX_FONT_FACES {
-                self.note(&name, past());
-                continue;
-            }
-            if with.instances > themes::MAX_FONT_INSTANCES {
-                self.note(
-                    &name,
-                    format!(
-                        "the theme's fonts hold more than {} named instances together; left out",
-                        themes::MAX_FONT_INSTANCES
-                    ),
-                );
-                continue;
-            }
-            all = with;
-            self.fonts.borrow_mut().insert(path.clone(), held);
-            crate::add_font_file(&path);
         }
     }
 
@@ -2074,75 +2023,6 @@ fn push_pruned(
     let mut subs = subscribers.borrow_mut();
     subs.retain(|(w, _)| w.upgrade().is_some());
     subs.push((widget, tell));
-}
-
-/// The family names the app's font map has now, as fontconfig compares
-/// them ([`gmnb_theme::fontname::normal`]).
-pub(crate) fn known_families() -> HashSet<String> {
-    use pango::prelude::*;
-    pangocairo::FontMap::default()
-        .list_families()
-        .iter()
-        .map(|f| gmnb_theme::fontname::normal(&f.name()))
-        .collect()
-}
-
-/// Whether a theme's font file may join the font map: a TrueType or
-/// OpenType font whose family names are not among those `taken`. (A
-/// built-in theme's own file is its own, whatever the system has.) The
-/// faces it holds, if it may.
-pub(crate) fn font_allowed(
-    path: &std::path::Path,
-    taken: &HashSet<String>,
-) -> Result<FontHeld, String> {
-    use std::io::Read;
-    let mut bytes = Vec::new();
-    std::fs::File::open(path)
-        .and_then(|f| f.take(themes::MAX_FONT_BYTES + 1).read_to_end(&mut bytes))
-        .map_err(|e| format!("the font can't be read: {e}"))?;
-    if themes::is_built_in_file(&bytes) {
-        return Ok(FontHeld::of(&bytes));
-    }
-    let (Some(families), Some(_)) = (
-        gmnb_theme::fontname::families(&bytes),
-        gmnb_theme::fontname::faces(&bytes),
-    ) else {
-        return Err("not a TrueType or OpenType font whose names can be read; left out".into());
-    };
-    match gmnb_theme::fontname::clash(&families, taken) {
-        Some(name) => Err(format!(
-            "its family “{name}” is already a font of this app or the desktop, and would take \
-             its place; left out"
-        )),
-        None => Ok(FontHeld::of(&bytes)),
-    }
-}
-
-/// What a font file adds to the toolkit's font map: its faces
-/// ([`gmnb_theme::fontname::faces`]) and its named instances
-/// ([`gmnb_theme::fontname::instances`]), each a face of fontconfig's.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct FontHeld {
-    pub faces: usize,
-    pub instances: usize,
-}
-
-impl FontHeld {
-    /// A font file's, by its bytes (a file that is no font: one face).
-    fn of(bytes: &[u8]) -> FontHeld {
-        FontHeld {
-            faces: gmnb_theme::fontname::faces(bytes).unwrap_or(1),
-            instances: gmnb_theme::fontname::instances(bytes).unwrap_or(0),
-        }
-    }
-
-    /// This and `other` together.
-    fn with(self, other: FontHeld) -> FontHeld {
-        FontHeld {
-            faces: self.faces + other.faces,
-            instances: self.instances + other.instances,
-        }
-    }
 }
 
 #[cfg(test)]

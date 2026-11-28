@@ -456,22 +456,25 @@ pub fn cache_font(name: &str, bytes: &[u8]) -> Option<PathBuf> {
 
 /// Makes a font file available to this app only, under the family name
 /// inside it.
-pub fn add_font_file(path: &std::path::Path) {
+pub fn add_font_file(path: &std::path::Path) -> Result<(), glib::Error> {
     let fontmap = pangocairo::FontMap::default();
     use pango::prelude::*;
-    if let Err(e) = fontmap.add_font_file(path) {
-        glib::g_warning!("gmnb", "could not register font: {e}");
-    }
+    fontmap.add_font_file(path)
 }
 
 /// Make the base look's font available to Pango without installing it.
 fn register_fonts() {
+    let add = |path: &std::path::Path| {
+        if let Err(e) = add_font_file(path) {
+            glib::g_warning!("gmnb", "could not register font: {e}");
+        }
+    };
     if let Some(path) = cache_font("Inter.ttf", INTER) {
-        add_font_file(&path);
+        add(&path);
     }
     for (name, bytes) in FALLBACKS {
         if let Some(path) = cache_font(name, bytes) {
-            add_font_file(&path);
+            add(&path);
         }
     }
 }
