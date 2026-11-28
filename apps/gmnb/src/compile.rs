@@ -106,8 +106,8 @@ fn arrived(token: u64, done: Compiled) {
 /// window in the base look (R-B, the owner's: a compile delays its theme,
 /// never the window for long). The start waits on the main thread, the
 /// window not yet shown, and nothing of the main loop runs meanwhile; after
-/// it nothing waits on a compile (Astra's seventeenth review, the module
-/// cache, 17-K2: "never the main loop" it said). It counts from just before
+/// it nothing waits on a compile (Astra's seventeenth review,
+/// 17-K2: "never the main loop" it said). It counts from just before
 /// the compile's thread is started: starting that thread isn't bounded
 /// (17-K4, a Known line; it is a fraction of a millisecond). Ten times the
 /// slowest cold compile of a module GMNB ships, measured on the VM
@@ -119,10 +119,7 @@ pub const START_WAIT: Duration = Duration::from_secs(2);
 /// window isn't shown before they are ready (no flash of another look) if
 /// they are ready by then. Past it, `None`: the window shows in the base
 /// look (the hub puts it in place, `Hub::load`), and the compile goes on
-/// and arrives as [`start`]'s do (in
-/// [`arrived`], with `token`), one in flight. (The check before compiling
-/// bounds what a compile may take in memory, not in time: the precheck
-/// harness found modules within every cap that took a minute.)
+/// and arrives as [`start`]'s do (in [`arrived`], with `token`), one in flight.
 pub fn now(job: Job, token: u64, theme: &str) -> Option<Compiled> {
     now_within(job, token, theme, start_wait())
 }
@@ -283,7 +280,7 @@ pub(crate) mod tests {
             },
             wait,
             // (What it got first, then counted: the count says it is there.
-            // Astra's seventeenth review, the module cache, 17-K5: counted
+            // Astra's seventeenth review, 17-K5: counted
             // first, a reader could find the count and not yet what it got.)
             move |made| {
                 *g.lock().unwrap() = Some(made);
@@ -379,9 +376,8 @@ pub(crate) mod tests {
         assert_eq!(lates.load(Ordering::SeqCst), 0);
     }
 
-    /// A module whose compile takes the compiler seconds within every cap
-    /// (the precheck harness's: a loop of 1,176 locals it changes, 77
-    /// branch tables in ifs back to it).
+    /// A module that takes seconds to compile: a loop that changes 1,176
+    /// locals, with 77 branch tables inside conditional blocks.
     pub(crate) fn slow_module() -> Vec<u8> {
         fn leb(mut n: u64, out: &mut Vec<u8>) {
             loop {

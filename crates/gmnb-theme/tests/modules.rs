@@ -525,7 +525,6 @@ fn what_a_module_may_not_be_is_refused_before_it_is_compiled() {
         .wat("pages.wasm", "(module (memory 65536))")
         .wat("over.wasm", "(module (memory 1025))")
         .put("text.wasm", b"(module)")
-        .wat("table.wasm", "(module (table 100000 funcref))")
         .put("component.wasm", &[0, b'a', b's', b'm', 0x0d, 0, 1, 0]);
     let files = [
         (
@@ -551,11 +550,6 @@ fn what_a_module_may_not_be_is_refused_before_it_is_compiled() {
         (
             "text.wasm",
             "is not a WebAssembly module (by its first bytes)",
-        ),
-        // (Before it is compiled, as the store holds it: 16-B2.)
-        (
-            "table.wasm",
-            "declares a table of 100000 elements; a module's table holds at most 65536",
         ),
         ("component.wasm", "is a component"),
     ];

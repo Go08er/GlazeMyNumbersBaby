@@ -3,17 +3,15 @@
 //! B2, B4, D3–D6, CB2): a theme whose modules' compile ended GMNB (a
 //! compiler asking for more memory than GMNB's ceiling, the process
 //! aborted) ended it at every start after, the theme being the one saved,
-//! and GMNB couldn't be started to choose another. The checks before
-//! compiling (`gmnb_theme::module`) bound what they know of; the guard
-//! catches whatever else might.
+//! and GMNB couldn't be started to choose another.
 //!
 //! Each compile has a marker of its own in
 //! `$XDG_STATE_HOME/gmnb/compiling/`, named by its run's process, the time
 //! the run started and the compile's number in it, holding the theme and
 //! the hash of every module its load read (those the session had compiled
 //! too). The compile holds it under an exclusive `flock` while it runs, and
-//! removes it as it ends, however it ends, or as GMNB quits once what it
-//! writes to the disk is done: a marker locked so is a live compile's.
+//! removes it as the compile ends or GMNB quits. A marker locked so is a
+//! live compile's.
 //! Looked at, a marker is locked shared, without waiting, so that two
 //! starts looking at once don't take each other's look for a compile
 //! (Astra's nineteenth review, B2, D1), and only if it is still the file
