@@ -92,23 +92,8 @@ pub use gmnb_media as media;
 pub use mlua;
 
 /// What a theme engine may use; the defaults are docs/theming.md's.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Limits {
-    /// WebAssembly modules a theme may name ([`module`]).
-    pub modules: usize,
-    /// All of a theme's module files together, in bytes: counted before
-    /// anything is compiled.
-    pub module_bytes: u64,
     /// The draw API's caps.
     pub draw: DrawLimits,
-}
-
-impl Default for Limits {
-    fn default() -> Self {
-        Limits {
-            modules: 4,
-            module_bytes: 256 << 10,
-            draw: DrawLimits::default(),
-        }
-    }
 }

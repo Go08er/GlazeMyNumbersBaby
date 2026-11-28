@@ -33,11 +33,6 @@ use crate::types::*;
 /// The caps on a theme's pictures (docs/theming.md, "Limits").
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DrawLimits {
-    /// An image file, in bytes: read whole inside the call that names it,
-    /// one allocation of its size. 0.3 took 4 MiB; 0.4, round 23, 32 MiB,
-    /// the image total (a read of 32 MiB took 31 to 34 ms, of 256 MiB 216 to
-    /// 237 ms, in one call).
-    pub image_file: u64,
     /// An image's width and height, decoded: within half of Cairo's
     /// largest surface. 0.3 took 2048; 0.4, round 23, 16,384, the pixels
     /// held to [`DrawLimits::image_bytes`] (8192 × 1024 and 16,384 × 512, PNG
@@ -49,10 +44,6 @@ pub struct DrawLimits {
     /// animations and 1,024 pictures to fill drew within 70 MB on the
     /// software renderer and 370 MB on GL.)
     pub image_bytes: u64,
-    /// An animation file, in bytes. (Its frames have no count of their own
-    /// since round 23: the file's bytes hold them, and 65,536 were counted in
-    /// 20 to 33 ms, in one call.)
-    pub animation_file: u64,
     /// An animation's canvas: its width and height.
     pub animation_side: u32,
     /// A picture the theme fills (`gmnb.pixels`): its width and height. 0.3
@@ -68,10 +59,8 @@ pub struct DrawLimits {
 impl Default for DrawLimits {
     fn default() -> Self {
         DrawLimits {
-            image_file: 32 << 20,
             image_side: 16_384,
             image_bytes: 32 << 20,
-            animation_file: 8 << 20,
             animation_side: 1024,
             canvas_side: 16_384,
             module_picture_side: 16_384,

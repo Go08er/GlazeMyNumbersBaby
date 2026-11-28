@@ -135,7 +135,7 @@ impl Watch {
         pending.sort();
         pending.truncate(PENDING);
         want.extend(pending);
-        // The folders of the chosen theme's modules (four at most), a
+        // The folders of the chosen theme's modules, a
         // module in a folder of its theme's among them.
         let mut module_dirs: Vec<PathBuf> = Vec::new();
         let files = (self.modules)();

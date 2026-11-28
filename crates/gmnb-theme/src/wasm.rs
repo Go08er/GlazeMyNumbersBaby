@@ -652,9 +652,7 @@ pub(crate) fn carried(bytes: &[u8]) -> std::result::Result<Carried, String> {
                 table = Some(c.data().to_vec());
             }
             Payload::ExportSection(reader) => {
-                // (0.3 read at most 4,096 exports; 0.4, round 23, as many as
-                // the section holds: its bytes are within the module's, which
-                // are held to `Limits::module_bytes` before this is read.)
+                // (As many as the section holds: 0.3 read 4,096 at most.)
                 for export in reader {
                     let export = export.map_err(|e| format!("is not a well-formed module: {e}"))?;
                     if export.kind == ExternalKind::Func {

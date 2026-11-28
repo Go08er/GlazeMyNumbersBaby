@@ -492,7 +492,7 @@ impl Pictures {
         match &picture.kind {
             PictureKind::File(path) => Some(
                 self.source
-                    .read(path, self.limits.image_file)
+                    .read(path)
                     .and_then(|bytes| {
                         gmnb_media::decode_still(&Bytes::new(bytes), self.limits.image_side)
                             .map_err(|e| format!("{path} {e}"))
@@ -538,7 +538,7 @@ impl Pictures {
             return None;
         };
         let (path, timeline) = (path.clone(), timeline.clone());
-        match self.source.read(&path, self.limits.animation_file) {
+        match self.source.read(&path) {
             Ok(bytes) => Some((Bytes::new(bytes), timeline)),
             Err(e) => {
                 self.spoil(id, format!("gmnb.animation: {e}; it draws nothing"));
@@ -774,7 +774,7 @@ impl Pictures {
         // (0.3 tried 16 files at most, good or bad; 0.4, round 23, any: each
         // read is the call's own time, of a file of the theme's folder.)
         self.tried += 1;
-        let bytes = match self.source.read(file, limits.image_file) {
+        let bytes = match self.source.read(file) {
             Ok(bytes) => bytes,
             Err(e) => return self.refuse(key, format!("gmnb.image: {e}")),
         };
@@ -827,7 +827,7 @@ impl Pictures {
         }
         let limits = self.limits.clone();
         self.animations_tried += 1;
-        let bytes = match self.source.read(file, limits.animation_file) {
+        let bytes = match self.source.read(file) {
             Ok(bytes) => Bytes::new(bytes),
             Err(e) => return self.refuse(key, format!("gmnb.animation: {e}")),
         };

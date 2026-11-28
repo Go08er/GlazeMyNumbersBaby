@@ -346,7 +346,7 @@ impl Theme {
                             Err(why) => FileData::Missing(why),
                         },
                         // A built-in theme's files are in the app.
-                        None => match self.source.read(&name, limits::FILE_BYTES) {
+                        None => match self.source.read(&name) {
                             Ok(bytes) => FileData::Bytes(bytes.into()),
                             Err(why) => FileData::Missing(why),
                         },

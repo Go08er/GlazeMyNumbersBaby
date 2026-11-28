@@ -165,12 +165,6 @@ pub const MAX_FONT_FACES: usize = 16_384;
 /// 1.25 s / 309 MB; with 16,382 one-face files beside, at both bounds,
 /// 4.1 s / 370 MB.
 pub const MAX_FONT_INSTANCES: usize = 32_768;
-pub const MAX_CREDIT_BYTES: u64 = 64 << 10;
-/// A theme's credits files together, in bytes: what 0.3's eight files of
-/// [`MAX_CREDIT_BYTES`] came to. (0.4, round 23: the count of eight is gone,
-/// and this holds what About reads of each installed theme, whatever the
-/// count. Each file stays at most [`MAX_CREDIT_BYTES`].)
-pub const MAX_CREDITS_BYTES: u64 = 8 * MAX_CREDIT_BYTES;
 
 /// Whether `bytes` are one of the files GMNB carries for a built-in theme
 /// (the same, byte for byte, in whichever folder it is found).
@@ -224,7 +218,6 @@ pub const LIST_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
 /// (nor `.`, an empty part, a backslash or a control character).
 pub fn safe_relative(path: &str) -> bool {
     !path.is_empty()
-        && path.len() <= 255
         && !path.starts_with('/')
         && !path.contains('\\')
         && !path.chars().any(char::is_control)
@@ -386,48 +379,16 @@ impl Source {
         }
     }
 
-    /// The bytes of `rel`, a file of the theme's folder of at most `max`
-    /// bytes. Read through one opening of it, and never more than `max`: a
-    /// file that grows as it is read (a module being rebuilt) is refused
-    /// (the second review's item 4: it was read whole, past the cap its size
-    /// had been checked against).
-    pub fn read(&self, rel: &str, max: u64) -> Result<Vec<u8>, String> {
-        let over = |size: u64| format!("{rel} is {size} bytes (the cap is {max})");
-        if self.built().is_some() {
-            let size = self.size(rel)?;
-            if size > max {
-                return Err(over(size));
-            }
-        }
+    /// The bytes of `rel`, a file of the theme's folder, read whole.
+    pub fn read(&self, rel: &str) -> Result<Vec<u8>, String> {
         match self.built() {
-            Some(b) => Ok(b
+            Some(b) => b
                 .files
                 .iter()
                 .find(|(name, _)| *name == rel)
                 .map(|(_, bytes)| bytes.to_vec())
-                .unwrap_or_default()),
-            None => {
-                use std::io::Read;
-                let file =
-                    std::fs::File::open(self.path(rel)?).map_err(|e| format!("{rel}: {e}"))?;
-                let size = file
-                    .metadata()
-                    .map(|m| m.len())
-                    .map_err(|e| format!("{rel}: {e}"))?;
-                if size > max {
-                    return Err(over(size));
-                }
-                let mut bytes = Vec::with_capacity(size as usize);
-                file.take(max.saturating_add(1))
-                    .read_to_end(&mut bytes)
-                    .map_err(|e| format!("{rel}: {e}"))?;
-                if bytes.len() as u64 > max {
-                    return Err(format!(
-                        "{rel} grew past {max} bytes (the cap) as it was read"
-                    ));
-                }
-                Ok(bytes)
-            }
+                .ok_or_else(|| format!("{rel}: no such file")),
+            None => std::fs::read(self.path(rel)?).map_err(|e| format!("{rel}: {e}")),
         }
     }
 
@@ -435,9 +396,9 @@ impl Source {
     /// `theme.wasm`'s bytes, for a theme that is its module alone (a folder
     /// with no `theme.luau`, a built-in theme with no source). A folder with
     /// both is neither, and doesn't load.
-    fn written(&self, limits: &Limits) -> Result<Written, LoadError> {
+    fn written(&self) -> Result<Written, LoadError> {
         let wasm = || {
-            self.read(crate::wasm::FILE, limits.module_bytes)
+            self.read(crate::wasm::FILE)
                 .map(Written::Wasm)
                 .map_err(LoadError::Read)
         };
@@ -461,7 +422,7 @@ impl Source {
                 wasm()
             }
             None => self
-                .read(THEME_FILE, u64::MAX)
+                .read(THEME_FILE)
                 .map(Written::Luau)
                 .map_err(LoadError::Read),
         }
@@ -491,7 +452,7 @@ enum TableFrom {
 /// Why a theme didn't load: the user gets the base look and is told.
 #[derive(Clone, Debug, PartialEq)]
 pub enum LoadError {
-    /// The file can't be read (or is over 512 KiB).
+    /// The file can't be read.
     Read(String),
     /// A syntax error, an error while running, the time or memory limit.
     Script(ThemeError),
@@ -1221,7 +1182,7 @@ impl Theme {
         // (A theme that is its module alone: the bytes its table is read
         // from are the ones compiled.)
         let mut own_bytes = None;
-        let table = match source.written(&limits)? {
+        let table = match source.written()? {
             Written::Luau(text) => TableFrom::Luau(text),
             Written::Wasm(bytes) => {
                 use crate::wasm::{FILE, SECTION};
@@ -1235,7 +1196,7 @@ impl Theme {
             }
         };
         let pictures = Pictures::new(source.clone(), limits.draw.clone());
-        let modules = Rc::new(RefCell::new(module::Modules::new(source.clone(), &limits)));
+        let modules = Rc::new(RefCell::new(module::Modules::new(source.clone())));
         let draw_limits = limits.draw.clone();
         let mut api = None;
         let engine = Engine::with_globals(|lua| {
@@ -1341,10 +1302,8 @@ impl Theme {
         !modules.named() || modules.is_ready()
     }
 
-    /// The theme is being applied: its module files are read, and their
-    /// sizes counted before anything is compiled (a file past
-    /// [`Limits::module_bytes`], with those before it, is left out, with a
-    /// note). A module compiled earlier this session, of the same bytes,
+    /// The theme is being applied: its module files are read, before
+    /// anything is compiled. A module compiled earlier this session, of the same bytes,
     /// is taken as it is. wasmtime's engine is made here, the first time
     /// any theme has a module to run.
     ///
@@ -1538,8 +1497,8 @@ impl Theme {
         self.api.note(format!("{}: {e}", hook.label()));
     }
 
-    /// Drops the fonts and credits that can't be read or are too big: the
-    /// theme loads without them, with a note.
+    /// Drops the fonts and credits that can't be read or are too big (a
+    /// font): the theme loads without them, with a note.
     fn check_files(&mut self) {
         let mut total = 0;
         let (source, notes) = (&self.source, &mut self.notes);
@@ -1564,25 +1523,10 @@ impl Theme {
                 false
             }
         });
-        let mut total = 0;
         self.def
             .credits
             .retain(|credit| match source.size(&credit.file) {
-                Ok(size) if size > MAX_CREDIT_BYTES => {
-                    notes.push(&credit.file, "a credits file is at most 64 KiB; left out");
-                    false
-                }
-                Ok(size) if total + size > MAX_CREDITS_BYTES => {
-                    notes.push(
-                        &credit.file,
-                        "the theme's credits are over 512 KiB together; left out",
-                    );
-                    false
-                }
-                Ok(size) => {
-                    total += size;
-                    true
-                }
+                Ok(_) => true,
                 Err(e) => {
                     notes.push(&credit.file, e);
                     false
@@ -1606,20 +1550,14 @@ impl Theme {
             .collect()
     }
 
-    /// The theme's credits: each title and its text, the texts within
-    /// [`MAX_CREDITS_BYTES`] together as they are read (a file that has
-    /// grown since the load, past what is left, is left out). (Astra's
-    /// round-23 sweep review, item 4: the total was counted at the load
-    /// only, so nine entries naming one file grown to 64 KiB afterwards
-    /// were 576 KiB read in one call.)
+    /// The theme's credits: each title and its text, as its file holds it
+    /// now (one gone since the load is left out).
     pub fn credits(&self) -> Vec<(String, String)> {
-        let mut left = MAX_CREDITS_BYTES;
         self.def
             .credits
             .iter()
             .filter_map(|c| {
-                let bytes = self.source.read(&c.file, MAX_CREDIT_BYTES.min(left)).ok()?;
-                left -= bytes.len() as u64;
+                let bytes = self.source.read(&c.file).ok()?;
                 Some((
                     c.title.clone(),
                     crate::check::shown(String::from_utf8_lossy(&bytes).into_owned()),

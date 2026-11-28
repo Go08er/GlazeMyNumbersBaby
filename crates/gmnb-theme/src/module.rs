@@ -7,7 +7,7 @@
 //! | When | What |
 //! |---|---|
 //! | The theme's file runs (applied, or listed by Settings) | `gmnb.module` names a `.wasm` file of the theme's folder. Nothing is read or compiled, and no engine is made. |
-//! | The theme is applied: [`Theme::prepare_modules`] | The files are read and their sizes counted, before anything is compiled. Those compiled earlier this session (the same bytes) are taken from memory. wasmtime's engine is made, the first time any theme has a module to run. |
+//! | The theme is applied: [`Theme::prepare_modules`] | The files are read, before anything is compiled. Those compiled earlier this session (the same bytes) are taken from memory. wasmtime's engine is made, the first time any theme has a module to run. |
 //! | On a thread of its own: [`Job::run`] | Each module is checked (no imports, no start function), then compiled and kept in memory. |
 //! | Back on the theme's thread: [`Theme::install_modules`] | Each module is started (instantiated). The theme's hooks may run from then on, and not before. |
 //! | A hook calls a module | It runs on the hook's thread. |
@@ -43,7 +43,6 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use mlua::{Lua, MultiValue, Table, Value};
 use wasmtime::{Val, ValType};
 
-use crate::Limits;
 use crate::draw::Shared;
 use crate::picture::{ImageId, Refused};
 use crate::theme::{Source, safe_relative};
@@ -472,11 +471,9 @@ pub(crate) struct Modules {
     /// Which theme's: what a [`Compiled`] is checked against.
     set: u64,
     source: Source,
-    max: usize,
-    bytes: u64,
     slots: Vec<Slot>,
-    /// Files refused before they were given a slot (not `.wasm`, one too
-    /// many, named in a hook), each once.
+    /// Files refused before they were given a slot (not `.wasm`, named in
+    /// a hook), each once.
     refused: Vec<String>,
     /// The theme has been prepared: no more may be named.
     closed: bool,
@@ -499,12 +496,10 @@ pub(crate) struct Modules {
 }
 
 impl Modules {
-    pub(crate) fn new(source: Source, limits: &Limits) -> Modules {
+    pub(crate) fn new(source: Source) -> Modules {
         Modules {
             set: NEXT_SET.fetch_add(1, Ordering::Relaxed),
             source,
-            max: limits.modules,
-            bytes: limits.module_bytes,
             slots: Vec::new(),
             refused: Vec::new(),
             closed: false,
@@ -519,7 +514,7 @@ impl Modules {
 
     /// Names the theme's own module, `file` (the `theme.wasm` of a theme
     /// that is its module alone), given `setup`: compiled with the others,
-    /// counted with them, started with the host's imports, and compiled
+    /// started with the host's imports, and compiled
     /// from `bytes`, those its table was read from. `None`: refused
     /// (noted).
     pub(crate) fn name_own(
@@ -606,8 +601,6 @@ impl Modules {
             format!(
                 "{file} was first named in a hook; a theme names its modules at the top of its file"
             )
-        } else if self.slots.len() >= self.max {
-            format!("{file}: a theme may have {} modules; left out", self.max)
         } else {
             self.slots.push(Slot {
                 file: file.to_string(),
@@ -617,7 +610,7 @@ impl Modules {
             });
             return Some(self.slots.len() - 1);
         };
-        if !self.refused.iter().any(|f| f == file) && self.refused.len() < 64 {
+        if !self.refused.iter().any(|f| f == file) {
             self.refused.push(file.to_string());
             self.notes.push(format!("gmnb.module: {why}"));
         }
@@ -632,7 +625,7 @@ impl Modules {
         self.slots.iter().any(|s| {
             s.read.is_some_and(|was| {
                 self.source
-                    .read(&s.file, self.bytes)
+                    .read(&s.file)
                     .map_or(true, |now| hash(&now) != was)
             })
         })
@@ -653,34 +646,15 @@ impl Modules {
             return None;
         }
         let mut items = Vec::new();
-        let mut total = 0u64;
         for at in 0..self.slots.len() {
             if !matches!(self.slots[at].state, State::Named) {
                 continue;
             }
             let file = self.slots[at].file.clone();
             let read = self.slots[at].own.then(|| self.own_bytes.take()).flatten();
-            let size = match &read {
-                Some(bytes) => bytes.len() as u64,
-                None => match self.source.size(&file) {
-                    Ok(size) => size,
-                    Err(e) => {
-                        self.refuse(at, e);
-                        continue;
-                    }
-                },
-            };
-            if total + size > self.bytes {
-                let why = format!(
-                    "the theme's modules are over {} KiB together; left out",
-                    self.bytes >> 10
-                );
-                self.refuse(at, why);
-                continue;
-            }
             let bytes: Arc<[u8]> = match read {
                 Some(bytes) => bytes,
-                None => match self.source.read(&file, self.bytes - total) {
+                None => match self.source.read(&file) {
                     Ok(bytes) => bytes.into(),
                     Err(e) => {
                         self.refuse(at, e);
@@ -688,9 +662,6 @@ impl Modules {
                     }
                 },
             };
-            // (What was read: the file may have changed since its size was
-            // looked at. The second review's item 4.)
-            total += bytes.len() as u64;
             let hash = hash(&bytes);
             self.slots[at].read = Some(hash);
             match cached(hash, &bytes, self.slots[at].own) {
