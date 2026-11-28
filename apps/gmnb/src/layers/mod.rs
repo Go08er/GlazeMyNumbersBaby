@@ -1094,11 +1094,9 @@ fn frames_arrived() {
         return;
     };
     let layers = hub.layers();
-    let (changed, notes, slow) = layers.cache.arrived(now());
+    let (changed, notes) = layers.cache.arrived();
     hub.with_theme(|theme| {
         if let Some(theme) = theme {
-            // An animation too heavy to decode in time plays slower.
-            theme.api().set_slow(slow);
             for note in notes {
                 theme.api().note(note);
             }

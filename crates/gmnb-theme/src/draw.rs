@@ -902,10 +902,6 @@ fn stroke(what: &str, v: &Value) -> mlua::Result<Stroke> {
 pub(crate) struct Shared {
     pub(crate) recorder: RefCell<Recorder>,
     pub(crate) pictures: RefCell<Pictures>,
-    /// How much slower than their files say the theme's animations play,
-    /// because the app can't decode them faster within its share (1:
-    /// they keep up).
-    slow: Cell<f64>,
     measure: RefCell<Option<Rc<dyn TextMeasure>>>,
     /// Messages already handed out: each is reported once.
     told: RefCell<HashSet<String>>,
@@ -968,7 +964,6 @@ impl Api {
         let shared = Rc::new(Shared {
             recorder: RefCell::new(Recorder::new()),
             pictures: RefCell::new(pictures),
-            slow: Cell::new(1.0),
             measure: RefCell::new(None),
             told: RefCell::default(),
             unbalanced: Cell::new(false),
@@ -1003,15 +998,6 @@ impl Api {
         if rec.base_font != *font {
             rec.base_font = font.clone();
         }
-    }
-
-    /// How much slower than their files say the theme's animations are to
-    /// play from now on (1 or more): what the app's player measured it
-    /// can decode within its share of a processor core.
-    pub fn set_slow(&self, slow: f64) {
-        self.shared
-            .slow
-            .set(if slow.is_finite() { slow.max(1.0) } else { 1.0 });
     }
 
     /// A hook is about to run: the recorder is emptied and takes calls.
@@ -1187,7 +1173,7 @@ pub(crate) fn picture_op(s: &Shared, how: &PictureDraw, id: f64, rect: Rect) -> 
     } = *how;
     let mut rec = s.recorder.borrow_mut();
     rec.ready(name)?;
-    let mut pictures = s.pictures.borrow_mut();
+    let pictures = s.pictures.borrow();
     if id.fract() != 0.0 || id < 1.0 || id > pictures.len() as f64 {
         return Err(bad(name, "not a picture of this theme"));
     }
@@ -1226,8 +1212,7 @@ pub(crate) fn picture_op(s: &Shared, how: &PictureDraw, id: f64, rect: Rect) -> 
                 // The layer's clock: the app sees to the
                 // next frame.
                 None => {
-                    let slow = s.slow.get();
-                    let position = pictures.position(image, rec.play, rec.play_dt, slow);
+                    let position = rec.play;
                     // The layer is woken for a frame by a
                     // timer of whole milliseconds, and may
                     // be drawn a hair before the frame
@@ -1235,7 +1220,7 @@ pub(crate) fn picture_op(s: &Shared, how: &PictureDraw, id: f64, rect: Rect) -> 
                     // (Else it would wait a thirtieth of
                     // a second more.)
                     let frame = timeline.frame_at(position + EARLY, true);
-                    due_next = timeline.due_after(frame, position).map(|due| due * slow);
+                    due_next = timeline.due_after(frame, position);
                     frame
                 }
             };

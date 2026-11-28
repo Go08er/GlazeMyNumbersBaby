@@ -34,7 +34,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gmnb_media::{AnimLimits, Bytes, Rgba as Decoded, Timeline};
+use gmnb_media::{Bytes, Rgba as Decoded, Timeline};
 use mlua::{Lua, Table, Value};
 
 use crate::draw::Shared;
@@ -196,16 +196,6 @@ fn latest(state: &CanvasState) -> &Rc<Canvas> {
         .unwrap_or(&state.canvas)
 }
 
-/// How an animation's own clock stands (docs/theming-media.md, "plays
-/// slower"): how far behind the layer's clock it has fallen.
-#[derive(Clone, Copy, Debug, Default)]
-struct Playhead {
-    /// Seconds behind the clock of the layer that plays it.
-    lag: f64,
-    /// That clock when the animation was last drawn on it.
-    last: Option<f64>,
-}
-
 /// One theme's pictures.
 pub struct Pictures {
     source: Source,
@@ -223,7 +213,6 @@ pub struct Pictures {
     /// version let go ([`Pictures::take_buffers`]).
     fresh_buffers: u64,
     reused_buffers: u64,
-    playheads: HashMap<ImageId, Playhead>,
     /// Pictures whose pixels turned out not to be there: not tried again.
     spoiled: Vec<ImageId>,
     notes: Vec<String>,
@@ -248,7 +237,6 @@ impl Pictures {
             own_pictures: 0,
             fresh_buffers: 0,
             reused_buffers: 0,
-            playheads: HashMap::new(),
             spoiled: Vec::new(),
             notes: Vec::new(),
         }
@@ -288,7 +276,7 @@ impl Pictures {
                 self.source
                     .read(path)
                     .and_then(|bytes| {
-                        gmnb_media::decode_still(&Bytes::new(bytes), u32::MAX)
+                        gmnb_media::decode_still(&Bytes::new(bytes))
                             .map_err(|e| format!("{path} {e}"))
                     })
                     // The size the theme was told is the size it gets.
@@ -352,8 +340,7 @@ impl Pictures {
     }
 
     /// A note from the app about the theme's pictures (an animation that
-    /// stopped, animations too heavy to play at full speed): each message
-    /// once until the notes are taken.
+    /// stopped): each message once until the notes are taken.
     pub fn note(&mut self, note: String) {
         if !self.notes.contains(&note) {
             self.notes.push(note);
@@ -397,31 +384,6 @@ impl Pictures {
 
     pub(crate) fn take_notes(&mut self) -> Vec<String> {
         std::mem::take(&mut self.notes)
-    }
-
-    /// Where an animation played on a layer's clock is, at `time` on
-    /// that layer's animation clock (`dt` on from its frame before:
-    /// [`crate::sched::Timing::play`]): `time` itself, less what it has
-    /// fallen behind while the app could not decode it at full speed
-    /// (`slow` times slower; 1: it keeps up, and the position is the
-    /// clock's exactly).
-    pub(crate) fn position(&mut self, id: ImageId, time: f64, dt: f64, slow: f64) -> f64 {
-        let head = self.playheads.entry(id).or_default();
-        if slow > 1.0
-            && let Some(last) = head.last
-        {
-            // Another layer's clock, or a clock put back, moves nothing
-            // more than this one's frame did (a long frame's wake moves it
-            // the whole wait: [`crate::sched::Timing::play_dt`]).
-            let passed = (time - last).clamp(0.0, crate::sched::MAX_DT.max(dt));
-            head.lag += passed * (1.0 - 1.0 / slow);
-        }
-        head.last = Some(time);
-        if head.lag == 0.0 {
-            time
-        } else {
-            time - head.lag
-        }
     }
 
     fn known(&self, key: &str) -> Option<Option<ImageId>> {
@@ -499,17 +461,8 @@ impl Pictures {
             Err(e) => return self.refuse(key, format!("gmnb.animation: {e}")),
         };
         // Its frames are counted and their delays read; none is decoded.
-        let caps = AnimLimits {
-            side: u32::MAX,
-            frames: u32::MAX,
-        };
-        let timeline = match gmnb_media::open(&bytes, &caps) {
+        let timeline = match gmnb_media::open(&bytes) {
             Ok(timeline) => timeline,
-            Err(gmnb_media::Error::Size { width, height, .. }) => {
-                let note =
-                    format!("gmnb.animation: {file} is {width}×{height}, an animation of no size");
-                return self.refuse(key, note);
-            }
             Err(gmnb_media::Error::Frames { max }) => {
                 let note = format!("gmnb.animation: {file} has more than {max} frames; left out");
                 return self.refuse(key, note);

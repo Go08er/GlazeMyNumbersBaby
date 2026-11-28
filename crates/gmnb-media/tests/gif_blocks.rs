@@ -1,12 +1,12 @@
 //! A GIF's walk costs by the block: a file made of blocks of a byte or two
 //! (round 4, area E: 8 MiB of them took the decoder 60 to 90 ms of a
 //! theme's call). 0.3 refused such a file before the decoder walked it;
-//! 0.4 (round 23) walks it, within the file's bytes, and a real GIF of as
-//! many frames as are allowed, or of one big picture, is read as before.
+//! 0.4 walks it, within the file's bytes, and a real GIF of many frames,
+//! or of one big picture, is read as before.
 
-use gmnb_media::{AnimLimits, Bytes, open, thread_time};
+use gmnb_media::{Bytes, open, thread_time};
 
-/// The most an animation's file may be.
+/// The files made here: 8 MiB, 0.4's old cap on an animation's file.
 const MOST: usize = 8 << 20;
 
 /// A GIF's header: 2 × 2, a global colour table of two.
@@ -35,7 +35,7 @@ fn opened(g: Vec<u8>) -> (Result<u32, String>, f64) {
     assert!(g.len() <= MOST);
     let bytes = Bytes::new(g);
     let t = thread_time().unwrap();
-    let r = open(&bytes, &AnimLimits::default());
+    let r = open(&bytes);
     let took = (thread_time().unwrap() - t).as_secs_f64();
     (r.map(|t| t.frames()).map_err(|e| e.to_string()), took)
 }
@@ -87,8 +87,8 @@ fn a_gif_of_tiny_blocks_is_walked_within_its_bytes() {
 
 #[test]
 fn a_real_gifs_blocks_are_not_too_many() {
-    // As many frames as are allowed, each a pixel's change.
-    let most = AnimLimits::default().frames as usize;
+    // Many frames (0.3's most), each a pixel's change.
+    let most = 2048;
     let mut g = head();
     for _ in 0..most {
         frame(&mut g, 1, 2);

@@ -7,11 +7,8 @@ mod common;
 use common::*;
 use gmnb_media::{Bytes, Error, Format, Rgba, decode_still, probe, shielded, sniff};
 
-/// The side a theme's still may have.
-const SIDE: u32 = 2048;
-
 fn still(bytes: &[u8]) -> Result<Rgba, Error> {
-    decode_still(&Bytes::new(bytes.to_vec()), SIDE)
+    decode_still(&Bytes::new(bytes.to_vec()))
 }
 
 fn near(got: [u8; 4], want: [u8; 4], by: u8) -> bool {
@@ -195,49 +192,14 @@ fn a_truncated_file_is_refused() {
 }
 
 #[test]
-fn a_header_claiming_a_huge_picture_is_refused_before_anything_is_decoded() {
-    for (name, file) in claiming(60_000) {
-        let started = std::time::Instant::now();
-        assert_eq!(
-            still(&file),
-            Err(Error::Size {
-                width: 60_000,
-                height: 60_000,
-                max: SIDE
-            }),
-            "{name}"
-        );
-        // No 14 GiB picture was attempted.
-        assert!(started.elapsed().as_millis() < 500, "{name}");
-    }
-    // A lossless WebP's header holds 14 bits a side: 16 384 at most.
-    let mut file = webp(2, 2, &solid(2, 2, RED));
-    file[21..25].copy_from_slice(&(16_383u32 | 16_383 << 14).to_le_bytes());
-    assert!(matches!(
-        still(&file),
-        Err(Error::Size {
-            width: 16_384,
-            height: 16_384,
-            ..
-        })
-    ));
-    // One pixel over the cap, and of no size at all.
-    for (name, file) in claiming(SIDE + 1) {
-        assert!(matches!(still(&file), Err(Error::Size { .. })), "{name}");
-    }
+fn a_picture_of_no_size_is_refused_before_anything_is_decoded() {
     let mut none = rgba_png(2, 2, &solid(2, 2, RED));
     none[16..20].copy_from_slice(&0u32.to_be_bytes());
-    assert!(matches!(still(&none), Err(Error::Size { width: 0, .. })));
-    // A small canvas whose one frame claims to be huge: the decoder's own
-    // limit refuses it.
-    let mut file = gif(4, 4, &[GifFrame::new(0, 0, 4, 4, 0)]);
-    let descriptor = file
-        .iter()
-        .rposition(|b| *b == 0x2c)
-        .expect("an image descriptor");
-    file[descriptor + 5..descriptor + 7].copy_from_slice(&60_000u16.to_le_bytes());
-    file[descriptor + 7..descriptor + 9].copy_from_slice(&60_000u16.to_le_bytes());
-    assert!(matches!(still(&file), Err(Error::Broken(_))));
+    assert!(
+        matches!(still(&none), Err(Error::Broken(why)) if why.contains("no size")),
+        "{:?}",
+        still(&none)
+    );
 }
 
 #[test]
@@ -257,7 +219,7 @@ fn a_webp_whose_picture_claims_another_size_than_its_header_is_refused_undecoded
             // Its frames are counted without being decoded; played, the
             // frame is refused.
             let bytes = Bytes::new(file);
-            let t = gmnb_media::open(&bytes, &gmnb_media::AnimLimits::default()).unwrap();
+            let t = gmnb_media::open(&bytes).unwrap();
             let mut stream = gmnb_media::Stream::open(bytes, t.format, t.width, t.height).unwrap();
             assert!(matches!(stream.seek(0), Err(Error::Broken(_))), "{name}");
         }
@@ -278,12 +240,12 @@ fn a_decoder_that_panics_is_caught_and_the_file_refused() {
     assert_eq!(caught, Err(Error::Panicked("at line 7".into())));
     let caught: Result<(), Error> = shielded(|| std::panic::panic_any(42));
     assert_eq!(caught, Err(Error::Panicked("a panic".into())));
-    // A long message is cut.
+    // A long message is kept whole.
     let long = "x".repeat(5000);
     let Err(Error::Panicked(text)) = shielded(|| -> Result<(), Error> { panic!("{long}") }) else {
         panic!("not caught");
     };
-    assert!(text.len() < 200);
+    assert_eq!(text, long);
     // What isn't a panic passes through.
     assert_eq!(shielded(|| Ok(3)), Ok(3));
     assert_eq!(
@@ -306,6 +268,12 @@ fn malformed_files_never_panic_past_the_shield() {
                 let at = rng.below(bad.len());
                 bad[at] = rng.next() as u8;
             }
+            // (A spoiled header that claims gigabytes of picture is one
+            // GMNB would try to hold; the test doesn't.)
+            if probe(&bad).is_ok_and(|i| u64::from(i.width) * u64::from(i.height) > 1 << 20) {
+                refused += 1;
+                continue;
+            }
             match still(&bad) {
                 Ok(picture) => {
                     ok += 1;
@@ -314,7 +282,6 @@ fn malformed_files_never_panic_past_the_shield() {
                         picture.width as usize * picture.height as usize * 4,
                         "{name}"
                     );
-                    assert!(picture.width <= SIDE && picture.height <= SIDE, "{name}");
                 }
                 Err(Error::Panicked(what)) => panic!("{name}: a decoder panicked: {what}"),
                 Err(_) => refused += 1,

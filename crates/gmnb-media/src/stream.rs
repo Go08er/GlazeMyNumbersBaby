@@ -42,8 +42,8 @@
 use std::io::Cursor;
 
 use crate::sniff::Format;
-use crate::still::{decoder_room, expand_rgb, png_decoder, png_row, premultiply};
-use crate::{Bytes, Error, broken};
+use crate::still::{expand_rgb, png_decoder, png_row, premultiply};
+use crate::{Bytes, Error, broken, rgba_len};
 
 /// A part of the canvas: x, y, width, height, inside it.
 type Part = [usize; 4];
@@ -127,16 +127,12 @@ fn riff_chunks(
     })
 }
 
-/// The frames of an animated WebP, by its `ANMF` chunks; at most `most`
-/// (`None` if there are more).
-pub(crate) fn webp_frames(bytes: &[u8], most: usize) -> Option<Vec<WebpFrame>> {
+/// The frames of an animated WebP, by its `ANMF` chunks.
+pub(crate) fn webp_frames(bytes: &[u8]) -> Vec<WebpFrame> {
     let mut frames = Vec::new();
     for (name, data) in riff_chunks(bytes, 12, bytes.len()) {
         if &name != b"ANMF" || data.len() < 16 {
             continue;
-        }
-        if frames.len() >= most {
-            return None;
         }
         let at = data.start;
         // The offsets are stored halved, the sizes less one.
@@ -151,7 +147,7 @@ pub(crate) fn webp_frames(bytes: &[u8], most: usize) -> Option<Vec<WebpFrame>> {
             data: at + 16..data.end,
         });
     }
-    Some(frames)
+    frames
 }
 
 /// The size a WebP picture's own bitstream says it has.
@@ -214,35 +210,6 @@ pub(crate) fn webp_picture(
     if bitstream_size(name, &bytes[data.clone()]) != Some((width, height)) {
         return Err(broken("a picture isn't the size its header says"));
     }
-    // A lossless picture (or a lossless picture of opacity) says how many
-    // groups of codes it has only inside its bitstream, and the decoder
-    // builds them all before a pixel: they are counted first.
-    let size = (width as u16, height as u16);
-    for (name, data) in &chunks {
-        let held = match name {
-            b"VP8L" => crate::vp8l::codes_held(&bytes[data.clone()], None),
-            // Its first byte says how it is compressed; then the picture.
-            b"ALPH" => match bytes[data.clone()].split_first() {
-                Some((info, picture)) if info & 3 == 1 => {
-                    crate::vp8l::codes_held(picture, Some(size))
-                }
-                _ => continue,
-            },
-            _ => continue,
-        };
-        match held {
-            Ok(_) => {}
-            Err(crate::vp8l::Refused::TooBig) => {
-                return Err(broken(format_args!(
-                    "a lossless picture whose codes would take more than {} MiB to hold",
-                    crate::vp8l::ROOM >> 20
-                )));
-            }
-            Err(crate::vp8l::Refused::Unreadable) => {
-                return Err(broken("a lossless picture that can't be read"));
-            }
-        }
-    }
     let mut file = Vec::with_capacity(within.len() + 32);
     file.extend_from_slice(b"RIFF\0\0\0\0WEBP");
     if chunks.iter().any(|(name, _)| name == b"ALPH") {
@@ -267,7 +234,7 @@ pub(crate) fn webp_picture(
     if (w as usize, h as usize) != (width, height) || decoder.is_animated() {
         return Err(broken("a picture isn't the size its header says"));
     }
-    let mut out = vec![0; width * height * 4];
+    let mut out = vec![0; rgba_len(width, height)?];
     let size = decoder
         .output_buffer_size()
         .filter(|size| *size <= out.len())
@@ -359,10 +326,6 @@ impl Stream {
         self.place
     }
 
-    fn canvas_bytes(&self) -> usize {
-        self.width * self.height * 4
-    }
-
     /// Starts the file again: a new decoder, a transparent canvas.
     fn rewind(&mut self) {
         self.state = None;
@@ -372,7 +335,7 @@ impl Stream {
 
     /// The decoder, made when a pass starts.
     fn start(&mut self) -> Result<(), Error> {
-        let room = decoder_room(self.width as u32, self.height as u32);
+        let canvas = rgba_len(self.width, self.height)?;
         let cursor = Cursor::new(self.bytes.clone());
         let state = match self.format {
             Format::Gif => {
@@ -380,9 +343,8 @@ impl Stream {
                 // Palette indices, a byte a pixel: the colours are looked
                 // up as the frame is drawn onto the canvas.
                 options.set_color_output(gif::ColorOutput::Indexed);
-                let limit =
-                    std::num::NonZeroU64::new(room as u64).unwrap_or(std::num::NonZeroU64::MIN);
-                options.set_memory_limit(gif::MemoryLimit::Bytes(limit));
+                // (No limit of its own: the crate's default is 50 MB.)
+                options.set_memory_limit(gif::MemoryLimit::Unlimited);
                 let decoder = options.read_info(cursor).map_err(broken)?;
                 if (usize::from(decoder.width()), usize::from(decoder.height()))
                     != (self.width, self.height)
@@ -393,7 +355,7 @@ impl Stream {
                 State::Gif(Box::new(Gif { decoder, global }))
             }
             Format::Png => {
-                let reader = png_decoder(self.bytes.clone(), room)
+                let reader = png_decoder(self.bytes.clone())
                     .read_info()
                     .map_err(broken)?;
                 let info = reader.info();
@@ -412,9 +374,8 @@ impl Stream {
                     return Err(broken("the picture isn't the size its header says"));
                 }
                 State::Webp(Box::new(if info.animated {
-                    let frames = webp_frames(&self.bytes, usize::MAX).unwrap_or_default();
-                    // A frame is never larger than the picture: what it
-                    // takes to decode is bounded by the canvas.
+                    let frames = webp_frames(&self.bytes);
+                    // A frame fits on its canvas: the format says so.
                     if frames
                         .iter()
                         .any(|f| f.width > self.width || f.height > self.height)
@@ -429,7 +390,7 @@ impl Stream {
             Format::Jpeg => return Err(Error::NotAnimation(self.format)),
         };
         self.canvas.clear();
-        self.canvas.resize(self.canvas_bytes(), 0);
+        self.canvas.resize(canvas, 0);
         self.state = Some(state);
         self.place = None;
         self.after = After::Keep;

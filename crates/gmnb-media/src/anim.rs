@@ -19,23 +19,6 @@ pub const MIN_SHOWN: f64 = SHORTEST;
 const SHORTEST: f64 = 0.02;
 const SHORT_BECOMES: f64 = 0.1;
 
-/// What an animation may be.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct AnimLimits {
-    /// The canvas's width and height.
-    pub side: u32,
-    pub frames: u32,
-}
-
-impl Default for AnimLimits {
-    fn default() -> Self {
-        AnimLimits {
-            side: 1024,
-            frames: 2048,
-        }
-    }
-}
-
 /// When each frame of an animation starts.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Timeline {
@@ -48,14 +31,6 @@ pub struct Timeline {
     /// One pass, in seconds. 0 for a still (one frame with no delay of
     /// its own).
     pub duration: f64,
-    /// Bytes the player keeps beside the frames: the largest part of the
-    /// canvas a frame asks to have put back as it was (GIF disposal 3,
-    /// APNG `previous`), at four bytes a pixel. 0 for most files.
-    pub restore: u64,
-    /// A GIF's largest frame, in pixels: its decoder holds a frame as
-    /// palette indices, a byte a pixel, and a frame may be larger than
-    /// the canvas (only what lies on the canvas is shown). 0 for others.
-    largest: u64,
 }
 
 /// A frame's delay as it is played: as long as the file says (0.3 held a
@@ -73,7 +48,7 @@ fn delay(seconds: f64) -> f64 {
 impl Timeline {
     /// A timeline of frames with these delays, in seconds as the file
     /// gives them.
-    fn new(format: Format, width: u32, height: u32, delays: &[f64], restore: u64) -> Timeline {
+    fn new(format: Format, width: u32, height: u32, delays: &[f64]) -> Timeline {
         let mut starts = Vec::with_capacity(delays.len());
         let mut at = 0.0;
         for d in delays {
@@ -86,8 +61,6 @@ impl Timeline {
             height,
             starts,
             duration: if delays.len() > 1 { at } else { 0.0 },
-            restore,
-            largest: 0,
         }
     }
 
@@ -99,17 +72,16 @@ impl Timeline {
             height,
             starts: vec![0.0],
             duration: 0.0,
-            restore: 0,
-            largest: 0,
         }
     }
 
     /// For tests of the clock: frames with these delays.
     pub fn of_delays(format: Format, width: u32, height: u32, delays: &[f64]) -> Timeline {
-        Timeline::new(format, width, height, delays, 0)
+        Timeline::new(format, width, height, delays)
     }
 
     pub fn frames(&self) -> u32 {
+        // (Never cut: a walk past `u32`'s frames is refused, `counted`.)
         self.starts.len() as u32
     }
 
@@ -121,41 +93,6 @@ impl Timeline {
     /// When frame `i` starts, in seconds from the start of a pass.
     pub fn start(&self, i: u32) -> f64 {
         self.starts.get(i as usize).copied().unwrap_or(0.0)
-    }
-
-    /// One frame's bytes: the canvas at four bytes a pixel.
-    pub fn frame_bytes(&self) -> u64 {
-        u64::from(self.width) * u64::from(self.height) * 4
-    }
-
-    /// What the animation is counted as against a theme's image total,
-    /// in bytes: what playing it holds at most, counted (the crate's
-    /// `memory` test).
-    ///
-    /// Four frames are the player's: the first (which stands for the
-    /// animation when nothing moves), the one shown, the one ahead or
-    /// being decoded, and the canvas the frames are composited on. On
-    /// top comes what the format's decoder keeps: for a GIF its largest frame as
-    /// palette indices (a byte a pixel); for a PNG up to two frames of
-    /// its own buffers; for a WebP the frame being decoded, for as long
-    /// as that takes. And [`Timeline::restore`].
-    ///
-    /// A file of one frame plays nothing: its one frame is all that is
-    /// ever held, as of a still.
-    pub fn charge(&self) -> u64 {
-        let frame = self.frame_bytes();
-        if !self.moves() {
-            return frame;
-        }
-        let decoder = match self.format {
-            // A frame larger than the canvas, and an eighth more: what the
-            // decoder holds beside it, counted.
-            Format::Gif if self.largest > frame / 4 => self.largest + self.largest / 8,
-            Format::Gif => frame / 4,
-            Format::Png => frame * 2,
-            Format::Webp | Format::Jpeg => frame,
-        };
-        frame * 4 + decoder + self.restore
     }
 
     /// The mean time a frame is shown, in seconds.
@@ -240,75 +177,54 @@ fn be32(bytes: &[u8], at: usize) -> u32 {
     u32::from_be_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
 }
 
-fn too_many(limits: &AnimLimits) -> Error {
-    Error::Frames { max: limits.frames }
+/// Whether `delays` can take one more frame: a frame's number is a `u32`
+/// (the player's, a draw's), and a walk past that is refused.
+fn counted(delays: &[f64]) -> Result<(), Error> {
+    if u32::try_from(delays.len()).is_ok_and(|n| n < u32::MAX) {
+        Ok(())
+    } else {
+        Err(Error::Frames { max: u32::MAX })
+    }
 }
 
-// (0.3 counted a GIF's blocks before the decoder walked them, and refused
-// a file of more than a picture of its size needs. 0.4, round 23: the walk
-// is the file's, held to [`AnimLimits`]' bytes; 8 MiB of blocks of a byte
-// or two took it 60 to 90 ms, a theme's call's own time.)
-
-/// A GIF's frames, by its decoder with frame decoding skipped.
-fn gif(bytes: &Bytes, width: u32, height: u32, limits: &AnimLimits) -> Result<Timeline, Error> {
+/// A GIF's frames, by its decoder with frame decoding skipped. (The walk
+/// is the file's: 8 MiB of blocks of a byte or two took it 60 to 90 ms.)
+fn gif(bytes: &Bytes, width: u32, height: u32) -> Result<Timeline, Error> {
     let mut options = gif::DecodeOptions::new();
     options.skip_frame_decoding(true);
+    // (No limit of its own: the crate's default is 50 MB.)
+    options.set_memory_limit(gif::MemoryLimit::Unlimited);
     let mut decoder = options
         .read_info(Cursor::new(bytes.clone()))
         .map_err(broken)?;
     let mut delays = Vec::new();
-    let mut restore = 0;
-    let mut largest = 0;
     while let Some(frame) = decoder.next_frame_info().map_err(broken)? {
-        largest = largest.max(u64::from(frame.width) * u64::from(frame.height));
-        if delays.len() as u32 >= limits.frames {
-            return Err(too_many(limits));
-        }
+        counted(&delays)?;
         // Hundredths of a second.
         delays.push(f64::from(frame.delay) / 100.0);
-        if frame.dispose == gif::DisposalMethod::Previous {
-            let w = u64::from(frame.width).min(u64::from(width));
-            let h = u64::from(frame.height).min(u64::from(height));
-            restore = restore.max(w * h * 4);
-        }
     }
     if delays.is_empty() {
         return Err(broken("the GIF file has no picture"));
     }
-    Ok(Timeline {
-        largest,
-        ..Timeline::new(Format::Gif, width, height, &delays, restore)
-    })
+    Ok(Timeline::new(Format::Gif, width, height, &delays))
 }
 
 /// An animated PNG's frames, by its `fcTL` chunks: nothing is inflated.
-fn apng(bytes: &[u8], width: u32, height: u32, limits: &AnimLimits) -> Result<Timeline, Error> {
+fn apng(bytes: &[u8], width: u32, height: u32) -> Result<Timeline, Error> {
     let mut delays = Vec::new();
-    let mut restore = 0;
     let mut announced = None;
     for (kind, body, len) in png_chunks(bytes) {
         match &kind {
             b"acTL" if len >= 8 => announced = Some(be32(bytes, body)),
             b"fcTL" if len >= 26 => {
-                if delays.len() as u32 >= limits.frames {
-                    return Err(too_many(limits));
-                }
+                counted(&delays)?;
                 let (num, den) = (be16(bytes, body + 20), be16(bytes, body + 22));
                 // A denominator of 0 is 100.
                 delays.push(f64::from(num) / f64::from(if den == 0 { 100 } else { den }));
-                // dispose_op 2: put back what was there before the frame.
-                if bytes[body + 24] == 2 {
-                    let w = u64::from(be32(bytes, body + 4)).min(u64::from(width));
-                    let h = u64::from(be32(bytes, body + 8)).min(u64::from(height));
-                    restore = restore.max(w * h * 4);
-                }
             }
             b"IEND" => break,
             _ => {}
         }
-    }
-    if announced.is_some_and(|n| n > limits.frames) {
-        return Err(too_many(limits));
     }
     // The decoder goes by what `acTL` announces: a file that announces
     // other than it holds would end early or late.
@@ -317,17 +233,18 @@ fn apng(bytes: &[u8], width: u32, height: u32, limits: &AnimLimits) -> Result<Ti
             "the animated PNG doesn't hold the frames it announces",
         ));
     }
-    Ok(Timeline::new(Format::Png, width, height, &delays, restore))
+    Ok(Timeline::new(Format::Png, width, height, &delays))
 }
 
 /// An animated WebP's frames, by its `ANMF` chunks.
-fn webp(bytes: &Bytes, width: u32, height: u32, limits: &AnimLimits) -> Result<Timeline, Error> {
-    let frames = webp_frames(bytes, limits.frames as usize).ok_or_else(|| too_many(limits))?;
+fn webp(bytes: &Bytes, width: u32, height: u32) -> Result<Timeline, Error> {
+    let frames = webp_frames(bytes);
     // Milliseconds.
-    let delays: Vec<f64> = frames
-        .iter()
-        .map(|f| f64::from(f.duration) / 1000.0)
-        .collect();
+    let mut delays = Vec::with_capacity(frames.len());
+    for f in &frames {
+        counted(&delays)?;
+        delays.push(f64::from(f.duration) / 1000.0);
+    }
     // The decoder walks the file its own way: both must find the same.
     let decoder = image_webp::WebPDecoder::new(Cursor::new(bytes.clone())).map_err(broken)?;
     if !decoder.is_animated()
@@ -339,27 +256,27 @@ fn webp(bytes: &Bytes, width: u32, height: u32, limits: &AnimLimits) -> Result<T
             "the animated WebP doesn't hold the frames it announces",
         ));
     }
-    Ok(Timeline::new(Format::Webp, width, height, &delays, 0))
+    Ok(Timeline::new(Format::Webp, width, height, &delays))
 }
 
 /// Opens an animation: its kind by its first bytes, its canvas from its
-/// header (refused over [`AnimLimits::side`]), and its timeline by a walk
-/// that decodes no pixel (refused over [`AnimLimits::frames`]).
+/// header (one of no size is refused), and its timeline by a walk that
+/// decodes no pixel.
 ///
 /// A GIF, a PNG with an `acTL` chunk before its `IDAT`, or a WebP with
 /// the animation flag. A still PNG, WebP or GIF is an animation of one
 /// frame. A JPEG is refused.
-pub fn open(bytes: &Bytes, limits: &AnimLimits) -> Result<Timeline, Error> {
+pub fn open(bytes: &Bytes) -> Result<Timeline, Error> {
     let info = probe(bytes)?;
     if info.format == Format::Jpeg {
         return Err(Error::NotAnimation(info.format));
     }
-    check_size(&info, limits.side)?;
+    check_size(&info)?;
     let (w, h) = (info.width, info.height);
     shielded(|| match (info.format, info.animated) {
-        (Format::Gif, _) => gif(bytes, w, h, limits),
-        (Format::Png, true) => apng(bytes, w, h, limits),
-        (Format::Webp, true) => webp(bytes, w, h, limits),
+        (Format::Gif, _) => gif(bytes, w, h),
+        (Format::Png, true) => apng(bytes, w, h),
+        (Format::Webp, true) => webp(bytes, w, h),
         (format, _) => Ok(Timeline::still(format, w, h)),
     })
 }

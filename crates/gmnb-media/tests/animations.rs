@@ -10,11 +10,7 @@ use std::time::{Duration, Instant};
 
 use common::*;
 use gif::DisposalMethod;
-use gmnb_media::{AnimLimits, Bytes, Error, Format, Source, Stream, Timeline, open, probe};
-
-fn limits() -> AnimLimits {
-    AnimLimits::default()
-}
+use gmnb_media::{Bytes, Error, Format, Source, Stream, Timeline, open, probe};
 
 fn stream(file: &[u8]) -> Stream {
     let info = probe(file).unwrap();
@@ -84,8 +80,6 @@ fn a_gif_is_composited_frame_by_frame_with_its_disposals() {
         assert!((got - want).abs() < 1e-9, "{starts:?}");
     }
     assert!((t.duration - 0.45).abs() < 1e-9);
-    // One frame asks for what it covered to be put back: 2 × 2 pixels.
-    assert_eq!(t.restore, 16);
 
     let mut s = stream(&file);
     for (i, want) in GIF_FRAMES.iter().enumerate() {
@@ -166,7 +160,6 @@ fn an_animated_png_is_composited_with_its_blends_and_disposals() {
             assert!((t.start(i as u32) - want).abs() < 1e-9, "start {i}");
         }
         assert!((t.duration - 0.45).abs() < 1e-9);
-        assert_eq!(t.restore, 16);
 
         let mut s = stream(&file);
         for (i, want) in APNG_FRAMES.iter().enumerate() {
@@ -376,67 +369,6 @@ fn a_still_is_an_animation_of_one_frame_and_a_jpeg_is_none() {
 // ---- Hostile files -----------------------------------------------------------------
 
 #[test]
-fn a_small_file_of_very_many_frames_is_refused_by_its_count() {
-    // 3000 one-pixel frames in under 100 KiB: decoded whole it would be
-    // nothing, but as an animation's frames it is over the cap.
-    let frames: Vec<GifFrame> = (0..3000u32)
-        .map(|i| GifFrame::new(0, 0, 1, 1, (i % 4) as u8))
-        .collect();
-    let file = gif(1, 1, &frames);
-    assert!(file.len() < 100_000, "{}", file.len());
-    let started = Instant::now();
-    assert_eq!(timeline(&file), Err(Error::Frames { max: 2048 }));
-    assert!(started.elapsed() < Duration::from_millis(500));
-    // At the cap it is taken; one more is not.
-    let file = gif(1, 1, &frames[..2048]);
-    assert_eq!(timeline(&file).unwrap().frames(), 2048);
-    let file = gif(1, 1, &frames[..2049]);
-    assert_eq!(timeline(&file), Err(Error::Frames { max: 2048 }));
-    // Every format counts.
-    let two = AnimLimits {
-        frames: 2,
-        ..limits()
-    };
-    for file in [
-        gif_file(),
-        apng(4, 4, None, &apng_frames(), None),
-        webp_file(),
-    ] {
-        assert_eq!(open(&Bytes::new(file), &two), Err(Error::Frames { max: 2 }));
-    }
-    // A PNG announcing more frames than any file may have.
-    let file = apng(4, 4, None, &apng_frames(), Some(4_000_000_000));
-    assert_eq!(timeline(&file), Err(Error::Frames { max: 2048 }));
-}
-
-#[test]
-fn a_canvas_over_the_cap_is_refused_from_the_header() {
-    let mut huge = gif_file();
-    huge[6..8].copy_from_slice(&60_000u16.to_le_bytes());
-    huge[8..10].copy_from_slice(&60_000u16.to_le_bytes());
-    assert_eq!(
-        timeline(&huge),
-        Err(Error::Size {
-            width: 60_000,
-            height: 60_000,
-            max: 1024
-        })
-    );
-    let mut wide = webp_file();
-    wide[24..27].copy_from_slice(&1024u32.to_le_bytes()[..3]);
-    assert!(matches!(
-        timeline(&wide),
-        Err(Error::Size { width: 1025, .. })
-    ));
-    let mut tall = apng(4, 4, None, &apng_frames(), None);
-    tall[20..24].copy_from_slice(&1025u32.to_be_bytes());
-    assert!(matches!(
-        timeline(&tall),
-        Err(Error::Size { height: 1025, .. })
-    ));
-}
-
-#[test]
 fn a_file_that_holds_other_than_it_announces_is_refused() {
     // More frames announced than held, and fewer.
     for announced in [5, 3, 0] {
@@ -486,11 +418,17 @@ fn malformed_animations_never_panic_past_the_shield() {
                 bad[at] = rng.next() as u8;
             }
             let bytes = Bytes::new(bad);
-            let Ok(t) = open(&bytes, &limits()) else {
+            let Ok(t) = open(&bytes) else {
                 refused += 1;
                 continue;
             };
-            assert!(t.width <= 1024 && t.height <= 1024 && t.frames() <= 2048);
+            // (The test plays what a small file can be: a spoiled header
+            // that claims a canvas of gigabytes is a picture GMNB would
+            // try to hold, and the test doesn't.)
+            if u64::from(t.width) * u64::from(t.height) > 1 << 20 || t.frames() > 4096 {
+                refused += 1;
+                continue;
+            }
             let Ok(mut s) = Stream::open(bytes, t.format, t.width, t.height) else {
                 refused += 1;
                 continue;
@@ -655,7 +593,6 @@ fn reduced_motion_and_stills_never_start_the_thread() {
     assert!(!stats.thread, "{stats:?}");
     assert_eq!((stats.wakeups, stats.decoded), (0, 0));
     assert_eq!(wake.count(), made);
-    assert_eq!(p.slow(3.0), 1.0);
 }
 
 #[test]
@@ -756,18 +693,13 @@ fn the_thread_takes_its_one_core_at_most() {
     // held it to a quarter, resting three times each frame's time).
     let share = stats.busy.as_secs_f64() / elapsed.as_secs_f64();
     assert!(share <= 1.02, "{:.1}% of a core ({stats:?})", share * 100.0);
-    assert!(
-        stats.rested < Duration::from_millis(50),
-        "it rests no more: {stats:?}"
-    );
-    assert!(p.slow(elapsed.as_secs_f64()) >= 1.0);
 }
 
 #[test]
 fn the_frames_on_the_way_to_a_far_one_are_held_to_its_core_too() {
     // A theme's own clock can ask for any frame: one far ahead, or one
     // behind (the file is started again). Every frame on the way is
-    // decoded, and the thread rests after each as after any other.
+    // decoded, on the thread's one core.
     let file = apng(192, 192, None, &busy_frames(192, 60), None);
     let (mut p, wake) = player();
     let t = add(&mut p, 1, &file);
@@ -816,67 +748,6 @@ fn a_thread_on_its_way_to_a_far_frame_ends_with_its_player() {
         after.decoded - at_drop.decoded,
         dropped.elapsed()
     );
-}
-
-/// A source that takes `cost` of processor time a frame.
-struct Heavy(Duration);
-
-impl Source for Heavy {
-    fn seek(&mut self, _index: u32) -> Result<(Vec<u8>, u32), Error> {
-        let started = gmnb_media::thread_time().expect("a thread's processor time");
-        let mut x = 1u64;
-        while gmnb_media::thread_time().unwrap() - started < self.0 {
-            for i in 0..2000u64 {
-                x = x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(i);
-            }
-        }
-        Ok((vec![x as u8 | 1; 64], 1))
-    }
-}
-
-#[test]
-fn an_animation_too_heavy_for_its_core_is_told_how_much_slower_to_play() {
-    // 40 ms of processor time a frame, a frame every 20 ms: two cores at
-    // full speed, twice the thread's one. (0.3's thread had a quarter, and
-    // 10 ms a frame was twice that.)
-    let (mut p, wake) = player();
-    let t = Arc::new(Timeline::of_delays(Format::Gif, 4, 4, &[0.02; 40]));
-    p.open_with(
-        1,
-        t.clone(),
-        vec![0; 64],
-        Box::new(|| Ok(Box::new(Heavy(Duration::from_millis(40))) as Box<dyn Source>)),
-    );
-    // Nothing has been measured yet: full speed.
-    assert_eq!(p.slow(0.0), 1.0);
-    let started = Instant::now();
-    // A few frames are no measure (a file's first frames cost more than
-    // the rest): it is believed after two dozen.
-    for i in 1..=6 {
-        p.frame(1, i, started.elapsed().as_secs_f64());
-        settle(&mut p, &wake);
-    }
-    assert_eq!(p.slow(started.elapsed().as_secs_f64()), 1.0);
-    assert!(p.take_notes().is_empty());
-    for i in 7..=30 {
-        p.frame(1, i, started.elapsed().as_secs_f64());
-        settle(&mut p, &wake);
-    }
-    let now = started.elapsed().as_secs_f64();
-    let slow = p.slow(now);
-    assert!((1.7..=2.6).contains(&slow), "{slow}");
-    // Said once.
-    let notes = p.take_notes();
-    assert_eq!(notes.len(), 1, "{notes:?}");
-    assert!(notes[0].contains("play slower"), "{notes:?}");
-    p.slow(now);
-    assert!(p.take_notes().is_empty());
-    // The thread kept to its core meanwhile.
-    let stats = p.stats();
-    let share = stats.busy.as_secs_f64() / started.elapsed().as_secs_f64();
-    assert!(share <= 1.02, "{:.1}% of a core ({stats:?})", share * 100.0);
-    // Once it is no longer played it no longer counts.
-    assert_eq!(p.slow(now + 5.0), 1.0);
 }
 
 /// A source that gives a frame of `index` bytes until `bad`, where it

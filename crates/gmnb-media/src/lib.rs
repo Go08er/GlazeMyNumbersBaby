@@ -1,7 +1,7 @@
 //! A theme's pictures (docs/theming-media.md, "Pictures" and "For
 //! implementers"): what a file is, by its first bytes; stills decoded to
 //! RGBA; and animations (GIF, APNG, animated WebP) streamed frame by frame
-//! on one thread, which takes one core at most. (The field pass,
+//! on one thread. (The field pass,
 //! the app's until 0.4, is a theme's module now: `modules/field`.)
 //!
 //! No toolkit and no script engine: bytes in, RGBA bytes out. The app
@@ -11,8 +11,8 @@
 //!
 //! - A file is what its first bytes say ([`sniff`]), never what its name
 //!   says, and only four kinds are taken: PNG, JPEG, WebP, GIF.
-//! - Its size is read from its header ([`probe`]) and checked before
-//!   anything is decoded; each decoder also runs under its own limit.
+//! - Its size is read from its header ([`probe`]) before anything is
+//!   decoded, and what is decoded is the size it said.
 //! - A decoder that panics is caught ([`shielded`]) and the file refused.
 //! - Nothing here starts a thread until an animation needs a frame after
 //!   its first ([`Player`]).
@@ -23,14 +23,13 @@ mod player;
 mod sniff;
 mod still;
 mod stream;
-mod vp8l;
 
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-pub use anim::{AnimLimits, MIN_SHOWN, Timeline, open};
+pub use anim::{MIN_SHOWN, Timeline, open};
 pub use cpu::thread_time;
-pub use player::{Frame, Player, SHARE, Source, Stats, Watch, threads_started};
+pub use player::{Frame, Player, Source, Stats, Watch, threads_started};
 pub use sniff::{Format, Info, probe, sniff};
 pub use still::{Rgba, decode_still, premultiply};
 pub use stream::Stream;
@@ -42,9 +41,7 @@ pub enum Error {
     Unknown,
     /// A kind that can't be an animation (a JPEG).
     NotAnimation(Format),
-    /// Wider or taller than allowed, or of no size.
-    Size { width: u32, height: u32, max: u32 },
-    /// More frames than allowed.
+    /// More frames than a frame's number (a `u32`) can say.
     Frames { max: u32 },
     /// The file is cut short or malformed: what the decoder said.
     Broken(String),
@@ -62,9 +59,6 @@ impl fmt::Display for Error {
                     "a {format} file; an animation is a GIF, PNG or WebP file"
                 )
             }
-            Error::Size { width, height, max } => {
-                write!(f, "{width}×{height}; at most {max}×{max} is taken")
-            }
             Error::Frames { max } => write!(f, "more than {max} frames"),
             Error::Broken(why) => write!(f, "can't be decoded: {why}"),
             Error::Panicked(why) => write!(f, "can't be decoded: the decoder failed ({why})"),
@@ -74,20 +68,17 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// The longest message kept of what a decoder said.
-const MESSAGE: usize = 160;
-
 pub(crate) fn broken(why: impl fmt::Display) -> Error {
-    let mut text = why.to_string();
-    if text.len() > MESSAGE {
-        let mut end = MESSAGE;
-        while !text.is_char_boundary(end) {
-            end -= 1;
-        }
-        text.truncate(end);
-        text.push('…');
-    }
-    Error::Broken(text)
+    Error::Broken(why.to_string())
+}
+
+/// The bytes of a `width × height` picture at four bytes a pixel, checked
+/// (two sides' product is past `usize` for files that say so).
+pub(crate) fn rgba_len(width: usize, height: usize) -> Result<usize, Error> {
+    width
+        .checked_mul(height)
+        .and_then(|n| n.checked_mul(4))
+        .ok_or_else(|| broken("a picture too large to hold"))
 }
 
 /// Runs a decoder: a panic inside it is an [`Error::Panicked`], not the
@@ -102,10 +93,7 @@ pub fn shielded<T>(f: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
                 .map(|s| s.to_string())
                 .or_else(|| panic.downcast_ref::<String>().cloned())
                 .unwrap_or_else(|| "a panic".into());
-            let Error::Broken(text) = broken(what) else {
-                unreachable!()
-            };
-            Err(Error::Panicked(text))
+            Err(Error::Panicked(what))
         }
     }
 }

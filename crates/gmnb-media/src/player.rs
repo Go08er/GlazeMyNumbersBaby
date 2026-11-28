@@ -14,18 +14,18 @@
 //! | ahead | It becomes the frame shown; the frame after it is asked for. |
 //! | neither | It is asked for; the frame shown is drawn meanwhile. When it arrives it becomes the frame shown, [`Player::poll`] names the animation (whoever drew it draws again), and the frame after it is asked for. |
 //!
-//! **Its core.** After a frame that took `d` of processor time to decode
-//! and composite, the thread starts no other for `d (1 / SHARE - 1)`:
-//! nothing, now that [`SHARE`] is the whole core (0.3 rested `3d`, a
-//! quarter core). One thread serves every animation, so its core covers
-//! them together.
+//! **Its core.** One thread serves every animation, a frame at a time,
+//! as fast as it can decode them: what it can't keep up with is shown when
+//! it arrives. (0.3 rested `3d` after a frame of `d`, a quarter core, and
+//! 0.4 played animations slower when the thread fell behind; neither is
+//! done now.)
 //!
 //! **At rest** nothing is asked for, the thread blocks on its queue, and
 //! it is never woken ([`Stats::wakeups`] counts).
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -92,9 +92,6 @@ struct Done {
     key: u32,
     index: u32,
     pixels: Result<Vec<u8>, Error>,
-    /// The processor time it took, and how many frames were decoded.
-    cost: Duration,
-    decoded: u32,
 }
 
 /// What the thread and its player share.
@@ -105,7 +102,6 @@ struct Shared {
     wakeups: AtomicU64,
     decoded: AtomicU64,
     busy_nanos: AtomicU64,
-    rested_nanos: AtomicU64,
     ended: AtomicU64,
 }
 
@@ -122,8 +118,6 @@ pub struct Stats {
     pub decoded: u64,
     /// The processor time it spent decoding.
     pub busy: Duration,
-    /// The time it rested between frames to keep to its [`SHARE`].
-    pub rested: Duration,
 }
 
 struct Anim {
@@ -141,12 +135,6 @@ struct Anim {
     /// The file failed after its first frame: it stands on the frame
     /// shown.
     failed: bool,
-    /// Processor seconds a frame takes to decode (the mean of about a
-    /// pass), and how many frames have been measured.
-    cost: Option<f64>,
-    measured: u32,
-    /// When a frame was last asked for, in the caller's seconds.
-    last_asked: f64,
 }
 
 /// A theme's animations, playing.
@@ -157,19 +145,7 @@ pub struct Player {
     shared: Arc<Shared>,
     notify: Arc<dyn Fn() + Send + Sync>,
     notes: Vec<String>,
-    told_slow: bool,
 }
-
-/// How much of one processor core the thread may take: all of it, as one
-/// thread can (0.3 gave it a quarter; 0.4, round 23, the whole core). What
-/// it can't keep up with plays slower.
-pub const SHARE: f64 = 1.0;
-/// An animation counts towards the load while it was asked for a frame
-/// within this many seconds.
-const PLAYING: f64 = 1.0;
-/// Frames of an animation decoded before its mean cost is believed, and
-/// the fewest the mean is taken over.
-const MEASURED_FIRST: u32 = 24;
 
 impl Player {
     /// A player with no thread yet. `notify` is called, from the media
@@ -182,7 +158,6 @@ impl Player {
             shared: Arc::default(),
             notify: Arc::new(notify),
             notes: Vec::new(),
-            told_slow: false,
         }
     }
 
@@ -229,9 +204,6 @@ impl Player {
                 want: None,
                 asked: None,
                 failed: false,
-                cost: None,
-                measured: 0,
-                last_asked: f64::NEG_INFINITY,
             },
         );
     }
@@ -312,10 +284,10 @@ impl Player {
         }
     }
 
-    /// The frame to draw for a draw that wants frame `index` at `now`
-    /// (seconds on the caller's clock): that frame if it is there, else
-    /// the frame shown, with `index` asked for.
-    pub fn frame(&mut self, key: u32, index: u32, now: f64) -> Option<Arc<Frame>> {
+    /// The frame to draw for a draw that wants frame `index` (`_now`:
+    /// seconds on the caller's clock, which nothing reads now): that frame
+    /// if it is there, else the frame shown, with `index` asked for.
+    pub fn frame(&mut self, key: u32, index: u32, _now: f64) -> Option<Arc<Frame>> {
         let anim = self.anims.get_mut(&key)?;
         let index = index.min(anim.timeline.frames().saturating_sub(1));
         if anim.shown.index == index || anim.failed {
@@ -323,7 +295,6 @@ impl Player {
             anim.want = None;
             return Some(anim.shown.clone());
         }
-        anim.last_asked = now;
         if anim.ahead.as_ref().is_some_and(|f| f.index == index) || index == 0 {
             anim.shown = match anim.ahead.take() {
                 Some(ahead) if ahead.index == index => ahead,
@@ -374,19 +345,6 @@ impl Player {
                     continue;
                 }
             };
-            if d.decoded > 0 {
-                // The mean of the frames so far and, once a pass's worth
-                // is in it, of about the last pass. Frames of one file
-                // differ in what they cost (its first are the dearest,
-                // with cold caches and fresh memory), and what counts is
-                // what a pass takes.
-                let each = d.cost.as_secs_f64() / f64::from(d.decoded);
-                anim.measured = anim.measured.saturating_add(d.decoded);
-                let pass = anim.timeline.frames().max(MEASURED_FIRST);
-                let gain = f64::from(d.decoded) / f64::from(anim.measured.min(pass));
-                let mean = anim.cost.unwrap_or(each);
-                anim.cost = Some(mean + (each - mean) * gain.min(1.0));
-            }
             let frame = Arc::new(Frame {
                 index: d.index,
                 width: anim.timeline.width,
@@ -406,29 +364,6 @@ impl Player {
             // Else no draw waits for it any more: it is dropped.
         }
         changed
-    }
-
-    /// How much slower than its file says an animation must play for the
-    /// thread to keep to its [`SHARE`]: 1 unless the animations being
-    /// played at `now` take more than that to decode at full speed.
-    pub fn slow(&mut self, now: f64) -> f64 {
-        let load: f64 = self
-            .anims
-            .values()
-            .filter(|a| a.timeline.moves() && !a.failed && now - a.last_asked < PLAYING)
-            .filter(|a| a.measured >= MEASURED_FIRST)
-            .filter_map(|a| Some(a.cost? / a.timeline.mean_delay()))
-            .sum();
-        let slow = (load / SHARE).max(1.0);
-        if slow > 1.05 && !self.told_slow {
-            self.told_slow = true;
-            self.notes.push(format!(
-                "the theme's animations take {:.0}% of a processor core to decode, more than the \
-                 one core their thread has: they play slower",
-                load * 100.0
-            ));
-        }
-        if slow.is_finite() { slow } else { 1.0 }
     }
 
     /// What the theme's author should know, each message once.
@@ -465,7 +400,6 @@ impl Shared {
             wakeups: self.wakeups.load(Ordering::Relaxed),
             decoded: self.decoded.load(Ordering::Relaxed),
             busy: Duration::from_nanos(self.busy_nanos.load(Ordering::Relaxed)),
-            rested: Duration::from_nanos(self.rested_nanos.load(Ordering::Relaxed)),
         }
     }
 }
@@ -498,33 +432,17 @@ impl Asked {
     }
 }
 
-/// Rests until `until`, taking in what is asked meanwhile. `false`: the
-/// player has gone (the thread ends at once, not after its rest).
-fn rest(rx: &Receiver<Message>, asked: &mut Asked, shared: &Shared, until: Instant) -> bool {
-    let from = Instant::now();
-    // (What was asked, and whether the player is still there, even when
-    // there is no rest to take: with the whole core there never is.)
+/// Takes in what has been asked meanwhile: only the latest frame of each
+/// animation counts. `false`: the player has gone (the thread ends at
+/// once).
+fn take_asked(rx: &Receiver<Message>, asked: &mut Asked) -> bool {
     loop {
         match rx.try_recv() {
             Ok(message) => asked.take(message),
-            Err(TryRecvError::Empty) => break,
+            Err(TryRecvError::Empty) => return true,
             Err(TryRecvError::Disconnected) => return false,
         }
     }
-    loop {
-        let now = Instant::now();
-        if now >= until {
-            break;
-        }
-        match rx.recv_timeout(until - now) {
-            Ok(message) => asked.take(message),
-            Err(RecvTimeoutError::Timeout) => break,
-            Err(RecvTimeoutError::Disconnected) => return false,
-        }
-    }
-    let rested = from.elapsed().as_nanos() as u64;
-    shared.rested_nanos.fetch_add(rested, Ordering::Relaxed);
-    true
 }
 
 /// The processor time since `cpu` (the wall's since `wall` where the
@@ -546,8 +464,6 @@ fn run(rx: Receiver<Message>, shared: &Shared, notify: &(dyn Fn() + Send + Sync)
     }
     let _ended = Ended(shared);
     let mut asked = Asked::default();
-    // Not before this: what the last frame took, times `1 / SHARE - 1`.
-    let mut rest_until: Option<Instant> = None;
     loop {
         if asked.wants.is_empty() {
             // At rest: nothing wakes the thread but a message.
@@ -557,29 +473,16 @@ fn run(rx: Receiver<Message>, shared: &Shared, notify: &(dyn Fn() + Send + Sync)
             shared.wakeups.fetch_add(1, Ordering::Relaxed);
             asked.take(message);
         }
-        if let Some(until) = rest_until.take()
-            && !rest(&rx, &mut asked, shared, until)
-        {
+        if !take_asked(&rx, &mut asked) {
             return;
-        }
-        // What was asked meanwhile: only the latest of each animation
-        // counts.
-        loop {
-            match rx.try_recv() {
-                Ok(message) => asked.take(message),
-                Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) => return,
-            }
         }
         if asked.wants.is_empty() {
             continue;
         }
         let (key, mut index) = asked.wants.remove(0);
-        // A frame at a time, with the rest after each: the frames on the
-        // way to one far ahead (or, from the start again, to one behind)
-        // are held to the thread's share like any other.
-        let mut cost = Duration::ZERO;
-        let mut decoded = 0;
+        // A frame at a time, taking in what is asked after each: the
+        // frames on the way to one far ahead (or, from the start again, to
+        // one behind) give way to a later frame asked meanwhile.
         let result = loop {
             let Some(source) = asked.sources.get_mut(&key) else {
                 // Closed meanwhile.
@@ -591,23 +494,17 @@ fn run(rx: Receiver<Message>, shared: &Shared, notify: &(dyn Fn() + Send + Sync)
                 Err(e) => Err(e.clone()),
             };
             let took = spent(cpu, wall);
-            cost += took;
             shared
                 .busy_nanos
                 .fetch_add(took.as_nanos() as u64, Ordering::Relaxed);
-            rest_until = Some(Instant::now() + took.mul_f64(1.0 / SHARE - 1.0));
             match step {
                 Ok(Some((pixels, n))) => {
-                    decoded += n;
                     shared.decoded.fetch_add(u64::from(n), Ordering::Relaxed);
                     break Some(Ok(pixels));
                 }
                 Ok(None) => {
-                    decoded += 1;
                     shared.decoded.fetch_add(1, Ordering::Relaxed);
-                    if let Some(until) = rest_until.take()
-                        && !rest(&rx, &mut asked, shared, until)
-                    {
+                    if !take_asked(&rx, &mut asked) {
                         return;
                     }
                     // A later frame of this animation, asked for
@@ -630,13 +527,7 @@ fn run(rx: Receiver<Message>, shared: &Shared, notify: &(dyn Fn() + Send + Sync)
             .done
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .push(Done {
-                key,
-                index,
-                pixels,
-                cost,
-                decoded,
-            });
+            .push(Done { key, index, pixels });
         notify();
     }
 }

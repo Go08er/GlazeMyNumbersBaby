@@ -218,14 +218,13 @@ pub fn probe(bytes: &[u8]) -> Result<Info, Error> {
     info.ok_or_else(|| crate::broken(format_args!("the {format} file is cut short")))
 }
 
-/// Refuses a picture of no size, or wider or taller than `max`.
-pub(crate) fn check_size(info: &Info, max: u32) -> Result<(), Error> {
-    if info.width == 0 || info.height == 0 || info.width > max || info.height > max {
-        return Err(Error::Size {
-            width: info.width,
-            height: info.height,
-            max,
-        });
+/// Refuses a picture of no size: there is nothing to decode.
+pub(crate) fn check_size(info: &Info) -> Result<(), Error> {
+    if info.width == 0 || info.height == 0 {
+        return Err(crate::broken(format_args!(
+            "{}×{}, a picture of no size",
+            info.width, info.height
+        )));
     }
     Ok(())
 }

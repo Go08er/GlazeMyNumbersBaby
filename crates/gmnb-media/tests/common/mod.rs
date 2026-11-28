@@ -8,7 +8,7 @@ use std::borrow::Cow;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
-use gmnb_media::{AnimLimits, Bytes, Error, Player, Timeline, open};
+use gmnb_media::{Bytes, Error, Player, Timeline, open};
 
 pub const RED: [u8; 4] = [255, 0, 0, 255];
 pub const GREEN: [u8; 4] = [0, 255, 0, 255];
@@ -540,9 +540,9 @@ pub fn webp_liars() -> Vec<(&'static str, Vec<u8>, bool)> {
 
 // ---- The player ------------------------------------------------------------------
 
-/// An animation's timeline, under the caps a theme's animation has.
+/// An animation's timeline.
 pub fn timeline(file: &[u8]) -> Result<Timeline, Error> {
-    open(&Bytes::new(file.to_vec()), &AnimLimits::default())
+    open(&Bytes::new(file.to_vec()))
 }
 
 /// Counts the thread's "a frame has arrived" calls, and waits for them.

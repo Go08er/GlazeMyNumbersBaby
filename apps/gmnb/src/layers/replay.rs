@@ -245,15 +245,14 @@ impl Cache {
 
     /// Takes in the animation frames that have arrived from the media
     /// thread: the animations whose frame shown changed (whoever drew one
-    /// draws again), what the theme's author should know, and how much
-    /// slower than their files say the animations are to play.
-    pub fn arrived(&self, now: f64) -> (Vec<ImageId>, Vec<String>, f64) {
+    /// draws again), and what the theme's author should know.
+    pub fn arrived(&self) -> (Vec<ImageId>, Vec<String>) {
         let mut player = self.player.borrow_mut();
         let Some(player) = player.as_mut() else {
-            return (Vec::new(), Vec::new(), 1.0);
+            return (Vec::new(), Vec::new());
         };
         let changed = player.poll().into_iter().map(ImageId).collect();
-        (changed, player.take_notes(), player.slow(now))
+        (changed, player.take_notes())
     }
 
     /// The texture of a theme's picture, as `draw:image` and `draw:tile`

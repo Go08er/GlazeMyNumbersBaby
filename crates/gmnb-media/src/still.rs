@@ -5,7 +5,7 @@ use std::io::Cursor;
 
 use crate::sniff::{Format, check_size, probe};
 use crate::stream::Stream;
-use crate::{Bytes, Error, broken, shielded};
+use crate::{Bytes, Error, broken, rgba_len, shielded};
 
 /// A decoded picture: RGBA8, **premultiplied**, `width × 4` bytes a row,
 /// rows from the top.
@@ -32,18 +32,13 @@ pub fn premultiply(pixels: &mut [u8]) {
     }
 }
 
-/// What a decoder may allocate for a picture of this size: its pixels
-/// twice over, and a little for its tables.
-pub(crate) fn decoder_room(width: u32, height: u32) -> usize {
-    (width as usize) * (height as usize) * 8 + (1 << 20)
-}
-
 /// The PNG decoder set up as every PNG here is read: palettes and low bit
 /// depths expanded, transparency as an alpha channel, 16 bits reduced to
-/// 8, within `room` bytes of its own.
-pub(crate) fn png_decoder(bytes: Bytes, room: usize) -> png::Decoder<Cursor<Bytes>> {
+/// 8, and no limit of its own on what it holds (the crate's default is
+/// 64 MiB).
+pub(crate) fn png_decoder(bytes: Bytes) -> png::Decoder<Cursor<Bytes>> {
     let mut decoder =
-        png::Decoder::new_with_limits(Cursor::new(bytes), png::Limits { bytes: room });
+        png::Decoder::new_with_limits(Cursor::new(bytes), png::Limits { bytes: usize::MAX });
     decoder.set_transformations(
         png::Transformations::EXPAND | png::Transformations::ALPHA | png::Transformations::STRIP_16,
     );
@@ -85,9 +80,7 @@ pub(crate) fn png_row(color: png::ColorType, row: &[u8], out: &mut [u8]) -> Resu
 }
 
 fn png_still(bytes: Bytes, width: u32, height: u32) -> Result<Vec<u8>, Error> {
-    let mut reader = png_decoder(bytes, decoder_room(width, height))
-        .read_info()
-        .map_err(broken)?;
+    let mut reader = png_decoder(bytes).read_info().map_err(broken)?;
     let size = reader
         .output_buffer_size()
         .ok_or_else(|| broken("a picture too large to hold"))?;
@@ -102,7 +95,7 @@ fn png_still(bytes: Bytes, width: u32, height: u32) -> Result<Vec<u8>, Error> {
         buf.truncate(frame.buffer_size());
         return Ok(buf);
     }
-    let mut out = vec![0; width as usize * height as usize * 4];
+    let mut out = vec![0; rgba_len(width as usize, height as usize)?];
     let rows = buf.chunks_exact(frame.line_size);
     for (o, i) in out.chunks_exact_mut(width as usize * 4).zip(rows) {
         png_row(frame.color_type, &i[..frame.line_size], o)?;
@@ -110,15 +103,17 @@ fn png_still(bytes: Bytes, width: u32, height: u32) -> Result<Vec<u8>, Error> {
     Ok(out)
 }
 
-fn jpeg_still(bytes: &[u8], width: u32, height: u32, max: u32) -> Result<Vec<u8>, Error> {
+fn jpeg_still(bytes: &[u8], width: u32, height: u32) -> Result<Vec<u8>, Error> {
     use zune_jpeg::zune_core::bytestream::ZCursor;
     use zune_jpeg::zune_core::colorspace::ColorSpace;
     use zune_jpeg::zune_core::options::DecoderOptions;
-    // zune's portable code (none of its SIMD paths is even built), its
-    // default of 100 scans at most, and RGBA out.
+    // zune's portable code (none of its SIMD paths is even built), RGBA
+    // out, and none of its own limits: its defaults are 16,384 a side and
+    // 100 scans, and a JPEG's sides are 65,535 at most by its format.
     let options = DecoderOptions::new_safe()
-        .set_max_width(max as usize)
-        .set_max_height(max as usize)
+        .set_max_width(usize::MAX)
+        .set_max_height(usize::MAX)
+        .jpeg_set_max_scans(usize::MAX)
         .jpeg_set_out_colorspace(ColorSpace::RGBA);
     let mut decoder = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(bytes), options);
     decoder.decode_headers().map_err(broken)?;
@@ -141,23 +136,22 @@ pub(crate) fn expand_rgb(pixels: &mut [u8]) {
     }
 }
 
-/// Decodes a still picture, at most `max_side` wide and tall, to
-/// premultiplied RGBA8.
+/// Decodes a still picture to premultiplied RGBA8.
 ///
 /// 1. The kind, by the first bytes; anything but the four is refused.
-/// 2. The size, from the header: refused over `max_side`, before any
-///    pixel is decoded.
-/// 3. The decoder, under its own limits, any panic caught.
+/// 2. The size, from the header: a picture of no size is refused, before
+///    any pixel is decoded.
+/// 3. The decoder, any panic caught.
 ///
 /// 16-bit PNGs are reduced to 8 bits; colour profiles and rotation tags
 /// are ignored. Of a file that moves, the first picture.
-pub fn decode_still(bytes: &Bytes, max_side: u32) -> Result<Rgba, Error> {
+pub fn decode_still(bytes: &Bytes) -> Result<Rgba, Error> {
     let info = probe(bytes)?;
-    check_size(&info, max_side)?;
+    check_size(&info)?;
     let (width, height) = (info.width, info.height);
     let mut pixels = shielded(|| match info.format {
         Format::Png => png_still(bytes.clone(), width, height),
-        Format::Jpeg => jpeg_still(bytes, width, height, max_side),
+        Format::Jpeg => jpeg_still(bytes, width, height),
         // A GIF's or a WebP's first frame, on its canvas.
         Format::Gif | Format::Webp => {
             let mut stream = Stream::open(bytes.clone(), info.format, width, height)?;
@@ -165,7 +159,7 @@ pub fn decode_still(bytes: &Bytes, max_side: u32) -> Result<Rgba, Error> {
             Ok(stream.take_canvas())
         }
     })?;
-    if pixels.len() != width as usize * height as usize * 4 {
+    if pixels.len() != rgba_len(width as usize, height as usize)? {
         return Err(broken("the decoder gave a picture of another size"));
     }
     premultiply(&mut pixels);
