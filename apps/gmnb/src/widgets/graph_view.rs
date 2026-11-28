@@ -155,11 +155,6 @@ mod imp {
 
         fn snapshot(&self, s: &gtk::Snapshot) {
             self.obj().draw(s);
-            // The frame-rate floor: the plot is the app's cost, not a
-            // theme's style's.
-            if let Some(hub) = crate::theme::Hub::current() {
-                hub.layers().floor.graph();
-            }
         }
     }
 }

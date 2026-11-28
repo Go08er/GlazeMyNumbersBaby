@@ -55,10 +55,6 @@ type StyleCall = Box<dyn Fn(&Rc<Style>) -> bool>;
 type SoundSubscriber = Box<dyn Fn(&str) -> bool>;
 /// How the user is told something (a toast).
 type Tell = Box<dyn Fn(&str)>;
-/// How the marks of slow themes are saved: all of them, and the theme the
-/// floor has just unselected (Settings' choice, if it was that theme,
-/// becomes the base look).
-type KeepSlow = Box<dyn Fn(&BTreeMap<String, crate::floor::Mark>, Option<&str>)>;
 
 /// An option given as text for this run (`GMNB_THEME_OPTIONS`), as `def`
 /// takes it.
@@ -97,11 +93,6 @@ pub struct Config {
     pub sound_volume: f32,
     /// What became of the built-in themes as GMNB started.
     pub built_ins: BuiltIns,
-    /// The themes the frame-rate floor marked slow ([`crate::floor`]).
-    pub slow: BTreeMap<String, crate::floor::Mark>,
-    /// `theme` is this run's own choice (`--theme`, `GMNB_THEME`,
-    /// `GMNB_THEME_DIR`, `GMNB_PALETTE`), not the saved one.
-    pub run_choice: bool,
 }
 
 /// What GMNB has made of its built-in themes this run
@@ -164,8 +155,6 @@ pub struct Stats {
     pub textures: usize,
     /// What the theme's animations have cost: the media thread.
     pub media: crate::layers::replay::MediaStats,
-    /// What the frame-rate floor has seen.
-    pub floor: crate::floor::Stats,
     /// What the sound engine has done, and whether its thread exists.
     pub sound: gmnb_sound::Stats,
     pub sound_thread: bool,
@@ -199,18 +188,6 @@ struct Pending {
     token: u64,
     id: String,
     theme: Theme,
-    /// Its files as they were loaded ([`Hub::shown_files`]).
-    files: Option<String>,
-}
-
-/// The theme the frame-rate floor charges a frame to ([`Hub::floor_watched`]):
-/// its id and the load it shows from. What the floor decides of a frame is
-/// done once the frame is done, and only if the same load of the same theme
-/// is the one watched then.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Watched {
-    id: String,
-    load: u64,
 }
 
 pub struct Hub {
@@ -218,12 +195,6 @@ pub struct Hub {
     /// The theme chosen last, while its modules compile: the one showing
     /// stays meanwhile.
     pending: RefCell<Option<Pending>>,
-    /// The files of the theme showing as they were loaded
-    /// ([`crate::floor::fingerprint`], taken before its file ran; `None`
-    /// for GMNB's own copy of a built-in theme, whose files never change):
-    /// what its mark is of. (Its folder as it was when the floor caught it
-    /// marked the replacement of files replaced while the theme ran.)
-    shown_files: RefCell<Option<String>>,
     /// The chosen theme's source while it failed to load (it shows the base
     /// look): where Settings' watch looks for its module mended.
     failed: RefCell<Option<Source>>,
@@ -235,10 +206,6 @@ pub struct Hub {
     /// The theme chosen: "" for the base look. It may not be loaded (not
     /// installed, or failed).
     active: RefCell<String>,
-    /// The theme chosen is this run's own (`--theme`, `GMNB_THEME`…,
-    /// [`Hub::set_run_theme`]), not Settings' saved one: the floor
-    /// unselecting it leaves the saved choice as it is.
-    run_choice: Cell<bool>,
     /// Why the chosen theme isn't the one showing.
     error: RefCell<Option<String>>,
     /// What the theme's author should know, latest last.
@@ -314,12 +281,6 @@ pub struct Hub {
     told_sound_off: Cell<bool>,
     /// `GMNB_SOUND_TRACE`: a line on stderr for each event sound hears.
     trace: bool,
-    /// The themes the frame-rate floor marked slow, and how they are saved.
-    slow: RefCell<BTreeMap<String, crate::floor::Mark>>,
-    keep_slow: RefCell<Option<KeepSlow>>,
-    /// The marks changed before there was a way to save them (a mark
-    /// dropped as GMNB started, its theme's files changed): saved then.
-    slow_unsaved: Cell<bool>,
 }
 
 thread_local! {
@@ -428,12 +389,10 @@ impl Hub {
         let hub = Rc::new(Hub {
             theme: RefCell::new(None),
             pending: RefCell::new(None),
-            shown_files: RefCell::new(None),
             failed: RefCell::new(None),
             failed_modules: RefCell::default(),
             loads: Cell::new(0),
             active: RefCell::new(String::new()),
-            run_choice: Cell::new(config.run_choice),
             error: RefCell::new(None),
             notes: RefCell::default(),
             style_failed: Cell::new(false),
@@ -473,9 +432,6 @@ impl Hub {
             sound_subscribers: RefCell::default(),
             told_sound_off: Cell::new(false),
             trace: std::env::var_os("GMNB_SOUND_TRACE").is_some(),
-            slow: RefCell::new(config.slow),
-            keep_slow: RefCell::new(None),
-            slow_unsaved: Cell::new(false),
         });
         hub.layers.set_hub(&hub);
         {
@@ -761,19 +717,6 @@ impl Hub {
         self.tell.replace(Some(Box::new(tell)));
     }
 
-    /// How the marks of slow themes are saved ([`crate::floor`]): with the
-    /// theme the floor unselected, if it did. What changed before (a mark
-    /// dropped as GMNB started) is saved now.
-    pub fn set_keep_slow(
-        &self,
-        keep: impl Fn(&BTreeMap<String, crate::floor::Mark>, Option<&str>) + 'static,
-    ) {
-        self.keep_slow.replace(Some(Box::new(keep)));
-        if self.slow_unsaved.take() {
-            self.persist_slow(None);
-        }
-    }
-
     /// How the user is told while Settings is open (`None` once it has
     /// closed): what [`Hub::set_tell`] says goes there meanwhile.
     pub fn set_front_tell(&self, tell: Option<Tell>) {
@@ -795,20 +738,17 @@ impl Hub {
     /// Chooses a theme ("" or "base": the base look) and shows it: Settings'
     /// choice, which it saves.
     pub fn set_theme(&self, id: &str) {
-        self.run_choice.set(false);
         self.load(id, Load::Chosen);
     }
 
     /// The same for this run alone (`GMNB_STEPS`' `theme:`, the bench), as
-    /// `--theme` chooses: the saved choice is left as it is, also by the
-    /// floor ([`Hub::floor_tripped`]).
+    /// `--theme` chooses: the saved choice is left as it is.
     /// Settings, which didn't load it, is told once it shows (as when a
     /// theme switches in after its compile), and builds its rows again
     /// (Astra's eleventh review, item 1: the rows of the theme before stayed,
     /// and wrote to the theme loaded). Settings' own loads (a choice, Reload,
     /// a module changed, a theme gone or back) build them again themselves.
     pub fn set_run_theme(&self, id: &str) {
-        self.run_choice.set(true);
         self.load(id, Load::Run);
         if self.pending.borrow().is_none() {
             let style = self.style();
@@ -846,7 +786,6 @@ impl Hub {
         self.switch(
             id,
             Some(Err(themes::LoadError::Read(crate::crash::NOTE.to_string()))),
-            None,
         );
         self.tell(&crate::crash::told(id));
     }
@@ -886,11 +825,15 @@ impl Hub {
         if source.is_some() {
             crate::crash::on(id);
         }
-        let (loaded, job, files) = match source {
-            None => (None, None, None),
+        let (loaded, job) = match source {
+            None => (None, None),
             Some(source) => {
-                let (loaded, job, files) = read_theme(&source);
-                (Some(loaded), job, files)
+                let mut loaded = Theme::load(source, Limits::default());
+                let job = match &mut loaded {
+                    Ok(theme) => theme.prepare_modules(),
+                    Err(_) => None,
+                };
+                (Some(loaded), job)
             }
         };
         if let Some(job) = job {
@@ -906,7 +849,7 @@ impl Hub {
                     let Some(Ok(theme)) = loaded else {
                         unreachable!("a job is a loaded theme's")
                     };
-                    self.switch_compiled(id, theme, done, files);
+                    self.switch_compiled(id, theme, done);
                     return;
                 }
                 None => {
@@ -923,7 +866,6 @@ impl Hub {
                         token,
                         id: id.to_string(),
                         theme,
-                        files,
                     }));
                     // Nothing showing (GMNB starting, its wait for the
                     // compile over): the base look meanwhile, put in place
@@ -943,7 +885,7 @@ impl Hub {
                 }
             }
         }
-        self.switch(id, loaded, files);
+        self.switch(id, loaded);
     }
 
     /// Whether the theme of the load `token` waits for its modules still
@@ -959,13 +901,10 @@ impl Hub {
     /// the one chosen last, it is started and switches in now.
     pub fn compiled(&self, token: u64, done: gmnb_theme::module::Compiled) {
         let pending = self.pending.borrow_mut().take_if(|p| p.token == token);
-        let Some(Pending {
-            id, theme, files, ..
-        }) = pending
-        else {
+        let Some(Pending { id, theme, .. }) = pending else {
             return;
         };
-        self.switch_compiled(&id, theme, done, files);
+        self.switch_compiled(&id, theme, done);
         let style = self.style();
         tell_all(&self.switch_subscribers, &style);
     }
@@ -975,33 +914,22 @@ impl Hub {
     /// installed, as Settings' watch would find a moment later, or never if
     /// Settings closed first (Astra's fifth review, item 3), or as GMNB
     /// starts, which waits for its compile (the sixth, item 2).
-    fn switch_compiled(
-        &self,
-        id: &str,
-        mut theme: Theme,
-        done: gmnb_theme::module::Compiled,
-        files: Option<String>,
-    ) {
+    fn switch_compiled(&self, id: &str, mut theme: Theme, done: gmnb_theme::module::Compiled) {
         if theme
             .source
             .dir()
             .is_some_and(|dir| !themes::is_theme_folder(dir))
         {
-            self.switch(id, None, None);
+            self.switch(id, None);
         } else {
             theme.install_modules(done);
-            self.switch(id, Some(Ok(theme)), files);
+            self.switch(id, Some(Ok(theme)));
         }
     }
 
     /// Shows the theme loaded for `id` (`None`: it isn't installed), the
-    /// one showing let go. `files`: its files as they were loaded.
-    fn switch(
-        &self,
-        id: &str,
-        loaded: Option<Result<Theme, themes::LoadError>>,
-        files: Option<String>,
-    ) {
+    /// one showing let go.
+    fn switch(&self, id: &str, loaded: Option<Result<Theme, themes::LoadError>>) {
         *self.active.borrow_mut() = id.to_string();
         self.error.replace(None);
         self.missing.set(false);
@@ -1014,7 +942,6 @@ impl Hub {
         // a time but while a theme's file runs, and while its modules
         // compile.
         self.theme.replace(None);
-        self.shown_files.replace(None);
         self.epoch.set(self.epoch.get() + 1);
         if !id.is_empty() {
             match loaded {
@@ -1032,10 +959,7 @@ impl Hub {
                     if let Some(measure) = self.measure.borrow().as_ref() {
                         theme.api().set_measure(measure.clone());
                     }
-                    let source = theme.source.clone();
                     self.theme.replace(Some(theme));
-                    self.shown_files.replace(files);
-                    self.recheck_mark(&source);
                 }
                 Some(Err(e)) => {
                     self.failed
@@ -1154,10 +1078,6 @@ impl Hub {
     /// The window came on screen, or left it.
     fn on_screen(&self, shown: bool) {
         self.on_screen.set(shown.then(Instant::now));
-        if shown {
-            // The window drawn whole again: its frames settle first.
-            self.layers.floor.restart();
-        }
     }
 
     /// One event, in the window's coordinates: what it plays ("From
@@ -1493,8 +1413,6 @@ impl Hub {
         // whether or not the style did.
         if ctx_changed {
             self.layers.ctx_changed();
-            // Every layer drawn again for it: the floor lets it settle.
-            self.layers.floor.restart();
         }
         // A `style` that failed leaves the last one that worked standing
         // (the base look, if none did).
@@ -1511,10 +1429,6 @@ impl Hub {
         }
         let style = Rc::new(resolved.style);
         let changed = **self.style.borrow() != *style;
-        if changed {
-            // The window restyled: its frames settle first.
-            self.layers.floor.restart();
-        }
         self.style.replace(style.clone());
         if changed || self.stats.get().main_loads == 0 {
             self.write(&style, drag);
@@ -1585,18 +1499,6 @@ impl Hub {
         window.connect_unmap(|_| {
             if let Some(hub) = Hub::current() {
                 hub.on_screen(false);
-            }
-        });
-        // The frame-rate floor watches the window's frame clock, which
-        // exists once it is realized (while a theme is loaded).
-        window.connect_realize(|_| {
-            if let Some(hub) = Hub::current() {
-                hub.sync_floor();
-            }
-        });
-        window.connect_unrealize(|_| {
-            if let Some(hub) = Hub::current() {
-                hub.layers.floor.sync(None, false);
             }
         });
         self.sync_window(&window, &self.style());
@@ -1768,11 +1670,6 @@ impl Hub {
             Some(t) => (t.is_dead(), !t.draws(kind), t.def.meta.name.clone()),
         });
         self.layers.sync_drawn();
-        if off {
-            // What the window draws changed (a theme left with no layer is
-            // counted by its other frames): its frames settle afresh.
-            self.layers.floor.restart();
-        }
         if dead {
             self.layers.after_frame(|| {
                 if let Some(hub) = Hub::current() {
@@ -1843,239 +1740,6 @@ impl Hub {
                 tell_all(&hub.switch_subscribers, &style);
             }
         });
-    }
-
-    // ---- The frame-rate floor ------------------------------------------------------
-
-    /// Hooks the frame-rate floor on the main window's frame clock while a
-    /// theme is loaded and the window realized; unhooks it otherwise (the
-    /// base look has no handler there).
-    pub fn sync_floor(&self) {
-        let window = self.windows.borrow().iter().find_map(|w| w.upgrade());
-        let on = self.theme.try_borrow().is_ok_and(|t| t.is_some());
-        self.layers
-            .floor
-            .sync(window.as_ref().filter(|w| w.is_realized()), on);
-    }
-
-    /// The theme the floor charges a frame to: the one showing, as it was
-    /// loaded, unless one is waiting for its modules or the user chose to
-    /// use it anyway.
-    pub fn floor_watched(&self) -> Option<Watched> {
-        if self.pending.try_borrow().ok()?.is_some() {
-            return None;
-        }
-        let id = self.theme.try_borrow().ok()?.as_ref()?.source.id.clone();
-        let anyway = self.slow.borrow().get(&id).is_some_and(|m| m.anyway);
-        (!anyway).then(|| Watched {
-            id,
-            load: self.loads.get(),
-        })
-    }
-
-    /// The floor fired on a frame charged to `watched`: once the frame is
-    /// done, that theme is caught ([`Hub::floor_tripped`]), if it is still
-    /// the one watched, as it was loaded then.
-    pub fn floor_caught(&self, watched: Watched, caught: crate::floor::Caught) {
-        self.layers.after_frame(move || {
-            if let Some(hub) = Hub::current() {
-                hub.floor_tripped(&watched, caught);
-            }
-        });
-    }
-
-    /// The floor counted [`crate::floor::CLEAR_AFTER`] frames charged to
-    /// `watched` without firing: once the frame is done, its mark goes
-    /// ([`Hub::floor_cleared`]), on the same terms.
-    pub fn floor_clean(&self, watched: Watched) {
-        self.layers.after_frame(move || {
-            if let Some(hub) = Hub::current() {
-                hub.floor_cleared(&watched);
-            }
-        });
-    }
-
-    /// The floor caught `watched`, the theme showing: it is switched off
-    /// (the base look), unselected (Settings' choice is the base look, saved
-    /// if the saved choice was this theme, but for a run's own choice),
-    /// marked slow, and the user told. Nothing, if another theme, or
-    /// another load of it, is watched now (one chosen, or the one showing
-    /// loaded again, before the frame's verdict came to be done).
-    fn floor_tripped(&self, watched: &Watched, caught: crate::floor::Caught) {
-        if self.floor_watched().as_ref() != Some(watched) {
-            return;
-        }
-        let id = watched.id.clone();
-        let Some((name, source)) =
-            self.with_theme(|t| t.map(|t| (t.def.meta.name.clone(), t.source.clone())))
-        else {
-            return;
-        };
-        let mark = crate::floor::Mark {
-            files: self.files_shown(&source),
-            caught,
-            at: unix_now(),
-            anyway: false,
-        };
-        {
-            let mut slow = self.slow.borrow_mut();
-            slow.insert(id.clone(), mark);
-            crate::floor::keep_newest(&mut slow, &id);
-        }
-        // A theme waiting for its modules doesn't switch in after this, nor
-        // is its compile started.
-        self.pending.replace(None);
-        crate::compile::let_go();
-        self.switch("", None, None);
-        // (A run's own choice of the saved theme leaves it saved, A4.)
-        self.persist_slow((!self.run_choice.get()).then_some(id.as_str()));
-        self.tell(&format!(
-            "Theme “{name}” was switched off: too slow on this computer ({})",
-            caught.said()
-        ));
-        // Settings, if it is open, lists the mark.
-        let style = self.style();
-        tell_all(&self.switch_subscribers, &style);
-    }
-
-    /// The floor watched the marked theme `watched` long enough without
-    /// catching it: it is fast enough on this computer now (if it is still
-    /// the one watched, as it was loaded then).
-    fn floor_cleared(&self, watched: &Watched) {
-        if self.floor_watched().as_ref() != Some(watched) {
-            return;
-        }
-        let id = watched.id.as_str();
-        if self.slow.borrow_mut().remove(id).is_some() {
-            eprintln!(
-                "gmnb: theme “{id}” ran {} frames above the frame-rate floor: no longer marked slow",
-                crate::floor::CLEAR_AFTER
-            );
-            self.persist_slow(None);
-        }
-    }
-
-    /// The files of the theme showing, `source`, as they were loaded
-    /// ([`Hub::shown_files`]; GMNB's own copy of a built-in theme, what it
-    /// carries).
-    fn files_shown(&self, source: &Source) -> String {
-        self.shown_files
-            .borrow()
-            .clone()
-            .unwrap_or_else(|| crate::floor::fingerprint(source))
-    }
-
-    /// A marked theme switched in: its mark goes if its files changed.
-    fn recheck_mark(&self, source: &Source) {
-        let Some((files, anyway)) = self
-            .slow
-            .borrow()
-            .get(&source.id)
-            .map(|m| (m.files.clone(), m.anyway))
-        else {
-            return;
-        };
-        let now = self.files_shown(source);
-        // Its code past what is read of it can't be judged: used anyway, the
-        // mark and its *Use anyway* stay (Gemini's second review, item 1).
-        let unjudged = anyway && crate::floor::parts(&now).1 == Some(crate::floor::OVER);
-        if !unjudged && !crate::floor::still(&files, &now) {
-            self.slow.borrow_mut().remove(&source.id);
-            eprintln!(
-                "gmnb: theme “{}”'s files changed since it was too slow: no longer marked slow",
-                source.id
-            );
-            self.persist_slow(None);
-        }
-    }
-
-    /// The mark of the theme `id`, if the floor marked it slow.
-    pub fn slow_mark(&self, id: &str) -> Option<crate::floor::Mark> {
-        self.slow.borrow().get(id).cloned()
-    }
-
-    /// Settings lists the themes: the mark of a theme no longer installed,
-    /// or whose files changed, goes. Each is judged by its own folder,
-    /// whether or not Settings lists it (A3: a marked theme past the
-    /// [`themes::MAX_USER_FOLDERS`] listed lost its mark, and its *Use
-    /// anyway*).
-    pub fn check_slow_marks(&self) {
-        if self.slow.borrow().is_empty() {
-            return;
-        }
-        let sources = self.sources();
-        let stale: Vec<String> = self
-            .slow
-            .borrow()
-            .iter()
-            .filter(|(id, mark)| {
-                installed_files(id, &sources)
-                    .is_none_or(|now| !crate::floor::still(&mark.files, &now))
-            })
-            .map(|(id, _)| id.clone())
-            .collect();
-        if stale.is_empty() {
-            return;
-        }
-        {
-            let mut slow = self.slow.borrow_mut();
-            for id in &stale {
-                slow.remove(id);
-            }
-        }
-        self.persist_slow(None);
-    }
-
-    /// Settings' *Use anyway* for the marked theme `id`: on, the floor
-    /// never switches it off; off, it is watched afresh.
-    pub fn set_slow_anyway(&self, id: &str, on: bool) {
-        let changed = match self.slow.borrow_mut().get_mut(id) {
-            Some(mark) if mark.anyway != on => {
-                mark.anyway = on;
-                true
-            }
-            _ => false,
-        };
-        if !changed {
-            return;
-        }
-        self.persist_slow(None);
-        if !on && self.with_theme(|t| t.is_some_and(|t| t.source.id == id)) {
-            self.layers.floor.watch_afresh();
-        }
-    }
-
-    fn persist_slow(&self, unselected: Option<&str>) {
-        match self.keep_slow.borrow().as_ref() {
-            Some(keep) => keep(&self.slow.borrow(), unselected),
-            // (Only a mark dropped as GMNB starts comes before the window:
-            // the floor counts the window's frames.)
-            None => self.slow_unsaved.set(true),
-        }
-    }
-
-    /// Times the floor fired this run.
-    pub fn floor_fired(&self) -> u32 {
-        self.layers.floor.stats().fired
-    }
-
-    /// What the floor did and saw, in a line (the screenshot's, the
-    /// bench's and `GMNB_STEPS`' `quit`): `not fired (…)` or `fired N (…)`.
-    pub fn floor_report(&self) -> String {
-        let s = self.layers.floor.stats();
-        let seen = format!(
-            "counted {}, forgiven {}, the dearest {:.1} ms, the lowest 10 s rate {}, the longest gap {:.1} ms",
-            s.counted,
-            s.forgiven,
-            s.worst_ms,
-            s.lowest_rate
-                .map_or_else(|| "none".to_string(), |r| format!("{r:.1} a second")),
-            s.longest_gap_ms
-        );
-        match s.last {
-            None => format!("not fired ({seen})"),
-            Some(caught) => format!("fired {} ({}; {seen})", s.fired, caught.said()),
-        }
     }
 
     /// Each hook of the loaded theme's layers: its name, its failures and
@@ -2235,7 +1899,6 @@ impl Hub {
             u32::from(self.theme.borrow().is_some()) + u32::from(self.pending.borrow().is_some());
         stats.modules = gmnb_theme::module::stats();
         stats.layers = self.layers.stats();
-        stats.floor = self.layers.floor.stats();
         stats.textures = self.layers.cache.textures();
         stats.media = self.layers.cache.media();
         let voice = self.sound.borrow();
@@ -2431,85 +2094,6 @@ fn within(dir: &Path, nominal: &Path) -> Option<PathBuf> {
         .components()
         .all(|c| matches!(c, std::path::Component::Normal(_)));
     (real.starts_with(dir) && plain).then(|| real.join(missing))
-}
-
-/// Loads the theme of `source` and reads its modules (`Theme::load`,
-/// `Theme::prepare_modules`), with what its files were as they were read
-/// ([`crate::floor::fingerprint`]; `None` for GMNB's own copy of a built-in
-/// theme): their fingerprint before and after. If those differ (a build
-/// under way: its modules are read after its file has run), it is read again,
-/// twice at most, so that the files named are those it runs (the third
-/// review, item 2: the files before the read were named, and the mark of the
-/// theme that ran went when Settings looked), with the code it runs
-/// ([`crate::floor::with_code`]). Still changing, they are named
-/// [`crate::floor::UNSTABLE`]: no mark of them is kept.
-fn read_theme(
-    source: &Source,
-) -> (
-    Result<Theme, themes::LoadError>,
-    Option<gmnb_theme::module::Job>,
-    Option<String>,
-) {
-    let files = || {
-        source
-            .dir()
-            .is_some()
-            .then(|| crate::floor::fingerprint(source))
-    };
-    let mut before = files();
-    let mut reads = 0;
-    loop {
-        reads += 1;
-        let mut loaded = Theme::load(source.clone(), Limits::default());
-        let job = match &mut loaded {
-            Ok(theme) => theme.prepare_modules(),
-            Err(_) => None,
-        };
-        let after = files();
-        if after == before {
-            // And the code it runs, whatever the folder holds (Astra's
-            // fourth review, item 2; `crate::floor::with_code`).
-            let files = match (&loaded, before) {
-                (Ok(theme), Some(shape)) => Some(crate::floor::with_code(
-                    shape,
-                    source,
-                    &theme.modules(),
-                    &Limits::default(),
-                )),
-                (_, before) => before,
-            };
-            return (loaded, job, files);
-        }
-        if reads == 3 {
-            // Still changing: files no mark is kept of (Astra's fourth
-            // review: those before the last read were named).
-            return (loaded, job, Some(crate::floor::UNSTABLE.to_string()));
-        }
-        before = after;
-    }
-}
-
-/// What the files of the installed theme `id` are now
-/// ([`crate::floor::fingerprint`]); `None` if it isn't installed.
-/// `sources`: what discovery found, which leaves out the themes folder's
-/// folders past its first [`themes::MAX_USER_FOLDERS`]; such a theme is
-/// looked for by its own folder, as discovery takes a folder.
-fn installed_files(id: &str, sources: &[Source]) -> Option<String> {
-    if let Some(source) = sources.iter().find(|s| s.id == id) {
-        return Some(crate::floor::fingerprint(source));
-    }
-    if !themes::valid_id(id) || id == themes::DEV_ID {
-        return None;
-    }
-    let dir = user_dir().join(id);
-    themes::is_theme_folder(&dir).then(|| crate::floor::fingerprint(&Source::folder(id, &dir)))
-}
-
-/// Now, in Unix seconds.
-fn unix_now() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
 /// What the themes of `sources` (`themes::discover`'s) credit, for
@@ -2934,7 +2518,6 @@ mod tests {
                 &[("invoke", "arrived")],
             ),
             ("sound.rs", include_str!("sound.rs"), &[]),
-            ("floor.rs", include_str!("floor.rs"), &[]),
             ("layers/tile.rs", include_str!("layers/tile.rs"), &[]),
             (
                 "layers/mod.rs",
@@ -3487,8 +3070,6 @@ mod tests {
             sound: false,
             sound_volume: 0.5,
             built_ins: BuiltIns::default(),
-            slow: BTreeMap::new(),
-            run_choice: false,
         })
     }
 
@@ -3763,8 +3344,6 @@ mod tests {
                 sound: false,
                 sound_volume: 0.5,
                 built_ins: BuiltIns::default(),
-                slow: BTreeMap::new(),
-                run_choice: false,
             });
             let pick = |hub: &Hub| hub.option_values().get("pick").cloned();
             assert_eq!(pick(&hub), Some(OptionValue::Text("b".into())));
@@ -3812,225 +3391,6 @@ mod tests {
         }
     }
 
-    /// A frame the floor fired on is charged to the theme it was the frame
-    /// of, as it was loaded then (A1, the peer review): what the floor does
-    /// waits for the frame to be done, and a theme chosen, or the one
-    /// showing loaded again, before that is not switched off, unselected or
-    /// marked for it. With nothing in between, the theme is (but for a
-    /// run's own choice, which leaves the saved choice as it is).
-    #[test]
-    fn a_trip_left_for_after_the_frame_never_charges_another_theme() {
-        hub_test(
-            "a_trip_left_for_after_the_frame_never_charges_another_theme",
-            |themes| {
-                let hub = hub_with(themes, &["a", "b"], "a");
-                let unselected = Rc::new(RefCell::new(Vec::new()));
-                {
-                    let unselected = unselected.clone();
-                    hub.set_keep_slow(move |_, id| {
-                        unselected.borrow_mut().push(id.map(str::to_string));
-                    });
-                }
-                let caught = crate::floor::Caught::Frame(0.6);
-                // What `floor::after_paint` does with a frame that fired:
-                // the theme it charged the frame to, read as the frame is
-                // done, and what it leaves for after the frame.
-                let fired = |hub: &Hub| {
-                    let watched = hub.floor_watched().expect("a theme watched");
-                    hub.floor_caught(watched, caught);
-                };
-                assert_eq!(hub.shown(), "a");
-                // A frame of a's fired; b is chosen before what it left ran.
-                fired(&hub);
-                hub.set_theme("b");
-                run_waiting();
-                assert_eq!(hub.shown(), "b", "b was switched off for a's frame");
-                assert!(hub.slow_mark("b").is_none(), "b was marked for a's frame");
-                assert!(hub.slow_mark("a").is_none());
-                // A frame of b's fired; b is loaded again before it ran.
-                fired(&hub);
-                hub.reload();
-                run_waiting();
-                assert_eq!(hub.shown(), "b", "b was switched off for its last load");
-                assert!(hub.slow_mark("b").is_none());
-                assert!(unselected.borrow().is_empty(), "{:?}", unselected.borrow());
-                // Nothing in between: b is switched off, unselected, marked.
-                fired(&hub);
-                run_waiting();
-                assert_eq!(hub.shown(), "");
-                assert_eq!(hub.active(), "");
-                assert!(hub.slow_mark("b").is_some());
-                assert_eq!(*unselected.borrow(), [Some("b".to_string())]);
-                // A run's own choice (as `--theme` makes it): caught, it
-                // leaves the saved choice as it is (A4).
-                hub.set_run_theme("a");
-                fired(&hub);
-                run_waiting();
-                assert_eq!(hub.shown(), "");
-                assert!(hub.slow_mark("a").is_some());
-                assert_eq!(*unselected.borrow(), [Some("b".to_string()), None]);
-            },
-        );
-    }
-
-    /// Runs `then` on a thread of its own as soon as `file` in `dir` is next
-    /// opened (inotify): what a test does while GMNB reads a theme.
-    fn on_open(
-        dir: &Path,
-        file: &'static str,
-        then: impl FnOnce() + Send + 'static,
-    ) -> std::thread::JoinHandle<()> {
-        use std::os::unix::ffi::OsStrExt;
-        let path = std::ffi::CString::new(dir.as_os_str().as_bytes()).expect("a path");
-        // SAFETY: a new descriptor; `path` is a C string.
-        let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC) };
-        assert!(fd >= 0, "inotify");
-        // SAFETY: as above.
-        let wd = unsafe { libc::inotify_add_watch(fd, path.as_ptr(), libc::IN_OPEN) };
-        assert!(wd >= 0, "inotify on {}", dir.display());
-        std::thread::spawn(move || {
-            let mut buf = [0u8; 4096];
-            'wait: loop {
-                // SAFETY: a read into `buf`, of its length.
-                let n = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
-                assert!(n > 0, "inotify read");
-                // Each event: wd, mask, cookie, len (4 bytes each), then
-                // `len` bytes of name, padded with nuls.
-                let mut at = 0;
-                while at + 16 <= n as usize {
-                    let len = u32::from_ne_bytes(buf[at + 12..at + 16].try_into().unwrap());
-                    let name = &buf[at + 16..at + 16 + len as usize];
-                    if name.split(|b| *b == 0).next() == Some(file.as_bytes()) {
-                        break 'wait;
-                    }
-                    at += 16 + len as usize;
-                }
-            }
-            then();
-            // SAFETY: the descriptor made above, closed once.
-            unsafe { libc::close(fd) };
-        })
-    }
-
-    /// A mark is of the files the theme that ran was read from (the third
-    /// review, item 2). The theme's module rebuilt while its file runs as it
-    /// loads (its modules are read after), the theme runs the rebuilt
-    /// module; caught, its mark stays when Settings looks at the folder. (The
-    /// mark was of the files before the load, and went: the theme that ran
-    /// was let off.) Which module ran is what the theme's `style` says: a
-    /// build held up past the load, the theme ran the module before, and its
-    /// mark rightly goes.
-    #[test]
-    fn a_mark_is_of_the_files_a_theme_rebuilt_as_it_loaded_runs() {
-        hub_test(
-            "a_mark_is_of_the_files_a_theme_rebuilt_as_it_loaded_runs",
-            |themes| {
-                let dir = themes.join("a");
-                std::fs::create_dir_all(&dir).expect("a theme's folder");
-                std::fs::write(
-                    dir.join(themes::THEME_FILE),
-                    "local t = os.clock()\nwhile os.clock() - t < 0.05 do end\n\
-                     local paint = gmnb.module(\"paint.wasm\")\nreturn { api = 1, name = \"a\",\n\
-                     style = function() print(\"module \" .. tostring(paint:call(\"which\"))) \
-                     return {} end }",
-                )
-                .expect("a theme");
-                // Module `n` answers `which` with `n` (and is `n` bytes of
-                // data long: the two differ in length).
-                let module = |n: usize| {
-                    let data = "x".repeat(n);
-                    wat::parse_str(format!(
-                        r#"(module (memory (export "memory") 1) (data (i32.const 0) "{data}")
-                             (func (export "which") (result i32) (i32.const {n})))"#
-                    ))
-                    .expect("a module")
-                };
-                std::fs::write(dir.join("paint.wasm"), module(1)).expect("a module");
-                let hub = hub_with(themes, &[], "");
-                let rebuilt = module(2);
-                let built = dir.clone();
-                let writer = on_open(&dir, themes::THEME_FILE, move || {
-                    std::fs::write(built.join("paint.wasm.new"), rebuilt).expect("a build");
-                    std::fs::rename(built.join("paint.wasm.new"), built.join("paint.wasm"))
-                        .expect("a build");
-                });
-                hub.set_theme("a");
-                writer.join().expect("the build");
-                let until = Instant::now() + std::time::Duration::from_secs(20);
-                while hub.pending.borrow().is_some() {
-                    assert!(Instant::now() < until, "its modules never compiled");
-                    glib::MainContext::default().iteration(false);
-                    std::thread::sleep(std::time::Duration::from_millis(5));
-                }
-                assert_eq!(hub.shown(), "a");
-                let ran = hub
-                    .notes()
-                    .iter()
-                    .rev()
-                    .find_map(|n| n.message.strip_prefix("module ").map(str::to_string))
-                    .expect("its style said which module it ran");
-                let watched = hub.floor_watched().expect("a watched");
-                hub.floor_caught(watched, crate::floor::Caught::Frame(0.6));
-                run_waiting();
-                assert!(hub.slow_mark("a").is_some(), "a was caught");
-                hub.check_slow_marks();
-                if ran == "2" {
-                    assert!(
-                        hub.slow_mark("a").is_some(),
-                        "the mark of the theme that ran went as Settings looked"
-                    );
-                } else {
-                    // (The build came after the load: nothing shown this run.)
-                    eprintln!("the build came after the load; the module before ran");
-                    assert_eq!(ran, "1");
-                    assert!(
-                        hub.slow_mark("a").is_none(),
-                        "a mark of files that didn't run"
-                    );
-                }
-            },
-        );
-    }
-
-    /// Runs `then(n)` on a thread of its own each time `file` in `dir` is
-    /// opened, the first `times` times (inotify).
-    fn on_opens(
-        dir: &Path,
-        file: &'static str,
-        times: usize,
-        mut then: impl FnMut(usize) + Send + 'static,
-    ) -> std::thread::JoinHandle<()> {
-        use std::os::unix::ffi::OsStrExt;
-        let path = std::ffi::CString::new(dir.as_os_str().as_bytes()).expect("a path");
-        // SAFETY: a new descriptor; `path` is a C string.
-        let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC) };
-        assert!(fd >= 0, "inotify");
-        // SAFETY: as above.
-        let wd = unsafe { libc::inotify_add_watch(fd, path.as_ptr(), libc::IN_OPEN) };
-        assert!(wd >= 0, "inotify on {}", dir.display());
-        std::thread::spawn(move || {
-            let mut buf = [0u8; 4096];
-            let mut seen = 0;
-            while seen < times {
-                // SAFETY: a read into `buf`, of its length.
-                let n = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
-                assert!(n > 0, "inotify read");
-                let mut at = 0;
-                while at + 16 <= n as usize {
-                    let len = u32::from_ne_bytes(buf[at + 12..at + 16].try_into().unwrap());
-                    let name = &buf[at + 16..at + 16 + len as usize];
-                    if seen < times && name.split(|b| *b == 0).next() == Some(file.as_bytes()) {
-                        then(seen);
-                        seen += 1;
-                    }
-                    at += 16 + len as usize;
-                }
-            }
-            // SAFETY: the descriptor made above, closed once.
-            unsafe { libc::close(fd) };
-        })
-    }
-
     /// Waits for the theme chosen to switch in, its modules compiled.
     fn compiled(hub: &Hub) {
         let until = Instant::now() + std::time::Duration::from_secs(20);
@@ -4048,115 +3408,6 @@ mod tests {
             r#"(module (memory (export "memory") 1) (data (i32.const 0) "{data}"))"#
         ))
         .expect("a module")
-    }
-
-    /// A mark is of the code its theme ran, whatever its folder holds
-    /// (Astra's fourth review, item 2). The folder's fingerprint reads at
-    /// most 4,096 entries; past them, a module edited in place, its length
-    /// and its time kept, changed nothing it read, and the mark stayed when
-    /// the theme was next loaded. Now it goes then. In Settings, which knows
-    /// no theme's modules, the folder alone is judged, and it stays.
-    #[test]
-    fn a_mark_goes_when_a_module_past_the_folders_first_entries_changes() {
-        hub_test(
-            "a_mark_goes_when_a_module_past_the_folders_first_entries_changes",
-            |themes| {
-                let dir = themes.join("a");
-                std::fs::create_dir_all(dir.join("m")).expect("a theme's folder");
-                for i in 0..4096 {
-                    std::fs::write(dir.join(format!("f{i:04}")), "").expect("a file");
-                }
-                std::fs::write(
-                    dir.join(themes::THEME_FILE),
-                    "local paint = gmnb.module(\"m/x.wasm\")\nreturn { api = 1, name = \"a\" }",
-                )
-                .expect("a theme");
-                let module = dir.join("m/x.wasm");
-                std::fs::write(&module, sized_module(4)).expect("a module");
-                let hub = hub_with(themes, &[], "");
-                hub.set_theme("a");
-                compiled(&hub);
-                let watched = hub.floor_watched().expect("a watched");
-                hub.floor_caught(watched, crate::floor::Caught::Frame(0.6));
-                run_waiting();
-                assert!(hub.slow_mark("a").is_some(), "a was caught");
-                // Edited in place: as long, its time put back.
-                let time = std::fs::metadata(&module).unwrap().modified().unwrap();
-                let mut edited = sized_module(4);
-                let last = edited.len() - 1;
-                edited[last - 1] ^= 0x01;
-                std::fs::write(&module, &edited).expect("edited");
-                std::fs::File::options()
-                    .write(true)
-                    .open(&module)
-                    .and_then(|f| f.set_modified(time))
-                    .expect("its time put back");
-                hub.check_slow_marks();
-                assert!(
-                    hub.slow_mark("a").is_some(),
-                    "Settings judges the folder alone"
-                );
-                hub.set_theme("a");
-                compiled(&hub);
-                assert!(
-                    hub.slow_mark("a").is_none(),
-                    "the mark outlived a change to the module the theme runs"
-                );
-            },
-        );
-    }
-
-    /// Files that changed as they were read, three reads running (a build
-    /// that never stops), are named so that no mark of them is kept (Astra's
-    /// fourth review, item 2: the files before the last read were named,
-    /// though they were seen to change after it).
-    #[test]
-    fn files_that_changed_three_reads_running_keep_no_mark() {
-        hub_test(
-            "files_that_changed_three_reads_running_keep_no_mark",
-            |themes| {
-                let dir = themes.join("a");
-                std::fs::create_dir_all(&dir).expect("a theme's folder");
-                std::fs::write(
-                    dir.join(themes::THEME_FILE),
-                    "local t = os.clock()\nwhile os.clock() - t < 0.05 do end\n\
-                     local paint = gmnb.module(\"paint.wasm\")\nreturn { api = 1, name = \"a\" }",
-                )
-                .expect("a theme");
-                std::fs::write(dir.join("paint.wasm"), sized_module(1)).expect("a module");
-                let hub = hub_with(themes, &[], "");
-                let built = dir.clone();
-                let writer = on_opens(&dir, themes::THEME_FILE, 3, move |n| {
-                    std::fs::write(built.join("paint.wasm.new"), sized_module(n + 2))
-                        .expect("a build");
-                    std::fs::rename(built.join("paint.wasm.new"), built.join("paint.wasm"))
-                        .expect("a build");
-                });
-                hub.set_theme("a");
-                writer.join().expect("the build");
-                compiled(&hub);
-                assert_eq!(hub.shown(), "a");
-                // A build held up past one of the three reads made that one
-                // stable: nothing is shown this run (as the theme named the
-                // files it then read, rightly).
-                let unstable = hub.shown_files.borrow().as_deref() == Some("unstable");
-                if !unstable {
-                    eprintln!("a build came after a read; the files it read named");
-                    let named = hub.shown_files.borrow().clone().expect("a folder's");
-                    assert!(named.starts_with("files:"), "{named}");
-                    return;
-                }
-                let watched = hub.floor_watched().expect("a watched");
-                hub.floor_caught(watched, crate::floor::Caught::Frame(0.6));
-                run_waiting();
-                assert!(hub.slow_mark("a").is_some(), "a was caught");
-                hub.check_slow_marks();
-                assert!(
-                    hub.slow_mark("a").is_none(),
-                    "a mark of files that never held still"
-                );
-            },
-        );
     }
 
     /// A theme whose `style` runs out of its memory on a restyle is
@@ -4399,63 +3650,30 @@ mod tests {
         );
     }
 
-    /// The other ways to a theme waiting for its modules with nothing
-    /// showing: chosen while the base look is up, and after the frame-rate
-    /// floor switched a theme off. Each shows the base look meanwhile, its
-    /// style in the main provider (16-D1).
+    /// A theme waiting for its modules chosen while the base look is up
+    /// shows the base look meanwhile, its style in the main provider
+    /// (16-D1).
     #[test]
     fn a_theme_waiting_for_its_modules_with_nothing_showing_shows_the_base_look() {
         hub_test(
             "a_theme_waiting_for_its_modules_with_nothing_showing_shows_the_base_look",
             |themes| {
                 let (_, text) = base_look(themes);
-                // A slow theme for each way, its module unlike the others'
-                // (one compiled is kept in memory, and not compiled again).
-                for (id, tag) in [("b1", b'1'), ("b3", b'3')] {
-                    let dir = slow_theme(themes, id);
-                    let mut module = slow_module();
-                    // (A custom section, `more1`, `more2` or `more3`, empty.)
-                    module.extend_from_slice(&[0, 6, 5, b'm', b'o', b'r', b'e', tag]);
-                    std::fs::write(dir.join("slow.wasm"), module).expect("its module");
-                }
-                // A theme of a style of its own.
-                let alpha = themes.join("a");
-                std::fs::create_dir_all(&alpha).expect("a theme's folder");
-                std::fs::write(
-                    alpha.join(themes::THEME_FILE),
-                    "return { api = 1, name = \"Alpha\", style = function(ctx)\n\
-                     return { window = { background = \"#123456\" } } end }",
-                )
-                .expect("a theme");
-                let waits_in_the_base_look = |hub: &Hub, id: &str, how: &str| {
-                    hub.set_theme(id);
-                    assert!(hub.pending.borrow().is_some(), "{how}: {id}'s compile");
-                    assert_eq!(hub.shown(), "", "{how}");
-                    assert!(
-                        hub.main.to_str() == text,
-                        "{how}: not the base look's style"
-                    );
-                    assert!(*hub.style() == Style::base(&hub.ctx()), "{how}");
-                    compiled(hub);
-                    assert_eq!(hub.shown(), id, "{how}: {id} didn't switch in");
-                };
-                // Chosen while the base look is up.
+                let dir = slow_theme(themes, "b1");
+                // Its module unlike other tests' (one compiled is kept in
+                // memory, and not compiled again): a custom section, `more1`,
+                // empty.
+                let mut module = slow_module();
+                module.extend_from_slice(&[0, 6, 5, b'm', b'o', b'r', b'e', b'1']);
+                std::fs::write(dir.join("slow.wasm"), module).expect("its module");
                 let hub = hub_with(themes, &[], "");
-                waits_in_the_base_look(&hub, "b1", "the base look up");
-                wait_for_compiles();
-                drop(hub);
-                // Alpha switched off by the floor.
-                let hub = hub_with(themes, &[], "a");
-                assert_eq!(hub.shown(), "a");
-                assert!(
-                    hub.main.to_str() != text,
-                    "Alpha's style is the base look's"
-                );
-                let watched = hub.floor_watched().expect("Alpha watched");
-                hub.floor_caught(watched, crate::floor::Caught::Frame(0.6));
-                run_waiting();
-                assert_eq!(hub.shown(), "", "Alpha wasn't switched off");
-                waits_in_the_base_look(&hub, "b3", "after the floor");
+                hub.set_theme("b1");
+                assert!(hub.pending.borrow().is_some(), "b1's compile");
+                assert_eq!(hub.shown(), "");
+                assert!(hub.main.to_str() == text, "not the base look's style");
+                assert!(*hub.style() == Style::base(&hub.ctx()));
+                compiled(&hub);
+                assert_eq!(hub.shown(), "b1", "b1 didn't switch in");
                 wait_for_compiles();
             },
         );
@@ -4649,46 +3867,6 @@ mod tests {
                 assert_eq!(
                     hub.error().as_deref(),
                     Some("The theme “b” isn't installed")
-                );
-            },
-        );
-    }
-
-    /// A mark is of the files the theme caught was loaded from (the second
-    /// review, item 1). Caught as it was loaded, it stays marked when it is
-    /// chosen again. Its files replaced while it runs (Settings closed) and
-    /// then caught, the replacement, chosen next, is not marked: it never
-    /// ran. (It was: the mark took the folder's files as they were when the
-    /// floor caught the theme, and the replacement's matched.)
-    #[test]
-    fn a_mark_is_of_the_files_the_theme_caught_was_loaded_from() {
-        hub_test(
-            "a_mark_is_of_the_files_the_theme_caught_was_loaded_from",
-            |themes| {
-                let hub = hub_with(themes, &["a"], "a");
-                let caught = |hub: &Hub| {
-                    let watched = hub.floor_watched().expect("a watched");
-                    hub.floor_caught(watched, crate::floor::Caught::Frame(0.6));
-                    run_waiting();
-                    assert_eq!(hub.shown(), "", "a was caught");
-                };
-                caught(&hub);
-                hub.set_theme("a");
-                assert!(
-                    hub.slow_mark("a").is_some(),
-                    "the same files lost their mark"
-                );
-                std::fs::write(
-                    themes.join("a").join(themes::THEME_FILE),
-                    "return { api = 1, name = \"a, replaced\" }",
-                )
-                .expect("the replacement");
-                caught(&hub);
-                assert!(hub.slow_mark("a").is_some());
-                hub.set_theme("a");
-                assert!(
-                    hub.slow_mark("a").is_none(),
-                    "the replacement was marked for the theme it replaced"
                 );
             },
         );

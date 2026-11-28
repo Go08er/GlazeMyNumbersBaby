@@ -619,19 +619,14 @@ fn theme_config(
         eprintln!("gmnb: the saved theme {theme:?} is no theme's id: the base look");
         theme.clear();
     }
-    // Whether the theme is this run's own choice, whatever it is (the saved
-    // one too: A4).
-    let mut run_choice = false;
     let dev_dir = env("GMNB_THEME_DIR").map(std::path::PathBuf::from);
     if dev_dir.is_some() {
         theme = DEV_ID.to_string();
-        run_choice = true;
     }
     // Kept for the old scripts: Aurora in that palette.
     if let Some(palette) = env("GMNB_PALETTE") {
         theme = crate::settings::AURORA.to_string();
         run_options.push(("palette".to_string(), palette));
-        run_choice = true;
     }
     if let Some(id) = crate::THEME_ARG
         .get()
@@ -640,7 +635,6 @@ fn theme_config(
         .or_else(|| env("GMNB_THEME"))
     {
         theme = id;
-        run_choice = true;
     }
     if let Some(options) = env("GMNB_THEME_OPTIONS") {
         run_options.extend(crate::theme::options_from_env(&options));
@@ -656,8 +650,6 @@ fn theme_config(
         sound: settings.sound,
         sound_volume: crate::settings::sound_volume(settings.sound_volume),
         built_ins,
-        slow: settings.slow_marks(),
-        run_choice,
     }
 }
 
@@ -1065,26 +1057,6 @@ impl Window {
                 glib::Propagation::Proceed
             });
         }
-        {
-            // The frame-rate floor's marks are saved as they change; a
-            // theme it unselected is no longer the saved choice, if it was
-            // (the hub names none for a run's own choice, `--theme`, which
-            // leaves the saved one as it is, even when it is the same).
-            let store = this.ctx.store.clone();
-            this.ctx.hub.set_keep_slow(move |marks, unselected| {
-                {
-                    let mut data = store.data.borrow_mut();
-                    data.set_slow_marks(marks);
-                    if let Some(id) = unselected
-                        && data.active_theme == id
-                    {
-                        data.active_theme.clear();
-                    }
-                }
-                store.persist();
-            });
-        }
-
         let start = std::env::var("GMNB_MODE")
             .ok()
             .and_then(|m| ViewMode::from_key(&m))

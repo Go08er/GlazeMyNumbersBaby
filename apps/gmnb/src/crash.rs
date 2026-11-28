@@ -7,10 +7,9 @@
 //!   runs and its fonts are added, and stays while the theme waits for its
 //!   modules and while it shows.
 //! - It goes ([`off`]) when no theme is on any more: the base look chosen,
-//!   a theme that failed to load or isn't installed, the frame-rate floor
-//!   switching it off, a theme unloaded as its Luau ran out of memory (a
-//!   theme's error as any other: nothing is kept of it). Another theme
-//!   chosen writes its own name in its place. It goes too as GMNB ends as
+//!   a theme that failed to load or isn't installed, a theme unloaded as
+//!   its Luau ran out of memory (a theme's error as any other: nothing is
+//!   kept of it). Another theme chosen writes its own name in its place. It goes too as GMNB ends as
 //!   it should ([`quit`]): Quit, the window closed, and SIGTERM, SIGINT or
 //!   SIGHUP, which GMNB takes in its main loop (`main.rs`).
 //! - A run that ends any other way while a theme is on (a crash in the

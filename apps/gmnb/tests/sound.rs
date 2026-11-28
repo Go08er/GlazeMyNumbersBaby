@@ -715,7 +715,7 @@ return {
         30_000,
     );
     assert!(
-        stderr.contains("floor: "),
+        stderr.contains("GMNB_STEPS: quit"),
         "the steps didn't finish: {stderr}"
     );
     assert!(
@@ -862,7 +862,7 @@ fn a_module_themes_first_sound_made_in_style_plays() {
         30_000,
     );
     assert!(
-        stderr.contains("floor: "),
+        stderr.contains("GMNB_STEPS: quit"),
         "the steps didn't finish: {stderr}"
     );
     let lines = traced(&stderr);
@@ -906,7 +906,7 @@ return {
         30_000,
     );
     assert!(
-        stderr.contains("floor: "),
+        stderr.contains("GMNB_STEPS: quit"),
         "the steps didn't finish: {stderr}"
     );
     assert!(

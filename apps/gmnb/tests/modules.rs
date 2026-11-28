@@ -830,7 +830,10 @@ fn a_module_rebuilt_for_the_theme_left_doesnt_load_the_next_one_again() {
     std::fs::write(&next, module(100)).unwrap();
     std::fs::rename(&next, profile.module()).unwrap();
     let err = app.finish();
-    assert!(err.contains("floor: "), "the steps did not finish: {err}");
+    assert!(
+        err.contains("GMNB_STEPS: quit"),
+        "the steps did not finish: {err}"
+    );
     assert_eq!(
         err.matches("gmnb theme other: other loaded").count(),
         1,

@@ -51,10 +51,6 @@ pub struct Settings {
     /// Render with GTK's default GPU renderer (Vulkan, or GL where Vulkan
     /// isn't available); off renders in software. Read once at startup.
     pub vulkan: bool,
-    /// The themes the frame-rate floor marked slow (`crate::floor`): each
-    /// id and its mark, `{"files", "rate" or "frame", "at", "anyway"}`.
-    /// Read entry by entry: one that isn't a mark is ignored.
-    pub slow_themes: serde_json::Map<String, Value>,
     /// Graphing: significant digits each typed number keeps ("Number
     /// precision"); older files load the default, 14.
     pub literal_digits: NumberPrecision,
@@ -81,7 +77,6 @@ impl Default for Settings {
             sound_volume: DEFAULT_SOUND_VOLUME,
             background_opacity: 1.0,
             vulkan: true,
-            slow_themes: Default::default(),
             literal_digits: NumberPrecision::DEFAULT,
             mode: "standard".into(),
             width: appcore::metrics::window::DEFAULT_WIDTH,
@@ -189,22 +184,6 @@ impl Settings {
         let changed = new != self.built_in_themes;
         self.built_in_themes = new;
         changed
-    }
-
-    /// The themes the frame-rate floor marked slow (`slow_themes`).
-    pub fn slow_marks(&self) -> BTreeMap<String, crate::floor::Mark> {
-        self.slow_themes
-            .iter()
-            .filter_map(|(id, mark)| Some((id.clone(), crate::floor::Mark::from_json(mark)?)))
-            .collect()
-    }
-
-    /// Keeps `marks` as the themes marked slow.
-    pub fn set_slow_marks(&mut self, marks: &BTreeMap<String, crate::floor::Mark>) {
-        self.slow_themes = marks
-            .iter()
-            .map(|(id, mark)| (id.clone(), mark.to_json()))
-            .collect();
     }
 
     /// Saves one option of `theme`: whether it was ([`Settings::set_options`]).
@@ -648,48 +627,20 @@ mod tests {
         );
     }
 
-    /// The frame-rate floor's marks: none in a new profile or in a file
-    /// from before them; each entry loads by itself (a mistyped one costs
-    /// only itself); saved and loaded as they were, *Use anyway* too.
+    /// The frame-rate floor's marks (`slow_themes`, which 0.4's
+    /// development builds wrote) are gone: a file holding them loads as
+    /// ever, the field ignored, and is saved without it.
     #[test]
-    fn the_slow_marks_are_saved_and_restored_entry_by_entry() {
-        use crate::floor::{Caught, Mark};
-        assert!(Settings::default().slow_marks().is_empty());
-        let s = loaded("slow-old", r#"{"theme":"dark","active_theme":"aurora"}"#);
-        assert!(s.slow_marks().is_empty());
-        assert_eq!(s.active_theme, "aurora");
-        let mut s = loaded(
+    fn a_file_with_the_floors_old_marks_loads_without_them() {
+        let s = loaded(
             "slow",
-            r#"{"slow_themes":{"heavy":{"files":"files:01","frame":0.62,"at":1763562000,"anyway":true},
-                "bad":{"files":"files:02","at":"today","rate":3},"odd":7,
-                "slowish":{"files":"files:03","rate":6.2,"at":1763562001}},"theme":"light"}"#,
+            r#"{"slow_themes":{"heavy":{"files":"files:01","frame":0.62,"at":1763562000,"anyway":true}},
+                "theme":"light","active_theme":"heavy"}"#,
         );
         assert_eq!(s.theme, "light");
-        let marks = s.slow_marks();
-        assert_eq!(
-            marks.keys().map(String::as_str).collect::<Vec<_>>(),
-            ["heavy", "slowish"]
-        );
-        assert_eq!(
-            marks["heavy"],
-            Mark {
-                files: "files:01".into(),
-                caught: Caught::Frame(0.62),
-                at: 1_763_562_000,
-                anyway: true
-            }
-        );
-        assert!(!marks["slowish"].anyway);
-        s.set_slow_marks(&marks);
+        assert_eq!(s.active_theme, "heavy");
         let json = serde_json::to_value(&s).unwrap();
-        assert_eq!(json["slow_themes"]["heavy"]["anyway"], true);
-        assert!(json["slow_themes"].get("bad").is_none());
-        let again = loaded("slow-again", &json.to_string());
-        assert_eq!(again.slow_marks(), marks);
-        // The field itself mistyped: only it is lost.
-        let s = loaded("slow-whole", r#"{"slow_themes":[1],"theme":"dark"}"#);
-        assert!(s.slow_marks().is_empty());
-        assert_eq!(s.theme, "dark");
+        assert!(json.get("slow_themes").is_none(), "{json}");
     }
 
     #[test]
@@ -920,13 +871,11 @@ mod tests {
     /// The largest settings GMNB itself writes: the saved options of
     /// themes filled through `set_option` till it refuses, in the shape that
     /// grows most when written out (short ids, empty text, many themes); the
-    /// frame-rate floor's 32 marks, each as long as a mark is; the built-in
-    /// record; a theme id of 32 characters; the calculator's state at its
+    /// built-in record; a theme id of 32 characters; the calculator's state at its
     /// 3 MiB; 14 equations of 1000 characters that each take six bytes in
     /// JSON (`\u0001`); the converter's preferences, far longer than its
     /// own.
     fn largest_settings(themes: &str) -> Settings {
-        use crate::floor::{Caught, MAX_MARKS, Mark};
         let mut s = Settings::default();
         s.migrate();
         'fill: for t in 0.. {
@@ -937,18 +886,6 @@ mod tests {
             }
         }
         let id = |n: usize| format!("{n:0>32}");
-        let marks: BTreeMap<String, Mark> = (0..MAX_MARKS)
-            .map(|n| {
-                let mark = Mark {
-                    files: format!("built-in:sha256:{};code:{:016x}", "f".repeat(64), u64::MAX),
-                    caught: Caught::Frame(0.123_457),
-                    at: i64::MIN,
-                    anyway: true,
-                };
-                (id(n), mark)
-            })
-            .collect();
-        s.set_slow_marks(&marks);
         let record = gmnb_theme::theme::BUILT_IN
             .iter()
             .map(|b| (b.id.to_string(), gmnb_theme::install::digest(b)))

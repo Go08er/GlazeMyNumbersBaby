@@ -55,8 +55,7 @@ pub fn start(job: Job, token: u64) -> Option<Compiled> {
 }
 
 /// The compile waiting for the one running, if one is, let go: the hub gave
-/// its theme up (another load, the base look chosen, the frame-rate
-/// floor). Left, it started when the one running ended, a
+/// its theme up (another load, the base look chosen). Left, it started when the one running ended, a
 /// thread and a compiler's memory for nothing (Astra's seventh review, item
 /// 3).
 pub fn let_go() {

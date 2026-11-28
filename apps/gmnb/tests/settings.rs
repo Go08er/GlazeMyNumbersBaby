@@ -1003,7 +1003,10 @@ fn a_theme_out_of_memory_in_visible_or_an_action_is_unloaded() {
         ],
         30_000,
     );
-    assert!(err.contains("floor: "), "the steps didn't finish: {err}");
+    assert!(
+        err.contains("GMNB_STEPS: quit"),
+        "the steps didn't finish: {err}"
+    );
     assert!(err.contains(OUT), "{err}");
     assert!(
         err.contains("\nerror: the theme ran out of memory"),
@@ -1052,7 +1055,10 @@ fn a_slider_too_fine_for_a_hundredth_opens_settings() {
         30_000,
     );
     assert!(!err.contains("panicked"), "{err}");
-    assert!(err.contains("floor: "), "the steps didn't finish: {err}");
+    assert!(
+        err.contains("GMNB_STEPS: quit"),
+        "the steps didn't finish: {err}"
+    );
 }
 
 /// What a theme's option hooks note in the passes Settings makes after its
@@ -1258,7 +1264,10 @@ fn a_theme_out_of_memory_in_a_preview_is_unloaded() {
         ],
         30_000,
     );
-    assert!(err.contains("floor: "), "the steps didn't finish: {err}");
+    assert!(
+        err.contains("GMNB_STEPS: quit"),
+        "the steps didn't finish: {err}"
+    );
     assert!(
         err.contains("” was unloaded: it ran out of memory"),
         "{err}"
@@ -1291,7 +1300,10 @@ fn a_first_sound_made_in_a_draw_with_settings_open_draws_cleanly() {
         ],
         30_000,
     );
-    assert!(err.contains("floor: "), "the steps didn't finish: {err}");
+    assert!(
+        err.contains("GMNB_STEPS: quit"),
+        "the steps didn't finish: {err}"
+    );
     assert!(
         !err.contains("Gtk-CRITICAL") && !err.contains("Gtk-WARNING"),
         "{err}"

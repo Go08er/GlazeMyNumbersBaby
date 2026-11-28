@@ -198,9 +198,6 @@ pub struct Layers {
     /// The last press: when, what a result after it is due to, and how it
     /// was made.
     last_press: Cell<Option<(f64, Cause, Option<Via>)>>,
-    /// The frame-rate floor: what the window's frames that paint the
-    /// theme cost ([`crate::floor`]).
-    pub floor: crate::floor::Watch,
 }
 
 /// The page a widget is on: the name its page has in the window's stack
@@ -242,7 +239,6 @@ impl Layers {
             pointer_pressed: Cell::new(f64::NEG_INFINITY),
             key_activated: Cell::new(f64::NEG_INFINITY),
             last_press: Cell::new(None),
-            floor: crate::floor::Watch::default(),
         })
     }
 
@@ -347,23 +343,6 @@ impl Layers {
         for instance in self.live() {
             instance.reset();
         }
-        // The floor counts the theme that is afresh, on the window's frame
-        // clock while there is one (none in the base look).
-        self.floor.reset();
-        if let Some(hub) = self.hub() {
-            hub.sync_floor();
-        }
-    }
-
-    /// Whether the theme draws a layer under or over the whole window (a
-    /// background or an overlay): the backdrop is every widget's ancestor,
-    /// so each frame that changes anything paints it. A theme with neither
-    /// (no layer, only a readout's or a keypad's, or its own switched off)
-    /// is counted by the frame-rate floor on every frame that redraws the
-    /// window, not only on the ones that paint a layer ([`crate::floor`]).
-    pub fn paints_every_frame(&self) -> bool {
-        let drawn = self.drawn.get();
-        drawn[slot(LayerKind::Background)] || drawn[slot(LayerKind::Overlay)]
     }
 
     /// Reads from the theme which layers it draws.
@@ -551,8 +530,6 @@ impl Layers {
     /// The user changed page or calculator mode: `page` is the widget of
     /// the page now shown.
     pub fn mode_changed(&self, page: &gtk::Widget) {
-        // A page built and laid out: the floor lets its frames settle.
-        self.floor.restart();
         self.emit(&Happened::new(EventKind::Mode, page_of(page), Some(page)));
     }
 
@@ -1138,9 +1115,6 @@ pub fn paint(
         s.replays += 1;
         s.replay_ms += ms;
     });
-    // The frame being painted paints the theme: the floor counts it (the
-    // graph's frames don't).
-    hub.layers().floor.painted();
 }
 
 /// A frame of an animation has arrived from the media thread, which
