@@ -97,9 +97,6 @@ pub static RENDERER_FROM_ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::n
 /// Whether GMNB set GSK_RENDERER for itself (until the window has its
 /// renderer).
 static RENDERER_SET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// Whether `main` set `GSK_CACHE_TIMEOUT` (taken back once GTK has read it,
-/// as `GSK_RENDERER` is, so that a program GMNB starts has its own).
-static CACHE_TIMEOUT_SET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// `GMNB_SCREENSHOT` took no picture because the frame-rate floor had
 /// switched the theme off: GMNB exits with a failure.
@@ -119,23 +116,6 @@ fn main() -> glib::ExitCode {
     if std::env::var_os("__GL_YIELD").is_none() {
         // SAFETY: first thing in main, before GTK or any other thread starts.
         unsafe { std::env::set_var("__GL_YIELD", "USLEEP") };
-    }
-    // GTK's GL and Vulkan renderers keep each path they fill whose box is
-    // at most 256 pixels, as its whole mask, until it has gone unused for
-    // GSK_CACHE_TIMEOUT (15 s by default; gsk/gpu/gskgpucachedfill.c), and
-    // free an atlas of them only once all of it has: a theme hands GTK new
-    // paths each frame, so 15 to 45 s of them stayed. On llvmpipe, 30
-    // translucent circles of radius 60 drawn each frame took GMNB to 2.96 GB
-    // in 30 s (past the memory backstop with a few more); at 1 s, 530 MB,
-    // and no frame slower while it moves (round 23). Settings' tiles too: each
-    // Reload's stayed. The first frame after a pause makes the cache again (on
-    // llvmpipe 21 ms at the median, against 5.5 ms at 15 s: Claude's round-23
-    // tiles review 2, Low 4). An explicit setting wins; the software renderer
-    // has no cache.
-    if std::env::var_os("GSK_CACHE_TIMEOUT").is_none() {
-        // SAFETY: first thing in main, before GTK or any other thread starts.
-        unsafe { std::env::set_var("GSK_CACHE_TIMEOUT", "1") };
-        CACHE_TIMEOUT_SET.store(true, std::sync::atomic::Ordering::Relaxed);
     }
     // "Vulkan acceleration" off: GSK's software renderer, from this launch
     // on (the renderer is picked when the first window is realised). An
@@ -288,15 +268,6 @@ fn activate(app: &adw::Application) {
         // unsetenv takes the environment lock and frees nothing they could
         // be reading.
         unsafe { std::env::remove_var("GSK_RENDERER") };
-    }
-    // (GTK's GL and Vulkan device read it as the renderer was realised; a
-    // program GMNB starts, the app for folders, is given its own: Astra's
-    // round-23 tiles review 2, #6.)
-    if win.widget().renderer().is_some()
-        && CACHE_TIMEOUT_SET.swap(false, std::sync::atomic::Ordering::Relaxed)
-    {
-        // SAFETY: as GSK_RENDERER's, above.
-        unsafe { std::env::remove_var("GSK_CACHE_TIMEOUT") };
     }
     if let Some(ms) = std::env::var("GMNB_AUTOCLOSE_MS")
         .ok()
