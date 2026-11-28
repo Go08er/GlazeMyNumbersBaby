@@ -1,5 +1,5 @@
 # cargo-about configuration for THIRD-PARTY-LICENSES.txt, the licences of
-# the Rust crates GMNB, DGMNB and gmnb-launcher are built from. Regenerate
+# the Rust crates GMNB and DGMNB are built from. Regenerate
 # that file with packaging/licences/generate.sh after changing dependencies.
 
 # The licences allowed; cargo-about fails on a crate under any other, so a

@@ -1019,3 +1019,5 @@ crates they are built from (MIT, Apache 2.0, BSD, ISC and others).
 [THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt) has every one of those
 notices; it is installed with each package, and both apps show it (GMNB:
 About → Legal; DGMNB: Licences).
+
+DGMNB includes code generated from `blur.xml` (wayland-protocols-plasma, LGPL-2.1-or-later, © KDE). The complete corresponding source of GMNB and DGMNB, that file and the build scripts included, is at https://github.com/Go08er/GlazeMyNumbersBaby. For at least three years after each release, the same source is also available on request by opening an issue there.
