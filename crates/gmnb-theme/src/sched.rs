@@ -25,8 +25,6 @@ pub const TIMER_FROM: f64 = 1.0 / 30.0;
 pub const NEXT_FRAME_BELOW: f64 = 1.0 / 60.0;
 /// "Next frame" is the display's refresh, at most this many a second.
 pub const MAX_RATE: f64 = 120.0;
-/// The longest wait armed: a request for later is asked again then.
-pub const MAX_WAIT: f64 = 3600.0;
 /// How much early a frame may come and still count as due: a 120 Hz
 /// display's frames are not exactly 1/120 s apart.
 const SLACK: f64 = 0.0005;
@@ -186,7 +184,7 @@ impl Clock {
             return Wait::None;
         };
         let wait = if asked.is_finite() && asked >= NEXT_FRAME_BELOW {
-            asked.min(MAX_WAIT)
+            asked
         } else {
             0.0
         };
@@ -308,7 +306,7 @@ mod tests {
         assert_eq!(c.end(1.0, Some(1.0 / 30.0), RUN), Wait::Timer(1.0 / 30.0));
         assert_eq!(c.end(1.0, Some(0.066), RUN), Wait::Timer(0.066));
         assert_eq!(c.fire(1.066, RUN), Fire::Draw);
-        assert_eq!(c.end(2.0, Some(1.0e9), RUN), Wait::Timer(MAX_WAIT));
+        assert_eq!(c.end(2.0, Some(1.0e9), RUN), Wait::Timer(1.0e9));
     }
 
     #[test]

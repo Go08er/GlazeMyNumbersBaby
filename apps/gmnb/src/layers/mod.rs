@@ -698,6 +698,17 @@ pub struct Instance {
     state: RefCell<State>,
 }
 
+/// A timer of `seconds` (finite, 0 or more), as GLib can arm one: whole
+/// milliseconds in its `u32`, some 49.7 days at most (glib-rs takes the
+/// milliseconds `as u32`, so a longer one came round to a shorter one). A
+/// longer wait wakes the layer then, before its frame is due, as a timer
+/// that comes early does; one past what a `Duration` holds is that long
+/// too, rather than `Duration::from_secs_f64`'s panic.
+fn timer_interval(seconds: f64) -> Duration {
+    let most = Duration::from_millis(u64::from(u32::MAX));
+    Duration::try_from_secs_f64(seconds).map_or(most, |d| d.min(most))
+}
+
 impl Instance {
     fn conditions(&self, layers: &Layers, now: f64) -> Conditions {
         Conditions {
@@ -734,12 +745,11 @@ impl Instance {
             Wait::Timer(seconds) => {
                 self.disarm(st);
                 let weak = Rc::downgrade(self);
-                let id =
-                    glib::timeout_add_local_once(Duration::from_secs_f64(seconds), move || {
-                        if let Some(i) = weak.upgrade() {
-                            i.timer_fired();
-                        }
-                    });
+                let id = glib::timeout_add_local_once(timer_interval(seconds), move || {
+                    if let Some(i) = weak.upgrade() {
+                        i.timer_fired();
+                    }
+                });
                 st.timer = Some(id);
                 layers.count(|s| {
                     s.timers += 1;
@@ -1355,6 +1365,19 @@ end } } }
 "##;
 
     const SIZE: (i32, i32) = (320, 240);
+
+    /// A wait of any finite length is a timer GLib can arm: as it is up to
+    /// GLib's `u32` milliseconds, those past it (never a panic, never one
+    /// that came round to a short one).
+    #[test]
+    fn any_finite_wait_is_a_timer_glib_can_arm() {
+        let most = Duration::from_millis(u64::from(u32::MAX));
+        assert_eq!(super::timer_interval(0.066), Duration::from_secs_f64(0.066));
+        assert_eq!(super::timer_interval(3600.0), Duration::from_secs(3600));
+        for long in [5.0e6, 1.0e9, 1.0e19, 1.0e300, f64::MAX] {
+            assert_eq!(super::timer_interval(long), most, "{long}");
+        }
+    }
 
     fn theme_in(dir: &std::path::Path, source: &str) -> Theme {
         std::fs::create_dir_all(dir).expect("a folder for the test's theme");

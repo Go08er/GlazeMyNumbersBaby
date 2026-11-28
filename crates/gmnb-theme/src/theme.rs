@@ -1888,7 +1888,6 @@ impl Theme {
                     }
                 }
             }
-            layer::bound_places(keys.cells, &mut places);
             drawn.places = places;
         }
         self.api.begin(&begin(kind, frame));
@@ -1943,7 +1942,6 @@ impl Theme {
                     }
                 }
             }
-            layer::bound_places(keys.cells, &mut places);
             drawn.places = places;
         }
         // Which keypad, which readout: the same number each frame.
