@@ -209,10 +209,7 @@ yours to edit, delete or replace.
   uses its own copy of the theme for that run, says so on stderr, and
   tries again the next time it starts. A run that touches no saved state
   (`GMNB_SCREENSHOT` without `GMNB_REAL_STORE`) writes nothing: GMNB's own
-  copies stand in for the built-in themes that have no folder, and it
-  keeps no compiled module (it compiles its theme's modules afresh, and
-  reads and writes none on the disk; Settings' *Keep compiled themes on
-  disk* shows off there, can't be changed and leaves what is kept alone).
+  copies stand in for the built-in themes that have no folder.
 - **The list.** Settings lists the base look ("GMNB", which is GMNB itself:
   it has no folder, can't be deleted and is always first), then the
   built-in themes' ids in the order above where there is a folder, then
@@ -293,7 +290,7 @@ What `theme.luau` returns:
 | When | What runs | What the app keeps |
 |---|---|---|
 | The theme is chosen, at start, or on *Reload* | The file, once, top to bottom. Its return value is the theme. | The theme table; fonts registered; the file's locals live until the theme is unloaded. |
-| Right after, if it names [modules](#modules) | Nothing of the theme's: its modules are compiled, on a thread of their own. The theme showing stays until they are ready, and the new one then switches in (at start the window waits for them 2 s at most, the main loop with it, then shows in the base look until they are; after that nothing waits on a compile). | The compiled modules: the last 8 in memory for the session, and on disk ([Modules](#modules), rule 1). |
+| Right after, if it names [modules](#modules) | Nothing of the theme's: its modules are compiled, on a thread of their own. The theme showing stays until they are ready, and the new one then switches in (at start the window waits for them 2 s at most, the main loop with it, then shows in the base look until they are; after that nothing waits on a compile). | The compiled modules: the last 8 in memory for the session ([Modules](#modules), rule 1). |
 | Right after, and whenever `ctx` changes: light/dark, the desktop's accent, an option, the Background opacity, reduced motion, the desktop's font | `style(ctx)` | The checked result and the style generated from it. Regenerated only if the result differs. |
 | A layer needs a new picture (see [Drawing](#drawing)) | That layer's `draw` | The picture, until the layer next needs one. |
 | Settings shows the theme's options | `visible`, `preview`, an action's `run` | Each tile's picture until `ctx` changes. `visible` and `preview` are asked in passes of a shared budget ([Limits](#limits-and-what-happens-when-a-theme-fails)), never all at once. |
@@ -1660,9 +1657,7 @@ Settings → Appearance, top to bottom:
 3. **The chosen theme's options**, one group per `group`.
 4. **Sound**: *Theme sounds* (a switch, on by default) and Volume (50% by
    default). See [Settings](theming-media.md#settings).
-5. **Window**: Background opacity, Vulkan acceleration (as now), and
-   *Keep compiled themes on disk* (on by default: [Compiled modules on
-   disk](#compiled-modules-on-disk)).
+5. **Window**: Background opacity and Vulkan acceleration.
 
 ### How options are saved
 
@@ -1861,9 +1856,7 @@ The rules:
    applied does. At start the window waits for them for 2 seconds at
    most, so that it shows no other look first: past that it shows in the
    base look, and your theme switches in when its modules are ready, as
-   when it is chosen in Settings (a compile never holds the window longer,
-   nor the app at all; the checks before compiling bound what a compile
-   may take in memory, not in time). The engine that compiles them (with
+   when it is chosen in Settings. The engine that compiles them (with
    wasmtime's signal handlers, and the timer that holds a call to its
    hook's deadline, and its signal's handler) is made with the first theme
    that has a module, and kept till GMNB ends. **No hook of a
@@ -1873,32 +1866,25 @@ The rules:
    Settings' list never compiles a module. The last 8 modules compiled or
    used are kept in memory, by their bytes, for the session, so a theme
    reloaded is not compiled again (GMNB's own are two of them: Aurora's
-   and Swirls' paint); a ninth puts out the one used longest ago. A module
-   compiled is also kept on disk, so that the next start, or a theme whose
-   module was put out of memory, reads it instead of compiling it (the
-   built-in Aurora's: some 93 ms to compile, under a millisecond to read);
-   with that off, or the file gone, it is compiled again. A module that
-   compiles but can't be started is kept in neither. See
-   [Compiled modules on disk](#compiled-modules-on-disk).
+   and Swirls' paint). A ninth evicts the least recently used module,
+   which is compiled again the next time it is needed. A module enters
+   the cache only if it starts successfully.
    A compile can't be stopped, so one still running when the theme is
    chosen again (or reloaded) runs to its end; a load of the same bytes
    meanwhile waits for it and takes the module from memory, rather than
-   compiling them a second time at once. A compile whose theme is given
-   up meanwhile (another theme chosen, the base look) still writes what
-   it compiled to the disk as it ends, as any compile does, and the next
-   load of those bytes reads it.
+   compiling them a second time at once.
    **A compile that ended GMNB isn't started again at start.** Each
    compile writes a marker of its own in
    `$XDG_STATE_HOME/gmnb/compiling/`, naming the theme and every module
    its load read (a hash of each one's bytes, those the run had in memory
    too), and holds it locked while it runs; it takes the marker away as
-   the compile ends, however it ends, or as GMNB quits once what it writes
-   to the disk is done. A marker that no compile holds is one whose run
-   ended without taking it away (a start looks at each without holding it
-   from another's look). If GMNB starts, or loads the theme again as its
-   folder comes back, and finds one for that theme and the same modules,
-   the run before ended while it compiled them (an allocation past GMNB's memory ends the program, and
-   so may a fault in the compiler): this start doesn't compile them, but
+   the compile ends or as GMNB quits. A marker that no compile holds is
+   one whose run ended without taking it away (a start looks at each
+   without holding it from another's look). If GMNB starts, or loads the
+   theme again as its folder comes back, and finds one for that theme and
+   the same modules, the run before ended while it compiled them (an
+   allocation past GMNB's memory or a compiler fault can end the program).
+   This start doesn't compile them, but
    shows the base look, the theme still chosen but failed, and Settings
    says "GMNB quit while compiling this theme's modules last time; press
    Reload, or choose another theme and then this one". Only *Reload*, or
@@ -1921,58 +1907,11 @@ The rules:
    It **imports nothing** (it gets no functions from GMNB: it computes,
    and the theme moves bytes in and out), has **no start function**, and
    declares at most 64 MiB of memory. Its memory is the one it exports
-   (as `memory`). It has 4 tables at most, each of 65,536 elements at
-   most at its start, and an active element segment at a constant offset
-   reaches no further (a larger maximum is fine: a table grows to 65,536
-   at most, and past that `table.grow` returns −1).
+   (as `memory`). When the module starts, its store allows up to 4
+   tables with 65,536 elements each. A `table.grow` past that size returns −1.
 3. **Limits.** At most 4 modules and 256 KiB of them per theme, counted
-   before anything is compiled (the compiler can't be stopped midway, so
-   what it is given is bounded, not how long it takes). Its code is
-   counted too, as it is read, for what it would ask of the compiler in
-   however few bytes: a function type (a block's too) takes or gives 64
-   values at most; a module's functions have 1,048,576 locals in all, and
-   in any one of them the deepest nesting of blocks, loops and `if`s times
-   its locals is at most 524,288, and its blocks' parameters and results
-   added up are at most 524,288; over every function of the module, for
-   each of its locals the compiler's block it is last read or set in (a
-   local read or set inside a loop that was used before it, the block the
-   loop ends in: the loop's back edge carries it round; the
-   compiler keeps a value of each local for each of its blocks up to that
-   one, nested or not, branched to or not: a function's entry and exit, a
-   `block`'s end, a loop's body and end, an `if`'s ways and end, a
-   `br_if`'s way on, a branch table's targets, the epoch's checks at the
-   entry and each loop, and an indirect call's or a `table.get`'s checks,
-   counted twice), added up, is at most 16,777,216; its blocks, loops and
-   `if`s nest 4,096
-   deep at most, and its loops 256 deep; it has 1,024 loops at most, and
-   each function's loops squared, added up, are at most 4,194,304; over
-   every loop of the module, its function's locals squared and its own
-   depth squared, each added up, are at most 67,108,864; its branch tables
-   have 16,384 entries at most (65,536 in the module), the values its
-   branches carry are 4,096 at most (16,384 in the module), over every
-   branch of the module (and both ways of every `if`) its function's
-   locals, added up, are at most 4,194,304; over every loop, the branches
-   back to it (a branch once for each loop it goes to), squared, times the
-   locals its function sets and one, added up, are at most 8,388,608, and
-   its depth squared times the same, added up, at most 33,554,432; over
-   every other block (a function's own end is one) the branches to it,
-   squared, added up, at most 1,073,741,824; over every
-   function, its indirect calls and tables' reads (`call_indirect`,
-   `table.get`), squared, added up, are at most 16,777,216; over every point the compiler
-   makes a call at (a call, its arguments and results; a loop's header and
-   a function's entry, where it checks the deadline; an operation it makes
-   a call of, `memory.grow` or a `table.*` one), the values live there,
-   added up, are at most 262,144; and over every operation the values on
-   the operand stack as it begins (an indirect call's table index not
-   among them) and, at a call, the values it returns, added up, are at
-   most 16,777,216. A module
-   past any of them is left out, with a note saying which. Code from
-   `rustc` is nowhere near them (Aurora's, the largest GMNB ships, has 10
-   values in a type of the 64, 1 table of the 4, and comes to under a
-   twentieth of every other: its loops nest 4 deep, 13 in a function at
-   most, and 8,928 values are live at its calls; the template's types have
-   13 values at most). A module's memory grows to 64 MiB at most: past
-   that, `memory.grow` returns −1.
+   before anything is compiled. A module's memory grows to 64 MiB at
+   most. Past that, `memory.grow` returns −1.
 4. **Time.** A call runs inside the deadline of the hook that makes it,
    on the hook's own processor time: a frame's 8 ms, a `style`'s 50 ms,
    all of them together. One that runs past it is stopped, within a
@@ -2062,59 +2001,6 @@ Cranelift compiler. A module is someone else's machine code, compiled on
 your machine: the limits and the sandbox above are as good as they can
 be made, and the same rule as for any theme holds: trust its author.
 
-### Compiled modules on disk
-
-Settings → Window → *Keep compiled themes on disk* (on by default; saved
-as `module_cache` in `settings.json`).
-
-- **What is kept:** each module GMNB compiles, as wasmtime compiled it,
-  one file a module (`<SHA-256 of its bytes>.cwasm`), at most 4 MiB each,
-  16 MiB in all. When a new one would pass that, the files used longest
-  ago go (two GMNBs writing at once take turns; one that other GMNBs'
-  writes under way leave no room for isn't kept that time, and on a file
-  system that can't lock the folder nothing is kept). GMNB's own modules
-  take under 1 MiB (Aurora's is 526 KB).
-- **Where:** `$XDG_CACHE_HOME/gmnb/modules` (`~/.cache/gmnb/modules` by
-  default; in the Flatpak, the app's own cache folder,
-  `~/.var/app/io.github.Go08er.GlazeMyNumbersBaby/cache/gmnb/modules`).
-  The folder is made `0700`, its files `0600`.
-- **When:** a theme being applied reads its modules from there instead of
-  compiling them, on the compile thread; those it compiled are written
-  there once they are handed over, while the theme switches in, or after
-  it: also when the theme is no longer wanted by then (another chosen
-  meanwhile), the modules being the same whoever asks for them next.
-  Nothing is read or written at any other time, and nothing watches the
-  folder.
-- **What is trusted:** only a file GMNB wrote, for exactly these bytes,
-  with this GMNB and this wasmtime on this machine. Its header says which
-  (both are worked out again and compared, never taken from the file),
-  and a checksum catches a file torn by a crash or a full disk. Anything
-  else is a miss: the module is compiled as if nothing were kept, the
-  file is replaced, and the theme never knows. A folder that is a
-  symlink, isn't yours, or is open to anyone else is not used at all
-  (GMNB says so once, on stderr). Anyone who can write into the folder
-  can already run code as you, so it adds no way in.
-- **Safe to delete**, the whole folder or any file in it: the next start
-  compiles again (Aurora then reaches its first frame some 95 ms later:
-  209 ms from GMNB's start, against 114 ms with its module kept).
-- **Off:** once it is turned off, nothing in the folder is read, written
-  or removed (but by that turn-off's own removal); a write or a clean-up
-  of this GMNB's already waiting for the folder's lock may try it once
-  more, and lets it go at once. Turning it off removes what GMNB kept
-  there as it was turned off (on a
-  thread of its own, the folder locked from that moment till it is done,
-  so no GMNB writes there meanwhile; if another GMNB, or a write of this
-  one's, holds the lock just then, nothing goes till the next turn-off).
-  No write of this GMNB's lands after it, nor removes a file kept to make
-  room: one waiting for the lock writes nothing, and one under way stops
-  and removes its own file (the flush of that file to the disk may run on
-  after the turn-off has returned: GMNB waits for none). A read under way
-  opens nothing more of the folder after it, touches no file's time, and
-  hands over nothing it read. Turned on again, it starts empty; turned
-  on again before that removal has run, it keeps what was there.
-
-DGMNB has no themes and no modules: it keeps nothing of the kind.
-
 ## Limits, and what happens when a theme fails
 
 A theme is someone else's code running inside the calculator. It gets a
@@ -2162,8 +2048,7 @@ says so beside *Open themes folder*.
 | A `sounds` entry's list | any number of sounds (0.3: 8) |
 | A play: `volume`; `rate`; `pan`; `delay` | 0 to 1; 1/1024 or more, no upper bound of its own, as a faster voice only ends sooner (0.3: 0.5 to 2); −1 to 1; 0 to 86 400 s, a play more than a second ahead held by the sound thread, keeping no output going, until a second before it starts (0.3: 1 s) |
 | Time: one `sound` call | 2 ms |
-| Modules: count; all together; a module's memory; its tables | 4; 256 KiB, counted before anything is compiled; 64 MiB, declared or grown; 4, of 65,536 elements each at their start, an active segment within them, checked before anything is compiled (65,536 grown) |
-| Modules: what the code asks of the compiler | A type's values: 64; a module's locals: 1,048,576; a function's nesting × locals, and its blocks' values: 524,288 each; each local's last block of the compiler's, over the module: 16,777,216; a function's nesting: 4,096, its loops nested: 256, its loops: 1,024, squared over the functions: 4,194,304; each loop's locals², and its depth², over the module: 67,108,864 each; branch table entries: 16,384, over the module 65,536; values branches carry: 4,096, over the module 16,384; each branch's (and each `if`'s two ways') locals, over the module: 4,194,304; each loop's back edges² and its depth² × the locals its function sets and one, over the module: 8,388,608 and 33,554,432; each other block's (a function's end too) branches², over the module: 1,073,741,824; each function's indirect calls and table reads², over the module: 16,777,216; values live where the compiler makes a call (calls' arguments and results, loops' headers), over the module: 262,144; values on the operand stack over every operation: 16,777,216 (rule 3) |
+| Modules: count; all together; a module's memory; its tables | 4; 256 KiB, counted before anything is compiled; 64 MiB, declared or grown; 4, with 65,536 elements each, enforced in the module's store |
 | Modules: time; `read` | A call runs inside its hook's deadline; as much as the theme's Luau heap has room for (0.3: 1 MiB a call) |
 | Module pictures: size; count; changes | any shape, 16 384 a side (0.3: 262 144 pixels at most); 4; 30 a second each (counted against "Images: total decoded" at their current size) |
 
@@ -2205,7 +2090,7 @@ for a picture of 2 MiB).
 | An animation is too heavy to decode in time | It plays slower; a note, once. |
 | `sound` fails or runs out of time | The `sounds` table decides for that event. After 3 failures the function is switched off; a toast, once. |
 | There is no sound system | Silence. Settings → Sound says so. No toast. |
-| A module can't be read, is over a limit, isn't a module (by its first bytes, or isn't well-formed), imports something, has a start function, declares more than 64 MiB, more than 4 tables, a table of more than 65,536 elements or a segment reaching past them, asks too much of the compiler (rule 3), doesn't compile or can't be started | The theme loads without it: its calls do nothing. A note under the theme in Settings; no toast. |
+| A module can't be read, is over a limit, isn't a module (by its first bytes, or isn't well-formed), imports something it cannot use, has a start function, declares more than 64 MiB, doesn't compile or can't be started | The theme loads without it: its calls do nothing. A note under the theme in Settings; no toast. |
 | A module is used at the top of the file | The file doesn't load, as for any error there. |
 | A module call is wrong (an export it hasn't, arguments that don't fit, an offset outside its memory) | That call does nothing; a note, once for each place it is made from. |
 | A module traps | An error in the hook, as a Luau error is. |

@@ -11,11 +11,9 @@ same work (Aurora's background takes about 0.7 ms a frame, Luau Aurora's 1.1
 to 1.2 ms, most of it now one picture's drawing), so heavier effects fit a
 frame. The frame-rate floor holds a module's theme as it holds a Luau one
 ([The frame-rate floor](theming.md#the-frame-rate-floor)): what the window's
-frames cost to paint, whatever made them. What it costs is a build step and a compile when the theme is
-applied (Aurora's 144 KB: about 90 ms), once: GMNB keeps what it compiled
-on disk and reads it back at the next start, in a fraction of a
-millisecond, unless Settings says not to ([Compiled modules on
-disk](theming.md#compiled-modules-on-disk)).
+frames cost to paint, whatever made them. A WebAssembly theme needs a build
+step and a compile when first applied in a session (about 90 ms for Aurora's
+144 KB). GMNB keeps the last eight compiled modules in memory.
 
 This guide is about what is different. What a theme is (its table, `style`,
 the layers, options, sounds) is [theming.md](theming.md) and
@@ -43,11 +41,9 @@ ${XDG_DATA_HOME:-$HOME/.local/share}/gmnb/themes/mytheme/
   with a note.)
 - Files are named by their path in the folder, as in Luau: never outside it
   (no `..`, no absolute paths, no link leading out).
-- `theme.wasm` counts as one of the theme's modules: 4 at most and 256 KiB
-  together, its memory 64 MiB at most, and its code within what it may ask
-  of the compiler (types of at most 64 values, and bounds on locals and
-  nesting that `rustc`'s code never comes near:
-  [Modules](theming.md#modules), rule 3).
+- `theme.wasm` counts as one of the theme's modules. A theme may have up
+  to 4 modules totaling 256 KiB, each with up to 64 MiB of memory.
+  See [Modules](theming.md#modules).
 - While Settings is open, a folder dragged in, changed or deleted shows in
   the list at once; when the chosen theme's `theme.wasm` is rebuilt, the
   theme is loaded again. Build into the folder and look.
