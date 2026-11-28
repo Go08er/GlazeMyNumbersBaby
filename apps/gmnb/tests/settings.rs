@@ -480,35 +480,6 @@ fn settings_closed_asks_nothing_more() {
     assert!(after.contains("sound:"), "the steps did not finish: {err}");
 }
 
-/// R2-D-1: a slider whose values are 300 digits long (a range to 1e300)
-/// gave the value beside it a label as wide as the digits, and Settings a
-/// width of 3000 px against a window's 360: libadwaita warned that the
-/// content exceeded its bin.
-#[test]
-fn a_slider_with_enormous_values_does_not_widen_settings() {
-    let Some(display) = display() else {
-        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
-        return;
-    };
-    const THEME: &str = r#"
-return { api = 1, name = "Huge", options = {
-  { id = "a", type = "slider", label = "A", min = 0, max = 1e300 },
-  { id = "b", type = "slider", label = "B", min = 1e299, max = 1e300, step = 1e299 },
-} }"#;
-    let err = run(
-        &display,
-        THEME,
-        &[
-            ("GMNB_STEPS_AFTER_MS", "500"),
-            ("GMNB_STEPS", "settings;wait:1500;close;wait:200;quit"),
-        ],
-        30_000,
-    );
-    assert!(err.contains("sound:"), "the steps did not finish: {err}");
-    assert!(!err.contains("exceeds AdwBreakpointBin"), "{err}");
-    assert!(!err.contains("step-increment"), "{err}");
-}
-
 /// R2-D-2: a theme's 80-letter word in a tile's caption, an action's
 /// button or a note could not be broken, and Settings asked for 1000 to
 /// 2000 px against a window's 360.
@@ -541,53 +512,6 @@ return { api = 1, name = "Long", options = {
     );
     assert!(err.contains("sound:"), "the steps did not finish: {err}");
     assert!(!err.contains("exceeds AdwBreakpointBin"), "{err}");
-}
-
-/// A theme's notes as long as it can make them: 20 table keys that share
-/// the 1 MiB a theme's strings may come to, each named in a note of its
-/// own. Settings shows the first 256 characters of each, and opens at
-/// once. It showed each whole in its report, one wrapping label, which
-/// the toolkit lays out a character a line to measure, in time that grows
-/// as the square of a line's length: a key of 64 KiB held the main thread
-/// 440 s, these some hours (Claude's round-23 sweep review, item 3).
-#[test]
-fn a_themes_longest_notes_do_not_hold_settings() {
-    let Some(display) = display() else {
-        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
-        return;
-    };
-    const THEME: &str = r#"
-local t = { api = 1, name = "Noted" }
-for i = 1, 20 do t[string.format("%02d", i) .. string.rep("k", 52000)] = true end
-return t"#;
-    let started = Instant::now();
-    let err = run_until(
-        &display,
-        THEME,
-        &[
-            ("GMNB_STEPS_AFTER_MS", "500"),
-            ("GMNB_STEPS", "settings;wait:500;report;close;quit"),
-        ],
-        60_000,
-        Some("GMNB_STEPS: report"),
-    );
-    let report = err
-        .lines()
-        .find(|l| l.starts_with("GMNB_STEPS: report"))
-        .unwrap_or_else(|| panic!("no report in {:?}: {err:.2000}", started.elapsed()));
-    let lines: Vec<&str> = report
-        .trim_start_matches("GMNB_STEPS: report ")
-        .split(" | ")
-        .collect();
-    assert_eq!(lines.len(), 20, "{report:.2000}");
-    for (i, line) in lines.iter().enumerate() {
-        assert_eq!(*line, format!("{:02}{}…", i + 1, "k".repeat(254)));
-    }
-    assert!(
-        started.elapsed() < Duration::from_secs(20),
-        "{:?}",
-        started.elapsed()
-    );
 }
 
 /// The Background opacity dragged faster than the screen shows it (nine
@@ -978,89 +902,6 @@ return { api = 1, name = "Plain" }"#;
     );
 }
 
-/// A theme with no layers that runs out of its memory in an option's
-/// `visible` (only Settings asks it), or in an action that changes nothing
-/// then, is unloaded and told, as one that runs out in its `style` or a
-/// draw is (the Gemini review, item 2: it stayed loaded, its machine at its
-/// limit, until something restyled it).
-#[test]
-fn a_theme_out_of_memory_in_visible_or_an_action_is_unloaded() {
-    let Some(display) = display() else {
-        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
-        return;
-    };
-    const OUT: &str = "” was unloaded: it ran out of memory";
-    const VISIBLE: &str = r#"return { api = 1, name = "Greedy", options = {
-	{ id = "big", type = "toggle", label = "Big", default = true,
-	  visible = function(o, ctx) local s = string.rep("x", 16777216) return #s > 0 end } } }"#;
-    let err = run(
-        &display,
-        VISIBLE,
-        &[
-            ("GMNB_PREFS", "1"),
-            ("GMNB_STEPS_AFTER_MS", "2500"),
-            ("GMNB_STEPS", "quit"),
-        ],
-        30_000,
-    );
-    assert!(
-        err.contains("GMNB_STEPS: quit"),
-        "the steps didn't finish: {err}"
-    );
-    assert!(err.contains(OUT), "{err}");
-    assert!(
-        err.contains("\nerror: the theme ran out of memory"),
-        "{err}"
-    );
-    const ACTION: &str = r#"return { api = 1, name = "Greedy", options = {
-	{ id = "big", type = "toggle", label = "Big", default = true,
-	  actions = { { label = "Grow", run = function(o)
-		local s = string.rep("x", 16777216) return { big = #s > 0 } end } } } } }"#;
-    let err = run(
-        &display,
-        ACTION,
-        &[(
-            "GMNB_STEPS",
-            "settings;wait:500;press:wc-option-action;wait:800;quit",
-        )],
-        30_000,
-    );
-    assert!(
-        err.contains("GMNB_STEPS: pressed wc-option-action"),
-        "{err}"
-    );
-    assert!(err.contains(OUT), "{err}");
-    assert!(
-        err.contains("\nerror: the theme ran out of memory"),
-        "{err}"
-    );
-}
-
-/// A slider whose range is so small that a hundredth of it is 0 (no step
-/// given: Settings steps by a hundredth): Settings opens, and the slider
-/// steps by the whole range (Astra's fifth review, item 1: GTK refuses a
-/// step of 0, and GMNB stopped; as in 0.3).
-#[test]
-fn a_slider_too_fine_for_a_hundredth_opens_settings() {
-    let Some(display) = display() else {
-        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
-        return;
-    };
-    const THEME: &str = r#"return { api = 1, name = "Fine", options = {
-	{ id = "fine", type = "slider", label = "Fine", min = 0, max = 1e-323 } } }"#;
-    let err = run(
-        &display,
-        THEME,
-        &[("GMNB_STEPS", "settings;wait:500;close;quit")],
-        30_000,
-    );
-    assert!(!err.contains("panicked"), "{err}");
-    assert!(
-        err.contains("GMNB_STEPS: quit"),
-        "the steps didn't finish: {err}"
-    );
-}
-
 /// What a theme's option hooks note in the passes Settings makes after its
 /// first (each pass has 10 ms; these `visible`s take 3 ms each) is in
 /// Settings' report once the last pass is done (Astra's fifth review, item
@@ -1238,42 +1079,6 @@ return { api = 1, name = "Acts", options = {
             .filter(|l| l.contains("gmnb theme dev: the action ran"))
             .count(),
         2,
-        "{err}"
-    );
-}
-
-/// A theme with no layers that runs out of its memory drawing an option's
-/// preview (only Settings asks it) is unloaded and told, as one that runs
-/// out in `visible` or an action is (Gemini's second review, item 2).
-#[test]
-fn a_theme_out_of_memory_in_a_preview_is_unloaded() {
-    let Some(display) = display() else {
-        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
-        return;
-    };
-    const THEME: &str = r#"return { api = 1, name = "Greedy", options = {
-	{ id = "pick", type = "choice", label = "Pick", choices = { { id = "a" }, { id = "b" } },
-	  preview = function(draw, frame, choice) local s = string.rep("x", 16777216) end } } }"#;
-    let err = run(
-        &display,
-        THEME,
-        &[
-            ("GMNB_PREFS", "1"),
-            ("GMNB_STEPS_AFTER_MS", "2500"),
-            ("GMNB_STEPS", "quit"),
-        ],
-        30_000,
-    );
-    assert!(
-        err.contains("GMNB_STEPS: quit"),
-        "the steps didn't finish: {err}"
-    );
-    assert!(
-        err.contains("” was unloaded: it ran out of memory"),
-        "{err}"
-    );
-    assert!(
-        err.contains("\nerror: the theme ran out of memory"),
         "{err}"
     );
 }

@@ -1366,12 +1366,6 @@ impl Theme {
     /// before it returns: its hooks may run at once. For tools and tests
     /// (the app compiles while the theme showing stays:
     /// `apps/gmnb/src/compile.rs`); a theme without modules is only loaded.
-    /// The theme's own module's setup, for the crate's tests.
-    #[cfg(test)]
-    pub(crate) fn own_setup(&self) -> Option<&crate::wasm::Setup> {
-        self.own.as_ref()
-    }
-
     pub fn load_ready(source: Source, limits: Limits) -> Result<Theme, LoadError> {
         let mut theme = Theme::load(source, limits)?;
         theme.compile_modules_now();
