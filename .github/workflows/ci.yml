@@ -155,36 +155,20 @@ jobs:
             echo "::error::a test in dbus-test.log skipped"
             exit 1
           fi
-      - name: GMNB launcher on an emulated CPU without AVX2 (Nehalem)
-        run: |
-          # GMNB is shipped for x86-64-v3 behind gmnb-launcher, which must
-          # explain itself on any other CPU rather than let GMNB die of SIGILL.
-          nix develop -c cargo build --release --locked -p gmnb-launcher
-          if out=$(nix shell --inputs-from . nixpkgs#qemu-user -c \
-            qemu-x86_64 -cpu Nehalem target/release/gmnb-launcher 2>&1); then
-            echo "the launcher accepted a Nehalem CPU"
-            exit 1
-          fi
-          echo "$out"
-          grep -q "needs a CPU with AVX2 (x86-64-v3)" <<<"$out"
       - name: Baseline and x86-64-v3 builds, and a CPU without AVX2, agree bit for bit
         run: |
           # The built-in functions are CORE-MATH's, correctly rounded, so
-          # their results must not depend on the CPU the code was built for
-          # (DGMNB ships for plain x86-64, GMNB for x86-64-v3) or runs on. A
-          # plain x86-64 build carries both a baseline and an x86-64-v3 build
-          # of the C (crates/crmath) and `bits` runs everything on each where
-          # the CPU allows, failing on any difference; stderr names them.
+          # their results must not depend on the CPU the code runs on. GMNB
+          # and DGMNB both ship for plain x86-64. A plain x86-64 build
+          # carries both a baseline and an x86-64-v3 build of the C
+          # (crates/crmath) and `bits` runs everything on each where the CPU
+          # allows, failing on any difference; stderr names them.
           nix develop -c cargo run --release --locked -p graphing --example bits \
             --target-dir target/cpu-base > bits-base.txt 2> bits-base.err
           cat bits-base.err
           if grep -q avx2 /proc/cpuinfo && grep -q fma /proc/cpuinfo; then
             grep -q "Baseline, V3" bits-base.err
           fi
-          RUSTFLAGS="-C target-cpu=x86-64-v3" nix develop -c \
-            cargo run --release --locked -p graphing --example bits \
-            --target-dir target/cpu-v3 > bits-v3.txt
-          cmp bits-base.txt bits-v3.txt
           # The plain build on an emulated Nehalem (no AVX, no FMA): it must
           # keep to the baseline build of the C.
           nix shell --inputs-from . nixpkgs#qemu-user -c \
@@ -193,17 +177,10 @@ jobs:
           cat bits-nehalem.err
           grep -q "Baseline, Baseline" bits-nehalem.err
           cmp bits-base.txt bits-nehalem.txt
-          # The exact-value checks hold on the baseline build of the C and on
-          # the v3 build too.
+          # The exact-value checks hold on the baseline build of the C.
           GRAPHING_CRMATH=baseline nix develop -c \
             cargo test --release --locked -p graphing --target-dir target/cpu-base \
             --test review11_primitives --test correctly_rounded
-          RUSTFLAGS="-C target-cpu=x86-64-v3" nix develop -c \
-            cargo test --release --locked -p graphing --target-dir target/cpu-v3 \
-            --test review11_primitives --test correctly_rounded
-          RUSTFLAGS="-C target-cpu=x86-64-v3" nix develop -c \
-            cargo run --release --locked -p graphing --example identities \
-            --target-dir target/cpu-v3
       - name: Certificate replay and MPFR oracles
         run: |
           # The certified analysis of each function in the certify corpus
