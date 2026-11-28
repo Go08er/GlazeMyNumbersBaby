@@ -1931,169 +1931,37 @@ impl Hub {
 }
 
 /// Where the file `rel` of `source`'s folder is, or would be if it were
-/// there: under the folder's real path, and where it really leads if it is
-/// a link inside the folder (an event on either is a change of it). Nothing
-/// outside the folder: a path whose existing part leads out of it through a
-/// link (`modules` a link to another folder) is none, but the links on its
-/// way inside the folder are named still.
+/// there: under the folder's real path, as the theme names it (a link is
+/// named as itself, not followed). One in a folder that isn't there names
+/// the first folder missing on its way too (`build` of
+/// `build/release/paint.wasm`), so that the folder it would be made in,
+/// which is there, is watched, and its making seen (Astra's ninth review,
+/// item 2).
 fn module_paths(source: &Source, rel: &str) -> Vec<PathBuf> {
     let Some(dir) = source.dir() else {
         return Vec::new();
     };
     let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-    // The links to folders on its way, inside the folder (`modules →
-    // build-a`): named too, so that one pointed at another folder is noticed
-    // (Astra's sixth review, item 3: the folder it led to alone was named);
-    // and one pointed out of the folder, whose module is named no more
-    // (Astra's eighth, item 2: nothing was, the change went unseen, and the
-    // module of the folder it had led to ran on; loaded again, the theme
-    // leaves it out, as Reload would).
-    let mut links = Vec::new();
-    let mut left = LINKS;
-    links_on_way(&dir, &dir, Path::new(rel), false, &mut links, &mut left);
-    let Some(named) = within(&dir, &dir.join(rel)) else {
-        return links;
-    };
-    let mut paths = vec![named];
-    paths.extend(links);
-    let mut links = left;
-    // A link in the folder: each link it leads through, and where it leads
-    // or would lead, named while each step stays inside the folder; a link
-    // met again, or the last the loader would follow ([`LINKS`]), ends it
-    // (Astra's tenth review, item 2: the eighth did, and one further down
-    // a chain the loader took pointed elsewhere changed nothing named). So a target that is gone (a build's
-    // clean) is noticed when it is back (the third review, item 3, and
-    // Astra's fourth, item 3: the first link alone was followed), and a link
-    // between pointed at another file when it is (Astra's fifth, item 4: the
-    // ends alone were named while the target was there).
-    // The links to folders on each step's way are named as on the module's
-    // (`theme.wasm → current/paint.wasm`, `current → release-a`: Astra's
-    // seventh review, item 4, those on its own way alone were).
-    let mut at = paths[0].clone();
-    for _ in 0..LINKS {
-        let Some((target, from)) = std::fs::read_link(&at).ok().zip(at.parent()) else {
-            break;
-        };
-        links_on_way(&dir, from, &target, false, &mut paths, &mut links);
-        let would = within(&dir, &from.join(target));
-        let Some(would) = would.filter(|w| !paths.contains(w)) else {
-            break;
-        };
-        paths.push(would.clone());
-        at = would;
-    }
-    // Where it really leads, if that is a file inside the folder.
-    if let Ok(leads) = source.path(rel)
-        && !paths.contains(&leads)
-    {
-        paths.push(leads);
-    }
-    // Of each that isn't there, in a folder that isn't either, the first
-    // folder missing on its way (`build/release` of `build/release/paint.wasm`,
-    // `build` there): named too, so that the folder it would be made in,
-    // which is there, is watched, and its making seen as it is made (Astra's
-    // ninth review, item 2: the folder missing alone was watched for, a
-    // module's own or a link's target's, and GIO's own look at it, every
-    // 4 s, saw it made).
-    let missing: Vec<PathBuf> = paths
-        .iter()
-        .filter_map(|p| first_missing(&dir, p).filter(|gone| gone != p))
-        .collect();
-    for gone in missing {
-        if !paths.contains(&gone) {
-            paths.push(gone);
-        }
+    let path = dir.join(rel);
+    let mut paths = vec![path.clone()];
+    if let Some(gone) = first_missing(&path).filter(|gone| *gone != path) {
+        paths.push(gone);
     }
     paths
 }
 
-/// The most links a path to a module may go through: those the loader
-/// follows, `canonicalize` ([`Source::path`]) resolving it through the
-/// kernel's own (Linux's `MAXSYMLINKS`, 40; past them it is `ELOOP`).
-const LINKS: usize = 40;
-
-/// The links on the way from the folder `from` along `way` (its last part
-/// too if `whole`), inside the theme's folder `dir` and not in `paths` yet:
-/// put in `paths`, and those on the way each leads to after it (`current →
-/// stable`, `stable → release-a`), `left` of them at most.
-fn links_on_way(
-    dir: &Path,
-    from: &Path,
-    way: &Path,
-    whole: bool,
-    paths: &mut Vec<PathBuf>,
-    left: &mut usize,
-) {
-    let parts: Vec<_> = way.components().collect();
-    let parts = if whole {
-        &parts[..]
-    } else {
-        &parts[..parts.len().saturating_sub(1)]
-    };
-    let mut at = from.to_path_buf();
-    for part in parts {
-        at.push(part);
-        let Some(link) = within(dir, &at) else {
-            continue;
-        };
-        if *left == 0
-            || paths.contains(&link)
-            || !std::fs::symlink_metadata(&link).is_ok_and(|m| m.file_type().is_symlink())
-        {
-            continue;
-        }
-        *left -= 1;
-        paths.push(link.clone());
-        if let Some((target, from)) = std::fs::read_link(&link).ok().zip(link.parent()) {
-            links_on_way(dir, from, &target, true, paths, left);
-            // Where it would lead, while that isn't there (a build's output,
-            // cleaned): the first of it that is missing, so that the folder
-            // it would be made in is watched, and its coming is seen as it
-            // comes (Astra's eighth review, item 4, and Gemini's fifth: the
-            // folder wasn't; GIO's own look, every 4 s, at the link that led
-            // nowhere saw it, seconds later).
-            if let Some(gone) = first_missing(dir, &from.join(&target))
-                && !paths.contains(&gone)
-            {
-                paths.push(gone);
-            }
-        }
-    }
-}
-
-/// The first part of `nominal` that isn't there, inside the theme's folder
-/// `dir` ([`within`]); `None` if it is all there.
-fn first_missing(dir: &Path, nominal: &Path) -> Option<PathBuf> {
-    let mut gone = within(dir, nominal)?;
-    if gone.exists() {
+/// The first part of `path` that isn't there (a link that leads nowhere is
+/// there); `None` if it is all there.
+fn first_missing(path: &Path) -> Option<PathBuf> {
+    let there = |p: &Path| std::fs::symlink_metadata(p).is_ok();
+    if there(path) {
         return None;
     }
-    while let Some(up) = gone.parent().filter(|up| !up.exists()) {
+    let mut gone = path.to_path_buf();
+    while let Some(up) = gone.parent().filter(|up| !there(up)) {
         gone = up.to_path_buf();
     }
     Some(gone)
-}
-
-/// Where `nominal` is, or would be: its deepest folder that exists, as it
-/// really is, and what is missing after it, as it was named. `None` if that
-/// isn't inside `dir`, or the missing part isn't plain names (a `..` in it
-/// could climb out).
-fn within(dir: &Path, nominal: &Path) -> Option<PathBuf> {
-    let (mut deepest, name) = (nominal.parent()?, nominal.file_name()?);
-    let mut missing = PathBuf::from(name);
-    let real = loop {
-        match std::fs::canonicalize(deepest) {
-            Ok(real) => break real,
-            Err(_) => {
-                missing = Path::new(deepest.file_name()?).join(missing);
-                deepest = deepest.parent()?;
-            }
-        }
-    };
-    let plain = missing
-        .components()
-        .all(|c| matches!(c, std::path::Component::Normal(_)));
-    (real.starts_with(dir) && plain).then(|| real.join(missing))
 }
 
 /// What the themes of `sources` (`themes::discover`'s) credit, for
@@ -2613,362 +2481,55 @@ mod tests {
         assert!(seen > 20, "{seen} source files");
     }
 
-    /// The paths Settings' watch looks for a module at: where it is or would
-    /// be (gone, or its folder gone, it is still named, so that it is
-    /// noticed when it is back); never anywhere outside the theme's folder
-    /// (a folder that is a link out of it isn't watched, nor what is in it).
+    /// The paths Settings' watch looks for a module at: its own, as the
+    /// theme names it, where it is or would be (gone, or its folder gone, it
+    /// is still named, so that it is noticed when it is back), and the first
+    /// folder missing on its way; a link as itself.
     #[test]
-    fn a_modules_watched_paths_are_inside_the_theme_folder() {
+    fn a_modules_watched_paths_are_its_own() {
         use std::os::unix::fs::symlink;
         let root = std::env::temp_dir().join(format!("gmnb-module-paths-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        let (theme, outside) = (root.join("theme"), root.join("outside"));
+        let theme = root.join("theme");
         std::fs::create_dir_all(theme.join("modules")).unwrap();
-        std::fs::create_dir_all(&outside).unwrap();
         std::fs::write(theme.join("modules/a.wasm"), b"x").unwrap();
         let source = Source::folder("t", &theme);
         let real = std::fs::canonicalize(&theme).unwrap();
-
         // There: its real path.
         assert_eq!(
             module_paths(&source, "modules/a.wasm"),
             [real.join("modules/a.wasm")]
         );
-        // Gone, and its folder gone: named where it would be.
+        // Gone: named where it would be.
         std::fs::remove_file(theme.join("modules/a.wasm")).unwrap();
         assert_eq!(
             module_paths(&source, "modules/a.wasm"),
             [real.join("modules/a.wasm")]
         );
-        // (Its folder too, the first missing on its way: Astra's ninth
-        // review, item 2.)
+        // Its folder gone too: and the first folder missing on its way.
         std::fs::remove_dir(theme.join("modules")).unwrap();
         assert_eq!(
             module_paths(&source, "modules/a.wasm"),
             [real.join("modules/a.wasm"), real.join("modules")]
         );
+        std::fs::create_dir_all(theme.join("build")).unwrap();
         assert_eq!(
-            module_paths(&source, "x/y/z.wasm"),
-            [real.join("x/y/z.wasm"), real.join("x")]
+            module_paths(&source, "build/release/paint.wasm"),
+            [
+                real.join("build/release/paint.wasm"),
+                real.join("build/release")
+            ]
         );
-        // A link inside the folder to a file in it: both names.
-        std::fs::create_dir(theme.join("modules")).unwrap();
-        std::fs::write(theme.join("modules/real.wasm"), b"x").unwrap();
-        symlink("real.wasm", theme.join("modules/a.wasm")).unwrap();
+        // A link, there or leading nowhere: its own name alone.
+        symlink("build/release/paint.wasm", theme.join("theme.wasm")).unwrap();
         assert_eq!(
-            module_paths(&source, "modules/a.wasm"),
-            [real.join("modules/a.wasm"), real.join("modules/real.wasm")]
-        );
-        // The folder a link out of the theme's: nothing out there, there or
-        // not; the link itself, in the folder (Astra's eighth review, item
-        // 2: so that pointing it out is noticed).
-        std::fs::remove_dir_all(theme.join("modules")).unwrap();
-        symlink(&outside, theme.join("modules")).unwrap();
-        assert_eq!(
-            module_paths(&source, "modules/a.wasm"),
-            [real.join("modules")]
-        );
-        std::fs::write(outside.join("a.wasm"), b"x").unwrap();
-        assert_eq!(
-            module_paths(&source, "modules/a.wasm"),
-            [real.join("modules")]
-        );
-        // The file itself a link out: its own name in the folder, not where
-        // it leads.
-        std::fs::remove_file(theme.join("modules")).unwrap();
-        std::fs::create_dir(theme.join("modules")).unwrap();
-        symlink(outside.join("a.wasm"), theme.join("modules/a.wasm")).unwrap();
-        assert_eq!(
-            module_paths(&source, "modules/a.wasm"),
-            [real.join("modules/a.wasm")]
+            module_paths(&source, "theme.wasm"),
+            [real.join("theme.wasm")]
         );
         // A built-in theme has no folder.
         assert!(module_paths(&Source::built_in("aurora").unwrap(), "theme.wasm").is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }
-
-    /// A module that is a link inside the theme's folder, its target gone
-    /// (a build's clean): named where the link leads too, so that the target
-    /// put back is noticed (the third review, item 3: the link alone was
-    /// named, its target's folder went unwatched). Still nothing outside the
-    /// folder: not a target there, nor one whose missing part climbs out.
-    #[test]
-    fn a_dangling_links_target_is_named_while_it_is_inside_the_folder() {
-        use std::os::unix::fs::symlink;
-        let root = std::env::temp_dir().join(format!("gmnb-dangling-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let (theme, outside) = (root.join("theme"), root.join("outside"));
-        std::fs::create_dir_all(theme.join("build/out")).unwrap();
-        std::fs::create_dir_all(&outside).unwrap();
-        let source = Source::folder("t", &theme);
-        let real = std::fs::canonicalize(&theme).unwrap();
-        // The target there: both names, as before.
-        std::fs::write(theme.join("build/out/theme.wasm"), b"x").unwrap();
-        symlink("build/out/theme.wasm", theme.join("theme.wasm")).unwrap();
-        let both = [real.join("theme.wasm"), real.join("build/out/theme.wasm")];
-        assert_eq!(module_paths(&source, "theme.wasm"), both);
-        // Gone: both still.
-        std::fs::remove_file(theme.join("build/out/theme.wasm")).unwrap();
-        assert_eq!(module_paths(&source, "theme.wasm"), both);
-        // Its folder gone too: where it would be, and that folder, which
-        // would be made in one that is there (Astra's ninth review, item 2).
-        std::fs::remove_dir(theme.join("build/out")).unwrap();
-        assert_eq!(
-            module_paths(&source, "theme.wasm"),
-            [&both[..], &[real.join("build/out")]].concat()
-        );
-        // A link out of the folder, its target gone: its own name alone.
-        std::fs::remove_file(theme.join("theme.wasm")).unwrap();
-        symlink(outside.join("gone.wasm"), theme.join("theme.wasm")).unwrap();
-        assert_eq!(
-            module_paths(&source, "theme.wasm"),
-            [real.join("theme.wasm")]
-        );
-        // Nor one whose missing part climbs out of it.
-        std::fs::remove_file(theme.join("theme.wasm")).unwrap();
-        symlink(
-            "build/gone/../../../outside/x.wasm",
-            theme.join("theme.wasm"),
-        )
-        .unwrap();
-        assert_eq!(
-            module_paths(&source, "theme.wasm"),
-            [real.join("theme.wasm")]
-        );
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    /// A module reached through a link to a folder (`modules → build-a`):
-    /// the link is named too, so that pointing it at another folder is
-    /// noticed (Astra's sixth review, item 3: the folder it led to alone was
-    /// named).
-    #[test]
-    fn a_link_to_a_folder_on_a_modules_way_is_named() {
-        use std::os::unix::fs::symlink;
-        let root = std::env::temp_dir().join(format!("gmnb-dirlink-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let theme = root.join("theme");
-        std::fs::create_dir_all(theme.join("build-a")).unwrap();
-        std::fs::write(theme.join("build-a/paint.wasm"), b"x").unwrap();
-        symlink("build-a", theme.join("modules")).unwrap();
-        let source = Source::folder("t", &theme);
-        let real = std::fs::canonicalize(&theme).unwrap();
-        assert_eq!(
-            module_paths(&source, "modules/paint.wasm"),
-            [real.join("build-a/paint.wasm"), real.join("modules")]
-        );
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    /// A module that is a link whose target goes through a link to a folder
-    /// (`theme.wasm → current/paint.wasm`, `current → release-a`): that link
-    /// is named too, so that pointing it at another folder is noticed
-    /// (Astra's seventh review, item 4: the links on the module's own way
-    /// were named, not those on its target's).
-    #[test]
-    fn a_link_to_a_folder_on_a_link_targets_way_is_named() {
-        use std::os::unix::fs::symlink;
-        let root = std::env::temp_dir().join(format!("gmnb-targetway-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let theme = root.join("theme");
-        std::fs::create_dir_all(theme.join("release-a")).unwrap();
-        std::fs::write(theme.join("release-a/paint.wasm"), b"x").unwrap();
-        symlink("release-a", theme.join("current")).unwrap();
-        symlink("current/paint.wasm", theme.join("theme.wasm")).unwrap();
-        let source = Source::folder("t", &theme);
-        let real = std::fs::canonicalize(&theme).unwrap();
-        let named = module_paths(&source, "theme.wasm");
-        assert!(named.contains(&real.join("current")), "{named:?}");
-        assert!(
-            named.contains(&real.join("release-a/paint.wasm")),
-            "{named:?}"
-        );
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    /// A link to a folder on a module's way pointed out of the theme's
-    /// folder (`modules → ../outside`): the module is none of the paths any
-    /// more, but the link still is, so that the change is noticed (the theme
-    /// is loaded again, and refuses the module, as Reload would). Astra's
-    /// eighth review, item 2: nothing was named, and the module of the folder
-    /// it had led to ran on.
-    #[test]
-    fn a_link_on_a_modules_way_pointed_out_of_the_folder_is_still_named() {
-        use std::os::unix::fs::symlink;
-        let root = std::env::temp_dir().join(format!("gmnb-linkout-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let theme = root.join("theme");
-        std::fs::create_dir_all(theme.join("build-a")).unwrap();
-        std::fs::create_dir_all(root.join("outside")).unwrap();
-        std::fs::write(theme.join("build-a/paint.wasm"), b"x").unwrap();
-        std::fs::write(root.join("outside/paint.wasm"), b"x").unwrap();
-        symlink("../outside", theme.join("modules")).unwrap();
-        let source = Source::folder("t", &theme);
-        let real = std::fs::canonicalize(&theme).unwrap();
-        assert_eq!(
-            module_paths(&source, "modules/paint.wasm"),
-            [real.join("modules")]
-        );
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    /// A module behind a link to a folder whose target isn't there (`current
-    /// → target/release`, `target` there and its `release` cleaned): where
-    /// the target would be is named too, so that the folder it would be made
-    /// in is watched (Astra's eighth review, item 4, and Gemini's fifth: the
-    /// link alone was, and the folder it would be made in wasn't).
-    #[test]
-    fn a_folder_links_target_not_there_is_named_where_it_would_be() {
-        use std::os::unix::fs::symlink;
-        let root = std::env::temp_dir().join(format!("gmnb-cleaned-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let theme = root.join("theme");
-        std::fs::create_dir_all(theme.join("target")).unwrap();
-        symlink("target/release", theme.join("current")).unwrap();
-        let source = Source::folder("t", &theme);
-        let real = std::fs::canonicalize(&theme).unwrap();
-        let named = module_paths(&source, "current/paint.wasm");
-        assert!(named.contains(&real.join("current")), "{named:?}");
-        assert!(named.contains(&real.join("target/release")), "{named:?}");
-        // The module a link through it (`theme.wasm → current/paint.wasm`).
-        symlink("current/paint.wasm", theme.join("theme.wasm")).unwrap();
-        let named = module_paths(&source, "theme.wasm");
-        assert!(named.contains(&real.join("current")), "{named:?}");
-        assert!(named.contains(&real.join("target/release")), "{named:?}");
-        // Two parts missing: the first.
-        std::fs::remove_file(theme.join("current")).unwrap();
-        symlink("target/x/release", theme.join("current")).unwrap();
-        let named = module_paths(&source, "current/paint.wasm");
-        assert!(named.contains(&real.join("target/x")), "{named:?}");
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    /// A module, or a link's target, in a folder not made yet, two deep
-    /// (`theme.wasm → build/release/paint.wasm`, `build` there and `release`
-    /// not): the first folder missing is named too, so that the one it would
-    /// be made in, which is there, is watched (Astra's ninth review, item 2:
-    /// the missing folder alone was, and its making was seen when GIO looked
-    /// again, every 4 s).
-    #[test]
-    fn the_first_folder_missing_on_a_modules_way_is_named() {
-        use std::os::unix::fs::symlink;
-        let root = std::env::temp_dir().join(format!("gmnb-twodeep-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let theme = root.join("theme");
-        std::fs::create_dir_all(theme.join("build")).unwrap();
-        symlink("build/release/paint.wasm", theme.join("theme.wasm")).unwrap();
-        let source = Source::folder("t", &theme);
-        let real = std::fs::canonicalize(&theme).unwrap();
-        let named = module_paths(&source, "theme.wasm");
-        assert!(named.contains(&real.join("build/release")), "{named:?}");
-        // A module named there itself, the same.
-        let named = module_paths(&source, "build/release/paint.wasm");
-        assert!(named.contains(&real.join("build/release")), "{named:?}");
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    /// A module behind a chain of twelve links in its folder: every link is
-    /// named, up to the 40 the loader follows (the kernel's, through
-    /// `canonicalize`), so that one far down the chain pointed elsewhere is
-    /// noticed (Astra's tenth review, item 2: eight were followed, and the
-    /// eleventh pointed at another module changed nothing named).
-    #[test]
-    fn every_link_of_a_long_chain_is_named() {
-        use std::os::unix::fs::symlink;
-        let root = std::env::temp_dir().join(format!("gmnb-longchain-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let theme = root.join("theme");
-        std::fs::create_dir_all(theme.join("modules")).unwrap();
-        std::fs::write(theme.join("modules/a.wasm"), b"x").unwrap();
-        for i in 1..=12 {
-            let to = if i == 12 {
-                "a.wasm".to_string()
-            } else {
-                format!("l{}.wasm", i + 1)
-            };
-            let name = if i == 1 {
-                "paint.wasm".to_string()
-            } else {
-                format!("l{i}.wasm")
-            };
-            symlink(&to, theme.join("modules").join(name)).unwrap();
-        }
-        let source = Source::folder("t", &theme);
-        let real = std::fs::canonicalize(&theme).unwrap();
-        let named = module_paths(&source, "modules/paint.wasm");
-        for i in 2..=12 {
-            let link = real.join(format!("modules/l{i}.wasm"));
-            assert!(named.contains(&link), "l{i}: {named:?}");
-        }
-        assert!(named.contains(&real.join("modules/a.wasm")), "{named:?}");
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    /// A module behind two links in the folder, its target there: the link
-    /// between is named too, so that one put in its place (the build
-    /// pointing it at another file) is noticed (Astra's fifth review, item
-    /// 4: the ends alone were named).
-    #[test]
-    fn a_link_between_a_module_and_its_target_is_named() {
-        use std::os::unix::fs::symlink;
-        let root = std::env::temp_dir().join(format!("gmnb-between-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let theme = root.join("theme");
-        std::fs::create_dir_all(&theme).unwrap();
-        let source = Source::folder("t", &theme);
-        let real = std::fs::canonicalize(&theme).unwrap();
-        std::fs::write(theme.join("a.wasm"), b"x").unwrap();
-        symlink("a.wasm", theme.join("current.wasm")).unwrap();
-        symlink("current.wasm", theme.join("theme.wasm")).unwrap();
-        assert_eq!(
-            module_paths(&source, "theme.wasm"),
-            [
-                real.join("theme.wasm"),
-                real.join("current.wasm"),
-                real.join("a.wasm")
-            ]
-        );
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    /// A module behind two links in the folder, its target gone: each link
-    /// is named, and where the last would lead (Astra's fourth review, item
-    /// 3: the first link was followed alone). Links that lead round in a
-    /// circle are named as far as they go, and nothing hangs.
-    #[test]
-    fn a_chain_of_links_is_followed_to_its_target_inside_the_folder() {
-        use std::os::unix::fs::symlink;
-        let root = std::env::temp_dir().join(format!("gmnb-chain-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let theme = root.join("theme");
-        std::fs::create_dir_all(theme.join("links")).unwrap();
-        std::fs::create_dir_all(theme.join("build/out")).unwrap();
-        let source = Source::folder("t", &theme);
-        let real = std::fs::canonicalize(&theme).unwrap();
-        symlink("links/second.wasm", theme.join("theme.wasm")).unwrap();
-        symlink("../build/out/theme.wasm", theme.join("links/second.wasm")).unwrap();
-        let all = [
-            real.join("theme.wasm"),
-            real.join("links/second.wasm"),
-            real.join("build/out/theme.wasm"),
-        ];
-        // Its target gone: every name on the way.
-        assert_eq!(module_paths(&source, "theme.wasm"), all);
-        // Its target's folder gone too: where it would be, and that folder
-        // (Astra's ninth review, item 2).
-        std::fs::remove_dir(theme.join("build/out")).unwrap();
-        assert_eq!(
-            module_paths(&source, "theme.wasm"),
-            [&all[..], &[real.join("build/out")]].concat()
-        );
-        // A circle: as far as it goes.
-        std::fs::remove_file(theme.join("links/second.wasm")).unwrap();
-        symlink("../theme.wasm", theme.join("links/second.wasm")).unwrap();
-        assert_eq!(module_paths(&source, "theme.wasm"), all[..2]);
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    // ---- The hub itself ------------------------------------------------------------
 
     /// A test of the hub itself, `theme::tests::<name>`: the hub needs GTK,
     /// set up once on one thread and on a display, so it runs in a child
