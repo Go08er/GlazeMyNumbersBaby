@@ -37,9 +37,9 @@
 //! # Limits
 //!
 //! GMNB doesn't limit how long a theme's code runs, how much memory it
-//! takes or what it draws: a theme that hangs or crashes takes GMNB with
-//! it, and the crash marker brings the base look at the next start
-//! (docs/directions.md, §12). What is checked keeps GMNB's own code
+//! takes, what it draws or what it loads: a theme that hangs or crashes
+//! takes GMNB with it, and the crash marker brings the base look at the
+//! next start (docs/directions.md, §12). What is checked keeps GMNB's own code
 //! correct, or is what the theme API means.
 //!
 //! Nothing a script does panics or aborts the process: errors come back as
