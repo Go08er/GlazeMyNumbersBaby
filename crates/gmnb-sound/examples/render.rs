@@ -15,21 +15,25 @@
 //!   event does. `style` runs where the app runs it ([`Styler`]): as the
 //!   theme is loaded, and for each `ctx` an option's value gives;
 //! - for every event the app has a name for, `event-<name>.wav`: eight of
-//!   that event in a row, as the mixer would play them, on eight different
-//!   keys spread across the window. Each is decided as the app decides it:
-//!   by the theme's `sound` function if it has one and answers, else by
-//!   its `sounds` table. This is where `pick`, a `rate` range or
-//!   `pan = "position"` can be heard. A result or an error comes after
-//!   the equals key, which the function is told of first;
+//!   that event in a row, as the mixer would play them, on the keys or
+//!   buttons that make it in turn, each with its own number and where the
+//!   app's new window has it ([`stand_in::controls_named`]: the Standard
+//!   page's, and for `toggle` and `button` the Scientific page's 2nd and
+//!   F-E). Each is decided as the app decides it: by the theme's `sound`
+//!   function if it has one and answers, else by its `sounds` table. This
+//!   is where `pick`, a `rate` range or `pan = "position"` can be heard. A
+//!   result or an error comes after the equals key, which the function is
+//!   told of first;
 //! - if the theme has a `sound` function, `option-<id>-<value>.wav` for
 //!   every value of each of its choices and toggles that the function
 //!   plays something for (a value that can't be part of a file's name is
 //!   percent-encoded there: [`option_files`]), each with the theme's other
 //!   options at their defaults, as a user changing that one option in a
 //!   fresh profile hears it;
-//! - `typing.wav`: twenty presses at eight a second (fifteen number keys,
-//!   four operators and the equals key, with the results the app reports
-//!   after an operator and after equals);
+//! - `typing.wav`: twenty presses at eight a second on the Standard
+//!   keypad's keys (fifteen number keys, four operators and the equals
+//!   key, with the results the app reports after an operator and after
+//!   equals);
 //! - `index.txt`: what is what, and anything the theme's author should
 //!   know; `index.tsv`: the same list for a program (the files, what each
 //!   is, and the frame at which each take starts).
@@ -439,45 +443,28 @@ fn option_files(options: &[OptionDef]) -> Vec<Vec<String>> {
         .collect()
 }
 
-/// The number keys of a keypad, by what they show: where each is across
-/// the window (three columns of four), and a number for it.
-fn digit(d: u32) -> (u32, f32) {
-    let column = match d {
-        0 => 1,
-        d => (d - 1) % 3,
-    };
-    (d + 1, (column as f32 + 0.5) / 4.0)
-}
-
-/// Twenty presses as somebody types a sum: what each plays, the results
-/// the app reports with them included.
+/// Twenty presses as somebody types a sum, clicking the Standard keypad's
+/// keys: what each plays, the results the app reports with them included.
 fn typing(app: &mut StandIn, bank: &mut Bank) -> Result<Vec<Vec<Play>>, String> {
-    // 12.5 × 4 + 37.99 − 800 ÷ 64 =   (10 is the point.)
-    const KEYS: [char; TYPING_PRESSES] = [
-        '1', '2', '.', '5', '*', '4', '+', '3', '7', '.', '9', '9', '-', '8', '0', '0', '/', '6',
-        '4', '=',
+    // 12.5 × 4 + 37.99 − 800 ÷ 64 =   (The keys, by what they show.)
+    const KEYS: [&str; TYPING_PRESSES] = [
+        "1", "2", ".", "5", "×", "4", "+", "3", "7", ".", "9", "9", "−", "8", "0", "0", "÷", "6",
+        "4", "=",
     ];
     let result = |cause| stand_in::outcome_after(EventKind::Result, Page::Calculator, cause);
     KEYS.iter()
         .enumerate()
-        .map(|(i, c)| {
+        .map(|(i, label)| {
             let ready = bank.sounds.len();
+            let key = stand_in::standard_key(label)
+                .ok_or_else(|| format!("the Standard keypad has no key {label:?}"))?;
+            let event = key.press();
             // The result each operator shows (the running total) and the
             // one = shows: each with its cause, as the app reports them.
-            let (event, reported) = match c {
-                '=' => (
-                    stand_in::key(30, KeyKind::Equals, None, 0.875),
-                    Some(Cause::Equals),
-                ),
-                '*' | '+' | '-' | '/' => {
-                    let id = 20 + "*+-/".find(*c).unwrap_or(0) as u32;
-                    let key = stand_in::key(id, KeyKind::Operator, None, 0.875);
-                    (key, Some(Cause::Operator))
-                }
-                c => {
-                    let (id, across) = digit(c.to_digit(10).unwrap_or(10));
-                    (stand_in::key(id, KeyKind::Number, None, across), None)
-                }
+            let reported = match key.key {
+                Some((_, KeyKind::Equals)) => Some(Cause::Equals),
+                Some((_, KeyKind::Operator)) => Some(Cause::Operator),
+                _ => None,
             };
             let mut plays = app.decide(&event).0;
             if let Some(cause) = reported {
@@ -538,22 +525,27 @@ fn run(theme_path: &Path, out: &Path) -> Result<String, String> {
 
     let _ = writeln!(
         index,
-        "\nEvents ({TAKES} in a row, on {TAKES} keys from the left of the window to the right):"
+        "\nEvents ({TAKES} in a row, on the keys or buttons that make each, where the app has them):"
     );
+    let equals = stand_in::standard_key("=").ok_or("the Standard keypad has no =")?;
     for name in EVENTS {
         let mut takes = Vec::new();
         let mut deciders = Vec::new();
         let missed = bank.notes.len();
+        let controls = stand_in::controls_named(name);
         for take in 0..TAKES {
-            let across = take as f32 / (TAKES - 1) as f32;
-            let Some(event) = stand_in::named(name, take as u32, across) else {
-                continue;
+            let event = match name {
+                EventName::Result => stand_in::outcome(EventKind::Result, Page::Calculator),
+                EventName::Error => stand_in::outcome(EventKind::Error, Page::Calculator),
+                EventName::Mode => stand_in::mode(Page::Calculator),
+                _ if controls.is_empty() => continue,
+                _ => controls[take % controls.len()].press(),
             };
             let ready = bank.sounds.len();
             if matches!(name, EventName::Result | EventName::Error) {
                 // The function hears of the key before it hears of what
                 // the key came to.
-                let equals = stand_in::key(30, KeyKind::Equals, None, 0.875);
+                let equals = equals.press();
                 // Its failing there is noted, as the app notes it.
                 if let Some(Err(e)) = app.ask(&equals) {
                     app.notes.push(format!("sound(): {e}"));

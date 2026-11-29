@@ -721,12 +721,15 @@ python3 -I tools/theming/sound_sheet.py out sheet.png
 ```
 
 The first writes a theme's sounds and events to WAV files in `out`:
-every sound by itself; every event eight times on keys across the window,
-decided as the app decides it (`sound` first, then the table); each value
-of the theme's choices and toggles that `sound` answers, with its other
-options at their defaults; and `typing.wav`, twenty presses at eight a
-second. The theme's `style` runs where the app runs it: as the theme is
-loaded, and again for each `ctx` an option's value gives, before `sound`
+every sound by itself; every event eight times, on the keys or buttons
+that make it in turn, each with the number and the place across the window
+the app gives it (the Standard keypad's, its memory row's, and the
+Scientific page's 2nd and F-E), decided as the app decides it (`sound`
+first, then the table); each value of the theme's choices and toggles
+that `sound` answers, with its other options at their defaults; and
+`typing.wav`, twenty presses on the Standard keypad at eight a second.
+The theme's `style` runs where the app runs it: as the theme is loaded,
+and again for each `ctx` an option's value gives, before `sound`
 hears of the change. It runs only the theme's `style` and `sound`, as the
 app runs them: a sound made, or state set, only in another hook (`draw`,
 `visible`, `preview`, an action) isn't in its files, and such a theme is

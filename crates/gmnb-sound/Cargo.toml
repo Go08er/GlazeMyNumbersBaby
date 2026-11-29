@@ -31,3 +31,6 @@ stand-in = []
 [dev-dependencies]
 # The render example loads real theme files.
 gmnb-theme.workspace = true
+# ...and presses the app's own keys, where its window has them: the keypads'
+# layouts and the page's measures (examples/support/stand_in.rs).
+appcore.workspace = true
