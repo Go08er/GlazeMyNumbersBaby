@@ -1,0 +1,99 @@
+//! Room for what has no fixed size, the SDK having no allocator: a path
+//! past the numbers it holds itself ([`crate::Path`]), a value for the host
+//! past the buffer on the stack it is written into ([`GROW`]).
+//!
+//! The room is pages the SDK grows the module's memory by (`memory.grow`).
+//! Handed back, a block is kept, and handed out again for the next that
+//! fits in it; nothing is given back to the host (a module's memory never
+//! shrinks), so the memory taken is what was in use at once at most. A
+//! trap starts the module afresh, its memory as on load, and so its room
+//! too. An allocator of the theme's own that takes its memory by growing it
+//! too (as Rust's do) and the SDK each keep to the pages they grew by.
+//!
+//! A module's instance runs on one thread: the blocks handed back are kept
+//! without a lock.
+use core::cell::Cell;
+
+/// A page of WebAssembly memory.
+const PAGE: usize = 65_536;
+
+/// A block handed back, at its start: the next one handed back before it,
+/// and its length in bytes.
+#[repr(C)]
+struct Free {
+    next: *mut Free,
+    len: usize,
+}
+
+struct Blocks(Cell<*mut Free>);
+
+// (One thread: above.)
+unsafe impl Sync for Blocks {}
+
+/// The blocks handed back, the last first.
+static BLOCKS: Blocks = Blocks(Cell::new(core::ptr::null_mut()));
+
+/// A block of at least `least` bytes, page-aligned, the caller's till it
+/// hands it back ([`give_back`]): the first block handed back that is long
+/// enough, else pages the memory grows by. Memory that can't grow traps.
+pub(crate) fn take(least: usize) -> &'static mut [u8] {
+    let mut link: *mut *mut Free = BLOCKS.0.as_ptr();
+    // SAFETY: every block in the list is a block `take` handed out, handed
+    // back and not handed out again since; a block is a page or more, page-
+    // aligned, so its start holds a `Free`.
+    unsafe {
+        while let Some(free) = (*link).as_mut() {
+            if free.len >= least {
+                *link = free.next;
+                let len = free.len;
+                return core::slice::from_raw_parts_mut(core::ptr::from_mut(free).cast(), len);
+            }
+            link = &raw mut free.next;
+        }
+    }
+    let pages = least.div_ceil(PAGE).max(1);
+    let before = core::arch::wasm32::memory_grow::<0>(pages);
+    if before == usize::MAX {
+        core::arch::wasm32::unreachable();
+    }
+    // SAFETY: the pages the memory just grew by are no one else's, and
+    // (the memory holding at least its data and stack before) don't start
+    // at 0.
+    unsafe { core::slice::from_raw_parts_mut((before * PAGE) as *mut u8, pages * PAGE) }
+}
+
+/// A block [`take`] handed out, handed back: kept for the next.
+pub(crate) fn give_back(block: &'static mut [u8]) {
+    let free = block.as_mut_ptr().cast::<Free>();
+    // SAFETY: `block` is a block `take` handed out (page-aligned, a page
+    // or more), and its caller's no more.
+    unsafe {
+        free.write(Free {
+            next: BLOCKS.0.get(),
+            len: block.len(),
+        })
+    };
+    BLOCKS.0.set(free);
+}
+
+/// What an encoder that grows asks for room ([`crate::value::Encoder::growing`]).
+pub(crate) const GROW: crate::value::Grow = crate::value::Grow { take, give_back };
+
+/// A block of at least `least` numbers ([`take`]'s, as `f64`s).
+pub(crate) fn take_numbers(least: usize) -> &'static mut [f64] {
+    let Some(bytes) = least.checked_mul(8) else {
+        core::arch::wasm32::unreachable();
+    };
+    let block = take(bytes);
+    let len = block.len() / 8;
+    // SAFETY: a block is page-aligned, so aligned for `f64`; any bytes are
+    // an `f64`.
+    unsafe { core::slice::from_raw_parts_mut(block.as_mut_ptr().cast(), len) }
+}
+
+/// A block [`take_numbers`] handed out, handed back.
+pub(crate) fn give_back_numbers(block: &'static mut [f64]) {
+    let len = block.len() * 8;
+    // SAFETY: the same block, as the bytes it was handed out as.
+    give_back(unsafe { core::slice::from_raw_parts_mut(block.as_mut_ptr().cast(), len) });
+}

@@ -1,6 +1,6 @@
 //! The rest of the host's imports (module `"gmnb"`): what a Luau theme can
 //! call that [`crate::sys`] doesn't declare. Each reaches the code Luau's
-//! call reaches, with its checks and caps (docs/theming-wasm.md). Pointers
+//! call reaches, with its checks (docs/theming-wasm.md). Pointers
 //! and lengths are 32-bit offsets into this module's memory; a table is a
 //! frame in the value encoding ([`crate::value`]), 0 for none. Use the safe
 //! wrappers: [`crate::drawing`], [`crate::colors`], [`crate::base`],

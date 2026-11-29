@@ -3,9 +3,12 @@
 //! calls its exports (`draw_background() -> f64`, …) and it calls back
 //! the host's imports, declared in [`sys`] and wrapped here.
 //!
-//! The wrappers are thin and allocate nothing. Numbers go to the host as
-//! Luau's do (`f64`), and colours as the host made them (`f32`), so what
-//! a theme draws is what the same Luau draws, number for number.
+//! The wrappers are thin, and the SDK has no allocator. Numbers go to the
+//! host as Luau's do (`f64`), and colours as the host made them (`f32`), so
+//! what a theme draws is what the same Luau draws, number for number. What
+//! has no fixed size (a long path, a big value for the host) is kept in
+//! pages the SDK grows the module's memory by, kept for the next once done
+//! with (`room.rs`).
 //!
 //! Maths: [`math`]'s functions are the host's (glibc's, Luau's own) unless
 //! the `libm` feature puts the `libm` crate's in the module instead.
@@ -268,8 +271,10 @@ pub mod math {
     }
 }
 
-/// A colour as the host makes them.
+/// A colour as the host makes them: four `f32`, in this order, as the host
+/// reads a list of colours (a gradient's).
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[repr(C)]
 pub struct Rgba {
     pub r: f32,
     pub g: f32,
@@ -780,14 +785,18 @@ pub mod readout {
 /// Hands the host a value: what a value hook (`style`, `sound`,
 /// `place_keypad`, `visible`, `action`) returns. `buf` is where it is
 /// written, and must stay as it is until the hook returns (a static); 0
-/// (nil) if it didn't fit or wasn't one whole value.
+/// (nil) if it didn't fit or wasn't one whole value. Its lists and tables
+/// nest as deep as they go.
 #[cfg(target_arch = "wasm32")]
 pub fn give(buf: &mut [u8], write: impl FnOnce(&mut value::Encoder)) -> i32 {
-    let mut e = value::Encoder::new(buf);
+    // (An encoder that grows, for the lists and tables open: a frame that
+    // grew past `buf` didn't fit, and the room it grew into goes back.)
+    let mut e = value::Encoder::growing(buf, room::GROW);
     write(&mut e);
+    let fits = e.in_buffer();
     match e.finish() {
-        Some(frame) => frame.as_ptr() as usize as i32,
-        None => 0,
+        Some(frame) if fits => frame.as_ptr() as usize as i32,
+        _ => 0,
     }
 }
 
@@ -918,7 +927,7 @@ impl Paint {
         Paint(unsafe { sys::paint_color(r, g, b, a) })
     }
 
-    /// `gmnb.linear` / `radial` / `conic` of `colors` (2 to 16), at
+    /// `gmnb.linear` / `radial` / `conic` of `colors` (2 or more), at
     /// `stops` (one a colour, or none: evenly). `Some(&[])` is none too: it
     /// spaces the colours evenly, where Luau's `stops = {}` raises.
     pub fn gradient(
@@ -927,11 +936,9 @@ impl Paint {
         stops: Option<&[f64]>,
         place: &Placement,
     ) -> Paint {
-        // (More than 16 colours: the host is told how many, and refuses.)
-        let mut parts = [[0.0f32; 4]; 16];
-        for (p, c) in parts.iter_mut().zip(colors) {
-            *p = c.parts();
-        }
+        // (The colours as they are: an `Rgba` is the four `f32` the host
+        // reads a colour as.)
+        const _: () = assert!(size_of::<Rgba>() == 16 && align_of::<Rgba>() == 4);
         let p = [
             place.angle,
             place.at[0],
@@ -950,7 +957,7 @@ impl Paint {
         Paint(unsafe {
             sys::paint_gradient(
                 kind as i32,
-                parts.as_ptr(),
+                colors.as_ptr().cast(),
                 colors.len(),
                 stops_ptr,
                 n_stops,
@@ -984,7 +991,7 @@ pub struct Picture(pub i32);
 
 #[cfg(target_arch = "wasm32")]
 impl Picture {
-    /// A new one (`None`: over the theme's four).
+    /// A new one (`None` if the host made none).
     pub fn new() -> Option<Picture> {
         let id = unsafe { sys::picture_new() };
         (id > 0).then_some(Picture(id))
@@ -1003,10 +1010,16 @@ impl Picture {
 }
 
 /// A path (`gmnb.path()`): the numbers a path table holds, as its builder
-/// writes them (an operation's code, then its arguments), up to 128.
+/// writes them (an operation's code, then its arguments), as many as it is
+/// given. The first 128 are kept in the path itself; a longer path keeps
+/// them all in room the SDK takes from the module's memory, handed back
+/// when the path is dropped (`room.rs`). (Built on another target than
+/// wasm32, where the SDK is its plain types, a path holds 128.)
 pub struct Path {
-    numbers: [f64; 128],
+    numbers: [f64; Path::HELD],
     len: usize,
+    /// All the numbers, once they are more than `numbers` holds.
+    room: Option<&'static mut [f64]>,
 }
 
 impl Default for Path {
@@ -1016,18 +1029,51 @@ impl Default for Path {
 }
 
 impl Path {
+    /// The numbers a path keeps in itself.
+    const HELD: usize = 128;
+
     pub const fn new() -> Path {
         Path {
-            numbers: [0.0; 128],
+            numbers: [0.0; Path::HELD],
             len: 0,
+            room: None,
+        }
+    }
+
+    /// Where its numbers are: in itself, or in its room.
+    fn all(&mut self) -> &mut [f64] {
+        match &mut self.room {
+            Some(room) => &mut room[..],
+            None => &mut self.numbers[..],
         }
     }
 
     fn put(&mut self, numbers: &[f64]) -> &mut Path {
-        // (More than the path holds: a trap, as any index past the end.)
-        self.numbers[self.len..self.len + numbers.len()].copy_from_slice(numbers);
-        self.len += numbers.len();
+        let (at, end) = (self.len, self.len + numbers.len());
+        if end > self.all().len() {
+            self.grow_to(end);
+        }
+        self.all()[at..end].copy_from_slice(numbers);
+        self.len = end;
         self
+    }
+
+    /// Room for `end` numbers in all, what it holds moved into it.
+    #[cfg(target_arch = "wasm32")]
+    fn grow_to(&mut self, end: usize) {
+        let len = self.len;
+        let room = room::take_numbers(end.max(self.all().len().saturating_mul(2)));
+        room[..len].copy_from_slice(&self.all()[..len]);
+        if let Some(old) = self.room.replace(room) {
+            room::give_back_numbers(old);
+        }
+    }
+
+    /// (No room on another target: past what it holds is a panic, as any
+    /// index past the end.)
+    #[cfg(not(target_arch = "wasm32"))]
+    fn grow_to(&mut self, end: usize) {
+        panic!("a path of {end} numbers: past {} needs wasm32", Path::HELD);
     }
     pub fn move_to(&mut self, x: f64, y: f64) -> &mut Path {
         self.put(&[1.0, x, y])
@@ -1060,7 +1106,19 @@ impl Path {
     }
     /// The numbers, as the host reads them.
     pub fn numbers(&self) -> &[f64] {
-        &self.numbers[..self.len]
+        match &self.room {
+            Some(room) => &room[..self.len],
+            None => &self.numbers[..self.len],
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl Drop for Path {
+    fn drop(&mut self) {
+        if let Some(room) = self.room.take() {
+            room::give_back_numbers(room);
+        }
     }
 }
 
@@ -1154,6 +1212,8 @@ pub mod ease;
 pub mod imports;
 #[cfg(target_arch = "wasm32")]
 mod pictures;
+#[cfg(target_arch = "wasm32")]
+mod room;
 #[cfg(target_arch = "wasm32")]
 pub mod sounds;
 #[cfg(target_arch = "wasm32")]

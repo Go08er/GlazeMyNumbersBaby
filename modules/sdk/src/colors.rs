@@ -24,14 +24,26 @@ pub fn luminance(c: Rgba) -> f64 {
 }
 
 /// `gmnb.worst_contrast(c, against)`: the lowest contrast of `c` against
-/// any of 1 to 64 colours (more, or none, the host refuses).
+/// any of `against`, 1 colour or more (none, the host refuses).
 pub fn worst_contrast(c: Rgba, against: &[Rgba]) -> f64 {
-    let mut parts = [0.0f64; 64 * 4];
-    for (slot, part) in parts.iter_mut().zip(against.iter().flat_map(|c| c.parts())) {
-        *slot = f64::from(part);
-    }
+    /// The colours the host is asked of at once.
+    const RUN: usize = 64;
     let [r, g, b, a] = c.parts().map(f64::from);
-    unsafe { host::color_worst_contrast(r, g, b, a, parts.as_ptr(), against.len()) }
+    if against.is_empty() {
+        return unsafe { host::color_worst_contrast(r, g, b, a, core::ptr::null(), 0) };
+    }
+    // The host reads a colour as four `f64`: they are asked of in runs, and
+    // the lowest of the runs' lowest is the lowest of them all.
+    let mut worst = f64::INFINITY;
+    for run in against.chunks(RUN) {
+        let mut parts = [0.0f64; RUN * 4];
+        for (slot, part) in parts.iter_mut().zip(run.iter().flat_map(|c| c.parts())) {
+            *slot = f64::from(part);
+        }
+        let n = unsafe { host::color_worst_contrast(r, g, b, a, parts.as_ptr(), run.len()) };
+        worst = worst.min(n);
+    }
+    worst
 }
 
 /// The base look's colours (`gmnb.base(dark, accent)`, `ctx.base.colors`).

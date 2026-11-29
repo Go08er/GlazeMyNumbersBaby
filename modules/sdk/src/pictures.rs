@@ -7,10 +7,9 @@
 //! A file is read and its header looked at when it is asked for (inside
 //! the hook's time); its pixels are decoded when it is first drawn, never in
 //! a hook. A file is only ever one of the theme's folder: a path that leads
-//! out of it (`..`, an absolute path, a link), a file that isn't there or
-//! isn't a picture, one past the counts (16 images, 4 animations, 4
-//! pictures to fill) or the 32 MiB decoded is no picture (`None`), with a
-//! note in Settings, as Luau's call has it.
+//! out of it (`..`, an absolute path, a link), or a file that isn't there or
+//! isn't a picture, is no picture (`None`), with a note in Settings, as
+//! Luau's call has it.
 use crate::Picture;
 use crate::imports as host;
 
@@ -32,18 +31,16 @@ impl Picture {
         Picture::of(unsafe { host::animation_load(file.as_ptr(), file.len()) })
     }
 
-    /// `gmnb.pixels(width, height)`: a picture the theme fills, 1 to 512
-    /// pixels a side (more: `None`), transparent until set. A width or height
-    /// of 0, or past 65,536, the host refuses.
+    /// `gmnb.pixels(width, height)`: a picture the theme fills, transparent
+    /// until set. A width or height of 0 the host refuses.
     pub fn pixels(width: u32, height: u32) -> Option<Picture> {
         Picture::of(unsafe { host::pixels_new(f64::from(width), f64::from(height)) })
     }
 
     /// `pixels:set(buffer)`: `rgba` (width × height × 4 bytes, each pixel red,
     /// green, blue, opacity, not premultiplied, rows from the top) becomes
-    /// the picture. `false`, changing nothing: changed too recently (30 times
-    /// a second at most; the layer is drawn once more when it can be), or
-    /// not taken (the wrong size, or not a picture the theme fills: noted).
+    /// the picture. `false`, changing nothing: not taken (the wrong size, or
+    /// not a picture the theme fills: noted).
     /// The same bytes again change nothing and cost nothing.
     pub fn set(self, rgba: &[u8]) -> bool {
         unsafe { host::pixels_set(self.0, rgba.as_ptr(), rgba.len()) == 1 }

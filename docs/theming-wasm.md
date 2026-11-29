@@ -298,9 +298,12 @@ returns `hi`.
 A path is the numbers a Luau path table holds: each segment's code and
 its numbers (1 `move_to`, 2 `line_to`, 3 `quad_to`, 4 `curve_to`, 5
 `close`, 6 `rect`, 7 `rounded_rect` with four radii, 8 `circle`), the
-SDK's `Path`. The SDK's `Path` holds 128 numbers (about 30 segments;
-another one is a trap, as any index past the end): a longer path is
-several, or SVG data.
+SDK's `Path`. The SDK's `Path` holds as many numbers as it is given: the
+first 128 in itself, and a longer path all of them in pages the SDK grows
+the module's memory by, kept for the next long path once the path is
+dropped (the SDK has no allocator). The SDK's encoder does the same for a
+value bigger than the buffer on the stack it starts in (a font, shadows,
+a sound's recipe), and a gradient's colours go as they are.
 
 | Import | Luau | SDK |
 |---|---|---|

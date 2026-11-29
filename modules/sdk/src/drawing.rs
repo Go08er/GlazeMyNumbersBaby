@@ -3,15 +3,15 @@
 //! than `draw`.
 //!
 //! Every call records into the frame being drawn, as Luau's call does, with
-//! the same checks and caps (docs/theming-wasm.md and docs/theming.md's
-//! "The draw API"): numbers out of range brought into range as Luau brings them, a
-//! number that isn't finite refused, a frame past its cost or its counts
-//! dropped. A call the host refuses is the hook's failure: the frame is not
-//! drawn, the hook is struck (three strikes turn it off), and the module
-//! starts afresh at its next call, its memory as on load.
+//! the same checks (docs/theming-wasm.md and docs/theming.md's "The draw
+//! API"): numbers out of range brought into range as Luau brings them, a
+//! number that isn't finite refused. A call the host refuses is the hook's
+//! failure: the frame is not drawn, and the module starts afresh at its
+//! next call, its memory as on load.
 //!
 //! Tables Luau's calls take (a font, a shadow) cross as encoded values,
-//! written here into a buffer on the stack; one too big for it traps.
+//! written here into a buffer on the stack, and into room the SDK takes
+//! from the module's memory past it (`room.rs`): as big as they are.
 pub use crate::draw::*;
 
 use crate::imports as host;
@@ -61,9 +61,8 @@ pub enum Blend {
     Luminosity = 14,
 }
 
-/// A stroke: `{ width, cap, join, dash, dash_offset }`. `width` above 0 (at
-/// most 1000); `dash` up to 16 lengths, on and off in turn (none: a solid
-/// line).
+/// A stroke: `{ width, cap, join, dash, dash_offset }`. `width` above 0;
+/// `dash` lengths on and off in turn (none: a solid line).
 #[derive(Clone, Copy, Debug)]
 pub struct Stroke<'a> {
     pub width: f64,
@@ -87,7 +86,7 @@ impl Stroke<'static> {
     }
 }
 
-/// A shadow: `{ x, y, blur, spread, color, inset }`. `blur` at most 100 px.
+/// A shadow: `{ x, y, blur, spread, color, inset }`.
 #[derive(Clone, Copy, Debug)]
 pub struct Shadow {
     pub x: f64,
@@ -208,13 +207,15 @@ impl Font<'_> {
 }
 
 /// Runs `f` with `write`'s value encoded (its frame's pointer), in a buffer
-/// of `N` bytes on the stack; one that doesn't fit traps.
+/// of `N` bytes on the stack, or in room past it as big as it needs. A
+/// value written wrong (not one whole value, a table's value without its
+/// key) traps.
 fn with_value<const N: usize, R>(
     write: impl FnOnce(&mut Encoder),
     f: impl FnOnce(*const u8) -> R,
 ) -> R {
     let mut buf = [0u8; N];
-    let mut e = Encoder::new(&mut buf);
+    let mut e = Encoder::growing(&mut buf, crate::room::GROW);
     write(&mut e);
     match e.finish() {
         Some(frame) => f(frame.as_ptr()),
@@ -232,8 +233,7 @@ pub fn rounded_rect4(x: f64, y: f64, w: f64, h: f64, r: [f64; 4], paint: Paint) 
     unsafe { host::rounded_rect(x, y, w, h, r[0], r[1], r[2], r[3], paint.0) }
 }
 
-/// `draw:fill(path, paint, rule)`. A frame's paths have 16,384 segments in
-/// all.
+/// `draw:fill(path, paint, rule)`.
 pub fn fill(path: &Path, paint: Paint, rule: Rule) {
     let n = path.numbers();
     unsafe { host::fill(n.as_ptr(), n.len(), paint.0, rule as i32) }
@@ -258,7 +258,7 @@ pub fn stroke_with(path: &Path, stroke: &Stroke, paint: Paint) {
 }
 
 /// `draw:border(x, y, w, h, { tl, tr, br, bl }, width, color)`: drawn
-/// inside the edge; `width` 0 to 1000.
+/// inside the edge.
 pub fn border(x: f64, y: f64, w: f64, h: f64, r: [f64; 4], width: f64, color: Rgba) {
     let [cr, cg, cb, ca] = color.parts().map(f64::from);
     unsafe { host::border(x, y, w, h, r[0], r[1], r[2], r[3], width, cr, cg, cb, ca) }
@@ -272,8 +272,7 @@ pub fn shadow(x: f64, y: f64, w: f64, h: f64, r: [f64; 4], shadow: &Shadow) {
     )
 }
 
-/// `draw:push_shadow(shadows)`: 1 to 8, each blurred by at most 100 px
-/// with the scales in force. Ended by [`pop`].
+/// `draw:push_shadow(shadows)`: 1 or more. Ended by [`pop`].
 pub fn push_shadow(shadows: &[Shadow]) {
     with_value::<4096, _>(
         |e| {
@@ -298,8 +297,7 @@ pub fn rotate(degrees: f64) {
     unsafe { host::rotate(degrees) }
 }
 
-/// `draw:text(text, x, y, font, paint)`: `x, y` its top left. At most 256
-/// bytes, 64 text calls a frame, no NUL.
+/// `draw:text(text, x, y, font, paint)`: `x, y` its top left. No NUL.
 pub fn text(text: &str, x: f64, y: f64, font: Option<&Font>, paint: Paint) {
     match font {
         None => unsafe { host::text(text.as_ptr(), text.len(), x, y, core::ptr::null(), paint.0) },
@@ -311,7 +309,7 @@ pub fn text(text: &str, x: f64, y: f64, font: Option<&Font>, paint: Paint) {
 }
 
 /// `draw:text_size(text, font)`: its width and height, as the app lays it
-/// out. It counts as a text call.
+/// out.
 pub fn text_size(text: &str, font: Option<&Font>) -> (f64, f64) {
     let mut out = [0.0f64; 2];
     match font {

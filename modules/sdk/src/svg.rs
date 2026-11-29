@@ -3,11 +3,9 @@ use crate::Path;
 use crate::imports as host;
 
 /// SVG path data the host has checked (`gmnb.svg_path(d)`): the commands
-/// of the SVG grammar, no point further than 10^6 from the origin nor an
-/// arc's radius larger (else the host refuses: the hook's failure). Kept by
-/// the host for this start of the module: 1,024 paths and 1 MiB of text at
-/// most, the same text the same path. After a restart ask again: an
-/// earlier start's is refused.
+/// of the SVG grammar (else the host refuses: the hook's failure). Kept by
+/// the host for this start of the module, the same text the same path.
+/// After a restart ask again: an earlier start's is refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Svg(pub i32);
 
