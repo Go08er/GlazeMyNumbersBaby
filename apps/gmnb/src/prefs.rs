@@ -842,7 +842,16 @@ impl ThemeSettings {
                     t.refresh_chosen_row();
                     // (Watched before the rows are built.)
                     t.sync_watch();
-                    t.rebuild_options();
+                    // One that waits for its modules switches in later, and
+                    // its rows are built then (`subscribe_switch`); till
+                    // then the rows of the theme showing stay as they are,
+                    // each tile and whether each row is shown with them,
+                    // for nothing of that theme runs meanwhile
+                    // (`Hub::switching`): built again now, the tiles were
+                    // places and the rows its `visible` hid came back.
+                    if !t.ctx.hub.switching() {
+                        t.rebuild_options();
+                    }
                     // The chosen theme's folder is watched wherever it
                     // falls, from now, not at the folder's next change.
                     if let Some(watch) = t.watch.borrow().as_ref() {
