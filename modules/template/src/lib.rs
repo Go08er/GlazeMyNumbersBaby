@@ -10,10 +10,10 @@
 //! What a hook is told it reads through the SDK (`ctx`, `frame`, `keys`,
 //! `readout`); what it draws it draws through `drawing`; what it gives back
 //! (`style`'s table) it writes with the SDK's encoder. A hook that traps
-//! (a panic, an index out of bounds) or takes too long fails that call: it
-//! is struck as a Luau hook is, and the module starts afresh at its next
-//! call, its memory as on load. Keep what must last across frames cheap to
-//! work out again.
+//! (a panic, an index out of bounds) fails that call, as a Luau hook's
+//! error does, and the module starts afresh at its next call, its memory as
+//! on load. Keep what must last across frames cheap to work out again.
+//! (GMNB doesn't time a hook: one that never returns holds GMNB.)
 #![no_std]
 
 use core::cell::UnsafeCell;

@@ -50,7 +50,9 @@ export type Gradient = {
 
 export type Paint = Color | Gradient
 
--- One paint, or up to 64 layers of them, topmost first.
+-- One paint, or a list of them layered, topmost first. (Each above the
+-- solid bottom one is a layer of the toolkit's background-image: GTK aborts
+-- past 128 of them, and GMNB with it.)
 export type Fill = Paint | { Paint }
 
 export type Shadow = {
@@ -73,8 +75,9 @@ export type Radius = number | { number }
 export type Spacing = number | { number }
 
 export type Font = {
-	-- A family name, or up to 64 to fall back through. Names only: the font
-	-- files come from the theme's `fonts` list or the system.
+	-- A family name, or a list to fall back through (GTK aborts past 128).
+	-- Names only: the font files come from the theme's `fonts` list or the
+	-- system.
 	family: (string | { string })?,
 	-- Pixels.
 	size: number?,
@@ -104,9 +107,8 @@ export type Transition = {
 	opacity: Duration?,
 }
 
--- The ring around what holds the keyboard focus. It is never hidden: one
--- under 1 px, or under 3:1 (with its edge) on what it lies on, is the base
--- look's ring instead, with a note.
+-- The ring around what holds the keyboard focus, shown for keyboard use
+-- only. GMNB draws it as the theme writes it.
 export type FocusRing = {
 	width: number?,
 	color: Color?,
@@ -222,7 +224,8 @@ export type Colors = {
 	series: ({ Rgba } | { string })?,
 }
 
--- Font families: one name, or up to 64 to fall back through.
+-- Font families: one name, or a list to fall back through (GTK aborts
+-- past 128).
 export type Fonts = {
 	-- Everything but the readout.
 	ui: (string | { string })?,
@@ -321,7 +324,7 @@ export type HeaderStyle = {
 export type NavStyle = {
 	background: Fill?,
 	shadow: { Shadow }?,
-	-- The sidebar's width (it never takes more than 85% of the window).
+	-- The sidebar's width (it always leaves 40 px of the window uncovered).
 	width: number?,
 	-- The app name beside the menu button.
 	title: Text?,
@@ -735,38 +738,36 @@ export type Pixels = {
 	height: number,
 	-- Copies width × height × 4 bytes: each pixel red, green, blue,
 	-- opacity (not premultiplied), rows from the top. As one number with
-	-- buffer.writeu32: 0xAABBGGRR. Returns false, changing nothing, if
-	-- the picture was changed too recently (30 times a second at most);
-	-- the layer being drawn is then drawn once more when it can be. Also
-	-- false, with a note, if the buffer is the wrong size or the new
-	-- picture, with the version the last frame still shows, would pass the
-	-- 32 MiB image total. A draw shows the picture as it was when drawn.
+	-- buffer.writeu32: 0xAABBGGRR. Returns true; false, changing nothing,
+	-- with a note, if the buffer is the wrong size. The bytes it holds
+	-- already change nothing and cost nothing. A draw shows the picture as
+	-- it was when drawn.
 	set: (self: Pixels, data: buffer) -> boolean,
 }
 
--- A picture a theme's module fills (module:picture()). Each call of
--- module:picture() makes another, four at most. It is kept per layer: each
--- layer that takes it has its own allowance and draws the version it took
--- last; one that never took it draws the latest taken anywhere but in a
--- preview. A tile's take lasts for that tile only: a tile that takes
--- nothing draws what a layer that never took it draws.
+-- A picture a theme's module fills (module:picture()), any size. Each call
+-- of module:picture() makes another. It is kept per layer: each layer that
+-- takes it draws the version it took last; one that never took it draws
+-- the latest taken anywhere but in a preview. A tile's take lasts for that
+-- tile only: a tile that takes nothing draws what a layer that never took
+-- it draws.
 export type ModulePicture = {
 	-- What the layer asking would draw: 0 × 0 before any take.
 	width: number,
 	height: number,
-	-- Whether this layer's take now would be taken: false if it changed
-	-- the picture too recently (30 times a second at most, for each
-	-- layer). The layer being drawn is then drawn once more when it can
-	-- be, take or no take. Always true in a preview (a tile is drawn once).
+	-- Whether a take now would be taken: always, for a module's picture.
+	-- GMNB doesn't pace takes: a layer drawn 60 times a second takes 60
+	-- times a second. An effect that needs a rate of its own keeps it by
+	-- the clock it is given (frame.time, frame.dt) and the wait it returns.
 	ready: (self: ModulePicture) -> boolean,
 	-- width × height × 4 bytes of the module's memory at offset become
 	-- the picture for this layer: red, green, blue, opacity,
 	-- premultiplied (unlike Pixels' set; a colour above its opacity is
-	-- clamped to it), rows from the top; any shape, 1 to 16 384 a side,
-	-- its pixels within the theme's image total. Returns false, changing nothing, if it
-	-- isn't ready, or if the bytes aren't in the module's memory (with a
-	-- note). The same bytes as this layer's last again change nothing and
-	-- cost nothing. A draw shows the picture as it was when drawn.
+	-- clamped to it), rows from the top; any shape, 1 or more pixels a
+	-- side. Returns true; false, changing nothing, with a note, if the
+	-- bytes aren't in the module's memory or a side is 0. The same bytes as
+	-- this layer's last again change nothing and cost nothing. A draw shows
+	-- the picture as it was when drawn.
 	take: (self: ModulePicture, module: Module, offset: number, width: number, height: number) -> boolean,
 }
 
@@ -780,17 +781,16 @@ export type ModulePicture = {
 export type Module = {
 	-- Its path in the theme's folder.
 	file: string,
-	-- Calls one of its functions, on the hook's own time: numbers in,
-	-- numbers out. An i32 takes a whole number from -2^31 to 2^32 - 1, an
-	-- i64 a whole number, an f32 or f64 any number. Past the hook's
-	-- deadline it is stopped (the hook's timeout), and the module starts
-	-- afresh, its memory as on load; a trap is an error in the hook.
+	-- Calls one of its functions: numbers in, numbers out. An i32 takes a
+	-- whole number from -2^31 to 2^32 - 1, an i64 a whole number, an f32 or
+	-- f64 any number. GMNB doesn't time it: a call that never returns holds
+	-- GMNB, as a Luau loop would. A trap is an error in the hook (pcall
+	-- catches it), and the module keeps its memory.
 	call: (self: Module, name: string, ...number) -> ...number,
 	-- Copies the buffer into its memory at offset.
 	write: (self: Module, offset: number, data: buffer) -> (),
-	-- Copies length bytes of its memory at offset into a new buffer, as
-	-- many as the theme's memory has room for (nil and a note past it;
-	-- 0.3: 1 MiB at most).
+	-- Copies length bytes of its memory at offset into a new buffer (nil
+	-- and a note for bytes not in its memory).
 	read: (self: Module, offset: number, length: number) -> buffer?,
 	-- A new picture for it to fill (no size until its first take).
 	picture: (self: Module) -> ModulePicture,
@@ -818,11 +818,10 @@ export type ImageOptions = {
 -- the value before a change (frame.value.previous) carries previous = true.
 export type Glyph = { index: number, x: number, y: number, w: number, h: number, previous: boolean? }
 
--- What a layer's frame may draw is capped by what it costs the app to
--- draw: each call is charged by how much of the layer it covers and its
--- kind (a blur over the whole of a 760 x 640 layer is 300 of the frame's
--- 1000 points; a rectangle in a colour, 1.3). Past the cap the call is an
--- error and the frame is dropped. docs/theming.md, "Drawing per frame".
+-- What a draw hook or a preview draws with (docs/theming.md, "The draw
+-- API"). A number that isn't finite is refused; nothing else is bounded:
+-- how many calls a frame makes, how deep it nests, how far it draws, how
+-- large its blurs and shadows are, and what it costs are the theme's.
 export type Draw = {
 	-- Shapes.
 	rect: (self: Draw, x: number, y: number, w: number, h: number, paint: Paint) -> (),
@@ -1070,7 +1069,7 @@ export type SynthLayer = {
 -- in place. Give the list a type: `local fx: { SynthEffect } = { ... }`.)
 export type SynthEffect = {
 	type: "delay" | "reverb" | "drive" | "crush" | "lowpass" | "highpass" | "bandpass",
-	-- delay: seconds between echoes (0.001 to 1), how much quieter each
+	-- delay: seconds between echoes (0.001 or more), how much quieter each
 	-- is (0 to 0.9), and whether they bounce left and right.
 	time: number?,
 	feedback: number?,
@@ -1091,14 +1090,15 @@ export type SynthEffect = {
 }
 
 export type Recipe = {
-	-- 1 to 256, mixed (more: the sound is silent, with a note).
+	-- One or more, mixed (none: the sound is silent, with a note).
 	layers: { SynthLayer },
-	-- Up to 4, applied to the mix in order.
+	-- Any number, applied to the mix in order.
 	effects: { SynthEffect }?,
 	-- The finished sound's loudest sample, 0 to 1. Default 0.5.
 	gain: number?,
-	-- The whole length in seconds, echoes included; 4 at most. Left out:
-	-- as long as the layers, plus the tail of a delay or reverb.
+	-- The whole length in seconds, echoes included. Left out: as long as
+	-- the layers, plus the tail of a delay or reverb till it has faded (4 s
+	-- from the start at most, or the layers' end if that is later).
 	length: number?,
 }
 
@@ -1107,13 +1107,13 @@ export type Play = {
 	sound: Sound,
 	-- 0 to 1. Default 1.
 	volume: number?,
-	-- Speed and with it pitch, 1/1024 or more (0.5 an octave down, 2 one
-	-- up). Default 1.
+	-- Speed and with it pitch, any number above 0 (0.5 an octave down, 2
+	-- one up). Default 1.
 	rate: number?,
 	-- -1 left to 1 right. Default 0.
 	pan: number?,
-	-- Seconds before it starts, up to 86 400 (one more than a second
-	-- ahead keeps no sound output going while it waits).
+	-- Seconds before it starts, 0 or more (one more than a second ahead
+	-- keeps no sound output going while it waits).
 	delay: number?,
 }
 
@@ -1193,10 +1193,10 @@ export type Option = {
 	default: OptionValue?,
 	-- choice
 	choices: { { id: string, label: string } }?,
-	-- choice: draw a tile for one choice; the choices then show as a grid of tiles.
-	-- 10 ms each. Settings asks `visible` and `preview` in passes that share
-	-- 10 ms: what doesn't fit is asked in the next pass, after the window has
-	-- drawn, and a tile shows a blank until its picture comes.
+	-- choice: draw a tile for one choice; the choices then show as a grid of
+	-- tiles, drawn again when `ctx` changes. Settings asks `visible` and
+	-- `preview` one call at a time, letting the window draw in between: a
+	-- tile shows a blank until its picture comes.
 	preview: ((draw: Draw, frame: Preview, choice: string) -> ())?,
 	-- slider
 	min: number?,
@@ -1205,7 +1205,9 @@ export type Option = {
 	-- slider: how the value is shown.
 	format: ("number" | "percent")?,
 	-- Hidden when this returns false; shown otherwise (also if it fails).
-	-- 10 ms, in Settings' passes (see `preview`), asked before the tiles.
+	-- Asked again after every change of an option, and when `ctx` changes
+	-- while Settings is open: one call at a time (see `preview`), before
+	-- the tiles.
 	visible: ((options: { [string]: OptionValue }, ctx: Ctx) -> boolean)?,
 	-- Buttons at the end of the option's row; under a choice's grid of tiles
 	-- (`preview`) or a note, a line of them at its end.
@@ -1223,9 +1225,9 @@ export type Theme = {
 	author: string?,
 	version: string?,
 	license: string?,
-	-- Font files in the theme's folder to make available by family name:
-	-- 16,384 faces together at most (a collection's each, a plain font's one),
-	-- and 32,768 named instances (a variable font's, a collection's faces each).
+	-- Font files in the theme's folder (TrueType or OpenType), known to
+	-- GMNB by the family names inside them until it quits. A file the font
+	-- map can't take is left out, with a note.
 	fonts: { string }?,
 	-- Shown in About: a title, and a text file in the theme's folder.
 	credits: { { title: string, file: string } }?,
@@ -1321,8 +1323,7 @@ export type Gmnb = {
 	animation: (file: string) -> Animation,
 	pixels: (width: number, height: number) -> Pixels,
 	-- A WebAssembly module: a .wasm file of the theme's folder, named at
-	-- the top of the file (four at most, 256 KiB together). The same file
-	-- again is the same module.
+	-- the top of the file. The same file again is the same module.
 	module: (file: string) -> Module,
 
 	-- Sound.
@@ -1335,7 +1336,8 @@ export type Gmnb = {
 	-- Motion.
 	ease: Easings,
 
-	-- A note for the theme's author (Settings shows the latest few).
+	-- A note for the theme's author: shown under the theme in Settings, and
+	-- on stderr (as `print` is).
 	warn: (message: string) -> (),
 }
 
