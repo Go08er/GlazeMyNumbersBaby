@@ -1,20 +1,19 @@
 # Theming GMNB in WebAssembly
 
-Luau is the easy way to write a theme ([theming.md](theming.md)): one file,
-no build, reloaded as you save. A theme can instead be **one WebAssembly
-module**, `theme.wasm`, built from Rust (or C, Zig, AssemblyScript…). It can
-call everything a Luau theme can call, and draws what the same Luau would
-draw, op for op. GMNB's own Aurora is such a theme.
+Luau is the easy way to write a theme ([theming.md](theming.md)): one
+file, no build step. A theme can instead be **one WebAssembly module**,
+`theme.wasm`, built from Rust with GMNB's SDK (or from C, Zig,
+AssemblyScript…). It can call everything a Luau theme can call, and draws
+what the same Luau would draw, op for op. GMNB's own Aurora is such a
+theme.
 
-What you gain is speed: compiled code takes a fraction of Luau's time for the
-same work (Aurora's background takes about 0.7 ms a frame, its Luau version took 1.1
-to 1.2 ms, most of it now one picture's drawing), so heavier effects fit a
-frame. A WebAssembly theme needs a build
-step and a compile when first applied in a session (about 90 ms for Aurora's
-144 KB). GMNB keeps the last eight compiled modules in memory.
+What you gain is speed: compiled code takes a fraction of Luau's time for
+the same work, so heavier effects fit a frame. What it costs is a build
+step, and a compile the first time the theme is applied in a session
+(GMNB keeps the last eight compiled modules in memory).
 
-This guide is about what is different. What a theme is (its table, `style`,
-the layers, options, sounds) is [theming.md](theming.md) and
+This guide is about what is different. What a theme is (its table,
+`style`, the layers, options, sounds) is in [theming.md](theming.md) and
 [theming-media.md](theming-media.md); read those first.
 
 ## The folder
@@ -25,25 +24,26 @@ ${XDG_DATA_HOME:-$HOME/.local/share}/gmnb/themes/mytheme/
   fonts/ images/ sounds/   whatever its table and its calls name
 ```
 
-(The Flatpak keeps its themes in a folder of its own: Settings → Theme →
-*Open themes folder* opens it.)
+(In the Flatpak the themes folder is elsewhere: Settings → Theme → *Open
+themes folder* opens it.)
 
 - A folder with `theme.wasm` and no `theme.luau` is a theme. A folder with
-  both doesn't load: a theme is one or the other, and GMNB says so ("the
-  folder has both theme.luau and theme.wasm: a theme is one or the other,
-  not both").
-- Files are named by their path in the folder, as in Luau: never outside it
-  (no `..`, no absolute paths, no link leading out).
-- `theme.wasm` counts as one of the theme's modules: as many as the theme
-  names, of any size. See [Modules](theming.md#modules).
-- While Settings is open, a folder dragged in, changed or deleted shows in
-  the list at once; when the chosen theme's `theme.wasm` is rebuilt, the
-  theme is loaded again. Build into the folder and look.
+  both doesn't load: "the folder has both theme.luau and theme.wasm: a
+  theme is one or the other, not both".
+- Files are named by their path in the folder, as in Luau: never outside
+  it (no `..`, no absolute paths, no link leading out).
+- `theme.wasm` is a module like the ones a Luau theme names
+  ([Modules](theming.md#modules)): compiled when the theme is applied, no
+  hook run before it is ready, and no limit on its size, memory or time.
+- While Settings is open, the chosen theme is loaded again when its
+  `theme.wasm` is rebuilt. Build into the folder and look.
 
 ## Start from the template
 
-`modules/template` in GMNB's source is a small, complete theme: a name and an
-option, a style, a background, the keypad and the display.
+`modules/template` in GMNB's source is a small, complete theme: a name and
+an option, a style, a background, the keypad and the display.
+`modules/tour` is a theme that calls every one of the SDK's wrappers once,
+for reference.
 
 | File | What it is |
 |---|---|
@@ -56,10 +56,10 @@ Copy it out and make it yours:
 
 1. `cp -r path/to/gmnb/modules/template mytheme`
 2. In `mytheme/src/table.rs`, give the theme its name (`.str("Template")`).
-   In `mytheme/Cargo.toml`: name the package (`name = "mytheme"`); point both
-   `path = "../sdk"` at the SDK
-   (`path = "/path/to/gmnb/modules/sdk"`); and add at the end, since the
-   template took these from the workspace it came from:
+   In `mytheme/Cargo.toml`: name the package (`name = "mytheme"`); point
+   both `path = "../sdk"` at the SDK (`path = "/path/to/gmnb/modules/sdk"`);
+   and add at the end, since the template took these from the workspace it
+   came from:
 
    ```toml
    [workspace]
@@ -87,15 +87,11 @@ Copy it out and make it yours:
 4. Choose it in Settings. While Settings is open, each build copied in
    reloads it.
 
-- `RUSTFLAGS="-C target-feature=+simd128"` lets the compiler use SIMD.
-  Relaxed SIMD is off in GMNB: don't enable it.
-- The template builds to 16 KB; Aurora to 144 KB.
-- Inside GMNB's source, `nix develop -c modules/build.sh` builds the
-  template and the built-in modules reproducibly (the same bytes from any
-  checkout), and `--check` holds them.
+`RUSTFLAGS="-C target-feature=+simd128"` lets the compiler use SIMD.
+Relaxed SIMD is off in GMNB: don't enable it.
 
-What the template's code does, in three pieces. Its option, in `src/table.rs`
-(Settings shows it under the theme):
+What the template's code does, in three pieces. Its option, in
+`src/table.rs` (Settings shows it under the theme):
 
 ```rust
 e.key("options").list()
@@ -106,7 +102,7 @@ e.key("options").list()
     .end();
 ```
 
-Its `style`, in `src/lib.rs`, the docs' Typewriter
+Its `style`, in `src/lib.rs`, the guide's Typewriter
 ([theming.md](theming.md#a-theme-in-twenty-lines)): the option read from
 `ctx`, the base colours for it, and a table handed back with `give`:
 
@@ -149,31 +145,29 @@ pub extern "C" fn draw_background() -> f64 {
 }
 ```
 
-`crates/gmnb-theme/tests/template.rs` holds the template to the same theme
-written in Luau: the same style, and the same frames, op for op.
-
 ## The table
 
-A Luau theme's file returns its table; a WebAssembly theme carries it in a
-custom section of the module named `gmnb.theme`, which GMNB reads without
-compiling the module (Settings lists themes that way). It holds what a Luau
-table holds: `api`, `name`, `description`, `author`, `license`, `fonts`,
-`credits`, `options`, `sounds`, and the layers' flags (`events`, `pointer`,
-`fade`). Two things differ:
+A Luau theme's file returns its table; a WebAssembly theme carries it in
+a custom section of the module named `gmnb.theme`, which GMNB reads
+without compiling the module (Settings lists themes that way). It holds
+what a Luau table holds: `api`, `name`, `description`, `author`,
+`license`, `fonts`, `credits`, `options`, `sounds`, and the layers' flags
+(`events`, `pointer`, `fade`). Two things differ:
 
 - **Hooks are exports**, not entries (next section). An option with a
   `preview` or a `visible`, and an action with a `run`, say `true` where
   Luau gives the function: one export serves every option.
-- **Sounds made at the top of a Luau file** are a list under `declared`, in
-  order: `{ synth = recipe }` or `{ file = "sounds/tick.wav", gain = 0.5 }`.
-  The `n`th has id `n`, which a Sound `{ kind = "sound", id = n }` names in
-  `sounds` and in what `sound` returns. The same sound declared twice is
-  two ids (made once).
+- **Sounds made at the top of a Luau file** are a list under `declared`,
+  in order: `{ synth = recipe }` or `{ file = "sounds/tick.wav", gain =
+  0.5 }`. The `n`th has id `n`, which a Sound `{ kind = "sound", id = n }`
+  names in `sounds` and in what `sound` returns. The same sound declared
+  twice is two ids (made once).
 
 The template's `build.rs` writes the section with the SDK's encoder (the
-format is below) into a `static` with `#[unsafe(link_section = "gmnb.theme")]`,
-which `src/lib.rs` includes. A table GMNB can't read is the theme's load error,
-shown in Settings.
+format is below) into a `static` with
+`#[unsafe(link_section = "gmnb.theme")]`, which `src/lib.rs` includes. A
+module without its `gmnb.theme` section isn't loaded; a table GMNB can't
+read is the theme's load error, shown in Settings.
 
 ## The hooks: exports
 
@@ -184,30 +178,27 @@ GMNB knows which hooks a theme has from its exports:
 | `style` | nothing | `i32`: a value | `style(ctx)` |
 | `draw_background`, `draw_overlay` | nothing | `f64`: `again` (NaN for nil; an infinity fails the call, as Luau's does) | `layers.*.draw` |
 | `draw_keypad`, `draw_display` | `i64`: which keypad, which readout | `f64`: `again` | |
-| `place_keypad` | `i32`: the cell, from 0 | `i32`: a value (`{ dx, dy, scale, opacity }`) | `layers.keypad.place` (only with `draw_keypad`, as Luau's `place` only with its `draw`; alone it is noted and never called) |
+| `place_keypad` | `i32`: the cell, from 0 | `i32`: a value (`{ dx, dy, scale, opacity }`) | `layers.keypad.place` (only with `draw_keypad`; alone it is noted and never called) |
 | `sound` | nothing | `i32`: a value (what to play) | `sound(event, ctx)` |
 | `preview` | `i32` the option, `i32` the choice | nothing | an option's `preview` |
 | `visible` | `i32` the option | `i32`: a value (`false` hides it) | an option's `visible` |
 | `action` | `i32` the option, `i32` the action | `i32`: a value (the options to set) | an action's `run` |
 
-- An option, a choice and an action are their index from 0 in the table as
-  written (a choice that isn't one of them is −1; two choices of one id
-  each have their own).
-- GMNB doesn't time them, nor limit the module's memory or tables
-  ([Limits](theming.md#limits-and-what-happens-when-a-theme-fails)).
-- Exported functions of other types are noted and left out, as if the
-  module didn't export them: a `style` of another type is no `style` (the
-  base look's), an option whose `preview` is one is an option without a
-  preview (Settings shows its ordinary selector), one whose `visible` is
-  one is always shown, and an `action` of another type leaves the options
-  no actions (no buttons).
+- An option, a choice and an action are their index from 0 in the table
+  as written (a choice that isn't one of them is −1).
+- GMNB doesn't time the hooks, nor limit the module's memory or tables.
+- An export of another type is noted and left out, as if the module
+  didn't export it: a `style` of another type is no `style` (the base
+  look's), an option whose `preview` is one has no preview, one whose
+  `visible` is one is always shown, and an `action` of another type gives
+  the options no action buttons.
 
 ## Values
 
-`style`, `sound`, `place_keypad`, `visible` and `action` give back a value: 0
-for nil, else a pointer to a **frame** in the module's memory: a `u32` count
-of bytes, then that many bytes holding one value. A value is a tag byte and
-what the tag says (little-endian):
+`style`, `sound`, `place_keypad`, `visible` and `action` give back a
+value: 0 for nil, else a pointer to a **frame** in the module's memory: a
+`u32` count of bytes, then that many bytes holding one value. A value is
+a tag byte and what the tag says (little-endian):
 
 | Tag | Value | Then |
 |---|---|---|
@@ -220,31 +211,30 @@ what the tag says (little-endian):
 | 7 | integer | `i64` |
 
 GMNB reads it into the same values Luau's would be: a whole number is an
-integer, an empty list an empty table, nil only alone, a key once. A value
-may nest as deep and hold as much as the frame says; it is checked as the
-frame is read: the frame inside the memory before a byte is copied, then
-each length and count against what is left before anything is made for it.
-Something wrong (outside the memory, not UTF-8, a key twice, a frame that
-ends inside its value) is the hook's failure.
+integer, an empty list an empty table, nil only alone, a key once. A
+value may nest as deep and hold as much as the frame says. Something
+wrong (outside the memory, not UTF-8, a key twice, a frame that ends
+inside its value) is the hook's failure.
 
-The SDK's `value::Encoder` writes frames (`table()`, `key(k)`, `number(n)`,
-`str(s)`, `list()`, `end()`, …), and `gmnb_sdk::give(buffer, |e| …)` writes
-one into a buffer of yours and returns its pointer. Keep the buffer in a
-`static`: GMNB reads it after the hook returns.
+The SDK's `value::Encoder` writes frames (`table()`, `key(k)`,
+`number(n)`, `str(s)`, `list()`, `end()`, …), and
+`gmnb_sdk::give(buffer, |e| …)` writes one into a buffer of yours and
+returns its pointer. Keep the buffer in a `static`: GMNB reads it after
+the hook returns.
 
 ## What a hook calls: the imports
 
-A theme imports functions of the module `"gmnb"`, only these (anything else,
-and the module is refused with a note). Each reaches the code Luau's call
-reaches: the same checks, errors and notes. Numbers are `f64` as Luau's
-are; colours go in as four `f64` and come out as four `f32`; text, lists and
-tables are a pointer and a length (or a frame) in the module's memory, every
-one checked against the memory before it is read.
+A theme imports functions of the module `"gmnb"`, and only these
+(anything else, and the module is refused with a note). Each reaches the
+code Luau's call reaches: the same checks, errors and notes. Numbers are
+`f64` as Luau's are; colours go in as four `f64` and come out as four
+`f32`; text, lists and tables are a pointer and a length (or a frame) in
+the module's memory, each checked against the memory before it is read.
 
-The SDK wraps each one safely: its wrapper is in each table's last column.
-One is `unsafe` to call: `Picture::take`, given a raw pointer to the pixels
-(`width × height × 4` bytes that must be the module's own memory), the one
-place the SDK takes an address rather than a slice.
+The SDK wraps each one safely: its wrapper is in each table's last
+column. One is `unsafe` to call: `Picture::take`, given a raw pointer to
+the pixels (`width × height × 4` bytes that must be the module's own
+memory), the one place the SDK takes an address rather than a slice.
 
 ### What it is told
 
@@ -259,16 +249,17 @@ place the SDK takes an address rather than a slice.
 | `clock() -> f64` | `os.clock()` | `clock()` |
 | `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `exp`, `log`, `pow` | `math.*`, `x ^ y` | `math::*` |
 
-A `sound` hook's event is event 0 of the event imports (its `pan` field 8); a
-preview's size is the frame's width and height; what a call isn't told (a
-frame's fields in `style`) is NaN. `ctx_option_number` (and the SDK's
-`ctx::option_number`) gives a number option, a toggle as 0 or 1, and NaN for
-anything else; `ctx_option_kind` tells a number from a toggle.
+A `sound` hook's event is event 0 of the event imports (its `pan` field
+8); a preview's size is the frame's width and height; what a call isn't
+told (a frame's fields in `style`) is NaN. `ctx_option_number` gives a
+number option, a toggle as 0 or 1, and NaN for anything else;
+`ctx_option_kind` tells a number from a toggle.
 
-The maths are the host's own (Luau's very functions), so numbers come out bit
-for bit as Luau's. Luau computes `x ^ 2`, `^ 3` and `^ 0.5` as `x * x`,
-`x * x * x` and `sqrt`: so do the SDK's `ease` and the template. The SDK's
-`math::clamp` with `lo > hi` doesn't raise as Luau's does: it returns `hi`.
+The maths are the host's own (Luau's very functions), so numbers come out
+bit for bit as Luau's. Luau computes `x ^ 2`, `^ 3` and `^ 0.5` as
+`x * x`, `x * x * x` and `sqrt`: so do the SDK's `ease` and the template.
+The SDK's `math::clamp` with `lo > hi` doesn't raise as Luau's does: it
+returns `hi`.
 
 ### Drawing
 
@@ -286,42 +277,39 @@ for bit as Luau's. Luau computes `x ^ 2`, `^ 3` and `^ 0.5` as `x * x`,
 | `push_clip`, `push_opacity`, `push_blur`, `push_mask(mode)`, `push_blend(mode)`, `push_shadow(shadows)`, `pop` | the same | `push_clip` (no rounding), `push_clip_round` (every corner one radius), `push_clip_corners` (four); the rest the same |
 | `save`, `restore`, `translate`, `scale(sx, sy)`, `rotate` | the same | the same, but `scale(s)` (both ways) and `scale_xy(sx, sy)` |
 
-Where the wire format means "not given" with a NaN (a placement's key, a
-clip's radii, `image_with`'s `time`, `sound_file`'s `gain`, `color_base`'s
-accent), an explicit NaN (in all four radii, or all four parts of the
-accent) is "not given" too, and the SDK doesn't trap. Its
-`Paint::gradient` with `Some(&[])` for the stops sends none: the colours are
-spaced evenly, where Luau's `stops = {}` raises.
-
-`paint_gradient`'s `colors` are `n` colours of four `f32` each (16 bytes, as
-colours come out of the host: not the four `f64` a colour goes in as), its
-`stops` `n` `f64`, and its placement 12 `f64` (below).
-
-A radius is four numbers, top left to bottom left (the SDK takes one for
-four); `push_clip` with all four NaN has none. Modes, caps, joins and filters
-are their index in Luau's list (the SDK's enums). As for Luau, GMNB doesn't
-limit what a frame draws: how many calls, paths, texts, pushes, how far
-and how blurred.
+- Where the wire format means "not given" with a NaN (a placement's key,
+  a clip's radii, `image_with`'s `time`, `sound_file`'s `gain`,
+  `color_base`'s accent), an explicit NaN is "not given" too, and the SDK
+  doesn't trap.
+- The SDK's `Paint::gradient` with `Some(&[])` for the stops sends none:
+  the colours are spaced evenly, where Luau's `stops = {}` raises.
+- `paint_gradient`'s `colors` are `n` colours of four `f32` each (16
+  bytes, as colours come out of the host, not the four `f64` a colour
+  goes in as), its `stops` `n` `f64`, and its placement 12 `f64`
+  ([Field numbers](#field-numbers)).
+- A radius is four numbers, top left to bottom left (the SDK takes one
+  for four); `push_clip` with all four NaN has none. Modes, caps, joins
+  and filters are their index in Luau's list (the SDK's enums).
+- As for Luau, GMNB doesn't limit what a frame draws: how many calls,
+  paths, texts and pushes, how far and how blurred.
 
 ### Paths
 
-A path is the numbers a Luau path table holds: each segment's code and its
-numbers (1 `move_to`, 2 `line_to`, 3 `quad_to`, 4 `curve_to`, 5 `close`, 6
-`rect`, 7 `rounded_rect` with four radii, 8 `circle`), the SDK's `Path`.
+A path is the numbers a Luau path table holds: each segment's code and
+its numbers (1 `move_to`, 2 `line_to`, 3 `quad_to`, 4 `curve_to`, 5
+`close`, 6 `rect`, 7 `rounded_rect` with four radii, 8 `circle`), the
+SDK's `Path`. The SDK's `Path` holds 128 numbers (about 30 segments;
+another one is a trap, as any index past the end): a longer path is
+several, or SVG data.
 
 | Import | Luau | SDK |
 |---|---|---|
 | `svg_path(d, len) -> i32` | `gmnb.svg_path(d)` | `Svg::new(d)`, then `path.svg(svg)` |
 
-The SDK's `Path` holds 128 numbers (about 30 segments: another one is a trap,
-as any index past the end): a longer path is several, or SVG data.
-
-SVG data is checked when it is made, as Luau's. Its handle goes in a path
-as code 9 and the handle, before or after builder segments, as in Luau. A
-start of the module keeps every SVG path it makes (the same text is the
-same path); a handle from an earlier start is refused, and no handle is
-given twice while GMNB runs: past 2,147,483,647 SVG paths of the themes'
-modules in all, `svg_path` is refused until GMNB is started again.
+SVG data is checked when it is made, as Luau's. Its handle goes in a
+path as code 9 and the handle, before or after builder segments. A start
+of the module keeps every SVG path it makes (the same text is the same
+path); a handle from an earlier start is refused.
 
 ### Colours and the library
 
@@ -334,14 +322,12 @@ modules in all, `svg_path` is refused until GMNB is started again.
 | `api() -> i32` | `gmnb.api` | `app::api` |
 | `print(text, len)` | `print`, `gmnb.warn` | `print`, `app::warn` |
 
-`gmnb.white`, `black`, `transparent`, `TEXT_CONTRAST` and `UI_CONTRAST` are
-the SDK's constants, `gmnb.ease` its `ease` module. Where Luau raises (text
-that isn't a colour to `hex`, a name that isn't a note), these give 0 or NaN
-(the SDK: `None`, NaN). A `print` line is UTF-8 (or the call traps, as
-any call's text). Its lines go to the theme's log, as Luau's `print` and
-`gmnb.warn` do, and are kept as theirs are. Settings shows every distinct
-note of the theme, its printed lines among them (a line the same as a
-note kept already isn't added again), whole.
+`gmnb.white`, `black`, `transparent`, `TEXT_CONTRAST` and `UI_CONTRAST`
+are the SDK's constants, `gmnb.ease` its `ease` module. Where Luau raises
+(text that isn't a colour to `hex`, a name that isn't a note), these give
+0 or NaN (the SDK: `None`, NaN). A `print` line is UTF-8 (or the call
+traps); its lines go where Luau's `print` and `gmnb.warn` go: under the
+theme in Settings, and stderr.
 
 ### Pictures
 
@@ -353,51 +339,42 @@ note kept already isn't added again), whole.
 | `picture_number(picture, field) -> f64` | a picture's `width`, `height`, `frames`, `duration` | `width` … `duration` |
 | `picture_new`, `picture_ready`, `picture_take` | `module:picture()`, `:ready()`, `:take(…)` | `Picture::new`, `ready`, `take` |
 
-- A picture is a number, from 1 (0: no picture, which draws nothing, takes
-  nothing and is never ready, as Luau's empty one: `picture_take(0, …)` and
-  `picture_ready(0)` answer 0 and do not trap). Pictures are the theme's, kept for its life: asked for
-  again (the same file, the same size), a picture is the same one, at no
-  cost.
-- **Where to load them.** A Luau theme loads its pictures at the top of its
-  file. A WebAssembly theme has no top of the file: load them in `style`,
-  which runs first, rather than in a frame (reading a file of 4 MiB and its
-  header takes a few milliseconds).
-  Ask again in each hook that draws them: it costs nothing, and after a
+- A picture is a number, from 1. 0 is no picture: it draws nothing,
+  takes nothing and is never ready (`picture_take(0, …)` and
+  `picture_ready(0)` answer 0 and don't trap). Pictures are the theme's,
+  kept for its life: asked for again (the same file, the same size), a
+  picture is the same one, at no cost.
+- **Where to load them.** A WebAssembly theme has no top of the file:
+  load pictures in `style`, which runs first, rather than in a frame. Ask
+  again in each hook that draws them: it costs nothing, and after a
   restart the module has forgotten the numbers.
 - **`picture_new` is not asked again.** Each call makes the next of the
-  module's pictures, so keep the number it gave for the module's life, in
-  its memory. After a restart, which forgets
-  it, ask for them again in the order they were made: the first call
-  answers the first picture again, the second the second, with what each
-  last took (Aurora's lazy start does this).
-- A file is read and its header looked at when it is asked for, inside the
-  hook's time; its pixels are decoded when it is first drawn, never in a hook.
-- As in Luau: pictures of any size, as many as the theme names; module
-  pictures as many as it makes, each change taken (0.4 had caps on sides,
-  bytes and changes a second, and a 32 MiB total). A file outside the
-  folder, missing, or not a picture is no picture, with Luau's note in
-  Settings.
+  module's pictures, so keep the number it gave in the module's memory.
+  After a restart, which forgets it, ask for them again in the order they
+  were made: the first call answers the first picture again, the second
+  the second, with what each last took (Aurora's lazy start does this).
+- A file is read and its header looked at when it is asked for, inside
+  the hook; its pixels are decoded when it is first drawn, never in a
+  hook. A file outside the folder, missing, or not a picture is no
+  picture, with Luau's note in Settings.
 - `picture_take` and `pixels_set` take bytes of the module's own memory:
   premultiplied for a module picture, not for one from `pixels_new`. A
-  `picture_take` whose bytes aren't all in the memory, or of no size, takes
-  nothing and doesn't trap: it answers 0, and Settings shows a note, once a
-  picture and reason (`picture_take: picture N: W×H pixels from where it asks
-  aren't in the module's memory`, or `picture:take: W×H; a module's picture
-  is 1 or more pixels a side`), as Luau's `:take` answers false.
-  `picture_ready` answers 1 for a picture the theme fills. `pixels_set`'s bytes outside the memory trap;
-  of a still or an animation, it answers 0 with a note, as Luau's `set`
-  answers false.
+  `picture_take` whose bytes aren't all in the memory, or of no size,
+  takes nothing and doesn't trap: it answers 0, with a note once a
+  picture and reason, as Luau's `:take` answers false. `picture_ready`
+  answers 1 for a picture the theme fills. `pixels_set`'s bytes outside
+  the memory trap; of a still or an animation, it answers 0 with a note.
 
 ### Sounds made in a hook
 
 | Import | Luau | SDK (`sounds::`) |
 |---|---|---|
 | `sound_synth(recipe) -> i32` | `gmnb.synth(recipe)` in a hook (the recipe a table, as a frame) | `synth` |
-| `sound_file(file, len, gain) -> i32` | `gmnb.sound(file, { gain })` in a hook (`gain` NaN for none; an infinite one is noted and the default gain used, as Luau's is, not a trap: the one call whose number that isn't finite doesn't trap) | `file` |
+| `sound_file(file, len, gain) -> i32` | `gmnb.sound(file, { gain })` in a hook (`gain` NaN for none; an infinite one is noted and the default gain used, not a trap) | `file` |
 
-For a sound worked out later (from an option, say). Its id is the next free
-one; 256 sounds in all (0.3: 32); the same recipe again is the same sound; it plays
-once it is rendered, as in Luau.
+For a sound worked out later (from an option, say). Its id is the next
+free one; the same recipe again is the same sound; it plays once it is
+rendered, as in Luau.
 
 ### What has no import
 
@@ -405,52 +382,51 @@ once it is rendered, as in Luau.
   itself compiled code. Link what a Luau theme would put in a module into
   `theme.wasm`; its memory is its own.
 - Luau's standard library (`string`, `table`, `buffer`, `math.floor`,
-  `random`, …): your language's own.
-- `gmnb.noise`, `gmnb.ramp`, `draw:field`: removed in 0.4 (in Luau they
-  only say so: [theming-media.md](theming-media.md)), and there is no import
-  for them. Make such a picture in the module and hand it over with
-  `picture_take`, as Aurora makes its grain and its light.
+  `random`, …): use your language's own.
+- `gmnb.noise`, `gmnb.ramp`, `draw:field`: removed in 0.4. Make such a
+  picture in the module and hand it over with `picture_take`, as Aurora
+  makes its grain and its light (it compiles in `modules/field`'s and
+  `modules/grain`'s code).
 
 ## When something goes wrong
 
-- **A call GMNB refuses** (a number that isn't finite, a
-  pointer outside the memory, text that isn't UTF-8, a handle that isn't
-  one; but not `picture_take`'s bytes, above) **traps**: it is the hook's
-  failure, and the frame is not drawn. The message says which call and why,
-  in Luau's words where Luau has the same check; Settings shows it under the
-  theme.
+- **A call GMNB refuses** (a number that isn't finite, a pointer outside
+  the memory, text that isn't UTF-8, a handle that isn't one; but not
+  `picture_take`'s bytes, above) **traps**: it is the hook's failure, and
+  the frame isn't drawn. The message says which call and why, in Luau's
+  words where Luau has the same check; Settings shows it under the theme.
 - **A trap starts the module afresh** at its next call: its memory as
   when it was loaded (a call stopped halfway may have left it
-  half-written). Its pictures stay the theme's (asked for again, the same
-  ones; its module pictures are handed back in the order it asks), while
-  its SVG paths go with it. Write the theme so that it can start from
-  nothing at any call: work things out lazily, as Aurora does. (A Luau
-  theme's modules keep their memory after a trap; a theme's own module
-  doesn't.) Rule 4 of [Modules](theming.md#modules), "Errors, and starting
-  afresh", says what starts afresh and what is kept, for every module.
-- A value GMNB can't read is the hook's failure, without a restart.
+  half-written), its globals, and everything it worked out and kept. The
+  theme's pictures stay (asked for again, the same ones; its module
+  pictures are handed back in the order it asks, each with what it last
+  took), while its SVG paths go. Write the theme so that it can start from
+  nothing at any call: check a flag in its memory, which is 0 again after
+  a restart, and work out what it keeps on the first call that needs it,
+  as Aurora does with its palette, noise and stars. (The modules a Luau
+  theme names keep their memory after a trap; a theme's own module
+  doesn't.)
+- A value GMNB can't read (a hook's result written wrong) is the hook's
+  failure, without a restart.
 
-What a call refuses that Luau's has no counterpart for, and the words it says
-(the call's name first):
+What a call refuses that Luau's has no counterpart for, and the words it
+says (the call's name first):
 
 | What | Refused with |
 |---|---|
 | A pointer and length not inside the module's memory (but `picture_take`'s pixels: noted, and 0) | `N bytes at X aren't in the module's memory` (a value: `a value at X that isn't in its memory`) |
-| A frame that isn't one value (each list's or table's count is checked against what is left before any of its entries is made) | the reason: a frame that ends inside its value, an unknown tag, a key twice, … |
-| Text that isn't UTF-8 | `text that isn't UTF-8` (SVG data: `SVG path data that isn't UTF-8`) |
-| `print`'s text that isn't UTF-8 | `text that isn't UTF-8`, and nothing is printed. |
+| A frame that isn't one value | the reason: a frame that ends inside its value, an unknown tag, a key twice, … |
+| Text that isn't UTF-8 | `text that isn't UTF-8` (SVG data: `SVG path data that isn't UTF-8`); `print` prints nothing |
 | A paint that isn't one of this call's | `not a paint of this call` |
-| A paint once every number has been given (2,147,483,647 while the theme is loaded: none is given twice) | `the module has made 2147483647 paints, all it may while its theme is loaded (load the theme again to make more)` |
 | A picture's number that isn't one of the theme's | `not a picture of this theme` |
-| `picture_ready`'s or `picture_take`'s number that isn't a picture the theme fills (one `picture_new` made): an image's, an animation's, one of `pixels_new`, or none at all (0 isn't refused: it answers 0) | `not a picture the theme fills` |
+| `picture_ready`'s or `picture_take`'s number that isn't a picture the theme fills (an image's, an animation's, one of `pixels_new`) | `not a picture the theme fills` |
 | An SVG handle this start didn't make | `not a path: its SVG data is missing` |
 | A code naming nothing (a rule, cap, join, mode, filter) | `no such rule` (`cap`, `join`, `mode`, `filter`) |
-| A flag that isn't 0 or 1 (`glyph`'s `previous` among them; `glyph_number`, which only asks, answers NaN for one instead) | `dark is 0 or 1`, `previous is 0 or 1`, `` `loop` is true or false `` |
-| An SVG path once every handle has been given (2,147,483,647 while GMNB runs) | `the theme's modules have made 2147483647 SVG paths since GMNB started…` |
+| A flag that isn't 0 or 1 (`glyph`'s `previous` among them) | `dark is 0 or 1`, `previous is 0 or 1`, `` `loop` is true or false `` |
 
-And before any call: a theme that is its `theme.wasm` alone without its
-`gmnb.theme` section isn't loaded. (0.3 refused one that exported more than
-4,096 things too; since 0.4 its exports are read as its bytes hold them.)
+Paints and SVG paths are numbered in an `i32`: past 2,147,483,647 paints
+while its theme is loaded, or SVG paths of all themes' modules while GMNB
+runs, the call is refused, saying so.
 
 ## Field numbers
 
@@ -471,16 +447,18 @@ The imports that read what a hook is told take a field's number:
 | `paint_gradient`'s placement | 12 `f64`: angle, at x, y, from x, y, to x, y, center x, y, radius, radius_y, extent (closest-side, farthest-side, closest-corner, farthest-corner); NaN for one not given |
 
 A field with no answer is NaN (a word: −1). Booleans are 0 and 1. A text
-import writes the text if it fits `cap` and returns its length either way (−1:
-none).
+import writes the text if it fits `cap` and returns its length either way
+(−1: none).
 
 ## Other languages
 
-Any language that makes a core WebAssembly module (WebAssembly 2.0, no WASI,
-no start function, a memory exported as `memory`) can make a theme. Declare
-the imports of module `"gmnb"` with their types (`i32` for a pointer, a length
-or a handle; every import is declared, with its types, in the SDK's
-`modules/sdk/src/lib.rs`, its `sys` module, and `modules/sdk/src/imports.rs`):
+Any language that makes a core WebAssembly module (WebAssembly 2.0, no
+WASI, no start function, a memory exported as `memory`) can make a theme.
+Declare the imports of module `"gmnb"` with their types (`i32` for a
+pointer, a length or a handle; every import is declared, with its types,
+in the SDK's `modules/sdk/src/lib.rs`, its `sys` module, and
+`modules/sdk/src/imports.rs`), and write the `gmnb.theme` section with
+your toolchain's custom-section support, in the encoding above.
 
 ```c
 __attribute__((import_module("gmnb"), import_name("rect")))
@@ -496,14 +474,10 @@ double draw_background(void) { /* … */ return __builtin_nan(""); }
 export function draw_background(): f64 { return NaN; }
 ```
 
-AssemblyScript (0.28) imports `env.abort` by default, and gives a module a
-start function whenever it allocates (an array, a string, a class) or has a
-statement at the top of a file; GMNB refuses both. `--use abort=` leaves the
-import out; `--exportStart` makes the start function an export, but GMNB
-never calls it, so the runtime is left unset. So an AssemblyScript theme is
-written without allocating, as the lines above are (they build to no
-import but `gmnb`'s and no start function): numbers, and the module's own
-memory through `load` and `store`.
-
-and write the `gmnb.theme` section with your toolchain's custom-section
-support, in the encoding above.
+AssemblyScript (0.28) imports `env.abort` by default, and gives a module
+a start function whenever it allocates (an array, a string, a class) or
+has a statement at the top of a file; GMNB refuses both. `--use abort=`
+leaves the import out; `--exportStart` makes the start function an
+export, but GMNB never calls it, so the runtime is left unset. So an
+AssemblyScript theme is written without allocating, as the lines above
+are: numbers, and the module's own memory through `load` and `store`.
