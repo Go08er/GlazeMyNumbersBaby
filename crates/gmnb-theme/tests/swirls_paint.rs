@@ -64,21 +64,7 @@ impl Paint {
 /// A size whose pixel count is more than a picture holds is refused (2),
 /// however a 32-bit product of it would wrap: 16,384 × 262,144 is 2³² and
 /// 3 × 0x5555_5556 is 2 more.
-///
-/// Ignored: `modules/field`'s `render` takes these sizes now: it answers 1
-/// and paints as many of the slot's own 262,144 pixels as the wrapped
-/// product counts (none for 16,384 × 262,144; the whole picture for
-/// 4,096 × 1,048,640; never a pixel outside the slot). A theme that ships
-/// `paint.wasm` can pass them through `module:call`; Swirls and Aurora pass
-/// only what `size` answers (a height never past 262,144), and `picture:take`
-/// bounds the product again. The fix is one line
-/// (`(1..=MAX_PIXELS / width).contains(&height)` for `height >= 1 &&
-/// width * height <= MAX_PIXELS`) and changes the bytes of `paint.wasm`
-/// and Aurora's `theme.wasm`, so it waits for a decision with Swirls'
-/// measurements: run with `--ignored` to see it fail, and take the `ignore`
-/// off with the fix.
 #[test]
-#[ignore = "S0-E-1: the field module wraps width x height in 32 bits (fix changes paint.wasm)"]
 fn a_size_whose_pixel_count_wraps_is_refused() {
     let mut paint = Paint::new();
     let ink = [[0.0, 0.0, 0.0, 1.0], [1.0, 1.0, 1.0, 1.0]];
