@@ -1,4 +1,4 @@
-// Aurora's theme table (the experiment's M2: docs/experiment-wasm-only.md):
+// Aurora's theme table (the second step of its port; docs/theming-wasm.md, "The table"):
 // theme.luau's `theme` (section 9), its options (section 7) and its sounds
 // (section 8), described for the host. build.rs runs `theme` on the host and
 // embeds what it writes as the module's `gmnb.theme` section; the module

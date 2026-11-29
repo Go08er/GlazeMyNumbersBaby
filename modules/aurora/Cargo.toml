@@ -1,7 +1,7 @@
-# Aurora in WebAssembly: the experiment (docs/experiment-wasm-only.md). M1:
+# Aurora in WebAssembly (docs/theming-wasm.md), ported in two steps. First:
 # its `draw_background` (beside theme.luau, it takes the place of theme.luau's);
 # the light and the grain are modules/field's and modules/grain's own code,
-# compiled in (build.rs). M2: its theme table (src/table.rs, written by
+# compiled in (build.rs). Then: its theme table (src/table.rs, written by
 # build.rs into its `gmnb.theme` section) and its options' hooks, so that it
 # is a theme alone: since 0.4, the built-in Aurora. Built by
 # `modules/build.sh` into apps/gmnb/themes/aurora/theme.wasm, which is

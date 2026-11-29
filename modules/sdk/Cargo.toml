@@ -1,5 +1,5 @@
 # gmnb-sdk: what a theme written in Rust for GMNB's WebAssembly-only themes
-# (the experiment, docs/experiment-wasm-only.md) is built with: the host's
+# (docs/theming-wasm.md) is built with: the host's
 # imports, declared, and thin wrappers over them. `no_std`, no allocator.
 # A member of modules/'s workspace, not of GMNB's (the root Cargo.toml excludes
 # modules/).

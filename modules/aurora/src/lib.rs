@@ -1,5 +1,5 @@
-//! Aurora's background, from WebAssembly (the experiment's M1:
-//! docs/experiment-wasm-only.md). A port of Luau Aurora's theme.luau (the
+//! Aurora's background, from WebAssembly (the first step of its port; a
+//! theme in WebAssembly is docs/theming-wasm.md's). A port of Luau Aurora's theme.luau (the
 //! 0.3 one, kept with the theme checks outside the repo, whose section
 //! numbers the comments below keep), sections 1 and 2 (as far as the
 //! background needs: each palette's lights and star, tempered for the text
@@ -20,7 +20,7 @@
 //!   code (build.rs): their exports are called as functions, their memory
 //!   is this module's.
 //!
-//! M2: the theme table (sections 7 to 9 but for their hooks: `table.rs`,
+//! The second step: the theme table (sections 7 to 9 but for their hooks: `table.rs`,
 //! which build.rs writes into the `gmnb.theme` section), the options'
 //! hooks (`visible`, `action`), sections 1 and 2 whole (`scheme.rs`: every
 //! palette finished, remembered as theme.luau remembers it, and the frost),

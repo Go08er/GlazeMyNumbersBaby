@@ -1,5 +1,5 @@
-//! The SDK for GMNB's WebAssembly-only themes (an experiment:
-//! docs/experiment-wasm-only.md). A theme is one `theme.wasm`: the host
+//! The SDK for GMNB's WebAssembly-only themes
+//! (docs/theming-wasm.md). A theme is one `theme.wasm`: the host
 //! calls its exports (`draw_background() -> f64`, …) and it calls back
 //! the host's imports, declared in [`sys`] and wrapped here.
 //!

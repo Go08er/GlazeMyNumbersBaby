@@ -1,4 +1,4 @@
-//! Values for the host (docs/experiment-wasm-only.md, "Values"): the theme
+//! Values for the host (docs/theming-wasm.md, "Values"): the theme
 //! table (the `gmnb.theme` custom section a crate's `build.rs` writes) and
 //! what the value hooks return (`style`, `sound`, `place_keypad`,
 //! `visible`, `action`).
