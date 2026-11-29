@@ -1,0 +1,286 @@
+# Deliberate differences from the original
+
+Where GMNB and DGMNB knowingly behave differently from Windows Calculator,
+and why.
+
+- **A pasted text with several lines puts its first non-blank line in a
+  field.** Upstream's equation box is single-line (`AcceptsReturn="false"`,
+  `EquationInputArea.xaml:664`) and pastes with `Selection.Paste(0)`
+  (`EquationTextBox.cs:509`); what the rich edit control does with a second
+  line is not in the repository's source, so both twins take the first line
+  that isn't blank, tabs as spaces, by one function
+  (`appcore::input::single_line`) for field insertion, paste, the page's
+  paste action and an assistive technology's text. GMNB also applies it
+  to middle-click paste and text drops; DGMNB currently implements neither
+  primary-selection paste nor text-drop reception.
+
+- **Currency rates come from a public source.** Windows Calculator gets its
+  rates from Bing, and Microsoft doesn't license that data for other use, so
+  its open repository can only show static mock rates (fictional planet
+  currencies). Both twins fetch central-bank reference rates (158
+  currencies) from the keyless [Frankfurter](https://frankfurter.dev) API,
+  cache them, and fall back to a bundled snapshot when offline.
+- **Graphing uses a new numeric engine.** The original graphing engine is
+  proprietary (open-source builds contain only a mock). This engine was
+  written against the design's interfaces and reproduces its features:
+  explicit, implicit and inequality plots, variables with sliders,
+  tracing, and key-graph-feature analysis. The analysis panel shows only
+  what is proven: every row comes from a certified analysis (interval
+  arithmetic with directed rounding and an exact simplifier) that either
+  proves the answer complete, proves the items it lists but not that they
+  are all (the row then says where it is complete, or that there may be
+  more), or says it can't tell ("Unable to calculate …"; "… is unknown"
+  for parity, periodicity and monotonicity) rather than "none". Numbers
+  are exact (`√2`, `π/2 + kπ`, `−9/4`) only when exact arithmetic confirms
+  them; otherwise they get as many significant digits as the proof fixes,
+  from three to six (written m×10ⁿ from 10⁶), marked "≈" because they
+  aren't exact; two different numbers of a row that would read alike get
+  up to fifteen, to tell them apart, and a value the proof fixes to fewer
+  than three digits leaves its row unknown. A number typed in an equation,
+  and a slider's value, is a decimal (`0.1` is one tenth, not the double
+  nearest it), rounded to **Settings → Number precision**: 14 significant
+  digits by default, as the TI-84 Plus CE keeps them, from 5 to 20, or Off
+  for the decimal exactly as typed. Arithmetic on those numbers alone is
+  done exactly (or, if an exact value would outgrow 2¹⁴ bits, left unknown
+  rather than rounded), so `10^17·(0.1 + 0.2 − 0.3) + x` is the line y =
+  x, and the curve drawn, its trace and its analysis all read the same
+  function. This is more conservative than Windows' symbolic engine:
+  functions it can't prove (some poles and far features) get fewer
+  answers. A monotone piece or an extremum is placed at an end of the
+  domain only where the proof of the slope reaches that end:
+  √(x − 1000)·ln(x − 1000) + x falls from 1000, but its slope is proven
+  only from the double after 1000, so its falling piece reads
+  (≈1000, ≈1000.08) with "there may be more", and an extremum at such an
+  end isn't listed. A list complete only over a window ("Complete for
+  a ≤ x ≤ b") speaks for its ends too: a turn or an inflection on one,
+  which the slope past the window would decide, leaves the row unknown
+  ((x/16)³/3 − x + 0·tan x turns on both ends of its window [−64, 64]).
+  The window's ends are written within what was proven: the low end
+  rounded up and the high end down at the digits shown ("≈", unless
+  exact), never to nearest (an end whose shortest decimal is short is
+  that decimal: x-min 0.1 reads "≈0.1"), which could name a wider window; and a
+  family's period is written exact only from its own claim or f's
+  proven period, never because another family's lies in its enclosure.
+  Windows-parity of the analysis is not claimed; the
+  conventions it follows where Windows' choice isn't known are in
+  [docs/ti-conventions.md](ti-conventions.md).
+- **Explicit curves: joins are proven until a work budget runs out.**
+  Within the budget, two plotted points of y = f(x) are joined only when
+  interval arithmetic proves f defined and continuous between them and the
+  line between them within about a pixel of the curve; elsewhere the
+  sampler subdivides, and leaves a gap where it can't prove that down to a
+  hundred-thousandth of a pixel: at poles (`tan x`, `1/x`), jumps (`floor
+  x`) and domain edges (`√x`). Spikes and oscillations narrower than a
+  pixel (`sin(1/x)` near 0) are drawn through their true extremes. A
+  removable hole (`(x²−1)/(x−1)` at 1, `x/x` at 0) is drawn as an open
+  circle, where Windows and the TI-84 show nothing. A hole at a point that
+  isn't a double (`tan x·cos x` at π/2) can't be proven undefined at any
+  double, so it isn't marked: its gap is far narrower than a pixel. A
+  circle needs f proven undefined at a number in a gap far narrower than a
+  pixel, proven defined on both sides, and its enclosures on the two sides
+  closing in on one value as they near the gap. That is a check, not a
+  proof that the two limits are equal: a jump smaller than the enclosures
+  can resolve may still get a circle (a pole of `x!` never does). No
+  sampled point is drawn or traced more than a quarter pixel outside f's
+  enclosure at its x: where the evaluated value falls outside a wider
+  enclosure, the curve breaks there. Not checked this way: dense-pole
+  columns and what's drawn past the budget (both flagged as missing data),
+  the points where a stroke is cut at the edge of the drawing area (on the
+  chord between two checked points), and a hole's circle, which marks a
+  point where f is undefined. A pixel column with more poles than a pixel
+  shows (`tan 100x` at ±1000) is drawn as a stroke down the column, joined
+  to neither side. Each curve has a fixed work budget, counted rather than
+  timed (the same view draws the same on any machine), spent on the breaks
+  first and the shapes second. Where it runs out (very long or wildly
+  oscillating functions), the rest is drawn coarser: continuous parts are
+  still joined only where proven, undecided ones only where sampling finds
+  no jump, but chords there may stray from the curve by more than a pixel.
+  The plot is then flagged as having missing data (the apps don't show
+  that yet); so it is where the shape of a piece under a pixel wide can't
+  be bounded, as in the pixel beside a removable hole (`x/x` next to its
+  circle: the enclosure of x/x there doesn't know the two x are one),
+  which is joined as proven continuous through point samples. The boundary
+  of an explicit inequality (`y < tan x`) is drawn the same way, but
+  implicit plots and inequality regions are still sampled in floating
+  point (a certified plotter for them is deferred to v0.5 or later).
+- **Tracing shows only what is determined.** On y = f(x) the traced x is
+  the decimal shown, and y comes from f's interval enclosure there, to the
+  digits it fixes: the view's precision, as in Windows; up to three more
+  for a value on a rounding boundary; fewer if the enclosure is wider, down to
+  three significant digits. It is marked "≈" unless exact (read
+  "approximately" by screen readers; exact also where f is a rational
+  function of x whose value at the decimal is a double: `x/x − 1` at 0.26
+  is 0), and reads
+  "undefined" where f is proven undefined (at a hole's circle; a pole or
+  domain edge is passed over) or "unknown" where the enclosure can't tell.
+  On steep curves x is rounded finer, from f′, so tracing still moves
+  pixel by pixel. Points traced on implicit curves and inequality
+  boundaries are floating-point approximations, marked "≈".
+- **Keep on top** switches to the design's compact overlay, but Wayland
+  has no client-side "always on top": pin it with your compositor (e.g. a
+  niri window rule for the app ID).
+- **The graphing keypad can be used from the keyboard.** The original
+  marks every key of its graphing keypad `IsTabStop="False"`: none of them
+  can take the keyboard focus, by Tab, the arrows or otherwise, so that
+  pad is for the pointer and touch only. Here its keys stay in the Tab
+  order: Space presses the focused key, which types into the equation and
+  gives it the focus back. A click still leaves the focus in the equation,
+  and Enter on a key does nothing, both as in the original. Nothing
+  depends on the pad: everything it inserts can be typed (`pi` for π).
+- **Keys on a focused control: three small differences.** As in the
+  original, whose controls read the key alone (`ButtonBase`'s `IsPress`,
+  `ListViewBase::OnKeyDown`, `Slider`'s `KeyDown` in
+  `SliderKeyProcess.h`), what else is held makes no difference to a
+  focused control's own keys: Enter with Shift, Ctrl or Alt, and Space
+  with Shift or Ctrl, activate a button, a toggle or a list item as the
+  bare key does; Enter with any of them submits a text field (Space is
+  typed into one, with Shift too, and does nothing there with Ctrl); a
+  calculator key ignores Enter, and only the bare Enter is "="; a slider
+  moves by the arrows, Home and End with Shift, Ctrl or Alt held as
+  without (Ctrl+Right is one step; Ctrl+Home on a focused slider is its
+  Home). What differs:
+  **Alt+Space** is never a control's key. Windows opens the window's menu
+  with it before the original has the key (`ListViewBase::OnKeyDown`
+  skips it for that reason); here it is left to the window manager the
+  same way, and does nothing where the window manager has no use for it.
+  **Page Up and Page Down** also move a slider, whatever is held: a graph
+  variable's by ten steps (GTK's binding for a scale, which DGMNB
+  follows), Settings' number precision by five digits. The design's
+  slider has no page keys.
+  **GTK's own popups** in GMNB (a drop-down's list of units, the colour
+  chooser) keep GTK's bindings: there only the bare Enter and Space
+  activate.
+- **Where the focus goes when its History or Memory item goes.** As in
+  the original (`OnDeleteMenuItemClicked`, `OnHistoryEmptied`,
+  `OnMemoryEmptied`), deleting an item leaves the focus on the item now
+  in its place (or the last one), and emptying the memory puts it on M+,
+  the Memory sheet closed first in a narrow window. Two differences: when
+  the History is emptied the focus goes to the History tab in both
+  layouts (the design's narrow layout puts it on the header's History
+  button), and clearing a whole list with the focus in it is treated the
+  same way (the original handles a deleted item only).
+- **Ctrl+H in a wide window.** In a narrow window the key does what the
+  design's does with its History flyout (`ToggleHistoryFlyout`): it
+  opens the sheet on History, shows History over an open Memory sheet,
+  closes the sheet that is showing History, and does nothing in
+  Programmer, which has no History. In a wide window, where the lists
+  are docked, it chooses the History list; the design's key does
+  nothing there.
+- **A slider keeps its settings while no equation uses it.** The
+  original reads an equation only when it is submitted (Enter, or the
+  focus leaving the box) and then forgets the variables no equation uses;
+  both twins graph each text as it is typed, so typing `x+a*x+2` over
+  `y=a*x+1` passes through `x`, and undo back through whatever the field
+  held, with no `a` in it. A variable no equation uses keeps its value,
+  range and step for the session (the 64 most recently used names), as
+  the TI-84 Plus CE's A–Z keep theirs, and comes back with them when an
+  equation uses it again: after typing, undo or redo, an assistive
+  technology's replacement, or the equation removed and added again
+  ([docs/ti-conventions.md](ti-conventions.md)). Sliders are not
+  saved with the session, in use or not.
+- **Undo in a text field** (Ctrl+Z; Ctrl+Shift+Z or Ctrl+Y to redo). The
+  design's equation box is a rich edit box with its own undo. Both
+  twins keep one model of it (`appcore::history`) in every field typed
+  into: the equations, the graph range fields, a variable's value, Date's
+  offsets and the converter's unit search (GMNB instead of GtkText's own
+  history, which an assistive technology's `SetTextContents` clears, and
+  which takes the first character typed over a selection back apart from
+  the rest). Each edit is taken back whole, and what it replaced is
+  selected again: a run of typed characters, the first one typed over a
+  selection included, is one edit; a keypad key, a paste, a drop or
+  middle click (GMNB), a cut, a deletion, an input method's commit and an
+  assistive technology's edit are each one of their own (its
+  `SetTextContents`; in GMNB its `InsertText` and `DeleteText` too, which
+  DGMNB's AccessKit doesn't offer). A text the app writes into a field
+  itself (a variable's value when its slider moves, a range field
+  following the graph, the unit search cleared as its list closes or
+  opens) ends that field's history, as GTK's `set_text` does; the text a
+  field has already, written again, changes nothing. GMNB's value and
+  offset fields are spin buttons, which take a typed value on Enter or
+  as the focus leaves them and then write it back in their own format
+  (`0.3` as `0.300`): that is part of the user's edit, and one Ctrl+Z
+  takes both back; a value from their arrows or Page keys, like one from
+  the slider, is the app's text. DGMNB's fields take a value as it is
+  typed. In both, undo in a value field gives the variable (or the
+  offset) the value of the text it puts back, and Date's offsets take
+  digits alone, refusing a whole insertion with anything else in it, as
+  GTK's numeric spin buttons do (which also let a sign in at the start,
+  and take a negative offset as 0). GMNB's fields' context menu has the
+  design's Undo (its equation box's menu has one, enabled when there
+  is something to undo), after GTK's own entries; GtkText's menu has no
+  Undo, and DGMNB's fields have no context menu. GTK leaves that menu,
+  its own entries too, out of the accessibility tree (Shift+F10 or the
+  Menu key opens it).
+- **What a screen reader is told** about the display and the parentheses
+  follows the design's view model (`SetPrimaryDisplay`,
+  `OnBinaryOperatorReceived`, `SetParenthesisCount`,
+  `OnNoRightParenAdded`): the display each time the value shown changes
+  and after a binary operator ("Display is 7 plus"), the open-parenthesis
+  count each time it changes, and "There are no open parentheses to
+  close." The display's own wording is simpler in two cases: while a
+  decimal point has just been typed the original says "Display is 7
+  point", and it spells out a hexadecimal, octal or binary value digit by
+  digit (`CalculateNarratorDisplayValue`,
+  `GetNarratorStringReadRawNumbers`); the twins read the value as shown.
+  The design's other announcements aren't made: "Max digits reached",
+  a memory slot changed or cleared, the history cleared, always on top,
+  the Settings page opened, currency rates updating. (A copy shows a
+  toast, "Copied to clipboard", in both twins.)
+- Dates use the Gregorian calendar; strings are en-US.
+- **A restored session continues where it left off.** The design's
+  saved session shows the operand before a recalled value instead of the
+  value, "0" instead of a result stored with MS, and reopens a finished
+  calculation, so the next = evaluates it again rather than repeating its
+  last step. The twins also save what the display, the expression line and
+  the engine hold apart from the keys typed (a shown or History-selected
+  value, what = repeats, how the number being typed stands, a paste error
+  over a calculation, the operand % takes after =, the carry of a rotation
+  through carry, whether the C key is CE, whether coming back to the
+  calculator clears the expression line), so after a restart the keys
+  carry on the same calculation. Its numbers come back as they were shown,
+  though: a result, an operand of the expression and a memory slot return
+  with the digits the display gave them (in Programmer mode a memory slot
+  as the word size shows it), so a later answer that depends on the digits
+  beyond those can change. After 9999999999999999 + 2 = (shown as
+  1.e+16) and −, subtracting 9999999999999999 gives 2, or 1 after a
+  restart; after 1 ÷ 3 = and −, subtracting 0.3333333333333333 gives
+  about 3.3×10⁻¹⁷, or 0. On restore the session is saved again and
+  compared with what was loaded; a state that doesn't come back the same,
+  or that the saved keys can't rebuild, comes back as a new calculation
+  from the value shown: the next digit replaces it, = repeats nothing, and
+  memory, History and the modes are kept. That check compares what is
+  saved; the randomized restore tests also compare the engine's own state.
+  A saved session takes at most 3 MiB, so the settings file always loads:
+  an ordinary History fits whole, but each item keeps every key of its
+  calculation (40 pastes of a 100-term sum make one of 0.72 MB), so past
+  that the oldest items go first, from whichever mode's History is larger;
+  a calculation too long to replay (over 16,384 keys) is saved as its
+  value. Memory, the modes, the equations and the other settings are never
+  dropped for it, and a damaged or oversized part of the settings file
+  resets only itself. Memory comes back slot for slot, all 100 of a full
+  one and whatever each holds (to the digits shown, up to e±19999, beyond
+  what keys can reach): a restore takes each slot as it was written and
+  doesn't work its number out, so there is no arithmetic budget for a
+  slot to fall outside, and a full memory doesn't slow startup. The
+  number is worked out when the slot is first read (MR, a click on it) or
+  the whole list is next written out (MS, M+, M−, a mode, radix or word
+  size switch), and is the number the slot showed. Slots read together
+  share the powers of ten they are scaled by, so with a hundred slots
+  near e±9999 that first writing out takes at most half as long again as
+  every later one (it took over three times as long). Only text that no
+  display shows, as in a crafted file, is left out, slot by slot.
+- The port fixes a handful of upstream bugs and undefined behaviour (e.g.
+  deleting a history item removed the wrong entry; C left the engine in
+  E-notation); each is commented at the fix. Two of them show in what the
+  calculator displays. F-E keeps a number's digits below 1: upstream's
+  scientific notation loses a digit for every decade below 1, so with F-E
+  on 1 ÷ 3 ÷ 1e10 = reads 3.333333333333333333333e-11, 1 ÷ 3 ÷ 1e40 = reads
+  0.e-41, and MS stores that text in the memory list; here both read 3.
+  and 31 threes, as they do without F-E and as a TI-84 Plus CE's Sci mode
+  keeps its mantissa. And a mode left while it shows an error comes back
+  as its buttons show: upstream sends the mode change's commands to an
+  engine that ignores them in an error, so Programmer, HEX, 1 ÷ 0 =,
+  Scientific, Programmer shows DEC selected and takes A as a digit, and
+  Scientific, F-E, 1 ÷ 0 =, Standard, Scientific shows F-E off and gives
+  7.e+0 for 7 =; here the error is cleared before the mode changes.
+
