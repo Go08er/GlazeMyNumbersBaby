@@ -327,7 +327,7 @@ pub fn text_size(text: &str, font: Option<&Font>) -> (f64, f64) {
 /// `draw:image(picture, x, y, w, h, { filter, time, loop })`: an animation
 /// at `time` seconds into it (`None`: the layer's own clock, and the app
 /// draws the layer again for its next frame), wrapping round past its end
-/// or held on its last frame. Under reduced motion and in a preview it
+/// or held on its last frame. (`Some(NaN)` is `None`.) Under reduced motion and in a preview it
 /// shows its first frame whatever `time` says.
 #[allow(clippy::too_many_arguments)]
 pub fn image_at(

@@ -40,7 +40,8 @@ pub fn synth(write: impl FnOnce(&mut Encoder)) -> Sound {
 }
 
 /// `gmnb.sound(file, { gain })`: a WAV or Ogg Vorbis file of the theme's
-/// folder, scaled so its loudest sample is `gain` if given.
+/// folder, scaled so its loudest sample is `gain` if given (`Some(NaN)` is
+/// `None`).
 pub fn file(file: &str, gain: Option<f64>) -> Sound {
     Sound(unsafe { host::sound_file(file.as_ptr(), file.len(), gain.unwrap_or(f64::NAN)) })
 }

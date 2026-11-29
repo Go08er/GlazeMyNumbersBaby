@@ -78,7 +78,7 @@ impl Base {
 }
 
 /// `gmnb.base(dark, accent)`: the base look's colours for that mode and
-/// accent (its opacity ignored).
+/// accent (its opacity ignored; an accent whose parts are all NaN is `None`).
 pub fn base(dark: bool, accent: Option<Rgba>) -> Base {
     let mut out = [[0.0f32; 4]; 19];
     let [r, g, b, a] = accent.map_or([f64::NAN; 4], |c| c.parts().map(f64::from));

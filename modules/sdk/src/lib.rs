@@ -10,6 +10,12 @@
 //! Maths: [`math`]'s functions are the host's (glibc's, Luau's own) unless
 //! the `libm` feature puts the `libm` crate's in the module instead.
 //!
+//! Where the wire format means "not given" with a NaN (a [`Placement`]'s
+//! key, `draw::push_clip`'s radii, `image_at`'s `time`, `sounds::file`'s
+//! `gain`, `colors::base`'s `accent`), an explicit NaN (in every number of
+//! a clip's radii or an accent) is "not given" too: the SDK doesn't trap
+//! on it.
+//!
 //! Values for the host (the theme table, what the value hooks return) are
 //! written with [`value::Encoder`]. Everything that calls the host is
 //! wasm32's only: on any other target (a crate's build script, a test on
@@ -248,7 +254,8 @@ pub mod math {
     pub fn max(a: f64, b: f64) -> f64 {
         if b > a { b } else { a }
     }
-    /// Luau's `math.clamp`.
+    /// Luau's `math.clamp`, but with `lo > hi` it doesn't raise: it returns
+    /// `hi`.
     #[inline]
     pub fn clamp(v: f64, lo: f64, hi: f64) -> f64 {
         let r = if v < lo { lo } else { v };
@@ -867,7 +874,7 @@ pub fn note(name: &str) -> f64 {
 pub struct Paint(pub i32);
 
 /// Where a gradient is: as `gmnb.linear` / `radial` / `conic`'s keys; NaN
-/// is a key not given.
+/// is a key not given (one set to NaN on purpose is not given too).
 #[derive(Clone, Copy, Debug)]
 pub struct Placement {
     pub angle: f64,
@@ -912,7 +919,8 @@ impl Paint {
     }
 
     /// `gmnb.linear` / `radial` / `conic` of `colors` (2 to 16), at
-    /// `stops` (one a colour, or none: evenly).
+    /// `stops` (one a colour, or none: evenly). `Some(&[])` is none too: it
+    /// spaces the colours evenly, where Luau's `stops = {}` raises.
     pub fn gradient(
         kind: GradientKind,
         colors: &[Rgba],
@@ -1061,7 +1069,8 @@ impl Path {
 pub mod draw {
     use super::{Filter, MaskMode, Paint, Path, Picture, sys};
 
-    /// `draw:push_clip(x, y, w, h)`: no rounding.
+    /// `draw:push_clip(x, y, w, h)`: no rounding. (Four NaN radii, in
+    /// `push_clip_corners`, or one in `push_clip_round`, are no rounding too.)
     pub fn push_clip(x: f64, y: f64, w: f64, h: f64) {
         let n = f64::NAN;
         unsafe { sys::push_clip(x, y, w, h, n, n, n, n) }

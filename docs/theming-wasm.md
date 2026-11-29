@@ -267,7 +267,8 @@ anything else; `ctx_option_kind` tells a number from a toggle.
 
 The maths are the host's own (Luau's very functions), so numbers come out bit
 for bit as Luau's. Luau computes `x ^ 2`, `^ 3` and `^ 0.5` as `x * x`,
-`x * x * x` and `sqrt`: so do the SDK's `ease` and the template.
+`x * x * x` and `sqrt`: so do the SDK's `ease` and the template. The SDK's
+`math::clamp` with `lo > hi` doesn't raise as Luau's does: it returns `hi`.
 
 ### Drawing
 
@@ -284,6 +285,13 @@ for bit as Luau's. Luau computes `x ^ 2`, `^ 3` and `^ 0.5` as `x * x`,
 | `image(picture, x, y, w, h, filter)`, `image_with(…, filter, time, looped)`, `tile(…)` | `draw:image` (with `time` and `loop`), `draw:tile` | `image`, `image_at`, `tile` |
 | `push_clip`, `push_opacity`, `push_blur`, `push_mask(mode)`, `push_blend(mode)`, `push_shadow(shadows)`, `pop` | the same | `push_clip` (no rounding), `push_clip_round` (every corner one radius), `push_clip_corners` (four); the rest the same |
 | `save`, `restore`, `translate`, `scale(sx, sy)`, `rotate` | the same | the same, but `scale(s)` (both ways) and `scale_xy(sx, sy)` |
+
+Where the wire format means "not given" with a NaN (a placement's key, a
+clip's radii, `image_with`'s `time`, `sound_file`'s `gain`, `color_base`'s
+accent), an explicit NaN (in all four radii, or all four parts of the
+accent) is "not given" too, and the SDK doesn't trap. Its
+`Paint::gradient` with `Some(&[])` for the stops sends none: the colours are
+spaced evenly, where Luau's `stops = {}` raises.
 
 `paint_gradient`'s `colors` are `n` colours of four `f32` each (16 bytes, as
 colours come out of the host: not the four `f64` a colour goes in as), its
