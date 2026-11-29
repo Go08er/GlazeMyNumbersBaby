@@ -54,10 +54,46 @@ fn input_time() -> f64 {
     glib::main_current_source().map_or_else(now, |s| s.time() as f64 / 1.0e6)
 }
 
-/// How soon after a press a result or an error is taken to be its doing.
-/// (Both happen in the same handler: the press is told first, then the
-/// calculator is pressed, then its readout shows what came of it.)
+/// Which of the main loop's dispatches is running, if one is: the source
+/// being dispatched and the time cached for its iteration ([`input_time`]).
+/// One dispatch is the handling of one input: a press is told first, then
+/// the calculator is pressed, then its readout shows what came of it, all
+/// in the same handler.
+type Dispatch = (usize, i64);
+
+/// The dispatch running now, if one is.
+fn dispatch() -> Option<Dispatch> {
+    glib::main_current_source().map(|s| (s.as_ptr() as usize, s.time()))
+}
+
+/// How soon after a press a result or an error that comes by itself, after
+/// the press's own handling, is taken to be its doing.
 const CAUSE_WINDOW: f64 = 0.25;
+
+/// The last press: when, in which dispatch, what a result after it is due
+/// to, and how it was made.
+#[derive(Clone, Copy, Debug)]
+struct LastPress {
+    at: f64,
+    dispatch: Option<Dispatch>,
+    cause: Cause,
+    via: Option<Via>,
+}
+
+impl LastPress {
+    /// Whether a result or an error at `now`, in `dispatch`, is this
+    /// press's doing: it came in the press's own handling, however long
+    /// that took (a theme's slow `sound`, a long calculation), or by
+    /// itself within [`CAUSE_WINDOW`] of the press. (Only the window
+    /// counted, from before the press's listeners ran: a press whose
+    /// `sound` took 400 ms, or a `3248.9!` whose calculation did, gave
+    /// what it brought neither its `cause` nor its `via`. The `sounds`
+    /// table rang no chime for the result, and buzzed for the error after a
+    /// screen reader's activation.)
+    fn brought(&self, now: f64, dispatch: Option<Dispatch>) -> bool {
+        (dispatch.is_some() && dispatch == self.dispatch) || now - self.at < CAUSE_WINDOW
+    }
+}
 
 /// What a layer drew last.
 #[derive(Clone)]
@@ -195,9 +231,7 @@ pub struct Layers {
     /// Enter last did: how a control that says it was used was used.
     pointer_pressed: Cell<f64>,
     key_activated: Cell<f64>,
-    /// The last press: when, what a result after it is due to, and how it
-    /// was made.
-    last_press: Cell<Option<(f64, Cause, Option<Via>)>>,
+    last_press: Cell<Option<LastPress>>,
 }
 
 /// The page a widget is on: the name its page has in the window's stack
@@ -499,9 +533,10 @@ impl Layers {
     }
 
     /// A calculation produced a value in `readout`, or an error. What
-    /// brought it about is the press just before it, if there was one: its
-    /// `cause`, and its `via` (what follows a press through the
-    /// accessibility interface is that press's doing too).
+    /// brought it about is the press just before it, if there was one
+    /// ([`LastPress::brought`]): its `cause`, and its `via` (what follows a
+    /// press through the accessibility interface is that press's doing
+    /// too).
     pub fn outcome(&self, readout: &impl IsA<gtk::Widget>, error: bool) {
         let readout = readout.upcast_ref::<gtk::Widget>();
         let kind = if error {
@@ -510,10 +545,10 @@ impl Layers {
             EventKind::Result
         };
         let mut happened = Happened::new(kind, page_of(readout), Some(readout));
-        if let Some((at, cause, via)) = self.last_press.get()
-            && now() - at < CAUSE_WINDOW
+        if let Some(press) = self.last_press.get()
+            && press.brought(now(), dispatch())
         {
-            (happened.cause, happened.via) = (Some(cause), via);
+            (happened.cause, happened.via) = (Some(press.cause), press.via);
         }
         self.emit(&happened);
     }
@@ -569,7 +604,12 @@ impl Layers {
         self.count(|s| s.events += 1);
         if happened.kind == EventKind::Press {
             let cause = Cause::of_press(happened.action, happened.key.map(|(_, kind)| kind));
-            self.last_press.set(Some((now(), cause, happened.via)));
+            self.last_press.set(Some(LastPress {
+                at: now(),
+                dispatch: dispatch(),
+                cause,
+                via: happened.via,
+            }));
         }
         // A keypad's layer is told of its own keypad's keys and showing,
         // not of another's.
@@ -1184,5 +1224,67 @@ mod tests {
         for long in [5.0e6, 1.0e9, 1.0e19, 1.0e300, f64::MAX] {
             assert_eq!(super::timer_interval(long), most, "{long}");
         }
+    }
+
+    /// A result or an error in the press's own handling (the same
+    /// dispatch) is the press's doing however long that took; one that
+    /// comes by itself afterwards is only within the window. (A press whose
+    /// `sound` took 400 ms gave the result it brought no `cause`.)
+    #[test]
+    fn a_slow_press_keeps_its_result() {
+        let press = LastPress {
+            at: 10.0,
+            dispatch: Some((1, 10_000_000)),
+            cause: Cause::Equals,
+            via: Some(Via::Assistive),
+        };
+        // Its own handling, however long.
+        assert!(press.brought(10.4, Some((1, 10_000_000))));
+        assert!(press.brought(15.0, Some((1, 10_000_000))));
+        // By itself, after: within the window only.
+        assert!(press.brought(10.1, Some((2, 10_000_000))));
+        assert!(press.brought(10.1, Some((1, 10_200_000))));
+        assert!(!press.brought(10.4, Some((2, 10_000_000))));
+        assert!(!press.brought(10.4, Some((1, 10_300_000))));
+        // Outside any dispatch, the window alone.
+        assert!(press.brought(10.1, None));
+        assert!(!press.brought(10.4, None));
+        let outside = LastPress {
+            dispatch: None,
+            ..press
+        };
+        assert!(!outside.brought(10.4, None));
+    }
+
+    /// What [`dispatch`] says stays the same through one source's dispatch,
+    /// however long it runs, and differs for another source's, even one
+    /// dispatched in the same iteration of the loop; outside one, nothing.
+    #[test]
+    fn a_dispatch_is_one_source_run() {
+        assert_eq!(dispatch(), None);
+        let context = glib::MainContext::new();
+        let (told, heard) = std::sync::mpsc::channel();
+        for _ in 0..2 {
+            let told = told.clone();
+            let source = glib::idle_source_new(None, glib::Priority::DEFAULT, move || {
+                let first = dispatch();
+                std::thread::sleep(Duration::from_secs_f64(CAUSE_WINDOW + 0.05));
+                let _ = told.send((first, dispatch()));
+                glib::ControlFlow::Break
+            });
+            source.attach(Some(&context));
+        }
+        let mut seen = Vec::new();
+        while seen.len() < 2 {
+            context.iteration(true);
+            seen.extend(heard.try_iter());
+        }
+        for (first, after) in &seen {
+            assert!(first.is_some());
+            assert_eq!(first, after, "the same dispatch, however long");
+        }
+        // (Both ran in one iteration: the time cached for it is the same.)
+        assert_eq!(seen[0].0.map(|d| d.1), seen[1].0.map(|d| d.1));
+        assert_ne!(seen[0].0, seen[1].0, "another source's dispatch");
     }
 }
