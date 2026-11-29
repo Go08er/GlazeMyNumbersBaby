@@ -655,7 +655,14 @@ impl GraphingPage {
                 // shrunk to the key's width less 8 (a FitLabel), or its
                 // icon.
                 let b = gtk::Button::new();
+                // A digit or the point is a number key, the rest function
+                // keys: to the stylesheet, and to a theme told of a press.
                 let number = label.chars().all(|ch| ch.is_ascii_digit() || ch == '.');
+                let kind = if number {
+                    crate::layers::KeyKind::Number
+                } else {
+                    crate::layers::KeyKind::Func
+                };
                 if *label == "⌫" {
                     let icon = PathIcon::new(paths::BACKSPACE, ctl::KEY_ICON as i32);
                     b.set_child(Some(&icon));
@@ -693,8 +700,7 @@ impl GraphingPage {
                 b.connect_clicked(move |b| {
                     if let Some(p) = weak.upgrade() {
                         p.insert_text(&insert);
-                        let key = crate::layers::Source::Key;
-                        p.ctx.hub.layers().pressed(b, key, action);
+                        p.ctx.hub.layers().unnumbered_key_pressed(b, kind, action);
                     }
                 });
                 pad.attach(&b, c as i32, r as i32, 1, 1);

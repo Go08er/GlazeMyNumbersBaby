@@ -1008,7 +1008,9 @@ For `press`:
 
 - `key.id` is missing on the graphing keypad's keys (the calculator's and
   the converter's keys all have one): guard it, as in
-  `local id = event.key.id or 0`.
+  `local id = event.key.id or 0`. A key's `kind` is what its page styles
+  it as: the graphing keypad's digits and point are `"number"`, its other
+  keys `"func"`.
 - `via` is `"pointer"`, `"keyboard"` (a key typed on the keyboard presses
   the matching key on screen), or `"assistive"` (operated through the
   accessibility interface).

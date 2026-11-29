@@ -27,8 +27,8 @@ use std::rc::{Rc, Weak};
 use std::time::Duration;
 
 use gmnb_theme::draw::{DisplayList, Op};
-pub use gmnb_theme::events::{Action, Source};
-use gmnb_theme::events::{Cause, Event, EventKind, KeyKind, Page, Ring, Via};
+pub use gmnb_theme::events::{Action, KeyKind, Source};
+use gmnb_theme::events::{Cause, Event, EventKind, Page, Ring, Via};
 use gmnb_theme::layer::{DisplayValue, Drawn, Frame, Keys, LayerKind, Placement};
 use gmnb_theme::sched::{Change, Clock, Conditions, Fire, SETTLE, Wait};
 use gmnb_theme::{OptionValue, TextMeasure};
@@ -296,6 +296,9 @@ pub struct Layers {
     /// The pointer's press in the window, and when Space or Enter last
     /// was pressed: how a control that says it was used was used.
     pointer: Cell<PointerPress>,
+    /// Where that press went down, in the coordinates of the widget whose
+    /// gesture saw it (the window's backdrop, or a popover).
+    pointer_at: RefCell<Option<(glib::WeakRef<gtk::Widget>, f32, f32)>>,
     key_activated: Cell<f64>,
     last_press: Cell<Option<LastPress>>,
     /// When the last event was dated in the layers' rings ([`stamp`]).
@@ -339,6 +342,7 @@ impl Layers {
             stats: Cell::default(),
             next_id: Cell::new(1),
             pointer: Cell::new(PointerPress::None),
+            pointer_at: RefCell::new(None),
             key_activated: Cell::new(f64::NEG_INFINITY),
             last_press: Cell::new(None),
             last_stamp: Cell::new(f64::NEG_INFINITY),
@@ -495,19 +499,37 @@ impl Layers {
         }
     }
 
-    /// The pointer pressed somewhere in the window.
-    pub fn pointer_pressed(&self) {
+    /// The pointer pressed somewhere in the window: at `(x, y)` in
+    /// `widget`'s coordinates.
+    fn pointer_pressed(&self, widget: Option<gtk::Widget>, x: f32, y: f32) {
         self.pointer.set(PointerPress::Down);
+        self.pointer_at
+            .replace(widget.map(|w| (w.downgrade(), x, y)));
     }
 
     /// The pointer's press was let go.
-    pub fn pointer_released(&self) {
+    fn pointer_released(&self) {
         self.pointer.set(self.pointer.get().released());
     }
 
     /// GTK cancelled the pointer's press.
-    pub fn pointer_cancelled(&self) {
+    fn pointer_cancelled(&self) {
         self.pointer.set(self.pointer.get().cancelled());
+    }
+
+    /// Where the pointer's press went down, in `widget`'s coordinates, if
+    /// that press used `widget` ([`PointerPress::clicks`]) and went down
+    /// on it.
+    fn pointer_point(&self, widget: &gtk::Widget) -> Option<(f32, f32)> {
+        if !self.pointer.get().clicks(dispatch()) {
+            return None;
+        }
+        let (from, x, y) = self.pointer_at.borrow().clone()?;
+        let p = from
+            .upgrade()?
+            .compute_point(widget, &graphene::Point::new(x, y))?;
+        let (w, h) = (widget.width() as f32, widget.height() as f32);
+        ((0.0..=w).contains(&p.x()) && (0.0..=h).contains(&p.y())).then_some((p.x(), p.y()))
     }
 
     /// Follows the pointer's presses in a widget with `click` (all its
@@ -515,9 +537,9 @@ impl Layers {
     /// gesture's end.
     pub fn follow_pointer(self: &Rc<Self>, click: &gtk::GestureClick) {
         let weak = Rc::downgrade(self);
-        click.connect_pressed(move |_, _, _, _| {
+        click.connect_pressed(move |click, _, x, y| {
             if let Some(all) = weak.upgrade() {
-                all.pointer_pressed();
+                all.pointer_pressed(click.widget(), x as f32, y as f32);
             }
         });
         let weak = Rc::downgrade(self);
@@ -615,18 +637,37 @@ impl Layers {
         self.emit(&happened);
     }
 
-    /// A control that isn't a keypad's own key was used: `source` says
-    /// what kind ([`Source::Key`]: a key the calculator doesn't number,
-    /// the graphing keypad's).
+    /// A control that is no key was used: `source` says what kind (a
+    /// button, the converter's swap, a date picked). It is told at its
+    /// middle.
     pub fn pressed(&self, widget: &impl IsA<gtk::Widget>, source: Source, action: Option<Action>) {
         let widget = widget.upcast_ref::<gtk::Widget>();
         let mut happened = Happened::new(EventKind::Press, page_of(widget), Some(widget));
         happened.source = Some(source);
         happened.via = Some(self.via());
         happened.action = action;
-        if source == Source::Key {
-            happened.key = Some((None, KeyKind::Other));
-        }
+        self.emit(&happened);
+    }
+
+    /// A key that isn't a keypad's own was used (the graphing keypad's): it
+    /// has no number, `kind` is what its page styles it as, and a click is
+    /// told where it was pressed, as a keypad's key is. (Every such key was
+    /// `"other"`, which the `sounds` table plays as `func`: the graphing
+    /// keypad's digits played a theme's function sound, or none; and every
+    /// click was told at the key's middle.)
+    pub fn unnumbered_key_pressed(
+        &self,
+        widget: &impl IsA<gtk::Widget>,
+        kind: KeyKind,
+        action: Option<Action>,
+    ) {
+        let widget = widget.upcast_ref::<gtk::Widget>();
+        let mut happened = Happened::new(EventKind::Press, page_of(widget), Some(widget));
+        happened.source = Some(Source::Key);
+        happened.via = Some(self.via());
+        happened.at = self.pointer_point(widget);
+        happened.action = action;
+        happened.key = Some((None, kind));
         self.emit(&happened);
     }
 
