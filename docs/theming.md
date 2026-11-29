@@ -987,6 +987,9 @@ Every event has `age`, `page` (`"calculator"`, `"converter"`, `"date"`,
 `"graphing"`, `"settings"`), `rect` (the control, readout, keypad or page
 it came from) and `x`, `y`: the point pressed for a pointer press on a
 key, else the middle of `rect`. All in the layer's own coordinates.
+`age` is the seconds since it happened: a `result` or an `error` when the
+readout shows it, which after a long calculation is some time after the
+press that brought it; ages fall in order, newest last.
 
 - A keypad layer is told of its own keypad's keys and its own `show`,
   never another keypad's. Everything else reaches it like any layer.

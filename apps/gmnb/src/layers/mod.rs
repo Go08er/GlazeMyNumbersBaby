@@ -45,13 +45,30 @@ pub fn now() -> f64 {
 
 /// When the input being handled was taken up: the time the main loop
 /// cached as this iteration began (`g_source_get_time` of the source being
-/// dispatched), on [`now`]'s clock. Every event of one input (the keys of a
-/// script typed at once, a press and the result it brings) is dated so,
-/// whatever ran while it was handled: the theme's `sound` runs for each
-/// event before the next is handled, and a slow one would date the later
-/// ones later. Outside a dispatch, now.
+/// dispatched), on [`now`]'s clock. Every press of one input (the keys of a
+/// script typed at once) is dated so, whatever ran while it was handled:
+/// the theme's `sound` runs for each event before the next is handled, and
+/// a slow one would date the later ones later. Outside a dispatch, now.
 fn input_time() -> f64 {
     glib::main_current_source().map_or_else(now, |s| s.time() as f64 / 1.0e6)
+}
+
+/// When an event of `kind` is dated in the layers' rings, the event before
+/// it having been dated `last`: a `result` or an `error` at `now`, as the
+/// readout shows it, which after a long calculation is well after the
+/// press that brought it; any other event at `input`, when its input was
+/// taken up ([`input_time`]). Never before `last`, so that the events a
+/// layer holds are dated in the order they came and their ages fall
+/// newest last (a press handled after a slow result, in the same dispatch,
+/// is not older than it). (A result was dated as its press: one that a
+/// `3248.9!` took 300 ms to bring was older than a layer's 200 ms for
+/// `result` as it came, and the layer never saw it.)
+fn stamp(kind: EventKind, input: f64, now: f64, last: f64) -> f64 {
+    let own = match kind {
+        EventKind::Result | EventKind::Error => now,
+        _ => input,
+    };
+    own.max(last)
 }
 
 /// Which of the main loop's dispatches is running, if one is: the source
@@ -232,6 +249,8 @@ pub struct Layers {
     pointer_pressed: Cell<f64>,
     key_activated: Cell<f64>,
     last_press: Cell<Option<LastPress>>,
+    /// When the last event was dated in the layers' rings ([`stamp`]).
+    last_stamp: Cell<f64>,
 }
 
 /// The page a widget is on: the name its page has in the window's stack
@@ -273,6 +292,7 @@ impl Layers {
             pointer_pressed: Cell::new(f64::NEG_INFINITY),
             key_activated: Cell::new(f64::NEG_INFINITY),
             last_press: Cell::new(None),
+            last_stamp: Cell::new(f64::NEG_INFINITY),
         })
     }
 
@@ -625,10 +645,11 @@ impl Layers {
             })
             .flatten();
         let motion = self.motion();
-        let at = input_time();
         if !self.draws_any() {
             return;
         }
+        let at = stamp(happened.kind, input_time(), now(), self.last_stamp.get());
+        self.last_stamp.set(at);
         if motion && self.drawn.get().contains(&true) {
             for instance in self.live() {
                 if !self.draws(instance.kind) {
@@ -1254,6 +1275,44 @@ mod tests {
             ..press
         };
         assert!(!outside.brought(10.4, None));
+    }
+
+    /// A result or an error is dated as the readout shows it, a press as
+    /// its input was taken up, and neither before the event before it: a
+    /// result that a slow calculation brought is there, newest and youngest,
+    /// for a layer that keeps `result` 0.2 s (dated as its press, it had
+    /// gone before the layer's first frame after it).
+    #[test]
+    fn a_slow_result_is_dated_as_it_comes() {
+        // `3248.9!`: = taken up at 10.0, the result shown at 10.3.
+        let press = stamp(EventKind::Press, 10.0, 10.0, f64::NEG_INFINITY);
+        assert_eq!(press, 10.0);
+        let result = stamp(EventKind::Result, 10.0, 10.3, press);
+        assert_eq!(result, 10.3);
+        // A key handled after it in the same dispatch is not older.
+        let next = stamp(EventKind::Press, 10.0, 10.31, result);
+        assert_eq!(next, 10.3);
+        assert_eq!(stamp(EventKind::Error, 10.0, 10.5, next), 10.5);
+        // The next frame after the readout showed it, at 10.32.
+        let lives = [("press", 1.0), ("result", 0.2)]
+            .map(|(k, v)| (k.to_string(), v))
+            .into_iter()
+            .collect();
+        let held = |press_at: f64, result_at: f64| {
+            let mut ring = Ring::new(&lives);
+            let at = |kind| Event::at(kind, Page::Calculator, [0.0; 4]);
+            ring.push(press_at, at(EventKind::Press));
+            ring.push(result_at, at(EventKind::Result));
+            ring.at(10.32)
+                .map(|(age, e)| (e.kind, (age * 1000.0).round()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            held(press, result),
+            [(EventKind::Press, 320.0), (EventKind::Result, 20.0)]
+        );
+        // Dated as its press, it was gone.
+        assert_eq!(held(press, press), [(EventKind::Press, 320.0)]);
     }
 
     /// What [`dispatch`] says stays the same through one source's dispatch,
