@@ -1937,8 +1937,8 @@ end
 -- than 0.3's 4.5 ms did. In the simulation it trips 2.4 to 2.5 times slower
 -- (0.3: 2.0 to 2.3), its dearest frame before then 5.88 to 5.99 ms. The 6.5 ms
 -- before it left a single dear frame no room: 5 of the 18 reps had a cap under
--- 6.5, and two a frame of 8.5 ms before the trip. The rest is in
--- docs/experiment-wasm-only.md, "Phase 4.4".)
+-- 6.5, and two a frame of 8.5 ms before the trip. The measurements were
+-- made while Aurora was ported to WebAssembly, in 0.4's development.)
 local SLOW_FRAME, STALLED = 0.0058, 0.016
 -- How many such frames, net of the quick ones between, make the paint
 -- coarser, and by how much.
