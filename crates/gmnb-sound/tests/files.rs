@@ -172,6 +172,68 @@ fn ogg_vorbis_is_read() {
     assert_eq!(peak(&decode(TONE_STEREO, Some(0.25)).unwrap()), 8192);
 }
 
+/// `bytes`, one Ogg stream, written again as the logical stream `serial`:
+/// the same packets, on the same pages, at the same positions; but with
+/// `end`, its last page at that position (the stream ends sooner).
+fn as_stream(bytes: &[u8], serial: u32, end: Option<u64>) -> Vec<u8> {
+    let mut packets = ogg::PacketReader::new(Cursor::new(bytes));
+    let mut out = Vec::new();
+    let mut writer = ogg::PacketWriter::new(&mut out);
+    while let Some(p) = packets.read_packet().unwrap() {
+        let (last, at) = (p.last_in_stream(), p.absgp_page());
+        let info = if last {
+            ogg::PacketWriteEndInfo::EndStream
+        } else if p.last_in_page() {
+            ogg::PacketWriteEndInfo::EndPage
+        } else {
+            ogg::PacketWriteEndInfo::NormalPacket
+        };
+        let at = if last { end.unwrap_or(at) } else { at };
+        writer
+            .write_packet(p.data.into_boxed_slice(), serial, info, at)
+            .unwrap();
+    }
+    drop(writer);
+    out
+}
+
+/// A chained file (streams one after another, as `cat a.ogg b.ogg` makes,
+/// each counting its position from its own start): every stream is kept,
+/// and each ends at its own end. (Each of these files is one page of
+/// sound, but for the long one.)
+#[test]
+fn every_stream_of_a_chained_file_is_kept_to_its_own_end() {
+    for one in [TONE_MONO, TONE_STEREO, LONG] {
+        let alone = decode(one, None).unwrap();
+        let mut chained = one.to_vec();
+        chained.extend(as_stream(one, 0x5eed, None));
+        chained.extend(as_stream(one, 0x5eee, None));
+        let all = decode(&chained, None).unwrap();
+        assert_eq!(all.len(), 3 * alone.len());
+        if one == TONE_STEREO {
+            // (At 48 kHz, not resampled: each stream as it is alone.)
+            for third in all.chunks(alone.len()) {
+                assert!(third == alone);
+            }
+        }
+    }
+    // Streams of other lengths: 4800 frames, then 3000 (the same sound,
+    // ending sooner), then 4800.
+    let short = as_stream(TONE_STEREO, 0x5eed, Some(3000));
+    assert_eq!(decode(&short, None).unwrap().len(), 3000 * 2);
+    let mut chained = TONE_STEREO.to_vec();
+    chained.extend(&short);
+    chained.extend(as_stream(TONE_STEREO, 0x5eee, None));
+    let all = decode(&chained, None).unwrap();
+    assert_eq!(all.len(), (4800 + 3000 + 4800) * 2);
+    assert!(all[..4800 * 2] == all[(4800 + 3000) * 2..]);
+    // Another shape part way is refused.
+    let mut mixed = TONE_MONO.to_vec();
+    mixed.extend(as_stream(TONE_STEREO, 0x5eed, None));
+    let e = decode(&mixed, None).unwrap_err();
+    assert!(e.contains("changes its format"), "{e}");
+}
+
 #[test]
 fn more_than_two_channels_are_refused() {
     let e = decode(&wav(3, 48_000, 16, false, 10, |_, _| 0.0), None).unwrap_err();

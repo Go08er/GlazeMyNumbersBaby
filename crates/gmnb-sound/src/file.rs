@@ -90,35 +90,94 @@ fn wav(bytes: &[u8]) -> Result<Decoded, String> {
     })
 }
 
+/// An Ogg Vorbis file: one logical stream, or several one after another
+/// (a chained file, as `cat a.ogg b.ogg` makes), all of them kept, each
+/// ending where its own pages say. The streams are read here, packet by
+/// packet, as lewton's `OggStreamReader` reads the first of them; its own
+/// handling of a chained file starts a stream's count of samples at the end
+/// of its first page, which cuts away the last packet of a stream that is
+/// one page long (a short sound).
 fn ogg(bytes: &[u8]) -> Result<Decoded, String> {
-    let describe = |e: lewton::VorbisError| format!("{e}");
-    let mut reader =
-        lewton::inside_ogg::OggStreamReader::new(Cursor::new(bytes)).map_err(describe)?;
-    let count = u32::from(reader.ident_hdr.audio_channels);
-    let rate = reader.ident_hdr.audio_sample_rate;
+    use lewton::audio::{PreviousWindowRight, read_audio_packet_generic};
+    use lewton::header::{read_header_comment, read_header_ident, read_header_setup};
+    use lewton::samples::{InterleavedSamples, Samples};
+    // (Every error as lewton's reader says it.)
+    fn describe(e: impl Into<lewton::VorbisError>) -> String {
+        e.into().to_string()
+    }
+    let mut packets = ogg::PacketReader::new(Cursor::new(bytes));
+    let ((mut ident, _, mut setup), mut serial) =
+        lewton::inside_ogg::read_headers(&mut packets).map_err(describe)?;
+    let count = u32::from(ident.audio_channels);
+    let rate = ident.audio_sample_rate;
     check_format(count, rate)?;
     let count = count as usize;
-    let mut channels = vec![Vec::new(); count];
-    while let Some(packet) = reader.read_dec_packet_itl().map_err(describe)? {
-        // A chained file may start another stream of another shape.
-        if usize::from(reader.ident_hdr.audio_channels) != count
-            || reader.ident_hdr.audio_sample_rate != rate
-        {
-            return Err("the file changes its format part way".into());
+    let mut channels: Vec<Vec<f64>> = vec![Vec::new(); count];
+    // The stream being read: the decoder's window, where its samples start,
+    // and its position (in samples, from its start) once a page has ended.
+    let mut window = PreviousWindowRight::new();
+    let mut start = 0;
+    let mut position: Option<u64> = None;
+    while let Some(packet) = packets.read_packet().map_err(describe)? {
+        if packet.stream_serial() != serial {
+            // (Another stream's packet that doesn't start one: not this
+            // file's sound, as in lewton.)
+            if !packet.first_in_stream() {
+                continue;
+            }
+            // The next stream of a chained file, of the same shape.
+            end_stream(&mut channels, start, position);
+            ident = read_header_ident(&packet.data).map_err(describe)?;
+            if usize::from(ident.audio_channels) != count || ident.audio_sample_rate != rate {
+                return Err("the file changes its format part way".into());
+            }
+            let comment = packets.read_packet_expected().map_err(describe)?;
+            read_header_comment(&comment.data).map_err(describe)?;
+            let setup_packet = packets.read_packet_expected().map_err(describe)?;
+            let blocks = (ident.blocksize_0, ident.blocksize_1);
+            setup = read_header_setup(&setup_packet.data, ident.audio_channels, blocks)
+                .map_err(describe)?;
+            serial = packet.stream_serial();
+            window = PreviousWindowRight::new();
+            start = channels[0].len();
+            position = None;
+            continue;
         }
-        for (i, s) in packet.iter().enumerate() {
+        let mut decoded: InterleavedSamples<i16> =
+            read_audio_packet_generic(&ident, &setup, &packet.data, &mut window)
+                .map_err(describe)?;
+        // As lewton's reader: the stream's last packet ends at its page's
+        // position, once the position is known.
+        if let (Some(at), true) = (position, packet.last_in_stream()) {
+            decoded.truncate(
+                usize::try_from(packet.absgp_page().saturating_sub(at)).unwrap_or(usize::MAX),
+            );
+        }
+        if packet.last_in_page() {
+            position = Some(packet.absgp_page());
+        } else if let Some(at) = &mut position {
+            // (As lewton's count does, in a release build.)
+            *at = at.wrapping_add(decoded.num_samples() as u64);
+        }
+        for (i, s) in decoded.samples.iter().enumerate() {
             channels[i % count].push(f64::from(*s) / 32768.0);
         }
     }
-    // Vorbis ends in a whole block; where the sound itself ends is the
-    // last page's position.
-    if let Some(end) = reader.get_last_absgp() {
-        let end = usize::try_from(end).unwrap_or(usize::MAX);
-        for c in &mut channels {
+    end_stream(&mut channels, start, position);
+    Ok(Decoded { rate, channels })
+}
+
+/// The stream whose samples start at `start` is over. Vorbis ends in a
+/// whole block; where the sound itself ends is its last page's position
+/// (counted from its own start: each stream of a chained file counts
+/// afresh).
+fn end_stream(channels: &mut [Vec<f64>], start: usize, position: Option<u64>) {
+    if let Some(end) = position {
+        let end = start.saturating_add(usize::try_from(end).unwrap_or(usize::MAX));
+        for c in channels {
             c.truncate(end);
         }
     }
-    Ok(Decoded { rate, channels })
 }
 
 /// Decodes a WAV or Ogg Vorbis file to interleaved stereo 16-bit samples
