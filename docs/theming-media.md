@@ -182,7 +182,8 @@ animation has one playhead: draw it from one layer, or with the same
 while it plays elsewhere.)
 
 **What it costs.** All animations are decoded on one thread, off the
-interface's. If an animation is too heavy for that, its frames are shown
+interface's, taking turns a frame at a time: a heavy one doesn't hold up
+the others. If an animation is too heavy for that, its frames are shown
 as they are decoded and the ones the thread can't keep up with are
 passed over. A loop that fills the window is best kept soft, or small
 and scaled up. For photographs and film, WebP is several times smaller

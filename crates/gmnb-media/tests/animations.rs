@@ -840,6 +840,60 @@ fn a_decoder_slower_than_the_frame_rate_still_moves_the_picture_on() {
     assert!(p.take_notes().is_empty());
 }
 
+#[test]
+fn a_slow_animation_leaves_the_others_their_turns() {
+    // A long background whose frames take longer to decode (30 ms) than
+    // they are shown (20 ms), and a small indicator beside it, cheap to
+    // decode, on the same thread. Each moves on while the other plays; the
+    // indicator stood on its first frame for the rest of the background's
+    // pass, the thread staying with the background until it caught up.
+    let (mut p, _wake) = player();
+    let background = Arc::new(Timeline::of_delays(Format::Gif, 4, 4, &[0.02; 400]));
+    let indicator = Arc::new(Timeline::of_delays(Format::Gif, 4, 4, &[0.05; 8]));
+    for (key, t, each) in [(1, &background, 30), (2, &indicator, 1)] {
+        p.open_with(
+            key,
+            t.clone(),
+            vec![0; 64],
+            Box::new(move || {
+                Ok(Box::new(Slow {
+                    each: Duration::from_millis(each),
+                    place: None,
+                }) as Box<dyn Source>)
+            }),
+        );
+    }
+    let started = Instant::now();
+    let mut shown = [vec![0], vec![0]];
+    while started.elapsed() < Duration::from_millis(1500) {
+        let now = started.elapsed().as_secs_f64();
+        p.poll();
+        // The background plays its pass once; the indicator loops.
+        for (key, due) in [
+            (1, background.frame_at(now, false)),
+            (2, indicator.frame_at(now, true)),
+        ] {
+            let frame = p.frame(key, due, 0.0).unwrap();
+            assert_eq!(u32::from(frame.pixels[0]), frame.index, "{shown:?}");
+            let shown = &mut shown[key as usize - 1];
+            if frame.index != *shown.last().unwrap() {
+                shown.push(frame.index);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let [background, indicator] = shown;
+    assert!(
+        indicator.len() > 10,
+        "the indicator stood still while the background decoded: {indicator:?}"
+    );
+    assert!(
+        background.len() > 10 && background.is_sorted(),
+        "the background stood still or went back: {background:?}"
+    );
+    assert!(p.take_notes().is_empty());
+}
+
 /// A source that gives a frame of `index` bytes until `bad`, where it
 /// fails in the given way; it counts its calls.
 struct Failing {

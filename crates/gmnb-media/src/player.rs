@@ -18,13 +18,15 @@
 //! as fast as it can decode them: what it can't keep up with is shown when
 //! it arrives. (0.3 rested `3d` after a frame of `d`, a quarter core, and
 //! 0.4 played animations slower when the thread fell behind; neither is
-//! done now.) Playing forward, a thread that falls behind still moves the
-//! picture on: a frame it finishes after a later one became due, or
-//! reaches on its way when a later one is asked of it, is shown if it lies
-//! between the frame shown and the one wanted, which stays asked for. A
-//! frame wanted behind the one shown (a seek back, or the loop come round
-//! past its first frame) is waited for as before: the frames on the way
-//! there aren't shown.
+//! done now.) The animations waiting take turns: one on its way to a frame
+//! a few ahead decodes one, then waits behind the others, so a heavy one
+//! never holds up a light one. Playing forward, a thread that falls behind
+//! still moves the picture on: a frame it finishes after a later one
+//! became due, or reaches on its way when a later one is asked of it, is
+//! shown if it lies between the frame shown and the one wanted, which
+//! stays asked for. A frame wanted behind the one shown (a seek back, or
+//! the loop come round past its first frame) is waited for as before: the
+//! frames on the way there aren't shown.
 //!
 //! **At rest** nothing is asked for, the thread blocks on its queue, and
 //! it is never woken ([`Stats::wakeups`] counts).
@@ -434,11 +436,22 @@ impl Shared {
 }
 
 /// What the thread has been asked and not done: the latest frame asked
-/// of each animation, in the order the animations were first asked.
+/// of each animation, in turn (an animation joins the end when it is
+/// asked, or when it has had its turn on the way to a frame).
 #[derive(Default)]
 struct Asked {
     sources: HashMap<u32, Result<Box<dyn Source>, Error>>,
-    wants: Vec<(u32, u32)>,
+    wants: Vec<Want>,
+}
+
+/// The frame asked of an animation.
+struct Want {
+    key: u32,
+    index: u32,
+    /// The frame its source was on its way to when its turn ended: a
+    /// later one asked meanwhile is turned to as one asked during its turn
+    /// is (the frame reached is given first).
+    left: Option<u32>,
 }
 
 impl Asked {
@@ -449,14 +462,32 @@ impl Asked {
                 // all the same.
                 self.sources.insert(key, shielded(make));
             }
-            Message::Want(key, index) => match self.wants.iter_mut().find(|(k, _)| *k == key) {
-                Some(want) => want.1 = index,
-                None => self.wants.push((key, index)),
+            Message::Want(key, index) => match self.wants.iter_mut().find(|w| w.key == key) {
+                Some(want) => want.index = index,
+                None => self.wants.push(Want {
+                    key,
+                    index,
+                    left: None,
+                }),
             },
             Message::Close(key) => {
                 self.sources.remove(&key);
-                self.wants.retain(|(k, _)| *k != key);
+                self.wants.retain(|w| w.key != key);
             }
+        }
+    }
+
+    /// Turning to `later`, a frame of `key`'s asked meanwhile: playing
+    /// forward, the frame its source reached is given first, to be shown
+    /// meanwhile (the thread is behind: without it the picture stood
+    /// still as long as it stayed behind).
+    fn turn(&mut self, shared: &Shared, notify: &(dyn Fn() + Send + Sync), key: u32, later: u32) {
+        if let Some(Ok(source)) = self.sources.get_mut(&key)
+            && let Some(reached) = source.place().filter(|r| *r < later)
+            && let Ok((pixels, n)) = shielded(|| source.seek(reached))
+        {
+            shared.decoded.fetch_add(u64::from(n), Ordering::Relaxed);
+            give(shared, notify, key, reached, Ok(pixels));
         }
     }
 }
@@ -508,10 +539,18 @@ fn run(rx: Receiver<Message>, shared: &Shared, notify: &(dyn Fn() + Send + Sync)
         if asked.wants.is_empty() {
             continue;
         }
-        let (key, mut index) = asked.wants.remove(0);
+        let Want {
+            key,
+            mut index,
+            left,
+        } = asked.wants.remove(0);
+        if left.is_some_and(|left| left != index) {
+            asked.turn(shared, notify, key, index);
+        }
         // A frame at a time, taking in what is asked after each: the
         // frames on the way to one far ahead (or, from the start again, to
-        // one behind) give way to a later frame asked meanwhile.
+        // one behind) give way to a later frame asked meanwhile, and to
+        // the other animations waiting.
         let result = loop {
             let Some(source) = asked.sources.get_mut(&key) else {
                 // Closed meanwhile.
@@ -537,20 +576,22 @@ fn run(rx: Receiver<Message>, shared: &Shared, notify: &(dyn Fn() + Send + Sync)
                         return;
                     }
                     // A later frame of this animation, asked for
-                    // meanwhile, is the one gone on to; playing forward,
-                    // the frame reached is given first, to be shown
-                    // meanwhile (the thread is behind: without it the
-                    // picture stood still as long as it stayed behind).
-                    if let Some(at) = asked.wants.iter().position(|(k, _)| *k == key) {
-                        let later = asked.wants.remove(at).1;
-                        if let Some(Ok(source)) = asked.sources.get_mut(&key)
-                            && let Some(reached) = source.place().filter(|r| *r < later)
-                            && let Ok((pixels, n)) = shielded(|| source.seek(reached))
-                        {
-                            shared.decoded.fetch_add(u64::from(n), Ordering::Relaxed);
-                            give(shared, notify, key, reached, Ok(pixels));
-                        }
+                    // meanwhile, is the one gone on to (the frame reached
+                    // given first).
+                    if let Some(at) = asked.wants.iter().position(|w| w.key == key) {
+                        let later = asked.wants.remove(at).index;
+                        asked.turn(shared, notify, key, later);
                         index = later;
+                    }
+                    // Another animation waits: this one's turn ends, and
+                    // it goes on after theirs.
+                    if !asked.wants.is_empty() {
+                        asked.wants.push(Want {
+                            key,
+                            index,
+                            left: Some(index),
+                        });
+                        break None;
                     }
                 }
                 Err(e) => {
