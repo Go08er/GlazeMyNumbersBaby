@@ -32,18 +32,6 @@ jobs:
             echo "::error::DGMNB depends on the theme engine, on a theme media or sound crate, or on wasmtime"
             exit 1
           fi
-      - name: Built-in themes' sounds within the level budget (sound_check.py)
-        run: |
-          # Every built-in theme that has sounds, rendered as the app would
-          # decide them and checked against docs/theming-media.md's budget
-          # (peak, loudness, lengths, low end). Add a theme here when it
-          # gains sounds.
-          for theme in aurora sprinkles swirls; do
-            out=$(mktemp -d)
-            GMNB_SOUND=null nix develop -c cargo run --release --locked -q -p gmnb-sound \
-              --example render -- "apps/gmnb/themes/$theme" "$out"
-            python3 -I tools/theming/sound_check.py "$out"
-          done
       - name: Sprinkles' pictures are what its script draws (make_assets.py --check)
         run: |
           # Every picture a built-in theme ships is made by a script in its
@@ -76,7 +64,7 @@ jobs:
             wayland-test.log
           grep -q "^test result: ok\. 1 passed; 0 failed;" wayland-test.log
           if grep -q "skipped" wayland-test.log; then exit 1; fi
-      - name: GMNB keeps the least window, 300x400, on every page, and shows a theme's words as text (private headless weston)
+      - name: GMNB's base look keeps the least window, 300x400, on every page; Settings, the focus ring and saved state in the running app (private headless weston)
         run: |
           set -o pipefail
           export XDG_RUNTIME_DIR
@@ -87,38 +75,35 @@ jobs:
           for _ in $(seq 150); do [ -S "$XDG_RUNTIME_DIR/ci-least" ] && break; sleep 0.2; done
           sleep 1
           GMNB_SOUND=null GMNB_TEST_WAYLAND_DISPLAY=ci-least nix develop -c \
-            cargo test -p gmnb --locked --test least --test markup --test settings --test focus --test see_through --test base_states -- --nocapture 2>&1 \
+            cargo test -p gmnb --locked --test least --test settings --test focus --test base_states --test saved_state -- --nocapture 2>&1 \
             | tee least-test.log
           kill "$weston"
-          # It must have run, not skipped: the base look and every built-in
-          # theme, passed; a theme's words shown as text (markup.rs); each
-          # tile of Settings drawn once, a theme whose style fails shown in
-          # the base look, one that fails at start told, Settings' sound
-          # switch and volume slider there, a slow theme never holding the
-          # window, the opacity once a frame, Settings in a new window
-          # (settings.rs); the focus ring's edge round a key (focus.rs); a
-          # background layer faded with the window unless it thins itself
-          # (see_through.rs); long History and radix values shrunk to fit, the
-          # narrow Graphing switch and Analyze off for a wrong equation
-          # (base_states.rs).
+          # It must have run, not skipped. None of these loads a theme (no
+          # theme tests are run here: docs/directions.md, section 12.4): the
+          # base look at 300 x 400 on every page, light and dark (least.rs);
+          # Settings fitting a new window and the least one, its rows keeping
+          # their text room there, its sound switch and volume slider, and
+          # Tab staying in the open History sheet (settings.rs); the focus
+          # ring's edge round a key (focus.rs); long History and radix values
+          # shrunk to fit, the narrow Graphing switch and Analyze off for a
+          # wrong equation (base_states.rs); and a saved appearance or a NUL
+          # in saved pages reaching no widget as it is (saved_state.rs).
           # Each file's own result: passed, none failed, at least one run.
-          for t in least markup settings focus see_through base_states; do
+          for t in least settings focus base_states saved_state; do
             awk -v t="Running tests/$t.rs" 'index($0, t) {f = 1; next} f && /^test result:/ {print; exit}' \
               least-test.log | grep -Eq "^test result: ok\. [1-9][0-9]* passed; 0 failed;"
           done
           if grep -q "skipped" least-test.log; then exit 1; fi
-      - name: GMNB's sound, themes-folder and layer tests ran (private headless weston)
+      - name: GMNB's Open themes folder tests ran (private headless weston)
         run: |
           set -o pipefail
-          # These skip, with a note, without a compositor named in
-          # GMNB_TEST_WAYLAND_DISPLAY, which the plain test run above never
-          # has: sound.rs (a theme's sounds from event to play, nothing
-          # waking at rest, against a stand-in sound server), themes_folder.rs
-          # (the built-in themes installed and restored, the folder watched
-          # only while Settings is open, *Open themes folder* with no other
-          # app in reach: it hides the desktop's apps in a mount namespace,
-          # which the runner's AppArmor must let it make) and the layers'
-          # render tests in the app itself. Here a skip fails the job.
+          # themes_folder.rs skips, with a note, without a compositor named
+          # in GMNB_TEST_WAYLAND_DISPLAY, which the plain test run above
+          # never has: *Open themes folder* opens the folder in the app the
+          # user's mimeapps.list names for folders, or says where it is, with
+          # no other app in reach (it hides the desktop's apps in a mount
+          # namespace, which the runner's AppArmor must let it make). Here a
+          # skip fails the job.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           export XDG_RUNTIME_DIR
           XDG_RUNTIME_DIR=$(mktemp -d)
@@ -132,16 +117,12 @@ jobs:
           # themes_folder.rs then skips (the dev shell has neither).
           GMNB_SOUND=null GMNB_TEST_WAYLAND_DISPLAY=ci-gmnb \
             nix shell --inputs-from . nixpkgs#util-linux -c nix develop -c \
-            cargo test -p gmnb --locked --bin gmnb --test sound --test themes_folder -- --nocapture 2>&1 \
+            cargo test -p gmnb --locked --test themes_folder -- --nocapture 2>&1 \
             | tee gmnb-display-test.log
           kill "$weston"
-          # Each file's own result: passed, none failed, at least one run.
-          # (The unit tests' two layer tests start a child run of
-          # themselves with the display, so a skip there shows as one.)
-          for t in tests/sound.rs tests/themes_folder.rs unittests; do
-            awk -v t="Running $t" 'index($0, t) {f = 1; next} f && /^test result:/ {print; exit}' \
-              gmnb-display-test.log | grep -Eq "^test result: ok\. [1-9][0-9]* passed; 0 failed;"
-          done
+          # The file's own result: passed, none failed, at least one run.
+          awk -v t="Running tests/themes_folder.rs" 'index($0, t) {f = 1; next} f && /^test result:/ {print; exit}' \
+            gmnb-display-test.log | grep -Eq "^test result: ok\. [1-9][0-9]* passed; 0 failed;"
           if grep -q "skipped" gmnb-display-test.log; then exit 1; fi
       - name: D-Bus tests ran (private dbus-daemon)
         run: |
@@ -155,7 +136,7 @@ jobs:
             echo "::error::a test in dbus-test.log skipped"
             exit 1
           fi
-      - name: Baseline and x86-64-v3 builds, and a CPU without AVX2, agree bit for bit
+      - name: crmath's baseline and AVX2 code, and a CPU without AVX2 (emulated Nehalem), agree bit for bit
         run: |
           # The built-in functions are CORE-MATH's, correctly rounded, so
           # their results must not depend on the CPU the code runs on. GMNB
@@ -181,6 +162,11 @@ jobs:
           GRAPHING_CRMATH=baseline nix develop -c \
             cargo test --release --locked -p graphing --target-dir target/cpu-base \
             --test review11_primitives --test correctly_rounded
+          # Two spellings of one function at extreme arguments read the same
+          # (graphing's `identities` example; exits 1 on a disagreement), on
+          # the baseline build too.
+          nix develop -c cargo run --release --locked -p graphing --example identities \
+            --target-dir target/cpu-base
       - name: Certificate replay and MPFR oracles
         run: |
           # The certified analysis of each function in the certify corpus
