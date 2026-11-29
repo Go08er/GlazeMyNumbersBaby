@@ -13,8 +13,9 @@
 //!   ([`math`], unless the `libm` feature). Luau computes a constant `^ 2`
 //!   as `x * x` and `^ 3` as `x * x * x`, and so does this.
 //! - Each `os.clock()` is a `clock()` here, at the same point and as many
-//!   times: the guard, the timing of a new size and the pulses' cut-off
-//!   decide as the Luau's did.
+//!   times: the guard and the timing of a new size decide as the Luau's
+//!   did. The Luau's cut-off for the key pulses is gone: every frame draws
+//!   its pulses, however long it takes.
 //! - The light and the grain are modules/field's and modules/grain's own
 //!   code (build.rs): their exports are called as functions, their memory
 //!   is this module's.
@@ -153,7 +154,6 @@ const GRAIN_SEED: u32 = 0x9e37_79b9;
 const STILL: f64 = 37.0;
 const HEIGHTS: [f64; 6] = [0.04, 0.22, 0.35, 0.45, 0.58, 0.80];
 const STAR_ROOM: f64 = 3000.0;
-const PULSES_UNTIL: f64 = 0.0035;
 const SLOW: f64 = 0.002;
 const AFFORDED: f64 = 0.0015;
 const SLOW_FRAME: f64 = 0.0045;
@@ -964,7 +964,6 @@ fn grain_of(s: &mut State, which: usize) -> Option<Picture> {
 // ---- The frame ----
 
 fn background_frame(s: &mut State) -> f64 {
-    let began = clock();
     let sch = scheme::scheme();
     let (w, h) = (frame::width(), frame::height());
     let living = ctx::option_true("living");
@@ -1004,12 +1003,6 @@ fn background_frame(s: &mut State) -> f64 {
     let events = frame::events();
     for i in (0..events).rev() {
         let e = Event(i as i32);
-        if clock() - began > PULSES_UNTIL {
-            pulsing = true;
-            #[cfg(feature = "trace")]
-            trace(format_args!("CUT"));
-            break;
-        }
         let age = e.age();
         if age < PULSE_LIFE {
             match e.kind() {
