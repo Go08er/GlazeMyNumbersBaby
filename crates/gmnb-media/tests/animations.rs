@@ -222,6 +222,170 @@ fn an_animated_pngs_default_image_smaller_than_its_canvas_is_refused() {
     assert!(refused);
 }
 
+/// What [`apng_of`]'s pixel `(x, y)` of frame `f` is in the file, for
+/// `color` at `depth`, and the RGBA (straight) it is read as. Every pixel
+/// of a frame differs from the others; a frame that blends "over" is
+/// opaque and clear by turns, the others partly see-through.
+fn sample(
+    color: png::ColorType,
+    depth: png::BitDepth,
+    f: usize,
+    x: usize,
+    y: usize,
+    over: bool,
+) -> (Vec<u8>, [u8; 4]) {
+    let n = y * 8 + x;
+    let r = (n * 3 + f * 41) as u8;
+    let g = (n * 5 + 17 + f * 13) as u8;
+    let b = (255 - n * 2 - f * 7) as u8;
+    let a = if over {
+        if (x + y).is_multiple_of(2) { 255 } else { 0 }
+    } else {
+        255 - (n % 4) as u8 * 40
+    };
+    let (samples, rgba) = match color {
+        png::ColorType::Rgba => (vec![r, g, b, a], [r, g, b, a]),
+        png::ColorType::Rgb => (vec![r, g, b], [r, g, b, 255]),
+        png::ColorType::GrayscaleAlpha => (vec![r, a], [r, r, r, a]),
+        png::ColorType::Grayscale => (vec![r], [r, r, r, 255]),
+        png::ColorType::Indexed => unreachable!(),
+    };
+    let samples = match depth {
+        // The low byte is dropped when 16 bits are reduced to 8.
+        png::BitDepth::Sixteen => samples.iter().flat_map(|s| [*s, 0x5a]).collect(),
+        _ => samples,
+    };
+    (samples, rgba)
+}
+
+#[test]
+fn an_animated_pngs_frames_smaller_than_its_canvas_land_where_they_say_interlaced_or_not() {
+    // (x, y, w, h, dispose, blend) on an 8 × 8 canvas: the whole of it,
+    // then parts at offsets, odd sizes, one row, one pixel.
+    const PARTS: [(u32, u32, u32, u32, u8, u8); 6] = [
+        (0, 0, 8, 8, 0, 0),
+        (3, 2, 4, 4, 1, 0),
+        (5, 1, 3, 5, 2, 0),
+        (0, 5, 5, 3, 0, 1),
+        (7, 7, 1, 1, 0, 0),
+        (1, 6, 6, 2, 0, 0),
+    ];
+    let kinds = [
+        (png::ColorType::Rgba, png::BitDepth::Eight),
+        (png::ColorType::Rgb, png::BitDepth::Eight),
+        (png::ColorType::GrayscaleAlpha, png::BitDepth::Eight),
+        (png::ColorType::Grayscale, png::BitDepth::Eight),
+        (png::ColorType::Rgba, png::BitDepth::Sixteen),
+    ];
+    for (color, depth) in kinds {
+        let frames: Vec<RawFrame> = PARTS
+            .iter()
+            .enumerate()
+            .map(|(f, &(x, y, w, h, dispose, blend))| RawFrame {
+                x,
+                y,
+                w,
+                h,
+                dispose,
+                blend,
+                pixels: (0..h as usize)
+                    .flat_map(|py| (0..w as usize).map(move |px| (px, py)))
+                    .flat_map(|(px, py)| sample(color, depth, f, px, py, blend == 1).0)
+                    .collect(),
+            })
+            .collect();
+        for interlaced in [false, true] {
+            let what = format!("{color:?} {depth:?}, interlaced {interlaced}");
+            let file = apng_of(8, 8, color, depth, interlaced, &frames);
+            let mut s = stream(&file);
+            // The canvas as the format says it is, worked out here.
+            let mut canvas = [[0u8; 4]; 64];
+            let mut after: Option<(u8, [usize; 4], Vec<[u8; 4]>)> = None;
+            for (f, &(x, y, w, h, dispose, blend)) in PARTS.iter().enumerate() {
+                let [x, y, w, h] = [x, y, w, h].map(|n| n as usize);
+                let cells = || (y..y + h).flat_map(move |cy| (x..x + w).map(move |cx| cy * 8 + cx));
+                if let Some((op, [ax, ay, aw, ah], saved)) = after.take() {
+                    let cells =
+                        (ay..ay + ah).flat_map(|cy| (ax..ax + aw).map(move |cx| cy * 8 + cx));
+                    for (i, cell) in cells.enumerate() {
+                        canvas[cell] = if op == 1 { [0; 4] } else { saved[i] };
+                    }
+                }
+                let saved: Vec<_> = cells().map(|cell| canvas[cell]).collect();
+                for cell in cells() {
+                    let (px, py) = (cell % 8 - x, cell / 8 - y);
+                    let (_, rgba) = sample(color, depth, f, px, py, blend == 1);
+                    if blend == 0 || rgba[3] == 255 {
+                        canvas[cell] = rgba;
+                    }
+                }
+                // "Previous" on the first frame is "background".
+                let op = if f == 0 && dispose == 2 { 1 } else { dispose };
+                if op != 0 {
+                    after = Some((op, [x, y, w, h], saved));
+                }
+                let mut want = canvas.concat();
+                gmnb_media::premultiply(&mut want);
+                let (got, decoded) = s
+                    .seek(f as u32)
+                    .unwrap_or_else(|e| panic!("{what}, frame {f}: {e}"));
+                assert_eq!(decoded, 1, "{what}, frame {f}");
+                for (i, (g, w)) in got
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .zip(want.as_chunks::<4>().0)
+                    .enumerate()
+                {
+                    assert_eq!(g, w, "{what}, frame {f}: pixel ({}, {})", i % 8, i / 8);
+                }
+            }
+            assert!(
+                matches!(s.seek(PARTS.len() as u32), Err(Error::Broken(_))),
+                "{what}"
+            );
+        }
+    }
+    // A part whose data holds fewer rows than it says is refused when it
+    // is reached, interlaced or not; the frame before it plays.
+    for interlaced in [false, true] {
+        let frame = |x, y, w, h| RawFrame {
+            x,
+            y,
+            w,
+            h,
+            dispose: 0,
+            blend: 0,
+            pixels: vec![200; (w * h * 4) as usize],
+        };
+        let mut file = apng_of(
+            8,
+            8,
+            png::ColorType::Rgba,
+            png::BitDepth::Eight,
+            interlaced,
+            &[frame(0, 0, 8, 8), frame(3, 2, 4, 2)],
+        );
+        // The second frame's control chunk says 4 rows, not 2.
+        let fctl = file
+            .windows(4)
+            .enumerate()
+            .filter(|(_, w)| *w == b"fcTL")
+            .map(|(at, _)| at)
+            .nth(1)
+            .unwrap();
+        let mut data = file[fctl + 4..fctl + 30].to_vec();
+        data[8..12].copy_from_slice(&4u32.to_be_bytes());
+        file.splice(fctl - 4..fctl + 34, png_chunk(b"fcTL", &data));
+        let mut s = stream(&file);
+        assert!(s.seek(0).is_ok(), "interlaced {interlaced}");
+        assert!(
+            matches!(s.seek(1), Err(Error::Broken(_))),
+            "interlaced {interlaced}"
+        );
+    }
+}
+
 fn webp_file() -> Vec<u8> {
     let mut part = WebpFrame::new(0, 0, 2, 2, BLUE).replace().millis(200);
     part.rgba[12..16].copy_from_slice(&CLEAR);

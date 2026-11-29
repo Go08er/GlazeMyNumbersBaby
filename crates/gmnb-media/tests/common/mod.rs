@@ -236,6 +236,120 @@ pub fn apng(
     out
 }
 
+/// `data` as a zlib stream of stored (uncompressed) blocks.
+fn zlib_stored(data: &[u8]) -> Vec<u8> {
+    let mut out = vec![0x78, 0x01];
+    let blocks: Vec<&[u8]> = if data.is_empty() {
+        vec![&[]]
+    } else {
+        data.chunks(65_535).collect()
+    };
+    for (i, block) in blocks.iter().enumerate() {
+        out.push(u8::from(i + 1 == blocks.len()));
+        let len = block.len() as u16;
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(&(!len).to_le_bytes());
+        out.extend_from_slice(block);
+    }
+    let (mut a, mut b) = (1u32, 0u32);
+    for byte in data {
+        a = (a + u32::from(*byte)) % 65_521;
+        b = (b + a) % 65_521;
+    }
+    out.extend_from_slice(&(b << 16 | a).to_be_bytes());
+    out
+}
+
+/// Adam7's passes: x step, x start, y step, y start.
+const ADAM7: [(usize, usize, usize, usize); 7] = [
+    (8, 0, 8, 0),
+    (8, 4, 8, 0),
+    (4, 0, 8, 4),
+    (4, 2, 4, 0),
+    (2, 0, 4, 2),
+    (2, 1, 2, 0),
+    (1, 0, 2, 1),
+];
+
+/// The compressed picture of `w × h` pixels of `bpp` bytes each (`pixels`,
+/// row after row), unfiltered, interlaced (Adam7) or not.
+fn png_data(w: usize, h: usize, bpp: usize, pixels: &[u8], interlaced: bool) -> Vec<u8> {
+    assert_eq!(pixels.len(), w * h * bpp);
+    let mut raw = Vec::new();
+    let passes: &[_] = if interlaced { &ADAM7 } else { &[(1, 0, 1, 0)] };
+    for &(xs, x0, ys, y0) in passes {
+        // A pass with no pixel in it has no lines at all, not even their
+        // filter bytes.
+        if x0 >= w || y0 >= h {
+            continue;
+        }
+        for y in (y0..h).step_by(ys) {
+            raw.push(0);
+            for x in (x0..w).step_by(xs) {
+                let at = (y * w + x) * bpp;
+                raw.extend_from_slice(&pixels[at..at + bpp]);
+            }
+        }
+    }
+    zlib_stored(&raw)
+}
+
+/// A frame of [`apng_of`]: its place, how it is disposed of (0 none,
+/// 1 background, 2 previous) and blended (0 source, 1 over), and its
+/// pixels in the file's colour type and depth, row after row.
+#[derive(Clone)]
+pub struct RawFrame {
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
+    pub dispose: u8,
+    pub blend: u8,
+    pub pixels: Vec<u8>,
+}
+
+/// An animated PNG of `color` at 8 or 16 bits (`depth`), interlaced or
+/// not, whose first image is its first frame, a tenth of a second each.
+pub fn apng_of(
+    width: u32,
+    height: u32,
+    color: png::ColorType,
+    depth: png::BitDepth,
+    interlaced: bool,
+    frames: &[RawFrame],
+) -> Vec<u8> {
+    let bpp = color.samples() * depth as usize / 8;
+    let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut ihdr = width.to_be_bytes().to_vec();
+    ihdr.extend_from_slice(&height.to_be_bytes());
+    ihdr.extend_from_slice(&[depth as u8, color as u8, 0, 0, u8::from(interlaced)]);
+    out.extend(png_chunk(b"IHDR", &ihdr));
+    let mut actl = (frames.len() as u32).to_be_bytes().to_vec();
+    actl.extend_from_slice(&0u32.to_be_bytes());
+    out.extend(png_chunk(b"acTL", &actl));
+    let mut sequence = 0u32;
+    for (i, f) in frames.iter().enumerate() {
+        let mut fctl = sequence.to_be_bytes().to_vec();
+        sequence += 1;
+        for n in [f.w, f.h, f.x, f.y] {
+            fctl.extend_from_slice(&n.to_be_bytes());
+        }
+        fctl.extend_from_slice(&[0, 1, 0, 10, f.dispose, f.blend]);
+        out.extend(png_chunk(b"fcTL", &fctl));
+        let data = png_data(f.w as usize, f.h as usize, bpp, &f.pixels, interlaced);
+        if i == 0 {
+            out.extend(png_chunk(b"IDAT", &data));
+        } else {
+            let mut fdat = sequence.to_be_bytes().to_vec();
+            sequence += 1;
+            fdat.extend_from_slice(&data);
+            out.extend(png_chunk(b"fdAT", &fdat));
+        }
+    }
+    out.extend(png_chunk(b"IEND", &[]));
+    out
+}
+
 // ---- GIF -------------------------------------------------------------------------
 
 /// The tests' palette: red, green, blue, white, and four spare entries

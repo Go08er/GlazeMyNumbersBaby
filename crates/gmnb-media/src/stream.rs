@@ -507,10 +507,23 @@ impl Stream {
                 };
                 let saved = (dispose == Some(png::DisposeOp::Previous))
                     .then(|| save(&self.canvas, stride, part));
+                // The frame's rows are `frame.line_size` bytes, one after
+                // another; but an interlaced frame's are left `step` apart,
+                // the stride of a row as wide as the picture (png 0.18
+                // spreads the passes' pixels at that stride, for a frame
+                // smaller than the picture too).
+                let step = if apng.reader.info().interlaced {
+                    apng.reader
+                        .output_line_size(apng.reader.info().width)
+                        .ok_or_else(|| broken("a frame too large to hold"))?
+                } else {
+                    frame.line_size
+                };
                 let mut rgba = vec![0; fw * 4];
                 for row in 0..h {
-                    let line = buf
-                        .get(row * frame.line_size..(row + 1) * frame.line_size)
+                    let line = row
+                        .checked_mul(step)
+                        .and_then(|at| buf.get(at..at.checked_add(frame.line_size)?))
                         .ok_or_else(|| broken("a frame is cut short"))?;
                     png_row(frame.color_type, line, &mut rgba)?;
                     let out = &mut self.canvas
