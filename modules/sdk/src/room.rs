@@ -40,15 +40,21 @@ pub(crate) fn take(least: usize) -> &'static mut [u8] {
     let mut link: *mut *mut Free = BLOCKS.0.as_ptr();
     // SAFETY: every block in the list is a block `take` handed out, handed
     // back and not handed out again since; a block is a page or more, page-
-    // aligned, so its start holds a `Free`.
+    // aligned, so its start holds a `Free`. The list is walked through raw
+    // pointers alone, each the pointer to a whole block that `give_back`
+    // kept: the block handed out again is made from it. (Made from a
+    // `&mut Free`, which covers the `Free` alone, the block past its first
+    // 8 bytes was out of what that pointer may reach: undefined behaviour.)
     unsafe {
-        while let Some(free) = (*link).as_mut() {
-            if free.len >= least {
-                *link = free.next;
-                let len = free.len;
-                return core::slice::from_raw_parts_mut(core::ptr::from_mut(free).cast(), len);
+        let mut free = *link;
+        while !free.is_null() {
+            let len = (*free).len;
+            if len >= least {
+                *link = (*free).next;
+                return core::slice::from_raw_parts_mut(free.cast::<u8>(), len);
             }
-            link = &raw mut free.next;
+            link = &raw mut (*free).next;
+            free = *link;
         }
     }
     let pages = least.div_ceil(PAGE).max(1);
