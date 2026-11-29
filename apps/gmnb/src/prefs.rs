@@ -1417,14 +1417,6 @@ impl ThemeSettings {
                 };
                 let digits = slider_digits(min, max, step, percent);
                 let show = move |v: f64| slider_text(v, digits, percent);
-                // A value as the theme is told it (brought onto a step).
-                let accepted = {
-                    let def = def.clone();
-                    move |v: f64| match def.accept(&OptionValue::Number(v)) {
-                        Some(OptionValue::Number(n)) => n,
-                        _ => v,
-                    }
-                };
                 let scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, min, max, step);
                 // (GMNB_STEPS' `slide:` finds it by this.)
                 scale.add_css_class("wc-option-slider");
@@ -1451,7 +1443,7 @@ impl ThemeSettings {
                 shown.set_ellipsize(gtk::pango::EllipsizeMode::End);
                 shown.set_xalign(1.0);
                 {
-                    let shown = shown.clone();
+                    let (shown, def) = (shown.clone(), def.clone());
                     scale.connect_value_changed(move |s| {
                         let Some(t) = weak.upgrade() else { return };
                         if t.building.get() {
@@ -1467,12 +1459,14 @@ impl ThemeSettings {
                             }
                             return;
                         }
-                        let v = s.value();
-                        // What the theme is told, shown and read out alike.
-                        let text = show(accepted(v));
+                        // The value the theme would be told, worked out
+                        // once: shown and read out, and saved and told
+                        // only if it is not the one saved already.
+                        let (v, changes) = slider_moved(&def, s.value(), saved);
+                        let text = show(v);
                         shown.set_text(&text);
                         s.update_property(&[gtk::accessible::Property::ValueText(&text)]);
-                        if v != saved {
+                        if changes {
                             t.changed(built, &id, OptionValue::Number(v), true);
                         }
                     });
@@ -1993,6 +1987,20 @@ fn written_decimals(x: f64) -> Option<usize> {
     (significant.trim_start_matches('0').len() <= 15).then_some(fraction.len())
 }
 
+/// What a theme's slider moved to `raw` does, `saved` being the value the
+/// theme has: the value it would be told of it (brought into range and
+/// onto a step, [`OptionDef::accept`]), which the row shows, and whether
+/// that is a change, to save and tell the theme. A drag within one step
+/// is no change: it was saved as it lay and told the theme again at every
+/// move (an `option` event, on which Swirls stirs its background).
+fn slider_moved(def: &OptionDef, raw: f64, saved: f64) -> (f64, bool) {
+    let accepted = match def.accept(&OptionValue::Number(raw)) {
+        Some(OptionValue::Number(n)) => n,
+        _ => raw,
+    };
+    (accepted, accepted != saved)
+}
+
 /// A slider's value as Settings shows it and a screen reader reads it,
 /// with `digits` decimals ([`slider_digits`]).
 fn slider_text(v: f64, digits: usize, percent: bool) -> String {
@@ -2067,6 +2075,39 @@ mod tests {
             apart.dedup();
             assert_eq!(apart, all, "{min} to {max} by {step}");
         }
+    }
+
+    /// A slider dragged within one step changes nothing: the value the
+    /// theme would be told is the one it has. Out of that step it is the
+    /// step's value, as the theme is told it, that is saved and told.
+    #[test]
+    fn a_slider_moved_within_its_step_changes_nothing() {
+        // Swirls' Flow: 0 to 4 by a quarter.
+        let flow = OptionDef {
+            id: "flow".into(),
+            kind: OptionKind::Slider {
+                min: 0.0,
+                max: 4.0,
+                step: 0.25,
+                percent: false,
+            },
+            label: "Flow".into(),
+            description: None,
+            group: None,
+            default: Some(OptionValue::Number(1.0)),
+            visible: None,
+            actions: Vec::new(),
+        };
+        for raw in [1.0, 1.03, 1.06, 1.12, 0.88] {
+            assert_eq!(slider_moved(&flow, raw, 1.0), (1.0, false), "{raw}");
+        }
+        assert_eq!(slider_moved(&flow, 1.13, 1.0), (1.25, true));
+        assert_eq!(slider_moved(&flow, 0.87, 1.0), (0.75, true));
+        // Back within the step it came from: a change again, to it.
+        assert_eq!(slider_moved(&flow, 1.03, 1.25), (1.0, true));
+        // The ends.
+        assert_eq!(slider_moved(&flow, 4.0, 3.75), (4.0, true));
+        assert_eq!(slider_moved(&flow, 0.1, 0.0), (0.0, false));
     }
 
     /// Legal sections' text is Pango markup, and text that doesn't parse
