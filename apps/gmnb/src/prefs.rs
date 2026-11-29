@@ -1406,12 +1406,14 @@ impl ThemeSettings {
                     Some(OptionValue::Number(n)) => *n,
                     _ => min,
                 };
-                let show = move |v: f64| {
-                    if percent {
-                        format!("{}%", (v * 100.0).round())
-                    } else {
-                        let digits = if step.fract() == 0.0 { 0 } else { 2 };
-                        format!("{v:.digits$}")
+                let digits = slider_digits(min, max, step, percent);
+                let show = move |v: f64| slider_text(v, digits, percent);
+                // A value as the theme is told it (brought onto a step).
+                let accepted = {
+                    let def = def.clone();
+                    move |v: f64| match def.accept(&OptionValue::Number(v)) {
+                        Some(OptionValue::Number(n)) => n,
+                        _ => v,
                     }
                 };
                 let scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, min, max, step);
@@ -1457,8 +1459,10 @@ impl ThemeSettings {
                             return;
                         }
                         let v = s.value();
-                        shown.set_text(&show(v));
-                        s.update_property(&[gtk::accessible::Property::ValueText(&show(v))]);
+                        // What the theme is told, shown and read out alike.
+                        let text = show(accepted(v));
+                        shown.set_text(&text);
+                        s.update_property(&[gtk::accessible::Property::ValueText(&text)]);
                         if v != saved {
                             t.changed(built, &id, OptionValue::Number(v), true);
                         }
@@ -1948,9 +1952,113 @@ fn third_party_licences(parent: &impl IsA<gtk::Widget>) {
     dialog.present(Some(parent));
 }
 
+/// The decimals a theme's slider shows its values with (`step`: the
+/// scale's, a hundredth of the range where the theme gives none): those
+/// its step and its ends are written with, so that each step reads apart
+/// from the next and no more digits are shown than they need, and at
+/// least down to the digit a step moves (for a step no decimals write, a
+/// third). A percentage's are of the percentage.
+fn slider_digits(min: f64, max: f64, step: f64, percent: bool) -> usize {
+    let shift = if percent { 2 } else { 0 };
+    let scale = if percent { 100.0 } else { 1.0 };
+    // The digit a step moves: 10^-d at most a step.
+    let moved = (0..=400)
+        .find(|d| step * scale * 10f64.powi(*d) >= 1.0 - 1e-9)
+        .unwrap_or(0) as usize;
+    [step, min, max]
+        .into_iter()
+        .filter_map(written_decimals)
+        .map(|d| d.saturating_sub(shift))
+        .fold(moved, usize::max)
+}
+
+/// The decimals `x` is written with, the fewest that read back as it:
+/// `None` past 15 significant digits, where no decimals write it (a third,
+/// or a sum's rounding).
+fn written_decimals(x: f64) -> Option<usize> {
+    let text = format!("{}", x.abs());
+    let Some((whole, fraction)) = text.split_once('.') else {
+        return Some(0);
+    };
+    let significant = format!("{whole}{fraction}");
+    (significant.trim_start_matches('0').len() <= 15).then_some(fraction.len())
+}
+
+/// A slider's value as Settings shows it and a screen reader reads it,
+/// with `digits` decimals ([`slider_digits`]).
+fn slider_text(v: f64, digits: usize, percent: bool) -> String {
+    match (percent, digits) {
+        (true, 0) => format!("{}%", (v * 100.0).round()),
+        (true, _) => format!("{:.digits$}%", v * 100.0),
+        (false, _) => format!("{v:.digits$}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each step of a theme's slider reads apart from the next, with no
+    /// more decimals than its step and its ends are written with. A slider
+    /// of 0 to 0.004 by 0.001 read 0.00 at all five places; whole numbers,
+    /// and Swirls' Flow (0 to 4 by a quarter), read as they did.
+    #[test]
+    fn a_sliders_steps_read_apart_with_the_digits_they_need() {
+        let places = |min: f64, max: f64, step: f64, percent: bool| -> Vec<String> {
+            let digits = slider_digits(min, max, step, percent);
+            let steps = ((max - min) / step).round() as u32;
+            (0..=steps)
+                .map(|k| slider_text((min + f64::from(k) * step).min(max), digits, percent))
+                .collect()
+        };
+        assert_eq!(
+            places(0.0, 0.004, 0.001, false),
+            ["0.000", "0.001", "0.002", "0.003", "0.004"]
+        );
+        // As at d51ce30: whole numbers, and two decimals for a quarter.
+        assert_eq!(places(0.0, 4.0, 1.0, false), ["0", "1", "2", "3", "4"]);
+        assert_eq!(
+            places(-10.0, 30.0, 10.0, false),
+            ["-10", "0", "10", "20", "30"]
+        );
+        let flow = places(0.0, 4.0, 0.25, false);
+        assert_eq!(flow.len(), 17);
+        for (k, text) in flow.iter().enumerate() {
+            assert_eq!(*text, format!("{:.2}", k as f64 * 0.25));
+        }
+        // No more than the step needs; an end written finer, as written.
+        assert_eq!(places(0.0, 1.0, 0.5, false), ["0.0", "0.5", "1.0"]);
+        assert_eq!(places(0.05, 0.25, 0.1, false), ["0.05", "0.15", "0.25"]);
+        assert_eq!(slider_digits(0.0, 1.0, 0.125, false), 3);
+        // A step no decimals write: down to the digit it moves.
+        assert_eq!(
+            places(0.0, 1.0, 1.0 / 3.0, false),
+            ["0.0", "0.3", "0.7", "1.0"]
+        );
+        // Percentages: whole ones as before, finer where the step is.
+        assert_eq!(places(0.0, 0.03, 0.01, true), ["0%", "1%", "2%", "3%"]);
+        assert_eq!(
+            places(0.0, 1.0, 0.25, true),
+            ["0%", "25%", "50%", "75%", "100%"]
+        );
+        assert_eq!(
+            places(0.0, 0.02, 0.005, true),
+            ["0.0%", "0.5%", "1.0%", "1.5%", "2.0%"]
+        );
+        for (min, max, step, percent) in [
+            (0.0, 0.004, 0.001, false),
+            (0.0, 1e-6, 1e-7, false),
+            (0.1, 0.3, (0.3 - 0.1) / 100.0, false),
+            (0.0, 1.0, 1.0 / 3.0, false),
+            (1e6, 1e6 + 1.0, 0.01, false),
+            (0.0, 0.002, 0.0001, true),
+        ] {
+            let all = places(min, max, step, percent);
+            let mut apart = all.clone();
+            apart.dedup();
+            assert_eq!(apart, all, "{min} to {max} by {step}");
+        }
+    }
 
     /// Legal sections' text is Pango markup, and text that doesn't parse
     /// shows as nothing (as a font licence's "PERMISSION & CONDITIONS"

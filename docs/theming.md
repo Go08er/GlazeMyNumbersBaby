@@ -1181,7 +1181,7 @@ options = {
 | `"choice"` | one of the `choices`' ids (a string) | With `preview`: a grid of 96×56 tiles, each captioned and named for screen readers by its label. Without: a dropdown row. |
 | `"color"` | `"#rrggbb"` | A row with a colour button that opens the colour chooser (no opacity). |
 | `"toggle"` | boolean | A switch row. |
-| `"slider"` | a number from `min` to `max` in steps of `step` | A row with a slider and its value, as a number or (`format = "percent"`) a percentage. |
+| `"slider"` | a number from `min` to `max` in steps of `step` | A row with a slider and its value, as a number or (`format = "percent"`) a percentage, with the decimals `step`, `min` and `max` are written with. |
 | `"note"` | none | The `label` as small dimmed text. For explanations. |
 
 Common fields: `id` (letters, digits, `_`; unique in the theme), `label`,
