@@ -18,7 +18,8 @@
 //!   the equals key, which the function is told of first;
 //! - if the theme has a `sound` function, `option-<id>-<value>.wav` for
 //!   every value of each of its choices and toggles that the function
-//!   plays something for;
+//!   plays something for (a value that can't be part of a file's name is
+//!   percent-encoded there: [`option_files`]);
 //! - `typing.wav`: twenty presses at eight a second (fifteen number keys,
 //!   four operators and the equals key, with the results the app reports
 //!   after an operator and after equals);
@@ -33,6 +34,7 @@
 #[path = "support/stand_in.rs"]
 mod stand_in;
 
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -43,7 +45,7 @@ use gmnb_sound::{
 };
 use gmnb_theme::OptionValue;
 use gmnb_theme::events::{Cause, EventKind, KeyKind, Page};
-use gmnb_theme::theme::{OptionKind, Source, Theme};
+use gmnb_theme::theme::{OptionDef, OptionKind, Source, Theme};
 use stand_in::{By, StandIn};
 
 /// How many of an event are played in its file, and how far apart at
@@ -200,6 +202,97 @@ fn row(
 ) {
     let starts: Vec<String> = takes.iter().map(|(start, _)| start.to_string()).collect();
     let _ = writeln!(tsv, "{file}\t{kind}\t{name}\t{by}\t{}", starts.join(","));
+}
+
+/// The values of `option` its sound is rendered for: each choice's id, or
+/// a toggle's two; none for an option of another kind.
+fn preview_values(option: &OptionDef) -> Vec<OptionValue> {
+    match &option.kind {
+        OptionKind::Choice { choices, .. } => choices
+            .iter()
+            .map(|c| OptionValue::Text(c.id.clone()))
+            .collect(),
+        OptionKind::Toggle => vec![OptionValue::Bool(true), OptionValue::Bool(false)],
+        _ => Vec::new(),
+    }
+}
+
+fn value_text(value: &OptionValue) -> String {
+    match value {
+        OptionValue::Text(s) => s.clone(),
+        OptionValue::Number(n) => n.to_string(),
+        OptionValue::Bool(b) => b.to_string(),
+    }
+}
+
+/// The file each value of `options` is rendered to, in the order of
+/// [`preview_values`]: `option-<id>-<value>.wav`. An option's id is
+/// letters, digits and `_`, but a choice's id is any text. One that can't
+/// be part of a file's name as it is (it holds a `/` or a NUL) is
+/// percent-encoded there (`%` as `%25`, `/` as `%2F`, NUL as `%00`);
+/// every other value keeps its name as it is. Those are named first, and an
+/// encoded value whose name another value has already is given `~2` (or
+/// `~3`, …) before the `.wav`, so no two values write the same file. (The
+/// same value listed twice has one file, as it always had.)
+fn option_files(options: &[OptionDef]) -> Vec<Vec<String>> {
+    let texts: Vec<(&str, Vec<String>)> = options
+        .iter()
+        .map(|o| {
+            let texts = preview_values(o).iter().map(value_text).collect();
+            (o.id.as_str(), texts)
+        })
+        .collect();
+    let encode = |text: &str| -> Option<String> {
+        if !text.contains(['/', '\0']) {
+            return None;
+        }
+        let mut encoded = String::with_capacity(text.len());
+        for c in text.chars() {
+            match c {
+                '%' => encoded.push_str("%25"),
+                '/' => encoded.push_str("%2F"),
+                '\0' => encoded.push_str("%00"),
+                c => encoded.push(c),
+            }
+        }
+        Some(encoded)
+    };
+    let mut given: HashMap<(&str, &str), String> = HashMap::new();
+    let mut taken: HashSet<String> = HashSet::new();
+    for (id, texts) in &texts {
+        for text in texts.iter().filter(|t| encode(t).is_none()) {
+            let file = format!("option-{id}-{text}.wav");
+            taken.insert(file.clone());
+            given.insert((id, text), file);
+        }
+    }
+    for (id, texts) in &texts {
+        for text in texts {
+            let Some(encoded) = encode(text) else {
+                continue;
+            };
+            if given.contains_key(&(*id, text.as_str())) {
+                continue;
+            }
+            let mut file = format!("option-{id}-{encoded}.wav");
+            let mut n = 1;
+            while taken.contains(&file) {
+                n += 1;
+                file = format!("option-{id}-{encoded}~{n}.wav");
+            }
+            taken.insert(file.clone());
+            given.insert((id, text), file);
+        }
+    }
+    texts
+        .iter()
+        .map(|(id, texts)| {
+            texts
+                .iter()
+                .map(|text| given[&(*id, text.as_str())].clone())
+                .collect()
+        })
+        .collect()
 }
 
 /// The number keys of a keypad, by what they show: where each is across
@@ -414,21 +507,10 @@ fn run(theme_path: &Path, out: &Path) -> Result<String, String> {
     if declared.hook {
         let _ = writeln!(index, "\nOptions the sound function plays something for:");
         let mut any = false;
-        for option in &theme.def.options {
-            let values: Vec<OptionValue> = match &option.kind {
-                OptionKind::Choice { choices, .. } => choices
-                    .iter()
-                    .map(|c| OptionValue::Text(c.id.clone()))
-                    .collect(),
-                OptionKind::Toggle => vec![OptionValue::Bool(true), OptionValue::Bool(false)],
-                _ => continue,
-            };
-            for value in values {
-                let text = match &value {
-                    OptionValue::Text(s) => s.clone(),
-                    OptionValue::Number(n) => n.to_string(),
-                    OptionValue::Bool(b) => b.to_string(),
-                };
+        let files = option_files(&theme.def.options);
+        for (option, files) in theme.def.options.iter().zip(files) {
+            for (value, file) in preview_values(option).into_iter().zip(files) {
+                let text = value_text(&value);
                 // The app's `ctx` has the new value by the time the theme
                 // is told of the change.
                 app.set_option(&option.id, value.clone());
@@ -437,7 +519,6 @@ fn run(theme_path: &Path, out: &Path) -> Result<String, String> {
                     continue;
                 }
                 any = true;
-                let file = format!("option-{}-{text}.wav", option.id);
                 let how = plays_text(&plays);
                 let takes = in_a_row(vec![plays], &sounds);
                 write(&file, &perform(&takes, &sounds))?;
