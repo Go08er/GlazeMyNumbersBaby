@@ -364,7 +364,9 @@ pub extern "C" fn render(
         && (1..=2).contains(&channels)
         && (1..=MAX_WIDTH).contains(&width)
         && height >= 1
-        && width.checked_mul(height).is_some_and(|pixels| pixels <= MAX_PIXELS);
+        && width
+            .checked_mul(height)
+            .is_some_and(|pixels| pixels <= MAX_PIXELS);
     if !sound {
         return 2;
     }
