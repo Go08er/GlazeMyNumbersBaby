@@ -1196,7 +1196,8 @@ impl ThemeSettings {
                     .margin_top(8)
                     .css_classes(["caption", "dim-label"])
                     .build();
-                return label.upcast();
+                // (Not a row: no `wc-option-row`.)
+                return self.with_actions(label.upcast(), def, built);
             }
             OptionKind::Toggle => {
                 let on = matches!(value, Some(OptionValue::Bool(true)));
@@ -1490,71 +1491,123 @@ impl ThemeSettings {
                 row.upcast()
             }
         };
-        // Small buttons at the end of the row: each runs a function of the
-        // theme's that returns the options to change.
-        if let Some(action_row) = row.downcast_ref::<adw::ActionRow>() {
-            for action in &def.actions {
-                let button = gtk::Button::builder()
-                    .label(&action.label)
-                    .valign(gtk::Align::Center)
-                    .css_classes(["flat", "wc-option-action"])
-                    .build();
-                // The button's own label, cut short rather than wider than
-                // Settings (the tooltip and the name keep the whole).
-                if let Some(text) = button.child().and_downcast::<gtk::Label>() {
-                    text.set_ellipsize(gtk::pango::EllipsizeMode::End);
-                    text.set_max_width_chars(14);
-                }
-                button.update_property(&[gtk::accessible::Property::Label(&action.label)]);
-                if let Some(tip) = &action.tooltip {
-                    button.set_tooltip_text(Some(tip));
-                }
-                let (weak, action) = (Rc::downgrade(self), action.clone());
-                button.connect_clicked(move |b| {
-                    let Some(t) = weak.upgrade() else { return };
-                    if t.ctx.layers.covers(b) {
-                        return;
-                    }
-                    // While the theme chosen compiles, the theme showing runs
-                    // nothing (`Hub::switching`), its action neither: the rows
-                    // stay as they are, each tile and whether each row is
-                    // shown with them, till the theme chosen switches in and
-                    // its rows are built (`subscribe_switch`). (Built again
-                    // now, the tiles stood blank and the rows `visible` hid
-                    // came back, till then.)
-                    if t.ctx.hub.switching() {
-                        return;
-                    }
-                    // Of a theme loaded again since the rows were built: not
-                    // handed to the theme now, whose functions it isn't one
-                    // of (a theme's hooks run only in it). The rows are
-                    // built again, of the theme now.
-                    if built != t.ctx.hub.epoch() {
-                        t.rebuild_soon();
-                        return;
-                    }
-                    // (The showing theme's: the action is one of its.)
-                    let theme = t.ctx.hub.shown();
-                    // A batch: the tiles are drawn once, as the options
-                    // are built again below, not for each option set.
-                    t.building.set(true);
-                    // One style pass for all that it changes (R3-E-3: an action
-                    // that changed 24 options ran the theme's 50 ms `style` 24 times).
-                    let changes: Vec<_> = t.ctx.hub.run_action(&action).into_iter().collect();
-                    t.ctx.store.data.borrow_mut().set_options(&theme, &changes);
-                    t.ctx.hub.set_options(changes, false);
-                    t.sync_report();
-                    t.building.set(false);
-                    t.ctx.store.persist();
-                    // The rows show the new values.
-                    t.rebuild_soon();
-                });
-                action_row.add_suffix(&button);
-            }
-        }
+        let row = self.with_actions(row, def, built);
         // (`GMNB_STEPS`' `options` lists the rows by it.)
         row.add_css_class("wc-option-row");
         row
+    }
+
+    /// One option's `widget` with a button for each of its `actions`
+    /// ([`ThemeSettings::action_button`]): small ones at the end of a row,
+    /// among its own controls; under what isn't a row (a choice's grid of
+    /// tiles, a note), a line of them of its own, at the end. (Only a row
+    /// had them: a choice given a `preview` lost its actions.)
+    fn with_actions(
+        self: &Rc<Self>,
+        widget: gtk::Widget,
+        def: &OptionDef,
+        built: u64,
+    ) -> gtk::Widget {
+        if def.actions.is_empty() {
+            return widget;
+        }
+        if let Some(row) = widget.downcast_ref::<adw::ActionRow>() {
+            for action in &def.actions {
+                row.add_suffix(&self.action_button(action, built, true));
+            }
+            return widget;
+        }
+        // Wrapped to a second line rather than wider than Settings, each
+        // line at the end, as under the grid's last tile.
+        let line = adw::WrapBox::builder()
+            .child_spacing(8)
+            .line_spacing(8)
+            .align(1.0)
+            .halign(gtk::Align::End)
+            .build();
+        for action in &def.actions {
+            line.append(&self.action_button(action, built, false));
+        }
+        // (Shown or hidden with it, as its `visible` says.)
+        let column = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        column.append(&widget);
+        column.append(&line);
+        column.upcast()
+    }
+
+    /// The button of one of an option's `actions`: it runs a function of
+    /// the theme's that returns the options to change. `flat` in a row, as
+    /// a row's own controls are; out of one, as Settings' other buttons.
+    fn action_button(
+        self: &Rc<Self>,
+        action: &gmnb_theme::theme::Action,
+        built: u64,
+        flat: bool,
+    ) -> gtk::Button {
+        let button = if flat {
+            gtk::Button::builder()
+                .label(&action.label)
+                .valign(gtk::Align::Center)
+                .css_classes(["flat", "wc-option-action"])
+                .build()
+        } else {
+            let button = gtk::Button::with_label(&action.label);
+            // Added to the classes GTK gives a labelled button, not in
+            // their place (`text-button` gives it its padding).
+            button.add_css_class("wc-option-action");
+            button
+        };
+        // The button's own label, cut short rather than wider than
+        // Settings (the tooltip and the name keep the whole).
+        if let Some(text) = button.child().and_downcast::<gtk::Label>() {
+            text.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            text.set_max_width_chars(14);
+        }
+        button.update_property(&[gtk::accessible::Property::Label(&action.label)]);
+        if let Some(tip) = &action.tooltip {
+            button.set_tooltip_text(Some(tip));
+        }
+        let (weak, action) = (Rc::downgrade(self), action.clone());
+        button.connect_clicked(move |b| {
+            let Some(t) = weak.upgrade() else { return };
+            if t.ctx.layers.covers(b) {
+                return;
+            }
+            // While the theme chosen compiles, the theme showing runs
+            // nothing (`Hub::switching`), its action neither: the rows
+            // stay as they are, each tile and whether each row is
+            // shown with them, till the theme chosen switches in and
+            // its rows are built (`subscribe_switch`). (Built again
+            // now, the tiles stood blank and the rows `visible` hid
+            // came back, till then.)
+            if t.ctx.hub.switching() {
+                return;
+            }
+            // Of a theme loaded again since the rows were built: not
+            // handed to the theme now, whose functions it isn't one
+            // of (a theme's hooks run only in it). The rows are
+            // built again, of the theme now.
+            if built != t.ctx.hub.epoch() {
+                t.rebuild_soon();
+                return;
+            }
+            // (The showing theme's: the action is one of its.)
+            let theme = t.ctx.hub.shown();
+            // A batch: the tiles are drawn once, as the options
+            // are built again below, not for each option set.
+            t.building.set(true);
+            // One style pass for all that it changes (R3-E-3: an action
+            // that changed 24 options ran the theme's 50 ms `style` 24 times).
+            let changes: Vec<_> = t.ctx.hub.run_action(&action).into_iter().collect();
+            t.ctx.store.data.borrow_mut().set_options(&theme, &changes);
+            t.ctx.hub.set_options(changes, false);
+            t.sync_report();
+            t.building.set(false);
+            t.ctx.store.persist();
+            // The rows show the new values.
+            t.rebuild_soon();
+        });
+        button
     }
 }
 

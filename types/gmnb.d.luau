@@ -1207,7 +1207,8 @@ export type Option = {
 	-- Hidden when this returns false; shown otherwise (also if it fails).
 	-- 10 ms, in Settings' passes (see `preview`), asked before the tiles.
 	visible: ((options: { [string]: OptionValue }, ctx: Ctx) -> boolean)?,
-	-- Buttons beside the option.
+	-- Buttons at the end of the option's row; under a choice's grid of tiles
+	-- (`preview`) or a note, a line of them at its end.
 	actions: { OptionAction }?,
 }
 

@@ -1193,8 +1193,11 @@ Common fields: `id` (letters, digits, `_`; unique in the theme), `label`,
   open, when `ctx` changes (the desktop turning dark, say), before the
   tiles are drawn again. Only `false` hides the option: if the function
   fails or returns anything else, the option is shown.
-- **`actions`** are small buttons at the end of an option's row. An
-  action's `run(options, ctx)` returns the options to change:
+- **`actions`** are small buttons at the end of an option's row. A
+  `choice` with a `preview` and a `note` aren't rows: theirs are a line
+  of buttons under the grid of tiles or the note, at its end. Any type
+  may have actions. An action's `run(options, ctx)` returns the options
+  to change:
 
   ```lua
   actions = { { label = "Complement",
