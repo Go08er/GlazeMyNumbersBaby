@@ -71,12 +71,9 @@ the page it comes from has one.
 to 1, so the glass is never chosen by eye: for each set of bands, at each
 window opacity, the theme works out the least strength of glass at which
 every ink still reads over every band, and is never thinner than that
-("Clear" is that strength, or 0.6 where the text allows it). The tests
-then put each of the 768 colours the set's ramp holds under every text of
-the readability table in turn
-(`swirls_texts_read_over_every_colour_of_the_field`), and hold the layers
-to that table: every pixel they draw, stirred or still, is one of those
-colours (`crates/gmnb-theme/tests/swirls.rs`).
+("Clear" is that strength, or 0.6 where the text allows it). Every pixel
+its layers draw, stirred or still, is one of the 768 colours of the set's
+ramp, and each of those is checked under every text the theme writes.
 
 **What it costs.** A grid of the same number of points, and a picture
 of about the same number of pixels, whatever the window's size (a 4K
@@ -84,10 +81,8 @@ window gets a coarser grid, not more to work out); the next snapshot
 worked out a few rows a frame, so that no frame carries a whole one; and
 a clock quantised to thirtieths of a second, so that a frame drawn in
 between (an event, a change of colours) asks for the numbers it had and
-draws the picture it took, the paint not asked again. A machine too slow for the
-grid gets a coarser one rather than losing the theme to the 8 ms limit.
-The figures are in
-[the contract](../../../docs/theming.md#how-each-of-swirls-effects-is-made).
+draws the picture it took, the paint not asked again. A machine too slow
+for the grid gets a coarser one.
 
 (The demonstration it grew from, the field alone through `draw:field`,
 went with that call in 0.4.)
@@ -100,7 +95,8 @@ went with that call in 0.4.)
    The built-in themes are there: copy a folder to `mine/` (any id of lower-case
    letters, digits, `-` and `_`). While Settings is open, a folder dragged
    in shows in its list.
-2. Edit `theme.luau`. Settings → Theme → Reload picks up what you saved.
+2. Edit `theme.luau`. Settings → Theme → *Reload theme* picks up what you
+   saved.
    (Aurora's folder has none: it is a compiled module, `theme.wasm`, whose
    source is `modules/aurora`. Start from Sprinkles or Swirls. A folder is
    one or the other: one holding both a `theme.luau` and a `theme.wasm`
