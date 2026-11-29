@@ -21,7 +21,6 @@
 //! record, and serves a built-in theme from its own copy for a run in which
 //! its folder couldn't be written ([`Pass::embedded`]).
 
-use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Read, Write};
@@ -37,9 +36,16 @@ use crate::theme::{BuiltIn, THEME_FILE};
 /// have written it).
 pub type Record = BTreeMap<String, String>;
 
-/// What a folder holds, in the order a digest reads it: each path in it,
-/// and for a file its bytes (`None`: a folder).
-type Tree<'a> = BTreeMap<String, Option<Cow<'a, [u8]>>>;
+/// What GMNB writes for a built-in theme, in the order a digest reads it:
+/// each path in it, and for a file its bytes (`None`: a folder).
+type Tree = BTreeMap<String, Option<&'static [u8]>>;
+
+/// What a folder holds, in the same order: each path in it, and for a file
+/// its size (`None`: a folder).
+type Shape = BTreeMap<String, Option<u64>>;
+
+/// How much of a file is read at a time ([`read_file`]).
+const PIECE: usize = 64 << 10;
 
 /// What GMNB's hidden folders in the themes folder start with: a folder
 /// being written, or an old one on its way out. No theme id starts with a
@@ -104,14 +110,26 @@ pub struct Pass {
 /// The digest of the folder GMNB writes for `theme`: SHA-256 over each
 /// path in it, in order, and each file's length and bytes.
 pub fn digest(theme: &BuiltIn) -> String {
-    digest_tree(&embedded_tree(theme))
+    let mut h = TreeHash::default();
+    for (path, bytes) in &embedded_tree(theme) {
+        match bytes {
+            None => h.folder(path),
+            Some(bytes) => {
+                h.file(path, bytes.len() as u64);
+                h.bytes(bytes);
+            }
+        }
+    }
+    h.finish()
 }
 
 /// The digest of the folder `dir` as [`digest`] reads one; `None` if it
 /// isn't a folder GMNB could have written (it is a link, or holds one, or
-/// anything but folders and files, or a name that isn't UTF-8).
+/// anything but folders and files, or a name that isn't UTF-8), or a file
+/// in it changed while it was read. Each file is hashed as it is read, a
+/// piece at a time: a folder of any size is read in the same memory.
 pub fn folder_digest(dir: &Path) -> Option<String> {
-    read_tree(dir).map(|tree| digest_tree(&tree))
+    digest_shape(dir, &read_shape(dir)?)
 }
 
 /// The built-in themes of `built_in` with nothing at their name in
@@ -240,18 +258,28 @@ fn is_missing(path: &Path) -> bool {
 
 /// Whether `dir` is a folder holding exactly what GMNB writes for `theme`
 /// (not a link to one). Its shape (paths and sizes) is compared first:
-/// only a folder of the same shape is read.
+/// only a folder of the same shape is read, each file compared with
+/// GMNB's as it is read.
 pub fn is_as_carried(dir: &Path, theme: &BuiltIn) -> bool {
     let tree = embedded_tree(theme);
-    let shape: BTreeMap<&str, Option<u64>> = tree
+    let shape: Shape = tree
         .iter()
-        .map(|(path, bytes)| (path.as_str(), bytes.as_ref().map(|b| b.len() as u64)))
+        .map(|(path, bytes)| (path.clone(), bytes.map(|b| b.len() as u64)))
         .collect();
-    let Some(found) = read_shape(dir) else {
+    if read_shape(dir).as_ref() != Some(&shape) {
         return false;
-    };
-    let found: BTreeMap<&str, Option<u64>> = found.iter().map(|(p, s)| (p.as_str(), *s)).collect();
-    found == shape && read_tree(dir).is_some_and(|read| read == tree)
+    }
+    tree.iter().all(|(path, carried)| {
+        let Some(carried) = carried else {
+            return true;
+        };
+        let (mut at, mut same) = (0, true);
+        let read = read_file(dir, path, carried.len() as u64, |piece| {
+            same &= carried.get(at..at + piece.len()) == Some(piece);
+            at += piece.len();
+        });
+        read.is_some() && same
+    })
 }
 
 // ---- Writing -------------------------------------------------------------------
@@ -469,7 +497,7 @@ fn sweep(themes: &Path) {
 /// What GMNB writes for `theme`: its `theme.luau` (if it has one: a theme
 /// that is its `theme.wasm` alone hasn't), its files, and the folders they
 /// are in.
-fn embedded_tree(theme: &BuiltIn) -> Tree<'static> {
+fn embedded_tree(theme: &BuiltIn) -> Tree {
     let mut tree = Tree::new();
     let files = theme
         .source
@@ -480,7 +508,7 @@ fn embedded_tree(theme: &BuiltIn) -> Tree<'static> {
         for (i, _) in path.match_indices('/') {
             tree.insert(path[..i].to_string(), None);
         }
-        tree.insert(path.to_string(), Some(Cow::Borrowed(bytes)));
+        tree.insert(path.to_string(), Some(bytes));
     }
     tree
 }
@@ -488,11 +516,11 @@ fn embedded_tree(theme: &BuiltIn) -> Tree<'static> {
 /// Each path in the folder `dir` and, for a file, its size: read without
 /// following a link. `None` if it isn't a folder GMNB could have written
 /// (see [`folder_digest`]).
-fn read_shape(dir: &Path) -> Option<BTreeMap<String, Option<u64>>> {
+fn read_shape(dir: &Path) -> Option<Shape> {
     if !fs::symlink_metadata(dir).ok()?.is_dir() {
         return None;
     }
-    let mut shape = BTreeMap::new();
+    let mut shape = Shape::new();
     let mut todo = vec![String::new()];
     while let Some(rel) = todo.pop() {
         for entry in fs::read_dir(dir.join(&rel)).ok()? {
@@ -519,58 +547,84 @@ fn read_shape(dir: &Path) -> Option<BTreeMap<String, Option<u64>>> {
     Some(shape)
 }
 
-/// What the folder `dir` holds, read without following a link (see
-/// [`folder_digest`]).
-fn read_tree(dir: &Path) -> Option<Tree<'static>> {
-    let shape = read_shape(dir)?;
-    let mut tree = Tree::new();
+/// The digest of the folder `dir`, of the shape `shape` as [`read_shape`]
+/// read it: see [`folder_digest`].
+fn digest_shape(dir: &Path, shape: &Shape) -> Option<String> {
+    let mut h = TreeHash::default();
     for (path, size) in shape {
-        let Some(size) = size else {
-            tree.insert(path, None);
-            continue;
-        };
-        // Not through a link, and never blocking on a pipe put there
-        // since its type was read.
-        let file = fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(dir.join(&path))
-            .ok()?;
-        if !file.metadata().ok()?.is_file() {
-            return None;
+        match *size {
+            None => h.folder(path),
+            Some(size) => {
+                h.file(path, size);
+                read_file(dir, path, size, |piece| h.bytes(piece))?;
+            }
         }
-        // (Checked: the size is the file system's, as large as it says.)
-        let mut bytes = Vec::with_capacity(usize::try_from(size).ok()?);
-        file.take(size.saturating_add(1))
-            .read_to_end(&mut bytes)
-            .ok()?;
-        if bytes.len() as u64 != size {
-            return None;
-        }
-        tree.insert(path, Some(Cow::Owned(bytes)));
     }
-    Some(tree)
+    Some(h.finish())
 }
 
-fn digest_tree(tree: &Tree) -> String {
-    let mut h = Sha256::default();
-    for (path, bytes) in tree {
-        match bytes {
-            None => {
-                h.update(b"d\0");
-                h.update(path.as_bytes());
-                h.update(b"\0");
+/// Reads the file `path` of `dir`, which its shape gave as `size` bytes,
+/// handing `each` a piece of it at a time: `None` if it can't be read, or
+/// isn't a file, or doesn't hold `size` bytes by the time it is read (it
+/// changed since its shape was read).
+fn read_file(dir: &Path, path: &str, size: u64, mut each: impl FnMut(&[u8])) -> Option<()> {
+    // Not through a link, and never blocking on a pipe put there since
+    // its type was read.
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(dir.join(path))
+        .ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    // (Checked: the size is the file system's, as large as it says.)
+    let mut file = file.take(size.saturating_add(1));
+    let mut piece = vec![0; PIECE];
+    let mut read = 0u64;
+    loop {
+        match file.read(&mut piece) {
+            Ok(0) => break,
+            Ok(n) => {
+                each(&piece[..n]);
+                read += n as u64;
             }
-            Some(bytes) => {
-                h.update(b"f\0");
-                h.update(path.as_bytes());
-                h.update(b"\0");
-                h.update(&(bytes.len() as u64).to_le_bytes());
-                h.update(bytes);
-            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(_) => return None,
         }
     }
-    format!("sha256:{}", h.hex())
+    (read == size).then_some(())
+}
+
+/// The digest of a folder ([`digest`], [`folder_digest`]): SHA-256 over
+/// each path in it, in order, `d\0path\0` for a folder and `f\0path\0`
+/// for a file, followed by its length (eight bytes, little-endian) and its
+/// bytes. (What 0.3 wrote in the record, and every GMNB since.)
+#[derive(Default)]
+struct TreeHash(Sha256);
+
+impl TreeHash {
+    fn folder(&mut self, path: &str) {
+        self.0.update(b"d\0");
+        self.0.update(path.as_bytes());
+        self.0.update(b"\0");
+    }
+
+    /// A file of `len` bytes, which [`TreeHash::bytes`] is given next.
+    fn file(&mut self, path: &str, len: u64) {
+        self.0.update(b"f\0");
+        self.0.update(path.as_bytes());
+        self.0.update(b"\0");
+        self.0.update(&len.to_le_bytes());
+    }
+
+    fn bytes(&mut self, bytes: &[u8]) {
+        self.0.update(bytes);
+    }
+
+    fn finish(self) -> String {
+        format!("sha256:{}", self.0.hex())
+    }
 }
 
 // ---- SHA-256 -------------------------------------------------------------------
@@ -716,5 +770,90 @@ mod tests {
             h.update(piece);
         }
         assert_eq!(h.hex(), sha(&data));
+    }
+
+    /// A folder of its own for a test, empty.
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("gmnb-install-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// Folders, nested ones and an empty one, an empty file, and a file
+    /// of several pieces.
+    fn sample(dir: &Path) {
+        fs::create_dir_all(dir.join("art/deep/more")).unwrap();
+        fs::create_dir_all(dir.join("empty-folder")).unwrap();
+        fs::write(dir.join("theme.luau"), "return {}\n").unwrap();
+        let big: Vec<u8> = (0..200_000u32).map(|i| (i * 31 % 251) as u8).collect();
+        fs::write(dir.join("art/big.bin"), &big).unwrap();
+        fs::write(dir.join("art/empty.txt"), "").unwrap();
+        fs::write(dir.join("art/deep/more/note.txt"), "nested").unwrap();
+        fs::write(dir.join("z.txt"), "last").unwrap();
+    }
+
+    /// The digest as GMNB took it before it was streamed: every file of
+    /// the folder read whole, then hashed.
+    fn digest_whole(dir: &Path) -> String {
+        let mut h = Sha256::default();
+        for (path, size) in read_shape(dir).unwrap() {
+            if size.is_none() {
+                h.update(b"d\0");
+                h.update(path.as_bytes());
+                h.update(b"\0");
+                continue;
+            }
+            let bytes = fs::read(dir.join(&path)).unwrap();
+            h.update(b"f\0");
+            h.update(path.as_bytes());
+            h.update(b"\0");
+            h.update(&(bytes.len() as u64).to_le_bytes());
+            h.update(&bytes);
+        }
+        format!("sha256:{}", h.hex())
+    }
+
+    /// A folder's digest, read a piece at a time, is the one records
+    /// written by 0.3 and 0.4 hold: what reading each file whole gives,
+    /// and the value pinned from 0.4 before the change.
+    #[test]
+    fn a_folder_is_digested_as_it_is_read() {
+        let dir = scratch("stream");
+        sample(&dir);
+        let streamed = folder_digest(&dir);
+        assert_eq!(streamed.as_deref(), Some(digest_whole(&dir).as_str()));
+        assert_eq!(
+            streamed.as_deref(),
+            Some("sha256:347d01277d1291abb8cb2687c1e8282f5e88de115a19e798a8cdfe6c7403ae9f")
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A file that grows or shrinks after the folder's shape was read
+    /// gives the folder no digest.
+    #[test]
+    fn a_file_that_changes_size_as_it_is_read_gives_no_digest() {
+        let dir = scratch("changes");
+        sample(&dir);
+        let shape = read_shape(&dir).unwrap();
+        assert!(digest_shape(&dir, &shape).is_some());
+        let big = dir.join("art/big.bin");
+        let was = fs::read(&big).unwrap();
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&big)
+            .unwrap()
+            .write_all(b"more")
+            .unwrap();
+        assert_eq!(digest_shape(&dir, &shape), None, "grown");
+        fs::write(&big, &was[..was.len() - 1]).unwrap();
+        assert_eq!(digest_shape(&dir, &shape), None, "shrunk");
+        fs::write(&big, &was).unwrap();
+        fs::write(dir.join("art/empty.txt"), "x").unwrap();
+        assert_eq!(digest_shape(&dir, &shape), None, "an empty file written to");
+        fs::write(dir.join("art/empty.txt"), "").unwrap();
+        assert_eq!(digest_shape(&dir, &shape), folder_digest(&dir));
+        fs::remove_dir_all(&dir).unwrap();
     }
 }
