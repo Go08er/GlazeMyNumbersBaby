@@ -254,6 +254,9 @@ pub struct Hub {
     /// Told when a theme's load waits for its modules (Settings' watch puts
     /// its monitors on its modules' folders then).
     load_subscribers: RefCell<Vec<StyleSubscriber>>,
+    /// Told whenever `ctx` changes, whether or not the style did (Settings
+    /// asks its rows' `visible` and has its tiles drawn again then).
+    ctx_subscribers: RefCell<Vec<StyleSubscriber>>,
     /// How the user is told of a theme that failed (a toast).
     tell: RefCell<Option<Tell>>,
     /// How while Settings is open (its own toasts: the window's are under
@@ -414,6 +417,7 @@ impl Hub {
             style_subscribers: RefCell::default(),
             switch_subscribers: RefCell::default(),
             load_subscribers: RefCell::default(),
+            ctx_subscribers: RefCell::default(),
             tell: RefCell::new(None),
             front: RefCell::new(None),
             untold: RefCell::default(),
@@ -1333,20 +1337,34 @@ impl Hub {
     }
 
     /// Works the style out again for the current `ctx`, and if it changed,
-    /// writes it and tells the subscribers.
+    /// writes it and tells the subscribers. A `ctx` that changed is told
+    /// its own subscribers after that, whether or not the style changed
+    /// with it, and while another theme compiles too ([`Hub::switching`]):
+    /// a theme's style needn't follow reduced motion, the desktop's font or
+    /// its accent, where its `visible` and its tiles do (only the style's
+    /// subscribers were told, and Settings' rows and tiles stayed as they
+    /// were).
     fn apply(&self, drag: bool) {
         let ctx = self.ctx();
         let ctx_changed = *self.frame_ctx.borrow() != ctx;
         if ctx_changed {
             self.frame_ctx.replace(ctx.clone());
         }
+        self.restyle(&ctx, ctx_changed, drag);
+        if ctx_changed {
+            tell_all(&self.ctx_subscribers, &self.style());
+        }
+    }
+
+    /// [`Hub::apply`]'s style, for `ctx` (`ctx_changed`: from the last).
+    fn restyle(&self, ctx: &Ctx, ctx_changed: bool, drag: bool) {
         let mut stats = self.stats.get();
         let mut unload = None;
         let resolved = {
             let mut theme = self.theme.borrow_mut();
             match theme.as_mut() {
                 None => Some(gmnb_theme::Resolved {
-                    style: Style::base(&ctx),
+                    style: Style::base(ctx),
                     notes: Default::default(),
                 }),
                 // Another theme compiles, to switch in: this one's `style`
@@ -1354,7 +1372,7 @@ impl Hub {
                 Some(_) if self.switching() => None,
                 Some(theme) => {
                     stats.style_calls += 1;
-                    let result = theme.style(&ctx).cloned();
+                    let result = theme.style(ctx).cloned();
                     // Through the notes' bound, as every note: a `style`
                     // that fails on every restyle once it has worked left
                     // one more each time, before the trim (Astra's fifth
@@ -1385,7 +1403,7 @@ impl Hub {
                             // if none has, the base look (not the style
                             // of the theme before it).
                             (!self.styled.get()).then(|| gmnb_theme::Resolved {
-                                style: Style::base(&ctx),
+                                style: Style::base(ctx),
                                 notes: Default::default(),
                             })
                         }
@@ -1778,35 +1796,22 @@ impl Hub {
     /// Call `f` whenever a theme switches in once its modules have
     /// compiled (some time after it was chosen), while `widget` is alive.
     pub fn subscribe_switch<W: IsA<glib::Object>>(&self, widget: &W, f: impl Fn(&W) + 'static) {
-        let weak = widget.downgrade();
-        push_pruned(
-            &self.switch_subscribers,
-            widget.upcast_ref::<glib::Object>().downgrade(),
-            Box::new(move |_| match weak.upgrade() {
-                Some(w) => {
-                    f(&w);
-                    true
-                }
-                None => false,
-            }),
-        );
+        let (widget, call) = widget_call(widget, f);
+        push_pruned(&self.switch_subscribers, widget, call);
+    }
+
+    /// Call `f` whenever `ctx` changes, whether or not the style changed
+    /// with it, while `widget` is alive.
+    pub fn subscribe_ctx<W: IsA<glib::Object>>(&self, widget: &W, f: impl Fn(&W) + 'static) {
+        let (widget, call) = widget_call(widget, f);
+        push_pruned(&self.ctx_subscribers, widget, call);
     }
 
     /// Call `f` whenever a theme's load waits for its modules, while
     /// `widget` is alive.
     pub fn subscribe_load<W: IsA<glib::Object>>(&self, widget: &W, f: impl Fn(&W) + 'static) {
-        let weak = widget.downgrade();
-        push_pruned(
-            &self.load_subscribers,
-            widget.upcast_ref::<glib::Object>().downgrade(),
-            Box::new(move |_| match weak.upgrade() {
-                Some(w) => {
-                    f(&w);
-                    true
-                }
-                None => false,
-            }),
-        );
+        let (widget, call) = widget_call(widget, f);
+        push_pruned(&self.load_subscribers, widget, call);
     }
 
     /// Whether a module the chosen theme's load read (the one waiting for
@@ -2087,6 +2092,23 @@ fn tell_and_prune(subscribers: &RefCell<Vec<SoundSubscriber>>, text: &str) {
     *subscribers.borrow_mut() = keep;
 }
 
+/// `f` as a subscriber of `widget`'s: called with it while it is alive,
+/// let go once it has gone (it answers false).
+fn widget_call<W: IsA<glib::Object>>(
+    widget: &W,
+    f: impl Fn(&W) + 'static,
+) -> (glib::WeakRef<glib::Object>, StyleCall) {
+    let weak = widget.downgrade();
+    let call: StyleCall = Box::new(move |_| match weak.upgrade() {
+        Some(w) => {
+            f(&w);
+            true
+        }
+        None => false,
+    });
+    (widget.upcast_ref::<glib::Object>().downgrade(), call)
+}
+
 /// Adds a style subscriber, letting go first of those whose widget has
 /// gone (without telling the live ones anything: that would restyle each
 /// of them). Settings opened and closed again and again otherwise grew the
@@ -2161,6 +2183,32 @@ mod tests {
         );
     }
     use super::*;
+
+    /// A subscriber of `ctx` (Settings' rows and tiles) is told at each
+    /// change, with the style as it was (nothing compares styles on the
+    /// way: a style that didn't change with `ctx` told no one, and Settings'
+    /// rows and tiles stayed as they were), and let go once its widget has
+    /// gone.
+    #[test]
+    fn a_ctx_subscriber_is_told_with_the_style_unchanged_and_let_go_with_its_widget() {
+        let subs: RefCell<Vec<StyleSubscriber>> = RefCell::default();
+        let told = Rc::new(Cell::new(0));
+        let widget = glib::Object::new::<glib::Object>();
+        let (weak, call) = {
+            let told = told.clone();
+            widget_call(&widget, move |_| told.set(told.get() + 1))
+        };
+        push_pruned(&subs, weak, call);
+        let style = Rc::new(Style::base(&Ctx::default()));
+        tell_all(&subs, &style);
+        tell_all(&subs, &style);
+        assert_eq!(told.get(), 2);
+        assert_eq!(subs.borrow().len(), 1);
+        drop(widget);
+        tell_all(&subs, &style);
+        assert_eq!(told.get(), 2, "told after its widget went");
+        assert!(subs.borrow().is_empty(), "kept after its widget went");
+    }
 
     #[test]
     fn the_environments_hooks_parse() {

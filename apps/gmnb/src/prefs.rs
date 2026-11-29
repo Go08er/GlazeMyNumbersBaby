@@ -512,18 +512,19 @@ impl ThemeSettings {
             pending: Rc::default(),
         });
         {
-            // The desktop's accent, light and dark, the opacity: whether
-            // each row is shown, then the tiles, follow. One subscription
-            // for them all (one a grid drew every grid's tiles again, for
-            // each grid).
+            // `ctx` (the desktop's light or dark, its accent, reduced motion,
+            // its font, the opacity, the options): whether each row is
+            // shown, then the tiles, follow, whether or not the style changed
+            // with it. One subscription for them all (one a grid drew every
+            // grid's tiles again, for each grid). (The style isn't followed:
+            // with `ctx` as it was, it changes only as a theme is loaded or
+            // unloaded, and the rows are built again then.)
             let weak = Rc::downgrade(&this);
-            this.ctx
-                .hub
-                .subscribe_style(&this.options_box, move |_, _| {
-                    if let Some(t) = weak.upgrade() {
-                        t.follow_ctx();
-                    }
-                });
+            this.ctx.hub.subscribe_ctx(&this.options_box, move |_| {
+                if let Some(t) = weak.upgrade() {
+                    t.follow_ctx();
+                }
+            });
         }
         {
             // A theme with modules switches in once they have compiled,
@@ -1012,9 +1013,8 @@ impl ThemeSettings {
 
     /// Asks the theme again whether each row is shown, then has it draw
     /// every tile again (still pictures), for the `ctx` there is now, once
-    /// for each `ctx` (the style changed: the desktop's light or dark, its
-    /// accent, the opacity); not while the options are being built or
-    /// changed in a batch (they are asked after).
+    /// for each `ctx` ([`Hub::subscribe_ctx`]); not while the options are
+    /// being built or changed in a batch (they are asked after).
     fn follow_ctx(self: &Rc<Self>) {
         if self.building.get() {
             return;
