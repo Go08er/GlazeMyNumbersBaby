@@ -18,7 +18,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gmnb_sound::{
-    Bank, EventName, Play, Played, Resolver, Settings, Sink, SoundEngine, Stats, Status, Trigger,
+    Bank, EventName, Play, Played, Resolver, Settings, Sink, SoundEngine, Stats, Status,
 };
 use gmnb_theme::events::{Event, EventKind};
 use gmnb_theme::sound::{answers, decide};
@@ -203,6 +203,35 @@ impl Voice {
         width: f32,
         now: Instant,
     ) -> (Heard, Asked) {
+        self.answer(theme, ctx, event, width, Some(now))
+    }
+
+    /// Settings' volume was let go: what `press` (a click on the Standard
+    /// keypad's 5, in window coordinates, from a window `width` wide)
+    /// plays, decided as [`Voice::hear`] decides it, the theme's `sound`
+    /// first. (It played the table's `digit` alone: a theme that plays its
+    /// keys from `sound` previewed silence, or the table's fallback.) The
+    /// 30 ms rule isn't asked: it is no event, and no other is held back by
+    /// it.
+    pub fn preview(
+        &mut self,
+        theme: Option<&Theme>,
+        ctx: &Ctx,
+        press: &Event,
+        width: f32,
+    ) -> (Heard, Asked) {
+        self.answer(theme, ctx, press, width, None)
+    }
+
+    /// What `event` plays, and the 30 ms rule at `now` if it is an event.
+    fn answer(
+        &mut self,
+        theme: Option<&Theme>,
+        ctx: &Ctx,
+        event: &Event,
+        width: f32,
+        now: Option<Instant>,
+    ) -> (Heard, Asked) {
         let mut asked = Asked::default();
         if !answers(event) {
             return (Heard::NotAnswered, asked);
@@ -230,7 +259,9 @@ impl Voice {
         if plays.is_empty() {
             return (Heard::Nothing(name), asked);
         }
-        if loaded.resolver.too_soon(name, now) {
+        if let Some(now) = now
+            && loaded.resolver.too_soon(name, now)
+        {
             return (Heard::TooSoon(name), asked);
         }
         let played = plays
@@ -238,18 +269,6 @@ impl Voice {
             .map(|p| (p, self.engine.play(&loaded.bank, p.sound, p.params)))
             .collect();
         (Heard::Played(name, played), asked)
-    }
-
-    /// Settings' volume was let go: the theme's `digit` sound, once.
-    pub fn preview(&mut self) -> Option<Played> {
-        let loaded = self.loaded.as_mut()?;
-        if self.run_off.is_some() || !self.engine.available() {
-            return None;
-        }
-        let play = loaded
-            .resolver
-            .resolve(EventName::Digit, Trigger::default())?;
-        Some(self.engine.play(&loaded.bank, play.sound, play.params))
     }
 
     /// What Settings says under *Theme sounds*.

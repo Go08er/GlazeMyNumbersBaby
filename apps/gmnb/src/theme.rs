@@ -97,6 +97,33 @@ pub struct Config {
     pub built_ins: BuiltIns,
 }
 
+/// The calculator's Standard keypad in `root`: the keypad on the page its
+/// modes' stack names "standard", once that page has been built.
+fn standard_keypad(root: &gtk::Widget) -> Option<crate::widgets::keypad::Keypad> {
+    fn first<T: IsA<gtk::Widget>>(
+        root: &gtk::Widget,
+        found: &impl Fn(&gtk::Widget) -> Option<T>,
+    ) -> Option<T> {
+        let mut todo = vec![root.clone()];
+        while let Some(w) = todo.pop() {
+            if let Some(t) = found(&w) {
+                return Some(t);
+            }
+            let mut child = w.first_child();
+            while let Some(c) = child {
+                child = c.next_sibling();
+                todo.push(c);
+            }
+        }
+        None
+    }
+    let page = first(root, &|w: &gtk::Widget| {
+        w.downcast_ref::<gtk::Stack>()
+            .and_then(|s| s.child_by_name("standard"))
+    })?;
+    first(&page, &|w: &gtk::Widget| w.clone().downcast().ok())
+}
+
 /// What GMNB has made of its built-in themes this run
 /// ([`install_built_ins`]).
 #[derive(Clone, Debug, Default)]
@@ -1103,12 +1130,64 @@ impl Hub {
         self.sound.borrow_mut().set_volume(volume);
     }
 
-    /// The volume was let go: the theme's `digit` sound, once.
+    /// The volume was let go: what a click on the Standard keypad's 5
+    /// plays, decided as for a real one ([`Voice::preview`]: the theme's
+    /// `sound` first, then its table), with its options as they are. It is
+    /// no press: no layer is told of it, and nothing after it is put down to
+    /// it. The theme's `sound` is asked as for a real press, though (what
+    /// it plays can't be known otherwise): one that counts presses counts
+    /// it.
     pub fn preview_sound(&self) {
-        let played = self.sound.borrow_mut().preview();
-        if self.trace {
-            eprintln!("sound: the volume let go: {played:?}");
-        }
+        let start = Instant::now();
+        let Some((press, width)) = self.preview_press() else {
+            return;
+        };
+        let (heard, asked) = if self.switching() {
+            (
+                Heard::Silent("the theme chosen is still compiling"),
+                Asked::default(),
+            )
+        } else {
+            let (Ok(theme), Ok(ctx)) = (self.theme.try_borrow(), self.frame_ctx.try_borrow())
+            else {
+                return;
+            };
+            self.sound
+                .borrow_mut()
+                .preview(theme.as_ref(), &ctx, &press, width)
+        };
+        self.answered(&press, &heard, &asked, start, " (the volume let go)");
+    }
+
+    /// The press Settings' volume previews, in the window's coordinates,
+    /// and the window's width: the Standard keypad's 5, clicked at its
+    /// middle where the window has it (at the window's middle while that
+    /// keypad has never been laid out: another mode shown all along).
+    fn preview_press(&self) -> Option<(Event, f32)> {
+        use gmnb_theme::events::{KeyKind, Source as From, Via};
+        let (five, ..) = appcore::keys::standard()
+            .into_iter()
+            .find(|(k, ..)| k.label == "5")?;
+        let window = self.windows.borrow().iter().find_map(|w| w.upgrade())?;
+        let root = window.upcast::<gtk::Widget>();
+        let (w, h) = (root.width() as f32, root.height() as f32);
+        let pad = standard_keypad(&root);
+        let (kind, action) = pad
+            .as_ref()
+            .map_or((KeyKind::Number, None), |pad| pad.key_meaning(five.id));
+        let rect = pad
+            .and_then(|pad| pad.button(five.id))
+            .filter(|b| b.width() > 0 && b.height() > 0)
+            .and_then(|b| b.compute_bounds(&root))
+            .map_or([0.0, 0.0, w, h], |b| [b.x(), b.y(), b.width(), b.height()]);
+        let press = Event {
+            source: Some(From::Key),
+            via: Some(Via::Pointer),
+            action,
+            key: Some((Some(five.id), kind)),
+            ..Event::at(EventKind::Press, Page::Calculator, rect)
+        };
+        Some((press, w))
     }
 
     /// The window came on screen, or left it.
@@ -1148,10 +1227,18 @@ impl Hub {
                 .borrow_mut()
                 .hear(theme.as_ref(), &ctx, event, width, start)
         };
+        self.answered(event, &heard, &asked, start, "");
+    }
+
+    /// What sound made of `event` (`heard`), and what the theme's `sound`
+    /// did for it (`asked`), after [`Voice::hear`] or [`Voice::preview`]:
+    /// `GMNB_SOUND_TRACE`'s line (with `why` after it), and what the theme
+    /// printed, noted or made there, or did wrong.
+    fn answered(&self, event: &Event, heard: &Heard, asked: &Asked, start: Instant, why: &str) {
         if self.trace {
             eprintln!(
-                "{}",
-                crate::sound::trace_line(event, &heard, &asked, start.elapsed())
+                "{}{why}",
+                crate::sound::trace_line(event, heard, asked, start.elapsed())
             );
         }
         if matches!(heard, Heard::NotAnswered | Heard::Silent(_)) {

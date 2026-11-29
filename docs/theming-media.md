@@ -660,9 +660,13 @@ plays only once it is rendered, so it may miss the event that made it.
 ### When sounds play, and when they don't
 
 - **Only if the user lets them.** Settings → Appearance → Sound has a
-  switch, *Theme sounds* (on by default), and a volume (50% by default;
-  let go, the slider plays the theme's `digit` sound). If the desktop is
-  set to make no event sounds, GMNB makes none either.
+  switch, *Theme sounds* (on by default), and a volume (50% by default).
+  Let go, the slider plays what a click on the Standard keypad's 5
+  plays, decided as for a real one: `sound(event, ctx)` first, with the
+  options as they are, then the `sounds` table. No layer is told of it,
+  but `sound` is asked as for a real press, so one that counts presses
+  counts it. If the desktop is set to make no event sounds, GMNB makes
+  none either.
 - **Only in answer to the user.** Nothing sounds while the app starts,
   while it restores what it was showing, or when the window is not the
   one in use.
