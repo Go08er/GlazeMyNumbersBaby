@@ -157,8 +157,8 @@ pub extern "C" fn draw_background() -> f64 {
         weight: Some(700.0),
         italic: Some(true),
         spacing: Some(0.05),
-        features: &["tnum"],
-        variations: &[("opsz", 24.0)],
+        features: Some(&["tnum"]),
+        variations: Some(&[("opsz", 24.0)]),
     };
     draw::text("Hello", 3.0, 4.0, None, r);
     draw::text("1 234", 10.0, 60.0, Some(&font), w);

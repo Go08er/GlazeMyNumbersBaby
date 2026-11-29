@@ -142,8 +142,10 @@ pub fn write_color(e: &mut Encoder, c: Rgba) {
         .end();
 }
 
-/// A font, laid onto the style's body text as Luau's is: what is `None` or
-/// empty is the body text's.
+/// A font, laid onto the style's body text as Luau's is: what is `None` (or
+/// an empty `family`) is the body text's. `features` and `variations` tell
+/// "not given" from "none": `None` keeps the body text's, `Some(&[])` clears
+/// them, as `features = {}` does in Luau.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Font<'a> {
     /// Families to fall back through.
@@ -155,10 +157,12 @@ pub struct Font<'a> {
     pub italic: Option<bool>,
     /// Letter spacing, in em.
     pub spacing: Option<f64>,
-    /// OpenType features: `"tnum"`, or `"ss01=0"` to turn one off.
-    pub features: &'a [&'a str],
-    /// Variable-font axes: `("opsz", 24.0)`.
-    pub variations: &'a [(&'a str, f64)],
+    /// OpenType features: `"tnum"`, or `"ss01=0"` to turn one off. `None`
+    /// keeps the body text's; `Some(&[])` has none.
+    pub features: Option<&'a [&'a str]>,
+    /// Variable-font axes: `("opsz", 24.0)`. `None` keeps the body text's;
+    /// `Some(&[])` has none.
+    pub variations: Option<&'a [(&'a str, f64)]>,
 }
 
 impl Font<'_> {
@@ -185,16 +189,16 @@ impl Font<'_> {
         if let Some(italic) = self.italic {
             e.key("italic").bool(italic);
         }
-        if !self.features.is_empty() {
+        if let Some(features) = self.features {
             e.key("features").list();
-            for f in self.features {
+            for f in features {
                 e.str(f);
             }
             e.end();
         }
-        if !self.variations.is_empty() {
+        if let Some(variations) = self.variations {
             e.key("variations").table();
-            for (axis, n) in self.variations {
+            for (axis, n) in variations {
                 e.key(axis).number(*n);
             }
             e.end();
