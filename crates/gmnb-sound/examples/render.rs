@@ -130,16 +130,15 @@ fn blocks(frames: f64) -> usize {
 }
 
 /// What `takes` sound like through the mixer: each is the frame it starts
-/// at (a multiple of `BLOCK`, in order) and what starts then.
+/// at (a multiple of `BLOCK`, in order) and what starts then. Mixed until
+/// every take has started and the last sound has ended, however long that
+/// is.
 fn perform(takes: &[(usize, Vec<Play>)], sounds: &Sounds) -> Vec<i16> {
     let mut mixer = Mixer::new(1.0);
     let mut out = Vec::new();
     let mut block = [0i16; BLOCK * 2];
     let mut next = 0;
-    // A 4 s sound and a 1 s delay at most after the last take.
-    let last = takes.last().map_or(0, |(start, _)| *start);
-    let most = (last + 6 * RATE as usize) * 2;
-    while next < takes.len() || (mixer.is_active() && out.len() < most) {
+    while next < takes.len() || mixer.is_active() {
         while next < takes.len() && takes[next].0 <= out.len() / 2 {
             for play in &takes[next].1 {
                 if let Some(pcm) = pcm(play, sounds) {
