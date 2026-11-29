@@ -18,7 +18,13 @@
 //! as fast as it can decode them: what it can't keep up with is shown when
 //! it arrives. (0.3 rested `3d` after a frame of `d`, a quarter core, and
 //! 0.4 played animations slower when the thread fell behind; neither is
-//! done now.)
+//! done now.) Playing forward, a thread that falls behind still moves the
+//! picture on: a frame it finishes after a later one became due, or
+//! reaches on its way when a later one is asked of it, is shown if it lies
+//! between the frame shown and the one wanted, which stays asked for. A
+//! frame wanted behind the one shown (a seek back, or the loop come round
+//! past its first frame) is waited for as before: the frames on the way
+//! there aren't shown.
 //!
 //! **At rest** nothing is asked for, the thread blocks on its queue, and
 //! it is never woken ([`Stats::wakeups`] counts).
@@ -67,6 +73,14 @@ pub trait Source {
     fn step(&mut self, index: u32) -> Result<Option<(Vec<u8>, u32)>, Error> {
         self.seek(index).map(Some)
     }
+
+    /// The frame it is at: the last it decoded (`None` before the first,
+    /// or for a source that can't say). The thread shows one reached on
+    /// the way when a later frame is asked meanwhile, as
+    /// [`Source::seek`] gives it.
+    fn place(&self) -> Option<u32> {
+        None
+    }
 }
 
 impl Source for Stream {
@@ -76,6 +90,10 @@ impl Source for Stream {
 
     fn step(&mut self, index: u32) -> Result<Option<(Vec<u8>, u32)>, Error> {
         Stream::step(self, index)
+    }
+
+    fn place(&self) -> Option<u32> {
+        Stream::place(self)
     }
 }
 
@@ -358,6 +376,17 @@ impl Player {
                     changed.push(d.key);
                 }
                 self.ask_after(d.key, d.index);
+            } else if anim
+                .want
+                .is_some_and(|want| anim.shown.index < d.index && d.index < want)
+            {
+                // Playing forward, the thread behind: a frame between the
+                // one shown and the one wanted (asked for still) moves the
+                // picture on meanwhile.
+                anim.shown = frame;
+                if !changed.contains(&d.key) {
+                    changed.push(d.key);
+                }
             } else if anim.want.is_none() && d.index == anim.timeline.after(anim.shown.index) {
                 anim.ahead = Some(frame);
             }
@@ -508,9 +537,20 @@ fn run(rx: Receiver<Message>, shared: &Shared, notify: &(dyn Fn() + Send + Sync)
                         return;
                     }
                     // A later frame of this animation, asked for
-                    // meanwhile, is the one gone on to.
+                    // meanwhile, is the one gone on to; playing forward,
+                    // the frame reached is given first, to be shown
+                    // meanwhile (the thread is behind: without it the
+                    // picture stood still as long as it stayed behind).
                     if let Some(at) = asked.wants.iter().position(|(k, _)| *k == key) {
-                        index = asked.wants.remove(at).1;
+                        let later = asked.wants.remove(at).1;
+                        if let Some(Ok(source)) = asked.sources.get_mut(&key)
+                            && let Some(reached) = source.place().filter(|r| *r < later)
+                            && let Ok((pixels, n)) = shielded(|| source.seek(reached))
+                        {
+                            shared.decoded.fetch_add(u64::from(n), Ordering::Relaxed);
+                            give(shared, notify, key, reached, Ok(pixels));
+                        }
+                        index = later;
                     }
                 }
                 Err(e) => {
@@ -523,11 +563,22 @@ fn run(rx: Receiver<Message>, shared: &Shared, notify: &(dyn Fn() + Send + Sync)
         let Some(pixels) = result else {
             continue;
         };
-        shared
-            .done
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push(Done { key, index, pixels });
-        notify();
+        give(shared, notify, key, index, pixels);
     }
+}
+
+/// A frame (or its failure) for the player to take in ([`Player::poll`]).
+fn give(
+    shared: &Shared,
+    notify: &(dyn Fn() + Send + Sync),
+    key: u32,
+    index: u32,
+    pixels: Result<Vec<u8>, Error>,
+) {
+    shared
+        .done
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(Done { key, index, pixels });
+    notify();
 }

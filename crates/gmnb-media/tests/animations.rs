@@ -749,6 +749,97 @@ fn a_thread_on_its_way_to_a_far_frame_ends_with_its_player() {
     );
 }
 
+/// A source that takes `each` to decode a frame, a frame at a time, as a
+/// file does (starting again from the first for a frame behind it); every
+/// byte of a frame is its number.
+struct Slow {
+    each: Duration,
+    place: Option<u32>,
+}
+
+impl Slow {
+    fn advance(&mut self, index: u32) {
+        if self.place.is_some_and(|p| p > index) {
+            self.place = None;
+        }
+        std::thread::sleep(self.each);
+        self.place = Some(self.place.map_or(0, |p| p + 1));
+    }
+
+    fn pixels(&self) -> Vec<u8> {
+        vec![self.place.unwrap_or(0) as u8; 4 * 4 * 4]
+    }
+}
+
+impl Source for Slow {
+    fn seek(&mut self, index: u32) -> Result<(Vec<u8>, u32), Error> {
+        let mut decoded = 0;
+        while self.place != Some(index) {
+            self.advance(index);
+            decoded += 1;
+        }
+        Ok((self.pixels(), decoded))
+    }
+
+    fn step(&mut self, index: u32) -> Result<Option<(Vec<u8>, u32)>, Error> {
+        if self.place == Some(index) {
+            return Ok(Some((self.pixels(), 0)));
+        }
+        self.advance(index);
+        Ok((self.place == Some(index)).then(|| (self.pixels(), 1)))
+    }
+
+    fn place(&self) -> Option<u32> {
+        self.place
+    }
+}
+
+#[test]
+fn a_decoder_slower_than_the_frame_rate_still_moves_the_picture_on() {
+    // 50 frames a second, each taking 30 ms to decode: the thread is
+    // behind whatever frame is due. The picture moves on all the same, a
+    // frame as it is decoded (docs/theming-media.md, "What it costs"); it
+    // stood on its first frame, each frame asked for overtaken by a later
+    // one before it arrived, and dropped.
+    let (mut p, _wake) = player();
+    let t = Arc::new(Timeline::of_delays(Format::Gif, 4, 4, &[0.02; 200]));
+    p.open_with(
+        1,
+        t.clone(),
+        vec![0; 64],
+        Box::new(|| {
+            Ok(Box::new(Slow {
+                each: Duration::from_millis(30),
+                place: None,
+            }) as Box<dyn Source>)
+        }),
+    );
+    let started = Instant::now();
+    let mut shown = vec![0];
+    while started.elapsed() < Duration::from_millis(1500) {
+        // A draw for each frame due, as a layer playing it does.
+        let due = t.frame_at(started.elapsed().as_secs_f64(), false);
+        p.poll();
+        let frame = p.frame(1, due, 0.0).unwrap();
+        assert_eq!(u32::from(frame.pixels[0]), frame.index, "{shown:?}");
+        let last = *shown.last().unwrap();
+        if frame.index != last {
+            assert!(
+                frame.index > last && frame.index <= due,
+                "{} after {shown:?}, {due} due",
+                frame.index
+            );
+            shown.push(frame.index);
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        shown.len() > 10,
+        "the picture stood still while later frames decoded: {shown:?}"
+    );
+    assert!(p.take_notes().is_empty());
+}
+
 /// A source that gives a frame of `index` bytes until `bad`, where it
 /// fails in the given way; it counts its calls.
 struct Failing {
