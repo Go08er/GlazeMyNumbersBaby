@@ -22,7 +22,9 @@
 //! - if the theme has a `sound` function, `option-<id>-<value>.wav` for
 //!   every value of each of its choices and toggles that the function
 //!   plays something for (a value that can't be part of a file's name is
-//!   percent-encoded there: [`option_files`]);
+//!   percent-encoded there: [`option_files`]), each with the theme's other
+//!   options at their defaults, as a user changing that one option in a
+//!   fresh profile hears it;
 //! - `typing.wav`: twenty presses at eight a second (fifteen number keys,
 //!   four operators and the equals key, with the results the app reports
 //!   after an operator and after equals);
@@ -588,14 +590,18 @@ fn run(theme_path: &Path, out: &Path) -> Result<String, String> {
         let mut any = false;
         let files = option_files(&theme.def.options);
         for (option, files) in theme.def.options.iter().zip(files) {
+            // Each option is changed in a profile that has every other
+            // one at its default, as a user changing that one option in a
+            // fresh profile hears it: a stand-in of its own.
+            let mut asker = StandIn::new(&theme);
             for (value, file) in preview_values(option).into_iter().zip(files) {
                 let text = value_text(&value);
                 let name = format!("{}={text}", option.id);
                 let ready = bank.sounds.len();
                 // The app's `ctx` has the new value by the time the theme
                 // is told of the change.
-                app.set_option(&option.id, value.clone());
-                let (plays, _) = app.decide(&stand_in::option(&option.id, value));
+                asker.set_option(&option.id, value.clone());
+                let (plays, _) = asker.decide(&stand_in::option(&option.id, value));
                 let plays = bank.take(&theme, plays, ready, &name)?;
                 if plays.is_empty() {
                     continue;
@@ -607,6 +613,7 @@ fn run(theme_path: &Path, out: &Path) -> Result<String, String> {
                 row(&mut tsv, &file, "option", &name, "sound()", &takes);
                 let _ = writeln!(index, "  {name:18} {file}: {how}");
             }
+            app.notes.append(&mut asker.notes);
         }
         if !any {
             let _ = writeln!(index, "  (none)");
