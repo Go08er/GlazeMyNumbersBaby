@@ -1261,7 +1261,6 @@ impl Theme {
                 // calls; and if the module was left out (its note says
                 // why), none can run.
                 let module = modules.own_module();
-                let mut mistyped: Vec<&'static str> = Vec::new();
                 for hook in crate::wasm::own_hooks(&self.def) {
                     let Some(export) = hook.own_export() else {
                         continue;
@@ -1275,21 +1274,27 @@ impl Theme {
                                     self.notes.push(&path, why);
                                 }
                                 hook.switch_off();
-                                mistyped.push(export.name);
                             }
                         }
                     }
                 }
                 drop(modules);
-                // A hook whose export is of another type is left out, as
-                // the guide says, as if the module didn't export it: no
-                // `style` is the base look's, no `visible` shows the option
-                // (Astra's sixteenth review, the WebAssembly host, 16-A1:
-                // they stayed, off, and `style` failed on every restyle).
+                // A hook switched off is left out, as if the module didn't
+                // export it: no `style` is the base look's, no `sound`
+                // leaves the `sounds` table to decide, no `visible` shows
+                // the option. So for an export of another type, as the
+                // guide says (Astra's sixteenth review, the WebAssembly
+                // host, 16-A1: they stayed, off, and `style` failed on
+                // every restyle), and for every hook of a module left out
+                // (refused before it was compiled, not compiled or not
+                // started; its note says why), which the theme loads
+                // without, as the guide says of any module (Gemini Neon's
+                // confirming review of 0.4, item 2: they stayed, off,
+                // `style` failed with a toast, and the notes blamed each
+                // hook's type).
                 let gone = |hook: &Option<FunctionHandle>| {
                     hook.as_ref()
-                        .and_then(FunctionHandle::own_export)
-                        .is_some_and(|e| mistyped.contains(&e.name))
+                        .is_some_and(|h| h.own_export().is_some() && h.is_disabled())
                 };
                 for hook in [&mut self.def.style, &mut self.def.sound] {
                     if gone(hook) {
@@ -1940,4 +1945,209 @@ fn colors(lua: &Lua, c: &Colors) -> mlua::Result<Table> {
         }
     }
     Ok(frozen(t))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::encoded::{FALSE, LIST, NUMBER, STRING, TABLE, TRUE};
+
+    fn leb(mut n: usize, out: &mut Vec<u8>) {
+        loop {
+            let byte = (n & 0x7f) as u8;
+            n >>= 7;
+            if n == 0 {
+                out.push(byte);
+                return;
+            }
+            out.push(byte | 0x80);
+        }
+    }
+
+    fn section(id: u8, body: &[u8], out: &mut Vec<u8>) {
+        out.push(id);
+        leb(body.len(), out);
+        out.extend_from_slice(body);
+    }
+
+    fn string(s: &str) -> Vec<u8> {
+        let mut out = vec![STRING];
+        out.extend_from_slice(&(s.len() as u32).to_le_bytes());
+        out.extend_from_slice(s.as_bytes());
+        out
+    }
+
+    fn table(entries: &[(&str, Vec<u8>)]) -> Vec<u8> {
+        let mut out = vec![TABLE];
+        out.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+        for (k, v) in entries {
+            out.extend_from_slice(&(k.len() as u32).to_le_bytes());
+            out.extend_from_slice(k.as_bytes());
+            out.extend_from_slice(v);
+        }
+        out
+    }
+
+    fn list(items: &[Vec<u8>]) -> Vec<u8> {
+        let mut out = vec![LIST];
+        out.extend_from_slice(&(items.len() as u32).to_le_bytes());
+        for v in items {
+            out.extend_from_slice(v);
+        }
+        out
+    }
+
+    /// A theme's own module made by hand: `style`, `sound`, `visible` and
+    /// `preview` exported, each of the type the host calls it as but
+    /// `style` when `style_mistyped` (then `() -> ()`); a start function
+    /// when `start` (which the precheck refuses); and its `gmnb.theme`
+    /// section, an option whose `visible` is the export and one whose
+    /// `preview` is.
+    fn module(start: bool, style_mistyped: bool) -> Vec<u8> {
+        let mut out = b"\0asm\x01\0\0\0".to_vec();
+        // () -> i32, (i32) -> i32, (i32, i32) -> (), () -> ()
+        let types = [
+            &[0x60, 0, 1, 0x7f][..],
+            &[0x60, 1, 0x7f, 1, 0x7f],
+            &[0x60, 2, 0x7f, 0x7f, 0],
+            &[0x60, 0, 0],
+        ];
+        let mut body = vec![types.len() as u8];
+        types.iter().for_each(|t| body.extend_from_slice(t));
+        section(1, &body, &mut out);
+        // style, sound, visible, preview, and the start function.
+        let funcs = [if style_mistyped { 3 } else { 0 }, 0, 1, 2, 3];
+        let mut body = vec![funcs.len() as u8];
+        body.extend_from_slice(&funcs);
+        section(3, &body, &mut out);
+        let mut body = vec![4];
+        for (i, name) in ["style", "sound", "visible", "preview"].iter().enumerate() {
+            leb(name.len(), &mut body);
+            body.extend_from_slice(name.as_bytes());
+            body.extend_from_slice(&[0x00, i as u8]);
+        }
+        section(7, &body, &mut out);
+        if start {
+            section(8, &[4], &mut out);
+        }
+        // Each gives back 0 (nil) or nothing.
+        let value: &[u8] = &[4, 0x00, 0x41, 0x00, 0x0b];
+        let nothing: &[u8] = &[2, 0x00, 0x0b];
+        let mut body = vec![funcs.len() as u8];
+        for t in funcs {
+            body.extend_from_slice(if t < 2 { value } else { nothing });
+        }
+        section(10, &body, &mut out);
+        let theme = table(&[
+            ("api", {
+                let mut n = vec![NUMBER];
+                n.extend_from_slice(&1.0f64.to_le_bytes());
+                n
+            }),
+            ("name", string("Hooks")),
+            (
+                "options",
+                list(&[
+                    table(&[
+                        ("id", string("shown")),
+                        ("type", string("toggle")),
+                        ("label", string("Shown")),
+                        ("default", vec![FALSE]),
+                        ("visible", vec![TRUE]),
+                    ]),
+                    table(&[
+                        ("id", string("palette")),
+                        ("type", string("choice")),
+                        ("label", string("Palette")),
+                        ("default", string("a")),
+                        (
+                            "choices",
+                            list(&[table(&[("id", string("a")), ("label", string("A"))])]),
+                        ),
+                        ("preview", vec![TRUE]),
+                    ]),
+                ]),
+            ),
+        ]);
+        let mut body = Vec::new();
+        leb(crate::wasm::SECTION.len(), &mut body);
+        body.extend_from_slice(crate::wasm::SECTION.as_bytes());
+        body.extend_from_slice(&(theme.len() as u32).to_le_bytes());
+        body.extend_from_slice(&theme);
+        section(0, &body, &mut out);
+        out
+    }
+
+    /// A theme that is `bytes` as its `theme.wasm` alone, loaded and its
+    /// module compiled and started (or left out).
+    fn loaded(name: &str, bytes: &[u8]) -> Theme {
+        let dir = std::env::temp_dir().join(format!("gmnb-hooks-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(crate::wasm::FILE), bytes).unwrap();
+        let theme = Theme::load_ready(Source::folder(name, &dir)).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        theme
+    }
+
+    fn preview(theme: &Theme) -> Option<&FunctionHandle> {
+        theme.def.options.iter().find_map(|o| match &o.kind {
+            OptionKind::Choice { preview, .. } => preview.as_ref(),
+            _ => None,
+        })
+    }
+
+    /// A theme whose own module is left out (here, a start function: the
+    /// precheck refuses it) loads without its hooks, as without any module
+    /// it names: the base look's style, every option shown and no preview,
+    /// and one note, the module's. Its `style` isn't a hook switched off
+    /// that fails each time it is asked (Gemini Neon's confirming review
+    /// of 0.4, item 2: a toast, and a note blaming each hook's type).
+    #[test]
+    fn a_refused_theme_wasm_loads_without_its_hooks() {
+        let mut theme = loaded("refused", &module(true, false));
+        assert!(theme.def.style.is_none());
+        assert!(theme.def.sound.is_none());
+        assert!(theme.def.options.iter().all(|o| o.visible.is_none()));
+        assert!(preview(&theme).is_none());
+        let notes: Vec<_> = theme
+            .notes
+            .list
+            .iter()
+            .map(|n| (&n.path, &n.message))
+            .collect();
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert_eq!(notes[0].0, crate::wasm::FILE);
+        assert!(notes[0].1.contains("start function"), "{notes:?}");
+        let ctx = Ctx::default();
+        assert!(theme.style(&ctx).is_ok());
+        let option = theme.def.options[0].clone();
+        assert!(theme.visible(&option, &ctx));
+        assert!(theme.take_draw_notes().is_empty());
+    }
+
+    /// An export of another type is left out as before (16-A1), with its
+    /// note; the module's other hooks stay.
+    #[test]
+    fn a_mistyped_export_is_left_out_and_the_others_stay() {
+        let theme = loaded("mistyped", &module(false, true));
+        assert!(theme.def.style.is_none());
+        assert!(theme.def.sound.as_ref().is_some_and(|h| !h.is_disabled()));
+        assert!(
+            theme.def.options[0]
+                .visible
+                .as_ref()
+                .is_some_and(|h| !h.is_disabled())
+        );
+        assert!(preview(&theme).is_some_and(|h| !h.is_disabled()));
+        let notes: Vec<_> = theme
+            .notes
+            .list
+            .iter()
+            .map(|n| (&n.path, &n.message))
+            .collect();
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert_eq!(*notes[0].0, format!("{} (style)", crate::wasm::FILE));
+        assert!(notes[0].1.contains("style isn't () -> i32"), "{notes:?}");
+    }
 }
