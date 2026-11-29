@@ -2,8 +2,7 @@
 //!
 //! GMNB's default theme must look as DGMNB does, so every size, radius,
 //! weight, gap and inset DGMNB draws with lives here, and both apps read
-//! it from here (`docs/theming.md`, "Acceptance: the base look is
-//! DGMNB's"). GMNB's resolved base style is pinned against these
+//! it from here (`tools/theming/README.md` defines "identical"). GMNB's resolved base style is pinned against these
 //! constants by importing them, not by copying numbers.
 //!
 //! All lengths are logical pixels. Where one number serves two unrelated

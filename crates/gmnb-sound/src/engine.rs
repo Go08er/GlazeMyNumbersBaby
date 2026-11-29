@@ -1,5 +1,5 @@
-//! The sound engine the app holds (docs/theming-media.md, "The mixer and
-//! the stream", "Environment hooks").
+//! The sound engine the app holds (docs/theming-media.md, "When sounds
+//! play, and when they don't").
 //!
 //! Nothing exists until a theme that has sounds is loaded while sound is
 //! on: no thread, no socket. Then there is one thread of ours (it renders
@@ -630,8 +630,9 @@ impl SoundEngine {
     }
 
     /// Whether a play could sound now: sound is on, a theme with sounds is
-    /// loaded, and there is a sound system. (What "From event to sound"
-    /// checks first, before the theme's `sound` function is run.)
+    /// loaded, and there is a sound system. (What the app checks
+    /// first, before the theme's `sound` function is run; docs/theming-media.md,
+    /// "When sounds play, and when they don't".)
     ///
     /// While there is no sound system, asking is what makes the engine
     /// look for one again, at most every [`Settings::retry`].

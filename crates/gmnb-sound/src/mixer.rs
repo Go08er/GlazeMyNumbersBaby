@@ -1,4 +1,4 @@
-//! The mixer (docs/theming-media.md, "The mixer and the stream"): its
+//! The mixer (docs/theming-media.md, "When sounds play, and when they don't"): its
 //! voices, each a rendered sound read at its own speed with its own
 //! loudness and place, summed in 32-bit floats, scaled by the master gain
 //! and limited.

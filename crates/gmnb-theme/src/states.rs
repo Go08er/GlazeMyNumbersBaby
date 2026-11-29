@@ -1,5 +1,5 @@
-//! States, resolved by the app and not by the stylesheet (docs/theming.md,
-//! "Names of the custom properties"): for a control and each combination
+//! States, resolved by the app and not by the stylesheet (`gmnb-theme`'s `css.rs` and
+//! `writer.rs` write its custom properties): for a control and each combination
 //! of states, the finished values.
 
 use crate::types::*;

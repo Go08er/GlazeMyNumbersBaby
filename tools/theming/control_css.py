@@ -5,8 +5,7 @@ A Control of the theme schema (crates/gmnb-theme/src/schema.rs) is always
 styled the same way: its resting properties, then one rule per state
 combination (hover, active, checked, checked-hover, checked-active,
 disabled, checked-disabled), each reading the finished values the app
-writes as custom properties (docs/theming.md, "Names of the custom
-properties"), and the two rules that keep what a dialog or the sidebar
+writes as custom properties (crates/gmnb-theme/src/states.rs), and the two rules that keep what a dialog or the sidebar
 covers looking as it did (`.wc-inert`, "Covered is not disabled").
 
 The stylesheet marks each such block with a line saying what it is for:

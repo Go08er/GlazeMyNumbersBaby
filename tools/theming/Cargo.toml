@@ -1,4 +1,4 @@
-# The theming acceptance comparison (docs/theming.md, "How it is measured").
+# The theming acceptance comparison (tools/theming/README.md).
 # Standalone, outside the workspace like tools/bench.
 [package]
 name = "theming-compare"

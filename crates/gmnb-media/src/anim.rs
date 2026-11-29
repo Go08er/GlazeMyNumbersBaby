@@ -1,6 +1,6 @@
 //! An animation's timeline: when each frame starts, read from the file
-//! without decoding a pixel (docs/theming-media.md, "The animation
-//! player", opening).
+//! without decoding a pixel (docs/theming-media.md, "Animated
+//! pictures").
 
 use std::io::Cursor;
 

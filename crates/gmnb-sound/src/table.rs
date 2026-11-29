@@ -1,5 +1,5 @@
 //! Which sound for which event (docs/theming-media.md, "Which sound for
-//! which event" and "From event to sound"): the names an event may go by,
+//! which event"): the names an event may go by,
 //! a theme's `sounds` table, and how an entry becomes a play (its `pick`,
 //! its ranges, `pan = "position"`), with the rule that the same event does
 //! not sound twice within 30 ms.

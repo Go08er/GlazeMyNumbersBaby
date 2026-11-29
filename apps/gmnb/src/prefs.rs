@@ -1,6 +1,6 @@
 //! Settings (upstream Settings.xaml: theme + about), plus the theme, its
-//! options, its sounds and the window's opacity (docs/theming.md, "Where
-//! Settings puts things"; docs/theming-media.md, "Settings").
+//! options, its sounds and the window's opacity (docs/theming.md, "Options";
+//! docs/theming-media.md, "When sounds play, and when they don't").
 
 use std::rc::Rc;
 
@@ -1490,7 +1490,7 @@ impl ThemeSettings {
 }
 
 /// Sound: the theme's sounds on or off, and how loud (docs/theming-media.md,
-/// "Settings"). What the switch says under it follows the theme, the
+/// "When sounds play, and when they don't"). What the switch says under it follows the theme, the
 /// desktop's own setting and the sound system.
 fn sound_group(ctx: &Rc<Ctx>) -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::builder().title("Sound").build();

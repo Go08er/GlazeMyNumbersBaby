@@ -1,5 +1,5 @@
-//! The synthesiser's test vectors (docs/theming-media.md, "The
-//! synthesiser, exactly"): the same recipe gives the same samples, here
+//! The synthesiser's test vectors (docs/theming-media.md, "Making a
+//! sound"): the same recipe gives the same samples, here
 //! and in every build. If one of these hashes changes, themes sound
 //! different: the arithmetic in `synth.rs` was reordered or a function
 //! swapped, and that is the bug, not the hash.

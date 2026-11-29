@@ -1,12 +1,12 @@
-//! Screenshot comparison for the theming acceptance (docs/theming.md, "How it
-//! is measured"). `compare D.png G.png [--text D.json] [--exclude x,y,w,h]...
+//! Screenshot comparison for the theming acceptance (tools/theming/README.md,
+//! "What is measured, and the thresholds"). `compare D.png G.png [--text D.json] [--exclude x,y,w,h]...
 //! [--report out.png]`, or `compare --batch DIR_D DIR_G [...]`. See README.md.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-// ---- thresholds, from docs/theming.md --------------------------------------
+// ---- thresholds, from tools/theming/README.md --------------------------------------
 
 /// Flat pixels: per-channel tolerance and the share that must match.
 const FLAT_TOL: i32 = 2;

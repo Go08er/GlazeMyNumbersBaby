@@ -10,7 +10,7 @@
 # switch, then the pointer off it); standard at 360x600 (small).
 #
 # Excluded: the app's name in the sidebar's header (GMNB, DGMNB), which
-# docs/theming.md excludes. (The readout, widgets/display.rs, and the
+# tools/theming/README.md excludes. (The readout, widgets/display.rs, and the
 # keypads, widgets/keypad.rs, are compared with the rest: their text is
 # set as DGMNB sets it, the keys' labels about DGMNB's fractional cells.)
 dgmnb-standard-d0 gmnb-standard-d0

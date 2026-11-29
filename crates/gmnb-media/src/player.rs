@@ -1,4 +1,4 @@
-//! Playing animations (docs/theming-media.md, "The animation player").
+//! Playing animations (docs/theming-media.md, "Animated pictures").
 //!
 //! The thread that draws holds, for each animation, its **first** frame
 //! (the still one: what reduced motion, a preview and a tile show), the

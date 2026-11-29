@@ -4,7 +4,7 @@
 //!
 //! Every call records into the frame being drawn, as Luau's call does, with
 //! the same checks and caps (docs/theming-wasm.md and docs/theming.md's
-//! "Limits"): numbers out of range brought into range as Luau brings them, a
+//! "The draw API"): numbers out of range brought into range as Luau brings them, a
 //! number that isn't finite refused, a frame past its cost or its counts
 //! dropped. A call the host refuses is the hook's failure: the frame is not
 //! drawn, the hook is struck (three strikes turn it off), and the module

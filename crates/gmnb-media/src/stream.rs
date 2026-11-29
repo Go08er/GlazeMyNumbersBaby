@@ -1,6 +1,6 @@
 //! An animation decoded as it is shown: one frame after another, each
 //! composited onto the canvas as its format asks (docs/theming-media.md,
-//! "The animation player", compositing). Forward only: a frame behind
+//! "Animated pictures"). Forward only: a frame behind
 //! the stream's place starts the file again.
 //!
 //! What a stream holds between frames is one canvas and, for a file whose

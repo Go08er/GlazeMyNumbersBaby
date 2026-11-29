@@ -2,7 +2,7 @@
 
    Every look property reads a custom property that the theme engine
    writes from the checked style (crates/gmnb-theme; docs/theming.md, "How
-   style reaches the app"): no colour, size or font of a surface is written
+   a style is resolved"): no colour, size or font of a surface is written
    here. */
 
 /* ------------------------------------------------------------- window */

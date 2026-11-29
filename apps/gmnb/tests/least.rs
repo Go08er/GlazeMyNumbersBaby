@@ -1,7 +1,6 @@
 //! The least window: GMNB started at 300 × 400 on a private compositor,
 //! on every page, light and dark, in the base look, is still 300 × 400 when
-//! it has laid itself out (docs/theming.md, open point 2: a new window may
-//! shrink to 300 × 400). What fits is only the window's size; how it reads
+//! it has laid itself out (a new window may shrink to 300 × 400). What fits is only the window's size; how it reads
 //! at that size is for the eye.
 //!
 //! It needs a display: `GMNB_TEST_WAYLAND_DISPLAY` (or

@@ -1,4 +1,4 @@
-//! The resolved style (docs/theming.md, "Resolving a style"): `T0`, the
+//! The resolved style (docs/theming.md, "How a style is resolved"): `T0`, the
 //! theme's tokens merged over it, `E0` worked out from those, the theme's
 //! elements merged over that and checked, giving a typed [`Style`].
 

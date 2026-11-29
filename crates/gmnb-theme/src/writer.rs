@@ -1,4 +1,4 @@
-//! What the app's CSS providers hold (docs/theming.md, "The pieces").
+//! What the app's CSS providers hold.
 //!
 //! Two of them, both a `:root` block of custom properties:
 //!

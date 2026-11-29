@@ -7,7 +7,7 @@
 //! No number is held to a range beyond that: how large a theme makes its
 //! sizes, blurs, gaps and times is the theme's. Values that merge (fonts, text, surfaces, controls) are
 //! checked onto their base, field by field; lists, states and transitions
-//! are taken whole (docs/theming.md, "Resolving a style").
+//! are taken whole (docs/theming.md, "How a style is resolved").
 
 use std::collections::BTreeMap;
 

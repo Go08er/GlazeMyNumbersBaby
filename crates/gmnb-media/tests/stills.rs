@@ -1,6 +1,5 @@
 //! Still pictures through the app's own decoders: good files of every
-//! kind, and hostile ones (docs/theming-media.md, "Decoding stills" and
-//! test 7).
+//! kind, and hostile ones (docs/theming-media.md, "Still pictures").
 
 mod common;
 

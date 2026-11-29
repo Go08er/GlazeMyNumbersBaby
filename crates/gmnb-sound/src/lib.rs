@@ -1,5 +1,4 @@
-//! GMNB's theme sounds (docs/theming-media.md, "Sound" and "The mixer and
-//! the stream"): a synthesiser that renders a recipe to the same samples
+//! GMNB's theme sounds (docs/theming-media.md, "Sound"): a synthesiser that renders a recipe to the same samples
 //! everywhere, WAV and Ogg Vorbis files, a small mixer, and an output that
 //! speaks PulseAudio's protocol.
 //!

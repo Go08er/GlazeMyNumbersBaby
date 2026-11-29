@@ -115,7 +115,7 @@ struct Frames {
 ///
 /// A theme's file is never handed to the toolkit's loaders: a picture
 /// reaches it as pixels the app's own decoders made
-/// (docs/theming-media.md, "Decoding stills"). They are made here, the
+/// (docs/theming-media.md, "Still pictures"). They are made here, the
 /// first time a picture is drawn: after the hook that drew it has
 /// returned, so never on a theme's time.
 #[derive(Default)]

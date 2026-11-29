@@ -1,5 +1,5 @@
 //! Swirls' paint (`apps/gmnb/themes/swirls/paint.wasm`): the field pass of
-//! docs/theming-media.md ("The field pass, exactly") and the ramp's table,
+//! docs/theming-media.md ("Fields through a module") and the ramp's table,
 //! as `gmnb_media::field` and `gmnb.ramp` made them in GMNB until 0.4, step
 //! for step in 32-bit floats. A coarse grid of numbers the theme worked
 //! out, glided between two snapshots, is interpolated for every pixel of a

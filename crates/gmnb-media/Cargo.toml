@@ -8,7 +8,7 @@ rust-version.workspace = true
 authors.workspace = true
 
 # Everything here is Rust: no native library joins GMNB's list
-# (docs/theming-media.md, "Where the code lives"). DGMNB links none of it.
+# (docs/theming-media.md, "Pictures"). DGMNB links none of it.
 [dependencies]
 # The version DGMNB's own dependencies already bring (tiny-skia's): one
 # `png` in the lock file.

@@ -1,5 +1,6 @@
 //! A stand-in for the app between an event and its plays
-//! (docs/theming-media.md, "From event to sound", steps 1 to 4): the
+//! (docs/theming-media.md, "Which sound for which event" and
+//! "Deciding in code"): the
 //! app's own decision (`gmnb_theme::sound::decide`, which the app's
 //! `apps/gmnb/src/sound.rs` calls too), with a `ctx` as the app has it
 //! just after the theme was loaded, and events made as the app makes

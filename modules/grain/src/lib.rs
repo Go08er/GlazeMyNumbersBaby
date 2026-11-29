@@ -1,7 +1,7 @@
 //! Aurora's grain (compiled into `modules/aurora`'s `theme.wasm`, and built
 //! alone by the theme checks outside the repo): a square of
 //! speckles, by the fixed recipe `gmnb.noise` made them with in GMNB until
-//! 0.4 (docs/theming-media.md, "Grain"), the same bytes. Film grain hides a
+//! 0.4 (docs/theming-media.md, "Grain through a module"), the same bytes. Film grain hides a
 //! gradient's banding and makes it feel like a material.
 //!
 //! It is `no_std`, has no dependencies and imports nothing; its memory is

@@ -1,4 +1,4 @@
-//! The output (docs/theming-media.md, "The mixer and the stream"):
+//! The output (docs/theming-media.md, "When sounds play, and when they don't"):
 //! PulseAudio's native protocol over its unix socket, spoken by the
 //! `pulseaudio` crate. PipeWire's `pipewire-pulse` and PulseAudio itself
 //! serve it.

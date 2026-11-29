@@ -1,5 +1,5 @@
-//! Theme sounds in the app (docs/theming-media.md, "From event to sound",
-//! "Settings", "Environment hooks").
+//! Theme sounds in the app (docs/theming-media.md, "Which sound for which
+//! event", "When sounds play, and when they don't").
 //!
 //! [`Voice`] is the app's one sound engine and what it knows of the theme
 //! loaded: the theme's sounds (a [`Bank`]) and who chooses among them (a
@@ -192,7 +192,7 @@ impl Voice {
     }
 
     /// One event, in window coordinates, from a window `width` wide, at
-    /// `now`: what it plays ("From event to sound"). The caller has
+    /// `now`: what it plays (docs/theming-media.md, "Which sound for which event"). The caller has
     /// checked that the window is in use and has been on screen for
     /// [`SETTLING`].
     pub fn hear(

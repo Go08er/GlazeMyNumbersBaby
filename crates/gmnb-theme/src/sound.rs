@@ -29,8 +29,8 @@ use crate::theme::{Theme, safe_relative};
 
 // ---- Events, as sound takes them ------------------------------------------------
 
-/// Whether sound answers an event at all ("From event to sound", step 1,
-/// the part that is the event's): a press, a result, an error, a change
+/// Whether sound answers an event at all (docs/theming-media.md, "When
+/// sounds play, and when they don't": the part that is the event's): a press, a result, an error, a change
 /// of mode or of an option, and not a control operated through the
 /// accessibility interface (speech is that person's feedback).
 pub fn answers(event: &Event) -> bool {
@@ -129,8 +129,8 @@ pub struct Decision {
     pub failed: Option<crate::ThemeError>,
 }
 
-/// What an event plays: "From event to sound", steps 1 to 4, as the app
-/// decides it (the app, and the tools that render and test a theme's
+/// What an event plays: docs/theming-media.md, "Which sound for which event" and
+/// "Deciding in code", as the app decides it (the app, and the tools that render and test a theme's
 /// sounds without it, share this). Sound answers the event or not; the
 /// theme's `sound(event, ctx)` decides first; what it leaves to the table
 /// (`nil`, or a failure) the table decides: the event's name, its row,
@@ -806,7 +806,7 @@ const FILTERS: [(&str, FilterKind); 3] = [
 ];
 
 /// A filter's frequency: hertz, not below 0. (The synthesiser takes 20 to
-/// 20,000 of it: its domain, docs/theming-media.md.)
+/// 20,000 of it: its domain, docs/theming-media.md, "Making a sound".)
 fn filter_freq(v: &Value, path: &str, notes: &mut Notes) -> Option<f64> {
     at_least(v, path, 0.0, notes)
 }

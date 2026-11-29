@@ -40,7 +40,7 @@ pub struct Settings {
     /// "Use the desktop's accent colour": off, themes are told of none.
     pub system_accent: bool,
     /// Settings → Sound → Theme sounds (docs/theming-media.md,
-    /// "Settings"). The app's, not a theme's.
+    /// "When sounds play, and when they don't"). The app's, not a theme's.
     pub sound: bool,
     /// The sounds' volume, 0 to 1; the gain is its square (0.5: -12 dB).
     pub sound_volume: f64,
@@ -337,7 +337,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Coming from 0.2 (docs/theming.md, "How options are saved"): the
+    /// Coming from 0.2 (docs/theming.md, "Options"): the
     /// base look, Aurora as it was left, an opaque GPU window.
     #[test]
     fn older_settings_start_on_the_base_look_with_aurora_as_it_was() {

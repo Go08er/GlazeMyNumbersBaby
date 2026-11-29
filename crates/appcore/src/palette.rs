@@ -222,7 +222,7 @@ pub fn scrim_reads(
 
 /// What faint text needs: the placeholder and the bits' indexes, which
 /// DGMNB draws in `fg_faint` at 2.49:1 and 2.46:1 in its light palette
-/// (docs/theming.md, open point 9).
+/// (tools/theming/README.md).
 pub const FAINT_CONTRAST: f32 = 2.45;
 
 /// Faint text straight on a see-through window (the bits' indexes, on the

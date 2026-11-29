@@ -1,5 +1,5 @@
 //! Still pictures: a PNG, JPEG, WebP or GIF file decoded to RGBA8 by the
-//! app's own decoders (docs/theming-media.md, "Decoding stills").
+//! app's own decoders (docs/theming-media.md, "Still pictures").
 
 use std::io::Cursor;
 

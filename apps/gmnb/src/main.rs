@@ -63,7 +63,7 @@ static FALLBACKS: [(&str, &[u8]); 5] = [
     ),
 ];
 
-/// The structure stylesheet (docs/theming.md, "The pieces").
+/// The structure stylesheet: selectors and layout (`style.css`).
 pub const STYLESHEET: &str = include_str!("style.css");
 
 /// `--theme <id>`: the theme for this run (`base`: the base look), without

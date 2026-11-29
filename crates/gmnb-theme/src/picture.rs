@@ -16,7 +16,7 @@
 //!
 //! **Nothing is decoded while a theme's code runs.** Making a picture
 //! reads its file and looks at its header (docs/theming-media.md,
-//! "Decoding stills"): what kind it is, by its first bytes, and how big.
+//! "Pictures"): what kind it is, by its first bytes, and how big.
 //! An animation's frames are counted, none decoded. The pixels are made
 //! when the app first draws the picture ([`Pictures::still`],
 //! [`Pictures::animation`]), after the hook that drew it has returned:

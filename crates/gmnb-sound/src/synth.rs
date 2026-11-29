@@ -1,4 +1,4 @@
-//! The synthesiser (docs/theming-media.md, "The synthesiser, exactly"): a
+//! The synthesiser (docs/theming-media.md, "Making a sound"): a
 //! recipe rendered once into interleaved stereo 16-bit samples at 48 kHz.
 //!
 //! The same recipe gives the same samples on every machine and in every

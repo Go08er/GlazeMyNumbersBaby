@@ -1,5 +1,5 @@
 //! The generated style: typed values written as CSS (docs/theming.md, "How
-//! style reaches the app").
+//! a style is resolved").
 //!
 //! Every value is written from typed data: numbers with their units,
 //! colours as `rgb()`/`rgba()`, family names as quoted strings with `"`
@@ -356,7 +356,7 @@ fn emit_fill(out: &mut BTreeMap<String, String>, path: &str, lead: &str, f: &Fil
 /// descent is its cap height, so the toolkit's baseline is the box's
 /// middle plus half the capitals: in a place an even number of pixels
 /// high, with this box and this padding, that is DGMNB's baseline exactly
-/// (docs/theming.md, "Text in its place"). Other fonts are centred the
+/// (see `exact_text` in the app's `window.rs`). Other fonts are centred the
 /// toolkit's way, as near as this gets them.
 pub fn text_line(size: f32) -> (f32, f32) {
     let half_cap = size * CAP_EM / 2.0;

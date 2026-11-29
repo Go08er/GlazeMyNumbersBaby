@@ -326,7 +326,7 @@ pub fn hide_ring_on_press(widget: &impl IsA<gtk::Widget>) {
 /// whole width (as when it may be ellipsized): Pango then places each
 /// line, to the fraction, at the start, the middle or the end of it, by
 /// the label's justification, set here from its alignment
-/// (docs/theming.md, "Text in its place").
+/// (DGMNB's own text is placed this way).
 pub fn exact_text(w: &impl IsA<gtk::Widget>) {
     let w = w.as_ref();
     if let Some(label) = w.downcast_ref::<gtk::Label>() {
@@ -545,7 +545,7 @@ impl WindowControls {
 /// Text is drawn as DGMNB draws it: unhinted outlines in grey levels,
 /// where the font puts them. (GTK's automatic choice at scale 1 hints them
 /// to the pixel grid, which moves and stretches every glyph by up to a
-/// pixel: docs/theming.md, "Text in its place".) Set for the app, over the
+/// pixel.) Set for the app, over the
 /// desktop's own settings: a widget's own font options leave GTK's
 /// automatic rendering rounding glyphs to whole pixels, which the
 /// chrome's labels can't take.
@@ -598,8 +598,8 @@ pub fn ephemeral() -> bool {
 }
 
 /// What the theme hub starts with: the saved settings, and what the
-/// environment asks of this run (docs/theming.md, "Environment hooks"),
-/// which is never saved.
+/// environment asks of this run (`GMNB_*` variables and the like), which
+/// is never saved.
 fn theme_config(
     store: Rc<crate::settings::Store>,
     built_ins: crate::theme::BuiltIns,

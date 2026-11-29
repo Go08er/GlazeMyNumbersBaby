@@ -1084,7 +1084,7 @@ impl Keypad {
         }
     }
 
-    /// The focus ring's `edge` (docs/theming.md, "FocusRing"), around the
+    /// The focus ring's `edge` (docs/theming.md, "Text, Surface, Control, State"), around the
     /// key holding the keyboard's focus with its ring shown: a line along
     /// each side of the ring the stylesheet draws round it, so that the
     /// ring is seen whatever it lies on. A key lies straight on the

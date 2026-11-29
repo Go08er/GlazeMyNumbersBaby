@@ -38,8 +38,8 @@ shot_d() {
 modes=(standard scientific programmer date graphing currency length)
 EQS='y=sin(x)*3;x^2/4-3;y<cos(x)-4'
 if [ "$WHICH" = base ]; then
-  # The whole comparison of the base look with DGMNB (docs/theming.md,
-  # "Acceptance: the base look is DGMNB's"): every pair of base.map, both
+  # The whole comparison of the base look with DGMNB (tools/theming/README.md,
+  # "What is measured, and the thresholds"): every pair of base.map, both
   # apps, each in a fresh profile, GMNB in its base look with DGMNB's
   # accent. Then the comparison itself, with base.map's exclusions only,
   # and every failing run of text. Exit status: 0 when every pair passes.

@@ -1,7 +1,6 @@
 //! Animations: each format's frames composited as the format asks,
 //! timelines read without decoding, hostile files, and the player with
-//! its thread (docs/theming-media.md, "The animation player" and tests 5
-//! and 8).
+//! its thread (docs/theming-media.md, "Animated pictures").
 
 mod common;
 

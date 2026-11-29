@@ -1,5 +1,5 @@
-# The whole comparison of the base look with DGMNB (docs/theming.md,
-# "Acceptance: the base look is DGMNB's"): `goldens.sh OUT BIN base`
+# The whole comparison of the base look with DGMNB (tools/theming/README.md,
+# "What is measured, and the thresholds"): `goldens.sh OUT BIN base`
 # captures every picture named here and runs `compare --batch OUT OUT
 # --map base.map`.
 #

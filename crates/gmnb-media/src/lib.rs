@@ -1,5 +1,4 @@
-//! A theme's pictures (docs/theming-media.md, "Pictures" and "For
-//! implementers"): what a file is, by its first bytes; stills decoded to
+//! A theme's pictures (docs/theming-media.md, "Pictures"): what a file is, by its first bytes; stills decoded to
 //! RGBA; and animations (GIF, APNG, animated WebP) streamed frame by frame
 //! on one thread. (The field pass,
 //! the app's until 0.4, is a theme's module now: `modules/field`.)
