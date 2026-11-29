@@ -1411,6 +1411,16 @@ or choose another theme and then this one". Every start after does the
 same, until you choose the theme again or press *Reload theme*, which
 loads it.
 
+Settings and About run a theme's file too: Settings runs every installed
+theme's for its name and description, and About → Legal for its credits.
+While each one runs, the file names that theme, and then it names again
+what it named before. So a theme that crashes or hangs there, even one
+that isn't chosen, is the one named at the next start. That start loads
+the chosen theme as usual, and Settings lists the theme named by its
+folder's name, with the words above under it, without running it; About
+leaves out its credits. It stays so until you choose it (or press
+*Reload theme* with it chosen), which runs it again.
+
 To get out of a theme that makes the window unusable, start GMNB with
 `--theme base` (or `GMNB_THEME=base`): it starts in the base look without
 changing the saved choice.

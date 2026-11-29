@@ -592,7 +592,11 @@ impl Hub {
     /// What Settings lists: the base look first, then the themes folder's
     /// (the built-in themes' ids first, in their order, then the rest by
     /// id), then `GMNB_THEME_DIR`'s. Each theme's file is run in a
-    /// throwaway sandbox for its name.
+    /// throwaway sandbox for its name, the crash marker naming it
+    /// meanwhile; but one the marker was left naming (a run before ended
+    /// while it was on, or while it ran for this list or for its credits)
+    /// isn't run: it is listed by its folder's name, with the marker's note,
+    /// till it is on again ([`crate::crash`], docs/directions.md §12.10).
     pub fn list(&self) -> Vec<Listed> {
         let mut out = vec![Listed {
             id: String::new(),
@@ -601,7 +605,18 @@ impl Hub {
             comes_with: false,
             error: None,
         }];
-        for l in themes::list(&self.sources()) {
+        let listed = self.sources().into_iter().map(|source| {
+            if crate::crash::left(&source.id) {
+                themes::Listing {
+                    id: source.id,
+                    origin: source.origin,
+                    meta: Err(crate::crash::NOTE.to_string()),
+                }
+            } else {
+                crate::crash::running(&source.id, || themes::listing(&source))
+            }
+        });
+        for l in listed {
             let (name, description, error) = match l.meta {
                 Ok(meta) => (meta.name, meta.description.unwrap_or_default(), None),
                 Err(e) => (l.id.clone(), String::new(), Some(e)),
@@ -1870,7 +1885,10 @@ fn first_missing(path: &Path) -> Option<PathBuf> {
 /// About → Legal: a title and a text each. The built-in themes' always,
 /// first, from GMNB's own copies: their fonts and pictures are in GMNB
 /// itself, whether their folders are there, changed or deleted; then what
-/// each folder credits (what is already listed is not listed again).
+/// each folder credits (what is already listed is not listed again). Each
+/// theme's file is run with the crash marker naming it, and one the marker
+/// was left naming isn't run, its own copy's neither, till it is on again
+/// ([`Hub::list`]).
 fn credits(sources: &[Source]) -> Vec<(String, String)> {
     let built_in = themes::BUILT_IN
         .iter()
@@ -1888,11 +1906,15 @@ fn credits(sources: &[Source]) -> Vec<(String, String)> {
         .filter(|s| s.origin != Origin::BuiltIn && !as_carried(s))
         .cloned();
     let mut out: Vec<(String, String)> = Vec::new();
-    for theme in built_in
-        .chain(users)
-        .filter_map(|source| Theme::load(source).ok())
-    {
-        for credit in theme.credits() {
+    let credited = |source: Source| {
+        let id = source.id.clone();
+        if crate::crash::left(&id) {
+            return None;
+        }
+        crate::crash::running(&id, || Theme::load(source).ok().map(|t| t.credits()))
+    };
+    for credits in built_in.chain(users).filter_map(credited) {
+        for credit in credits {
             if !out.contains(&credit) {
                 out.push(credit);
             }

@@ -1038,16 +1038,19 @@ pub struct Listing {
 /// What Settings lists: each theme's file is run in a throwaway sandbox
 /// for its name and description, which is then discarded.
 pub fn list(sources: &[Source]) -> Vec<Listing> {
-    sources
-        .iter()
-        .map(|source| Listing {
-            id: source.id.clone(),
-            origin: source.origin,
-            meta: Theme::load(source.clone())
-                .map(|t| t.def.meta.clone())
-                .map_err(|e| e.to_string()),
-        })
-        .collect()
+    sources.iter().map(listing).collect()
+}
+
+/// One theme of [`list`]: its file run in a throwaway sandbox for its name
+/// and description.
+pub fn listing(source: &Source) -> Listing {
+    Listing {
+        id: source.id.clone(),
+        origin: source.origin,
+        meta: Theme::load(source.clone())
+            .map(|t| t.def.meta.clone())
+            .map_err(|e| e.to_string()),
+    }
 }
 
 impl Theme {
