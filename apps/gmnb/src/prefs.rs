@@ -834,11 +834,17 @@ impl ThemeSettings {
                     return;
                 }
                 if t.ctx.hub.active() != id {
-                    t.ctx.hub.set_theme(&id);
-                    // (Watched before it is saved and the rows are built.)
-                    t.sync_watch();
+                    // Saved before the theme runs, so that a crash in its
+                    // load or its first `style` leaves the crash marker
+                    // naming the saved choice: the next start shows the
+                    // base look and says why. (Saved after, the start
+                    // after such a crash loaded the theme chosen before,
+                    // and said nothing.)
                     t.ctx.store.data.borrow_mut().active_theme = id.clone();
                     t.ctx.store.persist();
+                    t.ctx.hub.set_theme(&id);
+                    // (Watched before the rows are built.)
+                    t.sync_watch();
                     t.rebuild_options();
                     // The chosen theme's folder is watched wherever it
                     // falls, from now, not at the folder's next change.
