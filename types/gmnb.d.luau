@@ -551,6 +551,7 @@ export type SliderStyle = {
 export type SwitchStyle = {
 	width: number?,
 	height: number?,
+	knob_size: number?,
 	off: Color?,
 	on: Color?,
 	knob: Color?,

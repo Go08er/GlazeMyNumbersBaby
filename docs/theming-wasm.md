@@ -419,7 +419,7 @@ says (the call's name first):
 |---|---|
 | A pointer and length not inside the module's memory (but `picture_take`'s pixels: noted, and 0) | `N bytes at X aren't in the module's memory` (a value: `a value at X that isn't in its memory`) |
 | A frame that isn't one value | the reason: a frame that ends inside its value, an unknown tag, a key twice, … |
-| Text that isn't UTF-8 | `text that isn't UTF-8` (SVG data: `SVG path data that isn't UTF-8`); `print` prints nothing |
+| Text that isn't UTF-8 | `text that isn't UTF-8` (SVG data: `SVG path data that isn't UTF-8`), `print`'s too: it traps and prints nothing |
 | A paint that isn't one of this call's | `not a paint of this call` |
 | A picture's number that isn't one of the theme's | `not a picture of this theme` |
 | `picture_ready`'s or `picture_take`'s number that isn't a picture the theme fills (an image's, an animation's, one of `pixels_new`) | `not a picture the theme fills` |
