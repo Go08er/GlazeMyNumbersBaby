@@ -1,9 +1,8 @@
 //! The least window: GMNB started at 300 × 400 on a private compositor,
-//! on every page, light and dark, in the base look and in each built-in
-//! theme, is still 300 × 400 when it has laid itself out (docs/theming.md,
-//! open point 2: a new window may shrink to 300 × 400, whatever the
-//! theme). What fits is only the window's size; how it reads at that
-//! size is for the eye.
+//! on every page, light and dark, in the base look, is still 300 × 400 when
+//! it has laid itself out (docs/theming.md, open point 2: a new window may
+//! shrink to 300 × 400). What fits is only the window's size; how it reads
+//! at that size is for the eye.
 //!
 //! It needs a display: `GMNB_TEST_WAYLAND_DISPLAY` (or
 //! `DGMNB_TEST_WAYLAND_DISPLAY`, which the workspace's tests are run
@@ -161,26 +160,4 @@ fn every_page_fits(theme: &str) {
 #[test]
 fn the_base_look_keeps_the_least_window() {
     every_page_fits("base");
-}
-
-/// Sprinkles lets its keys shrink (short keys below 24 pixels: `keys.short`)
-/// and keeps the least window on every page.
-#[test]
-fn sprinkles_keeps_the_least_window() {
-    every_page_fits("sprinkles");
-}
-
-/// Aurora's keys and bits keep no least size, as the base's, and it keeps
-/// the least window on every page. (The graph's function analysis, not a
-/// page here, is 359 wide there: its header; the base's is 332.)
-#[test]
-fn aurora_keeps_the_least_window() {
-    every_page_fits("aurora");
-}
-
-/// Swirls' keys and bits keep no least size, as the base's, and it keeps
-/// the least window on every page.
-#[test]
-fn swirls_keeps_the_least_window() {
-    every_page_fits("swirls");
 }

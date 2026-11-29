@@ -1,7 +1,6 @@
-//! The keyboard's focus ring in the running app (docs/theming.md, "The
-//! focus ring", readability rule 5): GMNB started on a private compositor,
-//! a key given the focus with its ring shown (`GMNB_FOCUS`), and the
-//! window pictured.
+//! The base look's keyboard focus ring in the running app: GMNB started on
+//! a private compositor, a key given the focus with its ring shown
+//! (`GMNB_FOCUS`), and the window pictured.
 //!
 //! It needs a display: `GMNB_TEST_WAYLAND_DISPLAY` (or
 //! `DGMNB_TEST_WAYLAND_DISPLAY`, which the workspace's tests are run
@@ -124,49 +123,6 @@ fn pixel(p: &Pixbuf, x: i32, y: i32) -> [u8; 3] {
 
 fn near(a: [u8; 3], b: [u8; 3]) -> bool {
     a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 6)
-}
-
-/// Swirls' ring is the paint's own gold (white in the Marble bands), 3 px
-/// at 5 px out, and the paint around a key is gold too where the warm
-/// band flows: the equals key, filled with it, lost its ring there. Its
-/// edge, a line of the dark band along each side of the ring, is drawn
-/// around the key: left of the key, 1.5 px out, the dark band; 3.5 px out,
-/// the gold; 5.5 px out, the dark band again. Without the edge those were
-/// whatever the paint was doing.
-#[test]
-fn swirls_ring_has_its_edge_round_a_key() {
-    let Some(display) = display() else {
-        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
-        return;
-    };
-    for (bands, gold, dark) in [
-        ("party", [0xff, 0xcf, 0x29], [0x01, 0x06, 0x09]),
-        ("marble", [0xf5, 0xfa, 0xff], [0x02, 0x05, 0x07]),
-    ] {
-        let options = format!("bands={bands}");
-        let (p, [x, y, _w, h]) = pictured(
-            &display,
-            "wc-eq",
-            &[("GMNB_THEME", "swirls"), ("GMNB_THEME_OPTIONS", &options)],
-        );
-        // Along the middle of the key's left side, the pixels 2, 3 to 5
-        // and 6 out.
-        let mid = y + h / 2;
-        let at = |out: i32| pixel(&p, x - out, mid);
-        for (out, want, what) in [
-            (2, dark, "the inner edge"),
-            (3, gold, "the ring"),
-            (4, gold, "the ring"),
-            (5, gold, "the ring"),
-            (6, dark, "the outer edge"),
-        ] {
-            assert!(
-                near(at(out), want),
-                "{bands}: {what}, {out} px out: {:?}, not {want:?}",
-                at(out)
-            );
-        }
-    }
 }
 
 /// The base look's ring is DGMNB's: 2 px of `accent_text` touching the
