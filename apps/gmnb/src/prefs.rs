@@ -403,8 +403,9 @@ struct ThemeSettings {
     /// Each tile a `preview` draws, with its option and its choice: they
     /// are drawn again when `ctx` changes.
     tiles: RefCell<Vec<(Tile, OptionDef, gmnb_theme::theme::Choice)>>,
-    /// The `ctx` the tiles are drawn for: each is drawn once for each.
-    tiles_ctx: RefCell<Option<gmnb_theme::Ctx>>,
+    /// The `ctx` the rows' `visible` and the tiles were last asked for:
+    /// each is asked once for each ([`ThemeSettings::want_ctx`]).
+    asked_ctx: RefCell<Option<gmnb_theme::Ctx>>,
     /// The calls into the theme still to make (`visible`, `preview`), in
     /// passes that never hold the window.
     turns: Rc<paced::Turns>,
@@ -502,7 +503,7 @@ impl ThemeSettings {
             options_box,
             rows: RefCell::default(),
             tiles: RefCell::default(),
-            tiles_ctx: RefCell::default(),
+            asked_ctx: RefCell::default(),
             turns: paced::Turns::new(),
             tiles_epoch: std::cell::Cell::new(0),
             building: std::cell::Cell::new(false),
@@ -511,15 +512,16 @@ impl ThemeSettings {
             pending: Rc::default(),
         });
         {
-            // The desktop's accent, light and dark: the tiles follow. One
-            // subscription for them all (one a grid drew every grid's
-            // tiles again, for each grid).
+            // The desktop's accent, light and dark, the opacity: whether
+            // each row is shown, then the tiles, follow. One subscription
+            // for them all (one a grid drew every grid's tiles again, for
+            // each grid).
             let weak = Rc::downgrade(&this);
             this.ctx
                 .hub
                 .subscribe_style(&this.options_box, move |_, _| {
                     if let Some(t) = weak.upgrade() {
-                        t.draw_tiles();
+                        t.follow_ctx();
                     }
                 });
         }
@@ -985,7 +987,7 @@ impl ThemeSettings {
         } else {
             self.ctx.store.persist();
         }
-        self.want_tiles();
+        self.want_ctx();
         self.ask();
         self.sync_report();
     }
@@ -1008,31 +1010,40 @@ impl ThemeSettings {
         });
     }
 
-    /// Has the theme draw every tile again (still pictures, for the
-    /// `ctx` there is now), once for each `ctx`; not while the options
-    /// are being built or changed in a batch (they are drawn after).
-    fn draw_tiles(self: &Rc<Self>) {
+    /// Asks the theme again whether each row is shown, then has it draw
+    /// every tile again (still pictures), for the `ctx` there is now, once
+    /// for each `ctx` (the style changed: the desktop's light or dark, its
+    /// accent, the opacity); not while the options are being built or
+    /// changed in a batch (they are asked after).
+    fn follow_ctx(self: &Rc<Self>) {
         if self.building.get() {
             return;
         }
-        self.want_tiles();
+        self.want_ctx();
         self.ask();
     }
 
-    /// Every tile, to be drawn for the `ctx` there is now, if it hasn't
-    /// been asked for that one. Each keeps the picture it has until then.
-    fn want_tiles(&self) {
+    /// Every row with a `visible`, to be asked again, then every tile, to
+    /// be drawn, for the `ctx` there is now, if they haven't been asked for
+    /// that one ([`asks_for_ctx`]). Each row and tile keeps what it shows
+    /// until then. (Only the tiles were: an option a `visible` of
+    /// `ctx.dark` hid stayed hidden as the desktop turned dark with
+    /// Settings open, till an option changed or Settings opened again.)
+    fn want_ctx(&self) {
         if self.building.get() || self.tiles_epoch.get() != self.ctx.hub.epoch() {
             return;
         }
         let ctx = self.ctx.hub.frame_ctx();
-        if self.tiles_ctx.borrow().as_ref() == Some(&ctx) {
-            return;
+        let asks = asks_for_ctx(
+            self.asked_ctx.borrow().as_ref(),
+            &ctx,
+            self.rows.borrow().iter().map(|(_, o)| o.visible.is_some()),
+            self.tiles.borrow().len(),
+        );
+        for ask in asks {
+            self.turns.ask(ask);
         }
-        for n in 0..self.tiles.borrow().len() {
-            self.turns.ask(Ask::Tile(n));
-        }
-        self.tiles_ctx.replace(Some(ctx));
+        self.asked_ctx.replace(Some(ctx));
     }
 
     /// Every row with a `visible`, to be asked again.
@@ -1129,7 +1140,7 @@ impl ThemeSettings {
         self.tiles.borrow_mut().clear();
         // What was asked of the rows that were is forgotten.
         self.turns.stop();
-        self.tiles_ctx.replace(None);
+        self.asked_ctx.replace(None);
         self.tiles_epoch.set(self.ctx.hub.epoch());
         let defs = self.ctx.hub.option_defs();
         let values = self.ctx.hub.option_values();
@@ -1157,8 +1168,7 @@ impl ThemeSettings {
         // Whether each row is shown, then each tile's picture: the first
         // pass now, so a theme whose hooks are quick shows them all at
         // once; until its picture comes, a tile shows its place.
-        self.want_visible();
-        self.want_tiles();
+        self.want_ctx();
         self.ask();
         self.sync_report();
     }
@@ -1238,7 +1248,7 @@ impl ThemeSettings {
                 flow.update_property(&[gtk::accessible::Property::Label(&def.label)]);
                 let (w, h) = PREVIEW_SIZE;
                 for choice in choices {
-                    // Drawn in the passes that follow (`want_tiles`).
+                    // Drawn in the passes that follow (`want_ctx`).
                     let tile = Tile::new(w, h);
                     tile.set_halign(gtk::Align::Center);
                     self.tiles
@@ -1997,6 +2007,27 @@ fn written_decimals(x: f64) -> Option<usize> {
     (significant.trim_start_matches('0').len() <= 15).then_some(fraction.len())
 }
 
+/// What Settings asks the theme again for `now`, the `ctx` there is,
+/// `asked` being the one its rows and tiles were last asked for (none
+/// since they were built): nothing, for that same `ctx` (a change of
+/// style that leaves it as it was); for another, each row that has a
+/// `visible` (`visible`, row by row: whether it has one), then each of the
+/// `tiles`.
+fn asks_for_ctx(
+    asked: Option<&gmnb_theme::Ctx>,
+    now: &gmnb_theme::Ctx,
+    visible: impl IntoIterator<Item = bool>,
+    tiles: usize,
+) -> Vec<Ask> {
+    if asked == Some(now) {
+        return Vec::new();
+    }
+    let rows = visible.into_iter().enumerate().filter(|(_, v)| *v);
+    rows.map(|(n, _)| Ask::Visible(n))
+        .chain((0..tiles).map(Ask::Tile))
+        .collect()
+}
+
 /// What a theme's slider moved to `raw` does, `saved` being the value the
 /// theme has: the value it would be told of it (brought into range and
 /// onto a step, [`OptionDef::accept`]), which the row shows, and whether
@@ -2085,6 +2116,39 @@ mod tests {
             apart.dedup();
             assert_eq!(apart, all, "{min} to {max} by {step}");
         }
+    }
+
+    /// The desktop turning dark with Settings open asks the theme again
+    /// whether each row that has a `visible` is shown, before the tiles
+    /// (only the tiles were asked: an option shown only in the dark stayed
+    /// hidden till an option changed), and so does its turning light
+    /// again; a change of style that leaves `ctx` as it was asks nothing.
+    #[test]
+    fn a_change_of_ctx_asks_each_visible_again_before_the_tiles() {
+        use gmnb_theme::Ctx;
+        let light = Ctx::default();
+        let dark = Ctx {
+            dark: true,
+            ..Ctx::default()
+        };
+        // Rows 0 and 2 have a `visible`, row 1 hasn't; two tiles.
+        let rows = [true, false, true];
+        let all = vec![Ask::Visible(0), Ask::Visible(2), Ask::Tile(0), Ask::Tile(1)];
+        assert_eq!(asks_for_ctx(Some(&light), &dark, rows, 2), all);
+        assert_eq!(asks_for_ctx(Some(&dark), &light, rows, 2), all);
+        let accent = Ctx {
+            accent: Some([0.2, 0.4, 0.8]),
+            ..dark.clone()
+        };
+        assert_eq!(asks_for_ctx(Some(&dark), &accent, rows, 2), all);
+        // Once for each `ctx`.
+        assert_eq!(asks_for_ctx(Some(&dark), &dark, rows, 2), []);
+        // Rows just built: every one with a `visible`, with no tiles too.
+        assert_eq!(
+            asks_for_ctx(None, &light, rows, 0),
+            [Ask::Visible(0), Ask::Visible(2)]
+        );
+        assert_eq!(asks_for_ctx(None, &light, [false], 0), []);
     }
 
     /// A slider dragged within one step changes nothing: the value the

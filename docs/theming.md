@@ -1189,8 +1189,10 @@ Common fields: `id` (letters, digits, `_`; unique in the theme), `label`,
 `group` sit under that heading, in the order given), `default`.
 
 - **`visible(options, ctx)`** returns whether the option is shown now. It
-  is asked again after every change. Only `false` hides the option: if
-  the function fails or returns anything else, the option is shown.
+  is asked again after every change of an option, and, while Settings is
+  open, when `ctx` changes (the desktop turning dark, say), before the
+  tiles are drawn again. Only `false` hides the option: if the function
+  fails or returns anything else, the option is shown.
 - **`actions`** are small buttons at the end of an option's row. An
   action's `run(options, ctx)` returns the options to change:
 
