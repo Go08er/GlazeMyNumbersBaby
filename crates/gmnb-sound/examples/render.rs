@@ -9,9 +9,11 @@
 //!
 //! - every sound the theme makes, named as `GMNB_SOUND_DUMP` names them
 //!   (`03-<hash>.wav`: its order, and a hash of its recipe or file name),
-//!   those its `sound` function makes as it is asked too: each joins the
-//!   sounds after the take that made it, as it joins the app's ([`Bank`]),
-//!   so that take plays it no more than the app's event does;
+//!   those its `style` and its `sound` function make as they run too: each
+//!   joins the sounds after the hook that made it, as it joins the app's
+//!   ([`Bank`]), so the take that made it plays it no more than the app's
+//!   event does. `style` runs where the app runs it ([`Styler`]): as the
+//!   theme is loaded, and for each `ctx` an option's value gives;
 //! - for every event the app has a name for, `event-<name>.wav`: eight of
 //!   that event in a row, as the mixer would play them, on eight different
 //!   keys spread across the window. Each is decided as the app decides it:
@@ -49,9 +51,9 @@ use std::sync::Arc;
 use gmnb_sound::{
     EventName, Mixer, Pan, Pick, Play, Slot, SoundSource, Varied, dump_name, prepare_all, wav,
 };
-use gmnb_theme::OptionValue;
 use gmnb_theme::events::{Cause, EventKind, KeyKind, Page};
 use gmnb_theme::theme::{OptionDef, OptionKind, Source, Theme};
+use gmnb_theme::{Ctx, OptionValue};
 use stand_in::{By, StandIn};
 
 /// How many of an event are played in its file, and how far apart at
@@ -122,9 +124,9 @@ fn pcm<'a>(play: &Play, sounds: &'a Sounds) -> Option<&'a Arc<[i16]>> {
 }
 
 /// The theme's sounds as the app's bank has them: those it made as it was
-/// loaded, then each one its `sound` function makes, added after the hook
-/// that made it, as the app adds it ([`Bank::take`]). Each is written to
-/// its own file as it is added.
+/// loaded, then each one its `style` or its `sound` function makes, added
+/// after the hook that made it, as the app adds it ([`Styler::run`],
+/// [`Bank::take`]). Each is written to its own file as it is added.
 struct Bank<'a> {
     out: &'a Path,
     /// By place (a `SoundId` less one): its samples, `None` if it plays
@@ -136,22 +138,22 @@ struct Bank<'a> {
     bytes: usize,
     /// How long making them took.
     took: std::time::Duration,
-    /// What the author should know of the sounds the function made.
+    /// What the author should know of the sounds its hooks made.
     notes: Vec<String>,
 }
 
 impl Bank<'_> {
     /// Makes the sounds the theme has made since the last look, and
-    /// writes each to its file. `made_for`: the take whose hooks made them
+    /// writes each to its file. `by`: the hook that made them, and for what
     /// (`None`: the theme as it was loaded).
-    fn make(&mut self, theme: &Theme, made_for: Option<&str>) -> Result<(), String> {
+    fn make(&mut self, theme: &Theme, by: Option<&str>) -> Result<(), String> {
         if theme.sounds_declared() <= self.sounds.len() {
             return Ok(());
         }
         let all = theme.sounds().sounds;
         let from = self.sounds.len().min(all.len());
-        if let Some(take) = made_for {
-            let _ = writeln!(self.lines, "  made by the sound function for {take}:");
+        if let Some(by) = by {
+            let _ = writeln!(self.lines, "  made by {by}:");
         }
         let started = std::time::Instant::now();
         let made = prepare_all(&all[from..]);
@@ -189,12 +191,13 @@ impl Bank<'_> {
         Ok(())
     }
 
-    /// What a take plays, once the hooks it ran (`plays` is what they
-    /// chose) are done: a sound they made joins the bank now, as in the
-    /// app, where it is then rendered and plays from then on. So a play of
-    /// a sound made during this take (one at `ready` or after, the bank's
-    /// size before the take) is left out of it: in the app it isn't ready
-    /// yet, and the event that made it misses it.
+    /// What a take plays, once the hooks it ran (`plays` is what its
+    /// `sound` chose) are done: a sound they made joins the bank now, as in
+    /// the app, where it is then rendered and plays from then on. So a play
+    /// of a sound made during this take (one at `ready` or after, the
+    /// bank's size before the take: by the `sound` function, or by the
+    /// `style` an option's new value ran) is left out of it: in the app it
+    /// isn't ready yet, and the event that made it misses it.
     fn take(
         &mut self,
         theme: &Theme,
@@ -202,7 +205,7 @@ impl Bank<'_> {
         ready: usize,
         take: &str,
     ) -> Result<Vec<Play>, String> {
-        self.make(theme, Some(take))?;
+        self.make(theme, Some(&format!("the sound function for {take}")))?;
         let made_now = |p: &Play| {
             p.sound
                 .index()
@@ -213,13 +216,40 @@ impl Bank<'_> {
             let mut ids: Vec<String> = missed.iter().map(|p| p.sound.0.to_string()).collect();
             ids.dedup();
             self.notes.push(format!(
-                "{take}: sound {} left out: the sound function made it for this event, and in \
-                 the app a sound made in a hook plays once it is rendered, from the next event \
-                 on",
+                "{take}: sound {} left out: the theme made it for this event, and in the app a \
+                 sound made in a hook plays once it is rendered, from the next event on",
                 ids.join(", ")
             ));
         }
         Ok(plays)
+    }
+}
+
+/// The theme's `style`, run where the app runs it before `sound` hears an
+/// event (`Hub::apply`): with the `ctx` the app has then, as the theme is
+/// loaded (once its sounds are banked) and whenever an option changes it.
+/// As `Theme::style` does, it runs only for a `ctx` other than the last it
+/// ran for without failing; what it set is there for `sound`, and a sound
+/// it made joins the bank after it, as `Hub::restyle` hands it over. Its
+/// result, the look, is no concern of the sounds.
+struct Styler {
+    last: Option<Ctx>,
+    /// Its failures, as the app notes them.
+    notes: Vec<String>,
+}
+
+impl Styler {
+    /// Runs `style` for `ctx` if the theme's last style isn't for it, and
+    /// banks what it made (`what`: for what it ran).
+    fn run(&mut self, theme: &Theme, ctx: &Ctx, bank: &mut Bank, what: &str) -> Result<(), String> {
+        if self.last.as_ref() == Some(ctx) {
+            return Ok(());
+        }
+        match theme.style_value(ctx) {
+            Ok(_) => self.last = Some(ctx.clone()),
+            Err(e) => self.notes.push(format!("style(): {e}")),
+        }
+        bank.make(theme, Some(&format!("its style, {what}")))
     }
 }
 
@@ -475,8 +505,8 @@ fn run(theme_path: &Path, out: &Path) -> Result<String, String> {
     };
 
     let declared = theme.sounds();
-    // What comes after the theme's sounds, which are listed once the
-    // function has made the ones it makes as it is asked.
+    // What comes after the theme's sounds, which are listed once its hooks
+    // have made the ones they make as they run.
     let mut index = String::new();
     let mut tsv = String::new();
     let mut bank = Bank {
@@ -489,12 +519,20 @@ fn run(theme_path: &Path, out: &Path) -> Result<String, String> {
         notes: Vec::new(),
     };
     bank.make(&theme, None)?;
+    // As the app shows a theme (`Hub::show_afresh`): the sounds it made as it
+    // was loaded are banked, then its `style` runs for the `ctx` it starts
+    // with, before any event.
+    let mut styler = Styler {
+        last: None,
+        notes: Vec::new(),
+    };
+    let mut app = StandIn::new(&theme);
+    styler.run(&theme, app.ctx(), &mut bank, "as the theme was loaded")?;
 
     let _ = writeln!(
         index,
         "\nEvents ({TAKES} in a row, on {TAKES} keys from the left of the window to the right):"
     );
-    let mut app = StandIn::new(&theme);
     for name in EVENTS {
         let mut takes = Vec::new();
         let mut deciders = Vec::new();
@@ -598,13 +636,17 @@ fn run(theme_path: &Path, out: &Path) -> Result<String, String> {
             // one at its default, as a user changing that one option in a
             // fresh profile hears it: a stand-in of its own.
             let mut asker = StandIn::new(&theme);
+            let again = format!("at the defaults again, before {}", option.id);
+            styler.run(&theme, asker.ctx(), &mut bank, &again)?;
             for (value, file) in preview_values(option).into_iter().zip(files) {
                 let text = value_text(&value);
                 let name = format!("{}={text}", option.id);
                 let ready = bank.sounds.len();
-                // The app's `ctx` has the new value by the time the theme
-                // is told of the change.
+                // The app's `ctx` has the new value, and its `style` has
+                // run for it, by the time the theme is told of the change
+                // (`Hub::set_options`).
                 asker.set_option(&option.id, value.clone());
+                styler.run(&theme, asker.ctx(), &mut bank, &format!("for {name}"))?;
                 let (plays, _) = asker.decide(&stand_in::option(&option.id, value));
                 let plays = bank.take(&theme, plays, ready, &name)?;
                 if plays.is_empty() {
@@ -626,6 +668,12 @@ fn run(theme_path: &Path, out: &Path) -> Result<String, String> {
 
     // As somebody types: a fresh stand-in, the options at their defaults.
     let mut typist = StandIn::new(&theme);
+    styler.run(
+        &theme,
+        typist.ctx(),
+        &mut bank,
+        "at the defaults again, before typing",
+    )?;
     let step = RATE / TYPING_RATE;
     let takes: Vec<(usize, Vec<Play>)> = typing(&mut typist, &mut bank)?
         .into_iter()
@@ -642,6 +690,7 @@ fn run(theme_path: &Path, out: &Path) -> Result<String, String> {
     let mut notes: Vec<String> = theme.notes.list.iter().map(|n| n.to_string()).collect();
     notes.extend(theme.take_sound_notes().iter().map(|n| n.to_string()));
     notes.extend(theme.take_log());
+    notes.append(&mut styler.notes);
     notes.extend(std::mem::take(&mut app.notes));
     notes.extend(std::mem::take(&mut typist.notes));
     notes.append(&mut bank.notes);
@@ -654,7 +703,7 @@ fn run(theme_path: &Path, out: &Path) -> Result<String, String> {
     }
 
     // The theme's sounds first: those it made as it was loaded, then those
-    // its function made, each after the take it made them for.
+    // its hooks made, each after the hook that made them.
     let mut head = String::new();
     let _ = writeln!(head, "{} ({})", theme.def.meta.name, dir.display());
     let _ = writeln!(head, "\nSounds, in the order the theme makes them:");

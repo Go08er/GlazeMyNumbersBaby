@@ -62,6 +62,11 @@ impl<'a> StandIn<'a> {
         self.ctx.options.insert(id.to_string(), value);
     }
 
+    /// The `ctx` its hooks are told.
+    pub fn ctx(&self) -> &Ctx {
+        &self.ctx
+    }
+
     fn take_notes(&mut self) {
         let notes = self.theme.take_sound_notes();
         self.notes.extend(notes.iter().map(|n| n.to_string()));
