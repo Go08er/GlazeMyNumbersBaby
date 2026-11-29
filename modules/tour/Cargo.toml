@@ -1,8 +1,8 @@
 # The SDK's tour: a test theme whose background calls each of the SDK's
 # wrappers for the rest of what a Luau theme can call (drawing, colors,
 # base, pictures, SVG paths, sounds, ease, app), held to a Luau twin by
-# crates/gmnb-theme/tests/sdk_tour.rs. Built by `modules/build.sh` into
-# crates/gmnb-theme/tests/themes/tour/theme.wasm, held by --check. Not a
+# the theme checks kept outside the repository (sdk_tour.rs there), which
+# build it (build-fixtures.sh), not `modules/build.sh`. Not a
 # theme to start from: that is modules/template.
 [package]
 name = "tour"

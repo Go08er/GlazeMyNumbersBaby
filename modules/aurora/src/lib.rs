@@ -1,6 +1,6 @@
 //! Aurora's background, from WebAssembly (the experiment's M1:
 //! docs/experiment-wasm-only.md). A port of Luau Aurora's theme.luau (the
-//! 0.3 one, tests/themes/aurora-0.3 in crates/gmnb-theme, whose section
+//! 0.3 one, kept with the theme checks outside the repo, whose section
 //! numbers the comments below keep), sections 1 and 2 (as far as the
 //! background needs: each palette's lights and star, tempered for the text
 //! over them) and 3 (the background), the same numbers in the same order:

@@ -1,6 +1,6 @@
 //! The SDK's tour: a background that calls each of the SDK's wrappers for
 //! the rest of what a Luau theme can call, once, with numbers a Luau twin
-//! (crates/gmnb-theme/tests/sdk_tour.rs) gives its own calls. What the
+//! (the theme checks' sdk_tour.rs, outside the repo) gives its own calls. What the
 //! host gives back is drawn (a number as a size, a colour as a paint, text
 //! as text) so the two frames compare op for op. A `style` reads `ctx.base`
 //! and a `sound` makes a sound, where themes do; their values compare too.

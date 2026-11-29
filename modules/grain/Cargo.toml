@@ -1,9 +1,9 @@
 # Aurora's grain: the speckles `gmnb.noise` made in GMNB until 0.4, as a
-# module a theme ships (docs/theming.md, "Modules"). Built by
-# `modules/build.sh` into crates/gmnb-theme/tests/themes/grain/grain.wasm
-# (the module docs/theming-media.md's "Grain through a module" example runs
-# through; modules/aurora compiles this source into Aurora's module), which
-# is committed; not part of the workspace (the root Cargo.toml excludes it).
+# module a theme ships (docs/theming.md, "Modules"). Not built by
+# `modules/build.sh`: the docs' "Grain through a module" example is run
+# through a standalone build of it by the theme checks kept outside the
+# repository; modules/aurora compiles this source into Aurora's module.
+# Not part of the workspace (the root Cargo.toml excludes it).
 [workspace]
 resolver = "3"
 

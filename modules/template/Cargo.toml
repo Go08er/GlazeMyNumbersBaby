@@ -1,8 +1,8 @@
 # The template theme: a WebAssembly theme written in Rust with the SDK
 # (modules/sdk), whole and small, the starting point docs/theming-wasm.md
-# walks through. Built by `modules/build.sh` into
-# crates/gmnb-theme/tests/themes/template/theme.wasm (a test theme, not a
-# built-in), which is committed and held by --check. A member of modules/'s
+# walks through. Not a built-in, so not built by `modules/build.sh`: the
+# theme checks kept outside the repository build it (build-fixtures.sh) and
+# hold it to a Luau twin. A member of modules/'s
 # workspace (its release profile is there), not of GMNB's: copied out of it,
 # it needs the lines docs/theming-wasm.md gives ("Start from the template").
 [package]

@@ -2007,12 +2007,11 @@ mod tests {
         assert!(missing.is_empty(), "{}", missing.join("\n"));
     }
 
-    /// Every credit and font file of a theme folder in the source (the
-    /// built-in themes, and the tests' copies of 0.3's) is in a stanza of
-    /// debian/copyright of its own, not only the catch-all's: the source
-    /// package ships them all (Gemini's eleventh review: Swirls' 0.3 copy,
-    /// ly's ColorMix credit under the WTFPL, was in none, as Luau Aurora's
-    /// fonts once were).
+    /// Every credit and font file of a built-in theme folder in the source
+    /// is in a stanza of debian/copyright of its own, not only the
+    /// catch-all's: the source package ships them all (Gemini's eleventh
+    /// review: Swirls' 0.3 copy, ly's ColorMix credit under the WTFPL, was
+    /// in none, as Luau Aurora's fonts once were).
     #[test]
     fn every_theme_folders_credits_and_fonts_are_in_debian_copyright() {
         let debian = include_str!("../../../packaging/debian/copyright");
@@ -2037,29 +2036,27 @@ mod tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let mut missing = Vec::new();
         let mut seen = 0;
-        for themes in ["apps/gmnb/themes", "crates/gmnb-theme/tests/themes"] {
-            for theme in std::fs::read_dir(root.join(themes)).unwrap() {
-                let theme = theme.unwrap().path();
-                for part in ["credits", "fonts"] {
-                    let Ok(files) = std::fs::read_dir(theme.join(part)) else {
-                        continue;
-                    };
-                    for file in files {
-                        let path = file.unwrap().path();
-                        let path = path
-                            .strip_prefix(&root)
-                            .unwrap()
-                            .to_string_lossy()
-                            .into_owned();
-                        seen += 1;
-                        if !covered(&path) {
-                            missing.push(path);
-                        }
+        for theme in std::fs::read_dir(root.join("apps/gmnb/themes")).unwrap() {
+            let theme = theme.unwrap().path();
+            for part in ["credits", "fonts"] {
+                let Ok(files) = std::fs::read_dir(theme.join(part)) else {
+                    continue;
+                };
+                for file in files {
+                    let path = file.unwrap().path();
+                    let path = path
+                        .strip_prefix(&root)
+                        .unwrap()
+                        .to_string_lossy()
+                        .into_owned();
+                    seen += 1;
+                    if !covered(&path) {
+                        missing.push(path);
                     }
                 }
             }
         }
-        assert!(seen >= 6, "{seen} credit and font files?");
+        assert!(seen >= 5, "{seen} credit and font files?");
         assert!(missing.is_empty(), "not in debian/copyright: {missing:#?}");
     }
 

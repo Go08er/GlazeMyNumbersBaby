@@ -7,16 +7,14 @@
 #                      theme as its own module alone, with modules/sdk, its
 #                      table in its gmnb.theme section)
 #   modules/field  ->  apps/gmnb/themes/swirls/paint.wasm  (Swirls' paint)
-#   modules/grain  ->  crates/gmnb-theme/tests/themes/grain/grain.wasm
-#                      (the module docs/theming-media.md's "Grain through a
-#                      module" example runs through; Aurora compiles the
-#                      same source into its own module)
-#   modules/template -> crates/gmnb-theme/tests/themes/template/theme.wasm
-#                      (the template theme docs/theming-wasm.md walks
-#                      through: a test theme, not a built-in)
-#   modules/tour   ->  crates/gmnb-theme/tests/themes/tour/theme.wasm
-#                      (a test theme calling each of the SDK's wrappers,
-#                      held to a Luau twin)
+#
+# modules/grain, modules/template and modules/tour are the SDK's examples
+# (the guide's "Grain through a module", the template theme
+# docs/theming-wasm.md walks through, and a theme that calls each of the
+# SDK's wrappers). Nothing GMNB ships is built from them, so this script
+# doesn't build them: the builds that tests ran against live with the theme
+# checks kept outside the repository (AGENTS.md says where), whose
+# build-fixtures.sh builds them from these sources the same way.
 #
 # A module two themes ship is built once and is the same bytes in each (the
 # app compiles it once).
@@ -86,10 +84,7 @@ build() {
 status=0
 for pair in \
   "aurora:apps/gmnb/themes/aurora/theme.wasm" \
-  "field:apps/gmnb/themes/swirls/paint.wasm" \
-  "grain:crates/gmnb-theme/tests/themes/grain/grain.wasm" \
-  "template:crates/gmnb-theme/tests/themes/template/theme.wasm" \
-  "tour:crates/gmnb-theme/tests/themes/tour/theme.wasm"; do
+  "field:apps/gmnb/themes/swirls/paint.wasm"; do
   crate=${pair%%:*}; dest=$root/${pair#*:}
   build "$crate"
   if [ $check = 1 ]; then

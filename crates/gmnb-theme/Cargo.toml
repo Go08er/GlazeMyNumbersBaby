@@ -30,7 +30,3 @@ wasmtime = { version = "36.0.20", default-features = false, features = ["craneli
 # Reading a module's sections before it is compiled (imports, a start
 # function, what its memories declare): the version wasmtime brings.
 wasmparser = { version = "=0.236.1", default-features = false, features = ["std"] }
-
-[dev-dependencies]
-# The tests' modules, written as text.
-wat = "=1.236.1"
