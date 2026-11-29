@@ -1,9 +1,10 @@
 //! Aurora's background, from WebAssembly (the experiment's M1:
-//! docs/experiment-wasm-only.md). A port of Luau Aurora's theme.luau
-//! (tests/themes/aurora-luau in crates/gmnb-theme), sections 1 and 2 (as
-//! far as the background needs: each palette's lights and star, tempered
-//! for the text over them) and 3 (the background), the same numbers in the
-//! same order: it draws what the Luau draws, op for op and pixel for pixel.
+//! docs/experiment-wasm-only.md). A port of Luau Aurora's theme.luau (the
+//! 0.3 one, tests/themes/aurora-0.3 in crates/gmnb-theme, whose section
+//! numbers the comments below keep), sections 1 and 2 (as far as the
+//! background needs: each palette's lights and star, tempered for the text
+//! over them) and 3 (the background), the same numbers in the same order:
+//! it draws what the Luau drew, op for op and pixel for pixel.
 //!
 //! Porting notes, kept to by every line below:
 //! - Luau's numbers are `f64`, and a buffer's `readf32`/`writef32` round to
@@ -13,7 +14,7 @@
 //!   as `x * x` and `^ 3` as `x * x * x`, and so does this.
 //! - Each `os.clock()` is a `clock()` here, at the same point and as many
 //!   times: the guard, the timing of a new size and the pulses' cut-off
-//!   decide as the Luau's do, and a test's clock makes them the same.
+//!   decide as the Luau's did.
 //! - The light and the grain are modules/field's and modules/grain's own
 //!   code (build.rs): their exports are called as functions, their memory
 //!   is this module's.

@@ -1,5 +1,5 @@
-//! Luau Aurora's grain (`crates/gmnb-theme/tests/themes/aurora-luau/grain.wasm`,
-//! the reference the built-in Aurora is held to): a square of
+//! Aurora's grain (compiled into `modules/aurora`'s `theme.wasm`, and built
+//! alone as `crates/gmnb-theme/tests/themes/grain/grain.wasm`): a square of
 //! speckles, by the fixed recipe `gmnb.noise` made them with in GMNB until
 //! 0.4 (docs/theming-media.md, "Grain"), the same bytes. Film grain hides a
 //! gradient's banding and makes it feel like a material.
