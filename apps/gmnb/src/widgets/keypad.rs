@@ -41,7 +41,7 @@ use gtk::subclass::prelude::*;
 use gtk::{glib, graphene};
 
 use super::fit::{Align, FitLabel};
-use crate::layers::{self, Extra, Instance};
+use crate::layers::{self, Extra, Instance, PointerPress};
 use crate::theme::Hub;
 
 /// Visual role of a key; maps onto a CSS class.
@@ -171,7 +171,9 @@ mod imp {
         /// Every cell, by row and column.
         pub(super) cells: RefCell<Vec<Cell_>>,
         pub handlers: RefCell<Vec<PressedFn>>,
-        pub last_press: Cell<Option<(f32, f32, Instant)>>,
+        /// Where the pointer last went down on the keypad, and that press
+        /// until its gesture's end (`layers::PointerPress`).
+        pub last_press: Cell<Option<(f32, f32, PointerPress)>>,
         /// When Space or Enter was last pressed on one of the keys.
         pub last_activation: Cell<Option<Instant>>,
         /// How the key clicked last was clicked.
@@ -298,15 +300,37 @@ mod imp {
                 obj.add_controller(motion);
 
                 // Observe presses (capture phase, never claimed) to learn the exact
-                // point a key was hit: a press event says where.
+                // point a key was hit: a press event says where. The press is
+                // followed to its gesture's end, however long it is held: a
+                // key clicks as it is let go.
                 let click = gtk::GestureClick::new();
                 click.set_propagation_phase(gtk::PropagationPhase::Capture);
                 let weak = obj.downgrade();
                 click.connect_pressed(move |_, _, x, y| {
                     if let Some(k) = weak.upgrade() {
+                        let down = Some((x as f32, y as f32, PointerPress::Down));
+                        k.imp().last_press.set(down);
+                    }
+                });
+                let weak = obj.downgrade();
+                click.connect_released(move |_, _, _, _| {
+                    if let Some(k) = weak.upgrade() {
+                        let up = k
+                            .imp()
+                            .last_press
+                            .get()
+                            .map(|(x, y, p)| (x, y, p.released()));
+                        k.imp().last_press.set(up);
+                    }
+                });
+                let weak = obj.downgrade();
+                click.connect_cancel(move |_, _| {
+                    if let Some(k) = weak.upgrade() {
+                        let press = k.imp().last_press.get();
+                        let left = press.map(|(x, y, p)| (x, y, p.cancelled()));
                         k.imp()
                             .last_press
-                            .set(Some((x as f32, y as f32, Instant::now())));
+                            .set(left.filter(|(_, _, p)| *p != PointerPress::None));
                     }
                 });
                 obj.add_controller(click);
@@ -887,8 +911,13 @@ impl Keypad {
         };
         let imp = self.imp();
         let recent = |t: Instant| t.elapsed().as_secs_f32() < 1.0;
+        // The pointer's press, while it is down or as it is let go: however
+        // long it was held.
+        let clicked = |press: PointerPress| press.clicks(layers::dispatch());
         let (x, y) = match imp.last_press.take() {
-            Some((x, y, t)) if recent(t) && rect.contains_point(&graphene::Point::new(x, y)) => {
+            Some((x, y, press))
+                if clicked(press) && rect.contains_point(&graphene::Point::new(x, y)) =>
+            {
                 imp.via.set(Via::Pointer);
                 (x, y)
             }
@@ -933,7 +962,7 @@ impl Keypad {
         if pointer {
             if let Some(r) = button.compute_bounds(self) {
                 let (x, y) = (r.x() + r.width() / 2.0, r.y() + r.height() / 2.0);
-                self.imp().last_press.set(Some((x, y, Instant::now())));
+                self.imp().last_press.set(Some((x, y, PointerPress::Down)));
             }
             button.emit_clicked();
         } else {

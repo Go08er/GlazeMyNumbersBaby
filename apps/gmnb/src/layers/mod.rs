@@ -76,11 +76,60 @@ fn stamp(kind: EventKind, input: f64, now: f64, last: f64) -> f64 {
 /// One dispatch is the handling of one input: a press is told first, then
 /// the calculator is pressed, then its readout shows what came of it, all
 /// in the same handler.
-type Dispatch = (usize, i64);
+pub type Dispatch = (usize, i64);
 
 /// The dispatch running now, if one is.
-fn dispatch() -> Option<Dispatch> {
+pub fn dispatch() -> Option<Dispatch> {
     glib::main_current_source().map(|s| (s.as_ptr() as usize, s.time()))
+}
+
+/// A press of the pointer, as far as what it clicks goes: from the moment
+/// it goes down to the end of its gesture, however long it is held. A
+/// button clicks as the pointer is let go on it, in the handling of that
+/// release: a control used while the pointer is down, or in the dispatch
+/// that let it go, was used by the pointer. (A press counted for a second
+/// from going down: a key held longer and let go on it, which clicks it,
+/// was taken to be used through the accessibility interface. It made no
+/// sound, nor did what it brought about, and it was told at the key's
+/// middle rather than where it was pressed.)
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PointerPress {
+    /// None is down, and none was let go in the dispatch running.
+    #[default]
+    None,
+    Down,
+    /// Let go, in this dispatch.
+    Up(Option<Dispatch>),
+}
+
+impl PointerPress {
+    /// It was let go, in the dispatch running now.
+    pub fn released(self) -> PointerPress {
+        match self {
+            PointerPress::Down => PointerPress::Up(dispatch()),
+            other => other,
+        }
+    }
+
+    /// GTK cancelled it (a grab, or another gesture claimed it): it
+    /// clicks nothing. One let go stays so (the button it was let go on
+    /// claims it as it clicks).
+    pub fn cancelled(self) -> PointerPress {
+        match self {
+            PointerPress::Down => PointerPress::None,
+            other => other,
+        }
+    }
+
+    /// Whether a control used now, in `dispatch`, was used by it: it is
+    /// down, or it was let go in that very dispatch.
+    pub fn clicks(self, dispatch: Option<Dispatch>) -> bool {
+        match self {
+            PointerPress::None => false,
+            PointerPress::Down => true,
+            PointerPress::Up(at) => at.is_some() && at == dispatch,
+        }
+    }
 }
 
 /// How soon after a press a result or an error that comes by itself, after
@@ -244,9 +293,9 @@ pub struct Layers {
     heard: Cell<bool>,
     stats: Cell<Stats>,
     next_id: Cell<u64>,
-    /// When the pointer last pressed in the window, and when Space or
-    /// Enter last did: how a control that says it was used was used.
-    pointer_pressed: Cell<f64>,
+    /// The pointer's press in the window, and when Space or Enter last
+    /// was pressed: how a control that says it was used was used.
+    pointer: Cell<PointerPress>,
     key_activated: Cell<f64>,
     last_press: Cell<Option<LastPress>>,
     /// When the last event was dated in the layers' rings ([`stamp`]).
@@ -289,7 +338,7 @@ impl Layers {
             heard: Cell::new(false),
             stats: Cell::default(),
             next_id: Cell::new(1),
-            pointer_pressed: Cell::new(f64::NEG_INFINITY),
+            pointer: Cell::new(PointerPress::None),
             key_activated: Cell::new(f64::NEG_INFINITY),
             last_press: Cell::new(None),
             last_stamp: Cell::new(f64::NEG_INFINITY),
@@ -448,7 +497,41 @@ impl Layers {
 
     /// The pointer pressed somewhere in the window.
     pub fn pointer_pressed(&self) {
-        self.pointer_pressed.set(now());
+        self.pointer.set(PointerPress::Down);
+    }
+
+    /// The pointer's press was let go.
+    pub fn pointer_released(&self) {
+        self.pointer.set(self.pointer.get().released());
+    }
+
+    /// GTK cancelled the pointer's press.
+    pub fn pointer_cancelled(&self) {
+        self.pointer.set(self.pointer.get().cancelled());
+    }
+
+    /// Follows the pointer's presses in a widget with `click` (all its
+    /// buttons, the capture phase, never claimed), from going down to the
+    /// gesture's end.
+    pub fn follow_pointer(self: &Rc<Self>, click: &gtk::GestureClick) {
+        let weak = Rc::downgrade(self);
+        click.connect_pressed(move |_, _, _, _| {
+            if let Some(all) = weak.upgrade() {
+                all.pointer_pressed();
+            }
+        });
+        let weak = Rc::downgrade(self);
+        click.connect_released(move |_, _, _, _| {
+            if let Some(all) = weak.upgrade() {
+                all.pointer_released();
+            }
+        });
+        let weak = Rc::downgrade(self);
+        click.connect_cancel(move |_, _| {
+            if let Some(all) = weak.upgrade() {
+                all.pointer_cancelled();
+            }
+        });
     }
 
     /// Space or Enter was pressed somewhere in the window: what activates
@@ -473,12 +556,7 @@ impl Layers {
         let click = gtk::GestureClick::new();
         click.set_button(0);
         click.set_propagation_phase(gtk::PropagationPhase::Capture);
-        let weak = Rc::downgrade(self);
-        click.connect_pressed(move |_, _, _, _| {
-            if let Some(all) = weak.upgrade() {
-                all.pointer_pressed();
-            }
-        });
+        self.follow_pointer(&click);
         widget.add_controller(click);
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
@@ -498,13 +576,13 @@ impl Layers {
     }
 
     /// How a control that has just said it was used was used: by the
-    /// pointer or the keyboard if either did something within the last
-    /// second, else through the accessibility interface.
+    /// pointer if its press is down or was let go in this dispatch
+    /// ([`PointerPress`]), by the keyboard if Space or Enter was pressed
+    /// within the last second, else through the accessibility interface.
     fn via(&self) -> Via {
-        let now = now();
-        if now - self.pointer_pressed.get() < 1.0 {
+        if self.pointer.get().clicks(dispatch()) {
             Via::Pointer
-        } else if now - self.key_activated.get() < 1.0 {
+        } else if now() - self.key_activated.get() < 1.0 {
             Via::Keyboard
         } else {
             Via::Assistive
@@ -1313,6 +1391,50 @@ mod tests {
         );
         // Dated as its press, it was gone.
         assert_eq!(held(press, press), [(EventKind::Press, 320.0)]);
+    }
+
+    /// The pointer's press clicks while it is down, however long it is
+    /// held, and as it is let go, in the dispatch that lets it go; not in a
+    /// later one, nor once GTK cancelled it before it was let go. (It
+    /// counted for a second from going down: `=` held 1.5 s and let go on
+    /// the key was taken to be the accessibility interface's.)
+    #[test]
+    fn a_held_press_clicks_as_it_is_let_go() {
+        let down = PointerPress::Down;
+        assert!(down.clicks(None) && down.clicks(Some((1, 10))));
+        assert_eq!(down.cancelled(), PointerPress::None);
+        assert!(!PointerPress::None.clicks(Some((1, 10))));
+        assert_eq!(PointerPress::None.released(), PointerPress::None);
+        // Let go in one source's dispatch, then a click there and one in
+        // another source's dispatch after it.
+        let context = glib::MainContext::new();
+        let run = |f: Box<dyn FnOnce() -> (PointerPress, bool) + Send>| {
+            let (told, heard) = std::sync::mpsc::channel();
+            let mut f = Some(f);
+            let source = glib::idle_source_new(None, glib::Priority::DEFAULT, move || {
+                if let Some(f) = f.take() {
+                    let _ = told.send(f());
+                }
+                glib::ControlFlow::Break
+            });
+            source.attach(Some(&context));
+            loop {
+                context.iteration(true);
+                if let Ok(seen) = heard.try_recv() {
+                    return seen;
+                }
+            }
+        };
+        let (up, there) = run(Box::new(|| {
+            let up = PointerPress::Down.released();
+            (up, up.clicks(dispatch()))
+        }));
+        assert!(matches!(up, PointerPress::Up(Some(_))));
+        assert!(there, "the button let go on clicks as it is let go");
+        assert_eq!(up.cancelled(), up, "a press let go is past cancelling");
+        let (_, later) = run(Box::new(move || (up, up.clicks(dispatch()))));
+        assert!(!later, "a later dispatch's click is not the pointer's");
+        assert!(!up.clicks(None));
     }
 
     /// What [`dispatch`] says stays the same through one source's dispatch,

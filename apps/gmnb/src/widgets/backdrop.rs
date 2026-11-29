@@ -223,14 +223,12 @@ impl Backdrop {
         }
         self.add_controller(keys);
 
-        // And a press of the pointer: by the pointer.
+        // And a press of the pointer, from going down to its end: by the
+        // pointer.
         let click = gtk::GestureClick::new();
         click.set_button(0);
         click.set_propagation_phase(gtk::PropagationPhase::Capture);
-        {
-            let all = all.clone();
-            click.connect_pressed(move |_, _, _, _| all.pointer_pressed());
-        }
+        all.follow_pointer(&click);
         self.add_controller(click);
 
         // The window being the one in use.
