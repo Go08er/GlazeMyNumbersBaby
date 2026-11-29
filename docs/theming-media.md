@@ -724,9 +724,12 @@ The first writes a theme's sounds and events to WAV files in `out`:
 every sound by itself; every event eight times on keys across the window,
 decided as the app decides it (`sound` first, then the table); each value
 of the theme's choices and toggles that `sound` answers; and
-`typing.wav`, twenty presses at eight a second. Each file runs until its
-last sound has ended, however long that is, so a sound slowed so far that
-it never ends never finishes rendering. The second measures them and
+`typing.wav`, twenty presses at eight a second. A sound that `sound`
+makes as it is asked is written too, and plays from the next event on,
+as in the app: the event that made it plays without it, and `index.txt`
+says so. Each file runs until its last sound has ended, however long
+that is, so a sound slowed so far that it never ends never finishes
+rendering. The second measures them and
 prints a table. The third draws a spectrogram of each on one page.
 `GMNB_SOUND_DUMP=<folder>` writes every sound the running app makes to a
 WAV file there too.

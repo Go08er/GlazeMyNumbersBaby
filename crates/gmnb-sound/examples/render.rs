@@ -8,7 +8,10 @@
 //! Written to the out folder:
 //!
 //! - every sound the theme makes, named as `GMNB_SOUND_DUMP` names them
-//!   (`03-<hash>.wav`: its order, and a hash of its recipe or file name);
+//!   (`03-<hash>.wav`: its order, and a hash of its recipe or file name),
+//!   those its `sound` function makes as it is asked too: each joins the
+//!   sounds after the take that made it, as it joins the app's ([`Bank`]),
+//!   so that take plays it no more than the app's event does;
 //! - for every event the app has a name for, `event-<name>.wav`: eight of
 //!   that event in a row, as the mixer would play them, on eight different
 //!   keys spread across the window. Each is decided as the app decides it:
@@ -113,6 +116,108 @@ fn short(x: f32) -> String {
 
 fn pcm<'a>(play: &Play, sounds: &'a Sounds) -> Option<&'a Arc<[i16]>> {
     sounds.get(play.sound.index()?)?.as_ref()
+}
+
+/// The theme's sounds as the app's bank has them: those it made as it was
+/// loaded, then each one its `sound` function makes, added after the hook
+/// that made it, as the app adds it ([`Bank::take`]). Each is written to
+/// its own file as it is added.
+struct Bank<'a> {
+    out: &'a Path,
+    /// By place (a `SoundId` less one): its samples, `None` if it plays
+    /// nothing (refused, or silent).
+    sounds: Vec<Option<Arc<[i16]>>>,
+    /// index.txt's lines for them, and index.tsv's rows.
+    lines: String,
+    rows: String,
+    bytes: usize,
+    /// How long making them took.
+    took: std::time::Duration,
+    /// What the author should know of the sounds the function made.
+    notes: Vec<String>,
+}
+
+impl Bank<'_> {
+    /// Makes the sounds the theme has made since the last look, and
+    /// writes each to its file. `made_for`: the take whose hooks made them
+    /// (`None`: the theme as it was loaded).
+    fn make(&mut self, theme: &Theme, made_for: Option<&str>) -> Result<(), String> {
+        if theme.sounds_declared() <= self.sounds.len() {
+            return Ok(());
+        }
+        let all = theme.sounds().sounds;
+        let from = self.sounds.len().min(all.len());
+        if let Some(take) = made_for {
+            let _ = writeln!(self.lines, "  made by the sound function for {take}:");
+        }
+        let started = std::time::Instant::now();
+        let made = prepare_all(&all[from..]);
+        self.took += started.elapsed();
+        for (i, (source, made)) in all[from..].iter().zip(made).enumerate() {
+            let order = from + i + 1;
+            let name = dump_name(order, source);
+            match made {
+                Ok(samples) => {
+                    let peak = samples.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0);
+                    let _ = writeln!(
+                        self.lines,
+                        "  {name}  {:7.1} ms  peak {:5.1}%  {}",
+                        samples.len() as f64 / 96.0,
+                        f64::from(peak) / 327.67,
+                        describe(source)
+                    );
+                    let path = self.out.join(&name);
+                    wav::write(&path, &samples).map_err(|e| format!("{}: {e}", path.display()))?;
+                    row(&mut self.rows, &name, "sound", &order.to_string(), "", &[]);
+                    self.bytes += samples.len() * 2;
+                    self.sounds
+                        .push((samples.len() >= 2).then(|| samples.into()));
+                }
+                Err(why) => {
+                    let _ = writeln!(
+                        self.lines,
+                        "  {order:2}  REFUSED: {why}  ({})",
+                        describe(source)
+                    );
+                    self.sounds.push(None);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// What a take plays, once the hooks it ran (`plays` is what they
+    /// chose) are done: a sound they made joins the bank now, as in the
+    /// app, where it is then rendered and plays from then on. So a play of
+    /// a sound made during this take (one at `ready` or after, the bank's
+    /// size before the take) is left out of it: in the app it isn't ready
+    /// yet, and the event that made it misses it.
+    fn take(
+        &mut self,
+        theme: &Theme,
+        plays: Vec<Play>,
+        ready: usize,
+        take: &str,
+    ) -> Result<Vec<Play>, String> {
+        self.make(theme, Some(take))?;
+        let made_now = |p: &Play| {
+            p.sound
+                .index()
+                .is_some_and(|i| (ready..self.sounds.len()).contains(&i))
+        };
+        let (missed, plays): (Vec<Play>, Vec<Play>) = plays.into_iter().partition(made_now);
+        if !missed.is_empty() {
+            let mut ids: Vec<String> = missed.iter().map(|p| p.sound.0.to_string()).collect();
+            ids.dedup();
+            self.notes.push(format!(
+                "{take}: sound {} left out: the sound function made it for this event, and in \
+                 the app a sound made in a hook plays once it is rendered, from the next event \
+                 on",
+                ids.join(", ")
+            ));
+        }
+        Ok(plays)
+    }
 }
 
 /// How long after its event a play ends, in frames.
@@ -306,7 +411,7 @@ fn digit(d: u32) -> (u32, f32) {
 
 /// Twenty presses as somebody types a sum: what each plays, the results
 /// the app reports with them included.
-fn typing(app: &mut StandIn) -> Vec<Vec<Play>> {
+fn typing(app: &mut StandIn, bank: &mut Bank) -> Result<Vec<Vec<Play>>, String> {
     // 12.5 × 4 + 37.99 − 800 ÷ 64 =   (10 is the point.)
     const KEYS: [char; TYPING_PRESSES] = [
         '1', '2', '.', '5', '*', '4', '+', '3', '7', '.', '9', '9', '-', '8', '0', '0', '/', '6',
@@ -314,7 +419,9 @@ fn typing(app: &mut StandIn) -> Vec<Vec<Play>> {
     ];
     let result = |cause| stand_in::outcome_after(EventKind::Result, Page::Calculator, cause);
     KEYS.iter()
-        .map(|c| {
+        .enumerate()
+        .map(|(i, c)| {
+            let ready = bank.sounds.len();
             // The result each operator shows (the running total) and the
             // one = shows: each with its cause, as the app reports them.
             let (event, reported) = match c {
@@ -336,7 +443,7 @@ fn typing(app: &mut StandIn) -> Vec<Vec<Play>> {
             if let Some(cause) = reported {
                 plays.extend(app.decide(&result(cause)).0);
             }
-            plays
+            bank.take(app.theme, plays, ready, &format!("typing, press {}", i + 1))
         })
         .collect()
 }
@@ -365,53 +472,20 @@ fn run(theme_path: &Path, out: &Path) -> Result<String, String> {
     };
 
     let declared = theme.sounds();
+    // What comes after the theme's sounds, which are listed once the
+    // function has made the ones it makes as it is asked.
     let mut index = String::new();
-    let mut tsv = String::from("file\tkind\tname\tby\ttakes\n");
-    let _ = writeln!(index, "{} ({})", theme.def.meta.name, dir.display());
-    let _ = writeln!(index, "\nSounds, in the order the theme makes them:");
-    let started = std::time::Instant::now();
-    let made = prepare_all(&declared.sounds);
-    let took = started.elapsed();
-    let mut sounds: Vec<Option<Arc<[i16]>>> = Vec::new();
-    let mut total = 0;
-    for (i, (source, made)) in declared.sounds.iter().zip(made).enumerate() {
-        let name = dump_name(i + 1, source);
-        match made {
-            Ok(samples) => {
-                let peak = samples.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0);
-                let _ = writeln!(
-                    index,
-                    "  {name}  {:7.1} ms  peak {:5.1}%  {}",
-                    samples.len() as f64 / 96.0,
-                    f64::from(peak) / 327.67,
-                    describe(source)
-                );
-                write(&name, &samples)?;
-                row(&mut tsv, &name, "sound", &(i + 1).to_string(), "", &[]);
-                total += samples.len() * 2;
-                sounds.push((samples.len() >= 2).then(|| samples.into()));
-            }
-            Err(why) => {
-                let _ = writeln!(
-                    index,
-                    "  {:2}  REFUSED: {why}  ({})",
-                    i + 1,
-                    describe(source)
-                );
-                sounds.push(None);
-            }
-        }
-    }
-    if declared.sounds.is_empty() {
-        let _ = writeln!(index, "  (none)");
-    }
-    let _ = writeln!(
-        index,
-        "  {} sounds, {:.1} KiB; made in {:.1} ms",
-        declared.sounds.len(),
-        total as f64 / 1024.0,
-        took.as_secs_f64() * 1000.0
-    );
+    let mut tsv = String::new();
+    let mut bank = Bank {
+        out,
+        sounds: Vec::new(),
+        lines: String::new(),
+        rows: String::new(),
+        bytes: 0,
+        took: std::time::Duration::ZERO,
+        notes: Vec::new(),
+    };
+    bank.make(&theme, None)?;
 
     let _ = writeln!(
         index,
@@ -421,11 +495,13 @@ fn run(theme_path: &Path, out: &Path) -> Result<String, String> {
     for name in EVENTS {
         let mut takes = Vec::new();
         let mut deciders = Vec::new();
+        let missed = bank.notes.len();
         for take in 0..TAKES {
             let across = take as f32 / (TAKES - 1) as f32;
             let Some(event) = stand_in::named(name, take as u32, across) else {
                 continue;
             };
+            let ready = bank.sounds.len();
             if matches!(name, EventName::Result | EventName::Error) {
                 // The function hears of the key before it hears of what
                 // the key came to.
@@ -436,7 +512,8 @@ fn run(theme_path: &Path, out: &Path) -> Result<String, String> {
             if !deciders.contains(&by) {
                 deciders.push(by);
             }
-            takes.push(plays);
+            let what = format!("{}, take {}", name.name(), take + 1);
+            takes.push(bank.take(&theme, plays, ready, &what)?);
         }
         let by: Vec<String> = deciders
             .iter()
@@ -449,6 +526,9 @@ fn run(theme_path: &Path, out: &Path) -> Result<String, String> {
         let by = by.join(", ");
         if takes.iter().all(Vec::is_empty) {
             let why = match (deciders.as_slice(), declared.table.get(name)) {
+                _ if bank.notes.len() > missed => {
+                    "plays nothing in time (what it chose, it made then: see the notes)"
+                }
                 ([By::Function], _) => "plays nothing (the sound function says so)",
                 (_, Some(Slot::Silent)) => "plays nothing (false)",
                 _ => "plays nothing",
@@ -497,8 +577,8 @@ fn run(theme_path: &Path, out: &Path) -> Result<String, String> {
                 how
             }
         };
-        let takes = in_a_row(takes, &sounds);
-        write(&file, &perform(&takes, &sounds))?;
+        let takes = in_a_row(takes, &bank.sounds);
+        write(&file, &perform(&takes, &bank.sounds))?;
         row(&mut tsv, &file, "event", name.name(), &by, &takes);
         let _ = writeln!(index, "  {:10} {file}: {how}", name.name());
     }
@@ -510,18 +590,20 @@ fn run(theme_path: &Path, out: &Path) -> Result<String, String> {
         for (option, files) in theme.def.options.iter().zip(files) {
             for (value, file) in preview_values(option).into_iter().zip(files) {
                 let text = value_text(&value);
+                let name = format!("{}={text}", option.id);
+                let ready = bank.sounds.len();
                 // The app's `ctx` has the new value by the time the theme
                 // is told of the change.
                 app.set_option(&option.id, value.clone());
                 let (plays, _) = app.decide(&stand_in::option(&option.id, value));
+                let plays = bank.take(&theme, plays, ready, &name)?;
                 if plays.is_empty() {
                     continue;
                 }
                 any = true;
                 let how = plays_text(&plays);
-                let takes = in_a_row(vec![plays], &sounds);
-                write(&file, &perform(&takes, &sounds))?;
-                let name = format!("{}={text}", option.id);
+                let takes = in_a_row(vec![plays], &bank.sounds);
+                write(&file, &perform(&takes, &bank.sounds))?;
                 row(&mut tsv, &file, "option", &name, "sound()", &takes);
                 let _ = writeln!(index, "  {name:18} {file}: {how}");
             }
@@ -534,32 +616,24 @@ fn run(theme_path: &Path, out: &Path) -> Result<String, String> {
     // As somebody types: a fresh stand-in, the options at their defaults.
     let mut typist = StandIn::new(&theme);
     let step = RATE / TYPING_RATE;
-    let takes: Vec<(usize, Vec<Play>)> = typing(&mut typist)
+    let takes: Vec<(usize, Vec<Play>)> = typing(&mut typist, &mut bank)?
         .into_iter()
         .enumerate()
         .map(|(i, plays)| (blocks(i as f64 * step), plays))
         .collect();
     if takes.iter().any(|(_, plays)| !plays.is_empty()) {
-        write("typing.wav", &perform(&takes, &sounds))?;
+        write("typing.wav", &perform(&takes, &bank.sounds))?;
         let name = format!("{TYPING_PRESSES} presses at {TYPING_RATE} a second");
         row(&mut tsv, "typing.wav", "typing", &name, "", &takes[..1]);
         let _ = writeln!(index, "\nTyping:\n  typing.wav: {name}");
     }
 
-    let later = theme
-        .sounds_declared()
-        .saturating_sub(declared.sounds.len());
     let mut notes: Vec<String> = theme.notes.list.iter().map(|n| n.to_string()).collect();
     notes.extend(theme.take_sound_notes().iter().map(|n| n.to_string()));
     notes.extend(theme.take_log());
     notes.extend(std::mem::take(&mut app.notes));
     notes.extend(std::mem::take(&mut typist.notes));
-    if later > 0 {
-        notes.push(format!(
-            "the sound function made {later} more sound(s) when it was asked: they are not \
-             rendered here, and in the app such a sound misses the event that made it"
-        ));
-    }
+    notes.append(&mut bank.notes);
     notes.dedup();
     if !notes.is_empty() {
         let _ = writeln!(index, "\nNotes:");
@@ -567,6 +641,25 @@ fn run(theme_path: &Path, out: &Path) -> Result<String, String> {
             let _ = writeln!(index, "  {note}");
         }
     }
+
+    // The theme's sounds first: those it made as it was loaded, then those
+    // its function made, each after the take it made them for.
+    let mut head = String::new();
+    let _ = writeln!(head, "{} ({})", theme.def.meta.name, dir.display());
+    let _ = writeln!(head, "\nSounds, in the order the theme makes them:");
+    head.push_str(&bank.lines);
+    if bank.sounds.is_empty() {
+        let _ = writeln!(head, "  (none)");
+    }
+    let _ = writeln!(
+        head,
+        "  {} sounds, {:.1} KiB; made in {:.1} ms",
+        bank.sounds.len(),
+        bank.bytes as f64 / 1024.0,
+        bank.took.as_secs_f64() * 1000.0
+    );
+    let index = head + &index;
+    let tsv = String::from("file\tkind\tname\tby\ttakes\n") + &bank.rows + &tsv;
     let path = out.join("index.txt");
     std::fs::write(&path, &index).map_err(|e| format!("{}: {e}", path.display()))?;
     let path = out.join("index.tsv");
