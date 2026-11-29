@@ -28,7 +28,7 @@ use crate::{Engine, FunctionHandle, HostTable, ThemeError, ThemeValue};
 pub struct BuiltIn {
     pub id: &'static str,
     /// Its `theme.luau`; `None` for a theme that is its `theme.wasm` alone
-    /// (Aurora: docs/experiment-wasm-only.md), among its files.
+    /// (Aurora; docs/theming-wasm.md), among its files.
     pub source: Option<&'static str>,
     /// The other files of its folder, by their path in it.
     pub files: &'static [(&'static str, &'static [u8])],
@@ -37,7 +37,7 @@ pub struct BuiltIn {
 /// The themes GMNB comes with, from `apps/gmnb/themes/`, in the order
 /// Settings lists them.
 pub static BUILT_IN: [BuiltIn; 3] = [
-    // Aurora is its theme.wasm alone (0.4; docs/experiment-wasm-only.md):
+    // Aurora is its theme.wasm alone (0.4; docs/theming-wasm.md):
     // built from modules/aurora by modules/build.sh, its table in the
     // module.
     BuiltIn {
@@ -1054,8 +1054,8 @@ impl Theme {
     /// Runs the theme's file, once, in a sandbox of its own, and checks
     /// the table it returns.
     ///
-    /// A theme that is its `theme.wasm` alone (the experiment:
-    /// docs/experiment-wasm-only.md) has no file to run: its table is the
+    /// A theme that is its `theme.wasm` alone
+    /// (docs/theming-wasm.md) has no file to run: its table is the
     /// module's `gmnb.theme` section, read and checked as Luau's would be,
     /// and the module isn't compiled (that is [`Theme::prepare_modules`]'s,
     /// as for any module). Its hooks are the module's exports, held until
@@ -1112,7 +1112,7 @@ impl Theme {
             }
         };
         // The theme's own module, if it is its module alone, compiled as
-        // any module is (docs/experiment-wasm-only.md).
+        // any module is (docs/theming.md, "Modules").
         let own = own_bytes.map(|bytes| {
             let mut setup = crate::wasm::Setup::new(api.shared().clone());
             setup.lua = Some(engine.lua().weak());

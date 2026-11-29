@@ -448,8 +448,8 @@ impl Theme {
 
 // ---- The sounds of a theme that is its module alone ------------------------------
 
-/// The key of the table a theme's own module carries (the experiment:
-/// docs/experiment-wasm-only.md) that lists the sounds it declares, in
+/// The key of the table a theme's own module carries
+/// (docs/theming-wasm.md, "The table") that lists the sounds it declares, in
 /// order: what Luau's `gmnb.synth(recipe)` and `gmnb.sound(file, options)`
 /// declare as its file runs. The sound declared `n`th has id `n`, the id a
 /// Sound `{ kind = "sound", id = n }` in its `sounds`, or in what its

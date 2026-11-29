@@ -1,5 +1,5 @@
-//! A theme's own WebAssembly, `theme.wasm` (the experiment:
-//! docs/experiment-wasm-only.md). Its hooks are its exports
+//! A theme's own WebAssembly, `theme.wasm`
+//! (docs/theming-wasm.md). Its hooks are its exports
 //! (`draw_background() -> f64`, …); it reads its frame and context and
 //! draws through the host's imports ([`IMPORTS`], module `"gmnb"`), which
 //! land in the same recorder and pictures a Luau theme's calls do. It is

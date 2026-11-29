@@ -1,5 +1,5 @@
-//! The value encoding of a theme's own WebAssembly module (the experiment:
-//! docs/experiment-wasm-only.md, "Values"): what its `gmnb.theme` custom
+//! The value encoding of a theme's own WebAssembly module
+//! (docs/theming-wasm.md, "Values"): what its `gmnb.theme` custom
 //! section holds (the theme table), and what its value hooks return
 //! (`style`, `sound`, `place_keypad`, `visible`, `action`). It is read into
 //! the very [`ThemeValue`]s the Luau converter (`convert.rs`) makes of the
