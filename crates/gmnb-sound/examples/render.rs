@@ -34,6 +34,13 @@
 //!   know; `index.tsv`: the same list for a program (the files, what each
 //!   is, and the frame at which each take starts).
 //!
+//! Of the theme's hooks it runs only `style` and `sound`, as the app runs
+//! them: a sound made, or state set, only in another (`draw`, `visible`,
+//! `preview`, an action) isn't in these files. Such a theme is best heard
+//! in the app, with `GMNB_SOUND_DUMP`. The theme is loaded once for the
+//! whole render, so what it remembers between calls carries from one file
+//! to the next, as within one session of the app.
+//!
 //! Everything is mixed at full volume (the app's Volume setting at 100%);
 //! in the app the default is 50%, which is 12 dB quieter. An event's
 //! takes never overlap: each starts once the one before has ended. (In
