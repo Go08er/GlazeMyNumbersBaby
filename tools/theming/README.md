@@ -1,8 +1,8 @@
 # tools/theming
 
-The screenshot comparison that decides whether GMNB's default look is
-"identical" to DGMNB's (`docs/theming.md`, "Acceptance: the base look is
-DGMNB's", "How it is measured"). A standalone crate (own `Cargo.lock`,
+The screenshot comparison that decides whether GMNB's default look, the
+base look, is "identical" to DGMNB's. This README is the definition of
+"identical" (it used to be in `docs/theming.md`). A standalone crate (own `Cargo.lock`,
 excluded from the workspace like `tools/bench`), depending only on `png` and
 `serde_json`. It needs no display: it compares pictures. Capturing them does
 (`goldens.sh`).
@@ -26,7 +26,7 @@ outlined magenta.
 
 ## What is measured, and the thresholds
 
-All from `docs/theming.md`; the constants are at the top of `src/main.rs`.
+The constants are at the top of `src/main.rs`.
 
 1. **Flat pixels.** A pixel of D is flat when its 5x5 neighbourhood is one
    exact colour (a pixel within 2 px of the picture's edge is not flat). It
@@ -59,8 +59,8 @@ not compared.
   non-flat pixels within 2 px of such ink are curve, not edges. The three
   text rules then apply to it as to text.
 - *Text pixels outside the edge rule* are the pixels inside D's box.
-- *Text must pass for every run*, not for a share: the document gives
-  per-run rules and no percentage.
+- *Text must pass for every run*, not for a share: the rules are per run,
+  with no percentage.
 - Alpha is ignored; the pictures are compared as RGB.
 
 ## DGMNB's boxes
@@ -87,11 +87,10 @@ table, every failing run of text, and a diff picture per pair in
 `OUT/report`. The exit status is `compare`'s for `base.map`: 0 when every
 pair passes.
 
-- `base.map` is the contract's set (docs/theming.md, "How it is
-  measured"), light and dark: the seven pages at 760x640, Standard after
+- `base.map` is the set the base look is held to, light and dark: the seven pages at 760x640, Standard after
   `1234*56=789/3=`, the sidebar, Programmer with the bit grid, the compact
   window, Date with a result and adding days, Graphing with three
-  equations, Standard at 360x600. Its only exclusion is the contract's:
+  equations, Standard at 360x600. Its only exclusion is
   the app's name in the sidebar's header.
 - The pictures are taken offline, in a namespace with no network
   (`unshare -rn`): the converter shows the rates it is shipped with, and
