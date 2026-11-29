@@ -404,6 +404,38 @@ mod tests {
     }
 
     #[test]
+    fn a_fifty_a_second_animation_shows_every_frame_on_a_sixty_hertz_display() {
+        // Five frames of 20 ms, drawn on the layer's clock as the draw call
+        // draws them, the layer woken by the display's frames 60 times a
+        // second and drawn for nothing else. (Its waits raised to 20 ms,
+        // it showed 0, 1, 3 of each pass and never 2 or 4.)
+        use crate::draw::on_layer_clock;
+        let line = gmnb_media::Timeline::of_delays(gmnb_media::Format::Gif, 1, 1, &[0.02; 5]);
+        let at = |tick: u32| f64::from(tick) / 60.0;
+        let mut c = Clock::new();
+        let mut tick = 0;
+        let mut shown = Vec::new();
+        while shown.len() < 25 {
+            let t = c.begin(at(tick), RUN);
+            assert!((t.play - at(tick)).abs() < 1e-9, "{t:?} at {tick}");
+            let (frame, due) = on_layer_clock(&line, t.play);
+            shown.push(frame);
+            assert_eq!(c.end(at(tick), due, RUN), Wait::Frame, "{due:?}");
+            // The display's frames, until one is due.
+            tick += 1;
+            while c.fire(at(tick), RUN) != Fire::Draw {
+                tick += 1;
+                assert!(tick < 1000, "{shown:?}");
+            }
+        }
+        assert_eq!(shown, [0, 1, 2, 3, 4].repeat(5));
+        // Five passes of a tenth of a second, six display frames each: the
+        // first frame at the first of them, the others at the third to the
+        // sixth. The next pass is due at the thirtieth.
+        assert_eq!(tick, 30);
+    }
+
+    #[test]
     fn settling_holds_the_request_and_waking_draws_once_with_no_dt() {
         let mut c = Clock::new();
         c.begin(0.0, RUN);

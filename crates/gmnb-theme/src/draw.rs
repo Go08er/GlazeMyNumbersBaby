@@ -32,8 +32,21 @@ use crate::types::*;
 
 /// How long before its start an animation's frame is shown, if the
 /// layer happens to be drawn then: 2 ms. (No frame is shorter than
-/// 20 ms.)
+/// 20 ms, `gmnb_media::MIN_SHOWN`.)
 pub const EARLY: f64 = 0.002;
+
+/// The frame of an animation drawn on the layer's clock that a layer drawn
+/// at `play` (its animation clock, `sched::Timing::play`) shows, and the
+/// seconds until the layer is to be drawn again for the frame after it:
+/// the time left until that one starts.
+///
+/// The layer is woken for a frame by a timer of whole milliseconds or by
+/// the display's frames, and may be drawn a hair before the frame starts:
+/// it shows it all the same. (Else it would wait a display frame more.)
+pub(crate) fn on_layer_clock(timeline: &gmnb_media::Timeline, play: f64) -> (u32, Option<f64>) {
+    let frame = timeline.frame_at(play + EARLY, true);
+    (frame, timeline.due_after(frame, play))
+}
 
 /// `x, y, width, height`.
 pub type Rect = [f32; 4];
@@ -1212,15 +1225,8 @@ pub(crate) fn picture_op(s: &Shared, how: &PictureDraw, id: f64, rect: Rect) -> 
                 // The layer's clock: the app sees to the
                 // next frame.
                 None => {
-                    let position = rec.play;
-                    // The layer is woken for a frame by a
-                    // timer of whole milliseconds, and may
-                    // be drawn a hair before the frame
-                    // starts: it shows it all the same.
-                    // (Else it would wait a thirtieth of
-                    // a second more.)
-                    let frame = timeline.frame_at(position + EARLY, true);
-                    due_next = timeline.due_after(frame, position);
+                    let (frame, due) = on_layer_clock(&timeline, rec.play);
+                    due_next = due;
                     frame
                 }
             };

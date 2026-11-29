@@ -8,10 +8,12 @@ use crate::sniff::{Format, check_size, png_chunks, probe};
 use crate::stream::webp_frames;
 use crate::{Bytes, Error, broken, shielded};
 
-/// The soonest the next frame is asked for: the shortest a frame can be
-/// ([`SHORTEST`]), so that frames are shown as their file says. (0.3
-/// showed at most 30 a second; 0.4, round 23, as many as the file asks
-/// for, which is never more than 50.)
+/// The shortest a frame is shown: no frame's delay is shorter, once one
+/// under [`SHORTEST`] is taken as [`SHORT_BECOMES`]. (0.3 showed at most
+/// 30 frames a second; 0.4, round 23, as many as the file asks for,
+/// which is never more than 50.) It is the frame's, read from the file;
+/// the wait for the next frame is the time left until it starts, however
+/// little that is.
 pub const MIN_SHOWN: f64 = SHORTEST;
 
 /// A delay shorter than this (in GIFs usually a mistake for "as fast as
@@ -128,8 +130,8 @@ impl Timeline {
     }
 
     /// Seconds from `position` (on a looping clock) until the next frame
-    /// is due: the start of the frame after the one showing, and never
-    /// sooner than [`MIN_SHOWN`]. `None` for a still.
+    /// is due: the start of the frame after the one showing. `None` for a
+    /// still.
     pub fn next_due(&self, position: f64) -> Option<f64> {
         if !self.moves() {
             return None;
@@ -137,16 +139,22 @@ impl Timeline {
         let p = self.within(position, true);
         let next = self.frame_at(p, true) as usize + 1;
         let start = self.starts.get(next).copied().unwrap_or(self.duration);
-        Some((start - p).max(MIN_SHOWN))
+        Some(start - p)
     }
 
     /// Seconds from `position` (on a looping clock) until the frame after
-    /// `frame` starts, and never sooner than [`MIN_SHOWN`]: when a layer
-    /// that shows `frame` at `position` is to be drawn again. `None` for
-    /// a still.
+    /// `frame` starts: when a layer that shows `frame` at `position` is to
+    /// be drawn again. `None` for a still.
     ///
-    /// (`frame` is the caller's choice: a clock that wakes a hair before
-    /// a frame's start may show that frame already.)
+    /// (`frame` is the caller's choice: the one due at `position`, or a
+    /// clock that wakes a hair before a frame's start may show that frame
+    /// already, the first of the next pass at the loop's end.)
+    ///
+    /// The wait is the time left, however little: a layer is drawn when
+    /// its frame comes due, which is the display's first frame from then
+    /// on (`sched::Clock`). Raised to [`MIN_SHOWN`], a 50-a-second
+    /// animation on a 60 Hz display skipped the same two frames of five
+    /// on every pass.
     pub fn due_after(&self, frame: u32, position: f64) -> Option<f64> {
         if !self.moves() {
             return None;
@@ -155,12 +163,12 @@ impl Timeline {
         let next = frame as usize + 1;
         let start = self.starts.get(next).copied().unwrap_or(self.duration);
         let mut wait = start - p;
-        // The frame shown is of the pass after the one `position` is
-        // still in the last moments of.
-        if wait < -self.duration / 2.0 {
+        // A frame whose successor has started already is of the pass after
+        // the one `position` is still in the last moments of.
+        if wait < 0.0 {
             wait += self.duration;
         }
-        Some(wait.max(MIN_SHOWN))
+        Some(wait)
     }
 
     /// The frame that follows `i`, the first again after the last.
@@ -301,6 +309,13 @@ mod tests {
         assert!((t.duration - 60.72).abs() < 1e-9);
         assert!((line(&[f64::NAN, 0.1]).duration - 0.2).abs() < 1e-9);
         assert!((t.mean_delay() - 60.72 / 5.0).abs() < 1e-9);
+        // No frame is shown for less than a fiftieth of a second.
+        for i in 1..5 {
+            assert!(
+                t.start(i) - t.start(i - 1) >= MIN_SHOWN - 1e-12,
+                "frame {i}"
+            );
+        }
     }
 
     #[test]
@@ -335,18 +350,21 @@ mod tests {
     }
 
     #[test]
-    fn the_next_frame_is_due_at_its_start_and_never_within_a_fiftieth() {
+    fn the_next_frame_is_due_at_its_start_however_soon() {
+        let near = |got: Option<f64>, want: f64| got.is_some_and(|g| (g - want).abs() < 1e-12);
         let t = line(&[0.125, 0.25, 0.375]);
         assert_eq!(t.next_due(0.0), Some(0.125));
         assert_eq!(t.next_due(0.25), Some(0.125));
         // The last frame's successor is the first of the next pass.
         assert_eq!(t.next_due(0.5), Some(0.25));
         assert_eq!(t.next_due(0.75 + 0.5), Some(0.25));
-        // Close to a boundary: not sooner than 1/50 s.
-        assert_eq!(t.next_due(0.124), Some(MIN_SHOWN));
+        // Close to a boundary: the time left, not a frame's least delay.
+        assert!(near(t.next_due(0.124), 0.001));
         // A 50-a-second animation is shown 50 times a second (0.3: 30).
         let fast = line(&[0.02; 10]);
         assert_eq!(fast.next_due(0.0), Some(0.02));
+        // A third of the way through a frame of it: two thirds of it left.
+        assert!(near(fast.due_after(1, 0.02 + 0.02 / 3.0), 0.02 * 2.0 / 3.0));
         // After a frame of the caller's choosing: a clock that woke a
         // millisecond before frame 1 starts and shows it already waits
         // for frame 2 from where it is.
@@ -354,9 +372,14 @@ mod tests {
         assert_eq!(t.due_after(0, 0.0), Some(0.125));
         // The same at the loop's end: the first frame of the next pass,
         // then its second.
-        assert!((t.due_after(0, 0.749).unwrap() - 0.126).abs() < 1e-12);
+        assert!(near(t.due_after(0, 0.749), 0.126));
         assert_eq!(t.due_after(2, 0.5), Some(0.25));
-        assert_eq!(t.due_after(2, 0.749), Some(MIN_SHOWN));
+        assert!(near(t.due_after(2, 0.749), 0.001));
+        // A first frame of most of the pass: shown a hair early at the
+        // loop's end, the second is a whole first frame away.
+        let long_first = line(&[0.1, 0.02]);
+        assert!(near(long_first.due_after(0, 0.119), 0.101));
+        assert!(near(long_first.due_after(1, 0.119), 0.001));
         // A still asks for nothing.
         assert_eq!(line(&[0.5]).due_after(0, 0.0), None);
         assert_eq!(line(&[0.5]).next_due(0.0), None);

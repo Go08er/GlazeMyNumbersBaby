@@ -150,8 +150,10 @@ due on the layer's own clock:
 
 **The next frame.** A layer that drew an animation this way is drawn
 again when the animation's next frame is due, as if `draw` had returned
-that delay. If `draw` returns a smaller number, that one wins. You don't
-work out frame delays yourself:
+the time left until it starts: at the display's first refresh from then
+on, so a 50-a-second loop on a 60 Hz display shows each of its frames.
+If `draw` returns a smaller number, that one wins. You don't work out
+frame delays yourself:
 
 ```lua
 draw = function(draw, frame)

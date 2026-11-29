@@ -1058,7 +1058,7 @@ frames and added to; it is read when it is drawn.
 folder; `gmnb.animation` and `gmnb.pixels` are in
 [Pictures](theming-media.md#pictures). A layer that draws an animation is
 drawn again when the animation's next frame is due, as if `draw` had
-returned that delay.
+returned the time left until it starts.
 
 Pushes must be popped and saves restored by the time `draw` returns, in
 the order they were made. The app closes what was left open and reports
