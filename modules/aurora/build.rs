@@ -18,7 +18,14 @@ mod value;
 #[allow(dead_code)]
 mod table;
 
-use value::Encoder;
+use value::{Encoder, Grow};
+
+/// Room for a table larger than the buffer it starts in, as much as it needs:
+/// the heap's (leaked: this script ends once the table is written).
+const GROW: Grow = Grow {
+    take: |least| vec![0; least].leak(),
+    give_back: |_| {},
+};
 
 fn main() {
     let out = std::env::var("OUT_DIR").expect("OUT_DIR");
@@ -26,9 +33,11 @@ fn main() {
         println!("cargo:rerun-if-changed={file}");
     }
     let mut buf = vec![0u8; 1 << 20];
-    let mut e = Encoder::new(&mut buf);
+    let mut e = Encoder::growing(&mut buf, GROW);
     table::theme(&mut e);
-    let section = e.finish().expect("Aurora's table, one whole value");
+    let section = e
+        .finish()
+        .expect("Aurora's table (src/table.rs) is malformed: not one whole value");
     let bytes: Vec<String> = section.iter().map(u8::to_string).collect();
     let rust = format!(
         "/// The theme table: the module's `gmnb.theme` section (kept by\n\
