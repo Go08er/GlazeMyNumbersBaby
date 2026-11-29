@@ -648,6 +648,8 @@ struct State {
     size: (f32, f32),
     /// The display scale it was drawn at (the surface's).
     density: f32,
+    /// What of the app's it was drawn for ([`shows`]).
+    shows: u64,
     dirty: bool,
     /// When the layer's timer last fired and had it drawn: the frame it
     /// is then drawn in is no earlier than that.
@@ -675,6 +677,17 @@ impl State {
 pub struct Extra<'a> {
     pub keys: Option<Keys<'a>>,
     pub value: Option<DisplayValue<'a>>,
+}
+
+/// What of the app's own a frame of `extra` draws: a readout's value (its
+/// version), a keypad's cells (their layout); 0 for the other layers.
+fn shows(extra: &Extra) -> u64 {
+    extra
+        .value
+        .as_ref()
+        .map(|v| v.version)
+        .or(extra.keys.as_ref().map(|k| k.layout))
+        .unwrap_or(0)
 }
 
 /// One layer in one place.
@@ -924,8 +937,9 @@ impl Instance {
     /// The layer's picture for its widget's `snapshot`, of `size`. The
     /// hook runs if the layer needs a new picture; `extra` says what a
     /// keypad's or a readout's frame holds. `None`: the theme doesn't
-    /// draw this layer, or its hook failed (a readout then paints the
-    /// base way).
+    /// draw this layer, or its hook failed, or another theme compiles and
+    /// the layer has no picture of what it shows now (a readout then
+    /// paints the base way).
     pub fn picture(self: &Rc<Self>, size: (f32, f32), extra: Extra) -> Option<Picture> {
         let layers = self.layers.upgrade()?;
         if !layers.draws(self.kind) {
@@ -945,6 +959,16 @@ impl Instance {
         let mut st = self.state.borrow_mut();
         if st.reusable(size, density) {
             return st.picture.clone();
+        }
+        let shows = shows(&extra);
+        if hub.switching() {
+            // Another theme compiles, to switch in, and the crash marker
+            // names it: this one's hooks don't run any more. Its last
+            // picture stands, nothing armed, unless the value or the keys it
+            // drew have changed since: those are painted the base way till
+            // the other theme switches in (which starts every layer afresh).
+            self.disarm(&mut st);
+            return st.picture.clone().filter(|_| st.shows == shows);
         }
         // The time of the frame being painted, when there is one.
         let now = self
@@ -992,6 +1016,7 @@ impl Instance {
         st.dirty = false;
         st.size = size;
         st.density = density;
+        st.shows = shows;
         match drawn {
             Ok(Drawn {
                 list,

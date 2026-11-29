@@ -264,7 +264,7 @@ What `theme.luau` returns:
 | When | What runs | What the app keeps |
 |---|---|---|
 | The theme is chosen, at start, or on *Reload* | The file, once, top to bottom. Its return value is the theme. | The theme table; its fonts; the file's locals, until the theme is unloaded. |
-| Right after, if it names [modules](#modules) | Nothing of the theme's: its modules compile on a thread of their own. The look showing stays until they are ready, then the theme switches in. At start the window waits for them 2 s at most, then shows the base look until they are. | The compiled modules, in memory for the session. |
+| Right after, if it names [modules](#modules) | Nothing of the theme's: its modules compile on a thread of their own. The look showing stays until they are ready, then the theme switches in. Nothing of the theme showing runs meanwhile either: its layers keep their last pictures (a readout whose value changed is painted the base way), and its `style`, `sound`, `visible`, previews and actions aren't called. At start the window waits for them 2 s at most, then shows the base look until they are. | The compiled modules, in memory for the session. |
 | Right after, and whenever `ctx` changes (light or dark, the desktop's accent, an option, the Background opacity, reduced motion, the desktop's font) | `style(ctx)` | The checked result and the style made from it, made again only if the result differs. |
 | A layer needs a new picture | That layer's `draw` | The picture, until the layer next needs one. |
 | Settings shows the theme's options | `visible`, `preview`, an action's `run` | Each tile's picture until `ctx` changes. Settings asks `visible` and `preview` one call at a time, letting the window draw in between. |
@@ -1311,13 +1311,13 @@ The rules:
 1. **When modules compile.** When a theme is applied (chosen in Settings,
    at start, on *Reload*), its modules compile on a thread of their own,
    and the theme switches in when they are ready; the look showing stays
-   meanwhile. At start the window waits for them 2 seconds at most, then
-   shows the base look until they are. **No hook of a theme runs before
-   its modules are ready**, so in a hook a module is always ready. At the
-   top of the file a module can only be named: calling it there is an
-   error. Settings' list never compiles a module. The last 8 modules
-   compiled are kept in memory for the session, so a theme reloaded isn't
-   compiled again.
+   meanwhile, still: none of the hooks of the theme showing run. At start
+   the window waits for them 2 seconds at most, then shows the base look
+   until they are. **No hook of a theme runs before its modules are
+   ready**, so in a hook a module is always ready. At the top of the file
+   a module can only be named: calling it there is an error. Settings'
+   list never compiles a module. The last 8 modules compiled are kept in
+   memory for the session, so a theme reloaded isn't compiled again.
 2. **What a module may be.** A core WebAssembly 2.0 module (bulk memory,
    reference types, multiple results, sign extension, saturating
    conversions, SIMD): what `rustc` makes for `wasm32-unknown-unknown`,

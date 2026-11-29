@@ -14,8 +14,11 @@
 //! A theme with WebAssembly modules (docs/theming.md, "Modules") is loaded
 //! beside the one showing, which stays while its modules compile on a
 //! thread of their own (`crate::compile`); it switches in when they are
-//! ready, and no hook of it runs before. At start the window waits for
-//! them instead, so that it never shows another look first.
+//! ready, and no hook of it runs before. Nor does any hook of the one
+//! showing meanwhile: the crash marker names the theme chosen from the
+//! moment its file runs, and the theme showing keeps its last look, still
+//! ([`Hub::switching`]). At start the window waits for them instead, so
+//! that it never shows another look first.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -796,7 +799,8 @@ impl Hub {
     /// Loads the theme `id` ("" or "base": the base look) and shows it.
     /// The theme's file runs first, beside the theme showing; if it has
     /// modules to compile, the theme showing stays until they are ready
-    /// (at start, `Load::Start`, they are waited for here). The crash
+    /// (at start, `Load::Start`, they are waited for here), its last look
+    /// standing and none of its hooks run ([`Hub::switching`]). The crash
     /// marker names the theme before its file runs ([`crate::crash`]).
     fn load(&self, id: &str, why: Load) {
         let id = if id == themes::BASE_ID { "" } else { id };
@@ -889,6 +893,16 @@ impl Hub {
             }
         }
         self.switch(id, loaded);
+    }
+
+    /// Whether the theme chosen waits for its modules: the crash marker
+    /// names it, not the theme showing (docs/directions.md §11.3, §12.10),
+    /// so nothing of the theme showing runs any more. Its draws, `style`,
+    /// `sound`, and Settings' `visible`, previews and actions aren't called;
+    /// its layers keep their last pictures and the style stands, till the
+    /// theme chosen switches in (or another load replaces it).
+    pub fn switching(&self) -> bool {
+        self.pending.borrow().is_some()
     }
 
     /// Whether the theme of the load `token` waits for its modules still
@@ -1097,6 +1111,12 @@ impl Hub {
                 Heard::Silent("the window has only just come on screen"),
                 Asked::default(),
             )
+        } else if self.switching() {
+            // (The theme showing runs no `sound`: another is coming.)
+            (
+                Heard::Silent("the theme chosen is still compiling"),
+                Asked::default(),
+            )
         } else {
             // (A theme being restyled is not to be asked anything.)
             let (Ok(theme), Ok(ctx)) = (self.theme.try_borrow(), self.frame_ctx.try_borrow())
@@ -1260,8 +1280,12 @@ impl Hub {
         self.frame_ctx.borrow().clone()
     }
 
-    /// Whether Settings shows `option` now.
+    /// Whether Settings shows `option` now. (Shown, unasked, while
+    /// another theme compiles: [`Hub::switching`].)
     pub fn option_visible(&self, option: &OptionDef) -> bool {
+        if self.switching() {
+            return true;
+        }
         let ctx = self.ctx();
         let shown = self.with_theme(|t| t.is_none_or(|t| t.visible(option, &ctx)));
         self.after_settings_hook();
@@ -1269,8 +1293,12 @@ impl Hub {
     }
 
     /// Runs an option's action: the options it changes. One that fails
-    /// changes nothing, and its author is told why.
+    /// changes nothing, and its author is told why. While another theme
+    /// compiles it doesn't run, and changes nothing ([`Hub::switching`]).
     pub fn run_action(&self, action: &Action) -> BTreeMap<String, OptionValue> {
+        if self.switching() {
+            return BTreeMap::new();
+        }
         let ctx = self.ctx();
         let ran = self.with_theme(|t| t.map(|t| t.run_action(action, &ctx)));
         if let Some(Err(e)) = &ran {
@@ -1304,6 +1332,9 @@ impl Hub {
                     style: Style::base(&ctx),
                     notes: Default::default(),
                 }),
+                // Another theme compiles, to switch in: this one's `style`
+                // isn't run, and its last stands ([`Hub::switching`]).
+                Some(_) if self.switching() => None,
                 Some(theme) => {
                     stats.style_calls += 1;
                     let result = theme.style(&ctx).cloned();
@@ -1465,7 +1496,9 @@ impl Hub {
 
     // ---- The layers ---------------------------------------------------------------
 
-    /// Runs the hooks of the theme's layer `kind` for one frame.
+    /// Runs the hooks of the theme's layer `kind` for one frame. (Not
+    /// asked while another theme compiles: the layer's last picture
+    /// stands then, `layers::Instance::picture`.)
     pub fn draw_layer(&self, kind: LayerKind, frame: &Frame) -> Result<Drawn, Failure> {
         let ctx = self.frame_ctx.borrow();
         let theme = self.theme.borrow();
@@ -1479,12 +1512,16 @@ impl Hub {
         result
     }
 
-    /// The tile of one choice of an option with a `preview`.
+    /// The tile of one choice of an option with a `preview` (none while
+    /// another theme compiles: [`Hub::switching`]).
     pub fn preview(
         &self,
         option: &OptionDef,
         choice: &gmnb_theme::theme::Choice,
     ) -> Option<DisplayList> {
+        if self.switching() {
+            return None;
+        }
         let result = {
             let ctx = self.frame_ctx.borrow();
             let theme = self.theme.borrow();

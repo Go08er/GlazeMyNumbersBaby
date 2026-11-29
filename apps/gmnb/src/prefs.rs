@@ -1037,7 +1037,10 @@ impl ThemeSettings {
     /// One call into the theme, and its answer shown.
     fn answer(&self, ask: Ask) {
         // Asked of a theme that has been replaced since: its rows are gone.
-        if self.tiles_epoch.get() != self.ctx.hub.epoch() {
+        // Or of one that gives way to a theme compiling, which runs nothing
+        // more (`Hub::switching`): each row and tile keeps what it shows,
+        // till the rows are built again as the other switches in.
+        if self.tiles_epoch.get() != self.ctx.hub.epoch() || self.ctx.hub.switching() {
             return;
         }
         match ask {
