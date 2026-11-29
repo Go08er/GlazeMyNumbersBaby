@@ -33,8 +33,9 @@
 //!   is, and the frame at which each take starts).
 //!
 //! Everything is mixed at full volume (the app's Volume setting at 100%);
-//! in the app the default is 50%, which is 12 dB quieter. Takes never
-//! overlap: each starts once the one before has ended.
+//! in the app the default is 50%, which is 12 dB quieter. An event's
+//! takes never overlap: each starts once the one before has ended. (In
+//! `typing.wav` they do, as the presses come.)
 
 #[path = "support/stand_in.rs"]
 mod stand_in;
@@ -508,7 +509,10 @@ fn run(theme_path: &Path, out: &Path) -> Result<String, String> {
                 // The function hears of the key before it hears of what
                 // the key came to.
                 let equals = stand_in::key(30, KeyKind::Equals, None, 0.875);
-                let _ = app.ask(&equals);
+                // Its failing there is noted, as the app notes it.
+                if let Some(Err(e)) = app.ask(&equals) {
+                    app.notes.push(format!("sound(): {e}"));
+                }
             }
             let (plays, by) = app.decide(&event);
             if !deciders.contains(&by) {
