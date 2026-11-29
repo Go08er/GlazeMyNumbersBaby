@@ -895,8 +895,9 @@ export type Event = {
 	-- press: what the control does, when it is one of these.
 	action: ("clear" | "backspace" | "memory")?,
 	-- press on a key: which one. `id` is the same for the same key every
-	-- time; use it for variety, not meaning.
-	key: { id: number, kind: KeyKind }?,
+	-- time; use it for variety, not meaning. The graphing keypad's keys
+	-- have none: `key.id or 0`.
+	key: { id: number?, kind: KeyKind }?,
 	-- option: which one, and its new value.
 	id: string?,
 	value: OptionValue?,

@@ -473,7 +473,7 @@ An entry is a sound, or a table:
 | Field | Meaning | Default |
 |---|---|---|
 | `sound` | A sound, or a list of them to choose from | required |
-| `pick` | How to choose and vary: `"cycle"` (the list in turn), `"random"`, or `"key"` (by the key: the same key always sounds the same) | `"cycle"` |
+| `pick` | How to choose and vary: `"cycle"` (the list in turn), `"random"`, or `"key"` (by the key: the same key always sounds the same; for a key with no `id`, the graphing keypad's, as `"cycle"`, its ranges at random) | `"cycle"` |
 | `volume` | 0 to 1, or a range `{ low, high }` | 1 |
 | `rate` | Speed and with it pitch: 0.5 is an octave down, 2 one up; any number above 0. Or a range | 1 |
 | `pan` | −1 (left) to 1 (right), a range, or `"position"`: where the control is across the window, at 60% width | 0 |

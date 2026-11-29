@@ -1001,11 +1001,14 @@ For `press`:
 
 | `source` | What | `key` |
 |---|---|---|
-| `"key"` | A keypad key (also the graphing keypad's) | `{ id, kind }`: `kind` is `"number"`, `"operator"`, `"func"`, `"equals"`, `"toggle"` or `"other"`; `id` is a number that is the same for the same key every time. Use it for variety, not meaning. |
+| `"key"` | A keypad key (also the graphing keypad's) | `{ id, kind }`: `kind` is `"number"`, `"operator"`, `"func"`, `"equals"`, `"toggle"` or `"other"`; `id` is a number that is the same for the same key every time. Use it for variety, not meaning. The graphing keypad's keys have no `id`. |
 | `"button"` | The memory row, F-E and their like | |
 | `"swap"` | The converter's swap button | |
 | `"date"` | A date was picked | |
 
+- `key.id` is missing on the graphing keypad's keys (the calculator's and
+  the converter's keys all have one): guard it, as in
+  `local id = event.key.id or 0`.
 - `via` is `"pointer"`, `"keyboard"` (a key typed on the keyboard presses
   the matching key on screen), or `"assistive"` (operated through the
   accessibility interface).
