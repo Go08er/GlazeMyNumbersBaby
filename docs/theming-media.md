@@ -729,12 +729,14 @@ second. The theme's `style` runs where the app runs it: as the theme is
 loaded, and again for each `ctx` an option's value gives, before `sound`
 hears of the change. A sound that `style` or `sound` makes as it runs is
 written too, and plays from the next event on, as in the app: the event
-that made it plays without it, and `index.txt` says so. Each file runs
-until its last sound has ended, however long that is, so a sound slowed
-so far that it never ends never finishes rendering. The second measures
-them and prints a table. The third draws a spectrogram of each on one
-page. `GMNB_SOUND_DUMP=<folder>` writes every sound the running app
-makes to a WAV file there too.
+that made it plays without it, and `index.txt` says so. The theme is
+loaded once for the whole render, so what it remembers between calls
+carries from one file to the next, as it would within one session of the
+app. Each file runs until its last sound has ended, however long that
+is, so a sound slowed so far that it never ends never finishes
+rendering. The second measures them and prints a table. The third draws
+a spectrogram of each on one page. `GMNB_SOUND_DUMP=<folder>` writes
+every sound the running app makes to a WAV file there too.
 
 `sound_check.py` holds GMNB's own themes to one budget, and yours can use
 it. The numbers are at the top of the script, with how each is measured:
