@@ -788,11 +788,7 @@ impl ThemeSettings {
                 Some(first) => check.set_group(Some(first)),
                 None => first = Some(check.clone()),
             }
-            let subtitle = match &l.error {
-                // (Shown as a note is: the row's label wraps too.)
-                Some(e) => format!("Doesn't load: {e}"),
-                None => l.description.clone(),
-            };
+            let subtitle = row_subtitle(&l.description, l.error.as_deref());
             let row = adw::ActionRow::builder()
                 .title(gtk::glib::markup_escape_text(&l.name))
                 .subtitle(gtk::glib::markup_escape_text(&subtitle))
@@ -843,6 +839,7 @@ impl ThemeSettings {
                     t.ctx.store.data.borrow_mut().active_theme = id.clone();
                     t.ctx.store.persist();
                     t.ctx.hub.set_theme(&id);
+                    t.refresh_chosen_row();
                     // (Watched before the rows are built.)
                     t.sync_watch();
                     t.rebuild_options();
@@ -869,6 +866,42 @@ impl ThemeSettings {
             }
         }
         self.sync_report();
+    }
+
+    /// The row of the theme just chosen says what its load found, as the
+    /// list built again after Reload says: its name and description, or
+    /// why it doesn't load. One the crash marker kept off was listed by its
+    /// folder's name with the marker's note, which stayed once it loaded
+    /// (its file isn't run again for this). The other rows stay as they
+    /// are; a theme waiting for its modules is listed again as it switches
+    /// in.
+    fn refresh_chosen_row(&self) {
+        let Some(found) = self.ctx.hub.chosen_meta() else {
+            return;
+        };
+        let id = self.ctx.hub.active();
+        let (name, subtitle) = match found {
+            Ok(meta) => (
+                meta.name,
+                row_subtitle(meta.description.as_deref().unwrap_or_default(), None),
+            ),
+            Err(e) => (id.clone(), row_subtitle("", Some(&e))),
+        };
+        let mut row = self.list.first_child();
+        while let Some(r) = row {
+            row = r.next_sibling();
+            if r.widget_name().as_str() != id {
+                continue;
+            }
+            if let Ok(r) = r.downcast::<adw::ActionRow>() {
+                r.set_title(&gtk::glib::markup_escape_text(&name));
+                r.set_subtitle(&gtk::glib::markup_escape_text(&subtitle));
+                if let Some(check) = r.activatable_widget() {
+                    check.update_property(&[gtk::accessible::Property::Label(&name)]);
+                }
+            }
+            break;
+        }
     }
 
     /// A theme that was chosen but isn't installed is listed so that it
@@ -1495,6 +1528,16 @@ impl ThemeSettings {
         // (`GMNB_STEPS`' `options` lists the rows by it.)
         row.add_css_class("wc-option-row");
         row
+    }
+}
+
+/// What a theme's row in Settings' list says under its name: its
+/// description, or why it doesn't load.
+fn row_subtitle(description: &str, error: Option<&str>) -> String {
+    match error {
+        // (Shown as a note is: the row's label wraps too.)
+        Some(e) => format!("Doesn't load: {e}"),
+        None => description.to_string(),
     }
 }
 

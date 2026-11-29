@@ -703,6 +703,23 @@ impl Hub {
         self.error.borrow().clone()
     }
 
+    /// What the chosen theme's load found, as Settings' list says it
+    /// ([`Hub::list`]): its name and description, or why it doesn't load.
+    /// `None` for the base look, and while the theme waits for its modules
+    /// (Settings builds its list again as it switches in).
+    pub fn chosen_meta(&self) -> Option<Result<themes::Meta, String>> {
+        let id = self.active();
+        if id.is_empty() || self.switching() {
+            return None;
+        }
+        let loaded =
+            self.with_theme(|t| t.filter(|t| t.source.id == id).map(|t| t.def.meta.clone()));
+        match loaded {
+            Some(meta) => Some(Ok(meta)),
+            None => self.error().map(Err),
+        }
+    }
+
     /// What the theme's author should know: every note, each once.
     pub fn notes(&self) -> Vec<Note> {
         // What the sound engine found as it made the theme's sounds.
