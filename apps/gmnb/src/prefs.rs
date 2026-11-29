@@ -423,6 +423,10 @@ struct ThemeSettings {
     closed: std::cell::Cell<bool>,
     /// The options are to be built again ([`ThemeSettings::rebuild_soon`]).
     rebuild_asked: std::cell::Cell<bool>,
+    /// The list wasn't built again while the theme chosen waited for its
+    /// modules ([`ThemeSettings::rebuild_list_unless_switching`]): a choice
+    /// that shows at once, giving that compile up, builds it.
+    list_waits: std::cell::Cell<bool>,
     pending: Rc<RefCell<Option<gtk::glib::SourceId>>>,
 }
 
@@ -512,6 +516,7 @@ impl ThemeSettings {
             building: std::cell::Cell::new(false),
             closed: std::cell::Cell::new(false),
             rebuild_asked: std::cell::Cell::new(false),
+            list_waits: std::cell::Cell::new(false),
             pending: Rc::default(),
         });
         {
@@ -532,12 +537,14 @@ impl ThemeSettings {
         {
             // A theme with modules switches in once they have compiled,
             // a moment after it was chosen: its options are shown then, and
-            // the folders of its modules watched.
+            // the folders of its modules watched. (A theme unloaded tells
+            // this after its frame, by when a load may wait for its modules:
+            // that one tells again as it switches in.)
             let weak = Rc::downgrade(&this);
             this.ctx.hub.subscribe_switch(&this.options_box, move |_| {
                 if let Some(t) = weak.upgrade() {
-                    t.rebuild_list();
-                    t.rebuild_options();
+                    t.rebuild_list_unless_switching();
+                    t.rebuild_options_unless_switching();
                     if let Some(watch) = t.watch.borrow().as_ref() {
                         watch.sync();
                     }
@@ -552,8 +559,10 @@ impl ThemeSettings {
                     return;
                 }
                 t.ctx.hub.reload();
-                t.rebuild_list();
-                t.rebuild_options();
+                // (A theme whose modules compile again switches in later,
+                // and both are built then.)
+                t.rebuild_list_unless_switching();
+                t.rebuild_options_unless_switching();
                 t.sync_watch();
             });
         }
@@ -696,8 +705,10 @@ impl ThemeSettings {
                             t.ctx.hub.active()
                         );
                         t.ctx.hub.reload_watched();
-                        t.rebuild_list();
-                        t.rebuild_options();
+                        // (A module changed is one to compile: the theme
+                        // switches in later, and both are built then.)
+                        t.rebuild_list_unless_switching();
+                        t.rebuild_options_unless_switching();
                         t.sync_watch();
                     }
                 }
@@ -741,12 +752,43 @@ impl ThemeSettings {
     /// Whether it loaded the chosen theme (it went, or came back).
     fn refresh(self: &Rc<Self>) -> bool {
         let changed = self.ctx.hub.sync_installed();
-        self.rebuild_list();
+        // (A theme come back that compiles its modules switches in later,
+        // and both are built then; so is the list for a change of the folder
+        // while the theme chosen compiles.)
+        self.rebuild_list_unless_switching();
         if changed {
-            self.rebuild_options();
+            self.rebuild_options_unless_switching();
             self.sync_watch();
         }
         changed
+    }
+
+    /// [`Self::rebuild_list`], but not while the theme chosen waits for its
+    /// modules ([`Hub::switching`]). The list runs every other installed
+    /// theme's file, and the crash marker names each while it runs
+    /// (docs/directions.md §12.10), not the theme compiling: a crash of that
+    /// compile meanwhile left the marker naming another theme (Gemini Neon's
+    /// confirming review of 0.4, item 1). It is built as the theme switches
+    /// in (`subscribe_switch`), or as a choice that shows at once gives the
+    /// compile up ([`Self::list_waits`]).
+    fn rebuild_list_unless_switching(self: &Rc<Self>) {
+        if self.ctx.hub.switching() {
+            self.list_waits.set(true);
+        } else {
+            self.rebuild_list();
+        }
+    }
+
+    /// [`Self::rebuild_options`], but not while the theme chosen waits for
+    /// its modules ([`Hub::switching`]), as a choice leaves them (f76c670).
+    /// Nothing of the theme showing runs meanwhile: its rows built again
+    /// stood with every tile blank and the rows its `visible` hid shown, till
+    /// the theme switched in, which builds them (`subscribe_switch`). A load
+    /// that shows at once and gives the compile up builds them itself.
+    fn rebuild_options_unless_switching(self: &Rc<Self>) {
+        if !self.ctx.hub.switching() {
+            self.rebuild_options();
+        }
     }
 
     /// The installed themes, the base look first: one row each, the
@@ -758,6 +800,7 @@ impl ThemeSettings {
         if self.closed.get() {
             return;
         }
+        self.list_waits.set(false);
         // The row the keyboard's focus is in, if it is in the list: the rows
         // are made again, and the focus, with the row it was on removed,
         // went to the first (a theme with modules switches in a moment
@@ -832,7 +875,7 @@ impl ThemeSettings {
                 }
                 if t.ctx.layers.covers(c) {
                     // Covered, Settings changes nothing (R15-M-02).
-                    t.rebuild_list();
+                    t.rebuild_list_unless_switching();
                     return;
                 }
                 if t.ctx.hub.active() != id {
@@ -856,6 +899,12 @@ impl ThemeSettings {
                     // (`Hub::switching`): built again now, the tiles were
                     // places and the rows its `visible` hid came back.
                     if !t.ctx.hub.switching() {
+                        // One that shows at once gives up a compile the
+                        // list waited for (Reload's, a module's change's):
+                        // it is built now.
+                        if t.list_waits.get() {
+                            t.rebuild_list();
+                        }
                         t.rebuild_options();
                     }
                     // The chosen theme's folder is watched wherever it
@@ -1008,7 +1057,7 @@ impl ThemeSettings {
             if let Some(t) = weak.upgrade() {
                 t.rebuild_asked.set(false);
                 if !t.closed.get() {
-                    t.rebuild_options();
+                    t.rebuild_options_unless_switching();
                 }
             }
         });
