@@ -1505,6 +1505,16 @@ impl ThemeSettings {
                     if t.ctx.layers.covers(b) {
                         return;
                     }
+                    // While the theme chosen compiles, the theme showing runs
+                    // nothing (`Hub::switching`), its action neither: the rows
+                    // stay as they are, each tile and whether each row is
+                    // shown with them, till the theme chosen switches in and
+                    // its rows are built (`subscribe_switch`). (Built again
+                    // now, the tiles stood blank and the rows `visible` hid
+                    // came back, till then.)
+                    if t.ctx.hub.switching() {
+                        return;
+                    }
                     // Of a theme loaded again since the rows were built: not
                     // handed to the theme now, whose functions it isn't one
                     // of (a theme's hooks run only in it). The rows are
