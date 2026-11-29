@@ -1379,8 +1379,8 @@ shown as `�`.
 
 | What goes wrong | What the user sees |
 |---|---|
-| The file doesn't load: a syntax error, an error while running, no table returned, `api` missing | The base look, and a toast: "Theme ‘Name’ couldn't be loaded". Settings shows the message and the line. |
-| `api` is newer than the app | The same, with "needs a newer GMNB". |
+| The file doesn't load: a syntax error, an error while running, no table returned, `api` missing | The base look, and a toast: "Theme “id” couldn't be loaded". Settings shows the message and the line. |
+| `api` is newer than the app | The same; Settings says the theme needs a newer GMNB. |
 | The folder has both `theme.luau` and `theme.wasm` | It doesn't load: "the folder has both theme.luau and theme.wasm: a theme is one or the other, not both". |
 | `style` fails | The last style that worked, or the base look. A toast, once. |
 | A value is of the wrong type, or a key is unknown | That value's base stays. A note under the theme in Settings; no toast. |
