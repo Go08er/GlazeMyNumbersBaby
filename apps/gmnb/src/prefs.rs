@@ -399,10 +399,13 @@ struct ThemeSettings {
     options: adw::PreferencesGroup,
     options_box: gtk::Box,
     /// Each option row and its option, to show or hide as `visible` says.
-    rows: RefCell<Vec<(gtk::Widget, OptionDef)>>,
-    /// Each tile a `preview` draws, with its option and its choice: they
-    /// are drawn again when `ctx` changes.
-    tiles: RefCell<Vec<(Tile, OptionDef, gmnb_theme::theme::Choice)>>,
+    rows: RefCell<Vec<(gtk::Widget, Rc<OptionDef>)>>,
+    /// Each tile a `preview` draws, with its option (the one its row and
+    /// its other tiles hold) and its choice: they are drawn again when
+    /// `ctx` changes. (Each tile held a copy of the whole option, all its
+    /// choices with it: an option of 2,000 choices was four million
+    /// choices' worth as Settings opened.)
+    tiles: RefCell<Vec<(Tile, Rc<OptionDef>, gmnb_theme::theme::Choice)>>,
     /// The `ctx` the rows' `visible` and the tiles were last asked for:
     /// each is asked once for each ([`ThemeSettings::want_ctx`]).
     asked_ctx: RefCell<Option<gmnb_theme::Ctx>>,
@@ -1160,6 +1163,7 @@ impl ThemeSettings {
                     group
                 }
             };
+            let def = Rc::new(def);
             let row = self.option_row(&def, values.get(&def.id));
             group.add(&row);
             self.rows.borrow_mut().push((row, def));
@@ -1174,7 +1178,11 @@ impl ThemeSettings {
     }
 
     /// The row for one option, by its type.
-    fn option_row(self: &Rc<Self>, def: &OptionDef, value: Option<&OptionValue>) -> gtk::Widget {
+    fn option_row(
+        self: &Rc<Self>,
+        def: &Rc<OptionDef>,
+        value: Option<&OptionValue>,
+    ) -> gtk::Widget {
         let title = gtk::glib::markup_escape_text(&def.label);
         let subtitle = gtk::glib::markup_escape_text(def.description.as_deref().unwrap_or(""));
         let weak = Rc::downgrade(self);
@@ -1254,7 +1262,7 @@ impl ThemeSettings {
                     tile.set_halign(gtk::Align::Center);
                     self.tiles
                         .borrow_mut()
-                        .push((tile.clone(), def.clone(), choice.clone()));
+                        .push((tile.clone(), Rc::clone(def), choice.clone()));
                     let label = gtk::Label::new(Some(&choice.label));
                     label.add_css_class("caption");
                     // A theme's word of 80 letters is wider than Settings:
@@ -1454,7 +1462,7 @@ impl ThemeSettings {
                 shown.set_ellipsize(gtk::pango::EllipsizeMode::End);
                 shown.set_xalign(1.0);
                 {
-                    let (shown, def) = (shown.clone(), def.clone());
+                    let (shown, def) = (shown.clone(), Rc::clone(def));
                     scale.connect_value_changed(move |s| {
                         let Some(t) = weak.upgrade() else { return };
                         if t.building.get() {
