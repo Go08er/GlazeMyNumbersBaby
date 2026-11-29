@@ -11,10 +11,29 @@ The short version:
 - Third-party themes are trusted desktop plugins, not malware. Fix real bugs an
   honest theme author or a normal user would hit; adversarial toolkit/compiler
   DoS probes are out of scope (directions §1–2).
+- GMNB doesn't police themes (directions §12). There are no caps, clamps,
+  refusals, time limits or memory ceilings on what a theme draws, loads or
+  costs; the frame-rate floor, `memory.rs`, the readability rules and the
+  cost meter are gone. Only the crash marker stays (a crash or abort while a
+  theme loads, compiles or paints brings the base look at the next start).
+  A missing limit on what a theme asks for is by design, never a finding.
+  Don't write code or docs that promise one.
+- No theme tests in this repository (directions §12.4). The shipped themes
+  (Aurora, Swirls, Sprinkles), the SDK's examples, the 0.3-upgrade fixtures,
+  the installer, live reload, the hub and Settings' previews are checked by
+  tests kept outside it, on the dev machine, in `/home/agent/gmnb-theme-checks/`
+  (a standalone cargo package that depends on this checkout by path; its
+  `README.md` says how to run each group). Run them while you work on a shipped
+  theme, `modules/`, or the theme-facing code of `gmnb-theme` and `apps/gmnb`.
+  Don't add theme tests, or fixtures that exist only for them, to the
+  repository. What stays in the repo's tests: the calculator, graphing,
+  settings, DGMNB, D-Bus and base-look app tests, and unit tests of GMNB's own
+  code that run no theme.
 - Never make an architectural ruling, or add a new limit, lock protocol or
   defensive subsystem, without the owner's approval. Pause and ask (§2).
 - Active remote dev environment: `protonvm`. Work for 0.4 lands on the
   `v0.4-cleanup` branch; follow the execution order at the end of
   `docs/directions.md`.
 - Gates: `nix develop -c cargo test --workspace --locked`,
-  `nix build -L .#gmnb .#dgmnb`, `nix flake check` (see `.github/workflows/ci.yml`).
+  `nix develop -c modules/build.sh --check`, `nix build -L .#gmnb .#dgmnb`,
+  `nix flake check` (see `.github/workflows/ci.yml`).
