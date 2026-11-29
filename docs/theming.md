@@ -947,7 +947,7 @@ What `draw` returns decides when it runs again:
 |---|---|
 | `nil` | This picture stands until something changes. |
 | `0` | Again on the next frame. |
-| a number of seconds | Again after that long. Below 1/60 is treated as 0. |
+| a number of seconds | Again after that long, counted from this frame (the time `draw` takes is part of the wait). Below 1/60 is treated as 0. |
 
 - A layer is drawn again when its size changes, when `ctx` changes, when
   an event it listens for arrives, when the pointer moves over it (if it

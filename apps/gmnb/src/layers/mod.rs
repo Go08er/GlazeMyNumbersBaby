@@ -883,10 +883,29 @@ pub struct Instance {
 /// milliseconds `as u32`, so a longer one came round to a shorter one). A
 /// longer wait wakes the layer then, before its frame is due, as a timer
 /// that comes early does; one past what a `Duration` holds is that long
-/// too, rather than `Duration::from_secs_f64`'s panic.
+/// too, rather than `Duration::from_secs_f64`'s panic. Rounded up to the
+/// millisecond: glib-rs drops what is left over, and a timer armed for a
+/// deadline ([`left`]) would come a fraction of a millisecond before it,
+/// find the frame not yet due, and have the layer drawn once more than it
+/// asked for.
 fn timer_interval(seconds: f64) -> Duration {
-    let most = Duration::from_millis(u64::from(u32::MAX));
-    Duration::try_from_secs_f64(seconds).map_or(most, |d| d.min(most))
+    let most = u128::from(u32::MAX);
+    let ms = Duration::try_from_secs_f64(seconds)
+        .map_or(most, |d| d.as_nanos().div_ceil(1_000_000).min(most));
+    Duration::from_millis(ms as u64)
+}
+
+/// The timer armed at `now` for a frame due `seconds` after the frame
+/// dated `frame` (both on [`now`]'s clock, as the scheduler's deadline is):
+/// what is left until then, none if the draw has passed it. (The timer ran
+/// the whole wait from the draw's end: with 500 ms frames and a draw that
+/// took 100 ms, every frame came a draw's time late, and an animation
+/// played that much slow.) A frame dated ahead of the moment (the toolkit
+/// rounds a frame's time to the display's refresh) leaves those
+/// milliseconds too, so the layer isn't woken before what it waits for
+/// (an animation's next frame) is due.
+fn left(frame: f64, seconds: f64, now: f64) -> f64 {
+    (frame + seconds - now).max(0.0)
 }
 
 impl Instance {
@@ -1221,14 +1240,10 @@ impl Instance {
                 };
                 let wait = st.clock.end(now, next, c);
                 // The wait is from the frame's time, and the timer runs
-                // from this moment. The toolkit rounds a frame's time to
-                // the display's refresh, so it can be some milliseconds
-                // ahead of the moment: the timer waits those as well, or
-                // it would wake the layer before what it waits for is due
-                // (an animation's next frame), and the layer would draw
-                // what it has again.
+                // from this moment, after the draw: it is armed for what is
+                // left of the wait.
                 let wait = match wait {
-                    Wait::Timer(seconds) => Wait::Timer(seconds + (now - self::now()).max(0.0)),
+                    Wait::Timer(seconds) => Wait::Timer(left(now, seconds, self::now())),
                     wait => wait,
                 };
                 self.arm(&mut st, wait);
@@ -1355,14 +1370,57 @@ mod tests {
 
     /// A wait of any finite length is a timer GLib can arm: as it is up to
     /// GLib's `u32` milliseconds, those past it (never a panic, never one
-    /// that came round to a short one).
+    /// that came round to a short one); never shorter than it, in whole
+    /// milliseconds.
     #[test]
     fn any_finite_wait_is_a_timer_glib_can_arm() {
         let most = Duration::from_millis(u64::from(u32::MAX));
         assert_eq!(super::timer_interval(0.066), Duration::from_secs_f64(0.066));
         assert_eq!(super::timer_interval(3600.0), Duration::from_secs(3600));
+        assert_eq!(super::timer_interval(0.0), Duration::ZERO);
+        assert_eq!(super::timer_interval(0.0004), Duration::from_millis(1));
+        assert_eq!(super::timer_interval(1.0 / 30.0), Duration::from_millis(34));
+        assert_eq!(super::timer_interval(0.39991), Duration::from_millis(400));
         for long in [5.0e6, 1.0e9, 1.0e19, 1.0e300, f64::MAX] {
             assert_eq!(super::timer_interval(long), most, "{long}");
+        }
+    }
+
+    /// A timer is armed for what is left until the frame's deadline: frames
+    /// of 500 ms whose draw takes 100 ms come 500 ms apart, not 600 (the
+    /// timer ran the whole wait from the draw's end). One dated ahead of the
+    /// moment waits that much more; one whose draw passed its deadline
+    /// waits for nothing.
+    #[test]
+    fn a_timer_waits_what_is_left_of_the_frames_wait() {
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        assert!(near(left(10.0, 0.5, 10.1), 0.4));
+        assert!(near(left(10.0, 0.5, 9.996), 0.504));
+        assert_eq!(left(10.0, 0.5, 10.7), 0.0);
+        let run = Conditions {
+            mapped: true,
+            active: true,
+            motion: true,
+            settled: false,
+        };
+        let mut clock = Clock::default();
+        let mut at = 100.0;
+        let mut frames = Vec::new();
+        for _ in 0..6 {
+            clock.begin(at, run);
+            frames.push(at);
+            let Wait::Timer(wait) = clock.end(at, Some(0.5), run) else {
+                panic!("half a second is a timer");
+            };
+            // Armed after a draw of 100 ms; it fires on time.
+            let drawn = at + 0.1;
+            let fires = drawn + timer_interval(left(at, wait, drawn)).as_secs_f64();
+            assert_eq!(clock.fire(fires, run), Fire::Draw);
+            at = fires;
+        }
+        for pair in frames.windows(2) {
+            let apart = pair[1] - pair[0];
+            assert!((0.5..0.5011).contains(&apart), "{apart}");
         }
     }
 
