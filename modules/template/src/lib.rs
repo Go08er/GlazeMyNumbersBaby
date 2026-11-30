@@ -9,20 +9,19 @@
 //!
 //! What a hook is told it reads through the SDK (`ctx`, `frame`, `keys`,
 //! `readout`); what it draws it draws through `drawing`; what it gives back
-//! (`style`'s table) it writes with the SDK's encoder. A hook that traps
-//! (a panic, an index out of bounds) fails that call, as a Luau hook's
-//! error does, and the module starts afresh at its next call, its memory as
-//! on load. Keep what must last across frames cheap to work out again.
+//! (`style`'s table) it writes with the SDK's encoder, through `give_any`,
+//! which takes a table of any size. A hook that traps (a panic, an index out
+//! of bounds) fails that call, as a Luau hook's error does, and the module
+//! starts afresh at its next call, its memory as on load. Keep what must
+//! last across frames cheap to work out again.
 //! (GMNB doesn't time a hook: one that never returns holds GMNB.)
 #![no_std]
-
-use core::cell::UnsafeCell;
 
 use gmnb_sdk::colors::{self, Base};
 use gmnb_sdk::drawing as draw;
 use gmnb_sdk::frame::{self, Kind};
 use gmnb_sdk::value::Encoder;
-use gmnb_sdk::{GradientKind, Paint, Path, Placement, Rgba, ctx, keys, math, readout};
+use gmnb_sdk::{GradientKind, Paint, Path, Placement, Rgba, ctx, give_any, keys, math, readout};
 
 // (Its `theme` is build.rs's; the module uses its ids and numbers.)
 #[allow(dead_code)]
@@ -30,19 +29,6 @@ mod table;
 
 // The table, as build.rs wrote it: the module's `gmnb.theme` section.
 include!(concat!(env!("OUT_DIR"), "/theme.rs"));
-
-struct Global<T>(UnsafeCell<T>);
-// SAFETY: a module runs on one thread, one call at a time.
-unsafe impl<T> Sync for Global<T> {}
-
-/// Where a value hook's value is written for the host.
-static GIVEN: Global<[u8; 4096]> = Global(UnsafeCell::new([0; 4096]));
-
-/// Hands the host a value (`style`'s table): a pointer to it.
-fn give(write: impl FnOnce(&mut Encoder)) -> i32 {
-    // SAFETY: one call at a time; the host reads it before the next.
-    gmnb_sdk::give(unsafe { &mut *GIVEN.0.get() }, write)
-}
 
 /// The accent the user chose (`ctx.options.accent`).
 fn accent() -> Rgba {
@@ -64,7 +50,7 @@ fn palette() -> Base {
 pub extern "C" fn style() -> i32 {
     let c = palette();
     let corner = 8.0;
-    give(|e| {
+    give_any(|e| {
         e.table();
         e.key("colors").table();
         let named = [

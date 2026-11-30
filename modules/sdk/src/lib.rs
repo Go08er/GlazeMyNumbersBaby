@@ -782,11 +782,11 @@ pub mod readout {
     }
 }
 
-/// Hands the host a value: what a value hook (`style`, `sound`,
-/// `place_keypad`, `visible`, `action`) returns. `buf` is where it is
-/// written, and must stay as it is until the hook returns (a static); 0
-/// (nil) if it didn't fit or wasn't one whole value. Its lists and tables
-/// nest as deep as they go.
+/// Hands the host a value, as [`give_any`] does, written into a buffer of
+/// the theme's own: `buf`, which must stay as it is until the hook returns
+/// (a static). 0 (nil, so a `style` is dropped whole) if it didn't fit in
+/// `buf` or wasn't one whole value. Its lists and tables nest as deep as
+/// they go.
 #[cfg(target_arch = "wasm32")]
 pub fn give(buf: &mut [u8], write: impl FnOnce(&mut value::Encoder)) -> i32 {
     // (An encoder that grows, for the lists and tables open: a frame that
@@ -1220,3 +1220,20 @@ pub mod sounds;
 mod svg;
 #[cfg(target_arch = "wasm32")]
 pub use svg::Svg;
+
+/// Hands the host a value of any size: what a value hook (`style`, `sound`,
+/// `place_keypad`, `visible`, `action`) returns. It is written into a buffer
+/// of 4 KiB on the stack, or into room past it as big as it needs, and
+/// copied where it stays until the next value given so (`room.rs`): the host
+/// reads it once the hook has returned. 0 (nil) if it wasn't one whole value.
+/// A theme with a buffer of its own for it calls [`give`].
+#[cfg(target_arch = "wasm32")]
+pub fn give_any(write: impl FnOnce(&mut value::Encoder)) -> i32 {
+    let mut buf = [0u8; 4096];
+    let mut e = value::Encoder::growing(&mut buf, room::GROW);
+    write(&mut e);
+    match e.finish() {
+        Some(frame) => room::keep(frame) as usize as i32,
+        None => 0,
+    }
+}

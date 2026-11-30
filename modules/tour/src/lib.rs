@@ -11,7 +11,9 @@ use core::cell::UnsafeCell;
 use gmnb_sdk::base::{self, Style};
 use gmnb_sdk::drawing::{self as draw, Blend, Cap, Font, Join, Rule, Shadow, Stroke};
 use gmnb_sdk::value::Encoder;
-use gmnb_sdk::{Filter, Paint, Path, Picture, Rgba, Svg, app, colors, ease, frame, sounds};
+use gmnb_sdk::{
+    Filter, Paint, Path, Picture, Rgba, Svg, app, colors, ease, frame, give_any, sounds,
+};
 
 #[allow(dead_code)]
 mod table;
@@ -22,6 +24,8 @@ struct Global<T>(UnsafeCell<T>);
 // SAFETY: a module runs on one thread, one call at a time.
 unsafe impl<T> Sync for Global<T> {}
 
+/// Where `sound`'s value, which is never longer, is written for the host.
+/// (`style`'s is given with `give_any`, which takes one of any size.)
 static GIVEN: Global<[u8; 2048]> = Global(UnsafeCell::new([0; 2048]));
 
 fn give(write: impl FnOnce(&mut Encoder)) -> i32 {
@@ -39,7 +43,7 @@ pub extern "C" fn style() -> i32 {
         base::card_radius() + base::row_radius(),
     );
     let (size, weight) = (base::size(Style::Title) + 2.0, base::weight(Style::Strong));
-    give(|e| {
+    give_any(|e| {
         e.table();
         e.key("colors").table().key("surface");
         draw::write_color(e, lift);

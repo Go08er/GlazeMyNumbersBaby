@@ -1,6 +1,6 @@
 //! Room for what has no fixed size, the SDK having no allocator: a path
 //! past the numbers it holds itself ([`crate::Path`]), a value for the host
-//! past the buffer on the stack it is written into ([`GROW`]).
+//! past the buffer it is written into ([`GROW`]) or given back ([`keep`]).
 //!
 //! The room is pages the SDK grows the module's memory by (`memory.grow`).
 //! Handed back, a block is kept, and handed out again for the next that
@@ -102,4 +102,34 @@ pub(crate) fn give_back_numbers(block: &'static mut [f64]) {
     let len = block.len() * 8;
     // SAFETY: the same block, as the bytes it was handed out as.
     give_back(unsafe { core::slice::from_raw_parts_mut(block.as_mut_ptr().cast(), len) });
+}
+
+struct Kept(Cell<Option<&'static mut [u8]>>);
+
+// (One thread: above.)
+unsafe impl Sync for Kept {}
+
+/// The block [`keep`]'s last frame is in.
+static KEPT: Kept = Kept(Cell::new(None));
+
+/// `frame`, copied where it stays until the next one kept: what a hook gives
+/// back, which the host reads once the hook has returned. One block is held
+/// for it, taken again for a frame that fits and handed back for one at
+/// least twice as long when one doesn't, so a hook called again and again
+/// doesn't go on taking memory.
+pub(crate) fn keep(frame: &[u8]) -> *const u8 {
+    let block = match KEPT.0.take() {
+        Some(block) if block.len() >= frame.len() => block,
+        short => {
+            let twice = short.as_ref().map_or(0, |b| b.len().saturating_mul(2));
+            if let Some(short) = short {
+                give_back(short);
+            }
+            take(frame.len().max(twice))
+        }
+    };
+    block[..frame.len()].copy_from_slice(frame);
+    let at = block.as_ptr();
+    KEPT.0.set(Some(block));
+    at
 }

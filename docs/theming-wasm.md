@@ -104,7 +104,8 @@ e.key("options").list()
 
 Its `style`, in `src/lib.rs`, the guide's Typewriter
 ([theming.md](theming.md#a-theme-in-twenty-lines)): the option read from
-`ctx`, the base colours for it, and a table handed back with `give`:
+`ctx`, the base colours for it, and a table of any size handed back with
+the SDK's `give_any`:
 
 ```rust
 fn accent() -> Rgba {
@@ -118,7 +119,7 @@ fn accent() -> Rgba {
 #[unsafe(no_mangle)]
 pub extern "C" fn style() -> i32 {
     let c = colors::base(ctx::dark(), Some(accent()));
-    give(|e| {
+    give_any(|e| {
         e.table();
         e.key("colors").table();
         // … each of c's colours, as `e.key("bg"); draw::write_color(e, c.bg);`
@@ -217,10 +218,25 @@ wrong (outside the memory, not UTF-8, a key twice, a frame that ends
 inside its value) is the hook's failure.
 
 The SDK's `value::Encoder` writes frames (`table()`, `key(k)`,
-`number(n)`, `str(s)`, `list()`, `end()`, …), and
-`gmnb_sdk::give(buffer, |e| …)` writes one into a buffer of yours and
-returns its pointer. Keep the buffer in a `static`: GMNB reads it after
-the hook returns.
+`number(n)`, `str(s)`, `list()`, `end()`, …). GMNB reads a frame after the
+hook returns, so it must be somewhere that outlives the call. Two
+functions write one and return its pointer:
+
+- `gmnb_sdk::give_any(|e| …)` takes a value of any size. The SDK keeps the
+  frame in pages it grows the module's memory by (one, for a small value)
+  until the next value given with `give_any`, which takes the same pages
+  again: calling it every time doesn't go on growing the memory.
+- `gmnb_sdk::give(buffer, |e| …)` writes into a buffer of yours, which you
+  keep in a `static`. A value that doesn't fit the buffer is not given in
+  part: `give` returns 0, which is nil. Make the buffer as big as the value
+  can get, or use `give_any`. A `style` given as nil is dropped whole: the
+  base look's style shows, and Settings has the note "expected `style` to
+  return a table, got nil". The other hooks get no note: the `sounds`
+  table's sound is played, the key stays where it is, the option is shown,
+  the action sets nothing.
+
+Both return 0 for a value written wrong (a table's value without its key,
+a list never closed, more or less than one value).
 
 ## What a hook calls: the imports
 
