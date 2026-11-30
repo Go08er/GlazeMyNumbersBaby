@@ -11,13 +11,18 @@ The short version:
 - Third-party themes are trusted desktop plugins, not malware. Fix real bugs an
   honest theme author or a normal user would hit; adversarial toolkit/compiler
   DoS probes are out of scope (directions §1–2).
-- GMNB doesn't police themes (directions §12). There are no caps, clamps,
-  refusals, time limits or memory ceilings on what a theme draws, loads or
-  costs; the frame-rate floor, `memory.rs`, the readability rules and the
-  cost meter are gone. Only the crash marker stays (a crash or abort while a
-  theme loads, compiles or paints brings the base look at the next start).
-  A missing limit on what a theme asks for is by design, never a finding.
-  Don't write code or docs that promise one.
+- GMNB doesn't police themes (directions §12). There are no caps, clamps or
+  refusals on what a theme draws, loads or costs; the frame-rate floor,
+  `memory.rs`, the readability rules and the cost meter are gone. What stays
+  is the crash marker (a crash or abort while a theme loads, compiles or
+  paints brings the base look at the next start) and two guardrails for
+  honest mistakes (§12.13, §12.14; `crates/gmnb-theme/src/guard.rs`): a call
+  into a theme's code runs for 5 s of processor time at most, and its Luau
+  heap and each module's memory are 256 MiB at most. Past either the whole
+  theme is switched off for the session; an ordinary error or trap switches
+  nothing off. Add nothing around them. Any other missing limit on what a
+  theme asks for is by design, never a finding. Don't write code or docs
+  that promise one.
 - No theme tests in this repository (directions §12.4), with one exception of
   the owner's (§12.12): `crates/gmnb-theme/tests/sandbox.rs`, the sandbox's
   regression tests, for three things only: no `require`/`loadstring`, bytecode

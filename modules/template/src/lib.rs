@@ -14,7 +14,7 @@
 //! of bounds) fails that call, as a Luau hook's error does, and the module
 //! starts afresh at its next call, its memory as on load. Keep what must
 //! last across frames cheap to work out again.
-//! (GMNB doesn't time a hook: one that never returns holds GMNB.)
+//! (A call has 5 seconds and the module 256 MiB; past either, the theme is off.)
 #![no_std]
 
 use gmnb_sdk::colors::{self, Base};

@@ -29,9 +29,11 @@ GMNB comes with three themes, which are also the best examples:
   [`modules/aurora`](../modules/aurora/src/lib.rs).
 
 **A theme is trusted, as a desktop plugin is.** GMNB doesn't limit what a
-theme draws or loads, or how long its hooks take. A theme that hangs or
-crashes GMNB is the theme's fault: the next start falls back to the base
-look, until the theme is chosen again or reloaded
+theme draws or loads. Two limits catch mistakes: a call of its code that
+runs for more than 5 seconds, or code that takes more than 256 MiB of
+memory, switches the theme off ([The two limits](#the-two-limits)). A
+theme that crashes GMNB is the theme's fault: the next start falls back to
+the base look, until the theme is chosen again or reloaded
 ([When GMNB ends while a theme is on](#when-gmnb-ends-while-a-theme-is-on)).
 
 Contents
@@ -176,8 +178,8 @@ no processes. It has Luau's standard library except `debug`, `require`,
 `loadstring`, `getfenv`, `setfenv` and `newproxy`. The libraries and the
 tables GMNB hands it are read-only. (In detail: mlua with Luau; those
 globals removed, `gmnb` registered, the globals frozen, then
-`sandbox(true)`; every chunk loaded as text. The machine has no memory
-limit, no interrupt and no deadline.)
+`sandbox(true)`; every chunk loaded as text. Its memory and its calls'
+time have a limit each: [The two limits](#the-two-limits).)
 
 A theme's WebAssembly modules run in Wasmtime's sandbox, which gives them
 nothing but their own memory and, for a `theme.wasm`, GMNB's imports.
@@ -1337,12 +1339,14 @@ The rules:
    with `-C target-feature=+simd128` if you like. It **imports nothing**
    (it computes; the theme moves bytes in and out), has **no start
    function**, and exports its memory (plain 32-bit, not shared) as
-   `memory`. GMNB doesn't limit its memory, its tables, how long a call
-   takes, or how many modules a theme has or how big they are: a module
-   that never returns holds GMNB as a Luau loop would.
+   `memory`. GMNB doesn't limit its tables, or how many modules a theme
+   has or how big they are. Its memory may be 256 MiB, and a call of it is
+   part of the hook's 5 seconds ([The two limits](#the-two-limits)).
 3. **Errors, and starting afresh.** A trap (`unreachable`, a division by
    zero, memory out of bounds, a stack too deep) is an error in the hook,
-   as a Luau error is: `pcall` catches it. A module the theme's Luau calls
+   as a Luau error is: `pcall` catches it. (Not at one of the two limits:
+   that ends the hook, and the theme, whatever `pcall` is around it.) A
+   module the theme's Luau calls
    keeps its memory after a trap. A call that is wrong (an export it
    hasn't, arguments that aren't numbers or don't fit, an offset or a
    length outside its memory, a picture of no size) does nothing and
@@ -1375,12 +1379,12 @@ as for any theme, trust its author.
 A theme is someone else's code running inside the calculator. It gets a
 sandbox (no files outside its folder, no network, no processes), and it
 can only change how GMNB looks and sounds. **GMNB doesn't limit what a
-theme draws or loads, or how long its hooks take, or how much memory its
-code uses.** Its files, fonts, credits, pictures, animations, sounds and
-modules are as many and as big as it makes them, and so are its options,
-labels and notes. A theme that hangs, or makes the toolkit crash, takes
-GMNB with it, and the crash marker brings the base look at the next start
-(below). **GMNB is not responsible for the actions of third-party themes:
+theme draws or loads.** Its files, fonts, credits, pictures, animations,
+sounds and modules are as many and as big as it makes them, and so are its
+options, labels and notes. Its code has [two limits](#the-two-limits), a
+time and a memory, far past what GMNB's own themes take. A theme that makes
+the toolkit crash takes GMNB with it, and the crash marker brings the base
+look at the next start (below). **GMNB is not responsible for the actions of third-party themes:
 make sure you trust a theme's author before you use it.** Settings says so
 beside *Open themes folder*.
 
@@ -1404,7 +1408,46 @@ shown as `�`.
 | A font, picture, animation or sound file can't be read, or isn't what its first bytes promise | The theme loads without it: it draws or plays nothing. A note. |
 | A module can't be read, isn't a module, imports something, has a start function, doesn't compile or can't be started | The theme loads without it: its calls do nothing. A note; no toast. |
 | A module is called at the top of the file | The file doesn't load, as for any error there. |
+| A call of the theme's code runs for more than 5 seconds, or its code takes more than 256 MiB of memory | The theme is switched off for this session: the base look, a toast, and a note that names the hook ([The two limits](#the-two-limits)). |
 | An internal error stops the theme's engine (a panic in GMNB's Luau binding) | The theme is unloaded: the base look and a toast, for this session. |
+
+### The two limits
+
+They are there for mistakes, an endless loop or a table that never stops
+growing, so that one stops the theme and not GMNB:
+
+- **5 seconds** for one call of the theme's code: its file's run, or one
+  call of a hook. What the hook calls of its modules is part of its call.
+  It is processor time, what the call itself computes: waiting doesn't
+  count, nor does a busy machine, a suspended laptop, or a module's
+  compile. GMNB looks at each loop and call, so one long call of the
+  library (or of GMNB) ends before the hook does.
+- **256 MiB** for the theme's Luau (its tables, strings, buffers and
+  functions together), and 256 MiB for each module's memory. Pictures,
+  sounds, what a frame draws and what `print` prints aren't counted.
+
+A call that goes past either fails, and **the whole theme is switched off
+for the session**: the base look shows, with one toast, such as "Theme
+“Name” was switched off: layers.background.draw ran for more than 5
+seconds" (or "used more than 256 MiB of memory"). Settings says the same
+under the theme, with a note under the hook's name: `style`,
+`layers.keypad.place`, `sound`, `preview`, … in Luau, the theme's file by
+its name, and the export in a `theme.wasm` (`theme.wasm style`). A module
+whose memory starts past 256 MiB switches its theme off as it is applied
+("starting its modules").
+
+*Reload theme*, or choosing the theme again, runs it again. Nothing is
+saved: the next start loads it as usual. An ordinary error or trap never
+switches a theme off, however often it happens.
+
+A `pcall` around an endless loop, or around a call of a module that goes
+past either limit, doesn't keep the theme on. An allocation Luau refuses is
+an error ("not enough memory") that a `pcall` around it catches, as any: the
+theme stays on if its code then goes on within the limit.
+
+While Settings or About runs the file of a theme that isn't on, only that
+theme fails: Settings says why in its row, and the theme that is on stays
+on.
 
 ### When GMNB ends while a theme is on
 
@@ -1427,8 +1470,8 @@ loads it.
 Settings and About run a theme's file too: Settings runs every installed
 theme's for its name and description, and About → Legal for its credits.
 While each one runs, the file names that theme, and then it names again
-what it named before. So a theme that crashes or hangs there, even one
-that isn't chosen, is the one named at the next start. That start loads
+what it named before. So a theme that crashes there, even one that isn't
+chosen, is the one named at the next start. That start loads
 the chosen theme as usual, and Settings lists the theme named by its
 folder's name, with the words above under it, without running it; About
 leaves out its credits. It stays so until you choose it (or press
@@ -1457,9 +1500,10 @@ changing the saved choice.
   three names are still there to say so, so a theme that tests for one
   (`if gmnb.ramp then`) finds it; a theme that must run on 0.3 and 0.4
   tests for `gmnb.module` instead.
-- 0.4 holds a theme to none of 0.3's limits on what it draws or how long
-  its hooks take: a frame 0.3 refused (too many calls, a blur past 100,
-  text past 256 bytes, a hook past its time) draws in 0.4.
+- 0.4 holds a theme to none of 0.3's limits on what it draws: a frame 0.3
+  refused (too many calls, a blur past 100, text past 256 bytes) draws in
+  0.4. Nor to 0.3's few milliseconds a hook: a call has 5 seconds
+  ([The two limits](#the-two-limits)).
 - The base look can change between releases. A theme that returns `{}`
   follows it; that is the point.
 
