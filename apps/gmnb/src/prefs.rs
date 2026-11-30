@@ -2341,7 +2341,8 @@ mod tests {
     /// Fedora, Nix), a stanza of debian/copyright for its folder, and the
     /// licence it names in each package's licence list (and the metainfo's).
     /// Swirls' (ly's ColorMix, under the WTFPL) was in none; later still
-    /// missing from the Nix package and the metainfo.
+    /// missing from the Nix package and the metainfo. And it is in the list
+    /// About shows while a theme compiles, in the same order.
     #[test]
     fn every_built_in_credit_is_in_every_package() {
         use gmnb_theme::theme::{BUILT_IN, Source, Theme};
@@ -2370,8 +2371,10 @@ mod tests {
             ("WTFPL", "WTFPL", "wtfpl"),
         ];
         let mut missing = Vec::new();
+        let mut carried = Vec::new();
         for b in &BUILT_IN {
             let theme = Theme::load(Source::built_in(b.id).unwrap()).unwrap();
+            carried.extend(theme.credits());
             for (credit, (title, text)) in theme.def.credits.iter().zip(theme.credits()) {
                 let path = format!("apps/gmnb/themes/{}/{}", b.id, credit.file);
                 for (package, list) in [
@@ -2421,6 +2424,43 @@ mod tests {
             }
         }
         assert!(missing.is_empty(), "{}", missing.join("\n"));
+        assert_eq!(crate::theme::built_in_credits(), carried);
+    }
+
+    /// About opened while a theme compiles has the built-in themes' credits,
+    /// with no theme run, and says where the others' are; each shows as it
+    /// is written, escaped as `about` escapes it.
+    #[test]
+    fn about_while_a_theme_compiles_has_the_built_in_credits() {
+        let credits = crate::theme::credits_while_compiling();
+        let built_in = [
+            (
+                "Outfit typeface",
+                include_str!("../themes/aurora/fonts/OFL-Outfit.txt"),
+            ),
+            (
+                "Jersey 10 typeface",
+                include_str!("../themes/sprinkles/fonts/OFL-Jersey10.txt"),
+            ),
+            (
+                "The swirl (ColorMix, from ly)",
+                include_str!("../themes/swirls/credits/ColorMix.txt"),
+            ),
+        ];
+        assert_eq!(credits.len(), built_in.len() + 1);
+        for ((title, text), credit) in built_in.iter().zip(&credits) {
+            assert_eq!((credit.0.as_str(), credit.1.as_str()), (*title, *text));
+        }
+        let (_, line) = credits.last().unwrap();
+        assert!(
+            line.contains("Reopen About") && !line.contains('\n'),
+            "{line}"
+        );
+        for (_, text) in &credits {
+            let escaped = gtk::glib::markup_escape_text(text);
+            let (_, plain, _) = pango::parse_markup(&escaped, '\0').unwrap();
+            assert_eq!(plain, *text);
+        }
     }
 
     /// Every credit and font file of a built-in theme folder in the source

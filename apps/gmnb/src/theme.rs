@@ -717,8 +717,12 @@ impl Hub {
     }
 
     /// What the installed themes credit (About → Legal): a title and a
-    /// text each.
+    /// text each. While a theme compiles ([`Hub::switching`]) no theme's
+    /// file is run for it: [`credits_while_compiling`].
     pub fn credits(&self) -> Vec<(String, String)> {
+        if self.switching() {
+            return credits_while_compiling();
+        }
         credits(&self.sources())
     }
 
@@ -2117,6 +2121,47 @@ fn credits(sources: &[Source]) -> Vec<(String, String)> {
             }
         }
     }
+    out
+}
+
+/// What the built-in themes credit, as their own files give it: the theme,
+/// the title and the text's file. (`every_built_in_credit_is_in_every_package`
+/// holds it to what they give.)
+const BUILT_IN_CREDITS: [(&str, &str, &str); 3] = [
+    ("aurora", "Outfit typeface", "fonts/OFL-Outfit.txt"),
+    ("sprinkles", "Jersey 10 typeface", "fonts/OFL-Jersey10.txt"),
+    (
+        "swirls",
+        "The swirl (ColorMix, from ly)",
+        "credits/ColorMix.txt",
+    ),
+];
+
+/// [`BUILT_IN_CREDITS`]' titles and texts, from GMNB's own copies of the
+/// themes: nothing of a theme is run.
+pub fn built_in_credits() -> Vec<(String, String)> {
+    let text = |theme: &str, file: &str| {
+        let built_in = themes::BUILT_IN.iter().find(|b| b.id == theme)?;
+        let (_, bytes) = built_in.files.iter().find(|(name, _)| *name == file)?;
+        Some(String::from_utf8_lossy(bytes).into_owned())
+    };
+    BUILT_IN_CREDITS
+        .iter()
+        .filter_map(|(theme, title, file)| Some((title.to_string(), text(theme, file)?)))
+        .collect()
+}
+
+/// About → Legal's credits opened while a theme compiles
+/// (docs/directions.md §12.15): the built-in themes', and a line that says
+/// the others' aren't read.
+pub fn credits_while_compiling() -> Vec<(String, String)> {
+    let mut out = built_in_credits();
+    out.push((
+        "Other themes".to_string(),
+        "Other themes' credits aren't read while a theme is compiling. Reopen About once it \
+         has finished."
+            .to_string(),
+    ));
     out
 }
 

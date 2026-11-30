@@ -29,7 +29,9 @@
 //!   named, not the one on; the next start loads the theme chosen as it
 //!   would, and Settings and About don't run the theme left ([`left`]),
 //!   which Settings lists by its folder's name with [`NOTE`], until it is on
-//!   again (chosen, or Reload).
+//!   again (chosen, or Reload). Opened while a theme compiles, neither runs
+//!   any theme's file: the marker goes on naming the theme compiling
+//!   (docs/directions.md §12.15).
 //!
 //! It is written to a temporary file beside it (`active-theme.tmp`), renamed
 //! over it ([`write_at`]): whoever reads it, at whatever moment GMNB ends,
