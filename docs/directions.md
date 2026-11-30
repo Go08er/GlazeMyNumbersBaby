@@ -227,3 +227,8 @@ Active remote dev environment: **`protonvm`** (intentionally swapped from `goobv
     - **Packaging and CI:** `check-versions.py` also checks the Flatpak tags and the metainfo screenshot URLs; CI checks `style.css` against `control_css.py`.
     - **Open questions:** Aurora's and Swirls' resolution by frame time stays; the two W2-B memory notes on protonvm are deleted; `crates/graphing`'s tests are left for 0.5.
     - **Reviews:** no ChatGPT or Codex (the owner, in that thread: "get them to stop"). At most 2–3 rounds; what isn't critical after round 2 goes to 0.4.1. The approved list dropped Astra for the W5-F12 diff. Whether that also covers these larger changes is the owner's to confirm before the gate is called passed.
+14. **After a timeout or the memory cap (decided by the agent in the thread "coordinator guy", 2026-11-29; the owner, asked directly, delegated this one question to it: "pay it forward to the neon, coordinator, have it decide").**
+    - A hook that hits the 5 s timeout, or a theme that hits the 256 MiB cap, switches the WHOLE THEME off for the session, on the path a Luau out-of-memory already takes: the base look, one toast naming the theme and the limit, and a note in Settings naming the hook. Reload, or choosing the theme again, brings it back. No crash marker is kept, and nothing persists.
+    - An epoch timeout inside `module:call` counts the same. A `pcall` can't swallow it.
+    - A timeout while Settings or About runs an inactive theme's file fails only that theme, with its note. The theme that is on stays on.
+    - Ordinary Luau errors and ordinary WebAssembly traps switch nothing off. No strikes.
