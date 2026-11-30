@@ -415,7 +415,7 @@ impl Theme {
                 crate::layer::write_event(engine.lua(), t, 0.0, event)?;
                 t.raw_set("pan", pan.clamp(-1.0, 1.0))
             })?;
-            engine.call(hook, (told.table().clone(), ctx))
+            engine.call_as("sound", hook, (told.table().clone(), ctx))
         })();
         Some(asked)
     }

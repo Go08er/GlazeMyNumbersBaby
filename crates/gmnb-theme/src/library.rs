@@ -97,14 +97,26 @@ fn with_alpha(c: Rgb, a: f32) -> Rgba {
     [c[0], c[1], c[2], a]
 }
 
-/// A library function.
+/// A library function. It reads and builds only small values of a fixed
+/// most size, with the heap's cap lifted for the while: under one mlua makes
+/// every store and every field it reads a protected call, and Swirls' first
+/// `style`, hundreds of colours, took three times as long. What it built is
+/// held to the cap as it returns.
 fn light<A, R, F>(lua: &Lua, f: F) -> mlua::Result<Function>
 where
     A: mlua::FromLuaMulti,
     R: mlua::IntoLuaMulti,
     F: Fn(&Lua, A) -> mlua::Result<R> + mlua::MaybeSend + 'static,
 {
-    lua.create_function(f)
+    lua.create_function(move |lua, args: A| {
+        let cap = lua.set_memory_limit(0)?;
+        let made = f(lua, args);
+        lua.set_memory_limit(cap)?;
+        if cap != 0 && lua.used_memory() > cap {
+            return Err(mlua::Error::MemoryError("not enough memory".into()));
+        }
+        made
+    })
 }
 
 fn color_table(lua: &Lua, c: Rgba) -> mlua::Result<Table> {

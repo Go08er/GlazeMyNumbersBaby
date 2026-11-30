@@ -20,7 +20,7 @@ gmnb-sound.workspace = true
 # `send` (GMNB's themes live on the main thread), no `async`, no JIT.
 mlua = { version = "0.12.2", default-features = false, features = ["luau"] }
 # The processor time a call has had (clock_gettime): what its time limit
-# measures; and the timer on it that stops a theme's module at its deadline.
+# measures.
 libc = "0.2"
 # A theme's WebAssembly modules (docs/theming.md, "Modules"): Cranelift, the
 # 36 LTS line. Only what is needed: no Pulley, no Wasmtime disk cache,

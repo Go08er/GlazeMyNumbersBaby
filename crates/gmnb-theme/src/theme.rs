@@ -13,6 +13,7 @@ use mlua::{Lua, Table, Value};
 
 use crate::check::{Note, Notes, parse_hex};
 use crate::draw::{self, DisplayList};
+use crate::guard::{Guard, LIMITS, Limits};
 use crate::layer::{self, Drawn, Failure, Frame, Frames, LayerKind};
 use crate::library::{self, API};
 use crate::module;
@@ -1066,6 +1067,12 @@ impl Theme {
     /// `gmnb.sound` declare them. Its Luau engine is there, and runs
     /// nothing.
     pub fn load(source: Source) -> Result<Theme, LoadError> {
+        Theme::load_within(source, LIMITS)
+    }
+
+    /// [`Theme::load`], the theme held to `limits`.
+    pub(crate) fn load_within(source: Source, limits: Limits) -> Result<Theme, LoadError> {
+        let guard = Guard::new(limits);
         // (A theme that is its module alone: the bytes its table is read
         // from are the ones compiled.)
         let mut own_bytes = None;
@@ -1083,9 +1090,10 @@ impl Theme {
             }
         };
         let pictures = Pictures::new(source.clone());
-        let modules = Rc::new(RefCell::new(module::Modules::new(source.clone())));
+        let modules = module::Modules::new(source.clone(), Rc::clone(&guard));
+        let modules = Rc::new(RefCell::new(modules));
         let mut api = None;
-        let engine = Engine::with_globals(|lua| {
+        let engine = Engine::guarded_by(guard, |lua| {
             library::register(lua, |lua, gmnb| {
                 api = Some(draw::Api::register(lua, gmnb, pictures, &modules)?);
                 Ok(())
@@ -1250,6 +1258,8 @@ impl Theme {
     }
 
     fn modules_done(&mut self) {
+        // (One whose memory starts past the cap stops the theme.)
+        let _ = self.engine.held("starting its modules", || Ok(()));
         let mut modules = self.modules.borrow_mut();
         for (file, why) in modules.take_load_notes() {
             self.notes.push(&file, why);
@@ -1363,14 +1373,19 @@ impl Theme {
         if !self.modules_ready() {
             return Err(ThemeError::Unsupported(module::HELD.into()));
         }
-        crate::wasm::call(
-            &self.modules,
-            export.name,
-            args,
-            export.returns(),
-            told,
-            ctx,
-        )
+        self.engine.alive()?;
+        self.engine.held(hook.label(), || {
+            self.engine.guard().timed(|| {
+                crate::wasm::call(
+                    &self.modules,
+                    export.name,
+                    args,
+                    export.returns(),
+                    told,
+                    ctx,
+                )
+            })
+        })
     }
 
     /// A failure of `hook`, a hook of the theme's own module whose fallback
@@ -1378,7 +1393,11 @@ impl Theme {
     /// where they are): told the theme's author through the notes (Astra's
     /// sixth review, item 2: it wasn't, and docs/theming-wasm.md says
     /// Settings shows a refused call). Each message once.
+    /// (One that went past a limit is told as the theme is unloaded for it.)
     fn tell_failure(&self, hook: &FunctionHandle, e: &ThemeError) {
+        if matches!(e, ThemeError::Limit { .. }) {
+            return;
+        }
         self.api.note(format!("{}: {e}", hook.label()));
     }
 
@@ -1440,10 +1459,15 @@ impl Theme {
         &self.engine
     }
 
-    /// Whether a panic inside mlua stopped the theme's engine: it is to be
-    /// unloaded.
+    /// Whether a panic inside mlua, or a limit gone past, stopped the
+    /// theme's engine: it is to be unloaded.
     pub fn is_dead(&self) -> bool {
         self.engine.is_dead()
+    }
+
+    /// What stopped it ([`Theme::is_dead`]).
+    pub fn dead(&self) -> Option<ThemeError> {
+        self.engine.dead()
     }
 
     /// What the theme printed or warned since the last call, its Luau's
@@ -1554,7 +1578,7 @@ impl Theme {
             }
             Some(style) => {
                 self.fill_ctx(ctx)?;
-                self.engine.call(style, self.ctx.table())
+                self.engine.call_as("style", style, self.ctx.table())
             }
         }
     }
@@ -1581,7 +1605,8 @@ impl Theme {
             return true;
         };
         !matches!(
-            self.engine.call(visible, (options, self.ctx.table())),
+            self.engine
+                .call_as("visible", visible, (options, self.ctx.table())),
             Ok(ThemeValue::Bool(false))
         )
     }
@@ -1609,7 +1634,8 @@ impl Theme {
                     .table()
                     .raw_get::<Value>("options")
                     .unwrap_or(Value::Nil);
-                self.engine.call(&action.run, (options, self.ctx.table()))?
+                self.engine
+                    .call_as("action", &action.run, (options, self.ctx.table()))?
             }
         };
         let mut out = BTreeMap::new();
@@ -1686,7 +1712,8 @@ impl Theme {
                 let Some(cell) = frames.cell(keys.pad, i) else {
                     break;
                 };
-                match self.engine.call(place, (cell, frames.table())) {
+                let what = "layers.keypad.place";
+                match self.engine.call_as(what, place, (cell, frames.table())) {
                     Ok(v) => places.push(layer::placement(&v)),
                     // One failure ends this frame's placing: the cells
                     // stay where they are.
@@ -1699,7 +1726,10 @@ impl Theme {
             drawn.places = places;
         }
         self.api.begin(&begin(kind, frame));
-        let result = self.engine.call(hook, (self.api.table(), frames.table()));
+        let what = format!("layers.{}.draw", kind.name());
+        let result = self
+            .engine
+            .call_as(&what, hook, (self.api.table(), frames.table()));
         let again = match result {
             Ok(v) => v,
             Err(e) => {
@@ -1850,9 +1880,8 @@ impl Theme {
             layer: u64::MAX,
             ..draw::Begin::default()
         });
-        let result = self
-            .engine
-            .call(hook, (self.api.table(), self.preview.table(), choice));
+        let args = (self.api.table(), self.preview.table(), choice);
+        let result = self.engine.call_as("preview", hook, args);
         if let Err(e) = result {
             self.api.abandon();
             return Err(e);

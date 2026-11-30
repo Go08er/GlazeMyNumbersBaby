@@ -36,10 +36,12 @@
 //!
 //! # Limits
 //!
-//! GMNB doesn't limit how long a theme's code runs, how much memory it
-//! takes, what it draws or what it loads: a theme that hangs or crashes
-//! takes GMNB with it, and the crash marker brings the base look at the
-//! next start (docs/directions.md, §12). What is checked keeps GMNB's own code
+//! Two, for honest mistakes (docs/directions.md §12.13): a call into a
+//! theme's code runs for 5 seconds at most, and its Luau and each of its
+//! modules take 256 MiB at most; past either the theme is unloaded (the
+//! `guard` module). GMNB doesn't limit what a theme draws or what it loads:
+//! one that crashes takes GMNB with it, and the crash marker brings the
+//! base look at the next start (§12). What is checked keeps GMNB's own code
 //! correct, or is what the theme API means.
 //!
 //! Nothing a script does panics or aborts the process: errors come back as
@@ -56,6 +58,7 @@ pub mod encoded;
 mod engine;
 mod error;
 pub mod events;
+mod guard;
 pub mod install;
 pub mod layer;
 pub mod library;
@@ -79,6 +82,7 @@ pub use check::{Note, Notes};
 pub use draw::{DisplayList, Op, TextMeasure};
 pub use engine::{Engine, HostTable};
 pub use error::ThemeError;
+pub use guard::Limit;
 pub use style::{Resolved, Style, resolve};
 pub use tokens::{Ctx, OptionValue, Tokens};
 pub use value::{FunctionHandle, ThemeValue};

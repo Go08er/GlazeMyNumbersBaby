@@ -1,5 +1,7 @@
 use std::fmt;
 
+use crate::guard::Limit;
+
 /// Why a theme's load or hook call failed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ThemeError {
@@ -11,6 +13,9 @@ pub enum ThemeError {
     /// Something the host doesn't take: precompiled bytecode, or a value
     /// with no host form (a mixed or cyclic table, NaN, a coroutine...).
     Unsupported(String),
+    /// The theme's code (its file, or the hook named) ran too long or took
+    /// too much memory ([`Limit`]). Fatal.
+    Limit { hook: String, limit: Limit },
     /// A bug in GMNB, not the theme: a panic inside mlua, caught. Fatal.
     Internal(String),
 }
@@ -21,7 +26,7 @@ impl ThemeError {
     ///
     /// [`Engine::is_dead`]: crate::Engine::is_dead
     pub fn is_fatal(&self) -> bool {
-        matches!(self, ThemeError::Internal(_))
+        matches!(self, ThemeError::Internal(_) | ThemeError::Limit { .. })
     }
 }
 
@@ -38,6 +43,7 @@ impl fmt::Display for ThemeError {
                 format!("error: {message}\n{traceback}")
             }
             ThemeError::Unsupported(m) => format!("not supported: {m}"),
+            ThemeError::Limit { hook, limit } => format!("{hook} {limit}"),
             ThemeError::Internal(m) => format!("internal error (not the theme's): {m}"),
         };
         f.write_str(&crate::check::shown(text))
@@ -79,6 +85,11 @@ pub(crate) fn classify(err: &mlua::Error) -> ThemeError {
             };
             runtime(message, tb)
         }
+        // (Its hook is filled in where the call is known: `Engine::held`.)
+        mlua::Error::MemoryError(_) => ThemeError::Limit {
+            hook: String::new(),
+            limit: Limit::Memory,
+        },
         other => runtime(&other.to_string(), traceback.unwrap_or("")),
     }
 }

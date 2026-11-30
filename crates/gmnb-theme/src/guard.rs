@@ -1,0 +1,607 @@
+//! The two guardrails against an honest mistake in a theme's code, an
+//! endless loop or a runaway allocation (docs/directions.md §12.13): a call
+//! into it (its file's run, a hook, what they call of its modules) runs for
+//! [`LIMITS`]' `time` at most, and each of its machines (its Luau, each
+//! module) takes `memory` at most. One that goes past either fails with
+//! [`ThemeError::Limit`], and the host unloads the theme (§12.14).
+//!
+//! **The clock** is the thread's processor time
+//! (`CLOCK_THREAD_CPUTIME_ID`): what a call has itself computed. A thread
+//! that waits, loses the processor or is suspended with the machine uses
+//! none of it, so no wait can end a call. Reading it takes a system call:
+//! the wall's clock says when to, and a call that ends at once never does.
+//!
+//! [`ThemeError::Limit`]: crate::ThemeError::Limit
+
+use std::cell::Cell;
+use std::fmt;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Limits {
+    /// How long a call into the theme's code may run.
+    pub(crate) time: Duration,
+    /// Bytes of its Luau's heap, and of each module's memory.
+    pub(crate) memory: usize,
+}
+
+/// The limits a theme is held to.
+pub(crate) const LIMITS: Limits = Limits {
+    time: Duration::from_secs(5),
+    memory: 256 << 20,
+};
+
+/// What a theme's code went past.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Limit {
+    Time,
+    Memory,
+}
+
+impl fmt::Display for Limit {
+    /// What the code that went past it did, after its name.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Limit::Time => write!(f, "ran for more than {} seconds", LIMITS.time.as_secs()),
+            Limit::Memory => write!(f, "used more than {} MiB of memory", LIMITS.memory >> 20),
+        }
+    }
+}
+
+/// One theme's: shared by its engine and its modules.
+pub(crate) struct Guard {
+    pub(crate) limits: Limits,
+    /// The call running, if one is: the processor time its own is counted
+    /// from (read first a hundredth of the limit after it began), and when
+    /// to look next.
+    call: Cell<Option<(Option<Duration>, Instant)>>,
+    /// What its code went past, for good: the theme's own `pcall` around it
+    /// changes nothing.
+    hit: Cell<Option<Limit>>,
+}
+
+impl Guard {
+    pub(crate) fn new(limits: Limits) -> Rc<Guard> {
+        Rc::new(Guard {
+            limits,
+            call: Cell::new(None),
+            hit: Cell::new(None),
+        })
+    }
+
+    /// Runs `f`, a call into the theme's code.
+    pub(crate) fn timed<T>(&self, f: impl FnOnce() -> T) -> T {
+        let first = Instant::now() + self.limits.time / 100;
+        let outer = self.call.replace(Some((None, first)));
+        let r = f();
+        self.call.set(outer);
+        r
+    }
+
+    /// Whether the call running is to stop: Luau's interrupt and the
+    /// modules' epoch ask.
+    pub(crate) fn stops(&self) -> bool {
+        if self.hit.get().is_some() {
+            return true;
+        }
+        let Some((from, look)) = self.call.get() else {
+            return false;
+        };
+        let now = Instant::now();
+        if now < look {
+            return false;
+        }
+        let used = thread_time();
+        let from = from.unwrap_or(used);
+        let left = (from + self.limits.time).saturating_sub(used);
+        if left.is_zero() {
+            self.past(Limit::Time);
+            return true;
+        }
+        // (Processor time passes no faster than the wall's: none is up
+        // before then.)
+        self.call.set(Some((Some(from), now + left)));
+        false
+    }
+
+    /// The theme's code went past `limit`.
+    pub(crate) fn past(&self, limit: Limit) {
+        if self.hit.get().is_none() {
+            self.hit.set(Some(limit));
+        }
+    }
+
+    /// What its code went past, if it did.
+    pub(crate) fn hit(&self) -> Option<Limit> {
+        self.hit.get()
+    }
+}
+
+/// The processor time this thread has used.
+fn thread_time() -> Duration {
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: writes the one `timespec` it is given, on this stack.
+    unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) };
+    Duration::new(ts.tv_sec as u64, ts.tv_nsec as u32)
+}
+
+/// Host tests of the two guardrails (docs/directions.md §12.13), under
+/// limits of their own, small enough to reach in milliseconds.
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+    use crate::encoded::{NUMBER, STRING, TABLE};
+    use crate::layer::{Failure, Frame, LayerKind};
+    use crate::theme::{LoadError, Source, Theme};
+    use crate::{Ctx, Engine, FunctionHandle, ThemeError, ThemeValue};
+
+    const SMALL: Limits = Limits {
+        time: Duration::from_millis(30),
+        memory: 4 << 20,
+    };
+
+    fn past(hook: &str, limit: Limit) -> ThemeError {
+        ThemeError::Limit {
+            hook: hook.into(),
+            limit,
+        }
+    }
+
+    fn engine() -> Engine {
+        Engine::guarded_by(Guard::new(SMALL), |lua| {
+            let wait = lua.create_function(|_, ()| {
+                std::thread::sleep(SMALL.time * 3);
+                Ok(())
+            })?;
+            lua.globals().raw_set("wait", wait)
+        })
+        .unwrap()
+    }
+
+    fn hook(e: &Engine, body: &str) -> FunctionHandle {
+        let source = format!("local function hook(...) {body} end return hook");
+        let made = e.load("=t", source).unwrap();
+        made.as_function().unwrap().clone()
+    }
+
+    #[test]
+    fn the_limits_a_theme_is_held_to() {
+        assert_eq!(LIMITS.time, Duration::from_secs(5));
+        assert_eq!(LIMITS.memory, 256 * 1024 * 1024);
+        assert_eq!(
+            past("style", Limit::Time).to_string(),
+            "style ran for more than 5 seconds"
+        );
+        assert_eq!(
+            past("style", Limit::Memory).to_string(),
+            "style used more than 256 MiB of memory"
+        );
+    }
+
+    const ENDLESS: [&str; 7] = [
+        "while true do end",
+        "pcall(function() while true do end end) return 1",
+        "while true do pcall(function() while true do end end) end",
+        "coroutine.wrap(function() repeat until false end)()",
+        "print(setmetatable({}, { __tostring = function() while true do end end }))",
+        "error(setmetatable({}, { __tostring = function() while true do end end }))",
+        "return string.rep('a', 4000):find(string.rep('a*', 60) .. 'b')",
+    ];
+
+    #[test]
+    fn an_endless_luau_loop_is_stopped() {
+        for body in ENDLESS {
+            let e = engine();
+            assert_eq!(
+                e.load("@t/theme.luau", body),
+                Err(past("t/theme.luau", Limit::Time)),
+                "{body}"
+            );
+            assert!(e.is_dead());
+
+            let e = engine();
+            let f = hook(&e, body);
+            let began = thread_time();
+            let r = e.call_as("style", &f, ());
+            let used = thread_time() - began;
+            assert_eq!(r, Err(past("style", Limit::Time)), "{body}");
+            assert!(used >= SMALL.time && used < SMALL.time * 3, "{used:?}");
+            // Nothing of it runs again; another theme does.
+            assert_eq!(e.call(&f, ()), Err(past("style", Limit::Time)));
+            assert_eq!(engine().load("=t", "return 7"), Ok(ThemeValue::Int(7)));
+        }
+    }
+
+    #[test]
+    fn a_runaway_luau_allocation_fails() {
+        for body in [
+            "local t = {} while true do t[#t + 1] = { #t } end",
+            "local s = 'x' while true do s ..= s end",
+            "return buffer.create(1000000000)",
+            "return table.create(50000000, 0)",
+            "local t = {} while true do t[#t + 1] = function() return t end end",
+            "local t = {} while true do t[#t + 1] = coroutine.create(function() end) end",
+            "local function f(...) return f(1, ...) end f()",
+        ] {
+            let e = engine();
+            let f = hook(&e, body);
+            let r = e.call_as("style", &f, ());
+            assert_eq!(r, Err(past("style", Limit::Memory)), "{body}");
+            assert!(e.is_dead());
+            assert!(e.used_memory() <= SMALL.memory, "{body}");
+            assert_eq!(engine().load("=t", "return 7"), Ok(ThemeValue::Int(7)));
+        }
+    }
+
+    /// The library's functions, which lift the cap while they run, are held
+    /// to it as they return: one call's value past it at most.
+    #[test]
+    fn a_library_call_is_held_to_the_cap() {
+        let folder = Folder::new(
+            "theme.luau",
+            b"local t = table.create(9999, 0)
+              for i = 1, 9999 do t[i] = gmnb.base(true) end
+              return {}",
+        );
+        let limits = Limits {
+            memory: 1 << 20,
+            ..SMALL
+        };
+        let r = Theme::load_within(Source::folder("t", &folder.0), limits);
+        let failed = LoadError::Script(past("t/theme.luau", Limit::Memory));
+        assert_eq!(r.err(), Some(failed));
+    }
+
+    /// A hook that ends by itself, however long it waited, and one that
+    /// fails by itself, are as they were.
+    #[test]
+    fn a_hook_within_the_limits_is_untouched() {
+        let e = engine();
+        let f = hook(&e, "wait() for i = 1, 10000 do end wait() return ...");
+        for n in 1..=3 {
+            assert_eq!(e.call(&f, n), Ok(ThemeValue::Int(n)));
+        }
+        let f = hook(&e, "error('mine')");
+        for _ in 0..20 {
+            assert!(matches!(e.call(&f, ()), Err(ThemeError::Runtime { .. })));
+        }
+        assert!(!e.is_dead());
+        // Many calls, each short, together past the time of one.
+        let f = hook(&e, "for i = 1, 100000 do end return 1");
+        let began = Instant::now();
+        while began.elapsed() < SMALL.time * 3 {
+            assert_eq!(e.call(&f, ()), Ok(ThemeValue::Int(1)));
+        }
+    }
+
+    // ---- Modules, made byte by byte (so that no dependency comes for them) ----
+
+    const I32: u8 = 0x7f;
+    const F64: u8 = 0x7c;
+    const END: u8 = 0x0b;
+    /// `loop br 0 end`.
+    const SPIN: [u8; 5] = [0x03, 0x40, 0x0c, 0, END];
+    /// `loop (drop (memory.grow 1)) br 0 end`.
+    const GROW: [u8; 10] = [0x03, 0x40, 0x41, 1, 0x40, 0, 0x1a, 0x0c, 0, END];
+    /// `i32.const 7`.
+    const SEVEN: [u8; 2] = [0x41, 7];
+
+    fn counted(bytes: &[u8]) -> Vec<u8> {
+        let mut n = bytes.len();
+        let mut out = Vec::new();
+        while n >= 0x80 {
+            out.push((n & 0x7f) as u8 | 0x80);
+            n >>= 7;
+        }
+        out.push(n as u8);
+        out.extend(bytes);
+        out
+    }
+
+    /// A list of fewer than 128 items.
+    fn vector(items: Vec<Vec<u8>>) -> Vec<u8> {
+        [vec![items.len() as u8], items.concat()].concat()
+    }
+
+    /// A module of functions (name, type, code), its memory of one page (or
+    /// as `memory` says); importing `gmnb.clock` as function 0, with a theme
+    /// table of its own, if it is a theme's `own`.
+    fn module(functions: &[(&str, &[u8], &[u8])], memory: &[u8], own: bool) -> Vec<u8> {
+        let first = u8::from(own);
+        let types = functions.iter().map(|(_, ty, _)| [&[0x60], *ty].concat());
+        let types = std::iter::once(vec![0x60, 0, 1, F64]).chain(types);
+        let mut sections = vec![(1, vector(types.collect()))];
+        if own {
+            let clock = [counted(b"gmnb"), counted(b"clock"), vec![0, 0]].concat();
+            sections.push((2, vector(vec![clock])));
+        }
+        let numbers = 0..functions.len() as u8;
+        let exports = numbers.clone().zip(functions).map(|(i, (name, _, _))| {
+            let name = counted(name.as_bytes());
+            [name, vec![0, first + i]].concat()
+        });
+        let code = functions
+            .iter()
+            .map(|(_, _, code)| counted(&[&[0], *code, &[END]].concat()));
+        sections.extend([
+            (3, vector(numbers.map(|i| vec![i + 1]).collect())),
+            (5, vector(vec![memory.to_vec()])),
+            (7, vector(exports.collect())),
+            (10, vector(code.collect())),
+        ]);
+        if own {
+            // { api = 1, name = "T" }
+            let text = |s: &str| [&(s.len() as u32).to_le_bytes()[..], s.as_bytes()].concat();
+            let table = [
+                vec![TABLE, 2, 0, 0, 0],
+                text("api"),
+                vec![NUMBER],
+                1f64.to_le_bytes().to_vec(),
+                text("name"),
+                vec![STRING],
+                text("T"),
+            ]
+            .concat();
+            let frame = [&(table.len() as u32).to_le_bytes()[..], &table].concat();
+            sections.push((0, [counted(b"gmnb.theme"), frame].concat()));
+        }
+        let sections = sections
+            .into_iter()
+            .map(|(id, body): (u8, _)| [vec![id], counted(&body)].concat());
+        [b"\0asm\x01\0\0\0".to_vec(), sections.flatten().collect()].concat()
+    }
+
+    /// A theme's folder of this test's own.
+    struct Folder(PathBuf);
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    impl Folder {
+        fn new(file: &str, bytes: &[u8]) -> Folder {
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let n = NEXT.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!("gmnb-guard-{}-{n}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(file), bytes).unwrap();
+            Folder(dir)
+        }
+
+        fn load(&self) -> Result<Theme, LoadError> {
+            let mut theme = Theme::load_within(Source::folder("t", &self.0), SMALL)?;
+            theme.compile_modules_now();
+            Ok(theme)
+        }
+    }
+
+    /// A theme in Luau whose background's `draw` is `body`, with the module
+    /// `m`, whose memory is as `memory` says.
+    fn luau_theme(body: &str, memory: &[u8]) -> Theme {
+        let grown: &[u8] = &[0x41, 0xc0, 0, 0x40, 0]; // memory.grow 64
+        let functions: [(&str, &[u8], &[u8]); 5] = [
+            ("spin", &[0, 0], &SPIN),
+            ("grow", &[0, 0], &GROW),
+            ("grown", &[0, 1, I32], grown),
+            ("trap", &[0, 0], &[0x00]),
+            ("seven", &[0, 1, I32], &SEVEN),
+        ];
+        let folder = Folder::new("m.wasm", &module(&functions, memory, false));
+        let source = format!(
+            "local m = gmnb.module('m.wasm')
+             return {{ api = 1, name = 'T', layers = {{ background = {{
+               draw = function(draw, frame) {body} end }} }} }}"
+        );
+        std::fs::write(folder.0.join("theme.luau"), source).unwrap();
+        folder.load().unwrap()
+    }
+
+    fn draw(theme: &Theme) -> Result<Option<f64>, ThemeError> {
+        let frame = Frame::sized(200.0, 100.0);
+        match theme.draw(LayerKind::Background, &Ctx::default(), &frame) {
+            Ok(drawn) => Ok(drawn.again),
+            Err(Failure::Failed(e)) => Err(e),
+            Err(Failure::Off) => panic!("the hook is off"),
+        }
+    }
+
+    /// What went past a limit is named by the hook GMNB called, so that its
+    /// author finds it.
+    #[test]
+    fn the_hook_is_named() {
+        let theme = |body: &str| {
+            let source = format!(
+                "local function loop() while true do end end
+                 return {{ api = 1, name = 'T', {body} }}"
+            );
+            let folder = Folder::new("theme.luau", source.as_bytes());
+            folder.load().unwrap()
+        };
+        let option = |key: &str| {
+            let t = theme(&format!(
+                "options = {{ {{ id = 'a', type = 'choice', label = 'A',
+                   choices = {{ {{ id = 'x' }} }}, default = 'x', {key} }} }}"
+            ));
+            let option = t.def.options[0].clone();
+            (t, option)
+        };
+        let ctx = Ctx::default();
+        let stopped = |t: &Theme| t.dead().map(|e| e.to_string());
+        let named = |hook: &str| Some(format!("{hook} ran for more than 5 seconds"));
+
+        let mut t = theme("style = loop");
+        assert!(t.style(&ctx).is_err());
+        assert_eq!(stopped(&t), named("style"));
+        let t = theme("sound = loop");
+        let press = crate::events::EventKind::Press;
+        let press = crate::events::Event::at(press, crate::events::Page::Calculator, [0.0; 4]);
+        assert!(t.sound_value(&press, 0.0, &ctx).is_some_and(|r| r.is_err()));
+        assert_eq!(stopped(&t), named("sound"));
+        let (t, o) = option("visible = loop");
+        assert!(t.visible(&o, &ctx));
+        assert_eq!(stopped(&t), named("visible"));
+        let (t, o) = option("preview = loop");
+        assert!(t.preview(&o, "x", &ctx).is_err());
+        assert_eq!(stopped(&t), named("preview"));
+        let (t, o) = option("actions = { { label = 'Go', run = loop } }");
+        assert!(t.run_action(&o.actions[0], &ctx).is_err());
+        assert_eq!(stopped(&t), named("action"));
+        let t = theme("layers = { keypad = { draw = function() end, place = loop } }");
+        let cells = [crate::layer::KeyCell {
+            id: Some(1),
+            kind: crate::events::KeyKind::Number,
+            rect: [0.0; 4],
+            row: 0,
+            col: 0,
+            radius: 0.0,
+            enabled: true,
+            hovered: false,
+            pressed: false,
+            checked: false,
+        }];
+        let mut frame = Frame::sized(200.0, 100.0);
+        frame.keys = Some(crate::layer::Keys {
+            pad: 1,
+            layout: 1,
+            cells: &cells,
+        });
+        assert!(t.draw(LayerKind::Keypad, &ctx, &frame).is_err());
+        assert_eq!(stopped(&t), named("layers.keypad.place"));
+    }
+
+    const PAGE: &[u8] = &[0, 1];
+
+    /// Stopped in a module, its hook fails and its theme is done, whatever
+    /// its `pcall` made of it; and the host's modules work after.
+    #[test]
+    fn a_module_call_past_a_limit_is_its_hooks_end() {
+        for (body, limit) in [
+            ("m:call('spin')", Limit::Time),
+            ("pcall(m.call, m, 'spin') return 1", Limit::Time),
+            ("while true do pcall(m.call, m, 'spin') end", Limit::Time),
+            ("while true do m:call('seven') end", Limit::Time),
+            ("m:call('grow')", Limit::Memory),
+            ("pcall(m.call, m, 'grow') return 1", Limit::Memory),
+            ("pcall(m.call, m, 'grow') while true do end", Limit::Memory),
+        ] {
+            let theme = luau_theme(body, PAGE);
+            let failed = past("layers.background.draw", limit);
+            assert_eq!(draw(&theme), Err(failed.clone()), "{body}");
+            assert_eq!(theme.dead(), Some(failed.clone()), "{body}");
+            assert_eq!(draw(&theme), Err(failed), "{body}");
+            let after = luau_theme("return m:call('seven')", PAGE);
+            assert_eq!(draw(&after), Ok(Some(7.0)), "{body}");
+        }
+    }
+
+    /// A trap, an error and a module's own maximum switch nothing off.
+    #[test]
+    fn a_module_call_within_the_limits_is_untouched() {
+        let theme = luau_theme("return m:call('seven')", PAGE);
+        let began = Instant::now();
+        while began.elapsed() < SMALL.time * 3 {
+            assert_eq!(draw(&theme), Ok(Some(7.0)));
+        }
+        let theme = luau_theme("m:call('trap')", PAGE);
+        for _ in 0..20 {
+            assert!(matches!(draw(&theme), Err(ThemeError::Runtime { .. })));
+        }
+        assert!(!theme.is_dead());
+        let theme = luau_theme("pcall(m.call, m, 'trap') return m:call('seven')", PAGE);
+        assert_eq!(draw(&theme), Ok(Some(7.0)));
+        // At most 8 pages of its own: 64 more (4 MiB) it refuses itself.
+        let theme = luau_theme("return m:call('grown')", &[1, 1, 8]);
+        assert_eq!(draw(&theme), Ok(Some(-1.0)));
+        assert!(!theme.is_dead());
+    }
+
+    /// A module that starts past the cap (65 pages) stops its theme as it
+    /// starts; one at it doesn't.
+    #[test]
+    fn a_module_past_the_cap_as_it_starts() {
+        let theme = luau_theme("return m:call('seven')", &[0, 64]);
+        assert_eq!(draw(&theme), Ok(Some(7.0)));
+        let theme = luau_theme("return m:call('seven')", &[0, 65]);
+        let failed = past("starting its modules", Limit::Memory);
+        assert_eq!(theme.dead(), Some(failed.clone()));
+        assert_eq!(draw(&theme), Err(failed));
+    }
+
+    /// A theme that is its module alone: its hooks are held as Luau's are.
+    #[test]
+    fn a_theme_that_is_its_module_is_held_too() {
+        // `drop (call gmnb.clock)`, then `drop (call seven)`: a call looks at
+        // the epoch as it begins.
+        let wait: &[u8] = &[0x10, 0, 0x1a, 0x10, 3, 0x1a];
+        let nan = [&[0x44][..], &f64::NAN.to_le_bytes()].concat();
+        let theme = |style: &[u8], background: &[u8]| {
+            let functions: [(&str, &[u8], &[u8]); 3] = [
+                ("style", &[0, 1, I32], &[style, &[0x41, 0]].concat()),
+                (
+                    "draw_background",
+                    &[0, 1, F64],
+                    &[background, &nan].concat(),
+                ),
+                ("seven", &[0, 1, I32], &SEVEN),
+            ];
+            let bytes = module(&functions, PAGE, true);
+            Folder::new("theme.wasm", &bytes).load().unwrap()
+        };
+        let style = |theme: &Theme| theme.style_value(&Ctx::default());
+
+        let t = theme(&SPIN, &[]);
+        let failed = past("theme.wasm style", Limit::Time);
+        assert_eq!(style(&t), Err(failed.clone()));
+        assert_eq!(draw(&t), Err(failed));
+
+        let t = theme(&[], &GROW);
+        assert_eq!(style(&t), Ok(ThemeValue::Nil));
+        let failed = past("theme.wasm draw_background", Limit::Memory);
+        assert_eq!(draw(&t), Err(failed.clone()));
+        assert_eq!(t.dead(), Some(failed));
+
+        // It traps and starts afresh, as before; and it may wait.
+        let t = theme(&[0x00], &[wait, wait].concat());
+        t.set_own_clock(Some(Rc::new(|| {
+            std::thread::sleep(SMALL.time * 3);
+            0.0
+        })));
+        for _ in 0..3 {
+            assert!(matches!(style(&t), Err(ThemeError::Runtime { .. })));
+            assert_eq!(draw(&t), Ok(None));
+        }
+        assert!(!t.is_dead());
+    }
+
+    /// The file's own run, as Settings runs an inactive theme's: that theme
+    /// doesn't load, and the one that is on runs on.
+    #[test]
+    fn a_file_past_a_limit_is_its_own_themes_failure() {
+        let on = luau_theme("return m:call('seven')", PAGE);
+        for (file, limit) in [
+            ("while true do end", Limit::Time),
+            (
+                "pcall(function() while true do end end) return {}",
+                Limit::Time,
+            ),
+            ("return buffer.create(1000000000)", Limit::Memory),
+        ] {
+            let failed = past("t/theme.luau", limit);
+            match Folder::new("theme.luau", file.as_bytes()).load() {
+                Err(e) => assert_eq!(e, LoadError::Script(failed), "{file}"),
+                Ok(_) => panic!("{file}: loaded"),
+            }
+            assert_eq!(draw(&on), Ok(Some(7.0)), "{file}");
+        }
+    }
+}
