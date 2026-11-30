@@ -237,3 +237,8 @@ Active remote dev environment: **`protonvm`** (intentionally swapped from `goobv
     - **Settings opened while a theme compiles** lists the themes by folder name under a "Compiling…" line and runs no theme's file. Names, descriptions and tiles fill in when the compile ends, however it ends.
     - **About opened while a theme compiles** opens at once and runs no theme's file. It shows the three built-in themes' credits from the files in the app, and one line in Legal saying other themes' credits need About reopened once the compile ends.
     - **A compile the user switched away from** stays as it is, for 0.4.1: the marker names the new theme while the old compile's thread ends.
+16. **The guardrails, after they were measured (decided by the agent in the thread "coordinator guy", 2026-11-30; the owner, asked each directly, delegated them: "Coordinator", "Coordinator", "Have the coordinator chose").** That agent had proposed the guardrails (§12.13).
+    - **Cost per frame** (measured on one slow VM: Aurora +3–4%, Swirls +7.7% and a coarser picture, Sprinkles +20–32%): ONE bounded wave to make the checks cheaper, measured the same way. If Swirls and Sprinkles still aren't near what they were, the numbers are reported and the guardrails are dropped or accepted. No second wave.
+    - **The timeout is 2 s**, not 5 s. The 256 MiB cap covers a theme's own memory and not what it makes GMNB hold (draw lists, printed text), and the docs say so. No limit on drawing or printing comes back.
+    - **A theme's own `pcall` can catch a Luau out-of-memory:** accepted, and documented.
+    - Clarification of §12.15: in a Settings opened while a theme compiles, the showing theme's option rows wait for the compile's end too. That is intended.
