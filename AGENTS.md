@@ -18,7 +18,11 @@ The short version:
   theme loads, compiles or paints brings the base look at the next start).
   A missing limit on what a theme asks for is by design, never a finding.
   Don't write code or docs that promise one.
-- No theme tests in this repository (directions §12.4). The shipped themes
+- No theme tests in this repository (directions §12.4), with one exception of
+  the owner's (§12.12): `crates/gmnb-theme/tests/sandbox.rs`, the sandbox's
+  regression tests, for three things only: no `require`/`loadstring`, bytecode
+  is refused, and files outside the theme's folder are refused, links that
+  lead out included. The shipped themes
   (Aurora, Swirls, Sprinkles), the SDK's examples, the 0.3-upgrade fixtures,
   the installer, live reload, the hub and Settings' previews are checked by
   tests kept outside it, on the dev machine, in `/home/agent/gmnb-theme-checks/`
