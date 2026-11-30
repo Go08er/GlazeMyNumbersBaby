@@ -1488,18 +1488,16 @@ changing the saved choice.
 - **Unknown keys warn; they never fail.** A theme written for a later
   addition to API 1 still loads on an older app, without the part it
   doesn't know.
-- API 1 only grows: new elements, properties, events, draw calls and
-  `ctx` fields are added without changing `api`. Anything that would
-  change what an existing theme looks like, or remove something, makes it
-  `api = 2`, and the app keeps loading version 1 themes as before.
-- **The one exception: 0.4 removed `draw:field`, `gmnb.ramp` and
-  `gmnb.noise`.** A theme ships that work as a WebAssembly module
-  ([Modules](#modules)), as Swirls and Aurora do. A theme that calls one
-  fails there, saying `removed in GMNB 0.4` and what to use instead: at
-  the top of its file it doesn't load, and in a hook the hook fails. The
-  three names are still there to say so, so a theme that tests for one
-  (`if gmnb.ramp then`) finds it; a theme that must run on 0.3 and 0.4
-  tests for `gmnb.module` instead.
+- **A 0.x release may break the theme API**: change what a theme looks
+  like, or remove something it uses, with `api` still 1. The API is stable
+  from GMNB 1.0.
+- **0.4 removed `draw:field`, `gmnb.ramp` and `gmnb.noise`.** A theme
+  ships that work as a WebAssembly module ([Modules](#modules)), as Swirls
+  and Aurora do. A theme that calls one fails there, saying `removed in
+  GMNB 0.4` and what to use instead: at the top of its file it doesn't
+  load, and in a hook the hook fails. The three names are still there to
+  say so, so a theme that tests for one (`if gmnb.ramp then`) finds it; a
+  theme that must run on 0.3 and 0.4 tests for `gmnb.module` instead.
 - 0.4 holds a theme to none of 0.3's limits on what it draws: a frame 0.3
   refused (too many calls, a blur past 100, text past 256 bytes) draws in
   0.4. Nor to 0.3's few milliseconds a hook: a call has 5 seconds
