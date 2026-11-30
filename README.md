@@ -61,6 +61,18 @@ unexpectedly while a theme loads, compiles or paints, the next start shows
 the base look and says which theme was on, until you choose it again or
 press *Reload*. `gmnb --theme base` always starts in the base look.
 
+### Upgrading from 0.3: themes
+
+0.4 removed `draw:field`, `gmnb.ramp` and `gmnb.noise`. Aurora and Swirls
+as 0.3 installed them are updated. Your copies and edits of them, and any
+theme whose file calls one of the three as it loads, don't load: their
+files are kept, Settings says "Doesn't load" and why, and the base look
+shows. (A theme that calls one only in a hook loads; that hook fails, with
+a note in Settings.) Authors make fields and grain in a WebAssembly module
+the theme ships instead:
+[Fields through a module](docs/theming-media.md#fields-through-a-module),
+[Grain through a module](docs/theming-media.md#grain-through-a-module).
+
 ## DGMNB: don't glaze my numbers
 
 <p align="center">
