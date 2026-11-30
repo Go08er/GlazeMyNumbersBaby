@@ -216,6 +216,14 @@ edit, delete or replace.
   built-in themes that have a folder, then every other theme folder by
   id, then `GMNB_THEME_DIR`'s theme. A theme GMNB installed is marked
   "Comes with GMNB".
+- **Opened while a theme compiles** its [modules](#modules), Settings
+  lists the themes by their folders' names, under a line "Compiling…",
+  and runs no theme's file. Any of them can be chosen. The names, the
+  descriptions, and the options with their tiles come when the compile
+  ends: the theme switched in or failed, another was chosen, or its
+  folder went. (If the other one compiles too, they come when its compile
+  ends.) Settings already open when a compile starts keeps its list and
+  its rows until then.
 
 **Upgrading from 0.3.** 0.3's Aurora and Swirls were Luau themes that
 called `draw:field`, `gmnb.ramp` and `gmnb.noise`, which 0.4 removed
@@ -279,7 +287,7 @@ What `theme.luau` returns:
 - Settings asks a theme nothing while it is closed.
 - Listing themes in Settings runs each theme's file in a throwaway
   sandbox to read its `name`, `description` and `options`. It never
-  compiles a module.
+  compiles a module, and while a theme compiles no file is run for it.
 - Without a theme no Luau machine exists at all.
 
 ## `ctx`: what a theme is told
@@ -1476,6 +1484,14 @@ the chosen theme as usual, and Settings lists the theme named by its
 folder's name, with the words above under it, without running it; About
 leaves out its credits. It stays so until you choose it (or press
 *Reload theme* with it chosen), which runs it again.
+
+While a theme compiles, neither runs any theme, and `active-theme` goes
+on naming the one compiling until you choose another. Settings opened
+then lists the themes by their folders' names, one kept off with the
+words above under it. About opened then has the credits of the themes
+GMNB comes with, from its own copies, and a line in Legal: "Other themes'
+credits aren't read while a theme is compiling. Reopen About once it has
+finished."
 
 To get out of a theme that makes the window unusable, start GMNB with
 `--theme base` (or `GMNB_THEME=base`): it starts in the base look without
