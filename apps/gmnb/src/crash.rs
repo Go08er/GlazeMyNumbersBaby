@@ -31,6 +31,11 @@
 //!   which Settings lists by its folder's name with [`NOTE`], until it is on
 //!   again (chosen, or Reload).
 //!
+//! It is written to a temporary file beside it (`active-theme.tmp`), renamed
+//! over it ([`write_at`]): whoever reads it, at whatever moment GMNB ends,
+//! finds a whole name or no file. A temporary file left behind is never
+//! read; the next write replaces it.
+//!
 //! One GMNB per state folder; no lock. A screenshot's run, which saves
 //! nothing, and the app's unit tests keep no marker.
 
@@ -60,8 +65,13 @@ static OURS: AtomicBool = AtomicBool::new(false);
 /// what a run before left there.
 pub fn keep_in(state: &Path) {
     let path = state.join("active-theme");
-    *left_lock() = std::fs::read_to_string(&path).ok();
+    *left_lock() = read_at(&path);
     let _ = PATH.set(path);
+}
+
+/// What the marker at `path` names, if there is one.
+fn read_at(path: &Path) -> Option<String> {
+    std::fs::read_to_string(path).ok()
 }
 
 fn left_lock() -> std::sync::MutexGuard<'static, Option<String>> {
@@ -97,20 +107,39 @@ fn on_at(path: &Path, key: &str) {
 }
 
 /// The marker at `path` names `key` (its folder made if it isn't there):
-/// whether it could be written.
+/// whether it could be written. Every write of it is this one: a temporary
+/// file, renamed over it, so that it is never half a name or none
+/// (`std::fs::write` on the marker itself emptied it first).
 fn write_at(path: &Path, key: &str) -> bool {
     use std::os::unix::fs::DirBuilderExt;
-    let written = path.parent().map_or(Ok(()), |dir| {
+    let made = path.parent().map_or(Ok(()), |dir| {
         std::fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
             .create(dir)
     });
-    match written.and_then(|()| std::fs::write(path, key)) {
+    let tmp = path.with_extension("tmp");
+    let written = made
+        .and_then(|()| std::fs::write(&tmp, key))
+        .and_then(|()| std::fs::rename(&tmp, path));
+    match written {
         Ok(()) => true,
         Err(e) => {
+            let _ = std::fs::remove_file(&tmp);
             eprintln!("gmnb: the crash marker couldn't be written: {e}");
             false
+        }
+    }
+}
+
+/// The marker at `path` holds `name` again, or goes.
+fn restore_at(path: &Path, name: Option<&str>) {
+    match name {
+        Some(name) => {
+            write_at(path, name);
+        }
+        None => {
+            let _ = std::fs::remove_file(path);
         }
     }
 }
@@ -128,7 +157,7 @@ pub fn running<R>(theme: &str, run: impl FnOnce() -> R) -> R {
 }
 
 fn running_at<R>(path: &Path, key: &str, run: impl FnOnce() -> R) -> R {
-    let before = std::fs::read_to_string(path).ok();
+    let before = read_at(path);
     if before.as_deref() == Some(key) {
         return run();
     }
@@ -137,10 +166,7 @@ fn running_at<R>(path: &Path, key: &str, run: impl FnOnce() -> R) -> R {
     // (A crash or a hang in `run` never gets here: the theme run stays
     // named.)
     if written {
-        let _ = match before {
-            Some(before) => std::fs::write(path, before),
-            None => std::fs::remove_file(path),
-        };
+        restore_at(path, before.as_deref());
     }
     ran
 }
@@ -156,10 +182,7 @@ fn off_at(path: &Path) {
     if !OURS.swap(false, Ordering::Relaxed) {
         return;
     }
-    let _ = match left_lock().as_deref() {
-        Some(left) => std::fs::write(path, left),
-        None => std::fs::remove_file(path),
-    };
+    restore_at(path, left_lock().as_deref());
 }
 
 /// GMNB ends as it should: as [`off`].
@@ -177,11 +200,19 @@ pub fn left(theme: &str) -> bool {
 mod tests {
     use super::*;
 
+    /// Held by the tests that write [`LEFT`] and [`OURS`].
+    static STATICS: Mutex<()> = Mutex::new(());
+
+    fn statics() -> std::sync::MutexGuard<'static, ()> {
+        STATICS.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
     /// The marker names the theme on, and goes when none is; a theme left
     /// stays named, written back after another theme was on, till it is on
     /// again.
     #[test]
     fn the_marker_names_the_theme_on_and_a_theme_left_stays_till_it_is_on() {
+        let _one = statics();
         let dir = std::env::temp_dir().join(format!("gmnb-crash-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join("gmnb/active-theme");
@@ -229,6 +260,94 @@ mod tests {
             Some("aurora"),
             "the theme on, run: it stays"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Whoever reads the marker while it is rewritten finds a whole name or
+    /// no file, never an empty one: every write and every restore (a theme
+    /// on, one run for Settings, the name before put back, a theme left
+    /// written back) renames a file over it.
+    #[test]
+    fn a_reader_never_sees_the_marker_empty_while_it_is_rewritten() {
+        let _one = statics();
+        let dir = std::env::temp_dir().join(format!("gmnb-polled-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("gmnb/active-theme");
+        let names = ["aurora", "swirls", "sprinkles"];
+        let done = AtomicBool::new(false);
+        let (reads, odd) = std::thread::scope(|s| {
+            let reader = s.spawn(|| {
+                let mut reads = 0u64;
+                let mut odd = Vec::new();
+                while !done.load(Ordering::Relaxed) {
+                    if let Ok(text) = std::fs::read_to_string(&path) {
+                        reads += 1;
+                        if !names.contains(&text.as_str()) && odd.len() < 8 {
+                            odd.push(text);
+                        }
+                    }
+                }
+                (reads, odd)
+            });
+            for _ in 0..3000 {
+                on_at(&path, names[0]);
+                running_at(&path, names[2], || ());
+                on_at(&path, names[1]);
+                *left_lock() = Some(names[0].into());
+                off_at(&path);
+                *left_lock() = None;
+            }
+            done.store(true, Ordering::Relaxed);
+            reader.join().unwrap()
+        });
+        assert!(reads > 100, "the reader read: {reads}");
+        assert_eq!(odd, Vec::<String>::new());
+        // Nothing is left beside it.
+        let files: Vec<_> = std::fs::read_dir(dir.join("gmnb"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(files, ["active-theme"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A temporary file a run before left (killed as it wrote it) is no
+    /// marker, and the next write replaces it.
+    #[test]
+    fn a_temporary_file_left_behind_is_never_read_as_the_marker() {
+        let dir = std::env::temp_dir().join(format!("gmnb-leftover-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("active-theme");
+        let tmp = dir.join("active-theme.tmp");
+        std::fs::write(&tmp, "aurora").unwrap();
+        assert_eq!(read_at(&path), None);
+        assert_eq!(
+            running_at(&path, "broken", || read_at(&path)).as_deref(),
+            Some("broken")
+        );
+        assert_eq!(read_at(&path), None, "none before: none after");
+        assert!(!tmp.exists());
+        // Beside a marker that names another theme, that name stands.
+        std::fs::write(&path, "swirls").unwrap();
+        std::fs::write(&tmp, "aurora, half wri").unwrap();
+        assert_eq!(read_at(&path).as_deref(), Some("swirls"));
+        assert!(write_at(&path, "sprinkles"));
+        assert_eq!(read_at(&path).as_deref(), Some("sprinkles"));
+        assert!(!tmp.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A marker that can't be written (here, a folder in its place) is said
+    /// so, and leaves no temporary file.
+    #[test]
+    fn a_marker_that_cant_be_written_leaves_nothing_beside_it() {
+        let dir = std::env::temp_dir().join(format!("gmnb-unwritable-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("active-theme");
+        std::fs::create_dir_all(path.join("in it")).unwrap();
+        assert!(!write_at(&path, "aurora"));
+        assert!(!dir.join("active-theme.tmp").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
