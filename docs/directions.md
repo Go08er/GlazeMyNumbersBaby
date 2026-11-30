@@ -213,3 +213,8 @@ Active remote dev environment: **`protonvm`** (intentionally swapped from `goobv
     - Medium+ bugs that 0.3.0 already had, and author-tool flaws, are not fixed for 0.4.0. They are listed for 0.4.1.
     - The reviewer labels each finding "new in 0.4" or "also in 0.3.0", checking v0.3.0's code. The gate is 0 BLOCKING Medium+ from Astra, then Neon confirming 0 blocking Medium+ on the same commit, under this rule.
     - Fixes already made for pre-existing bugs stay.
+12. **Owner's answers before the tag (2026-11-29).** Each is the option the owner picked, in answer to the desktop coordinator's questions:
+    - **The text of §12.5, §12.6, §12.8 and §12.11 was the coordinator's wording.** It had been presented as the owner's decisions, and two phrases in §12.11 ("a regression against 0.3.0", "in ordinary use") were narrower than the option the owner had picked. Told this, the owner chose "Adopt them as they are".
+    - **0.4 refuses themes that call `draw:field`, `gmnb.ramp` or `gmnb.noise`:** "Yes, intended". It goes in the README and the 0.4 release notes, with what authors should use instead.
+    - **R12-1 (the WebAssembly template's fixed 4 KiB style buffer):** "Fix it now". Astra, the full verification and Neon run again on the new commit.
+    - **The sandbox regression tests the cleanup deleted** (no `require`/`loadstring`, bytecode refused, files outside the theme folder refused): "Restore in the repo", so that CI runs them. This is an exception to §12.4 for those tests only.
