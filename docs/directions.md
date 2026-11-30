@@ -233,3 +233,7 @@ Active remote dev environment: **`protonvm`** (intentionally swapped from `goobv
     - A timeout while Settings or About runs an inactive theme's file fails only that theme, with its note. The theme that is on stays on.
     - Ordinary Luau errors and ordinary WebAssembly traps switch nothing off. No strikes.
     - *Correction:* this first said "the path a Luau out-of-memory already takes", from a wrong fact the desktop coordinator gave that agent. In 0.4 a Luau out-of-memory is an ordinary error (since W3-B1); only an internal error unloads a theme. Told so, the agent confirmed the decision unchanged, over the internal-error path.
+15. **Settings, About and an abandoned compile (decided by the agent in the thread "coordinator guy", 2026-11-29; the owner, asked each directly, delegated them to it: "send to the same coordinator", "same", "same").** These replace §12.13's "Compiling…" placeholder, which would have left no way to choose another theme.
+    - **Settings opened while a theme compiles** lists the themes by folder name under a "Compiling…" line and runs no theme's file. Names, descriptions and tiles fill in when the compile ends, however it ends.
+    - **About opened while a theme compiles** opens at once and runs no theme's file. It shows the three built-in themes' credits from the files in the app, and one line in Legal saying other themes' credits need About reopened once the compile ends.
+    - **A compile the user switched away from** stays as it is, for 0.4.1: the marker names the new theme while the old compile's thread ends.
