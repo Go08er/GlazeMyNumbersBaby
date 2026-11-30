@@ -47,8 +47,6 @@ mod ease;
 mod keypad;
 /// Sections 1 and 2: the palettes, and what is worked out from them.
 mod scheme;
-/// Luau's `table.sort`, step for step.
-mod sort;
 /// Section 8: the sound for an event.
 mod sound;
 /// Section 3: the style.

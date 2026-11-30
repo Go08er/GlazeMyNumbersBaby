@@ -10,8 +10,6 @@ use core::cell::UnsafeCell;
 use gmnb_sdk::math::{self, ceil, clamp, floor, max, min};
 use gmnb_sdk::{Rgba, color, ctx};
 
-use crate::sort;
-
 pub const WHITE: Rgba = Rgba::WHITE;
 pub const BLACK: Rgba = Rgba::BLACK;
 /// gmnb.TEXT_CONTRAST and UI_CONTRAST (f32 4.5 and 3.0).
@@ -1035,7 +1033,13 @@ pub fn frost_for(s: &Scheme, opacity: f64) -> (f64, f64, f64) {
         }
     }
     let all = &mut all[..n];
-    sort::sort(all, &mut |a, b| a.0 < b.0);
+    // (Two as light are put in the order of their colours: which of them is
+    // kept isn't the sort's to choose.)
+    all.sort_unstable_by(|(light, c), (other, d)| {
+        let light = light.total_cmp(other);
+        let (r, g) = (c.r.total_cmp(&d.r), c.g.total_cmp(&d.g));
+        light.then(r).then(g).then(c.b.total_cmp(&d.b))
+    });
     let mut backs = Grounds::new();
     for (i, back) in all.iter().enumerate() {
         let i = i + 1;
