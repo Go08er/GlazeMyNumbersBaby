@@ -631,6 +631,9 @@ impl Hub {
     /// while it was on, or while it ran for this list or for its credits)
     /// isn't run: it is listed by its folder's name, with the marker's note,
     /// till it is on again ([`crate::crash`], docs/directions.md §12.10).
+    /// While a theme compiles ([`Hub::switching`]) none is run, the marker
+    /// naming that one: each is listed by its folder's name
+    /// (docs/directions.md §12.15).
     pub fn list(&self) -> Vec<Listed> {
         let mut out = vec![Listed {
             id: String::new(),
@@ -645,6 +648,15 @@ impl Hub {
                     id: source.id,
                     origin: source.origin,
                     meta: Err(crate::crash::NOTE.to_string()),
+                }
+            } else if self.switching() {
+                themes::Listing {
+                    meta: Ok(themes::Meta {
+                        name: source.id.clone(),
+                        ..Default::default()
+                    }),
+                    id: source.id,
+                    origin: source.origin,
                 }
             } else {
                 crate::crash::running(&source.id, || themes::listing(&source))

@@ -149,8 +149,11 @@ pub fn show(win: &Rc<Window>) {
     // watches it then): a chosen theme whose folder went gives way to the
     // base look now, and one that came back is loaded.
     ctx.hub.sync_installed();
+    // Opened while a theme compiles, the list is the themes' folders' names
+    // and no option row is there: no theme's file is run, and both are
+    // built as the compile ends (docs/directions.md §12.15).
     themes.rebuild_list();
-    themes.rebuild_options();
+    themes.rebuild_options_unless_switching();
     // Themes dragged into the folder show up while Settings is open.
     themes.watch();
     // Sound, under the theme they belong to.
@@ -387,6 +390,9 @@ struct ThemeSettings {
     /// Settings itself: what its own toasts are shown in.
     dialog: gtk::glib::WeakRef<adw::PreferencesDialog>,
     group: adw::PreferencesGroup,
+    /// Over the list while it is the folders' names
+    /// ([`ThemeSettings::rebuild_list`]).
+    compiling: gtk::Label,
     list: gtk::ListBox,
     /// *Restore built-in themes*: shown while a built-in theme has no
     /// folder.
@@ -424,8 +430,9 @@ struct ThemeSettings {
     /// The options are to be built again ([`ThemeSettings::rebuild_soon`]).
     rebuild_asked: std::cell::Cell<bool>,
     /// The list wasn't built again while the theme chosen waited for its
-    /// modules ([`ThemeSettings::rebuild_list_unless_switching`]): a choice
-    /// that shows at once, giving that compile up, builds it.
+    /// modules ([`ThemeSettings::rebuild_list_unless_switching`]), or was
+    /// built then, of folders' names: a choice that shows at once, giving
+    /// that compile up, builds it.
     list_waits: std::cell::Cell<bool>,
     pending: Rc<RefCell<Option<gtk::glib::SourceId>>>,
 }
@@ -440,6 +447,14 @@ impl ThemeSettings {
             .title("Theme")
             .description(THEMES_ARE_CODE)
             .build();
+        let compiling = gtk::Label::builder()
+            .label("Compiling…")
+            .xalign(0.0)
+            .margin_bottom(10)
+            .visible(false)
+            .css_classes(["caption", "dim-label"])
+            .build();
+        group.add(&compiling);
         // (GMNB_STEPS' `themes` reads the list by its class.)
         let list = gtk::ListBox::builder()
             .selection_mode(gtk::SelectionMode::None)
@@ -493,7 +508,8 @@ impl ThemeSettings {
         buttons.append(&restore);
         group.add(&buttons);
 
-        let options = adw::PreferencesGroup::new();
+        // (Shown once it has rows: `rebuild_options`.)
+        let options = adw::PreferencesGroup::builder().visible(false).build();
         let options_box = gtk::Box::new(gtk::Orientation::Vertical, 24);
         options.add(&options_box);
 
@@ -502,6 +518,7 @@ impl ThemeSettings {
             window: window.downgrade(),
             dialog: dialog.downgrade(),
             group,
+            compiling,
             list,
             restore: restore.clone(),
             watch: RefCell::default(),
@@ -793,14 +810,19 @@ impl ThemeSettings {
 
     /// The installed themes, the base look first: one row each, the
     /// chosen one marked, and those GMNB comes with marked so; and
-    /// *Restore built-in themes* while one of those has no folder.
+    /// *Restore built-in themes* while one of those has no folder. Built
+    /// while a theme compiles (Settings opens then: [`show`]), the themes
+    /// are listed by their folders' names ([`Hub::list`]), under a line that
+    /// says so, until the list is built again as the compile ends.
     fn rebuild_list(self: &Rc<Self>) {
         // Closed, nothing is built again (a switch-in it was told of while
         // its dialog wasn't gone yet: Gemini's ninth review).
         if self.closed.get() {
             return;
         }
-        self.list_waits.set(false);
+        let compiling = self.ctx.hub.switching();
+        self.list_waits.set(compiling);
+        self.compiling.set_visible(compiling);
         // The row the keyboard's focus is in, if it is in the list: the rows
         // are made again, and the focus, with the row it was on removed,
         // went to the first (a theme with modules switches in a moment
