@@ -3,7 +3,10 @@
 //! into it (its file's run, a hook, what they call of its modules) runs for
 //! [`LIMITS`]' `time` at most, and each of its machines (its Luau, each
 //! module) takes `memory` at most. One that goes past either fails with
-//! [`ThemeError::Limit`], and the host unloads the theme (§12.14).
+//! [`ThemeError::Limit`], and the host unloads the theme (§12.14). What the
+//! theme makes GMNB hold (draw lists, paints, printed lines) isn't its
+//! memory, and Luau's out-of-memory is an error the theme's own `pcall` can
+//! catch (§12.16).
 //!
 //! **The clock** is the thread's processor time
 //! (`CLOCK_THREAD_CPUTIME_ID`): what a call has itself computed. A thread

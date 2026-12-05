@@ -31,7 +31,8 @@ GMNB comes with three themes, which are also the best examples:
 **A theme is trusted, as a desktop plugin is.** GMNB doesn't limit what a
 theme draws or loads. Two limits catch mistakes: a call of its code that
 runs for more than 2 seconds, or code that takes more than 256 MiB of
-memory, switches the theme off ([The two limits](#the-two-limits)). A
+memory of its own, switches the theme off
+([The two limits](#the-two-limits)). A
 theme that crashes GMNB is the theme's fault: the next start falls back to
 the base look, until the theme is chosen again or reloaded
 ([When GMNB ends while a theme is on](#when-gmnb-ends-while-a-theme-is-on)).
@@ -1416,7 +1417,7 @@ shown as `�`.
 | A font, picture, animation or sound file can't be read, or isn't what its first bytes promise | The theme loads without it: it draws or plays nothing. A note. |
 | A module can't be read, isn't a module, imports something, has a start function, doesn't compile or can't be started | The theme loads without it: its calls do nothing. A note; no toast. |
 | A module is called at the top of the file | The file doesn't load, as for any error there. |
-| A call of the theme's code runs for more than 2 seconds, or its code takes more than 256 MiB of memory | The theme is switched off for this session: the base look, a toast, and a note that names the hook ([The two limits](#the-two-limits)). |
+| A call of the theme's code runs for more than 2 seconds, or its code takes more than 256 MiB of memory of its own | The theme is switched off for this session: the base look, a toast, and a note that names the hook ([The two limits](#the-two-limits)). |
 | An internal error stops the theme's engine (a panic in GMNB's Luau binding) | The theme is unloaded: the base look and a toast, for this session. |
 
 ### The two limits
@@ -1431,8 +1432,13 @@ growing, so that one stops the theme and not GMNB:
   compile. GMNB looks at each loop and call, so one long call of the
   library (or of GMNB) ends before the hook does.
 - **256 MiB** for the theme's Luau (its tables, strings, buffers and
-  functions together), and 256 MiB for each module's memory. Pictures,
-  sounds, what a frame draws and what `print` prints aren't counted.
+  functions together), and 256 MiB for each module's memory. That is the
+  theme's own memory, not what it makes GMNB hold: pictures, sounds, what
+  a frame draws (a `theme.wasm`'s paints too) and what `print` prints
+  aren't counted. So a loop that draws or prints without end can run the
+  machine out of memory before its 2 seconds are up, and GMNB may be
+  ended for it
+  ([When GMNB ends while a theme is on](#when-gmnb-ends-while-a-theme-is-on)).
 
 A call that goes past either fails, and **the whole theme is switched off
 for the session**: the base look shows, with one toast, such as "Theme
@@ -1449,9 +1455,11 @@ saved: the next start loads it as usual. An ordinary error or trap never
 switches a theme off, however often it happens.
 
 A `pcall` around an endless loop, or around a call of a module that goes
-past either limit, doesn't keep the theme on. An allocation Luau refuses is
-an error ("not enough memory") that a `pcall` around it catches, as any: the
-theme stays on if its code then goes on within the limit.
+past either limit, doesn't keep the theme on. Luau's memory is the
+exception: past 256 MiB Luau refuses the allocation with an error ("not
+enough memory"), and a `pcall` around it catches that as any error. The
+theme stays on and its code goes on; only an out-of-memory that ends the
+call switches the theme off.
 
 While Settings or About runs the file of a theme that isn't on, only that
 theme fails: Settings says why in its row, and the theme that is on stays

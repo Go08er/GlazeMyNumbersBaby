@@ -193,7 +193,9 @@ GMNB knows which hooks a theme has from its exports:
   calls of the host included, and the module's memory grows to 256 MiB at
   most; past either the whole theme is switched off
   ([The two limits](theming.md#the-two-limits)). GMNB doesn't limit its
-  tables.
+  tables. What the module asks of the host is GMNB's memory and isn't
+  counted: a loop that makes paints, draws or prints without end can run
+  the machine out of memory before its 2 seconds are up.
 - An export of another type is noted and left out, as if the module
   didn't export it: a `style` of another type is no `style` (the base
   look's), an option whose `preview` is one has no preview, one whose

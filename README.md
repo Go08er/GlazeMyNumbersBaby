@@ -58,8 +58,8 @@ your own, read the [theme guide](docs/theming.md).
 limit what it draws or loads, and is not responsible for what third-party
 themes do: use themes from authors you trust. Two limits catch a theme's
 mistakes: a call of its code that runs for more than 2 seconds, or code that
-takes more than 256 MiB of memory, switches the theme off for the session
-(*Reload*, or choosing it again, brings it back). If GMNB ends
+takes more than 256 MiB of memory of its own, switches the theme off for the
+session (*Reload*, or choosing it again, brings it back). If GMNB ends
 unexpectedly while a theme loads, compiles or paints, the next start shows
 the base look and says which theme was on, until you choose it again or
 press *Reload*. `gmnb --theme base` always starts in the base look.
