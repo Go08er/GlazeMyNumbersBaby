@@ -1,0 +1,452 @@
+//! The host's side of the theme contract (docs/directions.md §12.13): a
+//! theme in Luau and one that is its `theme.wasm` alone each load, style,
+//! draw and load again changed (what Reload does); a folder with both files
+//! doesn't load; a `theme.wasm` importing what the host doesn't offer is
+//! refused, and a module of a theme's importing anything is left out; the
+//! globals a theme's Luau has; and the upgrade from 0.3 of a built-in
+//! theme's folder. The modules are made byte by byte, as sandbox.rs makes
+//! its own.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use gmnb_theme::encoded::{NUMBER, STRING, TABLE};
+use gmnb_theme::install::{self, Record};
+use gmnb_theme::layer::{Failure, Frame, LayerKind};
+use gmnb_theme::theme::{BUILT_IN, BuiltIn, Source, Theme};
+use gmnb_theme::{Ctx, Engine, Op, ThemeValue};
+
+/// A folder of the test's own, gone when dropped.
+struct Dir(PathBuf);
+
+impl Dir {
+    fn new(name: &str) -> Dir {
+        static N: AtomicUsize = AtomicUsize::new(0);
+        let n = N.fetch_add(1, Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("gmnb-contract-{}-{n}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Dir(dir)
+    }
+
+    fn put(&self, file: &str, bytes: impl AsRef<[u8]>) -> &Dir {
+        std::fs::write(self.0.join(file), bytes).unwrap();
+        self
+    }
+
+    fn source(&self) -> Source {
+        Source::folder("t", &self.0)
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The widths of the rectangles a layer drew.
+fn widths(theme: &Theme, ctx: &Ctx) -> Vec<f32> {
+    let drawn = match theme.draw(LayerKind::Background, ctx, &Frame::sized(200.0, 100.0)) {
+        Ok(d) => d,
+        Err(e) => panic!("{e:?}"),
+    };
+    drawn
+        .list
+        .ops
+        .iter()
+        .filter_map(|op| match op {
+            Op::Rect { rect, .. } => Some(rect[2]),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A theme is loaded, styled light and dark and drawn; then what Reload
+/// does: its file changed, loaded again, and what it gives is the new one's.
+fn lifecycle(dir: &Dir, write: impl Fn(&Dir, &str, f32)) {
+    for (name, width) in [("First", 30.0), ("Second", 70.0)] {
+        write(dir, name, width);
+        let mut theme = Theme::load_ready(dir.source()).unwrap_or_else(|e| panic!("{e}"));
+        assert!(theme.notes.is_empty(), "{name}: {:#?}", theme.notes);
+        assert_eq!(theme.def.meta.name, name);
+        for dark in [false, true] {
+            let ctx = Ctx {
+                dark,
+                ..Ctx::default()
+            };
+            let resolved = theme.style(&ctx).unwrap();
+            assert!(resolved.notes.is_empty(), "{name}: {:#?}", resolved.notes);
+            assert_eq!(resolved.style.number("keys.gap"), width / 10.0, "{name}");
+            assert_eq!(widths(&theme, &ctx), [width], "{name}");
+        }
+        assert!(theme.take_draw_notes().is_empty(), "{name}");
+    }
+}
+
+#[test]
+fn a_luau_theme_loads_styles_draws_and_reloads() {
+    let dir = Dir::new("luau");
+    lifecycle(&dir, |dir, name, width| {
+        dir.put(
+            "theme.luau",
+            format!(
+                "return {{ api = 1, name = '{name}',
+                   style = function(ctx) return {{ keys = {{ gap = {gap} }} }} end,
+                   layers = {{ background = {{ draw = function(draw, frame)
+                     draw:rect(0, 0, {width}, 1, '#ffffff')
+                   end }} }} }}",
+                gap = width / 10.0
+            ),
+        );
+    });
+}
+
+#[test]
+fn a_wasm_theme_loads_styles_draws_and_reloads() {
+    let dir = Dir::new("wasm");
+    lifecycle(&dir, |dir, name, width| {
+        dir.put("theme.wasm", theme_module(name, width, ("gmnb", "rect")));
+    });
+}
+
+/// A folder with both `theme.luau` and `theme.wasm` is neither theme.
+#[test]
+fn a_folder_with_both_files_does_not_load() {
+    let dir = Dir::new("both");
+    dir.put("theme.luau", "return { api = 1, name = 'Luau' }")
+        .put("theme.wasm", theme_module("Wasm", 10.0, ("gmnb", "rect")));
+    match Theme::load(dir.source()) {
+        Ok(_) => panic!("loaded"),
+        Err(e) => assert!(
+            e.to_string().contains("has both theme.luau and theme.wasm"),
+            "{e}"
+        ),
+    }
+}
+
+/// A `theme.wasm` importing anything but what `gmnb` offers is refused:
+/// the theme loads from its table, with one note, the module's, and none
+/// of its hooks runs.
+#[test]
+fn a_theme_wasm_importing_from_outside_gmnb_is_refused() {
+    for (module, name) in [("env", "rect"), ("gmnb", "fopen")] {
+        let dir = Dir::new("refused");
+        dir.put("theme.wasm", theme_module("Refused", 10.0, (module, name)));
+        let mut theme = Theme::load_ready(dir.source()).unwrap();
+        assert_eq!(theme.def.meta.name, "Refused");
+        let notes: Vec<_> = theme
+            .notes
+            .list
+            .iter()
+            .map(|n| (&*n.path, &*n.message))
+            .collect();
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert_eq!(notes[0].0, "theme.wasm");
+        assert!(
+            notes[0].1.contains(&format!("imports {module}.{name}"))
+                && notes[0].1.contains("only functions the host offers"),
+            "{notes:?}"
+        );
+        assert!(theme.def.style.is_none());
+        let ctx = Ctx::default();
+        assert_eq!(theme.style(&ctx).unwrap().style.number("keys.gap"), {
+            let base = gmnb_theme::Style::base(&ctx);
+            base.number("keys.gap")
+        });
+        assert!(matches!(
+            theme.draw(LayerKind::Background, &ctx, &Frame::sized(10.0, 10.0)),
+            Err(Failure::Off)
+        ));
+    }
+}
+
+/// A module a theme names (`gmnb.module`) may import nothing, not even
+/// from `gmnb`: one that does is left out, said so, and its calls give
+/// nothing; the theme's other module is there.
+#[test]
+fn a_themes_module_importing_anything_is_left_out() {
+    let dir = Dir::new("compute");
+    dir.put("ok.wasm", bump_module(None))
+        .put("env.wasm", bump_module(Some(("env", "f"))))
+        .put("gmnb.wasm", bump_module(Some(("gmnb", "rect"))))
+        .put(
+            "theme.luau",
+            r#"
+            local ok, env, gm = gmnb.module("ok.wasm"), gmnb.module("env.wasm"), gmnb.module("gmnb.wasm")
+            return { api = 1, name = "T", layers = { background = { draw = function(draw)
+                assert(ok:call("bump") == 1)
+                assert(select('#', env:call("bump")) == 0 and select('#', gm:call("bump")) == 0)
+                draw:rect(0, 0, 5, 1, '#ffffff')
+            end } } }
+            "#,
+        );
+    let theme = Theme::load_ready(dir.source()).unwrap();
+    assert_eq!(widths(&theme, &Ctx::default()), [5.0]);
+    let mut said: Vec<String> = theme.notes.list.iter().map(|n| n.to_string()).collect();
+    said.extend(theme.take_draw_notes().into_iter().map(|n| n.to_string()));
+    for part in [
+        "env.wasm: imports env.f: a theme's module may import nothing",
+        "gmnb.wasm: imports gmnb.rect: a theme's module may import nothing",
+        "env.wasm was left out",
+    ] {
+        assert!(
+            said.iter().any(|n| n.contains(part)),
+            "no {part:?} in {said:#?}"
+        );
+    }
+    assert!(!said.iter().any(|n| n.contains("ok.wasm")), "{said:#?}");
+}
+
+/// What a theme's Luau has, besides the API's own globals: the list
+/// `lib.rs` gives, and no more.
+#[test]
+fn the_globals_left() {
+    let e = Engine::new().unwrap();
+    let names = e
+        .load(
+            "=globals",
+            "local out = {}
+             for k in pairs(_G) do out[#out + 1] = k end
+             table.sort(out)
+             return table.concat(out, ' ')",
+        )
+        .unwrap();
+    assert_eq!(
+        names,
+        ThemeValue::String(
+            "_G _VERSION assert bit32 buffer collectgarbage coroutine error gcinfo \
+             getmetatable ipairs math next os pairs pcall print rawequal rawget rawlen \
+             rawset select setmetatable string table tonumber tostring type typeof \
+             unpack utf8 vector xpcall"
+                .into()
+        )
+    );
+    let os = e
+        .load(
+            "=os",
+            "local out = {}
+             for k in pairs(os) do out[#out + 1] = k end
+             table.sort(out)
+             return table.concat(out, ' ')",
+        )
+        .unwrap();
+    assert_eq!(os, ThemeValue::String("clock date difftime time".into()));
+    assert!(matches!(
+        e.load("=gc", "return collectgarbage('count')"),
+        Ok(ThemeValue::Number(_))
+    ));
+    for opt in ["collect", "stop", "step", "restart"] {
+        assert!(
+            e.load("=gc", format!("collectgarbage('{opt}')")).is_err(),
+            "{opt}"
+        );
+    }
+}
+
+// ---- The upgrade from 0.3 ------------------------------------------------------
+
+/// A built-in Swirls as 0.3 carried one, in shape: a `theme.luau` that
+/// calls `gmnb.ramp` at its top, as 0.3's did, and its credit. (Not 0.3's
+/// bytes: the byte-for-byte copies of 0.3's Aurora and Swirls are in the
+/// checks kept outside the repository.)
+const SWIRLS_0_3: BuiltIn = BuiltIn {
+    id: "swirls",
+    source: Some(
+        "local paint = gmnb.ramp({ colors = { '#ff0000', '#0000ff' } })\n\
+         return { api = 1, name = 'Swirls' }\n",
+    ),
+    files: &[(
+        "credits/ColorMix.txt",
+        include_bytes!("../../../apps/gmnb/themes/swirls/credits/ColorMix.txt"),
+    )],
+};
+
+/// A folder 0.3 wrote and recorded, still as it was written, is replaced
+/// by this GMNB's theme, which loads; a copy of it the user changed is
+/// theirs, kept as it is, and fails to load saying which call 0.4 removed.
+#[test]
+fn a_built_in_theme_from_0_3_is_updated_and_a_changed_copy_says_why_it_broke() {
+    let swirls = BUILT_IN.iter().find(|b| b.id == "swirls").unwrap();
+    for changed in [false, true] {
+        let dir = Dir::new("upgrade");
+        let themes = dir.0.join("themes");
+        let then = install::install(&themes, &[SWIRLS_0_3], &Record::new());
+        assert_eq!(then.written, ["swirls"]);
+        let file = themes.join("swirls/theme.luau");
+        if changed {
+            let mine = format!("{}-- mine\n", SWIRLS_0_3.source.unwrap());
+            std::fs::write(&file, mine).unwrap();
+        }
+        let pass = install::install(&themes, &BUILT_IN, &then.record);
+        assert!(
+            pass.failed.is_empty() && pass.embedded.is_empty(),
+            "{pass:?}"
+        );
+        assert_eq!(pass.written, ["aurora", "sprinkles"], "{pass:?}");
+        let loaded = Theme::load_ready(Source::folder("swirls", &themes.join("swirls")));
+        if changed {
+            assert!(pass.updated.is_empty(), "{pass:?}");
+            assert!(
+                std::fs::read_to_string(&file)
+                    .unwrap()
+                    .ends_with("-- mine\n")
+            );
+            assert!(!themes.join("swirls/paint.wasm").exists());
+            let why = loaded.err().expect("the changed copy loaded").to_string();
+            assert!(why.contains(gmnb_theme::removed::RAMP), "{why}");
+        } else {
+            assert_eq!(pass.updated, ["swirls"], "{pass:?}");
+            assert!(install::is_as_carried(&themes.join("swirls"), swirls));
+            let theme = loaded.unwrap_or_else(|e| panic!("{e}"));
+            assert!(theme.notes.is_empty(), "{:#?}", theme.notes);
+        }
+    }
+}
+
+// ---- The modules, byte by byte -------------------------------------------------
+
+const I32: u8 = 0x7f;
+const F64: u8 = 0x7c;
+const END: u8 = 0x0b;
+
+fn leb(mut n: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    loop {
+        let byte = (n & 0x7f) as u8;
+        n >>= 7;
+        if n == 0 {
+            out.push(byte);
+            return out;
+        }
+        out.push(byte | 0x80);
+    }
+}
+
+fn counted(bytes: &[u8]) -> Vec<u8> {
+    [&leb(bytes.len()), bytes].concat()
+}
+
+fn vector(items: &[Vec<u8>]) -> Vec<u8> {
+    [leb(items.len()), items.concat()].concat()
+}
+
+fn module(sections: &[(u8, Vec<u8>)]) -> Vec<u8> {
+    let mut out = b"\0asm\x01\0\0\0".to_vec();
+    for (id, body) in sections {
+        out.push(*id);
+        out.extend(counted(body));
+    }
+    out
+}
+
+fn import(module: &str, name: &str, ty: u8) -> Vec<u8> {
+    [
+        counted(module.as_bytes()),
+        counted(name.as_bytes()),
+        vec![0, ty],
+    ]
+    .concat()
+}
+
+/// A module whose `bump` gives 1, importing `import` (a function of no
+/// arguments) if given.
+fn bump_module(imported: Option<(&str, &str)>) -> Vec<u8> {
+    let mut sections = vec![(1, vector(&[vec![0x60, 0, 1, I32], vec![0x60, 0, 0]]))];
+    let base = match imported {
+        Some((m, n)) => {
+            sections.push((2, vector(&[import(m, n, 1)])));
+            1
+        }
+        None => 0,
+    };
+    sections.extend([
+        (3, vector(&[vec![0]])),
+        (7, vector(&[[counted(b"bump"), vec![0, base]].concat()])),
+        (10, vector(&[counted(&[0, 0x41, 1, END])])),
+    ]);
+    module(&sections)
+}
+
+/// An encoded string or table key: its length, then its bytes.
+fn text(s: &str) -> Vec<u8> {
+    [&(s.len() as u32).to_le_bytes()[..], s.as_bytes()].concat()
+}
+
+/// A theme that is its module alone, `{ api = 1, name = name }`: its
+/// `style` gives `{ keys = { gap = width / 10 } }`, and its background
+/// draws a white rectangle `width` wide through the import `rect`
+/// (`("gmnb", "rect")`, what the host offers; another, what it refuses).
+fn theme_module(name: &str, width: f32, rect: (&str, &str)) -> Vec<u8> {
+    let number = |x: f64| [&[0x44][..], &x.to_le_bytes()].concat();
+    let table = [
+        &[TABLE, 2, 0, 0, 0][..],
+        &text("api"),
+        &[NUMBER],
+        &1f64.to_le_bytes(),
+        &text("name"),
+        &[STRING],
+        &text(name),
+    ]
+    .concat();
+    let framed = |value: &[u8]| [&(value.len() as u32).to_le_bytes()[..], value].concat();
+    // The style's frame, at 16 in its memory.
+    let style = [
+        &[TABLE, 1, 0, 0, 0][..],
+        &text("keys"),
+        &[TABLE, 1, 0, 0, 0],
+        &text("gap"),
+        &[NUMBER],
+        &(f64::from(width) / 10.0).to_le_bytes(),
+    ]
+    .concat();
+    // draw_background: paint_color(1, 1, 1, 1), then rect(0, 0, width, 1,
+    // that paint); gives NaN (nil).
+    let mut draw = vec![1, 1, I32];
+    draw.extend(number(1.0).repeat(4));
+    draw.extend([0x10, 0, 0x21, 0]);
+    draw.extend(
+        [
+            number(0.0),
+            number(0.0),
+            number(f64::from(width)),
+            number(1.0),
+        ]
+        .concat(),
+    );
+    draw.extend([0x20, 0, 0x10, 1]);
+    draw.extend(number(f64::NAN));
+    draw.push(END);
+    module(&[
+        (
+            1,
+            vector(&[
+                vec![0x60, 4, F64, F64, F64, F64, 1, I32],
+                vec![0x60, 5, F64, F64, F64, F64, I32, 0],
+                vec![0x60, 0, 1, F64],
+                vec![0x60, 0, 1, I32],
+            ]),
+        ),
+        (
+            2,
+            vector(&[import("gmnb", "paint_color", 0), import(rect.0, rect.1, 1)]),
+        ),
+        (3, vector(&[vec![2], vec![3]])),
+        (5, vector(&[vec![0, 1]])),
+        (
+            7,
+            vector(&[
+                [counted(b"memory"), vec![2, 0]].concat(),
+                [counted(b"draw_background"), vec![0, 2]].concat(),
+                [counted(b"style"), vec![0, 3]].concat(),
+            ]),
+        ),
+        (10, vector(&[counted(&draw), counted(&[0, 0x41, 16, END])])),
+        (
+            11,
+            vector(&[[vec![0, 0x41, 16, END], counted(&framed(&style))].concat()]),
+        ),
+        (0, [counted(b"gmnb.theme"), framed(&table)].concat()),
+    ])
+}
