@@ -3,15 +3,19 @@
 
 The workspace's version (`[workspace.package]` in Cargo.toml) is GMNB's and
 DGMNB's. The release steps bump it, and with it, each by hand: Arch's
-`pkgver`, Fedora's `Version:`, Debian's newest changelog entry, and the
-newest `<release>` of both apps' metainfo; every member crate takes the
-workspace's (`version.workspace = true`). Nix reads the workspace's itself.
-(Astra's seventeenth review, the docs and packaging: 0.4's bump had them
-fetch 0.3.0's tarball, and Debian say 0.3.0-1.)
+`pkgver`, Fedora's `Version:`, Debian's newest changelog entry, the
+newest `<release>` of both apps' metainfo, the tag each Flatpak manifest
+builds (`"tag": "v<version>"`), and the tag GMNB's metainfo screenshots are
+fetched from; every member crate takes the workspace's
+(`version.workspace = true`). Nix reads the workspace's itself. (Astra's
+seventeenth review, the docs and packaging: 0.4's bump had them fetch
+0.3.0's tarball, and Debian say 0.3.0-1. The Flatpak tags and the
+screenshots: docs/directions.md, section 12.13.)
 
 `check-versions.py`: run from anywhere; nothing is changed.
 """
 
+import json
 import re
 import sys
 import tomllib
@@ -25,6 +29,30 @@ METAINFO = [
     "io.github.Go08er.GlazeMyNumbersBaby.metainfo.xml",
     "io.github.Go08er.DontGlazeMyNumbersBaby.metainfo.xml",
 ]
+
+# The metainfo whose screenshots are fetched from the release's own tag.
+# DGMNB's are not checked: they name v0.2.0 on 0.3.0 (its pictures weren't
+# taken again), so a check couldn't pass now and still catch a forgotten
+# bump; which tag they should name is the owner's question.
+SCREENSHOTS = ["io.github.Go08er.GlazeMyNumbersBaby.metainfo.xml"]
+
+# Where the project's sources are: a Flatpak manifest builds them from a
+# tag of this repository, and the screenshots are fetched from one.
+REPO = "github.com/Go08er/GlazeMyNumbersBaby"
+SCREENSHOT = re.compile(r"^https://raw\.githubusercontent\.com/Go08er/GlazeMyNumbersBaby/([^/]+)/")
+
+
+def git_sources(node):
+    """Every source of a Flatpak manifest (a module's, a nested module's)
+    that is a git checkout of this repository."""
+    if isinstance(node, dict):
+        if node.get("type") == "git" and REPO in str(node.get("url", "")):
+            yield node
+        for value in node.values():
+            yield from git_sources(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from git_sources(value)
 
 
 def first(pattern, path, what):
@@ -66,6 +94,33 @@ def main():
         if newest is None or not newest.get("version"):
             sys.exit(f"check-versions: {path}: no release")
         found.append((f"{path}'s newest release", newest.get("version")))
+        if name in SCREENSHOTS:
+            images = [i.text or "" for i in root.iter("image") if i.get("type") != "thumbnail"]
+            if not images:
+                sys.exit(f"check-versions: {path}: no screenshot")
+            for url in images:
+                tag = SCREENSHOT.match(url.strip())
+                # (The tag's `v`, then the version; a URL of no tag, or of
+                # a branch, is wrong too.)
+                version = tag.group(1).removeprefix("v") if tag and tag.group(1).startswith("v") else url
+                found.append((f"{path}'s screenshot {url.strip()}", version))
+    # Each Flatpak manifest builds the release's tag of this repository.
+    manifests = sorted(
+        p for p in (ROOT / "packaging/flatpak").glob("*.json") if p.name != "cargo-sources.json"
+    )
+    if not manifests:
+        sys.exit("check-versions: packaging/flatpak: no manifest")
+    for manifest in manifests:
+        path = manifest.relative_to(ROOT)
+        try:
+            sources = list(git_sources(json.loads(manifest.read_text())))
+        except json.JSONDecodeError as e:
+            sys.exit(f"check-versions: {path}: {e}")
+        if not sources:
+            sys.exit(f"check-versions: {path}: no git source of {REPO}")
+        for source in sources:
+            tag = str(source.get("tag", ""))
+            found.append((f"{path}'s tag {tag or '(none)'}", tag.removeprefix("v") if tag.startswith("v") else tag))
     for member in cargo["workspace"]["members"]:
         manifest = tomllib.loads((ROOT / member / "Cargo.toml").read_text())
         version = manifest["package"].get("version")
