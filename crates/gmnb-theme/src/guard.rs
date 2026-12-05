@@ -86,7 +86,11 @@ impl Guard {
     /// call that went past the limit in its last long library call, after
     /// the last interrupt that asked, is past it too (v0.3.0 looked after
     /// the call as well). A call that ends before the first look reads no
-    /// processor time.
+    /// processor time. Its interrupts are counted from its own start: what
+    /// the calls before it on this thread left of the count (another
+    /// theme's, Settings' runs of the themes' files) doesn't decide when it
+    /// is first looked at (W5-F17: it did, and only a Reload's `style` was
+    /// looked at before its last long library call, and named for time).
     pub(crate) fn timed<T>(&self, f: impl FnOnce() -> T) -> T {
         /// What was running before, put back however `f` ends.
         struct Outer<'a> {
@@ -106,6 +110,7 @@ impl Guard {
             call: self.call.replace(Some((None, first))),
             running: RUNNING.replace(self),
         };
+        ASKED.set(ASKS);
         let r = f();
         self.stops();
         r
@@ -137,7 +142,10 @@ impl Guard {
         false
     }
 
-    /// The theme's code went past `limit`.
+    /// The theme's code went past `limit`. The first limit the guard is told
+    /// of is the one that names the call: a look tells it of the time; the
+    /// memory is told as Luau's out-of-memory ends the call
+    /// ([`crate::Engine`]), or where a module's grows past the cap.
     pub(crate) fn past(&self, limit: Limit) {
         if self.hit.get().is_none() {
             self.hit.set(Some(limit));
@@ -164,7 +172,8 @@ thread_local! {
     /// The guard of the call into a theme's code running on this thread,
     /// if one is ([`Guard::timed`]).
     static RUNNING: Cell<*const Guard> = const { Cell::new(ptr::null()) };
-    /// Luau's interrupts left until that guard is asked: never 0.
+    /// Luau's interrupts left until that guard is asked: never 0, and
+    /// [`ASKS`] as a call begins.
     static ASKED: Cell<u32> = const { Cell::new(ASKS) };
 }
 
@@ -249,13 +258,25 @@ mod tests {
             // A long library call: the processor's time past the limit,
             // with no interrupt meanwhile.
             let burn = lua.create_function(|_, ()| {
-                let began = thread_time();
-                while thread_time() - began < SMALL.time * 2 {}
+                spend();
                 Ok(())
             })?;
-            lua.globals().raw_set("burn", burn)
+            lua.globals().raw_set("burn", burn)?;
+            // One that then runs out of memory, as `gmnb.linear` over
+            // millions of colours does.
+            let hog = lua.create_function(|lua, ()| {
+                spend();
+                lua.create_string(vec![0; SMALL.memory * 2])
+            })?;
+            lua.globals().raw_set("hog", hog)
         })
         .unwrap()
+    }
+
+    /// Twice the limit of the processor's time, with no interrupt.
+    fn spend() {
+        let began = thread_time();
+        while thread_time() - began < SMALL.time * 2 {}
     }
 
     fn hook(e: &Engine, body: &str) -> FunctionHandle {
@@ -335,6 +356,47 @@ mod tests {
         let f = hook(&e, "wait() for i = 1, 1000 do end return 1");
         assert_eq!(e.call_as("style", &f, ()), Ok(ThemeValue::Int(1)));
         assert!(!e.is_dead());
+    }
+
+    /// A call that ends in Luau's out-of-memory is past the memory, though
+    /// its last library call ran past the time too, after the guard's first
+    /// look (W5-V14: `gmnb.linear` over millions of colours was named for
+    /// the time, the look as the call returned coming first).
+    #[test]
+    fn a_call_that_ends_out_of_memory_is_past_the_memory() {
+        // As above; `hog` runs past the time, then out of memory.
+        let body = "wait() for i = 1, 1000 do end return hog()";
+        let e = engine();
+        let f = hook(&e, body);
+        let r = e.call_as("style", &f, ());
+        assert_eq!(r, Err(past("style", Limit::Memory)));
+        assert!(e.is_dead());
+        let e = engine();
+        assert_eq!(
+            e.load("@t/theme.luau", body),
+            Err(past("t/theme.luau", Limit::Memory))
+        );
+    }
+
+    /// A call comes out the same whatever the calls before it on the thread
+    /// left of the interrupts' count (W5-F17: Settings' runs of the other
+    /// themes' files left it so that a Reload's `style` was looked at just
+    /// before its long library call, and its load's and next start's
+    /// weren't).
+    #[test]
+    fn a_call_counts_its_interrupts_afresh() {
+        // `wait` lets the first look's time come; then a few interrupts,
+        // and `burn`.
+        let outcome = |left: u32| {
+            let e = engine();
+            let f = hook(&e, "wait() return burn()");
+            ASKED.set(left);
+            e.call_as("style", &f, ())
+        };
+        let fresh = outcome(ASKS);
+        for left in 1..ASKS {
+            assert_eq!(outcome(left), fresh, "{left} left");
+        }
     }
 
     #[test]

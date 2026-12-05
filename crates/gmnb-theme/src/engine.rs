@@ -244,7 +244,10 @@ impl Engine {
 
     /// What came of `f`, a call into the theme's code: if that went past a
     /// limit, that error, whatever `f` made of it (the theme's `pcall` may
-    /// have caught it), naming `what`. A fatal error stops the engine.
+    /// have caught it), naming `what`. A fatal error stops the engine. (A
+    /// limit the call itself ended at was told the guard in [`Engine::enter`];
+    /// one met outside it, compiling the chunk or reading what it gave, is
+    /// told here.)
     pub(crate) fn held<T>(
         &self,
         what: &str,
@@ -356,11 +359,22 @@ impl Engine {
 
     /// Runs `f`, which runs the theme's code in the VM, inside the limits.
     /// The heap's holds only meanwhile: under one, mlua takes two to three
-    /// times as long to fill and read the host's own tables.
+    /// times as long to fill and read the host's own tables. A call that
+    /// ends in Luau's out-of-memory tells the guard so before its look on
+    /// return, as a module's memory is told where it grows: a long library
+    /// call that ran past the time and then out of memory (`gmnb.linear`
+    /// over millions of colours) is past the memory (W5-V14: it was named
+    /// for the time if the guard had looked before it).
     fn enter<T>(&self, f: impl FnOnce() -> mlua::Result<T>) -> Result<T, ThemeError> {
         let cap = |bytes| self.lua.set_memory_limit(bytes).map_err(|e| classify(&e));
         cap(self.guard.limits.memory)?;
-        let r = self.guard.timed(|| self.shielded(f));
+        let r = self.guard.timed(|| {
+            let r = self.shielded(f);
+            if let Err(ThemeError::Limit { limit, .. }) = &r {
+                self.guard.past(*limit);
+            }
+            r
+        });
         cap(0)?;
         r
     }
