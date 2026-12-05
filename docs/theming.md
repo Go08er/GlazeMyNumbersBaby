@@ -31,9 +31,11 @@ GMNB comes with three themes, which are also the best examples:
 **A theme is trusted, as a desktop plugin is.** GMNB doesn't limit what a
 theme draws or loads. Two limits catch mistakes: a call of its code that
 runs for more than 2 seconds, or code that takes more than 256 MiB of
-memory of its own, switches the theme off. GMNB looks at the time at the
-code's loops and calls, so one long call of a library function can run
-past the 2 seconds ([The two limits](#the-two-limits)). A
+memory of its own, switches the theme off. A call's time counts from its
+start, and GMNB looks at it now and then at the code's loops and calls, so
+the stop can come late (a long call of a library function runs to its end
+first), and comes as the call returns at the latest
+([The two limits](#the-two-limits)). A
 theme that crashes GMNB is the theme's fault: the next start falls back to
 the base look, until the theme is chosen again or reloaded
 ([When GMNB ends while a theme is on](#when-gmnb-ends-while-a-theme-is-on)).
@@ -1428,13 +1430,15 @@ growing, so that one stops the theme and not GMNB:
 
 - **2 seconds** for one call of the theme's code: its file's run, or one
   call of a hook. What the hook calls of its modules is part of its call.
-  It is processor time, what the call itself computes: waiting doesn't
-  count, nor does a busy machine, a suspended laptop, or a module's
-  compile. GMNB counts it from its first look, a hundredth of the limit
-  into the call, and looks again now and then at its loops and calls, and
-  as it returns. So one long call of the library (or of GMNB) ends before
-  GMNB can stop the hook, and a hook that comes to one such call before
-  GMNB's first look isn't timed at all.
+  It is processor time, what the call itself computes, counted from its
+  start to within 2 milliseconds: waiting doesn't count, nor does a busy
+  machine, a suspended laptop, or a module's compile. GMNB looks at it now
+  and then at the code's loops and calls (a module's at its epoch checks),
+  and a call past the limit is switched off by the time it returns at the
+  latest. A long call of the library, of GMNB or of a module's import runs
+  to its end first, so in a loop of slow library calls the stop can come a
+  few calls late: a `style` that calls a 0.7-second `string.find` over and
+  over is stopped after about 6 seconds, five or so calls late.
 - **256 MiB** for the theme's Luau (its tables, strings, buffers and
   functions together), and 256 MiB for each module's memory. That is the
   theme's own memory, not what it makes GMNB hold: pictures, sounds, what

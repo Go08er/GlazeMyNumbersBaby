@@ -37,17 +37,18 @@
 //! # Limits
 //!
 //! Two, for honest mistakes (docs/directions.md §12.13): a call into a
-//! theme's code runs for 2 seconds (of processor time, from the guard's
-//! first look) at most, as the guard sees at its loops and calls and as it
-//! returns (one long library call runs on past them), and its Luau and each
-//! of its modules take 256 MiB at most; past either the theme is switched
-//! off (the `guard` module). The cap is the theme's own memory, not what it
-//! makes GMNB hold (draw lists, paints, printed lines), and the theme's own
-//! `pcall` can catch Luau's out-of-memory and go on (§12.16). GMNB doesn't
-//! limit what a theme draws or what it loads: one that crashes takes GMNB
-//! with it, and the crash marker brings the base look at the next start
-//! (§12). What is checked keeps GMNB's own code correct, or is what the
-//! theme API means.
+//! theme's code runs for 2 seconds (of processor time, from its start to
+//! within 2 ms) at most, and its Luau and each of its modules take 256 MiB
+//! at most; past either the theme is switched off (the `guard` module). The
+//! guard looks at the time now and then at the code's loops and calls (a
+//! module's at its epoch checks), and as the call returns: a long library
+//! call runs to its end first. The cap is the theme's own memory, not what
+//! it makes GMNB hold (draw lists, paints, printed lines), and the theme's
+//! own `pcall` can catch Luau's out-of-memory and go on (§12.16). GMNB
+//! doesn't limit what a theme draws or what it loads: one that crashes
+//! takes GMNB with it, and the crash marker brings the base look at the
+//! next start (§12). What is checked keeps GMNB's own code correct, or is
+//! what the theme API means.
 //!
 //! Nothing a script does panics or aborts the process: errors come back as
 //! a [`ThemeError`].

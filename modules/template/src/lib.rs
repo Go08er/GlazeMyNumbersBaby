@@ -13,8 +13,8 @@
 //! which takes a table of any size. A hook that traps (a panic, an index out
 //! of bounds) fails that call, as a Luau hook's error does, and the module
 //! starts afresh at its next call, its memory as on load. Keep what must
-//! last across frames cheap to work out again. A call has 2 s and the module
-//! 256 MiB; past either the theme is off (docs/theming.md, "The two limits").
+//! last across frames cheap to work out again. A call has 2 s from its start
+//! and the module 256 MiB; past either the theme is off (docs/theming.md).
 #![no_std]
 
 use gmnb_sdk::colors::{self, Base};

@@ -9,10 +9,18 @@
 //! catch (§12.16).
 //!
 //! **The clock** is the thread's processor time
-//! (`CLOCK_THREAD_CPUTIME_ID`): what a call has itself computed. A thread
-//! that waits, loses the processor or is suspended with the machine uses
-//! none of it, so no wait can end a call. Reading it takes a system call:
-//! the wall's clock says when to, and a call that ends at once never does.
+//! (`CLOCK_THREAD_CPUTIME_ID`): what a call has itself computed, counted
+//! from its start to within a [`FRESH`]th of the limit. A thread that
+//! waits, loses the processor or is suspended with the machine uses none of
+//! it, so no wait can end a call. Reading it takes a system call: as a call
+//! begins only if the thread's last reading is older than that, and after
+//! that only when the wall's clock says the limit could be up.
+//!
+//! **The guard looks** at the theme's loops and calls (Luau's at one
+//! interrupt in [`ASKS`], a module's at its epoch checks), and once more as
+//! the call returns. A long library call runs on past the limit until it
+//! returns, so a call can be stopped that call late, or a few turns late in
+//! a loop of them, and is stopped as it returns at the latest.
 //!
 //! **Luau asks** at every loop and call, through [`interrupt`], the VM's
 //! own interrupt: a countdown on the calling thread, and the guard of the
@@ -64,9 +72,10 @@ impl fmt::Display for Limit {
 pub(crate) struct Guard {
     pub(crate) limits: Limits,
     /// The call running, if one is: the processor time its own is counted
-    /// from (read first a hundredth of the limit after it began), and when
-    /// to look next.
-    call: Cell<Option<(Option<Duration>, Instant)>>,
+    /// from (the thread's reading as it began), and when to look next.
+    call: Cell<Option<(Duration, Instant)>>,
+    /// How old that reading may be: a [`FRESH`]th of the limit.
+    fresh: Duration,
     /// What its code went past, for good: the theme's own `pcall` around it
     /// changes nothing.
     hit: Cell<Option<Limit>>,
@@ -77,25 +86,28 @@ impl Guard {
         Rc::new(Guard {
             limits,
             call: Cell::new(None),
+            fresh: limits.time / FRESH,
             hit: Cell::new(None),
         })
     }
 
-    /// Runs `f`, a call into the theme's code: Luau's interrupt asks this
-    /// guard meanwhile, and it looks once more as `f` returns, so that a
-    /// call that went past the limit in its last long library call, after
-    /// the last interrupt that asked, is past it too (v0.3.0 looked after
-    /// the call as well). A call that ends before the first look reads no
-    /// processor time. Its interrupts are counted from its own start: what
-    /// the calls before it on this thread left of the count (another
-    /// theme's, Settings' runs of the themes' files) doesn't decide when it
-    /// is first looked at (W5-F17: it did, and only a Reload's `style` was
-    /// looked at before its last long library call, and named for time).
+    /// Runs `f`, a call into the theme's code, its processor time counted
+    /// from its start ([`reading`]): Luau's interrupt asks this guard
+    /// meanwhile, and it looks once more as `f` returns, so that a call that
+    /// went past the limit in a long library call, after the last interrupt
+    /// that asked or before any did, is past it too (v0.3.0 looked after the
+    /// call as well). A call inside another keeps its own start, and the
+    /// outer one is put back as it ends: the outer call's time includes the
+    /// inner's. Its interrupts are counted from its own start too: what the
+    /// calls before it on this thread left of the count doesn't decide which
+    /// of its interrupts asks first (W5-F17: Settings' runs of the themes'
+    /// files left it so that only a Reload's `style` was looked at before
+    /// its long library call).
     pub(crate) fn timed<T>(&self, f: impl FnOnce() -> T) -> T {
         /// What was running before, put back however `f` ends.
         struct Outer<'a> {
             guard: &'a Guard,
-            call: Option<(Option<Duration>, Instant)>,
+            call: Option<(Duration, Instant)>,
             running: *const Guard,
         }
         impl Drop for Outer<'_> {
@@ -104,10 +116,13 @@ impl Guard {
                 RUNNING.set(self.running);
             }
         }
-        let first = Instant::now() + self.limits.time / 100;
+        let (from, at) = reading(Instant::now(), self.fresh);
+        // (Processor time passes no faster than the wall's: none of the
+        // limit is up before then.)
+        let call = (from, at + self.limits.time);
         let _outer = Outer {
             guard: self,
-            call: self.call.replace(Some((None, first))),
+            call: self.call.replace(Some(call)),
             running: RUNNING.replace(self),
         };
         ASKED.set(ASKS);
@@ -129,16 +144,14 @@ impl Guard {
         if now < look {
             return false;
         }
-        let used = thread_time();
-        let from = from.unwrap_or(used);
+        let used = read(now);
         let left = (from + self.limits.time).saturating_sub(used);
         if left.is_zero() {
             self.past(Limit::Time);
             return true;
         }
-        // (Processor time passes no faster than the wall's: none is up
-        // before then.)
-        self.call.set(Some((Some(from), now + left)));
+        // (As in `timed`: none is up before then.)
+        self.call.set(Some((from, now + left)));
         false
     }
 
@@ -164,9 +177,15 @@ impl Guard {
 /// at the wall's clock (`Guard::stops`). A look reads the clock, and
 /// looking more seldom costs a theme less, but a loop whose every turn
 /// waits on a slow library call (`string.rep`, `table.sort`) is
-/// interrupted about once a turn: the guard starts counting a call's time,
-/// and sees it past the limit, up to this many turns late.
+/// interrupted about once a turn: the guard sees a call past the limit up
+/// to this many turns late (or as it returns). It counts the call's time
+/// from its start all the same.
 const ASKS: u32 = 16;
+
+/// A call into a theme's code counts its processor time from the thread's
+/// last reading of it if that is no older than this part of the limit (2 ms
+/// at 2 s), and reads it afresh otherwise ([`reading`]).
+const FRESH: u32 = 1000;
 
 thread_local! {
     /// The guard of the call into a theme's code running on this thread,
@@ -175,6 +194,37 @@ thread_local! {
     /// Luau's interrupts left until that guard is asked: never 0, and
     /// [`ASKS`] as a call begins.
     static ASKED: Cell<u32> = const { Cell::new(ASKS) };
+    /// This thread's processor time as the guard last read it, and the
+    /// wall's instant it was read at: the thread's, whichever theme runs.
+    static READ: Cell<Option<(Duration, Instant)>> = const { Cell::new(None) };
+}
+
+/// The processor time a call that begins `now` counts its own from, and the
+/// wall's instant that was read at: the thread's last reading if it is no
+/// older than `fresh`, or one taken now. A frame of Sprinkles makes 25 calls
+/// into its keypad's code, and a reading is a system call of 0.6 to 2 µs on
+/// the dev VM: read afresh for each call, they cost the frame a tenth more
+/// (W5-F18).
+///
+/// It is still the call's processor time, not the wall's. A thread's
+/// processor time only rises, and no faster than the wall's clock, so a
+/// call counted from a reading taken up to `fresh` before it began can only
+/// be counted too long, never too short; and too long by at most what the
+/// thread computed since that reading, which is at most `fresh`, however
+/// busy the machine is. The guard paces its looks by the same fact.
+fn reading(now: Instant, fresh: Duration) -> (Duration, Instant) {
+    match READ.get() {
+        Some((used, at)) if now.saturating_duration_since(at) <= fresh => (used, at),
+        _ => (read(now), now),
+    }
+}
+
+/// The processor time this thread has used, read just after `now`, and kept
+/// as the thread's last reading, dated `now`: never younger than it is.
+fn read(now: Instant) -> Duration {
+    let used = thread_time();
+    READ.set(Some((used, now)));
+    used
 }
 
 /// Luau's interrupt, set as the VM's own ([`crate::Engine`]): at one in
@@ -262,6 +312,19 @@ mod tests {
                 Ok(())
             })?;
             lua.globals().raw_set("burn", burn)?;
+            // A slow one, under the limit: `part(n)` spends an `n`th of
+            // a little more than the limit (n of them go past it).
+            let part = lua.create_function(|_, n: u32| {
+                spend_for(SMALL.time * 6 / 5 / n);
+                Ok(())
+            })?;
+            lua.globals().raw_set("part", part)?;
+            // One under the limit by a twentieth of it.
+            let most = lua.create_function(|_, ()| {
+                spend_for(SMALL.time - SMALL.time / 20);
+                Ok(())
+            })?;
+            lua.globals().raw_set("most", most)?;
             // One that then runs out of memory, as `gmnb.linear` over
             // millions of colours does.
             let hog = lua.create_function(|lua, ()| {
@@ -275,8 +338,13 @@ mod tests {
 
     /// Twice the limit of the processor's time, with no interrupt.
     fn spend() {
+        spend_for(SMALL.time * 2);
+    }
+
+    /// `time` of the processor's, with no interrupt.
+    fn spend_for(time: Duration) {
         let began = thread_time();
-        while thread_time() - began < SMALL.time * 2 {}
+        while thread_time() - began < time {}
     }
 
     fn hook(e: &Engine, body: &str) -> FunctionHandle {
@@ -326,7 +394,10 @@ mod tests {
             let r = e.call_as("style", &f, ());
             let used = thread_time() - began;
             assert_eq!(r, Err(past("style", Limit::Time)), "{body}");
-            assert!(used >= SMALL.time && used < SMALL.time * 3, "{used:?}");
+            // (Counted from the thread's last reading, up to a `FRESH`th
+            // of the limit before it began.)
+            let least = SMALL.time - SMALL.time / FRESH;
+            assert!(used >= least && used < SMALL.time * 3, "{used:?}");
             // Nothing of it runs again; another theme does.
             assert_eq!(e.call(&f, ()), Err(past("style", Limit::Time)));
             assert_eq!(engine().load("=t", "return 7"), Ok(ThemeValue::Int(7)));
@@ -334,13 +405,12 @@ mod tests {
     }
 
     /// A call that goes past the limit in its last library call, after the
-    /// guard's first look and before another, is past it as it returns
-    /// (Astra's thirteenth review, item 1: it was accepted, and the theme
-    /// stayed on).
+    /// guard's last look, is past it as it returns (Astra's thirteenth
+    /// review, item 1: it was accepted, and the theme stayed on).
     #[test]
     fn a_call_past_the_limit_as_it_returns_is_stopped() {
-        // `wait` lets the first look's time come; the loop's interrupts
-        // ask the guard, which looks; `burn` returns past the limit.
+        // `wait` lets the time of a look come; the loop's interrupts ask
+        // the guard, which looks; `burn` returns past the limit.
         let body = "wait() for i = 1, 1000 do end burn() return 1";
         let e = engine();
         let f = hook(&e, body);
@@ -359,9 +429,9 @@ mod tests {
     }
 
     /// A call that ends in Luau's out-of-memory is past the memory, though
-    /// its last library call ran past the time too, after the guard's first
-    /// look (W5-V14: `gmnb.linear` over millions of colours was named for
-    /// the time, the look as the call returned coming first).
+    /// its last library call ran past the time too (W5-V14: `gmnb.linear`
+    /// over millions of colours was named for the time, the look as the
+    /// call returned coming first).
     #[test]
     fn a_call_that_ends_out_of_memory_is_past_the_memory() {
         // As above; `hog` runs past the time, then out of memory.
@@ -385,8 +455,8 @@ mod tests {
     /// weren't).
     #[test]
     fn a_call_counts_its_interrupts_afresh() {
-        // `wait` lets the first look's time come; then a few interrupts,
-        // and `burn`.
+        // `wait` lets the time of a look come; then a few interrupts, and
+        // `burn`.
         let outcome = |left: u32| {
             let e = engine();
             let f = hook(&e, "wait() return burn()");
@@ -397,6 +467,57 @@ mod tests {
         for left in 1..ASKS {
             assert_eq!(outcome(left), fresh, "{left} left");
         }
+    }
+
+    /// A call with no interrupt at all, one long library call from its
+    /// start, is past the limit as it returns (W5-V15: it wasn't timed at
+    /// all, the guard having had no look to count from).
+    #[test]
+    fn a_call_that_is_one_long_library_call_is_past_the_time() {
+        // The hook is `burn` itself: no Luau runs, and nothing interrupts.
+        let e = engine();
+        let made = e.load("=t", "return burn").unwrap();
+        let f = made.as_function().unwrap().clone();
+        assert_eq!(e.call_as("style", &f, ()), Err(past("style", Limit::Time)));
+        assert!(e.is_dead());
+        let e = engine();
+        assert_eq!(
+            e.load("@t/theme.luau", "return burn()"),
+            Err(past("t/theme.luau", Limit::Time))
+        );
+    }
+
+    /// Slow library calls, each under the limit and together past it, are
+    /// past it however few interrupts come between them (W5-V15's F2: a
+    /// `style` of ten slow `string.find`s, about three times the limit,
+    /// stayed on, its count starting at the guard's first look, an
+    /// interrupt in `ASKS` into the call).
+    #[test]
+    fn slow_library_calls_together_past_the_limit_are_past_the_time() {
+        let stayed: Vec<_> = [2, 8, 15, 16, 17, 32]
+            .into_iter()
+            .filter(|n| {
+                let e = engine();
+                let f = hook(&e, &format!("for i = 1, {n} do part({n}) end return 1"));
+                e.call_as("style", &f, ()) != Err(past("style", Limit::Time))
+            })
+            .collect();
+        assert!(stayed.is_empty(), "not past the time: {stayed:?} calls");
+    }
+
+    /// What the thread computed just before a call, outside any, isn't the
+    /// call's: a call under the limit by more than a [`FRESH`]th of it is
+    /// untouched, though the thread's last reading was taken before that.
+    #[test]
+    fn time_spent_before_a_call_isnt_its_own() {
+        // `hook`'s load reads the clock; then a tenth of the limit spent;
+        // then a call of the limit less a twentieth (with what came before,
+        // a little more than the limit).
+        let e = engine();
+        let f = hook(&e, "most() return 1");
+        spend_for(SMALL.time / 10);
+        assert_eq!(e.call_as("style", &f, ()), Ok(ThemeValue::Int(1)));
+        assert!(!e.is_dead());
     }
 
     #[test]
@@ -772,6 +893,17 @@ mod tests {
         assert_eq!(style(&t), Ok(ThemeValue::Nil));
         let failed = past("theme.wasm draw_background", Limit::Memory);
         assert_eq!(draw(&t), Err(failed.clone()));
+        assert_eq!(t.dead(), Some(failed));
+
+        // One long call of an import from its start, past the limit: no
+        // epoch check comes after it (as in W5-V15's F2: it wasn't timed).
+        let t = theme(&[0x10, 0, 0x1a], &[]);
+        t.set_own_clock(Some(Rc::new(|| {
+            spend();
+            0.0
+        })));
+        let failed = past("theme.wasm style", Limit::Time);
+        assert_eq!(style(&t), Err(failed.clone()));
         assert_eq!(t.dead(), Some(failed));
 
         // It traps and starts afresh, as before; and it may wait.

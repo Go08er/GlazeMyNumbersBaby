@@ -436,8 +436,10 @@ rendered, as in Luau.
   doesn't.)
 - A value GMNB can't read (a hook's result written wrong) is the hook's
   failure, without a restart.
-- **A hook that runs for more than 2 seconds** (GMNB looks at the time at
-  its loops and calls, so one long call of an import can run past them),
+- **A hook that runs for more than 2 seconds** from its start (GMNB looks
+  at the time now and then at its loops and calls: a long call of an
+  import runs to its end first, and the stop comes by the time the hook
+  returns at the latest),
   and a `memory.grow` that would take the module's memory past 256 MiB (it
   traps; one past the module's own maximum gives -1, as ever), switch the
   whole theme off for the session, as in Luau: the base look, a toast, and

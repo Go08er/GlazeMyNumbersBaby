@@ -59,10 +59,11 @@ limit what it draws or loads, and is not responsible for what third-party
 themes do: use themes from authors you trust. Two limits catch a theme's
 mistakes: a call of its code that runs for more than 2 seconds, or code that
 takes more than 256 MiB of memory of its own, switches the theme off for the
-session (*Reload*, or choosing it again, brings it back). GMNB looks at the
-time at the theme's loops and calls, so one long call of a library function
-can run past the 2 seconds
-([The two limits](docs/theming.md#the-two-limits)). If GMNB ends
+session (*Reload*, or choosing it again, brings it back). A call's time
+counts from its start, and GMNB looks at it now and then at the theme's
+loops and calls, so the stop can come late (a long call of a library
+function runs to its end first), and comes as the call returns at the
+latest ([The two limits](docs/theming.md#the-two-limits)). If GMNB ends
 unexpectedly while a theme loads, compiles or paints, the next start shows
 the base look and says which theme was on, until you choose it again or
 press *Reload*. `gmnb --theme base` always starts in the base look.
