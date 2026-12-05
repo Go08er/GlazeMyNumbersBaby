@@ -784,9 +784,10 @@ export type Module = {
 	file: string,
 	-- Calls one of its functions: numbers in, numbers out. An i32 takes a
 	-- whole number from -2^31 to 2^32 - 1, an i64 a whole number, an f32 or
-	-- f64 any number. GMNB doesn't time it: a call that never returns holds
-	-- GMNB, as a Luau loop would. A trap is an error in the hook (pcall
-	-- catches it), and the module keeps its memory.
+	-- f64 any number. It is part of the hook's 5 seconds: a call that runs
+	-- past them switches the theme off, as a Luau loop would, and pcall
+	-- doesn't catch that (docs/theming.md, "The two limits"). A trap is an
+	-- error in the hook (pcall catches it), and the module keeps its memory.
 	call: (self: Module, name: string, ...number) -> ...number,
 	-- Copies the buffer into its memory at offset.
 	write: (self: Module, offset: number, data: buffer) -> (),

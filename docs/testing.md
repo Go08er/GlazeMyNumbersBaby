@@ -44,10 +44,11 @@ TMPDIR=/tmp GMNB_SOUND=null nix develop -c cargo test --workspace --locked
 kill "$weston"
 ```
 
-The app tests run the base look only: the least window (300×400) on every
+The app tests run the base look (the least window, 300×400, on every
 page, Settings, the focus ring, states of the base look, saved state, and
-*Open themes folder* (`themes_folder.rs`, which hides the desktop's apps
-in a mount namespace and skips where it can't make one).
+*Open themes folder*: `themes_folder.rs`, which hides the desktop's apps
+in a mount namespace and skips where it can't make one), and the theme
+contract in the running app (`theme_contract.rs`, below).
 
 ### The D-Bus tests
 
@@ -129,10 +130,30 @@ same commit.
 
 ## Themes
 
-There are no theme tests in this repository. The shipped themes (Aurora,
-Swirls, Sprinkles), the SDK's examples, the installer and the 0.3 upgrade,
-live reload and Settings' theme previews are checked while someone works
-on them, with tests kept outside the repository.
+A lean smoke and contract suite (docs/directions.md §12.13), in the
+workspace tests:
+
+- `crates/gmnb-theme/tests/smoke.rs`: Aurora, Swirls and Sprinkles load,
+  give a style light and dark, and draw a frame of each of their layers,
+  with no note.
+- `crates/gmnb-theme/tests/contract.rs`: a Luau theme and a WebAssembly one
+  load, style, draw and reload; a folder with both files doesn't load; a
+  `theme.wasm` importing what `gmnb` doesn't offer is refused, and a
+  theme's module importing anything is left out; the globals a theme's Luau
+  has; a built-in theme's folder from 0.3, updated as written and kept when
+  changed.
+- `crates/gmnb-theme/tests/sandbox.rs`: no `require` or `loadstring`,
+  bytecode refused, files outside the theme's folder refused.
+- `apps/gmnb/tests/theme_contract.rs`, on a compositor: the crash marker's
+  round trip, Settings and About opened while a theme compiles, and 0.3's
+  settings file with a built-in theme 0.3 wrote upgraded at start.
+
+It holds whether the shipped themes load and paint and what the host
+promises a theme; no adversarial, fuzz, limit, cost or parity tests. The
+thorough checks of each shipped theme (what it draws and plays, every
+option swept), the SDK's examples, the installer's every case, live reload
+and Settings' theme previews are kept outside the repository and run while
+someone works on a theme.
 
 ## Formatting, lints and packages
 

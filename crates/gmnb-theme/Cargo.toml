@@ -1,6 +1,6 @@
 [package]
 name = "gmnb-theme"
-description = "GMNB's theme scripts: a sandboxed, bounded Luau VM and the value tree it hands the host"
+description = "GMNB's theme engine: a sandboxed Luau VM, a theme's WebAssembly modules, and the value tree they hand the host"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

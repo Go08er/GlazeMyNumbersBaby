@@ -1,6 +1,6 @@
-//! The theme sandbox's regression tests: the owner's exception to "no theme
-//! tests in the repository" (docs/directions.md, §12.4), given in §12.12 for
-//! these three things only:
+//! The theme sandbox's regression tests, part of the theme smoke and
+//! contract suite (docs/directions.md §12.13; the owner restored them first
+//! in §12.12, when §12.4 still kept every other theme test out):
 //!
 //! - (a) a theme's Luau has no `require` and no `loadstring`;
 //! - (b) precompiled Luau bytecode is refused;
@@ -13,9 +13,10 @@
 //! `cargo test --workspace`. They are the old tests of these three things,
 //! without the caps, limits and deadlines the old files held too.
 //!
-//! Nothing else about themes goes in this file: every other theme test is
-//! kept outside the repository (AGENTS.md says where). The modules are made
-//! byte by byte, so that no dependency comes back for them.
+//! The rest of the suite is `smoke.rs` and `contract.rs` beside this file,
+//! and the app's `tests/theme_contract.rs`; the thorough checks of each
+//! shipped theme are kept outside the repository (AGENTS.md says where). The
+//! modules are made byte by byte, so that no dependency comes back for them.
 
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};

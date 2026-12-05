@@ -608,8 +608,9 @@ keeps the tail until it has faded (or until `length`; with neither, the
 tail lasts until 4 s from the sound's start, or the layers' end if that
 is later) and trims the silence after it.
 
-**The same recipe always gives the same samples**, on every machine and
-in every version of the app that speaks API 1. Themes can be shared as
+**The same recipe always gives the same samples** on every machine. A
+0.x release may change what a recipe gives, as it may change the rest of
+the theme API ([Versions](theming.md#versions)). Themes can be shared as
 text and reviewed by reading.
 
 Three recipes to start from, as plain tables (give each to `gmnb.synth`):

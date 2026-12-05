@@ -23,21 +23,29 @@ The short version:
   nothing off. Add nothing around them. Any other missing limit on what a
   theme asks for is by design, never a finding. Don't write code or docs
   that promise one.
-- No theme tests in this repository (directions §12.4), with one exception of
-  the owner's (§12.12): `crates/gmnb-theme/tests/sandbox.rs`, the sandbox's
-  regression tests, for three things only: no `require`/`loadstring`, bytecode
-  is refused, and files outside the theme's folder are refused, links that
-  lead out included. The shipped themes
-  (Aurora, Swirls, Sprinkles), the SDK's examples, the 0.3-upgrade fixtures,
-  the installer, live reload, the hub and Settings' previews are checked by
-  tests kept outside it, on the dev machine, in `/home/agent/gmnb-theme-checks/`
-  (a standalone cargo package that depends on this checkout by path; its
-  `README.md` says how to run each group). Run them while you work on a shipped
-  theme, `modules/`, or the theme-facing code of `gmnb-theme` and `apps/gmnb`.
-  Don't add theme tests, or fixtures that exist only for them, to the
-  repository. What stays in the repo's tests: the calculator, graphing,
-  settings, DGMNB, D-Bus and base-look app tests, and unit tests of GMNB's own
-  code that run no theme.
+- Theme tests in this repository are a lean smoke and contract suite
+  (directions §12.13, which reverses §12.4), run by `cargo test --workspace`
+  and CI: `crates/gmnb-theme/tests/smoke.rs` (Aurora, Swirls and Sprinkles
+  load, style light and dark, and draw each layer with no note),
+  `crates/gmnb-theme/tests/contract.rs` (the Luau and WebAssembly lifecycle,
+  the both-files error, a refused `theme.wasm` and a module left out, the
+  globals a theme's Luau has, the 0.3 upgrade of a built-in theme's folder),
+  `crates/gmnb-theme/tests/sandbox.rs` (no `require`/`loadstring`, bytecode
+  refused, files outside the theme's folder refused, links that lead out
+  included) and `apps/gmnb/tests/theme_contract.rs` (on a compositor: the
+  crash marker's round trip, Settings and About opened while a theme
+  compiles, 0.3's settings and built-in theme upgraded at start). Keep it
+  lean: whether a shipped theme loads and paints, and what the host promises
+  a theme. No adversarial, fuzz, limit, cost or parity tests come back.
+  The thorough checks of the shipped themes, the SDK's examples, the
+  installer's every case, live reload, the hub and Settings' previews are
+  kept outside the repository, on the dev machine, in
+  `/home/agent/gmnb-theme-checks/` (a standalone cargo package that depends
+  on this checkout by path; its `README.md` says how to run each group). Run
+  them while you work on a shipped theme, `modules/`, or the theme-facing
+  code of `gmnb-theme` and `apps/gmnb`. The rest of the repo's tests: the
+  calculator, graphing, settings, DGMNB, D-Bus and base-look app tests, and
+  unit tests of GMNB's own code.
 - Never make an architectural ruling, or add a new limit, lock protocol or
   defensive subsystem, without the owner's approval. Pause and ask (§2).
 - Active remote dev environment: `protonvm`. Work for 0.4 lands on the
