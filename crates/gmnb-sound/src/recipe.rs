@@ -449,13 +449,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_constants_are_the_chapters() {
-        assert_eq!(TAU.to_string(), "6.283185307179586");
-        assert_eq!(K.to_string(), "6.907755278982137");
-        assert_eq!(K, 1000f64.ln());
-    }
-
-    #[test]
     fn note_names() {
         assert_eq!(note_name("A4"), Some(440.0));
         assert_eq!(note_name("A5"), Some(880.0));

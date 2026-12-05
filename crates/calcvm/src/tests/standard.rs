@@ -14,8 +14,6 @@ use super::{
 };
 use crate::{Button as N, CalcMode, Radix};
 
-const DEC: &str = ".";
-
 // ---- Constructor Tests
 
 #[test]
@@ -51,7 +49,6 @@ fn button_pressed_left_hand_operand_and_decimal_entered_test() {
         TestItem(N::None, "", ""),
     ];
     validate_view_model_by_commands(&mut vm, &items, true);
-    assert_eq!(DEC, ".");
 }
 
 // Expression: 13==

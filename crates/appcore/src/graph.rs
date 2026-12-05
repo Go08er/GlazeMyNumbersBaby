@@ -212,6 +212,12 @@ pub const NUMBER_PRECISION_HELP: &str = "Each number typed in an equation is rou
 mod tests {
     use super::*;
 
+    // Graphs can move to worker threads: checked as the tests compile.
+    const _: () = {
+        const fn send<T: Send + Clone + 'static>() {}
+        send::<graphing::Graph>()
+    };
+
     #[derive(Serialize, Deserialize, Default, Debug, PartialEq)]
     #[serde(default)]
     struct Saved {
@@ -320,11 +326,5 @@ mod tests {
         let eqs = from_list("x;;y=x^2");
         assert_eq!(eqs.len(), 2);
         assert_eq!(next_color(&eqs), 3);
-    }
-
-    #[test]
-    fn graphs_can_move_to_worker_threads() {
-        fn send<T: Send + Clone + 'static>() {}
-        send::<graphing::Graph>();
     }
 }

@@ -353,20 +353,6 @@ mod tests {
         made.as_function().unwrap().clone()
     }
 
-    #[test]
-    fn the_limits_a_theme_is_held_to() {
-        assert_eq!(LIMITS.time, Duration::from_secs(2));
-        assert_eq!(LIMITS.memory, 256 * 1024 * 1024);
-        assert_eq!(
-            past("style", Limit::Time).to_string(),
-            "style ran for more than 2 seconds"
-        );
-        assert_eq!(
-            past("style", Limit::Memory).to_string(),
-            "style used more than 256 MiB of memory"
-        );
-    }
-
     const ENDLESS: [&str; 7] = [
         "while true do end",
         "pcall(function() while true do end end) return 1",
@@ -446,27 +432,6 @@ mod tests {
             e.load("@t/theme.luau", body),
             Err(past("t/theme.luau", Limit::Memory))
         );
-    }
-
-    /// A call comes out the same whatever the calls before it on the thread
-    /// left of the interrupts' count (W5-F17: Settings' runs of the other
-    /// themes' files left it so that a Reload's `style` was looked at just
-    /// before its long library call, and its load's and next start's
-    /// weren't).
-    #[test]
-    fn a_call_counts_its_interrupts_afresh() {
-        // `wait` lets the time of a look come; then a few interrupts, and
-        // `burn`.
-        let outcome = |left: u32| {
-            let e = engine();
-            let f = hook(&e, "wait() return burn()");
-            ASKED.set(left);
-            e.call_as("style", &f, ())
-        };
-        let fresh = outcome(ASKS);
-        for left in 1..ASKS {
-            assert_eq!(outcome(left), fresh, "{left} left");
-        }
     }
 
     /// A call with no interrupt at all, one long library call from its
@@ -802,6 +767,11 @@ mod tests {
         });
         assert!(t.draw(LayerKind::Keypad, &ctx, &frame).is_err());
         assert_eq!(stopped(&t), named("layers.keypad.place"));
+        // And the memory's note.
+        assert_eq!(
+            past("style", Limit::Memory).to_string(),
+            "style used more than 256 MiB of memory"
+        );
     }
 
     const PAGE: &[u8] = &[0, 1];

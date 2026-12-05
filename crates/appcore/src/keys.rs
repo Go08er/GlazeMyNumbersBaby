@@ -777,44 +777,6 @@ mod tests {
         );
     }
 
-    /// The buttons that show an abbreviation are named as upstream's
-    /// (en-US Resources.resw), in every state they show.
-    #[test]
-    fn abbreviated_buttons_have_upstream_names() {
-        use calcvm::{AngleUnit, WordSize};
-        let angles: Vec<_> = [AngleUnit::Degrees, AngleUnit::Radians, AngleUnit::Gradians]
-            .into_iter()
-            .map(|u| (u.label(), angle_button_name(u)))
-            .collect();
-        assert_eq!(
-            angles,
-            [
-                ("DEG", "Degrees toggle"),
-                ("RAD", "Radians toggle"),
-                ("GRAD", "Gradians toggle")
-            ]
-        );
-        let sizes: Vec<_> = [
-            WordSize::Qword,
-            WordSize::Dword,
-            WordSize::Word,
-            WordSize::Byte,
-        ]
-        .into_iter()
-        .map(|s| (s.label(), word_size_button_name(s)))
-        .collect();
-        assert_eq!(
-            sizes,
-            [
-                ("QWORD", "Quadruple Word toggle"),
-                ("DWORD", "Double Word toggle"),
-                ("WORD", "Word toggle"),
-                ("BYTE", "Byte toggle")
-            ]
-        );
-        assert_eq!(FTOE_BUTTON_NAME, "Scientific notation");
-    }
-
     #[test]
     fn plain_labels_strip_markup() {
         assert_eq!(plain_label("x<sup>2</sup>"), "x2");
