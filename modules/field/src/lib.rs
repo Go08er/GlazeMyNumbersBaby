@@ -25,11 +25,11 @@
 //! | `made(slot)` | How many colours the slot's ramp has: 0 for none, as in a fresh module. |
 //! | `render(slot, cols, rows, channels, glide, mix, scale, offset, width, height)` | The slot's picture, `width × height`, premultiplied RGBA at part 3: the snapshot, or with `glide` 1 the snapshot `mix` of the way to the one after it, coloured through the slot's ramp at `value × scale + offset`. 1; 0 if the slot has no ramp (the module is fresh: see below); 2 if the field or the size isn't one the pass takes. |
 //!
-//! **A fresh module has no ramp.** A module stopped at its deadline starts
-//! afresh, its memory as on load, and the theme isn't told: `render`
-//! answering 0, or `made` (before a picture the theme believes made is
-//! taken again), is how it finds out. It then writes everything again
-//! (every slot's ramp and snapshots) and asks once more.
+//! **A fresh module has no ramp**: as on load, when its theme loads and, in a
+//! theme's own `theme.wasm` (Aurora's light), after an ordinary trap (one its
+//! Luau calls keeps its memory; past a limit the whole theme is switched off).
+//! `render` answering 0, or `made` 0 for a ramp the theme believes made, says
+//! so: it writes everything again (each slot's ramp and snapshots), and asks.
 
 #![no_std]
 
