@@ -82,7 +82,11 @@ impl Guard {
     }
 
     /// Runs `f`, a call into the theme's code: Luau's interrupt asks this
-    /// guard meanwhile.
+    /// guard meanwhile, and it looks once more as `f` returns, so that a
+    /// call that went past the limit in its last long library call, after
+    /// the last interrupt that asked, is past it too (v0.3.0 looked after
+    /// the call as well). A call that ends before the first look reads no
+    /// processor time.
     pub(crate) fn timed<T>(&self, f: impl FnOnce() -> T) -> T {
         /// What was running before, put back however `f` ends.
         struct Outer<'a> {
@@ -102,7 +106,9 @@ impl Guard {
             call: self.call.replace(Some((None, first))),
             running: RUNNING.replace(self),
         };
-        f()
+        let r = f();
+        self.stops();
+        r
     }
 
     /// Whether the call running is to stop: Luau's interrupt and the
@@ -239,7 +245,15 @@ mod tests {
                 std::thread::sleep(SMALL.time * 3);
                 Ok(())
             })?;
-            lua.globals().raw_set("wait", wait)
+            lua.globals().raw_set("wait", wait)?;
+            // A long library call: the processor's time past the limit,
+            // with no interrupt meanwhile.
+            let burn = lua.create_function(|_, ()| {
+                let began = thread_time();
+                while thread_time() - began < SMALL.time * 2 {}
+                Ok(())
+            })?;
+            lua.globals().raw_set("burn", burn)
         })
         .unwrap()
     }
@@ -296,6 +310,31 @@ mod tests {
             assert_eq!(e.call(&f, ()), Err(past("style", Limit::Time)));
             assert_eq!(engine().load("=t", "return 7"), Ok(ThemeValue::Int(7)));
         }
+    }
+
+    /// A call that goes past the limit in its last library call, after the
+    /// guard's first look and before another, is past it as it returns
+    /// (Astra's thirteenth review, item 1: it was accepted, and the theme
+    /// stayed on).
+    #[test]
+    fn a_call_past_the_limit_as_it_returns_is_stopped() {
+        // `wait` lets the first look's time come; the loop's interrupts
+        // ask the guard, which looks; `burn` returns past the limit.
+        let body = "wait() for i = 1, 1000 do end burn() return 1";
+        let e = engine();
+        let f = hook(&e, body);
+        assert_eq!(e.call_as("style", &f, ()), Err(past("style", Limit::Time)));
+        assert!(e.is_dead());
+        let e = engine();
+        assert_eq!(
+            e.load("@t/theme.luau", body),
+            Err(past("t/theme.luau", Limit::Time))
+        );
+        // The same without `burn` is untouched.
+        let e = engine();
+        let f = hook(&e, "wait() for i = 1, 1000 do end return 1");
+        assert_eq!(e.call_as("style", &f, ()), Ok(ThemeValue::Int(1)));
+        assert!(!e.is_dead());
     }
 
     #[test]

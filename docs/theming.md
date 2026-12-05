@@ -1429,8 +1429,11 @@ growing, so that one stops the theme and not GMNB:
   call of a hook. What the hook calls of its modules is part of its call.
   It is processor time, what the call itself computes: waiting doesn't
   count, nor does a busy machine, a suspended laptop, or a module's
-  compile. GMNB looks at each loop and call, so one long call of the
-  library (or of GMNB) ends before the hook does.
+  compile. GMNB counts it from its first look, a hundredth of the limit
+  into the call, and looks again now and then at its loops and calls, and
+  as it returns. So one long call of the library (or of GMNB) ends before
+  GMNB can stop the hook, and a hook that is one such call from its start
+  isn't timed at all.
 - **256 MiB** for the theme's Luau (its tables, strings, buffers and
   functions together), and 256 MiB for each module's memory. That is the
   theme's own memory, not what it makes GMNB hold: pictures, sounds, what

@@ -37,7 +37,8 @@
 //! # Limits
 //!
 //! Two, for honest mistakes (docs/directions.md §12.13): a call into a
-//! theme's code runs for 2 seconds at most, and its Luau and each of its
+//! theme's code runs for 2 seconds (of processor time, from the guard's
+//! first look) at most, and its Luau and each of its
 //! modules take 256 MiB at most; past either the theme is switched off (the
 //! `guard` module). The cap is the theme's own memory, not what it makes
 //! GMNB hold (draw lists, paints, printed lines), and the theme's own

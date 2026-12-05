@@ -189,10 +189,11 @@ GMNB knows which hooks a theme has from its exports:
 
 - An option, a choice and an action are their index from 0 in the table
   as written (a choice that isn't one of them is −1).
-- A call of a hook runs for 2 seconds of processor time at most, what it
-  calls of the host included, and the module's memory grows to 256 MiB at
-  most; past either the whole theme is switched off
-  ([The two limits](theming.md#the-two-limits)). GMNB doesn't limit its
+- A call of a hook is held to 2 seconds of processor time, what it calls
+  of the host included, and the module's memory to 256 MiB; past either
+  the whole theme is switched off
+  ([The two limits](theming.md#the-two-limits), which says how the time
+  is counted). GMNB doesn't limit its
   tables. What the module asks of the host is GMNB's memory and isn't
   counted: a loop that makes paints, draws or prints without end can run
   the machine out of memory before its 2 seconds are up.
