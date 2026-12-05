@@ -243,3 +243,21 @@ Active remote dev environment: **`protonvm`** (intentionally swapped from `goobv
     - **A theme's own `pcall` can catch a Luau out-of-memory:** accepted, and documented.
     - Clarification of §12.15: in a Settings opened while a theme compiles, the showing theme's option rows wait for the compile's end too. That is intended.
 17. **Back to full development, and the split between models (the owner, 2026-12-04, typed in the thread "coordinator guy"):** "back to full dev on both projects. this time have them minimise use of gemini neon and gpt to less than 10% each, with Claude taking up 80%". This ends the stop of 2026-11-30 and the freeze on Codex: GPT (Codex, Astra or Sol) and Gemini Neon may each be used, but each for less than 10% of the work, and Claude for at least 80%. In practice: Claude implements, verifies and reviews. Neon and GPT are kept for a review at the final gate (one Astra round and one Neon review on the commit being gated, within §12.13's 2–3 review rounds), not for loops of rounds. Messages to the coordinator's thread run Neon too, so they're kept to milestones and blockers.
+18. **Leaner tests and verification (the owner, 2026-12-05, typed in the thread "coordinator guy"):** "Id like an audit done to look for other tests that don't actually need to be there" ("Both projects"). A read-only Claude audit of 255b3c74 reported. Asked whether its directives should be sent ("all of them, or a subset"), the owner answered "Ye". So:
+    - **Verification is scoped by the diff** (`git diff --stat <last verified>..HEAD`); briefs no longer stack. A fix wave runs its own gates, spot checks of what it changed and one real-app reproduction of the bug it fixes. The full verification runs once, at the final gate, after the reviews are clean, and never beside a review.
+    - **Dropped from verification:**
+      - the SIGKILL loop on the crash marker (`apps/gmnb/src/crash.rs`'s in-process test covers it);
+      - `s8.sh` (`crates/gmnb-theme/tests/sandbox.rs` covers it);
+      - the sounds' byte comparison while `gmnb-sound` and `gmnb-media` are untouched (`golden.rs` pins them);
+      - the shipped themes' pixel diffs, their repeated runs, and Swirls' picture width;
+      - a CI rerun on a commit whose wave already ran the same suites;
+      - flaky-test triage loops;
+      - doc-wording checks on the VM.
+    - **In the repository:**
+      - the five tests that only restate a constant go; where one guards a property (`Send`), a compile-time check replaces it;
+      - CI runs the workspace's tests once, under one private Weston, D-Bus included;
+      - `mpfr-oracle` leaves the MSRV job;
+      - the MPFR oracles and the Nehalem bit-identity check run when graphing or crmath change (bit identity kept);
+      - timing-sensitive tests are `#[ignore]`d;
+      - `guard.rs` keeps its regression tests of real bugs and drops what only repeats them.
+    - **Kept:** the Astra and Neon reviews, targeted spot checks, `smoke`/`contract`/`sandbox`, `crash.rs`'s tests, the C++ goldens, and one real-app run at the final gate. Graphing's test consolidation stays for 0.5.
