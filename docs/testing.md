@@ -128,6 +128,13 @@ nix develop -c modules/build.sh --check                       # Aurora's theme.w
 follow the toolchain, so a nixpkgs or Rust update rebuilds them in the
 same commit.
 
+And one holds GMNB's stylesheet to the tool that writes its controls'
+rules (from their marker lines; without `--check` it rewrites them):
+
+```sh
+python3 -I tools/theming/control_css.py --check apps/gmnb/src/style.css
+```
+
 ## Themes
 
 A lean smoke and contract suite (docs/directions.md §12.13), in the

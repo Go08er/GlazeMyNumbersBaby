@@ -37,6 +37,14 @@ jobs:
           # Every picture a built-in theme ships is made by a script in its
           # folder: here, that the files committed are the ones it makes.
           python3 -I apps/gmnb/themes/sprinkles/make_assets.py --check
+      - name: GMNB's stylesheet's control rules are what control_css.py writes (control_css.py --check)
+        run: |
+          # The rules of each control, field, text and surface in
+          # apps/gmnb/src/style.css are written from their marker lines by
+          # tools/theming/control_css.py: here, that the file committed is
+          # what it writes. After changing a marker or the tool, run it
+          # without --check and commit the stylesheet with it.
+          python3 -I tools/theming/control_css.py --check apps/gmnb/src/style.css
       - name: The built-in themes' modules are what their source builds (modules/build.sh --check)
         run: |
           # Every WebAssembly module a built-in theme ships is built from its
