@@ -97,11 +97,13 @@ fn with_alpha(c: Rgb, a: f32) -> Rgba {
     [c[0], c[1], c[2], a]
 }
 
-/// A library function. It reads and builds only small values of a fixed
-/// most size, with the heap's cap lifted for the while: under one mlua makes
-/// every store and every field it reads a protected call, and Swirls' first
-/// `style`, hundreds of colours, took three times as long. What it built is
-/// held to the cap as it returns.
+/// A library function that reads what it is given and builds only small
+/// values of a fixed most size, with the heap's cap lifted for the while:
+/// under one mlua makes every store and every field it reads a protected
+/// call, and Swirls' first `style`, hundreds of colours, took three times as
+/// long. What it built is held to the cap as it returns. One whose value
+/// grows with what it is given (a gradient) isn't one of these: under no
+/// cap it could take the heap anywhere before it returns.
 fn light<A, R, F>(lua: &Lua, f: F) -> mlua::Result<Function>
 where
     A: mlua::FromLuaMulti,
@@ -434,10 +436,12 @@ pub fn register(
             colors_table(lua, &colors)
         })?,
     )?;
+    // (A gradient's tables grow with its colours, which nothing limits: it
+    // is built under the cap, as the theme's own code is.)
     for kind in ["linear", "radial", "conic"] {
         f(
             kind,
-            light(lua, move |lua, spec: Value| gradient(lua, kind, spec))?,
+            lua.create_function(move |lua, spec: Value| gradient(lua, kind, spec))?,
         )?;
     }
     g.raw_set(

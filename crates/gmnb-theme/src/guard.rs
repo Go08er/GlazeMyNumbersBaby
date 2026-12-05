@@ -358,8 +358,9 @@ mod tests {
         }
     }
 
-    /// The library's functions, which lift the cap while they run, are held
-    /// to it as they return: one call's value past it at most.
+    /// The library's functions that lift the cap while they run (`light`)
+    /// are held to it as they return: one call's small value past it at
+    /// most.
     #[test]
     fn a_library_call_is_held_to_the_cap() {
         let folder = Folder::new(
@@ -375,6 +376,29 @@ mod tests {
         let r = Theme::load_within(Source::folder("t", &folder.0), limits);
         let failed = LoadError::Script(past("t/theme.luau", Limit::Memory));
         assert_eq!(r.err(), Some(failed));
+    }
+
+    /// A gradient, whose tables grow with its colours, is built under the
+    /// cap: it fails at it, not past it as it returns (Astra's thirteenth
+    /// review, item 2).
+    #[test]
+    fn a_gradient_is_built_under_the_cap() {
+        for kind in ["linear", "radial", "conic"] {
+            let source = format!(
+                "return {{ api = 1, name = 'T', style = function()
+                   gmnb.{kind}({{ colors = table.create(100000, '#ffffff') }})
+                   return {{}}
+                 end }}"
+            );
+            let folder = Folder::new("theme.luau", source.as_bytes());
+            let mut theme = Theme::load_within(Source::folder("t", &folder.0), SMALL).unwrap();
+            assert!(theme.style(&Ctx::default()).is_err(), "{kind}");
+            assert_eq!(theme.dead(), Some(past("style", Limit::Memory)), "{kind}");
+            // (At the cap and a little more, what the error's own handling
+            // took after; built with it lifted, about six times the cap.)
+            let used = theme.engine().used_memory();
+            assert!(used < SMALL.memory * 2, "{kind}: {used}");
+        }
     }
 
     /// A hook that ends by itself, however long it waited, and one that
