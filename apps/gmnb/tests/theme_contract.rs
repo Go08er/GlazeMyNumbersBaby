@@ -9,6 +9,9 @@
 //! socket); without one each test is skipped. Each run has a profile and a
 //! runtime folder of its own, no session bus and no sound
 //! (`GMNB_SOUND=null`), and is driven by `GMNB_STEPS`.
+//!
+//! The two tests while a theme compiles depend on how long a compile takes
+//! on the machine, so they are `#[ignore]`d: `-- --ignored` runs them.
 
 use std::collections::BTreeSet;
 use std::io::BufRead;
@@ -353,6 +356,7 @@ fn while_compiling(display: &Path, opened: &str, steps: &str) -> (String, BTreeS
 /// their folders' names, running none's file: the marker names the theme
 /// compiling all along (docs/directions.md §12.15).
 #[test]
+#[ignore = "timing: needs slow_module's compile still running some 4 s after GMNB starts, which a fast machine fails; 4 s, on a compositor"]
 fn settings_opened_while_a_theme_compiles_runs_no_themes_file() {
     let display = display_or_skip!();
     let (err, names) = while_compiling(&display, "1", "titles;styled");
@@ -369,6 +373,7 @@ fn settings_opened_while_a_theme_compiles_runs_no_themes_file() {
 /// About opened while the theme chosen compiles runs no theme's file
 /// either: the marker names the theme compiling all along.
 #[test]
+#[ignore = "timing: needs slow_module's compile still running some 4 s after GMNB starts, which a fast machine fails; 4 s, on a compositor"]
 fn about_opened_while_a_theme_compiles_runs_no_themes_file() {
     let display = display_or_skip!();
     let (err, names) = while_compiling(&display, "about", "styled");
