@@ -14,9 +14,8 @@
 //! **Luau asks** at every loop and call, through [`interrupt`], the VM's
 //! own interrupt: a countdown on the calling thread, and the guard of the
 //! call running there asked at one in [`ASKS`]. (mlua's interrupt, a call
-//! into a Rust closure through its error machinery, and the wall's clock
-//! read at one in sixteen, were most of what the guardrails cost a theme in
-//! Luau: W5-F15's profile.)
+//! into a Rust closure through its error machinery, was most of what the
+//! guardrails cost a theme in Luau: W5-F15's profile.)
 //!
 //! [`ThemeError::Limit`]: crate::ThemeError::Limit
 
@@ -145,11 +144,12 @@ impl Guard {
 }
 
 /// How many of Luau's interrupts go by between two of the guard's looks
-/// at the wall's clock (`Guard::stops`): each loop and call asks, and a
-/// look reads the clock, which at one in sixteen was a fifth to a quarter
-/// of what asking cost. (Past the limit, a call runs on for this many more
-/// of Luau's loops and calls at most.)
-const ASKS: u32 = 256;
+/// at the wall's clock (`Guard::stops`). A look reads the clock, and
+/// looking more seldom costs a theme less, but a loop whose every turn
+/// waits on a slow library call (`string.rep`, `table.sort`) is
+/// interrupted about once a turn: the guard starts counting a call's time,
+/// and sees it past the limit, up to this many turns late.
+const ASKS: u32 = 16;
 
 thread_local! {
     /// The guard of the call into a theme's code running on this thread,
