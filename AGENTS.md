@@ -17,7 +17,7 @@ The short version:
   is the crash marker (a crash or abort while a theme loads, compiles or
   paints brings the base look at the next start) and two guardrails for
   honest mistakes (§12.13, §12.14; `crates/gmnb-theme/src/guard.rs`): a call
-  into a theme's code runs for 5 s of processor time at most, and its Luau
+  into a theme's code runs for 2 s of processor time at most, and its Luau
   heap and each module's memory are 256 MiB at most. Past either the whole
   theme is switched off for the session; an ordinary error or trap switches
   nothing off. Add nothing around them. Any other missing limit on what a

@@ -37,7 +37,7 @@
 //! # Limits
 //!
 //! Two, for honest mistakes (docs/directions.md §12.13): a call into a
-//! theme's code runs for 5 seconds at most, and its Luau and each of its
+//! theme's code runs for 2 seconds at most, and its Luau and each of its
 //! modules take 256 MiB at most; past either the theme is unloaded (the
 //! `guard` module). GMNB doesn't limit what a theme draws or what it loads:
 //! one that crashes takes GMNB with it, and the crash marker brings the

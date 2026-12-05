@@ -37,7 +37,7 @@ pub(crate) struct Limits {
 
 /// The limits a theme is held to.
 pub(crate) const LIMITS: Limits = Limits {
-    time: Duration::from_secs(5),
+    time: Duration::from_secs(2),
     memory: 256 << 20,
 };
 
@@ -249,11 +249,11 @@ mod tests {
 
     #[test]
     fn the_limits_a_theme_is_held_to() {
-        assert_eq!(LIMITS.time, Duration::from_secs(5));
+        assert_eq!(LIMITS.time, Duration::from_secs(2));
         assert_eq!(LIMITS.memory, 256 * 1024 * 1024);
         assert_eq!(
             past("style", Limit::Time).to_string(),
-            "style ran for more than 5 seconds"
+            "style ran for more than 2 seconds"
         );
         assert_eq!(
             past("style", Limit::Memory).to_string(),
@@ -513,7 +513,7 @@ mod tests {
         };
         let ctx = Ctx::default();
         let stopped = |t: &Theme| t.dead().map(|e| e.to_string());
-        let named = |hook: &str| Some(format!("{hook} ran for more than 5 seconds"));
+        let named = |hook: &str| Some(format!("{hook} ran for more than 2 seconds"));
 
         let mut t = theme("style = loop");
         assert!(t.style(&ctx).is_err());

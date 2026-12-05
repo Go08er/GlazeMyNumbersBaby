@@ -30,7 +30,7 @@ GMNB comes with three themes, which are also the best examples:
 
 **A theme is trusted, as a desktop plugin is.** GMNB doesn't limit what a
 theme draws or loads. Two limits catch mistakes: a call of its code that
-runs for more than 5 seconds, or code that takes more than 256 MiB of
+runs for more than 2 seconds, or code that takes more than 256 MiB of
 memory, switches the theme off ([The two limits](#the-two-limits)). A
 theme that crashes GMNB is the theme's fault: the next start falls back to
 the base look, until the theme is chosen again or reloaded
@@ -1349,7 +1349,7 @@ The rules:
    function**, and exports its memory (plain 32-bit, not shared) as
    `memory`. GMNB doesn't limit its tables, or how many modules a theme
    has or how big they are. Its memory may be 256 MiB, and a call of it is
-   part of the hook's 5 seconds ([The two limits](#the-two-limits)).
+   part of the hook's 2 seconds ([The two limits](#the-two-limits)).
 3. **Errors, and starting afresh.** A trap (`unreachable`, a division by
    zero, memory out of bounds, a stack too deep) is an error in the hook,
    as a Luau error is: `pcall` catches it. (Not at one of the two limits:
@@ -1416,7 +1416,7 @@ shown as `�`.
 | A font, picture, animation or sound file can't be read, or isn't what its first bytes promise | The theme loads without it: it draws or plays nothing. A note. |
 | A module can't be read, isn't a module, imports something, has a start function, doesn't compile or can't be started | The theme loads without it: its calls do nothing. A note; no toast. |
 | A module is called at the top of the file | The file doesn't load, as for any error there. |
-| A call of the theme's code runs for more than 5 seconds, or its code takes more than 256 MiB of memory | The theme is switched off for this session: the base look, a toast, and a note that names the hook ([The two limits](#the-two-limits)). |
+| A call of the theme's code runs for more than 2 seconds, or its code takes more than 256 MiB of memory | The theme is switched off for this session: the base look, a toast, and a note that names the hook ([The two limits](#the-two-limits)). |
 | An internal error stops the theme's engine (a panic in GMNB's Luau binding) | The theme is unloaded: the base look and a toast, for this session. |
 
 ### The two limits
@@ -1424,7 +1424,7 @@ shown as `�`.
 They are there for mistakes, an endless loop or a table that never stops
 growing, so that one stops the theme and not GMNB:
 
-- **5 seconds** for one call of the theme's code: its file's run, or one
+- **2 seconds** for one call of the theme's code: its file's run, or one
   call of a hook. What the hook calls of its modules is part of its call.
   It is processor time, what the call itself computes: waiting doesn't
   count, nor does a busy machine, a suspended laptop, or a module's
@@ -1436,7 +1436,7 @@ growing, so that one stops the theme and not GMNB:
 
 A call that goes past either fails, and **the whole theme is switched off
 for the session**: the base look shows, with one toast, such as "Theme
-“Name” was switched off: layers.background.draw ran for more than 5
+“Name” was switched off: layers.background.draw ran for more than 2
 seconds" (or "used more than 256 MiB of memory"). Settings says the same
 under the theme, with a note under the hook's name: `style`,
 `layers.keypad.place`, `sound`, `preview`, … in Luau, the theme's file by
@@ -1516,7 +1516,7 @@ changing the saved choice.
   theme that must run on 0.3 and 0.4 tests for `gmnb.module` instead.
 - 0.4 holds a theme to none of 0.3's limits on what it draws: a frame 0.3
   refused (too many calls, a blur past 100, text past 256 bytes) draws in
-  0.4. Nor to 0.3's few milliseconds a hook: a call has 5 seconds
+  0.4. Nor to 0.3's few milliseconds a hook: a call has 2 seconds
   ([The two limits](#the-two-limits)).
 - The base look can change between releases. A theme that returns `{}`
   follows it; that is the point.
