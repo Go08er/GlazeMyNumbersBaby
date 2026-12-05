@@ -387,7 +387,7 @@ const SWIRLS_0_3: BuiltIn = BuiltIn {
     ),
     files: &[(
         "credits/ColorMix.txt",
-        include_bytes!("../themes/swirls/credits/ColorMix.txt"),
+        include_bytes!("../../../crates/gmnb-theme/tests/data/swirls-0.3-ColorMix.txt"),
     )],
 };
 

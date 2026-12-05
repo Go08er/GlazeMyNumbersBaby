@@ -248,9 +248,9 @@ fn the_globals_left() {
 // ---- The upgrade from 0.3 ------------------------------------------------------
 
 /// A built-in Swirls as 0.3 carried one, in shape: a `theme.luau` that
-/// calls `gmnb.ramp` at its top, as 0.3's did, and its credit. (Not 0.3's
-/// bytes: the byte-for-byte copies of 0.3's Aurora and Swirls are in the
-/// checks kept outside the repository.)
+/// calls `gmnb.ramp` at its top, as 0.3's did, and its credit, 0.3's bytes.
+/// (Not 0.3's `theme.luau`: the byte-for-byte copies of 0.3's Aurora and
+/// Swirls are in the checks kept outside the repository.)
 const SWIRLS_0_3: BuiltIn = BuiltIn {
     id: "swirls",
     source: Some(
@@ -259,7 +259,7 @@ const SWIRLS_0_3: BuiltIn = BuiltIn {
     ),
     files: &[(
         "credits/ColorMix.txt",
-        include_bytes!("../../../apps/gmnb/themes/swirls/credits/ColorMix.txt"),
+        include_bytes!("data/swirls-0.3-ColorMix.txt"),
     )],
 };
 
