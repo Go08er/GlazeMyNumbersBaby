@@ -31,8 +31,9 @@ GMNB comes with three themes, which are also the best examples:
 **A theme is trusted, as a desktop plugin is.** GMNB doesn't limit what a
 theme draws or loads. Two limits catch mistakes: a call of its code that
 runs for more than 2 seconds, or code that takes more than 256 MiB of
-memory of its own, switches the theme off
-([The two limits](#the-two-limits)). A
+memory of its own, switches the theme off. GMNB looks at the time at the
+code's loops and calls, so one long call of a library function can run
+past the 2 seconds ([The two limits](#the-two-limits)). A
 theme that crashes GMNB is the theme's fault: the next start falls back to
 the base look, until the theme is chosen again or reloaded
 ([When GMNB ends while a theme is on](#when-gmnb-ends-while-a-theme-is-on)).
@@ -1432,8 +1433,8 @@ growing, so that one stops the theme and not GMNB:
   compile. GMNB counts it from its first look, a hundredth of the limit
   into the call, and looks again now and then at its loops and calls, and
   as it returns. So one long call of the library (or of GMNB) ends before
-  GMNB can stop the hook, and a hook that is one such call from its start
-  isn't timed at all.
+  GMNB can stop the hook, and a hook that comes to one such call before
+  GMNB's first look isn't timed at all.
 - **256 MiB** for the theme's Luau (its tables, strings, buffers and
   functions together), and 256 MiB for each module's memory. That is the
   theme's own memory, not what it makes GMNB hold: pictures, sounds, what
@@ -1446,8 +1447,9 @@ growing, so that one stops the theme and not GMNB:
 A call that goes past either fails, and **the whole theme is switched off
 for the session**: the base look shows, with one toast, such as "Theme
 “Name” was switched off: layers.background.draw ran for more than 2
-seconds" (or "used more than 256 MiB of memory"). Settings says the same
-under the theme, with a note under the hook's name: `style`,
+seconds" (or "used more than 256 MiB of memory": a call that ends out of
+memory is named for that, unless GMNB saw its time pass first). Settings
+says the same under the theme, with a note under the hook's name: `style`,
 `layers.keypad.place`, `sound`, `preview`, … in Luau, the theme's file by
 its name, and the export in a `theme.wasm` (`theme.wasm style`). A module
 whose memory starts past 256 MiB switches its theme off as it is applied

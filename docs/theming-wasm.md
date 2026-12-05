@@ -436,11 +436,13 @@ rendered, as in Luau.
   doesn't.)
 - A value GMNB can't read (a hook's result written wrong) is the hook's
   failure, without a restart.
-- **A hook that runs for more than 2 seconds**, and a `memory.grow` that
-  would take the module's memory past 256 MiB (it traps; one past the
-  module's own maximum gives -1, as ever), switch the whole theme off for
-  the session, as in Luau: the base look, a toast, and a note that names the
-  export (`theme.wasm style`, `theme.wasm draw_background`, …).
+- **A hook that runs for more than 2 seconds** (GMNB looks at the time at
+  its loops and calls, so one long call of an import can run past them),
+  and a `memory.grow` that would take the module's memory past 256 MiB (it
+  traps; one past the module's own maximum gives -1, as ever), switch the
+  whole theme off for the session, as in Luau: the base look, a toast, and
+  a note that names the export (`theme.wasm style`,
+  `theme.wasm draw_background`, …).
   *Reload theme*, or choosing it again, runs it again
   ([The two limits](theming.md#the-two-limits)). A module that starts past
   256 MiB switches its theme off as it is applied.
