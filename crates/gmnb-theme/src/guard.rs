@@ -11,10 +11,19 @@
 //! none of it, so no wait can end a call. Reading it takes a system call:
 //! the wall's clock says when to, and a call that ends at once never does.
 //!
+//! **Luau asks** at every loop and call, through [`interrupt`], the VM's
+//! own interrupt: a countdown on the calling thread, and the guard of the
+//! call running there asked at one in [`ASKS`]. (mlua's interrupt, a call
+//! into a Rust closure through its error machinery, and the wall's clock
+//! read at one in sixteen, were most of what the guardrails cost a theme in
+//! Luau: W5-F15's profile.)
+//!
 //! [`ThemeError::Limit`]: crate::ThemeError::Limit
 
 use std::cell::Cell;
+use std::ffi::c_int;
 use std::fmt;
+use std::ptr;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -70,13 +79,28 @@ impl Guard {
         })
     }
 
-    /// Runs `f`, a call into the theme's code.
+    /// Runs `f`, a call into the theme's code: Luau's interrupt asks this
+    /// guard meanwhile.
     pub(crate) fn timed<T>(&self, f: impl FnOnce() -> T) -> T {
+        /// What was running before, put back however `f` ends.
+        struct Outer<'a> {
+            guard: &'a Guard,
+            call: Option<(Option<Duration>, Instant)>,
+            running: *const Guard,
+        }
+        impl Drop for Outer<'_> {
+            fn drop(&mut self) {
+                self.guard.call.set(self.call);
+                RUNNING.set(self.running);
+            }
+        }
         let first = Instant::now() + self.limits.time / 100;
-        let outer = self.call.replace(Some((None, first)));
-        let r = f();
-        self.call.set(outer);
-        r
+        let _outer = Outer {
+            guard: self,
+            call: self.call.replace(Some((None, first))),
+            running: RUNNING.replace(self),
+        };
+        f()
     }
 
     /// Whether the call running is to stop: Luau's interrupt and the
@@ -110,11 +134,63 @@ impl Guard {
         if self.hit.get().is_none() {
             self.hit.set(Some(limit));
         }
+        // (Luau's next interrupt asks, and stops it.)
+        ASKED.set(1);
     }
 
     /// What its code went past, if it did.
     pub(crate) fn hit(&self) -> Option<Limit> {
         self.hit.get()
+    }
+}
+
+/// How many of Luau's interrupts go by between two of the guard's looks
+/// at the wall's clock (`Guard::stops`): each loop and call asks, and a
+/// look reads the clock, which at one in sixteen was a fifth to a quarter
+/// of what asking cost. (Past the limit, a call runs on for this many more
+/// of Luau's loops and calls at most.)
+const ASKS: u32 = 256;
+
+thread_local! {
+    /// The guard of the call into a theme's code running on this thread,
+    /// if one is ([`Guard::timed`]).
+    static RUNNING: Cell<*const Guard> = const { Cell::new(ptr::null()) };
+    /// Luau's interrupts left until that guard is asked: never 0.
+    static ASKED: Cell<u32> = const { Cell::new(ASKS) };
+}
+
+/// Luau's interrupt, set as the VM's own ([`crate::Engine`]): at one in
+/// [`ASKS`] (and at every one once the guard has stopped the call) it asks
+/// the guard of the call running on this thread, and raises an error if
+/// that is to stop. A `pcall` that catches it runs into the next.
+///
+/// # Safety
+///
+/// Luau calls it, on the thread whose VM runs, with that VM's state.
+pub(crate) unsafe extern "C-unwind" fn interrupt(state: *mut mlua::ffi::lua_State, gc: c_int) {
+    // (A step of the collector: nothing may be raised there.)
+    if gc >= 0 {
+        return;
+    }
+    let left = ASKED.get().saturating_sub(1);
+    if left > 0 {
+        ASKED.set(left);
+        return;
+    }
+    let guard = RUNNING.get();
+    // SAFETY: `timed` keeps the guard it names alive, on this thread, for as
+    // long as it does.
+    if guard.is_null() || !unsafe { (*guard).stops() } {
+        ASKED.set(ASKS);
+        return;
+    }
+    ASKED.set(1);
+    // SAFETY: the VM's state, at an interrupt, where an error may be raised
+    // (as mlua's own interrupt does); room on its stack is made first.
+    unsafe {
+        mlua::ffi::lua_rawcheckstack(state, 1);
+        mlua::ffi::lua_pushstring(state, c"the theme's code is being stopped".as_ptr());
+        mlua::ffi::lua_error(state)
     }
 }
 

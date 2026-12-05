@@ -493,6 +493,12 @@ pub(crate) struct Keys {
     index: LuaString,
     previous: LuaString,
     id: LuaString,
+    // `draw:image`'s and `draw:tile`'s options. (Made once: a key made at
+    // each call is a string made, which under the heap's cap mlua makes a
+    // protected call of, and Sprinkles draws dozens a frame.)
+    filter: LuaString,
+    time: LuaString,
+    looped: LuaString,
 }
 
 impl Keys {
@@ -506,6 +512,9 @@ impl Keys {
             index: lua.create_string("index")?,
             previous: lua.create_string("previous")?,
             id: lua.create_string("id")?,
+            filter: lua.create_string("filter")?,
+            time: lua.create_string("time")?,
+            looped: lua.create_string("loop")?,
         })
     }
 }
@@ -1469,12 +1478,12 @@ fn draw_table(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<Table> {
                             ));
                         }
                     };
-                    let option = |key: &str| match options {
-                        Some(_) if tile && key != "filter" => Ok(Value::Nil),
+                    let option = |key: &LuaString| match options {
+                        Some(_) if tile && !std::ptr::eq(key, &k.filter) => Ok(Value::Nil),
                         Some(o) => o.raw_get::<Value>(key),
                         None => Ok(Value::Nil),
                     };
-                    let filter = match option("filter")? {
+                    let filter = match option(&k.filter)? {
                         Value::Nil => None,
                         v => Some(word(
                             name,
@@ -1486,11 +1495,11 @@ fn draw_table(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<Table> {
                             ],
                         )?),
                     };
-                    let time = match option("time")? {
+                    let time = match option(&k.time)? {
                         Value::Nil => None,
                         v => Some(number(name, &v)?),
                     };
-                    let looped = match option("loop")? {
+                    let looped = match option(&k.looped)? {
                         Value::Nil => true,
                         Value::Boolean(b) => b,
                         _ => return Err(bad(name, "`loop` is true or false")),

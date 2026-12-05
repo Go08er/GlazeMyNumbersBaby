@@ -5,9 +5,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use mlua::chunk::ChunkMode;
-use mlua::{
-    Function, IntoLuaMulti, Lua, LuaOptions, LuaString, MultiValue, StdLib, Table, Value, VmState,
-};
+use mlua::{Function, IntoLuaMulti, Lua, LuaOptions, LuaString, MultiValue, StdLib, Table, Value};
 
 use crate::error::{BYTECODE, classify};
 use crate::guard::{Guard, LIMITS};
@@ -122,17 +120,15 @@ impl Engine {
         register(lua)?;
         freeze_reachable(&globals)?;
         lua.sandbox(true)?;
-        // Luau asks at every loop and call. The clock is read at one in
-        // sixteen: read at each, it was most of what asking takes.
-        let guard = Rc::clone(&self.guard);
-        let asked = Cell::new(0u8);
-        lua.set_interrupt(move |_| {
-            asked.set((asked.get() + 1) % 16);
-            if (asked.get() == 0 || guard.hit().is_some()) && guard.stops() {
-                return Err(mlua::Error::runtime("the theme's code is being stopped"));
-            }
-            Ok(VmState::Continue)
-        });
+        // Luau asks at every loop and call: the guard's own interrupt, which
+        // asks the guard of the call running on this thread (`guard.rs`).
+        // SAFETY: sets the VM's interrupt, in its callbacks, on its thread;
+        // mlua sets none of its own here, and clears it as the VM closes.
+        unsafe {
+            lua.exec_raw::<()>((), |state| {
+                (*mlua::ffi::lua_callbacks(state)).interrupt = Some(crate::guard::interrupt);
+            })?;
+        }
         Ok(())
     }
 
