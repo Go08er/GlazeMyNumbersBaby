@@ -1,0 +1,103 @@
+name: Graphing checks
+
+# The graphing engine's heavy checks: CPU bit identity (an emulated Nehalem
+# included) and the MPFR oracles. They run when graphing, crmath or what
+# builds them changes (docs/directions.md, section 12.18).
+on:
+  push:
+    branches: [main]
+    paths:
+      - "crates/graphing/**"
+      - "crates/crmath/**"
+      - "Cargo.lock"
+      - "flake.nix"
+      - "flake.lock"
+      - ".github/workflows/graphing.yml"
+  pull_request:
+    paths:
+      - "crates/graphing/**"
+      - "crates/crmath/**"
+      - "Cargo.lock"
+      - "flake.nix"
+      - "flake.lock"
+      - ".github/workflows/graphing.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  graphing:
+    name: CPU bit identity and MPFR oracles
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: cachix/install-nix-action@91f6a0f59e94dfb2cfed0f4000f36a68ead1d20c # v31.11.4
+      - name: crmath's baseline and AVX2 code, and a CPU without AVX2 (emulated Nehalem), agree bit for bit
+        run: |
+          # The built-in functions are CORE-MATH's, correctly rounded, so
+          # their results must not depend on the CPU the code runs on. GMNB
+          # and DGMNB both ship for plain x86-64. A plain x86-64 build
+          # carries both a baseline and an x86-64-v3 build of the C
+          # (crates/crmath) and `bits` runs everything on each where the CPU
+          # allows, failing on any difference; stderr names them.
+          nix develop -c cargo run --release --locked -p graphing --example bits \
+            --target-dir target/cpu-base > bits-base.txt 2> bits-base.err
+          cat bits-base.err
+          if grep -q avx2 /proc/cpuinfo && grep -q fma /proc/cpuinfo; then
+            grep -q "Baseline, V3" bits-base.err
+          fi
+          # The plain build on an emulated Nehalem (no AVX, no FMA): it must
+          # keep to the baseline build of the C.
+          nix shell --inputs-from . nixpkgs#qemu-user -c \
+            qemu-x86_64 -cpu Nehalem target/cpu-base/release/examples/bits \
+            > bits-nehalem.txt 2> bits-nehalem.err
+          cat bits-nehalem.err
+          grep -q "Baseline, Baseline" bits-nehalem.err
+          cmp bits-base.txt bits-nehalem.txt
+          # The exact-value checks hold on the baseline build of the C.
+          GRAPHING_CRMATH=baseline nix develop -c \
+            cargo test --release --locked -p graphing --target-dir target/cpu-base \
+            --test review11_primitives --test correctly_rounded
+          # Two spellings of one function at extreme arguments read the same
+          # (graphing's `identities` example; exits 1 on a disagreement), on
+          # the baseline build too.
+          nix develop -c cargo run --release --locked -p graphing --example identities \
+            --target-dir target/cpu-base
+      - name: Certificate replay and MPFR oracles
+        run: |
+          # The certified analysis of each function in the certify corpus
+          # goes through JSON to a separate checker (crates/graphing/tests/
+          # replay) with its own MPFR interval arithmetic; it shares only
+          # graphing's parser and expression tree with the certifier. A claim
+          # is strong when re-proved on the function's own tree, weak when
+          # proved only on a tree the certifier supplied (its simplified form,
+          # the derivatives) or checked at sample points: weak claims rest on
+          # the simplifier. The job fails on a claim refuted or left open
+          # (unconfirmed, unsupported), on a row that doesn't follow from its
+          # claims, and if false facts planted into real certificates go
+          # uncaught. interval_oracle checks the interval core against MPFR,
+          # simplify_rules every simplifier rule. crossfuzz is the random
+          # cross-checking tester's short fixed run, here with the replay and
+          # the checker's own MPFR evaluation among the views it compares
+          # (its long run is `-- --ignored long_run`, not run here);
+          # crossfuzz_found keeps the bugs it found fixed. certify_mutants
+          # mutates a fixed few certificates' rows every way that changes
+          # what they say, and fails if the replay accepts one.
+          # far_invariant checks every node of random programs past 2^53
+          # binades (powers of bases a hair from 1, e^c, counts, and chains
+          # of them) against MPFR: a far value's sign, side and exponent
+          # bound (wide.rs, `Wide::far`), and every other value it decides.
+          # replay_fuzz makes up true claim sets about polynomials whose
+          # features are known exactly (zeros at doubles, adjacent doubles,
+          # points between) and rows true and false, and fails if the replay
+          # accepts a row the exact truth refuses (a short fixed run); and so
+          # for functions with corners (|p|, p + a|x - c|, max and min, the
+          # truth worked piece by piece) and periodic ones (sin, cos, tan,
+          # cot of a linear argument, in degrees: rows over one period,
+          # families), each a short fixed run of its own; and its exhaustive
+          # slice: every set of up to two proven claims about each feature of
+          # a few fixed functions, against every changed row.
+          nix develop -c cargo test --locked -p graphing --features mpfr-oracle \
+            --test certify_replay --test interval_oracle --test simplify_rules \
+            --test crossfuzz --test crossfuzz_found --test certify_mutants \
+            --test far_invariant --test replay_fuzz

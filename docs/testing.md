@@ -3,7 +3,14 @@
 Everything runs in the flake's dev shell (`nix develop`), which has the
 toolchain, GTK, dbus-daemon and MPFR. CI
 ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)) runs what
-follows but `cargo fmt`.
+follows but `cargo fmt`, the `#[ignore]`d tests and the graphing checks,
+on every push to `main` and every pull request: the workspace's tests once,
+under one private headless weston, the app and D-Bus tests among them. The
+graphing checks (the MPFR oracles and the CPU bit-identity check) are
+[`.github/workflows/graphing.yml`](../.github/workflows/graphing.yml)'s,
+which runs only when they could come out otherwise: on a push to `main` or
+a pull request that changes `crates/graphing`, `crates/crmath`,
+`Cargo.lock`, `flake.nix`, `flake.lock` or that workflow.
 
 ## The workspace tests
 
@@ -21,9 +28,18 @@ TMPDIR=/tmp GMNB_SOUND=null nix develop -c cargo test --workspace --locked
   models, the converter, the date calculator and paste. Regenerating the
   golden files needs the upstream repository checked out at
   `reference/calculator`.
-- Some tests are `#[ignore]`d because they are long or need the network
-  (a live currency fetch, long fuzz and sweep runs):
-  `cargo test -- --ignored` runs them.
+- Some tests are `#[ignore]`d, and neither this command nor CI runs them:
+  - long ones, or ones that need the network (a live currency fetch, long
+    fuzz and sweep runs);
+  - timing-sensitive ones, whose budget a loaded or a fast machine can
+    miss: graphing's speeds (`crates/graphing/tests/perf.rs`, and
+    `analysis_is_reasonably_fast` in `analysis.rs`) and the two tests of
+    `apps/gmnb/tests/theme_contract.rs` that need a theme's module still
+    compiling some 4 seconds after GMNB starts (Settings and About opened
+    while a theme compiles; on a compositor, below).
+
+  `cargo test -- --ignored` runs them (`-p` and `--test` to pick one, and
+  `--release` for graphing's speeds as they are meant).
 
 ### The app tests, on a private compositor
 
@@ -31,7 +47,8 @@ GMNB's app tests (`apps/gmnb/tests`) and DGMNB's Wayland clipboard test
 need a compositor, and only use one named in `GMNB_TEST_WAYLAND_DISPLAY`
 or `DGMNB_TEST_WAYLAND_DISPLAY`, never your session's. Without one they
 skip, with a note. Start a private headless weston, point both variables
-at it, and stop it by its PID afterwards:
+at it, and stop it by its PID afterwards. This is the run CI makes, the
+whole workspace once:
 
 ```sh
 export XDG_RUNTIME_DIR=$(mktemp -d)
@@ -45,17 +62,28 @@ kill "$weston"
 ```
 
 The app tests run the base look (the least window, 300×400, on every
-page, Settings, the focus ring, states of the base look, saved state, and
-*Open themes folder*: `themes_folder.rs`, which hides the desktop's apps
-in a mount namespace and skips where it can't make one), and the theme
-contract in the running app (`theme_contract.rs`, below).
+page, Settings, the focus ring, states of the base look, keys and the
+layers over the page, saved state, and *Open themes folder*:
+`themes_folder.rs`, which hides the desktop's apps in a mount namespace
+and skips where it can't make one), and the theme contract in the running
+app (`theme_contract.rs`, below).
+
+CI makes that run with two more things, so that `themes_folder.rs` runs:
+the runner's AppArmor told to let it make the namespace
+(`sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`), and
+util-linux's own `mount` and `unshare` first on `PATH` (`nix shell
+--inputs-from . nixpkgs#util-linux -c nix develop -c cargo test …`; a
+setuid `mount` refuses in a namespace). It passes `-- --show-output`, and
+fails if a test skipped, or if a display test file, DGMNB's clipboard test
+or appcore's `dbus::` tests didn't run.
 
 ### The D-Bus tests
 
 The D-Bus tests (`appcore`'s `dbus::` tests: the wire format, the portal
 signals, the OpenURI request flow) start a private `dbus-daemon` of their
 own from the dev shell, and never touch your session's bus or portal.
-Without one they skip, with a note. To see that they ran:
+Without one they skip, with a note. They are in the workspace's pass
+above. To see that they ran:
 
 ```sh
 nix develop -c cargo test -p appcore --locked --lib dbus:: -- --nocapture
@@ -64,7 +92,8 @@ nix develop -c cargo test -p appcore --locked --lib dbus:: -- --nocapture
 ## The graphing checks
 
 With the `mpfr-oracle` feature, graphing's results are checked against
-MPFR and against a separate checker:
+MPFR and against a separate checker (in CI, by `graphing.yml`, when
+graphing or what builds it changes):
 
 ```sh
 nix develop -c cargo test --locked -p graphing --features mpfr-oracle \
@@ -99,8 +128,9 @@ The built-in functions are CORE-MATH's, correctly rounded, so their
 results must not depend on the CPU. A plain x86-64 build carries a
 baseline and an x86-64-v3 build of the C (`crates/crmath`), and the `bits`
 example runs every built-in function on each the CPU allows and prints
-the results bit for bit; any difference fails. CI also runs the plain
-build on an emulated CPU without AVX2 and FMA and compares:
+the results bit for bit; any difference fails. CI (`graphing.yml`, as
+above) also runs the plain build on an emulated CPU without AVX2 and FMA
+and compares:
 
 ```sh
 nix develop -c cargo run --release --locked -p graphing --example bits \
@@ -152,8 +182,10 @@ workspace tests:
 - `crates/gmnb-theme/tests/sandbox.rs`: no `require` or `loadstring`,
   bytecode refused, files outside the theme's folder refused.
 - `apps/gmnb/tests/theme_contract.rs`, on a compositor: the crash marker's
-  round trip, Settings and About opened while a theme compiles, and 0.3's
-  settings file with a built-in theme 0.3 wrote upgraded at start.
+  round trip, Settings and About opened while a theme compiles (two
+  `#[ignore]`d tests: they need the compile still running, which depends
+  on the machine), and 0.3's settings file with a built-in theme 0.3 wrote
+  upgraded at start.
 
 It holds whether the shipped themes load and paint and what the host
 promises a theme; no adversarial, fuzz, limit, cost or parity tests. The

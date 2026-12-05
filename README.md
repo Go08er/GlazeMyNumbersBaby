@@ -176,7 +176,12 @@ x86-64 one that knows `-march=x86-64-v3`: GCC ≥ 11 or Clang ≥ 12), then
 > (staging is enough); the Flatpak scripts refuse to build if they find
 > untracked files.
 
-How to run the tests is in [`docs/testing.md`](docs/testing.md).
+How to run the tests is in [`docs/testing.md`](docs/testing.md). CI runs
+the workspace's tests once, under a private headless compositor, the app
+and D-Bus tests among them; timing-sensitive tests are `#[ignore]`d
+(`cargo test -- --ignored` runs them). Graphing's MPFR oracles and CPU
+bit-identity check run when `crates/graphing`, `crates/crmath` or what
+builds them changes.
 
 ## Layout
 
