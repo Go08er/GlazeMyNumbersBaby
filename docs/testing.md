@@ -10,7 +10,7 @@ graphing checks (the MPFR oracles and the CPU bit-identity check) are
 [`.github/workflows/graphing.yml`](../.github/workflows/graphing.yml)'s,
 which runs only when they could come out otherwise: on a push to `main` or
 a pull request that changes `crates/graphing`, `crates/crmath`,
-`Cargo.lock`, `flake.nix`, `flake.lock` or that workflow.
+`Cargo.toml`, `Cargo.lock`, `flake.nix`, `flake.lock` or that workflow.
 
 ## The workspace tests
 

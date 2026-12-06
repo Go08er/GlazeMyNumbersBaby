@@ -9,6 +9,7 @@ on:
     paths:
       - "crates/graphing/**"
       - "crates/crmath/**"
+      - "Cargo.toml"
       - "Cargo.lock"
       - "flake.nix"
       - "flake.lock"
@@ -17,6 +18,7 @@ on:
     paths:
       - "crates/graphing/**"
       - "crates/crmath/**"
+      - "Cargo.toml"
       - "Cargo.lock"
       - "flake.nix"
       - "flake.lock"
