@@ -30,6 +30,8 @@ import wave
 import zlib
 
 RATE = 48000
+# index.tsv's first line, as the render example writes it.
+HEADER = ["file", "kind", "name", "by", "takes"]
 FULL = 32767.0
 
 LABEL_W = 236
@@ -229,11 +231,12 @@ def panel(pic, x, y, width, left, right, seconds):
 
 def read(path):
     with wave.open(path, "rb") as f:
+        if (f.getnchannels(), f.getsampwidth(), f.getframerate()) != (2, 2, RATE):
+            raise ValueError("not 16-bit stereo at 48 kHz")
         frames = f.getnframes()
         data = f.readframes(frames)
-        width = f.getnchannels() * f.getsampwidth()
-        if len(data) != frames * width:
-            raise ValueError(f"cut short: {len(data) // width} of its {frames} frames")
+        if len(data) != frames * 4:
+            raise ValueError(f"cut short: {len(data) // 4} of its {frames} frames")
         samples = array.array("h")
         samples.frombytes(data)
     if sys.byteorder == "big":
@@ -254,11 +257,15 @@ def length(left, right):
 
 def main(folder, out, names):
     try:
-        with open(os.path.join(folder, "index.tsv"), encoding="utf-8") as f:
-            lines = [line.rstrip("\n").split("\t") for line in f][1:]
+        index = os.path.join(folder, "index.tsv")
+        with open(index, encoding="utf-8") as f:
+            lines = [line.rstrip("\n").split("\t") for line in f]
+        if lines[:1] != [HEADER]:
+            raise ValueError(f"{index}: no header line, so not a finished render")
+        lines = lines[1:]
         with open(os.path.join(folder, "index.txt"), encoding="utf-8") as f:
             title = f.readline().strip()
-    except OSError as e:
+    except (OSError, ValueError) as e:
         print(f"sound_sheet: {e}\n(render the theme first: "
               "cargo run --release -p gmnb-sound --example render -- <theme> <folder>)",
               file=sys.stderr)

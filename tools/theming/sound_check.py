@@ -102,6 +102,8 @@ DC_DBFS_MAX = -40.0
 # worst of each column is shown.
 
 RATE = 48000
+# index.tsv's first line, as the render example writes it.
+HEADER = ["file", "kind", "name", "by", "takes"]
 FULL = 32767.0
 BLOCK = RATE // 10  # 100 ms: momentary is 4 of these, short-term 30.
 SILENT = -120.0
@@ -273,8 +275,11 @@ def main(folder):
     index = os.path.join(folder, "index.tsv")
     try:
         with open(index, encoding="utf-8") as f:
-            lines = [line.rstrip("\n").split("\t") for line in f][1:]
-    except OSError as e:
+            lines = [line.rstrip("\n").split("\t") for line in f]
+        if lines[:1] != [HEADER]:
+            raise ValueError(f"{index}: no header line, so not a finished render")
+        lines = lines[1:]
+    except (OSError, ValueError) as e:
         print(f"sound_check: {e}\n(render the theme first: "
               "cargo run --release -p gmnb-sound --example render -- <theme> <folder>)",
               file=sys.stderr)
