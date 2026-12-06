@@ -261,3 +261,17 @@ Active remote dev environment: **`protonvm`** (intentionally swapped from `goobv
       - timing-sensitive tests are `#[ignore]`d;
       - `guard.rs` keeps its regression tests of real bugs and drops what only repeats them.
     - **Kept:** the Astra and Neon reviews, targeted spot checks, `smoke`/`contract`/`sandbox`, `crash.rs`'s tests, the C++ goldens, and one real-app run at the final gate. Graphing's test consolidation stays for 0.5.
+19. **Before the tag (the owner, 2026-12-06, typed in the thread "coordinator guy", answering the five questions of the release summary).** The questions were: (1) six unreferenced commits on protonvm; (2) ship baf0c7ce as reviewed, or take W5-F20's two fixes (the sound renderer stops once a limit has switched the theme off; a timing test `#[ignore]`d) with a third review round; (3) Aurora's per-frame cost after W5-F18b (1.19× against 1.05× on the VM); (4) the housekeeping list (graphing.yml's paths, AGENTS.md's stale lines, 0.3 copies of Swirls and Aurora, DGMNB's screenshot tag, the desktop checkout's untracked folders); (5) the bump, merge, tag and push. The owner's words:
+    > 1 prune if they are no longer of value
+    > 2 you decide, we aren't protecting against malware, that is the user's job, but what is the most graceful fail state? imma let you decide what is the more finished product
+    > 3 accept, also have the models see if they can make further perf improvements without sacrificing quality
+    > 4 cleanup anything no longer of use to dev alwayse
+    > 5 push to main, dont tag .4 until actually satisfied
+
+    What follows from them (the agents' reading, not the owner's words):
+    - **(1)** A commit is pruned only if nothing in it is missing from the branches. One that holds unique work gets a branch and is reported.
+    - **(2)** Decided by the agents, as the owner asked: W5-F20 is taken. A render that stops with GMNB's own message is the more graceful failure than one that previews a theme GMNB switches off. Its review is the final gate's round (§12.13's third), held on the commit after the performance pass and the cleanup, with the one full verification (§12.18).
+    - **(3)** Aurora's cost is accepted. A Claude-led performance pass looks for faster hot paths whose output is byte-identical (shipped themes' renders, the goldens, the sounds), with no change to the guardrails (§12.16). Finding nothing above the noise is an acceptable result.
+    - **(4)** Clearing out what development no longer uses is a standing instruction: merged wave branches, old scratch folders, build output, and lines in AGENTS.md that are no longer true. What a later step still uses stays until that step is done.
+    - **(5)** `main` is fast-forwarded and pushed to GitHub with no tag and no version bump, and GitHub's CI result is reported. The bump to 0.4.0 and the `v0.4.0` tag wait until the owner says they are satisfied.
+    - The agent in that thread relayed a longer reading. Where it goes beyond the words above, it is that agent's proposal.
