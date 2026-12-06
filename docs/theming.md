@@ -202,7 +202,9 @@ edit, delete or replace.
   each missing one again. It never writes over a folder that is there.
 - **Changed, it is kept.** A newer GMNB with a changed built-in theme
   replaces its folder only if the folder is still exactly what GMNB wrote.
-  A folder you changed is kept, without a word. For the new version,
+  A folder you changed is kept, without a word. One that can't be read
+  (a file in it you may not read, an I/O error) is left as it is, said
+  on stderr, and looked at again at the next start. For the new version,
   delete or move your folder (to a name of your own, such as
   `aurora-mine`, it lists as a theme of yours) and restore.
 - **A folder of yours with a built-in theme's id**, one GMNB didn't write,

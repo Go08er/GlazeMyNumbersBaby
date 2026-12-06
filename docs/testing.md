@@ -179,8 +179,9 @@ workspace tests:
   load, style, draw and reload; a folder with both files doesn't load; a
   `theme.wasm` importing what `gmnb` doesn't offer is refused, and a
   theme's module importing anything is left out; the globals a theme's Luau
-  has; a built-in theme's folder from 0.3, updated as written and kept when
-  changed.
+  has; a built-in theme's folder from 0.3, updated as written, kept when
+  changed, and left as it is while a file in it can't be read, then
+  updated.
 - `crates/gmnb-theme/tests/sandbox.rs`: no `require` or `loadstring`,
   bytecode refused, files outside the theme's folder refused.
 - `apps/gmnb/tests/theme_contract.rs`, on a compositor: the crash marker's

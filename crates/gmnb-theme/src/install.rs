@@ -7,7 +7,8 @@
 //!
 //! - A built-in theme that a newer GMNB carries changed replaces its folder
 //!   only if the folder is still exactly what GMNB wrote. A folder the user
-//!   changed is theirs, and nothing is said about it.
+//!   changed is theirs, and nothing is said about it. One that couldn't be
+//!   read is no one's yet: it is left, and the next start looks again.
 //! - A folder with a built-in theme's id that GMNB didn't write is the
 //!   user's, and is never written to. (One that is exactly what GMNB
 //!   carries counts as GMNB's: a folder written by another GMNB, or by one
@@ -126,10 +127,38 @@ pub fn digest(theme: &BuiltIn) -> String {
 /// The digest of the folder `dir` as [`digest`] reads one; `None` if it
 /// isn't a folder GMNB could have written (it is a link, or holds one, or
 /// anything but folders and files, or a name that isn't UTF-8), or a file
-/// in it changed while it was read. Each file is hashed as it is read, a
-/// piece at a time: a folder of any size is read in the same memory.
+/// in it changed while it was read, or it couldn't be read. Each file is
+/// hashed as it is read, a piece at a time: a folder of any size is read
+/// in the same memory. (GMNB's own pass tells the last apart from the
+/// rest: [`read_digest`].)
 pub fn folder_digest(dir: &Path) -> Option<String> {
-    digest_shape(dir, &read_shape(dir)?)
+    read_digest(dir).ok().flatten()
+}
+
+/// What reading a folder, or a file in it, found: `Ok(Some(…))` read in
+/// full; `Ok(None)` not a folder GMNB could have written (as for
+/// [`folder_digest`]); `Err` it couldn't be read (permission denied, an
+/// I/O error), which says nothing of whose it is.
+type Found<T> = io::Result<Option<T>>;
+
+/// [`folder_digest`], with "couldn't be read" (`Err`) told apart from
+/// "isn't a folder GMNB could have written" (`Ok(None)`).
+fn read_digest(dir: &Path) -> Found<String> {
+    match read_shape(dir)? {
+        Some(shape) => digest_shape(dir, &shape),
+        None => Ok(None),
+    }
+}
+
+/// A read that failed with `e` on a path its folder's listing gave: it
+/// vanished or became a link since (`Ok(None)`: the folder changed as it
+/// was read), else it couldn't be read.
+fn changed_or<T>(e: io::Error) -> Found<T> {
+    if e.kind() == io::ErrorKind::NotFound || e.raw_os_error() == Some(libc::ELOOP) {
+        Ok(None)
+    } else {
+        Err(e)
+    }
 }
 
 /// The built-in themes of `built_in` with nothing at their name in
@@ -150,9 +179,17 @@ pub fn missing(themes: &Path, built_in: &[BuiltIn]) -> Vec<String> {
 ///   which is then recorded);
 /// - written, and gone: the user deleted it, and it stays deleted;
 /// - written, and this GMNB carries another version: the folder is
-///   replaced if it is still exactly what GMNB wrote, else kept;
+///   replaced if it is still exactly what GMNB wrote, else kept (the
+///   user's now, and not looked at again);
+/// - a folder that couldn't be read (permission denied, an I/O error) is
+///   left as it is, its record too, and said in [`Pass::failed`]: the next
+///   start looks again. It is never taken as the user's;
 /// - a folder that couldn't be written is tried again at the next start,
 ///   and its embedded copy stands in until then.
+///
+/// A theme's record moves to this GMNB's digest only when GMNB wrote or
+/// replaced its folder, or read it in full and found it either changed
+/// from the record or exactly what this GMNB carries.
 pub fn install(themes: &Path, built_in: &[BuiltIn], record: &Record) -> Pass {
     let mut pass = Pass {
         record: record.clone(),
@@ -170,23 +207,37 @@ pub fn install(themes: &Path, built_in: &[BuiltIn], record: &Record) -> Pass {
                 Err(e) => pass
                     .failed
                     .push(format!("{}: {e}; left as it is", target.display())),
-                Ok(_) if folder_digest(&target).as_ref() != Some(last) => {
-                    // The user's now: kept, and not looked at again.
-                    pass.record.insert(id, now);
-                }
-                Ok(_) => match replace(themes, &target, theme, last) {
-                    Ok(true) => {
-                        pass.record.insert(id.clone(), now);
-                        pass.updated.push(id);
-                    }
-                    Ok(false) => {
+                Ok(_) => match read_digest(&target) {
+                    Err(e) => pass.failed.push(unread(&target, &e)),
+                    Ok(found) if found.as_deref() != Some(last.as_str()) => {
+                        // The user's now: kept, and not looked at again.
                         pass.record.insert(id, now);
                     }
-                    Err(e) => pass.failed.push(format!(
-                        "couldn't update {}: {e}; the version there stays, and the next start \
-                         tries again",
-                        target.display()
-                    )),
+                    Ok(_) => match replace(themes, &target, theme, last) {
+                        Ok(Replaced::Done) => {
+                            pass.record.insert(id.clone(), now);
+                            pass.updated.push(id);
+                        }
+                        // Read in full, and changed: the user's.
+                        Ok(Replaced::Changed) => {
+                            pass.record.insert(id, now);
+                        }
+                        // Something took its place meanwhile: whose it is
+                        // is read, as above. One still as GMNB wrote it
+                        // keeps the record, and the next start replaces it.
+                        Ok(Replaced::Taken) => match read_digest(&target) {
+                            Err(e) => pass.failed.push(unread(&target, &e)),
+                            Ok(found) if found.as_deref() != Some(last.as_str()) => {
+                                pass.record.insert(id, now);
+                            }
+                            Ok(_) => {}
+                        },
+                        Err(e) => pass.failed.push(format!(
+                            "couldn't update {}: {e}; the version there stays, and the next \
+                             start tries again",
+                            target.display()
+                        )),
+                    },
                 },
             },
             None => match fs::symlink_metadata(&target) {
@@ -207,6 +258,14 @@ pub fn install(themes: &Path, built_in: &[BuiltIn], record: &Record) -> Pass {
         }
     }
     pass
+}
+
+/// [`Pass::failed`]'s line for the folder `target`, which couldn't be read.
+fn unread(target: &Path, e: &io::Error) -> String {
+    format!(
+        "couldn't read {}: {e}; it is left as it is, and the next start looks again",
+        target.display()
+    )
 }
 
 /// *Restore built-in themes*: the folder of each theme of `built_in` with
@@ -266,7 +325,7 @@ pub fn is_as_carried(dir: &Path, theme: &BuiltIn) -> bool {
         .iter()
         .map(|(path, bytes)| (path.clone(), bytes.map(|b| b.len() as u64)))
         .collect();
-    if read_shape(dir).as_ref() != Some(&shape) {
+    if !matches!(read_shape(dir), Ok(Some(read)) if read == shape) {
         return false;
     }
     tree.iter().all(|(path, carried)| {
@@ -278,7 +337,7 @@ pub fn is_as_carried(dir: &Path, theme: &BuiltIn) -> bool {
             same &= carried.get(at..at + piece.len()) == Some(piece);
             at += piece.len();
         });
-        read.is_some() && same
+        matches!(read, Ok(Some(()))) && same
     })
 }
 
@@ -374,10 +433,23 @@ fn place(themes: &Path, target: &Path, theme: &BuiltIn) -> io::Result<bool> {
     }
 }
 
+/// What [`replace`] did.
+enum Replaced {
+    /// The folder is this GMNB's version now.
+    Done,
+    /// The folder, read in full, had changed before it could be replaced:
+    /// it is left as it is.
+    Changed,
+    /// The folder, GMNB's and unchanged, was moved aside, and something
+    /// took its place before the new one could: that is left, unread.
+    Taken,
+}
+
 /// Replaces the folder `target`, which held exactly the folder of digest
-/// `last`, with `theme`'s: `Ok(false)` if it changed before it could be
-/// (it is then left as it is).
-fn replace(themes: &Path, target: &Path, theme: &BuiltIn, last: &str) -> io::Result<bool> {
+/// `last`, with `theme`'s. A folder that couldn't be read once moved
+/// aside is put back, and is an `Err`, as is one that couldn't be put
+/// back.
+fn replace(themes: &Path, target: &Path, theme: &BuiltIn, last: &str) -> io::Result<Replaced> {
     let new = write_new(themes, theme)?;
     let old = fresh_name(themes, theme.id, "old");
     let moved = rename_new(target, &old);
@@ -385,15 +457,21 @@ fn replace(themes: &Path, target: &Path, theme: &BuiltIn, last: &str) -> io::Res
         let _ = fs::remove_dir_all(&new);
         return moved.and(Err(io::Error::other("couldn't move the old folder aside")));
     }
-    // Changed between the look and the move: put back.
-    if folder_digest(&old).as_deref() != Some(last) {
+    // Changed between the look and the move, or unreadable now: put back.
+    let read = read_digest(&old);
+    if !matches!(&read, Ok(Some(d)) if d == last) {
         let _ = fs::remove_dir_all(&new);
-        return match rename_new(&old, target) {
-            Ok(true) => Ok(false),
-            _ => Err(io::Error::other(format!(
+        return match (rename_new(&old, target), read) {
+            (Ok(true), Ok(_)) => Ok(Replaced::Changed),
+            (Ok(true), Err(e)) => Err(io::Error::new(e.kind(), format!("couldn't read it: {e}"))),
+            (_, Ok(_)) => Err(io::Error::other(format!(
                 "it changed while being replaced; it is at {}",
                 old.display()
             ))),
+            (_, Err(e)) => Err(io::Error::new(
+                e.kind(),
+                format!("couldn't read it: {e}; it is at {}", old.display()),
+            )),
         };
     }
     // GMNB's, unchanged, and on its way out: marked, so that it is cleared
@@ -409,14 +487,14 @@ fn replace(themes: &Path, target: &Path, theme: &BuiltIn, last: &str) -> io::Res
         Ok(true) => {
             let _ = fs::remove_dir_all(&old);
             let _ = sync_dir(themes);
-            Ok(true)
+            Ok(Replaced::Done)
         }
         // Something took its place meanwhile: it stays, and the old
         // folder (GMNB's, unchanged) goes.
         Ok(false) => {
             let _ = fs::remove_dir_all(&new);
             let _ = fs::remove_dir_all(&old);
-            Ok(false)
+            Ok(Replaced::Taken)
         }
         Err(e) => {
             // (Put back as it was: unmarked, its digest the record's.)
@@ -514,69 +592,95 @@ fn embedded_tree(theme: &BuiltIn) -> Tree {
 }
 
 /// Each path in the folder `dir` and, for a file, its size: read without
-/// following a link. `None` if it isn't a folder GMNB could have written
-/// (see [`folder_digest`]).
-fn read_shape(dir: &Path) -> Option<Shape> {
-    if !fs::symlink_metadata(dir).ok()?.is_dir() {
-        return None;
+/// following a link. `Ok(None)` if it isn't a folder GMNB could have
+/// written (see [`folder_digest`]): it is a link, or anything but a
+/// folder, or holds a link, anything but folders and files, or a name that
+/// isn't UTF-8, or something in it vanished as it was read. `Err` if it
+/// couldn't be read: the folder, a folder in it, an entry, its type or its
+/// size.
+fn read_shape(dir: &Path) -> Found<Shape> {
+    let meta = match fs::symlink_metadata(dir) {
+        Ok(meta) => meta,
+        Err(e) => return changed_or(e),
+    };
+    if !meta.is_dir() {
+        return Ok(None);
     }
     let mut shape = Shape::new();
     let mut todo = vec![String::new()];
     while let Some(rel) = todo.pop() {
-        for entry in fs::read_dir(dir.join(&rel)).ok()? {
-            let entry = entry.ok()?;
-            let name = entry.file_name().into_string().ok()?;
+        let entries = match fs::read_dir(dir.join(&rel)) {
+            Ok(entries) => entries,
+            Err(e) => return changed_or(e),
+        };
+        for entry in entries {
+            let entry = entry?;
+            let Ok(name) = entry.file_name().into_string() else {
+                return Ok(None);
+            };
             let path = if rel.is_empty() {
                 name
             } else {
                 format!("{rel}/{name}")
             };
             // (The entry's own type: a link is a link.)
-            let kind = entry.file_type().ok()?;
+            let kind = match entry.file_type() {
+                Ok(kind) => kind,
+                Err(e) => return changed_or(e),
+            };
             if kind.is_dir() {
                 shape.insert(path.clone(), None);
                 todo.push(path);
             } else if kind.is_file() {
-                let size = entry.metadata().ok()?.len();
+                let size = match entry.metadata() {
+                    Ok(meta) => meta.len(),
+                    Err(e) => return changed_or(e),
+                };
                 shape.insert(path, Some(size));
             } else {
-                return None;
+                return Ok(None);
             }
         }
     }
-    Some(shape)
+    Ok(Some(shape))
 }
 
 /// The digest of the folder `dir`, of the shape `shape` as [`read_shape`]
-/// read it: see [`folder_digest`].
-fn digest_shape(dir: &Path, shape: &Shape) -> Option<String> {
+/// read it: see [`read_digest`].
+fn digest_shape(dir: &Path, shape: &Shape) -> Found<String> {
     let mut h = TreeHash::default();
     for (path, size) in shape {
         match *size {
             None => h.folder(path),
             Some(size) => {
                 h.file(path, size);
-                read_file(dir, path, size, |piece| h.bytes(piece))?;
+                if read_file(dir, path, size, |piece| h.bytes(piece))?.is_none() {
+                    return Ok(None);
+                }
             }
         }
     }
-    Some(h.finish())
+    Ok(Some(h.finish()))
 }
 
 /// Reads the file `path` of `dir`, which its shape gave as `size` bytes,
-/// handing `each` a piece of it at a time: `None` if it can't be read, or
-/// isn't a file, or doesn't hold `size` bytes by the time it is read (it
-/// changed since its shape was read).
-fn read_file(dir: &Path, path: &str, size: u64, mut each: impl FnMut(&[u8])) -> Option<()> {
-    // Not through a link, and never blocking on a pipe put there since
-    // its type was read.
-    let file = fs::OpenOptions::new()
+/// handing `each` a piece of it at a time. `Ok(None)` if it changed since
+/// its shape was read: it vanished, or is a link or anything but a file
+/// now, or doesn't hold `size` bytes. `Err` if it couldn't be opened or
+/// read.
+fn read_file(dir: &Path, path: &str, size: u64, mut each: impl FnMut(&[u8])) -> Found<()> {
+    // Not through a link (ELOOP), and never blocking on a pipe put there
+    // since its type was read.
+    let file = match fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(dir.join(path))
-        .ok()?;
-    if !file.metadata().ok()?.is_file() {
-        return None;
+    {
+        Ok(file) => file,
+        Err(e) => return changed_or(e),
+    };
+    if !file.metadata()?.is_file() {
+        return Ok(None);
     }
     // (Checked: the size is the file system's, as large as it says.)
     let mut file = file.take(size.saturating_add(1));
@@ -590,10 +694,10 @@ fn read_file(dir: &Path, path: &str, size: u64, mut each: impl FnMut(&[u8])) -> 
                 read += n as u64;
             }
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-            Err(_) => return None,
+            Err(e) => return Err(e),
         }
     }
-    (read == size).then_some(())
+    Ok((read == size).then_some(()))
 }
 
 /// The digest of a folder ([`digest`], [`folder_digest`]): SHA-256 over
@@ -797,7 +901,7 @@ mod tests {
     /// the folder read whole, then hashed.
     fn digest_whole(dir: &Path) -> String {
         let mut h = Sha256::default();
-        for (path, size) in read_shape(dir).unwrap() {
+        for (path, size) in read_shape(dir).unwrap().unwrap() {
             if size.is_none() {
                 h.update(b"d\0");
                 h.update(path.as_bytes());
@@ -836,8 +940,8 @@ mod tests {
     fn a_file_that_changes_size_as_it_is_read_gives_no_digest() {
         let dir = scratch("changes");
         sample(&dir);
-        let shape = read_shape(&dir).unwrap();
-        assert!(digest_shape(&dir, &shape).is_some());
+        let shape = read_shape(&dir).unwrap().unwrap();
+        assert!(digest_shape(&dir, &shape).unwrap().is_some());
         let big = dir.join("art/big.bin");
         let was = fs::read(&big).unwrap();
         fs::OpenOptions::new()
@@ -846,14 +950,18 @@ mod tests {
             .unwrap()
             .write_all(b"more")
             .unwrap();
-        assert_eq!(digest_shape(&dir, &shape), None, "grown");
+        assert_eq!(digest_shape(&dir, &shape).unwrap(), None, "grown");
         fs::write(&big, &was[..was.len() - 1]).unwrap();
-        assert_eq!(digest_shape(&dir, &shape), None, "shrunk");
+        assert_eq!(digest_shape(&dir, &shape).unwrap(), None, "shrunk");
         fs::write(&big, &was).unwrap();
         fs::write(dir.join("art/empty.txt"), "x").unwrap();
-        assert_eq!(digest_shape(&dir, &shape), None, "an empty file written to");
+        assert_eq!(
+            digest_shape(&dir, &shape).unwrap(),
+            None,
+            "an empty file written to"
+        );
         fs::write(dir.join("art/empty.txt"), "").unwrap();
-        assert_eq!(digest_shape(&dir, &shape), folder_digest(&dir));
+        assert_eq!(digest_shape(&dir, &shape).unwrap(), folder_digest(&dir));
         fs::remove_dir_all(&dir).unwrap();
     }
 }

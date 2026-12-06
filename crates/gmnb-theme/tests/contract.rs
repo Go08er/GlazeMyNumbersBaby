@@ -4,7 +4,8 @@
 //! doesn't load; a `theme.wasm` importing what the host doesn't offer is
 //! refused, and a module of a theme's importing anything is left out; the
 //! globals a theme's Luau has; and the upgrade from 0.3 of a built-in
-//! theme's folder. The modules are made byte by byte, as sandbox.rs makes
+//! theme's folder, one with a file that can't be read for the moment
+//! too. The modules are made byte by byte, as sandbox.rs makes
 //! its own.
 
 use std::path::PathBuf;
@@ -303,6 +304,92 @@ fn a_built_in_theme_from_0_3_is_updated_and_a_changed_copy_says_why_it_broke() {
             assert!(theme.notes.is_empty(), "{:#?}", theme.notes);
         }
     }
+}
+
+/// A file made unreadable (`chmod 000`), readable again when dropped:
+/// before the test's folder goes, an assert failing or not.
+struct Unreadable(PathBuf);
+
+impl Unreadable {
+    fn new(file: PathBuf) -> Unreadable {
+        set_mode(&file, 0o000);
+        Unreadable(file)
+    }
+}
+
+impl Drop for Unreadable {
+    fn drop(&mut self) {
+        set_mode(&self.0, 0o644);
+    }
+}
+
+fn set_mode(file: &std::path::Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(file, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+/// Each path in `dir` with its mode and, for a file, its bytes: read
+/// without following a link, a file that can't be read by its mode alone.
+fn listing(dir: &std::path::Path) -> Vec<(String, u32, Option<Vec<u8>>)> {
+    use std::os::unix::fs::PermissionsExt;
+    let mut out = Vec::new();
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(at) = todo.pop() {
+        for entry in std::fs::read_dir(&at).unwrap() {
+            let path = entry.unwrap().path();
+            let meta = std::fs::symlink_metadata(&path).unwrap();
+            let name = path.strip_prefix(dir).unwrap().display().to_string();
+            let bytes = meta.is_file().then(|| std::fs::read(&path).ok()).flatten();
+            if meta.is_dir() {
+                todo.push(path);
+            }
+            out.push((name, meta.permissions().mode(), bytes));
+        }
+    }
+    out.sort();
+    out
+}
+
+/// A folder 0.3 wrote and recorded, still as it was written, with a file
+/// that can't be read for the moment, is left as it is, its record too,
+/// and the pass says so: it isn't taken as the user's. Once the file can
+/// be read, the next start replaces it with this GMNB's theme. (Astra's
+/// nineteenth review: it was recorded as the user's, and never updated.)
+#[test]
+fn a_built_in_folder_from_0_3_that_cant_be_read_is_updated_once_it_can() {
+    let swirls = BUILT_IN.iter().find(|b| b.id == "swirls").unwrap();
+    let dir = Dir::new("unreadable");
+    let themes = dir.0.join("themes");
+    let folder = themes.join("swirls");
+    let then = install::install(&themes, &[SWIRLS_0_3], &Record::new());
+    assert_eq!(then.written, ["swirls"]);
+    let unreadable = Unreadable::new(folder.join("credits/ColorMix.txt"));
+    // (Root reads it all the same: there is nothing to test then.)
+    if std::fs::read(&unreadable.0).is_ok() {
+        return;
+    }
+    let before = listing(&folder);
+
+    let pass = install::install(&themes, &BUILT_IN, &then.record);
+    assert_eq!(
+        pass.record.get("swirls"),
+        then.record.get("swirls"),
+        "{pass:?}"
+    );
+    let named = folder.display().to_string();
+    assert!(
+        pass.failed.iter().any(|line| line.contains(&named)),
+        "{pass:?}"
+    );
+    assert!(pass.updated.is_empty(), "{pass:?}");
+    assert_eq!(listing(&folder), before);
+
+    drop(unreadable);
+    let next = install::install(&themes, &BUILT_IN, &pass.record);
+    assert!(next.failed.is_empty(), "{next:?}");
+    assert_eq!(next.updated, ["swirls"], "{next:?}");
+    assert_eq!(next.record["swirls"], install::digest(swirls));
+    assert!(install::is_as_carried(&folder, swirls));
 }
 
 // ---- The modules, byte by byte -------------------------------------------------
