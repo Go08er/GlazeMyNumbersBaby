@@ -45,6 +45,14 @@
 //! whole render, so what it remembers between calls carries from one file
 //! to the next, as within one session of the app.
 //!
+//! A theme that goes past one of the two limits (docs/theming.md, "The
+//! two limits") as it is loaded, or in its `style` or its `sound`, stops
+//! the render there ([`on`]): the app switches such a theme off at that
+//! point and plays none of its sounds. The files written before it are
+//! kept; `index.txt` and `index.tsv` aren't written. An ordinary error in
+//! a hook stops nothing: it is noted, and the render goes on, as the app
+//! goes on.
+//!
 //! Everything is mixed at full volume (the app's Volume setting at 100%);
 //! in the app the default is 50%, which is 12 dB quieter. An event's
 //! takes never overlap: each starts once the one before has ended. (In
@@ -64,7 +72,7 @@ use gmnb_sound::{
 };
 use gmnb_theme::events::{Cause, EventKind, KeyKind, Page};
 use gmnb_theme::theme::{OptionDef, OptionKind, Source, Theme};
-use gmnb_theme::{Ctx, OptionValue};
+use gmnb_theme::{Ctx, OptionValue, ThemeError};
 use stand_in::{By, StandIn};
 
 /// How many of an event are played in its file, and how far apart at
@@ -128,6 +136,37 @@ fn short(x: f32) -> String {
     let text = format!("{x:.3}");
     let text = text.trim_end_matches('0').trim_end_matches('.');
     if text == "-0" { "0" } else { text }.to_string()
+}
+
+/// Whether the theme is still on, after a call into its code: `Err`, what
+/// the author is told, once a limit gone past (or an internal error) has
+/// stopped it. GMNB then switches it off for the session and shows the
+/// base look, so none of its sounds plays from there on, and the render
+/// stops there too. `out`: where the files written until then are, if any
+/// are. (A hook's ordinary error stops nothing: it is noted, as before.)
+fn on(theme: &Theme, out: Option<&Path>) -> Result<(), String> {
+    let Some(why) = theme.dead() else {
+        return Ok(());
+    };
+    let mut told = match why {
+        ThemeError::Limit { .. } => format!(
+            "the theme was switched off: {why}. GMNB switches it off for the session there and \
+             shows the base look, so none of its sounds plays"
+        ),
+        _ => format!(
+            "the theme was unloaded: {why}. GMNB unloads it for the session there and shows \
+             the base look, so none of its sounds plays"
+        ),
+    };
+    if let Some(out) = out {
+        let _ = write!(
+            told,
+            ". The files written to {} before it are kept; index.txt and index.tsv aren't \
+             written",
+            out.display()
+        );
+    }
+    Err(told)
 }
 
 fn pcm<'a>(play: &Play, sounds: &'a Sounds) -> Option<&'a Arc<[i16]>> {
@@ -256,7 +295,10 @@ impl Styler {
         if self.last.as_ref() == Some(ctx) {
             return Ok(());
         }
-        match theme.style_value(ctx) {
+        let styled = theme.style_value(ctx);
+        // Past a limit, nothing it made is banked: the app never plays it.
+        on(theme, Some(bank.out))?;
+        match styled {
             Ok(_) => self.last = Some(ctx.clone()),
             Err(e) => self.notes.push(format!("style(): {e}")),
         }
@@ -467,8 +509,10 @@ fn typing(app: &mut StandIn, bank: &mut Bank) -> Result<Vec<Vec<Play>>, String> 
                 _ => None,
             };
             let mut plays = app.decide(&event).0;
+            on(app.theme, Some(bank.out))?;
             if let Some(cause) = reported {
                 plays.extend(app.decide(&result(cause)).0);
+                on(app.theme, Some(bank.out))?;
             }
             bank.take(app.theme, plays, ready, &format!("typing, press {}", i + 1))
         })
@@ -492,6 +536,8 @@ fn run(theme_path: &Path, out: &Path) -> Result<String, String> {
     };
     let theme = Theme::load_ready(Source::folder("dev", &dir))
         .map_err(|e| format!("{}: {e}", dir.display()))?;
+    // (A module past the memory cap as it starts stops it as it loads.)
+    on(&theme, None)?;
     std::fs::create_dir_all(out).map_err(|e| format!("{}: {e}", out.display()))?;
     let write = |name: &str, samples: &[i16]| {
         let path = out.join(name);
@@ -547,11 +593,14 @@ fn run(theme_path: &Path, out: &Path) -> Result<String, String> {
                 // the key came to.
                 let equals = equals.press();
                 // Its failing there is noted, as the app notes it.
-                if let Some(Err(e)) = app.ask(&equals) {
+                let asked = app.ask(&equals);
+                on(&theme, Some(out))?;
+                if let Some(Err(e)) = asked {
                     app.notes.push(format!("sound(): {e}"));
                 }
             }
             let (plays, by) = app.decide(&event);
+            on(&theme, Some(out))?;
             if !deciders.contains(&by) {
                 deciders.push(by);
             }
@@ -647,6 +696,7 @@ fn run(theme_path: &Path, out: &Path) -> Result<String, String> {
                 asker.set_option(&option.id, value.clone());
                 styler.run(&theme, asker.ctx(), &mut bank, &format!("for {name}"))?;
                 let (plays, _) = asker.decide(&stand_in::option(&option.id, value));
+                on(&theme, Some(out))?;
                 let plays = bank.take(&theme, plays, ready, &name)?;
                 if plays.is_empty() {
                     continue;
