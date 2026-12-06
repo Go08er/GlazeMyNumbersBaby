@@ -1,7 +1,7 @@
 //! Swirls' paint (`apps/gmnb/themes/swirls/paint.wasm`): the field pass of
 //! docs/theming-media.md ("Fields through a module") and the ramp's table,
-//! as `gmnb_media::field` and `gmnb.ramp` made them in GMNB until 0.4, step
-//! for step in 32-bit floats. A coarse grid of numbers the theme worked
+//! as `gmnb_media::field` and `gmnb.ramp` made them in GMNB until 0.4, the
+//! same bytes, in 32-bit floats. A coarse grid of numbers the theme worked
 //! out, glided between two snapshots, is interpolated for every pixel of a
 //! picture and only then coloured, through a ramp: the smooth part is
 //! computed coarsely and the sharp part (the bands' edges) per pixel.
@@ -188,6 +188,13 @@ fn floor(x: f32) -> f32 {
 
 /// Steps 5 to 7: where in a ramp of `n` colours the position `p` falls,
 /// as an entry of its table (a whole number, still a float).
+///
+/// A band is [`ENTRIES`] entries of the table, so the entry is the whole
+/// part of `p × 256`, held to the table: the first entry below 0, the last
+/// past the last band. That is `gmnb_media::field`'s band (the whole part
+/// of `p`, held to the bands) and entry in it (the fraction's 256ths, held
+/// to 255) for every `p`: `p × 256` is exact, and so is `p` less its whole
+/// part.
 #[inline(always)]
 fn entry(p: f32, n: f32, cycle: bool) -> f32 {
     // A position that is not finite counts as 0.
@@ -195,13 +202,11 @@ fn entry(p: f32, n: f32, cycle: bool) -> f32 {
     let (p, bands) = if cycle {
         (p - n * floor(p / n), n)
     } else {
-        (p.max(0.0).min(n - 1.0), n - 1.0)
+        (p, n - 1.0)
     };
-    let band = floor(p).max(0.0).min(bands - 1.0);
-    let entry = floor((p - band) * ENTRIES as f32)
+    floor(p * ENTRIES as f32)
         .max(0.0)
-        .min(ENTRIES as f32 - 1.0);
-    band * ENTRIES as f32 + entry
+        .min(bands * ENTRIES as f32 - 1.0)
 }
 
 // ---- The exports -------------------------------------------------------------------
@@ -457,7 +462,7 @@ struct Ramp<'a> {
 
 impl Ramp<'_> {
     /// The colour of entry `e` (a whole number, at most the ramp's last:
-    /// [`entry`] holds it to the bands and to 255 in one): unchecked.
+    /// [`entry`] holds it to the table): unchecked.
     #[inline(always)]
     fn colour(&self, e: usize) -> [u8; 4] {
         debug_assert!(e < self.table.len());
@@ -495,11 +500,10 @@ fn paint_row<const C: usize>(
     let (vs, vo) = (f32x4_splat(ramp.scale), f32x4_splat(ramp.offset));
     let (zero, inf) = (f32x4_splat(0.0), f32x4_splat(f32::INFINITY));
     let entries = f32x4_splat(ENTRIES as f32);
-    let last = f32x4_splat(ENTRIES as f32 - 1.0);
     let (n, cycle) = (ramp.n, ramp.cycle);
     let vn = f32x4_splat(n);
     let bands = if cycle { n } else { n - 1.0 };
-    let (vbands_last, vn_last) = (f32x4_splat(bands - 1.0), f32x4_splat(n - 1.0));
+    let last = f32x4_splat(bands * ENTRIES as f32 - 1.0);
     let whole = f32x4_splat(8_388_608.0);
     let mut x = 0;
     while x + 4 <= width {
@@ -557,14 +561,13 @@ fn paint_row<const C: usize>(
         let p = if cycle {
             f32x4_sub(p, f32x4_mul(vn, f32x4_floor(f32x4_div(p, vn))))
         } else {
-            f32x4_pmin(f32x4_pmax(p, zero), vn_last)
+            p
         };
-        let band = f32x4_pmin(f32x4_pmax(f32x4_floor(p), zero), vbands_last);
-        let e = f32x4_floor(f32x4_mul(f32x4_sub(p, band), entries));
+        let e = f32x4_floor(f32x4_mul(p, entries));
         let e = f32x4_pmin(f32x4_pmax(e, zero), last);
         // The entry, a whole number under 2²³: added to 2²³ it is exact, and
         // the low bits of the sum are the number.
-        let e = f32x4_add(f32x4_add(f32x4_mul(band, entries), e), whole);
+        let e = f32x4_add(e, whole);
         let e = v128_and(e, i32x4_splat(0x7f_ffff));
         let c = |e: i32| u32::from_le_bytes(ramp.colour(e as usize));
         let colours = u32x4(
