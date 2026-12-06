@@ -2,8 +2,7 @@
 
 Read [`docs/directions.md`](docs/directions.md) before anything else. It is the
 owner's source of truth for `v0.4.0` and later work, and it supersedes earlier
-rules: `theming-work/notes/plan.md`, `theming-work/briefs/*` (house rules,
-review rules, peer-review templates), the root `REVIEW*.md` files, and any
+rules: older plans, briefs, review rules and review notes, and any
 "coordinator's ruling" recorded in commit messages.
 
 The short version:
@@ -17,7 +16,8 @@ The short version:
   is the crash marker (a crash or abort while a theme loads, compiles or
   paints brings the base look at the next start) and two guardrails for
   honest mistakes (§12.13, §12.14; `crates/gmnb-theme/src/guard.rs`): a call
-  into a theme's code runs for 2 s of processor time at most, and its Luau
+  into a theme's code runs for 2 s of processor time at most (the calling
+  thread's, counted from the call's start to within 2 ms), and its Luau
   heap and each module's memory are 256 MiB at most. Past either the whole
   theme is switched off for the session; an ordinary error or trap switches
   nothing off. Add nothing around them. Any other missing limit on what a
@@ -33,8 +33,10 @@ The short version:
   `crates/gmnb-theme/tests/sandbox.rs` (no `require`/`loadstring`, bytecode
   refused, files outside the theme's folder refused, links that lead out
   included) and `apps/gmnb/tests/theme_contract.rs` (on a compositor: the
-  crash marker's round trip, Settings and About opened while a theme
-  compiles, 0.3's settings and built-in theme upgraded at start). Keep it
+  crash marker's round trip, 0.3's settings and built-in theme upgraded at
+  start; its two tests of Settings and About opened while a theme compiles
+  are `#[ignore]`d for timing, and `cargo test -p gmnb --test theme_contract
+  -- --ignored` on a compositor runs them). Keep it
   lean: whether a shipped theme loads and paints, and what the host promises
   a theme. No adversarial, fuzz, limit, cost or parity tests come back.
   The thorough checks of the shipped themes, the SDK's examples, the
@@ -51,6 +53,15 @@ The short version:
 - Active remote dev environment: `protonvm`. Work for 0.4 lands on the
   `v0.4-cleanup` branch; follow the execution order at the end of
   `docs/directions.md`.
-- Gates: `nix develop -c cargo test --workspace --locked`,
-  `nix develop -c modules/build.sh --check`, `nix build -L .#gmnb .#dgmnb`,
-  `nix flake check` (see `.github/workflows/ci.yml`).
+- Gates, as `.github/workflows/ci.yml` runs them; run them before you hand
+  back: `nix develop -c cargo test --workspace --locked` once, under one
+  private headless Weston (the app tests need it; the D-Bus tests in the
+  same pass; `docs/testing.md` has the run), `nix develop -c cargo clippy
+  --workspace --all-targets --locked -- -D warnings` (and `-p graphing
+  --features mpfr-oracle`), `nix develop -c modules/build.sh --check`, the
+  `--check` of `tools/theming/control_css.py` and Sprinkles'
+  `make_assets.py`, `nix build -L .#gmnb .#dgmnb`, `nix flake check`.
+  Graphing's bit-identity and MPFR checks are
+  `.github/workflows/graphing.yml`'s, run when graphing or what builds it
+  changes. Timing-sensitive tests are `#[ignore]`d; `docs/testing.md` lists
+  them.
