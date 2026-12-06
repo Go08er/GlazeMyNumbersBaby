@@ -49,9 +49,10 @@
 //! two limits") as it is loaded, or in its `style` or its `sound`, stops
 //! the render there ([`on`]): the app switches such a theme off at that
 //! point and plays none of its sounds. The files written before it are
-//! kept; `index.txt` and `index.tsv` aren't written. An ordinary error in
-//! a hook stops nothing: it is noted, and the render goes on, as the app
-//! goes on.
+//! kept; `index.txt` and `index.tsv` aren't written, and an earlier
+//! render's, in the same folder, are removed as it begins. An ordinary
+//! error in a hook stops nothing: it is noted, and the render goes on, as
+//! the app goes on.
 //!
 //! Everything is mixed at full volume (the app's Volume setting at 100%);
 //! in the app the default is 50%, which is 12 dB quieter. An event's
@@ -534,6 +535,18 @@ fn run(theme_path: &Path, out: &Path) -> Result<String, String> {
             theme_path.display()
         ));
     };
+    // An earlier render's indexes go before the theme is loaded: they are
+    // written again only once this render has finished, so a render that
+    // stops, however early, leaves none, and its files aren't read by
+    // another's list.
+    for name in ["index.txt", "index.tsv"] {
+        let path = out.join(name);
+        match std::fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        }
+    }
     let theme = Theme::load_ready(Source::folder("dev", &dir))
         .map_err(|e| format!("{}: {e}", dir.display()))?;
     // (A module past the memory cap as it starts stops it as it loads.)

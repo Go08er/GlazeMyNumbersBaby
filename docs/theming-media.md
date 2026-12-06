@@ -748,8 +748,9 @@ would within one session of the app. A theme that goes past one of
 `sound`, stops the render there with an error naming the limit and the
 hook, as the app switches the theme off at that point and plays none of
 its sounds: the files written before it are kept, `index.txt` isn't
-written, and the command fails. An ordinary error in `style` or `sound`
-stops nothing; it is in `index.txt`'s notes. Each file runs until its last sound
+written (an earlier render's, in the same folder, is removed as the
+render begins), and the command fails. An ordinary error in `style` or
+`sound` stops nothing; it is in `index.txt`'s notes. Each file runs until its last sound
 has ended, however long that is, so a sound slowed so far that it never
 ends never finishes rendering. The second measures them and prints a
 table. The third draws a spectrogram of each on one page.

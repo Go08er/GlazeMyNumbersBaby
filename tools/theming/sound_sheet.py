@@ -248,11 +248,18 @@ def length(left, right):
 
 
 def main(folder, out, names):
-    with open(os.path.join(folder, "index.tsv"), encoding="utf-8") as f:
-        lines = [line.rstrip("\n").split("\t") for line in f][1:]
+    try:
+        with open(os.path.join(folder, "index.tsv"), encoding="utf-8") as f:
+            lines = [line.rstrip("\n").split("\t") for line in f][1:]
+        with open(os.path.join(folder, "index.txt"), encoding="utf-8") as f:
+            title = f.readline().strip()
+    except OSError as e:
+        print(f"sound_sheet: {e}\n(render the theme first: "
+              "cargo run --release -p gmnb-sound --example render -- <theme> <folder>)",
+              file=sys.stderr)
+        return 2
     width = MARGIN * 2 + LABEL_W + FIRST_W + GAP + WHOLE_W
     pic = Picture(width, MARGIN * 2 + 22 + ROW_H * len(lines))
-    title = open(os.path.join(folder, "index.txt"), encoding="utf-8").readline().strip()
     pic.text(MARGIN, MARGIN, title, INK, 2)
     y = MARGIN + 22
     for file, kind, name, by, takes in lines:
@@ -303,4 +310,4 @@ if __name__ == "__main__":
     if len(args) != 2:
         print(__doc__, file=sys.stderr)
         sys.exit(2)
-    main(args[0], args[1], names)
+    sys.exit(main(args[0], args[1], names))
