@@ -4305,19 +4305,6 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/unicode-width/unicode-width-0.2.3.crate",
-        "sha256": "ca718471876992059f251e33aafc334346ada08042b7661dd1fe313a9bced557",
-        "dest": "cargo/vendor/unicode-width-0.2.3"
-    },
-    {
-        "type": "inline",
-        "contents": "{\"package\": \"ca718471876992059f251e33aafc334346ada08042b7661dd1fe313a9bced557\", \"files\": {}}",
-        "dest": "cargo/vendor/unicode-width-0.2.3",
-        "dest-filename": ".cargo-checksum.json"
-    },
-    {
-        "type": "archive",
-        "archive-type": "tar-gzip",
         "url": "https://static.crates.io/crates/untrusted/untrusted-0.9.0.crate",
         "sha256": "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1",
         "dest": "cargo/vendor/untrusted-0.9.0"
@@ -4690,32 +4677,6 @@
         "type": "inline",
         "contents": "{\"package\": \"71efc44d34bb86408d7f620d308dad19457f34543e5c44ace680bdbe2d819917\", \"files\": {}}",
         "dest": "cargo/vendor/wasmtime-internal-versioned-export-macros-36.0.20",
-        "dest-filename": ".cargo-checksum.json"
-    },
-    {
-        "type": "archive",
-        "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/wast/wast-236.0.1.crate",
-        "sha256": "d3bec4b4db9c6808d394632fd4b0cd4654c32c540bd3237f55ee6a40fff6e51f",
-        "dest": "cargo/vendor/wast-236.0.1"
-    },
-    {
-        "type": "inline",
-        "contents": "{\"package\": \"d3bec4b4db9c6808d394632fd4b0cd4654c32c540bd3237f55ee6a40fff6e51f\", \"files\": {}}",
-        "dest": "cargo/vendor/wast-236.0.1",
-        "dest-filename": ".cargo-checksum.json"
-    },
-    {
-        "type": "archive",
-        "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/wat/wat-1.236.1.crate",
-        "sha256": "64475e2f77d6071ce90624098fc236285ddafa8c3ea1fb386f2c4154b6c2bbdb",
-        "dest": "cargo/vendor/wat-1.236.1"
-    },
-    {
-        "type": "inline",
-        "contents": "{\"package\": \"64475e2f77d6071ce90624098fc236285ddafa8c3ea1fb386f2c4154b6c2bbdb\", \"files\": {}}",
-        "dest": "cargo/vendor/wat-1.236.1",
         "dest-filename": ".cargo-checksum.json"
     },
     {
