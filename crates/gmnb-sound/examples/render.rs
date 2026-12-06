@@ -782,11 +782,24 @@ fn run(theme_path: &Path, out: &Path) -> Result<String, String> {
     );
     let index = head + &index;
     let tsv = String::from("file\tkind\tname\tby\ttakes\n") + &bank.rows + &tsv;
-    let path = out.join("index.txt");
-    std::fs::write(&path, &index).map_err(|e| format!("{}: {e}", path.display()))?;
-    let path = out.join("index.tsv");
-    std::fs::write(&path, &tsv).map_err(|e| format!("{}: {e}", path.display()))?;
+    write_whole(out, "index.txt", &index)?;
+    write_whole(out, "index.tsv", &tsv)?;
     Ok(index)
+}
+
+/// Writes `text` to `name` in `out` whole or not at all: into a file beside
+/// it, then renamed over it. A write that fails part of the way (a full
+/// disk) leaves no index, which sound_check.py would read as a finished
+/// render with fewer rows.
+fn write_whole(out: &Path, name: &str, text: &str) -> Result<(), String> {
+    let path = out.join(name);
+    let part = out.join(format!("{name}.part"));
+    std::fs::write(&part, text)
+        .and_then(|()| std::fs::rename(&part, &path))
+        .map_err(|e| {
+            let _ = std::fs::remove_file(&part);
+            format!("{}: {e}", path.display())
+        })
 }
 
 fn main() -> ExitCode {
