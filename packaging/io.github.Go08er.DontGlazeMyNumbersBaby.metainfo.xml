@@ -68,6 +68,11 @@
     <color type="primary" scheme_preference="dark">#2a2a30</color>
   </branding>
   <releases>
+    <release version="0.4.0" date="2026-12-06">
+      <description>
+        <p>Released alongside GMNB 0.4, from the same shared core. Nothing you'll see changes.</p>
+      </description>
+    </release>
     <release version="0.3.0" date="2026-11-13">
       <description>
         <p>Released alongside GMNB 0.3, from the same shared core. A settings file with a byte-order mark or a stray byte in it no longer resets every setting, and a damaged saved converter category is ignored.</p>

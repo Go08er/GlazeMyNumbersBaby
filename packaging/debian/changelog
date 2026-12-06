@@ -1,3 +1,12 @@
+gmnb (0.4.0-1) unstable; urgency=medium
+
+  * New upstream release: themes can be WebAssembly modules; themes are
+    trusted like desktop plugins, with two limits for their mistakes;
+    draw:field, gmnb.ramp and gmnb.noise removed from the theme API (a
+    theme makes fields and grain in a WebAssembly module it ships).
+
+ -- Go08er <Go08er@users.noreply.github.com>  Sun, 06 Dec 2026 12:00:00 +0000
+
 gmnb (0.3.0-1) unstable; urgency=medium
 
   * New upstream release: GMNB gets scripted themes (Luau), with pictures,

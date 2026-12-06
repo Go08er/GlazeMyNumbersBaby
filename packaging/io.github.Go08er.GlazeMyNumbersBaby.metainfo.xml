@@ -39,23 +39,23 @@
   <screenshots>
     <screenshot type="default">
       <caption>Standard mode with history, in the Aurora theme</caption>
-      <image>https://raw.githubusercontent.com/Go08er/GlazeMyNumbersBaby/v0.3.0/docs/screenshots/standard.png</image>
+      <image>https://raw.githubusercontent.com/Go08er/GlazeMyNumbersBaby/v0.4.0/docs/screenshots/standard.png</image>
     </screenshot>
     <screenshot>
       <caption>Graphing in the Swirls theme: four equations, a variable slider and an inequality</caption>
-      <image>https://raw.githubusercontent.com/Go08er/GlazeMyNumbersBaby/v0.3.0/docs/screenshots/graphing.png</image>
+      <image>https://raw.githubusercontent.com/Go08er/GlazeMyNumbersBaby/v0.4.0/docs/screenshots/graphing.png</image>
     </screenshot>
     <screenshot>
       <caption>Programmer mode in the default look</caption>
-      <image>https://raw.githubusercontent.com/Go08er/GlazeMyNumbersBaby/v0.3.0/docs/screenshots/programmer.png</image>
+      <image>https://raw.githubusercontent.com/Go08er/GlazeMyNumbersBaby/v0.4.0/docs/screenshots/programmer.png</image>
     </screenshot>
     <screenshot>
       <caption>Live currency conversion in the Sprinkles theme</caption>
-      <image>https://raw.githubusercontent.com/Go08er/GlazeMyNumbersBaby/v0.3.0/docs/screenshots/currency.png</image>
+      <image>https://raw.githubusercontent.com/Go08er/GlazeMyNumbersBaby/v0.4.0/docs/screenshots/currency.png</image>
     </screenshot>
     <screenshot>
       <caption>Settings: the built-in themes and their options</caption>
-      <image>https://raw.githubusercontent.com/Go08er/GlazeMyNumbersBaby/v0.3.0/docs/screenshots/themes.png</image>
+      <image>https://raw.githubusercontent.com/Go08er/GlazeMyNumbersBaby/v0.4.0/docs/screenshots/themes.png</image>
     </screenshot>
   </screenshots>
   <content_rating type="oars-1.1"/>
@@ -72,6 +72,17 @@
     <color type="primary" scheme_preference="dark">#1b1035</color>
   </branding>
   <releases>
+    <release version="0.4.0" date="2026-12-06">
+      <description>
+        <p>Themes in WebAssembly, and themes trusted like desktop plugins.</p>
+        <ul>
+          <li>A theme can be a WebAssembly module (theme.wasm) instead of a Luau script, and a Luau theme can ship modules for heavy work. Aurora is now a WebAssembly theme, and Swirls paints with a module of its own; both look as they did</li>
+          <li>Themes are trusted like desktop plugins: they still run in a sandbox (no files outside their folder, no network, no processes), but GMNB no longer limits what they draw or load. Two limits stop a theme's mistakes: one call of its code running past 2 seconds, or its code taking more than 256 MiB of memory, switches the theme off for the session</li>
+          <li>If GMNB ends while a theme loads, compiles or paints, the next start shows the base look and says which theme was on; gmnb --theme base always starts in the base look</li>
+          <li>Removed from the theme API: draw:field, gmnb.ramp and gmnb.noise; a theme now makes fields and grain in a WebAssembly module it ships (the theme guide says how). Aurora and Swirls as 0.3 installed them are updated; changed copies of them, and other themes that call these as they load, don't load until they are updated</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.3.0" date="2026-11-13">
       <description>
         <p>Full theming: GMNB's look is now a theme, and a theme is a small script.</p>
