@@ -5,8 +5,8 @@ The workspace's version (`[workspace.package]` in Cargo.toml) is GMNB's and
 DGMNB's. The release steps bump it, and with it, each by hand: Arch's
 `pkgver`, Fedora's `Version:`, Debian's newest changelog entry, the
 newest `<release>` of both apps' metainfo, the tag each Flatpak manifest
-builds (`"tag": "v<version>"`), and the tag GMNB's metainfo screenshots are
-fetched from; every member crate takes the workspace's
+builds (`"tag": "v<version>"`), and the tag both apps' metainfo screenshots
+are fetched from; every member crate takes the workspace's
 (`version.workspace = true`). Nix reads the workspace's itself. (Astra's
 seventeenth review, the docs and packaging: 0.4's bump had them fetch
 0.3.0's tarball, and Debian say 0.3.0-1. The Flatpak tags and the
@@ -30,11 +30,10 @@ METAINFO = [
     "io.github.Go08er.DontGlazeMyNumbersBaby.metainfo.xml",
 ]
 
-# The metainfo whose screenshots are fetched from the release's own tag.
-# DGMNB's are not checked: they name v0.2.0 on 0.3.0 (its pictures weren't
-# taken again), so a check couldn't pass now and still catch a forgotten
-# bump; which tag they should name is the owner's question.
-SCREENSHOTS = ["io.github.Go08er.GlazeMyNumbersBaby.metainfo.xml"]
+# The metainfo whose screenshots are fetched from the release's own tag:
+# both apps'. (DGMNB's named v0.2.0 on 0.3.0, its pictures not taken again;
+# from 0.4.0 they name the release's tag, which holds the same pictures.)
+SCREENSHOTS = METAINFO
 
 # Where the project's sources are: a Flatpak manifest builds them from a
 # tag of this repository, and the screenshots are fetched from one.
