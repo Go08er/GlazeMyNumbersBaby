@@ -248,6 +248,7 @@ fn ncr_near_float_max_is_finite() {
 /// Cancelling stops a running job promptly (it's cooperative, so this
 /// bounds how long a superseded worker keeps a core busy).
 #[test]
+#[ignore = "timing: its plot and its analysis must each take 50 ms or more (a fast machine's may not, and it skips) and stop within 250 ms of a cancel (a loaded machine's may not); 2 s in a debug build"]
 fn cancellation_mid_flight_is_prompt() {
     use std::sync::Arc;
     /// Run `job`, cancel it 10 ms after its thread has started; returns

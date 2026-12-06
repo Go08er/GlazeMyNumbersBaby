@@ -33,7 +33,9 @@ TMPDIR=/tmp GMNB_SOUND=null nix develop -c cargo test --workspace --locked
     fuzz and sweep runs);
   - timing-sensitive ones, whose budget a loaded or a fast machine can
     miss: graphing's speeds (`crates/graphing/tests/perf.rs`, and
-    `analysis_is_reasonably_fast` in `analysis.rs`) and the two tests of
+    `analysis_is_reasonably_fast` in `analysis.rs`,
+    `cancellation_mid_flight_is_prompt` in `review2_regressions.rs`, which
+    skips if its jobs are too quick to cancel) and the two tests of
     `apps/gmnb/tests/theme_contract.rs` that need a theme's module still
     compiling some 4 seconds after GMNB starts (Settings and About opened
     while a theme compiles; on a compositor, below).
