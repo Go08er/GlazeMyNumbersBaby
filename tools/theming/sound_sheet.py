@@ -229,8 +229,13 @@ def panel(pic, x, y, width, left, right, seconds):
 
 def read(path):
     with wave.open(path, "rb") as f:
+        frames = f.getnframes()
+        data = f.readframes(frames)
+        width = f.getnchannels() * f.getsampwidth()
+        if len(data) != frames * width:
+            raise ValueError(f"cut short: {len(data) // width} of its {frames} frames")
         samples = array.array("h")
-        samples.frombytes(f.readframes(f.getnframes()))
+        samples.frombytes(data)
     if sys.byteorder == "big":
         samples.byteswap()
     return list(samples[0::2]), list(samples[1::2])
@@ -263,7 +268,11 @@ def main(folder, out, names):
     pic.text(MARGIN, MARGIN, title, INK, 2)
     y = MARGIN + 22
     for file, kind, name, by, takes in lines:
-        left, right = read(os.path.join(folder, file))
+        try:
+            left, right = read(os.path.join(folder, file))
+        except (OSError, ValueError, EOFError, wave.Error) as e:
+            print(f"sound_sheet: {file}: {e}", file=sys.stderr)
+            return 2
         starts = [int(s) for s in takes.split(",")] if takes else [0]
         end = starts[1] if len(starts) > 1 else len(left)
         first_l, first_r = left[starts[0]:end], right[starts[0]:end]

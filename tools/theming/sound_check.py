@@ -206,8 +206,12 @@ def read(path):
     with wave.open(path, "rb") as f:
         if (f.getnchannels(), f.getsampwidth(), f.getframerate()) != (2, 2, RATE):
             raise ValueError("not 16-bit stereo at 48 kHz")
+        frames = f.getnframes()
+        data = f.readframes(frames)
+        if len(data) != frames * 4:
+            raise ValueError(f"cut short: {len(data) // 4} of its {frames} frames")
         samples = array.array("h")
-        samples.frombytes(f.readframes(f.getnframes()))
+        samples.frombytes(data)
     if sys.byteorder == "big":
         samples.byteswap()
     return list(samples[0::2]), list(samples[1::2])
