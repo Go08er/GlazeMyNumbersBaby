@@ -4,9 +4,9 @@
 //! doesn't load; a `theme.wasm` importing what the host doesn't offer is
 //! refused, and a module of a theme's importing anything is left out; the
 //! globals a theme's Luau has; and the upgrade from 0.3 of a built-in
-//! theme's folder, one with a file that can't be read for the moment
-//! too. The modules are made byte by byte, as sandbox.rs makes
-//! its own.
+//! theme's folder, one with a file that can't be read for the moment and
+//! one made read-only too. The modules are made byte by byte, as
+//! sandbox.rs makes its own.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -390,6 +390,86 @@ fn a_built_in_folder_from_0_3_that_cant_be_read_is_updated_once_it_can() {
     assert_eq!(next.updated, ["swirls"], "{next:?}");
     assert_eq!(next.record["swirls"], install::digest(swirls));
     assert!(install::is_as_carried(&folder, swirls));
+}
+
+/// The folder `0` made read-only (`0555`); when dropped, it and any
+/// folder GMNB left beside it as `.gmnb-old-…` are writable again, before
+/// the test's folder goes, an assert failing or not.
+struct ReadOnly(PathBuf);
+
+impl ReadOnly {
+    fn new(folder: PathBuf) -> ReadOnly {
+        set_mode(&folder, 0o555);
+        ReadOnly(folder)
+    }
+}
+
+impl Drop for ReadOnly {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let writable = |p: &std::path::Path| {
+            let _ = std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755));
+        };
+        writable(&self.0);
+        let Some(themes) = self.0.parent() else {
+            return;
+        };
+        for entry in std::fs::read_dir(themes).into_iter().flatten().flatten() {
+            if entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".gmnb-old-")
+            {
+                writable(&entry.path());
+            }
+        }
+    }
+}
+
+/// A folder 0.3 wrote and recorded, still as it was written, but made
+/// read-only (`0555`) in a themes folder GMNB may write, is replaced with
+/// this GMNB's theme and recorded. The old folder, which GMNB can't mark
+/// or remove, may stay behind under its hidden name, which no list shows.
+/// (Astra's twentieth review: marking the old folder failed, and 0.3's
+/// Swirls was put back at every start.)
+#[test]
+fn a_built_in_folder_from_0_3_made_read_only_is_updated() {
+    let swirls = BUILT_IN.iter().find(|b| b.id == "swirls").unwrap();
+    let dir = Dir::new("read-only");
+    let themes = dir.0.join("themes");
+    let folder = themes.join("swirls");
+    let then = install::install(&themes, &[SWIRLS_0_3], &Record::new());
+    assert_eq!(then.written, ["swirls"]);
+    let read_only = ReadOnly::new(folder.clone());
+    // (Root writes in it all the same: there is nothing to test then.)
+    let probe = read_only.0.join("probe");
+    if std::fs::write(&probe, "").is_ok() {
+        let _ = std::fs::remove_file(&probe);
+        return;
+    }
+
+    let pass = install::install(&themes, &BUILT_IN, &then.record);
+    assert_eq!(pass.updated, ["swirls"], "{pass:?}");
+    assert_eq!(pass.record["swirls"], install::digest(swirls), "{pass:?}");
+    assert!(install::is_as_carried(&folder, swirls));
+    // Listed: the built-in themes' folders, and nothing left beside them.
+    let listed: Vec<_> = gmnb_theme::theme::discover(Some(&themes), &[], None)
+        .iter()
+        .map(|s| (s.id.clone(), s.dir().map(PathBuf::from)))
+        .collect();
+    let built_in: Vec<_> = BUILT_IN
+        .iter()
+        .map(|b| (b.id.to_string(), Some(themes.join(b.id))))
+        .collect();
+    assert_eq!(listed, built_in);
+    for entry in std::fs::read_dir(&themes).unwrap() {
+        let name = entry.unwrap().file_name().into_string().unwrap();
+        assert!(
+            BUILT_IN.iter().any(|b| b.id == name)
+                || name.starts_with(".gmnb-old-") && !gmnb_theme::theme::valid_id(&name),
+            "{name}"
+        );
+    }
 }
 
 // ---- The modules, byte by byte -------------------------------------------------

@@ -214,7 +214,9 @@ edit, delete or replace.
   is at its name by then. A folder it replaces goes to `.gmnb-old-…`
   first. Such folders left behind by a GMNB that stopped are cleared at a
   later start once they are an hour old, and only if they carry GMNB's own
-  mark.
+  mark. An old folder GMNB can't mark or remove (one you made read-only)
+  doesn't stop the update: it stays as `.gmnb-old-…`, never listed, for
+  you to delete.
 - **If a folder can't be written** (a read-only home, a full disk), GMNB
   uses its own copy of the theme for that run, says so on stderr, and
   tries again at the next start.

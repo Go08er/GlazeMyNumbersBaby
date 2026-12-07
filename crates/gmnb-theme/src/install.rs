@@ -16,7 +16,10 @@
 //! - Nothing here follows a link where a theme's folder or its files go. A
 //!   folder is written into a new hidden folder beside where it goes (a
 //!   name no theme can have), each file created new, and renamed into place
-//!   only if nothing is there by then.
+//!   only if nothing is there by then. A folder it replaces is moved aside
+//!   to another hidden folder first, and removed once the new one is in
+//!   place; one that can't be removed (a folder made read-only) stays
+//!   there, and no list shows it.
 //!
 //! Nothing here knows the toolkit or the settings file: the app keeps the
 //! record, and serves a built-in theme from its own copy for a run in which
@@ -449,6 +452,15 @@ enum Replaced {
 /// `last`, with `theme`'s. A folder that couldn't be read once moved
 /// aside is put back, and is an `Err`, as is one that couldn't be put
 /// back.
+///
+/// Writing the new folder, unmarking it, moving the old one aside,
+/// reading it and renaming the new one into place each must succeed:
+/// a failure puts things back as they were. Once the old folder is read
+/// as GMNB's, unchanged, the rest is cleanup only (as in 0.3): marking it
+/// for [`sweep`], removing it, syncing `themes`. A failure there never
+/// keeps the new folder from its place; an old folder that can't be
+/// marked or removed stays behind under its hidden name, which no list
+/// shows.
 fn replace(themes: &Path, target: &Path, theme: &BuiltIn, last: &str) -> io::Result<Replaced> {
     let new = write_new(themes, theme)?;
     let old = fresh_name(themes, theme.id, "old");
@@ -474,15 +486,16 @@ fn replace(themes: &Path, target: &Path, theme: &BuiltIn, last: &str) -> io::Res
             )),
         };
     }
-    // GMNB's, unchanged, and on its way out: marked, so that it is cleared
-    // away if GMNB stops before it goes; and the new one unmarked.
-    let unmarked = mark(&old).and_then(|()| unmark(&new));
-    if let Err(e) = unmarked {
-        let _ = fs::remove_file(old.join(MADE));
+    if let Err(e) = unmark(&new) {
         let _ = rename_new(&old, target);
         let _ = fs::remove_dir_all(&new);
         return Err(e);
     }
+    // GMNB's, unchanged, and on its way out: marked, so that it is cleared
+    // away if GMNB stops before it goes. Cleanup only, as its removal is:
+    // one that can't be marked (a folder made read-only) is replaced all
+    // the same.
+    let marked = mark(&old).is_ok();
     match rename_new(&new, target) {
         Ok(true) => {
             let _ = fs::remove_dir_all(&old);
@@ -498,7 +511,9 @@ fn replace(themes: &Path, target: &Path, theme: &BuiltIn, last: &str) -> io::Res
         }
         Err(e) => {
             // (Put back as it was: unmarked, its digest the record's.)
-            let _ = fs::remove_file(old.join(MADE));
+            if marked {
+                let _ = fs::remove_file(old.join(MADE));
+            }
             let _ = rename_new(&old, target);
             let _ = fs::remove_dir_all(&new);
             Err(e)
