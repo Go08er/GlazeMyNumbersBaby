@@ -128,8 +128,10 @@ fn standard_keypad(root: &gtk::Widget) -> Option<crate::widgets::keypad::Keypad>
 /// ([`install_built_ins`]).
 #[derive(Clone, Debug, Default)]
 pub struct BuiltIns {
-    /// Those whose folder couldn't be written: GMNB's own copies stand in
-    /// for them.
+    /// Those GMNB's own copies stand in for this run, whatever is at their
+    /// name in the themes folder: their folder couldn't be written, or one
+    /// an older GMNB wrote couldn't be updated (or read), which is left as
+    /// it is and not served (`install::Pass::embedded`).
     pub embedded: Vec<String>,
     /// Those GMNB has written into the themes folder (Settings marks
     /// them "Comes with GMNB").
@@ -328,9 +330,11 @@ pub fn user_dir() -> PathBuf {
 /// (`gmnb_theme::install::install`): each one never written there is
 /// written, one a newer GMNB carries changed replaces a folder that is
 /// still as GMNB wrote it, and what was written is saved in `store`. What
-/// went wrong is said on stderr. `write` false (a run that touches no
-/// saved state: a screenshot's): nothing is written, and GMNB's own copies
-/// stand in for the built-in themes that have no folder.
+/// went wrong is said on stderr; GMNB's own copy stands in for a theme
+/// whose folder couldn't be written, or couldn't be updated. `write` false
+/// (a run that touches no saved state: a screenshot's): nothing is
+/// written, and GMNB's own copies stand in for the built-in themes that
+/// have no folder.
 pub fn install_built_ins(store: &crate::settings::Store, write: bool) -> BuiltIns {
     use crate::settings::Persist;
     let dir = user_dir();

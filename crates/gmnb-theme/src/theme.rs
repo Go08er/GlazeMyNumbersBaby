@@ -138,7 +138,8 @@ pub fn is_built_in_file(bytes: &[u8]) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Origin {
     /// GMNB's own copy of a built-in theme: for a run in which its folder
-    /// couldn't be written, and for tests ([`Source::built_in`]).
+    /// couldn't be written, or one an older GMNB wrote couldn't be updated,
+    /// and for tests ([`Source::built_in`]).
     BuiltIn,
     /// A folder in the themes folder: the built-in themes GMNB wrote there
     /// and every other.
@@ -186,9 +187,12 @@ pub fn is_theme_folder(dir: &Path) -> bool {
 /// The themes installed: every theme folder in `themes` (the themes
 /// folder, `$XDG_DATA_HOME/gmnb/themes`), the built-in themes' ids first
 /// in [`BUILT_IN`]'s order and then the rest by id; then `dev_dir`'s
-/// (`GMNB_THEME_DIR`). `embedded`: the built-in themes whose folder
-/// couldn't be written this run, served from GMNB's own copy where they
-/// have no folder. (Settings puts the base look before them all.)
+/// (`GMNB_THEME_DIR`). `embedded`: the built-in themes GMNB's own copies
+/// stand in for this run ([`crate::install::Pass::embedded`]: a folder
+/// that couldn't be written, or one an older GMNB wrote that couldn't be
+/// updated). Each is served from GMNB's own copy whether or not a folder
+/// is at its name, and that folder isn't listed. (Settings puts the base
+/// look before them all.)
 pub fn discover(themes: Option<&Path>, embedded: &[String], dev_dir: Option<&Path>) -> Vec<Source> {
     let mut folders: Vec<(String, PathBuf)> = Vec::new();
     if let Some(entries) = themes.and_then(|d| std::fs::read_dir(d).ok()) {
@@ -206,18 +210,22 @@ pub fn discover(themes: Option<&Path>, embedded: &[String], dev_dir: Option<&Pat
     folders.sort();
     let mut out = Vec::new();
     for b in &BUILT_IN {
-        match folders.iter().position(|(id, _)| id == b.id) {
-            Some(at) => out.push(Source {
-                id: b.id.to_string(),
-                origin: Origin::Folder,
-                dir: Some(folders.remove(at).1),
-            }),
-            None if embedded.iter().any(|e| e == b.id) => out.push(Source {
+        let folder = folders
+            .iter()
+            .position(|(id, _)| id == b.id)
+            .map(|at| folders.remove(at).1);
+        if embedded.iter().any(|e| e == b.id) {
+            out.push(Source {
                 id: b.id.to_string(),
                 origin: Origin::BuiltIn,
                 dir: None,
-            }),
-            None => {}
+            });
+        } else if let Some(dir) = folder {
+            out.push(Source {
+                id: b.id.to_string(),
+                origin: Origin::Folder,
+                dir: Some(dir),
+            });
         }
     }
     out.extend(folders.into_iter().map(|(id, dir)| Source {
@@ -238,7 +246,7 @@ pub fn discover(themes: Option<&Path>, embedded: &[String], dev_dir: Option<&Pat
 impl Source {
     /// A built-in theme from GMNB's own copy, whatever the themes folder
     /// holds (for tests, and for a run in which its folder couldn't be
-    /// written).
+    /// written or updated).
     pub fn built_in(id: &str) -> Option<Source> {
         BUILT_IN.iter().find(|b| b.id == id).map(|b| Source {
             id: b.id.to_string(),

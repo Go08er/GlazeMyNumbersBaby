@@ -4,9 +4,10 @@
 //! doesn't load; a `theme.wasm` importing what the host doesn't offer is
 //! refused, and a module of a theme's importing anything is left out; the
 //! globals a theme's Luau has; and the upgrade from 0.3 of a built-in
-//! theme's folder, one with a file that can't be read for the moment and
-//! one made read-only too. The modules are made byte by byte, as
-//! sandbox.rs makes its own.
+//! theme's folder, one with a file that can't be read for the moment, one
+//! made read-only, and one in a themes folder made read-only, for which
+//! GMNB's own copy is served meanwhile. The modules are made byte by byte,
+//! as sandbox.rs makes its own.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -383,6 +384,9 @@ fn a_built_in_folder_from_0_3_that_cant_be_read_is_updated_once_it_can() {
     );
     assert!(pass.updated.is_empty(), "{pass:?}");
     assert_eq!(listing(&folder), before);
+    // Meanwhile GMNB's own copy stands in for it, listed once.
+    assert!(pass.embedded.iter().any(|id| id == "swirls"), "{pass:?}");
+    assert_eq!(swirls_served(&themes, &pass.embedded), [None]);
 
     drop(unreadable);
     let next = install::install(&themes, &BUILT_IN, &pass.record);
@@ -390,6 +394,20 @@ fn a_built_in_folder_from_0_3_that_cant_be_read_is_updated_once_it_can() {
     assert_eq!(next.updated, ["swirls"], "{next:?}");
     assert_eq!(next.record["swirls"], install::digest(swirls));
     assert!(install::is_as_carried(&folder, swirls));
+    assert_eq!(
+        swirls_served(&themes, &next.embedded),
+        [Some(folder.clone())]
+    );
+}
+
+/// Where each theme with Swirls' id that `discover` lists, with
+/// `embedded`, is served from: its folder, or `None` for GMNB's own copy.
+fn swirls_served(themes: &std::path::Path, embedded: &[String]) -> Vec<Option<PathBuf>> {
+    gmnb_theme::theme::discover(Some(themes), embedded, None)
+        .iter()
+        .filter(|s| s.id == "swirls")
+        .map(|s| s.dir().map(PathBuf::from))
+        .collect()
 }
 
 /// The folder `0` made read-only (`0555`); when dropped, it and any
@@ -452,8 +470,12 @@ fn a_built_in_folder_from_0_3_made_read_only_is_updated() {
     assert_eq!(pass.updated, ["swirls"], "{pass:?}");
     assert_eq!(pass.record["swirls"], install::digest(swirls), "{pass:?}");
     assert!(install::is_as_carried(&folder, swirls));
+    assert_eq!(
+        swirls_served(&themes, &pass.embedded),
+        [Some(folder.clone())]
+    );
     // Listed: the built-in themes' folders, and nothing left beside them.
-    let listed: Vec<_> = gmnb_theme::theme::discover(Some(&themes), &[], None)
+    let listed: Vec<_> = gmnb_theme::theme::discover(Some(&themes), &pass.embedded, None)
         .iter()
         .map(|s| (s.id.clone(), s.dir().map(PathBuf::from)))
         .collect();
@@ -470,6 +492,61 @@ fn a_built_in_folder_from_0_3_made_read_only_is_updated() {
             "{name}"
         );
     }
+}
+
+/// A folder 0.3 wrote and recorded, still as it was written, in a themes
+/// folder made read-only (`0555`; a full disk ends the same way): it
+/// can't be replaced, so it is left as it is, its record too, the pass
+/// says so, and GMNB's own copy of the theme is served for the run in its
+/// place, listed once. Once the themes folder can be written, the next
+/// start replaces it, and the folder is served. (Astra's twenty-first
+/// review: 0.3's Swirls was served, and failed to load on `gmnb.ramp`, at
+/// every start.)
+#[test]
+fn a_built_in_folder_from_0_3_that_cant_be_replaced_stands_in_gmnbs_own_copy() {
+    let swirls = BUILT_IN.iter().find(|b| b.id == "swirls").unwrap();
+    let dir = Dir::new("read-only-themes");
+    let themes = dir.0.join("themes");
+    let folder = themes.join("swirls");
+    let then = install::install(&themes, &[SWIRLS_0_3], &Record::new());
+    assert_eq!(then.written, ["swirls"]);
+    let before = listing(&folder);
+    let read_only = ReadOnly::new(themes.clone());
+    // (Root writes in it all the same: there is nothing to test then.)
+    let probe = themes.join("probe");
+    if std::fs::write(&probe, "").is_ok() {
+        let _ = std::fs::remove_file(&probe);
+        return;
+    }
+
+    let pass = install::install(&themes, &BUILT_IN, &then.record);
+    assert_eq!(
+        pass.record.get("swirls"),
+        then.record.get("swirls"),
+        "{pass:?}"
+    );
+    let named = folder.display().to_string();
+    assert!(
+        pass.failed
+            .iter()
+            .any(|line| line.contains(&named) && line.contains("own copy")),
+        "{pass:?}"
+    );
+    assert!(pass.embedded.iter().any(|id| id == "swirls"), "{pass:?}");
+    assert!(pass.updated.is_empty(), "{pass:?}");
+    assert_eq!(listing(&folder), before);
+    assert_eq!(swirls_served(&themes, &pass.embedded), [None]);
+
+    drop(read_only);
+    let next = install::install(&themes, &BUILT_IN, &pass.record);
+    assert!(next.failed.is_empty(), "{next:?}");
+    assert_eq!(next.updated, ["swirls"], "{next:?}");
+    assert_eq!(next.record["swirls"], install::digest(swirls));
+    assert!(install::is_as_carried(&folder, swirls));
+    assert_eq!(
+        swirls_served(&themes, &next.embedded),
+        [Some(folder.clone())]
+    );
 }
 
 // ---- The modules, byte by byte -------------------------------------------------

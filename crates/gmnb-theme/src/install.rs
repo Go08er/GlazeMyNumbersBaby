@@ -9,6 +9,9 @@
 //!   only if the folder is still exactly what GMNB wrote. A folder the user
 //!   changed is theirs, and nothing is said about it. One that couldn't be
 //!   read is no one's yet: it is left, and the next start looks again.
+//!   Until a folder is replaced or found changed, it isn't served: what an
+//!   older GMNB wrote may not load in this one, so GMNB's own copy of the
+//!   theme stands in for it ([`Pass::embedded`]).
 //! - A folder with a built-in theme's id that GMNB didn't write is the
 //!   user's, and is never written to. (One that is exactly what GMNB
 //!   carries counts as GMNB's: a folder written by another GMNB, or by one
@@ -23,7 +26,8 @@
 //!
 //! Nothing here knows the toolkit or the settings file: the app keeps the
 //! record, and serves a built-in theme from its own copy for a run in which
-//! its folder couldn't be written ([`Pass::embedded`]).
+//! its folder couldn't be written, or one an older GMNB wrote couldn't be
+//! updated ([`Pass::embedded`]).
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -100,8 +104,10 @@ fn mark(dir: &Path) -> io::Result<()> {
 pub struct Pass {
     /// The record afterwards (the caller saves it when it changed).
     pub record: Record,
-    /// The built-in themes that have no folder because writing it failed:
-    /// their own copies stand in for this run.
+    /// The built-in themes GMNB's own copies stand in for this run: those
+    /// whose folder couldn't be written, and those whose folder an older
+    /// GMNB wrote and this pass couldn't update (or read): that folder is
+    /// left as it is, but not served ([`crate::theme::discover`]).
     pub embedded: Vec<String>,
     /// The folders written where there was none.
     pub written: Vec<String>,
@@ -184,11 +190,15 @@ pub fn missing(themes: &Path, built_in: &[BuiltIn]) -> Vec<String> {
 /// - written, and this GMNB carries another version: the folder is
 ///   replaced if it is still exactly what GMNB wrote, else kept (the
 ///   user's now, and not looked at again);
-/// - a folder that couldn't be read (permission denied, an I/O error) is
-///   left as it is, its record too, and said in [`Pass::failed`]: the next
-///   start looks again. It is never taken as the user's;
 /// - a folder that couldn't be written is tried again at the next start,
-///   and its embedded copy stands in until then.
+///   and its embedded copy stands in until then;
+/// - a folder an older GMNB wrote that couldn't be looked at, read
+///   (permission denied, an I/O error: it is never taken as the user's for
+///   that) or replaced (a read-only themes folder, a full disk; or one
+///   still as the older GMNB wrote it took its place meanwhile) is left as
+///   it is, its record too, and said in [`Pass::failed`]; it is in
+///   [`Pass::embedded`], so that GMNB's own copy of the theme is served
+///   for this run in its place, and the next start tries again.
 ///
 /// A theme's record moves to this GMNB's digest only when GMNB wrote or
 /// replaced its folder, or read it in full and found it either changed
@@ -205,13 +215,17 @@ pub fn install(themes: &Path, built_in: &[BuiltIn], record: &Record) -> Pass {
         let now = digest(theme);
         match record.get(theme.id) {
             Some(last) if *last == now => {}
+            // Each way this ends either resolves the folder (replaced, or
+            // read in full and found changed: the record moves) or has
+            // GMNB's own copy stand in for it this run (`stand_in`: the
+            // record stays, and the next start tries again). Never neither:
+            // a folder at the record's old digest is one an older GMNB
+            // wrote, which this GMNB may not load.
             Some(last) => match fs::symlink_metadata(&target) {
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                Err(e) => pass
-                    .failed
-                    .push(format!("{}: {e}; left as it is", target.display())),
+                Err(e) => stand_in(&mut pass, id, format!("{}: {e}", target.display())),
                 Ok(_) => match read_digest(&target) {
-                    Err(e) => pass.failed.push(unread(&target, &e)),
+                    Err(e) => stand_in(&mut pass, id, unread(&target, &e)),
                     Ok(found) if found.as_deref() != Some(last.as_str()) => {
                         // The user's now: kept, and not looked at again.
                         pass.record.insert(id, now);
@@ -229,17 +243,25 @@ pub fn install(themes: &Path, built_in: &[BuiltIn], record: &Record) -> Pass {
                         // is read, as above. One still as GMNB wrote it
                         // keeps the record, and the next start replaces it.
                         Ok(Replaced::Taken) => match read_digest(&target) {
-                            Err(e) => pass.failed.push(unread(&target, &e)),
+                            Err(e) => stand_in(&mut pass, id, unread(&target, &e)),
                             Ok(found) if found.as_deref() != Some(last.as_str()) => {
                                 pass.record.insert(id, now);
                             }
-                            Ok(_) => {}
+                            Ok(_) => stand_in(
+                                &mut pass,
+                                id,
+                                format!(
+                                    "couldn't update {}: a folder still as an older GMNB wrote \
+                                     it took its place meanwhile",
+                                    target.display()
+                                ),
+                            ),
                         },
-                        Err(e) => pass.failed.push(format!(
-                            "couldn't update {}: {e}; the version there stays, and the next \
-                             start tries again",
-                            target.display()
-                        )),
+                        Err(e) => stand_in(
+                            &mut pass,
+                            id,
+                            format!("couldn't update {}: {e}", target.display()),
+                        ),
                     },
                 },
             },
@@ -263,12 +285,20 @@ pub fn install(themes: &Path, built_in: &[BuiltIn], record: &Record) -> Pass {
     pass
 }
 
-/// [`Pass::failed`]'s line for the folder `target`, which couldn't be read.
+/// What went wrong reading the folder `target`.
 fn unread(target: &Path, e: &io::Error) -> String {
-    format!(
-        "couldn't read {}: {e}; it is left as it is, and the next start looks again",
-        target.display()
-    )
+    format!("couldn't read {}: {e}", target.display())
+}
+
+/// The folder of the built-in theme `id`, at its record's old digest,
+/// wasn't resolved this pass (`why`): it is left as it is, its record too,
+/// and GMNB's own copy of the theme stands in for it this run.
+fn stand_in(pass: &mut Pass, id: String, why: String) {
+    pass.failed.push(format!(
+        "{why}; it is left as it is, GMNB's own copy of the theme is used for this run, and \
+         the next start tries again"
+    ));
+    pass.embedded.push(id);
 }
 
 /// *Restore built-in themes*: the folder of each theme of `built_in` with

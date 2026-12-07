@@ -204,7 +204,8 @@ edit, delete or replace.
   replaces its folder only if the folder is still exactly what GMNB wrote.
   A folder you changed is kept, without a word. One that can't be read
   (a file in it you may not read, an I/O error) is left as it is, said
-  on stderr, and looked at again at the next start. For the new version,
+  on stderr, and looked at again at the next start; meanwhile GMNB uses
+  its own copy of the theme in its place, as below. For the new version,
   delete or move your folder (to a name of your own, such as
   `aurora-mine`, it lists as a theme of yours) and restore.
 - **A folder of yours with a built-in theme's id**, one GMNB didn't write,
@@ -219,11 +220,15 @@ edit, delete or replace.
   you to delete.
 - **If a folder can't be written** (a read-only home, a full disk), GMNB
   uses its own copy of the theme for that run, says so on stderr, and
-  tries again at the next start.
+  tries again at the next start. So it does when a folder an older GMNB
+  wrote can't be updated (a read-only themes folder, a full disk) or
+  read: that folder is left as it is, and isn't used or listed for that
+  run, since an older GMNB's theme may not load in this one.
 - **The list.** Settings lists the base look ("GMNB") first, then the
-  built-in themes that have a folder, then every other theme folder by
-  id, then `GMNB_THEME_DIR`'s theme. A theme GMNB installed is marked
-  "Comes with GMNB".
+  built-in themes that have a folder (or GMNB's own copy standing in for
+  one, as above), then every other theme folder by id, then
+  `GMNB_THEME_DIR`'s theme. A theme GMNB installed is marked "Comes with
+  GMNB".
 - **Opened while a theme compiles** its [modules](#modules), Settings
   lists the themes by their folders' names, under a line "Compiling…",
   and runs no theme's file. Any of them can be chosen. The names, the
