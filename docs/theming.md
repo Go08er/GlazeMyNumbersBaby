@@ -220,10 +220,12 @@ edit, delete or replace.
   you to delete.
 - **If a folder can't be written** (a read-only home, a full disk), GMNB
   uses its own copy of the theme for that run, says so on stderr, and
-  tries again at the next start. So it does when a folder an older GMNB
-  wrote can't be updated (a read-only themes folder, a full disk) or
-  read: that folder is left as it is, and isn't used or listed for that
-  run, since an older GMNB's theme may not load in this one.
+  tries again at the next start; or, for one you deleted and are
+  restoring, when you press *Restore built-in themes* again. So it does
+  when a folder an older GMNB wrote can't be updated (a read-only themes
+  folder, a full disk) or read: that folder is left as it is, and isn't
+  used or listed for that run, since an older GMNB's theme may not load
+  in this one.
 - **The list.** Settings lists the base look ("GMNB") first, then the
   built-in themes that have a folder (or GMNB's own copy standing in for
   one, as above), then every other theme folder by id, then
