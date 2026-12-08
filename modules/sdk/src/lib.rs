@@ -1237,3 +1237,18 @@ pub fn give_any(write: impl FnOnce(&mut value::Encoder)) -> i32 {
         None => 0,
     }
 }
+
+// (Below the rest, so that the rest keeps its lines: a panic's location is
+// in a module's bytes, and what a theme doesn't use changes none of them.)
+
+/// The theme table, typed, and written into the module at compile time
+/// ([`theme_section!`]).
+pub mod theme;
+
+/// Shorter ways to write a value: `e.field("radius", 8.0)`.
+pub mod style;
+
+/// The theme's options as `ctx.options` has them: `ctx`'s readers by
+/// shorter names, and a colour's and a choice's.
+#[cfg(target_arch = "wasm32")]
+pub mod options;
