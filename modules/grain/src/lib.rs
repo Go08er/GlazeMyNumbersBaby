@@ -15,8 +15,8 @@
 //! | `fill(size, seed, r, g, b, a, opacity)` | Fills the module's picture with `size × size` speckles (1 to 512) and answers where in memory it is, premultiplied RGBA, for `picture:take(grain, at, size, size)`; 0 for a size it doesn't make. |
 //!
 //! Its picture never changes by itself, so a theme fills it once and takes
-//! it once: a module stopped at its deadline starts afresh, but the picture
-//! taken stays the theme's.
+//! it once. A picture taken stays the theme's, whatever becomes of the
+//! module's memory (a theme's own `theme.wasm` starts afresh after a trap).
 
 #![no_std]
 

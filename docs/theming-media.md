@@ -324,9 +324,12 @@ end
   is made once. A take of the bytes the layer shows already costs
   nothing.
 - **A module that has nothing yet.** `render` answering 0, or `made` 0
-  for a ramp the theme believes made, means the module has started
-  afresh and has no ramps: write everything again (every slot's ramp and
-  snapshots) and ask once more. Swirls' `forget` does that.
+  for a ramp the theme believes made, means the module has no ramp there,
+  as a fresh one has: write everything again (every slot's ramp and
+  snapshots) and ask once more. Swirls' `forget` does that. (A module the
+  theme's Luau calls is fresh when the theme loads, and keeps its memory
+  for the theme's run, after a trap too; the same code in a theme's own
+  `theme.wasm` starts afresh after a trap.)
 - **Moving it.** The field changes slowly, so working it out every frame
   is wasteful. Compute it a few times a second, write the snapshot after
   it to part 1, and let the module glide between the two (`glide` 1, `mix`
@@ -408,7 +411,8 @@ end
 draw:tile(grain, 0, 0, frame.width, frame.height)
 ```
 
-A picture taken stays the theme's when the module starts afresh: only an
+A picture taken stays the theme's whatever becomes of the module's
+memory (a theme's own `theme.wasm` starts afresh after a trap): only an
 untaken fill has to be made again.
 
 ### `draw:image`, in full
