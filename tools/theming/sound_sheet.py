@@ -12,7 +12,7 @@ A row's left picture is the sound itself, or an event's first take, on its
 own time scale (its length is written beside it). Its right picture, for an
 event, is the whole file: eight takes, or the typing run. Frequency runs
 from 100 Hz at the bottom to 16 kHz at the top, an octave every 11 pixels;
-brightness is level, 70 dB from black to white-hot. The waveform's frame is
+brightness is level, 70 dB from black to white-hot, the louder channel's. The waveform's frame is
 the events' peak budget (0.71 of full scale) and its inner line the sounds'
 (0.5).
 
@@ -174,7 +174,12 @@ def panel(pic, x, y, width, left, right, seconds):
     """The first `seconds` of a sound at (x, y): waveform over spectrogram,
     with a time scale."""
     frames = max(1, int(seconds * RATE))
-    mono = [(a + b) / (2 * FULL) for a, b in zip(left[:frames], right[:frames])]
+    # Each channel's spectrum, the louder of the two in each bin (as the
+    # waveform's peak is): their average cancelled a tone whose channels
+    # are of opposite polarity (round 10, R10-4). One, if they're the same.
+    channels = [[a / FULL for a in left[:frames]]]
+    if right[:frames] != left[:frames]:
+        channels.append([b / FULL for b in right[:frames]])
     # The waveform: the loudest sample of either channel under each pixel.
     pic.box(x, y, width, WAVE_H, (26, 27, 36))
     mid = y + WAVE_H // 2
@@ -197,7 +202,9 @@ def panel(pic, x, y, width, left, right, seconds):
     edges = [F_LOW * 2 ** (octaves * i / SPEC_H) / hz for i in range(SPEC_H + 1)]
     for px in range(0, width, 2):
         centre = int((px + 1) * frames / width)
-        levels = transform.levels(mono, centre)
+        levels = transform.levels(channels[0], centre)
+        for other in channels[1:]:
+            levels = [max(p, q) for p, q in zip(levels, transform.levels(other, centre))]
         for row in range(SPEC_H):
             lo, hi = edges[row], edges[row + 1]
             a, b = int(lo), min(int(hi) + 1, bins - 1)
@@ -217,8 +224,11 @@ def panel(pic, x, y, width, left, right, seconds):
         for px in range(0, width, 6):
             pic.dot(x + px, top + SPEC_H - 1 - row, (90, 92, 110))
         pic.text(x + 2, top + SPEC_H - 9 - row, name, (150, 152, 170))
-    # Time: a mark every 10 ms, 100 ms or second, whichever gives a few.
-    step = next(s for s in (0.01, 0.05, 0.1, 0.5, 1.0, 5.0) if seconds / s <= 12)
+    # Time: a mark every 10 ms, 100 ms or second, whichever gives a few
+    # (past a minute, 10 s or a larger power of ten: round 10, R10-3).
+    step = next((s for s in (0.01, 0.05, 0.1, 0.5, 1.0, 5.0) if seconds / s <= 12), None)
+    if step is None:
+        step = 10.0 ** math.ceil(math.log10(seconds / 12))
     t = 0.0
     while t <= seconds + 1e-9:
         px = min(width - 1, int(t / seconds * width))
