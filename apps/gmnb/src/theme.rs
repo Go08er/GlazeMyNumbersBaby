@@ -698,13 +698,16 @@ impl Hub {
     /// The themes folder changed (Settings saw it, or restored a theme): a
     /// chosen theme whose folder is gone gives way to the base look, with a
     /// toast, as one missing at start does; one that was missing and is
-    /// back is loaded. Whether it did either.
+    /// back is loaded; one running from GMNB's own copy whose folder was
+    /// written is loaded from it. Whether it did any (or, for one that
+    /// failed, noted its folder).
     pub fn sync_installed(&self) -> bool {
         let id = self.active();
         if id.is_empty() {
             return false;
         }
-        let there = self.sources().iter().any(|s| s.id == id);
+        let now = self.sources().into_iter().find(|s| s.id == id);
+        let there = now.is_some();
         // Showing, chosen and failed to load (its source is kept then), or
         // waiting for its modules: each gives way when its folder goes, and
         // is told, with the reason now that the folder is gone, not the one
@@ -715,6 +718,33 @@ impl Hub {
             || self.pending.borrow().is_some();
         if (loaded && !there) || (self.missing.get() && there) {
             self.load(&id, Load::Watch);
+            return true;
+        }
+        // A built-in theme running from GMNB's own copy (its folder
+        // couldn't be written) whose folder is there now (*Restore built-in
+        // themes* wrote it): the theme is taken from its folder, so that
+        // Settings' watch looks there for its modules (Astra's round 22:
+        // live reload waited for *Reload theme*). The folder is GMNB's own
+        // copy, as written; a module compiled from the same bytes is taken
+        // as it is. One that failed only has its folder noted, and isn't
+        // run again for it (a theme switched off stays off).
+        let Some(now) = now.filter(|s| s.origin == Origin::Folder) else {
+            return false;
+        };
+        let own_copy = |s: &Source| s.id == id && s.origin == Origin::BuiltIn;
+        let running = self
+            .pending
+            .borrow()
+            .as_ref()
+            .map(|p| own_copy(&p.theme.source));
+        let running = running.or_else(|| self.with_theme(|t| t.map(|t| own_copy(&t.source))));
+        if running == Some(true) {
+            self.load(&id, Load::Watch);
+            return true;
+        }
+        let mut failed = self.failed.borrow_mut();
+        if failed.as_ref().is_some_and(own_copy) {
+            *failed = Some(now);
             return true;
         }
         false

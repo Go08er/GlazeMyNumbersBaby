@@ -256,6 +256,9 @@ to use instead; move it aside and restore to get 0.4's.
   module is watched at the path the theme names; a link is watched as
   itself, not followed, so rebuilding the file a link leads to needs
   *Reload*;
+- a built-in theme running from GMNB's own copy (its folder couldn't be
+  written) is loaded from its folder once *Restore built-in themes* writes
+  it, and its modules are watched there from then;
 - an edited `theme.luau` is not run again by itself: press *Reload theme*.
 
 Nothing watches the folder while Settings is closed. If the chosen theme
