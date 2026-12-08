@@ -5,7 +5,24 @@ owner's source of truth for `v0.4.0` and later work, and it supersedes earlier
 rules: older plans, briefs, review rules and review notes, and any
 "coordinator's ruling" recorded in commit messages.
 
-The short version:
+## Asked to make a theme?
+
+A theme for GMNB is a folder in the user's themes folder, made without
+touching this repository: never edit GMNB's code for it, never add it to
+`apps/gmnb/themes/` (the three built-in themes only), never rebuild GMNB.
+The folder is `${XDG_DATA_HOME:-$HOME/.local/share}/gmnb/themes/<id>/`, or in
+the Flatpak `~/.var/app/io.github.Go08er.GlazeMyNumbersBaby/data/gmnb/themes/<id>/`
+(the folder's name is the id: lower-case letters, digits, `-`, `_`). It
+holds `theme.luau` (Luau: most themes, no build step,
+[docs/theming.md](docs/theming.md#quick-start-a-theme-of-your-own)) or
+`theme.wasm` (a module built from Rust with `modules/sdk`, as its own crate
+outside this repository:
+[docs/theming-wasm.md](docs/theming-wasm.md#quick-start-a-rust-theme-of-your-own)),
+never both.
+
+## Working on GMNB itself
+
+The short version of `docs/directions.md`:
 
 - Third-party themes are trusted desktop plugins, not malware. Fix real bugs an
   honest theme author or a normal user would hit; adversarial toolkit/compiler

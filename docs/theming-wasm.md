@@ -16,6 +16,134 @@ This guide is about what is different. What a theme is (its table,
 `style`, the layers, options, sounds) is in [theming.md](theming.md) and
 [theming-media.md](theming-media.md); read those first.
 
+## Quick start: a Rust theme of your own
+
+A theme is a folder in your themes folder, and a Rust theme is a crate of
+your own, anywhere on your machine, that builds that folder's
+`theme.wasm`. You don't change GMNB for it: no patch and no rebuild of
+the calculator, nothing in GMNB's `apps/gmnb/themes/` (which holds the
+three themes GMNB ships) or `modules/`.
+
+1. Rust's WebAssembly target, once: `rustup target add wasm32-unknown-unknown`.
+2. A crate, `mytheme/`, of three files:
+
+   `Cargo.toml`: the SDK, `gmnb-sdk`, from GMNB's repository, at the
+   release you write for:
+
+   ```toml
+   [package]
+   name = "mytheme"
+   version = "0.1.0"
+   edition = "2024"
+
+   [lib]
+   crate-type = ["cdylib"]
+
+   [dependencies]
+   gmnb-sdk = { git = "https://github.com/Go08er/GlazeMyNumbersBaby", tag = "v0.4.1", features = ["panic-handler"] }
+
+   [profile.release]
+   lto = true
+   codegen-units = 1
+   panic = "abort"
+   strip = true
+
+   # A workspace of its own, wherever the folder is.
+   [workspace]
+   ```
+
+   (With a checkout of GMNB's source, `path = "/path/to/GlazeMyNumbersBaby/modules/sdk"`
+   in place of `git` and `tag` does the same. The SDK of `v0.4.0` has the
+   encoder but not the helpers below, [`theme`, `style` and
+   `options`](#the-sdks-helpers): with it, a build script writes the table,
+   as GMNB 0.4.0's template did.)
+
+   `.cargo/config.toml`: so that `cargo build` makes WebAssembly, with
+   SIMD (GMNB turns relaxed SIMD off: don't enable it):
+
+   ```toml
+   [build]
+   target = "wasm32-unknown-unknown"
+
+   [target.wasm32-unknown-unknown]
+   rustflags = ["-C", "target-feature=+simd128"]
+   ```
+
+   `src/lib.rs`: the theme. Its table is a constant, written into the
+   module as it compiles; its hooks are exports. This one is the Luau
+   quick start's theme ([Quick start](theming.md#quick-start-a-theme-of-your-own)),
+   op for op:
+
+   ```rust
+   #![no_std]
+
+   use gmnb_sdk::colors::{self, Base};
+   use gmnb_sdk::drawing as draw;
+   use gmnb_sdk::theme::{Opt, Theme};
+   use gmnb_sdk::{GradientKind, Paint, Placement, ctx, frame, give_any, options};
+
+   const THEME: Theme = Theme::new("My theme")
+       .description("An accent of my choosing, rounder keys, a soft sky.")
+       .options(&[Opt::color("accent", "Accent", "#2f9e8f")]);
+   gmnb_sdk::theme_section!(THEME);
+
+   fn palette() -> Base {
+       colors::base(ctx::dark(), options::color("accent"))
+   }
+
+   #[unsafe(no_mangle)]
+   pub extern "C" fn style() -> i32 {
+       let c = palette();
+       give_any(|e| {
+           e.table()
+               .field("colors", &c)
+               .field_table("shape", |e| {
+                   e.field("radius", 14.0);
+               })
+               .end();
+       })
+   }
+
+   #[unsafe(no_mangle)]
+   pub extern "C" fn draw_background() -> f64 {
+       let c = palette();
+       let sky = Paint::gradient(
+           GradientKind::Linear,
+           &[c.bg, colors::mix(c.bg, c.accent, 0.25)],
+           None,
+           &Placement { angle: 180.0, ..Placement::default() },
+       );
+       draw::rect(0.0, 0.0, frame::width(), frame::height(), sky);
+       f64::NAN // this picture stands until something changes
+   }
+   ```
+3. Build it and put the module in place, as `<id>/theme.wasm` in the themes
+   folder (the folder's name is the theme's id). Copied beside its place
+   and renamed into it, so GMNB never reads half a file:
+
+   ```sh
+   cargo build --release
+   themes="${XDG_DATA_HOME:-$HOME/.local/share}/gmnb/themes"
+   # In the Flatpak: themes="$HOME/.var/app/io.github.Go08er.GlazeMyNumbersBaby/data/gmnb/themes"
+   mkdir -p "$themes/mytheme"
+   cp target/wasm32-unknown-unknown/release/mytheme.wasm "$themes/mytheme/.theme.wasm.new"
+   mv -f "$themes/mytheme/.theme.wasm.new" "$themes/mytheme/theme.wasm"
+   ```
+
+   (A package whose name has a `-` makes a file with a `_`.) The template's
+   `install.sh` does these steps in one: `./install.sh` (or
+   `./install.sh --flatpak`), the theme's id being its folder's name
+   unless given.
+4. In GMNB open Settings → Appearance and choose **My theme**. While
+   Settings is open with it chosen, every new `theme.wasm` is loaded by
+   itself: build, install, look. (Otherwise choose it again, or press
+   *Reload theme*.) Errors, notes and what the theme prints show under it
+   in Settings, and on stderr.
+
+For a fuller start, copy `modules/template` out of GMNB's source
+([below](#start-from-the-template)): it has `install.sh` and
+`.cargo/config.toml` already.
+
 ## The folder
 
 ```
@@ -24,8 +152,9 @@ ${XDG_DATA_HOME:-$HOME/.local/share}/gmnb/themes/mytheme/
   fonts/ images/ sounds/   whatever its table and its calls name
 ```
 
-(In the Flatpak the themes folder is elsewhere: Settings → Theme → *Open
-themes folder* opens it.)
+(In the Flatpak the themes folder is
+`~/.var/app/io.github.Go08er.GlazeMyNumbersBaby/data/gmnb/themes/`.
+Settings → Theme → *Open themes folder* opens it either way.)
 
 - A folder with `theme.wasm` and no `theme.luau` is a theme. A folder with
   both doesn't load: "the folder has both theme.luau and theme.wasm: a
@@ -49,85 +178,70 @@ for reference.
 
 | File | What it is |
 |---|---|
-| `Cargo.toml` | A `cdylib` crate depending on the SDK, `modules/sdk` (`gmnb-sdk`), for its code and for its build script. |
-| `build.rs` | Runs `src/table.rs`'s `theme` on your machine and writes the table into the module (below). |
-| `src/table.rs` | The theme table: what a Luau theme's file returns, less the hooks. |
-| `src/lib.rs` | The hooks, each an exported function. |
+| `Cargo.toml` | A `cdylib` crate depending on the SDK, `modules/sdk` (`gmnb-sdk`). |
+| `.cargo/config.toml` | `cargo build` there makes WebAssembly, with SIMD. |
+| `install.sh` | Builds the module and installs it in the themes folder (`--flatpak`: the Flatpak's). |
+| `src/lib.rs` | The theme: its table, the constant `THEME`, and its hooks, each an exported function. |
 
 Copy it out and make it yours:
 
-1. `cp -r path/to/gmnb/modules/template mytheme`
-2. In `mytheme/src/table.rs`, give the theme its name (`.str("Template")`).
-   In `mytheme/Cargo.toml`: name the package (`name = "mytheme"`); point
-   both `path = "../sdk"` at the SDK (`path = "/path/to/gmnb/modules/sdk"`);
-   and add at the end, since the template took these from the workspace it
-   came from:
+1. `cp -r path/to/gmnb/modules/template mytheme` (anywhere outside GMNB's
+   source).
+2. In `mytheme/Cargo.toml`, name the package (`name = "mytheme"`), and take
+   the SDK from git, with a workspace and a release profile of its own,
+   since the template took these from the workspace it came from: the
+   whole file is the quick start's
+   ([Quick start: a Rust theme of your own](#quick-start-a-rust-theme-of-your-own)).
+3. In `mytheme/src/lib.rs`, give the theme its name
+   (`Theme::new("Template")`).
+4. `./install.sh`: built, and installed as the theme `mytheme` (the
+   folder's name; `./install.sh myid` for another, `./install.sh --flatpak`
+   for the Flatpak's themes folder). Choose it in Settings. While Settings
+   is open with it chosen, each `./install.sh` reloads it.
 
-   ```toml
-   [workspace]
-
-   [profile.release]
-   opt-level = 3
-   lto = true
-   codegen-units = 1
-   panic = "abort"
-   strip = true
-   ```
-3. Build it (Rust's `wasm32-unknown-unknown` target: `rustup target add
-   wasm32-unknown-unknown`), and copy the module into a theme folder:
-
-   ```sh
-   cd mytheme
-   cargo build --release --target wasm32-unknown-unknown
-   themes="${XDG_DATA_HOME:-$HOME/.local/share}/gmnb/themes"
-   mkdir -p "$themes/mytheme"
-   cp target/wasm32-unknown-unknown/release/mytheme.wasm \
-      "$themes/mytheme/theme.wasm"
-   ```
-
-   (In the Flatpak, put it in the folder *Open themes folder* opens.)
-4. Choose it in Settings. While Settings is open, each build copied in
-   reloads it.
-
-`RUSTFLAGS="-C target-feature=+simd128"` lets the compiler use SIMD.
-Relaxed SIMD is off in GMNB: don't enable it.
-
-What the template's code does, in three pieces. Its option, in
-`src/table.rs` (Settings shows it under the theme):
+What the template's code does, in three pieces. Its table: a name, one
+option (Settings shows it under the theme) and the keypad's flags, written
+into the module's `gmnb.theme` section as it compiles:
 
 ```rust
-e.key("options").list()
-    .table()
-    .key("id").str(ACCENT).key("type").str("color")
-    .key("label").str("Accent").key("default").str(DEFAULT_ACCENT)
-    .end()
-    .end();
+const THEME: Theme = Theme::new("Template")
+    .description("A starting point: one accent of your choosing, a dusk sky, keys that answer.")
+    .author("GMNB contributors")
+    .license("MIT")
+    .options(&[Opt::color(ACCENT, "Accent", DEFAULT_ACCENT)])
+    .keypad(Layer::new().pointer().events(&[("press", PRESS)]));
+
+gmnb_sdk::theme_section!(THEME);
 ```
 
-Its `style`, in `src/lib.rs`, the guide's Typewriter
+Its `style`, the guide's Typewriter
 ([theming.md](theming.md#a-theme-in-twenty-lines)): the option read from
 `ctx`, the base colours for it, and a table of any size handed back with
 the SDK's `give_any`:
 
 ```rust
 fn accent() -> Rgba {
-    let mut buf = [0u8; 16];
-    ctx::option_text(table::ACCENT, &mut buf)
-        .and_then(colors::hex)
-        .or_else(|| colors::hex(table::DEFAULT_ACCENT))
+    options::color(ACCENT)
+        .or_else(|| colors::hex(DEFAULT_ACCENT))
         .unwrap_or(colors::WHITE)
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn style() -> i32 {
     let c = colors::base(ctx::dark(), Some(accent()));
+    let corner = 8.0;
     give_any(|e| {
-        e.table();
-        e.key("colors").table();
-        // … each of c's colours, as `e.key("bg"); draw::write_color(e, c.bg);`
-        e.end();
-        e.key("shape").table().key("radius").number(8.0).end();
-        e.end();
+        e.table()
+            .field("colors", &c)
+            .field_table("shape", |e| {
+                e.field("radius", corner)
+                    .field("row_radius", corner)
+                    .field("card_radius", corner * 2.0);
+            })
+            .field_table("keys", |e| {
+                e.field("gap", 2.0);
+            })
+            .end();
     })
 }
 ```
@@ -145,6 +259,101 @@ pub extern "C" fn draw_background() -> f64 {
     draw::rect(0.0, 0.0, w, h, sky);
     draw::circle(math::modulo(frame::time() * 12.0, w), 40.0, 1.5, Paint::color(colors::WHITE));
     1.0 / 15.0
+}
+```
+
+## The SDK's helpers
+
+What a Rust theme writes by hand most (its table, a style, its options
+read back) the SDK has typed helpers for. They are spellings over the
+encoder (`value::Encoder`, [Values](#values)): the bytes are the ones the
+encoder's own calls write for the same keys, code written with the
+encoder alone works as it did, and a helper a theme doesn't call adds
+nothing to its module.
+
+**`gmnb_sdk::theme`: the table.** A `Theme` is built in a constant, and
+`gmnb_sdk::theme_section!(THEME)` writes it into the module's
+`gmnb.theme` section at compile time (no build script; a number that
+isn't finite fails the build):
+
+| Call | Writes |
+|---|---|
+| `Theme::new(name)` | `api = 1`, `name` |
+| `.description(s)`, `.author(s)`, `.version(s)`, `.license(s)` | the same keys |
+| `.fonts(&["fonts/a.ttf"])`, `.credits(&[Credit::new(title, file)])` | `fonts`, `credits` |
+| `.options(&[…])` | `options`, in that order |
+| `.background(l)`, `.keypad(l)`, `.display(l)`, `.overlay(l)` | `layers`: each `Layer::new()` with `.pointer()`, `.events(&[("press", 0.4)])`, `.fade(false)` |
+
+An option is made by its type's constructor, then what differs:
+`Opt::choice(id, label, default, &[(id, label), …])`,
+`Opt::color(id, label, "#rrggbb")`, `Opt::toggle(id, label, true)`,
+`Opt::slider(id, label, min, max, step, default)` (`.percent()` for
+`format = "percent"`), `Opt::note(id, label)`; then `.group(g)`,
+`.description(d)`, `.preview()` and `.visible()` (the `preview` and
+`visible` exports serve it) and `.actions(&[Action::new(label).tooltip(t)])`
+(the `action` export runs them). The hooks are told an option and a choice
+by index: `THEME.option(i)` is the option (`.id()`), and
+`.choice_id(c)` the choice's id.
+
+A table with more than these (sounds made at the top, as `declared`, and
+the `sounds` table) is written in a build script instead, as before:
+`THEME.write_with(&mut encoder, |e| { e.key("declared")…; })` writes the
+same table with the rest added, and the build script puts the frame in a
+`static` with `#[unsafe(link_section = "gmnb.theme")]`, as Aurora's
+`build.rs` does.
+
+**`gmnb_sdk::style`: values, shorter.** `e.field(key, value)` writes a key
+and its value in one call; `e.field_table(key, |e| …)` and
+`e.field_list(key, |e| …)` open a table or a list, fill it and close it,
+so what is opened is closed; `e.item(value)` is a list's entry. A value is
+a number, a bool, a string, an `Rgba` (as `{ r, g, b, a }`), a list or
+array of them, a style's gradient (`Gradient::linear(angle, &colors)`,
+`radial(at, …)`, `conic(angle, at, …)`, `.stops(&[…])`), the base look's
+colours (`&colors::Base`, all 19), a `drawing::Shadow` (or a list) and a
+`&drawing::Font`. A type of the theme's own implements `style::Field` to
+be one too.
+
+**`gmnb_sdk::options`: what the user chose.** `options::color(id)` (a
+colour option as a colour), `options::is(id, choice)` (whether a choice
+or text option is that), `options::on(id)` (a toggle), `options::number(id)`
+(a slider), `options::text(id, &mut buf)`; each reads `ctx.options`, the
+default until the user changes it.
+
+A worked example: a theme with a palette to choose from, a toggle and a
+slider, its style built from them.
+
+```rust
+use gmnb_sdk::style::Gradient;
+use gmnb_sdk::theme::{Opt, Theme};
+use gmnb_sdk::{colors, ctx, give_any, options};
+
+const PALETTES: &[(&str, &str)] = &[("dusk", "Dusk"), ("sea", "Sea")];
+
+const THEME: Theme = Theme::new("Palettes").options(&[
+    Opt::choice("palette", "Palette", "dusk", PALETTES).group("Look"),
+    Opt::toggle("round", "Round keys", true).group("Look"),
+    Opt::slider("gap", "Key gap", 0.0, 8.0, 1.0, 2.0).group("Look"),
+]);
+gmnb_sdk::theme_section!(THEME);
+
+#[unsafe(no_mangle)]
+pub extern "C" fn style() -> i32 {
+    let accent = if options::is("palette", "sea") { "#1f8a9e" } else { "#c2569b" };
+    let accent = colors::hex(accent).unwrap_or(colors::WHITE);
+    let c = colors::base(ctx::dark(), Some(accent));
+    let radius = if options::on("round") { 999.0 } else { 6.0 };
+    give_any(|e| {
+        e.table()
+            .field("colors", &c)
+            .field_table("keys", |e| {
+                e.field("radius", radius)
+                    .field("gap", options::number("gap"))
+                    .field_table("equals", |e| {
+                        e.field("background", Gradient::linear(135.0, &[c.accent, colors::complement(c.accent)]));
+                    });
+            })
+            .end();
+    })
 }
 ```
 
@@ -166,11 +375,13 @@ what a Luau table holds: `api`, `name`, `description`, `author`,
   names in `sounds` and in what `sound` returns. The same sound declared
   twice is two ids (made once).
 
-The template's `build.rs` writes the section with the SDK's encoder (the
-format is below) into a `static` with
-`#[unsafe(link_section = "gmnb.theme")]`, which `src/lib.rs` includes. A
-module without its `gmnb.theme` section isn't loaded; a table GMNB can't
-read is the theme's load error, shown in Settings.
+The section is a frame (the format is below) in a `static` with
+`#[unsafe(link_section = "gmnb.theme")]`. The template's
+`theme_section!(THEME)` makes it from a `Theme` constant at compile time
+([The SDK's helpers](#the-sdks-helpers)); a build script can write it with
+the SDK's encoder instead, as Aurora's `build.rs` does (its table has
+sounds). A module without its `gmnb.theme` section isn't loaded; a table
+GMNB can't read is the theme's load error, shown in Settings.
 
 ## The hooks: exports
 

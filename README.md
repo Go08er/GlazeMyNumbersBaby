@@ -68,6 +68,34 @@ unexpectedly while a theme loads, compiles or paints, the next start shows
 the base look and says which theme was on, until you choose it again or
 press *Reload*. `gmnb --theme base` always starts in the base look.
 
+### Creating a theme (without modifying GMNB)
+
+A theme is a folder of its own in your themes folder, never a change to
+GMNB's source: you don't patch or rebuild the calculator, and nothing
+goes into `apps/gmnb/themes/` (that holds the three themes GMNB ships).
+
+| | Themes folder (the folder's name is the theme's id) |
+|---|---|
+| GMNB | `${XDG_DATA_HOME:-$HOME/.local/share}/gmnb/themes/<id>/` |
+| Flatpak | `~/.var/app/io.github.Go08er.GlazeMyNumbersBaby/data/gmnb/themes/<id>/` |
+
+Settings → Appearance → Theme → *Open themes folder* opens it. Then pick a
+route:
+
+- **Luau, `<id>/theme.luau`**: one text file, no build step, for most
+  themes. Choose it in Settings; after each edit press *Reload theme*. Slow
+  per-pixel work goes in a WebAssembly helper module the theme ships beside
+  it. Start with the [quick start](docs/theming.md#quick-start-a-theme-of-your-own).
+- **WebAssembly, `<id>/theme.wasm`**: the whole theme compiled, from Rust
+  with GMNB's SDK (or any language that makes a WebAssembly module), for
+  heavy effects. A crate of your own, anywhere, builds it: the
+  [quick start](docs/theming-wasm.md#quick-start-a-rust-theme-of-your-own)
+  gives its three files, and `modules/template` is a fuller start with an
+  `install.sh`. While Settings is open with the theme chosen, GMNB loads
+  each new build by itself.
+
+A folder holds one of the two files, not both.
+
 ### Upgrading from 0.3: themes
 
 0.4 removed `draw:field`, `gmnb.ramp` and `gmnb.noise`. Aurora and Swirls

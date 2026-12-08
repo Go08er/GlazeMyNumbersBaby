@@ -40,24 +40,91 @@ theme that crashes GMNB is the theme's fault: the next start falls back to
 the base look, until the theme is chosen again or reloaded
 ([When GMNB ends while a theme is on](#when-gmnb-ends-while-a-theme-is-on)).
 
+## Quick start: a theme of your own
+
+A theme is a folder in your themes folder. You make it without changing
+GMNB: no patch and no rebuild of the calculator, and nothing in GMNB's
+`apps/gmnb/themes/` (which holds the three themes GMNB ships).
+
+1. Make the folder. Its name is the theme's id: lower-case letters,
+   digits, `-` and `_`.
+
+   ```sh
+   themes="${XDG_DATA_HOME:-$HOME/.local/share}/gmnb/themes"
+   # In the Flatpak: themes="$HOME/.var/app/io.github.Go08er.GlazeMyNumbersBaby/data/gmnb/themes"
+   mkdir -p "$themes/starter"
+   ```
+
+2. Save this as `theme.luau` in it (`$themes/starter/theme.luau`):
+
+   ```lua
+   return {
+   	api = 1,
+   	name = "Starter",
+   	description = "My first theme: an accent of my choosing, rounder keys, a soft sky.",
+   	options = {
+   		{ id = "accent", type = "color", label = "Accent", default = "#2f9e8f" },
+   	},
+   	style = function(ctx)
+   		return {
+   			colors = gmnb.base(ctx.dark, ctx.options.accent),
+   			shape = { radius = 14 },
+   		}
+   	end,
+   	layers = {
+   		background = {
+   			draw = function(draw, frame)
+   				local c = gmnb.base(frame.ctx.dark, frame.ctx.options.accent)
+   				local sky = gmnb.linear({ angle = 180, colors = { c.bg, gmnb.mix(c.bg, c.accent, 0.25) } })
+   				draw:rect(0, 0, frame.width, frame.height, sky)
+   				return nil -- this picture stands until something changes
+   			end,
+   		},
+   	},
+   }
+   ```
+
+3. In GMNB open Settings → Appearance and choose **Starter** under Theme.
+   Its accent option shows under it.
+4. Edit `theme.luau`, save, and press *Reload theme* (GMNB doesn't run an
+   edited `theme.luau` again by itself). Errors and notes show under the
+   theme in Settings, and on stderr.
+
+**Which route.** Luau, as above, suits most themes: one text file and no
+build step, the whole API, and pictures, sounds and options
+([Pictures and sound](theming-media.md)). Work too slow for Luau within a
+frame (a colour worked out for every pixel) goes in a WebAssembly helper
+module the theme ships beside `theme.luau` and calls
+([Modules](#modules)). A theme that is all compiled code, `theme.wasm`, is
+for heavy effects throughout: written in Rust with GMNB's SDK, or any
+language that makes a WebAssembly module, and built into the theme's
+folder as `theme.wasm`, where GMNB loads each new build by itself while
+Settings is open with the theme chosen
+([Quick start: a Rust theme of your own](theming-wasm.md#quick-start-a-rust-theme-of-your-own)).
+
+To run a folder from anywhere without installing it:
+`GMNB_THEME_DIR=/path/to/folder gmnb` ([Working on a theme](#working-on-a-theme);
+not in the Flatpak, which reads only its own folders).
+
 Contents
 
-1. [A theme in twenty lines](#a-theme-in-twenty-lines)
-2. [Files and where they go](#files-and-where-they-go)
-3. [The theme table](#the-theme-table)
-4. [When a theme runs](#when-a-theme-runs)
-5. [`ctx`: what a theme is told](#ctx-what-a-theme-is-told)
-6. [Values](#values)
-7. [How a style is resolved](#how-a-style-is-resolved)
-8. [Reference: tokens](#reference-tokens)
-9. [Reference: every element](#reference-every-element)
-10. [Drawing](#drawing)
-11. [Options](#options)
-12. [The `gmnb` library](#the-gmnb-library)
-13. [Modules](#modules)
-14. [When a theme fails](#when-a-theme-fails)
-15. [Versions](#versions)
-16. [Working on a theme](#working-on-a-theme)
+1. [Quick start: a theme of your own](#quick-start-a-theme-of-your-own)
+2. [A theme in twenty lines](#a-theme-in-twenty-lines)
+3. [Files and where they go](#files-and-where-they-go)
+4. [The theme table](#the-theme-table)
+5. [When a theme runs](#when-a-theme-runs)
+6. [`ctx`: what a theme is told](#ctx-what-a-theme-is-told)
+7. [Values](#values)
+8. [How a style is resolved](#how-a-style-is-resolved)
+9. [Reference: tokens](#reference-tokens)
+10. [Reference: every element](#reference-every-element)
+11. [Drawing](#drawing)
+12. [Options](#options)
+13. [The `gmnb` library](#the-gmnb-library)
+14. [Modules](#modules)
+15. [When a theme fails](#when-a-theme-fails)
+16. [Versions](#versions)
+17. [Working on a theme](#working-on-a-theme)
 
 ---------------------------------------------------------------------------
 
