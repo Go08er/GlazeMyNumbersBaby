@@ -1,10 +1,13 @@
 # The template theme: a WebAssembly theme written in Rust with the SDK
 # (modules/sdk), whole and small, the starting point docs/theming-wasm.md
-# walks through. Not a built-in, so not built by `modules/build.sh`: the
-# theme checks kept outside the repository build it (build-fixtures.sh) and
-# hold it to a Luau twin. A member of modules/'s
-# workspace (its release profile is there), not of GMNB's: copied out of it,
-# it needs the lines docs/theming-wasm.md gives ("Start from the template").
+# walks through. Its table is a `gmnb_sdk::theme::Theme` constant in
+# src/lib.rs, written into the module at compile time: no build script.
+# Not a built-in, so not built by `modules/build.sh`: the theme checks kept
+# outside the repository build it (build-fixtures.sh) and hold it to a Luau
+# twin. A member of modules/'s workspace (its release profile is there), not
+# of GMNB's. Copied out of GMNB's source, it takes the SDK from git and
+# needs a workspace and release profile of its own: docs/theming-wasm.md,
+# "A theme of your own, outside GMNB's source", gives the whole file.
 [package]
 name = "template"
 version = "0.0.0"
@@ -12,7 +15,6 @@ edition = "2024"
 rust-version = "1.92"
 license = "MIT"
 publish = false
-build = "build.rs"
 
 [lib]
 crate-type = ["cdylib"]
@@ -20,7 +22,3 @@ path = "src/lib.rs"
 
 [dependencies]
 gmnb-sdk = { path = "../sdk", features = ["panic-handler"] }
-
-# build.rs writes the table with the SDK's encoder.
-[build-dependencies]
-gmnb-sdk = { path = "../sdk" }

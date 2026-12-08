@@ -2,8 +2,9 @@
 //! (modules/sdk), whole and small. docs/theming-wasm.md walks through it.
 //!
 //! A theme that is its `theme.wasm` alone is:
-//! - its **table** (src/table.rs: a name, an option, the layers' flags),
-//!   written by build.rs into the module's `gmnb.theme` section;
+//! - its **table** (`THEME`: a name, an option, the layers' flags), which
+//!   `theme_section!` writes into the module's `gmnb.theme` section at
+//!   compile time;
 //! - its **hooks**, each an export the host calls by name: here `style`,
 //!   `draw_background`, `draw_keypad` and `draw_display`.
 //!
@@ -20,22 +21,37 @@
 use gmnb_sdk::colors::{self, Base};
 use gmnb_sdk::drawing as draw;
 use gmnb_sdk::frame::{self, Kind};
-use gmnb_sdk::value::Encoder;
-use gmnb_sdk::{GradientKind, Paint, Path, Placement, Rgba, ctx, give_any, keys, math, readout};
+use gmnb_sdk::theme::{Layer, Opt, Theme};
+use gmnb_sdk::{
+    GradientKind, Paint, Path, Placement, Rgba, ctx, give_any, keys, math, options, readout,
+};
 
-// (Its `theme` is build.rs's; the module uses its ids and numbers.)
-#[allow(dead_code)]
-mod table;
+/// The accent option's id, and its default.
+const ACCENT: &str = "accent";
+const DEFAULT_ACCENT: &str = "#e5484d";
 
-// The table, as build.rs wrote it: the module's `gmnb.theme` section.
-include!(concat!(env!("OUT_DIR"), "/theme.rs"));
+/// How long the keypad keeps a press (seconds).
+const PRESS: f64 = 0.4;
+
+/// The theme table: what a Luau theme's file returns, less its hooks (each
+/// hook is an export of the module).
+const THEME: Theme = Theme::new("Template")
+    .description("A starting point: one accent of your choosing, a dusk sky, keys that answer.")
+    .author("GMNB contributors")
+    .license("MIT")
+    // One option: Settings shows it under the theme; its value arrives in
+    // `ctx` (`gmnb_sdk::options`).
+    .options(&[Opt::color(ACCENT, "Accent", DEFAULT_ACCENT)])
+    // The layers' flags (their `draw` hooks are the exports): the keypad is
+    // told where the pointer is, and of presses for `PRESS` seconds.
+    .keypad(Layer::new().pointer().events(&[("press", PRESS)]));
+
+gmnb_sdk::theme_section!(THEME);
 
 /// The accent the user chose (`ctx.options.accent`).
 fn accent() -> Rgba {
-    let mut buf = [0u8; 16];
-    ctx::option_text(table::ACCENT, &mut buf)
-        .and_then(colors::hex)
-        .or_else(|| colors::hex(table::DEFAULT_ACCENT))
+    options::color(ACCENT)
+        .or_else(|| colors::hex(DEFAULT_ACCENT))
         .unwrap_or(colors::WHITE)
 }
 
@@ -51,43 +67,17 @@ pub extern "C" fn style() -> i32 {
     let c = palette();
     let corner = 8.0;
     give_any(|e| {
-        e.table();
-        e.key("colors").table();
-        let named = [
-            ("bg", c.bg),
-            ("surface", c.surface),
-            ("surface2", c.surface2),
-            ("border", c.border),
-            ("fg", c.fg),
-            ("fg_dim", c.fg_dim),
-            ("fg_faint", c.fg_faint),
-            ("accent", c.accent),
-            ("on_accent", c.on_accent),
-            ("accent_text", c.accent_text),
-            ("hover", c.hover),
-            ("press", c.press),
-            ("danger", c.danger),
-        ];
-        for (name, color) in named {
-            e.key(name);
-            draw::write_color(e, color);
-        }
-        e.key("series").list();
-        for color in c.series {
-            draw::write_color(e, color);
-        }
-        e.end().end();
-        e.key("shape")
-            .table()
-            .key("radius")
-            .number(corner)
-            .key("row_radius")
-            .number(corner)
-            .key("card_radius")
-            .number(corner * 2.0)
+        e.table()
+            .field("colors", &c)
+            .field_table("shape", |e| {
+                e.field("radius", corner)
+                    .field("row_radius", corner)
+                    .field("card_radius", corner * 2.0);
+            })
+            .field_table("keys", |e| {
+                e.field("gap", 2.0);
+            })
             .end();
-        e.key("keys").table().key("gap").number(2.0).end();
-        e.end();
     })
 }
 
@@ -113,7 +103,7 @@ pub extern "C" fn draw_background() -> f64 {
 }
 
 /// Each keypad, over its keys: the key under the pointer ringed, one held
-/// down filled, and a ring growing from each press for `table::PRESS`.
+/// down filled, and a ring growing from each press for `PRESS`.
 #[unsafe(no_mangle)]
 pub extern "C" fn draw_keypad(_keypad: i64) -> f64 {
     let a = accent();
@@ -133,7 +123,7 @@ pub extern "C" fn draw_keypad(_keypad: i64) -> f64 {
         if event.kind() != Some(Kind::Press) {
             continue;
         }
-        let t = event.age() / table::PRESS;
+        let t = event.age() / PRESS;
         let mut ring = Path::new();
         ring.circle(event.x(), event.y(), 6.0 + 30.0 * t);
         draw::stroke(&ring, 2.0, Paint::color(colors::alpha(a, 1.0 - t)));

@@ -1,0 +1,9 @@
+# `cargo build --release` in this folder builds the theme's module
+# (target/wasm32-unknown-unknown/release/*.wasm), with SIMD (GMNB turns
+# relaxed SIMD off: don't enable it). Read only by cargo run in this folder;
+# modules/build.sh and the theme checks give their own target and flags.
+[build]
+target = "wasm32-unknown-unknown"
+
+[target.wasm32-unknown-unknown]
+rustflags = ["-C", "target-feature=+simd128"]
