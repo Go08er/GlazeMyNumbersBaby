@@ -37,7 +37,7 @@ pub struct BuiltIn {
 
 /// The themes GMNB comes with, from `apps/gmnb/themes/`, in the order
 /// Settings lists them.
-pub static BUILT_IN: [BuiltIn; 3] = [
+pub static BUILT_IN: [BuiltIn; 4] = [
     // Aurora is its theme.wasm alone (0.4; docs/theming-wasm.md):
     // built from modules/aurora by modules/build.sh, its table in the
     // module.
@@ -111,6 +111,169 @@ pub static BUILT_IN: [BuiltIn; 3] = [
             (
                 "paint.wasm",
                 include_bytes!("../../../apps/gmnb/themes/swirls/paint.wasm"),
+            ),
+        ],
+    },
+    BuiltIn {
+        id: "pwndave",
+        source: Some(include_str!("../../../apps/gmnb/themes/pwndave/theme.luau")),
+        // Its pictures: drawn by its make_assets.py.
+        files: &[
+            (
+                "images/bell.png",
+                include_bytes!("../../../apps/gmnb/themes/pwndave/images/bell.png"),
+            ),
+            (
+                "images/body.png",
+                include_bytes!("../../../apps/gmnb/themes/pwndave/images/body.png"),
+            ),
+            (
+                "images/folds.png",
+                include_bytes!("../../../apps/gmnb/themes/pwndave/images/folds.png"),
+            ),
+            (
+                "images/front-dark.png",
+                include_bytes!("../../../apps/gmnb/themes/pwndave/images/front-dark.png"),
+            ),
+            (
+                "images/front-light.png",
+                include_bytes!("../../../apps/gmnb/themes/pwndave/images/front-light.png"),
+            ),
+            (
+                "images/head-back-dark.png",
+                include_bytes!("../../../apps/gmnb/themes/pwndave/images/head-back-dark.png"),
+            ),
+            (
+                "images/head-back-light.png",
+                include_bytes!("../../../apps/gmnb/themes/pwndave/images/head-back-light.png"),
+            ),
+            (
+                "images/head-up-dark.png",
+                include_bytes!("../../../apps/gmnb/themes/pwndave/images/head-up-dark.png"),
+            ),
+            (
+                "images/head-up-light.png",
+                include_bytes!("../../../apps/gmnb/themes/pwndave/images/head-up-light.png"),
+            ),
+            (
+                "images/iris.png",
+                include_bytes!("../../../apps/gmnb/themes/pwndave/images/iris.png"),
+            ),
+            (
+                "images/key-ear-left-dark.png",
+                include_bytes!("../../../apps/gmnb/themes/pwndave/images/key-ear-left-dark.png"),
+            ),
+            (
+                "images/key-ear-left-light.png",
+                include_bytes!("../../../apps/gmnb/themes/pwndave/images/key-ear-left-light.png"),
+            ),
+            (
+                "images/key-ear-right-dark.png",
+                include_bytes!("../../../apps/gmnb/themes/pwndave/images/key-ear-right-dark.png"),
+            ),
+            (
+                "images/key-ear-right-light.png",
+                include_bytes!("../../../apps/gmnb/themes/pwndave/images/key-ear-right-light.png"),
+            ),
+            (
+                "images/key-whiskers-left-dark.png",
+                include_bytes!(
+                    "../../../apps/gmnb/themes/pwndave/images/key-whiskers-left-dark.png"
+                ),
+            ),
+            (
+                "images/key-whiskers-left-light.png",
+                include_bytes!(
+                    "../../../apps/gmnb/themes/pwndave/images/key-whiskers-left-light.png"
+                ),
+            ),
+            (
+                "images/key-whiskers-right-dark.png",
+                include_bytes!(
+                    "../../../apps/gmnb/themes/pwndave/images/key-whiskers-right-dark.png"
+                ),
+            ),
+            (
+                "images/key-whiskers-right-light.png",
+                include_bytes!(
+                    "../../../apps/gmnb/themes/pwndave/images/key-whiskers-right-light.png"
+                ),
+            ),
+            (
+                "images/leaves.png",
+                include_bytes!("../../../apps/gmnb/themes/pwndave/images/leaves.png"),
+            ),
+            (
+                "images/lids.png",
+                include_bytes!("../../../apps/gmnb/themes/pwndave/images/lids.png"),
+            ),
+            (
+                "images/lights.png",
+                include_bytes!("../../../apps/gmnb/themes/pwndave/images/lights.png"),
+            ),
+            (
+                "images/mouth-grin.png",
+                include_bytes!("../../../apps/gmnb/themes/pwndave/images/mouth-grin.png"),
+            ),
+            (
+                "images/mouth-smile.png",
+                include_bytes!("../../../apps/gmnb/themes/pwndave/images/mouth-smile.png"),
+            ),
+            (
+                "images/mouth-worried.png",
+                include_bytes!("../../../apps/gmnb/themes/pwndave/images/mouth-worried.png"),
+            ),
+            (
+                "images/palm-left.png",
+                include_bytes!("../../../apps/gmnb/themes/pwndave/images/palm-left.png"),
+            ),
+            (
+                "images/palm-right.png",
+                include_bytes!("../../../apps/gmnb/themes/pwndave/images/palm-right.png"),
+            ),
+            (
+                "images/paw.png",
+                include_bytes!("../../../apps/gmnb/themes/pwndave/images/paw.png"),
+            ),
+            (
+                "images/print-1.png",
+                include_bytes!("../../../apps/gmnb/themes/pwndave/images/print-1.png"),
+            ),
+            (
+                "images/print-2.png",
+                include_bytes!("../../../apps/gmnb/themes/pwndave/images/print-2.png"),
+            ),
+            (
+                "images/print-3.png",
+                include_bytes!("../../../apps/gmnb/themes/pwndave/images/print-3.png"),
+            ),
+            (
+                "images/print-4.png",
+                include_bytes!("../../../apps/gmnb/themes/pwndave/images/print-4.png"),
+            ),
+            (
+                "images/print-dark.png",
+                include_bytes!("../../../apps/gmnb/themes/pwndave/images/print-dark.png"),
+            ),
+            (
+                "images/print-light.png",
+                include_bytes!("../../../apps/gmnb/themes/pwndave/images/print-light.png"),
+            ),
+            (
+                "images/reeds.png",
+                include_bytes!("../../../apps/gmnb/themes/pwndave/images/reeds.png"),
+            ),
+            (
+                "images/sand.png",
+                include_bytes!("../../../apps/gmnb/themes/pwndave/images/sand.png"),
+            ),
+            (
+                "images/shore.png",
+                include_bytes!("../../../apps/gmnb/themes/pwndave/images/shore.png"),
+            ),
+            (
+                "images/shut.png",
+                include_bytes!("../../../apps/gmnb/themes/pwndave/images/shut.png"),
             ),
         ],
     },

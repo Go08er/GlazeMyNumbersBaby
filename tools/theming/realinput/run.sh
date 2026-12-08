@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs a scenario over themes, dark values and opacities, under lim.
 #   tools/theming/realinput/run.sh WxH SCENARIO [OUTDIR]
-# Environment: THEMES (default "base aurora sprinkles swirls"), DARKS ("0 1"),
+# Environment: THEMES (default "base aurora sprinkles swirls pwndave"), DARKS ("0 1"),
 # OPACITIES (default "default", the app's own; e.g. "1 0.6"; GMNB only), APP
 # (gmnb, or dgmnb: no themes, so THEMES is ignored), BIN, LIM_JOBS (default 2), LIM (the
 # lim script). Each combination runs in its own compositor and writes to
@@ -16,7 +16,7 @@ LIM=${LIM:-$REPO/theming-work/tools/lim}
 [ -x "$LIM" ] || LIM=env
 export CARGO_INCREMENTAL=0 LIM_JOBS=${LIM_JOBS:-2}
 APP=${APP:-gmnb}; export APP
-if [ "$APP" = dgmnb ]; then themes=dgmnb; else themes=${THEMES:-base aurora sprinkles swirls}; fi
+if [ "$APP" = dgmnb ]; then themes=dgmnb; else themes=${THEMES:-base aurora sprinkles swirls pwndave}; fi
 fail=0
 for t in $themes; do
   for d in ${DARKS:-0 1}; do

@@ -172,7 +172,7 @@ python3 -I tools/theming/control_css.py --check apps/gmnb/src/style.css
 A lean smoke and contract suite (docs/directions.md §12.13), in the
 workspace tests:
 
-- `crates/gmnb-theme/tests/smoke.rs`: Aurora, Swirls and Sprinkles load,
+- `crates/gmnb-theme/tests/smoke.rs`: Aurora, Swirls, Sprinkles and PwnDave load,
   give a style light and dark, and draw a frame of each of their layers,
   with no note.
 - `crates/gmnb-theme/tests/contract.rs`: a Luau theme and a WebAssembly one

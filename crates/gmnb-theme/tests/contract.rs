@@ -286,7 +286,7 @@ fn a_built_in_theme_from_0_3_is_updated_and_a_changed_copy_says_why_it_broke() {
             pass.failed.is_empty() && pass.embedded.is_empty(),
             "{pass:?}"
         );
-        assert_eq!(pass.written, ["aurora", "sprinkles"], "{pass:?}");
+        assert_eq!(pass.written, ["aurora", "sprinkles", "pwndave"], "{pass:?}");
         let loaded = Theme::load_ready(Source::folder("swirls", &themes.join("swirls")));
         if changed {
             assert!(pass.updated.is_empty(), "{pass:?}");

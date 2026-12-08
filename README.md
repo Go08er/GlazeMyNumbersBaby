@@ -36,7 +36,7 @@ Out of the box GMNB looks exactly like DGMNB, and can be made see-through
 Every other look is a **theme**: a folder with a small
 [Luau](https://luau.org) script, or a WebAssembly module, that restyles
 the calculator and can draw on it, with pictures, animations and sounds
-of its own. GMNB comes with three:
+of its own. GMNB comes with four:
 
 - **Aurora**, the look GMNB was born with: an aurora behind glass keys,
   curtains of light drifting over a night sky, in seven palettes.
@@ -46,6 +46,9 @@ of its own. GMNB comes with three:
 - **Swirls**, flowing paint inspired by ly's ColorMix, under a calculator
   of dark glass; the keys stir it. Six sets of colours, plus System and
   Freestyle.
+- **PwnDave**, a tuxedo cat with teal eyes who sits by the readout: he
+  watches the keys you press, rings his bell at the answer and ducks when a
+  number needs the room. Six scenes, three for dark and three for light.
 
 They are installed into your themes folder the first time GMNB starts,
 where they are folders like any you add: delete the ones you don't want
@@ -234,7 +237,8 @@ typeface (`apps/gmnb/themes/aurora/fonts/`) and its Sprinkles theme
 *Jersey 10* (`apps/gmnb/themes/sprinkles/fonts/`). All are under the SIL Open
 Font License. Sprinkles' pictures are drawn by a script of its own
 (`apps/gmnb/themes/sprinkles/make_assets.py`) and its sounds are recipes in
-its `theme.luau`: MIT, like the code. GMNB's Swirls theme draws a field
+its `theme.luau`: MIT, like the code; so are PwnDave's
+(`apps/gmnb/themes/pwndave/`). GMNB's Swirls theme draws a field
 inspired by and adapted from the ColorMix animation of
 [ly](https://github.com/fairyglade/ly) (WTFPL; the theme's credits are in
 `apps/gmnb/themes/swirls/credits/`), coloured by a WebAssembly module it

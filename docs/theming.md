@@ -19,14 +19,16 @@ Pictures, animations, pictures a theme computes, and sound have a chapter
 of their own: [Pictures and sound](theming-media.md). The Luau type
 definitions are in [`types/gmnb.d.luau`](../types/gmnb.d.luau).
 
-GMNB comes with three themes, which are also the best examples:
+GMNB comes with four themes, which are also the best examples:
 
 - [`sprinkles`](../apps/gmnb/themes/sprinkles/theme.luau): pictures, keys
   that move, an overlay, a scale of sounds;
 - [`swirls`](../apps/gmnb/themes/swirls/theme.luau): a picture the theme
   computes, coloured by a WebAssembly module it ships, behind glass;
 - `aurora`: a theme that is a WebAssembly module alone, built from
-  [`modules/aurora`](../modules/aurora/src/lib.rs).
+  [`modules/aurora`](../modules/aurora/src/lib.rs);
+- [`pwndave`](../apps/gmnb/themes/pwndave/theme.luau): a character put
+  together from pictures, who watches the keys and the pointer.
 
 **A theme is trusted, as a desktop plugin is.** GMNB doesn't limit what a
 theme draws or loads. Two limits catch mistakes: a call of its code that
@@ -190,8 +192,8 @@ nothing but their own memory and, for a `theme.wasm`, GMNB's imports.
 
 ### The themes folder
 
-GMNB carries the files of its three themes, `aurora`, `sprinkles` and
-`swirls`, and writes each one's folder into the themes folder the first
+GMNB carries the files of its four themes, `aurora`, `sprinkles`,
+`swirls` and `pwndave`, and writes each one's folder into the themes folder the first
 time it starts. From then on they are folders like any other: yours to
 edit, delete or replace.
 

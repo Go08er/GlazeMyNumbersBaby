@@ -155,7 +155,7 @@ happens. Run it as every run of this project, under `lim`:
 `WxH` is the screen's size; the app's window floats at 0,0. `BIN` holds
 `gmnb` and `dgmnb` (default `target/release`), `OUT` is where `shot` writes,
 `APP=dgmnb` runs the twin. `run.sh WxH SCENARIO [OUTDIR]` runs a scenario over
-`THEMES` (default `base aurora sprinkles swirls`), `DARKS` (`0 1`) and
+`THEMES` (default `base aurora sprinkles swirls pwndave`), `DARKS` (`0 1`) and
 `OPACITIES` (default: the app's own; GMNB only) under `lim`, one compositor per
 combination, into `OUTDIR/<theme>-d<D>[-o<O>]/`; each `app` call there gets
 that combination's env (`THEME_ENV`). With `APP=dgmnb` there are no themes.

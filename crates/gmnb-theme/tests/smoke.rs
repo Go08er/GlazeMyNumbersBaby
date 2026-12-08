@@ -1,5 +1,5 @@
 //! The shipped themes' smoke test (docs/directions.md §12.13): Aurora,
-//! Swirls and Sprinkles, from GMNB's own copies, each load with their
+//! Swirls, Sprinkles and PwnDave, from GMNB's own copies, each load with their
 //! modules compiled, give a style light and dark, and draw a frame of each
 //! of their layers, with no note, no error and nothing printed.
 //!
@@ -153,6 +153,16 @@ fn sprinkles_loads_styles_and_draws() {
     smoke(
         "sprinkles",
         "Sprinkles",
+        &[Background, Keypad, Display, Overlay],
+    );
+}
+
+#[test]
+fn pwndave_loads_styles_and_draws() {
+    use LayerKind::*;
+    smoke(
+        "pwndave",
+        "PwnDave",
         &[Background, Keypad, Display, Overlay],
     );
 }

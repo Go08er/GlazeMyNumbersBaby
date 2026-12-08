@@ -25,8 +25,8 @@ The short version:
   that promise one.
 - Theme tests in this repository are a lean smoke and contract suite
   (directions §12.13, which reverses §12.4), run by `cargo test --workspace`
-  and CI: `crates/gmnb-theme/tests/smoke.rs` (Aurora, Swirls and Sprinkles
-  load, style light and dark, and draw each layer with no note),
+  and CI: `crates/gmnb-theme/tests/smoke.rs` (Aurora, Swirls, Sprinkles
+  and PwnDave load, style light and dark, and draw each layer with no note),
   `crates/gmnb-theme/tests/contract.rs` (the Luau and WebAssembly lifecycle,
   the both-files error, a refused `theme.wasm` and a module left out, the
   globals a theme's Luau has, the 0.3 upgrade of a built-in theme's folder),

@@ -364,7 +364,7 @@ fn settings_opened_while_a_theme_compiles_runs_no_themes_file() {
         .lines()
         .find_map(|l| l.strip_prefix("titles: "))
         .unwrap_or_else(|| panic!("no titles: {err}"));
-    for id in ["slow", "other", "aurora", "sprinkles", "swirls"] {
+    for id in ["slow", "other", "aurora", "sprinkles", "swirls", "pwndave"] {
         assert!(titles.contains(&format!("{id}={id}")), "{id}: {titles}");
     }
     assert_eq!(names, BTreeSet::from(["slow".to_string()]), "{err}");
@@ -427,6 +427,13 @@ fn settings_and_a_built_in_theme_from_0_3_are_upgraded_at_start() {
 
     let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     settings["built_in_themes"]["swirls"] = install::digest(swirls).into();
+    // PwnDave came after 0.3: written, and recorded, at this start.
+    let pwndave = BUILT_IN.iter().find(|b| b.id == "pwndave").unwrap();
+    assert!(install::is_as_carried(
+        &profile.themes().join("pwndave"),
+        pwndave
+    ));
+    settings["built_in_themes"]["pwndave"] = install::digest(pwndave).into();
     // (`pages` is what the pages hold as GMNB ends, saved from the live
     // pages: settings.rs's own test holds it to what 0.3 wrote.)
     for (key, value) in settings.as_object().unwrap() {
