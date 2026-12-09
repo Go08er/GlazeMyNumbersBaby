@@ -1157,6 +1157,13 @@ returning the path so calls chain; or from `gmnb.svg_path("M6 12.5h12")`
 (data that isn't SVG path data is an error). A path can be kept between
 frames and added to; it is read when it is drawn.
 
+A shape drawn again with the same numbers, however its path was built,
+is the same path to GTK, whose GL and Vulkan renderers keep the mask of
+each shape they fill or stroke: a shape that stands, or that moves by
+`draw:translate`, is made once. A shape whose own numbers change every
+frame is a new mask every frame, which those renderers keep for up to 45
+seconds: to move a shape, translate it.
+
 `gmnb.image("images/stars.png")` loads a still picture from the theme's
 folder; `gmnb.animation` and `gmnb.pixels` are in
 [Pictures](theming-media.md#pictures). A layer that draws an animation is

@@ -907,7 +907,7 @@ impl Display {
                 s.push_mask(gsk::MaskMode::Alpha);
                 append(&gdk::RGBA::WHITE);
                 s.pop();
-                layers::paint(s, self, &band, [&[], &[]]);
+                layers::paint_once(s, self, &band, [&[], &[]]);
                 s.pop();
             }
         }
