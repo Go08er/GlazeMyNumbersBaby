@@ -541,7 +541,7 @@ pub struct Layer {
     /// Keypad only.
     pub place: Option<FunctionHandle>,
     /// Which events it is told about, and for how many seconds each is
-    /// kept (at most 5).
+    /// kept (as long as the theme says).
     pub events: BTreeMap<String, f64>,
     pub pointer: bool,
     /// Background only: the layer said `fade = false`. The app doesn't

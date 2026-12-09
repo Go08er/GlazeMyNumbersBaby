@@ -6,7 +6,9 @@
 # OUT (where `shot` writes, default ./realinput-out), APP (gmnb or dgmnb).
 # The scenario is a bash file sourced inside the compositor; see
 # tools/theming/README.md. Run it under theming-work/tools/lim (run.sh does).
-# Everything is isolated: a user+net namespace (no network), a private D-Bus,
+# Everything is isolated: a user+net namespace (no network) in which the
+# user is still the user, not root (so a read-only folder stops GMNB as it
+# would outside; `unshare -r` made it root there), a private D-Bus,
 # a fresh XDG_RUNTIME_DIR and XDG dirs, no sound; every process it starts is
 # killed by PID on exit.
 set -u
@@ -28,7 +30,7 @@ if [ -z "${SW_INNER:-}" ]; then
   env -u DISPLAY -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS -u PULSE_SERVER -u PULSE_RUNTIME_PATH \
     -u SWAYSOCK SW_INNER=1 XKBLIB="$XKBLIB" SW_RT="$rt" OUT="$OUT" BIN="$BIN" \
     nix shell --inputs-from "$REPO" nixpkgs#sway nixpkgs#wtype nixpkgs#grim nixpkgs#python3 -c \
-    unshare -rn env XDG_RUNTIME_DIR="$rt/run" XDG_CONFIG_HOME="$rt/config" XDG_DATA_HOME="$rt/data" \
+    unshare --user --net --map-user="$(id -u)" --map-group="$(id -g)" env XDG_RUNTIME_DIR="$rt/run" XDG_CONFIG_HOME="$rt/config" XDG_DATA_HOME="$rt/data" \
       XDG_CACHE_HOME="$rt/cache" XDG_STATE_HOME="$rt/state" \
       dbus-run-session --config-file="$HERE/../privbus.conf" -- bash "$0" "$1" "$SCN"
   exit $?
@@ -50,6 +52,8 @@ cleanup() {
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM HUP
+# (Not root in the namespace, the user may not bring the loopback up:
+# nothing here needs it, the bus and the compositor are sockets.)
 ip link set lo up 2>/dev/null
 
 cfg="$SW_RT/sway.conf"

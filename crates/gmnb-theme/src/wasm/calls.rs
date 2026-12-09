@@ -255,7 +255,15 @@ fn declare(c: &mut Caller<'_, Data>, what: &str, entry: ThemeValue) -> Result<i3
         .as_ref()
         .and_then(mlua::WeakLua::try_upgrade)
         .ok_or_else(|| fail(format!("{what}: the theme has no engine to make sounds in")))?;
-    let id = crate::sound::declare_one(&lua, &entry).map_err(|e| fail(format!("{what}: {e}")))?;
+    let id = crate::sound::declare_one(&lua, &entry).map_err(|e| {
+        // The theme's Luau at its memory cap: the cap's, which switches the
+        // theme off, not a trap the module restarts from (Neon's final 5,
+        // L2).
+        if let crate::ThemeError::Limit { limit, .. } = crate::error::classify(&e) {
+            c.data().guard().past(limit);
+        }
+        fail(format!("{what}: {e}"))
+    })?;
     Ok(id.and_then(|id| i32::try_from(id).ok()).unwrap_or(0))
 }
 

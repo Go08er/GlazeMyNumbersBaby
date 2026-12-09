@@ -484,10 +484,10 @@ impl ThemeSettings {
             .label("Reload theme")
             .tooltip_text("Run the theme's file again, after you have edited it")
             .build();
-        // Added to the classes GTK gives a labelled button, not in their
-        // place: given to the builder, it replaced `text-button`, and the
-        // button lost its padding (14 px narrower than 0.3's, the two
-        // after it moved left).
+        // (Each class is added to the classes GTK gives a labelled button,
+        // not in their place: given to the builder, it replaced
+        // `text-button`, and the button lost its padding; Reload's was 14
+        // px narrower than 0.3's, Neon's final 6 found the other two.)
         reload.add_css_class("wc-reload-theme");
         let open = gtk::Button::builder()
             .label("Open themes folder")
@@ -495,14 +495,14 @@ impl ThemeSettings {
                 "Every theme is a folder here: drag new ones in. {}",
                 crate::theme::user_dir().display()
             ))
-            .css_classes(["wc-open-themes"])
             .build();
+        open.add_css_class("wc-open-themes");
         let restore = gtk::Button::builder()
             .label("Restore built-in themes")
             .tooltip_text("Put back the themes GMNB comes with whose folders were deleted")
-            .css_classes(["wc-restore-themes"])
             .visible(false)
             .build();
+        restore.add_css_class("wc-restore-themes");
         buttons.append(&reload);
         buttons.append(&open);
         buttons.append(&restore);

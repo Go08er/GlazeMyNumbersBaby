@@ -1334,10 +1334,54 @@ impl CalculatorPage {
                 .map(|f| f.normal.id())
                 .unwrap_or(other.id()),
         };
+        let layers = self.ctx.hub.layers();
         if let Some(pad) = self.keypads.borrow().get(&mode).cloned()
             && pad.flash(id).is_some()
         {
-            self.ctx.hub.layers().key_pressed(&pad, id, None);
+            layers.key_pressed(&pad, id, None);
+            return;
+        }
+        // A key typed that isn't on the keypad showing is told as the
+        // control it is, as a click on it is (round 10, R10-1 and R10-2:
+        // nothing was told). A function only a flyout has (S for sine,
+        // the Trigonometry flyout closed): its key there, flashed if the
+        // flyout is open; a flyout whose button is on screen (this mode's).
+        let opener_shown = |f: &Keypad| {
+            f.ancestor(gtk::Popover::static_type())
+                .and_then(|p| p.parent())
+                .is_some_and(|opener| opener.is_drawable())
+        };
+        let flyout = self
+            .flyouts
+            .borrow()
+            .iter()
+            .find(|f| f.button(id).is_some() && opener_shown(f))
+            .cloned();
+        if let Some(flyout) = flyout {
+            flyout.flash(id);
+            layers.key_pressed(&flyout, id, None);
+            return;
+        }
+        use crate::layers::{Action as Does, Source};
+        // MC, MR, M+, M− and MS (Ctrl+L, R, P, Q and M): the memory
+        // button, the one showing if there are two; F-E (V on Scientific).
+        let memory = self
+            .mem_buttons
+            .borrow()
+            .iter()
+            .filter(|(m, _)| *m == b)
+            .map(|(_, w)| w.clone().upcast::<gtk::Widget>())
+            .max_by_key(|w| w.is_mapped());
+        let control = match memory {
+            Some(button) => Some((button, Some(Does::Memory))),
+            None if b == B::FToE => self.fe_btn.borrow().clone().map(|fe| (fe.upcast(), None)),
+            None => None,
+        };
+        if let Some((control, action)) = control {
+            // Typed: the keyboard's, as Space or Enter on it would be, not
+            // assistive technology's.
+            layers.key_activated();
+            layers.pressed(&control, Source::Button, action);
         }
     }
 }

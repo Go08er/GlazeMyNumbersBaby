@@ -334,9 +334,18 @@ fn write(pass: &mut Pass, themes: &Path, theme: &BuiltIn) {
             }
         }
         Err(e) => {
+            // A theme with a record is one the user deleted (only Restore
+            // writes one): the next start leaves it deleted, and only
+            // Restore tries again. One never written is tried at the next
+            // start.
+            let again = if pass.record.contains_key(&id) {
+                "press Restore built-in themes again to try again"
+            } else {
+                "the next start tries again"
+            };
             pass.failed.push(format!(
                 "couldn't write {}: {e}; GMNB's own copy of the theme is used for this run, \
-                 and the next start tries again",
+                 and {again}",
                 target.display()
             ));
             pass.embedded.push(id);

@@ -437,6 +437,13 @@ pub(crate) struct Data {
     guard: Rc<Guard>,
 }
 
+impl Data {
+    /// The limits its theme is held to.
+    pub(crate) fn guard(&self) -> &Guard {
+        &self.guard
+    }
+}
+
 /// Its memory, held to the cap (a `StoreLimits` that says when it was the
 /// cap that refused it, and not the module's own maximum).
 impl wasmtime::ResourceLimiter for Data {

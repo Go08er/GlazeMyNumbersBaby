@@ -119,7 +119,10 @@ def main():
             sys.exit(f"check-versions: {path}: no git source of {REPO}")
         for source in sources:
             tag = str(source.get("tag", ""))
-            found.append((f"{path}'s tag {tag or '(none)'}", tag.removeprefix("v") if tag.startswith("v") else tag))
+            # (The tag is `v` and the version: one without the `v`, such as
+            # "0.4.0", is wrong however its version reads.)
+            version = tag.removeprefix("v") if tag.startswith("v") else f"{tag or '(none)'}, not v{want}"
+            found.append((f"{path}'s tag {tag or '(none)'}", version))
     for member in cargo["workspace"]["members"]:
         manifest = tomllib.loads((ROOT / member / "Cargo.toml").read_text())
         version = manifest["package"].get("version")

@@ -137,7 +137,9 @@ a real pointer, in a headless sway of its own, with `grim` screenshots. Use it
 for bugs that only show with real input (focus, hover, grabs, popovers, the
 History sheet), which the `GMNB_KEYS` / `DGMNB_CLICKS` hooks don't reproduce.
 
-**Isolation.** It re-runs itself inside `unshare -rn` (no network), on the
+**Isolation.** It re-runs itself in a user and network namespace (no
+network) that keeps the user's own uid, not root's (under `unshare -r` a
+read-only folder stopped nothing), on the
 private bus (`privbus.conf`), with a fresh `XDG_RUNTIME_DIR` and fresh XDG
 config/data/cache/state folders (all in one temporary folder, removed on exit),
 `DISPLAY`, `WAYLAND_DISPLAY`, `DBUS_SESSION_BUS_ADDRESS`, `PULSE_SERVER` and

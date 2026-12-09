@@ -1160,9 +1160,10 @@ type Held = {
 local in_slot: { [number]: Held } = {}
 -- Where each slot's parts are in the paint's memory, asked once.
 local where: { [number]: number } = {}
--- Nothing written: as at the start, and when the paint has started afresh
--- (a call of it stopped at its deadline does that, and the theme isn't
--- told: the paint says so itself, `render` answering 0 and `made` 0).
+-- Nothing written: as at the start, the paint fresh, and whenever the paint
+-- says it holds no ramp (`render` answering 0, `made` 0). It keeps its
+-- memory for the theme's run, after a trap of a call of it too; a call past
+-- a limit switches the whole theme off.
 local function forget()
 	for slot = 0, 7 do
 		in_slot[slot] = { data = nil, data_stamp = -1, next = nil, next_stamp = -1, ramp = nil, made = nil }
@@ -1199,9 +1200,9 @@ local function set_ramp(slot: number, ramp: PaintRamp): boolean
 	if h.ramp == ramp.key then
 		return true
 	end
-	-- A slot given a ramp before whose paint holds none has started
-	-- afresh: its snapshots are gone too, and every slot's, so everything
-	-- is written again. (Else a new ramp written alone, the picture would
+	-- A slot given a ramp before whose paint holds none: as for a fresh
+	-- paint, its snapshots and every slot's are taken as gone, and
+	-- everything is written again. (Else a new ramp written alone, the picture would
 	-- be made of a snapshot no longer there. Asked only when the ramp
 	-- changes.)
 	if h.ramp ~= nil and paint:call("made", slot) == 0 then
@@ -1291,7 +1292,7 @@ local function paint_field(f: Field, key: string, width: number, height: number)
 			elseif done ~= 0 then
 				return false
 			end
-			-- Started afresh: everything is written again.
+			-- No ramp in the paint: everything is written again.
 			forget()
 		end
 	end
