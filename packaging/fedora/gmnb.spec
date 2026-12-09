@@ -5,7 +5,7 @@
 %global debug_package %{nil}
 
 Name:           gmnb
-Version:        0.4.0
+Version:        0.4.1
 Release:        1%{?dist}
 Summary:        GlazeMyNumbers,Baby: a pointlessly beautiful calculator
 # The Inter, Noto subset, Outfit and Jersey 10 typefaces embedded in the binary are OFL-1.1; Swirls'
@@ -113,6 +113,11 @@ done
 %{_datadir}/icons/hicolor/scalable/apps/%{dapp_id}.svg
 
 %changelog
+* Wed Dec 09 2026 Go08er <Go08er@users.noreply.github.com> - 0.4.1-1
+- A theme that draws the same vector shapes on each repaint no longer
+  makes GPU memory grow; gmnb-sdk gets typed helpers, and the Rust theme
+  template needs no build script and installs in one step; fixes to
+  Restore, theme key presses and Settings' buttons
 * Sun Dec 06 2026 Go08er <Go08er@users.noreply.github.com> - 0.4.0-1
 - Themes can be WebAssembly modules; themes are trusted like desktop
   plugins, with two limits for their mistakes; draw:field, gmnb.ramp and

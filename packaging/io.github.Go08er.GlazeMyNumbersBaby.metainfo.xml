@@ -39,23 +39,23 @@
   <screenshots>
     <screenshot type="default">
       <caption>Standard mode with history, in the Aurora theme</caption>
-      <image>https://raw.githubusercontent.com/Go08er/GlazeMyNumbersBaby/v0.4.0/docs/screenshots/standard.png</image>
+      <image>https://raw.githubusercontent.com/Go08er/GlazeMyNumbersBaby/v0.4.1/docs/screenshots/standard.png</image>
     </screenshot>
     <screenshot>
       <caption>Graphing in the Swirls theme: four equations, a variable slider and an inequality</caption>
-      <image>https://raw.githubusercontent.com/Go08er/GlazeMyNumbersBaby/v0.4.0/docs/screenshots/graphing.png</image>
+      <image>https://raw.githubusercontent.com/Go08er/GlazeMyNumbersBaby/v0.4.1/docs/screenshots/graphing.png</image>
     </screenshot>
     <screenshot>
       <caption>Programmer mode in the default look</caption>
-      <image>https://raw.githubusercontent.com/Go08er/GlazeMyNumbersBaby/v0.4.0/docs/screenshots/programmer.png</image>
+      <image>https://raw.githubusercontent.com/Go08er/GlazeMyNumbersBaby/v0.4.1/docs/screenshots/programmer.png</image>
     </screenshot>
     <screenshot>
       <caption>Live currency conversion in the Sprinkles theme</caption>
-      <image>https://raw.githubusercontent.com/Go08er/GlazeMyNumbersBaby/v0.4.0/docs/screenshots/currency.png</image>
+      <image>https://raw.githubusercontent.com/Go08er/GlazeMyNumbersBaby/v0.4.1/docs/screenshots/currency.png</image>
     </screenshot>
     <screenshot>
       <caption>Settings: the built-in themes and their options</caption>
-      <image>https://raw.githubusercontent.com/Go08er/GlazeMyNumbersBaby/v0.4.0/docs/screenshots/themes.png</image>
+      <image>https://raw.githubusercontent.com/Go08er/GlazeMyNumbersBaby/v0.4.1/docs/screenshots/themes.png</image>
     </screenshot>
   </screenshots>
   <content_rating type="oars-1.1"/>
@@ -72,6 +72,20 @@
     <color type="primary" scheme_preference="dark">#1b1035</color>
   </branding>
   <releases>
+    <release version="0.4.1" date="2026-12-09">
+      <description>
+        <p>A theme that draws the same vector shapes again on each repaint no longer makes GPU memory grow while GMNB draws with OpenGL or Vulkan. Before, a theme drawn with many vector shapes could make it grow by hundreds of MiB a second.</p>
+        <p>Making a theme never means changing GMNB: a theme is a folder in your themes folder. The README's new quick start, "Creating a theme (without modifying GMNB)", shows where it goes and how to begin, in Luau or in Rust. For Rust themes, gmnb-sdk now has typed helpers for a theme's table, styles and options, and the template needs no build script: its install.sh builds the theme and installs it in one step (with --flatpak for the Flatpak).</p>
+        <p>Fixed:</p>
+        <ul>
+          <li>When Restore built-in themes can't write a built-in theme you had deleted, its message now says to press Restore again, not that the next start tries again</li>
+          <li>Restore built-in themes reloads the built-in theme you're using from the folder it rewrites, so the theme's animation starts over once</li>
+          <li>Keys typed for the memory buttons, for F-E and for functions only a flyout has now reach themes as presses, as clicks do</li>
+          <li>Settings' Open themes folder and Restore built-in themes buttons have their padding back</li>
+          <li>The 256 MiB memory limit now also applies while a WebAssembly theme declares its sounds and while a Luau theme hands a draw call a table: a theme that reaches it there is switched off for the session, as anywhere else</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.4.0" date="2026-12-06">
       <description>
         <p>Themes in WebAssembly, and themes trusted like desktop plugins.</p>
