@@ -136,6 +136,302 @@ pub struct Cache {
     /// when one first needs a frame after its first. Gone with the theme.
     player: RefCell<Option<Player>>,
     layouts: RefCell<HashMap<String, pango::Layout>>,
+    /// The paths replay handed GTK, by their shape.
+    shapes: RefCell<Shapes<gsk::Path>>,
+    /// Lists recorded as render nodes, appended as they stand when they are
+    /// painted again.
+    recorded: RefCell<Nodes>,
+}
+
+/// Shapes kept at once ([`Shapes`]).
+const SHAPES: usize = 8192;
+/// How long a kept shape may go undrawn, in seconds: as long as GTK's
+/// renderers keep a mask no frame has used (`GSK_CACHE_TIMEOUT`'s
+/// default).
+const SHAPE_SECONDS: u64 = 15;
+/// Lists kept recorded at once ([`Nodes`]).
+const RECORDED: usize = 64;
+
+/// The paths replay made (`V`: a `gsk::Path`), by the shape they were made
+/// of: a shape drawn again (the layer's next frame, a picture replayed) is
+/// handed to GTK as the very path it was before.
+///
+/// GTK's GL and Vulkan renderers keep the mask of each path they fill or
+/// stroke (one whose box is at most 256 pixels), found again by the
+/// `GskPath` object alone (`gsk/gpu/gskgpucachedfill.c`,
+/// `gskgpucachedstroke.c`: hashed and compared by its pointer), in atlases
+/// of 1024 × 1024 that go only once nothing in one has been drawn for
+/// `GSK_CACHE_TIMEOUT` (15 s), looked at every 15 s. A path made anew for
+/// each frame was a new mask each frame: a theme of a few thousand shapes
+/// had the renderer hold hundreds of megabytes more every second it moved,
+/// each for 15 to 45 seconds.
+///
+/// A shape is kept until it has gone undrawn for [`SHAPE_SECONDS`], and at
+/// most [`SHAPES`] at once: with that many kept, the shapes not drawn in the
+/// current second go (once a second at most), and a shape that still finds
+/// no room is drawn with a path of its own, as every shape was before. It
+/// is a cache: nothing a theme draws is refused or left out.
+struct Shapes<V> {
+    /// By the hash of their segments ([`shape_hash`]).
+    kept: HashMap<u64, Vec<Shape<V>>>,
+    len: usize,
+    /// The whole second it is, on [`crate::layers::now`]'s clock.
+    second: u64,
+    /// The last second the shapes not drawn in it went to make room.
+    made_room: Option<u64>,
+    /// Paths made, and shapes found kept (for the gates).
+    made: u64,
+    found: u64,
+}
+
+/// A kept shape: its segments, what was made of them, and the second it
+/// was last drawn in.
+struct Shape<V> {
+    path: Rc<Path>,
+    made: V,
+    drawn: u64,
+}
+
+impl<V> Default for Shapes<V> {
+    fn default() -> Self {
+        Shapes {
+            kept: HashMap::new(),
+            len: 0,
+            second: 0,
+            made_room: None,
+            made: 0,
+            found: 0,
+        }
+    }
+}
+
+impl<V: Clone> Shapes<V> {
+    /// It is `second` now: the shapes undrawn for [`SHAPE_SECONDS`] go.
+    fn at(&mut self, second: u64) {
+        if second <= self.second {
+            return;
+        }
+        self.second = second;
+        self.let_go(second.saturating_sub(SHAPE_SECONDS));
+    }
+
+    /// Lets go of the shapes last drawn before `second`.
+    fn let_go(&mut self, second: u64) {
+        self.kept.retain(|_, shapes| {
+            shapes.retain(|s| s.drawn >= second);
+            !shapes.is_empty()
+        });
+        self.len = self.kept.values().map(Vec::len).sum();
+    }
+
+    /// What was made of `segments`: kept, if the shape is; else `make`'s
+    /// (the shape as a path of its own, and what is made of it), kept if
+    /// there is room.
+    fn get(&mut self, segments: &[Segment], make: impl FnOnce() -> (Rc<Path>, V)) -> V {
+        let hash = shape_hash(segments);
+        let second = self.second;
+        if let Some(shape) = self.kept.get_mut(&hash).and_then(|kept| {
+            kept.iter_mut()
+                .find(|s| same_shape(&s.path.segments, segments))
+        }) {
+            shape.drawn = second;
+            self.found += 1;
+            return shape.made.clone();
+        }
+        let (path, made) = make();
+        self.made += 1;
+        if self.len >= SHAPES && self.made_room != Some(second) {
+            self.made_room = Some(second);
+            self.let_go(second);
+        }
+        if self.len < SHAPES {
+            self.kept.entry(hash).or_default().push(Shape {
+                path,
+                made: made.clone(),
+                drawn: second,
+            });
+            self.len += 1;
+        }
+        made
+    }
+
+    fn clear(&mut self) {
+        self.kept.clear();
+        self.len = 0;
+        self.made_room = None;
+    }
+}
+
+/// A segment's kind and numbers (a rounded rectangle's corners after its
+/// box), for comparing shapes by their numbers' bits. SVG data is compared
+/// as text.
+fn parts(s: &Segment) -> (u8, [f32; 8], usize) {
+    let mut n = [0.0; 8];
+    let (kind, len) = match *s {
+        Segment::MoveTo(x, y) => {
+            n[..2].copy_from_slice(&[x, y]);
+            (1, 2)
+        }
+        Segment::LineTo(x, y) => {
+            n[..2].copy_from_slice(&[x, y]);
+            (2, 2)
+        }
+        Segment::QuadTo(a, b, x, y) => {
+            n[..4].copy_from_slice(&[a, b, x, y]);
+            (3, 4)
+        }
+        Segment::CurveTo(a, b, c, d, x, y) => {
+            n[..6].copy_from_slice(&[a, b, c, d, x, y]);
+            (4, 6)
+        }
+        Segment::Close => (5, 0),
+        Segment::Rect(x, y, w, h) => {
+            n[..4].copy_from_slice(&[x, y, w, h]);
+            (6, 4)
+        }
+        Segment::RoundedRect(x, y, w, h, Radius(r)) => {
+            n = [x, y, w, h, r[0], r[1], r[2], r[3]];
+            (7, 8)
+        }
+        Segment::Circle(x, y, r) => {
+            n[..3].copy_from_slice(&[x, y, r]);
+            (8, 3)
+        }
+        Segment::Svg(_) => (9, 0),
+    };
+    (kind, n, len)
+}
+
+/// A hash of a shape's segments, of their numbers' bits.
+fn shape_hash(segments: &[Segment]) -> u64 {
+    let mut h = 0u64;
+    let mut add = |word: u64| h = (h.rotate_left(5) ^ word).wrapping_mul(0x517c_c1b7_2722_0a95);
+    for s in segments {
+        let (kind, n, len) = parts(s);
+        add(u64::from(kind));
+        for x in &n[..len] {
+            add(u64::from(x.to_bits()));
+        }
+        if let Segment::Svg(d) = s {
+            add(d.len() as u64);
+            for chunk in d.as_bytes().chunks(8) {
+                let mut word = [0; 8];
+                word[..chunk.len()].copy_from_slice(chunk);
+                add(u64::from_le_bytes(word));
+            }
+        }
+    }
+    h
+}
+
+/// Whether two shapes are the same, number for number, bit for bit.
+fn same_shape(a: &[Segment], b: &[Segment]) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(a, b)| {
+            let ((ka, na, len), (kb, nb, _)) = (parts(a), parts(b));
+            ka == kb
+                && na[..len]
+                    .iter()
+                    .zip(&nb[..len])
+                    .all(|(x, y)| x.to_bits() == y.to_bits())
+                && match (a, b) {
+                    (Segment::Svg(a), Segment::Svg(b)) => a == b,
+                    _ => true,
+                }
+        })
+}
+
+/// A list replayed into a render node of its own, and what it was replayed
+/// with beside the list: the surface's scale, the Pango context's serial,
+/// whether there was a theme, and the readout's characters (each one's
+/// layout and place).
+struct Recorded {
+    list: Weak<DisplayList>,
+    scale: u32,
+    serial: u32,
+    themed: bool,
+    glyphs: [Vec<(pango::Layout, u32, u32)>; 2],
+    /// `None`: it draws nothing.
+    node: Option<gsk::RenderNode>,
+    /// When it was last painted ([`Nodes::painted`]).
+    painted: u64,
+}
+
+impl Recorded {
+    fn is(&self, list: &Rc<DisplayList>) -> bool {
+        std::ptr::eq(self.list.as_ptr(), Rc::as_ptr(list))
+    }
+
+    /// Whether replaying the list in `scene` makes what it made.
+    fn holds(&self, scene: &Scene) -> bool {
+        let same_glyphs = |kept: &[(pango::Layout, u32, u32)], now: &[Glyph]| {
+            kept.len() == now.len()
+                && kept.iter().zip(now).all(|((layout, x, y), g)| {
+                    *layout == g.layout && *x == g.x.to_bits() && *y == g.y.to_bits()
+                })
+        };
+        self.scale == scene.scale.to_bits()
+            && self.serial == scene.pango.serial()
+            && self.themed == scene.theme.is_some()
+            && same_glyphs(&self.glyphs[0], scene.glyphs[0])
+            && same_glyphs(&self.glyphs[1], scene.glyphs[1])
+    }
+}
+
+/// Lists recorded as render nodes ([`paint`]): each kept while it is alive
+/// (a layer's picture, a tile in Settings), [`RECORDED`] at most, the one
+/// painted longest ago going first.
+#[derive(Default)]
+struct Nodes {
+    kept: Vec<Recorded>,
+    /// Paints of a kept node, counted: the clock of `painted`.
+    painted: u64,
+}
+
+impl Nodes {
+    /// The node `list` was recorded as, if it was recorded in what `scene`
+    /// holds. (`Some(None)`: it draws nothing.)
+    fn get(&mut self, list: &Rc<DisplayList>, scene: &Scene) -> Option<Option<gsk::RenderNode>> {
+        let kept = self.kept.iter_mut().find(|r| r.is(list))?;
+        if !kept.holds(scene) {
+            return None;
+        }
+        self.painted += 1;
+        kept.painted = self.painted;
+        Some(kept.node.clone())
+    }
+
+    /// Keeps `node`, what `list` was recorded as in `scene`, in place of
+    /// what it was recorded as before.
+    fn keep(&mut self, list: &Rc<DisplayList>, scene: &Scene, node: Option<gsk::RenderNode>) {
+        self.kept
+            .retain(|r| r.list.strong_count() > 0 && !r.is(list));
+        if self.kept.len() >= RECORDED
+            && let Some(oldest) = (0..self.kept.len()).min_by_key(|&i| self.kept[i].painted)
+        {
+            self.kept.remove(oldest);
+        }
+        let glyphs = |run: &[Glyph]| {
+            run.iter()
+                .map(|g| (g.layout.clone(), g.x.to_bits(), g.y.to_bits()))
+                .collect()
+        };
+        self.painted += 1;
+        self.kept.push(Recorded {
+            list: Rc::downgrade(list),
+            scale: scene.scale.to_bits(),
+            serial: scene.pango.serial(),
+            themed: scene.theme.is_some(),
+            glyphs: [glyphs(scene.glyphs[0]), glyphs(scene.glyphs[1])],
+            node,
+            painted: self.painted,
+        });
+    }
+
+    /// Lets go of the nodes of lists no one holds any more.
+    fn prune(&mut self) {
+        self.kept.retain(|r| r.list.strong_count() > 0);
+    }
 }
 
 /// The texture of one version of a picture a theme fills: the picture,
@@ -203,6 +499,8 @@ impl Cache {
         self.frames.borrow_mut().clear();
         self.player.replace(None);
         self.layouts.borrow_mut().clear();
+        self.shapes.borrow_mut().clear();
+        self.recorded.borrow_mut().kept.clear();
     }
 
     /// Lets go of the textures of filled pictures' versions that no draw
@@ -212,9 +510,38 @@ impl Cache {
     /// sixth review, item 4). After each frame of the window, and as a tile
     /// goes.
     pub fn prune(&self) {
+        if let Ok(mut recorded) = self.recorded.try_borrow_mut() {
+            recorded.prune();
+        }
         if let Ok(mut canvases) = self.canvases.try_borrow_mut() {
             canvases.retain(|(_, _, of, _)| of.strong_count() > 0);
         }
+    }
+
+    /// Paths made for replay, and shapes found already made (for the
+    /// gates).
+    pub fn paths(&self) -> (u64, u64) {
+        let shapes = self.shapes.borrow();
+        (shapes.made, shapes.found)
+    }
+
+    /// The path of `path`'s shape: the one made before, if it is kept.
+    fn path(&self, path: &Rc<Path>) -> gsk::Path {
+        self.shapes
+            .borrow_mut()
+            .get(&path.segments, || (path.clone(), to_path(path)))
+    }
+
+    /// The path of a circle (of a radius more than 0), as [`Cache::path`].
+    fn circle(&self, center: [f32; 2], radius: f32) -> gsk::Path {
+        let segments = [Segment::Circle(center[0], center[1], radius)];
+        self.shapes.borrow_mut().get(&segments, || {
+            let path = Rc::new(Path {
+                segments: segments.to_vec(),
+            });
+            let made = to_path(&path);
+            (path, made)
+        })
     }
 
     /// How many textures are held (for the gates).
@@ -605,8 +932,80 @@ fn append_layout(s: &gtk::Snapshot, layout: &pango::Layout, x: f32, y: f32, pain
     }
 }
 
+/// What [`paint`] did with a list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Painted {
+    /// Appended the node it was recorded as before.
+    Kept,
+    /// Recorded it into a node, kept and appended.
+    Recorded,
+    /// Replayed it, as it draws what isn't its own ([`recordable`]).
+    Replayed,
+}
+
+/// Whether all `list` draws in `scene` is its own: no animation (the frame
+/// it shows is the media thread's, and changes as frames arrive), and no
+/// picture the theme fills but the version the list holds.
+fn recordable(list: &DisplayList, scene: &Scene) -> bool {
+    list.ops.iter().all(|op| match op {
+        Op::Animation { .. } => false,
+        Op::Image {
+            image,
+            canvas: None,
+            ..
+        }
+        | Op::Tile {
+            image,
+            canvas: None,
+            ..
+        } => !matches!(
+            scene.theme.and_then(|t| t.api().kind(*image)),
+            Some(PictureKind::Canvas)
+        ),
+        _ => true,
+    })
+}
+
+/// Paints `list` into `s`, in the coordinates `s` is in: the first time,
+/// replayed into a render node of its own, which is kept while the list
+/// lives and appended as it stands each time the list is painted again in
+/// what it was recorded in ([`Recorded::holds`]). A list that draws what
+/// isn't its own ([`recordable`]) is replayed each time.
+///
+/// A layer's picture stands until its hook runs again, but its widget is
+/// painted again whenever anything in it changes (the backdrop for each
+/// frame of its overlay): the same node, of the same paths, costs GTK
+/// neither the replay nor new masks, and its renderers see that nothing in
+/// it changed.
+pub fn paint(s: &gtk::Snapshot, list: &Rc<DisplayList>, scene: &Scene) -> Painted {
+    let kept = scene.cache.recorded.borrow_mut().get(list, scene);
+    if let Some(node) = kept {
+        if let Some(node) = node {
+            s.append_node(&node);
+        }
+        return Painted::Kept;
+    }
+    if !recordable(list, scene) {
+        replay(s, list, scene);
+        return Painted::Replayed;
+    }
+    let recording = gtk::Snapshot::new();
+    replay(&recording, list, scene);
+    let node = recording.to_node();
+    if let Some(node) = &node {
+        s.append_node(node);
+    }
+    scene.cache.recorded.borrow_mut().keep(list, scene, node);
+    Painted::Recorded
+}
+
 /// Replays `list` into `s`, in the coordinates `s` is in.
 pub fn replay(s: &gtk::Snapshot, list: &DisplayList, scene: &Scene) {
+    scene
+        .cache
+        .shapes
+        .borrow_mut()
+        .at(crate::layers::now() as u64);
     for op in &list.ops {
         match op {
             Op::Rect { rect: r, paint } => {
@@ -633,9 +1032,7 @@ pub fn replay(s: &gtk::Snapshot, list: &DisplayList, scene: &Scene) {
                 if *radius <= 0.0 {
                     continue;
                 }
-                let b = gsk::PathBuilder::new();
-                b.add_circle(&graphene::Point::new(center[0], center[1]), *radius);
-                let path = b.to_path();
+                let path = scene.cache.circle(*center, *radius);
                 let frame = [
                     center[0] - radius,
                     center[1] - radius,
@@ -652,7 +1049,7 @@ pub fn replay(s: &gtk::Snapshot, list: &DisplayList, scene: &Scene) {
                 }
             }
             Op::Fill { path, paint, rule } => {
-                let path = to_path(path);
+                let path = scene.cache.path(path);
                 let rule = match rule {
                     draw::FillRule::Winding => gsk::FillRule::Winding,
                     draw::FillRule::EvenOdd => gsk::FillRule::EvenOdd,
@@ -673,7 +1070,7 @@ pub fn replay(s: &gtk::Snapshot, list: &DisplayList, scene: &Scene) {
                 stroke,
                 paint,
             } => {
-                let path = to_path(path);
+                let path = scene.cache.path(path);
                 let stroke = to_stroke(stroke);
                 match paint {
                     Paint::Color(c) => s.append_stroke(&path, &stroke, &rgba(*c)),
@@ -889,10 +1286,180 @@ pub fn replay(s: &gtk::Snapshot, list: &DisplayList, scene: &Scene) {
 
 #[cfg(test)]
 mod tests {
-    use super::{rgba, to_path, to_stroke};
-    use gmnb_theme::draw::{LineCap, LineJoin, Stroke};
+    use super::{
+        Cache, Glyph, Nodes, RECORDED, SHAPE_SECONDS, SHAPES, Scene, Shapes, rgba, to_path,
+        to_stroke,
+    };
+    use gmnb_theme::draw::{DisplayList, LineCap, LineJoin, Stroke};
     use gmnb_theme::path::{Path, Segment};
-    use gtk::{graphene, gsk};
+    use gtk::gsk::prelude::IsRenderNode;
+    use gtk::{graphene, gsk, pango};
+    use std::rc::Rc;
+
+    fn shape(segments: Vec<Segment>) -> Rc<Path> {
+        Rc::new(Path { segments })
+    }
+
+    /// A shape drawn again, from a path built anew (as a theme builds one
+    /// each frame), is handed to GTK as the very path it was: GTK's GPU
+    /// renderers find a mask again by the path object alone. Shapes are told
+    /// apart by their numbers' bits; a circle drawn as one and a path of
+    /// that circle are the same shape.
+    #[test]
+    fn a_shape_drawn_again_is_the_same_path() {
+        let cache = Cache::default();
+        let star = || {
+            shape(vec![
+                Segment::MoveTo(1.5, 2.0),
+                Segment::CurveTo(3.0, 4.0, 5.0, 6.0, 7.0, 8.0),
+                Segment::RoundedRect(0.0, 0.0, 10.0, 10.0, gmnb_theme::types::Radius::all(3.0)),
+                Segment::Svg("M0 0h4v4z".into()),
+                Segment::Close,
+            ])
+        };
+        let first = cache.path(&star());
+        assert_eq!(cache.path(&star()).as_ptr(), first.as_ptr());
+        assert_eq!(cache.paths(), (1, 1));
+        let mut other = star();
+        Rc::make_mut(&mut other).segments[0] = Segment::MoveTo(1.5, 2.000_000_2);
+        assert_ne!(cache.path(&other).as_ptr(), first.as_ptr());
+        let mut svg = star();
+        Rc::make_mut(&mut svg).segments[3] = Segment::Svg("M0 0h4v5z".into());
+        assert_ne!(cache.path(&svg).as_ptr(), first.as_ptr());
+        let zero = cache.path(&shape(vec![Segment::LineTo(0.0, 1.0)]));
+        let negative_zero = cache.path(&shape(vec![Segment::LineTo(-0.0, 1.0)]));
+        assert_ne!(zero.as_ptr(), negative_zero.as_ptr());
+        let circle = cache.circle([4.0, 5.0], 6.0);
+        let as_path = cache.path(&shape(vec![Segment::Circle(4.0, 5.0, 6.0)]));
+        assert_eq!(circle.as_ptr(), as_path.as_ptr());
+        assert_eq!(
+            circle.to_str(),
+            to_path(&shape(vec![Segment::Circle(4.0, 5.0, 6.0)])).to_str()
+        );
+        assert_eq!(cache.paths(), (6, 2));
+        cache.clear();
+        assert_ne!(cache.path(&star()).as_ptr(), first.as_ptr());
+    }
+
+    /// A kept shape goes once it has gone undrawn for SHAPE_SECONDS. With
+    /// SHAPES kept, the shapes not drawn in the current second go; a shape
+    /// that finds no room even then is made all the same, every time it is
+    /// drawn (nothing is refused), and isn't kept.
+    #[test]
+    fn shapes_go_when_undrawn_and_make_room_when_full() {
+        let line = |i: usize| [Segment::LineTo(i as f32, 0.0)];
+        let mut shapes = Shapes::<usize>::default();
+        let get = |shapes: &mut Shapes<usize>, i: usize| {
+            shapes.get(&line(i), || (shape(line(i).to_vec()), i))
+        };
+        shapes.at(100);
+        get(&mut shapes, 0);
+        get(&mut shapes, 1);
+        shapes.at(110);
+        get(&mut shapes, 1);
+        shapes.at(100 + SHAPE_SECONDS);
+        assert_eq!(shapes.len, 2, "undrawn for SHAPE_SECONDS: kept");
+        shapes.at(101 + SHAPE_SECONDS);
+        assert_eq!(shapes.len, 1, "undrawn for longer: gone");
+        assert_eq!(get(&mut shapes, 1), 1);
+        assert_eq!(shapes.found, 2);
+        // Full of shapes drawn this second: one more is made, not kept.
+        shapes.at(200);
+        for i in 1..=SHAPES {
+            get(&mut shapes, i);
+        }
+        assert_eq!(shapes.len, SHAPES);
+        let found = shapes.found;
+        assert_eq!(get(&mut shapes, SHAPES + 1), SHAPES + 1);
+        assert_eq!(get(&mut shapes, SHAPES + 1), SHAPES + 1);
+        assert_eq!((shapes.len, shapes.found), (SHAPES, found));
+        // The next second, the shapes not drawn in it make room.
+        shapes.at(201);
+        get(&mut shapes, 5);
+        assert_eq!(get(&mut shapes, SHAPES + 1), SHAPES + 1);
+        assert_eq!(shapes.len, 2);
+        assert_eq!(get(&mut shapes, 5), 5);
+        assert_eq!(shapes.found, found + 1 + 1);
+    }
+
+    /// A list's recorded node is appended again only in what it was
+    /// recorded in (the same scale, Pango context state, theme and readout
+    /// characters), goes with the list, and at most RECORDED are kept, the
+    /// one painted longest ago going first.
+    #[test]
+    fn a_recorded_list_is_kept_for_what_it_was_recorded_in() {
+        let cache = Cache::default();
+        let context = pango::Context::new();
+        let one = pango::Layout::new(&context);
+        let two = pango::Layout::new(&context);
+        let glyphs = |layout: &pango::Layout, x: f32| {
+            vec![Glyph {
+                layout: layout.clone(),
+                x,
+                y: 2.0,
+            }]
+        };
+        let (a, b, c) = (glyphs(&one, 1.0), glyphs(&two, 1.0), glyphs(&one, 1.5));
+        let scene = |scale: f32, run: &'static [Glyph]| Scene {
+            cache: &cache,
+            theme: None,
+            pango: &context,
+            glyphs: [run, &[]],
+            scale,
+        };
+        let (a, b, c): (&'static [Glyph], &'static [Glyph], &'static [Glyph]) =
+            (a.leak(), b.leak(), c.leak());
+        let node: gsk::RenderNode =
+            gsk::ColorNode::new(&rgba([1.0; 4]), &graphene::Rect::new(0.0, 0.0, 4.0, 4.0)).upcast();
+        let list = Rc::new(DisplayList::default());
+        let mut nodes = Nodes::default();
+        nodes.keep(&list, &scene(1.0, a), Some(node.clone()));
+        let got = nodes.get(&list, &scene(1.0, a)).flatten();
+        assert_eq!(got.map(|n| n.as_ptr()), Some(node.as_ptr()));
+        assert!(
+            nodes
+                .get(&Rc::new(DisplayList::default()), &scene(1.0, a))
+                .is_none()
+        );
+        assert!(nodes.get(&list, &scene(1.25, a)).is_none(), "another scale");
+        assert!(nodes.get(&list, &scene(1.0, b)).is_none(), "another layout");
+        assert!(nodes.get(&list, &scene(1.0, c)).is_none(), "another place");
+        assert!(
+            nodes.get(&list, &scene(1.0, &[])).is_none(),
+            "no characters"
+        );
+        context.changed();
+        assert!(
+            nodes.get(&list, &scene(1.0, a)).is_none(),
+            "the fonts changed"
+        );
+        nodes.keep(&list, &scene(1.0, a), None);
+        assert!(
+            matches!(nodes.get(&list, &scene(1.0, a)), Some(None)),
+            "draws nothing"
+        );
+        assert_eq!(nodes.kept.len(), 1, "recorded again in place");
+        drop(list);
+        nodes.prune();
+        assert!(nodes.kept.is_empty(), "gone with its list");
+        let lists: Vec<_> = (0..=RECORDED)
+            .map(|_| Rc::new(DisplayList::default()))
+            .collect();
+        for list in &lists[..RECORDED] {
+            nodes.keep(list, &scene(1.0, &[]), None);
+        }
+        assert!(nodes.get(&lists[0], &scene(1.0, &[])).is_some());
+        nodes.keep(&lists[RECORDED], &scene(1.0, &[]), None);
+        assert_eq!(nodes.kept.len(), RECORDED);
+        assert!(
+            nodes.get(&lists[0], &scene(1.0, &[])).is_some(),
+            "painted lately"
+        );
+        assert!(
+            nodes.get(&lists[1], &scene(1.0, &[])).is_none(),
+            "painted longest ago"
+        );
+    }
 
     fn corners(r: &graphene::Rect) -> [f64; 4] {
         [r.x(), r.y(), r.x() + r.width(), r.y() + r.height()].map(f64::from)

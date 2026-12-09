@@ -189,9 +189,16 @@ pub struct Stats {
     /// Milliseconds spent in each kind's hooks, and in the slowest frame.
     pub hook_ms: [f64; 4],
     pub worst_ms: f64,
-    /// Pictures replayed into a snapshot, and the milliseconds that took.
+    /// Pictures painted into a snapshot, and the milliseconds that took.
     pub replays: u64,
     pub replay_ms: f64,
+    /// Of those, the ones that appended the node they were recorded as
+    /// before (`replay::paint`).
+    pub kept: u64,
+    /// Paths made for replay, and shapes found already made
+    /// (`replay::Cache::paths`).
+    pub paths_made: u64,
+    pub paths_found: u64,
 }
 
 fn slot(kind: LayerKind) -> usize {
@@ -358,7 +365,9 @@ impl Layers {
     }
 
     pub fn stats(&self) -> Stats {
-        self.stats.get()
+        let mut stats = self.stats.get();
+        (stats.paths_made, stats.paths_found) = self.cache.paths();
+        stats
     }
 
     fn count(&self, f: impl FnOnce(&mut Stats)) {
@@ -1263,13 +1272,40 @@ impl Instance {
     }
 }
 
-/// Replays a picture a theme drew into `s`, in `widget`'s coordinates.
+/// Paints a picture a theme drew into `s`, in `widget`'s coordinates: as
+/// the node it was recorded as, while it stands (`replay::paint`).
 /// `glyphs`: a readout's laid-out characters, and its old value's.
 pub fn paint(
     s: &gtk::Snapshot,
     widget: &impl IsA<gtk::Widget>,
+    list: &Rc<DisplayList>,
+    glyphs: [&[replay::Glyph]; 2],
+) {
+    painted(widget, glyphs, |scene| {
+        replay::paint(s, list, scene) == replay::Painted::Kept
+    });
+}
+
+/// Replays a list made for this one paint (a readout's gradient, as its
+/// band) into `s`, in `widget`'s coordinates.
+pub fn paint_once(
+    s: &gtk::Snapshot,
+    widget: &impl IsA<gtk::Widget>,
     list: &DisplayList,
     glyphs: [&[replay::Glyph]; 2],
+) {
+    painted(widget, glyphs, |scene| {
+        replay::replay(s, list, scene);
+        false
+    });
+}
+
+/// Runs `f` with what a replay in `widget` needs, and counts it: `f` says
+/// whether it appended a kept node.
+fn painted(
+    widget: &impl IsA<gtk::Widget>,
+    glyphs: [&[replay::Glyph]; 2],
+    f: impl FnOnce(&replay::Scene) -> bool,
 ) {
     let Some(hub) = Hub::current() else {
         return;
@@ -1281,20 +1317,20 @@ pub fn paint(
         .and_then(|n| n.surface())
         .map_or(1.0, |surface| surface.scale() as f32);
     let start = std::time::Instant::now();
-    hub.with_theme(|theme| {
-        let scene = replay::Scene {
+    let kept = hub.with_theme(|theme| {
+        f(&replay::Scene {
             cache: &hub.layers().cache,
             theme,
             pango: &pango,
             glyphs,
             scale,
-        };
-        replay::replay(s, list, &scene);
+        })
     });
     let ms = start.elapsed().as_secs_f64() * 1000.0;
     hub.layers().count(|s| {
         s.replays += 1;
         s.replay_ms += ms;
+        s.kept += u64::from(kept);
     });
 }
 
