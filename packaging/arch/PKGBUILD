@@ -17,7 +17,7 @@ license=('MIT' 'OFL-1.1' 'WTFPL' 'Apache-2.0' 'Apache-2.0 WITH LLVM-exception' '
          'W3C-20150513')
 makedepends=('cargo' 'gtk4' 'libadwaita' 'wayland' 'libxkbcommon')
 # Rust handles its own LTO; makepkg's -flto would also hit the bundled C and
-# C++ (ring, Luau). base-devel's gcc builds both.
+# C++ (AWS-LC, Luau). base-devel's gcc builds both.
 options=('!lto' '!debug')
 source=("$pkgbase-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
 # ('SKIP') at the v0.4.1 tag: the tag's PKGBUILD can't hold the sum of the

@@ -20,6 +20,11 @@ rustPlatform.buildRustPackage {
   cargoLock.lockFile = ../Cargo.lock;
   cargoBuildFlags = [ "-p" "gmnb" ];
   doCheck = false;
+  # AWS-LC (rustls' cryptography, the currency rates' HTTPS) is compiled
+  # in from the crate, as every other build of GMNB does, not taken from
+  # nixpkgs: nixpkgs' cargo hook would otherwise demand its aws-lc
+  # (AWS_LC_SYS_USE_SYSTEM=1).
+  dontCargoUseSystemLibs = true;
   nativeBuildInputs = [
     pkg-config
     wrapGAppsHook4

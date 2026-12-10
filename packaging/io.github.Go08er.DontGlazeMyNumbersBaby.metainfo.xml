@@ -70,7 +70,7 @@
   <releases>
     <release version="0.4.1" date="2026-12-10">
       <description>
-        <p>Released alongside GMNB 0.4.1, from the same shared core. Nothing you'll see changes.</p>
+        <p>Released alongside GMNB 0.4.1, from the same shared core. Nothing you'll see changes, but currency rates are now fetched with post-quantum hybrid key exchange (X25519MLKEM768).</p>
       </description>
     </release>
     <release version="0.4.0" date="2026-12-06">

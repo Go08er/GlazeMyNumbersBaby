@@ -84,6 +84,7 @@
           <li>Settings' Open themes folder and Restore built-in themes buttons have their padding back</li>
           <li>The 256 MiB memory limit now also applies while a WebAssembly theme declares its sounds and while a Luau theme hands a draw call a table: a theme that reaches it there is switched off for the session, as anywhere else</li>
           <li>The libraries GMNB is built from are updated: Wasmtime, the WebAssembly runtime, and serde_json for their security fixes, and Luau, which Luau themes run on, to 0.748</li>
+          <li>Currency rates are now fetched with post-quantum hybrid key exchange (X25519MLKEM768): ureq, which fetches them, is updated to 3.6, with AWS-LC's cryptography</li>
         </ul>
       </description>
     </release>

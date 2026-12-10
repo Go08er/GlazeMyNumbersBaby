@@ -18,6 +18,110 @@ accesskit_unix	Copyright 2026 The AccessKit Authors. All rights reserved.
 accesskit_winit	Copyright 2022 The AccessKit Authors. All rights reserved.
 arbitrary	Copyright © 2019 The Rust Fuzz Project Developers.
 arrayvec	Copyright 2012-2016 The Rust Project Developers. See the COPYRIGHT
+aws-lc-rs	Copyright 2015 Brian Smith.
+aws-lc-rs	Copyright 2015-2016 Brian Smith.
+aws-lc-rs	Copyright 2015-2017 Brian Smith.
+aws-lc-rs	Copyright 2015-2019 Brian Smith.
+aws-lc-rs	Copyright 2015-2021 Brian Smith.
+aws-lc-rs	Copyright 2015-2022 Brian Smith.
+aws-lc-rs	Copyright 2016 Brian Smith.
+aws-lc-rs	Copyright 2017 Brian Smith.
+aws-lc-rs	Copyright 2018 Brian Smith.
+aws-lc-rs	Copyright 2018 Trent Clarke.
+aws-lc-rs	Portions Copyright (c) 2016, Google Inc.
+aws-lc-sys	Copyright (C) 1995-1997 Eric Young (eay@cryptsoft.com)
+aws-lc-sys	Copyright (C) 1995-1997 Eric Young (eay@cryptsoft.com) All rights reserved.
+aws-lc-sys	Copyright (C) 1995-1998 Eric Young (eay@cryptsoft.com) All rights reserved.
+aws-lc-sys	Copyright (C) 2006, Network Resonance, Inc.
+aws-lc-sys	Copyright (C) 2011, RTFM, Inc.
+aws-lc-sys	Copyright (C) 2021 - 2025, Joshua E. Hill <josh@keypair.us>
+aws-lc-sys	Copyright (C) 2021 - 2025, Stephan Mueller <smueller@chronox.de>
+aws-lc-sys	Copyright (c) 1998-2000 The OpenSSL Project.  All rights reserved.
+aws-lc-sys	Copyright (c) 1998-2001 The OpenSSL Project.  All rights reserved.
+aws-lc-sys	Copyright (c) 1998-2002 The OpenSSL Project.  All rights reserved.
+aws-lc-sys	Copyright (c) 1998-2002 The OpenSSL Project. All rights reserved.
+aws-lc-sys	Copyright (c) 1998-2003 The OpenSSL Project.  All rights reserved.
+aws-lc-sys	Copyright (c) 1998-2004 The OpenSSL Project.  All rights reserved.
+aws-lc-sys	Copyright (c) 1998-2005 The OpenSSL Project.  All rights reserved.
+aws-lc-sys	Copyright (c) 1998-2006 The OpenSSL Project.  All rights reserved.
+aws-lc-sys	Copyright (c) 1998-2007 The OpenSSL Project.  All rights reserved.
+aws-lc-sys	Copyright (c) 1998-2007 The OpenSSL Project. All rights reserved.
+aws-lc-sys	Copyright (c) 1999 The OpenSSL Project.  All rights reserved.
+aws-lc-sys	Copyright (c) 1999-2002 The OpenSSL Project.  All rights reserved.
+aws-lc-sys	Copyright (c) 1999-2003 The OpenSSL Project.  All rights reserved.
+aws-lc-sys	Copyright (c) 1999-2004 The OpenSSL Project.  All rights reserved.
+aws-lc-sys	Copyright (c) 1999-2005 The OpenSSL Project.  All rights reserved.
+aws-lc-sys	Copyright (c) 1999-2007 The OpenSSL Project.  All rights reserved.
+aws-lc-sys	Copyright (c) 1999-2008 The OpenSSL Project.  All rights reserved.
+aws-lc-sys	Copyright (c) 2000 The OpenSSL Project.  All rights reserved.
+aws-lc-sys	Copyright (c) 2000-2002 The OpenSSL Project.  All rights reserved.
+aws-lc-sys	Copyright (c) 2000-2003 The OpenSSL Project.  All rights reserved.
+aws-lc-sys	Copyright (c) 2000-2005 The OpenSSL Project.  All rights reserved.
+aws-lc-sys	Copyright (c) 2001 The OpenSSL Project.  All rights reserved.
+aws-lc-sys	Copyright (c) 2001-2011 The OpenSSL Project.  All rights reserved.
+aws-lc-sys	Copyright (c) 2002-2006 The OpenSSL Project.  All rights reserved.
+aws-lc-sys	Copyright (c) 2003 The OpenSSL Project.  All rights reserved.
+aws-lc-sys	Copyright (c) 2004 The OpenSSL Project.  All rights reserved.
+aws-lc-sys	Copyright (c) 2005 The OpenSSL Project.  All rights reserved.
+aws-lc-sys	Copyright (c) 2006 The OpenSSL Project.  All rights reserved.
+aws-lc-sys	Copyright (c) 2006,2007 The OpenSSL Project.  All rights reserved.
+aws-lc-sys	Copyright (c) 2007 The OpenSSL Project.  All rights reserved.
+aws-lc-sys	Copyright (c) 2008 The OpenSSL Project.  All rights reserved.
+aws-lc-sys	Copyright (c) 2008-2016 The OpenSSL Project. All rights reserved.
+aws-lc-sys	Copyright (c) 2010 The OpenSSL Project.  All rights reserved.
+aws-lc-sys	Copyright (c) 2011 The OpenSSL Project.  All rights reserved.
+aws-lc-sys	Copyright (c) 2012 The OpenSSL Project.  All rights reserved.
+aws-lc-sys	Copyright (c) 2012, Intel Corporation. All Rights Reserved.
+aws-lc-sys	Copyright (c) 2013 The OpenSSL Project. All rights reserved.
+aws-lc-sys	Copyright (c) 2014 The OpenSSL Project.  All rights reserved.
+aws-lc-sys	Copyright (c) 2014, Google Inc.
+aws-lc-sys	Copyright (c) 2014, Intel Corporation. All Rights Reserved.
+aws-lc-sys	Copyright (c) 2015 The OpenSSL Project.  All rights reserved.
+aws-lc-sys	Copyright (c) 2015, Google Inc.
+aws-lc-sys	Copyright (c) 2015, Intel Inc.
+aws-lc-sys	Copyright (c) 2016 Google Inc.
+aws-lc-sys	Copyright (c) 2016, Google Inc.
+aws-lc-sys	Copyright (c) 2017, Google Inc.
+aws-lc-sys	Copyright (c) 2017, the HRSS authors.
+aws-lc-sys	Copyright (c) 2018, Google Inc.
+aws-lc-sys	Copyright (c) 2019 Google Inc.
+aws-lc-sys	Copyright (c) 2019, Google Inc.
+aws-lc-sys	Copyright (c) 2020, Arm Ltd.
+aws-lc-sys	Copyright (c) 2020, Google Inc.
+aws-lc-sys	Copyright (c) 2020-2021, Intel Corporation. All Rights Reserved.
+aws-lc-sys	Copyright (c) 2021, Google Inc.
+aws-lc-sys	Copyright (c) 2021-2022 Arm Limited
+aws-lc-sys	Copyright (c) 2022 Arm Limited
+aws-lc-sys	Copyright (c) 2022 Hanno Becker
+aws-lc-sys	Copyright (c) 2022 Matthias Kannwischer
+aws-lc-sys	Copyright (c) 2022, Google Inc.
+aws-lc-sys	Copyright (c) 2023 Amin Abdulrahman, Matthias Kannwischer
+aws-lc-sys	Copyright (c) 2023, Google Inc.
+aws-lc-sys	Copyright (c) 2024 The mlkem-native project authors
+aws-lc-sys	Copyright (c) 2024, Google Inc.
+aws-lc-sys	Copyright 1995-2016 The OpenSSL Project Authors. All Rights Reserved.
+aws-lc-sys	Copyright 1995-2022 The OpenSSL Project Authors. All Rights Reserved.
+aws-lc-sys	Copyright 2000-2016 The OpenSSL Project Authors. All Rights Reserved.
+aws-lc-sys	Copyright 2001-2017 The OpenSSL Project Authors. All Rights Reserved.
+aws-lc-sys	Copyright 2002 Sun Microsystems, Inc. ALL RIGHTS RESERVED.
+aws-lc-sys	Copyright 2005 Nokia. All rights reserved.
+aws-lc-sys	Copyright 2006-2017 The OpenSSL Project Authors. All Rights Reserved.
+aws-lc-sys	Copyright 2006-2019 The OpenSSL Project Authors. All Rights Reserved.
+aws-lc-sys	Copyright 2006-2021 The OpenSSL Project Authors. All Rights Reserved.
+aws-lc-sys	Copyright 2011-2016 The OpenSSL Project Authors. All Rights Reserved.
+aws-lc-sys	Copyright 2013-2016 The OpenSSL Project Authors. All Rights Reserved.
+aws-lc-sys	Copyright 2014-2016 The OpenSSL Project Authors. All Rights Reserved.
+aws-lc-sys	Copyright 2014-2020 The OpenSSL Project Authors. All Rights Reserved.
+aws-lc-sys	Copyright 2015-2016 The OpenSSL Project Authors. All Rights Reserved.
+aws-lc-sys	Copyright 2015-2021 The OpenSSL Project Authors. All Rights Reserved.
+aws-lc-sys	Copyright 2016 Brian Smith.
+aws-lc-sys	Copyright 2016 The OpenSSL Project Authors. All Rights Reserved.
+aws-lc-sys	Copyright 2017 The OpenSSL Project Authors. All Rights Reserved.
+aws-lc-sys	Copyright 2017-2020 The OpenSSL Project Authors. All Rights Reserved.
+aws-lc-sys	Copyright 2018-2022 The OpenSSL Project Authors. All Rights Reserved.
+aws-lc-sys	Copyright 2020-2021 The OpenSSL Project Authors. All Rights Reserved.
+aws-lc-sys	Copyright Stephan Mueller <smueller@chronox.de>, 2013 - 2025
+aws-lc-sys	Copyright Stephan Mueller <smueller@chronox.de>, 2014 - 2025
 bitflags	Copyright 2014 The Rust Project Developers. See the COPYRIGHT
 bumpalo	Copyright 2012-2014 The Rust Project Developers. See the COPYRIGHT
 bumpalo	Copyright 2012-2017 The Rust Project Developers. See the COPYRIGHT
@@ -55,60 +159,6 @@ ogg	Copyright (c) 2016 est31 <MTest31@outlook.com>
 parking_lot	Copyright 2016 Amanieu d'Antras
 parking_lot_core	Copyright 2016 Amanieu d'Antras
 percent-encoding	Copyright 2013-2016 The rust-url developers.
-ring	Copyright (c) 2002, Oracle and/or its affiliates. All rights reserved.
-ring	Copyright (c) 2014, Google Inc.
-ring	Copyright (c) 2014, Intel Corporation.
-ring	Copyright (c) 2014, Intel Corporation. All Rights Reserved.
-ring	Copyright (c) 2015, Google Inc.
-ring	Copyright (c) 2015, Intel Inc.
-ring	Copyright (c) 2019, Google Inc.
-ring	Copyright 1995-2016 The OpenSSL Project Authors. All Rights Reserved.
-ring	Copyright 1999-2016 The OpenSSL Project Authors. All Rights Reserved.
-ring	Copyright 2001-2016 The OpenSSL Project Authors. All Rights Reserved.
-ring	Copyright 2002-2016 The OpenSSL Project Authors. All Rights Reserved.
-ring	Copyright 2014 The BoringSSL Authors
-ring	Copyright 2014-2016 The OpenSSL Project Authors. All Rights Reserved.
-ring	Copyright 2014-2020 The OpenSSL Project Authors. All Rights Reserved.
-ring	Copyright 2015 Brian Smith.
-ring	Copyright 2015 The BoringSSL Authors
-ring	Copyright 2015-2016 Brian Smith.
-ring	Copyright 2015-2017 Brian Smith.
-ring	Copyright 2015-2019 Brian Smith.
-ring	Copyright 2015-2021 Brian Smith.
-ring	Copyright 2015-2022 Brian Smith.
-ring	Copyright 2015-2023 Brian Smith.
-ring	Copyright 2015-2024 Brian Smith.
-ring	Copyright 2016 Brian Smith.
-ring	Copyright 2016 David Judd.
-ring	Copyright 2016 Simon Sapin.
-ring	Copyright 2016-2017 Brian Smith.
-ring	Copyright 2016-2019 Brian Smith.
-ring	Copyright 2016-2021 Brian Smith.
-ring	Copyright 2016-2023 Brian Smith.
-ring	Copyright 2016-2024 Brian Smith.
-ring	Copyright 2016-2025 Brian Smith.
-ring	Copyright 2017 Brian Smith.
-ring	Copyright 2017-2023 Brian Smith.
-ring	Copyright 2017-2025 Brian Smith.
-ring	Copyright 2018 Brian Smith.
-ring	Copyright 2018 Trent Clarke.
-ring	Copyright 2018-2024 Brian Smith.
-ring	Copyright 2018-2025 Brian Smith.
-ring	Copyright 2019-2024 Brian Smith.
-ring	Copyright 2019-2025 Brian Smith.
-ring	Copyright 2020 Brian Smith.
-ring	Copyright 2020 The BoringSSL Authors
-ring	Copyright 2021 Brian Smith.
-ring	Copyright 2022 Brian Smith.
-ring	Copyright 2023 Brian Smith.
-ring	Copyright 2023 The BoringSSL Authors
-ring	Copyright 2024 Brian Smith.
-ring	Copyright 2024-2025 Brian Smith.
-ring	Copyright 2025 Brian Smith.
-ring	Portions Copyright (c) 2014, 2015, Google Inc.
-ring	Portions Copyright (c) 2014, Google Inc.
-ring	Portions Copyright (c) 2016, Google Inc.
-ring	Portions Copyright 2020-2024 Brian Smith.
 rustls-webpki	Copyright 2015-2016 Brian Smith.
 rustls-webpki	Copyright 2015-2020 Brian Smith.
 rustls-webpki	Copyright 2015-2021 Brian Smith.

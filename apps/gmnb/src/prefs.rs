@@ -2558,7 +2558,7 @@ mod tests {
     }
 
     /// THIRD-PARTY-LICENSES.txt has the notices crates keep inside them, not
-    /// only the licences at their tops: fiat-crypto's, for ring's elliptic
+    /// only the licences at their tops: fiat-crypto's, for AWS-LC's elliptic
     /// curve arithmetic, and the Unicode licence of regex-syntax's tables.
     /// (0.4's first generator took only a crate's top-level files and left
     /// both out; render.py now stops on any such file it hasn't been told
@@ -2568,8 +2568,8 @@ mod tests {
         let licences = include_str!("../../../THIRD-PARTY-LICENSES.txt");
         for (notice, line) in [
             (
-                "ring's third_party/fiat/LICENSE",
-                "Copyright 2015-2020 the fiat-crypto authors",
+                "aws-lc-sys's aws-lc/third_party/fiat/LICENSE",
+                "Copyright (c) 2015-2020 the fiat-crypto authors (see",
             ),
             (
                 "regex-syntax's src/unicode_tables/LICENSE-UNICODE",
@@ -2578,10 +2578,10 @@ mod tests {
             // And the copyright lines of crates' sources, and the protocols'
             // notices (Astra's seventeenth review, packaging, 17-E3).
             (
-                "ring's src/arithmetic/limb.rs",
-                "Copyright 2016 David Judd.",
+                "aws-lc-sys's aws-lc/crypto/fipsmodule/ec/ec.c",
+                "Copyright 2002 Sun Microsystems, Inc. ALL RIGHTS RESERVED.",
             ),
-            ("ring's src/debug.rs", "Copyright 2018 Trent Clarke."),
+            ("aws-lc-rs's src/debug.rs", "Copyright 2018 Trent Clarke."),
             // Whole notice blocks, wherever they are in a file (Astra's
             // eighteenth review, 18-E1: the first 80 lines were read).
             (

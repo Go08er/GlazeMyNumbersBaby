@@ -24,9 +24,9 @@ VENDORED = [
     ),
 ]
 
-# Crates published without licence files (cargo-about falls back to a
-# template), with their notices in supplements/ and the versions those were
-# checked against. Any other such crate, or a new version, stops the script
+# Crates published without licence files, or with ones cargo-about can't
+# read (it falls back to a template), with their notices in supplements/ and
+# the versions those were checked against. Any other such crate, or a new version, stops the script
 # until a supplement is written or checked again.
 SUPPLEMENTS = {
     "accesskit.txt": {
@@ -35,6 +35,10 @@ SUPPLEMENTS = {
         "accesskit_consumer": "0.39.3",
         "accesskit_unix": "0.24.2",
         "accesskit_winit": "0.34.3",
+    },
+    "aws-lc.txt": {
+        "aws-lc-rs": "1.19.0",
+        "aws-lc-sys": "0.47.0",
     },
     "luau.txt": {
         "mlua-sys": "0.14.0",
@@ -69,15 +73,11 @@ COMPILED_IN = {"luau0-src"}
 # these are the notices beside those or deeper in, mostly for code a crate
 # carries from elsewhere. (unread_notices() finds any not listed.)
 EXTRA_FILES = {
-    # ring's LICENSE points at LICENSE-BoringSSL, which also carries notices
-    # for BoringSSL's support code; fiat-crypto's field arithmetic and a copy
-    # of once_cell have their own.
-    "ring": [
-        "LICENSE",
-        "LICENSE-BoringSSL",
-        "third_party/fiat/LICENSE",
-        "src/polyfill/once_cell/LICENSE-MIT",
-    ],
+    # AWS-LC, rustls' cryptography (supplements/aws-lc.txt): its LICENSE
+    # files, which hold the licences' texts and what each part is under.
+    # (fiat-crypto's, beside them, cargo-about takes as aws-lc-sys's MIT.)
+    "aws-lc-rs": ["LICENSE"],
+    "aws-lc-sys": ["LICENSE"],
     # Tables generated from the Unicode Character Database.
     "regex-syntax": ["src/unicode_tables/LICENSE-UNICODE"],
     # A copy of the spin crate's Once.
@@ -128,7 +128,7 @@ NOT_NOTICES = {
 # one listed that is gone. The files are the crate's sources but for its
 # tests, benches, examples and those of systems and processors the programs
 # aren't built for (they are built for Linux on x86-64 and AArch64), and
-# ring's perlasm scripts (what they make is pregenerated beside them).
+# perlasm scripts (AWS-LC's: what they make is pregenerated beside them).
 SOURCE_NOTICES = HERE / "source-notices.txt"
 SOURCE_FILE = re.compile(r"\.(rs|c|h|cc|cpp|hpp|inc|S|asm)$")
 NOT_BUILT = re.compile(
@@ -230,7 +230,7 @@ def words(text):
 
 def unread_notices(data, written):
     """Files in the crates named like licences or notices (anywhere in a
-    crate, as fiat-crypto's is in ring's third_party/) whose text isn't in
+    crate, as fiat-crypto's is in aws-lc-sys's aws-lc/third_party/) whose text isn't in
     what render.py writes and that neither list names. A licence at a
     crate's top that it offers as a choice cargo-about didn't take
     (LICENSE-APACHE beside the MIT one) is the one kind not needed."""

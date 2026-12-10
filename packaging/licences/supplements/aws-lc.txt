@@ -1,0 +1,60 @@
+AWS-LC, the cryptography of rustls (the currency rates' HTTPS): aws-lc-rs,
+and the AWS-LC C library compiled into the programs through aws-lc-sys
+
+Both crates have licence files that cargo-about can't read as one licence
+each: they are reproduced whole above (EXTRA_FILES), with the copyright
+lines of their sources that those leave out, and their notices, below.
+
+aws-lc-rs is under "ISC AND (Apache-2.0 OR ISC)"; its LICENSE holds both
+texts, the ISC licence with Amazon's copyright. aws-lc-sys is under "ISC
+AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND
+(Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0)"; its LICENSE
+(AWS-LC 5.12.0's, the same file as its aws-lc/LICENSE) says which part of
+AWS-LC is under which licence and holds their texts, and fiat-crypto's
+LICENSE (MIT) is beside it.
+
+Two parts it compiles in have licence files that aren't in the crate. They
+are reproduced from https://github.com/aws/aws-lc at tag v5.12.0, whose
+LICENSE is aws-lc-sys 0.47.0's:
+
+s2n-bignum (third_party/s2n-bignum): "Apache-2.0 OR ISC or MIT-0", the
+Apache-2.0 and ISC texts (Copyright Amazon.com, Inc. or its affiliates)
+being AWS-LC's above.
+
+The Jitter Entropy library (third_party/jitterentropy), which AWS-LC takes
+under its BSD-style licence, not the GNU GPL version 2 it also offers. Its
+LICENSE (third_party/jitterentropy/jitterentropy-library/LICENSE):
+
+Copyright (C) 2017 - 2025, Stephan Mueller <smueller@chronox.de>
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+1. Redistributions of source code must retain the above copyright
+   notice, and the entire permission notice in its entirety,
+   including the disclaimer of warranties.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+3. The name of the author may not be used to endorse or promote
+   products derived from this software without specific prior
+   written permission.
+
+ALTERNATIVELY, this product may be distributed under the terms of
+the GNU General Public License, in which case the provisions of the GPL2
+are required INSTEAD OF the above restrictions.  (This clause is
+necessary due to a potential bad interaction between the GPL and
+the restrictions contained in a BSD-style copyright.)
+
+THIS SOFTWARE IS PROVIDED ``AS IS'' AND ANY EXPRESS OR IMPLIED
+WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
+OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE, ALL OF
+WHICH ARE HEREBY DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR BE
+LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT
+OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR
+BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE
+USE OF THIS SOFTWARE, EVEN IF NOT ADVISED OF THE POSSIBILITY OF SUCH
+DAMAGE.

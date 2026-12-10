@@ -122,6 +122,8 @@ done
   Settings' buttons
 - Libraries updated: Wasmtime and serde_json for their security fixes,
   and Luau to 0.748
+- Currency rates are now fetched with post-quantum hybrid key exchange
+  (X25519MLKEM768): ureq 3.6, with AWS-LC's cryptography
 * Sun Dec 06 2026 Go08er <Go08er@users.noreply.github.com> - 0.4.0-1
 - Themes can be WebAssembly modules; themes are trusted like desktop
   plugins, with two limits for their mistakes; draw:field, gmnb.ramp and
