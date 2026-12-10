@@ -4,8 +4,10 @@ accesskit_unix and accesskit_winit
 These crates are published without licence files. The copyrights and
 licences below are from their source files' headers; the licence files
 those headers name are reproduced from https://github.com/AccessKit/accesskit
-at commit f3026222559c7f5f46d8f25cb7404de68eb149f0, from which all five
-were published.
+at commit 6d0a5fef47a2b4a4395b8689eb6db9d35874f7f8, from which
+accesskit_atspi_common, accesskit_consumer, accesskit_unix and
+accesskit_winit were published; accesskit was published from commit
+f3026222559c7f5f46d8f25cb7404de68eb149f0, where they are the same.
 
 accesskit:
   Copyright 2021, 2023 The AccessKit Authors. All rights reserved.

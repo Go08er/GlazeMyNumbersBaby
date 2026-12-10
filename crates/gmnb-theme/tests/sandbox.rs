@@ -172,7 +172,7 @@ fn bytecode_is_refused() {
         .compile("return 'from bytecode'")
         .unwrap();
     // Luau's bytecode version, then its type-info version.
-    assert_eq!(bytecode[..2], [9, 3]);
+    assert_eq!(bytecode[..2], [14, 3]);
     assert_eq!(
         e.load("=bc", &bytecode),
         Err(ThemeError::Unsupported(

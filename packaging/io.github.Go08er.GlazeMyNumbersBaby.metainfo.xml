@@ -83,7 +83,7 @@
           <li>Keys typed for the memory buttons, for F-E and for functions only a flyout has now reach themes as presses, as clicks do</li>
           <li>Settings' Open themes folder and Restore built-in themes buttons have their padding back</li>
           <li>The 256 MiB memory limit now also applies while a WebAssembly theme declares its sounds and while a Luau theme hands a draw call a table: a theme that reaches it there is switched off for the session, as anywhere else</li>
-          <li>The WebAssembly runtime (Wasmtime) and serde_json are updated for their security fixes</li>
+          <li>The libraries GMNB is built from are updated: Wasmtime, the WebAssembly runtime, and serde_json for their security fixes, and Luau, which Luau themes run on, to 0.748</li>
         </ul>
       </description>
     </release>

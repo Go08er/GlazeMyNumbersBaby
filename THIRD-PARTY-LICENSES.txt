@@ -1068,14 +1068,14 @@ Used by: untrusted 0.9.0
 
 ------------------------------------------------------------------------
 MIT License
-Used by: adler2 2.0.1, allocator-api2 0.2.21, anyhow 1.0.104,
+Used by: adler2 2.0.1, allocator-api2 0.2.22, anyhow 1.0.105,
   async-channel 2.5.0, async-executor 1.14.1, async-io 2.6.0, async-lock
-  3.5.0, async-process 2.5.0, async-recursion 1.2.0, async-signal
-  0.2.14, async-task 4.7.1, async-trait 0.1.92, atomic-waker 1.1.2,
+  3.5.0, async-process 2.6.0, async-recursion 1.2.0, async-signal
+  0.2.15, async-task 4.8.0, async-trait 0.1.92, atomic-waker 1.1.2,
   blocking 1.7.0, cairo-rs 0.22.11, cairo-sys-rs 0.22.9,
   concurrent-queue 2.5.0, endi 1.1.1, env_logger 0.9.3, event-listener
   5.4.2, event-listener-strategy 0.5.4, fastrand 2.5.0, futures-lite
-  2.6.1, gdk-pixbuf 0.22.11, gdk-pixbuf-sys 0.22.9, gdk4 0.11.5,
+  2.7.0, gdk-pixbuf 0.22.11, gdk-pixbuf-sys 0.22.9, gdk4 0.11.5,
   gdk4-sys 0.11.5, gio 0.22.11, gio-sys 0.22.11, glib 0.22.11,
   glib-macros 0.22.11, glib-sys 0.22.11, gobject-sys 0.22.9, graphene-rs
   0.22.8, graphene-sys 0.22.9, gsk4 0.11.5, gsk4-sys 0.11.5, gtk4
@@ -1083,9 +1083,9 @@ Used by: adler2 2.0.1, allocator-api2 0.2.21, anyhow 1.0.104,
   0.1.0, libadwaita 0.9.2, libadwaita-sys 0.9.2, linux-raw-sys 0.12.1,
   linux-raw-sys 0.4.15, once_cell 1.21.4, ordered-stream 0.2.0, pango
   0.22.9, pango-sys 0.22.11, pangocairo 0.22.9, pangocairo-sys 0.22.9,
-  parking 2.2.1, pin-project-lite 0.2.19, piper 0.2.5, polling 3.11.0,
+  parking 2.2.1, pin-project-lite 0.2.19, piper 0.2.5, polling 3.12.0,
   proc-macro-crate 3.5.0, proc-macro2 1.0.107, quote 1.0.47, rustc-hash
-  2.1.3, rustix 0.38.44, rustix 1.1.6, semver 1.0.28, serde 1.0.230,
+  2.1.4, rustix 0.38.44, rustix 1.1.6, semver 1.0.28, serde 1.0.230,
   serde_core 1.0.230, serde_derive 1.0.230, serde_json 1.0.157,
   serde_repr 0.1.21, siphasher 1.0.4, smol_str 0.2.2, syn 2.0.119, syn
   3.0.10, thiserror 1.0.69, thiserror 2.0.21, thiserror-impl 1.0.69,
@@ -1119,7 +1119,7 @@ DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------
 MIT License
-Used by: ahash 0.8.12
+Used by: ahash 0.8.16
 
 Copyright (c) 2018 Tom Kaitchuck
 
@@ -1149,8 +1149,8 @@ DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------
 MIT License
-Used by: aho-corasick 1.1.5, byteorder 1.5.0, byteorder-lite 0.1.0,
-  memchr 2.8.3, termcolor 1.4.1
+Used by: aho-corasick 1.1.5, byteorder 1.5.1, byteorder-lite 0.1.0,
+  memchr 2.8.4, termcolor 1.4.1
 
 The MIT License (MIT)
 
@@ -1208,7 +1208,7 @@ DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------
 MIT License
-Used by: arrayvec 0.7.8
+Used by: arrayvec 0.7.9
 
 Copyright (c) Ulrik Sverdrup "bluss" 2015-2023
 
@@ -1315,8 +1315,8 @@ THE SOFTWARE.
 ------------------------------------------------------------------------
 MIT License
 Used by: bitflags 2.13.2, log 0.4.35, num-bigint 0.4.8, num-integer
-  0.1.47, num-traits 0.2.19, regex 1.13.1, regex-automata 0.4.18,
-  regex-syntax 0.8.11
+  0.1.47, num-traits 0.2.19, regex 1.13.2, regex-automata 0.4.19,
+  regex-syntax 0.8.12
 
 Copyright (c) 2014 The Rust Project Developers
 
@@ -1346,7 +1346,7 @@ DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------
 MIT License
-Used by: bstr 1.13.1
+Used by: bstr 1.14.0
 
 The MIT License (MIT)
 
@@ -1416,7 +1416,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 ------------------------------------------------------------------------
 MIT License
-Used by: bytes 1.12.1
+Used by: bytes 1.12.2
 
 Copyright (c) 2018 Carl Lerche
 
@@ -1575,7 +1575,7 @@ SOFTWARE.
 
 ------------------------------------------------------------------------
 MIT License
-Used by: crc32fast 1.5.5
+Used by: crc32fast 1.5.6
 
 MIT License
 
@@ -1943,7 +1943,7 @@ DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------
 MIT License
-Used by: fdeflate 0.3.7, image-webp 0.2.4
+Used by: fdeflate 0.3.7, image-webp 0.2.5
 
 MIT License
 
@@ -2123,9 +2123,9 @@ DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------
 MIT License
-Used by: getrandom 0.3.4
+Used by: getrandom 0.4.4
 
-Copyright (c) 2018-2025 The rust-random Project Developers
+Copyright (c) 2018-2026 The rust-random Project Developers
 Copyright (c) 2014 The Rust Project Developers
 
 Permission is hereby granted, free of charge, to any
@@ -2210,7 +2210,7 @@ DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------
 MIT License
-Used by: hashbrown 0.15.5, hashbrown 0.17.1
+Used by: hashbrown 0.15.5, hashbrown 0.17.2
 
 Copyright (c) 2016 Amanieu d'Antras
 
@@ -2265,7 +2265,7 @@ SOFTWARE.
 
 ------------------------------------------------------------------------
 MIT License
-Used by: http 1.5.0
+Used by: http 1.6.0
 
 Copyright (c) 2017 http-rs authors
 
@@ -2728,6 +2728,32 @@ DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------
 MIT License
+Used by: maybe-dangling 0.1.2
+
+MIT License
+
+Copyright (c) 2023 Daniel Henry-Mantilla <daniel.henry.mantilla@gmail.com>
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+------------------------------------------------------------------------
+MIT License
 Used by: memfd 0.6.6
 
 Copyright <YEAR> <COPYRIGHT HOLDER>
@@ -2857,7 +2883,7 @@ THE SOFTWARE.
 
 ------------------------------------------------------------------------
 MIT License
-Used by: mlua 0.12.2
+Used by: mlua 0.12.3
 
 Both mlua and rlua are distributed under the MIT license, which is reproduced
 below:
@@ -3003,7 +3029,7 @@ DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------
 MIT License
-Used by: postcard 1.1.3
+Used by: postcard 1.2.0
 
 Copyright (c) 2019 Anthony James Munns
 
@@ -3173,7 +3199,7 @@ SOFTWARE.
 
 ------------------------------------------------------------------------
 MIT License
-Used by: rustls 0.23.46
+Used by: rustls 0.23.48
 
 Copyright (c) 2016 Joseph Birr-Pixton <jpixton@gmail.com>
 
@@ -3263,7 +3289,7 @@ DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------
 MIT License
-Used by: signal-hook-registry 1.4.8
+Used by: signal-hook-registry 1.4.9
 
 Copyright (c) 2017 tokio-jsonrpc developers
 
@@ -3349,7 +3375,7 @@ DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------
 MIT License
-Used by: smallvec 1.16.5
+Used by: smallvec 1.16.6
 
 Copyright (c) 2018 The Servo Project Developers
 
@@ -3509,8 +3535,8 @@ SOFTWARE.
 
 ------------------------------------------------------------------------
 MIT License
-Used by: toml_datetime 1.1.3+spec-1.1.0, toml_edit 0.25.19+spec-1.1.0,
-  toml_parser 1.1.5+spec-1.1.0
+Used by: toml_datetime 1.1.3+spec-1.1.0, toml_edit 0.25.21+spec-1.1.0,
+  toml_parser 1.1.7+spec-1.1.0
 
 Copyright (c) Individual contributors
 
@@ -3590,7 +3616,7 @@ SOFTWARE.
 
 ------------------------------------------------------------------------
 MIT License
-Used by: ureq-proto 0.7.1
+Used by: ureq-proto 0.7.2
 
 Copyright 2022 Martin Algesten
 
@@ -3602,7 +3628,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 ------------------------------------------------------------------------
 MIT License
-Used by: uuid 1.29.2
+Used by: uuid 1.29.3
 
 Copyright (c) 2014 The Rust Project Developers
 Copyright (c) 2018 Ashley Mannix, Christopher Armstrong, Dylan DPC, Hunar Roop Kahlon
@@ -3686,7 +3712,7 @@ SOFTWARE.
 
 ------------------------------------------------------------------------
 MIT License
-Used by: xcursor 0.3.11
+Used by: xcursor 0.3.12
 
 MIT License
 
@@ -3793,7 +3819,7 @@ DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------
 MIT License
-Used by: zcheapstr 1.2.0
+Used by: zcheapstr 1.4.0
 
 Copyright (c) 2026 Zeeshan Ali Khan & zcheapstr contributors
 
@@ -3823,7 +3849,7 @@ DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------
 MIT License
-Used by: zerocopy 0.8.63
+Used by: zerocopy 0.8.66
 
 Copyright 2023 The Fuchsia Authors
 
@@ -3853,7 +3879,7 @@ DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------
 MIT License
-Used by: zeroize 1.9.1
+Used by: zeroize 1.9.2
 
 Copyright (c) 2018-2026 The RustCrypto Project Developers
 
@@ -3883,7 +3909,7 @@ DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------
 MIT License
-Used by: zune-core 0.5.3, zune-jpeg 0.5.15
+Used by: zune-core 0.5.4, zune-jpeg 0.5.15
 
 MIT License
 
@@ -4309,7 +4335,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------
-regex-syntax 0.8.11: its src/unicode_tables/LICENSE-UNICODE file, whole
+regex-syntax 0.8.12: its src/unicode_tables/LICENSE-UNICODE file, whole
 
 src/unicode_tables/LICENSE-UNICODE:
 
@@ -4450,7 +4476,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------
-futures-lite 2.6.1: its LICENSE-THIRD-PARTY file, whole
+futures-lite 2.7.0: its LICENSE-THIRD-PARTY file, whole
 
 LICENSE-THIRD-PARTY:
 
@@ -5133,9 +5159,9 @@ plasma-wayland-protocols/src/protocols/blur.xml:
 </protocol>
 
 ------------------------------------------------------------------------
-Used by: accesskit 0.25.2, accesskit_atspi_common 0.21.1,
-  accesskit_consumer 0.39.2, accesskit_unix 0.24.1, accesskit_winit
-  0.34.2
+Used by: accesskit 0.25.2, accesskit_atspi_common 0.21.2,
+  accesskit_consumer 0.39.3, accesskit_unix 0.24.2, accesskit_winit
+  0.34.3
 
 AccessKit: accesskit, accesskit_atspi_common, accesskit_consumer,
 accesskit_unix and accesskit_winit
@@ -5143,8 +5169,10 @@ accesskit_unix and accesskit_winit
 These crates are published without licence files. The copyrights and
 licences below are from their source files' headers; the licence files
 those headers name are reproduced from https://github.com/AccessKit/accesskit
-at commit f3026222559c7f5f46d8f25cb7404de68eb149f0, from which all five
-were published.
+at commit 6d0a5fef47a2b4a4395b8689eb6db9d35874f7f8, from which
+accesskit_atspi_common, accesskit_consumer, accesskit_unix and
+accesskit_winit were published; accesskit was published from commit
+f3026222559c7f5f46d8f25cb7404de68eb149f0, where they are the same.
 
 accesskit:
   Copyright 2021, 2023 The AccessKit Authors. All rights reserved.
@@ -5229,14 +5257,14 @@ LICENSE.chromium
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ------------------------------------------------------------------------
-Used by: luau0-src 0.22.0+luau740, mlua-sys 0.13.0
+Used by: luau0-src 0.24.1+luau748, mlua-sys 0.14.0
 
 mlua-sys, and the Luau compiled into GMNB through it (luau0-src)
 
 mlua-sys is published without a licence file. Its Cargo.toml gives the MIT
 licence and Aleksandr Orlenko as its author; it was published from the
 mlua repository (https://github.com/mlua-rs/mlua, its mlua-sys directory)
-at commit a186d461c7772aed4cb0a9fa1d1899121c6450e7, as was mlua 0.12.2,
+at commit cbd45a79ffdcf424314eaf43b51dcb6807ef5297, as was mlua 0.12.3,
 whose LICENSE covers it:
 
 mlua's LICENSE
@@ -5589,7 +5617,7 @@ Use of this source code is governed by a BSD-style license that can be
 found in the LICENSE.chromium file.
 
 ------------------------------------------------------------------------
-accesskit_atspi_common 0.21.1: the notices in its sources that the texts above leave out, whole
+accesskit_atspi_common 0.21.2: the notices in its sources that the texts above leave out, whole
 
 src/action.rs:
 
@@ -5632,7 +5660,7 @@ the LICENSE-APACHE file) or the MIT license (found in
 the LICENSE-MIT file), at your option.
 
 ------------------------------------------------------------------------
-accesskit_consumer 0.39.2: the notices in its sources that the texts above leave out, whole
+accesskit_consumer 0.39.3: the notices in its sources that the texts above leave out, whole
 
 src/filters.rs:
 
@@ -5680,7 +5708,7 @@ the LICENSE-APACHE file) or the MIT license (found in
 the LICENSE-MIT file), at your option.
 
 ------------------------------------------------------------------------
-accesskit_unix 0.24.1: the notices in its sources that the texts above leave out, whole
+accesskit_unix 0.24.2: the notices in its sources that the texts above leave out, whole
 
 src/adapter.rs:
 
@@ -5722,7 +5750,7 @@ Copyright 2024 Zeeshan Ali Khan.
 Licensed under the MIT license (found in the LICENSE-MIT file).
 
 ------------------------------------------------------------------------
-accesskit_winit 0.34.2: the notices in its sources that the texts above leave out, whole
+accesskit_winit 0.34.3: the notices in its sources that the texts above leave out, whole
 
 src/lib.rs:
 
@@ -5752,7 +5780,7 @@ option. This file may not be copied, modified, or distributed
 except according to those terms.
 
 ------------------------------------------------------------------------
-arrayvec 0.7.8: the notices in its sources that the texts above leave out, whole
+arrayvec 0.7.9: the notices in its sources that the texts above leave out, whole
 
 src/char.rs:
 
@@ -6370,7 +6398,7 @@ option. This file may not be copied, modified, or distributed
 except according to those terms.
 
 ------------------------------------------------------------------------
-luau0-src 0.22.0+luau740: the notices in its sources that the texts above leave out, whole
+luau0-src 0.24.1+luau748: the notices in its sources that the texts above leave out, whole
 
 luau/VM/include/lua.h:
 
@@ -8006,7 +8034,7 @@ ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 ------------------------------------------------------------------------
-uuid 1.29.2: the notices in its sources that the texts above leave out, whole
+uuid 1.29.3: the notices in its sources that the texts above leave out, whole
 
 src/builder.rs:
 
@@ -8286,7 +8314,7 @@ their comments, were taken from https://github.com/xkbcommon/libxkbcommon/blob/f
 which are under Public domain.
 
 ------------------------------------------------------------------------
-zerocopy 0.8.63: the notices in its sources that the texts above leave out, whole
+zerocopy 0.8.66: the notices in its sources that the texts above leave out, whole
 
 build.rs:
 
@@ -8372,7 +8400,7 @@ those terms.
 After updating the following doc comment, make sure to run the following
 command to update `README.md` based on its contents:
 
-  (cd .. && cargo -q run --manifest-path tools/Cargo.toml -p generate-readme) > README.md
+  (cd .. && cargo -q run --manifest-path tools/generate-readme/Cargo.toml) > README.md
 
 src/pointer/transmute.rs:
 
@@ -8399,7 +8427,7 @@ This file may not be copied, modified, or distributed except according to
 those terms.
 
 ------------------------------------------------------------------------
-zune-core 0.5.3: the notices in its sources that the texts above leave out, whole
+zune-core 0.5.4: the notices in its sources that the texts above leave out, whole
 
 src/bit_depth.rs:
 

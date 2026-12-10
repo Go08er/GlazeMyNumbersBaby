@@ -3,7 +3,7 @@ mlua-sys, and the Luau compiled into GMNB through it (luau0-src)
 mlua-sys is published without a licence file. Its Cargo.toml gives the MIT
 licence and Aleksandr Orlenko as its author; it was published from the
 mlua repository (https://github.com/mlua-rs/mlua, its mlua-sys directory)
-at commit a186d461c7772aed4cb0a9fa1d1899121c6450e7, as was mlua 0.12.2,
+at commit cbd45a79ffdcf424314eaf43b51dcb6807ef5297, as was mlua 0.12.3,
 whose LICENSE covers it:
 
 mlua's LICENSE

@@ -31,14 +31,14 @@ VENDORED = [
 SUPPLEMENTS = {
     "accesskit.txt": {
         "accesskit": "0.25.2",
-        "accesskit_atspi_common": "0.21.1",
-        "accesskit_consumer": "0.39.2",
-        "accesskit_unix": "0.24.1",
-        "accesskit_winit": "0.34.2",
+        "accesskit_atspi_common": "0.21.2",
+        "accesskit_consumer": "0.39.3",
+        "accesskit_unix": "0.24.2",
+        "accesskit_winit": "0.34.3",
     },
     "luau.txt": {
-        "mlua-sys": "0.13.0",
-        "luau0-src": "0.22.0+luau740",
+        "mlua-sys": "0.14.0",
+        "luau0-src": "0.24.1+luau748",
     },
     "wasmtime.txt": {
         "cranelift-assembler-x64": "0.123.24",
