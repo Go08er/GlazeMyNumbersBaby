@@ -264,6 +264,36 @@ pub fn wants_vulkan() -> bool {
         .unwrap_or(true)
 }
 
+/// How long, in seconds, GMNB asks GTK's GL and Vulkan renderers to keep
+/// what no frame has used (`GSK_CACHE_TIMEOUT`; GTK's own is 15): 1, fixed
+/// (docs/directions.md §12.32). Less memory for a theme whose shapes keep
+/// changing, against a slower first key after a pause of a few seconds.
+pub const CACHE_TIMEOUT: &str = "1";
+
+/// What GMNB sets as `GSK_CACHE_TIMEOUT` for its own renderer, if
+/// anything, given whether the variable is set where GMNB was started
+/// (`cache_env`), `GSK_RENDERER` as it is set there (`renderer_env`) and
+/// whether the settings ask for GPU rendering (`vulkan`). An explicit
+/// `GSK_CACHE_TIMEOUT` wins, and is left as it is; software drawing has no
+/// GPU cache: a `GSK_RENDERER` of `cairo` in any case (`gsk/gskrenderer.c`),
+/// or none and "Vulkan acceleration" off. Otherwise GL or Vulkan draws (a
+/// `GSK_RENDERER` GTK doesn't know: it warns and picks its GPU one), and
+/// GMNB sets [`CACHE_TIMEOUT`].
+pub fn cache_timeout_to_set(
+    cache_env: bool,
+    renderer_env: Option<&std::ffi::OsStr>,
+    vulkan: bool,
+) -> Option<&'static str> {
+    if cache_env {
+        return None;
+    }
+    match renderer_env {
+        Some(r) if r.eq_ignore_ascii_case("cairo") => None,
+        None if !vulkan => None,
+        _ => Some(CACHE_TIMEOUT),
+    }
+}
+
 /// Save, logging (not failing) on error.
 pub trait Persist {
     fn persist(&self);
@@ -495,6 +525,103 @@ mod tests {
         // can't be read, or isn't a JSON object, is kept as `.bad`.)
         assert!(!dir.join("settings.json.bad").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What GMNB sets as `GSK_CACHE_TIMEOUT` for its own renderer
+    /// (docs/directions.md §12.32), given the environment it was started in
+    /// and the "Vulkan acceleration" setting.
+    #[test]
+    fn what_gmnb_sets_for_the_gpu_cache_time() {
+        use std::ffi::OsStr;
+        let named = |r| Some(OsStr::new(r));
+        // Nothing set: 1 s, for the GPU renderer GTK picks.
+        assert_eq!(cache_timeout_to_set(false, None, true), Some("1"));
+        // A GSK_RENDERER asking for GL or Vulkan decides instead of the
+        // switch: 1 s with "Vulkan acceleration" off too.
+        for gpu in ["gl", "ngl", "vulkan", "GL", "Vulkan"] {
+            assert_eq!(
+                cache_timeout_to_set(false, named(gpu), false),
+                Some("1"),
+                "{gpu}"
+            );
+            assert_eq!(
+                cache_timeout_to_set(false, named(gpu), true),
+                Some("1"),
+                "{gpu}"
+            );
+        }
+        // A GSK_RENDERER GTK doesn't know: it warns and picks its GPU one.
+        assert_eq!(
+            cache_timeout_to_set(false, named("bogus"), false),
+            Some("1")
+        );
+        // An explicit GSK_CACHE_TIMEOUT wins, whatever else is so: GMNB
+        // sets nothing, and leaves it for what it starts.
+        assert_eq!(cache_timeout_to_set(true, None, true), None);
+        assert_eq!(cache_timeout_to_set(true, None, false), None);
+        assert_eq!(cache_timeout_to_set(true, named("gl"), true), None);
+        assert_eq!(cache_timeout_to_set(true, named("cairo"), true), None);
+        // Software drawing has no GPU cache: nothing is set.
+        assert_eq!(cache_timeout_to_set(false, None, false), None);
+        for cairo in ["cairo", "Cairo", "CAIRO"] {
+            assert_eq!(cache_timeout_to_set(false, named(cairo), true), None);
+            assert_eq!(cache_timeout_to_set(false, named(cairo), false), None);
+        }
+    }
+
+    /// A `cache_timeout` left in settings.json by a development build of
+    /// 0.4.1 (the GPU cache time row, which didn't ship): it loads without
+    /// an error or a `.bad` copy, the rest of the file stays, and the next
+    /// save leaves it out.
+    #[test]
+    fn a_leftover_gpu_cache_time_is_ignored_and_dropped_on_save() {
+        for (i, value) in ["7", "1", "15", "0", "-1", "\"5\"", "null", "[5]"]
+            .into_iter()
+            .enumerate()
+        {
+            let dir =
+                std::env::temp_dir().join(format!("gmnb-cache-left-{i}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join("settings.json");
+            std::fs::write(
+                &path,
+                format!(
+                    r#"{{"theme": "dark", "cache_timeout": {value}, "vulkan": false,
+                        "background_opacity": 0.4, "mode": "graphing",
+                        "pages": {{"calculator": {{"m": 1, "x": {{"mem": ["7"]}}}},
+                        "graphing": [{{"text": "sin(x)"}}]}}}}"#
+                ),
+            )
+            .unwrap();
+
+            let store = Store::load_from(path.clone());
+            {
+                let s = store.data.borrow();
+                assert!(!s.vulkan, "{value}");
+                assert_eq!(s.theme, "dark", "{value}");
+                assert_eq!(s.background_opacity, 0.4, "{value}");
+                assert_eq!(s.mode, "graphing", "{value}");
+                assert_eq!(s.pages["calculator"]["x"]["mem"][0], "7", "{value}");
+                assert_eq!(
+                    appcore::graph::restore(s.pages.get("graphing").cloned())[0].text,
+                    "sin(x)"
+                );
+            }
+            assert!(!dir.join("settings.json.bad").exists(), "{value}");
+            // What GMNB reads before GTK starts: "Vulkan acceleration" off
+            // is kept.
+            let early = appcore::settings::Store::<Settings>::peek_from(&path);
+            assert!(!early.vulkan, "{value}");
+
+            store.save().unwrap();
+            let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            assert!(saved.get("cache_timeout").is_none(), "{value}: {saved}");
+            assert_eq!(saved["theme"], "dark", "{value}");
+            assert_eq!(saved["vulkan"], false, "{value}");
+            assert_eq!(saved["pages"]["calculator"]["x"]["mem"][0], "7");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     /// Sound: on at 50% in a new profile and in a file from before it;

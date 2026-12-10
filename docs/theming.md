@@ -1161,8 +1161,11 @@ A shape drawn again with the same numbers, however its path was built,
 is the same path to GTK, whose GL and Vulkan renderers keep the mask of
 each shape they fill or stroke: a shape that stands, or that moves by
 `draw:translate`, is made once. A shape whose own numbers change every
-frame is a new mask every frame, which those renderers keep for up to 45
-seconds: to move a shape, translate it.
+frame is a new mask every frame, which those renderers keep for a while:
+GMNB asks GTK to free a mask no frame has used for 1 second, which frees
+it within a few seconds (an explicit `GSK_CACHE_TIMEOUT` decides instead;
+at GTK's own 15 seconds, it is kept for up to 45). The software renderer
+has no such cache. To move a shape, translate it.
 
 `gmnb.image("images/stars.png")` loads a still picture from the theme's
 folder; `gmnb.animation` and `gmnb.pixels` are in

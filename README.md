@@ -146,7 +146,12 @@ shared-memory buffer and only redraws when something changes.
 
 On Vulkan, GMNB's extra memory is nearly all the GPU driver. To trade animation
 smoothness for memory, turn off **Settings → Window → Vulkan
-acceleration**, or run `GSK_RENDERER=cairo gmnb`.
+acceleration**, or run `GSK_RENDERER=cairo gmnb`. On OpenGL and Vulkan,
+GMNB asks GTK to free GPU-cached shapes that no frame has used for 1 s
+(GTK's own default is 15 s): less memory with themes whose shapes keep
+changing, for a first key after a pause that can draw a little more
+slowly. An explicit `GSK_CACHE_TIMEOUT` wins; the software renderer has
+no such cache.
 
 ## Install
 

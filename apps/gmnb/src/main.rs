@@ -95,6 +95,10 @@ pub static RENDERER_FROM_ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::n
 /// renderer).
 static RENDERER_SET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Whether GMNB set GSK_CACHE_TIMEOUT for itself (until the window has its
+/// renderer).
+static CACHE_TIMEOUT_SET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn main() -> glib::ExitCode {
     launch::mark("main");
     // SAFETY: first thing in main, before GTK or any other thread starts.
@@ -109,12 +113,27 @@ fn main() -> glib::ExitCode {
     // "Vulkan acceleration" off: GSK's software renderer, from this launch
     // on (the renderer is picked when the first window is realised). An
     // explicit GSK_RENDERER wins.
-    let from_env = std::env::var_os("GSK_RENDERER").is_some();
-    let _ = RENDERER_FROM_ENV.set(from_env);
-    if !from_env && !settings::wants_vulkan() {
+    let renderer_env = std::env::var_os("GSK_RENDERER");
+    let _ = RENDERER_FROM_ENV.set(renderer_env.is_some());
+    let vulkan = settings::wants_vulkan();
+    if renderer_env.is_none() && !vulkan {
         // SAFETY: first thing in main, before GTK or any other thread starts.
         unsafe { std::env::set_var("GSK_RENDERER", "cairo") };
         RENDERER_SET.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    // GTK's GL and Vulkan renderers free what no frame has used for 1 s,
+    // not GTK's own 15 (docs/directions.md §12.32). GTK reads
+    // GSK_CACHE_TIMEOUT once, as the window's renderer makes its GPU device
+    // (gsk/gpu/gskgpudevice.c). An explicit GSK_CACHE_TIMEOUT wins; the
+    // software renderer has no cache.
+    if let Some(seconds) = settings::cache_timeout_to_set(
+        std::env::var_os("GSK_CACHE_TIMEOUT").is_some(),
+        renderer_env.as_deref(),
+        vulkan,
+    ) {
+        // SAFETY: first thing in main, before GTK or any other thread starts.
+        unsafe { std::env::set_var("GSK_CACHE_TIMEOUT", seconds) };
+        CACHE_TIMEOUT_SET.store(true, std::sync::atomic::Ordering::Relaxed);
     }
     // Wayland only: GDK must not fall back to its X11 backend, so that
     // without a Wayland session there is no display, rather than an X one.
@@ -244,16 +263,22 @@ fn activate(app: &adw::Application) {
     win.present();
     launch::mark("presented");
     // GTK reads GSK_RENDERER once, when it makes its first renderer: the
-    // window's, realised by present(). What GMNB set for itself must not
+    // window's, realised by present(). It reads GSK_CACHE_TIMEOUT as that
+    // renderer makes its GL or Vulkan device, which is kept, one for the
+    // display, while the window is. What GMNB set for itself must not
     // reach the browser or anything else it starts.
-    if win.widget().renderer().is_some()
-        && RENDERER_SET.swap(false, std::sync::atomic::Ordering::Relaxed)
-    {
-        // SAFETY: GTK has read the variable, and nothing else reads it.
-        // GLib's threads may read other variables meanwhile; glibc's
-        // unsetenv takes the environment lock and frees nothing they could
-        // be reading.
-        unsafe { std::env::remove_var("GSK_RENDERER") };
+    if win.widget().renderer().is_some() {
+        if RENDERER_SET.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            // SAFETY: GTK has read the variable, and nothing else reads it.
+            // GLib's threads may read other variables meanwhile; glibc's
+            // unsetenv takes the environment lock and frees nothing they
+            // could be reading.
+            unsafe { std::env::remove_var("GSK_RENDERER") };
+        }
+        if CACHE_TIMEOUT_SET.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            // SAFETY: as GSK_RENDERER's, above.
+            unsafe { std::env::remove_var("GSK_CACHE_TIMEOUT") };
+        }
     }
     if let Some(ms) = std::env::var("GMNB_AUTOCLOSE_MS")
         .ok()

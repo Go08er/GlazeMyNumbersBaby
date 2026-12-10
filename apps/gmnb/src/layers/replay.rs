@@ -147,7 +147,8 @@ pub struct Cache {
 const SHAPES: usize = 8192;
 /// How long a kept shape may go undrawn, in seconds: as long as GTK's
 /// renderers keep a mask no frame has used (`GSK_CACHE_TIMEOUT`'s
-/// default).
+/// default), the most they keep one for GMNB unless the variable is set
+/// where GMNB was started (GMNB's own is 1 s).
 const SHAPE_SECONDS: u64 = 15;
 /// Lists kept recorded at once ([`Nodes`]).
 const RECORDED: usize = 64;
@@ -161,10 +162,10 @@ const RECORDED: usize = 64;
 /// `GskPath` object alone (`gsk/gpu/gskgpucachedfill.c`,
 /// `gskgpucachedstroke.c`: hashed and compared by its pointer), in atlases
 /// of 1024 × 1024 that go only once nothing in one has been drawn for
-/// `GSK_CACHE_TIMEOUT` (15 s), looked at every 15 s. A path made anew for
-/// each frame was a new mask each frame: a theme of a few thousand shapes
-/// had the renderer hold hundreds of megabytes more every second it moved,
-/// each for 15 to 45 seconds.
+/// `GSK_CACHE_TIMEOUT` (15 s by default), looked at as often. A path made
+/// anew for each frame was a new mask each frame: a theme of a few
+/// thousand shapes had the renderer hold hundreds of megabytes more every
+/// second it moved, each for 15 to 45 seconds.
 ///
 /// A shape is kept until it has gone undrawn for [`SHAPE_SECONDS`], and at
 /// most [`SHAPES`] at once: with that many kept, the shapes not drawn in the
