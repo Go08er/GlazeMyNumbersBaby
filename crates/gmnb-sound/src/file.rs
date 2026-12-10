@@ -105,9 +105,34 @@ fn ogg(bytes: &[u8]) -> Result<Decoded, String> {
     fn describe(e: impl Into<lewton::VorbisError>) -> String {
         e.into().to_string()
     }
+    // (The Ogg reader's own, in lewton's words for them: lewton is built
+    // without its Ogg reader, whose ogg is 0.8.)
+    fn describe_ogg(_: ogg::OggReadError) -> String {
+        "Ogg decode problem".into()
+    }
     let mut packets = ogg::PacketReader::new(Cursor::new(bytes));
-    let ((mut ident, _, mut setup), mut serial) =
-        lewton::inside_ogg::read_headers(&mut packets).map_err(describe)?;
+    // The first stream's three headers, as lewton's
+    // `inside_ogg::read_headers` reads them: the identification header,
+    // then the comment and setup headers, skipping other streams' packets.
+    let first = packets.read_packet_expected().map_err(describe_ogg)?;
+    let mut ident = read_header_ident(&first.data).map_err(describe)?;
+    let mut serial = first.stream_serial();
+    let next_of_stream = |packets: &mut ogg::PacketReader<Cursor<&[u8]>>| loop {
+        let packet = packets.read_packet_expected().map_err(describe_ogg)?;
+        if packet.stream_serial() == serial {
+            return Ok::<_, String>(packet);
+        }
+    };
+    let comment = next_of_stream(&mut packets)?;
+    read_header_comment(&comment.data).map_err(describe)?;
+    let setup_packet = next_of_stream(&mut packets)?;
+    let mut setup = read_header_setup(
+        &setup_packet.data,
+        ident.audio_channels,
+        (ident.blocksize_0, ident.blocksize_1),
+    )
+    .map_err(describe)?;
+    packets.delete_unread_packets();
     let count = u32::from(ident.audio_channels);
     let rate = ident.audio_sample_rate;
     check_format(count, rate)?;
@@ -118,7 +143,7 @@ fn ogg(bytes: &[u8]) -> Result<Decoded, String> {
     let mut window = PreviousWindowRight::new();
     let mut start = 0;
     let mut position: Option<u64> = None;
-    while let Some(packet) = packets.read_packet().map_err(describe)? {
+    while let Some(packet) = packets.read_packet().map_err(describe_ogg)? {
         if packet.stream_serial() != serial {
             // (Another stream's packet that doesn't start one: not this
             // file's sound, as in lewton.)
@@ -131,9 +156,9 @@ fn ogg(bytes: &[u8]) -> Result<Decoded, String> {
             if usize::from(ident.audio_channels) != count || ident.audio_sample_rate != rate {
                 return Err("the file changes its format part way".into());
             }
-            let comment = packets.read_packet_expected().map_err(describe)?;
+            let comment = packets.read_packet_expected().map_err(describe_ogg)?;
             read_header_comment(&comment.data).map_err(describe)?;
-            let setup_packet = packets.read_packet_expected().map_err(describe)?;
+            let setup_packet = packets.read_packet_expected().map_err(describe_ogg)?;
             let blocks = (ident.blocksize_0, ident.blocksize_1);
             setup = read_header_setup(&setup_packet.data, ident.audio_channels, blocks)
                 .map_err(describe)?;

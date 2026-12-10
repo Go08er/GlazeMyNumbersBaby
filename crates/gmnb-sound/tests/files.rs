@@ -189,9 +189,7 @@ fn as_stream(bytes: &[u8], serial: u32, end: Option<u64>) -> Vec<u8> {
             ogg::PacketWriteEndInfo::NormalPacket
         };
         let at = if last { end.unwrap_or(at) } else { at };
-        writer
-            .write_packet(p.data.into_boxed_slice(), serial, info, at)
-            .unwrap();
+        writer.write_packet(p.data, serial, info, at).unwrap();
     }
     drop(writer);
     out

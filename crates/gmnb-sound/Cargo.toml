@@ -14,11 +14,11 @@ authors.workspace = true
 core-math = { package = "crmath", path = "../crmath" }
 # Sound files: WAV and Ogg Vorbis, both in safe Rust.
 hound = "3.5"
-lewton = "0.10"
-# lewton's own Ogg reader (already in the tree through it): a file's
-# packets are read with it, each stream of a chained file in turn
-# (src/file.rs).
-ogg = "0.8"
+lewton = { version = "0.10", default-features = false }
+# The Ogg reader: a file's packets are read with it, each stream of a
+# chained file in turn, and handed to lewton (src/file.rs). lewton's own
+# reader, on ogg 0.8, is left out (lewton without default features).
+ogg = "0.9"
 # PulseAudio's native protocol in Rust (PipeWire's pipewire-pulse and
 # PulseAudio serve it): no native library, nothing loaded until a theme
 # with sounds is.
