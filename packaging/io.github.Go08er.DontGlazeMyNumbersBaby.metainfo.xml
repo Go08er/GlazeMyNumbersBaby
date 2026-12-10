@@ -68,7 +68,7 @@
     <color type="primary" scheme_preference="dark">#2a2a30</color>
   </branding>
   <releases>
-    <release version="0.4.1" date="2026-12-09">
+    <release version="0.4.1" date="2026-12-10">
       <description>
         <p>Released alongside GMNB 0.4.1, from the same shared core. Nothing you'll see changes.</p>
       </description>

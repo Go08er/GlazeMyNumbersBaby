@@ -113,11 +113,13 @@ done
 %{_datadir}/icons/hicolor/scalable/apps/%{dapp_id}.svg
 
 %changelog
-* Wed Dec 09 2026 Go08er <Go08er@users.noreply.github.com> - 0.4.1-1
+* Thu Dec 10 2026 Go08er <Go08er@users.noreply.github.com> - 0.4.1-1
 - A theme that draws the same vector shapes on each repaint no longer
-  makes GPU memory grow; gmnb-sdk gets typed helpers, and the Rust theme
-  template needs no build script and installs in one step; fixes to
-  Restore, theme key presses and Settings' buttons
+  makes GPU memory grow, up to about 8,000 different shapes a frame,
+  and GPU-cached shapes are freed after 1 s unused; gmnb-sdk gets typed
+  helpers, and the Rust theme template needs no build script and
+  installs in one step; fixes to Restore, theme key presses and
+  Settings' buttons
 * Sun Dec 06 2026 Go08er <Go08er@users.noreply.github.com> - 0.4.0-1
 - Themes can be WebAssembly modules; themes are trusted like desktop
   plugins, with two limits for their mistakes; draw:field, gmnb.ramp and
