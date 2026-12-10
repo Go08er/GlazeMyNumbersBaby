@@ -26,7 +26,7 @@ libc = "0.2"
 # 36 LTS line. Only what is needed: no Pulley, no Wasmtime disk cache,
 # no component model, no WASI, no async, no parallel compilation, no GC,
 # no threads, no profiling.
-wasmtime = { version = "36.0.20", default-features = false, features = ["cranelift", "runtime", "std"] }
+wasmtime = { version = "36.0.24", default-features = false, features = ["cranelift", "runtime", "std"] }
 # Reading a module's sections before it is compiled (imports, a start
 # function, what its memories declare): the version wasmtime brings.
 wasmparser = { version = "=0.236.1", default-features = false, features = ["std"] }

@@ -5,15 +5,15 @@ These crates are published without licence files. Their Cargo.toml give
 their licence and the repository they were published from.
 
 From the Bytecode Alliance's wasmtime repository
-(https://github.com/bytecodealliance/wasmtime), as wasmtime 36.0.20 and
-cranelift-codegen 0.123.20 were, under "Apache-2.0 WITH LLVM-exception",
+(https://github.com/bytecodealliance/wasmtime), as wasmtime 36.0.24 and
+cranelift-codegen 0.123.24 were, under "Apache-2.0 WITH LLVM-exception",
 whose text is wasmtime's LICENSE below:
-  cranelift-assembler-x64 0.123.20 and cranelift-bitset 0.123.20 (The
-  Cranelift Project Developers); pulley-interpreter 36.0.20 and
-  pulley-macros 36.0.20 (The Pulley Project Developers);
+  cranelift-assembler-x64 0.123.24 and cranelift-bitset 0.123.24 (The
+  Cranelift Project Developers); pulley-interpreter 36.0.24 and
+  pulley-macros 36.0.24 (The Pulley Project Developers);
   wasmtime-internal-asm-macros, wasmtime-internal-jit-icache-coherence,
   wasmtime-internal-math, wasmtime-internal-slab and
-  wasmtime-internal-versioned-export-macros 36.0.20 (The Wasmtime Project
+  wasmtime-internal-versioned-export-macros 36.0.24 (The Wasmtime Project
   Developers).
 
 From the Bytecode Alliance's wasm-tools repository
@@ -25,8 +25,8 @@ text is the same LICENSE:
   2020, 2024 Mozilla Foundation", under the Apache License, Version 2.0);
   wasmprinter 0.236.1 (Alex Crichton).
 
-wasmtime 36.0.20's LICENSE (byte for byte the same as cranelift-codegen
-0.123.20's and regalloc2 0.12.2's)
+wasmtime 36.0.24's LICENSE (byte for byte the same as cranelift-codegen
+0.123.24's and regalloc2 0.12.2's)
 --------------------------------------------------------------------------
 
 
