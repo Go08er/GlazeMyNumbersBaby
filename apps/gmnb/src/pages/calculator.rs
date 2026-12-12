@@ -1328,11 +1328,7 @@ impl CalculatorPage {
         let id = match b {
             // Keys whose cell shows another id.
             B::ClearEntry if mode != CalcMode::Standard => B::Clear.id(),
-            other => keys::SECOND_FLIPS
-                .iter()
-                .find(|f| f.second == other)
-                .map(|f| f.normal.id())
-                .unwrap_or(other.id()),
+            other => cell_of(other).id(),
         };
         let layers = self.ctx.hub.layers();
         if let Some(pad) = self.keypads.borrow().get(&mode).cloned()
@@ -1382,6 +1378,23 @@ impl CalculatorPage {
             // assistive technology's.
             layers.key_activated();
             layers.pressed(&control, Source::Button, action);
+        }
+    }
+}
+
+/// The cell `b` is typed on: a second function's (Shift+L, log base y:
+/// the log cell), a trig variant's (Shift+S, Ctrl+S, Ctrl+Shift+S: the sine
+/// cell, relabelled), a shift mode's `<` and `>` (Lsh, Rsh); else its own.
+fn cell_of(b: B) -> B {
+    if let Some(f) = keys::SECOND_FLIPS.iter().find(|f| f.second == b) {
+        f.normal
+    } else if let Some(t) = keys::TRIG.iter().find(|t| [t.1, t.2, t.3].contains(&b)) {
+        t.0
+    } else {
+        match b {
+            B::Rol | B::RolC => B::Lsh,
+            B::RshL | B::Ror | B::RorC => B::Rsh,
+            other => other,
         }
     }
 }
@@ -1659,5 +1672,34 @@ impl Page for CalculatorHandle {
 impl CalculatorPage {
     pub fn handle(ctx: Rc<Ctx>) -> Rc<dyn Page> {
         Rc::new(CalculatorHandle(Self::new(ctx)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each button a key types is told as the cell it's on (gpt-6.3-astra's
+    /// 0.4.1 review: Shift+S, Ctrl+S and Rotate's `>` told themes nothing).
+    #[test]
+    fn typed_variants_are_told_as_their_cells() {
+        for f in &keys::SECOND_FLIPS {
+            assert_eq!(cell_of(keys::resolve_second(f.normal, true)), f.normal);
+        }
+        for t in keys::TRIG {
+            for (inv, hyp) in [(false, false), (true, false), (false, true), (true, true)] {
+                assert_eq!(cell_of(keys::resolve_trig(t.0, inv, hyp)), t.0);
+            }
+        }
+        for mode in [
+            ShiftMode::Arithmetic,
+            ShiftMode::Logical,
+            ShiftMode::Rotate,
+            ShiftMode::RotateThroughCarry,
+        ] {
+            let ((l, _), (r, _)) = keys::shift_keys(mode);
+            assert_eq!((cell_of(l), cell_of(r)), (B::Lsh, B::Rsh));
+        }
+        assert_eq!(cell_of(B::Add), B::Add);
     }
 }
