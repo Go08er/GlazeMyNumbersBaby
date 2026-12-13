@@ -213,10 +213,16 @@ pub fn shortcut(mode: CalcMode, kp: &KeyPress, shift_mode: ShiftMode) -> Option<
             Named::F(6) if prog => Some(Radix(R::Dec)),
             Named::F(7) if prog => Some(Radix(R::Oct)),
             Named::F(8) if prog => Some(Radix(R::Bin)),
-            Named::F(2) if prog => Some(Word(W::Qword)),
-            Named::F(3) if prog => Some(Word(W::Dword)),
-            Named::F(4) if prog => Some(Word(W::Word)),
-            Named::F(12) if prog => Some(Word(W::Byte)),
+            // Each word-size key is the shortcut of one of upstream's four
+            // word-size buttons, one shown at a time, which runs hidden or
+            // not and moves on to the next size (OnBitLengthButtonPressed,
+            // CalculatorProgrammerDisplayPanel.xaml.cs:65-97): F2, QWORD's,
+            // sets DWORD; F3, DWORD's, WORD; F4, WORD's, BYTE; F12, BYTE's,
+            // QWORD (Resources.resw:2804-2817).
+            Named::F(2) if prog => Some(Word(W::Dword)),
+            Named::F(3) if prog => Some(Word(W::Word)),
+            Named::F(4) if prog => Some(Word(W::Byte)),
+            Named::F(12) if prog => Some(Word(W::Qword)),
             _ => None,
         };
     }
@@ -820,6 +826,27 @@ mod tests {
         }
     }
 
+    /// The word-size keys set the size upstream's do: each is a button's,
+    /// which moves on to the next size, so F2 (QWORD's) sets DWORD, F3
+    /// (DWORD's) WORD, F4 (WORD's) BYTE and F12 (BYTE's) QWORD, in
+    /// Programmer only.
+    #[test]
+    fn the_word_size_keys_set_the_size_upstreams_buttons_move_on_to() {
+        use CalcMode::*;
+        let f = |n| KeyPress::named(Named::F(n));
+        assert_eq!(sc(Programmer, f(2)), Some(Action::Word(W::Dword)));
+        assert_eq!(sc(Programmer, f(3)), Some(Action::Word(W::Word)));
+        assert_eq!(sc(Programmer, f(4)), Some(Action::Word(W::Byte)));
+        assert_eq!(sc(Programmer, f(12)), Some(Action::Word(W::Qword)));
+        for n in [2, 3, 4, 12] {
+            assert_eq!(sc(Standard, f(n)), None, "F{n}");
+            assert!(
+                !matches!(sc(Scientific, f(n)), Some(Action::Word(_))),
+                "F{n}"
+            );
+        }
+    }
+
     #[test]
     fn programmer_shift_keys_follow_shift_mode() {
         let kp = KeyPress::char('>');
@@ -1052,7 +1079,7 @@ mod tests {
         );
         assert_eq!(
             sc(CalcMode::Programmer, KeyPress::named(Named::F(12))),
-            Some(Action::Word(W::Byte))
+            Some(Action::Word(W::Qword))
         );
         for n in [Named::Escape, Named::Delete, Named::Backspace, Named::F(9)] {
             assert!(converter_shortcut(&KeyPress::named(n)).is_some(), "{n:?}");

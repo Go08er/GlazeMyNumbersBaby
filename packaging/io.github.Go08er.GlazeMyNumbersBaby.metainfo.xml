@@ -88,6 +88,7 @@
           <li>A key typed on the keyboard lights its buttons up once it has run, as Windows Calculator's: the memory buttons now too, and an open flyout's key with the keypad's; not a button the key has disabled (MC once the memory is empty), nor a key whose button then shows another function</li>
           <li>In Scientific, E now runs exp, as X does, and Ctrl+D no longer converts to degrees (→deg), as in Windows Calculator, which gives →deg no key; exp's tooltip names both keys, and →deg's none</li>
           <li>In Scientific, F3 now sets degrees, F4 radians and F5 gradians, as in Windows Calculator, where each is the key of the angle button that moves on to that unit; they used to set gradians, degrees and radians</li>
+          <li>In Programmer, F2 now sets DWORD, F3 WORD, F4 BYTE and F12 QWORD, as in Windows Calculator, where each is the key of the word-size button that moves on to that size; they used to set QWORD, DWORD, WORD and BYTE</li>
           <li>On the main keyboard only the decimal separator shown (.) types the decimal point, in the calculator and the converter, as in Windows Calculator: the comma no longer does. The numeric keypad's decimal key still types it, whatever it reads</li>
           <li>Settings' Open themes folder and Restore built-in themes buttons have their padding back</li>
           <li>The 256 MiB memory limit now also applies while a WebAssembly theme declares its sounds and while a Luau theme hands a draw call a table: a theme that reaches it there is switched off for the session, as anywhere else</li>
