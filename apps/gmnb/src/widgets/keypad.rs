@@ -21,7 +21,7 @@
 //! children and nothing else.
 //!
 //! One thing is built in: a key typed on the keyboard is shown `active`
-//! for 110 ms ([`Keypad::flash`]).
+//! for 110 ms ([`light_up`]).
 //!
 //! A keypad whose keys would be less than `keys.short.below` high, laid
 //! out the usual gap apart, is short: it carries `wc-short`, and its gap,
@@ -980,22 +980,6 @@ impl Keypad {
             button.activate();
         }
         true
-    }
-
-    /// A key typed on the keyboard: it is shown `active` for
-    /// [`FLASH`] ([`light_up`]). Returns the key's middle (keypad
-    /// coordinates) if it is on screen.
-    pub fn flash(&self, id: u32) -> Option<(f32, f32)> {
-        let button = self.button(id)?;
-        if !button.is_drawable() {
-            return None;
-        }
-        let rect = button.compute_bounds(self)?;
-        light_up(&button);
-        Some((
-            rect.x() + rect.width() / 2.0,
-            rect.y() + rect.height() / 2.0,
-        ))
     }
 
     /// The keypad came into view (it was mapped, or its page's mode

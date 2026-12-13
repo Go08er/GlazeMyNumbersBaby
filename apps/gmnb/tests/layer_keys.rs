@@ -632,3 +632,27 @@ fn a_press_no_layer_listens_for_is_not_told() {
     assert_eq!(count("presses_told"), 0, "{stats}");
     assert_eq!(count("presses_heard_only"), 0, "{stats}");
 }
+
+/// A key typed on the converter lights its key up once it has run, as
+/// the calculator's keys and Windows Calculator's (LightUpButtons): on
+/// Length, 7 and Escape's CE; not F9's +/-, which Length disables.
+#[test]
+fn a_typed_converter_key_lights_up_its_key() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    let err = run(
+        &display,
+        &[
+            ("GMNB_MODE", "length"),
+            ("GMNB_STEPS", "lit:7;lit:{esc};lit:{f9};quit"),
+        ],
+        30_000,
+    );
+    let lit: Vec<&str> = err
+        .lines()
+        .filter_map(|l| l.strip_prefix("GMNB_STEPS: lit "))
+        .collect();
+    assert_eq!(lit, ["key 17", "key 1", "none"], "{err}");
+}

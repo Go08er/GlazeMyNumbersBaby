@@ -91,6 +91,7 @@
           <li>In Scientific, F3 now sets degrees, F4 radians and F5 gradians, as in Windows Calculator, where each is the key of the angle button that moves on to that unit; they used to set gradians, degrees and radians</li>
           <li>In Programmer, F2 now sets DWORD, F3 WORD, F4 BYTE and F12 QWORD, as in Windows Calculator, where each is the key of the word-size button that moves on to that size; they used to set QWORD, DWORD, WORD and BYTE</li>
           <li>On the main keyboard only the decimal separator shown (.) types the decimal point, in the calculator and the converter, as in Windows Calculator: the comma no longer does. The numeric keypad's decimal key still types it, whatever it reads</li>
+          <li>The converter lights a key typed on the keyboard up once the key has run, not before, as the calculator does and as Windows Calculator does</li>
           <li>Settings' Open themes folder and Restore built-in themes buttons have their padding back</li>
           <li>The 256 MiB memory limit now also applies while a WebAssembly theme declares its sounds and while a Luau theme hands a draw call a table: a theme that reaches it there is switched off for the session, as anywhere else</li>
           <li>The libraries GMNB is built from are updated: Wasmtime, the WebAssembly runtime, and serde_json for their security fixes, and Luau, which Luau themes run on, to 0.748</li>

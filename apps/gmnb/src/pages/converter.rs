@@ -20,7 +20,7 @@ use super::{Ctx, Page};
 use crate::widgets::display::{Change, Display};
 use crate::widgets::fit::{self, Align, FitLabel, Prefix, SizeBin, Texts, pango_font};
 use crate::widgets::icon::{PathIcon, paths};
-use crate::widgets::keypad::Keypad;
+use crate::widgets::keypad::{self, Keypad};
 use appcore::KeyPress;
 use appcore::input;
 use appcore::keys::{self, conv};
@@ -878,15 +878,23 @@ impl Page for ConverterHandle {
             return false;
         };
         let p = &self.0;
-        if let Some(b) = p.keypad.button(id)
-            && !b.is_sensitive()
-        {
+        let button = p.keypad.button(id);
+        if button.as_ref().is_some_and(|b| !b.is_sensitive()) {
             return true;
         }
-        if p.keypad.flash(id).is_some() {
+        if button.as_ref().is_some_and(|b| b.is_drawable()) {
             p.ctx.hub.layers().key_pressed(&p.keypad, id, None);
         }
         p.press(id);
+        // Lit once the key has run, as upstream's LightUpButtons lights
+        // an enabled button after its command (KeyboardShortcutManager.cs:
+        // 27-76), and as the calculator's keys are.
+        if let Some(b) = button
+            && b.is_drawable()
+            && b.is_sensitive()
+        {
+            keypad::light_up(&b);
+        }
         true
     }
 
