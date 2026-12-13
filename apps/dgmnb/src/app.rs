@@ -1549,7 +1549,7 @@ impl App {
         }
         let sheet = self.mode.page() == PageKind::Calculator
             && self.calc.as_ref().is_some_and(CalcPage::sheet_open);
-        if refused(&kp, sheet, self.nav, self.compact) {
+        if refused(&kp, sheet, self.nav || self.settings, self.compact) {
             return;
         }
         if let Some(a) = input::window_shortcut(&kp) {
@@ -2962,21 +2962,23 @@ pub(crate) fn draw_licences(f: &mut Frame, full: Rect) {
 
 /// Whether `kp` is refused before the page's own keys, while the
 /// calculator's narrow History and Memory sheet covers it (`sheet`), the
-/// navigation is open (`nav`) or in keep on top (`on_top`), as GMNB
-/// refuses it (window::route, and its
+/// navigation or Settings is open (`nav`) or in keep on top (`on_top`),
+/// as GMNB refuses it (window::route, and its
 /// calculator page's `layer_key_pressed`). Under the sheet: copy and
 /// paste, which read and change what it covers, and keep on top's keys
 /// (the calculator's own keys are its, [`CalcPage::key`]; Alt+1…5 and
-/// Escape, which closes it, are not refused). While the navigation is
-/// open (`nav`): copy and paste, as upstream's, whose Ctrl+C, Ctrl+V,
-/// Ctrl+Insert and Shift+Insert are hidden buttons' shortcuts
+/// Escape, which closes it, are not refused). While the navigation or
+/// Settings is open (`nav`): copy and paste, as upstream's, whose Ctrl+C,
+/// Ctrl+V, Ctrl+Insert and Shift+Insert are hidden buttons' shortcuts
 /// (MainPage.xaml:88-104) that HonorShortcuts(false) turns off while its
-/// pane is open (MainPage.xaml.cs:371-374), as it does the calculator's
-/// keys (refused after the window's shortcuts, as GMNB's page is under
-/// its sidebar); its Alt+1…5, which that doesn't reach
-/// (OnAcceleratorKeyActivated), and Escape, which closes it, are not
-/// refused. In keep on top: the mode shortcuts, as upstream's switch no
-/// mode there (CanNavigateModeByShortcut, KeyboardShortcutManager.cs:575-586).
+/// pane is open (MainPage.xaml.cs:371-374) and while its Settings popup
+/// is (Popup_Opened, :417-421), as it does the calculator's keys
+/// (refused after the window's shortcuts, as GMNB's page is under its
+/// sidebar and its Settings dialog); its Alt+1…5, which that doesn't
+/// reach (OnAcceleratorKeyActivated), and Escape, which closes the
+/// navigation, are not refused. In keep on top: the mode shortcuts, as
+/// upstream's switch no mode there (CanNavigateModeByShortcut,
+/// KeyboardShortcutManager.cs:575-586).
 fn refused(kp: &KeyPress, sheet: bool, nav: bool, on_top: bool) -> bool {
     let window = input::window_shortcut(kp);
     let copy_paste = matches!(window, Some(WindowAction::Copy | WindowAction::Paste));
@@ -3025,6 +3027,9 @@ mod tests {
     /// upstream's (HonorShortcuts(false) while its pane is open) and
     /// GMNB's (its sidebar covers the page); Alt+1…5 and Escape are not
     /// (the calculator's keys are refused after the window's shortcuts).
+    /// So are they while Settings is open, which route_key tells it as it
+    /// tells it the navigation (`self.nav || self.settings`), as
+    /// upstream's Settings popup and GMNB's Settings dialog refuse them.
     #[test]
     fn the_navigation_refuses_copy_and_paste() {
         let chord = |c: &str| input::parse_chord(c).unwrap();
