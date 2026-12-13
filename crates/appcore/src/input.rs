@@ -200,9 +200,15 @@ pub fn shortcut(mode: CalcMode, kp: &KeyPress, shift_mode: ShiftMode) -> Option<
             Named::Delete => Some(Press(B::ClearEntry)),
             Named::Backspace => Some(Press(B::Backspace)),
             Named::F(9) => Some(Press(B::Negate)),
-            Named::F(3) if sci => Some(Angle(AU::Gradians)),
-            Named::F(4) if sci => Some(Angle(AU::Degrees)),
-            Named::F(5) if sci => Some(Angle(AU::Radians)),
+            // Each angle key is the shortcut of one of upstream's three
+            // angle buttons, one shown at a time, which runs hidden or not
+            // and moves on to the next unit (OnAngleButtonPressed,
+            // CalculatorScientificAngleButtons.xaml.cs:59-84): F3, GRAD's,
+            // sets degrees; F4, DEG's, radians; F5, RAD's, gradians
+            // (Resources.resw:2700-2710).
+            Named::F(3) if sci => Some(Angle(AU::Degrees)),
+            Named::F(4) if sci => Some(Angle(AU::Radians)),
+            Named::F(5) if sci => Some(Angle(AU::Gradians)),
             Named::F(5) if prog => Some(Radix(R::Hex)),
             Named::F(6) if prog => Some(Radix(R::Dec)),
             Named::F(7) if prog => Some(Radix(R::Oct)),
@@ -759,7 +765,7 @@ mod tests {
         );
         assert_eq!(
             sc(Scientific, KeyPress::named(Named::F(5))),
-            Some(Action::Angle(AU::Radians))
+            Some(Action::Angle(AU::Gradians))
         );
         let mut kp_comma = KeyPress::char(',');
         kp_comma.keypad = true;
@@ -793,6 +799,25 @@ mod tests {
         assert_eq!(converter_shortcut(&KeyPress::char(',')), None);
         assert_eq!(converter_shortcut(&keypad(',')), decimal);
         assert_eq!(converter_shortcut(&keypad('.')), decimal);
+    }
+
+    /// The angle keys set the unit upstream's do: each is a button's,
+    /// which moves on to the next unit, so F3 (GRAD's) sets degrees, F4
+    /// (DEG's) radians and F5 (RAD's) gradians, in Scientific only.
+    #[test]
+    fn the_angle_keys_set_the_unit_upstreams_buttons_move_on_to() {
+        use CalcMode::*;
+        let f = |n| KeyPress::named(Named::F(n));
+        assert_eq!(sc(Scientific, f(3)), Some(Action::Angle(AU::Degrees)));
+        assert_eq!(sc(Scientific, f(4)), Some(Action::Angle(AU::Radians)));
+        assert_eq!(sc(Scientific, f(5)), Some(Action::Angle(AU::Gradians)));
+        for n in [3, 4, 5] {
+            assert_eq!(sc(Standard, f(n)), None, "F{n}");
+            assert!(
+                !matches!(sc(Programmer, f(n)), Some(Action::Angle(_))),
+                "F{n}"
+            );
+        }
     }
 
     #[test]
@@ -1023,7 +1048,7 @@ mod tests {
         }
         assert_eq!(
             sc(CalcMode::Scientific, KeyPress::named(Named::F(5))),
-            Some(Action::Angle(AU::Radians))
+            Some(Action::Angle(AU::Gradians))
         );
         assert_eq!(
             sc(CalcMode::Programmer, KeyPress::named(Named::F(12))),
