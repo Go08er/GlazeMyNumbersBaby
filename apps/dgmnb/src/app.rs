@@ -1549,7 +1549,7 @@ impl App {
         }
         let sheet = self.mode.page() == PageKind::Calculator
             && self.calc.as_ref().is_some_and(CalcPage::sheet_open);
-        if refused(&kp, sheet, self.compact) {
+        if refused(&kp, sheet, self.nav, self.compact) {
             return;
         }
         if let Some(a) = input::window_shortcut(&kp) {
@@ -2961,19 +2961,29 @@ pub(crate) fn draw_licences(f: &mut Frame, full: Rect) {
 }
 
 /// Whether `kp` is refused before the page's own keys, while the
-/// calculator's narrow History and Memory sheet covers it (`sheet`) or in
-/// keep on top (`on_top`), as GMNB refuses it (window::route, and its
+/// calculator's narrow History and Memory sheet covers it (`sheet`), the
+/// navigation is open (`nav`) or in keep on top (`on_top`), as GMNB
+/// refuses it (window::route, and its
 /// calculator page's `layer_key_pressed`). Under the sheet: copy and
 /// paste, which read and change what it covers, and keep on top's keys
 /// (the calculator's own keys are its, [`CalcPage::key`]; Alt+1…5 and
-/// Escape, which closes it, are not refused). In keep on top: the mode
-/// shortcuts, as upstream's switch no mode there
-/// (CanNavigateModeByShortcut, KeyboardShortcutManager.cs:575-586).
-fn refused(kp: &KeyPress, sheet: bool, on_top: bool) -> bool {
+/// Escape, which closes it, are not refused). While the navigation is
+/// open (`nav`): copy and paste, as upstream's, whose Ctrl+C, Ctrl+V,
+/// Ctrl+Insert and Shift+Insert are hidden buttons' shortcuts
+/// (MainPage.xaml:88-104) that HonorShortcuts(false) turns off while its
+/// pane is open (MainPage.xaml.cs:371-374), as it does the calculator's
+/// keys (refused after the window's shortcuts, as GMNB's page is under
+/// its sidebar); its Alt+1…5, which that doesn't reach
+/// (OnAcceleratorKeyActivated), and Escape, which closes it, are not
+/// refused. In keep on top: the mode shortcuts, as upstream's switch no
+/// mode there (CanNavigateModeByShortcut, KeyboardShortcutManager.cs:575-586).
+fn refused(kp: &KeyPress, sheet: bool, nav: bool, on_top: bool) -> bool {
     let window = input::window_shortcut(kp);
-    let under_sheet = matches!(window, Some(WindowAction::Copy | WindowAction::Paste))
-        || input::compact_shortcut(kp).is_some();
-    (sheet && under_sheet) || (on_top && matches!(window, Some(WindowAction::SwitchMode(_))))
+    let copy_paste = matches!(window, Some(WindowAction::Copy | WindowAction::Paste));
+    let under_sheet = copy_paste || input::compact_shortcut(kp).is_some();
+    (sheet && under_sheet)
+        || (nav && copy_paste)
+        || (on_top && matches!(window, Some(WindowAction::SwitchMode(_))))
 }
 
 #[cfg(test)]
@@ -2995,8 +3005,8 @@ mod tests {
             "alt+up",
             "alt+down",
         ] {
-            assert!(refused(&chord(c), true, false), "{c}");
-            assert!(!refused(&chord(c), false, false), "{c}");
+            assert!(refused(&chord(c), true, false, false), "{c}");
+            assert!(!refused(&chord(c), false, false, false), "{c}");
         }
         for c in [
             "alt+1",
@@ -3007,7 +3017,23 @@ mod tests {
             "f3",
             "7",
         ] {
-            assert!(!refused(&chord(c), true, false), "{c}");
+            assert!(!refused(&chord(c), true, false, false), "{c}");
+        }
+    }
+
+    /// While the navigation is open, copy and paste are refused, as
+    /// upstream's (HonorShortcuts(false) while its pane is open) and
+    /// GMNB's (its sidebar covers the page); Alt+1…5 and Escape are not
+    /// (the calculator's keys are refused after the window's shortcuts).
+    #[test]
+    fn the_navigation_refuses_copy_and_paste() {
+        let chord = |c: &str| input::parse_chord(c).unwrap();
+        for c in ["ctrl+c", "ctrl+v", "ctrl+insert", "shift+insert"] {
+            assert!(refused(&chord(c), false, true, false), "{c}");
+            assert!(!refused(&chord(c), false, false, false), "{c}");
+        }
+        for c in ["alt+1", "alt+3", "escape"] {
+            assert!(!refused(&chord(c), false, true, false), "{c}");
         }
     }
 
@@ -3020,11 +3046,11 @@ mod tests {
         let chord = |c: &str| input::parse_chord(c).unwrap();
         for d in 1..=5 {
             let c = format!("alt+{d}");
-            assert!(refused(&chord(&c), false, true), "{c}");
-            assert!(!refused(&chord(&c), false, false), "{c}");
+            assert!(refused(&chord(&c), false, false, true), "{c}");
+            assert!(!refused(&chord(&c), false, false, false), "{c}");
         }
         for c in ["ctrl+c", "ctrl+v", "alt+down", "ctrl+h", "7", "escape"] {
-            assert!(!refused(&chord(c), false, true), "{c}");
+            assert!(!refused(&chord(c), false, false, true), "{c}");
         }
     }
 
