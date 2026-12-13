@@ -422,7 +422,8 @@ fn keep_on_top_mode_keys_and_ctrl_h_do_nothing() {
 /// a button disabled by the press (MC once the memory is empty, 1/x once
 /// it has divided by zero), not for Ctrl+C, not F-E (a toggle), and not
 /// a cell that shows another function once the key has run (Delete's
-/// CE in Scientific, which shows C after it); Esc lights Scientific's C.
+/// CE in Scientific, which shows C after it); Esc lights Scientific's C,
+/// and E its exp, as X does.
 #[test]
 fn a_typed_key_lights_up_its_buttons() {
     let Some(display) = display() else {
@@ -436,7 +437,7 @@ fn a_typed_key_lights_up_its_buttons() {
             (
                 "GMNB_STEPS",
                 "lit:7;lit:{ctrl+m};lit:{ctrl+r};lit:{ctrl+l};lit:{ctrl+c};keys:0;lit:r;\
-                 keys:{esc};keys:{alt+2};wait:500;lit:v;keys:7;lit:{delete};lit:{esc};quit",
+                 keys:{esc};keys:{alt+2};wait:500;lit:v;keys:7;lit:{delete};lit:{esc};lit:e;quit",
             ),
         ],
         30_000,
@@ -457,6 +458,7 @@ fn a_typed_key_lights_up_its_buttons() {
             "none",
             "none",
             "key 81",
+            "key 127",
         ],
         "{err}"
     );

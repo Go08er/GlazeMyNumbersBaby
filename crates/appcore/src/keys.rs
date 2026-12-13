@@ -157,7 +157,7 @@ pub fn scientific() -> Layout {
                 "Reciprocal (R)",
             ),
             k(B::Abs, "|x|", Fn_, "Absolute value (|)"),
-            k(B::Exp, "exp", Fn_, "Exponential (X)"),
+            k(B::Exp, "exp", Fn_, "Exponential (X or E)"),
             k(B::Mod, "mod", Fn_, "Modulo (%)"),
         ],
         vec![
@@ -281,7 +281,7 @@ pub fn functions() -> Layout {
         vec![
             k(B::Rand, "rand", Fn_, "Random (Shift+R)"),
             k(B::DMS, "→dms", Fn_, "Degrees minutes seconds (M)"),
-            k(B::Degrees, "→deg", Fn_, "Degrees (Ctrl+D)"),
+            k(B::Degrees, "→deg", Fn_, "Degrees"),
         ],
     ])
 }

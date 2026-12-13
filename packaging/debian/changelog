@@ -10,7 +10,8 @@ gmnb (0.4.1-1) unstable; urgency=medium
     and Memory sheet only its own keys, the angle keys, F-E and the radix
     and word-size keys run; in keep-on-top Ctrl+H and the mode shortcuts
     do nothing; a typed key lights its buttons up once it has run (in
-    DGMNB now too, and the memory buttons).
+    DGMNB now too, and the memory buttons); in Scientific E runs exp
+    and Ctrl+D no longer runs →deg.
   * Libraries updated: Wasmtime and serde_json for their security fixes,
     and Luau to 0.748.
   * Currency rates are now fetched with post-quantum hybrid key exchange

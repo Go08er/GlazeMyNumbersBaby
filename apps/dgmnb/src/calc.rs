@@ -1676,7 +1676,8 @@ mod tests {
     /// disables (MC once the memory is empty, 1/x in an error), not F-E (a
     /// toggle), not a cell showing another function (Delete's CE in
     /// Scientific, a 2nd or trig variant not shown), not in keep on top
-    /// (the memory keys do nothing there). It ends after LIGHT_UP.
+    /// (the memory keys do nothing there). It ends after LIGHT_UP. E
+    /// lights Scientific's exp, as X does.
     #[test]
     fn a_typed_key_lights_up_its_buttons() {
         let mut p = CalcPage::new(None);
@@ -1733,6 +1734,9 @@ mod tests {
         let lit = typed(&mut p, "|", false);
         assert!(lit.contains(&key(B::Abs)), "{lit:?}");
         assert!(lit.contains(&id(("functions", B::Abs.id()))), "{lit:?}");
+        // E runs exp, as X does.
+        p.popup = None;
+        assert_eq!(typed(&mut p, "e", false), [key(B::Exp)]);
     }
 
     /// In keep on top Ctrl+H does nothing, as upstream disables its

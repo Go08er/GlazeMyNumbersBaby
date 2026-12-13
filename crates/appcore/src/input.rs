@@ -164,7 +164,10 @@ pub fn shortcut(mode: CalcMode, kp: &KeyPress, shift_mode: ShiftMode) -> Option<
             ('g', false) if sci => Some(Press(B::TenPowerX)),
             ('y', false) if sci => Some(Press(B::YRootX)),
             ('n', false) if sci => Some(Press(B::EPowerX)),
-            ('d', false) if sci => Some(Press(B::Degrees)),
+            // Not Ctrl+D: upstream's →deg (DegreesButton,
+            // CalculatorScientificOperators.xaml:904-912) has no key; the
+            // degreeButton resource's Ctrl+D (Resources.resw:476-478) is
+            // used by no view.
             _ => None,
         };
     }
@@ -226,7 +229,9 @@ pub fn shortcut(mode: CalcMode, kp: &KeyPress, shift_mode: ShiftMode) -> Option<
         ('u', true) if sci => Some(B::InvSec),
         ('i', true) if sci => Some(B::InvCsc),
         ('j', true) if sci => Some(B::InvCot),
-        ('x', false) if sci => Some(B::Exp),
+        // Plain E too: upstream's ExpButton is given E (in
+        // CalculatorScientificOperators' constructor) besides X.
+        ('x' | 'e', false) if sci => Some(B::Exp),
         ('m', false) if sci => Some(B::DMS),
         ('v', false) if sci => Some(B::FToE),
         ('l', false) if sci => Some(B::LogBase10),
@@ -663,7 +668,36 @@ mod tests {
             sc(Scientific, KeyPress::char('E')),
             Some(Action::Press(B::Euler))
         );
-        assert_eq!(sc(Scientific, KeyPress::char('e')), None);
+        // Plain E runs exp in Scientific, as X does. Upstream's ExpButton
+        // has X from the resources (Resources.resw:208), then its
+        // constructor gives it E (CalculatorScientificOperators.xaml.cs:24),
+        // and a key's buttons are only ever added to
+        // (OnVirtualKeyPropertyChanged, KeyboardShortcutManager.cs:458-480).
+        // A key runs the first of its buttons that is enabled
+        // (RunFirstEnabledButtonCommand, :78-88): the Scientific operators
+        // are enabled in Scientific alone (OperatorsPanel.xaml:16-20), the
+        // hex E in Programmer alone (AreHEXButtonsEnabled). So E is the hex
+        // digit in Programmer (with Shift too, eButton's Shift chord), and
+        // E and X are nothing in Standard.
+        assert_eq!(
+            sc(Scientific, KeyPress::char('e')),
+            Some(Action::Press(B::Exp))
+        );
+        assert_eq!(sc(Standard, KeyPress::char('e')), None);
+        assert_eq!(sc(Standard, KeyPress::char('E')), None);
+        assert_eq!(
+            sc(Scientific, KeyPress::char('x')),
+            Some(Action::Press(B::Exp))
+        );
+        assert_eq!(sc(Standard, KeyPress::char('x')), None);
+        assert_eq!(
+            sc(Programmer, KeyPress::char('E')),
+            Some(Action::Press(B::E))
+        );
+        // Ctrl+D is nothing: upstream's →deg has no key.
+        for mode in [Standard, Scientific, Programmer] {
+            assert_eq!(sc(mode, KeyPress::char('d').ctrl()), None, "{mode:?}");
+        }
         assert_eq!(
             sc(Programmer, KeyPress::char('e')),
             Some(Action::Press(B::E))
