@@ -262,3 +262,41 @@ fn round17_nul_in_saved_pages_reaches_no_widget() {
         assert!(err.contains("GMNB_STEPS: closed"), "{mode}: {err}");
     }
 }
+
+/// In keep on top Ctrl+Shift+D clears nothing, as Windows Calculator's
+/// history shortcuts are off there (HistoryViewModel's
+/// AreHistoryShortcutsEnabled): the history saved at quit still holds
+/// 1 + 2 =. Out of keep on top, it clears the history.
+#[test]
+fn keep_on_top_ctrl_shift_d_clears_nothing() {
+    let display = display_or_skip!();
+    let profile = Profile::new("on-top-clear");
+    let settings = profile.path("config/gmnb/settings.json");
+    let history = |steps: &str| -> usize {
+        let _ = std::fs::remove_file(&settings);
+        let app = Running::start(
+            &display,
+            &profile,
+            &[
+                ("GMNB_MODE", "standard"),
+                ("GMNB_ACTIVE", "1"),
+                ("GMNB_STEPS", steps),
+            ],
+        );
+        let err = app.finish();
+        assert!(!err.contains("panicked"), "{err}");
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap();
+        let calc: serde_json::Value =
+            serde_json::from_str(saved["pages"]["calculator"].as_str().unwrap()).unwrap();
+        calc["s"]["m"]["h"].as_array().map_or(0, Vec::len)
+    };
+    assert_eq!(
+        history(
+            "keys:1+2=;keys:{alt+up};wait:500;keys:{ctrl+shift+d};\
+             keys:{alt+down};wait:500;quit"
+        ),
+        1
+    );
+    assert_eq!(history("keys:1+2=;keys:{ctrl+shift+d};wait:500;quit"), 0);
+}

@@ -84,6 +84,7 @@
           <li>The key typed for F-E (V) is heard by a theme but not drawn, as Windows Calculator never lights up a toggle a key presses</li>
           <li>While the narrow window's History and Memory sheet is open, the angle keys, F-E and Programmer's radix and word-size keys run, as Windows Calculator leaves their buttons enabled under its flyout; the keypad's keys and the memory keys still do nothing</li>
           <li>In keep-on-top, the memory keys, Ctrl+H and the mode shortcuts (Alt+1 to Alt+5) do nothing, as in Windows Calculator</li>
+          <li>In keep-on-top, Ctrl+Shift+D no longer clears the history, as in Windows Calculator, which turns the history's shortcuts off there</li>
           <li>A key typed on the keyboard lights its buttons up once it has run, as Windows Calculator's: the memory buttons now too, and an open flyout's key with the keypad's; not a button the key has disabled (MC once the memory is empty), nor a key whose button then shows another function</li>
           <li>In Scientific, E now runs exp, as X does, and Ctrl+D no longer converts to degrees (→deg), as in Windows Calculator, which gives →deg no key; exp's tooltip names both keys, and →deg's none</li>
           <li>In Scientific, F3 now sets degrees, F4 radians and F5 gradians, as in Windows Calculator, where each is the key of the angle button that moves on to that unit; they used to set gradians, degrees and radians</li>

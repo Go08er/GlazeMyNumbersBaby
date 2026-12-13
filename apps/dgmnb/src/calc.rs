@@ -539,8 +539,11 @@ impl CalcPage {
                 self.lit = Some((b, Instant::now()));
             }
             // Keep on top disables upstream's History button, Ctrl+H's
-            // (Calculator.xaml:673-682, IsEnabled: not IsAlwaysOnTop).
-            Action::ToggleHistory if compact => return false,
+            // (Calculator.xaml:673-682, IsEnabled: not IsAlwaysOnTop), and
+            // turns its history's shortcuts off: Ctrl+Shift+D clears
+            // nothing (HistoryViewModel.cs:91-93, AreHistoryShortcutsEnabled,
+            // ApplicationViewModel.cs:145).
+            Action::ToggleHistory | Action::ClearHistory if compact => return false,
             // Ctrl+H. Docked, it chooses the History list. In a narrow
             // window it is the header's History button (OpenPanel): the
             // sheet opens on History, shows History if it was showing
@@ -1753,6 +1756,25 @@ mod tests {
         // Out of it, Ctrl+H opens the sheet on History.
         assert!(with_cx(false, |cx| p.key(&ctrl_h, cx, false)));
         assert_eq!((p.popup, p.tab), (Some(Popup::Panel), Tab::History));
+    }
+
+    /// In keep on top Ctrl+Shift+D clears nothing, as upstream's history
+    /// shortcuts are off there (AreHistoryShortcutsEnabled); out of it,
+    /// it clears the history.
+    #[test]
+    fn keep_on_top_ctrl_shift_d_does_nothing() {
+        let clear = input::parse_chord("ctrl+shift+d").unwrap();
+        let mut p = CalcPage::new(None);
+        for k in input::parse_key_script("1+2=") {
+            assert!(with_cx(false, |cx| p.key(&k, cx, false)), "{k:?}");
+        }
+        assert_eq!(p.vm.history().len(), 1);
+        for wide in [false, true] {
+            assert!(!with_cx(wide, |cx| p.key(&clear, cx, true)));
+            assert_eq!(p.vm.history().len(), 1, "wide: {wide}");
+        }
+        assert!(with_cx(false, |cx| p.key(&clear, cx, false)));
+        assert!(p.vm.history().is_empty());
     }
 
     /// In keep on top the memory keys (Ctrl+L, R, P, Q and M) do nothing,

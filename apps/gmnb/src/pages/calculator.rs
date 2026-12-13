@@ -1849,8 +1849,11 @@ impl CalculatorPage {
                 self.light_up(b);
             }
             // Keep on top disables upstream's History button, Ctrl+H's
-            // (Calculator.xaml:673-682, IsEnabled: not IsAlwaysOnTop).
-            Action::ToggleHistory if self.compact.get() => {}
+            // (Calculator.xaml:673-682, IsEnabled: not IsAlwaysOnTop), and
+            // turns its history's shortcuts off: Ctrl+Shift+D clears
+            // nothing (HistoryViewModel.cs:91-93, AreHistoryShortcutsEnabled,
+            // ApplicationViewModel.cs:145).
+            Action::ToggleHistory | Action::ClearHistory if self.compact.get() => {}
             Action::ToggleHistory | Action::ClearHistory => self.history_key(action),
             Action::Angle(u) => self.set_angle(u),
             Action::Radix(r) => self.set_radix(r),
