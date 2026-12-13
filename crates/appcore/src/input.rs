@@ -278,6 +278,28 @@ pub fn shortcut(mode: CalcMode, kp: &KeyPress, shift_mode: ShiftMode) -> Option<
     Some(Press(b))
 }
 
+/// Whether a key typed for `action` runs while the narrow window's
+/// History and Memory sheet covers the calculator's keys, in GMNB and
+/// DGMNB alike. Ctrl+H and Ctrl+Shift+D are the sheet's own (Escape, which
+/// closes it, is each app's). Of the rest, as upstream's History and Memory
+/// flyouts disable the keypad and the memory buttons only (EnableControls,
+/// Calculator.xaml.cs:858-874: OpsPanel and MC, MR, M+, M−, MS), the keys
+/// of the buttons outside them still run: the angle keys and F-E
+/// (ScientificAngleButtons), the radix and word-size keys
+/// (ProgrammerOperators, ProgrammerDisplayPanel; Calculator.xaml:696-711,
+/// 829). The keypad's keys and the memory keys do nothing.
+pub fn runs_under_sheet(action: Action) -> bool {
+    matches!(
+        action,
+        Action::ToggleHistory
+            | Action::ClearHistory
+            | Action::Angle(_)
+            | Action::Radix(_)
+            | Action::Word(_)
+            | Action::Press(B::FToE)
+    )
+}
+
 /// What a key press means on a converter page: a converter keypad id.
 pub fn converter_shortcut(kp: &KeyPress) -> Option<u32> {
     use crate::keys::conv;

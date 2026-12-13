@@ -1801,6 +1801,24 @@ impl CalculatorPage {
 
     /// Ctrl+H (the history, in the sheet while narrow) and Ctrl+Shift+D
     /// (clear it).
+    /// Runs `action`, a key typed for the page.
+    fn typed(self: &Rc<Self>, action: Action) {
+        match action {
+            Action::Press(b) => {
+                if !typed_runs(&self.vm.borrow(), self.compact.get(), b) {
+                    return;
+                }
+                self.vm.borrow_mut().press(b);
+                self.flash(b);
+                self.sync(None);
+            }
+            Action::ToggleHistory | Action::ClearHistory => self.history_key(action),
+            Action::Angle(u) => self.set_angle(u),
+            Action::Radix(r) => self.set_radix(r),
+            Action::Word(w) => self.set_word(w),
+        }
+    }
+
     fn history_key(self: &Rc<Self>, action: Action) {
         match action {
             Action::ToggleHistory => {
@@ -1880,22 +1898,7 @@ impl Page for CalculatorHandle {
         let Some(action) = input::shortcut(mode, kp, shift) else {
             return false;
         };
-        match action {
-            Action::Press(b) => {
-                if !typed_runs(&p.vm.borrow(), p.compact.get(), b) {
-                    return true;
-                }
-                p.vm.borrow_mut().press(b);
-                p.flash(b);
-                p.sync(None);
-            }
-            Action::ToggleHistory | Action::ClearHistory => {
-                p.history_key(action);
-            }
-            Action::Angle(u) => p.set_angle(u),
-            Action::Radix(r) => p.set_radix(r),
-            Action::Word(w) => p.set_word(w),
-        }
+        p.typed(action);
         true
     }
 
@@ -1935,9 +1938,12 @@ impl Page for CalculatorHandle {
             let vm = p.vm.borrow();
             (vm.mode(), vm.shift_mode())
         };
+        // The sheet's own keys, and those of upstream's buttons its
+        // History and Memory flyouts leave enabled (`runs_under_sheet`):
+        // the keypad's and the memory's do nothing, as DGMNB's.
         match input::shortcut(mode, kp, shift) {
-            Some(action @ (Action::ToggleHistory | Action::ClearHistory)) => {
-                p.history_key(action);
+            Some(action) if input::runs_under_sheet(action) => {
+                p.typed(action);
                 true
             }
             _ => false,

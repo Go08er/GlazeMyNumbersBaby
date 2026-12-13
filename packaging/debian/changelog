@@ -6,6 +6,9 @@ gmnb (0.4.1-1) unstable; urgency=medium
     unused; gmnb-sdk gets typed helpers, and the Rust theme template
     needs no build script and installs in one step; fixes to Restore,
     theme key presses, keep-on-top's memory keys and Settings' buttons.
+  * Keys follow Windows Calculator more closely: under the narrow History
+    and Memory sheet only its own keys, the angle keys, F-E and the radix
+    and word-size keys run.
   * Libraries updated: Wasmtime and serde_json for their security fixes,
     and Luau to 0.748.
   * Currency rates are now fetched with post-quantum hybrid key exchange

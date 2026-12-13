@@ -74,6 +74,7 @@
         <p>Fixed:</p>
         <ul>
           <li>In keep-on-top, the memory keys do nothing, as in Windows Calculator</li>
+          <li>While the narrow window's History and Memory sheet is open, the keypad's keys and the memory keys do nothing, as in GMNB and Windows Calculator, and copy, paste and the keep-on-top keys as in GMNB; Escape closes it, Ctrl+H and Ctrl+Shift+D are its own, and the angle keys, F-E and Programmer's radix and word-size keys run, as Windows Calculator leaves their buttons enabled under its flyout</li>
         </ul>
       </description>
     </release>

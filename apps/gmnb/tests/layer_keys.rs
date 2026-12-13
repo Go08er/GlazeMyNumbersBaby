@@ -327,6 +327,54 @@ fn a_typed_key_whose_cell_shows_another_function_is_heard_not_drawn() {
     assert_eq!(count("presses_heard_only"), 2, "{stats}");
 }
 
+/// While the narrow window's History and Memory sheet is open, the
+/// keypad's keys and the memory keys do nothing, as Windows Calculator
+/// disables OpsPanel and the memory buttons under its History and Memory
+/// flyouts (Calculator.xaml.cs's EnableControls), and as DGMNB's: no
+/// theme is told of 7, 1 + 2 = or Ctrl+M. F-E's button is outside them
+/// there: V runs under the sheet. After Ctrl+H closes it, 7 runs.
+#[test]
+fn under_the_narrow_sheet_the_keypad_and_memory_keys_do_nothing() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    let theme = Profile::new();
+    let folder = theme.path("theme");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("theme.luau"), TOLD).unwrap();
+    let err = run(
+        &display,
+        &[
+            ("GMNB_THEME", ""),
+            ("GMNB_THEME_DIR", folder.to_str().unwrap()),
+            ("GMNB_ACTIVE", "1"),
+            ("GMNB_SIZE", "360x640"),
+            ("GMNB_THEME_STATS", "600000"),
+            (
+                "GMNB_STEPS",
+                "keys:{alt+2};wait:500;keys:{ctrl+h};wait:500;keys:7;keys:1+2=;keys:{ctrl+m};\
+                 keys:v;keys:{ctrl+h};wait:500;keys:7;quit",
+            ),
+        ],
+        30_000,
+    );
+    let told: Vec<&str> = err
+        .lines()
+        .filter(|l| l.starts_with("gmnb theme "))
+        .filter_map(|l| l.split_once(": told ").map(|(_, t)| t))
+        .collect();
+    let presses: Vec<&&str> = told.iter().filter(|t| t.starts_with("press ")).collect();
+    // V (F-E) under the sheet, then 7 once it has closed.
+    assert_eq!(presses.len(), 2, "{err}");
+    assert!(!presses[0].contains(" key=137 "), "{err}");
+    assert!(presses[1].contains(" key=137 "), "{err}");
+    assert!(
+        !told.iter().any(|t| t.starts_with("result ")),
+        "no result under the sheet: {err}"
+    );
+}
+
 /// Keep on top: the memory keys do nothing (Windows Calculator disables
 /// MC, MR, M+, M− and MS there). No theme is told of Ctrl+M or Ctrl+P,
 /// and the memory stays empty: back in the full view, Ctrl+R (MR, with

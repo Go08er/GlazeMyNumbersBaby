@@ -1547,6 +1547,12 @@ impl App {
             });
             return;
         }
+        if self.mode.page() == PageKind::Calculator
+            && self.calc.as_ref().is_some_and(CalcPage::sheet_open)
+            && refused_under_sheet(&kp)
+        {
+            return;
+        }
         if let Some(a) = input::window_shortcut(&kp) {
             match a {
                 WindowAction::SwitchMode(m) => self.set_mode(m),
@@ -2947,9 +2953,52 @@ pub(crate) fn draw_licences(f: &mut Frame, full: Rect) {
     }
 }
 
+/// Whether `kp` is refused while the calculator's narrow History and
+/// Memory sheet covers it, before the calculator's own keys
+/// ([`CalcPage::key`], which takes the sheet's): copy and paste, which read
+/// and change what it covers, and keep on top's keys, as GMNB refuses them
+/// there (window::route, and its page's `layer_key_pressed`). Alt+1…5 and
+/// Escape, which closes it, are not.
+fn refused_under_sheet(kp: &KeyPress) -> bool {
+    matches!(
+        input::window_shortcut(kp),
+        Some(WindowAction::Copy | WindowAction::Paste)
+    ) || input::compact_shortcut(kp).is_some()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Under the calculator's narrow History and Memory sheet, copy,
+    /// paste and keep on top's keys are refused, as GMNB's; Alt+1…5,
+    /// Escape and the calculator's keys are not refused here (the
+    /// calculator decides those: CalcPage::key).
+    #[test]
+    fn the_sheet_refuses_copy_paste_and_keep_on_top() {
+        let chord = |c: &str| input::parse_chord(c).unwrap();
+        for c in [
+            "ctrl+c",
+            "ctrl+v",
+            "ctrl+insert",
+            "shift+insert",
+            "alt+up",
+            "alt+down",
+        ] {
+            assert!(refused_under_sheet(&chord(c)), "{c}");
+        }
+        for c in [
+            "alt+1",
+            "alt+2",
+            "escape",
+            "ctrl+h",
+            "ctrl+shift+d",
+            "f3",
+            "7",
+        ] {
+            assert!(!refused_under_sheet(&chord(c)), "{c}");
+        }
+    }
 
     /// Older settings files load the default number precision; the slider
     /// steps by keys, and a pointer anywhere on it picks a position.

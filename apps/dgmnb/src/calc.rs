@@ -153,6 +153,12 @@ impl CalcPage {
         }
     }
 
+    /// Whether the narrow window's History and Memory sheet is open over
+    /// the keys.
+    pub fn sheet_open(&self) -> bool {
+        self.popup == Some(Popup::Panel)
+    }
+
     pub fn save(&self) -> serde_json::Value {
         serde_json::Value::String(self.vm.save_state())
     }
@@ -469,6 +475,14 @@ impl CalcPage {
         let Some(action) = input::shortcut(mode, kp, shift) else {
             return false;
         };
+        // The narrow window's History and Memory sheet covers the keys:
+        // its own keys run, and those of upstream's buttons its flyouts
+        // leave enabled, as in GMNB (input::runs_under_sheet); the
+        // keypad's and the memory's do nothing. Escape closes it
+        // (App::close_overlay).
+        if self.sheet_open() && !input::runs_under_sheet(action) {
+            return false;
+        }
         match action {
             Action::Press(b) => {
                 if !typed_runs(&self.vm, compact, b) {
@@ -1489,6 +1503,83 @@ mod tests {
         assert_eq!(p.popup, None);
         with_cx(false, |cx| p.update(Msg::OpenPanel(Tab::Memory), cx));
         assert_eq!(state(&p), (open, Tab::Memory));
+    }
+
+    /// While the narrow window's History and Memory sheet is open, the
+    /// keypad's keys and the memory keys do nothing, as in GMNB and as
+    /// upstream's History and Memory flyouts disable OpsPanel and the
+    /// memory buttons (Calculator.xaml.cs:858-874). The sheet's own keys
+    /// run (Ctrl+H closes it, Ctrl+Shift+D clears the history), and so do
+    /// the keys of the buttons upstream leaves enabled: the angle keys,
+    /// F-E, the radix keys. Docked, every key runs.
+    #[test]
+    fn under_the_narrow_sheet_the_keypad_and_memory_keys_do_nothing() {
+        let ctrl_h = input::parse_chord("ctrl+h").unwrap();
+        let typed = |p: &mut CalcPage, keys: &str, wide: bool| {
+            for k in input::parse_key_script(keys) {
+                with_cx(wide, |cx| p.key(&k, cx, false));
+            }
+            (
+                p.vm.display_value(),
+                p.vm.memory().len(),
+                p.vm.history().len(),
+            )
+        };
+        let mut p = CalcPage::new(None);
+        assert_eq!(typed(&mut p, "1+2=", false), ("3".into(), 0, 1));
+        // Ctrl+H opens it on History.
+        assert!(with_cx(false, |cx| p.key(&ctrl_h, cx, false)));
+        assert!(p.sheet_open());
+        for keys in [
+            "7",
+            "+2=",
+            "{esc}",
+            "{delete}",
+            "{backspace}",
+            "{ctrl+m}",
+            "{ctrl+p}",
+        ] {
+            assert_eq!(typed(&mut p, keys, false), ("3".into(), 0, 1), "{keys}");
+        }
+        assert!(p.sheet_open());
+        // Ctrl+Shift+D clears the history; Ctrl+H closes the sheet.
+        assert_eq!(typed(&mut p, "{ctrl+shift+d}", false), ("3".into(), 0, 0));
+        assert!(with_cx(false, |cx| p.key(&ctrl_h, cx, false)));
+        assert!(!p.sheet_open());
+        assert_eq!(typed(&mut p, "7{ctrl+m}", false), ("7".into(), 1, 0));
+        // Scientific: the angle keys and F-E run under it.
+        p.set_mode(CalcMode::Scientific);
+        with_cx(false, |cx| p.update(Msg::OpenPanel(Tab::History), cx));
+        assert!(p.sheet_open());
+        for (key, then) in [("f4", None), ("f5", None), ("f3", None), ("v", Some(true))] {
+            let kp = input::parse_chord(key).unwrap();
+            let action = input::shortcut(CalcMode::Scientific, &kp, ShiftMode::Arithmetic);
+            assert!(with_cx(false, |cx| p.key(&kp, cx, false)), "{key}");
+            match action {
+                Some(Action::Angle(u)) => assert_eq!(p.vm.angle_unit(), u, "{key}"),
+                _ => assert_eq!(Some(p.vm.is_fe()), then, "{key}"),
+            }
+        }
+        let before = typed(&mut p, "", false);
+        assert_eq!(typed(&mut p, "5{ctrl+l}(", false), before);
+        // Programmer: the sheet shows Memory; the radix keys run.
+        p.set_mode(CalcMode::Programmer);
+        with_cx(false, |cx| p.update(Msg::OpenPanel(Tab::Memory), cx));
+        assert!(p.sheet_open());
+        let f5 = input::parse_chord("f5").unwrap();
+        let Some(Action::Radix(hex)) =
+            input::shortcut(CalcMode::Programmer, &f5, ShiftMode::Arithmetic)
+        else {
+            panic!("F5 is a radix key");
+        };
+        assert!(with_cx(false, |cx| p.key(&f5, cx, false)));
+        assert_eq!(p.vm.radix(), hex);
+        let before = typed(&mut p, "", false);
+        assert_eq!(typed(&mut p, "a1{ctrl+m}", false), before);
+        // Docked: no sheet, the keys run.
+        p.popup = None;
+        p.set_mode(CalcMode::Standard);
+        assert_eq!(typed(&mut p, "{esc}4", true).0, "4");
     }
 
     /// In keep on top the memory keys (Ctrl+L, R, P, Q and M) do nothing,
