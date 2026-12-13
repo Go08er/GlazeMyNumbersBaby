@@ -1771,11 +1771,16 @@ mod tests {
             (p.vm.display_value(), p.vm.memory())
         };
         let (none, nine): (Vec<String>, _) = (vec![], vec!["9".to_string()]);
-        // Keep on top: MS and M+ store nothing; + 2 = runs.
-        assert_eq!(
-            typed(&mut p, "7{ctrl+m}{ctrl+p}", true),
-            ("7".into(), none.clone())
-        );
+        // Keep on top: MS, M+ and M− store nothing, each typed alone;
+        // + 2 = runs.
+        assert_eq!(typed(&mut p, "7", true), ("7".into(), none.clone()));
+        for key in ["{ctrl+m}", "{ctrl+p}", "{ctrl+q}"] {
+            assert_eq!(
+                typed(&mut p, key, true),
+                ("7".into(), none.clone()),
+                "{key}"
+            );
+        }
         assert_eq!(typed(&mut p, "+2=", true), ("9".into(), none.clone()));
         // The full view: MR finds the memory empty, MS stores, MR recalls.
         assert_eq!(typed(&mut p, "{ctrl+r}", false), ("9".into(), none));
@@ -1784,10 +1789,15 @@ mod tests {
             ("1".into(), nine.clone())
         );
         assert_eq!(typed(&mut p, "{ctrl+r}", false), ("9".into(), nine.clone()));
-        // Keep on top with the memory full: none of the five runs.
-        assert_eq!(
-            typed(&mut p, "5{ctrl+l}{ctrl+r}{ctrl+p}{ctrl+q}{ctrl+m}", true),
-            ("5".into(), nine)
-        );
+        // Keep on top with the memory full: none of the five runs, each
+        // typed alone (M+ and M− typed together would cancel out).
+        assert_eq!(typed(&mut p, "5", true), ("5".into(), nine.clone()));
+        for key in ["{ctrl+l}", "{ctrl+r}", "{ctrl+p}", "{ctrl+q}", "{ctrl+m}"] {
+            assert_eq!(
+                typed(&mut p, key, true),
+                ("5".into(), nine.clone()),
+                "{key}"
+            );
+        }
     }
 }

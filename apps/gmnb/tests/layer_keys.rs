@@ -515,3 +515,49 @@ fn keep_on_top_memory_keys_do_nothing() {
     assert_eq!(count("presses_told"), 3, "{stats}");
     assert_eq!(count("presses_heard_only"), 0, "{stats}");
 }
+
+/// `presses_told` counts a press a layer took, not one a layer saw and
+/// doesn't listen for: with layers that listen for results only, the
+/// presses of 7 + 2 = are told to `sound` and to no layer.
+#[test]
+fn a_press_no_layer_listens_for_is_not_told() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    let theme = Profile::new();
+    let folder = theme.path("theme");
+    std::fs::create_dir_all(&folder).unwrap();
+    let results_only = TOLD.replace("events = { press = 1 }", "events = { result = 1 }");
+    assert_ne!(results_only, TOLD);
+    std::fs::write(folder.join("theme.luau"), results_only).unwrap();
+    let err = run(
+        &display,
+        &[
+            ("GMNB_THEME", ""),
+            ("GMNB_THEME_DIR", folder.to_str().unwrap()),
+            ("GMNB_ACTIVE", "1"),
+            ("GMNB_THEME_STATS", "600000"),
+            ("GMNB_STEPS", "keys:7;keys:+;keys:2;keys:=;quit"),
+        ],
+        30_000,
+    );
+    let presses = err
+        .lines()
+        .filter(|l| l.starts_with("gmnb theme ") && l.contains(": told press "))
+        .count();
+    assert_eq!(presses, 4, "{err}");
+    let stats = err
+        .lines()
+        .find(|l| l.starts_with("theme: "))
+        .unwrap_or_else(|| panic!("{err}"));
+    let count = |name: &str| -> u64 {
+        let at = stats
+            .find(&format!(" {name}: "))
+            .unwrap_or_else(|| panic!("{stats}"));
+        let digits = stats[at + name.len() + 3..].split(|c: char| !c.is_ascii_digit());
+        digits.into_iter().next().unwrap().parse().unwrap()
+    };
+    assert_eq!(count("presses_told"), 0, "{stats}");
+    assert_eq!(count("presses_heard_only"), 0, "{stats}");
+}

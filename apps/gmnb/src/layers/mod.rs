@@ -832,8 +832,7 @@ impl Layers {
                 }
                 let size = (widget.width() as f32, widget.height() as f32);
                 if let Some(event) = happened.seen_from(&widget, size) {
-                    instance.happened(at, event);
-                    told = true;
+                    told |= instance.happened(at, event);
                 }
             }
             if told && happened.kind == EventKind::Press {
@@ -1133,11 +1132,14 @@ impl Instance {
         }
     }
 
-    fn happened(&self, at: f64, event: Event) {
+    /// `event` happened at `at`. Whether the layer took it (it listens
+    /// for its kind): only then is it drawn again.
+    fn happened(&self, at: f64, event: Event) -> bool {
         let told = self.state.borrow_mut().ring.push(at, event);
         if told {
             self.redraw();
         }
+        told
     }
 
     /// Forgets everything of the theme that was (its timers first),
