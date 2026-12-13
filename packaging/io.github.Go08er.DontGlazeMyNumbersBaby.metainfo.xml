@@ -79,6 +79,7 @@
           <li>While the navigation is open, copy and paste do nothing, as in GMNB and Windows Calculator, as the calculator's keys already did; Escape closes it, and Alt+1 to Alt+5 still switch mode</li>
           <li>While Settings is open, copy and paste do nothing, as in GMNB and Windows Calculator, as the calculator's keys already did</li>
           <li>A key typed on the keyboard lights its buttons up for a moment once it has run, as in GMNB and Windows Calculator: the keypad's, an open flyout's, the memory buttons and the converter's keys; not a toggle such as F-E, a button the key has disabled, or a key whose button then shows another function</li>
+          <li>Ctrl+H lights the header's History button up once it has run, as in GMNB and Windows Calculator, where the window shows that button</li>
           <li>In Scientific, F3 now sets degrees, F4 radians and F5 gradians, as in Windows Calculator, where each is the key of the angle button that moves on to that unit; they used to set gradians, degrees and radians</li>
           <li>In Programmer, F2 now sets DWORD, F3 WORD, F4 BYTE and F12 QWORD, as in Windows Calculator, where each is the key of the word-size button that moves on to that size; they used to set QWORD, DWORD, WORD and BYTE</li>
           <li>In Scientific, E now runs exp, as X does, and Ctrl+D no longer converts to degrees (→deg), as in Windows Calculator, which gives →deg no key; exp's tooltip names both keys, and →deg's none</li>

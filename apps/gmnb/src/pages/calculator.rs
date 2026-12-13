@@ -1854,7 +1854,21 @@ impl CalculatorPage {
             // nothing (HistoryViewModel.cs:91-93, AreHistoryShortcutsEnabled,
             // ApplicationViewModel.cs:145).
             Action::ToggleHistory | Action::ClearHistory if self.compact.get() => {}
-            Action::ToggleHistory | Action::ClearHistory => self.history_key(action),
+            Action::ToggleHistory | Action::ClearHistory => {
+                self.history_key(action);
+                // Ctrl+H's button, the header's History, lights up as the
+                // keypad's do once the key has run (LightUpButtons), where
+                // it shows: narrow, not in Programmer. Ctrl+Shift+D's,
+                // the list's Clear all, shows only while there is history
+                // (upstream's too, HistoryList.xaml:168-178): cleared, it
+                // has gone.
+                if action == Action::ToggleHistory
+                    && on_screen(&self.history_btn)
+                    && self.history_btn.is_sensitive()
+                {
+                    keypad::light_up(&self.history_btn);
+                }
+            }
             Action::Angle(u) => self.set_angle(u),
             Action::Radix(r) => self.set_radix(r),
             Action::Word(w) => self.set_word(w),

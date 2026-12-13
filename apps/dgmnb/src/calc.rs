@@ -84,6 +84,9 @@ pub struct CalcPage {
     /// The key typed last, and when, while its buttons are lit up
     /// ([`CalcPage::lit`]).
     lit: Option<(B, Instant)>,
+    /// When Ctrl+H last ran in a narrow window, while the header's History
+    /// button is lit up ([`CalcPage::history_lit`]).
+    history_lit: Option<Instant>,
 }
 
 /// How long a typed key's buttons are lit up (GMNB's `wc-flash`).
@@ -145,22 +148,40 @@ impl CalcPage {
             told: 0,
             paren_focused: false,
             lit: None,
+            history_lit: None,
         }
     }
 
-    /// When the typed key's light-up ends, while it lasts.
+    /// When the next of the typed keys' light-ups ends, while one lasts.
     pub fn deadline(&self) -> Option<Instant> {
-        self.lit.map(|(_, at)| at + LIGHT_UP)
+        let key = self.lit.map(|(_, at)| at);
+        key.into_iter()
+            .chain(self.history_lit)
+            .min()
+            .map(|at| at + LIGHT_UP)
     }
 
-    /// Ends the typed key's light-up once it is `now`'s; true if it ended
-    /// (the page is to be drawn again).
+    /// Ends each typed key's light-up that is over by `now`; true if one
+    /// ended (the page is to be drawn again).
     pub fn tick(&mut self, now: Instant) -> bool {
-        let ended = self.deadline().is_some_and(|end| now >= end);
-        if ended {
+        let over = |at: Instant| now >= at + LIGHT_UP;
+        let key = self.lit.is_some_and(|(_, at)| over(at));
+        let history = self.history_lit.is_some_and(over);
+        if key {
             self.lit = None;
         }
-        ended
+        if history {
+            self.history_lit = None;
+        }
+        key || history
+    }
+
+    /// Whether the header's History button is lit up: Ctrl+H, which is
+    /// its key, has just run in a narrow window (upstream's LightUpButtons
+    /// lights it, Calculator.xaml:670-692, as any enabled Button of a
+    /// typed key).
+    pub fn history_lit(&self) -> bool {
+        self.history_lit.is_some()
     }
 
     /// Lights `kid`, a button that shows `face` now, up if a key typed for
@@ -551,7 +572,13 @@ impl CalcPage {
             // upstream's key shows the History flyout unless that is the
             // one open (ToggleHistoryFlyout).
             Action::ToggleHistory if cx.wide => self.tab = Tab::History,
-            Action::ToggleHistory => self.update_page(Msg::OpenPanel(Tab::History), cx),
+            Action::ToggleHistory => {
+                self.update_page(Msg::OpenPanel(Tab::History), cx);
+                self.history_lit = Some(Instant::now());
+            }
+            // Not lit: its button, the list's Clear all, shows only while
+            // there is history (upstream's too, HistoryList.xaml:168-178),
+            // and the key has just cleared it.
             Action::ClearHistory => self.vm.history_clear(),
             Action::Angle(u) => self.vm.set_angle_unit(u),
             Action::Radix(r) => self.vm.set_radix(r),
@@ -1740,6 +1767,77 @@ mod tests {
         // E runs exp, as X does.
         p.popup = None;
         assert_eq!(typed(&mut p, "e", false), [key(B::Exp)]);
+    }
+
+    /// Ctrl+H lights the header's History button up once it has run, as
+    /// upstream's LightUpButtons lights its History button (a Button,
+    /// Calculator.xaml:670-692): in a narrow window, as the sheet opens
+    /// and as it closes, in Standard and in Scientific. Not where the
+    /// header shows no History button: docked (Ctrl+H chooses the list),
+    /// in keep on top (Ctrl+H does nothing there), in Programmer (no
+    /// Ctrl+H). It ends after LIGHT_UP.
+    #[test]
+    fn ctrl_h_lights_up_the_history_button() {
+        use appcore::modes::ViewMode;
+        let history = id(("hdr", "History (Ctrl+H)"));
+        let none: [ui::Id; 0] = [];
+        // The header's controls drawn lit up once Ctrl+H is typed.
+        let typed = |p: &mut CalcPage, wide: bool, compact: bool| {
+            p.history_lit = None;
+            let ctrl_h = input::parse_chord("ctrl+h").unwrap();
+            with_cx(wide, |cx| p.key(&ctrl_h, cx, compact));
+            let mode = match p.vm.mode() {
+                CalcMode::Standard => ViewMode::Standard,
+                CalcMode::Scientific => ViewMode::Scientific,
+                CalcMode::Programmer => ViewMode::Programmer,
+            };
+            let mut pm = tiny_skia::Pixmap::new(800, 46).unwrap();
+            let (mut text, mut icons, input) = (
+                crate::text::Text::new(),
+                ui::Icons::default(),
+                ui::Input::default(),
+            );
+            let mut scrolls = std::collections::HashMap::new();
+            let mut f = Frame::new(
+                crate::gfx::Canvas::new(pm.as_mut(), 1.0, false),
+                &mut text,
+                &mut icons,
+                crate::theme::Theme::new(false, None),
+                &input,
+                &mut scrolls,
+                false,
+            );
+            let r = Rect::new(0.0, 0.0, if wide { 800.0 } else { 400.0 }, 46.0);
+            crate::app::draw_header(&mut f, r, mode, false, compact, false, wide, Some(p), None);
+            let lit: Vec<ui::Id> = f
+                .hits
+                .iter()
+                .map(|h| h.id)
+                .filter(|i| f.pressed(*i))
+                .collect();
+            lit
+        };
+        let mut p = CalcPage::new(None);
+        for mode in [CalcMode::Standard, CalcMode::Scientific] {
+            p.set_mode(mode);
+            assert_eq!(typed(&mut p, false, false), [history], "{mode:?} opens");
+            assert!(p.sheet_open());
+            assert_eq!(typed(&mut p, false, false), [history], "{mode:?} closes");
+            assert!(!p.sheet_open());
+            assert_eq!(typed(&mut p, true, false), none, "{mode:?} docked");
+        }
+        p.set_mode(CalcMode::Standard);
+        assert_eq!(typed(&mut p, false, true), none, "keep on top");
+        p.set_mode(CalcMode::Programmer);
+        assert_eq!(typed(&mut p, false, false), none, "Programmer");
+        // It ends.
+        p.set_mode(CalcMode::Standard);
+        typed(&mut p, false, false);
+        let end = p.deadline().expect("lit");
+        assert!(!p.tick(end - Duration::from_millis(1)));
+        assert!(p.tick(end));
+        assert!(!p.history_lit());
+        assert_eq!(p.deadline(), None);
     }
 
     /// In keep on top Ctrl+H does nothing, as upstream disables its

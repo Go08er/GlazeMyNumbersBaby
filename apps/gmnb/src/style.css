@@ -120,7 +120,7 @@ window.gmnb headerbar > windowhandle > box > widget > box.end {
 /* end text */
 
 /* The menu, History, Keep on top and the pages' own header buttons. */
-/* control header.button button.wc-icon-button scope=window.gmnb+headerbar icon=pathicon line=1 */
+/* control header.button button.wc-icon-button scope=window.gmnb+headerbar active=.wc-flash icon=pathicon line=1 */
 window.gmnb headerbar button.wc-icon-button {
   background-color: var(--gmnb-header-button-background-color);
   background-image: var(--gmnb-header-button-background-image);
@@ -164,7 +164,8 @@ window.gmnb headerbar button.wc-icon-button:hover {
 window.gmnb headerbar button.wc-icon-button:hover pathicon {
   color: var(--gmnb-header-button-hover-icon-color);
 }
-window.gmnb headerbar button.wc-icon-button:active {
+window.gmnb headerbar button.wc-icon-button:active,
+window.gmnb headerbar button.wc-icon-button.wc-flash {
   background-color: var(--gmnb-header-button-active-background-color);
   background-image: var(--gmnb-header-button-active-background-image);
   color: var(--gmnb-header-button-active-color);
@@ -175,7 +176,8 @@ window.gmnb headerbar button.wc-icon-button:active {
   transition: var(--gmnb-header-button-active-transition);
   font-weight: var(--gmnb-header-button-active-font-weight);
 }
-window.gmnb headerbar button.wc-icon-button:active pathicon {
+window.gmnb headerbar button.wc-icon-button:active pathicon,
+window.gmnb headerbar button.wc-icon-button.wc-flash pathicon {
   color: var(--gmnb-header-button-active-icon-color);
 }
 window.gmnb headerbar button.wc-icon-button:checked {
@@ -206,7 +208,8 @@ window.gmnb headerbar button.wc-icon-button:checked:hover {
 window.gmnb headerbar button.wc-icon-button:checked:hover pathicon {
   color: var(--gmnb-header-button-checked-hover-icon-color);
 }
-window.gmnb headerbar button.wc-icon-button:checked:active {
+window.gmnb headerbar button.wc-icon-button:checked:active,
+window.gmnb headerbar button.wc-icon-button:checked.wc-flash {
   background-color: var(--gmnb-header-button-checked-active-background-color);
   background-image: var(--gmnb-header-button-checked-active-background-image);
   color: var(--gmnb-header-button-checked-active-color);
@@ -217,7 +220,8 @@ window.gmnb headerbar button.wc-icon-button:checked:active {
   transition: var(--gmnb-header-button-checked-active-transition);
   font-weight: var(--gmnb-header-button-checked-active-font-weight);
 }
-window.gmnb headerbar button.wc-icon-button:checked:active pathicon {
+window.gmnb headerbar button.wc-icon-button:checked:active pathicon,
+window.gmnb headerbar button.wc-icon-button:checked.wc-flash pathicon {
   color: var(--gmnb-header-button-checked-active-icon-color);
 }
 window.gmnb headerbar button.wc-icon-button:disabled {

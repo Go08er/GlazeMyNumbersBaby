@@ -510,8 +510,9 @@ leaves out stays as at rest:
 | `icon` | Only `color` is read. |
 | `transition` | The transition into this state (a quick press, a slow release). |
 
-`active` is "being pressed", and also the short flash a key or a memory
-button shows when its key is typed on the keyboard (once the key has
+`active` is "being pressed", and also the short flash a key, a memory
+button or the header's History button shows when its key is typed on
+the keyboard (once the key has
 run, on each button on screen that shows its function and is enabled,
 as Windows Calculator lights them; not a toggle, as F-E). `checked` is whatever "on" is for the element
 (a toggle that is on, the chosen tab, the selected row, today's date

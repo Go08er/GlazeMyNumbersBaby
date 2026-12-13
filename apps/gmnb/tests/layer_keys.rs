@@ -476,7 +476,9 @@ fn keep_on_top_mode_keys_and_ctrl_h_do_nothing() {
 /// it has divided by zero), not for Ctrl+C, not F-E (a toggle), and not
 /// a cell that shows another function once the key has run (Delete's
 /// CE in Scientific, which shows C after it); Esc lights Scientific's C,
-/// and E its exp, as X does.
+/// and E its exp, as X does. Ctrl+H lights the header's History button
+/// as the narrow window's sheet opens and as it closes; wide, where the
+/// header shows none, nothing.
 #[test]
 fn a_typed_key_lights_up_its_buttons() {
     let Some(display) = display() else {
@@ -490,7 +492,8 @@ fn a_typed_key_lights_up_its_buttons() {
             (
                 "GMNB_STEPS",
                 "lit:7;lit:{ctrl+m};lit:{ctrl+r};lit:{ctrl+l};lit:{ctrl+c};keys:0;lit:r;\
-                 keys:{esc};keys:{alt+2};wait:500;lit:v;keys:7;lit:{delete};lit:{esc};lit:e;quit",
+                 keys:{esc};keys:{alt+2};wait:500;lit:v;keys:7;lit:{delete};lit:{esc};lit:e;\
+                 lit:{ctrl+h};lit:{ctrl+h};quit",
             ),
         ],
         30_000,
@@ -512,9 +515,24 @@ fn a_typed_key_lights_up_its_buttons() {
             "none",
             "key 81",
             "key 127",
+            "History (Ctrl+H)",
+            "History (Ctrl+H)",
         ],
         "{err}"
     );
+    let err = run(
+        &display,
+        &[
+            ("GMNB_SIZE", "900x720"),
+            ("GMNB_STEPS", "lit:{ctrl+h};quit"),
+        ],
+        30_000,
+    );
+    let lit: Vec<&str> = err
+        .lines()
+        .filter_map(|l| l.strip_prefix("GMNB_STEPS: lit "))
+        .collect();
+    assert_eq!(lit, ["none"], "{err}");
 }
 
 /// Keep on top: the memory keys do nothing (Windows Calculator disables

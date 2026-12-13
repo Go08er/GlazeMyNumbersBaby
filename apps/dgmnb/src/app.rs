@@ -2295,6 +2295,9 @@ pub(crate) fn draw_header(
                 if let Some(c) = calc
                     && c.wants_history_button(wide)
                 {
+                    if c.history_lit() {
+                        f.light(id(("hdr", "History (Ctrl+H)")));
+                    }
                     rbtn(
                         f,
                         &mut rx,
@@ -2317,6 +2320,9 @@ pub(crate) fn draw_header(
                 if let Some(c) = calc
                     && c.wants_history_button(wide)
                 {
+                    if c.history_lit() {
+                        f.light(id(("hdr", "History (Ctrl+H)")));
+                    }
                     rbtn(
                         f,
                         &mut rx,
