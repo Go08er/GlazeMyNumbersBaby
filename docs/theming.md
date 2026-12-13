@@ -1091,6 +1091,12 @@ press that brought it; ages fall in order, newest last.
 - An `option` event's `rect` is the layer's own area.
 - A layer that is not on screen is told nothing, and a readout that is
   not on screen sends no `result` or `error`.
+- A key typed on the keyboard whose button is not on screen (Programmer's
+  keypad while the bit-toggling keypad shows, a key of a flyout that is
+  closed, a memory key with no memory button showing) is heard, not
+  drawn, as in Windows Calculator: no layer is told of it, `sound` is
+  ([Sound](theming-media.md#deciding-in-code)), and the `result` or
+  `error` it brings has it as its `cause`.
 
 For `press`:
 
@@ -1107,8 +1113,9 @@ For `press`:
   it as: the graphing keypad's digits and point are `"number"`, its other
   keys `"func"`.
 - `via` is `"pointer"`, `"keyboard"` (a key typed on the keyboard presses
-  the matching key on screen), or `"assistive"` (operated through the
-  accessibility interface).
+  the matching key on screen or, if it isn't on screen, is heard but not
+  drawn), or `"assistive"` (operated through the accessibility
+  interface).
 - `action` is set when the control clears (`"clear"`: C, CE), deletes
   (`"backspace"`) or is a memory button (`"memory"`). What a control *is*
   (`key.kind`) and what it *does* differ: C and sin are both function
@@ -1650,4 +1657,4 @@ Variables for a run (none is saved):
 | `GMNB_SOUND=0` | No sound, and nothing sound-related is made. |
 | `GMNB_SOUND_DUMP=<folder>` | Every sound the theme makes is written there as a WAV file. |
 | `GMNB_SOUND_TRACE=1` | A line on stderr for each event the sound code hears, and what it played or why nothing. |
-| `GMNB_THEME_STATS` | Once the window has settled, the theme engine's counters on stderr: `style` calls, frames drawn and the time their hooks took, timers armed, modules compiled. |
+| `GMNB_THEME_STATS` | Once the window has settled, the theme engine's counters on stderr: `style` calls, frames drawn and the time their hooks took, timers armed, presses told to a layer and presses heard only, modules compiled. |

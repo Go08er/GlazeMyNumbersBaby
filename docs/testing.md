@@ -68,7 +68,8 @@ page, Settings, the focus ring, states of the base look, keys and the
 layers over the page, saved state, and *Open themes folder*:
 `themes_folder.rs`, which hides the desktop's apps in a mount namespace
 and skips where it can't make one), and the theme contract in the running
-app (`theme_contract.rs`, below).
+app (`theme_contract.rs`, and one of `layer_keys.rs`'s with a theme of its
+own; below).
 
 CI makes that run with two more things, so that `themes_folder.rs` runs:
 the runner's AppArmor told to let it make the namespace
@@ -192,6 +193,11 @@ workspace tests:
   `#[ignore]`d tests: they need the compile still running, which depends
   on the machine), and 0.3's settings file with a built-in theme 0.3 wrote
   upgraded at start.
+- `apps/gmnb/tests/layer_keys.rs`, on a compositor, with a theme of its
+  own that prints what `sound` is told: a key typed whose button isn't on
+  screen (Programmer's bit-toggling view, Ctrl+P there) is heard, not
+  drawn: told to `sound` in the window's middle, to no layer, and the `=`
+  typed there brings a result with its `cause`.
 
 It holds whether the shipped themes load and paint and what the host
 promises a theme; no adversarial, fuzz, limit, cost or parity tests. The

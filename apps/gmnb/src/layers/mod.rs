@@ -186,6 +186,11 @@ pub struct Stats {
     pub armed: u32,
     /// Events emitted.
     pub events: u64,
+    /// Presses told to a layer (one or more), and presses heard only: a
+    /// key typed whose button isn't on screen, told to sound alone
+    /// ([`Layers::heard_only`]).
+    pub presses_told: u64,
+    pub presses_heard_only: u64,
     /// Milliseconds spent in each kind's hooks, and in the slowest frame.
     pub hook_ms: [f64; 4],
     pub worst_ms: f64,
@@ -226,6 +231,9 @@ pub struct Happened<'a> {
     pub action: Option<Action>,
     pub key: Option<(Option<u32>, KeyKind)>,
     pub option: Option<(String, OptionValue)>,
+    /// Heard, not drawn: told to sound alone, at `widget`, the window
+    /// ([`Layers::heard_only`]).
+    pub heard_only: bool,
 }
 
 impl<'a> Happened<'a> {
@@ -241,6 +249,7 @@ impl<'a> Happened<'a> {
             action: None,
             key: None,
             option: None,
+            heard_only: false,
         }
     }
 
@@ -622,7 +631,8 @@ impl Layers {
 
     /// A keypad's key was used. `at`: the point of the click that did it,
     /// in the keypad's coordinates; `None` for a key typed on the
-    /// keyboard, which presses the matching key on screen.
+    /// keyboard, which presses the matching key on screen (one whose key
+    /// isn't on screen is [`Layers::heard_only`]).
     pub fn key_pressed(&self, pad: &Keypad, id: u32, at: Option<(f32, f32)>) {
         let Some(button) = pad.button(id) else {
             return;
@@ -655,6 +665,31 @@ impl Layers {
         happened.source = Some(source);
         happened.via = Some(self.via());
         happened.action = action;
+        self.emit(&happened);
+    }
+
+    /// A key typed on the keyboard whose button isn't on screen (the
+    /// bit-toggling keypad shown instead of Programmer's, a flyout closed,
+    /// a memory key with no memory button showing): heard, not drawn, as
+    /// Windows Calculator's runs the button's command and lights up no
+    /// button. Its press is what it would be on the button (`source`,
+    /// `key` and `action` its), by the keyboard, on `page`; sound is told
+    /// it with `window` as its rect, at the window's middle (`pan` 0), and
+    /// what it brings has it as its `cause`. No layer is told.
+    pub fn heard_only(
+        &self,
+        window: &gtk::Widget,
+        page: Page,
+        source: Source,
+        key: Option<(Option<u32>, KeyKind)>,
+        action: Option<Action>,
+    ) {
+        let mut happened = Happened::new(EventKind::Press, page, Some(window));
+        happened.source = Some(source);
+        happened.via = Some(Via::Keyboard);
+        happened.action = action;
+        happened.key = key;
+        happened.heard_only = true;
         self.emit(&happened);
     }
 
@@ -746,7 +781,7 @@ impl Layers {
     }
 
     /// Something happened: every layer that listens for it is told, in
-    /// its own coordinates.
+    /// its own coordinates (none of a press heard only), then sound.
     pub fn emit(&self, happened: &Happened) {
         self.poke();
         self.count(|s| s.events += 1);
@@ -758,6 +793,9 @@ impl Layers {
                 cause,
                 via: happened.via,
             }));
+        }
+        if happened.heard_only {
+            self.count(|s| s.presses_heard_only += 1);
         }
         // A keypad's layer is told of its own keypad's keys and showing,
         // not of another's.
@@ -778,7 +816,8 @@ impl Layers {
         }
         let at = stamp(happened.kind, input_time(), now(), self.last_stamp.get());
         self.last_stamp.set(at);
-        if motion && self.drawn.get().contains(&true) {
+        if motion && self.drawn.get().contains(&true) && !happened.heard_only {
+            let mut told = false;
             for instance in self.live() {
                 if !self.draws(instance.kind) {
                     continue;
@@ -794,7 +833,11 @@ impl Layers {
                 let size = (widget.width() as f32, widget.height() as f32);
                 if let Some(event) = happened.seen_from(&widget, size) {
                     instance.happened(at, event);
+                    told = true;
                 }
+            }
+            if told && happened.kind == EventKind::Press {
+                self.count(|s| s.presses_told += 1);
             }
         }
         if !self.hears() {

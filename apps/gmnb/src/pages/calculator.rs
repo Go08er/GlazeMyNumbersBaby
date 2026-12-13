@@ -23,6 +23,7 @@ use appcore::input::{self, Action};
 use appcore::keys::{self, KEY_HYP, KEY_SECOND, KEY_TRIG_SECOND};
 use appcore::modes::ViewMode;
 use gmnb_theme::Style;
+use gmnb_theme::events::KeyKind;
 use gmnb_theme::types::{Spacing, Value};
 
 /// Width at which history/memory docks beside the keypad.
@@ -40,7 +41,7 @@ pub struct CalculatorPage {
     display_bin: FixedBin,
     modes: gtk::Stack,
     keypads: RefCell<HashMap<CalcMode, Keypad>>,
-    flyouts: RefCell<Vec<Keypad>>,
+    flyouts: RefCell<Vec<(Flyout, Keypad)>>,
     trig_pad: RefCell<Option<Keypad>>,
     mem_buttons: RefCell<Vec<(B, gtk::Button)>>,
     mem_toggles: RefCell<Vec<gtk::Button>>,
@@ -377,9 +378,9 @@ impl CalculatorPage {
 
     // ------------------------------------------------------------ building
 
-    fn add_keypad(self: &Rc<Self>, layout: keys::Layout, main_for: Option<CalcMode>) -> Keypad {
+    fn add_keypad(self: &Rc<Self>, of: Pad) -> Keypad {
         let pad = Keypad::new();
-        for (key, r, c) in layout {
+        for (key, r, c) in of.layout() {
             pad.add(key, r, c, 1, 1);
         }
         let weak = Rc::downgrade(self);
@@ -389,11 +390,11 @@ impl CalculatorPage {
                 p.on_key(&pad_, id, x, y);
             }
         });
-        match main_for {
-            Some(mode) => {
+        match of {
+            Pad::Main(mode) => {
                 self.keypads.borrow_mut().insert(mode, pad.clone());
             }
-            None => self.flyouts.borrow_mut().push(pad.clone()),
+            Pad::Flyout(flyout) => self.flyouts.borrow_mut().push((flyout, pad.clone())),
         }
         self.ctx
             .hub
@@ -540,7 +541,7 @@ impl CalculatorPage {
     fn build_standard(self: &Rc<Self>) -> gtk::Widget {
         let b = gtk::Box::new(gtk::Orientation::Vertical, 0);
         b.append(&self.memory_row(true));
-        let pad = self.add_keypad(keys::standard(), Some(CalcMode::Standard));
+        let pad = self.add_keypad(Pad::Main(CalcMode::Standard));
         Self::keypad_slot(&pad);
         b.append(&pad);
         b.upcast()
@@ -594,14 +595,14 @@ impl CalculatorPage {
         b.append(&self.memory_row(true));
 
         // Flyouts.
-        let trig = self.add_keypad(keys::trig(), None);
+        let trig = self.add_keypad(Pad::Flyout(Flyout::Trig));
         self.flyout_size(&trig, mc::TRIG_FLYOUT);
         self.trig_pad.replace(Some(trig.clone()));
         let trig_pop = gtk::Popover::builder()
             .child(&trig)
             .css_classes(["wc-flyout"])
             .build();
-        let func = self.add_keypad(keys::functions(), None);
+        let func = self.add_keypad(Pad::Flyout(Flyout::Functions));
         self.flyout_size(&func, mc::FUNCTION_FLYOUT);
         let func_pop = gtk::Popover::builder()
             .child(&func)
@@ -623,7 +624,7 @@ impl CalculatorPage {
         }
         b.append(&flyrow);
 
-        let pad = self.add_keypad(keys::scientific(), Some(CalcMode::Scientific));
+        let pad = self.add_keypad(Pad::Main(CalcMode::Scientific));
         self.announce_open_parens(&pad);
         // Upstream's 2nd alone isn't focused by a click
         // (AllowFocusOnInteraction="False"): Enter after it is still the
@@ -730,7 +731,7 @@ impl CalculatorPage {
         self.word_btn.replace(Some(word));
 
         // Bitwise / shift flyouts.
-        let bitwise = self.add_keypad(keys::bitwise(), None);
+        let bitwise = self.add_keypad(Pad::Flyout(Flyout::Bitwise));
         self.flyout_size(&bitwise, appcore::metrics::calc::BITWISE_FLYOUT);
         let bw_pop = gtk::Popover::builder()
             .child(&bitwise)
@@ -804,7 +805,7 @@ impl CalculatorPage {
         // Keypad and bits slide over each other for `motion.flip` ms.
         stack.set_transition_type(gtk::StackTransitionType::SlideUpDown);
         stack.set_transition_duration(self.ctx.hub.style().number("motion.flip").round() as u32);
-        let pad = self.add_keypad(keys::programmer(), Some(CalcMode::Programmer));
+        let pad = self.add_keypad(Pad::Main(CalcMode::Programmer));
         self.announce_open_parens(&pad);
         Self::keypad_slot(&pad);
         stack.add_named(&pad, Some("full"));
@@ -1213,7 +1214,7 @@ impl CalculatorPage {
         if let Some(pad) = self.keypads.borrow().get(&mode) {
             enable(pad);
         }
-        for pad in self.flyouts.borrow().iter() {
+        for (_, pad) in self.flyouts.borrow().iter() {
             enable(pad);
         }
 
@@ -1323,63 +1324,261 @@ impl CalculatorPage {
         }
     }
 
+    /// A key typed for `b`, about to be pressed: shown and told on its
+    /// button if that is on screen, else heard, not drawn ([`route`]).
     fn flash(self: &Rc<Self>, b: B) {
-        let mode = self.vm.borrow().mode();
-        let id = match b {
-            // Keys whose cell shows another id.
-            B::ClearEntry if mode != CalcMode::Standard => B::Clear.id(),
-            other => cell_of(other).id(),
-        };
-        let layers = self.ctx.hub.layers();
-        if let Some(pad) = self.keypads.borrow().get(&mode).cloned()
-            && pad.flash(id).is_some()
-        {
-            layers.key_pressed(&pad, id, None);
-            return;
-        }
-        // A key typed that isn't on the keypad showing is told as the
-        // control it is, as a click on it is (round 10, R10-1 and R10-2:
-        // nothing was told). A function only a flyout has (S for sine,
-        // the Trigonometry flyout closed): its key there, flashed if the
-        // flyout is open; a flyout whose button is on screen (this mode's).
-        let opener_shown = |f: &Keypad| {
-            f.ancestor(gtk::Popover::static_type())
-                .and_then(|p| p.parent())
-                .is_some_and(|opener| opener.is_drawable())
-        };
-        let flyout = self
-            .flyouts
-            .borrow()
-            .iter()
-            .find(|f| f.button(id).is_some() && opener_shown(f))
-            .cloned();
-        if let Some(flyout) = flyout {
-            flyout.flash(id);
-            layers.key_pressed(&flyout, id, None);
-            return;
-        }
         use crate::layers::{Action as Does, Source};
-        // MC, MR, M+, M− and MS (Ctrl+L, R, P, Q and M): the memory
-        // button, the one showing if there are two; F-E (V on Scientific).
-        let memory = self
-            .mem_buttons
-            .borrow()
-            .iter()
-            .filter(|(m, _)| *m == b)
-            .map(|(_, w)| w.clone().upcast::<gtk::Widget>())
-            .max_by_key(|w| w.is_mapped());
-        let control = match memory {
-            Some(button) => Some((button, Some(Does::Memory))),
-            None if b == B::FToE => self.fe_btn.borrow().clone().map(|fe| (fe.upcast(), None)),
-            None => None,
-        };
-        if let Some((control, action)) = control {
-            // Typed: the keyboard's, as Space or Enter on it would be, not
-            // assistive technology's.
-            layers.key_activated();
-            layers.pressed(&control, Source::Button, action);
+        let mode = self.vm.borrow().mode();
+        let layers = self.ctx.hub.layers();
+        match route(mode, b, &self.showing(mode)) {
+            Route::Drawn(cell @ (Control::Keypad(id) | Control::Flyout(_, id))) => {
+                if let Some(pad) = self.pad_of(mode, cell) {
+                    pad.flash(id);
+                    layers.key_pressed(&pad, id, None);
+                }
+            }
+            Route::Drawn(control @ (Control::Memory(_) | Control::FToE)) => {
+                let (button, action) = match control {
+                    Control::Memory(m) => (self.memory_button(m), Some(Does::Memory)),
+                    _ => (self.fe_btn.borrow().clone().map(|fe| fe.upcast()), None),
+                };
+                if let Some(button) = button {
+                    // Typed: the keyboard's, as Space or Enter on it would
+                    // be, not assistive technology's.
+                    layers.key_activated();
+                    layers.pressed(&button, Source::Button, action);
+                }
+            }
+            Route::Heard(control) => {
+                let (source, key, action) = match control {
+                    // What it is on the keypad that isn't showing.
+                    Control::Keypad(id) | Control::Flyout(_, id) => {
+                        let (kind, action) = self
+                            .pad_of(mode, control)
+                            .map_or((KeyKind::Other, None), |pad| pad.key_meaning(id));
+                        (Source::Key, Some((Some(id), kind)), action)
+                    }
+                    Control::Memory(_) => (Source::Button, None, Some(Does::Memory)),
+                    Control::FToE => (Source::Button, None, None),
+                };
+                if let Some(window) = self.root.root() {
+                    let page = gmnb_theme::events::Page::Calculator;
+                    layers.heard_only(window.upcast_ref(), page, source, key, action);
+                }
+            }
+            Route::Nothing => {}
         }
     }
+
+    /// What of the page is on screen for [`route`].
+    fn showing(&self, mode: CalcMode) -> Showing {
+        let mut showing = Showing {
+            keypad: self.keypads.borrow().get(&mode).is_some_and(on_screen),
+            fe: self.fe_btn.borrow().as_ref().is_some_and(on_screen),
+            ..Showing::default()
+        };
+        for (flyout, pad) in self.flyouts.borrow().iter() {
+            showing.flyouts[*flyout as usize] = on_screen(pad);
+        }
+        for (shown, m) in showing.memory.iter_mut().zip(MEMORY) {
+            *shown = self.memory_button(m).is_some();
+        }
+        showing
+    }
+
+    /// The keypad a cell is on: `mode`'s, or a flyout's.
+    fn pad_of(&self, mode: CalcMode, cell: Control) -> Option<Keypad> {
+        match cell {
+            Control::Keypad(_) => self.keypads.borrow().get(&mode).cloned(),
+            Control::Flyout(flyout, _) => {
+                let flyouts = self.flyouts.borrow();
+                let found = flyouts.iter().find(|(f, _)| *f == flyout);
+                found.map(|(_, pad)| pad.clone())
+            }
+            Control::Memory(_) | Control::FToE => None,
+        }
+    }
+
+    /// The memory button for `b` on screen (the mode's: each mode's page
+    /// has its own).
+    fn memory_button(&self, b: B) -> Option<gtk::Widget> {
+        let buttons = self.mem_buttons.borrow();
+        buttons
+            .iter()
+            .find(|(m, w)| *m == b && on_screen(w))
+            .map(|(_, w)| w.clone().upcast())
+    }
+}
+
+/// A keypad of the page: a mode's own, or a flyout's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pad {
+    Main(CalcMode),
+    Flyout(Flyout),
+}
+
+impl Pad {
+    fn layout(self) -> keys::Layout {
+        match self {
+            Pad::Main(CalcMode::Standard) => keys::standard(),
+            Pad::Main(CalcMode::Scientific) => keys::scientific(),
+            Pad::Main(CalcMode::Programmer) => keys::programmer(),
+            Pad::Flyout(Flyout::Trig) => keys::trig(),
+            Pad::Flyout(Flyout::Functions) => keys::functions(),
+            Pad::Flyout(Flyout::Bitwise) => keys::bitwise(),
+        }
+    }
+
+    /// Whether it has a cell `id`.
+    fn has(self, id: u32) -> bool {
+        self.layout().iter().any(|(key, ..)| key.id == id)
+    }
+}
+
+/// A flyout's keypad: Scientific's Trigonometry and Function, Programmer's
+/// Bitwise.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Flyout {
+    Trig,
+    Functions,
+    Bitwise,
+}
+
+impl Flyout {
+    const ALL: [Flyout; 3] = [Flyout::Trig, Flyout::Functions, Flyout::Bitwise];
+
+    /// The mode whose page has the button that opens it.
+    fn mode(self) -> CalcMode {
+        match self {
+            Flyout::Trig | Flyout::Functions => CalcMode::Scientific,
+            Flyout::Bitwise => CalcMode::Programmer,
+        }
+    }
+}
+
+/// The memory buttons, as [`Showing::memory`] has them: MC, MR, M+, M−, MS.
+const MEMORY: [B; 5] = [
+    B::MemoryClear,
+    B::MemoryRecall,
+    B::MemoryAdd,
+    B::MemorySubtract,
+    B::Memory,
+];
+
+/// What of the calculator's page is on screen ([`on_screen`]), as far as a
+/// typed key goes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Showing {
+    /// The mode's keypad: not Programmer's while the bit-toggling keypad
+    /// is shown instead.
+    keypad: bool,
+    /// Each flyout, open, as [`Flyout::ALL`] has them.
+    flyouts: [bool; 3],
+    /// A button for each of [`MEMORY`] (Programmer's bar has MS alone;
+    /// keep on top, none).
+    memory: [bool; 5],
+    /// F-E (Scientific's).
+    fe: bool,
+}
+
+/// The control a typed key presses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Control {
+    /// The mode's keypad's cell of this id.
+    Keypad(u32),
+    /// The flyout's cell of this id.
+    Flyout(Flyout, u32),
+    /// The memory button for this.
+    Memory(B),
+    /// F-E.
+    FToE,
+}
+
+/// How a typed key is told ([`route`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Route {
+    /// At its control, which is on screen: shown pressed (a key) and told
+    /// to layers and to sound there.
+    Drawn(Control),
+    /// Its control isn't on screen: heard, not drawn. Sound is told of it,
+    /// in the window's middle; no layer is.
+    Heard(Control),
+    /// It presses no control of this mode's: told nothing.
+    Nothing,
+}
+
+/// How a key typed for `b` in `mode` is told, with what `showing` says is
+/// on screen. As in Windows Calculator (KeyboardShortcutManager.cs), a
+/// typed key runs its button's command whether or not the button shows,
+/// and lights it up only where it shows. Every key typed for a press has a
+/// control, so none is told nothing (the routing test).
+fn route(mode: CalcMode, b: B, showing: &Showing) -> Route {
+    let Some(control) = control_of(mode, b) else {
+        return Route::Nothing;
+    };
+    let shown = match control {
+        Control::Keypad(_) => showing.keypad,
+        Control::Flyout(flyout, _) => showing.flyouts[flyout as usize],
+        Control::Memory(m) => MEMORY
+            .iter()
+            .zip(showing.memory)
+            .any(|(each, shown)| *each == m && shown),
+        Control::FToE => showing.fe,
+    };
+    if shown {
+        Route::Drawn(control)
+    } else {
+        Route::Heard(control)
+    }
+}
+
+/// The control `b` is on in `mode`: its cell on the mode's keypad, or on
+/// one of the mode's flyouts (a function only a flyout has: S for sine),
+/// the memory button or F-E.
+fn control_of(mode: CalcMode, b: B) -> Option<Control> {
+    let id = match b {
+        // Keys whose cell shows another id.
+        B::ClearEntry if mode != CalcMode::Standard => B::Clear.id(),
+        other => cell_of(other).id(),
+    };
+    if Pad::Main(mode).has(id) {
+        Some(Control::Keypad(id))
+    } else if let Some(flyout) = Flyout::ALL
+        .into_iter()
+        .find(|f| f.mode() == mode && Pad::Flyout(*f).has(id))
+    {
+        Some(Control::Flyout(flyout, id))
+    } else if MEMORY.contains(&b) {
+        Some(Control::Memory(b))
+    } else {
+        (b == B::FToE && mode == CalcMode::Scientific).then_some(Control::FToE)
+    }
+}
+
+/// Whether `widget` is on screen: drawn, in an open popover if it is in
+/// one (a flyout's), and on the page each stack it is in shows. While a
+/// stack slides or fades from one page to another both are drawn: the one
+/// it is leaving isn't on screen (Programmer's keypad as the bit-toggling
+/// keypad slides over it, a mode's page as another fades in).
+fn on_screen(widget: &impl IsA<gtk::Widget>) -> bool {
+    let widget = widget.upcast_ref::<gtk::Widget>();
+    if !widget.is_drawable() {
+        return false;
+    }
+    let mut at = widget.clone();
+    while let Some(parent) = at.parent() {
+        let closed = at
+            .downcast_ref::<gtk::Popover>()
+            .is_some_and(|p| !p.is_visible());
+        let left = parent
+            .downcast_ref::<gtk::Stack>()
+            .is_some_and(|s| s.visible_child().as_ref() != Some(&at));
+        if closed || left {
+            return false;
+        }
+        at = parent;
+    }
+    true
 }
 
 /// The cell `b` is typed on: a second function's (Shift+L, log base y:
@@ -1701,5 +1900,237 @@ mod tests {
             assert_eq!((cell_of(l), cell_of(r)), (B::Lsh, B::Rsh));
         }
         assert_eq!(cell_of(B::Add), B::Add);
+    }
+
+    /// Every key a keyboard types, with every modifier held.
+    fn every_key() -> Vec<KeyPress> {
+        use appcore::input::{Key, Named};
+        let named = [
+            Named::Enter,
+            Named::Escape,
+            Named::Backspace,
+            Named::Delete,
+            Named::Insert,
+            Named::Tab,
+            Named::Home,
+            Named::End,
+            Named::PageUp,
+            Named::PageDown,
+            Named::Up,
+            Named::Down,
+            Named::Left,
+            Named::Right,
+        ];
+        let keys = named
+            .into_iter()
+            .chain((1..=24).map(Named::F))
+            .map(Key::Named)
+            .chain((' '..='~').map(Key::Char));
+        let mut all = Vec::new();
+        for key in keys {
+            for held in 0..16u8 {
+                all.push(KeyPress {
+                    key,
+                    ctrl: held & 1 != 0,
+                    shift: held & 2 != 0,
+                    alt: held & 4 != 0,
+                    keypad: held & 8 != 0,
+                });
+            }
+        }
+        all
+    }
+
+    /// What of the page shows, as far as typed keys go.
+    #[derive(Clone, Copy, Debug)]
+    struct View {
+        /// Programmer's bit-toggling keypad, instead of its keypad.
+        bits: bool,
+        /// The flyout open.
+        open: Option<Flyout>,
+        /// The mode's memory buttons.
+        memory: bool,
+        /// Keep on top (Standard's), which shows no memory buttons.
+        on_top: bool,
+    }
+
+    /// Each view of `mode`'s page: the bit view on and off (Programmer),
+    /// each of its flyouts open and none, the memory buttons showing or
+    /// not, keep on top on and off (Standard).
+    fn views(mode: CalcMode) -> Vec<View> {
+        let programmer = mode == CalcMode::Programmer;
+        let bits: &[bool] = if programmer { &[false, true] } else { &[false] };
+        let on_top: &[bool] = if mode == CalcMode::Standard {
+            &[false, true]
+        } else {
+            &[false]
+        };
+        let open: Vec<Option<Flyout>> = std::iter::once(None)
+            .chain(
+                Flyout::ALL
+                    .into_iter()
+                    .filter(|f| f.mode() == mode)
+                    .map(Some),
+            )
+            .collect();
+        let mut views = Vec::new();
+        for &bits in bits {
+            for &open in &open {
+                for memory in [true, false] {
+                    for &on_top in on_top {
+                        views.push(View {
+                            bits,
+                            open,
+                            memory,
+                            on_top,
+                        });
+                    }
+                }
+            }
+        }
+        views
+    }
+
+    /// Whether `view` of `mode`'s page shows the memory button for `m`:
+    /// Programmer's bar has MS alone.
+    fn memory_shown(mode: CalcMode, view: View, m: B) -> bool {
+        view.memory && !view.on_top && (mode != CalcMode::Programmer || m == B::Memory)
+    }
+
+    /// What `view` shows of `mode`'s page, as `CalculatorPage::showing`
+    /// finds it.
+    fn showing_in(mode: CalcMode, view: View) -> Showing {
+        let mut showing = Showing {
+            keypad: !view.bits,
+            fe: mode == CalcMode::Scientific,
+            ..Showing::default()
+        };
+        if let Some(flyout) = view.open {
+            showing.flyouts[flyout as usize] = true;
+        }
+        for (shown, m) in showing.memory.iter_mut().zip(MEMORY) {
+            *shown = memory_shown(mode, view, m);
+        }
+        showing
+    }
+
+    /// Every key typed for a press, in each mode, shift mode and view, is
+    /// told on its control if that's on screen, else heard, not drawn: the
+    /// bit view's keys, a closed flyout's, memory keys with no memory
+    /// button showing (Windows Calculator's rule: its typed key runs its
+    /// button's command, and lights up only a button that shows).
+    #[test]
+    fn typed_keys_are_drawn_only_where_their_button_is_on_screen() {
+        use std::collections::BTreeSet;
+        let keys = every_key();
+        for mode in [
+            CalcMode::Standard,
+            CalcMode::Scientific,
+            CalcMode::Programmer,
+        ] {
+            for shift in [
+                ShiftMode::Arithmetic,
+                ShiftMode::Logical,
+                ShiftMode::Rotate,
+                ShiftMode::RotateThroughCarry,
+            ] {
+                let presses: Vec<(KeyPress, B)> = keys
+                    .iter()
+                    .filter_map(|kp| match input::shortcut(mode, kp, shift) {
+                        Some(Action::Press(b)) => Some((*kp, b)),
+                        _ => None,
+                    })
+                    .collect();
+                assert!(presses.len() > 20, "{mode:?}: {} presses", presses.len());
+                for view in views(mode) {
+                    let showing = showing_in(mode, view);
+                    for (kp, b) in &presses {
+                        let at = format!("{kp:?} ({b:?}) in {mode:?}, {shift:?}, {view:?}");
+                        let route = route(mode, *b, &showing);
+                        let (Route::Drawn(control) | Route::Heard(control)) = route else {
+                            panic!("{at}: told nothing");
+                        };
+                        let drawn = matches!(route, Route::Drawn(_));
+                        match control {
+                            Control::Keypad(id) => {
+                                assert!(Pad::Main(mode).has(id), "{at}: {id} isn't a cell");
+                                // The bit view: every key of the keypad.
+                                assert_eq!(drawn, !view.bits, "{at}");
+                            }
+                            Control::Flyout(flyout, id) => {
+                                assert!(Pad::Flyout(flyout).has(id), "{at}: {id}");
+                                assert_eq!(flyout.mode(), mode, "{at}: opener elsewhere");
+                                assert!(!Pad::Main(mode).has(id), "{at}: on the keypad");
+                                // Closed: heard only.
+                                assert_eq!(drawn, view.open == Some(flyout), "{at}");
+                            }
+                            Control::Memory(m) => {
+                                assert_eq!(m, *b, "{at}");
+                                assert_eq!(drawn, memory_shown(mode, view, m), "{at}");
+                            }
+                            Control::FToE => {
+                                assert_eq!((mode, *b), (CalcMode::Scientific, B::FToE));
+                                assert!(drawn, "{at}");
+                            }
+                        }
+                    }
+                }
+                // What never gets this far, told nothing: a key whose
+                // button is disabled (`key_pressed`), as upstream's
+                // shortcut runs no disabled button's command. As a
+                // session starts (the memory empty, Programmer in Dec):
+                // MC and MR, and A to F.
+                let mut vm = CalculatorViewModel::new();
+                vm.set_mode(mode);
+                let refused: BTreeSet<u32> = presses
+                    .iter()
+                    .filter(|(_, b)| !vm.is_enabled(*b))
+                    .map(|(_, b)| b.id())
+                    .collect();
+                let mut allowed = vec![B::MemoryClear, B::MemoryRecall];
+                if mode == CalcMode::Programmer {
+                    allowed.extend(&B::DIGITS[10..16]);
+                }
+                let allowed: BTreeSet<u32> = allowed.iter().map(|b| b.id()).collect();
+                assert_eq!(refused, allowed, "{mode:?}, {shift:?}");
+            }
+        }
+    }
+
+    /// Typed and on screen, as typed and heard only, a key is the same
+    /// press: one control for each typed button, whatever shows.
+    #[test]
+    fn a_key_is_the_same_control_shown_or_not() {
+        let all = Showing {
+            keypad: true,
+            flyouts: [true; 3],
+            memory: [true; 5],
+            fe: true,
+        };
+        assert_eq!(
+            route(CalcMode::Programmer, B::Seven, &all),
+            Route::Drawn(Control::Keypad(B::Seven.id()))
+        );
+        assert_eq!(
+            route(CalcMode::Programmer, B::Seven, &Showing::default()),
+            Route::Heard(Control::Keypad(B::Seven.id()))
+        );
+        assert_eq!(
+            route(CalcMode::Scientific, B::InvSinh, &Showing::default()),
+            Route::Heard(Control::Flyout(Flyout::Trig, B::Sin.id()))
+        );
+        assert_eq!(
+            route(CalcMode::Programmer, B::RorC, &Showing::default()),
+            Route::Heard(Control::Keypad(B::Rsh.id()))
+        );
+        assert_eq!(
+            route(CalcMode::Scientific, B::ClearEntry, &all),
+            Route::Drawn(Control::Keypad(B::Clear.id()))
+        );
+        assert_eq!(
+            route(CalcMode::Standard, B::Sin, &all),
+            Route::Nothing,
+            "no key of Standard's"
+        );
     }
 }

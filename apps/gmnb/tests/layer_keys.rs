@@ -134,3 +134,134 @@ fn alt_digit_under_the_sidebar_closes_it() {
         .collect();
     assert_eq!(seen, ["open", "closed"], "{err}");
 }
+
+/// A theme that says what its `sound` is told of each press and result
+/// (`GMNB_SOUND=null`: nothing plays), with a background and a keypad
+/// layer that listen for presses.
+const TOLD: &str = r#"
+local click = gmnb.synth({ gain = 0.4, layers = { { freq = "A5", env = { attack = 0.001, decay = 0.03 } } } })
+local function still(draw, frame)
+	return nil
+end
+return {
+	api = 1,
+	name = "Told",
+	sounds = { press = click },
+	sound = function(event, ctx)
+		if event.kind == "press" or event.kind == "result" then
+			local r = event.rect
+			print(string.format(
+				"told %s via=%s key=%s cause=%s pan=%.3f at=%.1f,%.1f rect=%.1f,%.1f,%.1f,%.1f",
+				event.kind, tostring(event.via), tostring(event.key and event.key.id),
+				tostring(event.cause), event.pan, event.x, event.y, r.x, r.y, r.w, r.h
+			))
+		end
+		return nil
+	end,
+	layers = {
+		background = { draw = still, events = { press = 1 } },
+		keypad = { draw = still, events = { press = 1 } },
+	},
+}
+"#;
+
+/// A key typed whose button isn't on screen is heard, not drawn, as in
+/// Windows Calculator (its typed key lights up only a button that shows):
+/// in Programmer's bit-toggling view, the keypad's keys and Ctrl+P (the
+/// bar has MS alone) are told to sound at the window's middle, `pan` 0,
+/// and to no layer, and the `=` typed there brings a result with its
+/// `cause`. A key on screen is told at its button, to the layers too (7
+/// on Standard's keypad, Ctrl+M on the bar's MS). (The bit view's keys told
+/// themes nothing: no sound, and a result with no cause.)
+#[test]
+fn a_typed_key_not_on_screen_is_heard_not_drawn() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    let theme = Profile::new();
+    let folder = theme.path("theme");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("theme.luau"), TOLD).unwrap();
+    let err = run(
+        &display,
+        &[
+            ("GMNB_THEME", ""),
+            ("GMNB_THEME_DIR", folder.to_str().unwrap()),
+            // A headless compositor never says which window is in use.
+            ("GMNB_ACTIVE", "1"),
+            ("GMNB_BITS", "1"),
+            ("GMNB_SIZE", "480x720"),
+            // Its line at `quit` only.
+            ("GMNB_THEME_STATS", "600000"),
+            (
+                "GMNB_STEPS",
+                "keys:7;keys:{alt+4};wait:500;keys:1;keys:+;keys:2;keys:=;\
+                 keys:{ctrl+p};keys:{ctrl+m};quit",
+            ),
+        ],
+        30_000,
+    );
+    // As the theme prints them (not again as `quit`'s notes).
+    let told: Vec<&str> = err
+        .lines()
+        .filter(|l| l.starts_with("gmnb theme "))
+        .filter_map(|l| l.split_once(": told ").map(|(_, t)| t))
+        .collect();
+    let field = |line: &str, name: &str| -> String {
+        let at = line
+            .find(&format!(" {name}="))
+            .unwrap_or_else(|| panic!("{line}"));
+        let rest = &line[at + name.len() + 2..];
+        rest.split(' ').next().unwrap().to_string()
+    };
+    let presses: Vec<&str> = told
+        .iter()
+        .copied()
+        .filter(|t| t.starts_with("press "))
+        .collect();
+    // 7, then (heard) 1 + 2 = and Ctrl+P, then Ctrl+M.
+    assert_eq!(presses.len(), 7, "{err}");
+    let keys: Vec<String> = presses.iter().map(|p| field(p, "key")).collect();
+    assert_eq!(
+        keys,
+        ["137", "131", "93", "132", "121", "nil", "nil"],
+        "{err}"
+    );
+    for p in &presses {
+        assert_eq!(field(p, "via"), "keyboard", "{p}");
+    }
+    let numbers = |line: &str, name: &str| -> Vec<f32> {
+        let text = field(line, name);
+        text.split(',').map(|v| v.parse().unwrap()).collect()
+    };
+    for p in &presses[1..6] {
+        // The window's rect, and its middle.
+        let (rect, at) = (numbers(p, "rect"), numbers(p, "at"));
+        assert!(rect[..2] == [0.0, 0.0] && rect[2] > 0.0, "{p}");
+        assert_eq!(at, [rect[2] / 2.0, rect[3] / 2.0], "{p}");
+        assert_eq!(field(p, "pan"), "0.000", "{p}");
+    }
+    for p in [presses[0], presses[6]] {
+        assert_ne!(field(p, "pan"), "0.000", "on screen, at its button: {p}");
+    }
+    assert!(
+        told.iter()
+            .any(|t| t.starts_with("result ") && field(t, "cause") == "equals"),
+        "the result = brought: {err}"
+    );
+    // The layers were told of 7 and Ctrl+M only.
+    let stats = err
+        .lines()
+        .find(|l| l.starts_with("theme: "))
+        .unwrap_or_else(|| panic!("{err}"));
+    let count = |name: &str| -> u64 {
+        let at = stats
+            .find(&format!(" {name}: "))
+            .unwrap_or_else(|| panic!("{stats}"));
+        let digits = stats[at + name.len() + 3..].split(|c: char| !c.is_ascii_digit());
+        digits.into_iter().next().unwrap().parse().unwrap()
+    };
+    assert_eq!(count("presses_told"), 2, "{stats}");
+    assert_eq!(count("presses_heard_only"), 5, "{stats}");
+}

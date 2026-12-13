@@ -66,12 +66,13 @@
 //!   (`base` for the base look): the theme showing, and the header bar's
 //!   and the first shown key's colour and least height, as GTK works them
 //!   out (from the main provider's properties; without them, its own);
-//! - `quit`: what sound has done, a line on stderr (as `GMNB_THEME_STATS`
-//!   writes it), then a line `error: ...` if the chosen theme didn't load
-//!   (why, as Settings says it under the themes), a line `note: ...` for
-//!   each of the theme's notes (what Settings lists there too) and a line
-//!   `GMNB_STEPS: quit`, and the window closed (its dialogs first: a window
-//!   closes its dialog rather than itself).
+//! - `quit`: what theming holds, a line on stderr as `GMNB_THEME_STATS`
+//!   writes it, if that is set; what sound has done, a line on stderr (as
+//!   `GMNB_THEME_STATS` writes it), then a line `error: ...` if the chosen
+//!   theme didn't load (why, as Settings says it under the themes), a line
+//!   `note: ...` for each of the theme's notes (what Settings lists there
+//!   too) and a line `GMNB_STEPS: quit`, and the window closed (its
+//!   dialogs first: a window closes its dialog rather than itself).
 
 use std::collections::VecDeque;
 use std::rc::Rc;
@@ -575,6 +576,9 @@ fn next(win: Rc<Window>, steps: std::cell::RefCell<VecDeque<Step>>, gap: u64) {
             );
         }
         Step::Quit => {
+            if std::env::var_os("GMNB_THEME_STATS").is_some() {
+                eprintln!("theme: {:?}", win.ctx().hub.stats());
+            }
             eprintln!("sound: {}", win.ctx().hub.sound_report());
             if let Some(e) = win.ctx().hub.error() {
                 eprintln!("error: {e}");
