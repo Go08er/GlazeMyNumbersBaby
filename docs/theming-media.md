@@ -471,7 +471,8 @@ that has one; `false` stops the search and plays nothing.
 | `mode` | The page or the calculator's mode was changed | |
 
 A key typed on the keyboard sounds the same as the key clicked. One
-whose button isn't on screen is heard in the window's middle.
+whose button isn't on screen, or shows another function once the key has
+run, is heard in the window's middle.
 
 An entry is a sound, or a table:
 
@@ -481,7 +482,7 @@ An entry is a sound, or a table:
 | `pick` | How to choose and vary: `"cycle"` (the list in turn), `"random"`, or `"key"` (by the key: the same key always sounds the same; for a key with no `id`, the graphing keypad's, as `"cycle"`, its ranges at random) | `"cycle"` |
 | `volume` | 0 to 1, or a range `{ low, high }` | 1 |
 | `rate` | Speed and with it pitch: 0.5 is an octave down, 2 one up; any number above 0. Or a range | 1 |
-| `pan` | −1 (left) to 1 (right), a range, or `"position"`: where the control is across the window, at 60% width (a key typed whose button isn't on screen: the window's middle, 0) | 0 |
+| `pan` | −1 (left) to 1 (right), a range, or `"position"`: where the control is across the window, at 60% width (a key typed whose button isn't on screen or shows another function: the window's middle, 0) | 0 |
 | `delay` | Seconds to wait before it starts, 0 or more. A play due more than a second ahead keeps no sound output going while it waits | 0 |
 
 A range picks a new value for each play: at random, or with
@@ -512,7 +513,8 @@ end
 a layer would see ([Events](theming.md#events)), in window coordinates,
 with `age` 0 and one more field, `pan`: where it happened across the
 window, −1 at the left edge to 1 at the right. A key typed whose button
-isn't on screen is heard but not drawn
+isn't on screen, or shows another function once the key has run, is
+heard but not drawn
 ([Events](theming.md#events)): no layer sees it, and here its `rect` is
 the window and `x`, `y` its middle, so its `pan` is 0. `ctx` is what
 `style(ctx)` is given.

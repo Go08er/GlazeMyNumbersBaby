@@ -266,6 +266,67 @@ fn a_typed_key_not_on_screen_is_heard_not_drawn() {
     assert_eq!(count("presses_heard_only"), 5, "{stats}");
 }
 
+/// A typed key is drawn only where its button shows it once the key has
+/// run, as in Windows Calculator (it lights the key's own button up after
+/// the command has run, and Scientific's and Programmer's CE and C are two
+/// buttons in one place, CE shown only while a number is being typed): in
+/// Scientific, Delete (CE) is heard, not drawn, whether a number is typed
+/// or not (its place shows C after it), and Esc (C) is drawn. On
+/// Standard's keypad, where C and CE are two cells, both are drawn.
+#[test]
+fn a_typed_key_whose_cell_shows_another_function_is_heard_not_drawn() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    let theme = Profile::new();
+    let folder = theme.path("theme");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("theme.luau"), TOLD).unwrap();
+    let err = run(
+        &display,
+        &[
+            ("GMNB_THEME", ""),
+            ("GMNB_THEME_DIR", folder.to_str().unwrap()),
+            ("GMNB_ACTIVE", "1"),
+            ("GMNB_SIZE", "480x720"),
+            ("GMNB_THEME_STATS", "600000"),
+            (
+                "GMNB_STEPS",
+                "keys:{alt+2};wait:500;keys:7;keys:{delete};keys:{esc};keys:{delete};\
+                 keys:{alt+1};wait:500;keys:7;keys:{delete};keys:{esc};quit",
+            ),
+        ],
+        30_000,
+    );
+    let presses: Vec<&str> = err
+        .lines()
+        .filter(|l| l.starts_with("gmnb theme "))
+        .filter_map(|l| l.split_once(": told press ").map(|(_, t)| t))
+        .collect();
+    assert_eq!(presses.len(), 7, "{err}");
+    // At the window's middle (heard only) or at its button.
+    let heard: Vec<bool> = presses.iter().map(|p| p.contains(" pan=0.000 ")).collect();
+    assert_eq!(
+        heard,
+        [false, true, false, true, false, false, false],
+        "7, Delete, Esc, Delete in Scientific; 7, Delete, Esc in Standard: {err}"
+    );
+    let stats = err
+        .lines()
+        .find(|l| l.starts_with("theme: "))
+        .unwrap_or_else(|| panic!("{err}"));
+    let count = |name: &str| -> u64 {
+        let at = stats
+            .find(&format!(" {name}: "))
+            .unwrap_or_else(|| panic!("{stats}"));
+        let digits = stats[at + name.len() + 3..].split(|c: char| !c.is_ascii_digit());
+        digits.into_iter().next().unwrap().parse().unwrap()
+    };
+    assert_eq!(count("presses_told"), 5, "{stats}");
+    assert_eq!(count("presses_heard_only"), 2, "{stats}");
+}
+
 /// Keep on top: the memory keys do nothing (Windows Calculator disables
 /// MC, MR, M+, M− and MS there). No theme is told of Ctrl+M or Ctrl+P,
 /// and the memory stays empty: back in the full view, Ctrl+R (MR, with

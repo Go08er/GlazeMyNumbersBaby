@@ -1093,7 +1093,11 @@ press that brought it; ages fall in order, newest last.
   not on screen sends no `result` or `error`.
 - A key typed on the keyboard whose button is not on screen (Programmer's
   keypad while the bit-toggling keypad shows, a key of a flyout that is
-  closed, Programmer's MC, MR, M+ and M−, its bar having MS alone) is
+  closed, Programmer's MC, MR, M+ and M−, its bar having MS alone), or
+  whose button shows another function once the key has run (Delete's CE
+  in Scientific and Programmer, whose place shows C after it; a 2nd
+  function's key while 2nd shows the first, and the other way round; a
+  trig variant the Trigonometry flyout's 2nd and hyp don't show), is
   heard, not drawn, as in Windows Calculator: no layer is told of it,
   `sound` is ([Sound](theming-media.md#deciding-in-code)), and the
   `result` or `error` it brings has it as its `cause`. In keep-on-top the
@@ -1114,7 +1118,8 @@ For `press`:
   it as: the graphing keypad's digits and point are `"number"`, its other
   keys `"func"`.
 - `via` is `"pointer"`, `"keyboard"` (a key typed on the keyboard presses
-  the matching key on screen or, if it isn't on screen, is heard but not
+  the matching key on screen or, if it isn't on screen or shows another
+  function once the key has run, is heard but not
   drawn), or `"assistive"` (operated through the accessibility
   interface).
 - `action` is set when the control clears (`"clear"`: C, CE), deletes

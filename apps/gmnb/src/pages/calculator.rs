@@ -1324,8 +1324,12 @@ impl CalculatorPage {
         }
     }
 
-    /// A key typed for `b`, about to be pressed: shown and told on its
-    /// button if that is on screen, else heard, not drawn ([`route`]).
+    /// A key typed for `b`, just pressed: shown and told on its button if
+    /// that is on screen and shows `b` now, else heard, not drawn
+    /// ([`route`]). After the press, as Windows Calculator lights a button
+    /// up after its command has run; before the page shows what the press
+    /// brought ([`CalculatorPage::sync`]), so that that has the press as
+    /// its cause.
     fn flash(self: &Rc<Self>, b: B) {
         use crate::layers::{Action as Does, Source};
         let mode = self.vm.borrow().mode();
@@ -1370,13 +1374,24 @@ impl CalculatorPage {
         }
     }
 
-    /// What of the page is on screen for [`route`].
+    /// What of the page is on screen for [`route`], and what its cells
+    /// that show more than one function show: as the page has them once
+    /// the view model has taken a press, which is what `sync` and
+    /// `relabel` draw (the C cell's CE from the view model, 2nd and the
+    /// trig flyout's toggles from the page, the shift keys from the shift
+    /// mode).
     fn showing(&self, mode: CalcMode) -> Showing {
+        let vm = self.vm.borrow();
         let mut showing = Showing {
             keypad: self.keypads.borrow().get(&mode).is_some_and(on_screen),
             fe: self.fe_btn.borrow().as_ref().is_some_and(on_screen),
+            clear_entry: vm.shows_clear_entry(),
+            second: self.second.get(),
+            trig: (self.trig_inv.get(), self.hyp.get()),
+            shift: vm.shift_mode(),
             ..Showing::default()
         };
+        drop(vm);
         for (flyout, pad) in self.flyouts.borrow().iter() {
             showing.flyouts[*flyout as usize] = on_screen(pad);
         }
@@ -1476,9 +1491,10 @@ fn typed_runs(vm: &CalculatorViewModel, compact: bool, b: B) -> bool {
     !(compact && MEMORY.contains(&b)) && vm.is_enabled(b)
 }
 
-/// What of the calculator's page is on screen ([`on_screen`]), as far as a
+/// What of the calculator's page is on screen ([`on_screen`]), and what
+/// the cells that show more than one function show ([`face`]), as far as a
 /// typed key goes.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Showing {
     /// The mode's keypad: not Programmer's while the bit-toggling keypad
     /// is shown instead.
@@ -1490,6 +1506,37 @@ struct Showing {
     memory: [bool; 5],
     /// F-E (Scientific's).
     fe: bool,
+    /// Scientific's and Programmer's C cell shows CE (a number is being
+    /// entered), as upstream's ClearEntryButton shows in ClearButton's
+    /// place while the input isn't empty
+    /// (CalculatorScientificOperators.xaml:966-988,
+    /// CalculatorProgrammerRadixOperators.xaml:497-517).
+    clear_entry: bool,
+    /// Scientific's 2nd is on: its six cells show their second functions
+    /// (upstream's InvRow1 shown instead of Row1).
+    second: bool,
+    /// The Trigonometry flyout's 2nd and hyp: its cells show the inverse,
+    /// hyperbolic or inverse hyperbolic functions (upstream's four trig
+    /// grids, one shown at a time).
+    trig: (bool, bool),
+    /// Programmer's shift mode, which the shift cells show.
+    shift: ShiftMode,
+}
+
+impl Default for Showing {
+    /// Nothing on screen, and every cell showing its first function.
+    fn default() -> Self {
+        Showing {
+            keypad: false,
+            flyouts: [false; 3],
+            memory: [false; 5],
+            fe: false,
+            clear_entry: false,
+            second: false,
+            trig: (false, false),
+            shift: ShiftMode::Arithmetic,
+        }
+    }
 }
 
 /// The control a typed key presses.
@@ -1519,10 +1566,16 @@ enum Route {
 }
 
 /// How a key typed for `b` in `mode` is told, with what `showing` says is
-/// on screen. As in Windows Calculator (KeyboardShortcutManager.cs), a
-/// typed key runs its button's command whether or not the button shows,
-/// and lights it up only where it shows. Every key typed for a press has a
-/// control, so none is told nothing (the routing test).
+/// on screen and what its cells show once `b` has been pressed. As in
+/// Windows Calculator (KeyboardShortcutManager.cs), a typed key runs its
+/// button's command whether or not the button shows, and then lights up
+/// its buttons, which shows only where one is on screen: a cell that shows
+/// more than one function is upstream's two buttons or more in one place,
+/// one of them visible, so the key is drawn only where its cell shows
+/// `b` after the press. Escape is drawn on Scientific's and Programmer's C
+/// cell (Clear leaves it showing C), Delete heard only (CE leaves it
+/// showing C too). Every key typed for a press has a control, so none is
+/// told nothing (the routing test).
 fn route(mode: CalcMode, b: B, showing: &Showing) -> Route {
     let Some(control) = control_of(mode, b) else {
         return Route::Nothing;
@@ -1536,10 +1589,37 @@ fn route(mode: CalcMode, b: B, showing: &Showing) -> Route {
             .any(|(each, shown)| *each == m && shown),
         Control::FToE => showing.fe,
     };
-    if shown {
+    if shown && face(mode, control, showing) == Some(b) {
         Route::Drawn(control)
     } else {
         Route::Heard(control)
+    }
+}
+
+/// The function `control` shows in `mode`, with `showing`'s 2nd, trig
+/// toggles, shift mode and CE: what a click on it presses
+/// (`CalculatorPage::press_resolved`). Every other control shows one.
+fn face(mode: CalcMode, control: Control, showing: &Showing) -> Option<B> {
+    match control {
+        Control::Keypad(id) => {
+            let cell = B::from_id(id)?;
+            Some(match (mode, cell) {
+                (CalcMode::Scientific | CalcMode::Programmer, B::Clear) if showing.clear_entry => {
+                    B::ClearEntry
+                }
+                (CalcMode::Scientific, _) => keys::resolve_second(cell, showing.second),
+                (CalcMode::Programmer, B::Lsh) => keys::shift_keys(showing.shift).0.0,
+                (CalcMode::Programmer, B::Rsh) => keys::shift_keys(showing.shift).1.0,
+                _ => cell,
+            })
+        }
+        Control::Flyout(Flyout::Trig, id) => {
+            let (inv, hyp) = showing.trig;
+            Some(keys::resolve_trig(B::from_id(id)?, inv, hyp))
+        }
+        Control::Flyout(_, id) => B::from_id(id),
+        Control::Memory(m) => Some(m),
+        Control::FToE => Some(B::FToE),
     }
 }
 
@@ -1805,8 +1885,8 @@ impl Page for CalculatorHandle {
                 if !typed_runs(&p.vm.borrow(), p.compact.get(), b) {
                     return true;
                 }
-                p.flash(b);
                 p.vm.borrow_mut().press(b);
+                p.flash(b);
                 p.sync(None);
             }
             Action::ToggleHistory | Action::ClearHistory => {
@@ -1964,18 +2044,34 @@ mod tests {
         /// Keep on top (Standard's), which shows no memory buttons, and
         /// whose memory keys do nothing.
         on_top: bool,
+        /// A number being entered before the key (7 typed), which the C
+        /// cell of Scientific and Programmer shows as CE.
+        typing: bool,
+        /// Scientific's 2nd on.
+        second: bool,
+        /// The Trigonometry flyout's 2nd and hyp.
+        trig: (bool, bool),
     }
 
     /// Each view of `mode`'s page: the bit view on and off (Programmer),
     /// each of its flyouts open and none, the memory buttons showing or
-    /// not, keep on top on and off (Standard).
+    /// not, keep on top on and off (Standard), a number being entered or
+    /// not, 2nd on and off and the trig flyout's four states (Scientific).
     fn views(mode: CalcMode) -> Vec<View> {
         let programmer = mode == CalcMode::Programmer;
+        let scientific = mode == CalcMode::Scientific;
         let bits: &[bool] = if programmer { &[false, true] } else { &[false] };
         let on_top: &[bool] = if mode == CalcMode::Standard {
             &[false, true]
         } else {
             &[false]
+        };
+        let second: &[bool] = if scientific { &[false, true] } else { &[false] };
+        let all_trig = [(false, false), (true, false), (false, true), (true, true)];
+        let trig: &[(bool, bool)] = if scientific {
+            &all_trig
+        } else {
+            &all_trig[..1]
         };
         let open: Vec<Option<Flyout>> = std::iter::once(None)
             .chain(
@@ -1990,12 +2086,21 @@ mod tests {
             for &open in &open {
                 for memory in [true, false] {
                     for &on_top in on_top {
-                        views.push(View {
-                            bits,
-                            open,
-                            memory,
-                            on_top,
-                        });
+                        for typing in [false, true] {
+                            for &second in second {
+                                for &trig in trig {
+                                    views.push(View {
+                                        bits,
+                                        open,
+                                        memory,
+                                        on_top,
+                                        typing,
+                                        second,
+                                        trig,
+                                    });
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -2009,12 +2114,17 @@ mod tests {
         view.memory && !view.on_top && (mode != CalcMode::Programmer || m == B::Memory)
     }
 
-    /// What `view` shows of `mode`'s page, as `CalculatorPage::showing`
-    /// finds it.
-    fn showing_in(mode: CalcMode, view: View) -> Showing {
+    /// What `view` shows of `mode`'s page in `shift`, as
+    /// `CalculatorPage::showing` finds it after a press that left the C
+    /// cell showing CE or not (`clear_entry`).
+    fn showing_in(mode: CalcMode, view: View, shift: ShiftMode, clear_entry: bool) -> Showing {
         let mut showing = Showing {
             keypad: !view.bits,
             fe: mode == CalcMode::Scientific,
+            clear_entry,
+            second: view.second,
+            trig: view.trig,
+            shift,
             ..Showing::default()
         };
         if let Some(flyout) = view.open {
@@ -2026,20 +2136,127 @@ mod tests {
         showing
     }
 
+    /// Whether the C cell of `mode` shows CE once `b` has been pressed, a
+    /// number having been entered before it (`typing`) or not: what the
+    /// view model says, the memory full (so that MC and MR run).
+    fn clear_entry_after(mode: CalcMode, typing: bool, b: B) -> bool {
+        let mut vm = CalculatorViewModel::new();
+        vm.set_mode(mode);
+        vm.press(B::Memory);
+        if typing {
+            vm.press(B::Seven);
+        }
+        assert_eq!(vm.shows_clear_entry(), typing, "{mode:?}: before {b:?}");
+        if vm.is_enabled(b) {
+            vm.press(b);
+        }
+        vm.shows_clear_entry()
+    }
+
+    /// The label a cell shows in `mode`, as the page draws it (`relabel`,
+    /// and `sync`'s CE), with `view`'s 2nd and trig toggles, `shift` and
+    /// `clear_entry`.
+    fn shown_label(
+        mode: CalcMode,
+        control: Control,
+        view: View,
+        shift: ShiftMode,
+        clear_entry: bool,
+    ) -> String {
+        let layout_label = |pad: Pad, id: u32| {
+            let (key, ..) = pad.layout().into_iter().find(|(k, ..)| k.id == id).unwrap();
+            key.label
+        };
+        match control {
+            Control::Keypad(id) if mode != CalcMode::Standard && id == B::Clear.id() => {
+                (if clear_entry { "CE" } else { "C" }).to_string()
+            }
+            Control::Keypad(id) => {
+                let flip = keys::SECOND_FLIPS.iter().find(|f| f.normal.id() == id);
+                let ((_, l), (_, r)) = keys::shift_keys(shift);
+                match flip {
+                    Some(f) if mode == CalcMode::Scientific => f.label(view.second).to_string(),
+                    _ if mode == CalcMode::Programmer && id == B::Lsh.id() => l.to_string(),
+                    _ if mode == CalcMode::Programmer && id == B::Rsh.id() => r.to_string(),
+                    _ => layout_label(Pad::Main(mode), id),
+                }
+            }
+            Control::Flyout(Flyout::Trig, id) => {
+                let t = keys::TRIG.iter().find(|t| t.0.id() == id).unwrap();
+                keys::trig_label(t.4, view.trig.0, view.trig.1)
+            }
+            Control::Flyout(flyout, id) => layout_label(Pad::Flyout(flyout), id),
+            Control::Memory(m) => format!("{m:?}"),
+            Control::FToE => "F-E".to_string(),
+        }
+    }
+
+    /// The label the function `b` is shown with, wherever it is: CE, a
+    /// second function's, a trig variant's, a shift mode's `<` or `>`, or
+    /// its own cell's.
+    fn label_of(mode: CalcMode, control: Control, b: B) -> String {
+        if b == B::ClearEntry {
+            return "CE".to_string();
+        }
+        if let Some(f) = keys::SECOND_FLIPS.iter().find(|f| f.second == b) {
+            return f.second_label.to_string();
+        }
+        if let Some(t) = keys::TRIG
+            .iter()
+            .find(|t| [t.0, t.1, t.2, t.3].contains(&b))
+        {
+            let (inv, hyp) = (b == t.1 || b == t.3, b == t.2 || b == t.3);
+            return keys::trig_label(t.4, inv, hyp);
+        }
+        for shift in [
+            ShiftMode::Arithmetic,
+            ShiftMode::Logical,
+            ShiftMode::Rotate,
+            ShiftMode::RotateThroughCarry,
+        ] {
+            let ((l, ll), (r, rl)) = keys::shift_keys(shift);
+            if b == l {
+                return ll.to_string();
+            }
+            if b == r {
+                return rl.to_string();
+            }
+        }
+        let shift = ShiftMode::Arithmetic;
+        let first = View {
+            bits: false,
+            open: None,
+            memory: true,
+            on_top: false,
+            typing: false,
+            second: false,
+            trig: (false, false),
+        };
+        shown_label(mode, control, first, shift, b == B::ClearEntry)
+    }
+
     /// Every key typed for a press, in each mode, shift mode and view, is
-    /// told on its control if that's on screen, else heard, not drawn: the
-    /// bit view's keys, a closed flyout's, memory keys with no memory
-    /// button showing (Windows Calculator's rule: its typed key runs its
-    /// button's command, and lights up only a button that shows).
+    /// told on its control if that's on screen and shows the key's
+    /// function once it has run, else heard, not drawn: the bit view's
+    /// keys, a closed flyout's, memory keys with no memory button showing,
+    /// Delete in Scientific and Programmer (CE leaves its cell showing C),
+    /// a 2nd function's key while 2nd shows the other, a trig variant's
+    /// while the flyout's toggles show another (Windows Calculator's rule:
+    /// its typed key runs its button's command, then lights up its
+    /// buttons, which shows only where one is on screen; a cell of more
+    /// than one function is its buttons in one place, the one shown
+    /// visible).
     #[test]
     fn typed_keys_are_drawn_only_where_their_button_is_on_screen() {
-        use std::collections::BTreeSet;
+        use std::collections::{BTreeSet, HashMap};
         let keys = every_key();
+        let mut drawn_faces = BTreeSet::new();
         for mode in [
             CalcMode::Standard,
             CalcMode::Scientific,
             CalcMode::Programmer,
         ] {
+            let mut after: HashMap<(bool, B), bool> = HashMap::new();
             for shift in [
                 ShiftMode::Arithmetic,
                 ShiftMode::Logical,
@@ -2059,7 +2276,6 @@ mod tests {
                 stored.set_mode(mode);
                 stored.press(B::Memory);
                 for view in views(mode) {
-                    let showing = showing_in(mode, view);
                     for (kp, b) in &presses {
                         let at = format!("{kp:?} ({b:?}) in {mode:?}, {shift:?}, {view:?}");
                         // Keep on top: the memory keys run nothing, and
@@ -2078,32 +2294,47 @@ mod tests {
                                 continue;
                             }
                         }
+                        // What the C cell shows once the key has run.
+                        let clear_entry = *after
+                            .entry((view.typing, *b))
+                            .or_insert_with(|| clear_entry_after(mode, view.typing, *b));
+                        let showing = showing_in(mode, view, shift, clear_entry);
                         let route = route(mode, *b, &showing);
                         let (Route::Drawn(control) | Route::Heard(control)) = route else {
                             panic!("{at}: told nothing");
                         };
                         let drawn = matches!(route, Route::Drawn(_));
-                        match control {
+                        // Its cell's face after the press: what it shows
+                        // is the key's function where it is drawn, and
+                        // another's where it is on screen but heard.
+                        let shows = shown_label(mode, control, view, shift, clear_entry);
+                        let own = shows == label_of(mode, control, *b);
+                        let on_screen = match control {
                             Control::Keypad(id) => {
                                 assert!(Pad::Main(mode).has(id), "{at}: {id} isn't a cell");
                                 // The bit view: every key of the keypad.
-                                assert_eq!(drawn, !view.bits, "{at}");
+                                !view.bits
                             }
                             Control::Flyout(flyout, id) => {
                                 assert!(Pad::Flyout(flyout).has(id), "{at}: {id}");
                                 assert_eq!(flyout.mode(), mode, "{at}: opener elsewhere");
                                 assert!(!Pad::Main(mode).has(id), "{at}: on the keypad");
                                 // Closed: heard only.
-                                assert_eq!(drawn, view.open == Some(flyout), "{at}");
+                                view.open == Some(flyout)
                             }
                             Control::Memory(m) => {
                                 assert_eq!(m, *b, "{at}");
-                                assert_eq!(drawn, memory_shown(mode, view, m), "{at}");
+                                memory_shown(mode, view, m)
                             }
                             Control::FToE => {
                                 assert_eq!((mode, *b), (CalcMode::Scientific, B::FToE));
-                                assert!(drawn, "{at}");
+                                true
                             }
+                        };
+                        assert_eq!(drawn, on_screen && own, "{at}: shows {shows}");
+                        if drawn {
+                            assert_eq!(face(mode, control, &showing), Some(*b), "{at}");
+                            drawn_faces.insert((mode as u8, shows));
                         }
                     }
                 }
@@ -2128,6 +2359,157 @@ mod tests {
                 assert_eq!(refused, allowed, "{mode:?}, {shift:?}");
             }
         }
+        // Each face a cell of more than one has is drawn for its key in
+        // some view: C (not CE) in Scientific and Programmer, both of each
+        // 2nd pair, all four of each trig cell, every shift mode's < and >.
+        let has = |mode: CalcMode, label: &str| drawn_faces.contains(&(mode as u8, label.into()));
+        for mode in [CalcMode::Scientific, CalcMode::Programmer] {
+            assert!(has(mode, "C") && !has(mode, "CE"), "{mode:?}");
+        }
+        for f in &keys::SECOND_FLIPS {
+            assert!(
+                has(CalcMode::Scientific, f.normal_label),
+                "{}",
+                f.normal_label
+            );
+            assert!(
+                has(CalcMode::Scientific, f.second_label),
+                "{}",
+                f.second_label
+            );
+        }
+        for t in keys::TRIG {
+            for (inv, hyp) in [(false, false), (true, false), (false, true), (true, true)] {
+                let label = keys::trig_label(t.4, inv, hyp);
+                assert!(has(CalcMode::Scientific, &label), "{label}");
+            }
+        }
+        for label in ["≪", "≫", "RoL", "RoR"] {
+            assert!(has(CalcMode::Programmer, label), "{label}");
+        }
+        assert!(has(CalcMode::Standard, "CE") && has(CalcMode::Standard, "C"));
+    }
+
+    /// The cell's face after the press, row by row: Escape and Delete on
+    /// Scientific's and Programmer's C cell with a number being entered
+    /// and not (Escape drawn, Delete heard only: both leave it showing C;
+    /// Standard's separate C and CE both drawn), each 2nd pair with 2nd
+    /// on and off, each trig variant against each state of the flyout's
+    /// toggles.
+    #[test]
+    fn a_typed_key_is_drawn_only_where_its_cell_shows_it_after_the_press() {
+        let open = |flyout: Option<Flyout>| {
+            let mut s = Showing {
+                keypad: true,
+                memory: [true; 5],
+                fe: true,
+                ..Showing::default()
+            };
+            if let Some(f) = flyout {
+                s.flyouts[f as usize] = true;
+            }
+            s
+        };
+        let esc = KeyPress::named(appcore::Named::Escape);
+        let delete = KeyPress::named(appcore::Named::Delete);
+        for mode in [CalcMode::Scientific, CalcMode::Programmer] {
+            let typed = |kp: &KeyPress| match input::shortcut(mode, kp, ShiftMode::Arithmetic) {
+                Some(Action::Press(b)) => b,
+                other => panic!("{kp:?}: {other:?}"),
+            };
+            let (clear, entry) = (typed(&esc), typed(&delete));
+            assert_eq!((clear, entry), (B::Clear, B::ClearEntry));
+            let c_cell = Control::Keypad(B::Clear.id());
+            for typing in [false, true] {
+                for (b, drawn) in [(clear, true), (entry, false)] {
+                    let showing = Showing {
+                        clear_entry: clear_entry_after(mode, typing, b),
+                        ..open(None)
+                    };
+                    let want = if drawn {
+                        Route::Drawn(c_cell)
+                    } else {
+                        Route::Heard(c_cell)
+                    };
+                    assert_eq!(route(mode, b, &showing), want, "{mode:?} {b:?} {typing}");
+                }
+            }
+        }
+        for typing in [false, true] {
+            for b in [B::Clear, B::ClearEntry] {
+                let showing = Showing {
+                    clear_entry: clear_entry_after(CalcMode::Standard, typing, b),
+                    ..open(None)
+                };
+                assert_eq!(
+                    route(CalcMode::Standard, b, &showing),
+                    Route::Drawn(Control::Keypad(b.id())),
+                    "Standard {b:?} {typing}"
+                );
+            }
+        }
+        let sci = CalcMode::Scientific;
+        for f in &keys::SECOND_FLIPS {
+            let cell = Control::Keypad(f.normal.id());
+            for second in [false, true] {
+                let showing = Showing {
+                    second,
+                    ..open(None)
+                };
+                let (shown, hidden) = if second {
+                    (f.second, f.normal)
+                } else {
+                    (f.normal, f.second)
+                };
+                assert_eq!(route(sci, shown, &showing), Route::Drawn(cell), "{shown:?}");
+                assert_eq!(
+                    route(sci, hidden, &showing),
+                    Route::Heard(cell),
+                    "{hidden:?}"
+                );
+            }
+        }
+        let states = [(false, false), (true, false), (false, true), (true, true)];
+        for t in keys::TRIG {
+            let cell = Control::Flyout(Flyout::Trig, t.0.id());
+            for (variant, (inv, hyp)) in [t.0, t.1, t.2, t.3].into_iter().zip(states) {
+                for trig in states {
+                    let showing = Showing {
+                        trig,
+                        ..open(Some(Flyout::Trig))
+                    };
+                    let want = if trig == (inv, hyp) {
+                        Route::Drawn(cell)
+                    } else {
+                        Route::Heard(cell)
+                    };
+                    assert_eq!(route(sci, variant, &showing), want, "{variant:?} {trig:?}");
+                    let closed = Showing { trig, ..open(None) };
+                    assert_eq!(route(sci, variant, &closed), Route::Heard(cell));
+                }
+            }
+        }
+        for shift in [
+            ShiftMode::Arithmetic,
+            ShiftMode::Logical,
+            ShiftMode::Rotate,
+            ShiftMode::RotateThroughCarry,
+        ] {
+            let showing = Showing {
+                shift,
+                ..open(None)
+            };
+            let ((l, _), (r, _)) = keys::shift_keys(shift);
+            let prog = CalcMode::Programmer;
+            assert_eq!(
+                route(prog, l, &showing),
+                Route::Drawn(Control::Keypad(B::Lsh.id()))
+            );
+            assert_eq!(
+                route(prog, r, &showing),
+                Route::Drawn(Control::Keypad(B::Rsh.id()))
+            );
+        }
     }
 
     /// Typed and on screen, as typed and heard only, a key is the same
@@ -2139,6 +2521,7 @@ mod tests {
             flyouts: [true; 3],
             memory: [true; 5],
             fe: true,
+            ..Showing::default()
         };
         assert_eq!(
             route(CalcMode::Programmer, B::Seven, &all),
@@ -2158,7 +2541,8 @@ mod tests {
         );
         assert_eq!(
             route(CalcMode::Scientific, B::ClearEntry, &all),
-            Route::Drawn(Control::Keypad(B::Clear.id()))
+            Route::Heard(Control::Keypad(B::Clear.id())),
+            "CE leaves its cell showing C"
         );
         assert_eq!(
             route(CalcMode::Standard, B::Sin, &all),
