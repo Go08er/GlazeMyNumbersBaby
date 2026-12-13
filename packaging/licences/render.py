@@ -127,7 +127,8 @@ NOT_NOTICES = {
 # under its crate; render.py stops on one that isn't listed there, and on
 # one listed that is gone. The files are the crate's sources but for its
 # tests, benches, examples and those of systems and processors the programs
-# aren't built for (they are built for Linux on x86-64 and AArch64), and
+# aren't built for (they are built for Linux on x86-64 and AArch64: `x86`
+# is 32-bit x86, not x86_64 or s2n-bignum's x86_att), and
 # perlasm scripts (AWS-LC's: what they make is pregenerated beside them).
 SOURCE_NOTICES = HERE / "source-notices.txt"
 SOURCE_FILE = re.compile(r"\.(rs|c|h|cc|cpp|hpp|inc|S|asm)$")
@@ -135,7 +136,7 @@ NOT_BUILT = re.compile(
     r"(^|/)(tests?|benches|examples|fuzz|testdata|test_data)/"
     r"|(^|[/_.-])(windows|win32|win32n|win64|nasm|macos|macosx|darwin|apple|ios|ios32|ios64|android"
     r"|wasi|redox|fuchsia|haiku|solaris|illumos|netbsd|openbsd|freebsd|dragonfly|emscripten"
-    r"|linux32|armv4|armv7|x86|i686|ppc|ppc64le|s390x|mips|riscv64|loongarch64)([/_.-]|$)",
+    r"|linux32|armv4|armv7|x86(?!_64|_att)|i686|ppc|ppc64le|s390x|mips|riscv64|loongarch64)([/_.-]|$)",
     re.I,
 )
 COPYRIGHT_LINE = re.compile(r"copyright\b|\(c\)\s*\d|©", re.I)

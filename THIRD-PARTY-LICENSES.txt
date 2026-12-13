@@ -7966,6 +7966,335 @@ extern void sha3_keccak_f1600_alt(uint64_t a[static 25],
 Standard ARM ABI: X0 = a, X1 = rc
 ----------------------------------------------------------------------------
 
+aws-lc/third_party/s2n-bignum/s2n-bignum-imported/x86_att/mlkem/mlkem_basemul_k2.S:
+
+Copyright (c) 2024 The mlkem-native project authors
+Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+SPDX-License-Identifier: Apache-2.0 OR ISC OR MIT
+
+----------------------------------------------------------------------------
+Scalar product of 2-element polynomial vectors in NTT domain, with mulcache
+Inputs a[512], b[512], bt[256] (signed 16-bit words); output r[256] (signed 16-bit words)
+
+The inputs a and b are considered as 2-element vectors of linear
+polynomials in the NTT domain (in Montgomery form), and the bt
+argument an analogous 2-element vector of mulcaches for the bi:
+
+  a0 = a[0..255], a1 = a[256..511]
+  b0 = b[0..255], b1 = b[256..511]
+  bt0 = bt[0..127], bt1 = bt[128..255]
+
+Scalar multiplication of those 2-element vectors is performed,
+with base multiplication in Fq[X]/(X^2-zeta^i'), with zeta^i'
+being a power of zeta = 17, with i bit-reversed as used for NTTs,
+making use of the mulcache for optimization.
+
+Coefficients of a0 and a1 are assumed <= 2^12 and the bts are
+assumed to be as computed by mlkem_mulcache_compute.
+
+extern void mlkem_basemul_k2
+     (int16_t r[static 256],const int16_t a[static 512],
+      const int16_t b[static 512], const int16_t bt[static 256]);
+
+Standard x86-64 ABI: RDI = a
+Microsoft x64 ABI:   RCX = a
+----------------------------------------------------------------------------
+
+aws-lc/third_party/s2n-bignum/s2n-bignum-imported/x86_att/mlkem/mlkem_basemul_k3.S:
+
+Copyright (c) 2024 The mlkem-native project authors
+Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+SPDX-License-Identifier: Apache-2.0 OR ISC OR MIT
+
+----------------------------------------------------------------------------
+Scalar product of 3-element polynomial vectors in NTT domain, with mulcache
+Inputs a[768], b[768], bt[384] (signed 16-bit words); output r[256] (signed 16-bit words)
+
+The inputs a and b are considered as 3-element vectors of linear
+polynomials in the NTT domain (in Montgomery form), and the bt
+argument an analogous 3-element vector of mulcaches for the bi:
+
+  a0 = a[0..255], a1 = a[256..511], a2 = a[512..767]
+  b0 = b[0..255], b1 = b[256..511], b2 = b[512..767],
+  bt0 = bt[0..127], bt1 = bt[128..255], bt2 = bt[256..383]
+
+Scalar multiplication of those 3-element vectors is performed,
+with base multiplication in Fq[X]/(X^2-zeta^i'), with zeta^i'
+being a power of zeta = 17, with i bit-reversed as used for NTTs,
+making use of the mulcache for optimization.
+
+All input elements are assumed <= 2^12 and the bts are
+assumed to be as computed by mlkem_mulcache_compute.
+
+extern void mlkem_basemul_k3
+     (int16_t r[static 256],const int16_t a[static 768],
+      const int16_t b[static 768], const int16_t bt[static 384]);
+
+Standard x86-64 ABI: RDI = r, RSI = a, RDX = b, RCX = bt
+Microsoft x64 ABI:   RCX = r, RDX = a, R8 = b, R9 = bt
+----------------------------------------------------------------------------
+
+aws-lc/third_party/s2n-bignum/s2n-bignum-imported/x86_att/mlkem/mlkem_basemul_k4.S:
+
+Copyright (c) 2024 The mlkem-native project authors
+Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+SPDX-License-Identifier: Apache-2.0 OR ISC OR MIT
+
+----------------------------------------------------------------------------
+Scalar product of 4-element polynomial vectors in NTT domain, with mulcache
+Inputs a[1024], b[1024], bt[512] (signed 16-bit words); output r[256] (signed 16-bit words)
+
+The inputs a and b are considered as 4-element vectors of linear
+polynomials in the NTT domain (in Montgomery form), and the bt
+argument an analogous 4-element vector of mulcaches for the bi:
+
+  a0 = a[0..255], a1 = a[256..511], a2 = a[512..767], a3 = a[768..1023]
+  b0 = b[0..255], b1 = b[256..511], b2 = b[512..767], b3 = b[768..1023]
+  bt0 = bt[0..127], bt1 = bt[128..255], bt2 = bt[256..383], bt3 = bt[384..511]
+
+Scalar multiplication of those 4-element vectors is performed,
+with base multiplication in Fq[X]/(X^2-zeta^i'), with zeta^i'
+being a power of zeta = 17, with i bit-reversed as used for NTTs,
+making use of the mulcache for optimization.
+
+All input elements are assumed <= 2^12 and the bts are
+assumed to be as computed by mlkem_mulcache_compute.
+
+extern void mlkem_basemul_k4
+     (int16_t r[static 256],const int16_t a[static 1024],
+      const int16_t b[static 1024], const int16_t bt[static 512]);
+
+Standard x86-64 ABI: RDI = r, RSI = a, RDX = b, RCX = bt
+Microsoft x64 ABI:   RCX = r, RDX = a, R8 = b, R9 = bt
+----------------------------------------------------------------------------
+
+aws-lc/third_party/s2n-bignum/s2n-bignum-imported/x86_att/mlkem/mlkem_frombytes.S:
+
+Copyright (c) 2024 The mlkem-native project authors
+Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+SPDX-License-Identifier: Apache-2.0 OR ISC OR MIT
+
+----------------------------------------------------------------------------
+Unpack ML-KEM polynomial coefficients as 12-bit numbers
+Input a[384] (bytes); output r[256] (signed 16-bit words)
+
+This accepts an array of 384 bytes and unpacks them into 256 16-bit numbers
+in the range 0 <= a[i] < 2^12 (typically they will be < 3329, the ML-KEM prime).
+
+extern void mlkem_frombytes(int16_t r[static 256],const uint8_t a[static 384]);
+
+Standard x86-64 ABI: RDI = r, RSI = a
+Microsoft x64 ABI:   RCX = r, RDX = a
+----------------------------------------------------------------------------
+
+aws-lc/third_party/s2n-bignum/s2n-bignum-imported/x86_att/mlkem/mlkem_intt.S:
+
+Copyright (c) 2024 The mlkem-native project authors
+Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+SPDX-License-Identifier: Apache-2.0 OR ISC OR MIT
+
+----------------------------------------------------------------------------
+Inverse number-theoretic transform from ML-KEM
+Input a[256], z_01234[80], z_56[384] (all signed 16-bit words); output a[256] (signed 16-bit words).
+
+The transform is in-place with input and output a[256], with the input in
+bitreversed order and the output mapped into the Montgomery domain via
+x |-> (2^16 * x) mod 3329. The second parameter is expected to point to
+a table of constants whose definitions can be found in the mlkem-native
+repo or our "tests/test.c".
+
+extern void mlkem_intt_x86(int16_t a[static 256], const int16_t qdata[static 624]);
+
+Standard x86-64 ABI: RDI = a, RSI = qdata
+Microsoft x64 ABI:   RCX = a, RDX = qdata
+----------------------------------------------------------------------------
+
+aws-lc/third_party/s2n-bignum/s2n-bignum-imported/x86_att/mlkem/mlkem_mulcache_compute.S:
+
+Copyright (c) 2024 The mlkem-native project authors
+Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+SPDX-License-Identifier: Apache-2.0 OR ISC OR MIT
+
+----------------------------------------------------------------------------
+Precompute the mulcache data for a polynomial in the NTT domain
+Inputs a[256], qdata[624] (all signed 16-bit words); output x[128] (signed 16-bit words)
+
+The input array a is assumed to represent 128 linear polynomials
+in the NTT domain, p_i = a[f(i)] + a[g(i)] * X where each p_i is in
+Fq[X]/(X^2-zeta^i'), with zeta^i' being a power of zeta = 17, with i
+bit-reversed as used for NTTs, and f(i) and g(i) are ordering functions
+that map the coefficients per the specific order used in the AVX2
+implementation. For each such polynomial, the mulcache value is
+a[g(i)] * zeta^i' (modulo 3329 as usual), a value useful to
+perform base multiplication of polynomials efficiently. The The second
+parameter is expected to point to a table of constants whose definitions
+can be found in the mlkem-native repo or our "tests/test.c".
+
+extern void mlkem_mulcache_compute_x86
+     (int16_t x[static 128],const int16_t a[static 256],
+      const int16_t qdata[static 624]);
+
+Standard x86-64 ABI: RDI = x, RSI = a, RDX = qdata
+Microsoft x64 ABI:   RCX = x, RDX = a, R8 = qdata
+----------------------------------------------------------------------------
+
+aws-lc/third_party/s2n-bignum/s2n-bignum-imported/x86_att/mlkem/mlkem_ntt.S:
+
+Copyright (c) 2024 The mlkem-native project authors
+Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+SPDX-License-Identifier: Apache-2.0 OR ISC OR MIT
+
+----------------------------------------------------------------------------
+Forward number-theoretic transform from ML-KEM
+Input a[256], qdata[624] (all signed 16-bit words); output a[256] (signed 16-bit words).
+
+The transform is in-place with input and output a[256], with the output
+in bitreversed order. The second parameter is expected to point to a
+table of constants whose definitions can be found in the mlkem-native
+repo or our "tests/test.c".
+
+extern void mlkem_ntt_x86(int16_t a[static 256], const int16_t qdata[static 624]);
+
+Standard x86-64 ABI: RDI = a, RSI = qdata
+Microsoft x64 ABI:   RCX = a, RDX = qdata
+----------------------------------------------------------------------------
+
+aws-lc/third_party/s2n-bignum/s2n-bignum-imported/x86_att/mlkem/mlkem_reduce.S:
+
+Copyright (c) 2024 The mlkem-native project authors
+Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+SPDX-License-Identifier: Apache-2.0 OR ISC OR MIT
+
+----------------------------------------------------------------------------
+Canonical reduction of polynomial coefficients for ML-KEM
+Input a[256] (signed 16-bit words); output a[256] (signed 16-bit words)
+
+This reduces each element of the 256-element array of 16-bit signed
+integers modulo 3329 with the result being 0 <= r < 3329, in-place.
+This is intended for use when that array represents polynomial
+coefficients for ML-KEM, but that is not relevant to its operation.
+
+extern void mlkem_reduce(int16_t a[static 256]);
+
+Standard x86-64 ABI: RDI = a
+Microsoft x64 ABI:   RCX = a
+----------------------------------------------------------------------------
+
+aws-lc/third_party/s2n-bignum/s2n-bignum-imported/x86_att/mlkem/mlkem_rej_uniform_VARIABLE_TIME.S:
+
+Copyright (c) 2024 The mlkem-native project authors
+Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+SPDX-License-Identifier: Apache-2.0 OR ISC OR MIT
+
+----------------------------------------------------------------------------
+Uniform rejection sampling for ML-KEM
+Inputs *buf (unsigned bytes), buflen, table (unsigned bytes); output r[256] (signed 16-bit words), return
+
+extern uint64_t mlkem_rej_uniform_VARIABLE_TIME
+                    (int16_t r[S2N_BIGNUM_STATIC 256],
+                     const uint8_t *buf,uint64_t buflen,
+                     const uint8_t *table);
+
+Interprets the input buffer as packed 12-bit numbers with a length of
+buflen bytes, assumed to be a multiple of 12. Fills the output array
+with those numbers from the packed buffer that are < 3329, in the order
+of appearance, returning the total number of entries written, with a
+maximum of 256. The table argument is a specific precomputed table of
+constants that is defined in this file (see also our test code):
+
+  https://github.com/pq-code-package/mlkem-native/blob/main/mlkem/native/aarch64/src/rej_uniform_table.c
+
+Unique (at the moment) among s2n-bignum functions this is *not* a
+constant-time function. The time taken depends not only on the
+buffer size "buflen", but also how many elements of the buffer are
+needed to provide the 256 entries for the output.
+
+Standard x86-64 ABI: RDI = r, RSI = buf, RDX = buflen, RCX = table
+Microsoft x64 ABI:   RCX = r, RDX = buf, R8 = buflen, R9 = table
+----------------------------------------------------------------------------
+
+aws-lc/third_party/s2n-bignum/s2n-bignum-imported/x86_att/mlkem/mlkem_tobytes.S:
+
+Copyright (c) 2024 The mlkem-native project authors
+Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+SPDX-License-Identifier: Apache-2.0 OR ISC OR MIT
+
+----------------------------------------------------------------------------
+Pack ML-KEM polynomial coefficients as 12-bit numbers
+Input a[256] (signed 16-bit words); output r[384] (bytes)
+
+This accepts an array of 256 16-bit numbers assumed to be in the range
+0 <= a[i] < 2^12 (typically they will be < 3329, the ML-KEM prime).
+It packs them into the output array as 12-bit unsigned numbers.
+
+extern void mlkem_tobytes(uint8_t r[static 384],const int16_t a[static 256]);
+
+Standard x86-64 ABI: RDI = r, RSI = a
+Microsoft x64 ABI:   RCX = r, RDX = a
+----------------------------------------------------------------------------
+
+aws-lc/third_party/s2n-bignum/s2n-bignum-imported/x86_att/mlkem/mlkem_tomont.S:
+
+Copyright (c) 2024 The mlkem-native project authors
+Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+SPDX-License-Identifier: Apache-2.0 OR ISC OR MIT
+
+----------------------------------------------------------------------------
+Conversion of ML-KEM polynomial coefficients to Montgomery form
+Input a[256] (signed 16-bit words); output a[256] (signed 16-bit words)
+
+This converts each element of the 256-element array of 16-bit signed
+integers modulo 3329 into Montgomery form, giving a signed result
+satisfying (output[i] == 2^16 * input[i]) (mod 3329), without full
+modular reduction but with |output[i]| < 3329 guaranteed.
+
+extern void mlkem_tomont(int16_t a[static 256]);
+
+Standard x86 ABI: RDI = a
+----------------------------------------------------------------------------
+
+aws-lc/third_party/s2n-bignum/s2n-bignum-imported/x86_att/mlkem/mlkem_unpack.S:
+
+Copyright (c) 2024 The mlkem-native project authors
+Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+SPDX-License-Identifier: Apache-2.0 OR ISC OR MIT
+
+----------------------------------------------------------------------------
+Reorder ML-KEM polynomial coefficients for x86 implementation
+Input a[256] (signed 16-bit words); output a[256] (signed 16-bit words)
+
+This accepts an array of 256 16-bit numbers and reorders them.
+
+extern void mlkem_unpack(int16_t a[static 256]);
+
+Standard x86-64 ABI: RDI = a
+Microsoft x64 ABI:   RCX = a
+----------------------------------------------------------------------------
+
+aws-lc/third_party/s2n-bignum/s2n-bignum-imported/x86_att/sha3/sha3_keccak_f1600.S:
+
+Copyright (c) 2017-2024 The OpenSSL Project Authors
+Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+SPDX-License-Identifier: Apache-2.0
+
+Written by Andy Polyakov, @dot-asm, initially for use in the OpenSSL
+project.
+
+----------------------------------------------------------------------------
+Keccak-f1600 permutation for SHA3
+Input a[25], rc[24]; output a[25]
+
+Keccak-f1600 permutation operation is at the core of SHA3 and SHAKE
+and is fully specified here:
+
+  https://keccak.team/files/Keccak-reference-3.0.pdf
+
+   extern void sha3_keccak_f1600(uint64_t a[25], const uint64_t rc[24]);
+
+Standard x86-64 ABI: RDI = a, RSI = rc
+Microsoft x64 ABI:   RCX = a, RDX = rc
+----------------------------------------------------------------------------
+
 builder/main.rs:
 
 Copyright (c) 2022, Google Inc.

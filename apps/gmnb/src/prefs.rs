@@ -2582,6 +2582,13 @@ mod tests {
                 "Copyright 2002 Sun Microsystems, Inc. ALL RIGHTS RESERVED.",
             ),
             ("aws-lc-rs's src/debug.rs", "Copyright 2018 Trent Clarke."),
+            // An x86-64 file under s2n-bignum's x86_att/, built on x86-64
+            // Linux (0.4.1: render.py's `x86` took x86_att and x86_64 for
+            // 32-bit x86 and left them out).
+            (
+                "aws-lc-sys's s2n-bignum x86_att/sha3/sha3_keccak_f1600.S",
+                "Copyright (c) 2017-2024 The OpenSSL Project Authors",
+            ),
             // Whole notice blocks, wherever they are in a file (Astra's
             // eighteenth review, 18-E1: the first 80 lines were read).
             (
