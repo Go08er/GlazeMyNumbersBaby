@@ -197,7 +197,8 @@ workspace tests:
   own that prints what `sound` is told: a key typed whose button isn't on
   screen (Programmer's bit-toggling view, Ctrl+P there) is heard, not
   drawn: told to `sound` in the window's middle, to no layer, and the `=`
-  typed there brings a result with its `cause`.
+  typed there brings a result with its `cause`; and in keep-on-top the
+  memory keys do nothing (no theme is told, and the memory stays empty).
 
 It holds whether the shipped themes load and paint and what the host
 promises a theme; no adversarial, fuzz, limit, cost or parity tests. The

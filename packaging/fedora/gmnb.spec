@@ -118,8 +118,8 @@ done
   makes GPU memory grow, up to about 8,000 different shapes a frame,
   and GPU-cached shapes are freed after 1 s unused; gmnb-sdk gets typed
   helpers, and the Rust theme template needs no build script and
-  installs in one step; fixes to Restore, theme key presses and
-  Settings' buttons
+  installs in one step; fixes to Restore, theme key presses,
+  keep-on-top's memory keys and Settings' buttons
 - Libraries updated: Wasmtime and serde_json for their security fixes,
   and Luau to 0.748
 - Currency rates are now fetched with post-quantum hybrid key exchange

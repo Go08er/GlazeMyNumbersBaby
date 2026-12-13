@@ -1093,10 +1093,11 @@ press that brought it; ages fall in order, newest last.
   not on screen sends no `result` or `error`.
 - A key typed on the keyboard whose button is not on screen (Programmer's
   keypad while the bit-toggling keypad shows, a key of a flyout that is
-  closed, a memory key with no memory button showing) is heard, not
-  drawn, as in Windows Calculator: no layer is told of it, `sound` is
-  ([Sound](theming-media.md#deciding-in-code)), and the `result` or
-  `error` it brings has it as its `cause`.
+  closed, Programmer's MC, MR, M+ and M−, its bar having MS alone) is
+  heard, not drawn, as in Windows Calculator: no layer is told of it,
+  `sound` is ([Sound](theming-media.md#deciding-in-code)), and the
+  `result` or `error` it brings has it as its `cause`. In keep-on-top the
+  memory keys do nothing, and nothing is told of them.
 
 For `press`:
 

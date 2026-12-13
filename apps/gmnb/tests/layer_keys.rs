@@ -265,3 +265,55 @@ fn a_typed_key_not_on_screen_is_heard_not_drawn() {
     assert_eq!(count("presses_told"), 2, "{stats}");
     assert_eq!(count("presses_heard_only"), 5, "{stats}");
 }
+
+/// Keep on top: the memory keys do nothing (Windows Calculator disables
+/// MC, MR, M+, M− and MS there). No theme is told of Ctrl+M or Ctrl+P,
+/// and the memory stays empty: back in the full view, Ctrl+R (MR, with
+/// nothing to recall) runs nothing either, until Ctrl+M stores.
+#[test]
+fn keep_on_top_memory_keys_do_nothing() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    let theme = Profile::new();
+    let folder = theme.path("theme");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("theme.luau"), TOLD).unwrap();
+    let err = run(
+        &display,
+        &[
+            ("GMNB_THEME", ""),
+            ("GMNB_THEME_DIR", folder.to_str().unwrap()),
+            ("GMNB_ACTIVE", "1"),
+            ("GMNB_THEME_STATS", "600000"),
+            (
+                "GMNB_STEPS",
+                "keys:{alt+up};wait:500;keys:7;keys:{ctrl+m};keys:{ctrl+p};\
+                 keys:{alt+down};wait:500;keys:{ctrl+r};keys:{ctrl+m};keys:{ctrl+r};quit",
+            ),
+        ],
+        30_000,
+    );
+    let presses: Vec<&str> = err
+        .lines()
+        .filter(|l| l.starts_with("gmnb theme "))
+        .filter_map(|l| l.split_once(": told press ").map(|(_, t)| t))
+        .collect();
+    // 7, then MS and MR in the full view.
+    assert_eq!(presses.len(), 3, "{err}");
+    assert!(presses[0].contains(" key=137 "), "{err}");
+    let stats = err
+        .lines()
+        .find(|l| l.starts_with("theme: "))
+        .unwrap_or_else(|| panic!("{err}"));
+    let count = |name: &str| -> u64 {
+        let at = stats
+            .find(&format!(" {name}: "))
+            .unwrap_or_else(|| panic!("{stats}"));
+        let digits = stats[at + name.len() + 3..].split(|c: char| !c.is_ascii_digit());
+        digits.into_iter().next().unwrap().parse().unwrap()
+    };
+    assert_eq!(count("presses_told"), 3, "{stats}");
+    assert_eq!(count("presses_heard_only"), 0, "{stats}");
+}

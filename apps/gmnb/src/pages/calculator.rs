@@ -1465,6 +1465,17 @@ const MEMORY: [B; 5] = [
     B::Memory,
 ];
 
+/// Whether a key typed for `b` runs its button's command: the button is
+/// enabled, and it isn't a memory button in keep on top (`compact`).
+/// Windows Calculator disables MC, MR, M+, M− and MS there
+/// (Calculator.xaml's `DisplayModeAlwaysOnTop` state), so their keys do
+/// nothing: no theme is told, and the memory stays as it was. calcvm,
+/// which DGMNB shares, has no keep on top (`IsAlwaysOnTop` is never set
+/// there), so the page decides it.
+fn typed_runs(vm: &CalculatorViewModel, compact: bool, b: B) -> bool {
+    !(compact && MEMORY.contains(&b)) && vm.is_enabled(b)
+}
+
 /// What of the calculator's page is on screen ([`on_screen`]), as far as a
 /// typed key goes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1791,7 +1802,7 @@ impl Page for CalculatorHandle {
         };
         match action {
             Action::Press(b) => {
-                if !p.vm.borrow().is_enabled(b) {
+                if !typed_runs(&p.vm.borrow(), p.compact.get(), b) {
                     return true;
                 }
                 p.flash(b);
@@ -1950,7 +1961,8 @@ mod tests {
         open: Option<Flyout>,
         /// The mode's memory buttons.
         memory: bool,
-        /// Keep on top (Standard's), which shows no memory buttons.
+        /// Keep on top (Standard's), which shows no memory buttons, and
+        /// whose memory keys do nothing.
         on_top: bool,
     }
 
@@ -2042,10 +2054,30 @@ mod tests {
                     })
                     .collect();
                 assert!(presses.len() > 20, "{mode:?}: {} presses", presses.len());
+                // The memory full, so that MC and MR run but in keep on top.
+                let mut stored = CalculatorViewModel::new();
+                stored.set_mode(mode);
+                stored.press(B::Memory);
                 for view in views(mode) {
                     let showing = showing_in(mode, view);
                     for (kp, b) in &presses {
                         let at = format!("{kp:?} ({b:?}) in {mode:?}, {shift:?}, {view:?}");
+                        // Keep on top: the memory keys run nothing, and
+                        // are told nothing; any other key as it does.
+                        let memory = MEMORY.contains(b);
+                        if memory {
+                            assert!(typed_runs(&stored, false, *b), "{at}");
+                        }
+                        if view.on_top {
+                            assert_eq!(
+                                typed_runs(&stored, true, *b),
+                                !memory && typed_runs(&stored, false, *b),
+                                "{at}"
+                            );
+                            if memory {
+                                continue;
+                            }
+                        }
                         let route = route(mode, *b, &showing);
                         let (Route::Drawn(control) | Route::Heard(control)) = route else {
                             panic!("{at}: told nothing");
@@ -2079,7 +2111,8 @@ mod tests {
                 // button is disabled (`key_pressed`), as upstream's
                 // shortcut runs no disabled button's command. As a
                 // session starts (the memory empty, Programmer in Dec):
-                // MC and MR, and A to F.
+                // MC and MR, and A to F. And in keep on top, the memory
+                // keys (above).
                 let mut vm = CalculatorViewModel::new();
                 vm.set_mode(mode);
                 let refused: BTreeSet<u32> = presses

@@ -1567,10 +1567,10 @@ impl App {
             return;
         }
         let handled = {
-            let mode = self.mode.page();
+            let (mode, compact) = (self.mode.page(), self.compact);
             let (mut cx, calc, conv, _, graph) = self.cx_parts();
             match mode {
-                PageKind::Calculator => calc.as_mut().is_some_and(|p| p.key(&kp, &mut cx)),
+                PageKind::Calculator => calc.as_mut().is_some_and(|p| p.key(&kp, &mut cx, compact)),
                 PageKind::Converter => conv.as_mut().is_some_and(|p| p.key(&kp)),
                 PageKind::Graphing => graph.as_mut().is_some_and(|p| p.key(&kp, &mut cx)),
                 PageKind::Date => false,

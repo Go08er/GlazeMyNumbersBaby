@@ -297,7 +297,7 @@ mod tests {
                 wide: true,
                 focus: &mut focus,
             };
-            p.key(&k, &mut cx);
+            p.key(&k, &mut cx, false);
         }
     }
 
@@ -1321,7 +1321,7 @@ mod tests {
         both_on(&mut p);
         p.popup = None;
         with_cx(|cx| {
-            p.key(&appcore::KeyPress::char('5'), cx);
+            p.key(&appcore::KeyPress::char('5'), cx, false);
         });
         assert_eq!(toggles(&mut p), (Some(true), Some(true)));
     }
@@ -1594,7 +1594,7 @@ mod tests {
                 Do::Msg(m) => p.update(m, &mut cx),
                 Do::Keys(keys) => {
                     for k in appcore::input::parse_key_script(keys) {
-                        p.key(&k, &mut cx);
+                        p.key(&k, &mut cx, false);
                     }
                 }
             }

@@ -455,22 +455,23 @@ impl CalcPage {
         self.vm.copy_text().to_string()
     }
 
-    /// Keyboard input; true if handled.
-    pub fn key(&mut self, kp: &KeyPress, cx: &mut Cx) -> bool {
+    /// Keyboard input; true if handled. `compact` is keep on top, as
+    /// [`CalcPage::view`] is given it.
+    pub fn key(&mut self, kp: &KeyPress, cx: &mut Cx, compact: bool) -> bool {
         let before = self.panel_focus(*cx.focus);
-        let handled = self.key_page(kp, cx);
+        let handled = self.key_page(kp, cx, compact);
         self.follow_panel(before, cx);
         handled
     }
 
-    fn key_page(&mut self, kp: &KeyPress, cx: &mut Cx) -> bool {
+    fn key_page(&mut self, kp: &KeyPress, cx: &mut Cx, compact: bool) -> bool {
         let (mode, shift) = (self.vm.mode(), self.vm.shift_mode());
         let Some(action) = input::shortcut(mode, kp, shift) else {
             return false;
         };
         match action {
             Action::Press(b) => {
-                if !self.vm.is_enabled(b) {
+                if !typed_runs(&self.vm, compact, b) {
                     return true;
                 }
                 self.vm.press(b);
@@ -1392,6 +1393,17 @@ const MEMORY: &[(B, &str, &str, &str)] = &[
     (B::Memory, "MS", "Memory store", "Memory store (Ctrl+M)"),
 ];
 
+/// Whether a key typed for `b` runs its button's command: the button is
+/// enabled, and it isn't a memory button in keep on top (`compact`).
+/// Windows Calculator disables MC, MR, M+, M− and MS there
+/// (Calculator.xaml's `DisplayModeAlwaysOnTop` state), so their keys do
+/// nothing, and the memory stays as it was. calcvm, which GMNB shares,
+/// has no keep on top (`IsAlwaysOnTop` is never set there), so the page
+/// decides it.
+fn typed_runs(vm: &CalculatorViewModel, compact: bool, b: B) -> bool {
+    !(compact && MEMORY.iter().any(|m| m.0 == b)) && vm.is_enabled(b)
+}
+
 /// Names the node just made `name`, described by `tip` (what GMNB's
 /// tooltip is read as).
 fn describe(f: &mut Frame, name: &str, tip: &str) {
@@ -1457,25 +1469,61 @@ mod tests {
         // Ctrl+H: opens on History whatever was shown last; closes
         // History's sheet; over Memory shows History.
         assert_eq!(state(&p), (None, Tab::Memory));
-        assert!(with_cx(false, |cx| p.key(&ctrl_h, cx)));
+        assert!(with_cx(false, |cx| p.key(&ctrl_h, cx, false)));
         assert_eq!(state(&p), (open, Tab::History));
-        assert!(with_cx(false, |cx| p.key(&ctrl_h, cx)));
+        assert!(with_cx(false, |cx| p.key(&ctrl_h, cx, false)));
         assert_eq!(state(&p), (None, Tab::History));
         with_cx(false, |cx| p.update(Msg::OpenPanel(Tab::Memory), cx));
-        assert!(with_cx(false, |cx| p.key(&ctrl_h, cx)));
+        assert!(with_cx(false, |cx| p.key(&ctrl_h, cx, false)));
         assert_eq!(state(&p), (open, Tab::History), "over Memory");
         with_cx(false, |cx| p.update(Msg::Popup(None), cx));
         // Docked: no sheet, the History list chosen.
         with_cx(true, |cx| {
             p.update(Msg::Tab(Tab::Memory), cx);
-            assert!(p.key(&ctrl_h, cx));
+            assert!(p.key(&ctrl_h, cx, false));
         });
         assert_eq!(state(&p), (None, Tab::History));
         // Programmer has Memory alone.
         p.set_mode(CalcMode::Programmer);
-        assert!(!with_cx(false, |cx| p.key(&ctrl_h, cx)), "no Ctrl+H");
+        assert!(!with_cx(false, |cx| p.key(&ctrl_h, cx, false)), "no Ctrl+H");
         assert_eq!(p.popup, None);
         with_cx(false, |cx| p.update(Msg::OpenPanel(Tab::Memory), cx));
         assert_eq!(state(&p), (open, Tab::Memory));
+    }
+
+    /// In keep on top the memory keys (Ctrl+L, R, P, Q and M) do nothing,
+    /// as Windows Calculator disables MC, MR, M+, M− and MS there
+    /// (Calculator.xaml's `DisplayModeAlwaysOnTop` state): the memory and
+    /// the display stay as they were. Every other key runs as in the full
+    /// view, where the memory keys run.
+    #[test]
+    fn keep_on_top_memory_keys_do_nothing() {
+        let mut p = CalcPage::new(None);
+        assert_eq!(p.vm.mode(), CalcMode::Standard);
+        let typed = |p: &mut CalcPage, keys: &str, compact: bool| {
+            for k in input::parse_key_script(keys) {
+                assert!(with_cx(false, |cx| p.key(&k, cx, compact)), "{k:?}");
+            }
+            (p.vm.display_value(), p.vm.memory())
+        };
+        let (none, nine): (Vec<String>, _) = (vec![], vec!["9".to_string()]);
+        // Keep on top: MS and M+ store nothing; + 2 = runs.
+        assert_eq!(
+            typed(&mut p, "7{ctrl+m}{ctrl+p}", true),
+            ("7".into(), none.clone())
+        );
+        assert_eq!(typed(&mut p, "+2=", true), ("9".into(), none.clone()));
+        // The full view: MR finds the memory empty, MS stores, MR recalls.
+        assert_eq!(typed(&mut p, "{ctrl+r}", false), ("9".into(), none));
+        assert_eq!(
+            typed(&mut p, "{ctrl+m}1", false),
+            ("1".into(), nine.clone())
+        );
+        assert_eq!(typed(&mut p, "{ctrl+r}", false), ("9".into(), nine.clone()));
+        // Keep on top with the memory full: none of the five runs.
+        assert_eq!(
+            typed(&mut p, "5{ctrl+l}{ctrl+r}{ctrl+p}{ctrl+q}{ctrl+m}", true),
+            ("5".into(), nine)
+        );
     }
 }
