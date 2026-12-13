@@ -232,6 +232,8 @@ pub struct Frame<'a, 'p> {
     /// Where the topmost modal layer (everything drawn since the last
     /// scrim) starts in `nodes`.
     layer: usize,
+    /// Controls lit up for a key typed for them ([`Frame::light`]).
+    lit: Vec<Id>,
 }
 
 /// The hits of the topmost modal layer: everything recorded since the last
@@ -291,6 +293,7 @@ impl<'a, 'p> Frame<'a, 'p> {
             scroll_stack: Vec::new(),
             again: false,
             layer: 0,
+            lit: Vec::new(),
         }
     }
 
@@ -326,7 +329,16 @@ impl<'a, 'p> Frame<'a, 'p> {
     }
 
     pub fn pressed(&self, id: Id) -> bool {
-        self.input.pressed == Some(id) && self.input.hover == Some(id)
+        (self.input.pressed == Some(id) && self.input.hover == Some(id)) || self.lit.contains(&id)
+    }
+
+    /// Lights `id`, drawn next, up for a key typed for it: shown pressed
+    /// as a click shows it, if it is enabled (`key`, `button`), as
+    /// upstream's LightUpButtons shows an enabled button's Pressed state
+    /// (KeyboardShortcutManager.cs:27-76). Its page calls it for the
+    /// buttons that show the key's function while the light-up lasts.
+    pub fn light(&mut self, id: Id) {
+        self.lit.push(id);
     }
 
     pub fn focused(&self, id: Id) -> bool {

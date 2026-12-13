@@ -145,7 +145,17 @@ fn key_action(key: &Key) -> Option<Action> {
 }
 
 /// How long a key typed on the keyboard is shown `active`.
-const FLASH: std::time::Duration = std::time::Duration::from_millis(110);
+const FLASH: std::time::Duration =
+    std::time::Duration::from_millis(appcore::metrics::controls::TYPED_LIGHT_UP_MS);
+
+/// Shows `button` pressed for a key typed for it, as a click shows it: the
+/// `wc-flash` class, which the stylesheet's `active` takes in, for
+/// [`FLASH`].
+pub fn light_up(button: &impl IsA<gtk::Widget>) {
+    let button = button.upcast_ref::<gtk::Widget>().clone();
+    button.add_css_class("wc-flash");
+    glib::timeout_add_local_once(FLASH, move || button.remove_css_class("wc-flash"));
+}
 
 type PressedFn = Rc<dyn Fn(u32, f32, f32)>;
 
@@ -972,17 +982,16 @@ impl Keypad {
         true
     }
 
-    /// A key typed on the keyboard: it is shown `active` for 110 ms.
-    /// Returns the key's middle (keypad coordinates) if it is on screen.
+    /// A key typed on the keyboard: it is shown `active` for
+    /// [`FLASH`] ([`light_up`]). Returns the key's middle (keypad
+    /// coordinates) if it is on screen.
     pub fn flash(&self, id: u32) -> Option<(f32, f32)> {
         let button = self.button(id)?;
         if !button.is_drawable() {
             return None;
         }
         let rect = button.compute_bounds(self)?;
-        button.add_css_class("wc-flash");
-        let b = button.clone();
-        glib::timeout_add_local_once(FLASH, move || b.remove_css_class("wc-flash"));
+        light_up(&button);
         Some((
             rect.x() + rect.width() / 2.0,
             rect.y() + rect.height() / 2.0,

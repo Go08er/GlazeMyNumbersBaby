@@ -416,6 +416,52 @@ fn keep_on_top_mode_keys_and_ctrl_h_do_nothing() {
     assert!(presses[0].contains(" key=137 "), "{err}");
 }
 
+/// A key typed lights up its buttons on screen with the page's own
+/// pressed look (`wc-flash`), once it has run, as Windows Calculator's
+/// LightUpButtons does: the keypad's 7, the memory buttons MS and MR. Not
+/// a button disabled by the press (MC once the memory is empty, 1/x once
+/// it has divided by zero), not for Ctrl+C, not F-E (a toggle), and not
+/// a cell that shows another function once the key has run (Delete's
+/// CE in Scientific, which shows C after it); Esc lights Scientific's C.
+#[test]
+fn a_typed_key_lights_up_its_buttons() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    let err = run(
+        &display,
+        &[
+            ("GMNB_SIZE", "480x720"),
+            (
+                "GMNB_STEPS",
+                "lit:7;lit:{ctrl+m};lit:{ctrl+r};lit:{ctrl+l};lit:{ctrl+c};keys:0;lit:r;\
+                 keys:{esc};keys:{alt+2};wait:500;lit:v;keys:7;lit:{delete};lit:{esc};quit",
+            ),
+        ],
+        30_000,
+    );
+    let lit: Vec<&str> = err
+        .lines()
+        .filter_map(|l| l.strip_prefix("GMNB_STEPS: lit "))
+        .collect();
+    assert_eq!(
+        lit,
+        [
+            "key 137",
+            "Memory store (Ctrl+M)",
+            "Memory recall (Ctrl+R)",
+            "none",
+            "none",
+            "none",
+            "none",
+            "none",
+            "key 81",
+        ],
+        "{err}"
+    );
+}
+
 /// Keep on top: the memory keys do nothing (Windows Calculator disables
 /// MC, MR, M+, M− and MS there). No theme is told of Ctrl+M or Ctrl+P,
 /// and the memory stays empty: back in the full view, Ctrl+R (MR, with

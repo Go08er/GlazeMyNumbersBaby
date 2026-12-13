@@ -1,6 +1,6 @@
 //! Unit and currency converters (upstream UnitConverter.xaml).
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use appcore::KeyPress;
 use appcore::dbus;
@@ -39,6 +39,8 @@ pub struct ConvPage {
     /// A network-status query is under way.
     checking: bool,
     proxy: Option<EventLoopProxy<UserEvent>>,
+    /// The keypad's key typed last, and when, while it is lit up.
+    lit: Option<(u32, Instant)>,
 }
 
 fn msg(m: Msg) -> AppMsg {
@@ -77,6 +79,7 @@ impl ConvPage {
             told: None,
             checking: false,
             proxy: None,
+            lit: None,
         }
     }
 
@@ -206,10 +209,34 @@ impl ConvPage {
         match input::converter_shortcut(kp) {
             Some(id) => {
                 self.press(id);
+                // Lit up as the calculator's keys are ([`CalcPage::tick`]),
+                // when enabled (`Frame::key`). Not a key upstream reads as
+                // a virtual key (Escape, Delete, Backspace, F9) while a
+                // unit list is open: its OnKeyDownHandler lights nothing
+                // while a drop-down is (KeyboardShortcutManager.cs, the
+                // s_IsDropDownOpen check), its OnCharacterReceivedHandler
+                // (the digits, the point, -) lights them up all the same.
+                if self.picker.is_none() || matches!(kp.key, appcore::Key::Char(_)) {
+                    self.lit = Some((id, Instant::now()));
+                }
                 true
             }
             None => false,
         }
+    }
+
+    /// When the typed key's light-up ends, while it lasts.
+    pub fn deadline(&self) -> Option<Instant> {
+        self.lit.map(|(_, at)| at + crate::calc::LIGHT_UP)
+    }
+
+    /// Ends the typed key's light-up once it is `now`'s; true if it ended.
+    pub fn tick(&mut self, now: Instant) -> bool {
+        let ended = self.deadline().is_some_and(|end| now >= end);
+        if ended {
+            self.lit = None;
+        }
+        ended
     }
 
     pub fn copy_text(&self) -> String {
@@ -548,6 +575,9 @@ impl ConvPage {
                 KeyLook::Function
             };
             let kid = id(("conv-key", k.id));
+            if self.lit.is_some_and(|(l, _)| l == k.id) {
+                f.light(kid);
+            }
             f.key(
                 kid,
                 cell,
@@ -690,6 +720,7 @@ mod tests {
             told: None,
             checking: false,
             proxy: None,
+            lit: None,
         };
         page.vm.set_current_mode(ConverterMode::Currency);
         let mut pm = tiny_skia::Pixmap::new(760, 700).unwrap();
@@ -720,5 +751,59 @@ mod tests {
             "{labels:?}"
         );
         assert!(labels.iter().any(|l| l == "Updating rates"), "{labels:?}");
+    }
+
+    /// A key typed lights up the converter's keypad key for a moment, as
+    /// the calculator's do. With a unit list open, only the keys upstream
+    /// reads as characters (the digits, the point, -) light theirs up: its
+    /// virtual keys (Backspace, Delete, Escape, F9) light nothing while a
+    /// drop-down is open.
+    #[test]
+    fn a_typed_key_lights_up_its_key() {
+        let mut page = ConvPage {
+            vm: UnitConverterViewModel::new(unitconv::ViewModelConfig::default()),
+            picker: None,
+            search: TextEdit::new("", 60),
+            fetching: false,
+            told: None,
+            checking: false,
+            proxy: None,
+            lit: None,
+        };
+        let typed = |page: &mut ConvPage, chord: &str| {
+            page.lit = None;
+            assert!(page.key(&input::parse_chord(chord).unwrap()), "{chord}");
+            let mut pm = tiny_skia::Pixmap::new(400, 700).unwrap();
+            let (mut text, mut icons, input) =
+                (crate::text::Text::new(), Icons::default(), Input::default());
+            let mut scrolls = std::collections::HashMap::new();
+            let mut f = Frame::new(
+                crate::gfx::Canvas::new(pm.as_mut(), 1.0, false),
+                &mut text,
+                &mut icons,
+                crate::theme::Theme::new(false, None),
+                &input,
+                &mut scrolls,
+                false,
+            );
+            page.view(&mut f, Rect::new(0.0, 46.0, 400.0, 654.0));
+            f.hits
+                .iter()
+                .map(|h| h.id)
+                .filter(|i| f.pressed(*i))
+                .collect::<Vec<_>>()
+        };
+        let key = |k: u32| vec![id(("conv-key", k))];
+        assert_eq!(typed(&mut page, "7"), key(conv::DIGIT0 + 7));
+        assert_eq!(typed(&mut page, "backspace"), key(conv::BACK));
+        page.picker = Some(0);
+        assert_eq!(typed(&mut page, "8"), key(conv::DIGIT0 + 8));
+        assert!(typed(&mut page, "backspace").is_empty());
+        assert!(typed(&mut page, "delete").is_empty());
+        page.picker = None;
+        assert_eq!(typed(&mut page, "delete"), key(conv::CLEAR));
+        let end = page.deadline().expect("lit");
+        assert!(page.tick(end));
+        assert_eq!(page.deadline(), None);
     }
 }

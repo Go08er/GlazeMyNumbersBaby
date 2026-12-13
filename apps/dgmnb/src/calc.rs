@@ -1,5 +1,7 @@
 //! Standard / Scientific / Programmer.
 
+use std::time::{Duration, Instant};
+
 use appcore::KeyPress;
 use appcore::input::{self, Action};
 use appcore::keys::{self, KEY_HYP, KEY_SECOND, KEY_TRIG_SECOND, Key, KeyKind};
@@ -79,7 +81,13 @@ pub struct CalcPage {
     told: u64,
     /// Whether this showing of "(" with the focus has been announced.
     paren_focused: bool,
+    /// The key typed last, and when, while its buttons are lit up
+    /// ([`CalcPage::lit`]).
+    lit: Option<(B, Instant)>,
 }
+
+/// How long a typed key's buttons are lit up (GMNB's `wc-flash`).
+pub const LIGHT_UP: Duration = Duration::from_millis(ctl::TYPED_LIGHT_UP_MS);
 
 /// What of the History and Memory panel has the focus: a History row (or
 /// its Delete), a Memory row (or the `j`th of its MC, M+, M−), the key
@@ -136,7 +144,60 @@ impl CalcPage {
             say: std::collections::VecDeque::new(),
             told: 0,
             paren_focused: false,
+            lit: None,
         }
+    }
+
+    /// When the typed key's light-up ends, while it lasts.
+    pub fn deadline(&self) -> Option<Instant> {
+        self.lit.map(|(_, at)| at + LIGHT_UP)
+    }
+
+    /// Ends the typed key's light-up once it is `now`'s; true if it ended
+    /// (the page is to be drawn again).
+    pub fn tick(&mut self, now: Instant) -> bool {
+        let ended = self.deadline().is_some_and(|end| now >= end);
+        if ended {
+            self.lit = None;
+        }
+        ended
+    }
+
+    /// Lights `kid`, a button that shows `face` now, up if a key typed for
+    /// `face` has just run, as upstream's LightUpButtons lights each
+    /// enabled button of the key once its command has run
+    /// (KeyboardShortcutManager.cs:27-76): a cell showing another function
+    /// isn't lit (Delete's CE in Scientific, which shows C after it), a
+    /// disabled one isn't drawn pressed (`Frame::key`), and F-E, a toggle,
+    /// never is (upstream lights no ToggleButton).
+    fn lit(&self, f: &mut Frame, kid: ui::Id, face: B) {
+        if self.lit.is_some_and(|(b, _)| b == face) {
+            f.light(kid);
+        }
+    }
+
+    /// What a click on the cell for `cell` presses now: its second
+    /// function while 2nd is on, its trig variant, its shift mode's, CE
+    /// where C shows it.
+    fn face(&self, cell: B) -> B {
+        let mode = self.vm.mode();
+        let mut b = cell;
+        if mode == CalcMode::Scientific {
+            b = keys::resolve_second(b, self.second);
+            b = keys::resolve_trig(b, self.trig_inv, self.hyp);
+        }
+        if mode == CalcMode::Programmer {
+            let (l, r) = keys::shift_keys(self.vm.shift_mode());
+            if b == B::Lsh {
+                b = l.0;
+            } else if b == B::Rsh {
+                b = r.0;
+            }
+        }
+        if b == B::Clear && mode != CalcMode::Standard && self.vm.shows_clear_entry() {
+            b = B::ClearEntry;
+        }
+        b
     }
 
     /// Where the focus goes in the open popup when the keys open it, if
@@ -188,6 +249,7 @@ impl CalcPage {
             }
             self.vm.set_mode(mode);
             self.popup = None;
+            self.lit = None;
             self.vm.take_events();
         }
         if mode == CalcMode::Programmer && self.tab == Tab::History {
@@ -198,23 +260,7 @@ impl CalcPage {
     // ------------------------------------------------------------ actions
 
     fn press(&mut self, button: B) {
-        let mode = self.vm.mode();
-        let mut b = button;
-        if mode == CalcMode::Scientific {
-            b = keys::resolve_second(b, self.second);
-            b = keys::resolve_trig(b, self.trig_inv, self.hyp);
-        }
-        if mode == CalcMode::Programmer {
-            let (l, r) = keys::shift_keys(self.vm.shift_mode());
-            if b == B::Lsh {
-                b = l.0;
-            } else if b == B::Rsh {
-                b = r.0;
-            }
-        }
-        if b == B::Clear && mode != CalcMode::Standard && self.vm.shows_clear_entry() {
-            b = B::ClearEntry;
-        }
+        let b = self.face(button);
         if !self.vm.is_enabled(b) {
             return;
         }
@@ -490,6 +536,7 @@ impl CalcPage {
                 }
                 self.vm.press(b);
                 self.after_press();
+                self.lit = Some((b, Instant::now()));
             }
             // Keep on top disables upstream's History button, Ctrl+H's
             // (Calculator.xaml:673-682, IsEnabled: not IsAlwaysOnTop).
@@ -789,6 +836,9 @@ impl CalcPage {
                 self.vm.is_enabled(b)
             });
             let kid = id((group, k.id));
+            if let Some(cell) = B::from_id(k.id) {
+                self.lit(f, kid, self.face(cell));
+            }
             f.key(
                 kid,
                 cell,
@@ -823,6 +873,7 @@ impl CalcPage {
         for (i, (b, label, name, tip)) in items.iter().enumerate() {
             let enabled = self.vm.is_enabled(*b);
             let mid = id(("mem", *b as u32));
+            self.lit(f, mid, *b);
             f.button(
                 mid,
                 cells[i],
@@ -975,6 +1026,7 @@ impl CalcPage {
         describe(f, "Memory", "Memory");
         let (ms, _) = rest.take_right(mpg::MEMORY_BUTTON_W);
         let mid = id(("mem", B::Memory as u32));
+        self.lit(f, mid, B::Memory);
         f.button(
             mid,
             ms,
@@ -1583,6 +1635,104 @@ mod tests {
         p.popup = None;
         p.set_mode(CalcMode::Standard);
         assert_eq!(typed(&mut p, "{esc}4", true).0, "4");
+    }
+
+    /// The controls `p` draws lit up for a typed key (shown pressed and
+    /// enabled: a disabled key has no hit), in a `w`-wide window, keep on
+    /// top if `compact`.
+    fn lit_up(p: &mut CalcPage, w: f32, compact: bool) -> Vec<ui::Id> {
+        let mut pm = tiny_skia::Pixmap::new(w as u32, 700).unwrap();
+        let (mut text, mut icons, input) = (
+            crate::text::Text::new(),
+            ui::Icons::default(),
+            ui::Input::default(),
+        );
+        let mut scrolls = std::collections::HashMap::new();
+        let mut f = Frame::new(
+            crate::gfx::Canvas::new(pm.as_mut(), 1.0, false),
+            &mut text,
+            &mut icons,
+            crate::theme::Theme::new(false, None),
+            &input,
+            &mut scrolls,
+            false,
+        );
+        let area = Rect::new(0.0, 46.0, w, 654.0);
+        p.view(&mut f, area, compact);
+        p.overlay(&mut f, area);
+        let mut lit: Vec<ui::Id> = f
+            .hits
+            .iter()
+            .map(|h| h.id)
+            .filter(|i| f.pressed(*i))
+            .collect();
+        lit.dedup();
+        lit
+    }
+
+    /// A key typed lights up the buttons that show its function once it
+    /// has run, for a moment, as upstream's LightUpButtons: the keypad's,
+    /// an open flyout's too, the memory buttons. Not one the press
+    /// disables (MC once the memory is empty, 1/x in an error), not F-E (a
+    /// toggle), not a cell showing another function (Delete's CE in
+    /// Scientific, a 2nd or trig variant not shown), not in keep on top
+    /// (the memory keys do nothing there). It ends after LIGHT_UP.
+    #[test]
+    fn a_typed_key_lights_up_its_buttons() {
+        let mut p = CalcPage::new(None);
+        let none: [ui::Id; 0] = [];
+        // Each typed once the last one's light-up has ended.
+        let typed = |p: &mut CalcPage, keys: &str, compact: bool| {
+            p.lit = None;
+            for k in input::parse_key_script(keys) {
+                with_cx(false, |cx| p.key(&k, cx, compact));
+            }
+            lit_up(p, 400.0, compact)
+        };
+        let key = |b: B| id(("keypad", b.id()));
+        let mem = |b: B| id(("mem", b as u32));
+        assert_eq!(typed(&mut p, "7", false), [key(B::Seven)]);
+        assert_eq!(typed(&mut p, "{ctrl+m}", false), [mem(B::Memory)]);
+        assert_eq!(typed(&mut p, "{ctrl+r}", false), [mem(B::MemoryRecall)]);
+        assert_eq!(typed(&mut p, "{ctrl+l}", false), none, "MC disabled after");
+        assert_eq!(typed(&mut p, "0r", false), none, "1/x disabled after");
+        assert_eq!(typed(&mut p, "{esc}", false), [key(B::Clear)]);
+        assert_eq!(typed(&mut p, "{delete}", false), [key(B::ClearEntry)]);
+        // Keep on top: the memory keys do nothing.
+        assert_eq!(typed(&mut p, "{ctrl+m}", true), none);
+        assert_eq!(typed(&mut p, "5", true), [key(B::Five)]);
+        // It ends.
+        let end = p.deadline().expect("lit");
+        assert!(!p.tick(end - Duration::from_millis(1)));
+        assert!(p.tick(end));
+        assert_eq!(lit_up(&mut p, 400.0, false), none);
+        assert_eq!(p.deadline(), None);
+        // Scientific: Delete's CE shows C after it, Esc's C is lit.
+        p.set_mode(CalcMode::Scientific);
+        assert_eq!(typed(&mut p, "7{delete}", false), none);
+        assert_eq!(typed(&mut p, "{esc}", false), [key(B::Clear)]);
+        assert_eq!(typed(&mut p, "v", false), none, "F-E, a toggle");
+        // A 2nd function's key is lit while 2nd shows it only.
+        assert_eq!(typed(&mut p, "@", false), [key(B::Sqrt)]);
+        p.second = true;
+        assert_eq!(typed(&mut p, "@", false), none);
+        assert_eq!(
+            typed(&mut p, "b", false),
+            [key(B::Sqrt)],
+            "the cell showing ³√x"
+        );
+        p.second = false;
+        // The open flyout's cell, as its toggles show it.
+        p.popup = Some(Popup::Trig);
+        assert_eq!(typed(&mut p, "s", false), [id(("trig", B::Sin.id()))]);
+        p.trig_inv = true;
+        assert_eq!(typed(&mut p, "s", false), none);
+        p.trig_inv = false;
+        // |x| on the keypad and in the open Function flyout.
+        p.popup = Some(Popup::Functions);
+        let lit = typed(&mut p, "|", false);
+        assert!(lit.contains(&key(B::Abs)), "{lit:?}");
+        assert!(lit.contains(&id(("functions", B::Abs.id()))), "{lit:?}");
     }
 
     /// In keep on top Ctrl+H does nothing, as upstream disables its

@@ -1914,6 +1914,12 @@ impl ApplicationHandler<UserEvent> for App {
         {
             self.redraw();
         }
+        // A typed key's light-up ends.
+        let calc = self.calc.as_mut().is_some_and(|c| c.tick(now));
+        let conv = self.conv.as_mut().is_some_and(|c| c.tick(now));
+        if calc || conv {
+            self.redraw();
+        }
         let before = self.toasts.len();
         self.toasts.retain(|t| t.1 > now);
         if self.toasts.len() != before {
@@ -1964,6 +1970,8 @@ impl ApplicationHandler<UserEvent> for App {
             .chain(self.dev.deadline)
             .chain(self.dev.autoclose)
             .chain(self.graph.as_ref().and_then(GraphPage::deadline))
+            .chain(self.calc.as_ref().and_then(CalcPage::deadline))
+            .chain(self.conv.as_ref().and_then(ConvPage::deadline))
             .min();
         el.set_control_flow(match next {
             Some(t) => ControlFlow::WaitUntil(t),

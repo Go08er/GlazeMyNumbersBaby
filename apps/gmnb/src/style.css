@@ -2764,7 +2764,7 @@ button.wc-icon-button:checked:disabled pathicon {
 /* end control */
 
 /* A row's text button: the memory row, DEG and F-E, word size. */
-/* control text_button button.wc-mem line=1 */
+/* control text_button button.wc-mem active=.wc-flash line=1 */
 button.wc-mem {
   background-color: var(--gmnb-text-button-background-color);
   background-image: var(--gmnb-text-button-background-image);
@@ -2802,7 +2802,8 @@ button.wc-mem:hover {
   transition: var(--gmnb-text-button-hover-transition);
   font-weight: var(--gmnb-text-button-hover-font-weight);
 }
-button.wc-mem:active {
+button.wc-mem:active,
+button.wc-mem.wc-flash {
   background-color: var(--gmnb-text-button-active-background-color);
   background-image: var(--gmnb-text-button-active-background-image);
   color: var(--gmnb-text-button-active-color);
@@ -2835,7 +2836,8 @@ button.wc-mem:checked:hover {
   transition: var(--gmnb-text-button-checked-hover-transition);
   font-weight: var(--gmnb-text-button-checked-hover-font-weight);
 }
-button.wc-mem:checked:active {
+button.wc-mem:checked:active,
+button.wc-mem:checked.wc-flash {
   background-color: var(--gmnb-text-button-checked-active-background-color);
   background-image: var(--gmnb-text-button-checked-active-background-image);
   color: var(--gmnb-text-button-checked-active-color);

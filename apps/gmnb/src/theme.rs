@@ -2462,7 +2462,8 @@ mod tests {
     /// animation that a layer being drawn asked for; a theme's compile
     /// thread in one, `arrived`, once, with the modules it compiled. The
     /// keypad's one
-    /// timer is the 110 ms flash of a key typed on the keyboard, and its
+    /// timer is the 110 ms light-up of a key or memory button typed on the
+    /// keyboard (`light_up`), and its
     /// one idle makes it short or not again once it has been laid out at
     /// a height on the other side of `keys.short.below` (a resize, never
     /// at rest). The themes folder is watched by Settings alone, while it
@@ -2517,7 +2518,7 @@ mod tests {
             (
                 "widgets/keypad.rs",
                 include_str!("widgets/keypad.rs"),
-                &[("timeout_add", "flash"), ("idle_add", "size_allocate")],
+                &[("timeout_add", "light_up"), ("idle_add", "size_allocate")],
             ),
             (
                 "watch.rs",

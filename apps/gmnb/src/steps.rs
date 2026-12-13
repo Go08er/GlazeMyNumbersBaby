@@ -7,6 +7,10 @@
 //! from 1 s after the window comes on screen (`GMNB_STEPS_AFTER_MS`):
 //!
 //! - `keys:<script>`: typed, as `GMNB_KEYS` types (the keyboard's way);
+//! - `lit:<script>`: typed the same way, then a line `GMNB_STEPS: lit`
+//!   and each button then shown pressed for a key typed for it (the
+//!   `wc-flash` class), ` | `-separated: a keypad's cell as `key <id>`,
+//!   another button by its tooltip (`none` when none is);
 //! - `click:<id>`: the shown keypad's key `<id>` clicked by the pointer,
 //!   at its middle;
 //! - `activate:<id>`: the same key activated as assistive technology
@@ -86,6 +90,7 @@ use crate::window::Window;
 
 enum Step {
     Keys(String),
+    Lit(String),
     Click(u32),
     Activate(u32),
     Wait(u64),
@@ -147,6 +152,7 @@ fn parse(spec: &str) -> VecDeque<Step> {
             let (what, arg) = part.trim().split_once(':')?;
             Some(match what {
                 "keys" => Step::Keys(arg.replace("\\n", "\n")),
+                "lit" => Step::Lit(arg.to_string()),
                 "click" => Step::Click(arg.trim().parse().ok()?),
                 "activate" => Step::Activate(arg.trim().parse().ok()?),
                 "wait" => Step::Wait(arg.trim().parse().ok()?),
@@ -226,6 +232,32 @@ fn next(win: Rc<Window>, steps: std::cell::RefCell<VecDeque<Step>>, gap: u64) {
     let mut pause = gap;
     match step {
         Step::Keys(keys) => win.simulate_keys(&keys),
+        Step::Lit(keys) => {
+            // In the same turn of the main loop: a light-up lasts longer.
+            win.simulate_keys(&keys);
+            let lit: Vec<String> = widgets(&win.widget().upcast())
+                .iter()
+                .filter(|w| w.has_css_class("wc-flash"))
+                .map(|w| {
+                    let pad = w.ancestor(Keypad::static_type()).and_downcast::<Keypad>();
+                    let id = pad.and_then(|pad| {
+                        pad.ids().into_iter().find(|id| {
+                            pad.button(*id)
+                                .is_some_and(|b| b.upcast_ref::<gtk::Widget>() == w)
+                        })
+                    });
+                    match id {
+                        Some(id) => format!("key {id}"),
+                        None => w.tooltip_text().unwrap_or_default().to_string(),
+                    }
+                })
+                .collect();
+            if lit.is_empty() {
+                eprintln!("GMNB_STEPS: lit none");
+            } else {
+                eprintln!("GMNB_STEPS: lit {}", lit.join(" | "));
+            }
+        }
         Step::Click(id) | Step::Activate(id) => {
             let pointer = matches!(step, Step::Click(_));
             let done = shown_keypads(&win.widget().upcast())

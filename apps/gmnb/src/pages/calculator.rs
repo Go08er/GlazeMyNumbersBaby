@@ -16,7 +16,7 @@ use crate::widgets::calc_panel::{CalcPanel, MemOp};
 use crate::widgets::display::{Change, Display, Mode};
 use crate::widgets::fit::{self, FitLabel};
 use crate::widgets::icon::{PathIcon, icon_toggle, paths};
-use crate::widgets::keypad::Keypad;
+use crate::widgets::keypad::{self, Keypad};
 use crate::widgets::width_bin::{Cells, FixedBin, Strip, WidthBin};
 use appcore::KeyPress;
 use appcore::input::{self, Action};
@@ -1324,20 +1324,19 @@ impl CalculatorPage {
         }
     }
 
-    /// A key typed for `b`, just pressed: shown and told on its button if
-    /// that is on screen and shows `b` now, else heard, not drawn
+    /// A key typed for `b`, just pressed, told to the theme: on its button
+    /// if that is on screen and shows `b` now, else heard, not drawn
     /// ([`route`]). After the press, as Windows Calculator lights a button
     /// up after its command has run; before the page shows what the press
     /// brought ([`CalculatorPage::sync`]), so that that has the press as
-    /// its cause.
-    fn flash(self: &Rc<Self>, b: B) {
+    /// its cause. The page's own light-up is [`CalculatorPage::light_up`].
+    fn tell_typed(self: &Rc<Self>, b: B) {
         use crate::layers::{Action as Does, Source};
         let mode = self.vm.borrow().mode();
         let layers = self.ctx.hub.layers();
         match route(mode, b, &self.showing(mode)) {
             Route::Drawn(cell @ (Control::Keypad(id) | Control::Flyout(_, id))) => {
                 if let Some(pad) = self.pad_of(mode, cell) {
-                    pad.flash(id);
                     layers.key_pressed(&pad, id, None);
                 }
             }
@@ -1371,6 +1370,45 @@ impl CalculatorPage {
                 }
             }
             Route::Nothing => {}
+        }
+    }
+
+    /// The page's own light-up of a key typed for `b`, once it has run and
+    /// the page shows what it brought ([`CalculatorPage::sync`]), as Windows
+    /// Calculator's (LightUpButtons, KeyboardShortcutManager.cs:27-76, after
+    /// RunFirstEnabledButtonCommand): each button of the page on screen
+    /// that shows `b` now and is enabled is shown pressed, as a click
+    /// shows it, for a moment ([`keypad::light_up`]): its cells on the
+    /// mode's keypad and on an open flyout (Scientific's |x| on both while
+    /// the Function flyout is open), and its memory button. Not F-E, which
+    /// is a toggle (upstream lights no ToggleButton), nor a disabled
+    /// button, nor a cell showing another function ([`face`]).
+    fn light_up(self: &Rc<Self>, b: B) {
+        let mode = self.vm.borrow().mode();
+        let showing = self.showing(mode);
+        let lit = |pad: &Keypad, control: &dyn Fn(u32) -> Control| {
+            for id in pad.ids() {
+                if face(mode, control(id), &showing) == Some(b)
+                    && let Some(button) = pad.button(id)
+                    && on_screen(&button)
+                    && button.is_sensitive()
+                {
+                    keypad::light_up(&button);
+                }
+            }
+        };
+        if let Some(pad) = self.keypads.borrow().get(&mode) {
+            lit(pad, &Control::Keypad);
+        }
+        for (flyout, pad) in self.flyouts.borrow().iter() {
+            let flyout = *flyout;
+            lit(pad, &move |id| Control::Flyout(flyout, id));
+        }
+        if MEMORY.contains(&b)
+            && let Some(button) = self.memory_button(b)
+            && button.is_sensitive()
+        {
+            keypad::light_up(&button);
         }
     }
 
@@ -1809,8 +1847,9 @@ impl CalculatorPage {
                     return;
                 }
                 self.vm.borrow_mut().press(b);
-                self.flash(b);
+                self.tell_typed(b);
                 self.sync(None);
+                self.light_up(b);
             }
             // Keep on top disables upstream's History button, Ctrl+H's
             // (Calculator.xaml:673-682, IsEnabled: not IsAlwaysOnTop).
