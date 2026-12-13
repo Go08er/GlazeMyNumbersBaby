@@ -110,6 +110,17 @@ impl KeyPress {
     }
 }
 
+/// The decimal separator both apps show: the calculator's (calcvm's
+/// LocalizationSettings, fixed to en-US's `.`) and the converter's
+/// (unitconv's NumberFormat, en-US's by default, as
+/// [`crate::converter::view_model`] makes it). On the main keyboard the
+/// decimal point is this character alone ([`shortcut`],
+/// [`converter_shortcut`]), as upstream registers its decimal key's
+/// character under the locale's separator (KeyboardShortcutManager.cs:
+/// 430-433, 445-448); the keypad's decimal key types the point whatever
+/// it reads (NumberPad.xaml:115-123, VirtualKey `Decimal`).
+pub const DECIMAL_SEPARATOR: char = '.';
+
 /// Non-engine actions reachable from the keyboard on a calculator page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -206,7 +217,7 @@ pub fn shortcut(mode: CalcMode, kp: &KeyPress, shift_mode: ShiftMode) -> Option<
     let ch = kp.text()?;
     // The keypad's decimal key types the decimal point whatever the layout's
     // separator is.
-    if kp.keypad && matches!(ch, '.' | ',') && std_or_sci {
+    if decimal_key(kp, ch) && std_or_sci {
         return Some(Press(B::Decimal));
     }
 
@@ -253,7 +264,6 @@ pub fn shortcut(mode: CalcMode, kp: &KeyPress, shift_mode: ShiftMode) -> Option<
     let (lsh, rsh) = shift_keys(shift_mode);
     let b = match ch {
         '0'..='9' => B::DIGITS[ch as usize - '0' as usize],
-        '.' | ',' if std_or_sci => B::Decimal,
         '.' if prog => B::Nand,
         '/' => B::Divide,
         '*' => B::Multiply,
@@ -305,6 +315,13 @@ pub fn runs_under_sheet(action: Action) -> bool {
     )
 }
 
+/// Whether `kp`, typing `ch`, is the decimal point's key: the separator
+/// shown ([`DECIMAL_SEPARATOR`]) on the main keyboard, and the keypad's
+/// decimal key, whatever it types (`.` or `,`, by the layout).
+fn decimal_key(kp: &KeyPress, ch: char) -> bool {
+    ch == DECIMAL_SEPARATOR || (kp.keypad && matches!(ch, '.' | ','))
+}
+
 /// What a key press means on a converter page: a converter keypad id.
 pub fn converter_shortcut(kp: &KeyPress) -> Option<u32> {
     use crate::keys::conv;
@@ -321,7 +338,7 @@ pub fn converter_shortcut(kp: &KeyPress) -> Option<u32> {
         Key::Named(Named::Backspace) => conv::BACK,
         Key::Named(Named::F(9)) => conv::NEGATE,
         Key::Char('-') => conv::NEGATE,
-        Key::Char('.' | ',') => conv::DECIMAL,
+        Key::Char(c) if decimal_key(kp, c) => conv::DECIMAL,
         Key::Char(c) => conv::DIGIT0 + c.to_digit(10)?,
         Key::Named(_) => return None,
     })
@@ -649,6 +666,19 @@ mod tests {
         shortcut(mode, &kp, ShiftMode::Arithmetic)
     }
 
+    /// DECIMAL_SEPARATOR is the separator the calculator and the
+    /// converter show.
+    #[test]
+    fn the_decimal_separator_is_the_one_shown() {
+        let mut vm = calcvm::CalculatorViewModel::new();
+        for b in [B::One, B::Decimal, B::Five] {
+            vm.press(b);
+        }
+        assert_eq!(vm.display_value(), format!("1{DECIMAL_SEPARATOR}5"));
+        let config = unitconv::ViewModelConfig::default();
+        assert_eq!(config.number_format.decimal_separator, DECIMAL_SEPARATOR);
+    }
+
     #[test]
     fn typed_characters_and_letters() {
         use CalcMode::*;
@@ -735,6 +765,34 @@ mod tests {
         kp_comma.keypad = true;
         assert_eq!(sc(Standard, kp_comma), Some(Action::Press(B::Decimal)));
         assert_eq!(sc(Standard, KeyPress::char('7').alt()), None);
+        // The main keyboard's decimal point is the separator shown alone;
+        // the keypad's decimal key types it whatever it reads, and in the
+        // converter too. Programmer's . is Nand.
+        let keypad = |c| {
+            let mut kp = KeyPress::char(c);
+            kp.keypad = true;
+            kp
+        };
+        for mode in [Standard, Scientific] {
+            let point = Some(Action::Press(B::Decimal));
+            assert_eq!(sc(mode, KeyPress::char(DECIMAL_SEPARATOR)), point);
+            assert_eq!(sc(mode, KeyPress::char(',')), None, "{mode:?}");
+            assert_eq!(sc(mode, keypad('.')), point);
+            assert_eq!(sc(mode, keypad(',')), point);
+        }
+        assert_eq!(
+            sc(Programmer, KeyPress::char('.')),
+            Some(Action::Press(B::Nand))
+        );
+        assert_eq!(sc(Programmer, KeyPress::char(',')), None);
+        let decimal = Some(crate::keys::conv::DECIMAL);
+        assert_eq!(
+            converter_shortcut(&KeyPress::char(DECIMAL_SEPARATOR)),
+            decimal
+        );
+        assert_eq!(converter_shortcut(&KeyPress::char(',')), None);
+        assert_eq!(converter_shortcut(&keypad(',')), decimal);
+        assert_eq!(converter_shortcut(&keypad('.')), decimal);
     }
 
     #[test]
