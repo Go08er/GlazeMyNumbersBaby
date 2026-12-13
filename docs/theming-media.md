@@ -472,7 +472,7 @@ that has one; `false` stops the search and plays nothing.
 
 A key typed on the keyboard sounds the same as the key clicked. One
 whose button isn't on screen, or shows another function once the key has
-run, is heard in the window's middle.
+run, is heard in the window's middle; so is V, F-E's.
 
 An entry is a sound, or a table:
 
@@ -513,8 +513,8 @@ end
 a layer would see ([Events](theming.md#events)), in window coordinates,
 with `age` 0 and one more field, `pan`: where it happened across the
 window, −1 at the left edge to 1 at the right. A key typed whose button
-isn't on screen, or shows another function once the key has run, is
-heard but not drawn
+isn't on screen, shows another function once the key has run, or is F-E,
+is heard but not drawn
 ([Events](theming.md#events)): no layer sees it, and here its `rect` is
 the window and `x`, `y` its middle, so its `pan` is 0. `ctx` is what
 `style(ctx)` is given.

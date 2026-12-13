@@ -1340,16 +1340,12 @@ impl CalculatorPage {
                     layers.key_pressed(&pad, id, None);
                 }
             }
-            Route::Drawn(control @ (Control::Memory(_) | Control::FToE)) => {
-                let (button, action) = match control {
-                    Control::Memory(m) => (self.memory_button(m), Some(Does::Memory)),
-                    _ => (self.fe_btn.borrow().clone().map(|fe| fe.upcast()), None),
-                };
-                if let Some(button) = button {
+            Route::Drawn(Control::Memory(m)) => {
+                if let Some(button) = self.memory_button(m) {
                     // Typed: the keyboard's, as Space or Enter on it would
                     // be, not assistive technology's.
                     layers.key_activated();
-                    layers.pressed(&button, Source::Button, action);
+                    layers.pressed(&button, Source::Button, Some(Does::Memory));
                 }
             }
             Route::Heard(control) => {
@@ -1369,7 +1365,8 @@ impl CalculatorPage {
                     layers.heard_only(window.upcast_ref(), page, source, key, action);
                 }
             }
-            Route::Nothing => {}
+            // F-E, a toggle, is heard only ([`route`]).
+            Route::Drawn(Control::FToE) | Route::Nothing => {}
         }
     }
 
@@ -1422,7 +1419,6 @@ impl CalculatorPage {
         let vm = self.vm.borrow();
         let mut showing = Showing {
             keypad: self.keypads.borrow().get(&mode).is_some_and(on_screen),
-            fe: self.fe_btn.borrow().as_ref().is_some_and(on_screen),
             clear_entry: vm.shows_clear_entry(),
             second: self.second.get(),
             trig: (self.trig_inv.get(), self.hyp.get()),
@@ -1542,8 +1538,6 @@ struct Showing {
     /// A button for each of [`MEMORY`] (Programmer's bar has MS alone;
     /// keep on top, none).
     memory: [bool; 5],
-    /// F-E (Scientific's).
-    fe: bool,
     /// Scientific's and Programmer's C cell shows CE (a number is being
     /// entered), as upstream's ClearEntryButton shows in ClearButton's
     /// place while the input isn't empty
@@ -1568,7 +1562,6 @@ impl Default for Showing {
             keypad: false,
             flyouts: [false; 3],
             memory: [false; 5],
-            fe: false,
             clear_entry: false,
             second: false,
             trig: (false, false),
@@ -1596,8 +1589,9 @@ enum Route {
     /// At its control, which is on screen: shown pressed (a key) and told
     /// to layers and to sound there.
     Drawn(Control),
-    /// Its control isn't on screen: heard, not drawn. Sound is told of it,
-    /// in the window's middle; no layer is.
+    /// Its control isn't on screen, shows another function, or is F-E (a
+    /// toggle): heard, not drawn. Sound is told of it, in the window's
+    /// middle; no layer is.
     Heard(Control),
     /// It presses no control of this mode's: told nothing.
     Nothing,
@@ -1612,8 +1606,10 @@ enum Route {
 /// one of them visible, so the key is drawn only where its cell shows
 /// `b` after the press. Escape is drawn on Scientific's and Programmer's C
 /// cell (Clear leaves it showing C), Delete heard only (CE leaves it
-/// showing C too). Every key typed for a press has a control, so none is
-/// told nothing (the routing test).
+/// showing C too). F-E's key, V, is heard only: F-E is a toggle, and
+/// upstream lights no toggle up (LightUpButton returns at once for a
+/// ToggleButton, KeyboardShortcutManager.cs:38-45). Every key typed for a
+/// press has a control, so none is told nothing (the routing test).
 fn route(mode: CalcMode, b: B, showing: &Showing) -> Route {
     let Some(control) = control_of(mode, b) else {
         return Route::Nothing;
@@ -1625,7 +1621,8 @@ fn route(mode: CalcMode, b: B, showing: &Showing) -> Route {
             .iter()
             .zip(showing.memory)
             .any(|(each, shown)| *each == m && shown),
-        Control::FToE => showing.fe,
+        // A toggle: heard only.
+        Control::FToE => false,
     };
     if shown && face(mode, control, showing) == Some(b) {
         Route::Drawn(control)
@@ -2168,7 +2165,6 @@ mod tests {
     fn showing_in(mode: CalcMode, view: View, shift: ShiftMode, clear_entry: bool) -> Showing {
         let mut showing = Showing {
             keypad: !view.bits,
-            fe: mode == CalcMode::Scientific,
             clear_entry,
             second: view.second,
             trig: view.trig,
@@ -2289,7 +2285,8 @@ mod tests {
     /// keys, a closed flyout's, memory keys with no memory button showing,
     /// Delete in Scientific and Programmer (CE leaves its cell showing C),
     /// a 2nd function's key while 2nd shows the other, a trig variant's
-    /// while the flyout's toggles show another (Windows Calculator's rule:
+    /// while the flyout's toggles show another, and V, F-E's, which is a
+    /// toggle upstream never lights up (Windows Calculator's rule:
     /// its typed key runs its button's command, then lights up its
     /// buttons, which shows only where one is on screen; a cell of more
     /// than one function is its buttons in one place, the one shown
@@ -2376,7 +2373,8 @@ mod tests {
                             }
                             Control::FToE => {
                                 assert_eq!((mode, *b), (CalcMode::Scientific, B::FToE));
-                                true
+                                // A toggle: heard only, though on screen.
+                                false
                             }
                         };
                         assert_eq!(drawn, on_screen && own, "{at}: shows {shows}");
@@ -2436,6 +2434,10 @@ mod tests {
             assert!(has(CalcMode::Programmer, label), "{label}");
         }
         assert!(has(CalcMode::Standard, "CE") && has(CalcMode::Standard, "C"));
+        assert!(
+            !has(CalcMode::Scientific, "F-E"),
+            "F-E, a toggle, is heard only"
+        );
     }
 
     /// The cell's face after the press, row by row: Escape and Delete on
@@ -2450,7 +2452,6 @@ mod tests {
             let mut s = Showing {
                 keypad: true,
                 memory: [true; 5],
-                fe: true,
                 ..Showing::default()
             };
             if let Some(f) = flyout {
@@ -2568,7 +2569,6 @@ mod tests {
             keypad: true,
             flyouts: [true; 3],
             memory: [true; 5],
-            fe: true,
             ..Showing::default()
         };
         assert_eq!(
@@ -2591,6 +2591,11 @@ mod tests {
             route(CalcMode::Scientific, B::ClearEntry, &all),
             Route::Heard(Control::Keypad(B::Clear.id())),
             "CE leaves its cell showing C"
+        );
+        assert_eq!(
+            route(CalcMode::Scientific, B::FToE, &all),
+            Route::Heard(Control::FToE),
+            "F-E, a toggle, is heard only"
         );
         assert_eq!(
             route(CalcMode::Standard, B::Sin, &all),

@@ -1099,7 +1099,8 @@ press that brought it; ages fall in order, newest last.
   whose button shows another function once the key has run (Delete's CE
   in Scientific and Programmer, whose place shows C after it; a 2nd
   function's key while 2nd shows the first, and the other way round; a
-  trig variant the Trigonometry flyout's 2nd and hyp don't show), is
+  trig variant the Trigonometry flyout's 2nd and hyp don't show), or is
+  V, F-E's (a toggle, which Windows Calculator never lights up), is
   heard, not drawn, as in Windows Calculator: no layer is told of it,
   `sound` is ([Sound](theming-media.md#deciding-in-code)), and the
   `result` or `error` it brings has it as its `cause`. In keep-on-top the
@@ -1110,7 +1111,7 @@ For `press`:
 | `source` | What | `key` |
 |---|---|---|
 | `"key"` | A keypad key (also the graphing keypad's) | `{ id, kind }`: `kind` is `"number"`, `"operator"`, `"func"`, `"equals"`, `"toggle"` or `"other"`; `id` is a number that is the same for the same key every time. Use it for variety, not meaning. The graphing keypad's keys have no `id`. |
-| `"button"` | The memory row, F-E and their like | |
+| `"button"` | The memory row, F-E and their like (not the angle button, Programmer's radix list or its word-size button: they tell nothing, clicked or typed) | |
 | `"swap"` | The converter's swap button | |
 | `"date"` | A date was picked | |
 
@@ -1120,8 +1121,8 @@ For `press`:
   it as: the graphing keypad's digits and point are `"number"`, its other
   keys `"func"`.
 - `via` is `"pointer"`, `"keyboard"` (a key typed on the keyboard presses
-  the matching key on screen or, if it isn't on screen or shows another
-  function once the key has run, is heard but not
+  the matching key on screen or, if it isn't on screen, shows another
+  function once the key has run or is F-E, is heard but not
   drawn), or `"assistive"` (operated through the accessibility
   interface).
 - `action` is set when the control clears (`"clear"`: C, CE), deletes

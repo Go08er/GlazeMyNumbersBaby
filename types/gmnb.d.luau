@@ -876,8 +876,8 @@ export type Event = {
 	-- Seconds since it happened.
 	age: number,
 	-- (An option change comes from nowhere in particular: its rect is the
-	-- layer's own area. A key typed whose button isn't on screen, or
-	-- shows another function once the key has run, is heard, not drawn:
+	-- layer's own area. A key typed whose button isn't on screen, shows
+	-- another function once the key has run, or is F-E, is heard, not drawn:
 	-- no layer is told of it, and `sound` gets it with the window as its
 	-- rect, at its middle.)
 	-- Where: the press point, or the middle of `rect`. In the layer's

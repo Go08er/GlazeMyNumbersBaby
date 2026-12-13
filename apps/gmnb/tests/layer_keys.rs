@@ -327,6 +327,59 @@ fn a_typed_key_whose_cell_shows_another_function_is_heard_not_drawn() {
     assert_eq!(count("presses_heard_only"), 2, "{stats}");
 }
 
+/// V, F-E's key, is heard, not drawn, as Windows Calculator lights no
+/// toggle up (LightUpButton returns at once for a ToggleButton): in
+/// Scientific, V twice is told to `sound` in the window's middle and to no
+/// layer, while 7 is drawn at its key.
+#[test]
+fn a_typed_toggle_is_heard_not_drawn() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    let theme = Profile::new();
+    let folder = theme.path("theme");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("theme.luau"), TOLD).unwrap();
+    let err = run(
+        &display,
+        &[
+            ("GMNB_THEME", ""),
+            ("GMNB_THEME_DIR", folder.to_str().unwrap()),
+            ("GMNB_ACTIVE", "1"),
+            ("GMNB_SIZE", "480x720"),
+            ("GMNB_THEME_STATS", "600000"),
+            (
+                "GMNB_STEPS",
+                "keys:{alt+2};wait:500;keys:v;keys:v;keys:7;quit",
+            ),
+        ],
+        30_000,
+    );
+    let presses: Vec<&str> = err
+        .lines()
+        .filter(|l| l.starts_with("gmnb theme "))
+        .filter_map(|l| l.split_once(": told press ").map(|(_, t)| t))
+        .collect();
+    assert_eq!(presses.len(), 3, "{err}");
+    let heard: Vec<bool> = presses.iter().map(|p| p.contains(" pan=0.000 ")).collect();
+    assert_eq!(heard, [true, true, false], "V, V, 7: {err}");
+    assert!(presses[2].contains(" key=137 "), "{err}");
+    let stats = err
+        .lines()
+        .find(|l| l.starts_with("theme: "))
+        .unwrap_or_else(|| panic!("{err}"));
+    let count = |name: &str| -> u64 {
+        let at = stats
+            .find(&format!(" {name}: "))
+            .unwrap_or_else(|| panic!("{stats}"));
+        let digits = stats[at + name.len() + 3..].split(|c: char| !c.is_ascii_digit());
+        digits.into_iter().next().unwrap().parse().unwrap()
+    };
+    assert_eq!(count("presses_told"), 1, "{stats}");
+    assert_eq!(count("presses_heard_only"), 2, "{stats}");
+}
+
 /// While the narrow window's History and Memory sheet is open, the
 /// keypad's keys and the memory keys do nothing, as Windows Calculator
 /// disables OpsPanel and the memory buttons under its History and Memory
