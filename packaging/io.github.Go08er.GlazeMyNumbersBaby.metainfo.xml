@@ -80,7 +80,7 @@
         <ul>
           <li>When Restore built-in themes can't write a built-in theme you had deleted, its message now says to press Restore again, not that the next start tries again</li>
           <li>Restore built-in themes reloads the built-in theme you're using from the folder it rewrites, so the theme's animation starts over once</li>
-          <li>Keys typed for the memory buttons, for F-E and for functions only a flyout has now reach themes as presses, as clicks do</li>
+          <li>Keys typed for the memory buttons, for F-E, for the inverse and hyperbolic trig functions, for Programmer's &lt; and &gt; in every shift mode and for functions only a flyout has now reach themes as presses, as clicks do. Where the key's button isn't on screen (the bit-toggling keypad, a closed flyout, memory keys with no memory button), the theme hears the press but draws nothing, as Windows Calculator shows nothing there</li>
           <li>Settings' Open themes folder and Restore built-in themes buttons have their padding back</li>
           <li>The 256 MiB memory limit now also applies while a WebAssembly theme declares its sounds and while a Luau theme hands a draw call a table: a theme that reaches it there is switched off for the session, as anywhere else</li>
           <li>The libraries GMNB is built from are updated: Wasmtime, the WebAssembly runtime, and serde_json for their security fixes, and Luau, which Luau themes run on, to 0.748</li>
