@@ -51,6 +51,10 @@ pub struct Cover {
     pub target: bool,
     /// The sidebar is open.
     pub sidebar: bool,
+    /// Keep on top: the navigation is hidden, and its shortcuts switch
+    /// nothing, as upstream's (CanNavigateModeByShortcut,
+    /// KeyboardShortcutManager.cs:575-586, `!vm.IsAlwaysOnTop`).
+    pub on_top: bool,
 }
 
 /// Where a key goes.
@@ -69,15 +73,17 @@ pub enum Route {
 /// Where `kp` goes, given what is covered (R14-M-06). Alt+1…5 is the
 /// navigation's: refused only while a dialog covers that too (under the
 /// sidebar it is the sidebar's own shortcut; under the History sheet the
-/// header's menu can switch as well). Copy and paste read and change the
-/// page's target: refused while it is covered. Escape closes an open
+/// header's menu can switch as well), and in keep on top, which hides the
+/// navigation (upstream's switches no mode there). Copy and paste read
+/// and change the page's target: refused while it is covered. Escape
+/// closes an open
 /// sidebar nothing covers, whatever is held with it (as it closes a GTK
 /// popover, a flyout included, and DGMNB's overlays). Every other key is
 /// the page's: refused while the page is covered, and only its own
 /// layer's while just its target is.
 pub fn route(kp: &KeyPress, c: Cover) -> Route {
     match input::window_shortcut(kp) {
-        Some(WindowAction::SwitchMode(_)) if c.nav => return Route::Refused,
+        Some(WindowAction::SwitchMode(_)) if c.nav || c.on_top => return Route::Refused,
         Some(WindowAction::Copy | WindowAction::Paste) if c.target => return Route::Refused,
         Some(action) => return Route::Window(action),
         None => {}
@@ -1234,6 +1240,8 @@ impl Window {
             page: layers.covers(&page.widget()),
             target: layers.covers(&page.target()),
             sidebar: self.split.shows_sidebar(),
+            // The class keep on top's hook gives the window.
+            on_top: self.win.has_css_class("wc-compact"),
         }
     }
 
@@ -1450,8 +1458,8 @@ mod tests {
 
     /// R14-M-06: a covered target takes no key, copy or paste (Settings,
     /// the sidebar, the History sheet); Alt+1…5 is refused only under a
-    /// dialog; the History sheet takes its own keys; Escape closes an
-    /// open sidebar only when nothing covers it.
+    /// dialog and in keep on top; the History sheet takes its own keys;
+    /// Escape closes an open sidebar only when nothing covers it.
     #[test]
     fn keys_reach_nothing_covered() {
         let open = Cover::default();
@@ -1460,18 +1468,21 @@ mod tests {
             page: true,
             target: true,
             sidebar: false,
+            on_top: false,
         };
         let sidebar = Cover {
             nav: false,
             page: true,
             target: true,
             sidebar: true,
+            on_top: false,
         };
         let sheet = Cover {
             nav: false,
             page: false,
             target: true,
             sidebar: false,
+            on_top: false,
         };
         let seven = KeyPress::char('7');
         let ctrl_v = KeyPress::char('v').ctrl();
@@ -1506,6 +1517,21 @@ mod tests {
         assert_eq!(route(&alt_2, dialog), Route::Refused);
         assert_eq!(route(&alt_2, sidebar), scientific);
         assert_eq!(route(&alt_2, sheet), scientific);
+
+        // Keep on top: no mode shortcut switches, as upstream's; the
+        // page's keys, copy and paste go on as without it.
+        let on_top = Cover {
+            on_top: true,
+            ..open
+        };
+        for d in '1'..='5' {
+            let k = KeyPress::char(d).alt();
+            assert_eq!(route(&k, on_top), Route::Refused, "{k:?} on top");
+        }
+        assert_eq!(route(&seven, on_top), Route::Page);
+        assert_eq!(route(&ctrl_h, on_top), Route::Page);
+        assert_eq!(route(&ctrl_c, on_top), Route::Window(WindowAction::Copy));
+        assert_eq!(route(&ctrl_v, on_top), Route::Window(WindowAction::Paste));
 
         assert_eq!(route(&escape, sidebar), Route::CloseSidebar);
         let dialog_over_sidebar = Cover {
@@ -1691,6 +1717,7 @@ mod tests {
             page: true,
             target: true,
             sidebar: true,
+            on_top: false,
         };
         let escape = KeyPress::named(Named::Escape);
         for k in [

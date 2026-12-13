@@ -1812,6 +1812,9 @@ impl CalculatorPage {
                 self.flash(b);
                 self.sync(None);
             }
+            // Keep on top disables upstream's History button, Ctrl+H's
+            // (Calculator.xaml:673-682, IsEnabled: not IsAlwaysOnTop).
+            Action::ToggleHistory if self.compact.get() => {}
             Action::ToggleHistory | Action::ClearHistory => self.history_key(action),
             Action::Angle(u) => self.set_angle(u),
             Action::Radix(r) => self.set_radix(r),

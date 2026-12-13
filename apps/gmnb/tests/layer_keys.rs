@@ -375,6 +375,47 @@ fn under_the_narrow_sheet_the_keypad_and_memory_keys_do_nothing() {
     );
 }
 
+/// Keep on top: the mode shortcuts and Ctrl+H do nothing, as in Windows
+/// Calculator, which switches no mode by its shortcuts there
+/// (CanNavigateModeByShortcut) and disables its History button. In a
+/// narrow window, Alt+2 and Ctrl+H on top, then back to the full view:
+/// still Standard (V, Scientific's F-E, is nothing there) and no sheet
+/// open over the keys (7 is told).
+#[test]
+fn keep_on_top_mode_keys_and_ctrl_h_do_nothing() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    let theme = Profile::new();
+    let folder = theme.path("theme");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("theme.luau"), TOLD).unwrap();
+    let err = run(
+        &display,
+        &[
+            ("GMNB_THEME", ""),
+            ("GMNB_THEME_DIR", folder.to_str().unwrap()),
+            ("GMNB_ACTIVE", "1"),
+            ("GMNB_SIZE", "360x640"),
+            ("GMNB_THEME_STATS", "600000"),
+            (
+                "GMNB_STEPS",
+                "keys:{alt+up};wait:500;keys:{alt+2};wait:500;keys:{ctrl+h};wait:500;\
+                 keys:{alt+down};wait:500;keys:v;keys:7;quit",
+            ),
+        ],
+        30_000,
+    );
+    let presses: Vec<&str> = err
+        .lines()
+        .filter(|l| l.starts_with("gmnb theme "))
+        .filter_map(|l| l.split_once(": told press ").map(|(_, t)| t))
+        .collect();
+    assert_eq!(presses.len(), 1, "{err}");
+    assert!(presses[0].contains(" key=137 "), "{err}");
+}
+
 /// Keep on top: the memory keys do nothing (Windows Calculator disables
 /// MC, MR, M+, M− and MS there). No theme is told of Ctrl+M or Ctrl+P,
 /// and the memory stays empty: back in the full view, Ctrl+R (MR, with

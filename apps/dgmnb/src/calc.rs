@@ -491,6 +491,9 @@ impl CalcPage {
                 self.vm.press(b);
                 self.after_press();
             }
+            // Keep on top disables upstream's History button, Ctrl+H's
+            // (Calculator.xaml:673-682, IsEnabled: not IsAlwaysOnTop).
+            Action::ToggleHistory if compact => return false,
             // Ctrl+H. Docked, it chooses the History list. In a narrow
             // window it is the header's History button (OpenPanel): the
             // sheet opens on History, shows History if it was showing
@@ -1580,6 +1583,22 @@ mod tests {
         p.popup = None;
         p.set_mode(CalcMode::Standard);
         assert_eq!(typed(&mut p, "{esc}4", true).0, "4");
+    }
+
+    /// In keep on top Ctrl+H does nothing, as upstream disables its
+    /// History button there: no sheet opens, and the list shown stays.
+    #[test]
+    fn keep_on_top_ctrl_h_does_nothing() {
+        let ctrl_h = input::parse_chord("ctrl+h").unwrap();
+        let mut p = CalcPage::new(None);
+        with_cx(false, |cx| p.update(Msg::Tab(Tab::Memory), cx));
+        for wide in [false, true] {
+            assert!(!with_cx(wide, |cx| p.key(&ctrl_h, cx, true)));
+            assert_eq!((p.popup, p.tab), (None, Tab::Memory), "wide: {wide}");
+        }
+        // Out of it, Ctrl+H opens the sheet on History.
+        assert!(with_cx(false, |cx| p.key(&ctrl_h, cx, false)));
+        assert_eq!((p.popup, p.tab), (Some(Popup::Panel), Tab::History));
     }
 
     /// In keep on top the memory keys (Ctrl+L, R, P, Q and M) do nothing,

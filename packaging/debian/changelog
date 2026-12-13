@@ -8,7 +8,8 @@ gmnb (0.4.1-1) unstable; urgency=medium
     theme key presses, keep-on-top's memory keys and Settings' buttons.
   * Keys follow Windows Calculator more closely: under the narrow History
     and Memory sheet only its own keys, the angle keys, F-E and the radix
-    and word-size keys run.
+    and word-size keys run; in keep-on-top Ctrl+H and the mode shortcuts
+    do nothing.
   * Libraries updated: Wasmtime and serde_json for their security fixes,
     and Luau to 0.748.
   * Currency rates are now fetched with post-quantum hybrid key exchange

@@ -163,9 +163,10 @@ and why.
   design's does with its History flyout (`ToggleHistoryFlyout`): it
   opens the sheet on History, shows History over an open Memory sheet,
   closes the sheet that is showing History, and does nothing in
-  Programmer, which has no History. In a wide window, where the lists
-  are docked, it chooses the History list; the design's key does
-  nothing there.
+  Programmer, which has no History. In keep on top it does nothing, as
+  the design disables its History button there. In a wide window, where
+  the lists are docked, it chooses the History list; the design's key
+  does nothing there.
 - **A slider keeps its settings while no equation uses it.** The
   original reads an equation only when it is submitted (Enter, or the
   focus leaving the box) and then forgets the variables no equation uses;

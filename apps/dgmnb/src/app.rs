@@ -1547,10 +1547,9 @@ impl App {
             });
             return;
         }
-        if self.mode.page() == PageKind::Calculator
-            && self.calc.as_ref().is_some_and(CalcPage::sheet_open)
-            && refused_under_sheet(&kp)
-        {
+        let sheet = self.mode.page() == PageKind::Calculator
+            && self.calc.as_ref().is_some_and(CalcPage::sheet_open);
+        if refused(&kp, sheet, self.compact) {
             return;
         }
         if let Some(a) = input::window_shortcut(&kp) {
@@ -2953,17 +2952,20 @@ pub(crate) fn draw_licences(f: &mut Frame, full: Rect) {
     }
 }
 
-/// Whether `kp` is refused while the calculator's narrow History and
-/// Memory sheet covers it, before the calculator's own keys
-/// ([`CalcPage::key`], which takes the sheet's): copy and paste, which read
-/// and change what it covers, and keep on top's keys, as GMNB refuses them
-/// there (window::route, and its page's `layer_key_pressed`). Alt+1…5 and
-/// Escape, which closes it, are not.
-fn refused_under_sheet(kp: &KeyPress) -> bool {
-    matches!(
-        input::window_shortcut(kp),
-        Some(WindowAction::Copy | WindowAction::Paste)
-    ) || input::compact_shortcut(kp).is_some()
+/// Whether `kp` is refused before the page's own keys, while the
+/// calculator's narrow History and Memory sheet covers it (`sheet`) or in
+/// keep on top (`on_top`), as GMNB refuses it (window::route, and its
+/// calculator page's `layer_key_pressed`). Under the sheet: copy and
+/// paste, which read and change what it covers, and keep on top's keys
+/// (the calculator's own keys are its, [`CalcPage::key`]; Alt+1…5 and
+/// Escape, which closes it, are not refused). In keep on top: the mode
+/// shortcuts, as upstream's switch no mode there
+/// (CanNavigateModeByShortcut, KeyboardShortcutManager.cs:575-586).
+fn refused(kp: &KeyPress, sheet: bool, on_top: bool) -> bool {
+    let window = input::window_shortcut(kp);
+    let under_sheet = matches!(window, Some(WindowAction::Copy | WindowAction::Paste))
+        || input::compact_shortcut(kp).is_some();
+    (sheet && under_sheet) || (on_top && matches!(window, Some(WindowAction::SwitchMode(_))))
 }
 
 #[cfg(test)]
@@ -2985,7 +2987,8 @@ mod tests {
             "alt+up",
             "alt+down",
         ] {
-            assert!(refused_under_sheet(&chord(c)), "{c}");
+            assert!(refused(&chord(c), true, false), "{c}");
+            assert!(!refused(&chord(c), false, false), "{c}");
         }
         for c in [
             "alt+1",
@@ -2996,7 +2999,24 @@ mod tests {
             "f3",
             "7",
         ] {
-            assert!(!refused_under_sheet(&chord(c)), "{c}");
+            assert!(!refused(&chord(c), true, false), "{c}");
+        }
+    }
+
+    /// In keep on top the mode shortcuts switch nothing, as upstream's
+    /// (CanNavigateModeByShortcut: not IsAlwaysOnTop), and GMNB's;
+    /// copy, paste, the way back (Alt+Down) and the calculator's keys are
+    /// not refused.
+    #[test]
+    fn keep_on_top_refuses_the_mode_shortcuts() {
+        let chord = |c: &str| input::parse_chord(c).unwrap();
+        for d in 1..=5 {
+            let c = format!("alt+{d}");
+            assert!(refused(&chord(&c), false, true), "{c}");
+            assert!(!refused(&chord(&c), false, false), "{c}");
+        }
+        for c in ["ctrl+c", "ctrl+v", "alt+down", "ctrl+h", "7", "escape"] {
+            assert!(!refused(&chord(c), false, true), "{c}");
         }
     }
 
