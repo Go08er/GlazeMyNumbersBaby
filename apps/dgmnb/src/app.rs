@@ -1547,9 +1547,7 @@ impl App {
             });
             return;
         }
-        let sheet = self.mode.page() == PageKind::Calculator
-            && self.calc.as_ref().is_some_and(CalcPage::sheet_open);
-        if refused(&kp, sheet, self.nav || self.settings, self.compact) {
+        if refused(&kp, self.over()) {
             return;
         }
         if let Some(a) = input::window_shortcut(&kp) {
@@ -1583,6 +1581,18 @@ impl App {
         };
         if handled {
             self.redraw();
+        }
+    }
+
+    /// What is open over the page as a key comes ([`refused`]).
+    fn over(&self) -> Over {
+        Over {
+            sheet: self.mode.page() == PageKind::Calculator
+                && self.calc.as_ref().is_some_and(CalcPage::sheet_open),
+            nav: self.nav,
+            // The licences are opened from Settings' About, over it.
+            settings: self.settings || self.licences,
+            on_top: self.compact,
         }
     }
 
@@ -2966,37 +2976,83 @@ pub(crate) fn draw_licences(f: &mut Frame, full: Rect) {
     }
 }
 
-/// Whether `kp` is refused before the page's own keys, while the
-/// calculator's narrow History and Memory sheet covers it (`sheet`), the
-/// navigation or Settings is open (`nav`) or in keep on top (`on_top`),
-/// as GMNB refuses it (window::route, and its
-/// calculator page's `layer_key_pressed`). Under the sheet: copy and
-/// paste, which read and change what it covers, and keep on top's keys
-/// (the calculator's own keys are its, [`CalcPage::key`]; Alt+1…5 and
-/// Escape, which closes it, are not refused). While the navigation or
-/// Settings is open (`nav`): copy and paste, as upstream's, whose Ctrl+C,
-/// Ctrl+V, Ctrl+Insert and Shift+Insert are hidden buttons' shortcuts
-/// (MainPage.xaml:88-104) that HonorShortcuts(false) turns off while its
-/// pane is open (MainPage.xaml.cs:371-374) and while its Settings popup
-/// is (Popup_Opened, :417-421), as it does the calculator's keys
-/// (refused after the window's shortcuts, as GMNB's page is under its
-/// sidebar and its Settings dialog); its Alt+1…5, which that doesn't
-/// reach (OnAcceleratorKeyActivated), and Escape, which closes the
-/// navigation, are not refused. In keep on top: the mode shortcuts, as
-/// upstream's switch no mode there (CanNavigateModeByShortcut,
-/// KeyboardShortcutManager.cs:575-586).
-fn refused(kp: &KeyPress, sheet: bool, nav: bool, on_top: bool) -> bool {
+/// What is open over the page as a key comes ([`refused`]).
+#[derive(Clone, Copy, Debug, Default)]
+struct Over {
+    /// The calculator's narrow History and Memory sheet, over its keys.
+    sheet: bool,
+    /// The navigation.
+    nav: bool,
+    /// Settings, with About and the licences in it.
+    settings: bool,
+    /// Keep on top.
+    on_top: bool,
+}
+
+/// Whether the mode shortcuts switch the mode, given what is open:
+/// neither while Settings is open (About and the licences are in it),
+/// which hides upstream's navigation view, whose shortcuts they are
+/// (MainPage.xaml:133, NavView collapsed while its Settings popup is
+/// open; CanNavigateModeByShortcut, KeyboardShortcutManager.cs:575-586,
+/// asks that it be visible), as GMNB's Settings dialog covers its
+/// navigation; nor in keep on top, as upstream's switch no mode there
+/// (`!vm.IsAlwaysOnTop`). Under the navigation and under the sheet they
+/// still switch, as upstream's and GMNB's do.
+fn switches(over: Over) -> bool {
+    !over.settings && !over.on_top
+}
+
+/// Whether `kp` is refused before the page's own keys, given what is open
+/// over the page (`over`), as GMNB refuses it (window::route, and its
+/// calculator page's `layer_key_pressed`).
+///
+/// - Under the sheet: copy and paste, which read and change what it
+///   covers, and keep on top's keys (the calculator's own keys are its,
+///   [`CalcPage::key`]; Alt+1…5 and Escape, which closes it, are not
+///   refused).
+/// - While the navigation or Settings is open: copy and paste, as
+///   upstream's, whose Ctrl+C, Ctrl+V, Ctrl+Insert and Shift+Insert are
+///   hidden buttons' shortcuts (MainPage.xaml:88-104) that
+///   HonorShortcuts(false) turns off while its pane is open
+///   (MainPage.xaml.cs:371-374) and while its Settings popup is
+///   (Popup_Opened, :417-421), as it does the calculator's keys (refused
+///   after the window's shortcuts, as GMNB's page is under its sidebar
+///   and its Settings dialog). Escape, which closes the navigation, is not
+///   refused.
+/// - The mode shortcuts, where they switch nothing ([`switches`]): in
+///   keep on top, and while Settings is open.
+fn refused(kp: &KeyPress, over: Over) -> bool {
     let window = input::window_shortcut(kp);
     let copy_paste = matches!(window, Some(WindowAction::Copy | WindowAction::Paste));
     let under_sheet = copy_paste || input::compact_shortcut(kp).is_some();
-    (sheet && under_sheet)
-        || (nav && copy_paste)
-        || (on_top && matches!(window, Some(WindowAction::SwitchMode(_))))
+    (over.sheet && under_sheet)
+        || ((over.nav || over.settings) && copy_paste)
+        || (matches!(window, Some(WindowAction::SwitchMode(_))) && !switches(over))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const OPEN: Over = Over {
+        sheet: false,
+        nav: false,
+        settings: false,
+        on_top: false,
+    };
+    const SHEET: Over = Over {
+        sheet: true,
+        ..OPEN
+    };
+    const NAV: Over = Over { nav: true, ..OPEN };
+    const SETTINGS: Over = Over {
+        settings: true,
+        ..OPEN
+    };
+    const ON_TOP: Over = Over {
+        on_top: true,
+        ..OPEN
+    };
 
     /// Under the calculator's narrow History and Memory sheet, copy,
     /// paste and keep on top's keys are refused, as GMNB's; Alt+1…5,
@@ -3013,8 +3069,8 @@ mod tests {
             "alt+up",
             "alt+down",
         ] {
-            assert!(refused(&chord(c), true, false, false), "{c}");
-            assert!(!refused(&chord(c), false, false, false), "{c}");
+            assert!(refused(&chord(c), SHEET), "{c}");
+            assert!(!refused(&chord(c), OPEN), "{c}");
         }
         for c in [
             "alt+1",
@@ -3025,7 +3081,7 @@ mod tests {
             "f3",
             "7",
         ] {
-            assert!(!refused(&chord(c), true, false, false), "{c}");
+            assert!(!refused(&chord(c), SHEET), "{c}");
         }
     }
 
@@ -3033,18 +3089,18 @@ mod tests {
     /// upstream's (HonorShortcuts(false) while its pane is open) and
     /// GMNB's (its sidebar covers the page); Alt+1…5 and Escape are not
     /// (the calculator's keys are refused after the window's shortcuts).
-    /// So are they while Settings is open, which route_key tells it as it
-    /// tells it the navigation (`self.nav || self.settings`), as
-    /// upstream's Settings popup and GMNB's Settings dialog refuse them.
+    /// So are they while Settings is open, as upstream's Settings popup
+    /// and GMNB's Settings dialog refuse them.
     #[test]
     fn the_navigation_refuses_copy_and_paste() {
         let chord = |c: &str| input::parse_chord(c).unwrap();
         for c in ["ctrl+c", "ctrl+v", "ctrl+insert", "shift+insert"] {
-            assert!(refused(&chord(c), false, true, false), "{c}");
-            assert!(!refused(&chord(c), false, false, false), "{c}");
+            assert!(refused(&chord(c), NAV), "{c}");
+            assert!(refused(&chord(c), SETTINGS), "{c}");
+            assert!(!refused(&chord(c), OPEN), "{c}");
         }
         for c in ["alt+1", "alt+3", "escape"] {
-            assert!(!refused(&chord(c), false, true, false), "{c}");
+            assert!(!refused(&chord(c), NAV), "{c}");
         }
     }
 
@@ -3057,11 +3113,36 @@ mod tests {
         let chord = |c: &str| input::parse_chord(c).unwrap();
         for d in 1..=5 {
             let c = format!("alt+{d}");
-            assert!(refused(&chord(&c), false, false, true), "{c}");
-            assert!(!refused(&chord(&c), false, false, false), "{c}");
+            assert!(refused(&chord(&c), ON_TOP), "{c}");
+            assert!(!refused(&chord(&c), OPEN), "{c}");
         }
         for c in ["ctrl+c", "ctrl+v", "alt+down", "ctrl+h", "7", "escape"] {
-            assert!(!refused(&chord(c), false, false, true), "{c}");
+            assert!(!refused(&chord(c), ON_TOP), "{c}");
+        }
+    }
+
+    /// While Settings is open, About and the licences in it, the mode
+    /// shortcuts switch nothing, as GMNB's under its Settings dialog and
+    /// upstream's, whose Settings hides the navigation view they go
+    /// through (MainPage.xaml:133). They switched, closing Settings, or
+    /// leaving the licences open over the mode switched to. Under the
+    /// navigation and the sheet they still switch.
+    #[test]
+    fn settings_refuses_the_mode_shortcuts() {
+        let chord = |c: &str| input::parse_chord(c).unwrap();
+        assert!(!switches(SETTINGS));
+        assert!(!switches(Over {
+            nav: true,
+            ..SETTINGS
+        }));
+        for over in [OPEN, NAV, SHEET] {
+            assert!(switches(over), "{over:?}");
+        }
+        for d in 1..=5 {
+            let c = format!("alt+{d}");
+            assert!(refused(&chord(&c), SETTINGS), "{c}");
+            assert!(!refused(&chord(&c), NAV), "{c}");
+            assert!(!refused(&chord(&c), SHEET), "{c}");
         }
     }
 
