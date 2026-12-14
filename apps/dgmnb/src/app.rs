@@ -850,6 +850,10 @@ impl App {
         let size = g.window.inner_size();
         let scale = g.window.scale_factor();
         let maximized = g.window.is_maximized();
+        // The calculator closes its narrow sheet as it is laid out docked
+        // (CalcPage::set_docked): the focus then goes back as when any
+        // popup closes, unless what it goes to isn't drawn.
+        let (popup_was, focus_was) = (self.page_popup_open(), self.input.focus);
         let drawn = (|| {
             let w = NonZeroU32::new(size.width)?;
             let h = NonZeroU32::new(size.height)?;
@@ -870,6 +874,20 @@ impl App {
             self.hits = hits;
             self.hits_stale.set(false);
             again = stale;
+            if popup_was && !self.page_popup_open() {
+                let back = popup_focus(
+                    true,
+                    false,
+                    focus_was,
+                    self.input.focus,
+                    &mut self.popup_return,
+                );
+                let back = back.filter(|f| self.hits.iter().any(|h| h.id == *f));
+                if back != self.input.focus {
+                    self.input.focus = back;
+                    again = true;
+                }
+            }
             // A focused scroll view whose content now fits isn't a stop
             // any more: let go of it.
             if let Some(f) = self.input.focus

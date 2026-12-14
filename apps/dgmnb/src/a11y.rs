@@ -851,6 +851,13 @@ mod tests {
             press(&mut p, "7+8");
             p.popup = Some(popup);
             check_modal(&format!("{popup:?}"), |f, r, page, over| {
+                // The History and Memory sheet is the narrow window's: a
+                // wide one docks the lists and closes it.
+                let r = if popup == Popup::Panel {
+                    Rect::new(r.x, r.y, 400.0, r.h)
+                } else {
+                    r
+                };
                 if page {
                     p.view(f, r, false);
                 }

@@ -87,6 +87,10 @@ pub struct CalcPage {
     /// When Ctrl+H last ran in a narrow window, while the header's History
     /// button is lit up ([`CalcPage::history_lit`]).
     history_lit: Option<Instant>,
+    /// Whether the History and Memory lists are docked beside the keys,
+    /// as the page was last laid out ([`CalcPage::set_docked`]): wide, and
+    /// not keep on top.
+    docked: bool,
 }
 
 /// How long a typed key's buttons are lit up (GMNB's `wc-flash`).
@@ -149,6 +153,7 @@ impl CalcPage {
             paren_focused: false,
             lit: None,
             history_lit: None,
+            docked: false,
         }
     }
 
@@ -236,9 +241,27 @@ impl CalcPage {
     }
 
     /// Whether the narrow window's History and Memory sheet is open over
-    /// the keys.
+    /// the keys: never while the lists are docked.
     pub fn sheet_open(&self) -> bool {
-        self.popup == Some(Popup::Panel)
+        self.popup == Some(Popup::Panel) && !self.docked
+    }
+
+    /// The page laid out with its History and Memory lists docked beside
+    /// the keys (wide, and not keep on top) or not, as upstream's layout
+    /// visual state changes (OnLayoutVisualStateCompleted,
+    /// Calculator.xaml.cs:494-497, which runs UpdatePanelViewState). Docked,
+    /// upstream's UpdateHistoryState and UpdateMemoryState close their
+    /// flyouts (:333-337, :354-358): the narrow sheet closes, and the docked
+    /// panel shows the list the sheet was on. It stayed open over the keys
+    /// of a widened window, which then took none.
+    pub fn set_docked(&mut self, docked: bool) {
+        if self.docked == docked {
+            return;
+        }
+        self.docked = docked;
+        if docked && self.popup == Some(Popup::Panel) {
+            self.popup = None;
+        }
     }
 
     pub fn save(&self) -> serde_json::Value {
@@ -493,6 +516,11 @@ impl CalcPage {
                 }
             }
             Msg::MemoryClearAll => self.press(B::MemoryClear),
+            // Docked, an opener (the wide programmer bar's M▾) shows its
+            // list beside the keys and opens nothing, as GMNB's M▾ and as
+            // upstream's, whose ToggleMemoryFlyout does nothing docked
+            // (Calculator.xaml.cs:767-772; its M▾ is hidden there).
+            Msg::OpenPanel(tab) if self.docked => self.tab = tab,
             Msg::OpenPanel(tab) => {
                 // The same opener closes its sheet; the other selects
                 // the list it names instead of keeping the previous tab.
@@ -611,6 +639,7 @@ impl CalcPage {
     pub fn view(&mut self, f: &mut Frame, area: Rect, compact: bool) {
         let mode = self.vm.mode();
         let wide = area.w >= WIDE && !compact;
+        self.set_docked(wide);
         let (main, panel) = if wide {
             let (p, m) = area.take_right(PANEL_W);
             (m, Some(p))
@@ -1544,6 +1573,115 @@ mod tests {
             language_separator: '.',
         };
         run(&mut cx)
+    }
+
+    /// Lays the page out `w` wide (keep on top if `compact`), as a frame
+    /// does: the hits it draws.
+    fn laid_out(p: &mut CalcPage, w: f32, compact: bool) -> Vec<ui::Hit> {
+        let mut pm = tiny_skia::Pixmap::new(w as u32, 700).unwrap();
+        let (mut text, mut icons, input) = (
+            crate::text::Text::new(),
+            ui::Icons::default(),
+            ui::Input::default(),
+        );
+        let mut scrolls = std::collections::HashMap::new();
+        let mut f = Frame::new(
+            crate::gfx::Canvas::new(pm.as_mut(), 1.0, false),
+            &mut text,
+            &mut icons,
+            crate::theme::Theme::new(false, None),
+            &input,
+            &mut scrolls,
+            false,
+        );
+        let area = Rect::new(0.0, 46.0, w, 654.0);
+        p.view(&mut f, area, compact);
+        p.overlay(&mut f, area);
+        f.hits.clone()
+    }
+
+    /// What the hit `which` sends, clicked, in `hits`.
+    fn clicked(hits: &[ui::Hit], which: ui::Id) -> Msg {
+        match hits
+            .iter()
+            .rev()
+            .find(|h| h.id == which)
+            .and_then(|h| h.msg.clone())
+        {
+            Some(AppMsg::Calc(m)) => m,
+            other => panic!("{which:?}: {other:?}"),
+        }
+    }
+
+    /// Types `keys`; true if each was taken.
+    fn type_keys(p: &mut CalcPage, keys: &str, wide: bool) -> bool {
+        input::parse_key_script(keys)
+            .iter()
+            .all(|k| with_cx(wide, |cx| p.key(k, cx, false)))
+    }
+
+    /// The narrow sheet closes as the window widens, as upstream's
+    /// UpdateHistoryState and UpdateMemoryState close their flyouts once
+    /// docked (Calculator.xaml.cs:333-337, 354-358): the docked panel shows
+    /// the list it was on, and the keys typed then go in. They went
+    /// nowhere: the sheet stayed open, and took them. Narrow, its
+    /// refusals are as they were.
+    #[test]
+    fn widening_closes_the_sheet() {
+        for tab in [Tab::History, Tab::Memory] {
+            let mut p = CalcPage::new(None);
+            laid_out(&mut p, 400.0, false);
+            with_cx(false, |cx| p.update(Msg::OpenPanel(tab), cx));
+            assert!(p.sheet_open(), "{tab:?}");
+            assert!(
+                !type_keys(&mut p, "5", false),
+                "{tab:?}: a key under the sheet"
+            );
+            assert!(!with_cx(false, |cx| p.key(
+                &KeyPress::char('p').ctrl(),
+                cx,
+                false
+            )));
+            assert_eq!(p.vm.display_value(), "0");
+            laid_out(&mut p, 800.0, false);
+            assert!(!p.sheet_open(), "{tab:?}");
+            assert_eq!((p.popup, p.tab), (None, tab));
+            assert!(type_keys(&mut p, "12", true), "{tab:?}");
+            assert_eq!(p.vm.display_value(), "12", "{tab:?}");
+        }
+        // The hook alone, as a resize lays the page out; narrowed again, the
+        // sheet stays closed, and keep on top docks nothing.
+        let mut p = CalcPage::new(None);
+        with_cx(false, |cx| p.update(Msg::OpenPanel(Tab::History), cx));
+        p.set_docked(true);
+        assert_eq!(p.popup, None);
+        p.set_docked(false);
+        assert_eq!(p.popup, None);
+        laid_out(&mut p, 800.0, true);
+        assert!(!p.docked);
+    }
+
+    /// The wide programmer bar's M▾ shows the docked Memory list and opens
+    /// nothing, as GMNB's M▾ (and upstream's ToggleMemoryFlyout, which does
+    /// nothing docked): the keys typed then go in. It opened the sheet
+    /// over the wide window, whose keys then took nothing. Narrow, it
+    /// opens the sheet, as before.
+    #[test]
+    fn a_wide_memory_button_opens_nothing() {
+        let mut p = CalcPage::new(None);
+        p.set_mode(CalcMode::Programmer);
+        assert!(type_keys(&mut p, "{ctrl+m}", true), "MS");
+        let hits = laid_out(&mut p, 800.0, false);
+        with_cx(true, |cx| p.update(clicked(&hits, id("mem-toggle")), cx));
+        assert_eq!((p.popup, p.tab), (None, Tab::Memory));
+        assert!(!p.sheet_open());
+        assert!(type_keys(&mut p, "12", true));
+        assert_eq!(p.vm.display_value(), "12");
+        let hits = laid_out(&mut p, 400.0, false);
+        with_cx(false, |cx| p.update(clicked(&hits, id("mem-toggle")), cx));
+        assert!(p.sheet_open());
+        assert!(!type_keys(&mut p, "3", false));
+        assert_eq!(p.vm.display_value(), "12");
     }
 
     /// The language's decimal separator reaches the calculator's and the

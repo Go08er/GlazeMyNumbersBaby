@@ -148,6 +148,10 @@ done
   between Standard, Scientific and Programmer, or to Date, closes the
   History and Memory sheet (in DGMNB, which closed it on the first
   already, switching to one of those three closes Date's calendar too)
+- The History and Memory lists follow Windows Calculator: in DGMNB the
+  narrow sheet closes as the window widens, the lists beside the keys
+  showing the one it was on, and in a wide window Programmer's M▾
+  shows the Memory list beside the keys and opens nothing, as in GMNB
 - Libraries updated: Wasmtime and serde_json for their security fixes,
   and Luau to 0.748
 - Currency rates are now fetched with post-quantum hybrid key exchange
