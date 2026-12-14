@@ -124,11 +124,13 @@ done
   and Memory sheet only its own keys, the angle keys, F-E and the radix
   and word-size keys run; in keep-on-top Ctrl+H, Ctrl+Shift+D and the
   mode shortcuts do nothing; DGMNB's copy and paste do nothing under
-  its navigation; a typed key lights its buttons up once it has run (in
-  DGMNB now too, and the memory buttons); in Scientific E runs exp,
-  Ctrl+D no longer runs →deg, and F3, F4 and F5 set degrees, radians
-  and gradians; the main keyboard's comma no longer types a decimal
-  point (the keypad's decimal key still does)
+  its navigation and Settings; a typed key lights its buttons up once
+  it has run (in DGMNB now too, and the memory buttons, and for Ctrl+H
+  the header's History button; GMNB's converter lit a key before it
+  ran); in Scientific E runs exp, Ctrl+D no longer runs →deg, and F3,
+  F4 and F5 set degrees, radians and gradians; in Programmer F2, F3, F4
+  and F12 set DWORD, WORD, BYTE and QWORD; the main keyboard's comma no
+  longer types a decimal point (the keypad's decimal key still does)
 - Libraries updated: Wasmtime and serde_json for their security fixes,
   and Luau to 0.748
 - Currency rates are now fetched with post-quantum hybrid key exchange
