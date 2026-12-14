@@ -45,6 +45,12 @@ pub struct KeyPress {
     pub alt: bool,
     /// From the numeric keypad (keypad `.` is always a decimal point).
     pub keypad: bool,
+    /// The digit key of the main keyboard's top row this is, 0 to 9, by
+    /// its place, whatever it types: upstream's VirtualKey `Number0` to
+    /// `Number9`, which Windows gives those keys on every layout (on a
+    /// French one they type & é " ' ( unshifted). The keypad's digits are
+    /// other keys, and have none.
+    pub top_row: Option<u8>,
 }
 
 impl KeyPress {
@@ -52,9 +58,12 @@ impl KeyPress {
         Self::new(Key::Named(n))
     }
 
+    /// `c` typed as on a US layout's main keyboard: Shift held for an
+    /// upper-case letter, and a digit typed by its key on the top row.
     pub fn char(c: char) -> Self {
         Self {
             shift: c.is_uppercase(),
+            top_row: top_row_of(c),
             ..Self::new(Key::Char(c))
         }
     }
@@ -66,6 +75,7 @@ impl KeyPress {
             shift: false,
             alt: false,
             keypad: false,
+            top_row: None,
         }
     }
 
@@ -101,13 +111,15 @@ impl KeyPress {
         self.text().map(|c| c.to_ascii_lowercase())
     }
 
-    fn digit(&self) -> Option<u32> {
-        self.text().and_then(|c| c.to_digit(10))
-    }
-
     fn plain(&self) -> bool {
         !self.ctrl && !self.alt
     }
+}
+
+/// The top row's digit key that types `c` on a US layout, if it is a
+/// digit.
+fn top_row_of(c: char) -> Option<u8> {
+    c.to_digit(10).and_then(|d| u8::try_from(d).ok())
 }
 
 /// The decimal separator both apps show: the calculator's (calcvm's
@@ -359,22 +371,15 @@ pub fn converter_shortcut(kp: &KeyPress) -> Option<u32> {
 /// Window-level shortcuts, handled before the page sees the key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WindowAction {
-    /// Alt+1…5 jump between the calculators (upstream access keys).
+    /// A mode shortcut: Alt+1…5 as its key comes up ([`mode_key`]).
     SwitchMode(ViewMode),
     Copy,
     Paste,
 }
 
+/// The window's shortcut a key press is, as the key goes down. (The mode
+/// shortcuts Alt+1…5 switch as their key comes up: [`mode_key`].)
 pub fn window_shortcut(kp: &KeyPress) -> Option<WindowAction> {
-    if kp.alt
-        && !kp.ctrl
-        && let Some(d) = kp.digit()
-        && let Some(mode) = ViewMode::ALL
-            .into_iter()
-            .find(|m| m.alt_number() == Some(d))
-    {
-        return Some(WindowAction::SwitchMode(mode));
-    }
     if kp.ctrl && !kp.alt {
         match kp.key {
             Key::Char('c' | 'C') | Key::Named(Named::Insert) => return Some(WindowAction::Copy),
@@ -560,12 +565,37 @@ pub fn single_line(text: &str) -> String {
         .collect()
 }
 
+/// The mode Alt+1…5 switches to, if `kp` is one of them: the navigation's
+/// shortcuts, upstream's NavView's Alt chords for VirtualKey `Number1` to
+/// `Number5` (MainPage.xaml.cs:353-369, NavCategory.cs:247-251: 1
+/// Standard, 2 Scientific, 3 Graphing, 4 Programmer, 5 Date).
+///
+/// - The key is the top row's digit by its place ([`KeyPress::top_row`]),
+///   whatever it types: & é " ' ( on a French layout. The keypad's digits
+///   are other keys (`NumberPad1`…), and switch nothing.
+/// - Alt is held, and nothing else: not Ctrl, which with Alt is AltGr's
+///   (OnAcceleratorKeyActivated returns, KeyboardShortcutManager.cs:
+///   731-736), nor Shift, with which there is no dictionary of chords to
+///   look the key up in (GetCurrentKeyDictionary, :772-774).
+/// - It switches as the key comes up, Alt still held
+///   (OnAcceleratorKeyActivated acts on a release with the Menu key down,
+///   :721-743), where the window lets it. Going down it does nothing, and
+///   nothing else has it: it types no digit.
+pub fn mode_key(kp: &KeyPress) -> Option<ViewMode> {
+    if !kp.alt || kp.ctrl || kp.shift || kp.keypad {
+        return None;
+    }
+    let d = u32::from(kp.top_row?);
+    ViewMode::ALL
+        .into_iter()
+        .find(|m| m.alt_number() == Some(d))
+}
+
 /// Shortcuts that work even while a text field has focus: mode switching
-/// (Alt+1…5) and upstream's Ctrl+Home "graph view". Everything else belongs
-/// to the text field.
+/// (Alt+1…5, [`mode_key`]) and upstream's Ctrl+Home "graph view".
+/// Everything else belongs to the text field.
 pub fn is_global_chord(kp: &KeyPress) -> bool {
-    (kp.alt && !kp.ctrl && matches!(kp.digit(), Some(1..=5)))
-        || (kp.ctrl && !kp.alt && kp.is(Named::Home))
+    mode_key(kp).is_some() || (kp.ctrl && !kp.alt && kp.is(Named::Home))
 }
 
 /// Graphing page chords.
@@ -646,6 +676,8 @@ pub fn parse_chord(chord: &str) -> Option<KeyPress> {
         }
     }
     kp.key = key?;
+    // A digit is the top row's, as a US layout types it.
+    kp.top_row = kp.text().and_then(top_row_of);
     Some(kp)
 }
 
@@ -1165,9 +1197,11 @@ mod tests {
 
     #[test]
     fn window_and_page_chords() {
+        // Alt+3 switches as its key comes up (mode_key), not going down.
+        assert_eq!(window_shortcut(&KeyPress::char('3').alt()), None);
         assert_eq!(
-            window_shortcut(&KeyPress::char('3').alt()),
-            Some(WindowAction::SwitchMode(ViewMode::Graphing))
+            mode_key(&KeyPress::char('3').alt()),
+            Some(ViewMode::Graphing)
         );
         assert_eq!(
             window_shortcut(&KeyPress::char('v').ctrl()),
@@ -1190,6 +1224,72 @@ mod tests {
             Some(crate::keys::conv::DIGIT0 + 4)
         );
         assert_eq!(converter_shortcut(&KeyPress::char('x')), None);
+    }
+
+    /// The top row's key with `d` on it, on a French (AZERTY) layout,
+    /// typing `c`.
+    fn azerty(d: u8, c: char) -> KeyPress {
+        KeyPress {
+            top_row: Some(d),
+            ..KeyPress::new(Key::Char(c))
+        }
+    }
+
+    /// Alt+1…5 are the top row's keys by their place, whatever they type
+    /// (upstream's VirtualKey `Number1`…`Number5`), with Alt alone held:
+    /// on a US and a French layout alike; not the keypad's digits, nor
+    /// with Ctrl (AltGr's) or Shift held, nor without Alt.
+    #[test]
+    fn the_mode_keys_are_the_top_rows_keys_by_their_place() {
+        let modes = [
+            ViewMode::Standard,
+            ViewMode::Scientific,
+            ViewMode::Graphing,
+            ViewMode::Programmer,
+            ViewMode::Date,
+        ];
+        for (d, mode) in (1..=5u8).zip(modes) {
+            let digit = char::from(b'0' + d);
+            let us = KeyPress::char(digit);
+            assert_eq!(us.top_row, Some(d));
+            // What it types unshifted on a French layout.
+            let fr = azerty(d, ['&', 'é', '"', '\'', '('][usize::from(d - 1)]);
+            for key in [us, fr] {
+                assert_eq!(mode_key(&key.alt()), Some(mode), "{key:?}");
+                assert!(is_global_chord(&key.alt()), "{key:?}");
+                assert_eq!(mode_key(&key), None, "{key:?} without Alt");
+                assert_eq!(mode_key(&key.alt().ctrl()), None, "{key:?} with AltGr");
+                assert_eq!(mode_key(&key.alt().shift()), None, "{key:?} with Shift");
+                assert!(!is_global_chord(&key.alt().shift()), "{key:?}");
+                // It types nothing going down, wherever the focus is.
+                assert_eq!(window_shortcut(&key.alt()), None, "{key:?}");
+                assert_eq!(focus_key(Focus::Text, &key.alt()), FocusKey::Page);
+                for mode in [CalcMode::Standard, CalcMode::Programmer] {
+                    assert_eq!(sc(mode, key.alt()), None, "{key:?}");
+                }
+            }
+            // A French layout's Shift types the digit: Alt+Shift, no switch.
+            let fr_digit = azerty(d, digit).shift().alt();
+            assert_eq!(mode_key(&fr_digit), None, "{fr_digit:?}");
+            // The keypad's digit, which types it on any layout.
+            let keypad = KeyPress {
+                keypad: true,
+                top_row: None,
+                ..KeyPress::char(digit)
+            };
+            assert_eq!(mode_key(&keypad.alt()), None, "{keypad:?}");
+        }
+        // AltGr's character on the French top row (GDK and winit give it
+        // with neither Ctrl nor Alt) is what it types, as before: AltGr+é
+        // is ~, Programmer's Not.
+        let tilde = azerty(2, '~');
+        assert_eq!(mode_key(&tilde), None);
+        assert_eq!(sc(CalcMode::Programmer, tilde), Some(Action::Press(B::Not)));
+        // The top row's other digits are no mode's.
+        for d in [0, 6, 9] {
+            let key = KeyPress::char(char::from(b'0' + d)).alt();
+            assert_eq!(mode_key(&key), None, "{key:?}");
+        }
     }
 
     #[test]

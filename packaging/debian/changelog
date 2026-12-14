@@ -17,7 +17,10 @@ gmnb (0.4.1-1) unstable; urgency=medium
     F4 and F5 set degrees, radians and gradians; in Programmer F2, F3, F4
     and F12 set DWORD, WORD, BYTE and QWORD; the main keyboard's comma no
     longer types a decimal point (the keypad's decimal key still does).
-  * Switching mode follows Windows Calculator: in DGMNB, Alt+1 to Alt+5
+  * Switching mode follows Windows Calculator: Alt+1 to Alt+5 switch as
+    the digit's key comes up with Alt still held, and are known by the
+    key's place on the top row whatever the layout types there (with Ctrl
+    or Shift held too, or on the keypad, they do nothing); in DGMNB they
     do nothing while Settings is open, About and the licences included.
   * Libraries updated: Wasmtime and serde_json for their security fixes,
     and Luau to 0.748.

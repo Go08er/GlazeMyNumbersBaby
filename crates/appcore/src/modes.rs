@@ -137,7 +137,8 @@ impl ViewMode {
         }
     }
 
-    /// Upstream access keys: Alt+1…5 switch between the calculators.
+    /// Upstream access keys: Alt+1…5 switch between the calculators (the
+    /// top row's keys by their place, [`crate::input::mode_key`]).
     pub fn alt_number(self) -> Option<u32> {
         match self {
             ViewMode::Standard => Some(1),

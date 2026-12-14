@@ -472,8 +472,8 @@ impl ConverterPage {
             let keys = gtk::EventControllerKey::new();
             {
                 let pick = pick.clone();
-                keys.connect_key_pressed(move |_, key, _, mods| {
-                    let activates = crate::keymap::key_press(key, mods).is_some_and(|kp| {
+                keys.connect_key_pressed(move |_, key, code, mods| {
+                    let activates = crate::keymap::key_press(key, code, mods).is_some_and(|kp| {
                         input::control_key(&kp) == Some(input::ControlKey::Activate)
                     });
                     if activates {

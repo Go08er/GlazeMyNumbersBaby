@@ -6,7 +6,10 @@
 //! the steps, separated by `;`, one every 250 ms (`GMNB_STEPS_GAP_MS`),
 //! from 1 s after the window comes on screen (`GMNB_STEPS_AFTER_MS`):
 //!
-//! - `keys:<script>`: typed, as `GMNB_KEYS` types (the keyboard's way);
+//! - `keys:<script>`: typed, as `GMNB_KEYS` types (the keyboard's way),
+//!   each key going down and coming up;
+//! - `keydown:<script>`, `keyup:<script>`: the same keys going down only,
+//!   or coming up only;
 //! - `lit:<script>`: typed the same way, then a line `GMNB_STEPS: lit`
 //!   and each button then shown pressed for a key typed for it (the
 //!   `wc-flash` class), ` | `-separated: a keypad's cell as `key <id>`,
@@ -53,6 +56,8 @@
 //!   when it is not;
 //! - `sidebar`: a line `GMNB_STEPS: sidebar open` or `GMNB_STEPS: sidebar
 //!   closed`;
+//! - `mode`: the mode showing, a line `GMNB_STEPS: mode <mode>` (as
+//!   `GMNB_MODE` names it: `standard`, `date`, `length`);
 //! - `holdcolour`: the first colour button in the window or its dialog
 //!   held (a line `GMNB_STEPS: holding a colour button`), whatever comes of
 //!   its row after; `openheld`: its chooser opened, as a click opens it;
@@ -90,6 +95,8 @@ use crate::window::Window;
 
 enum Step {
     Keys(String),
+    KeyEdges(String, bool),
+    Mode,
     Lit(String),
     Click(u32),
     Activate(u32),
@@ -139,6 +146,7 @@ fn parse(spec: &str) -> VecDeque<Step> {
                 "focused" => return Some(Step::Focused),
                 "focusedrow" => return Some(Step::FocusedRow),
                 "sidebar" => return Some(Step::Sidebar),
+                "mode" => return Some(Step::Mode),
                 "holdcolour" => return Some(Step::HoldColour),
                 "openheld" => return Some(Step::OpenHeld),
                 "windows" => return Some(Step::Windows),
@@ -152,6 +160,8 @@ fn parse(spec: &str) -> VecDeque<Step> {
             let (what, arg) = part.trim().split_once(':')?;
             Some(match what {
                 "keys" => Step::Keys(arg.replace("\\n", "\n")),
+                "keydown" => Step::KeyEdges(arg.to_string(), false),
+                "keyup" => Step::KeyEdges(arg.to_string(), true),
                 "lit" => Step::Lit(arg.to_string()),
                 "click" => Step::Click(arg.trim().parse().ok()?),
                 "activate" => Step::Activate(arg.trim().parse().ok()?),
@@ -232,6 +242,8 @@ fn next(win: Rc<Window>, steps: std::cell::RefCell<VecDeque<Step>>, gap: u64) {
     let mut pause = gap;
     match step {
         Step::Keys(keys) => win.simulate_keys(&keys),
+        Step::KeyEdges(keys, up) => win.simulate_key_edges(&keys, up),
+        Step::Mode => eprintln!("GMNB_STEPS: mode {}", win.mode().key()),
         Step::Lit(keys) => {
             // In the same turn of the main loop: a light-up lasts longer.
             win.simulate_keys(&keys);

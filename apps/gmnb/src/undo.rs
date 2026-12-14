@@ -112,7 +112,8 @@ fn key_role(key: gdk::Key, mods: gdk::ModifierType) -> KeyRole {
         gdk::Key::Redo => return KeyRole::Redo,
         _ => {}
     }
-    let Some(kp) = crate::keymap::key_press(key, mods) else {
+    // Which key on the keyboard it is (`code`) matters to no chord here.
+    let Some(kp) = crate::keymap::key_press(key, 0, mods) else {
         return KeyRole::Nothing;
     };
     match history::chord(&kp) {

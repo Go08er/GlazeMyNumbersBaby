@@ -165,6 +165,65 @@ return {
 }
 "#;
 
+/// Alt+1…5 switches the mode as its key comes up with Alt still held, as
+/// Windows Calculator's (OnAcceleratorKeyActivated,
+/// KeyboardShortcutManager.cs:721-743), not as it goes down, and going
+/// down it types nothing (no press is told between 7 and 8); with Ctrl
+/// (AltGr) or Shift held too it switches nothing. It switched as it went
+/// down.
+#[test]
+fn alt_digit_switches_as_its_key_comes_up() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    let theme = Profile::new();
+    let folder = theme.path("theme");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("theme.luau"), TOLD).unwrap();
+    let err = run(
+        &display,
+        &[
+            ("GMNB_THEME", ""),
+            ("GMNB_THEME_DIR", folder.to_str().unwrap()),
+            ("GMNB_ACTIVE", "1"),
+            ("GMNB_SIZE", "360x600"),
+            ("GMNB_STEPS_AFTER_MS", "500"),
+            (
+                "GMNB_STEPS",
+                "keys:7;mode;keydown:{alt+2};wait:300;mode;keyup:{alt+2};wait:500;mode;\
+                 keydown:{alt+1};wait:300;mode;keyup:{alt+1};wait:500;mode;keys:8;\
+                 keys:{ctrl+alt+3};wait:300;keys:{alt+shift+4};wait:300;mode;quit",
+            ),
+        ],
+        30_000,
+    );
+    let modes: Vec<&str> = err
+        .lines()
+        .filter_map(|l| l.strip_prefix("GMNB_STEPS: mode "))
+        .collect();
+    assert_eq!(
+        modes,
+        [
+            "standard",
+            "standard",
+            "scientific",
+            "scientific",
+            "standard",
+            "standard"
+        ],
+        "{err}"
+    );
+    let keys: Vec<&str> = err
+        .lines()
+        .filter(|l| l.starts_with("gmnb theme "))
+        .filter_map(|l| l.split_once(": told press "))
+        .filter_map(|(_, t)| t.split(" key=").nth(1))
+        .filter_map(|t| t.split(' ').next())
+        .collect();
+    assert_eq!(keys.get(..2), Some(&["137", "138"][..]), "{err}");
+}
+
 /// A key typed whose button isn't on screen is heard, not drawn, as in
 /// Windows Calculator (its typed key lights up only a button that shows):
 /// in Programmer's bit-toggling view, the keypad's keys and Ctrl+P (the

@@ -20,7 +20,7 @@ use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition};
 use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
-use winit::keyboard::{Key as WKey, KeyLocation, ModifiersState, NamedKey};
+use winit::keyboard::{Key as WKey, KeyCode, KeyLocation, ModifiersState, NamedKey, PhysicalKey};
 use winit::window::{CursorIcon, ResizeDirection, Window, WindowId};
 
 use crate::calc::{self, CalcPage};
@@ -1395,6 +1395,11 @@ impl App {
     }
 
     fn route_key(&mut self, el: &ActiveEventLoop, kp: KeyPress, text: Option<String>) {
+        // Alt+1…5 switches as its key comes up ([`Self::key_release`]);
+        // going down it does nothing else, wherever the focus is.
+        if input::mode_key(&kp).is_some() {
+            return;
+        }
         // Text fields first (except app-wide chords). Keys reach only what
         // the topmost overlay, if any, holds.
         let focus = self.live_focus();
@@ -1580,6 +1585,15 @@ impl App {
             }
         };
         if handled {
+            self.redraw();
+        }
+    }
+
+    /// A key coming up: Alt+1…5 switches the mode where [`released`] says,
+    /// given what is open.
+    fn key_release(&mut self, kp: &KeyPress) {
+        if let Some(mode) = released(kp, self.over()) {
+            self.with_popup_focus(|app| app.set_mode(mode));
             self.redraw();
         }
     }
@@ -1807,7 +1821,20 @@ impl App {
 }
 
 fn translate_key(ev: &winit::event::KeyEvent, mods: ModifiersState) -> Option<KeyPress> {
-    let key = match &ev.logical_key {
+    translate(&ev.logical_key, ev.physical_key, ev.location, mods)
+}
+
+/// A key as winit gives it: what it types (`logical`), where it is
+/// (`physical`, the main keyboard's top row by its place whatever the
+/// layout, as upstream's VirtualKey Number1…5 are), and whether it is
+/// the keypad's.
+fn translate(
+    logical: &WKey,
+    physical: PhysicalKey,
+    location: KeyLocation,
+    mods: ModifiersState,
+) -> Option<KeyPress> {
+    let key = match logical {
         WKey::Named(n) => Key::Named(match n {
             NamedKey::Enter => Named::Enter,
             NamedKey::Escape => Named::Escape,
@@ -1844,7 +1871,29 @@ fn translate_key(ev: &winit::event::KeyEvent, mods: ModifiersState) -> Option<Ke
         ctrl: mods.control_key(),
         shift: mods.shift_key(),
         alt: mods.alt_key(),
-        keypad: ev.location == KeyLocation::Numpad,
+        keypad: location == KeyLocation::Numpad,
+        top_row: top_row(physical),
+    })
+}
+
+/// The digit a key of the main keyboard's top row has on a US layout,
+/// by its place.
+fn top_row(physical: PhysicalKey) -> Option<u8> {
+    let PhysicalKey::Code(code) = physical else {
+        return None;
+    };
+    Some(match code {
+        KeyCode::Digit0 => 0,
+        KeyCode::Digit1 => 1,
+        KeyCode::Digit2 => 2,
+        KeyCode::Digit3 => 3,
+        KeyCode::Digit4 => 4,
+        KeyCode::Digit5 => 5,
+        KeyCode::Digit6 => 6,
+        KeyCode::Digit7 => 7,
+        KeyCode::Digit8 => 8,
+        KeyCode::Digit9 => 9,
+        _ => return None,
     })
 }
 
@@ -1969,6 +2018,7 @@ impl ApplicationHandler<UserEvent> for App {
                 for kp in input::parse_key_script(&keys) {
                     let text = kp.text().map(String::from);
                     self.key_press(el, kp, text);
+                    self.key_release(&kp);
                 }
             }
         }
@@ -2168,12 +2218,13 @@ impl ApplicationHandler<UserEvent> for App {
                 self.wheel(dy, x, y);
             }
             WindowEvent::KeyboardInput { event, .. } => {
-                if event.state != ElementState::Pressed {
-                    return;
-                }
                 let Some(kp) = translate_key(&event, self.mods) else {
                     return;
                 };
+                if event.state != ElementState::Pressed {
+                    self.key_release(&kp);
+                    return;
+                }
                 let text = event.text.as_ref().map(|t| t.to_string());
                 self.key_press(el, kp, text);
             }
@@ -3002,14 +3053,20 @@ fn switches(over: Over) -> bool {
     !over.settings && !over.on_top
 }
 
+/// The mode `kp` coming up switches to, given what is open: Alt+1…5
+/// ([`input::mode_key`]) where it switches ([`switches`]).
+fn released(kp: &KeyPress, over: Over) -> Option<ViewMode> {
+    input::mode_key(kp).filter(|_| switches(over))
+}
+
 /// Whether `kp` is refused before the page's own keys, given what is open
 /// over the page (`over`), as GMNB refuses it (window::route, and its
 /// calculator page's `layer_key_pressed`).
 ///
 /// - Under the sheet: copy and paste, which read and change what it
 ///   covers, and keep on top's keys (the calculator's own keys are its,
-///   [`CalcPage::key`]; Alt+1…5 and Escape, which closes it, are not
-///   refused).
+///   [`CalcPage::key`]; Escape, which closes it, is not refused, and
+///   Alt+1…5 switches as its key comes up, [`released`]).
 /// - While the navigation or Settings is open: copy and paste, as
 ///   upstream's, whose Ctrl+C, Ctrl+V, Ctrl+Insert and Shift+Insert are
 ///   hidden buttons' shortcuts (MainPage.xaml:88-104) that
@@ -3019,8 +3076,9 @@ fn switches(over: Over) -> bool {
 ///   after the window's shortcuts, as GMNB's page is under its sidebar
 ///   and its Settings dialog). Escape, which closes the navigation, is not
 ///   refused.
-/// - The mode shortcuts, where they switch nothing ([`switches`]): in
-///   keep on top, and while Settings is open.
+/// - A mode shortcut the window takes as its key goes down, where it
+///   switches nothing ([`switches`]): in keep on top, and while Settings
+///   is open (Alt+1…5 is [`released`]'s).
 fn refused(kp: &KeyPress, over: Over) -> bool {
     let window = input::window_shortcut(kp);
     let copy_paste = matches!(window, Some(WindowAction::Copy | WindowAction::Paste));
@@ -3072,6 +3130,10 @@ mod tests {
             assert!(refused(&chord(c), SHEET), "{c}");
             assert!(!refused(&chord(c), OPEN), "{c}");
         }
+        for c in ["alt+1", "alt+2"] {
+            let mode = input::mode_key(&chord(c));
+            assert!(mode.is_some() && released(&chord(c), SHEET) == mode, "{c}");
+        }
         for c in [
             "alt+1",
             "alt+2",
@@ -3102,6 +3164,9 @@ mod tests {
         for c in ["alt+1", "alt+3", "escape"] {
             assert!(!refused(&chord(c), NAV), "{c}");
         }
+        for c in ["alt+1", "alt+3"] {
+            assert!(released(&chord(c), NAV).is_some(), "{c}");
+        }
     }
 
     /// In keep on top the mode shortcuts switch nothing, as upstream's
@@ -3113,8 +3178,8 @@ mod tests {
         let chord = |c: &str| input::parse_chord(c).unwrap();
         for d in 1..=5 {
             let c = format!("alt+{d}");
-            assert!(refused(&chord(&c), ON_TOP), "{c}");
-            assert!(!refused(&chord(&c), OPEN), "{c}");
+            assert_eq!(released(&chord(&c), ON_TOP), None, "{c}");
+            assert!(released(&chord(&c), OPEN).is_some(), "{c}");
         }
         for c in ["ctrl+c", "ctrl+v", "alt+down", "ctrl+h", "7", "escape"] {
             assert!(!refused(&chord(c), ON_TOP), "{c}");
@@ -3140,9 +3205,54 @@ mod tests {
         }
         for d in 1..=5 {
             let c = format!("alt+{d}");
-            assert!(refused(&chord(&c), SETTINGS), "{c}");
-            assert!(!refused(&chord(&c), NAV), "{c}");
-            assert!(!refused(&chord(&c), SHEET), "{c}");
+            assert_eq!(released(&chord(&c), SETTINGS), None, "{c}");
+            assert!(released(&chord(&c), NAV).is_some(), "{c}");
+            assert!(released(&chord(&c), SHEET).is_some(), "{c}");
+        }
+    }
+
+    /// Alt+1…5 is known by its key's place on the main keyboard's top row,
+    /// whatever it types, as upstream's VirtualKey Number1…5: on French
+    /// AZERTY, Alt+& (the 1's key) switches to Standard and Alt+é to
+    /// Scientific; the keypad's digits, Shift (AZERTY's digits) and
+    /// AltGr (Ctrl+Alt) switch nothing. Going down it does nothing
+    /// (`route_key` returns), coming up it switches ([`released`]).
+    #[test]
+    fn the_mode_keys_are_known_by_their_place() {
+        let alt = ModifiersState::ALT;
+        let key = |text: &str, code, location, mods| {
+            translate(
+                &WKey::Character(text.into()),
+                PhysicalKey::Code(code),
+                location,
+                mods,
+            )
+            .unwrap()
+        };
+        let main = KeyLocation::Standard;
+        for (text, code, mode) in [
+            ("1", KeyCode::Digit1, ViewMode::Standard),
+            ("&", KeyCode::Digit1, ViewMode::Standard),
+            ("é", KeyCode::Digit2, ViewMode::Scientific),
+            ("\"", KeyCode::Digit3, ViewMode::Graphing),
+            ("4", KeyCode::Digit4, ViewMode::Programmer),
+            ("(", KeyCode::Digit5, ViewMode::Date),
+        ] {
+            let kp = key(text, code, main, alt);
+            assert_eq!(released(&kp, OPEN), Some(mode), "{text}");
+            assert_eq!(input::window_shortcut(&kp), None, "{text}");
+            assert!(input::is_global_chord(&kp), "{text}");
+        }
+        let none = [
+            key("&", KeyCode::Digit1, main, ModifiersState::empty()),
+            key("1", KeyCode::Digit1, main, alt | ModifiersState::SHIFT),
+            key("~", KeyCode::Digit2, main, alt | ModifiersState::CONTROL),
+            key("1", KeyCode::Numpad1, KeyLocation::Numpad, alt),
+            key("6", KeyCode::Digit6, main, alt),
+            key("1", KeyCode::KeyQ, main, alt),
+        ];
+        for kp in none {
+            assert_eq!(released(&kp, OPEN), None, "{kp:?}");
         }
     }
 

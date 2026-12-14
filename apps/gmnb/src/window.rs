@@ -61,6 +61,9 @@ pub struct Cover {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Route {
     Window(WindowAction),
+    /// Taken, and nothing done: one of the navigation's Alt+1…5 going
+    /// down, which switches as it comes up ([`released`]).
+    Taken,
     CloseSidebar,
     /// To the page's own layer over its target ([`Page::layer_key_pressed`]).
     Layer,
@@ -71,19 +74,19 @@ pub enum Route {
 }
 
 /// Where `kp` goes, given what is covered (R14-M-06). Alt+1…5 is the
-/// navigation's: refused only while a dialog covers that too (under the
-/// sidebar it is the sidebar's own shortcut; under the History sheet the
-/// header's menu can switch as well), and in keep on top, which hides the
-/// navigation (upstream's switches no mode there). Copy and paste read
-/// and change the page's target: refused while it is covered. Escape
-/// closes an open
-/// sidebar nothing covers, whatever is held with it (as it closes a GTK
-/// popover, a flyout included, and DGMNB's overlays). Every other key is
-/// the page's: refused while the page is covered, and only its own
+/// navigation's: going down it does nothing, and nothing else has it, for
+/// it switches as it comes up ([`released`]). Copy and paste read and
+/// change the page's target: refused while it is covered. Escape closes
+/// an open sidebar nothing covers, whatever is held with it (as it closes
+/// a GTK popover, a flyout included, and DGMNB's overlays). Every other
+/// key is the page's: refused while the page is covered, and only its own
 /// layer's while just its target is.
 pub fn route(kp: &KeyPress, c: Cover) -> Route {
+    if input::mode_key(kp).is_some() {
+        return Route::Taken;
+    }
     match input::window_shortcut(kp) {
-        Some(WindowAction::SwitchMode(_)) if c.nav || c.on_top => return Route::Refused,
+        Some(WindowAction::SwitchMode(_)) if !switches(c) => return Route::Refused,
         Some(WindowAction::Copy | WindowAction::Paste) if c.target => return Route::Refused,
         Some(action) => return Route::Window(action),
         None => {}
@@ -98,6 +101,26 @@ pub fn route(kp: &KeyPress, c: Cover) -> Route {
     } else {
         Route::Page
     }
+}
+
+/// The mode `kp` coming up switches to, given what is covered: one of
+/// the navigation's Alt+1…5 ([`input::mode_key`]: Alt still held, and
+/// neither Ctrl nor Shift), where the mode shortcuts switch
+/// ([`switches`]). No other key does anything as it comes up.
+pub fn released(kp: &KeyPress, c: Cover) -> Option<ViewMode> {
+    input::mode_key(kp).filter(|_| switches(c))
+}
+
+/// Whether the mode shortcuts switch the mode, given what is covered: not
+/// while a dialog covers the navigation too (Settings, About: upstream's
+/// Settings hides its navigation view, whose shortcuts they are,
+/// MainPage.xaml:133, and CanNavigateModeByShortcut asks that it be
+/// visible, KeyboardShortcutManager.cs:575-586), nor in keep on top,
+/// which hides the navigation (upstream's switch no mode there,
+/// `!vm.IsAlwaysOnTop`). Under the sidebar they are the sidebar's own;
+/// under the History sheet the header's menu can switch as well.
+fn switches(c: Cover) -> bool {
+    !c.nav && !c.on_top
 }
 
 /// What the window does with a key press, before any widget has it.
@@ -245,9 +268,9 @@ fn own_key(focus: &gtk::Widget, kp: &KeyPress, step: Step) -> bool {
 pub fn own_keys(layer: &impl IsA<gtk::Widget>) {
     let keys = gtk::EventControllerKey::new();
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
-    keys.connect_key_pressed(|c, key, _code, mods| {
+    keys.connect_key_pressed(|c, key, code, mods| {
         let focus = c.widget().and_then(|w| w.root()).and_then(|r| r.focus());
-        if let (Some(kp), Some(focus)) = (key_press(key, mods), focus)
+        if let (Some(kp), Some(focus)) = (key_press(key, code, mods), focus)
             && own_key(
                 &focus,
                 &kp,
@@ -1085,6 +1108,11 @@ impl Window {
     }
 
     /// Whether the navigation sidebar is open (`GMNB_STEPS`' `sidebar`).
+    /// The mode showing.
+    pub fn mode(&self) -> ViewMode {
+        self.mode.get()
+    }
+
     pub fn sidebar_open(&self) -> bool {
         self.split.shows_sidebar()
     }
@@ -1299,24 +1327,32 @@ impl Window {
         }));
         // Popovers of the page's controls: the page switch alone is the
         // window's (their other keys are their controls' own,
-        // [`own_keys`]).
+        // [`own_keys`]): Alt+1…5, which switches as it comes up, and the
+        // mode shortcuts the window has as a key goes down.
         let weak = Rc::downgrade(self);
         *self.ctx.switch_keys.borrow_mut() = Some(Box::new(move |popover| {
             let keys = gtk::EventControllerKey::new();
             keys.set_propagation_phase(gtk::PropagationPhase::Capture);
-            let weak = weak.clone();
-            keys.connect_key_pressed(move |_, key, _code, mods| {
-                let (Some(w), Some(kp)) = (weak.upgrade(), key_press(key, mods)) else {
+            let down = weak.clone();
+            keys.connect_key_pressed(move |_, key, code, mods| {
+                let (Some(w), Some(kp)) = (down.upgrade(), key_press(key, code, mods)) else {
                     return glib::Propagation::Proceed;
                 };
-                if matches!(
-                    input::window_shortcut(&kp),
-                    Some(WindowAction::SwitchMode(_))
-                ) && w.handle_key(&kp)
-                {
+                let switch = input::mode_key(&kp).is_some()
+                    || matches!(
+                        input::window_shortcut(&kp),
+                        Some(WindowAction::SwitchMode(_))
+                    );
+                if switch && w.handle_key(&kp) {
                     return glib::Propagation::Stop;
                 }
                 glib::Propagation::Proceed
+            });
+            let up = weak.clone();
+            keys.connect_key_released(move |_, key, code, mods| {
+                if let (Some(w), Some(kp)) = (up.upgrade(), key_press(key, code, mods)) {
+                    w.handle_key_release(&kp);
+                }
             });
             popover.add_controller(keys);
         }));
@@ -1332,9 +1368,17 @@ impl Window {
     fn key_router(self: &Rc<Self>, flyout: bool) -> gtk::EventControllerKey {
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        // A key coming up: Alt+1…5's switch ([`released`]). GTK tells
+        // every controller a key's release, whoever took its press.
         let weak = Rc::downgrade(self);
-        keys.connect_key_pressed(move |_, key, _code, mods| {
-            let (Some(w), Some(kp)) = (weak.upgrade(), key_press(key, mods)) else {
+        keys.connect_key_released(move |_, key, code, mods| {
+            if let (Some(w), Some(kp)) = (weak.upgrade(), key_press(key, code, mods)) {
+                w.handle_key_release(&kp);
+            }
+        });
+        let weak = Rc::downgrade(self);
+        keys.connect_key_pressed(move |_, key, code, mods| {
+            let (Some(w), Some(kp)) = (weak.upgrade(), key_press(key, code, mods)) else {
                 return glib::Propagation::Proceed;
             };
             // Let text entries (graph equations, dialogs) type normally, but
@@ -1379,13 +1423,10 @@ impl Window {
         let page = self.current_page();
         match route(kp, self.cover(&page)) {
             Route::Window(WindowAction::SwitchMode(mode)) => {
-                self.set_mode(mode);
-                // As picking the row (and DGMNB's `set_mode`) does: the
-                // sidebar an Alt+digit was pressed under closes, rather
-                // than staying open over the page it switched to.
-                self.split.set_show_sidebar(false);
+                self.switch_by_key(mode);
                 true
             }
+            Route::Taken => true,
             Route::Window(WindowAction::Copy) => page.copy().is_some(),
             Route::Window(WindowAction::Paste) => {
                 self.paste();
@@ -1401,11 +1442,42 @@ impl Window {
         }
     }
 
+    /// A key coming up, wherever it comes from: Alt+1…5 switches the mode
+    /// where [`released`] says, given what is covered.
+    pub fn handle_key_release(self: &Rc<Self>, kp: &KeyPress) {
+        let page = self.current_page();
+        if let Some(mode) = released(kp, self.cover(&page)) {
+            self.switch_by_key(mode);
+        }
+    }
+
+    /// A mode shortcut's switch.
+    fn switch_by_key(self: &Rc<Self>, mode: ViewMode) {
+        self.set_mode(mode);
+        // As picking the row (and DGMNB's `set_mode`) does: the
+        // sidebar a mode shortcut was typed under closes, rather
+        // than staying open over the page it switched to.
+        self.split.set_show_sidebar(false);
+    }
+
     /// Dev/screenshot helper: type a script (see `appcore::input::parse_key_script`)
-    /// through the real keyboard path.
+    /// through the real keyboard path, each key going down and coming up.
     pub fn simulate_keys(self: &Rc<Self>, text: &str) {
         for kp in input::parse_key_script(text) {
             self.handle_key(&kp);
+            self.handle_key_release(&kp);
+        }
+    }
+
+    /// Dev/test helper: each key of a script going down only, or coming
+    /// up only (`up`), through the real keyboard path.
+    pub fn simulate_key_edges(self: &Rc<Self>, text: &str, up: bool) {
+        for kp in input::parse_key_script(text) {
+            if up {
+                self.handle_key_release(&kp);
+            } else {
+                self.handle_key(&kp);
+            }
         }
     }
 
@@ -1457,9 +1529,10 @@ mod tests {
     use super::*;
 
     /// R14-M-06: a covered target takes no key, copy or paste (Settings,
-    /// the sidebar, the History sheet); Alt+1…5 is refused only under a
-    /// dialog and in keep on top; the History sheet takes its own keys;
-    /// Escape closes an open sidebar only when nothing covers it.
+    /// the sidebar, the History sheet); Alt+1…5 is taken as it goes down
+    /// wherever it is, and coming up switches except under a dialog and
+    /// in keep on top; the History sheet takes its own keys; Escape closes
+    /// an open sidebar only when nothing covers it.
     #[test]
     fn keys_reach_nothing_covered() {
         let open = Cover::default();
@@ -1491,7 +1564,7 @@ mod tests {
         let alt_2 = KeyPress::char('2').alt();
         let ctrl_h = KeyPress::char('h').ctrl();
         let escape = KeyPress::named(Named::Escape);
-        let scientific = Route::Window(WindowAction::SwitchMode(ViewMode::Scientific));
+        let scientific = Some(ViewMode::Scientific);
 
         assert_eq!(route(&seven, open), Route::Page);
         assert_eq!(route(&ctrl_v, open), Route::Window(WindowAction::Paste));
@@ -1500,7 +1573,8 @@ mod tests {
             Route::Window(WindowAction::Paste)
         );
         assert_eq!(route(&ctrl_c, open), Route::Window(WindowAction::Copy));
-        assert_eq!(route(&alt_2, open), scientific);
+        assert_eq!(route(&alt_2, open), Route::Taken);
+        assert_eq!(released(&alt_2, open), scientific);
         assert_eq!(route(&escape, open), Route::Page);
 
         for c in [dialog, sidebar, sheet] {
@@ -1514,9 +1588,17 @@ mod tests {
         assert_eq!(route(&ctrl_h, sheet), Route::Layer);
         assert_eq!(route(&ctrl_h, dialog), Route::Refused);
 
-        assert_eq!(route(&alt_2, dialog), Route::Refused);
-        assert_eq!(route(&alt_2, sidebar), scientific);
-        assert_eq!(route(&alt_2, sheet), scientific);
+        for c in [dialog, sidebar, sheet] {
+            assert_eq!(route(&alt_2, c), Route::Taken, "under {c:?}");
+        }
+        assert_eq!(released(&alt_2, dialog), None);
+        assert_eq!(released(&alt_2, sidebar), scientific);
+        assert_eq!(released(&alt_2, sheet), scientific);
+        // Coming up, only Alt+1…5 switches; its going down switched
+        // nothing.
+        for k in [&seven, &ctrl_h, &ctrl_v, &escape] {
+            assert_eq!(released(k, open), None, "{k:?}");
+        }
 
         // Keep on top: no mode shortcut switches, as upstream's; the
         // page's keys, copy and paste go on as without it.
@@ -1526,7 +1608,8 @@ mod tests {
         };
         for d in '1'..='5' {
             let k = KeyPress::char(d).alt();
-            assert_eq!(route(&k, on_top), Route::Refused, "{k:?} on top");
+            assert_eq!(route(&k, on_top), Route::Taken, "{k:?} on top");
+            assert_eq!(released(&k, on_top), None, "{k:?} on top");
         }
         assert_eq!(route(&seven, on_top), Route::Page);
         assert_eq!(route(&ctrl_h, on_top), Route::Page);
