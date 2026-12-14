@@ -1837,9 +1837,10 @@ fn translate_key(ev: &winit::event::KeyEvent, mods: ModifiersState) -> Option<Ke
 }
 
 /// A key as winit gives it: what it types (`logical`), where it is
-/// (`physical`, the main keyboard's top row by its place whatever the
-/// layout, as upstream's VirtualKey Number1…5 are), and whether it is
-/// the keypad's.
+/// (`physical`, the main keyboard's top row and the keypad's decimal key
+/// by their place whatever the layout, as upstream's VirtualKey Number1…5
+/// and Decimal are), and whether it is the keypad's (`location`, which
+/// winit gives by the keysym's name).
 fn translate(
     logical: &WKey,
     physical: PhysicalKey,
@@ -1884,8 +1885,20 @@ fn translate(
         shift: mods.shift_key(),
         alt: mods.alt_key(),
         keypad: location == KeyLocation::Numpad,
+        decimal: decimal(physical),
         top_row: top_row(physical),
     })
+}
+
+/// Whether a key is the keypad's decimal key by its place (`appcore`'s
+/// [`KeyPress::decimal`]), or the comma key some keypads have beside it,
+/// whatever the layout types on it. Under XKB's `kpdl` options it types
+/// a plain `,`, `.` or U+066B, which winit places on the main keyboard.
+fn decimal(physical: PhysicalKey) -> bool {
+    matches!(
+        physical,
+        PhysicalKey::Code(KeyCode::NumpadDecimal | KeyCode::NumpadComma)
+    )
 }
 
 /// The digit a key of the main keyboard's top row has on a US layout,
@@ -3309,6 +3322,67 @@ mod tests {
         for kp in none {
             assert_eq!(released(&kp, OPEN), None, "{kp:?}");
         }
+    }
+
+    /// The keypad's decimal key is known by its place, whatever it types:
+    /// winit places the plain `,`, `.` and U+066B that XKB's `kpdl`
+    /// options give it on the main keyboard, and each types the decimal
+    /// point on the calculator and the converter; the keypad's comma key
+    /// too. With Num Lock off it is Delete. The main keyboard's `,` is
+    /// not it.
+    #[test]
+    fn the_keypads_decimal_key_is_known_by_its_place() {
+        use appcore::input::{Action, converter_shortcut, shortcut};
+        use calcvm::{Button as B, CalcMode, ShiftMode};
+        let none = ModifiersState::empty();
+        let key = |text: &str, code, location| {
+            translate(
+                &WKey::Character(text.into()),
+                PhysicalKey::Code(code),
+                location,
+                none,
+            )
+            .unwrap()
+        };
+        let (main, pad) = (KeyLocation::Standard, KeyLocation::Numpad);
+        let point = Some(Action::Press(B::Decimal));
+        for kp in [
+            key(".", KeyCode::NumpadDecimal, pad),
+            key(",", KeyCode::NumpadDecimal, pad),
+            key(",", KeyCode::NumpadDecimal, main),
+            key(".", KeyCode::NumpadDecimal, main),
+            key("\u{066B}", KeyCode::NumpadDecimal, main),
+            key(".", KeyCode::NumpadComma, pad),
+            key(",", KeyCode::NumpadComma, pad),
+        ] {
+            assert!(kp.decimal, "{kp:?}");
+            for mode in [CalcMode::Standard, CalcMode::Scientific] {
+                assert_eq!(shortcut(mode, &kp, ShiftMode::Arithmetic), point, "{kp:?}");
+            }
+            assert_eq!(
+                converter_shortcut(&kp),
+                Some(appcore::keys::conv::DECIMAL),
+                "{kp:?}"
+            );
+        }
+        let delete = translate(
+            &WKey::Named(NamedKey::Delete),
+            PhysicalKey::Code(KeyCode::NumpadDecimal),
+            pad,
+            none,
+        )
+        .unwrap();
+        assert_eq!(
+            shortcut(CalcMode::Standard, &delete, ShiftMode::Arithmetic),
+            Some(Action::Press(B::ClearEntry))
+        );
+        let comma = key(",", KeyCode::Comma, main);
+        assert!(!comma.decimal && !comma.keypad);
+        assert_eq!(
+            shortcut(CalcMode::Standard, &comma, ShiftMode::Arithmetic),
+            None
+        );
+        assert_eq!(converter_shortcut(&comma), None);
     }
 
     /// Older settings files load the default number precision; the slider

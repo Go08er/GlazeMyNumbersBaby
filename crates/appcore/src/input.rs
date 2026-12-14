@@ -43,8 +43,16 @@ pub struct KeyPress {
     pub ctrl: bool,
     pub shift: bool,
     pub alt: bool,
-    /// From the numeric keypad (keypad `.` is always a decimal point).
+    /// From the numeric keypad, by the key's name (`KP_…`, as GDK and
+    /// winit give it).
     pub keypad: bool,
+    /// The keypad's decimal key, or its comma key where it has one, by
+    /// its place: upstream's VirtualKey `Decimal` (the decimal key's,
+    /// NumberPad.xaml:114-123, Resources.resw:216-219), whatever the
+    /// layout types on it. Under XKB's `kpdl` options it types a plain
+    /// `,` or `.` or U+066B, which have no keypad name. With Num Lock off
+    /// it types Delete, a named key.
+    pub decimal: bool,
     /// The digit key of the main keyboard's top row this is, 0 to 9, by
     /// its place, whatever it types: upstream's VirtualKey `Number0` to
     /// `Number9`, which Windows gives those keys on every layout (on a
@@ -75,6 +83,7 @@ impl KeyPress {
             shift: false,
             alt: false,
             keypad: false,
+            decimal: false,
             top_row: None,
         }
     }
@@ -130,7 +139,8 @@ fn top_row_of(c: char) -> Option<u8> {
 /// [`converter_shortcut`]), as upstream registers its decimal key's
 /// character under the locale's separator (KeyboardShortcutManager.cs:
 /// 430-433, 445-448); the keypad's decimal key types the point whatever
-/// it reads (NumberPad.xaml:115-123, VirtualKey `Decimal`).
+/// it reads (NumberPad.xaml:114-123, VirtualKey `Decimal`:
+/// [`KeyPress::decimal`]).
 pub const DECIMAL_SEPARATOR: char = '.';
 
 /// Non-engine actions reachable from the keyboard on a calculator page.
@@ -341,9 +351,12 @@ pub fn runs_under_sheet(action: Action) -> bool {
 
 /// Whether `kp`, typing `ch`, is the decimal point's key: the separator
 /// shown ([`DECIMAL_SEPARATOR`]) on the main keyboard, and the keypad's
-/// decimal key, whatever it types (`.` or `,`, by the layout).
+/// decimal key, known by its place whatever it types
+/// ([`KeyPress::decimal`]), as upstream's VirtualKey `Decimal` is. A
+/// keypad key typing the keypad's `.` or `,` (KP_Decimal, KP_Separator)
+/// is it too.
 fn decimal_key(kp: &KeyPress, ch: char) -> bool {
-    ch == DECIMAL_SEPARATOR || (kp.keypad && matches!(ch, '.' | ','))
+    ch == DECIMAL_SEPARATOR || kp.decimal || (kp.keypad && matches!(ch, '.' | ','))
 }
 
 /// What a key press means on a converter page: a converter keypad id.
@@ -863,6 +876,52 @@ mod tests {
         assert_eq!(converter_shortcut(&KeyPress::char(',')), None);
         assert_eq!(converter_shortcut(&keypad(',')), decimal);
         assert_eq!(converter_shortcut(&keypad('.')), decimal);
+    }
+
+    /// The keypad's decimal key is known by its place, whatever it types,
+    /// as upstream's VirtualKey `Decimal`: under XKB's `kpdl:commaoss`,
+    /// `dotoss` and `momayyezoss` it types a plain `,`, `.` or U+066B
+    /// (with AltGr the other one, or U+202F), with no keypad name, and
+    /// each is the decimal point on the calculator and the converter.
+    /// With Num Lock off it is Delete, as before; Programmer's `.` is
+    /// still Nand, and its `,` nothing.
+    #[test]
+    fn the_keypads_decimal_key_is_known_by_its_place() {
+        use CalcMode::*;
+        let decimal_key = |c| KeyPress {
+            decimal: true,
+            ..KeyPress::char(c)
+        };
+        let point = Some(Action::Press(B::Decimal));
+        let conv_point = Some(crate::keys::conv::DECIMAL);
+        for c in [',', '.', '\u{066B}', '\u{202F}'] {
+            for mode in [Standard, Scientific] {
+                assert_eq!(sc(mode, decimal_key(c)), point, "{mode:?} {c:?}");
+                assert_eq!(sc(mode, decimal_key(c).shift()), point, "{c:?}");
+            }
+            assert_eq!(converter_shortcut(&decimal_key(c)), conv_point, "{c:?}");
+            // The main keyboard's (no place, no keypad name): only the
+            // separator shown.
+            let main = (c == DECIMAL_SEPARATOR).then_some(B::Decimal);
+            assert_eq!(sc(Standard, KeyPress::char(c)), main.map(Action::Press));
+        }
+        assert_eq!(sc(Programmer, decimal_key(',')), None);
+        assert_eq!(
+            sc(Programmer, decimal_key('.')),
+            Some(Action::Press(B::Nand))
+        );
+        // With Ctrl or Alt held it is no calculator key.
+        assert_eq!(sc(Standard, decimal_key(',').ctrl()), None);
+        assert_eq!(sc(Standard, decimal_key(',').alt()), None);
+        assert_eq!(converter_shortcut(&decimal_key(',').alt()), None);
+        // Num Lock off: Delete.
+        let delete = KeyPress {
+            decimal: true,
+            keypad: true,
+            ..KeyPress::named(Named::Delete)
+        };
+        assert_eq!(sc(Standard, delete), Some(Action::Press(B::ClearEntry)));
+        assert_eq!(converter_shortcut(&delete), Some(crate::keys::conv::CLEAR));
     }
 
     /// The angle keys set the unit upstream's do: each is a button's,

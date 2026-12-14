@@ -2120,6 +2120,7 @@ mod tests {
                     shift: held & 2 != 0,
                     alt: held & 4 != 0,
                     keypad: held & 8 != 0,
+                    decimal: false,
                     top_row: None,
                 });
             }

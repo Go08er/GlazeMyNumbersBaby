@@ -133,9 +133,9 @@ done
   Scientific E runs exp, Ctrl+D no longer runs →deg, and F3, F4 and F5
   set degrees, radians and gradians; in Programmer F2, F3, F4 and F12
   set DWORD, WORD, BYTE and QWORD; the main keyboard's comma no longer
-  types a decimal point (the keypad's decimal key still does); on a
-  converter Space selects the focused value field and Enter no longer
-  does
+  types a decimal point, and the keypad's decimal key types it whatever
+  character the layout gives it, known by its place; on a converter
+  Space selects the focused value field and Enter no longer does
 - Switching mode follows Windows Calculator: Alt+1 to Alt+5 switch as
   the digit's key comes up with Alt still held, and are known by the
   key's place on the top row whatever the layout types there (with Ctrl

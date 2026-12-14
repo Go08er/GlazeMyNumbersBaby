@@ -42,8 +42,23 @@ pub fn key_press(key: gdk::Key, code: u32, mods: gdk::ModifierType) -> Option<Ke
         shift: mods.contains(gdk::ModifierType::SHIFT_MASK),
         alt: mods.contains(gdk::ModifierType::ALT_MASK),
         keypad: key.name().is_some_and(|n| n.starts_with("KP_")),
+        decimal: decimal(code),
         top_row: top_row(code),
     })
+}
+
+/// The kernel's `KEY_KPDOT` (83) and `KEY_KPCOMMA` (121), as GDK gives
+/// them (+ 8): the keypad's decimal key and the comma key some keypads
+/// have beside it (Brazil's ABNT2, XKB's `<KPPT>`).
+const KPDOT: u32 = 83 + 8;
+const KPCOMMA: u32 = 121 + 8;
+
+/// Whether `code` is the keypad's decimal key by its place (`appcore`'s
+/// [`KeyPress::decimal`]), whatever the layout types on it: KP_Decimal,
+/// KP_Separator, or under XKB's `kpdl` options a plain `,`, `.` or
+/// U+066B.
+fn decimal(code: u32) -> bool {
+    matches!(code, KPDOT | KPCOMMA)
 }
 
 /// The top row's digit key `code` is, by its place (`appcore`'s
@@ -134,5 +149,69 @@ mod tests {
         assert_eq!(top_row(11 + 8), Some(0));
         assert_eq!(top_row(12 + 8), None);
         assert_eq!(top_row(1 + 8), None);
+    }
+
+    /// The keypad's decimal key is known by its keycode, whatever it
+    /// types: KP_Decimal (the default), KP_Separator (`kpdl:comma`), and
+    /// the plain `,` (`kpdl:commaoss`), `.` (`dotoss`) and U+066B
+    /// (`momayyezoss`) that have no keypad name; the keypad's comma key
+    /// too. Each types the decimal point on the calculator and the
+    /// converter; with Num Lock off it is Delete. The main keyboard's `,`
+    /// and `.` are not it.
+    #[test]
+    fn the_keypads_decimal_key_is_known_by_its_place() {
+        use appcore::input::{Action, converter_shortcut, shortcut};
+        use calcvm::{Button as B, CalcMode, ShiftMode};
+        let none = gdk::ModifierType::empty();
+        // XKB's Unicode keysym for U+066B, which `kpdl:momayyezoss` gives.
+        // SAFETY: a keysym is any u32; GDK reads its Unicode range.
+        let momayyez =
+            unsafe { <gdk::Key as gtk::glib::translate::FromGlib<u32>>::from_glib(0x100_066B) };
+        let point = Some(Action::Press(B::Decimal));
+        for (key, code) in [
+            (gdk::Key::KP_Decimal, KPDOT),
+            (gdk::Key::KP_Separator, KPDOT),
+            (gdk::Key::comma, KPDOT),
+            (gdk::Key::period, KPDOT),
+            (momayyez, KPDOT),
+            (gdk::Key::KP_Decimal, KPCOMMA),
+            (gdk::Key::KP_Separator, KPCOMMA),
+        ] {
+            let kp = key_press(key, code, none).unwrap();
+            assert!(kp.decimal, "{key:?}");
+            assert!(matches!(kp.key, Key::Char(_)), "{key:?}");
+            for mode in [CalcMode::Standard, CalcMode::Scientific] {
+                assert_eq!(shortcut(mode, &kp, ShiftMode::Arithmetic), point, "{key:?}");
+            }
+            assert_eq!(
+                converter_shortcut(&kp),
+                Some(appcore::keys::conv::DECIMAL),
+                "{key:?}"
+            );
+        }
+        assert_eq!(
+            key_press(momayyez, KPDOT, none).unwrap().key,
+            Key::Char('\u{066B}')
+        );
+        // Num Lock off.
+        let delete = key_press(gdk::Key::KP_Delete, KPDOT, none).unwrap();
+        assert_eq!(delete.key, Key::Named(Named::Delete));
+        assert_eq!(
+            shortcut(CalcMode::Standard, &delete, ShiftMode::Arithmetic),
+            Some(Action::Press(B::ClearEntry))
+        );
+        // The main keyboard's comma (KEY_COMMA, 51) and period (52).
+        let comma = key_press(gdk::Key::comma, 51 + 8, none).unwrap();
+        let period = key_press(gdk::Key::period, 52 + 8, none).unwrap();
+        assert!(!comma.decimal && !comma.keypad && !period.decimal);
+        assert_eq!(
+            shortcut(CalcMode::Standard, &comma, ShiftMode::Arithmetic),
+            None
+        );
+        assert_eq!(converter_shortcut(&comma), None);
+        assert_eq!(
+            shortcut(CalcMode::Standard, &period, ShiftMode::Arithmetic),
+            point
+        );
     }
 }
