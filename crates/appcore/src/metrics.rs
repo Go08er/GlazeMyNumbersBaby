@@ -244,10 +244,12 @@ pub mod toast {
 /// Shared controls.
 pub mod controls {
     /// How long, in milliseconds, a button is shown pressed for a key
-    /// typed for it (GMNB's `wc-flash`, DGMNB's pressed look). Upstream's
-    /// is 50 ms (KeyboardShortcutManager.cs:54, LightUpButton), under
-    /// three frames at 60 Hz; GMNB's keypad has always shown it for 110.
-    pub const TYPED_LIGHT_UP_MS: u64 = 110;
+    /// typed for it (GMNB's `wc-flash`, DGMNB's pressed look): Windows
+    /// Calculator's 50 ms (KeyboardShortcutManager.cs:54, LightUpButton),
+    /// under three frames at 60 Hz. (110 before 0.4.1.) A built-in
+    /// theme's fade into the pressed look of a button typed keys light
+    /// finishes within it.
+    pub const TYPED_LIGHT_UP_MS: u64 = 50;
     /// `icon_button`.
     pub const ICON_BUTTON: f32 = 36.0;
     /// `icon_button` icon size.

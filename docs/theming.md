@@ -1221,7 +1221,7 @@ widgets that sit in its grid:
 | `rect`, `row`, `col` | Where it is, in pixels and in the grid (from 0). |
 | `kind`, `id` | As in events. `id` is missing on cells that aren't calculator keys. |
 | `radius` | Its corner radius, from the style. |
-| `enabled`, `hovered`, `pressed`, `checked` | Its state. `pressed` is also true for the 110 ms a key typed on the keyboard is shown pressed; `checked` is a toggle that is on. |
+| `enabled`, `hovered`, `pressed`, `checked` | Its state. `pressed` is also true for the 50 ms a key typed on the keyboard is shown pressed; `checked` is a toggle that is on. |
 
 `place(key, frame)` is called for each cell before it is drawn and may
 return `{ dx, dy, scale, opacity }`: the cell is scaled about its centre,

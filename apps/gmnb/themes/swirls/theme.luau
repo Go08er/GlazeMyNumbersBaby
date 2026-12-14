@@ -603,7 +603,13 @@ local function style(ctx: Ctx): Style
 	local wash: State = { background = alpha(fg, 0.08) }
 	local wash_more: State = { background = alpha(fg, 0.15) }
 
-	local function text_button(padding: Spacing, font: Font): Control
+	-- `typed`: a button a key typed on the keyboard lights up (the memory
+	-- row's, and the header's History), shown pressed for 50 ms, as in
+	-- Windows Calculator: its fade into the pressed look is done within
+	-- that. Its fade back is the rest's.
+	local TYPED_PRESS = 40
+
+	local function text_button(padding: Spacing, font: Font, typed: boolean?): Control
 		return {
 			min_width = 30,
 			min_height = 30,
@@ -614,13 +620,19 @@ local function style(ctx: Ctx): Style
 			background = gmnb.transparent,
 			transition = { background = 140, color = 140, shadow = 140 },
 			hover = { background = alpha(fg, 0.08), color = fg },
-			active = { background = alpha(fg, 0.15), color = fg },
+			active = {
+				background = alpha(fg, 0.15),
+				color = fg,
+				transition = if typed
+					then { background = TYPED_PRESS, color = TYPED_PRESS, shadow = TYPED_PRESS }
+					else nil,
+			},
 			checked = { background = alpha(a, 0.16), color = a_ink, border = { width = 1, color = alpha(a, 0.6) } },
 			disabled = { color = alpha(fg, 0.28) },
 		}
 	end
 
-	local function icon_button(size: number, icon: number): Control
+	local function icon_button(size: number, icon: number, typed: boolean?): Control
 		return {
 			min_width = size,
 			min_height = size,
@@ -629,7 +641,9 @@ local function style(ctx: Ctx): Style
 			icon = { size = icon },
 			transition = { background = 140 },
 			hover = wash,
-			active = wash_more,
+			active = if typed
+				then { background = wash_more.background, transition = { background = TYPED_PRESS } }
+				else wash_more,
 			checked = { background = alpha(a, 0.16), color = a_ink },
 			disabled = { opacity = 0.4 },
 		}
@@ -728,7 +742,7 @@ local function style(ctx: Ctx): Style
 			background = pane,
 			height = 46,
 			title = { font = sans(17, 600), color = fg },
-			button = icon_button(34, 18),
+			button = icon_button(34, 18, true),
 			controls = {
 				min_width = 24,
 				min_height = 24,
@@ -848,7 +862,7 @@ local function style(ctx: Ctx): Style
 			pad = { gap = 4, radius = 8, min_height = 32, font = sans(15) },
 		},
 
-		text_button = text_button({ 0, 6 }, sans(13, 600, 0.03)),
+		text_button = text_button({ 0, 6 }, sans(13, 600, 0.03), true),
 		text_button_gap = 2,
 		flyout_button = text_button({ 0, 10 }, sans(13)),
 		icon_button = icon_button(34, 18),

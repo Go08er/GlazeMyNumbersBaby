@@ -21,7 +21,7 @@
 //! children and nothing else.
 //!
 //! One thing is built in: a key typed on the keyboard is shown `active`
-//! for 110 ms ([`light_up`]).
+//! for 50 ms, as in Windows Calculator ([`light_up`]).
 //!
 //! A keypad whose keys would be less than `keys.short.below` high, laid
 //! out the usual gap apart, is short: it carries `wc-short`, and its gap,

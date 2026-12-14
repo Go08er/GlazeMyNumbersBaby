@@ -2462,7 +2462,7 @@ mod tests {
     /// animation that a layer being drawn asked for; a theme's compile
     /// thread in one, `arrived`, once, with the modules it compiled. The
     /// keypad's one
-    /// timer is the 110 ms light-up of a key or memory button typed on the
+    /// timer is the 50 ms light-up of a key or memory button typed on the
     /// keyboard (`light_up`), and its
     /// one idle makes it short or not again once it has been laid out at
     /// a height on the other side of `keys.short.below` (a resize, never

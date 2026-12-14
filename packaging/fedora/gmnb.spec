@@ -127,12 +127,15 @@ done
   paste do nothing under its navigation and Settings; a typed key
   lights its buttons up once it has run (in DGMNB now too, and the
   memory buttons, and for Ctrl+H the header's History button; GMNB's
-  converter lit a key before it ran); in Scientific E runs exp, Ctrl+D
-  no longer runs →deg, and F3, F4 and F5 set degrees, radians and
-  gradians; in Programmer F2, F3, F4 and F12 set DWORD, WORD, BYTE and
-  QWORD; the main keyboard's comma no longer types a decimal point (the
-  keypad's decimal key still does); on a converter Space selects the
-  focused value field and Enter no longer does
+  converter lit a key before it ran), for 50 ms, as Windows Calculator
+  does (it was 110 ms), and Aurora's and Swirls' memory buttons and
+  Swirls' header buttons fade into their pressed look within that; in
+  Scientific E runs exp, Ctrl+D no longer runs →deg, and F3, F4 and F5
+  set degrees, radians and gradians; in Programmer F2, F3, F4 and F12
+  set DWORD, WORD, BYTE and QWORD; the main keyboard's comma no longer
+  types a decimal point (the keypad's decimal key still does); on a
+  converter Space selects the focused value field and Enter no longer
+  does
 - Switching mode follows Windows Calculator: Alt+1 to Alt+5 switch as
   the digit's key comes up with Alt still held, and are known by the
   key's place on the top row whatever the layout types there (with Ctrl

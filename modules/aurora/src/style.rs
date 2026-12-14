@@ -475,7 +475,12 @@ fn write(e: &mut W, s: &Scheme, family: &str, system_size: f64, opacity: f64) {
         },
     ];
 
-    let text_button = |e: &mut W, padding: &[f64]| {
+    // `typed`: a button a key typed on the keyboard lights up (the memory
+    // row's), shown pressed for 50 ms (appcore's TYPED_LIGHT_UP_MS, as
+    // Windows Calculator): its fade into the pressed look is TYPED_PRESS,
+    // done within that. Its fade back is the rest's.
+    const TYPED_PRESS: f64 = 40.0;
+    let text_button = |e: &mut W, padding: &[f64], typed: bool| {
         e.table()
             .kn("min_width", 30.0)
             .kn("min_height", 30.0)
@@ -496,9 +501,14 @@ fn write(e: &mut W, s: &Scheme, family: &str, system_size: f64, opacity: f64) {
             .end()
             .kt("active")
             .kc("background", alpha(fg, 0.07))
-            .kc("color", fg)
-            .end()
-            .key("checked");
+            .kc("color", fg);
+        if typed {
+            e.kt("transition")
+                .kn("background", TYPED_PRESS)
+                .kn("color", TYPED_PRESS)
+                .end();
+        }
+        e.end().key("checked");
         chosen(e);
         e.kt("disabled").kc("color", alpha(fg, 0.26)).end().end();
     };
@@ -909,10 +919,10 @@ fn write(e: &mut W, s: &Scheme, family: &str, system_size: f64, opacity: f64) {
         .end();
 
     e.key("text_button");
-    text_button(e, &[0.0, 6.0]);
+    text_button(e, &[0.0, 6.0], true);
     e.kn("text_button_gap", 2.0);
     e.key("flyout_button");
-    text_button(e, &[0.0, 10.0]);
+    text_button(e, &[0.0, 10.0], false);
     e.kt("icon_button")
         .kn("min_width", 34.0)
         .kn("min_height", 34.0)
