@@ -178,6 +178,51 @@ fn ctrl_e_opens_date() {
     );
 }
 
+/// Leaving Programmer for Standard turns its bit-toggling keypad off and
+/// shows the History list, as Windows Calculator's (the IsProgrammer
+/// setter, StandardCalculatorViewModel.cs:522-525;
+/// OnIsProgrammerPropertyChanged, Calculator.xaml.cs:408-427), going
+/// through Date as straight; Programmer shown again after Date keeps the
+/// bit view, and coming back to Programmer shows Memory. They stayed as
+/// they were.
+#[test]
+fn leaving_programmer_turns_the_bit_view_off_and_shows_history() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    let err = run(
+        &display,
+        &[
+            ("GMNB_MODE", "programmer"),
+            ("GMNB_BITS", "1"),
+            ("GMNB_SIZE", "900x700"),
+            ("GMNB_STEPS_AFTER_MS", "500"),
+            (
+                "GMNB_STEPS",
+                "paneltab;bits;keys:{alt+5};wait:500;keys:{alt+4};wait:500;paneltab;bits;\
+                 keys:{alt+5};wait:500;keys:{alt+1};wait:500;paneltab;bits;\
+                 keys:{alt+4};wait:500;paneltab;bits;quit",
+            ),
+        ],
+        20_000,
+    );
+    let seen: Vec<&str> = err
+        .lines()
+        .filter_map(|l| {
+            l.strip_prefix("GMNB_STEPS: paneltab ")
+                .or_else(|| l.strip_prefix("GMNB_STEPS: bits "))
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            "memory", "bits", "memory", "bits", "history", "full", "memory", "full"
+        ],
+        "{err}"
+    );
+}
+
 /// A theme that says what its `sound` is told of each press and result
 /// (`GMNB_SOUND=null`: nothing plays), with a background and a keypad
 /// layer that listen for presses.

@@ -58,6 +58,11 @@
 //!   closed`;
 //! - `mode`: the mode showing, a line `GMNB_STEPS: mode <mode>` (as
 //!   `GMNB_MODE` names it: `standard`, `date`, `length`);
+//! - `paneltab`: the calculator's History and Memory lists' tab chosen, a
+//!   line `GMNB_STEPS: paneltab <history|memory>` (`none` if the
+//!   calculator isn't made);
+//! - `bits`: Programmer's keypad, a line `GMNB_STEPS: bits <full|bits>`
+//!   (`none` if Programmer isn't made);
 //! - `holdcolour`: the first colour button in the window or its dialog
 //!   held (a line `GMNB_STEPS: holding a colour button`), whatever comes of
 //!   its row after; `openheld`: its chooser opened, as a click opens it;
@@ -97,6 +102,8 @@ enum Step {
     Keys(String),
     KeyEdges(String, bool),
     Mode,
+    PanelTab,
+    Bits,
     Lit(String),
     Click(u32),
     Activate(u32),
@@ -147,6 +154,8 @@ fn parse(spec: &str) -> VecDeque<Step> {
                 "focusedrow" => return Some(Step::FocusedRow),
                 "sidebar" => return Some(Step::Sidebar),
                 "mode" => return Some(Step::Mode),
+                "paneltab" => return Some(Step::PanelTab),
+                "bits" => return Some(Step::Bits),
                 "holdcolour" => return Some(Step::HoldColour),
                 "openheld" => return Some(Step::OpenHeld),
                 "windows" => return Some(Step::Windows),
@@ -244,6 +253,22 @@ fn next(win: Rc<Window>, steps: std::cell::RefCell<VecDeque<Step>>, gap: u64) {
         Step::Keys(keys) => win.simulate_keys(&keys),
         Step::KeyEdges(keys, up) => win.simulate_key_edges(&keys, up),
         Step::Mode => eprintln!("GMNB_STEPS: mode {}", win.mode().key()),
+        Step::PanelTab => {
+            let tab = widgets(&win.widget().upcast())
+                .into_iter()
+                .filter(|w| w.has_css_class("wc-panel-tabs"))
+                .find_map(|w| w.downcast::<adw::ToggleGroup>().ok())
+                .and_then(|g| g.active_name());
+            eprintln!("GMNB_STEPS: paneltab {}", tab.as_deref().unwrap_or("none"));
+        }
+        Step::Bits => {
+            let keypad = widgets(&win.widget().upcast())
+                .into_iter()
+                .filter_map(|w| w.downcast::<gtk::Stack>().ok())
+                .find(|s| s.child_by_name("bits").is_some())
+                .and_then(|s| s.visible_child_name());
+            eprintln!("GMNB_STEPS: bits {}", keypad.as_deref().unwrap_or("none"));
+        }
         Step::Lit(keys) => {
             // In the same turn of the main loop: a light-up lasts longer.
             win.simulate_keys(&keys);

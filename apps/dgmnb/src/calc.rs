@@ -255,7 +255,8 @@ impl CalcPage {
     }
 
     pub fn set_mode(&mut self, mode: CalcMode) {
-        if self.vm.mode() != mode {
+        let was = self.vm.mode();
+        if was != mode {
             // Upstream's checkDefaultBitShift
             // (CalculatorProgrammerRadixOperators.xaml.cs:44-58), which
             // OnIsProgrammerPropertyChanged runs (Calculator.xaml.cs:408,
@@ -272,6 +273,23 @@ impl CalcPage {
             self.popup = None;
             self.lit = None;
             self.vm.take_events();
+            // Upstream's OnIsProgrammerPropertyChanged
+            // (Calculator.xaml.cs:408-427): whenever the calculator turns
+            // to Programmer or from it, the panel shows its first list,
+            // Memory in Programmer (which has no History) and History
+            // outside it; leaving Programmer turns the bit-toggling keypad
+            // off (the IsProgrammer setter,
+            // StandardCalculatorViewModel.cs:514-536, IsBitFlipChecked
+            // false at 522-525). Programmer shown again after another page
+            // (the same mode) keeps both.
+            if (was == CalcMode::Programmer) != (mode == CalcMode::Programmer) {
+                self.tab = if mode == CalcMode::Programmer {
+                    Tab::Memory
+                } else {
+                    self.bit_view = false;
+                    Tab::History
+                };
+            }
         }
         if mode == CalcMode::Programmer && self.tab == Tab::History {
             self.tab = Tab::Memory;
@@ -1525,6 +1543,37 @@ mod tests {
             focus: &mut focus,
         };
         run(&mut cx)
+    }
+
+    /// Leaving Programmer for Standard or Scientific turns the bit view
+    /// off and shows History, and turning to Programmer shows Memory, as
+    /// upstream's (the IsProgrammer setter,
+    /// StandardCalculatorViewModel.cs:522-525;
+    /// OnIsProgrammerPropertyChanged, Calculator.xaml.cs:408-427);
+    /// Programmer shown again after another page keeps both, and Standard
+    /// and Scientific keep the list shown. Leaving Programmer kept both.
+    #[test]
+    fn leaving_programmer_turns_the_bit_view_off_and_shows_history() {
+        let mut p = CalcPage::new(None);
+        p.set_mode(CalcMode::Standard);
+        p.tab = Tab::Memory;
+        // Standard and Scientific keep the list shown.
+        p.set_mode(CalcMode::Scientific);
+        assert_eq!((p.tab, p.bit_view), (Tab::Memory, false));
+        p.set_mode(CalcMode::Programmer);
+        assert_eq!(p.tab, Tab::Memory);
+        with_cx(false, |cx| p.update(Msg::BitView(true), cx));
+        // Programmer shown again, after Date: as it was.
+        p.set_mode(CalcMode::Programmer);
+        assert_eq!((p.tab, p.bit_view), (Tab::Memory, true));
+        for to in [CalcMode::Standard, CalcMode::Scientific] {
+            p.set_mode(CalcMode::Programmer);
+            with_cx(false, |cx| p.update(Msg::BitView(true), cx));
+            p.set_mode(to);
+            assert_eq!((p.tab, p.bit_view), (Tab::History, false), "{to:?}");
+        }
+        p.set_mode(CalcMode::Programmer);
+        assert_eq!((p.tab, p.bit_view), (Tab::Memory, false));
     }
 
     /// R19-L-01: each opener of the narrow window's sheet shows the list

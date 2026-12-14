@@ -23,7 +23,9 @@ gmnb (0.4.1-1) unstable; urgency=medium
     key's place on the top row whatever the layout types there (with Ctrl
     or Shift held too, or on the keypad, they do nothing); Ctrl+E opens
     Date wherever Alt+5 does; in DGMNB they do nothing while Settings is
-    open, About and the licences included.
+    open, About and the licences included; leaving Programmer for
+    Standard or Scientific turns its bit-toggling keypad off and shows
+    the History list, and Programmer shows Memory again.
   * Libraries updated: Wasmtime and serde_json for their security fixes,
     and Luau to 0.748.
   * Currency rates are now fetched with post-quantum hybrid key exchange

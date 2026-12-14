@@ -55,6 +55,9 @@ pub struct CalculatorPage {
     radix_rows: RefCell<Vec<(Radix, gtk::Button, FitLabel)>>,
     word_btn: RefCell<Option<gtk::Button>>,
     prog_stack: RefCell<Option<gtk::Stack>>,
+    /// Programmer's "Full keypad" toggle, the bit-toggling keypad's other
+    /// half: set, the bit view is off.
+    full_btn: RefCell<Option<gtk::ToggleButton>>,
     bitflip: RefCell<Option<Rc<BitFlip>>>,
     shift_radios: RefCell<Vec<(ShiftMode, gtk::CheckButton)>>,
     panel: Rc<CalcPanel>,
@@ -247,6 +250,7 @@ impl CalculatorPage {
             radix_rows: RefCell::default(),
             word_btn: RefCell::default(),
             prog_stack: RefCell::default(),
+            full_btn: RefCell::default(),
             bitflip: RefCell::default(),
             shift_radios: RefCell::default(),
             panel: panel.clone(),
@@ -710,6 +714,7 @@ impl CalculatorPage {
         let bits = icon_toggle(paths::BITS, "Bit toggling keypad");
         bits.set_group(Some(&full));
         full.set_active(true);
+        self.full_btn.replace(Some(full.clone()));
         for t in [&full, &bits] {
             crate::window::follow_icon(&self.ctx.hub, t, "icon_button");
             in_bar(t.upcast_ref(), mpg::BAR_SWITCH_W, 0.0);
@@ -1797,7 +1802,8 @@ impl CalculatorPage {
         // come back to it from another page, not when the mode shown is
         // chosen again (nor after the saved session was restored at start).
         let returning = self.left.replace(false);
-        let switching = self.vm.borrow().mode() != calc_mode;
+        let was = self.vm.borrow().mode();
+        let switching = was != calc_mode;
         let programmer = calc_mode == CalcMode::Programmer;
         // Upstream's checkDefaultBitShift
         // (CalculatorProgrammerRadixOperators.xaml.cs:44-58), which
@@ -1821,6 +1827,21 @@ impl CalculatorPage {
         self.compact_btn
             .set_visible(calc_mode == CalcMode::Standard);
         self.panel.set_history_available(!programmer);
+        // Upstream's OnIsProgrammerPropertyChanged
+        // (Calculator.xaml.cs:408-427): whenever the calculator turns to
+        // Programmer or from it, the docked lists show their first, Memory
+        // in Programmer (which has no History: set_history_available) and
+        // History outside it; and leaving Programmer turns the
+        // bit-toggling keypad off (the IsProgrammer setter,
+        // StandardCalculatorViewModel.cs:514-536, IsBitFlipChecked false
+        // at 522-525). Programmer shown again after another page keeps
+        // both; Standard and Scientific keep the list shown.
+        if was == CalcMode::Programmer && !programmer {
+            self.panel.show_tab("history");
+            if let Some(full) = self.full_btn.borrow().as_ref() {
+                full.set_active(true);
+            }
+        }
         self.history_btn
             .set_visible(!self.wide.get() && !programmer);
         self.modes.set_visible_child_name(match calc_mode {
