@@ -1201,8 +1201,8 @@ local function moved(key: KeyCell, frame: Frame): (number, number, number, boole
 		dy += PX
 	elseif pressed then
 		-- Let go, it hops back up. (A key typed on the keyboard is held
-		-- down for 110 ms first.)
-		local t = pressed - (if typed then 0.11 else 0)
+		-- down for 50 ms first.)
+		local t = pressed - (if typed then 0.05 else 0)
 		if t >= 0 and t < 0.05 then
 			dy -= PX * 2
 		elseif t >= 0.05 and t < 0.1 then
