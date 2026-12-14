@@ -29,6 +29,8 @@ struct Handlers {
     /// for a recall by its row).
     memory_op: Option<MemoryOp>,
     memory_clear_all: Option<Box<dyn Fn()>>,
+    /// The tab just shown, whichever way it was chosen.
+    tab_shown: Option<TabShown>,
 }
 
 pub struct CalcPanel {
@@ -65,6 +67,7 @@ pub struct CalcPanel {
 type RowAction = Rc<dyn Fn(&gtk::ListBoxRow)>;
 /// What an item's operation is told: the item, the operation, and the
 /// button on it that asked for it (none for a recall by its row).
+type TabShown = Box<dyn Fn(&str)>;
 type MemoryOp = Box<dyn Fn(usize, MemOp, Option<&gtk::Widget>)>;
 
 /// One line of a row, right-aligned, `height` px high (the text centred in
@@ -266,6 +269,9 @@ impl CalcPanel {
                 let name = g.active_name().unwrap_or_else(|| "history".into());
                 p.stack.set_visible_child_name(&name);
                 p.sync_trash();
+                if let Some(f) = &p.handlers.borrow().tab_shown {
+                    f(&name);
+                }
             }
         });
         let weak = Rc::downgrade(&panel);
@@ -375,6 +381,12 @@ impl CalcPanel {
         self.trash.set_tooltip_text(Some(name));
         self.trash
             .update_property(&[gtk::accessible::Property::Label(name)]);
+    }
+
+    /// `f` runs with the tab's name (`history`, `memory`) each time
+    /// another is shown, by a click, the keys or the page.
+    pub fn connect_tab_shown(&self, f: impl Fn(&str) + 'static) {
+        self.handlers.borrow_mut().tab_shown = Some(Box::new(f));
     }
 
     pub fn connect_history_recall(&self, f: impl Fn(usize) + 'static) {

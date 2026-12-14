@@ -8,7 +8,9 @@ use appcore::keys::{self, KEY_HYP, KEY_SECOND, KEY_TRIG_SECOND, Key, KeyKind};
 use appcore::metrics::{
     calc as mc, controls as ctl, panel as mp, programmer as mpg, shape, text as txt,
 };
-use calcvm::{AngleUnit, Button as B, CalcMode, CalculatorViewModel, Radix, ShiftMode, WordSize};
+use calcvm::{
+    AngleUnit, Button as B, CalcMode, CalculatorViewModel, Event, Radix, ShiftMode, WordSize,
+};
 
 use crate::app::{Cx, Msg as AppMsg};
 use crate::gfx::Rect;
@@ -91,6 +93,18 @@ pub struct CalcPage {
     /// as the page was last laid out ([`CalcPage::set_docked`]): wide, and
     /// not keep on top.
     docked: bool,
+    /// The list the narrow sheet was last opened on, or showed while open,
+    /// until a press on the docked lists: upstream's m_IsLastFlyoutHistory
+    /// and m_IsLastFlyoutMemory (Calculator.xaml.cs:651-652), which its
+    /// HistoryFlyout_Opened and OnMemoryFlyoutOpened set (:664-671,
+    /// :791-798) and its DockPanelTapped clears (:898-907). Applied by
+    /// [`CalcPage::show_last_list`].
+    last_list: Option<Tab>,
+    /// Whether the memory was empty when last looked at: a change is
+    /// upstream's IsMemoryEmpty changing (Calculator.xaml.cs:483-487).
+    memory_empty: bool,
+    /// Where the docked History and Memory lists were last drawn.
+    dock: Option<Rect>,
 }
 
 /// How long a typed key's buttons are lit up (GMNB's `wc-flash`).
@@ -140,6 +154,7 @@ impl CalcPage {
         vm.take_events();
         // What a restored session shows at the start isn't told as news.
         vm.take_announcements();
+        let memory_empty = vm.memory().is_empty();
         CalcPage {
             vm,
             second: false,
@@ -154,6 +169,9 @@ impl CalcPage {
             lit: None,
             history_lit: None,
             docked: false,
+            last_list: None,
+            memory_empty,
+            dock: None,
         }
     }
 
@@ -262,6 +280,50 @@ impl CalcPage {
         if docked && self.popup == Some(Popup::Panel) {
             self.popup = None;
         }
+        self.show_last_list(true, true);
+    }
+
+    /// Upstream's UpdatePanelViewState (Calculator.xaml.cs:202-206): its
+    /// UpdateHistoryState (`history`, :352-371) and UpdateMemoryState
+    /// (`memory`, :317-350). Docked, and not in Programmer, the lists
+    /// show the one the narrow sheet was last on ([`CalcPage::last_list`]):
+    /// History if it was History (:360-363), Memory if it was Memory
+    /// (:339-342; only out of keep on top, :319, which never docks). It
+    /// runs as upstream's does: on a change of mode (:398-433), on
+    /// docking, which a resize or keep on top's end does (:435-456,
+    /// :494-497), on a change to the history (:191, `history` alone) and
+    /// when the memory empties or fills (:483-487, `memory` alone).
+    fn show_last_list(&mut self, history: bool, memory: bool) {
+        if !self.docked || self.vm.mode() == CalcMode::Programmer {
+            return;
+        }
+        match self.last_list {
+            Some(Tab::History) if history => self.tab = Tab::History,
+            Some(Tab::Memory) if memory => self.tab = Tab::Memory,
+            _ => {}
+        }
+    }
+
+    /// The engine's news, let go of once the page has followed it: the
+    /// history changed, or the memory emptied or filled
+    /// ([`CalcPage::show_last_list`]).
+    fn follow_events(&mut self) {
+        let history = self.vm.take_events().contains(&Event::HistoryChanged);
+        let empty = self.vm.memory().is_empty();
+        let memory = std::mem::replace(&mut self.memory_empty, empty) != empty;
+        self.show_last_list(history, memory);
+    }
+
+    /// A press of the pointer or a touch at `x`, `y`, with nothing over the
+    /// page. On the docked History and Memory lists, anywhere, the sheet's
+    /// last list is forgotten, as upstream's DockPanelTapped forgets its
+    /// last flyout on a tap anywhere on the docked pivot
+    /// (Calculator.xaml.cs:898-907, Calculator.xaml:1173-1176). A tab
+    /// chosen with the keys is no tap and forgets nothing.
+    pub fn pointer_pressed(&mut self, x: f32, y: f32) {
+        if self.docked && self.dock.is_some_and(|r| r.contains(x, y)) {
+            self.last_list = None;
+        }
     }
 
     pub fn save(&self) -> serde_json::Value {
@@ -274,6 +336,11 @@ impl CalcPage {
         if self.vm.mode() == mode {
             self.vm.set_mode(mode);
             self.vm.take_events();
+            // Upstream's MainPage reloads the history of Standard and
+            // Scientific shown again (MainPage.xaml.cs:276-291), whose
+            // ItemsCount then changes (HistoryViewModel.cs:145-181): its
+            // UpdateHistoryState runs (Calculator.xaml.cs:191).
+            self.show_last_list(true, false);
         }
     }
 
@@ -313,6 +380,9 @@ impl CalcPage {
                     Tab::History
                 };
             }
+            // Then its UpdatePanelViewState (:405, :426, :432): docked,
+            // the list the narrow sheet was last on.
+            self.show_last_list(true, true);
         }
         if mode == CalcMode::Programmer && self.tab == Tab::History {
             self.tab = Tab::Memory;
@@ -331,7 +401,7 @@ impl CalcPage {
     }
 
     fn after_press(&mut self) {
-        self.vm.take_events();
+        self.follow_events();
     }
 
     /// A focus change follows anything the engine has already said, and
@@ -493,7 +563,13 @@ impl CalcPage {
                     }
                 }
             }
-            Msg::Tab(t) => self.tab = t,
+            // A tab chosen in the open sheet is the list it was last on.
+            Msg::Tab(t) => {
+                self.tab = t;
+                if self.sheet_open() {
+                    self.last_list = Some(t);
+                }
+            }
             Msg::HistoryRecall(i) => {
                 self.vm.history_recall(i);
                 self.after_press();
@@ -527,6 +603,9 @@ impl CalcPage {
                 let close = self.popup == Some(Popup::Panel) && self.tab == tab;
                 self.tab = tab;
                 self.popup = (!close).then_some(Popup::Panel);
+                if !close {
+                    self.last_list = Some(tab);
+                }
             }
             Msg::Popup(p) => self.popup = if self.popup == p { None } else { p },
             Msg::Angle => {
@@ -561,7 +640,7 @@ impl CalcPage {
                 }
             }
         }
-        self.vm.take_events();
+        self.follow_events();
     }
 
     pub fn paste(&mut self, text: &str) {
@@ -630,7 +709,7 @@ impl CalcPage {
             Action::Radix(r) => self.vm.set_radix(r),
             Action::Word(w) => self.vm.set_word_size(w),
         }
-        self.vm.take_events();
+        self.follow_events();
         true
     }
 
@@ -761,13 +840,13 @@ impl CalcPage {
             };
             self.keypad(f, pad, &layout, gap, "keypad");
         }
-        if let Some(p) = panel {
-            self.side_panel(
-                f,
-                p.inset_xy(0.0, mc::PANEL_MARGIN_Y)
-                    .take_right(PANEL_W - mc::PANEL_MARGIN_LEFT)
-                    .0,
-            );
+        self.dock = panel.map(|p| {
+            p.inset_xy(0.0, mc::PANEL_MARGIN_Y)
+                .take_right(PANEL_W - mc::PANEL_MARGIN_LEFT)
+                .0
+        });
+        if let Some(r) = self.dock {
+            self.side_panel(f, r);
         }
     }
 
@@ -1682,6 +1761,176 @@ mod tests {
         assert!(p.sheet_open());
         assert!(!type_keys(&mut p, "3", false));
         assert_eq!(p.vm.display_value(), "12");
+    }
+
+    /// Opens the narrow sheet with `open` (what an opener sends) and
+    /// dismisses it with a click on its scrim, as a person does.
+    fn open_and_dismiss(p: &mut CalcPage, open: Msg) {
+        laid_out(p, 400.0, false);
+        with_cx(false, |cx| p.update(open, cx));
+        assert!(p.sheet_open());
+        let hits = laid_out(p, 400.0, false);
+        with_cx(false, |cx| p.update(clicked(&hits, id("scrim")), cx));
+        assert!(!p.sheet_open());
+    }
+
+    /// A press in the middle of the docked lists, as App passes it on.
+    fn press_dock(p: &mut CalcPage) {
+        let r = p.dock.expect("docked");
+        p.pointer_pressed(r.x + r.w / 2.0, r.y + r.h / 2.0);
+    }
+
+    /// Upstream's last-flyout rule (Calculator.xaml.cs): opening the History
+    /// or Memory flyout marks it the last (:664-671, :791-798), a tap on
+    /// the docked pivot forgets it (:898-907), and UpdatePanelViewState
+    /// (:202-206) then shows it docked, out of Programmer (:339-342,
+    /// :360-363), on a change of mode (:398-433) or of layout (:494-497).
+    /// The narrow sheet is both flyouts: the list it was opened on, or
+    /// shown while open, is the last. Leaving Programmer showed History
+    /// whatever the sheet was last on.
+    #[test]
+    fn the_docked_lists_show_the_sheets_last_list() {
+        // Narrow Programmer, M▾ opened and dismissed, widened, then
+        // Standard: Memory; the same with a press on the docked lists
+        // before leaving: History, as with no sheet opened at all.
+        for pressed in [false, true] {
+            let mut p = CalcPage::new(None);
+            p.set_mode(CalcMode::Programmer);
+            // M▾ wants something in the memory.
+            assert!(type_keys(&mut p, "5{ctrl+m}", false));
+            let hits = laid_out(&mut p, 400.0, false);
+            open_and_dismiss(&mut p, clicked(&hits, id("mem-toggle")));
+            laid_out(&mut p, 800.0, false);
+            assert_eq!(p.tab, Tab::Memory);
+            if pressed {
+                press_dock(&mut p);
+            }
+            p.set_mode(CalcMode::Standard);
+            laid_out(&mut p, 800.0, false);
+            let want = if pressed { Tab::History } else { Tab::Memory };
+            assert_eq!(p.tab, want, "pressed: {pressed}");
+        }
+        // A press elsewhere (the keys) forgets nothing.
+        let mut p = CalcPage::new(None);
+        p.set_mode(CalcMode::Programmer);
+        open_and_dismiss(&mut p, Msg::OpenPanel(Tab::Memory));
+        laid_out(&mut p, 800.0, false);
+        p.pointer_pressed(10.0, 400.0);
+        p.set_mode(CalcMode::Standard);
+        assert_eq!(p.tab, Tab::Memory);
+        // With no sheet opened, leaving Programmer shows History (041-P3's).
+        let mut p = CalcPage::new(None);
+        laid_out(&mut p, 800.0, false);
+        p.set_mode(CalcMode::Programmer);
+        p.set_mode(CalcMode::Scientific);
+        assert_eq!(p.tab, Tab::History);
+
+        // Narrow Standard, the History sheet, widened: History; the Memory
+        // sheet: Memory. Even when the lists showed the other since (left
+        // Programmer, which shows History; Ctrl+H, then M▾, in the sheet).
+        for last in [Tab::History, Tab::Memory] {
+            let mut p = CalcPage::new(None);
+            open_and_dismiss(&mut p, Msg::OpenPanel(last));
+            laid_out(&mut p, 800.0, false);
+            assert_eq!(p.tab, last);
+            let mut p = CalcPage::new(None);
+            open_and_dismiss(&mut p, Msg::OpenPanel(last));
+            p.set_mode(CalcMode::Programmer);
+            p.set_mode(CalcMode::Standard);
+            laid_out(&mut p, 800.0, false);
+            assert_eq!(p.tab, last, "after Programmer");
+        }
+        // The tab chosen in the open sheet is its last list.
+        let mut p = CalcPage::new(None);
+        laid_out(&mut p, 400.0, false);
+        with_cx(false, |cx| p.update(Msg::OpenPanel(Tab::History), cx));
+        with_cx(false, |cx| p.update(Msg::Tab(Tab::Memory), cx));
+        with_cx(false, |cx| p.update(Msg::Popup(None), cx));
+        p.set_mode(CalcMode::Programmer);
+        p.set_mode(CalcMode::Standard);
+        assert_eq!(p.tab, Tab::History, "narrow: nothing docked to show");
+        laid_out(&mut p, 800.0, false);
+        assert_eq!(p.tab, Tab::Memory);
+    }
+
+    /// Docked, with the sheet's last list known, the lists show it again as
+    /// upstream's UpdatePanelViewState does (Calculator.xaml.cs): when
+    /// Standard and Scientific change places (:398-406, :429-433), when
+    /// the history changes (:191, UpdateHistoryState) and when the memory
+    /// empties or fills (:483-487, UpdateMemoryState), whichever tab was
+    /// chosen with the keys since (no tap, :898-907). Keep on top shows no
+    /// list and opens none; its end docks the lists again, as its change
+    /// runs UpdatePanelViewState (:435-456).
+    #[test]
+    fn the_last_list_shows_again_docked() {
+        // Standard and Scientific, with the Memory flag: Memory.
+        let mut p = CalcPage::new(None);
+        open_and_dismiss(&mut p, Msg::OpenPanel(Tab::Memory));
+        laid_out(&mut p, 800.0, false);
+        for mode in [CalcMode::Scientific, CalcMode::Standard] {
+            with_cx(true, |cx| p.update(Msg::Tab(Tab::History), cx));
+            p.set_mode(mode);
+            assert_eq!(p.tab, Tab::Memory, "{mode:?}");
+        }
+        // The memory filled, then emptied: Memory each time; a change that
+        // leaves it filled, the tab chosen.
+        with_cx(true, |cx| p.update(Msg::Tab(Tab::History), cx));
+        assert!(type_keys(&mut p, "5{ctrl+m}", true));
+        assert_eq!(p.tab, Tab::Memory, "filled");
+        with_cx(true, |cx| p.update(Msg::Tab(Tab::History), cx));
+        assert!(type_keys(&mut p, "{ctrl+p}", true));
+        assert_eq!(p.tab, Tab::History, "M+ leaves it filled");
+        assert!(type_keys(&mut p, "{ctrl+l}", true));
+        assert_eq!(p.tab, Tab::Memory, "emptied");
+        // A history entry leaves Memory showing: the flag is Memory.
+        assert!(type_keys(&mut p, "1+1=", true));
+        assert_eq!(p.tab, Tab::Memory);
+
+        // A new history entry while docked, with the History flag: History;
+        // forgotten (a press on the lists), the tab chosen stays.
+        let mut p = CalcPage::new(None);
+        laid_out(&mut p, 400.0, false);
+        assert!(type_keys(&mut p, "{ctrl+h}", false));
+        assert!(p.sheet_open());
+        let hits = laid_out(&mut p, 400.0, false);
+        with_cx(false, |cx| p.update(clicked(&hits, id("scrim")), cx));
+        laid_out(&mut p, 800.0, false);
+        assert_eq!(p.tab, Tab::History);
+        with_cx(true, |cx| p.update(Msg::Tab(Tab::Memory), cx));
+        assert!(type_keys(&mut p, "1+1=", true));
+        assert_eq!(p.tab, Tab::History, "a new entry");
+        with_cx(true, |cx| p.update(Msg::Tab(Tab::Memory), cx));
+        assert!(type_keys(&mut p, "{ctrl+m}", true));
+        assert_eq!(p.tab, Tab::Memory, "the memory isn't History's");
+        assert!(type_keys(&mut p, "{ctrl+shift+d}", true));
+        assert_eq!(p.tab, Tab::History, "history cleared");
+        with_cx(true, |cx| p.update(Msg::Tab(Tab::Memory), cx));
+        press_dock(&mut p);
+        assert!(type_keys(&mut p, "2+2=", true));
+        assert_eq!(p.tab, Tab::Memory, "forgotten");
+
+        // Keep on top: no sheet, no list; Ctrl+H refused as before; the
+        // memory's and the history's changes open nothing. Back, docked:
+        // the Memory flag shows Memory.
+        let mut p = CalcPage::new(None);
+        open_and_dismiss(&mut p, Msg::OpenPanel(Tab::Memory));
+        laid_out(&mut p, 800.0, false);
+        with_cx(true, |cx| p.update(Msg::Tab(Tab::History), cx));
+        laid_out(&mut p, 400.0, true);
+        assert!(!with_cx(false, |cx| p.key(
+            &KeyPress::char('h').ctrl(),
+            cx,
+            true
+        )));
+        assert!(
+            input::parse_key_script("3+3=")
+                .iter()
+                .all(|k| with_cx(false, |cx| p.key(k, cx, true)))
+        );
+        laid_out(&mut p, 400.0, true);
+        assert_eq!((p.popup, p.tab, p.docked), (None, Tab::History, false));
+        laid_out(&mut p, 800.0, false);
+        assert_eq!(p.tab, Tab::Memory, "keep on top's end");
     }
 
     /// The language's decimal separator reaches the calculator's and the

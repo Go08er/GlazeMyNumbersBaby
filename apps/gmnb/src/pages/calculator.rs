@@ -76,6 +76,25 @@ pub struct CalculatorPage {
     mem_rows: RefCell<Vec<Cells>>,
     /// Another page was shown since the calculator was (see `switch_mode`).
     left: Cell<bool>,
+    /// The list the narrow sheet was last opened on, or showed while open
+    /// (`history`, `memory`), until a press on the docked lists: upstream's
+    /// m_IsLastFlyoutHistory and m_IsLastFlyoutMemory
+    /// (Calculator.xaml.cs:651-652), which its HistoryFlyout_Opened and
+    /// OnMemoryFlyoutOpened set (:664-671, :791-798) and its
+    /// DockPanelTapped clears (:898-907). Applied by `show_last_list`.
+    last_list: Cell<Option<&'static str>>,
+    /// Whether the memory was empty when last synced: a change is
+    /// upstream's IsMemoryEmpty changing (Calculator.xaml.cs:483-487).
+    memory_empty: Cell<bool>,
+}
+
+/// The panel's tab `name`, as `last_list` keeps it.
+fn list_name(name: &str) -> &'static str {
+    if name == "memory" {
+        "memory"
+    } else {
+        "history"
+    }
 }
 
 fn text_button(label: &str, tip: &str) -> gtk::Button {
@@ -266,7 +285,35 @@ impl CalculatorPage {
             compact: Cell::new(false),
             mem_rows: RefCell::default(),
             left: Cell::new(false),
+            last_list: Cell::new(None),
+            memory_empty: Cell::new(true),
         });
+        {
+            // The sheet opened: the list it shows is its last.
+            let weak = Rc::downgrade(&page);
+            page.sheet.connect_open_notify(move |sheet| {
+                if sheet.is_open()
+                    && let Some(p) = weak.upgrade()
+                {
+                    p.last_list.set(Some(list_name(&p.panel.current_tab())));
+                }
+            });
+            // Upstream's DockPanelTapped (Calculator.xaml.cs:898-907), on
+            // its docked pivot (Calculator.xaml:1173-1176): a press of the
+            // pointer or a touch anywhere on the docked lists forgets the
+            // sheet's last list. Seen first (the capture phase) and never
+            // claimed: the lists' rows and buttons take the press as
+            // before. A tab chosen with the keys is no tap.
+            let tap = gtk::GestureClick::new();
+            tap.set_propagation_phase(gtk::PropagationPhase::Capture);
+            let weak = Rc::downgrade(&page);
+            tap.connect_pressed(move |_, _, _, _| {
+                if let Some(p) = weak.upgrade() {
+                    p.last_list.set(None);
+                }
+            });
+            page.side.add_controller(tap);
+        }
         {
             let weak = Rc::downgrade(&page);
             page.compact_btn.connect_toggled(move |b| {
@@ -532,6 +579,12 @@ impl CalculatorPage {
         }
         self.sync_display();
         self.ctx.set_compact(on);
+        // Upstream's keep on top's change runs its UpdatePanelViewState
+        // (OnIsAlwaysOnTopPropertyChanged, Calculator.xaml.cs:435-456):
+        // ended in a wide window, the lists dock again.
+        if !on {
+            self.show_last_list(true, true);
+        }
     }
 
     /// A mode's keypad, `KEYPAD_PAD_Y` clear of what is above and below it.
@@ -900,6 +953,15 @@ impl CalculatorPage {
 
     fn wire_panel(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
+        // A tab shown in the open sheet is its last list.
+        self.panel.connect_tab_shown(move |tab| {
+            if let Some(p) = weak.upgrade()
+                && p.sheet.is_open()
+            {
+                p.last_list.set(Some(list_name(tab)));
+            }
+        });
+        let weak = Rc::downgrade(self);
         self.panel.connect_history_recall(move |i| {
             if let Some(p) = weak.upgrade() {
                 p.vm.borrow_mut().history_recall(i);
@@ -974,6 +1036,33 @@ impl CalculatorPage {
             .set_visible(!wide && !self.programmer.get() && !self.compact.get());
         for t in self.mem_toggles.borrow().iter() {
             t.set_visible(!wide);
+        }
+        // Docked: upstream's layout visual state runs its
+        // UpdatePanelViewState (OnLayoutVisualStateCompleted,
+        // Calculator.xaml.cs:494-497).
+        if wide {
+            self.show_last_list(true, true);
+        }
+    }
+
+    /// Upstream's UpdatePanelViewState (Calculator.xaml.cs:202-206): its
+    /// UpdateHistoryState (`history`, :352-371) and UpdateMemoryState
+    /// (`memory`, :317-350). Docked, and not in Programmer, the lists show
+    /// the one the narrow sheet was last on (`last_list`): History if it
+    /// was History (:360-363), Memory if it was Memory (:339-342; only out
+    /// of keep on top, :319, which never docks). It runs as upstream's
+    /// does: on a change of mode (:398-433), on docking, which a resize or
+    /// keep on top's end does (:435-456, :494-497), on a change to the
+    /// history (:191, `history` alone) and when the memory empties or
+    /// fills (:483-487, `memory` alone).
+    fn show_last_list(&self, history: bool, memory: bool) {
+        if !self.wide.get() || self.compact.get() || self.programmer.get() {
+            return;
+        }
+        match self.last_list.get() {
+            Some("history") if history => self.panel.show_tab("history"),
+            Some("memory") if memory => self.panel.show_tab("memory"),
+            _ => {}
         }
     }
 
@@ -1271,8 +1360,12 @@ impl CalculatorPage {
             }
             CalcMode::Standard => {}
         }
+        let empty = vm.memory().is_empty();
         drop(vm);
         self.syncing.set(false);
+        // The history changed, or the memory emptied or filled.
+        let memory_changed = self.memory_empty.replace(empty) != empty;
+        self.show_last_list(events.contains(&Event::HistoryChanged), memory_changed);
 
         // What upstream's view model tells a screen reader, as it does
         // (calcvm::Announcement, each `Announcement = …` of
@@ -1848,6 +1941,16 @@ impl CalculatorPage {
             if let Some(full) = self.full_btn.borrow().as_ref() {
                 full.set_active(true);
             }
+        }
+        // Then its UpdatePanelViewState (:405, :426, :432): docked, the
+        // list the narrow sheet was last on. Shown again after another
+        // page, Standard's and Scientific's history is reloaded
+        // (MainPage.xaml.cs:276-291), whose ItemsCount then changes
+        // (HistoryViewModel.cs:145-181): its UpdateHistoryState runs (:191).
+        if switching {
+            self.show_last_list(true, true);
+        } else if returning {
+            self.show_last_list(true, false);
         }
         self.history_btn
             .set_visible(!self.wide.get() && !programmer);

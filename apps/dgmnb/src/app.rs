@@ -1113,6 +1113,15 @@ impl App {
             let _ = g.window.drag_resize_window(d);
             return;
         }
+        // The calculator page told of a press with nothing over it, for its
+        // docked History and Memory lists ([`CalcPage::pointer_pressed`]).
+        if !self.settings
+            && self.mode.page() == PageKind::Calculator
+            && !self.hits.iter().any(|h| h.id == id("scrim"))
+            && let Some(calc) = self.calc.as_mut()
+        {
+            calc.pointer_pressed(x, y);
+        }
         let hit = self.topmost(x, y).cloned();
         let Some(hit) = hit else {
             // Bare header: move the window; double-click maximizes.

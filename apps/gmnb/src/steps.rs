@@ -66,6 +66,14 @@
 //! - `sheet`: the calculator's History and Memory sheet, a line
 //!   `GMNB_STEPS: sheet open` or `GMNB_STEPS: sheet closed` (`none` if
 //!   the calculator isn't made);
+//! - `showtab:<history|memory>`: that tab of the calculator's History and
+//!   Memory lists chosen, as the keys choose it (no click);
+//! - `tappanel`: the docked History and Memory lists pressed, as the
+//!   pointer's primary button presses them (the click gesture there);
+//! - `clicktip:<tooltip>`: the first button shown with that tooltip
+//!   (`Memory`: M▾) clicked, as a click on it;
+//! - `size:<w>x<h>`: the window's size asked for, as a drag of its edge
+//!   leaves it;
 //! - `opencalendar`: Date's first calendar (From's) opened, as a click on
 //!   its button opens it; `calendar`: a line `GMNB_STEPS: calendar
 //!   <visible|hidden> <mapped|unmapped>`, of the first calendar set
@@ -114,6 +122,10 @@ enum Step {
     PanelTab,
     Bits,
     Sheet,
+    ShowTab(String),
+    TapPanel,
+    ClickTip(String),
+    Size(i32, i32),
     OpenCalendar,
     Calendar,
     Goto(String),
@@ -170,6 +182,7 @@ fn parse(spec: &str) -> VecDeque<Step> {
                 "paneltab" => return Some(Step::PanelTab),
                 "bits" => return Some(Step::Bits),
                 "sheet" => return Some(Step::Sheet),
+                "tappanel" => return Some(Step::TapPanel),
                 "opencalendar" => return Some(Step::OpenCalendar),
                 "calendar" => return Some(Step::Calendar),
                 "holdcolour" => return Some(Step::HoldColour),
@@ -188,6 +201,12 @@ fn parse(spec: &str) -> VecDeque<Step> {
                 "keydown" => Step::KeyEdges(arg.to_string(), false),
                 "keyup" => Step::KeyEdges(arg.to_string(), true),
                 "goto" => Step::Goto(arg.trim().to_string()),
+                "showtab" => Step::ShowTab(arg.trim().to_string()),
+                "clicktip" => Step::ClickTip(arg.trim().to_string()),
+                "size" => {
+                    let (w, h) = arg.trim().split_once('x')?;
+                    Step::Size(w.parse().ok()?, h.parse().ok()?)
+                }
                 "lit" => Step::Lit(arg.to_string()),
                 "click" => Step::Click(arg.trim().parse().ok()?),
                 "activate" => Step::Activate(arg.trim().parse().ok()?),
@@ -291,6 +310,43 @@ fn next(win: Rc<Window>, steps: std::cell::RefCell<VecDeque<Step>>, gap: u64) {
                 }
             );
         }
+        Step::ShowTab(name) => {
+            let tabs = widgets(&win.widget().upcast())
+                .into_iter()
+                .filter(|w| w.has_css_class("wc-panel-tabs") && w.is_drawable())
+                .find_map(|w| w.downcast::<adw::ToggleGroup>().ok());
+            match tabs {
+                Some(g) => g.set_active_name(Some(&name)),
+                None => eprintln!("GMNB_STEPS: no tabs shown"),
+            }
+        }
+        Step::TapPanel => {
+            let tap = widgets(&win.widget().upcast())
+                .into_iter()
+                .filter(|w| w.has_css_class("wc-side-panel") && w.is_drawable())
+                .find_map(|w| {
+                    w.observe_controllers()
+                        .into_iter()
+                        .filter_map(Result::ok)
+                        .find_map(|c| c.downcast::<gtk::GestureClick>().ok())
+                });
+            match tap {
+                Some(g) => g.emit_by_name::<()>("pressed", &[&1i32, &8f64, &8f64]),
+                None => eprintln!("GMNB_STEPS: no docked lists shown"),
+            }
+        }
+        Step::ClickTip(tip) => {
+            let button = widgets(&win.widget().upcast())
+                .into_iter()
+                .filter(|w| w.is_drawable() && w.tooltip_text().as_deref() == Some(tip.as_str()))
+                .find_map(|w| w.downcast::<gtk::Button>().ok());
+            match button {
+                Some(b) if b.is_sensitive() => b.emit_clicked(),
+                Some(_) => eprintln!("GMNB_STEPS: {tip} is insensitive"),
+                None => eprintln!("GMNB_STEPS: no button {tip} shown"),
+            }
+        }
+        Step::Size(w, h) => win.widget().set_default_size(w, h),
         Step::OpenCalendar | Step::Calendar => {
             let calendars: Vec<gtk::MenuButton> = widgets(&win.widget().upcast())
                 .into_iter()

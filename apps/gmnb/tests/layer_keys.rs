@@ -273,6 +273,147 @@ fn a_mode_change_closes_the_sheet_and_the_calendar() {
     );
 }
 
+/// What `GMNB_STEPS` said of the History and Memory lists and their
+/// sheet, in order: each `paneltab` and `sheet` line's answer.
+fn lists_seen(err: &str) -> Vec<&str> {
+    err.lines()
+        .filter_map(|l| {
+            l.strip_prefix("GMNB_STEPS: paneltab ")
+                .or_else(|| l.strip_prefix("GMNB_STEPS: sheet "))
+        })
+        .collect()
+}
+
+/// Runs GMNB on `mode` in a narrow window, then `steps`.
+fn lists_after(display: &Path, mode: &str, steps: &str) -> String {
+    run(
+        display,
+        &[
+            ("GMNB_MODE", mode),
+            ("GMNB_SIZE", "360x600"),
+            ("GMNB_STEPS_AFTER_MS", "500"),
+            ("GMNB_STEPS", steps),
+        ],
+        25_000,
+    )
+}
+
+/// Windows Calculator's last-flyout rule (Calculator.xaml.cs): opening
+/// its History or Memory flyout marks that one the last (:664-671,
+/// :791-798), a tap on the docked pivot forgets it (:898-907), and
+/// UpdatePanelViewState (:202-206) shows it docked, out of Programmer
+/// (:339-342, :360-363), on a change of mode (:398-433) or of layout
+/// (:494-497). The narrow sheet is both flyouts: the list it was opened
+/// on, or shown while open, is the last. Leaving Programmer showed History
+/// whatever the sheet was last on.
+#[test]
+fn the_docked_lists_show_the_sheets_last_list() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    // Narrow Programmer, M▾ opened and dismissed, widened, then Standard:
+    // Memory; the same with a press on the docked lists before leaving:
+    // History.
+    for (tap, want) in [("", "memory"), ("tappanel;", "history")] {
+        let err = lists_after(
+            &display,
+            "programmer",
+            &format!(
+                "keys:5{{ctrl+m}};clicktip:Memory;wait:500;sheet;keys:{{esc}};wait:500;sheet;\
+                 size:900x700;wait:800;paneltab;{tap}keys:{{alt+1}};wait:500;paneltab;quit"
+            ),
+        );
+        assert_eq!(
+            lists_seen(&err),
+            ["open", "closed", "memory", want],
+            "{tap:?}: {err}"
+        );
+    }
+    // Narrow Standard, the History sheet (Ctrl+H), widened: History; the
+    // Memory sheet (M▾): Memory, after Programmer too, which showed History
+    // on leaving it.
+    for (open, want) in [
+        ("keys:{ctrl+h}", "history"),
+        ("keys:5{ctrl+m};clicktip:Memory", "memory"),
+    ] {
+        let err = lists_after(
+            &display,
+            "standard",
+            &format!(
+                "{open};wait:500;sheet;keys:{{esc}};wait:500;size:900x700;wait:800;paneltab;quit"
+            ),
+        );
+        assert_eq!(lists_seen(&err), ["open", want], "{open}: {err}");
+    }
+    let err = lists_after(
+        &display,
+        "standard",
+        "keys:5{ctrl+m};clicktip:Memory;wait:500;keys:{esc};wait:500;keys:{alt+4};wait:500;\
+         keys:{alt+1};wait:500;paneltab;size:900x700;wait:800;paneltab;quit",
+    );
+    assert_eq!(lists_seen(&err), ["history", "memory"], "{err}");
+}
+
+/// Docked, with the sheet's last list known, the lists show it again as
+/// Windows Calculator's UpdatePanelViewState does (Calculator.xaml.cs):
+/// when Standard and Scientific change places (:398-406, :429-433), when
+/// the history changes (:191, UpdateHistoryState) and when the memory
+/// empties or fills (:483-487, UpdateMemoryState), whichever tab the keys
+/// chose since (no tap, :898-907). Keep on top shows no list and opens
+/// none; its end docks the lists again, as its change runs
+/// UpdatePanelViewState (:435-456).
+#[test]
+fn the_last_list_shows_again_docked() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    let memory_flag = "keys:5{ctrl+m};clicktip:Memory;wait:500;keys:{esc};wait:500;\
+                       size:900x700;wait:800;paneltab;";
+    // Standard and Scientific, with the Memory flag: Memory; the memory
+    // emptied: Memory.
+    let err = lists_after(
+        &display,
+        "standard",
+        &format!(
+            "{memory_flag}showtab:history;keys:{{alt+2}};wait:500;paneltab;\
+             showtab:history;keys:{{alt+1}};wait:500;paneltab;\
+             showtab:history;paneltab;keys:{{ctrl+l}};wait:300;paneltab;quit"
+        ),
+    );
+    assert_eq!(
+        lists_seen(&err),
+        ["memory", "memory", "memory", "history", "memory"],
+        "{err}"
+    );
+    // A new history entry while docked, with the History flag: History;
+    // forgotten (a press on the lists), the tab the keys chose stays.
+    let err = lists_after(
+        &display,
+        "standard",
+        "keys:{ctrl+h};wait:500;keys:{esc};wait:500;size:900x700;wait:800;paneltab;\
+         showtab:memory;keys:1+1=;wait:300;paneltab;\
+         tappanel;showtab:memory;keys:2+2=;wait:300;paneltab;quit",
+    );
+    assert_eq!(lists_seen(&err), ["history", "history", "memory"], "{err}");
+    // Keep on top: no sheet, and Ctrl+H opens none, as before; ended, the
+    // lists docked again show Memory, the flag.
+    let err = lists_after(
+        &display,
+        "standard",
+        &format!(
+            "{memory_flag}showtab:history;keys:{{alt+up}};wait:800;sheet;keys:{{ctrl+h}};\
+             wait:300;sheet;keys:3+3=;keys:{{alt+down}};wait:800;paneltab;quit"
+        ),
+    );
+    assert_eq!(
+        lists_seen(&err),
+        ["memory", "closed", "closed", "memory"],
+        "{err}"
+    );
+}
+
 /// A theme that says what its `sound` is told of each press and result
 /// (`GMNB_SOUND=null`: nothing plays), with a background and a keypad
 /// layer that listen for presses.
