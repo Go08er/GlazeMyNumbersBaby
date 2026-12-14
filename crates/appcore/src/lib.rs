@@ -1,7 +1,7 @@
 //! Everything GMNB and DGMNB share that isn't drawing: navigation modes,
 //! key layouts and the keyboard map, a text field's undo history, settings
 //! storage, colour maths, graph session persistence and a little desktop
-//! integration (D-Bus, time zone).
+//! integration (D-Bus, time zone, the language's decimal separator).
 //!
 //! The calculator engines themselves live in their own crates (`calcvm`,
 //! `unitconv`, `datecalc`, `graphing`); this crate is the layer between
@@ -16,6 +16,7 @@ pub mod history;
 pub mod icons;
 pub mod input;
 pub mod keys;
+pub mod locale;
 pub mod metrics;
 pub mod modes;
 pub mod palette;

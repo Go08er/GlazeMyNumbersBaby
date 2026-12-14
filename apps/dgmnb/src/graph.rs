@@ -2001,6 +2001,7 @@ mod tests {
             clipboard: None,
             wide: true,
             focus: &mut focus,
+            language_separator: '.',
         };
         let value = |g: &GraphPage| g.graph.variable("a").unwrap().value();
         assert!(g.key(&KeyPress::named(Named::Right), &mut cx));
@@ -2071,6 +2072,7 @@ mod tests {
                 clipboard: None,
                 wide: true,
                 focus: &mut focus,
+                language_separator: '.',
             };
             let up = KeyPress {
                 shift,
@@ -2152,6 +2154,7 @@ mod tests {
             clipboard: None,
             wide: true,
             focus: &mut focus,
+            language_separator: '.',
         };
         assert!(g.key(&KeyPress::named(Named::Right), &mut cx));
         let (_, t) = g.trace.expect("tracing");
@@ -2218,6 +2221,7 @@ mod tests {
             clipboard: None,
             wide: true,
             focus: &mut focus,
+            language_separator: '.',
         };
         g.field(var_field("a")).expect("a's field").set_text("0.3");
         g.field_changed(var_field("a"), &mut cx);
@@ -2266,6 +2270,7 @@ mod tests {
             clipboard: None,
             wide: true,
             focus: &mut focus,
+            language_separator: '.',
         };
         g.update(Msg::Toggle(id), &mut cx);
         assert!(g.vars.is_empty());
@@ -2368,6 +2373,7 @@ mod tests {
             clipboard: None,
             wide: true,
             focus: &mut focus,
+            language_separator: '.',
         };
         g.update(Msg::Analyze(eq), &mut cx);
         let features = g.graph.analyze(eq);
@@ -2452,6 +2458,7 @@ mod tests {
             clipboard: None,
             wide: true,
             focus: &mut focus,
+            language_separator: '.',
         };
         let field = eq_field(g.rows[0].id);
         g.field(field).unwrap().set_text("y=x");
@@ -2491,6 +2498,7 @@ mod tests {
             clipboard: None,
             wide: true,
             focus: &mut focus,
+            language_separator: '.',
         };
         g.replot();
         let first = g.held_jobs.as_mut().unwrap().pop().unwrap();

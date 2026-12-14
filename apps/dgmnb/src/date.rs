@@ -703,6 +703,7 @@ mod tests {
             clipboard: None,
             wide: true,
             focus: &mut focus,
+            language_separator: '.',
         };
         let opener = id(("date-btn", 0u8));
 

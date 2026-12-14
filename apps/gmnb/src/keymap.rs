@@ -181,10 +181,14 @@ mod tests {
             assert!(kp.decimal, "{key:?}");
             assert!(matches!(kp.key, Key::Char(_)), "{key:?}");
             for mode in [CalcMode::Standard, CalcMode::Scientific] {
-                assert_eq!(shortcut(mode, &kp, ShiftMode::Arithmetic), point, "{key:?}");
+                assert_eq!(
+                    shortcut(mode, &kp, ShiftMode::Arithmetic, '.'),
+                    point,
+                    "{key:?}"
+                );
             }
             assert_eq!(
-                converter_shortcut(&kp),
+                converter_shortcut(&kp, '.'),
                 Some(appcore::keys::conv::DECIMAL),
                 "{key:?}"
             );
@@ -197,7 +201,7 @@ mod tests {
         let delete = key_press(gdk::Key::KP_Delete, KPDOT, none).unwrap();
         assert_eq!(delete.key, Key::Named(Named::Delete));
         assert_eq!(
-            shortcut(CalcMode::Standard, &delete, ShiftMode::Arithmetic),
+            shortcut(CalcMode::Standard, &delete, ShiftMode::Arithmetic, '.'),
             Some(Action::Press(B::ClearEntry))
         );
         // The main keyboard's comma (KEY_COMMA, 51) and period (52).
@@ -205,12 +209,12 @@ mod tests {
         let period = key_press(gdk::Key::period, 52 + 8, none).unwrap();
         assert!(!comma.decimal && !comma.keypad && !period.decimal);
         assert_eq!(
-            shortcut(CalcMode::Standard, &comma, ShiftMode::Arithmetic),
+            shortcut(CalcMode::Standard, &comma, ShiftMode::Arithmetic, '.'),
             None
         );
-        assert_eq!(converter_shortcut(&comma), None);
+        assert_eq!(converter_shortcut(&comma, '.'), None);
         assert_eq!(
-            shortcut(CalcMode::Standard, &period, ShiftMode::Arithmetic),
+            shortcut(CalcMode::Standard, &period, ShiftMode::Arithmetic, '.'),
             point
         );
     }

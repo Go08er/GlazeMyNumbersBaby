@@ -205,8 +205,10 @@ impl ConvPage {
             .is_some_and(|c| c.negate_visible())
     }
 
-    pub fn key(&mut self, kp: &KeyPress) -> bool {
-        match input::converter_shortcut(kp) {
+    /// Keyboard input; true if handled. `language_separator` is the
+    /// language's decimal separator ([`crate::app::Cx::language_separator`]).
+    pub fn key(&mut self, kp: &KeyPress, language_separator: char) -> bool {
+        match input::converter_shortcut(kp, language_separator) {
             Some(id) => {
                 self.press(id);
                 // Lit up as the calculator's keys are ([`CalcPage::tick`]),
@@ -775,7 +777,10 @@ mod tests {
         };
         let typed = |page: &mut ConvPage, chord: &str| {
             page.lit = None;
-            assert!(page.key(&input::parse_chord(chord).unwrap()), "{chord}");
+            assert!(
+                page.key(&input::parse_chord(chord).unwrap(), '.'),
+                "{chord}"
+            );
             let mut pm = tiny_skia::Pixmap::new(400, 700).unwrap();
             let (mut text, mut icons, input) =
                 (crate::text::Text::new(), Icons::default(), Input::default());

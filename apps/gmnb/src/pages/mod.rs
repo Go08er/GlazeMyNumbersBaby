@@ -78,6 +78,10 @@ pub struct Ctx {
     pub layers: Rc<crate::inert::Layers>,
     /// Graphing's number precision (Settings).
     pub precision: Followed<appcore::graph::NumberPrecision>,
+    /// The language's decimal separator, read as GMNB starts
+    /// (`appcore::locale::decimal_separator`): where it is a comma, the
+    /// main keyboard's comma types the decimal point too.
+    pub language_separator: char,
 }
 
 impl Ctx {

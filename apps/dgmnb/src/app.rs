@@ -226,6 +226,10 @@ pub struct Cx<'a> {
     pub wide: bool,
     /// Move keyboard focus (e.g. to a new equation field).
     pub focus: &'a mut Option<ui::Id>,
+    /// The language's decimal separator, read as DGMNB starts
+    /// (`appcore::locale::decimal_separator`): where it is a comma, the
+    /// main keyboard's comma types the decimal point too.
+    pub language_separator: char,
 }
 
 impl Cx<'_> {
@@ -302,6 +306,9 @@ pub struct App {
     conv: Option<ConvPage>,
     date: Option<DatePage>,
     graph: Option<GraphPage>,
+    /// The language's decimal separator, read once as DGMNB starts
+    /// ([`Cx::language_separator`]).
+    language_separator: char,
     /// While the page's popup is open, the focus to give back when it
     /// closes ([`popup_focus`]).
     popup_return: Option<Option<ui::Id>>,
@@ -389,6 +396,7 @@ impl App {
             conv: None,
             date: None,
             graph: None,
+            language_separator: appcore::locale::decimal_separator(),
             popup_return: None,
             pointer_event: false,
             focus_into_popup: false,
@@ -578,6 +586,7 @@ impl App {
                 clipboard: self.clipboard.as_ref(),
                 wide,
                 focus: &mut self.input.focus,
+                language_separator: self.language_separator,
             },
             &mut self.calc,
             &mut self.conv,
@@ -1591,7 +1600,9 @@ impl App {
             let (mut cx, calc, conv, _, graph) = self.cx_parts();
             match mode {
                 PageKind::Calculator => calc.as_mut().is_some_and(|p| p.key(&kp, &mut cx, compact)),
-                PageKind::Converter => conv.as_mut().is_some_and(|p| p.key(&kp)),
+                PageKind::Converter => conv
+                    .as_mut()
+                    .is_some_and(|p| p.key(&kp, cx.language_separator)),
                 PageKind::Graphing => graph.as_mut().is_some_and(|p| p.key(&kp, &mut cx)),
                 PageKind::Date => false,
             }
@@ -3357,10 +3368,14 @@ mod tests {
         ] {
             assert!(kp.decimal, "{kp:?}");
             for mode in [CalcMode::Standard, CalcMode::Scientific] {
-                assert_eq!(shortcut(mode, &kp, ShiftMode::Arithmetic), point, "{kp:?}");
+                assert_eq!(
+                    shortcut(mode, &kp, ShiftMode::Arithmetic, '.'),
+                    point,
+                    "{kp:?}"
+                );
             }
             assert_eq!(
-                converter_shortcut(&kp),
+                converter_shortcut(&kp, '.'),
                 Some(appcore::keys::conv::DECIMAL),
                 "{kp:?}"
             );
@@ -3373,16 +3388,16 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            shortcut(CalcMode::Standard, &delete, ShiftMode::Arithmetic),
+            shortcut(CalcMode::Standard, &delete, ShiftMode::Arithmetic, '.'),
             Some(Action::Press(B::ClearEntry))
         );
         let comma = key(",", KeyCode::Comma, main);
         assert!(!comma.decimal && !comma.keypad);
         assert_eq!(
-            shortcut(CalcMode::Standard, &comma, ShiftMode::Arithmetic),
+            shortcut(CalcMode::Standard, &comma, ShiftMode::Arithmetic, '.'),
             None
         );
-        assert_eq!(converter_shortcut(&comma), None);
+        assert_eq!(converter_shortcut(&comma, '.'), None);
     }
 
     /// Older settings files load the default number precision; the slider

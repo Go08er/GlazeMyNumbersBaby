@@ -296,6 +296,7 @@ mod tests {
                 clipboard: None,
                 wide: true,
                 focus: &mut focus,
+                language_separator: '.',
             };
             p.key(&k, &mut cx, false);
         }
@@ -590,6 +591,7 @@ mod tests {
             clipboard: None,
             wide: true,
             focus: &mut focus,
+            language_separator: '.',
         };
         d.update(crate::date::Msg::Calendar(Some(0)), &mut cx);
         let (nodes, _) = frame_nodes(|f, r| d.overlay(f, r));
@@ -614,6 +616,7 @@ mod tests {
             clipboard: None,
             wide: true,
             focus: &mut focus,
+            language_separator: '.',
         };
         d.update(crate::date::Msg::Calendar(Some(1)), &mut cx);
         let read = |d: &mut crate::date::DatePage, focus: Option<Id>| {
@@ -663,6 +666,7 @@ mod tests {
             clipboard: None,
             wide: true,
             focus: &mut focus,
+            language_separator: '.',
         };
         run(&mut cx);
     }
@@ -1597,6 +1601,7 @@ mod tests {
                 clipboard: None,
                 wide: true,
                 focus: &mut focus,
+                language_separator: '.',
             };
             match what {
                 Do::Msg(m) => p.update(m, &mut cx),

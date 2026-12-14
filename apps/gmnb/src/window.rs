@@ -771,6 +771,7 @@ impl Window {
             switch_keys: Default::default(),
             layers: crate::inert::Layers::new(&win),
             precision: crate::pages::Followed::new(settings.literal_digits),
+            language_separator: appcore::locale::decimal_separator(),
         });
 
         // Header, DGMNB's: the menu button and the page's title at the

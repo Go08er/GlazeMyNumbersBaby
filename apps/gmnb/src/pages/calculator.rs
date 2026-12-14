@@ -1983,7 +1983,7 @@ impl Page for CalculatorHandle {
             let vm = p.vm.borrow();
             (vm.mode(), vm.shift_mode())
         };
-        let Some(action) = input::shortcut(mode, kp, shift) else {
+        let Some(action) = input::shortcut(mode, kp, shift, p.ctx.language_separator) else {
             return false;
         };
         p.typed(action);
@@ -2029,7 +2029,7 @@ impl Page for CalculatorHandle {
         // The sheet's own keys, and those of upstream's buttons its
         // History and Memory flyouts leave enabled (`runs_under_sheet`):
         // the keypad's and the memory's do nothing, as DGMNB's.
-        match input::shortcut(mode, kp, shift) {
+        match input::shortcut(mode, kp, shift, p.ctx.language_separator) {
             Some(action) if input::runs_under_sheet(action) => {
                 p.typed(action);
                 true
@@ -2361,7 +2361,7 @@ mod tests {
             ] {
                 let presses: Vec<(KeyPress, B)> = keys
                     .iter()
-                    .filter_map(|kp| match input::shortcut(mode, kp, shift) {
+                    .filter_map(|kp| match input::shortcut(mode, kp, shift, '.') {
                         Some(Action::Press(b)) => Some((*kp, b)),
                         _ => None,
                     })
@@ -2513,7 +2513,8 @@ mod tests {
         let esc = KeyPress::named(appcore::Named::Escape);
         let delete = KeyPress::named(appcore::Named::Delete);
         for mode in [CalcMode::Scientific, CalcMode::Programmer] {
-            let typed = |kp: &KeyPress| match input::shortcut(mode, kp, ShiftMode::Arithmetic) {
+            let typed = |kp: &KeyPress| match input::shortcut(mode, kp, ShiftMode::Arithmetic, '.')
+            {
                 Some(Action::Press(b)) => b,
                 other => panic!("{kp:?}: {other:?}"),
             };

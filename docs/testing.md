@@ -80,6 +80,19 @@ setuid `mount` refuses in a namespace). It passes `-- --show-output`, and
 fails if a test skipped, or if a display test file, DGMNB's clipboard test
 or appcore's `dbus::` tests didn't run.
 
+### The locale test
+
+appcore's `locale::` test reads the decimal separator of
+`de_DE.UTF-8`, `fr_FR.UTF-8`, `en_US.UTF-8` and `C` with `newlocale`,
+as each app reads the language's at start. The dev shell gives it the
+locales of its own glibc (`LOCALE_ARCHIVE`, nixpkgs' `glibcLocales`);
+where a locale is missing, that locale is skipped, with a note, and C
+always runs. To see which ran:
+
+```sh
+nix develop -c cargo test -p appcore --locked --lib locale:: -- --nocapture
+```
+
 ### The D-Bus tests
 
 The D-Bus tests (`appcore`'s `dbus::` tests: the wire format, the portal

@@ -873,10 +873,10 @@ impl Page for ConverterHandle {
     }
 
     fn key_pressed(&self, kp: &KeyPress) -> bool {
-        let Some(id) = input::converter_shortcut(kp) else {
+        let p = &self.0;
+        let Some(id) = input::converter_shortcut(kp, p.ctx.language_separator) else {
             return false;
         };
-        let p = &self.0;
         let button = p.keypad.button(id);
         if button.as_ref().is_some_and(|b| !b.is_sensitive()) {
             return true;

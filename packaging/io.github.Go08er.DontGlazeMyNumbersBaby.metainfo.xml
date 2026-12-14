@@ -91,7 +91,7 @@
           <li>In Scientific, F3 now sets degrees, F4 radians and F5 gradians, as in Windows Calculator, where each is the key of the angle button that moves on to that unit; they used to set gradians, degrees and radians</li>
           <li>In Programmer, F2 now sets DWORD, F3 WORD, F4 BYTE and F12 QWORD, as in Windows Calculator, where each is the key of the word-size button that moves on to that size; they used to set QWORD, DWORD, WORD and BYTE</li>
           <li>In Scientific, E now runs exp, as X does, and Ctrl+D no longer converts to degrees (→deg), as in Windows Calculator, which gives →deg no key; exp's tooltip names both keys, and →deg's none</li>
-          <li>On the main keyboard only the decimal separator shown (.) types the decimal point, in the calculator and the converter, as in Windows Calculator: the comma no longer does</li>
+          <li>On the main keyboard the decimal separator shown (.) types the decimal point, in the calculator and the converter, and the comma does only where the language's decimal separator is a comma (German or French, for instance), as Windows Calculator takes the language's separator: elsewhere the comma no longer types it. Numbers are shown, copied and pasted as before</li>
           <li>The numeric keypad's decimal key types the decimal point whatever character the layout gives it, in the calculator and the converter, as Windows Calculator knows that key by its place: also under XKB's kpdl options, where it types a plain comma, period or ٫ (٫ typed nothing). With Num Lock off it is Delete, as before</li>
         </ul>
       </description>

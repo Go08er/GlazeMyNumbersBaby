@@ -557,7 +557,7 @@ impl CalcPage {
 
     fn key_page(&mut self, kp: &KeyPress, cx: &mut Cx, compact: bool) -> bool {
         let (mode, shift) = (self.vm.mode(), self.vm.shift_mode());
-        let Some(action) = input::shortcut(mode, kp, shift) else {
+        let Some(action) = input::shortcut(mode, kp, shift, cx.language_separator) else {
             return false;
         };
         // The narrow window's History and Memory sheet covers the keys:
@@ -1541,8 +1541,35 @@ mod tests {
             clipboard: None,
             wide,
             focus: &mut focus,
+            language_separator: '.',
         };
         run(&mut cx)
+    }
+
+    /// The language's decimal separator reaches the calculator's and the
+    /// converter's keys (`Cx::language_separator`, as DGMNB read it at
+    /// start): where it is a comma, the main keyboard's "1,5" is 1.5 and
+    /// the converter takes the comma; where it is the point, the comma
+    /// does nothing, as before.
+    #[test]
+    fn the_languages_comma_types_the_point() {
+        for (language, shown, conv) in [(',', "1.5", true), ('.', "15", false)] {
+            let mut p = CalcPage::new(None);
+            let (mut toasts, mut focus) = (Vec::new(), None);
+            let mut cx = Cx {
+                toasts: &mut toasts,
+                clipboard: None,
+                wide: true,
+                focus: &mut focus,
+                language_separator: language,
+            };
+            for k in input::parse_key_script("1,5") {
+                p.key(&k, &mut cx, false);
+            }
+            assert_eq!(p.vm.display_value(), shown, "{language}");
+            let mut c = crate::conv::ConvPage::new(None);
+            assert_eq!(c.key(&KeyPress::char(','), language), conv, "{language}");
+        }
     }
 
     /// Leaving Programmer for Standard or Scientific turns the bit view
@@ -1687,7 +1714,7 @@ mod tests {
         assert!(p.sheet_open());
         for (key, then) in [("f4", None), ("f5", None), ("f3", None), ("v", Some(true))] {
             let kp = input::parse_chord(key).unwrap();
-            let action = input::shortcut(CalcMode::Scientific, &kp, ShiftMode::Arithmetic);
+            let action = input::shortcut(CalcMode::Scientific, &kp, ShiftMode::Arithmetic, '.');
             assert!(with_cx(false, |cx| p.key(&kp, cx, false)), "{key}");
             match action {
                 Some(Action::Angle(u)) => assert_eq!(p.vm.angle_unit(), u, "{key}"),
@@ -1702,7 +1729,7 @@ mod tests {
         assert!(p.sheet_open());
         let f5 = input::parse_chord("f5").unwrap();
         let Some(Action::Radix(hex)) =
-            input::shortcut(CalcMode::Programmer, &f5, ShiftMode::Arithmetic)
+            input::shortcut(CalcMode::Programmer, &f5, ShiftMode::Arithmetic, '.')
         else {
             panic!("F5 is a radix key");
         };
