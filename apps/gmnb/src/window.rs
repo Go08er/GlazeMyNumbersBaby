@@ -76,7 +76,12 @@ pub enum Route {
 /// Where `kp` goes, given what is covered (R14-M-06). Alt+1…5 is the
 /// navigation's: going down it does nothing, and nothing else has it, for
 /// it switches as it comes up ([`released`]). Copy and paste read and
-/// change the page's target: refused while it is covered. Escape closes
+/// change the page's target: refused while the page is covered (a
+/// dialog, the sidebar), not under the page's own layer over its target
+/// (the narrow History and Memory sheet), as upstream's run under its
+/// flyouts, which disable the keypad and memory buttons only
+/// (Calculator.xaml.cs:858-874) and leave its copy and paste buttons'
+/// shortcuts on (MainPage.xaml:88-105). Escape closes
 /// an open sidebar nothing covers, whatever is held with it (as it closes
 /// a GTK popover, a flyout included, and DGMNB's overlays). Every other
 /// key is the page's: refused while the page is covered, and only its own
@@ -87,7 +92,7 @@ pub fn route(kp: &KeyPress, c: Cover) -> Route {
     }
     match input::window_shortcut(kp) {
         Some(WindowAction::SwitchMode(_)) if !switches(c) => return Route::Refused,
-        Some(WindowAction::Copy | WindowAction::Paste) if c.target => return Route::Refused,
+        Some(WindowAction::Copy | WindowAction::Paste) if c.page => return Route::Refused,
         Some(action) => return Route::Window(action),
         None => {}
     }
@@ -1273,16 +1278,19 @@ impl Window {
         }
     }
 
-    /// Whether the current page's target is covered (or there is none).
-    fn target_covered(&self) -> bool {
+    /// Whether the current page is covered (or there is none): by a
+    /// dialog, a modal window, the sidebar. Its own layer over its target
+    /// (the History sheet) doesn't cover it: copy and paste go on under
+    /// that ([`route`]).
+    fn page_covered(&self) -> bool {
         self.shown_page()
-            .is_none_or(|p| self.ctx.layers.covers(&p.target()))
+            .is_none_or(|p| self.ctx.layers.covers(&p.widget()))
     }
 
     /// `win.paste` is enabled only while it would paste into a page
     /// nothing covers.
     fn sync_actions(&self) {
-        let enabled = !self.target_covered();
+        let enabled = !self.page_covered();
         if self.paste_action.is_enabled() != enabled {
             self.paste_action.set_enabled(enabled);
         }
@@ -1482,11 +1490,12 @@ impl Window {
     }
 
     /// Pastes the clipboard into the current page (Ctrl+V, Shift+Insert,
-    /// `win.paste`). Not while the page's target is covered; and the read
-    /// takes a while, so the text is dropped if by then the page changed
-    /// ([`Window::set_mode`]) or its target is covered (R14-M-06).
+    /// `win.paste`). Not while the page is covered (under the History
+    /// sheet it pastes, [`route`]); and the read takes a while, so the
+    /// text is dropped if by then the page changed ([`Window::set_mode`])
+    /// or is covered (R14-M-06).
     pub fn paste(self: &Rc<Self>) {
-        if self.target_covered() {
+        if self.page_covered() {
             return;
         }
         let Some(display) = gdk::Display::default() else {
@@ -1501,7 +1510,7 @@ impl Window {
             };
             if let Some(w) = weak.upgrade()
                 && w.page_generation.get() == generation
-                && !w.target_covered()
+                && !w.page_covered()
                 && let Some(page) = w.shown_page()
             {
                 page.paste(&text);
@@ -1528,8 +1537,10 @@ impl Window {
 mod tests {
     use super::*;
 
-    /// R14-M-06: a covered target takes no key, copy or paste (Settings,
-    /// the sidebar, the History sheet); Alt+1…5 is taken as it goes down
+    /// R14-M-06: a covered target takes no key (Settings, the sidebar, the
+    /// History sheet), and a covered page no copy or paste (Settings, the
+    /// sidebar: under the sheet they run, as upstream's under its
+    /// flyouts); Alt+1…5 is taken as it goes down
     /// wherever it is, and coming up switches except under a dialog and
     /// in keep on top; the History sheet takes its own keys; Escape closes
     /// an open sidebar only when nothing covers it.
@@ -1579,11 +1590,17 @@ mod tests {
         assert_eq!(released(&alt_2, open), scientific);
         assert_eq!(route(&escape, open), Route::Page);
 
-        for c in [dialog, sidebar, sheet] {
+        for c in [dialog, sidebar] {
             for k in [&ctrl_v, &shift_insert, &ctrl_c] {
                 assert_eq!(route(k, c), Route::Refused, "{k:?} under {c:?}");
             }
         }
+        assert_eq!(route(&ctrl_v, sheet), Route::Window(WindowAction::Paste));
+        assert_eq!(
+            route(&shift_insert, sheet),
+            Route::Window(WindowAction::Paste)
+        );
+        assert_eq!(route(&ctrl_c, sheet), Route::Window(WindowAction::Copy));
         assert_eq!(route(&seven, dialog), Route::Refused);
         assert_eq!(route(&seven, sidebar), Route::Refused);
         assert_eq!(route(&seven, sheet), Route::Layer);

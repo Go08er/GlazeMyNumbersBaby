@@ -121,16 +121,17 @@ done
   installs in one step; fixes to Restore, theme key presses,
   keep-on-top's memory keys and Settings' buttons
 - Keys follow Windows Calculator more closely: under the narrow History
-  and Memory sheet only its own keys, the angle keys, F-E and the radix
-  and word-size keys run; in keep-on-top Ctrl+H, Ctrl+Shift+D and the
-  mode shortcuts do nothing; DGMNB's copy and paste do nothing under
-  its navigation and Settings; a typed key lights its buttons up once
-  it has run (in DGMNB now too, and the memory buttons, and for Ctrl+H
-  the header's History button; GMNB's converter lit a key before it
-  ran); in Scientific E runs exp, Ctrl+D no longer runs →deg, and F3,
-  F4 and F5 set degrees, radians and gradians; in Programmer F2, F3, F4
-  and F12 set DWORD, WORD, BYTE and QWORD; the main keyboard's comma no
-  longer types a decimal point (the keypad's decimal key still does)
+  and Memory sheet only its own keys, copy and paste, the angle keys,
+  F-E and the radix and word-size keys run; in keep-on-top Ctrl+H,
+  Ctrl+Shift+D and the mode shortcuts do nothing; DGMNB's copy and
+  paste do nothing under its navigation and Settings; a typed key
+  lights its buttons up once it has run (in DGMNB now too, and the
+  memory buttons, and for Ctrl+H the header's History button; GMNB's
+  converter lit a key before it ran); in Scientific E runs exp, Ctrl+D
+  no longer runs →deg, and F3, F4 and F5 set degrees, radians and
+  gradians; in Programmer F2, F3, F4 and F12 set DWORD, WORD, BYTE and
+  QWORD; the main keyboard's comma no longer types a decimal point (the
+  keypad's decimal key still does)
 - Switching mode follows Windows Calculator: Alt+1 to Alt+5 switch as
   the digit's key comes up with Alt still held, and are known by the
   key's place on the top row whatever the layout types there (with Ctrl

@@ -3063,10 +3063,11 @@ fn released(kp: &KeyPress, over: Over) -> Option<ViewMode> {
 /// over the page (`over`), as GMNB refuses it (window::route, and its
 /// calculator page's `layer_key_pressed`).
 ///
-/// - Under the sheet: copy and paste, which read and change what it
-///   covers, and keep on top's keys (the calculator's own keys are its,
-///   [`CalcPage::key`]; Escape, which closes it, is not refused, and
-///   Alt+1…5 switches as its key comes up, [`released`]).
+/// - Under the sheet: keep on top's keys (the calculator's own keys are
+///   its, [`CalcPage::key`]; Escape, which closes it, is not refused, and
+///   Alt+1…5 switches as its key comes up, [`released`]). Copy and paste
+///   run there, as upstream's under its flyouts, which disable only the
+///   keypad and the memory buttons (Calculator.xaml.cs:858-874).
 /// - While the navigation or Settings is open: copy and paste, as
 ///   upstream's, whose Ctrl+C, Ctrl+V, Ctrl+Insert and Shift+Insert are
 ///   hidden buttons' shortcuts (MainPage.xaml:88-104) that
@@ -3082,8 +3083,7 @@ fn released(kp: &KeyPress, over: Over) -> Option<ViewMode> {
 fn refused(kp: &KeyPress, over: Over) -> bool {
     let window = input::window_shortcut(kp);
     let copy_paste = matches!(window, Some(WindowAction::Copy | WindowAction::Paste));
-    let under_sheet = copy_paste || input::compact_shortcut(kp).is_some();
-    (over.sheet && under_sheet)
+    (over.sheet && input::compact_shortcut(kp).is_some())
         || ((over.nav || over.settings) && copy_paste)
         || (matches!(window, Some(WindowAction::SwitchMode(_))) && !switches(over))
 }
@@ -3112,23 +3112,21 @@ mod tests {
         ..OPEN
     };
 
-    /// Under the calculator's narrow History and Memory sheet, copy,
-    /// paste and keep on top's keys are refused, as GMNB's; Alt+1…5,
+    /// Under the calculator's narrow History and Memory sheet, keep on
+    /// top's keys are refused, as GMNB's; copy and paste are not, as
+    /// upstream's run under its flyouts (they were refused); Alt+1…5,
     /// Escape and the calculator's keys are not refused here (the
     /// calculator decides those: CalcPage::key).
     #[test]
-    fn the_sheet_refuses_copy_paste_and_keep_on_top() {
+    fn the_sheet_refuses_keep_on_top_not_copy_and_paste() {
         let chord = |c: &str| input::parse_chord(c).unwrap();
-        for c in [
-            "ctrl+c",
-            "ctrl+v",
-            "ctrl+insert",
-            "shift+insert",
-            "alt+up",
-            "alt+down",
-        ] {
+        for c in ["alt+up", "alt+down"] {
             assert!(refused(&chord(c), SHEET), "{c}");
             assert!(!refused(&chord(c), OPEN), "{c}");
+        }
+        for c in ["ctrl+c", "ctrl+v", "ctrl+insert", "shift+insert"] {
+            assert!(!refused(&chord(c), SHEET), "{c}");
+            assert!(refused(&chord(c), NAV), "{c}");
         }
         for c in ["alt+1", "alt+2"] {
             let mode = input::mode_key(&chord(c));

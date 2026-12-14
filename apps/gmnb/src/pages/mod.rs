@@ -136,11 +136,13 @@ pub trait Page {
         Vec::new()
     }
 
-    /// What the page's keys and pastes change: the calculation, which a
-    /// layer of the page's own can cover (the calculator's History sheet
-    /// covers its display and keypad, not the page). The page by default.
-    /// While it is covered ([`crate::inert::Layers::covers`]) only
-    /// [`Page::layer_key_pressed`] gets keys, and nothing is pasted.
+    /// What the page's keys change: the calculation, which a layer of the
+    /// page's own can cover (the calculator's History sheet covers its
+    /// display and keypad, not the page). The page by default. While it
+    /// is covered ([`crate::inert::Layers::covers`]) only
+    /// [`Page::layer_key_pressed`] gets its keys; copy and paste still
+    /// reach it, as upstream's under its flyouts (the window's
+    /// `route`).
     fn target(&self) -> gtk::Widget {
         self.widget()
     }

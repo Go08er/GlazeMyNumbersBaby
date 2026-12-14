@@ -35,7 +35,8 @@
 //! the window and its pages ask [`Layers::covers`], from the same record
 //! (`Window::handle_key`, `Window::paste`; `win.paste` is disabled, so not
 //! offered to assistive technology, while it would paste into a covered
-//! page).
+//! page). Under a page's own sheet over its calculation, copy and paste
+//! still reach the calculation, as upstream's under its flyouts.
 //!
 //! It keeps its look: an insensitive widget is drawn faded, so a covered
 //! layer carries [`INERT`], whose style (style.css) undoes that for

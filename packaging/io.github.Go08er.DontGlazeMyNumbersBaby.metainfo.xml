@@ -75,7 +75,8 @@
         <ul>
           <li>In keep-on-top, the memory keys, Ctrl+H and the mode shortcuts (Alt+1 to Alt+5) do nothing, as in Windows Calculator</li>
           <li>In keep-on-top, Ctrl+Shift+D no longer clears the history, as in Windows Calculator, which turns the history's shortcuts off there</li>
-          <li>While the narrow window's History and Memory sheet is open, the keypad's keys and the memory keys do nothing, as in GMNB and Windows Calculator, and copy, paste and the keep-on-top keys as in GMNB; Escape closes it, Ctrl+H and Ctrl+Shift+D are its own, and the angle keys, F-E and Programmer's radix and word-size keys run, as Windows Calculator leaves their buttons enabled under its flyout</li>
+          <li>While the narrow window's History and Memory sheet is open, the keypad's keys and the memory keys do nothing, as in GMNB and Windows Calculator, and the keep-on-top keys as in GMNB; Escape closes it, Ctrl+H and Ctrl+Shift+D are its own, and the angle keys, F-E and Programmer's radix and word-size keys run, as Windows Calculator leaves their buttons enabled under its flyout</li>
+          <li>While the narrow window's History and Memory sheet is open, copy and paste work on the calculation under it, as in Windows Calculator, whose flyouts leave them on; they did nothing</li>
           <li>While the navigation is open, copy and paste do nothing, as in GMNB and Windows Calculator, as the calculator's keys already did; Escape closes it, and Alt+1 to Alt+5 still switch mode</li>
           <li>While Settings is open, copy and paste do nothing, as in GMNB and Windows Calculator, as the calculator's keys already did</li>
           <li>While Settings is open, About and the licences in it included, Alt+1 to Alt+5 do nothing, as in GMNB and Windows Calculator, which hides its navigation there: they switched the mode, closing Settings or leaving the licences open over it</li>
