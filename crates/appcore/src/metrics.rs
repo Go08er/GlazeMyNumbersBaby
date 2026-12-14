@@ -246,9 +246,12 @@ pub mod controls {
     /// How long, in milliseconds, a button is shown pressed for a key
     /// typed for it (GMNB's `wc-flash`, DGMNB's pressed look): Windows
     /// Calculator's 50 ms (KeyboardShortcutManager.cs:54, LightUpButton),
-    /// under three frames at 60 Hz. (110 before 0.4.1.) A built-in
-    /// theme's fade into the pressed look of a button typed keys light
-    /// finishes within it.
+    /// under three frames at 60 Hz. (110 before 0.4.1.) Aurora's and
+    /// Swirls' text buttons (`text_button`) and Swirls' header buttons
+    /// fade into their pressed look in 40 ms, within it, as Swirls' keys'
+    /// colour does; their keys' shrink takes longer (Aurora's, with its
+    /// brightness, 70 ms; Swirls', 60), so a typed key is most of the way
+    /// down, not all, when it ends. Sprinkles' presses don't fade.
     pub const TYPED_LIGHT_UP_MS: u64 = 50;
     /// `icon_button`.
     pub const ICON_BUTTON: f32 = 36.0;

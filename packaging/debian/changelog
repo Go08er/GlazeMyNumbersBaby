@@ -7,23 +7,26 @@ gmnb (0.4.1-1) unstable; urgency=medium
     needs no build script and installs in one step; fixes to Restore,
     theme key presses, keep-on-top's memory keys and Settings' buttons.
   * Keys follow Windows Calculator more closely: under the narrow History
-    and Memory sheet only its own keys, copy and paste, the angle keys,
-    F-E and the radix and word-size keys run; in keep-on-top Ctrl+H,
-    Ctrl+Shift+D and the mode shortcuts do nothing; DGMNB's copy and paste
-    do nothing under its navigation and Settings; a typed key lights its
-    buttons up once it has run (in DGMNB now too, and the memory buttons,
-    and for Ctrl+H the header's History button; GMNB's converter lit a key
-    before it ran), for 50 ms, as Windows Calculator does (it was 110 ms),
-    and Aurora's and Swirls' memory buttons and Swirls' header buttons
-    fade into their pressed look within that, and in Sprinkles a typed key
-    hops back up as it ends (it waited 110 ms); in Scientific E runs exp,
-    Ctrl+D no longer runs →deg, and F3, F4 and F5 set degrees, radians and
-    gradians; in Programmer F2, F3, F4 and F12 set DWORD, WORD, BYTE and
-    QWORD; the main keyboard's comma types a decimal point only where the
-    language's decimal separator is a comma, and the keypad's decimal key
-    types it whatever character the layout gives it, known by its place;
-    on a converter Space selects the focused value field and Enter no
-    longer does.
+    and Memory sheet the keypad's keys, the memory keys and the
+    keep-on-top keys do nothing, while Escape, Ctrl+H, Ctrl+Shift+D, copy
+    and paste, the angle keys, F-E, the radix and word-size keys, Alt+1 to
+    Alt+5 and Ctrl+E act; in keep-on-top Ctrl+H, Ctrl+Shift+D and the mode
+    shortcuts do nothing; DGMNB's copy and paste do nothing under its
+    navigation and Settings; a typed key lights its buttons up once it has
+    run (in DGMNB now too, and the memory buttons, and for Ctrl+H the
+    header's History button; GMNB's converter lit a key before it ran),
+    for 50 ms, as Windows Calculator does (it was 110 ms), and Aurora's
+    and Swirls' text buttons by the keys (the memory buttons, M▾, DEG,
+    F-E, the word size, Bitwise and Bit shift) and every one of Swirls'
+    header buttons fade into their pressed look within that, and in
+    Sprinkles a typed key hops back up as it ends (it waited 110 ms); in
+    Scientific E runs exp, Ctrl+D no longer runs →deg, and F3, F4 and F5
+    set degrees, radians and gradians; in Programmer F2, F3, F4 and F12
+    set DWORD, WORD, BYTE and QWORD; the main keyboard's comma types a
+    decimal point only where the language's decimal separator is a comma,
+    and the keypad's decimal key types it whatever character the layout
+    gives it, known by its place; on a converter Space selects the focused
+    value field and Enter no longer does.
   * Switching mode follows Windows Calculator: Alt+1 to Alt+5 switch as
     the digit's key comes up with Alt still held, and are known by the
     key's place on the top row whatever the layout types there (with Ctrl
