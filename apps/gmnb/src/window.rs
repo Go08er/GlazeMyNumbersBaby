@@ -1564,6 +1564,8 @@ mod tests {
         let alt_2 = KeyPress::char('2').alt();
         let ctrl_h = KeyPress::char('h').ctrl();
         let escape = KeyPress::named(Named::Escape);
+        let ctrl_e = KeyPress::char('e').ctrl();
+        let date = Route::Window(WindowAction::SwitchMode(ViewMode::Date));
         let scientific = Some(ViewMode::Scientific);
 
         assert_eq!(route(&seven, open), Route::Page);
@@ -1594,6 +1596,12 @@ mod tests {
         assert_eq!(released(&alt_2, dialog), None);
         assert_eq!(released(&alt_2, sidebar), scientific);
         assert_eq!(released(&alt_2, sheet), scientific);
+        // Ctrl+E switches as its key goes down, where Alt+1…5 switch.
+        assert_eq!(route(&ctrl_e, open), date);
+        assert_eq!(route(&ctrl_e, dialog), Route::Refused);
+        assert_eq!(route(&ctrl_e, sidebar), date);
+        assert_eq!(route(&ctrl_e, sheet), date);
+        assert_eq!(released(&ctrl_e, open), None);
         // Coming up, only Alt+1…5 switches; its going down switched
         // nothing.
         for k in [&seven, &ctrl_h, &ctrl_v, &escape] {
@@ -1611,6 +1619,7 @@ mod tests {
             assert_eq!(route(&k, on_top), Route::Taken, "{k:?} on top");
             assert_eq!(released(&k, on_top), None, "{k:?} on top");
         }
+        assert_eq!(route(&ctrl_e, on_top), Route::Refused);
         assert_eq!(route(&seven, on_top), Route::Page);
         assert_eq!(route(&ctrl_h, on_top), Route::Page);
         assert_eq!(route(&ctrl_c, on_top), Route::Window(WindowAction::Copy));

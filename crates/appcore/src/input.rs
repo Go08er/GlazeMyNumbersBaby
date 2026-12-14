@@ -371,7 +371,8 @@ pub fn converter_shortcut(kp: &KeyPress) -> Option<u32> {
 /// Window-level shortcuts, handled before the page sees the key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WindowAction {
-    /// A mode shortcut: Alt+1…5 as its key comes up ([`mode_key`]).
+    /// A mode shortcut the window takes as its key goes down: Ctrl+E,
+    /// Date. (Alt+1…5 switch as their key comes up: [`mode_key`].)
     SwitchMode(ViewMode),
     Copy,
     Paste,
@@ -379,8 +380,18 @@ pub enum WindowAction {
 
 /// The window's shortcut a key press is, as the key goes down. (The mode
 /// shortcuts Alt+1…5 switch as their key comes up: [`mode_key`].)
+///
+/// Ctrl+E opens Date, as upstream's OnKeyDownHandler does as the key goes
+/// down, with Ctrl held and neither Shift nor Alt
+/// (KeyboardShortcutManager.cs:654-658; the navigation view's Ctrl chord,
+/// MainPage.xaml.cs:368). The letter is matched as the calculator's Ctrl
+/// letters are ([`shortcut`]), by what it types, case aside: upstream's
+/// VirtualKey `E` is the layout's E, wherever it is.
 pub fn window_shortcut(kp: &KeyPress) -> Option<WindowAction> {
     if kp.ctrl && !kp.alt {
+        if !kp.shift && kp.lower() == Some('e') {
+            return Some(WindowAction::SwitchMode(ViewMode::Date));
+        }
         match kp.key {
             Key::Char('c' | 'C') | Key::Named(Named::Insert) => return Some(WindowAction::Copy),
             Key::Char('v' | 'V') => return Some(WindowAction::Paste),
@@ -592,10 +603,14 @@ pub fn mode_key(kp: &KeyPress) -> Option<ViewMode> {
 }
 
 /// Shortcuts that work even while a text field has focus: mode switching
-/// (Alt+1…5, [`mode_key`]) and upstream's Ctrl+Home "graph view".
-/// Everything else belongs to the text field.
+/// (Alt+1…5, [`mode_key`], and Ctrl+E, [`window_shortcut`]: neither app's
+/// text fields bind Ctrl+E, GTK 4's included, so none keeps it, as an
+/// upstream TextBox that took it would, `args.Handled`) and upstream's
+/// Ctrl+Home "graph view". Everything else belongs to the text field.
 pub fn is_global_chord(kp: &KeyPress) -> bool {
-    mode_key(kp).is_some() || (kp.ctrl && !kp.alt && kp.is(Named::Home))
+    mode_key(kp).is_some()
+        || matches!(window_shortcut(kp), Some(WindowAction::SwitchMode(_)))
+        || (kp.ctrl && !kp.alt && kp.is(Named::Home))
 }
 
 /// Graphing page chords.
@@ -1224,6 +1239,43 @@ mod tests {
             Some(crate::keys::conv::DIGIT0 + 4)
         );
         assert_eq!(converter_shortcut(&KeyPress::char('x')), None);
+    }
+
+    /// Ctrl+E opens Date as its key goes down, as upstream's
+    /// (KeyboardShortcutManager.cs:654-658): with Ctrl alone held, the
+    /// letter either case (Caps Lock), a text field's focus aside; with
+    /// Shift or Alt held too (AltGr) it is nobody's, and the calculator's
+    /// own keys don't have it in any mode.
+    #[test]
+    fn ctrl_e_opens_date() {
+        let date = Some(WindowAction::SwitchMode(ViewMode::Date));
+        let caps = KeyPress {
+            shift: false,
+            ..KeyPress::char('E')
+        };
+        for kp in [KeyPress::char('e').ctrl(), caps.ctrl()] {
+            assert_eq!(window_shortcut(&kp), date, "{kp:?}");
+            assert!(is_global_chord(&kp), "{kp:?}");
+            assert_eq!(focus_key(Focus::Text, &kp), FocusKey::Page, "{kp:?}");
+            assert_eq!(mode_key(&kp), None, "{kp:?}");
+        }
+        for kp in [
+            KeyPress::char('e'),
+            KeyPress::char('E').ctrl(),
+            KeyPress::char('e').ctrl().alt(),
+            KeyPress::char('e').alt(),
+            KeyPress::char('d').ctrl(),
+        ] {
+            assert_eq!(window_shortcut(&kp), None, "{kp:?}");
+            assert!(!is_global_chord(&kp), "{kp:?}");
+        }
+        for mode in [
+            CalcMode::Standard,
+            CalcMode::Scientific,
+            CalcMode::Programmer,
+        ] {
+            assert_eq!(sc(mode, KeyPress::char('e').ctrl()), None, "{mode:?}");
+        }
     }
 
     /// The top row's key with `d` on it, on a French (AZERTY) layout,

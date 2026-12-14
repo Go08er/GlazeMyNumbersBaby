@@ -135,6 +135,49 @@ fn alt_digit_under_the_sidebar_closes_it() {
     assert_eq!(seen, ["open", "closed"], "{err}");
 }
 
+/// Ctrl+E opens Date as its key goes down, as Windows Calculator's
+/// (KeyboardShortcutManager.cs:654-658), where Alt+1…5 switch: from
+/// Standard under the navigation sidebar (which closes, as picking a row
+/// closes it), from Graphing; not under Settings, nor in keep on top. It
+/// did nothing.
+#[test]
+fn ctrl_e_opens_date() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    let err = run(
+        &display,
+        &[
+            ("GMNB_NAV", "1"),
+            ("GMNB_SIZE", "360x600"),
+            ("GMNB_STEPS_AFTER_MS", "500"),
+            (
+                "GMNB_STEPS",
+                "sidebar;keys:{ctrl+e};wait:500;mode;sidebar;\
+                 keys:{alt+3};wait:500;mode;keys:{ctrl+e};wait:500;mode;\
+                 keys:{alt+1};wait:500;settings;wait:500;keys:{ctrl+e};wait:300;close;mode;\
+                 keys:{alt+up};wait:500;keys:{ctrl+e};wait:500;mode;quit",
+            ),
+        ],
+        20_000,
+    );
+    let seen: Vec<&str> = err
+        .lines()
+        .filter_map(|l| {
+            l.strip_prefix("GMNB_STEPS: mode ")
+                .or_else(|| l.strip_prefix("GMNB_STEPS: sidebar "))
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            "open", "date", "closed", "graphing", "date", "standard", "standard"
+        ],
+        "{err}"
+    );
+}
+
 /// A theme that says what its `sound` is told of each press and result
 /// (`GMNB_SOUND=null`: nothing plays), with a background and a keypad
 /// layer that listen for presses.

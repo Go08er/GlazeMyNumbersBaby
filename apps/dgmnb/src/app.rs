@@ -3186,6 +3186,26 @@ mod tests {
         }
     }
 
+    /// Ctrl+E opens Date as its key goes down where Alt+1…5 switch, as
+    /// upstream's (KeyboardShortcutManager.cs:654-658, then
+    /// CanNavigateModeByShortcut): not in keep on top, nor while Settings
+    /// is open; under the navigation (which it closes, `set_mode`) and the
+    /// sheet it does. It did nothing.
+    #[test]
+    fn ctrl_e_opens_date_where_the_mode_keys_switch() {
+        let ctrl_e = input::parse_chord("ctrl+e").unwrap();
+        assert_eq!(
+            input::window_shortcut(&ctrl_e),
+            Some(WindowAction::SwitchMode(ViewMode::Date))
+        );
+        for over in [ON_TOP, SETTINGS] {
+            assert!(refused(&ctrl_e, over), "{over:?}");
+        }
+        for over in [OPEN, NAV, SHEET] {
+            assert!(!refused(&ctrl_e, over), "{over:?}");
+        }
+    }
+
     /// While Settings is open, About and the licences in it, the mode
     /// shortcuts switch nothing, as GMNB's under its Settings dialog and
     /// upstream's, whose Settings hides the navigation view they go
