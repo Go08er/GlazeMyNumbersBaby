@@ -32,6 +32,8 @@ pub struct DatePage {
     state: Rc<RefCell<DateCalculatorState>>,
     /// The pickers' days (their widgets hold them only weakly).
     _days: [Rc<DayGrid>; 3],
+    /// The pickers' buttons, whose popovers are the calendars.
+    pickers: [gtk::MenuButton; 3],
 }
 
 struct DateButton {
@@ -463,6 +465,7 @@ impl DatePage {
             ctx: ctx.clone(),
             state: state.clone(),
             _days: [from.days.clone(), to.days.clone(), start.days.clone()],
+            pickers: [from.button.clone(), to.button.clone(), start.button.clone()],
         });
         {
             let st = state.borrow();
@@ -635,6 +638,15 @@ impl Page for DatePage {
     }
 
     fn activate(&self, _mode: ViewMode) {}
+
+    /// The open calendar closes, as a pick closes it (`popdown`). (GTK
+    /// closes it already as the page goes, hiding a popover whose
+    /// surface is unmapped: this keeps upstream's rule whatever GTK does.)
+    fn close_flyouts(&self) {
+        for picker in &self.pickers {
+            picker.popdown();
+        }
+    }
 
     fn copy(&self) -> Option<String> {
         let text = self.state.borrow().copy_text().to_string();

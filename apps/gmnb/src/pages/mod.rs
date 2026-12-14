@@ -131,6 +131,14 @@ pub trait Page {
     /// The window is switching to a different page.
     fn deactivate(&self) {}
 
+    /// Closes what of the page's another page's showing closes, as
+    /// upstream's MainPage does as it shows Date or a calculator
+    /// (`Window::set_mode`): the calculator's History and Memory sheet as
+    /// Date is shown (EnsureDateCalculator, MainPage.xaml.cs:622-628),
+    /// Date's calendar as Standard, Scientific or Programmer is
+    /// (EnsureCalculator, :607-610). Nothing by default.
+    fn close_flyouts(&self) {}
+
     /// Header widgets to show at the end of the title bar while active.
     fn header_end(&self) -> Vec<gtk::Widget> {
         Vec::new()

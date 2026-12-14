@@ -63,6 +63,15 @@
 //!   calculator isn't made);
 //! - `bits`: Programmer's keypad, a line `GMNB_STEPS: bits <full|bits>`
 //!   (`none` if Programmer isn't made);
+//! - `sheet`: the calculator's History and Memory sheet, a line
+//!   `GMNB_STEPS: sheet open` or `GMNB_STEPS: sheet closed` (`none` if
+//!   the calculator isn't made);
+//! - `opencalendar`: Date's first calendar (From's) opened, as a click on
+//!   its button opens it; `calendar`: a line `GMNB_STEPS: calendar
+//!   <visible|hidden> <mapped|unmapped>`, of the first calendar set
+//!   visible, or of From's (`none` if Date isn't made);
+//! - `goto:<mode>`: that mode shown (as `GMNB_MODE` names it), as picking
+//!   its row in the navigation shows it;
 //! - `holdcolour`: the first colour button in the window or its dialog
 //!   held (a line `GMNB_STEPS: holding a colour button`), whatever comes of
 //!   its row after; `openheld`: its chooser opened, as a click opens it;
@@ -104,6 +113,10 @@ enum Step {
     Mode,
     PanelTab,
     Bits,
+    Sheet,
+    OpenCalendar,
+    Calendar,
+    Goto(String),
     Lit(String),
     Click(u32),
     Activate(u32),
@@ -156,6 +169,9 @@ fn parse(spec: &str) -> VecDeque<Step> {
                 "mode" => return Some(Step::Mode),
                 "paneltab" => return Some(Step::PanelTab),
                 "bits" => return Some(Step::Bits),
+                "sheet" => return Some(Step::Sheet),
+                "opencalendar" => return Some(Step::OpenCalendar),
+                "calendar" => return Some(Step::Calendar),
                 "holdcolour" => return Some(Step::HoldColour),
                 "openheld" => return Some(Step::OpenHeld),
                 "windows" => return Some(Step::Windows),
@@ -171,6 +187,7 @@ fn parse(spec: &str) -> VecDeque<Step> {
                 "keys" => Step::Keys(arg.replace("\\n", "\n")),
                 "keydown" => Step::KeyEdges(arg.to_string(), false),
                 "keyup" => Step::KeyEdges(arg.to_string(), true),
+                "goto" => Step::Goto(arg.trim().to_string()),
                 "lit" => Step::Lit(arg.to_string()),
                 "click" => Step::Click(arg.trim().parse().ok()?),
                 "activate" => Step::Activate(arg.trim().parse().ok()?),
@@ -261,6 +278,52 @@ fn next(win: Rc<Window>, steps: std::cell::RefCell<VecDeque<Step>>, gap: u64) {
                 .and_then(|g| g.active_name());
             eprintln!("GMNB_STEPS: paneltab {}", tab.as_deref().unwrap_or("none"));
         }
+        Step::Sheet => {
+            let sheet = widgets(&win.widget().upcast())
+                .into_iter()
+                .find_map(|w| w.downcast::<adw::BottomSheet>().ok());
+            eprintln!(
+                "GMNB_STEPS: sheet {}",
+                match sheet {
+                    Some(s) if s.is_open() => "open",
+                    Some(_) => "closed",
+                    None => "none",
+                }
+            );
+        }
+        Step::OpenCalendar | Step::Calendar => {
+            let calendars: Vec<gtk::MenuButton> = widgets(&win.widget().upcast())
+                .into_iter()
+                .filter_map(|w| w.downcast::<gtk::MenuButton>().ok())
+                .filter(|b| {
+                    b.popover()
+                        .is_some_and(|p| p.has_css_class("wc-calendar-popover"))
+                })
+                .collect();
+            if matches!(step, Step::OpenCalendar) {
+                if let Some(b) = calendars.first() {
+                    b.popup();
+                }
+            } else {
+                let shown = calendars
+                    .iter()
+                    .filter_map(|b| b.popover())
+                    .find(|p| p.is_visible())
+                    .or_else(|| calendars.first().and_then(|b| b.popover()));
+                match shown {
+                    Some(p) => eprintln!(
+                        "GMNB_STEPS: calendar {} {}",
+                        if p.is_visible() { "visible" } else { "hidden" },
+                        if p.is_mapped() { "mapped" } else { "unmapped" }
+                    ),
+                    None => eprintln!("GMNB_STEPS: calendar none"),
+                }
+            }
+        }
+        Step::Goto(mode) => match appcore::modes::ViewMode::from_key(&mode) {
+            Some(mode) => win.set_mode(mode),
+            None => eprintln!("GMNB_STEPS: no mode {mode}"),
+        },
         Step::Bits => {
             let keypad = widgets(&win.widget().upcast())
                 .into_iter()

@@ -223,6 +223,56 @@ fn leaving_programmer_turns_the_bit_view_off_and_shows_history() {
     );
 }
 
+/// A change of the calculator's type closes the narrow History and
+/// Memory sheet, as Windows Calculator's (UpdateViewState,
+/// Calculator.xaml.cs:311-312), and so does showing Date
+/// (EnsureDateCalculator, MainPage.xaml.cs:622-628); showing Standard,
+/// Scientific or Programmer closes Date's calendar (EnsureCalculator,
+/// :607-610). The sheet stayed open over the mode switched to; the
+/// calendar GTK closed already, as it hides a popover whose surface goes
+/// with its page (gtkpopover.c, `surface_mapped_changed`).
+#[test]
+fn a_mode_change_closes_the_sheet_and_the_calendar() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    let err = run(
+        &display,
+        &[
+            ("GMNB_SIZE", "360x600"),
+            ("GMNB_STEPS_AFTER_MS", "500"),
+            (
+                "GMNB_STEPS",
+                "keys:{ctrl+h};wait:500;sheet;keys:{alt+2};wait:500;sheet;\
+                 keys:{ctrl+h};wait:500;sheet;keys:{alt+5};wait:500;keys:{alt+2};wait:500;sheet;\
+                 keys:{alt+5};wait:500;opencalendar;wait:500;calendar;keys:{alt+1};wait:500;\
+                 keys:{alt+5};wait:500;calendar;quit",
+            ),
+        ],
+        20_000,
+    );
+    let seen: Vec<&str> = err
+        .lines()
+        .filter_map(|l| {
+            l.strip_prefix("GMNB_STEPS: sheet ")
+                .or_else(|| l.strip_prefix("GMNB_STEPS: calendar "))
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            "open",
+            "closed",
+            "open",
+            "closed",
+            "visible mapped",
+            "hidden unmapped"
+        ],
+        "{err}"
+    );
+}
+
 /// A theme that says what its `sound` is told of each press and result
 /// (`GMNB_SOUND=null`: nothing plays), with a background and a keypad
 /// layer that listen for presses.

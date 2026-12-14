@@ -68,7 +68,7 @@ page, Settings, the focus ring, states of the base look, keys and the
 layers over the page, saved state, and *Open themes folder*:
 `themes_folder.rs`, which hides the desktop's apps in a mount namespace
 and skips where it can't make one), and the theme contract in the running
-app (`theme_contract.rs`, and eight of `layer_keys.rs`'s thirteen tests, each
+app (`theme_contract.rs`, and eight of `layer_keys.rs`'s fourteen tests, each
 with a theme of its own; below).
 
 CI makes that run with two more things, so that `themes_folder.rs` runs:

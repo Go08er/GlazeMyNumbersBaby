@@ -447,6 +447,18 @@ impl App {
         // Coming back to the calculator from another page sets it up again,
         // as upstream's `ApplicationViewModel.Mode` setter does.
         let returning = self.calc.is_some() && self.mode.page() != PageKind::Calculator;
+        // What the page shown closes of another's ([`closes_on_entry`]),
+        // each as Escape closes it, before the focus is let go below.
+        let (sheet, calendar) = closes_on_entry(mode.page());
+        if sheet && let Some(calc) = self.calc.as_mut().filter(|c| c.sheet_open()) {
+            calc.popup = None;
+        }
+        if calendar {
+            let (mut cx, _, _, date, _) = self.cx_parts();
+            if let Some(date) = date.as_mut() {
+                date.close_popup(&mut cx);
+            }
+        }
         self.mode = mode;
         self.nav = false;
         self.settings = false;
@@ -3027,6 +3039,18 @@ pub(crate) fn draw_licences(f: &mut Frame, full: Rect) {
     }
 }
 
+/// What showing a page of `to`'s kind closes, `(sheet, calendar)`, as
+/// upstream's MainPage closes it as it shows the page: Date closes the
+/// calculator's History and Memory sheet (EnsureDateCalculator,
+/// MainPage.xaml.cs:622-628), Standard, Scientific and Programmer close
+/// Date's calendar (EnsureCalculator, :607-610), Graphing and the
+/// converters close nothing (EnsureGraphingCalculator, EnsureConverter,
+/// :631-659). (A change of the calculator's type closes its popups too:
+/// [`CalcPage::set_mode`].)
+fn closes_on_entry(to: PageKind) -> (bool, bool) {
+    (to == PageKind::Date, to == PageKind::Calculator)
+}
+
 /// What is open over the page as a key comes ([`refused`]).
 #[derive(Clone, Copy, Debug, Default)]
 struct Over {
@@ -3202,6 +3226,19 @@ mod tests {
         for over in [OPEN, NAV, SHEET] {
             assert!(!refused(&ctrl_e, over), "{over:?}");
         }
+    }
+
+    /// Showing Date closes the calculator's sheet, showing a calculator
+    /// Date's calendar, as upstream's MainPage does; Graphing and the
+    /// converters close neither (EnsureGraphingCalculator,
+    /// EnsureConverter). Each stayed open, and showed again on coming
+    /// back.
+    #[test]
+    fn showing_date_or_a_calculator_closes_the_others_popup() {
+        assert_eq!(closes_on_entry(PageKind::Date), (true, false));
+        assert_eq!(closes_on_entry(PageKind::Calculator), (false, true));
+        assert_eq!(closes_on_entry(PageKind::Graphing), (false, false));
+        assert_eq!(closes_on_entry(PageKind::Converter), (false, false));
     }
 
     /// While Settings is open, About and the licences in it, the mode

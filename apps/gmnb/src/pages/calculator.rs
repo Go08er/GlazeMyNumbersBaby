@@ -1817,6 +1817,13 @@ impl CalculatorPage {
         if switching && programmer {
             self.set_shift(ShiftMode::Arithmetic);
         }
+        // Upstream's UpdateViewState, which a change of the calculator's
+        // type runs (Calculator.xaml.cs:289-315), closes its History and
+        // Memory flyouts (:311-312): the sheet closes, as Escape closes
+        // it. It stayed open over the mode switched to.
+        if switching {
+            self.sheet.set_open(false);
+        }
         if returning || switching {
             self.vm.borrow_mut().set_mode(calc_mode);
         }
@@ -1939,6 +1946,10 @@ pub struct CalculatorHandle(pub Rc<CalculatorPage>);
 impl Page for CalculatorHandle {
     fn widget(&self) -> gtk::Widget {
         self.0.root.clone().upcast()
+    }
+
+    fn close_flyouts(&self) {
+        self.0.sheet.set_open(false);
     }
 
     fn deactivate(&self) {

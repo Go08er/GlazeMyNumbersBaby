@@ -1222,6 +1222,20 @@ impl Window {
     }
 
     pub fn set_mode(self: &Rc<Self>, mode: ViewMode) {
+        // Upstream's MainPage closes the other page's flyouts as it shows
+        // Date or a calculator ([`Page::close_flyouts`]): Date the
+        // calculator's sheet, a calculator Date's calendar. Graphing and
+        // the converters close nothing (EnsureGraphingCalculator,
+        // EnsureConverter, MainPage.xaml.cs:631-659).
+        let other = match mode.page() {
+            PageKind::Date => Some(PageKind::Calculator),
+            PageKind::Calculator => Some(PageKind::Date),
+            _ => None,
+        };
+        let other = other.and_then(|k| self.pages.borrow().get(&k).cloned());
+        if let Some(other) = other {
+            other.close_flyouts();
+        }
         let previous = self.mode.get().page();
         if previous != mode.page()
             && let Some(old) = self.pages.borrow().get(&previous).cloned()
