@@ -1136,6 +1136,12 @@ mod tests {
             );
             assert_eq!(h.focus_on_click, !leaves_the_focus, "{what}: {:?}", h.msg);
             assert_eq!(
+                h.space_only,
+                matches!(h.msg, Some(App::Conv(crate::conv::Msg::Activate(_)))),
+                "{what}: {:?}",
+                h.msg
+            );
+            assert_eq!(
                 h.enter_is_equals,
                 presses_a_key(h),
                 "{what}: {:?} {:?}",
@@ -1143,7 +1149,9 @@ mod tests {
                 h.msg
             );
             // Space presses every button, a calculator key too; Enter
-            // every button but a calculator key. (Fields, sliders, the
+            // every button but a calculator key and a converter's value
+            // field, which Space alone selects (Hit::space_only, as
+            // upstream's OnValueKeyDown). (Fields, sliders, the
             // graph and scroll views take their keys elsewhere.) Whatever
             // is held with them (R18-L-02), but Alt+Space, the window's
             // menu, which presses nothing.
@@ -1161,7 +1169,7 @@ mod tests {
                         assert!(h.activated_by(&space), "{what}: {:?}", h.msg);
                         assert_eq!(
                             h.activated_by(&enter),
-                            !presses_a_key(h),
+                            !presses_a_key(h) && !h.space_only,
                             "{what}: {:?} {enter:?}",
                             h.msg
                         );

@@ -465,17 +465,16 @@ impl ConverterPage {
             }
             f.frame.add_controller(click);
             // The same from the keyboard, once Tab has brought the focus
-            // here: Space, as upstream's OnValueKeyDown, or Enter. (The
-            // window lets both through: neither is a converter key.)
-            // With Shift or Ctrl held too, as any control's
-            // (input::control_key): upstream's compares the key alone.
+            // here: Space, as upstream's OnValueKeyDown, with Shift or
+            // Ctrl held too (input::selects_value). Not Enter, which
+            // upstream's value leaves to the page (nothing on the
+            // converter); it picked the field too.
             let keys = gtk::EventControllerKey::new();
             {
                 let pick = pick.clone();
                 keys.connect_key_pressed(move |_, key, code, mods| {
-                    let activates = crate::keymap::key_press(key, code, mods).is_some_and(|kp| {
-                        input::control_key(&kp) == Some(input::ControlKey::Activate)
-                    });
+                    let activates = crate::keymap::key_press(key, code, mods)
+                        .is_some_and(|kp| input::selects_value(&kp));
                     if activates {
                         pick();
                         glib::Propagation::Stop

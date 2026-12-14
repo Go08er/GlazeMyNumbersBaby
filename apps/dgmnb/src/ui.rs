@@ -79,6 +79,9 @@ pub struct Hit {
     /// the page's own keys ([`Frame::calculator_key`]), which ignores Enter
     /// when focused, rather than taking it as its activation.
     pub enter_is_equals: bool,
+    /// Space alone activates it ([`input::selects_value`]), Enter is the
+    /// page's: a converter's value field ([`Frame::space_only`]).
+    pub space_only: bool,
 }
 
 impl Hit {
@@ -90,6 +93,9 @@ impl Hit {
     /// by the rule GMNB routes by too (`input::focus_key`, R18-L-02).
     /// Whether the focus ring shows has nothing to do with it (R17-L-03).
     pub fn activated_by(&self, kp: &KeyPress) -> bool {
+        if self.space_only {
+            return self.sense == Sense::Click && self.msg.is_some() && input::selects_value(kp);
+        }
         let focus = if self.enter_is_equals {
             Focus::CalculatorKey
         } else {
@@ -374,6 +380,7 @@ impl<'a, 'p> Frame<'a, 'p> {
             focusable,
             focus_on_click: true,
             enter_is_equals: false,
+            space_only: false,
         });
     }
 
@@ -402,6 +409,16 @@ impl<'a, 'p> Frame<'a, 'p> {
     pub fn calculator_key(&mut self, id: Id) {
         if let Some(h) = self.hits.last_mut().filter(|h| h.id == id) {
             h.enter_is_equals = true;
+        }
+    }
+
+    /// Marks the control just recorded, `id`, as activated by Space alone
+    /// ([`Hit::activated_by`]), Enter being the page's: a converter's
+    /// value field, as upstream's OnValueKeyDown takes Space and its
+    /// CalculationResult no Enter. Nothing for a control not recorded.
+    pub fn space_only(&mut self, id: Id) {
+        if let Some(h) = self.hits.last_mut().filter(|h| h.id == id) {
+            h.space_only = true;
         }
     }
 
@@ -1017,7 +1034,29 @@ mod tests {
             focusable: true,
             focus_on_click: true,
             enter_is_equals,
+            space_only: false,
         }
+    }
+
+    /// A converter's value field, focused, is selected by Space (with
+    /// Shift or Ctrl too), not by Enter, which goes on to the page, nor
+    /// Alt+Space (it was by Enter too).
+    #[test]
+    fn space_alone_selects_a_converter_value() {
+        let value = Hit {
+            space_only: true,
+            ..hit(Sense::Click, Some(Msg::Minimize), false)
+        };
+        let space = KeyPress::char(' ');
+        let enter = KeyPress::named(appcore::Named::Enter);
+        for kp in [space, space.shift(), space.ctrl()] {
+            assert!(value.activated_by(&kp), "{kp:?}");
+        }
+        for kp in [enter, enter.shift(), space.alt()] {
+            assert!(!value.activated_by(&kp), "{kp:?}");
+        }
+        // Any other control: Enter too, as before.
+        assert!(hit(Sense::Click, Some(Msg::Minimize), false).activated_by(&enter));
     }
 
     /// R16-M-03, R17-M-04: what Space and Enter do on the focused control.

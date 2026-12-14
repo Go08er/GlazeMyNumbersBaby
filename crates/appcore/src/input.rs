@@ -444,6 +444,17 @@ pub fn control_key(kp: &KeyPress) -> Option<ControlKey> {
     }
 }
 
+/// Whether `kp`, with a converter's value field focused, selects it:
+/// Space, as upstream's OnValueKeyDown, which takes `VirtualKey.Space`
+/// whatever is held (UnitConverter.xaml.cs:109-115), so with Shift or
+/// Ctrl too; not Alt+Space, the window's menu, as for any control
+/// ([`control_key`]). Not Enter, which the value (upstream's
+/// CalculationResult, whose OnKeyDown has Left and Right only) leaves to
+/// the page, whose converter has no Enter.
+pub fn selects_value(kp: &KeyPress) -> bool {
+    kp.key == Key::Char(' ') && !kp.alt
+}
+
 /// The arrows, Home/End and Page Up/Down.
 fn is_navigation(key: Named) -> bool {
     matches!(
@@ -1239,6 +1250,27 @@ mod tests {
             Some(crate::keys::conv::DIGIT0 + 4)
         );
         assert_eq!(converter_shortcut(&KeyPress::char('x')), None);
+    }
+
+    /// A converter's value field is selected by Space, with Shift or Ctrl
+    /// held as without, not by Alt+Space or Enter (it was by Enter too).
+    #[test]
+    fn space_selects_a_converter_value() {
+        let space = KeyPress::char(' ');
+        for kp in [space, space.shift(), space.ctrl()] {
+            assert!(selects_value(&kp), "{kp:?}");
+        }
+        let enter = KeyPress::named(Named::Enter);
+        for kp in [
+            space.alt(),
+            enter,
+            enter.shift(),
+            enter.ctrl(),
+            KeyPress::char('7'),
+        ] {
+            assert!(!selects_value(&kp), "{kp:?}");
+        }
+        assert_eq!(converter_shortcut(&enter), None);
     }
 
     /// Ctrl+E opens Date as its key goes down, as upstream's

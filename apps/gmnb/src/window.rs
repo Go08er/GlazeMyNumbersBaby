@@ -295,7 +295,7 @@ pub fn own_keys(layer: &impl IsA<gtk::Widget>) {
 /// box row, a drop-down; the arrows move between rows, radio buttons or
 /// days, and change a slider. Widgets of the app's own drawing that act as
 /// one say so by their accessible role (a converter value field is a
-/// button, and takes Space and Enter itself).
+/// button, and takes Space itself, `input::selects_value`).
 fn is_control(w: &gtk::Widget) -> bool {
     use gtk::AccessibleRole as R;
     w.is::<gtk::Button>()

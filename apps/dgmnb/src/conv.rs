@@ -391,6 +391,9 @@ impl ConvPage {
                 Some(msg(Msg::Activate(which))),
                 true,
             );
+            // Space selects it, as upstream's OnValueKeyDown; Enter is
+            // the page's (nothing). Enter selected it too.
+            f.space_only(fid);
             if let Some(n) = f.node(fid, accesskit::Role::Button, &name, field) {
                 n.clickable = true;
                 n.focusable = true;
