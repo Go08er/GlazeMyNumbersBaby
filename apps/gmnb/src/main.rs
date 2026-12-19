@@ -138,24 +138,38 @@ fn main() -> glib::ExitCode {
     // Wayland only: GDK must not fall back to its X11 backend, so that
     // without a Wayland session there is no display, rather than an X one.
     gdk::set_allowed_backends("wayland");
+    // The language, with numbers the C way, set here, before GTK starts,
+    // and GTK told not to set it again. GTK's own setlocale_initialization
+    // does only this on Linux, the warning included (gtkmain.c:363-364),
+    // but by the time it returns, GTK, GLib and Pango have threads of
+    // their own, and fontconfig's reads the numeric locale (FcStrtod's
+    // localeconv() then strtod, fcstr.c:43-97) while LC_NUMERIC would
+    // change under it. LC_NUMERIC is "C" because Luau reads a number with
+    // strtod, which follows it (Parser.cpp:4222-4227 in Luau 748): under a
+    // comma language every theme's engine failed on GMNB's own `0.5`
+    // (gmnb.ease, gmnb-theme's library.rs:233-250) as a "Malformed
+    // number", and no theme loaded. The rest of the language stays. Its
+    // one known side effect: Graphing's variable values (a SpinButton,
+    // graphing.rs:1239) show and read "." in every language. The comma
+    // key's rule reads the language from the environment, not from this
+    // (appcore::locale::decimal_separator).
+    // SAFETY: on the main thread, before GTK starts and before any other
+    // thread exists.
+    unsafe {
+        if libc::setlocale(libc::LC_ALL, c"".as_ptr()).is_null() {
+            glib::g_warning!(
+                "Gtk",
+                "Locale not supported by C library.\n\tUsing the fallback 'C' locale."
+            );
+        }
+        libc::setlocale(libc::LC_NUMERIC, c"C".as_ptr());
+    }
+    gtk::disable_setlocale();
     // Initialise libadwaita before the application starts up. AdwApplication
     // would do it after GtkApplication's startup, which has already loaded
     // the icon theme; libadwaita then adds its own icon path, and GTK loads
     // the whole theme a second time on the first icon lookup.
     let display = adw::init().is_ok();
-    // Numbers the C way: GTK has just set every category from the
-    // environment (setlocale(LC_ALL, ""), gtkmain.c:363), and Luau reads
-    // a number with strtod, which follows LC_NUMERIC (Parser.cpp:4222-4227
-    // in Luau 748). Under a comma language every theme's engine failed on
-    // GMNB's own `0.5` (gmnb.ease, gmnb-theme's library.rs:233-250) as a
-    // "Malformed number", and no theme loaded. The rest of the language
-    // stays. Its one known side effect: Graphing's variable values (a
-    // SpinButton, graphing.rs:1239) show and read "." in every language.
-    // The comma key's rule reads the language from the environment, not
-    // from this (appcore::locale::decimal_separator).
-    // SAFETY: on the main thread, before GMNB starts a thread of its own
-    // or runs any Luau.
-    unsafe { libc::setlocale(libc::LC_NUMERIC, c"C".as_ptr()) };
     // Without a display, only a second instance can do anything: hand
     // activation to the running GMNB, which needs no display. Otherwise
     // fail as GTK would, before any startup code runs without one.

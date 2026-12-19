@@ -442,7 +442,8 @@ fn settings_and_a_built_in_theme_from_0_3_are_upgraded_at_start() {
 
 /// A theme loads under a language that writes decimals with a comma
 /// (German): Luau reads a number with strtod, which follows the process's
-/// LC_NUMERIC, and GTK sets that from the language (gtkmain.c:363), so
+/// LC_NUMERIC, and setting the language (setlocale(LC_ALL, ""), GTK's
+/// gtkmain.c:363 until GMNB did it before GTK starts) sets that too, so
 /// every theme's engine failed on GMNB's own `0.5` (gmnb.ease) as a
 /// "Malformed number" until GMNB set numbers back to C. Skipped, with a
 /// note, where the machine has no de_DE.UTF-8 (the dev shell's
