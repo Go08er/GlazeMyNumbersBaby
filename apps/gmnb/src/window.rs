@@ -1259,6 +1259,19 @@ impl Window {
             self.header_end.remove(&c);
         }
         for w in page.header_end() {
+            // A button taken out while the sidebar covered the header (a
+            // mode picked under it) kept the insensitivity it had there:
+            // GTK 4.24's gtk_widget_unparent leaves it, and
+            // gtk_widget_set_parent only adds the new parent's
+            // (gtkwidget.c:6401-6407). Put back by a key, under nothing,
+            // it stayed greyed and ignored clicks. With no parent, turning
+            // it off and on clears that (unsetting the flag is a no-op on a
+            // sensitive widget, :5933-5934); appended, it takes the
+            // header's own state. What the app made insensitive stays so.
+            if w.get_sensitive() {
+                w.set_sensitive(false);
+                w.set_sensitive(true);
+            }
             self.header_end.append(&w);
         }
 

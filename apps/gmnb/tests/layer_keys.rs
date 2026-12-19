@@ -994,3 +994,42 @@ fn a_typed_converter_key_lights_up_its_key() {
         .collect();
     assert_eq!(lit, ["key 17", "key 1", "none"], "{err}");
 }
+
+/// The header's buttons a page puts there work again after a mode switch
+/// by key: Standard's History, put back by Alt+1 after Length was shown
+/// from under the navigation sidebar. Taken out while the sidebar covered
+/// the header, it kept the insensitivity it had there (GTK 4.24
+/// `gtk_widget_unparent` leaves it, `gtk_widget_set_parent` only adds the
+/// new parent's), and ignored clicks until a mode was picked under the
+/// sidebar again.
+#[test]
+fn the_header_buttons_work_after_alt_digit() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    let err = run(
+        &display,
+        &[
+            ("GMNB_NAV", "1"),
+            ("GMNB_SIZE", "420x640"),
+            ("GMNB_STEPS_AFTER_MS", "500"),
+            (
+                "GMNB_STEPS",
+                "sidebar;goto:length;keys:{esc};wait:500;sidebar;keys:{alt+1};wait:500;mode;\
+                 clicktip:History (Ctrl+H);wait:500;sheet;quit",
+            ),
+        ],
+        15_000,
+    );
+    assert!(!err.contains("is insensitive"), "{err}");
+    let seen: Vec<&str> = err
+        .lines()
+        .filter_map(|l| {
+            l.strip_prefix("GMNB_STEPS: sidebar ")
+                .or_else(|| l.strip_prefix("GMNB_STEPS: mode "))
+                .or_else(|| l.strip_prefix("GMNB_STEPS: sheet "))
+        })
+        .collect();
+    assert_eq!(seen, ["open", "closed", "standard", "open"], "{err}");
+}
