@@ -2,7 +2,8 @@
 //! §12.15): the crash marker's round trip; Settings and About opened while
 //! a theme compiles run no theme's file, the marker naming the theme
 //! compiling all along; and GMNB 0.3's settings file, with a built-in theme
-//! 0.3 wrote, upgraded at start.
+//! 0.3 wrote, upgraded at start. And a theme loads under a language that
+//! writes decimals with a comma.
 //!
 //! It needs a display: `GMNB_TEST_WAYLAND_DISPLAY` (or
 //! `DGMNB_TEST_WAYLAND_DISPLAY`) names a compositor (a headless weston's
@@ -435,4 +436,45 @@ fn settings_and_a_built_in_theme_from_0_3_are_upgraded_at_start() {
         }
     }
     assert!(!profile.path("config/gmnb/settings.json.bad").exists());
+}
+
+// ---- Under a comma language ----------------------------------------------------
+
+/// A theme loads under a language that writes decimals with a comma
+/// (German): Luau reads a number with strtod, which follows the process's
+/// LC_NUMERIC, and GTK sets that from the language (gtkmain.c:363), so
+/// every theme's engine failed on GMNB's own `0.5` (gmnb.ease) as a
+/// "Malformed number" until GMNB set numbers back to C. Skipped, with a
+/// note, where the machine has no de_DE.UTF-8 (the dev shell's
+/// LOCALE_ARCHIVE has it).
+#[test]
+fn a_theme_loads_under_a_comma_language() {
+    let display = display_or_skip!();
+    // SAFETY: newlocale makes a locale object of its own from a C string,
+    // freed here if it was made.
+    let german = unsafe {
+        let loc = libc::newlocale(
+            libc::LC_NUMERIC_MASK,
+            c"de_DE.UTF-8".as_ptr(),
+            std::ptr::null_mut(),
+        );
+        if !loc.is_null() {
+            libc::freelocale(loc);
+        }
+        !loc.is_null()
+    };
+    if !german {
+        eprintln!("skipped: no de_DE.UTF-8 locale on this machine");
+        return;
+    }
+    let profile = Profile::new("comma-language");
+    let env = [
+        ("LC_ALL", "de_DE.UTF-8"),
+        ("LANG", "de_DE.UTF-8"),
+        ("GMNB_THEME", "swirls"),
+        ("GMNB_STEPS", "untilshown:swirls;styled;quit"),
+    ];
+    let err = Running::start(&display, &profile, &env).finish();
+    assert!(err.contains("GMNB_STEPS: styled shown swirls "), "{err}");
+    assert!(!err.contains("\nerror: "), "{err}");
 }

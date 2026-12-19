@@ -204,8 +204,10 @@ workspace tests:
 - `apps/gmnb/tests/theme_contract.rs`, on a compositor: the crash marker's
   round trip, Settings and About opened while a theme compiles (two
   `#[ignore]`d tests: they need the compile still running, which depends
-  on the machine), and 0.3's settings file with a built-in theme 0.3 wrote
-  upgraded at start.
+  on the machine), 0.3's settings file with a built-in theme 0.3 wrote
+  upgraded at start, and Swirls loaded under German, which writes
+  decimals with a comma (skipped, with a note, without de_DE.UTF-8; the
+  dev shell's `LOCALE_ARCHIVE` has it).
 - `apps/gmnb/tests/layer_keys.rs`, on a compositor: eight of its tests,
   each with a theme of its own that prints what `sound` is told. A key
   typed whose button isn't on screen (Programmer's bit-toggling view,

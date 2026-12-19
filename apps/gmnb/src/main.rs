@@ -143,6 +143,19 @@ fn main() -> glib::ExitCode {
     // the icon theme; libadwaita then adds its own icon path, and GTK loads
     // the whole theme a second time on the first icon lookup.
     let display = adw::init().is_ok();
+    // Numbers the C way: GTK has just set every category from the
+    // environment (setlocale(LC_ALL, ""), gtkmain.c:363), and Luau reads
+    // a number with strtod, which follows LC_NUMERIC (Parser.cpp:4222-4227
+    // in Luau 748). Under a comma language every theme's engine failed on
+    // GMNB's own `0.5` (gmnb.ease, gmnb-theme's library.rs:233-250) as a
+    // "Malformed number", and no theme loaded. The rest of the language
+    // stays. Its one known side effect: Graphing's variable values (a
+    // SpinButton, graphing.rs:1239) show and read "." in every language.
+    // The comma key's rule reads the language from the environment, not
+    // from this (appcore::locale::decimal_separator).
+    // SAFETY: on the main thread, before GMNB starts a thread of its own
+    // or runs any Luau.
+    unsafe { libc::setlocale(libc::LC_NUMERIC, c"C".as_ptr()) };
     // Without a display, only a second instance can do anything: hand
     // activation to the running GMNB, which needs no display. Otherwise
     // fail as GTK would, before any startup code runs without one.
