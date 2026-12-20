@@ -48,8 +48,10 @@
 //! - `varfocus`: Graphing's first variable value field given the
 //!   keyboard's focus, its text all selected, as a click and Ctrl+A leave
 //!   it; `vartype:<text>`: each character of `<text>` typed into the
-//!   focused field in turn, as its keys type them (one input method commit
-//!   each); `varpaste:<text>`: `<text>` put in place of the selection in
+//!   focused field in turn, as its keys type them (its key pressed in the
+//!   field, then one input method commit: a run of typing to the field's
+//!   undo, [`crate::undo`]); `varundo`: Ctrl+Z pressed in that field;
+//!   `varpaste:<text>`: `<text>` put in place of the selection in
 //!   one go, as a paste puts it; `varenter`: Enter pressed in that field;
 //!   `varup`, `vardown`: its Up or Down key; `var`: a line `GMNB_STEPS: var
 //!   <value> text "<text>" slider <value> graph <value>`, the field's
@@ -122,7 +124,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use adw::prelude::*;
-use gtk::glib;
+use gtk::{gdk, glib};
 
 use crate::widgets::keypad::Keypad;
 use crate::window::Window;
@@ -158,6 +160,7 @@ enum Step {
     VarType(String),
     VarPaste(String),
     VarEnter,
+    VarUndo,
     VarArrow(bool),
     Var,
     Tab,
@@ -196,6 +199,7 @@ fn parse(spec: &str) -> VecDeque<Step> {
                 "titles" => return Some(Step::Titles),
                 "varfocus" => return Some(Step::VarFocus),
                 "varenter" => return Some(Step::VarEnter),
+                "varundo" => return Some(Step::VarUndo),
                 "varup" => return Some(Step::VarArrow(true)),
                 "vardown" => return Some(Step::VarArrow(false)),
                 "var" => return Some(Step::Var),
@@ -592,10 +596,26 @@ fn next(win: Rc<Window>, steps: std::cell::RefCell<VecDeque<Step>>, gap: u64) {
             }
         }
         Step::VarType(typed) => {
-            if let Some((_, text)) = variable_field(&win) {
+            if let Some((field, text)) = variable_field(&win) {
+                // The field's history, which it has already.
+                let undo = crate::undo::attach(&field);
                 for c in typed.chars() {
+                    // SAFETY: a keyval is any number (gdk4 takes any from a
+                    // GValue too); this one is the character's.
+                    let key = unsafe {
+                        <gdk::Key as glib::translate::FromGlib<u32>>::from_glib(
+                            gdk::unicode_to_keyval(u32::from(c)),
+                        )
+                    };
+                    let _ = undo.key(key, gdk::ModifierType::empty());
                     crate::paste::replace_selection(&text, c.encode_utf8(&mut [0; 4]));
                 }
+            }
+        }
+        Step::VarUndo => {
+            if let Some((field, _)) = variable_field(&win) {
+                let ctrl = gdk::ModifierType::CONTROL_MASK;
+                let _ = crate::undo::attach(&field).key(gdk::Key::z, ctrl);
             }
         }
         Step::VarPaste(pasted) => {

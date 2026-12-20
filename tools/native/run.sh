@@ -392,12 +392,14 @@ edit() {
     [ "$(atspi focused "$app" 2>/dev/null || true)" = Equation ] || fail "the menu stayed open"
   fi
 
-  # a's value field (GMNB: a spin button, which shows three decimals and
-  # takes a typed value on Enter; DGMNB: a field, which takes it as typed).
-  # Typed, set over AT-SPI: one Ctrl+Z each, the slider following the
-  # text. Its slider moved: the program's text, after which there is
-  # nothing to undo.
-  shown() { [ "$app" = gmnb ] && printf '%.3f' "$1" || printf '%s' "$1"; }
+  # a's value field (GMNB: a spin button, which shows three decimals at
+  # most, without trailing zeros, with the language's decimal separator
+  # (LC_NUMERIC), and takes a typed value on Enter; DGMNB: a field, which
+  # takes it as typed). Typed, set over AT-SPI: one Ctrl+Z each, the
+  # slider following the text. Its slider moved: the program's text, after
+  # which there is nothing to undo. (These values have no trailing zeros.)
+  point=$(locale decimal_point 2>/dev/null) || point=.
+  shown() { [ "$app" = gmnb ] && printf '%s' "${1/./${point:-.}}" || printf '%s' "$1"; }
   value_is() {
     local text a
     text=$(atspi text "$app" "Value of a")

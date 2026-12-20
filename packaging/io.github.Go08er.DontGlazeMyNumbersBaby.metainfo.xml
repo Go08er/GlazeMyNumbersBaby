@@ -93,6 +93,7 @@
           <li>In Scientific, E now runs exp, as X does, and Ctrl+D no longer converts to degrees (→deg), as in Windows Calculator, which gives →deg no key; exp's accessible name, which a screen reader reads, names both keys, and →deg's names none</li>
           <li>On the main keyboard the decimal separator shown (.) types the decimal point, in the calculator and the converter, and the comma does only where the language's decimal separator is a comma (German or French, for instance), as Windows Calculator takes the language's separator: elsewhere the comma no longer types it. Numbers are shown, copied and pasted as before</li>
           <li>The numeric keypad's decimal key types the decimal point whatever character the layout gives it, in the calculator and the converter, as Windows Calculator knows that key by its place: also under XKB's kpdl options, where it types a plain comma, period or ٫ (٫ typed nothing). With Num Lock off it is Delete, as before</li>
+          <li>Undo after typing over a selected character, starting with that character (15 typed over a variable's selected 1), now selects it again, as in GMNB and as after typing over any other selection: it was left unselected with the caret after it, so what was typed next went after it (2 then made 12)</li>
         </ul>
       </description>
     </release>

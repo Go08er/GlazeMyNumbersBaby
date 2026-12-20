@@ -2320,6 +2320,38 @@ mod tests {
         assert_eq!(g.vars["a"].text, "0.7");
     }
 
+    /// The value box at 1, selected whole, `15` typed, Ctrl+Z, `2` typed:
+    /// a is 2. Undo selects the `1` again, as GMNB's field does (041-RI5:
+    /// v0.4.0 left `1` with the caret after it, and `2` made 12).
+    #[test]
+    fn undo_after_retyping_a_value_selects_it_again() {
+        let mut g = GraphPage::for_test(session::from_list("y=a*x"));
+        let (mut toasts, mut focus) = (Vec::new(), None);
+        let mut cx = Cx {
+            toasts: &mut toasts,
+            clipboard: None,
+            wide: true,
+            focus: &mut focus,
+            language_separator: '.',
+        };
+        let field = var_field("a");
+        assert_eq!(g.vars["a"].text, "1");
+        g.field(field).unwrap().select_all();
+        for c in ["1", "5"] {
+            g.field(field).unwrap().type_in(c);
+            g.field_changed(field, &mut cx);
+        }
+        assert_eq!(g.graph.variable("a").unwrap().value(), 15.0);
+        assert!(g.field(field).unwrap().undo());
+        g.field_changed(field, &mut cx);
+        let e = g.field(field).unwrap();
+        assert_eq!((e.text.as_str(), e.selected_text()), ("1", "1"));
+        g.field(field).unwrap().type_in("2");
+        g.field_changed(field, &mut cx);
+        assert_eq!(g.vars["a"].text, "2");
+        assert_eq!(g.graph.variable("a").unwrap().value(), 2.0);
+    }
+
     #[test]
     fn holes_are_open_circles() {
         let mut g = GraphPage::for_test(session::from_list("y=(x^2-1)/(x-1)"));

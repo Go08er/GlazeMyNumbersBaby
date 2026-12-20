@@ -354,7 +354,7 @@ fn has_locale(name: &std::ffi::CStr) -> bool {
 /// English with German numbers (LC_NUMERIC), the field shows `1` for 1 and
 /// `1,5` for 1.5 (v0.4.0 showed `1,500`), and `1,5` typed or pasted is
 /// 1.5, and so is `1.5`; in English `1,5` is 15, as Windows' en-US reads it
-/// (and v0.4.0). Text it can't read, an empty field among it, keeps the
+/// (and v0.4.0 typed: it refused the paste whole). Text it can't read, an empty field among it, keeps the
 /// value. And the field's own text read again changes nothing: Tab through
 /// it untouched, Enter twice, Up then Down, and focus in and out after its
 /// slider moved. At 95f9d016 German typing dropped the comma (15) and a
@@ -505,5 +505,33 @@ fn the_variable_field_keeps_the_value_it_shows() {
         want.push("focus GtkText".to_string());
         want.extend(vec![read; 4]);
         assert_eq!(variable_steps(&display, name, &steps, more), want, "{name}");
+    }
+}
+
+/// Undo in Graphing's variable field selects again what a run typed over
+/// replaced, when the run starts with the field's own text: at its
+/// default `1`, selected by Tab, `15` typed, Ctrl+Z, `2` typed, Enter, the
+/// graph draws a = 2. At dc176b33 it drew 12 (041-RI5): the `1` typed over
+/// the selected `1` changed no text, so it was no edit, and Ctrl+Z left
+/// `1` with the caret after it.
+#[test]
+fn undo_after_retyping_the_variable_field_selects_it_again() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    if !has_locale(c"de_DE.UTF-8") {
+        eprintln!("skipped: no de_DE.UTF-8 locale on this machine");
+        return;
+    }
+    // Into the field by Tab (from its slider), which selects its text.
+    let steps =
+        "var;varfocus;backtab;tab;focused;vartype:15;var;varundo;var;vartype:2;varenter;var";
+    let want = ["1 1", "focus GtkText", "1 15", "1 1", "2 2"];
+    for (name, more) in [
+        ("de", &[("LANG", "de_DE.UTF-8")][..]),
+        ("en", &[("LANG", "en_US.UTF-8")][..]),
+    ] {
+        assert_eq!(variable_steps(&display, name, steps, more), want, "{name}");
     }
 }

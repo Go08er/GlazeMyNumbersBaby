@@ -173,6 +173,10 @@ done
   language, "." too where the language writes decimals with a comma, to
   the three decimals at most they show, and text they can't read keeps
   the value; they show "1,5" in German, where they showed "1,500"
+- Undo after typing over a selected character, starting with that
+  character (x^2 over a selected x, 15 over a selected 1), selects it
+  again, in GMNB and DGMNB: it was left unselected with the caret after
+  it, so what was typed next went after it
 - Libraries updated: Wasmtime and serde_json for their security fixes,
   and Luau to 0.748
 - Currency rates are now fetched with post-quantum hybrid key exchange

@@ -49,14 +49,14 @@
 //!
 //! A spin button writes its text itself: its value, formatted (`output`).
 //! When it takes the text the user typed (Enter, or the focus leaving it:
-//! `gtk_spin_button_update`), the text it writes back (`0.3` as `0.300`,
-//! or its value again for a text that isn't a number) is part of that
-//! edit: one Ctrl+Z takes both back. A value it gets from anywhere else
-//! (its slider, its arrows, Page Up or Down, an assistive technology's
-//! Value) is the program's text, and ends the history, as a variable's
-//! value written by its slider ends DGMNB's. An undo or a redo in a spin
-//! button gives it the value of the text it puts back, as DGMNB's value
-//! field takes every text as it changes.
+//! `gtk_spin_button_update`), the text it writes back (a variable's `0.30`
+//! as `0.3`, in German `0,3`, or its value again for a text that isn't a
+//! number) is part of that edit: one Ctrl+Z takes both back. A value it
+//! gets from anywhere else (its slider, its arrows, Page Up or Down, an
+//! assistive technology's Value) is the program's text, and ends the
+//! history, as a variable's value written by its slider ends DGMNB's. An
+//! undo or a redo in a spin button gives it the value of the text it puts
+//! back, as DGMNB's value field takes every text as it changes.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -283,7 +283,13 @@ impl FieldUndo {
         self.undo_action.set_enabled(history.can_undo());
     }
 
-    fn key(self: &Rc<Self>, key: gdk::Key, mods: gdk::ModifierType) -> glib::Propagation {
+    /// A key pressed in the field, as its key controller takes it (and
+    /// `GMNB_STEPS` presses it, [`crate::steps`]).
+    pub(crate) fn key(
+        self: &Rc<Self>,
+        key: gdk::Key,
+        mods: gdk::ModifierType,
+    ) -> glib::Propagation {
         match key_role(key, mods) {
             KeyRole::Undo => self.step(Chord::Undo),
             KeyRole::Redo => self.step(Chord::Redo),

@@ -83,15 +83,26 @@ impl History {
         History::default()
     }
 
-    /// Records an edit that changed the field from `before` to the text
-    /// `after`, the caret now at `caret`; true if it joined the edit before
-    /// it. One that changed nothing is no edit. A character typed
-    /// (`typing`) where the last one typed left the caret, with nothing
-    /// selected, joins that one's edit: a run of typing is taken back whole.
-    /// The first one typed over a selection begins a run (taken back, the
-    /// selection is back). Any other edit is one of its own and ends a run.
+    /// Records a change of the field from `before` to the text `after`,
+    /// the caret now at `caret`; true if it joined the edit before it.
+    ///
+    /// An edit is a change that leaves the text other than it was, or one
+    /// that puts in place of a selection the selection's own text, the
+    /// caret after it (`1` typed over the selected `1`, a paste of what is
+    /// selected): undo selects again what that replaced. Any other change
+    /// that leaves the text as it was is no edit: one with nothing
+    /// selected, or one that leaves the caret elsewhere (GTK's `set_text`
+    /// of the same text, an assistive technology's `SetTextContents`,
+    /// leaves it at the start).
+    ///
+    /// A character typed (`typing`) where the last one typed left the caret,
+    /// with nothing selected, joins that one's edit: a run of typing is
+    /// taken back whole. The first one typed over a selection begins a run
+    /// (taken back, the selection is back), the selection's own character
+    /// too. Any other edit is one of its own and ends a run.
     pub fn record(&mut self, before: Snapshot, after: &str, caret: usize, typing: bool) -> bool {
-        if before.text == after {
+        let retyped = before.has_selection() && caret == before.cursor.max(before.anchor);
+        if before.text == after && !retyped {
             return false;
         }
         let joins = typing && !before.has_selection() && self.typed == Some(before.cursor);
@@ -257,6 +268,43 @@ mod tests {
         assert!(!f.put("", true));
         assert!(f.undo());
         assert!(!f.undo());
+    }
+
+    /// A text retyped over its own selection, starting with the character
+    /// it held, is an edit that begins a run: undo gives the selection
+    /// back, and redo goes forward again (041-RI5: `1` selected, `15`,
+    /// Ctrl+Z left `1` with the caret after it, so `2` made `12`). A
+    /// change that leaves the text the same with nothing selected, or with
+    /// the caret left elsewhere (GTK's `set_text`), is still no edit.
+    #[test]
+    fn a_selection_retyped_with_its_own_text_is_an_edit() {
+        let mut f = Field::new("1");
+        f.select(0, 1);
+        assert!(!f.put("1", true), "begins a run");
+        assert!(f.put("5", true), "the next character joins it");
+        assert_eq!(f.now, at("15", 2, 2));
+        assert!(f.undo());
+        assert_eq!(f.now, at("1", 1, 0), "the selection is back");
+        assert!(!f.undo(), "one undo takes the run back");
+        assert!(f.redo());
+        assert_eq!(f.now, at("15", 2, 2));
+        assert!(f.undo());
+        assert!(!f.put("2", true));
+        assert_eq!(f.now.text, "2");
+        // A paste of what is selected, the caret at the selection's start.
+        let mut f = Field::new("x+1");
+        f.select(3, 0);
+        assert!(!f.put("x+1", false));
+        assert_eq!(f.now, at("x+1", 3, 3));
+        assert!(f.undo());
+        assert_eq!(f.now, at("x+1", 0, 3));
+        // Nothing selected: no edit (a key whose character doesn't go in).
+        let mut f = Field::new("1");
+        assert!(!f.history.record(at("1", 1, 1), "1", 1, true));
+        assert!(!f.history.can_undo());
+        // The whole text written again, the caret left at its start.
+        assert!(!f.history.record(at("1", 1, 0), "1", 0, false));
+        assert!(!f.history.can_undo());
     }
 
     /// Undo puts back the text and the selection as they were before the

@@ -167,10 +167,18 @@ impl TextEdit {
 
     /// Replaces the whole field as one user edit (an assistive
     /// technology's SetValue), rather than resetting its undo history as
-    /// an application-driven [`TextEdit::set_text`] does.
+    /// an application-driven [`TextEdit::set_text`] does. One that leaves
+    /// the text as it was is no edit, as GMNB's fields take an assistive
+    /// technology's `SetTextContents` of their own text: the selection is
+    /// this one's, not the user's, so it isn't one [`History::record`]
+    /// takes back.
     pub fn replace(&mut self, s: &str) {
         self.select_all();
-        self.insert(s);
+        let was = self.now();
+        self.put(s);
+        if self.text != was.text {
+            self.history.record(was, &self.text, self.cursor, false);
+        }
     }
 
     /// [`TextEdit::insert`] for what the keyboard types: a character typed
@@ -478,6 +486,11 @@ mod tests {
         assert_eq!(state(&e), ("w".into(), "w".into()));
         assert!(e.redo());
         assert_eq!(e.text, "new");
+        // Its own text again is no edit, the whole text selected for it
+        // or not.
+        e.replace("new");
+        assert!(e.undo());
+        assert_eq!(e.text, "w", "the one before");
     }
 
     #[test]

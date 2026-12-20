@@ -199,9 +199,10 @@ and why.
   field has already, written again, changes nothing. GMNB's value and
   offset fields are spin buttons, which take a typed value on Enter or
   as the focus leaves them and then write it back in their own format
-  (`0.3` as `0.300`): that is part of the user's edit, and one Ctrl+Z
-  takes both back; a value from their arrows or Page keys, like one from
-  the slider, is the app's text. DGMNB's fields take a value as it is
+  (a variable's `0.30` as `0.3`, in German `0,3`): that is part of the
+  user's edit, and one Ctrl+Z takes both back; a value from their
+  arrows or Page keys, like one from the slider, is the app's text.
+  DGMNB's fields take a value as it is
   typed. In both, undo in a value field gives the variable (or the
   offset) the value of the text it puts back, and Date's offsets take
   digits alone, refusing a whole insertion with anything else in it, as
