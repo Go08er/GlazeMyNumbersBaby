@@ -52,9 +52,12 @@
 //!   each); `varpaste:<text>`: `<text>` put in place of the selection in
 //!   one go, as a paste puts it; `varenter`: Enter pressed in that field;
 //!   `varup`, `vardown`: its Up or Down key; `var`: a line `GMNB_STEPS: var
-//!   <value> text "<text>" slider <value>`, the field's value, its text and
-//!   its slider's value (`GMNB_STEPS: var none` if there is no field);
-//! - `tab`: the keyboard's focus moved on, as Tab moves it; `focused`: a
+//!   <value> text "<text>" slider <value> graph <value>`, the field's
+//!   value, its text, its slider's value and the value the graph draws
+//!   with (`GMNB_STEPS: var none` if there is no field);
+//! - `tab`: the keyboard's focus moved on, as Tab moves it; `backtab`:
+//!   moved back, as Shift+Tab moves it; `unfocus`: taken from whatever
+//!   has it, as a click on the graph takes it from a field; `focused`: a
 //!   line `GMNB_STEPS: focus header` when the focus is in the header bar,
 //!   `GMNB_STEPS: focus <widget type>` for another widget, `GMNB_STEPS:
 //!   focus none` otherwise;
@@ -158,6 +161,8 @@ enum Step {
     VarArrow(bool),
     Var,
     Tab,
+    BackTab,
+    Unfocus,
     Focused,
     FocusRow(String),
     FocusedRow,
@@ -195,6 +200,8 @@ fn parse(spec: &str) -> VecDeque<Step> {
                 "vardown" => return Some(Step::VarArrow(false)),
                 "var" => return Some(Step::Var),
                 "tab" => return Some(Step::Tab),
+                "backtab" => return Some(Step::BackTab),
+                "unfocus" => return Some(Step::Unfocus),
                 "focused" => return Some(Step::Focused),
                 "focusedrow" => return Some(Step::FocusedRow),
                 "sidebar" => return Some(Step::Sidebar),
@@ -618,8 +625,15 @@ fn next(win: Rc<Window>, steps: std::cell::RefCell<VecDeque<Step>>, gap: u64) {
                     .and_then(|row| find(&row, |w| w.has_css_class("wc-var-slider")))
                     .and_then(|w| w.downcast::<gtk::Range>().ok())
                     .map_or_else(|| "none".to_string(), |s| s.value().to_string());
+                // The variable's name is its row's label.
+                let graph = field
+                    .parent()
+                    .and_then(|row| row.first_child())
+                    .and_then(|w| w.downcast::<gtk::Label>().ok())
+                    .and_then(|label| win.current_page().variable(&label.text()))
+                    .map_or_else(|| "none".to_string(), |v| v.to_string());
                 eprintln!(
-                    "GMNB_STEPS: var {} text {:?} slider {slider}",
+                    "GMNB_STEPS: var {} text {:?} slider {slider} graph {graph}",
                     field.value(),
                     text.text()
                 );
@@ -628,6 +642,15 @@ fn next(win: Rc<Window>, steps: std::cell::RefCell<VecDeque<Step>>, gap: u64) {
         },
         Step::Tab => {
             win.widget().child_focus(gtk::DirectionType::TabForward);
+        }
+        Step::BackTab => {
+            win.widget().child_focus(gtk::DirectionType::TabBackward);
+        }
+        Step::Unfocus => {
+            gtk::prelude::RootExt::set_focus(
+                win.widget().upcast_ref::<gtk::Window>(),
+                None::<&gtk::Widget>,
+            );
         }
         Step::FocusRow(id) => {
             let all = widgets(&win.widget().upcast());

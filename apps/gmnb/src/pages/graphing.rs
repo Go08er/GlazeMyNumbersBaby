@@ -1748,6 +1748,10 @@ impl Page for GraphingHandle {
         }
     }
 
+    fn variable(&self, name: &str) -> Option<f64> {
+        self.0.graph.borrow().variable(name).map(|v| v.value())
+    }
+
     fn save(&self) {
         let p = &self.0;
         p.tell_edits();

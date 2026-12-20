@@ -192,4 +192,10 @@ pub trait Page {
 
     /// Persist page state into the store (called on close).
     fn save(&self) {}
+
+    /// The value of the variable `name` as the page's model holds it
+    /// (Graphing's graph, which draws with it), for `GMNB_STEPS`' `var`.
+    fn variable(&self, _name: &str) -> Option<f64> {
+        None
+    }
 }

@@ -151,8 +151,9 @@ fn main() -> glib::ExitCode {
     // number", and no theme loaded. The rest of the language stays.
     // Graphing's variable values (a SpinButton), which GTK would show and
     // read with "." now, show the language's separator and read it and "."
-    // by a rule of their own (pages/variable.rs). That and the comma key's
-    // rule read the language from the environment, not from this
+    // by a rule of their own, to the three decimals they show
+    // (pages/variable.rs). That and the comma key's rule read the language
+    // from the environment, not from this
     // (appcore::locale::decimal_separator).
     // SAFETY: on the main thread, before GTK starts and before any other
     // thread exists.

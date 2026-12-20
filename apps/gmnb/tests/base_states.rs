@@ -319,14 +319,19 @@ fn variable_steps(display: &Path, name: &str, steps: &str, more: &[(&str, &str)]
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("GMNB_STEPS: quit"), "{err}");
     err.lines()
-        .filter_map(|l| l.strip_prefix("GMNB_STEPS: var "))
-        .map(|l| {
-            // `<value> text "<text>" slider <value>`: the slider follows
-            // the field.
+        .filter_map(|l| {
+            if let Some(focus) = l.strip_prefix("GMNB_STEPS: focus ") {
+                return Some(format!("focus {focus}"));
+            }
+            let l = l.strip_prefix("GMNB_STEPS: var ")?;
+            // `<value> text "<text>" slider <value> graph <value>`: the
+            // slider and the graph follow the field.
             let (value, rest) = l.split_once(" text ").unwrap_or((l, ""));
+            let (rest, graph) = rest.rsplit_once(" graph ").unwrap_or((rest, ""));
             let (text, slider) = rest.rsplit_once(" slider ").unwrap_or((rest, ""));
             assert_eq!(slider, value, "the slider: {l}");
-            format!("{value} {}", text.trim_matches('"'))
+            assert_eq!(graph, value, "the graph: {l}");
+            Some(format!("{graph} {}", text.trim_matches('"')))
         })
         .collect()
 }
@@ -427,6 +432,75 @@ fn the_variable_field_reads_in_the_language() {
         ),
         ("en", &[("LANG", "en_US.UTF-8")][..], &point),
     ] {
+        assert_eq!(variable_steps(&display, name, &steps, more), want, "{name}");
+    }
+}
+
+/// Graphing's variable field takes as its value what it shows, three
+/// decimals in the language, so that reading that again (GTK does on
+/// Enter and as focus leaves, the text untouched: gtkspinbutton.c:1063,
+/// :1584) changes nothing. `0,0001` typed is 0 from Enter on, as the graph
+/// draws it; `3.14159` pasted is 3.142. At 1425d366 the graph took 0.0001
+/// at Enter and 0 at the next Enter or as focus left, the text the same
+/// throughout. A value its slider set keeps its decimals until the field
+/// reads its text: then it is the three shown, as in v0.4.0.
+#[test]
+fn the_variable_field_keeps_the_value_it_shows() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    if !has_locale(c"de_DE.UTF-8") {
+        eprintln!("skipped: no de_DE.UTF-8 locale on this machine");
+        return;
+    }
+    // Enter twice, Tab out and back, and focus taken away, nothing typed.
+    let after = "var;varenter;var;varenter;var;tab;var;backtab;focused;var;unfocus;var";
+    let reset = "varfocus;vartype:1;varenter";
+    for (name, more, separator) in [
+        ("de", &[("LANG", "de_DE.UTF-8")][..], ","),
+        (
+            "mixed",
+            &[("LANG", "en_US.UTF-8"), ("LC_NUMERIC", "de_DE.UTF-8")][..],
+            ",",
+        ),
+        ("en", &[("LANG", "en_US.UTF-8")][..], "."),
+    ] {
+        let p = |t: &str| t.replace('.', separator);
+        let steps = [
+            format!("{reset};varfocus;vartype:{};varenter;{after}", p("0.0001")),
+            format!("{reset};varfocus;vartype:1e-4;varenter;{after}"),
+            format!("{reset};varfocus;varpaste:3.14159;varenter;{after}"),
+            format!("{reset};varfocus;vartype:{};varenter;{after}", p("2.0005")),
+            format!("{reset};varfocus;vartype:{};varenter;{after}", p("-0.0004")),
+            // The slider set; focus in, Tab out and back, focus away;
+            // then Enter twice.
+            format!(
+                "{reset};slide:wc-var-slider:2.7182818;var;varfocus;tab;var;backtab;focused;var;\
+                 unfocus;var;varfocus;varenter;var;varenter;var"
+            ),
+        ]
+        .join(";");
+        // What the graph draws with and what the field shows, at each
+        // `var`, and the focus back in the field.
+        let held = |value: &str, text: &str| {
+            let line = format!("{value} {}", p(text));
+            let mut lines = vec![line.clone(); 4];
+            lines.push("focus GtkText".to_string());
+            lines.extend([line.clone(), line]);
+            lines
+        };
+        let mut want = Vec::new();
+        want.extend(held("0", "0.000"));
+        want.extend(held("0", "0.000"));
+        want.extend(held("3.142", "3.142"));
+        want.extend(held("2.001", "2.001"));
+        want.extend(held("0", "0.000"));
+        want.push(format!("2.7182818 {}", p("2.718")));
+        let read = format!("2.718 {}", p("2.718"));
+        want.push(read.clone());
+        want.push("focus GtkText".to_string());
+        want.extend(vec![read; 4]);
         assert_eq!(variable_steps(&display, name, &steps, more), want, "{name}");
     }
 }

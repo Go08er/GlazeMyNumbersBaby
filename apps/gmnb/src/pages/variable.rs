@@ -11,8 +11,11 @@
 //! German reads that as 15 the next time.
 //!
 //! GMNB's field shows its value with three decimals and the language's
-//! separator, as GMNB 0.4.0 showed it (`1,500` in German), and reads that
-//! back as the same value.
+//! separator, as GMNB 0.4.0 showed it (`1,500` in German), and takes as its
+//! value what it then shows ([`committed`]): GTK reads the field's text
+//! again on Enter and as focus leaves, untouched or not
+//! (gtkspinbutton.c:1063, :1584 in GTK 4.24.1), so a value with more
+//! decimals than it shows would change then, with nothing typed.
 
 use gtk::prelude::*;
 
@@ -42,6 +45,20 @@ pub fn parse_variable(text: &str, language_separator: char) -> Option<f64> {
         number(text, &['.', language_separator], None)
     }?;
     (value.is_finite() && value.abs() <= LIMIT).then_some(value)
+}
+
+/// The value the field takes from `text`: the one it will show, so that
+/// reading what it shows again changes nothing. `0,0001` is 0 (shown
+/// `0,000`), `3.14159` is 3.142. `None` where it keeps the old value.
+///
+/// The rounding is [`shown`]'s own, read back by [`parse_variable`], not
+/// arithmetic on the number, which can disagree with what is shown:
+/// `(v * 1000.0).round() / 1000.0` gives 0.005 for 0.0045 (just under it
+/// in binary), shown `0,004`, and 0.063 for 0.0625 (a tie, exactly),
+/// shown `0,062`.
+pub fn committed(text: &str, language_separator: char) -> Option<f64> {
+    let value = parse_variable(text, language_separator)?;
+    parse_variable(&shown(value, language_separator), language_separator)
 }
 
 /// .NET's white space in a number (`IsWhite`): space, and tab to carriage
@@ -138,11 +155,11 @@ pub fn write_in_language(field: &gtk::SpinButton, language_separator: char) {
     });
 }
 
-/// Makes `field` read its text by [`parse_variable`]: anything can be
-/// typed and pasted (GTK's numeric filter, which lets in only the C
-/// locale's `.`, is off), and text it can't read keeps the old value,
-/// which GTK then writes back (`IfValid`; gtkspinbutton.c:2551-2558 in GTK
-/// 4.24.1).
+/// Makes `field` read its text by [`committed`]: anything can be typed and
+/// pasted (GTK's numeric filter, which lets in only the C locale's `.`, is
+/// off), what it reads is taken to the three decimals it shows, and text
+/// it can't read keeps the old value, which GTK then writes back
+/// (`IfValid`; gtkspinbutton.c:2551-2558 in GTK 4.24.1).
 pub fn read_in_language(field: &gtk::SpinButton, language_separator: char) {
     field.set_numeric(false);
     // Turning numeric off also makes the field's input purpose free-form
@@ -155,9 +172,7 @@ pub fn read_in_language(field: &gtk::SpinButton, language_separator: char) {
     // Under IfValid an error keeps the old value. (Under Always, GTK would
     // set one the handler never wrote: gtkspinbutton.c:2527, 2541-2546.)
     field.set_update_policy(gtk::SpinButtonUpdatePolicy::IfValid);
-    field.connect_input(move |field| {
-        Some(parse_variable(&field.text(), language_separator).ok_or(()))
-    });
+    field.connect_input(move |field| Some(committed(&field.text(), language_separator).ok_or(())));
 }
 
 #[cfg(test)]
@@ -347,6 +362,64 @@ mod tests {
         assert_eq!(super::shown(-1234.5, ','), "-1234,500");
         assert_eq!(super::shown(1e9, ','), "1000000000,000");
         assert_eq!(super::shown(1.5, '\u{66b}'), "1\u{66b}500");
+    }
+
+    /// What is read is taken as the field will show it, through
+    /// [`super::shown`] itself, and reading that again changes nothing:
+    /// ties, values just either side of them in binary, and more decimals
+    /// than are shown.
+    #[test]
+    fn the_value_taken_is_the_one_shown() {
+        use super::{committed, shown};
+        for separator in ['.', ',', '\u{66b}'] {
+            let point = |t: &str| t.replace('.', separator.encode_utf8(&mut [0; 4]));
+            for (text, want) in [
+                ("0.0001", 0.0),
+                ("1e-4", 0.0),
+                ("-0.0004", 0.0),
+                ("5.43219", 5.432),
+                ("0.0005", 0.001),
+                ("-0.0005", -0.001),
+                // Just over the tie in binary, and just under it.
+                ("2.0005", 2.001),
+                ("2.0015", 2.002),
+                ("1.0005", 1.0),
+                ("1.2345", 1.234),
+                ("0.1235", 0.123),
+                ("0.0045", 0.004),
+                // Ties exactly (dyadic): to the even digit, as `%.3f`.
+                ("0.0625", 0.062),
+                ("0.3125", 0.312),
+                ("0.1875", 0.188),
+                ("999999999.9995", 1e9),
+                ("-999999999.9994", -999_999_999.999),
+                ("1.5", 1.5),
+                ("1e9", 1e9),
+            ] {
+                let got = committed(&point(text), separator).unwrap();
+                assert_eq!(got, want, "{text} under {separator:?}");
+                let text = shown(got, separator);
+                assert_eq!(committed(&text, separator), Some(got), "{text}");
+                assert_eq!(shown(committed(&text, separator).unwrap(), separator), text);
+            }
+            // Where arithmetic rounding would disagree with what is shown.
+            for (v, shown_as) in [(0.0045_f64, 0.004), (0.0625, 0.062)] {
+                assert_ne!((v * 1000.0).round() / 1000.0, shown_as);
+                assert_eq!(committed(&point(&v.to_string()), separator), Some(shown_as));
+            }
+            // Every value one ulp either side of a tie, and the tie.
+            for k in -2000..=2000 {
+                let tie = f64::from(k) / 1000.0 + 0.0005;
+                for v in [tie.next_down(), tie, tie.next_up(), tie * 1e6, -tie * 1e5] {
+                    let once = committed(&v.to_string(), '.').unwrap();
+                    let twice = committed(&shown(once, separator), separator).unwrap();
+                    assert_eq!(once, twice, "{v}");
+                    assert_eq!(shown(once, separator), shown(v, separator), "{v}");
+                }
+            }
+        }
+        assert_eq!(committed("abc", ','), None);
+        assert_eq!(committed("2e9", ','), None);
     }
 
     /// In German, `1.000` typed is 1 (`.` is a point, not grouping), and
