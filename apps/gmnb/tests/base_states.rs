@@ -346,8 +346,8 @@ fn has_locale(name: &std::ffi::CStr) -> bool {
 
 /// Graphing's variable field reads in the language, as Windows' variable
 /// box (EquationInputArea.xaml.cs:470-478 at d125246): in German, and in
-/// English with German numbers (LC_NUMERIC), `1,5` typed or pasted is 1.5,
-/// and so is `1.5`, the field's own `.`; in English `1,5` is 15, as
+/// English with German numbers (LC_NUMERIC), the field shows `1,000`, and
+/// `1,5` typed or pasted is 1.5, and so is `1.5`; in English `1,5` is 15, as
 /// Windows' en-US reads it (and v0.4.0). Text it can't read, an empty
 /// field among it, keeps the value. And the field's own text read again
 /// changes nothing: Tab through it untouched, Enter twice, Up then Down,
@@ -387,20 +387,20 @@ fn the_variable_field_reads_in_the_language() {
     ]
     .join(";");
     let comma = [
-        "1 1.000",
-        "1 1.000",
-        "1 1.000",
-        "1.5 1.500",
-        "1.5 1.500",
-        "1.5 1.500",
-        "1.5 1.500",
-        "1.5 1.500",
-        "1.5 1.500",
-        "1.5 1.500",
-        "1.5 1.500",
-        "3.25 3.250",
-        "3.25 3.250",
-        "3.25 3.250",
+        "1 1,000",
+        "1 1,000",
+        "1 1,000",
+        "1.5 1,500",
+        "1.5 1,500",
+        "1.5 1,500",
+        "1.5 1,500",
+        "1.5 1,500",
+        "1.5 1,500",
+        "1.5 1,500",
+        "1.5 1,500",
+        "3.25 3,250",
+        "3.25 3,250",
+        "3.25 3,250",
     ];
     let point = [
         "1 1.000",

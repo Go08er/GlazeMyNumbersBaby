@@ -10,6 +10,10 @@
 //! the field reads back what it shows (`1.500`, GTK's `%.3f` in the C
 //! numeric locale GMNB runs in), which Windows' box doesn't in German: it
 //! writes `1.5` back (:539) and reads that as 15.
+//!
+//! It shows its value with three decimals and the language's separator,
+//! as GMNB 0.4.0 showed it (`1,500` in German), and reads that back as the
+//! same value too.
 
 use gtk::prelude::*;
 
@@ -108,11 +112,38 @@ fn number(text: &str, points: &[char], group: Option<char>) -> Option<f64> {
     digits.parse().ok()
 }
 
+/// The text the field shows for `value`: three decimals, the language's
+/// separator as the point, and no `-0` (as GTK's own output, which weeds
+/// it out: gtkspinbutton.c:1306-1317).
+pub fn shown(value: f64, language_separator: char) -> String {
+    let fixed = format!("{value:.3}");
+    let fixed = if fixed == "-0.000" { "0.000" } else { &fixed };
+    fixed.replace('.', language_separator.encode_utf8(&mut [0; 4]))
+}
+
+/// Makes `field` write its value as [`shown`] has it, in place of GTK's
+/// `%.3f` (always `.` in the C numeric locale GMNB runs in). Connected
+/// after [`crate::undo::attach`]: GTK's `output` is "first handler to say
+/// it wrote the text wins" (gtkspinbutton.c:551-558), and undo's handler,
+/// which leaves the writing to the next, must run first to know the text
+/// is the program's.
+pub fn write_in_language(field: &gtk::SpinButton, language_separator: char) {
+    field.connect_output(move |field| {
+        let text = shown(field.value(), language_separator);
+        // As GTK's own output: nothing written when it is already the text
+        // (gtkspinbutton.c:1761-1762).
+        if field.text() != text {
+            field.set_text(&text);
+        }
+        gtk::glib::Propagation::Stop
+    });
+}
+
 /// Makes `field` read its text by [`parse_variable`]: anything can be
 /// typed and pasted (GTK's numeric filter, which lets in only the C
 /// locale's `.`, is off), and text it can't read keeps the old value,
 /// which GTK then writes back (`IfValid`; gtkspinbutton.c:2551-2558 in GTK
-/// 4.24.1). The text shown is GTK's own, with `.`.
+/// 4.24.1).
 pub fn read_in_language(field: &gtk::SpinButton, language_separator: char) {
     field.set_numeric(false);
     // Turning numeric off also makes the field's input purpose free-form
@@ -294,15 +325,36 @@ mod tests {
         );
     }
 
-    /// What the field writes (GTK's `%.3f`, with `.`) it reads back as the
-    /// same value, in each language: Tab and Enter change nothing.
+    /// What the field writes ([`super::shown`], in the language) it reads
+    /// back as the same value, in each language: Tab and Enter change
+    /// nothing. So does what GTK wrote before (`%.3f`, with `.`).
     #[test]
     fn the_fields_own_text_reads_back_unchanged() {
         for separator in ['.', ',', '\u{66b}'] {
             for value in [0.0, 1.0, 1.5, -1.5, 0.125, 1234.5, -987_654.321, 1e9, -1e9] {
-                let shown = format!("{value:.3}");
-                assert_eq!(parse_variable(&shown, separator), Some(value), "{shown}");
+                for text in [super::shown(value, separator), format!("{value:.3}")] {
+                    assert_eq!(parse_variable(&text, separator), Some(value), "{text}");
+                }
             }
         }
+    }
+
+    /// The value shown: three decimals and the language's separator.
+    #[test]
+    fn the_value_is_shown_in_the_language() {
+        assert_eq!(super::shown(1.5, ','), "1,500");
+        assert_eq!(super::shown(1.5, '.'), "1.500");
+        assert_eq!(super::shown(-0.0004, ','), "0,000");
+        assert_eq!(super::shown(-1234.5, ','), "-1234,500");
+        assert_eq!(super::shown(1e9, ','), "1000000000,000");
+        assert_eq!(super::shown(1.5, '\u{66b}'), "1\u{66b}500");
+    }
+
+    /// In German, `1.000` typed is 1 (`.` is a point, not grouping), and
+    /// `1.234,5` keeps the old value.
+    #[test]
+    fn german_reads_a_point_as_the_point() {
+        assert_eq!(parse_variable("1.000", ','), Some(1.0));
+        assert_eq!(parse_variable("1.234,5", ','), None);
     }
 }
