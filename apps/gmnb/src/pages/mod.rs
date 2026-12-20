@@ -81,7 +81,9 @@ pub struct Ctx {
     pub precision: Followed<appcore::graph::NumberPrecision>,
     /// The language's decimal separator, read as GMNB starts
     /// (`appcore::locale::decimal_separator`): where it is a comma, the
-    /// main keyboard's comma types the decimal point too.
+    /// main keyboard's comma types the decimal point too, and Graphing's
+    /// variable values are shown with it and read with it and `.`
+    /// (`pages::variable`).
     pub language_separator: char,
 }
 

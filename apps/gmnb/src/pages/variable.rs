@@ -1,19 +1,18 @@
 //! Graphing's variable value field: how it reads what is typed or pasted
-//! into it.
+//! into it, and how it shows its value.
 //!
 //! Windows Calculator's variable box reads its text with .NET's
 //! `double.TryParse` in the current culture, and keeps the old value when
 //! that fails (EquationInputArea.xaml.cs:470-478 at d125246), on Enter and
 //! as focus leaves (:486-497). GMNB's field reads the same way where the
 //! language's decimal separator is `.`. Where it is another (`,` in German
-//! and French), it reads both `.` and that separator as the point, so that
-//! the field reads back what it shows (`1.500`, GTK's `%.3f` in the C
-//! numeric locale GMNB runs in), which Windows' box doesn't in German: it
-//! writes `1.5` back (:539) and reads that as 15.
+//! and French), it reads both `.` and that separator as the point. Windows'
+//! box writes the value back as `1.5` (:539) whatever the language, and in
+//! German reads that as 15 the next time.
 //!
-//! It shows its value with three decimals and the language's separator,
-//! as GMNB 0.4.0 showed it (`1,500` in German), and reads that back as the
-//! same value too.
+//! GMNB's field shows its value with three decimals and the language's
+//! separator, as GMNB 0.4.0 showed it (`1,500` in German), and reads that
+//! back as the same value.
 
 use gtk::prelude::*;
 

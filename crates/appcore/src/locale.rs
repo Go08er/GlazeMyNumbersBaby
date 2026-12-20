@@ -14,8 +14,9 @@ use std::ffi::CStr;
 /// Each app reads it once, as it starts, and gives it to the keyboard's
 /// rules ([`crate::input::shortcut`], [`crate::input::converter_shortcut`]),
 /// which take it as a value: where it is `,` (German, French), the main
-/// keyboard's comma types the decimal point too. Nothing is shown
-/// differently: the separator shown stays [`crate::input::DECIMAL_SEPARATOR`].
+/// keyboard's comma types the decimal point too. GMNB's Graphing variable
+/// values are shown with it, and read with it and `.`; every other number
+/// either app shows keeps [`crate::input::DECIMAL_SEPARATOR`].
 pub fn decimal_separator() -> char {
     separator_of(c"").unwrap_or('.')
 }

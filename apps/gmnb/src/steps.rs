@@ -865,7 +865,6 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-/// `root` and every widget in it, parents first.
 /// Graphing's first variable value field, and the text widget in it.
 fn variable_field(win: &Window) -> Option<(gtk::SpinButton, gtk::Text)> {
     let field = find(&win.widget().upcast(), |w| w.has_css_class("wc-var-value"))
@@ -874,6 +873,7 @@ fn variable_field(win: &Window) -> Option<(gtk::SpinButton, gtk::Text)> {
     Some((field, text))
 }
 
+/// `root` and every widget in it, parents first.
 fn widgets(root: &gtk::Widget) -> Vec<gtk::Widget> {
     let mut out = Vec::new();
     let mut todo = vec![root.clone()];
