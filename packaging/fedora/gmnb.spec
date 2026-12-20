@@ -163,15 +163,15 @@ done
   changes or Standard or Scientific shows again (History) and as the
   memory empties or fills (Memory)
 - In GMNB: the header's keep-on-top and History buttons, and Graphing's
-  Equations and Graph, work after switching modes by keyboard (in a
-  window narrow enough for the navigation to cover the page, after a
+  Equations and Graph, work after switching modes by keyboard (after a
   mode picked from the navigation they stayed greyed until the
-  navigation was opened and closed again); themes load in languages that
-  write decimals with a comma (German or French, for instance), where
-  every theme showed the base look; Graphing's variable values show "."
-  in every language and read a typed or pasted value in the language,
-  "." too where the language writes decimals with a comma, and text they
-  can't read keeps the value
+  navigation was opened and closed again: keep on top at any window
+  size, and the others in a narrow window, which is where the header
+  shows them); themes load in languages that write decimals with a comma
+  (German or French, for instance), where every theme showed the base
+  look; Graphing's variable values show "." in every language and read a
+  typed or pasted value in the language, "." too where the language
+  writes decimals with a comma, and text they can't read keeps the value
 - Libraries updated: Wasmtime and serde_json for their security fixes,
   and Luau to 0.748
 - Currency rates are now fetched with post-quantum hybrid key exchange
