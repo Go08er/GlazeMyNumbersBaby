@@ -4,6 +4,7 @@ pub mod calculator;
 pub mod converter;
 pub mod date;
 pub mod graphing;
+pub mod variable;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;

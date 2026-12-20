@@ -45,6 +45,15 @@
 //!   Settings: `wc-opacity-slider`) set to each value in turn, all at once,
 //!   as a drag the toolkit reports faster than the screen shows it,
 //!   between a line `GMNB_STEPS: sliding` and a line `GMNB_STEPS: slid`;
+//! - `varfocus`: Graphing's first variable value field given the
+//!   keyboard's focus, its text all selected, as a click and Ctrl+A leave
+//!   it; `vartype:<text>`: each character of `<text>` typed into the
+//!   focused field in turn, as its keys type them (one input method commit
+//!   each); `varpaste:<text>`: `<text>` put in place of the selection in
+//!   one go, as a paste puts it; `varenter`: Enter pressed in that field;
+//!   `varup`, `vardown`: its Up or Down key; `var`: a line `GMNB_STEPS: var
+//!   <value> text "<text>" slider <value>`, the field's value, its text and
+//!   its slider's value (`GMNB_STEPS: var none` if there is no field);
 //! - `tab`: the keyboard's focus moved on, as Tab moves it; `focused`: a
 //!   line `GMNB_STEPS: focus header` when the focus is in the header bar,
 //!   `GMNB_STEPS: focus <widget type>` for another widget, `GMNB_STEPS:
@@ -142,6 +151,12 @@ enum Step {
     Choose(String),
     Themes,
     Titles,
+    VarFocus,
+    VarType(String),
+    VarPaste(String),
+    VarEnter,
+    VarArrow(bool),
+    Var,
     Tab,
     Focused,
     FocusRow(String),
@@ -174,6 +189,11 @@ fn parse(spec: &str) -> VecDeque<Step> {
                 "close" => return Some(Step::Close),
                 "themes" => return Some(Step::Themes),
                 "titles" => return Some(Step::Titles),
+                "varfocus" => return Some(Step::VarFocus),
+                "varenter" => return Some(Step::VarEnter),
+                "varup" => return Some(Step::VarArrow(true)),
+                "vardown" => return Some(Step::VarArrow(false)),
+                "var" => return Some(Step::Var),
                 "tab" => return Some(Step::Tab),
                 "focused" => return Some(Step::Focused),
                 "focusedrow" => return Some(Step::FocusedRow),
@@ -198,6 +218,8 @@ fn parse(spec: &str) -> VecDeque<Step> {
             let (what, arg) = part.trim().split_once(':')?;
             Some(match what {
                 "keys" => Step::Keys(arg.replace("\\n", "\n")),
+                "vartype" => Step::VarType(arg.to_string()),
+                "varpaste" => Step::VarPaste(arg.to_string()),
                 "keydown" => Step::KeyEdges(arg.to_string(), false),
                 "keyup" => Step::KeyEdges(arg.to_string(), true),
                 "goto" => Step::Goto(arg.trim().to_string()),
@@ -556,6 +578,54 @@ fn next(win: Rc<Window>, steps: std::cell::RefCell<VecDeque<Step>>, gap: u64) {
                 .unwrap_or_default();
             eprintln!("titles: {}", rows.join("; "));
         }
+        Step::VarFocus => {
+            if let Some((field, text)) = variable_field(&win) {
+                field.grab_focus();
+                text.select_region(0, -1);
+            }
+        }
+        Step::VarType(typed) => {
+            if let Some((_, text)) = variable_field(&win) {
+                for c in typed.chars() {
+                    crate::paste::replace_selection(&text, c.encode_utf8(&mut [0; 4]));
+                }
+            }
+        }
+        Step::VarPaste(pasted) => {
+            if let Some((_, text)) = variable_field(&win) {
+                crate::paste::replace_selection(&text, &pasted);
+            }
+        }
+        Step::VarEnter => {
+            if let Some((_, text)) = variable_field(&win) {
+                text.emit_by_name::<()>("activate", &[]);
+            }
+        }
+        Step::VarArrow(up) => {
+            if let Some((field, _)) = variable_field(&win) {
+                let scroll = if up {
+                    gtk::ScrollType::StepUp
+                } else {
+                    gtk::ScrollType::StepDown
+                };
+                field.emit_by_name::<()>("change-value", &[&scroll]);
+            }
+        }
+        Step::Var => match variable_field(&win) {
+            Some((field, text)) => {
+                let slider = field
+                    .parent()
+                    .and_then(|row| find(&row, |w| w.has_css_class("wc-var-slider")))
+                    .and_then(|w| w.downcast::<gtk::Range>().ok())
+                    .map_or_else(|| "none".to_string(), |s| s.value().to_string());
+                eprintln!(
+                    "GMNB_STEPS: var {} text {:?} slider {slider}",
+                    field.value(),
+                    text.text()
+                );
+            }
+            None => eprintln!("GMNB_STEPS: var none"),
+        },
         Step::Tab => {
             win.widget().child_focus(gtk::DirectionType::TabForward);
         }
@@ -796,6 +866,14 @@ thread_local! {
 }
 
 /// `root` and every widget in it, parents first.
+/// Graphing's first variable value field, and the text widget in it.
+fn variable_field(win: &Window) -> Option<(gtk::SpinButton, gtk::Text)> {
+    let field = find(&win.widget().upcast(), |w| w.has_css_class("wc-var-value"))
+        .and_then(|w| w.downcast::<gtk::SpinButton>().ok())?;
+    let text = field.delegate().and_downcast::<gtk::Text>()?;
+    Some((field, text))
+}
+
 fn widgets(root: &gtk::Widget) -> Vec<gtk::Widget> {
     let mut out = Vec::new();
     let mut todo = vec![root.clone()];

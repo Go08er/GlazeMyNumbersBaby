@@ -168,8 +168,10 @@ done
   mode picked from the navigation they stayed greyed until the
   navigation was opened and closed again); themes load in languages that
   write decimals with a comma (German or French, for instance), where
-  every theme showed the base look; Graphing's variable values use "."
-  in every language
+  every theme showed the base look; Graphing's variable values show "."
+  in every language and read a typed or pasted value in the language,
+  "." too where the language writes decimals with a comma, and text they
+  can't read keeps the value
 - Libraries updated: Wasmtime and serde_json for their security fixes,
   and Luau to 0.748
 - Currency rates are now fetched with post-quantum hybrid key exchange

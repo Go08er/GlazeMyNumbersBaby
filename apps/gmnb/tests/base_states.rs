@@ -10,7 +10,11 @@
 //!   icon buttons of the header, the one that is on tinted, as DGMNB's, not
 //!   a segmented control (R4-C-2);
 //! - an equation's Analyze button is off while the equation is empty or
-//!   has an error, as DGMNB's (R4-C-3).
+//!   has an error, as DGMNB's (R4-C-3);
+//! - Graphing's variable field reads what is typed and pasted into it in
+//!   the language, as Windows' variable box does, `.` too where the
+//!   language's separator is a comma, and keeps its value where it can't
+//!   read the text; Tab and Enter on the field's own text change nothing.
 //!
 //! It needs a display: `GMNB_TEST_WAYLAND_DISPLAY` (or
 //! `DGMNB_TEST_WAYLAND_DISPLAY`, which the workspace's tests are run
@@ -258,4 +262,171 @@ fn the_narrow_graphing_switch_is_the_headers_round_buttons() {
         r > 150 && g > 170 && b > 220,
         "the Equations button's top is ({r}, {g}, {b}), not a pale accent"
     );
+}
+
+/// GMNB in its base look on Graphing with the equation `a*x`, its steps
+/// (`GMNB_STEPS`) then `quit`, with `more` in its environment and no
+/// language but what `more` names: the `GMNB_STEPS: var` lines it wrote,
+/// as `<value> <text>`.
+fn variable_steps(display: &Path, name: &str, steps: &str, more: &[(&str, &str)]) -> Vec<String> {
+    let profile = Profile::new(name);
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_gmnb"));
+    for (name, _) in std::env::vars_os() {
+        let name = name.to_string_lossy().to_string();
+        if name.starts_with("GMNB_")
+            || name.starts_with("PULSE_")
+            || name.starts_with("LC_")
+            || name == "LANG"
+            || name == "LANGUAGE"
+        {
+            cmd.env_remove(&name);
+        }
+    }
+    for name in [
+        "DISPLAY",
+        "WAYLAND_SOCKET",
+        "DBUS_SESSION_BUS_ADDRESS",
+        "AT_SPI_BUS_ADDRESS",
+    ] {
+        cmd.env_remove(name);
+    }
+    cmd.env("WAYLAND_DISPLAY", display)
+        .env("XDG_RUNTIME_DIR", profile.path("run"))
+        .env("XDG_CONFIG_HOME", profile.path("config"))
+        .env("XDG_DATA_HOME", profile.path("data"))
+        .env("XDG_CACHE_HOME", profile.path("cache"))
+        .env("XDG_STATE_HOME", profile.path("state"))
+        .env("GDK_BACKEND", "wayland")
+        .env("GSK_RENDERER", "cairo")
+        .env("GTK_A11Y", "none")
+        .env("NO_AT_BRIDGE", "1")
+        .env("GSETTINGS_BACKEND", "memory")
+        .env("GMNB_SOUND", "null")
+        .env("GMNB_STILL", "1")
+        .env("GMNB_SIZE", "1000x720")
+        .env("GMNB_THEME", "base")
+        .env("GMNB_MODE", "graphing")
+        .env("GMNB_EQUATIONS", "a*x")
+        .env("GMNB_STEPS_AFTER_MS", "500")
+        .env("GMNB_STEPS", format!("{steps};quit"))
+        .env("GMNB_AUTOCLOSE_MS", "60000")
+        .envs(more.iter().copied());
+    let out = cmd
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output()
+        .expect("GMNB ran");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("GMNB_STEPS: quit"), "{err}");
+    err.lines()
+        .filter_map(|l| l.strip_prefix("GMNB_STEPS: var "))
+        .map(|l| {
+            // `<value> text "<text>" slider <value>`: the slider follows
+            // the field.
+            let (value, rest) = l.split_once(" text ").unwrap_or((l, ""));
+            let (text, slider) = rest.rsplit_once(" slider ").unwrap_or((rest, ""));
+            assert_eq!(slider, value, "the slider: {l}");
+            format!("{value} {}", text.trim_matches('"'))
+        })
+        .collect()
+}
+
+/// Whether the machine has `name` (a locale), as newlocale makes it.
+fn has_locale(name: &std::ffi::CStr) -> bool {
+    // SAFETY: newlocale makes a locale object of its own from a C string,
+    // freed here if it was made.
+    unsafe {
+        let loc = libc::newlocale(libc::LC_NUMERIC_MASK, name.as_ptr(), std::ptr::null_mut());
+        if !loc.is_null() {
+            libc::freelocale(loc);
+        }
+        !loc.is_null()
+    }
+}
+
+/// Graphing's variable field reads in the language, as Windows' variable
+/// box (EquationInputArea.xaml.cs:470-478 at d125246): in German, and in
+/// English with German numbers (LC_NUMERIC), `1,5` typed or pasted is 1.5,
+/// and so is `1.5`, the field's own `.`; in English `1,5` is 15, as
+/// Windows' en-US reads it (and v0.4.0). Text it can't read, an empty
+/// field among it, keeps the value. And the field's own text read again
+/// changes nothing: Tab through it untouched, Enter twice, Up then Down,
+/// and focus in and out after its slider moved. At 95f9d016 German typing
+/// dropped the comma (15) and a paste of `1,5` emptied the field (0).
+/// Skipped, with a note, where the machine has no de_DE.UTF-8 (the dev
+/// shell's LOCALE_ARCHIVE has it).
+#[test]
+fn the_variable_field_reads_in_the_language() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    if !has_locale(c"de_DE.UTF-8") {
+        eprintln!("skipped: no de_DE.UTF-8 locale on this machine");
+        return;
+    }
+    let steps = [
+        // At first; Tab through it untouched; Enter twice on it.
+        "var",
+        "varfocus;tab;var",
+        "varfocus;varenter;varenter;var",
+        // 1,5 typed over the value, Enter, Tab away; Enter twice again.
+        "varfocus;vartype:1,5;varenter;var;tab;var",
+        "varfocus;varenter;varenter;var",
+        // 2 typed, then 1,5 pasted over it, Enter.
+        "varfocus;vartype:2;varenter;varfocus;varpaste:1,5;varenter;var",
+        // 1.5 typed, Tab away (no Enter).
+        "varfocus;vartype:2;varenter;varfocus;vartype:1.5;tab;var",
+        // What it can't read: an empty field, Tab; letters, Enter.
+        "varfocus;varpaste:;tab;var",
+        "varfocus;varpaste:abc;varenter;var",
+        // Up then Down.
+        "varfocus;varup;vardown;var",
+        // The slider moved; focus in and out; Enter twice.
+        "slide:wc-var-slider:3.25;var;varfocus;tab;var;varfocus;varenter;varenter;var",
+    ]
+    .join(";");
+    let comma = [
+        "1 1.000",
+        "1 1.000",
+        "1 1.000",
+        "1.5 1.500",
+        "1.5 1.500",
+        "1.5 1.500",
+        "1.5 1.500",
+        "1.5 1.500",
+        "1.5 1.500",
+        "1.5 1.500",
+        "1.5 1.500",
+        "3.25 3.250",
+        "3.25 3.250",
+        "3.25 3.250",
+    ];
+    let point = [
+        "1 1.000",
+        "1 1.000",
+        "1 1.000",
+        "15 15.000",
+        "15 15.000",
+        "15 15.000",
+        "15 15.000",
+        "1.5 1.500",
+        "1.5 1.500",
+        "1.5 1.500",
+        "1.5 1.500",
+        "3.25 3.250",
+        "3.25 3.250",
+        "3.25 3.250",
+    ];
+    for (name, more, want) in [
+        ("de", &[("LANG", "de_DE.UTF-8")][..], &comma),
+        (
+            "mixed",
+            &[("LANG", "en_US.UTF-8"), ("LC_NUMERIC", "de_DE.UTF-8")][..],
+            &comma,
+        ),
+        ("en", &[("LANG", "en_US.UTF-8")][..], &point),
+    ] {
+        assert_eq!(variable_steps(&display, name, &steps, more), want, "{name}");
+    }
 }

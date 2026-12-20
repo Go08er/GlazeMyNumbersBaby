@@ -150,9 +150,10 @@ fn main() -> glib::ExitCode {
     // (gmnb.ease, gmnb-theme's library.rs:233-250) as a "Malformed
     // number", and no theme loaded. The rest of the language stays. Its
     // one known side effect: Graphing's variable values (a SpinButton,
-    // graphing.rs:1239) show and read "." in every language. The comma
-    // key's rule reads the language from the environment, not from this
-    // (appcore::locale::decimal_separator).
+    // GTK's %.3f) show "." in every language; they read the language's
+    // separator by a rule of their own (pages/variable.rs). That and the
+    // comma key's rule read the language from the environment, not from
+    // this (appcore::locale::decimal_separator).
     // SAFETY: on the main thread, before GTK starts and before any other
     // thread exists.
     unsafe {

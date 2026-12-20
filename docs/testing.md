@@ -87,7 +87,12 @@ appcore's `locale::` test reads the decimal separator of
 as each app reads the language's at start. The dev shell gives it the
 locales of its own glibc (`LOCALE_ARCHIVE`, nixpkgs' `glibcLocales`);
 where a locale is missing, that locale is skipped, with a note, and C
-always runs. To see which ran:
+always runs. Two app tests run GMNB in German, and are skipped, with a
+note, without `de_DE.UTF-8`: `theme_contract.rs`'s
+`a_theme_loads_under_a_comma_language` and `base_states.rs`'s
+`the_variable_field_reads_in_the_language` (Graphing's variable field,
+typed and pasted into, in German, in English with German numbers, and in
+English). To see which locales ran:
 
 ```sh
 nix develop -c cargo test -p appcore --locked --lib locale:: -- --nocapture

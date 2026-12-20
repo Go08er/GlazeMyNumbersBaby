@@ -1236,13 +1236,21 @@ impl GraphingPage {
             scale.update_property(&[gtk::accessible::Property::Label(&format!(
                 "Variable {name}"
             ))]);
-            let value = gtk::SpinButton::with_range(-1e9, 1e9, var.step().max(1e-9));
+            let value = gtk::SpinButton::with_range(
+                -super::variable::LIMIT,
+                super::variable::LIMIT,
+                var.step().max(1e-9),
+            );
             // Named as DGMNB's field.
             value.update_property(&[gtk::accessible::Property::Label(&format!(
                 "Value of {name}"
             ))]);
             value.set_digits(3);
             value.set_value(var.value());
+            // What's typed or pasted is read in the language, `.` too, and
+            // text it can't read keeps the value (Windows' variable box,
+            // EquationInputArea.xaml.cs:470-478).
+            super::variable::read_in_language(&value, self.ctx.language_separator);
             value.set_width_chars(1);
             // DGMNB's value box: a field 84 wide, 2 in, with no steps.
             value.add_css_class("wc-var-value");

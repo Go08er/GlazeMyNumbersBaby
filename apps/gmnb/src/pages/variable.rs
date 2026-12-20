@@ -1,0 +1,308 @@
+//! Graphing's variable value field: how it reads what is typed or pasted
+//! into it.
+//!
+//! Windows Calculator's variable box reads its text with .NET's
+//! `double.TryParse` in the current culture, and keeps the old value when
+//! that fails (EquationInputArea.xaml.cs:470-478 at d125246), on Enter and
+//! as focus leaves (:486-497). GMNB's field reads the same way where the
+//! language's decimal separator is `.`. Where it is another (`,` in German
+//! and French), it reads both `.` and that separator as the point, so that
+//! the field reads back what it shows (`1.500`, GTK's `%.3f` in the C
+//! numeric locale GMNB runs in), which Windows' box doesn't in German: it
+//! writes `1.5` back (:539) and reads that as 15.
+
+use gtk::prelude::*;
+
+/// The field's range: a value past it keeps the old one.
+pub const LIMIT: f64 = 1e9;
+
+/// The value `text` gives the field, `None` where it keeps the old one.
+///
+/// `language_separator` is the language's decimal separator
+/// ([`appcore::locale::decimal_separator`], read once as GMNB starts).
+///
+/// - Where it is `.`: as Windows' en-US `double.TryParse`
+///   (`NumberStyles.Float | AllowThousands`): white space around, a `+` or
+///   `-` first, digits with `,` grouping them anywhere after the first
+///   digit and before the point, one `.` as the point, then an exponent.
+///   `1,5` is 15, as in v0.4.0.
+/// - Elsewhere: white space around, a `+` or `-` first, digits with at
+///   most one point, which is `.` or the language's separator, then an
+///   exponent. Nothing groups digits.
+///
+/// Either way an infinity, NaN, or a value past [`LIMIT`] keeps the old
+/// value, and so does anything else.
+pub fn parse_variable(text: &str, language_separator: char) -> Option<f64> {
+    let value = if language_separator == '.' {
+        number(text, &['.'], Some(','))
+    } else {
+        number(text, &['.', language_separator], None)
+    }?;
+    (value.is_finite() && value.abs() <= LIMIT).then_some(value)
+}
+
+/// .NET's white space in a number (`IsWhite`): space, and tab to carriage
+/// return.
+fn white(c: char) -> bool {
+    c == ' ' || ('\t'..='\r').contains(&c)
+}
+
+/// A number as .NET's `ParseNumber` reads one with `NumberStyles.Float |
+/// AllowThousands`: white space, a sign, digits with `group` (if any)
+/// skipped after the first digit and before the point, at most one of
+/// `points`, an exponent (`e` or `E`, a sign, digits; without digits it
+/// isn't one), white space, and nothing else.
+fn number(text: &str, points: &[char], group: Option<char>) -> Option<f64> {
+    let mut chars = text.trim_start_matches(white).chars().peekable();
+    let mut digits = String::new();
+    match chars.peek() {
+        Some('-') => {
+            digits.push('-');
+            chars.next();
+        }
+        Some('+') => {
+            chars.next();
+        }
+        _ => {}
+    }
+    let (mut point, mut any) = (false, false);
+    while let Some(&c) = chars.peek() {
+        if c.is_ascii_digit() {
+            any = true;
+        } else if !point && points.contains(&c) {
+            point = true;
+        } else if group == Some(c) && any && !point {
+            chars.next();
+            continue;
+        } else {
+            break;
+        }
+        digits.push(if c.is_ascii_digit() { c } else { '.' });
+        chars.next();
+    }
+    if !any {
+        return None;
+    }
+    let rest: String = chars.collect();
+    let rest = match rest.strip_prefix(['e', 'E']) {
+        Some(exponent) => {
+            let unsigned = exponent.strip_prefix(['+', '-']).unwrap_or(exponent);
+            let length = unsigned.len()
+                - unsigned
+                    .trim_start_matches(|c: char| c.is_ascii_digit())
+                    .len();
+            if length > 0 {
+                let sign = exponent.len() - unsigned.len();
+                digits.push('e');
+                digits.push_str(&exponent[..sign + length]);
+                &exponent[sign + length..]
+            } else {
+                rest.as_str()
+            }
+        }
+        None => rest.as_str(),
+    };
+    if !rest.trim_end_matches(white).is_empty() {
+        return None;
+    }
+    digits.parse().ok()
+}
+
+/// Makes `field` read its text by [`parse_variable`]: anything can be
+/// typed and pasted (GTK's numeric filter, which lets in only the C
+/// locale's `.`, is off), and text it can't read keeps the old value,
+/// which GTK then writes back (`IfValid`; gtkspinbutton.c:2551-2558 in GTK
+/// 4.24.1). The text shown is GTK's own, with `.`.
+pub fn read_in_language(field: &gtk::SpinButton, language_separator: char) {
+    field.set_numeric(false);
+    // Turning numeric off also makes the field's input purpose free-form
+    // (gtkspinbutton.c:2283-2286): the input method keeps treating it as a
+    // number field, as before.
+    if let Some(text) = field.delegate().and_downcast::<gtk::Text>() {
+        text.set_input_purpose(gtk::InputPurpose::Number);
+        text.set_input_hints(gtk::InputHints::NO_EMOJI);
+    }
+    // Under IfValid an error keeps the old value. (Under Always, GTK would
+    // set one the handler never wrote: gtkspinbutton.c:2527, 2541-2546.)
+    field.set_update_policy(gtk::SpinButtonUpdatePolicy::IfValid);
+    field.connect_input(move |field| {
+        Some(parse_variable(&field.text(), language_separator).ok_or(()))
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_variable;
+
+    /// `None`: the old value is kept.
+    fn check(separator: char, rows: &[(&str, Option<f64>)]) {
+        for &(text, want) in rows {
+            assert_eq!(
+                parse_variable(text, separator),
+                want,
+                "{text:?} under {separator:?}"
+            );
+        }
+    }
+
+    /// The brief's acceptance table, A's column, where the language's
+    /// separator is `.` (English): as Windows' en-US `double.TryParse`
+    /// (041-W's and 041-P7's .NET 8 runs), but for infinities, NaN and
+    /// values past the field's range.
+    #[test]
+    fn a_point_language_reads_as_windows_en_us() {
+        check(
+            '.',
+            &[
+                ("1,5", Some(15.0)),
+                ("1.5", Some(1.5)),
+                ("0.5", Some(0.5)),
+                ("1.500", Some(1.5)),
+                ("1,500", Some(1500.0)),
+                ("1.234", Some(1.234)),
+                ("1234,5", Some(12345.0)),
+                ("1.234,5", None),
+                ("", None),
+                (" ", None),
+                ("abc", None),
+                ("-1,5", Some(-15.0)),
+                ("+1,5", Some(15.0)),
+                (",5", None),
+                ("5,", Some(5.0)),
+                ("\u{2212}1,5", None),
+                ("1e3", Some(1000.0)),
+                ("1,5e3", Some(15000.0)),
+                ("1 5", None),
+                (" 1,5 ", Some(15.0)),
+                ("inf", None),
+                ("NaN", None),
+                ("1e999", None),
+                ("2e9", None),
+                ("-2e9", None),
+                // And more of 041-P7's .NET runs (logs/dotnet-run.txt).
+                ("1e9", Some(1e9)),
+                ("-1e9", Some(-1e9)),
+                ("1,000,000,000", Some(1e9)),
+                ("1,,5", Some(15.0)),
+                ("1,5,5", Some(155.0)),
+                ("00,5", Some(5.0)),
+                ("0,5", Some(5.0)),
+                ("1.5.5", None),
+                ("..5", None),
+                (".5", Some(0.5)),
+                ("5.", Some(5.0)),
+                (",", None),
+                (".", None),
+                ("1e", None),
+                ("1e+", None),
+                ("1E3", Some(1000.0)),
+                ("1e-3", Some(0.001)),
+                ("1,5E-1", Some(1.5)),
+                ("0.5e1", Some(5.0)),
+                ("-", None),
+                ("+", None),
+                ("- 1,5", None),
+                ("1,5-", None),
+                ("\t1,5\n", Some(15.0)),
+                ("1\u{a0}5", None),
+                ("\u{221e}", None),
+                ("1e99999999999999999999", None),
+                ("1e-99999999999999999999", Some(0.0)),
+            ],
+        );
+    }
+
+    /// The brief's acceptance table, A's column, where the language's
+    /// separator is a comma (German): `.` and `,` are each the point, and
+    /// nothing groups digits.
+    #[test]
+    fn a_comma_language_reads_either_point() {
+        let rows = [
+            ("1,5", Some(1.5)),
+            ("1.5", Some(1.5)),
+            ("0.5", Some(0.5)),
+            ("1.500", Some(1.5)),
+            ("1,500", Some(1.5)),
+            ("1.234", Some(1.234)),
+            ("1234,5", Some(1234.5)),
+            ("1.234,5", None),
+            ("", None),
+            (" ", None),
+            ("abc", None),
+            ("-1,5", Some(-1.5)),
+            ("+1,5", Some(1.5)),
+            (",5", Some(0.5)),
+            ("5,", Some(5.0)),
+            ("\u{2212}1,5", None),
+            ("1e3", Some(1000.0)),
+            ("1,5e3", Some(1500.0)),
+            ("1 5", None),
+            (" 1,5 ", Some(1.5)),
+            ("inf", None),
+            ("NaN", None),
+            ("1e999", None),
+            ("2e9", None),
+            ("-2e9", None),
+            // And more.
+            ("1e9", Some(1e9)),
+            ("1000000000.000", Some(1e9)),
+            ("1.000.000.000", None),
+            ("1,,5", None),
+            ("1.5,5", None),
+            ("..5", None),
+            (".", None),
+            (",", None),
+            ("1e", None),
+            ("1,5E-1", Some(0.15)),
+            ("- 1,5", None),
+            ("1,5-", None),
+            ("\t1,5\n", Some(1.5)),
+            ("1\u{202f}5", None),
+            ("1\u{a0}5", None),
+        ];
+        check(',', &rows);
+    }
+
+    /// French, a comma language other than German: the same rule, and its
+    /// thousands separator (U+202F, or a space for it) groups nothing.
+    #[test]
+    fn french_reads_as_german() {
+        check(
+            ',',
+            &[
+                ("1,5", Some(1.5)),
+                ("1.5", Some(1.5)),
+                ("1 5", None),
+                ("1\u{202f}5", None),
+                ("1234,5", Some(1234.5)),
+                ("-0,25", Some(-0.25)),
+            ],
+        );
+    }
+
+    /// Another separator altogether (Arabic's U+066B) is a point as `.` is.
+    #[test]
+    fn another_separator_is_a_point_too() {
+        check(
+            '\u{66b}',
+            &[
+                ("1\u{66b}5", Some(1.5)),
+                ("1.5", Some(1.5)),
+                ("1,5", None),
+                ("1\u{66b}5.5", None),
+            ],
+        );
+    }
+
+    /// What the field writes (GTK's `%.3f`, with `.`) it reads back as the
+    /// same value, in each language: Tab and Enter change nothing.
+    #[test]
+    fn the_fields_own_text_reads_back_unchanged() {
+        for separator in ['.', ',', '\u{66b}'] {
+            for value in [0.0, 1.0, 1.5, -1.5, 0.125, 1234.5, -987_654.321, 1e9, -1e9] {
+                let shown = format!("{value:.3}");
+                assert_eq!(parse_variable(&shown, separator), Some(value), "{shown}");
+            }
+        }
+    }
+}
