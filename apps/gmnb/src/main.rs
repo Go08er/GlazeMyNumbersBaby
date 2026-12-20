@@ -140,11 +140,11 @@ fn main() -> glib::ExitCode {
     gdk::set_allowed_backends("wayland");
     // The language, with numbers the C way, set here, before GTK starts,
     // and GTK told not to set it again. GTK's own setlocale_initialization
-    // does only this on Linux, the warning included (gtkmain.c:363-364),
-    // but by the time it returns, GTK, GLib and Pango have threads of
-    // their own, and fontconfig's reads the numeric locale (FcStrtod's
-    // localeconv() then strtod, fcstr.c:43-97) while LC_NUMERIC would
-    // change under it. LC_NUMERIC is "C" because Luau reads a number with
+    // does only this on Linux, the warning included (gtkmain.c:363-364).
+    // It isn't set after adw::init(): by the time that returns, GTK, GLib
+    // and Pango have threads of their own, and fontconfig's reads the
+    // numeric locale (FcStrtod's localeconv() then strtod, fcstr.c:43-97)
+    // while LC_NUMERIC would change under it. LC_NUMERIC is "C" because Luau reads a number with
     // strtod, which follows it (Parser.cpp:4222-4227 in Luau 748): under a
     // comma language every theme's engine failed on GMNB's own `0.5`
     // (gmnb.ease, gmnb-theme's library.rs:233-250) as a "Malformed

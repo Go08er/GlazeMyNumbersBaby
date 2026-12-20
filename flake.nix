@@ -117,8 +117,10 @@
           ];
           RUST_SRC_PATH = "${pkgs.rustPlatform.rustLibSrc}";
           # appcore's locale test reads the decimal separator of German,
-          # French and US English: this glibc's locales, which a system's
-          # own may lack (or, off NixOS, not offer to it at all).
+          # French and US English, and GMNB's app test
+          # a_theme_loads_under_a_comma_language runs it in German: this
+          # glibc's locales, which a system's own may lack (or, off NixOS,
+          # not offer to it at all).
           LOCALE_ARCHIVE = "${pkgs.glibcLocales}/lib/locale/locale-archive";
           CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_LINKER = "wasm-ld";
           # DGMNB loads the keymap library at run time.
