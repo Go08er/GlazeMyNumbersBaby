@@ -1276,7 +1276,7 @@ impl GraphingPage {
             }
             // Undo from appcore's history, as the equations' (crate::undo).
             crate::undo::attach(&value);
-            // Its value written in the language (`1,500`), after undo's.
+            // Its value written in the language (`1,5`), after undo's.
             super::variable::write_in_language(&value, self.ctx.language_separator);
             scale.add_css_class("wc-var-slider");
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 0);

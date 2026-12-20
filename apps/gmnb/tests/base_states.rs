@@ -351,13 +351,14 @@ fn has_locale(name: &std::ffi::CStr) -> bool {
 
 /// Graphing's variable field reads in the language, as Windows' variable
 /// box (EquationInputArea.xaml.cs:470-478 at d125246): in German, and in
-/// English with German numbers (LC_NUMERIC), the field shows `1,000`, and
-/// `1,5` typed or pasted is 1.5, and so is `1.5`; in English `1,5` is 15, as
-/// Windows' en-US reads it (and v0.4.0). Text it can't read, an empty
-/// field among it, keeps the value. And the field's own text read again
-/// changes nothing: Tab through it untouched, Enter twice, Up then Down,
-/// and focus in and out after its slider moved. At 95f9d016 German typing
-/// dropped the comma (15) and a paste of `1,5` emptied the field (0).
+/// English with German numbers (LC_NUMERIC), the field shows `1` for 1 and
+/// `1,5` for 1.5 (v0.4.0 showed `1,500`), and `1,5` typed or pasted is
+/// 1.5, and so is `1.5`; in English `1,5` is 15, as Windows' en-US reads it
+/// (and v0.4.0). Text it can't read, an empty field among it, keeps the
+/// value. And the field's own text read again changes nothing: Tab through
+/// it untouched, Enter twice, Up then Down, and focus in and out after its
+/// slider moved. At 95f9d016 German typing dropped the comma (15) and a
+/// paste of `1,5` emptied the field (0).
 /// Skipped, with a note, where the machine has no de_DE.UTF-8 (the dev
 /// shell's LOCALE_ARCHIVE has it).
 #[test]
@@ -392,36 +393,36 @@ fn the_variable_field_reads_in_the_language() {
     ]
     .join(";");
     let comma = [
-        "1 1,000",
-        "1 1,000",
-        "1 1,000",
-        "1.5 1,500",
-        "1.5 1,500",
-        "1.5 1,500",
-        "1.5 1,500",
-        "1.5 1,500",
-        "1.5 1,500",
-        "1.5 1,500",
-        "1.5 1,500",
-        "3.25 3,250",
-        "3.25 3,250",
-        "3.25 3,250",
+        "1 1",
+        "1 1",
+        "1 1",
+        "1.5 1,5",
+        "1.5 1,5",
+        "1.5 1,5",
+        "1.5 1,5",
+        "1.5 1,5",
+        "1.5 1,5",
+        "1.5 1,5",
+        "1.5 1,5",
+        "3.25 3,25",
+        "3.25 3,25",
+        "3.25 3,25",
     ];
     let point = [
-        "1 1.000",
-        "1 1.000",
-        "1 1.000",
-        "15 15.000",
-        "15 15.000",
-        "15 15.000",
-        "15 15.000",
-        "1.5 1.500",
-        "1.5 1.500",
-        "1.5 1.500",
-        "1.5 1.500",
-        "3.25 3.250",
-        "3.25 3.250",
-        "3.25 3.250",
+        "1 1",
+        "1 1",
+        "1 1",
+        "15 15",
+        "15 15",
+        "15 15",
+        "15 15",
+        "1.5 1.5",
+        "1.5 1.5",
+        "1.5 1.5",
+        "1.5 1.5",
+        "3.25 3.25",
+        "3.25 3.25",
+        "3.25 3.25",
     ];
     for (name, more, want) in [
         ("de", &[("LANG", "de_DE.UTF-8")][..], &comma),
@@ -437,13 +438,15 @@ fn the_variable_field_reads_in_the_language() {
 }
 
 /// Graphing's variable field takes as its value what it shows, three
-/// decimals in the language, so that reading that again (GTK does on
-/// Enter and as focus leaves, the text untouched: gtkspinbutton.c:1063,
-/// :1584) changes nothing. `0,0001` typed is 0 from Enter on, as the graph
-/// draws it; `3.14159` pasted is 3.142. At 1425d366 the graph took 0.0001
-/// at Enter and 0 at the next Enter or as focus left, the text the same
+/// decimals at most in the language, trailing zeros left out, so that
+/// reading that again (GTK does on Enter and as focus leaves, the text
+/// untouched: gtkspinbutton.c:1063, :1584) changes nothing. `0,0001` typed
+/// (`0.0001` in English) is 0 from Enter on, shown `0`, as the graph draws
+/// it; `3.14159` pasted is 3.142. At 1425d366 the graph took 0.0001 at
+/// Enter and 0 at the next Enter or as focus left, the text the same
 /// throughout. A value its slider set keeps its decimals until the field
-/// reads its text: then it is the three shown, as in v0.4.0.
+/// reads its text: then it is the value shown, to three decimals, as in
+/// v0.4.0.
 #[test]
 fn the_variable_field_keeps_the_value_it_shows() {
     let Some(display) = display() else {
@@ -491,11 +494,11 @@ fn the_variable_field_keeps_the_value_it_shows() {
             lines
         };
         let mut want = Vec::new();
-        want.extend(held("0", "0.000"));
-        want.extend(held("0", "0.000"));
+        want.extend(held("0", "0"));
+        want.extend(held("0", "0"));
         want.extend(held("3.142", "3.142"));
         want.extend(held("2.001", "2.001"));
-        want.extend(held("0", "0.000"));
+        want.extend(held("0", "0"));
         want.push(format!("2.7182818 {}", p("2.718")));
         let read = format!("2.718 {}", p("2.718"));
         want.push(read.clone());

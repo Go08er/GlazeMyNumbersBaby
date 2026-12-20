@@ -171,7 +171,8 @@ done
   (German or French, for instance), where every theme showed the base
   look; Graphing's variable values read a typed or pasted value in the
   language, "." too where the language writes decimals with a comma, to
-  the three decimals they show, and text they can't read keeps the value
+  the three decimals at most they show, and text they can't read keeps
+  the value; they show "1,5" in German, where they showed "1,500"
 - Libraries updated: Wasmtime and serde_json for their security fixes,
   and Luau to 0.748
 - Currency rates are now fetched with post-quantum hybrid key exchange

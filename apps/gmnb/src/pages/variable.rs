@@ -10,12 +10,13 @@
 //! box writes the value back as `1.5` (:539) whatever the language, and in
 //! German reads that as 15 the next time.
 //!
-//! GMNB's field shows its value with three decimals and the language's
-//! separator, as GMNB 0.4.0 showed it (`1,500` in German), and takes as its
-//! value what it then shows ([`committed`]): GTK reads the field's text
-//! again on Enter and as focus leaves, untouched or not
-//! (gtkspinbutton.c:1063, :1584 in GTK 4.24.1), so a value with more
-//! decimals than it shows would change then, with nothing typed.
+//! GMNB's field shows its value with at most three decimals and the
+//! language's separator, trailing zeros left out (`1,5` in German, where
+//! GMNB 0.4.0 showed `1,500`; `1`, `0,125`), and takes as its value what it
+//! then shows ([`committed`]): GTK reads the field's text again on Enter
+//! and as focus leaves, untouched or not (gtkspinbutton.c:1063, :1584 in
+//! GTK 4.24.1), so a value with more decimals than it shows would change
+//! then, with nothing typed.
 
 use gtk::prelude::*;
 
@@ -48,8 +49,8 @@ pub fn parse_variable(text: &str, language_separator: char) -> Option<f64> {
 }
 
 /// The value the field takes from `text`: the one it will show, so that
-/// reading what it shows again changes nothing. `0,0001` is 0 (shown
-/// `0,000`), `3.14159` is 3.142. `None` where it keeps the old value.
+/// reading what it shows again changes nothing. `0.0001` is 0 (shown
+/// `0`), `3.14159` is 3.142. `None` where it keeps the old value.
 ///
 /// The rounding is [`shown`]'s own, read back by [`parse_variable`], not
 /// arithmetic on the number, which can disagree with what is shown:
@@ -128,13 +129,17 @@ fn number(text: &str, points: &[char], group: Option<char>) -> Option<f64> {
     digits.parse().ok()
 }
 
-/// The text the field shows for `value`: three decimals, the language's
-/// separator as the point, and no `-0` (as GTK's own output, which weeds
-/// it out: gtkspinbutton.c:1306-1317).
+/// The text the field shows for `value`: rounded to three decimals,
+/// trailing zeros and then a bare point left out (`10` stays `10`), the
+/// language's separator as the point, and no `-0` (as GTK's own output,
+/// which weeds it out: gtkspinbutton.c:1306-1317). 1 is `1`, 2.5 is `2,5`
+/// in German, 0.0001 is `0`. It reads back as the same value as the three
+/// decimals untrimmed, so what [`committed`] takes doesn't change with it.
 pub fn shown(value: f64, language_separator: char) -> String {
     let fixed = format!("{value:.3}");
-    let fixed = if fixed == "-0.000" { "0.000" } else { &fixed };
-    fixed.replace('.', language_separator.encode_utf8(&mut [0; 4]))
+    let trimmed = fixed.trim_end_matches('0').trim_end_matches('.');
+    let trimmed = if trimmed == "-0" { "0" } else { trimmed };
+    trimmed.replace('.', language_separator.encode_utf8(&mut [0; 4]))
 }
 
 /// Makes `field` write its value as [`shown`] has it, in place of GTK's
@@ -157,9 +162,9 @@ pub fn write_in_language(field: &gtk::SpinButton, language_separator: char) {
 
 /// Makes `field` read its text by [`committed`]: anything can be typed and
 /// pasted (GTK's numeric filter, which lets in only the C locale's `.`, is
-/// off), what it reads is taken to the three decimals it shows, and text
-/// it can't read keeps the old value, which GTK then writes back
-/// (`IfValid`; gtkspinbutton.c:2551-2558 in GTK 4.24.1).
+/// off), what it reads is taken to the value it shows (three decimals at
+/// most), and text it can't read keeps the old value, which GTK then
+/// writes back (`IfValid`; gtkspinbutton.c:2551-2558 in GTK 4.24.1).
 pub fn read_in_language(field: &gtk::SpinButton, language_separator: char) {
     field.set_numeric(false);
     // Turning numeric off also makes the field's input purpose free-form
@@ -353,15 +358,84 @@ mod tests {
         }
     }
 
-    /// The value shown: three decimals and the language's separator.
+    /// The value shown: the language's separator as the point.
     #[test]
     fn the_value_is_shown_in_the_language() {
-        assert_eq!(super::shown(1.5, ','), "1,500");
-        assert_eq!(super::shown(1.5, '.'), "1.500");
-        assert_eq!(super::shown(-0.0004, ','), "0,000");
-        assert_eq!(super::shown(-1234.5, ','), "-1234,500");
-        assert_eq!(super::shown(1e9, ','), "1000000000,000");
-        assert_eq!(super::shown(1.5, '\u{66b}'), "1\u{66b}500");
+        assert_eq!(super::shown(1.5, ','), "1,5");
+        assert_eq!(super::shown(1.5, '.'), "1.5");
+        assert_eq!(super::shown(-0.0004, ','), "0");
+        assert_eq!(super::shown(-1234.5, ','), "-1234,5");
+        assert_eq!(super::shown(1e9, ','), "1000000000");
+        assert_eq!(super::shown(1.5, '\u{66b}'), "1\u{66b}5");
+    }
+
+    /// The value shown: at most three decimals, trailing zeros left out,
+    /// then a bare point (in that order, so `10` stays `10`), and no `-0`.
+    // 3.14159 is a value typed in the field, not an approximation of π.
+    #[allow(clippy::approx_constant)]
+    #[test]
+    fn the_value_is_shown_trimmed() {
+        for (value, want) in [
+            (1.0, "1"),
+            (2.5, "2.5"),
+            (0.125, "0.125"),
+            (10.0, "10"),
+            (100.0, "100"),
+            (1e9, "1000000000"),
+            (-1e9, "-1000000000"),
+            (0.0001, "0"),
+            (-0.0004, "0"),
+            (-0.0, "0"),
+            (0.0, "0"),
+            (3.14159, "3.142"),
+            (-1.5, "-1.5"),
+            (100.25, "100.25"),
+            (1.23456, "1.235"),
+            (0.0005, "0.001"),
+            (-0.0006, "-0.001"),
+            (-10.0, "-10"),
+            (1000.5, "1000.5"),
+        ] {
+            for separator in ['.', ',', '\u{66b}'] {
+                let want = want.replace('.', separator.encode_utf8(&mut [0; 4]));
+                assert_eq!(
+                    super::shown(value, separator),
+                    want,
+                    "{value} under {separator:?}"
+                );
+            }
+        }
+    }
+
+    /// The trimmed text reads back as the same value as (i)'s three
+    /// decimals untrimmed (22a15345's `shown`), so [`super::committed`]
+    /// takes what it took there, from any text.
+    #[test]
+    fn the_trim_takes_the_same_value() {
+        use super::{committed, shown};
+        let untrimmed = |v: f64, separator: char| {
+            let fixed = format!("{v:.3}");
+            let fixed = if fixed == "-0.000" { "0.000" } else { &fixed };
+            fixed.replace('.', separator.encode_utf8(&mut [0; 4]))
+        };
+        for separator in ['.', ',', '\u{66b}'] {
+            for k in -20_000..=20_000 {
+                for v in [
+                    f64::from(k) / 10_000.0,
+                    f64::from(k) * 0.1,
+                    f64::from(k) * 50_000.0 + 0.0625,
+                ] {
+                    let then = parse_variable(&untrimmed(v, separator), separator);
+                    assert_eq!(parse_variable(&shown(v, separator), separator), then, "{v}");
+                    let text = v
+                        .to_string()
+                        .replace('.', separator.encode_utf8(&mut [0; 4]));
+                    let then = parse_variable(&text, separator)
+                        .and_then(|v| parse_variable(&untrimmed(v, separator), separator));
+                    assert_eq!(committed(&text, separator), then, "{text}");
+                }
+            }
+        }
     }
 
     /// What is read is taken as the field will show it, through
