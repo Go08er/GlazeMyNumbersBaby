@@ -24,8 +24,10 @@ owner's rulings after it, which are kept outside this repository.
     it was.
   - A typed key whose button isn't on screen is heard, not drawn, in every
     theme.
-- **GMNB's base look is DGMNB's.** Sizes come from `appcore::metrics`, which
-  both apps read.
+- **GMNB and DGMNB have the same default look.** What sets them apart is that
+  DGMNB has no themes and is kept light on resources, so the look they share
+  must be cheap enough for DGMNB to draw. Sizes come from `appcore::metrics`,
+  which both apps read.
 - DGMNB gets the best support and stability there is. GMNB aims for simple,
   neat, compact code.
 
