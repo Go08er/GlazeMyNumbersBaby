@@ -236,6 +236,12 @@ someone works on a theme.
 
 ## Formatting, lints and packages
 
+[`tools/gates.sh`](../tools/gates.sh) runs everything CI does but the build
+with the minimum supported Rust, and `cargo fmt` and the metainfo files'
+validation besides. With `--release TAG` it also runs the checks the Packages
+workflow makes at a tag: the versions, the dates and the Flatpaks' sources.
+Its logs are in `target/gates/`. The parts, by hand:
+
 ```sh
 nix develop -c cargo fmt --all -- --check
 nix develop -c cargo clippy --workspace --all-targets --locked -- -D warnings

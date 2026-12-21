@@ -11,6 +11,9 @@ has and the list doesn't stops it, and one of another checksum is refused.
                                                 each manifest pins TAG (its tag,
                                                 and its commit if it has one),
                                                 and the list is TAG's lock
+    packaging/flatpak/check-sources.py --release TAG REV
+                                                the same before TAG is made, for
+                                                REV, the commit it will be on
 Run it after re-pinning the manifests at a release, with the list
 regenerated from the tag's lock (`nix run .#update-cargo-sources`). Between
 releases the manifests pin the last tag while the list follows the tree's
@@ -110,9 +113,9 @@ def listed():
 APPS = ["io.github.Go08er.GlazeMyNumbersBaby.json", "io.github.Go08er.DontGlazeMyNumbersBaby.json"]
 
 
-def pins(release=None):
+def pins(release=None, at=None):
     """Each app's manifest and the commit its git source pins. `release`, a
-    tag: each must name it, and pin its commit if it pins one (Astra's
+    tag: each must name it, and pin its commit (`at`'s) if it pins one (Astra's
     nineteenth review, E2: a tag's release was never checked against the
     manifests it ships)."""
     out = []
@@ -129,9 +132,9 @@ def pins(release=None):
                     sys.exit(f"check-sources: {name}: {len(gits)} git sources pinned")
                 git_source = gits[0]
                 if release is not None:
-                    tagged = git("rev-parse", "--verify", "--quiet", f"refs/tags/{release}^{{commit}}")
+                    tagged = git("rev-parse", "--verify", "--quiet", f"{at}^{{commit}}")
                     if tagged.returncode != 0:
-                        sys.exit(f"check-sources: no tag {release} in this clone")
+                        sys.exit(f"check-sources: no {at} in this clone")
                     if git_source.get("tag") != release:
                         sys.exit(f"check-sources: {name} pins the tag {git_source.get('tag')}, not {release}")
                     commit = git_source.get("commit", tagged.stdout.strip())
@@ -151,14 +154,16 @@ def pins(release=None):
 def main():
     crates, errors = listed()
     args = sys.argv[1:]
-    release = None
+    release = at = None
     if args[:1] == ["--release"]:
-        if len(args) != 2:
-            sys.exit("check-sources: --release TAG")
-        release, args = args[1], []
+        if len(args) not in (2, 3):
+            sys.exit("check-sources: --release TAG [REV]")
+        release = args[1]
+        at = args[2] if len(args) == 3 else f"refs/tags/{release}"
+        args = []
     # Both manifests, whichever locks are checked (E3: a REV asked, HEAD or
     # a tag, skipped them).
-    pinned = pins(release)
+    pinned = pins(release, at)
     revs = [(f"{rev} (asked)", rev) for rev in args] or [
         (f"{name}'s pin, {commit[:12]}", commit) for name, commit in pinned
     ]
