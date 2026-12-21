@@ -607,7 +607,7 @@ fn next(win: Rc<Window>, steps: std::cell::RefCell<VecDeque<Step>>, gap: u64) {
                             gdk::unicode_to_keyval(u32::from(c)),
                         )
                     };
-                    let _ = undo.key(key, gdk::ModifierType::empty());
+                    let _ = undo.key(key, 0, gdk::ModifierType::empty());
                     crate::paste::replace_selection(&text, c.encode_utf8(&mut [0; 4]));
                 }
             }
@@ -615,7 +615,7 @@ fn next(win: Rc<Window>, steps: std::cell::RefCell<VecDeque<Step>>, gap: u64) {
         Step::VarUndo => {
             if let Some((field, _)) = variable_field(&win) {
                 let ctrl = gdk::ModifierType::CONTROL_MASK;
-                let _ = crate::undo::attach(&field).key(gdk::Key::z, ctrl);
+                let _ = crate::undo::attach(&field).key(gdk::Key::z, 0, ctrl);
             }
         }
         Step::VarPaste(pasted) => {

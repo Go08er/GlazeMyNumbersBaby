@@ -106,14 +106,13 @@ enum KeyRole {
     Nothing,
 }
 
-fn key_role(key: gdk::Key, mods: gdk::ModifierType) -> KeyRole {
+fn key_role(key: gdk::Key, code: u32, mods: gdk::ModifierType) -> KeyRole {
     match key {
         gdk::Key::Undo => return KeyRole::Undo,
         gdk::Key::Redo => return KeyRole::Redo,
         _ => {}
     }
-    // Which key on the keyboard it is (`code`) matters to no chord here.
-    let Some(kp) = crate::keymap::key_press(key, 0, mods) else {
+    let Some(kp) = crate::keymap::key_press(key, code, mods) else {
         return KeyRole::Nothing;
     };
     match history::chord(&kp) {
@@ -193,7 +192,7 @@ pub fn attach(editable: &(impl IsA<gtk::Editable> + IsA<gtk::Widget>)) -> Rc<Fie
     let keys = gtk::EventControllerKey::new();
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
     let f = field.clone();
-    keys.connect_key_pressed(move |_, key, _, mods| f.key(key, mods));
+    keys.connect_key_pressed(move |_, key, code, mods| f.key(key, code, mods));
     widget.add_controller(keys);
     let click = gtk::GestureClick::builder()
         .button(0)
@@ -288,9 +287,10 @@ impl FieldUndo {
     pub(crate) fn key(
         self: &Rc<Self>,
         key: gdk::Key,
+        code: u32,
         mods: gdk::ModifierType,
     ) -> glib::Propagation {
-        match key_role(key, mods) {
+        match key_role(key, code, mods) {
             KeyRole::Undo => self.step(Chord::Undo),
             KeyRole::Redo => self.step(Chord::Redo),
             KeyRole::Types => {
@@ -385,6 +385,10 @@ mod tests {
         use gdk::Key as K;
         use gdk::ModifierType as M;
         let ctrl = M::CONTROL_MASK;
+        // Russian's я, on the Z key.
+        let ya = super::key_role(K::Cyrillic_ya, 44 + 8, ctrl);
+        assert_eq!(ya, KeyRole::Undo);
+        let key_role = |key, mods| super::key_role(key, 0, mods);
         assert_eq!(key_role(K::z, ctrl), KeyRole::Undo);
         assert_eq!(key_role(K::Z, ctrl | M::SHIFT_MASK), KeyRole::Redo);
         assert_eq!(key_role(K::y, ctrl), KeyRole::Redo);

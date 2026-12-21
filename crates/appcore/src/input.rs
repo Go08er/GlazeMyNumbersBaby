@@ -59,6 +59,10 @@ pub struct KeyPress {
     /// French one they type & é " ' ( unshifted). The keypad's digits are
     /// other keys, and have none.
     pub top_row: Option<u8>,
+    /// The letter this key has on a US layout, by its place, in lower
+    /// case, if it has one: what it is matched as where the layout types
+    /// another script's letter on it ([`KeyPress::lower`]).
+    pub letter: Option<char>,
 }
 
 impl KeyPress {
@@ -67,11 +71,13 @@ impl KeyPress {
     }
 
     /// `c` typed as on a US layout's main keyboard: Shift held for an
-    /// upper-case letter, and a digit typed by its key on the top row.
+    /// upper-case letter, a digit typed by its key on the top row, and a
+    /// letter by its own.
     pub fn char(c: char) -> Self {
         Self {
             shift: c.is_uppercase(),
             top_row: top_row_of(c),
+            letter: letter_of(c),
             ..Self::new(Key::Char(c))
         }
     }
@@ -85,6 +91,7 @@ impl KeyPress {
             keypad: false,
             decimal: false,
             top_row: None,
+            letter: None,
         }
     }
 
@@ -115,9 +122,17 @@ impl KeyPress {
         }
     }
 
-    /// Letter keys compared case-insensitively.
-    fn lower(&self) -> Option<char> {
-        self.text().map(|c| c.to_ascii_lowercase())
+    /// The character a letter's shortcut is matched by, in lower case:
+    /// the one the key types, or, where the layout types another script's
+    /// there (Russian, Greek, Hebrew), the letter the key has on a US
+    /// layout. Every letter of upstream's shortcuts, with Ctrl or Shift or
+    /// alone, is a VirtualKey (Resources.resw), which Windows gives the
+    /// keys so: a layout with Latin letters has its own (French's A is
+    /// where a US layout's Q is), and one without has the US layout's.
+    pub fn lower(&self) -> Option<char> {
+        let typed = self.text()?;
+        let place = self.letter.filter(|_| other_script(typed));
+        Some(place.unwrap_or(typed.to_ascii_lowercase()))
     }
 
     fn plain(&self) -> bool {
@@ -129,6 +144,19 @@ impl KeyPress {
 /// digit.
 fn top_row_of(c: char) -> Option<u8> {
     c.to_digit(10).and_then(|d| u8::try_from(d).ok())
+}
+
+/// The letter key that types `c` on a US layout, if it is a letter.
+fn letter_of(c: char) -> Option<char> {
+    c.is_ascii_alphabetic().then(|| c.to_ascii_lowercase())
+}
+
+/// Whether `c` is of a script other than the Latin one, as a layout for it
+/// types: Greek (U+0370) on, but for the Latin letters, the punctuation and
+/// the symbols that come after it. Not an accented Latin letter, which a
+/// layout with Latin letters of its own types.
+fn other_script(c: char) -> bool {
+    matches!(c, '\u{370}'..='\u{1dff}' | '\u{1f00}'..='\u{1fff}' | '\u{2c80}'..)
 }
 
 /// The decimal separator both apps show: the calculator's (calcvm's
@@ -414,16 +442,17 @@ pub enum WindowAction {
 /// down, with Ctrl held and neither Shift nor Alt
 /// (KeyboardShortcutManager.cs:654-658; the navigation view's Ctrl chord,
 /// MainPage.xaml.cs:368). The letter is matched as the calculator's Ctrl
-/// letters are ([`shortcut`]), by what it types, case aside: upstream's
+/// letters are ([`shortcut`]), by [`KeyPress::lower`]: upstream's
 /// VirtualKey `E` is the layout's E, wherever it is.
 pub fn window_shortcut(kp: &KeyPress) -> Option<WindowAction> {
     if kp.ctrl && !kp.alt {
         if !kp.shift && kp.lower() == Some('e') {
             return Some(WindowAction::SwitchMode(ViewMode::Date));
         }
-        match kp.key {
-            Key::Char('c' | 'C') | Key::Named(Named::Insert) => return Some(WindowAction::Copy),
-            Key::Char('v' | 'V') => return Some(WindowAction::Paste),
+        match kp.lower() {
+            Some('c') => return Some(WindowAction::Copy),
+            Some('v') => return Some(WindowAction::Paste),
+            _ if kp.is(Named::Insert) => return Some(WindowAction::Copy),
             _ => {}
         }
     }
@@ -731,8 +760,10 @@ pub fn parse_chord(chord: &str) -> Option<KeyPress> {
         }
     }
     kp.key = key?;
-    // A digit is the top row's, as a US layout types it.
+    // A digit is the top row's and a letter its own key's, as a US layout
+    // types them.
     kp.top_row = kp.text().and_then(top_row_of);
+    kp.letter = kp.text().and_then(letter_of);
     Some(kp)
 }
 
@@ -1519,6 +1550,55 @@ mod tests {
         }
     }
 
+    /// The letters are upstream's VirtualKeys: the letter the layout types,
+    /// wherever it is (a French A, on the US layout's Q key), and where it
+    /// types another script's, the US layout's letter of that key, alone
+    /// and with Shift or Ctrl, on the calculator, the window and a text
+    /// field. The characters stay what is typed.
+    #[test]
+    fn a_letter_of_another_script_is_its_keys() {
+        use CalcMode::*;
+        let on = |c: char, place: char| KeyPress {
+            letter: Some(place),
+            ..KeyPress::new(Key::Char(c))
+        };
+        let press = |b| Some(Action::Press(b));
+        // Russian, Ukrainian, Greek, Hebrew, Arabic, Thai, Korean.
+        for s in ['ы', 'і', 'σ', 'ד', 'س', 'ห', 'ㄴ'] {
+            assert_eq!(sc(Scientific, on(s, 's')), press(B::Sin), "{s}");
+            assert_eq!(sc(Scientific, on(s, 's').shift()), press(B::InvSin), "{s}");
+            assert_eq!(sc(Scientific, on(s, 's').ctrl()), press(B::Sinh), "{s}");
+            assert_eq!(sc(Standard, on(s, 'm').ctrl()), press(B::Memory), "{s}");
+            assert_eq!(sc(Programmer, on(s, 'f')), press(B::DIGITS[15]), "{s}");
+            let ctrl = |place| window_shortcut(&on(s, place).ctrl());
+            assert_eq!(
+                ctrl('e'),
+                Some(WindowAction::SwitchMode(ViewMode::Date)),
+                "{s}"
+            );
+            assert_eq!(ctrl('c'), Some(WindowAction::Copy), "{s}");
+            assert_eq!(ctrl('v'), Some(WindowAction::Paste), "{s}");
+            let undo = crate::history::chord(&on(s, 'z').ctrl());
+            assert_eq!(undo, Some(crate::history::Chord::Undo), "{s}");
+            assert_eq!(on(s, 's').text(), Some(s));
+        }
+        // A letter on no letter's key (Russian's б, on the US comma's).
+        let be = KeyPress::new(Key::Char('б'));
+        assert_eq!(sc(Scientific, be), None);
+        // The Latin layouts' own: AZERTY's a and q, QWERTZ's z, and an
+        // accented letter, which is no letter of upstream's.
+        assert_eq!(sc(Programmer, on('a', 'q')), press(B::DIGITS[10]));
+        assert_eq!(sc(Standard, on('q', 'a')), press(B::XPower2));
+        assert_eq!(sc(Scientific, on('z', 'y')), None);
+        assert_eq!(sc(Scientific, on('é', 'w').ctrl()), None);
+        assert_eq!(sc(Scientific, on('è', 't')), None);
+        // Dvorak's s, on the US semicolon's key, and its comma on W's.
+        assert_eq!(sc(Scientific, KeyPress::new(Key::Char('s'))), press(B::Sin));
+        assert_eq!(sc(Scientific, on(',', 'w')), None);
+        // A character stays the one typed: the Hebrew layout's / on Q.
+        assert_eq!(sc(Standard, on('/', 'q')), press(B::Divide));
+    }
+
     #[test]
     fn chord_tokens_and_scripts_parse() {
         assert_eq!(parse_chord("alt+3"), Some(KeyPress::char('3').alt()));
@@ -1528,7 +1608,7 @@ mod tests {
         );
         assert_eq!(
             parse_chord("ctrl+shift+d"),
-            Some(KeyPress::new(Key::Char('d')).ctrl().shift())
+            Some(KeyPress::char('d').ctrl().shift())
         );
         assert_eq!(parse_chord("f9"), Some(KeyPress::named(Named::F(9))));
         assert_eq!(parse_chord("ctrl+bogus"), None);

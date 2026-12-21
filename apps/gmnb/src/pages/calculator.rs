@@ -2231,6 +2231,7 @@ mod tests {
                     keypad: held & 8 != 0,
                     decimal: false,
                     top_row: None,
+                    letter: None,
                 });
             }
         }

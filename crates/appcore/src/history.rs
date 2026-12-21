@@ -35,10 +35,9 @@ pub fn chord(kp: &KeyPress) -> Option<Chord> {
     if !kp.ctrl || kp.alt {
         return None;
     }
-    match kp.key {
-        Key::Char('z' | 'Z') if kp.shift => Some(Chord::Redo),
-        Key::Char('z' | 'Z') => Some(Chord::Undo),
-        Key::Char('y' | 'Y') if !kp.shift => Some(Chord::Redo),
+    match (kp.lower()?, kp.shift) {
+        ('z', true) | ('y', false) => Some(Chord::Redo),
+        ('z', false) => Some(Chord::Undo),
         _ => None,
     }
 }

@@ -1374,11 +1374,11 @@ impl App {
                     e.end(shift);
                     changed = false;
                 }
-                Key::Char('a' | 'A') if ctrl && !alt => {
+                Key::Char(_) if ctrl && !alt && kp.lower() == Some('a') => {
                     e.select_all();
                     changed = false;
                 }
-                Key::Char('c' | 'C') if ctrl && !alt => {
+                Key::Char(_) if ctrl && !alt && kp.lower() == Some('c') => {
                     clip = Clip::Copy;
                     changed = false;
                 }
@@ -1394,8 +1394,8 @@ impl App {
                         _ => e.undo(),
                     };
                 }
-                Key::Char('x' | 'X') if ctrl && !alt => clip = Clip::Cut,
-                Key::Char('v' | 'V') if ctrl && !alt => clip = Clip::Paste,
+                Key::Char(_) if ctrl && !alt && kp.lower() == Some('x') => clip = Clip::Cut,
+                Key::Char(_) if ctrl && !alt && kp.lower() == Some('v') => clip = Clip::Paste,
                 Key::Named(Named::Insert) if shift => clip = Clip::Paste,
                 _ if !ctrl && !alt => match text {
                     Some(t) if !t.is_empty() && !t.chars().any(char::is_control) => e.type_in(t),
@@ -1925,6 +1925,7 @@ fn translate(
         keypad: location == KeyLocation::Numpad,
         decimal: decimal(physical),
         top_row: top_row(physical),
+        letter: letter(physical),
     })
 }
 
@@ -1956,6 +1957,43 @@ fn top_row(physical: PhysicalKey) -> Option<u8> {
         KeyCode::Digit7 => 7,
         KeyCode::Digit8 => 8,
         KeyCode::Digit9 => 9,
+        _ => return None,
+    })
+}
+
+/// The letter a key has on a US layout, by its place, whatever the layout
+/// types on it (`appcore`'s [`KeyPress::letter`]).
+fn letter(physical: PhysicalKey) -> Option<char> {
+    let PhysicalKey::Code(code) = physical else {
+        return None;
+    };
+    Some(match code {
+        KeyCode::KeyA => 'a',
+        KeyCode::KeyB => 'b',
+        KeyCode::KeyC => 'c',
+        KeyCode::KeyD => 'd',
+        KeyCode::KeyE => 'e',
+        KeyCode::KeyF => 'f',
+        KeyCode::KeyG => 'g',
+        KeyCode::KeyH => 'h',
+        KeyCode::KeyI => 'i',
+        KeyCode::KeyJ => 'j',
+        KeyCode::KeyK => 'k',
+        KeyCode::KeyL => 'l',
+        KeyCode::KeyM => 'm',
+        KeyCode::KeyN => 'n',
+        KeyCode::KeyO => 'o',
+        KeyCode::KeyP => 'p',
+        KeyCode::KeyQ => 'q',
+        KeyCode::KeyR => 'r',
+        KeyCode::KeyS => 's',
+        KeyCode::KeyT => 't',
+        KeyCode::KeyU => 'u',
+        KeyCode::KeyV => 'v',
+        KeyCode::KeyW => 'w',
+        KeyCode::KeyX => 'x',
+        KeyCode::KeyY => 'y',
+        KeyCode::KeyZ => 'z',
         _ => return None,
     })
 }
@@ -3360,6 +3398,37 @@ mod tests {
         for kp in none {
             assert_eq!(released(&kp, OPEN), None, "{kp:?}");
         }
+    }
+
+    /// A letter's shortcut is its key's where the layout types another
+    /// script's letter there (Russian's ы, on the S key, is sine, with Ctrl
+    /// sinh); a layout's own Latin letter stays it (a French A, on the US
+    /// Q's key).
+    #[test]
+    fn a_letter_of_another_script_is_known_by_its_place() {
+        use appcore::input::{Action, shortcut};
+        use calcvm::{Button as B, CalcMode, ShiftMode};
+        let run = |mode, text: &str, code, mods| {
+            let logical = WKey::Character(text.into());
+            let kp = translate(
+                &logical,
+                PhysicalKey::Code(code),
+                KeyLocation::Standard,
+                mods,
+            )
+            .unwrap();
+            shortcut(mode, &kp, ShiftMode::Arithmetic, '.')
+        };
+        let press = |b| Some(Action::Press(b));
+        let (none, ctrl) = (ModifiersState::empty(), ModifiersState::CONTROL);
+        let sci = CalcMode::Scientific;
+        assert_eq!(run(sci, "ы", KeyCode::KeyS, none), press(B::Sin));
+        assert_eq!(run(sci, "ы", KeyCode::KeyS, ctrl), press(B::Sinh));
+        assert_eq!(run(sci, "ь", KeyCode::KeyM, ctrl), press(B::Memory));
+        assert_eq!(
+            run(CalcMode::Programmer, "a", KeyCode::KeyQ, none),
+            press(B::DIGITS[10])
+        );
     }
 
     /// The keypad's decimal key is known by its place, whatever it types:

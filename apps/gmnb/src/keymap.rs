@@ -44,6 +44,7 @@ pub fn key_press(key: gdk::Key, code: u32, mods: gdk::ModifierType) -> Option<Ke
         keypad: key.name().is_some_and(|n| n.starts_with("KP_")),
         decimal: decimal(code),
         top_row: top_row(code),
+        letter: letter(code),
     })
 }
 
@@ -70,6 +71,18 @@ fn top_row(code: u32) -> Option<u8> {
     (KEY_1..=KEY_0)
         .contains(&code)
         .then(|| ((code - KEY_1 + 1) % 10) as u8)
+}
+
+/// The letter `code`'s key has on a US layout, by its place (`appcore`'s
+/// [`KeyPress::letter`]): the kernel's `KEY_Q` (16), `KEY_A` (30) and
+/// `KEY_Z` (44) begin its three rows, whatever the layout types on them.
+fn letter(code: u32) -> Option<char> {
+    [(16, "qwertyuiop"), (30, "asdfghjkl"), (44, "zxcvbnm")]
+        .into_iter()
+        .find_map(|(first, row)| {
+            let i = code.checked_sub(first + 8)?;
+            row.chars().nth(i as usize)
+        })
 }
 
 #[cfg(test)]
@@ -149,6 +162,40 @@ mod tests {
         assert_eq!(top_row(11 + 8), Some(0));
         assert_eq!(top_row(12 + 8), None);
         assert_eq!(top_row(1 + 8), None);
+    }
+
+    /// A letter's shortcut is its key's where the layout types another
+    /// script's letter there: Russian's ы, on the S key, is sine, with Ctrl
+    /// sinh, and its ь, on M, Ctrl+M. A French A, on the US Q's key, is A.
+    #[test]
+    fn a_letter_of_another_script_is_known_by_its_place() {
+        use appcore::input::{Action, shortcut};
+        use calcvm::{Button as B, CalcMode, ShiftMode};
+        let run = |mode, key, code, mods| {
+            let kp = key_press(key, code, mods).unwrap();
+            shortcut(mode, &kp, ShiftMode::Arithmetic, '.')
+        };
+        let press = |b| Some(Action::Press(b));
+        let none = gdk::ModifierType::empty();
+        let ctrl = gdk::ModifierType::CONTROL_MASK;
+        let (q, s, m) = (16 + 8, 31 + 8, 50 + 8);
+        let sci = CalcMode::Scientific;
+        assert_eq!(run(sci, gdk::Key::Cyrillic_yeru, s, none), press(B::Sin));
+        assert_eq!(run(sci, gdk::Key::Cyrillic_yeru, s, ctrl), press(B::Sinh));
+        assert_eq!(
+            run(sci, gdk::Key::Cyrillic_softsign, m, ctrl),
+            press(B::Memory)
+        );
+        assert_eq!(
+            run(CalcMode::Programmer, gdk::Key::a, q, none),
+            press(B::DIGITS[10])
+        );
+        let row = |codes: std::ops::Range<u32>| codes.filter_map(|c| letter(c + 8)).collect();
+        let (top, home, bottom): (String, String, String) = (row(14..30), row(28..44), row(42..57));
+        assert_eq!(top, "qwertyuiop");
+        assert_eq!(home, "asdfghjkl");
+        assert_eq!(bottom, "zxcvbnm");
+        assert_eq!(letter(0), None);
     }
 
     /// The keypad's decimal key is known by its keycode, whatever it
