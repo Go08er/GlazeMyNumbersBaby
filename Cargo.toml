@@ -24,7 +24,6 @@ edition = "2024"
 license = "MIT"
 rust-version = "1.92"
 authors = ["Microsoft Corporation (original Windows Calculator)", "GMNB contributors (Rust port)"]
-repository = "https://github.com/Go08er/GlazeMyNumbersBaby"
 
 [workspace.dependencies]
 ratpack = { path = "crates/ratpack" }

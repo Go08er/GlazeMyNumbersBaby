@@ -144,11 +144,11 @@ fn main() -> glib::ExitCode {
     // It isn't set after adw::init(): by the time that returns, GTK, GLib
     // and Pango have threads of their own, and fontconfig's reads the
     // numeric locale (FcStrtod's localeconv() then strtod, fcstr.c:43-97)
-    // while LC_NUMERIC would change under it. LC_NUMERIC is "C" because Luau reads a number with
-    // strtod, which follows it (Parser.cpp:4222-4227 in Luau 748): under a
-    // comma language every theme's engine failed on GMNB's own `0.5`
-    // (gmnb.ease, gmnb-theme's library.rs:233-250) as a "Malformed
-    // number", and no theme loaded. The rest of the language stays.
+    // while LC_NUMERIC would change under it. LC_NUMERIC is "C" because
+    // Luau reads a number with strtod, which follows it (Parser.cpp:4222-4227
+    // in Luau 748): under a comma language every theme's engine failed on
+    // GMNB's own `0.5` (gmnb.ease, gmnb-theme's library.rs:233-250) as a
+    // "Malformed number", and no theme loaded. The rest of the language stays.
     // Graphing's variable values (a SpinButton), which GTK would show and
     // read with "." now, show the language's separator and read it and "."
     // by a rule of their own, to the three decimals at most they show,

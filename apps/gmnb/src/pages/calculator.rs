@@ -1971,8 +1971,6 @@ impl CalculatorPage {
         }
     }
 
-    /// Ctrl+H (the history, in the sheet while narrow) and Ctrl+Shift+D
-    /// (clear it).
     /// Runs `action`, a key typed for the page.
     fn typed(self: &Rc<Self>, action: Action) {
         match action {

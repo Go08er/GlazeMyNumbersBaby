@@ -238,7 +238,9 @@ focus_equation() { focus_on Equation; }
 settext() { atspi settext "$app" Equation "$1" || fail "SetTextContents refused"; settle; }
 
 edit() {
-  keys -M alt -k 3 -m alt
+  # Alt+3 is the key's place (KEY_3, 4). wtype numbers the keys of a run from
+  # 1 as they come: three that do nothing go first.
+  keys -k F13 -k F14 -k F15 -M alt -k 3 -m alt
   settle
   for _ in $(seq 20); do atspi text "$app" Equation >/dev/null 2>&1 && break; sleep 0.5; done
   focus_equation

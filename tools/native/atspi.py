@@ -35,16 +35,16 @@ from gi.repository import Atspi, Gio, GLib  # noqa: E402
 
 def enable():
     """Ask at-spi-bus-launcher to switch accessibility on, so toolkits export.
-    Retries while the launcher is still starting."""
+    Retries while the launcher is still starting. (at-spi2-core 2.62 has no
+    ScreenReaderEnabled any more; IsEnabled is enough.)"""
     bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
     end = time.time() + 10
     while True:
         try:
-            for prop in ("IsEnabled", "ScreenReaderEnabled"):
-                bus.call_sync(
-                    "org.a11y.Bus", "/org/a11y/bus", "org.freedesktop.DBus.Properties",
-                    "Set", GLib.Variant("(ssv)", ("org.a11y.Status", prop, GLib.Variant("b", True))),
-                    None, Gio.DBusCallFlags.NONE, 3000, None)
+            bus.call_sync(
+                "org.a11y.Bus", "/org/a11y/bus", "org.freedesktop.DBus.Properties",
+                "Set", GLib.Variant("(ssv)", ("org.a11y.Status", "IsEnabled", GLib.Variant("b", True))),
+                None, Gio.DBusCallFlags.NONE, 3000, None)
             return
         except GLib.Error as e:
             if time.time() > end:

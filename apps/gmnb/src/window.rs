@@ -1122,12 +1122,12 @@ impl Window {
         this
     }
 
-    /// Whether the navigation sidebar is open (`GMNB_STEPS`' `sidebar`).
     /// The mode showing.
     pub fn mode(&self) -> ViewMode {
         self.mode.get()
     }
 
+    /// Whether the navigation sidebar is open (`GMNB_STEPS`' `sidebar`).
     pub fn sidebar_open(&self) -> bool {
         self.split.shows_sidebar()
     }

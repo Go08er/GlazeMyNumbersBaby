@@ -65,8 +65,7 @@ pub struct CalcPanel {
 
 /// What activating a row does, given the row.
 type RowAction = Rc<dyn Fn(&gtk::ListBoxRow)>;
-/// What an item's operation is told: the item, the operation, and the
-/// button on it that asked for it (none for a recall by its row).
+/// What the tab just shown is told by: its name.
 type TabShown = Box<dyn Fn(&str)>;
 type MemoryOp = Box<dyn Fn(usize, MemOp, Option<&gtk::Widget>)>;
 
