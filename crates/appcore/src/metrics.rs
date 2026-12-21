@@ -445,14 +445,24 @@ pub mod programmer {
     pub const BAR_PAD_Y: f32 = 2.0;
     /// The two keypad switches' width.
     pub const BAR_SWITCH_W: f32 = 36.0;
-    /// Word size, bitwise and bit shift buttons' widths and insets.
+    /// Word size, bitwise and bit shift buttons' widths and inset.
     pub const WORD_W: f32 = 76.0;
-    pub const WORD_INSET: f32 = 4.0;
     pub const BITWISE_W: f32 = 86.0;
     pub const SHIFT_W: f32 = 86.0;
     pub const BAR_BUTTON_INSET: f32 = 2.0;
     /// The M▾ and MS buttons' widths.
     pub const MEMORY_BUTTON_W: f32 = 40.0;
+
+    /// How much of its width each of the bar's text buttons (word size,
+    /// Bitwise, Bit shift, MS, M▾) has in a bar `width` wide: all of it,
+    /// or the same part each where they don't fit beside the two keypad
+    /// switches (in the default window they don't), as Windows
+    /// Calculator's columns narrow with the window.
+    pub fn bar_share(width: f32) -> f32 {
+        let text_buttons = WORD_W + BITWISE_W + SHIFT_W + 2.0 * MEMORY_BUTTON_W;
+        ((width - 2.0 * BAR_SWITCH_W) / text_buttons).clamp(0.0, 1.0)
+    }
+
     /// The bit grid: padding top and bottom, rows, gap between
     /// nibbles, gap between bits, the index's height and a bit
     /// button's inset top and bottom.

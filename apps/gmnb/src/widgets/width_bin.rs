@@ -13,6 +13,9 @@ use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 
 type WidthFn = Box<dyn Fn(i32)>;
+/// How much of their widths a [`Strip`]'s sharing slots have, from the
+/// strip's width.
+type ShareOf = fn(f32) -> f32;
 
 mod imp {
     use super::*;
@@ -190,11 +193,16 @@ mod imp {
         /// runs on past its end (a line of text, as DGMNB sets one from
         /// its rect's start), where any other is centred on its room.
         pub keep_start: bool,
+        /// It has [`Strip::share`] of `width`.
+        pub shares: bool,
     }
 
     #[derive(Default)]
     pub struct Strip {
         pub slots: RefCell<Vec<(gtk::Widget, Slot)>>,
+        /// How much of their widths the slots that share have, from the
+        /// strip's width.
+        pub share: Cell<Option<ShareOf>>,
     }
 
     #[glib::object_subclass]
@@ -217,8 +225,8 @@ mod imp {
         fn measure(&self, orientation: gtk::Orientation, _for_size: i32) -> (i32, i32, i32, i32) {
             let slots = self.slots.borrow();
             if orientation == gtk::Orientation::Horizontal {
-                // DGMNB's rows overlap in a narrow window rather than
-                // widen it: the strip asks for no width of its own.
+                // DGMNB's rows never widen a narrow window: the strip asks
+                // for no width of its own.
                 let nat: f32 = slots.iter().map(|(_, s)| s.width).sum();
                 return (0, nat.ceil() as i32, -1, -1);
             }
@@ -233,15 +241,17 @@ mod imp {
 
         /// As DGMNB takes its row apart (`Rect::take_left`,
         /// `take_right`): each slot from what is left of the row, no
-        /// wider than that (in a narrow window the last get less, down to
-        /// none, and their buttons overlap about the room's middle).
+        /// wider than that (where the slots don't share and the row is too
+        /// narrow, the last get less, down to none).
         fn size_allocate(&self, width: i32, height: i32, _baseline: i32) {
+            let share = self.share.get().map_or(1.0, |share| share(width as f32));
             let (mut start, mut end) = (0.0, width as f32);
             for (w, s) in self.slots.borrow().iter() {
                 if !w.is_visible() {
                     continue;
                 }
-                let wide = s.width.min(end - start).max(0.0);
+                let own = if s.shares { s.width * share } else { s.width };
+                let wide = own.min(end - start).max(0.0);
                 let x = if s.end {
                     end -= wide;
                     end
@@ -370,8 +380,8 @@ impl FixedBin {
 glib::wrapper! {
     /// A row of slots, as DGMNB lays out the programmer bar: each child in
     /// so many pixels from the start, or from the end, whatever the row's
-    /// width (in a narrow window they overlap, as DGMNB's do, rather than
-    /// widen it).
+    /// width, or in its share of them ([`Strip::share`]). It never widens a
+    /// narrow window.
     pub struct Strip(ObjectSubclass<imp::Strip>)
         @extends gtk::Widget,
         @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
@@ -394,18 +404,34 @@ impl Strip {
                 width,
                 inset,
                 keep_start: false,
+                shares: false,
             },
         ));
+    }
+
+    /// How much of their widths the children that share have, from the
+    /// strip's width ([`Strip::share`] says which do).
+    pub fn set_share(&self, share: ShareOf) {
+        self.imp().share.set(Some(share));
+    }
+
+    /// A child (appended) whose room narrows with the strip.
+    pub fn share(&self, child: &impl IsA<gtk::Widget>) {
+        self.change_slot(child, |slot| slot.shares = true);
     }
 
     /// A child (appended from the start) that is wider than its room
     /// starts at the room's start and runs past its end, rather than
     /// being centred on the room: a line of text.
     pub fn keep_start(&self, child: &impl IsA<gtk::Widget>) {
+        self.change_slot(child, |slot| slot.keep_start = true);
+    }
+
+    fn change_slot(&self, child: &impl IsA<gtk::Widget>, change: impl Fn(&mut imp::Slot)) {
         let child = child.as_ref();
         for (w, slot) in self.imp().slots.borrow_mut().iter_mut() {
             if w == child {
-                slot.keep_start = true;
+                change(slot);
             }
         }
         self.queue_allocate();

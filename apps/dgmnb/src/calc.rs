@@ -1104,6 +1104,7 @@ impl CalcPage {
 
     fn programmer_bar(&mut self, f: &mut Frame, r: Rect) {
         let r = r.inset_xy(0.0, mpg::BAR_PAD_Y);
+        let share = mpg::bar_share(r.w);
         let (full, rest) = r.take_left(mpg::BAR_SWITCH_W);
         f.icon_button(
             id("full-keypad"),
@@ -1130,10 +1131,10 @@ impl CalcPage {
             WordSize::Word => "WORD",
             WordSize::Byte => "BYTE",
         };
-        let (w, rest) = rest.take_left(mpg::WORD_W);
+        let (w, rest) = rest.take_left(mpg::WORD_W * share);
         f.button(
             id("word"),
-            w.inset_xy(mpg::WORD_INSET, 0.0),
+            w.inset_xy(mpg::BAR_BUTTON_INSET, 0.0),
             word,
             CAPTION,
             msg(Msg::Word),
@@ -1146,7 +1147,7 @@ impl CalcPage {
             appcore::keys::word_size_button_name(self.vm.word_size()),
             "Word size (F2/F3/F4/F12)",
         );
-        let (bw, rest) = rest.take_left(mpg::BITWISE_W);
+        let (bw, rest) = rest.take_left(mpg::BITWISE_W * share);
         f.button(
             id("bitwise-btn"),
             bw.inset_xy(mpg::BAR_BUTTON_INSET, 0.0),
@@ -1157,7 +1158,7 @@ impl CalcPage {
             Some(self.popup == Some(Popup::Bitwise)),
             false,
         );
-        let (sh, rest) = rest.take_left(mpg::SHIFT_W);
+        let (sh, rest) = rest.take_left(mpg::SHIFT_W * share);
         f.button(
             id("shift-btn"),
             sh.inset_xy(mpg::BAR_BUTTON_INSET, 0.0),
@@ -1168,7 +1169,7 @@ impl CalcPage {
             Some(self.popup == Some(Popup::Shift)),
             false,
         );
-        let (mt, rest) = rest.take_right(mpg::MEMORY_BUTTON_W);
+        let (mt, rest) = rest.take_right(mpg::MEMORY_BUTTON_W * share);
         f.button(
             id("mem-toggle"),
             mt,
@@ -1180,7 +1181,7 @@ impl CalcPage {
             false,
         );
         describe(f, "Memory", "Memory");
-        let (ms, _) = rest.take_right(mpg::MEMORY_BUTTON_W);
+        let (ms, _) = rest.take_right(mpg::MEMORY_BUTTON_W * share);
         let mid = id(("mem", B::Memory as u32));
         self.lit(f, mid, B::Memory);
         f.button(
@@ -1738,6 +1739,38 @@ mod tests {
         assert_eq!(p.popup, None);
         laid_out(&mut p, 800.0, true);
         assert!(!p.docked);
+    }
+
+    /// The programmer bar's buttons lie beside each other at every width:
+    /// in the least window (300), in the default one (360), where MS and M▾
+    /// lay on each other, and where the bar has room to spare.
+    #[test]
+    fn the_programmer_bars_buttons_lie_apart() {
+        for width in [300.0, 360.0, 420.0] {
+            let mut p = CalcPage::new(None);
+            p.set_mode(CalcMode::Programmer);
+            assert!(type_keys(&mut p, "{ctrl+m}", false), "MS");
+            let hits = laid_out(&mut p, width, false);
+            let bar = [
+                id("full-keypad"),
+                id("bit-keypad"),
+                id("word"),
+                id("bitwise-btn"),
+                id("shift-btn"),
+                id(("mem", B::Memory as u32)),
+                id("mem-toggle"),
+            ]
+            .map(|which| {
+                let hit = hits.iter().find(|h| h.id == which);
+                hit.unwrap_or_else(|| panic!("{which:?} at {width}")).rect
+            });
+            for pair in bar.windows(2) {
+                assert!(
+                    pair[0].w >= 24.0 && pair[0].right() <= pair[1].x + 0.01,
+                    "at {width}: {pair:?}"
+                );
+            }
+        }
     }
 
     /// The wide programmer bar's M▾ shows the docked Memory list and opens

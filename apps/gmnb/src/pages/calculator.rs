@@ -753,8 +753,10 @@ impl CalculatorPage {
         b.append(&radix_box);
 
         // The bar, DGMNB's: the two keypads, word size, Bitwise ▾ and Bit
-        // shift ▾; MS and M▾ at its end. 36 high, its buttons 2 in.
+        // shift ▾; MS and M▾ at its end. 36 high, its buttons 2 in; those
+        // with text narrow with it.
         let bar = Strip::new();
+        bar.set_share(mpg::bar_share);
         bar.add_css_class("wc-plain");
         bar.add_css_class("wc-short-row");
         bar.set_height_request(mpg::BAR_H as i32);
@@ -780,7 +782,8 @@ impl CalculatorPage {
                 p.set_word(next);
             }
         });
-        in_bar(word.upcast_ref(), mpg::WORD_W, mpg::WORD_INSET);
+        in_bar(word.upcast_ref(), mpg::WORD_W, mpg::BAR_BUTTON_INSET);
+        bar.share(&word);
         // Named as upstream's ("Quadruple Word toggle"): it shows "QWORD".
         crate::a11y::name_button(
             &word,
@@ -840,8 +843,10 @@ impl CalculatorPage {
             .build();
         let bw_btn = chevron_menu(&self.ctx, "Bitwise", "wc-text-flyout", &bw_pop);
         in_bar(bw_btn.upcast_ref(), mpg::BITWISE_W, mpg::BAR_BUTTON_INSET);
+        bar.share(&bw_btn);
         let shift_btn = chevron_menu(&self.ctx, "Bit shift", "wc-text-flyout", &shift_pop);
         in_bar(shift_btn.upcast_ref(), mpg::SHIFT_W, mpg::BAR_BUTTON_INSET);
+        bar.share(&shift_btn);
         // MS and M▾ from the end: M▾ last, as DGMNB's.
         let mem = self.memory_row(false);
         let mut buttons = Vec::new();
@@ -855,6 +860,7 @@ impl CalculatorPage {
             button.set_margin_top(mpg::BAR_PAD_Y as i32);
             button.set_margin_bottom(mpg::BAR_PAD_Y as i32);
             bar.append(button, true, mpg::MEMORY_BUTTON_W, 0.0);
+            bar.share(button);
         }
         self.mem_rows.borrow_mut().retain(|r| r != &mem);
         b.append(&bar);
