@@ -143,13 +143,13 @@ Rust crates
 
 ------------------------------------------------------------------------
 Apache License 2.0
-Used by: cranelift-bforest 0.123.24, cranelift-codegen 0.123.24,
-  cranelift-codegen-shared 0.123.24, cranelift-control 0.123.24,
-  cranelift-entity 0.123.24, cranelift-frontend 0.123.24,
-  cranelift-native 0.123.24, regalloc2 0.12.2, target-lexicon 0.13.5,
-  wasmtime 36.0.24, wasmtime-environ 36.0.24,
-  wasmtime-internal-cranelift 36.0.24, wasmtime-internal-unwinder
-  36.0.24
+Used by: cranelift-bforest 0.123.25, cranelift-codegen 0.123.25,
+  cranelift-codegen-shared 0.123.25, cranelift-control 0.123.25,
+  cranelift-entity 0.123.25, cranelift-frontend 0.123.25,
+  cranelift-native 0.123.25, regalloc2 0.12.2, target-lexicon 0.13.5,
+  wasmtime 36.0.25, wasmtime-environ 36.0.25,
+  wasmtime-internal-cranelift 36.0.25, wasmtime-internal-unwinder
+  36.0.25
 
                                  Apache License
                            Version 2.0, January 2004
@@ -2816,6 +2816,7 @@ Copyright 2013-2014 RAD Game Tools and Valve Software
 Copyright 2010-2014 Rich Geldreich and Tenacious Software LLC
 Copyright (c) 2017 Frommi
 Copyright (c) 2017-2024 oyvindln
+
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -5568,13 +5569,13 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------
-Used by: cranelift-assembler-x64 0.123.24, cranelift-bitset 0.123.24,
-  pulley-interpreter 36.0.24, pulley-macros 36.0.24, wasm-encoder
+Used by: cranelift-assembler-x64 0.123.25, cranelift-bitset 0.123.25,
+  pulley-interpreter 36.0.25, pulley-macros 36.0.25, wasm-encoder
   0.236.1, wasmparser 0.236.1, wasmprinter 0.236.1,
-  wasmtime-internal-asm-macros 36.0.24,
-  wasmtime-internal-jit-icache-coherence 36.0.24, wasmtime-internal-math
-  36.0.24, wasmtime-internal-slab 36.0.24,
-  wasmtime-internal-versioned-export-macros 36.0.24
+  wasmtime-internal-asm-macros 36.0.25,
+  wasmtime-internal-jit-icache-coherence 36.0.25, wasmtime-internal-math
+  36.0.25, wasmtime-internal-slab 36.0.25,
+  wasmtime-internal-versioned-export-macros 36.0.25
 
 wasmtime's and Cranelift's crates published without licence files, and
 wasm-tools' wasm-encoder, wasmparser and wasmprinter
@@ -5583,15 +5584,15 @@ These crates are published without licence files. Their Cargo.toml give
 their licence and the repository they were published from.
 
 From the Bytecode Alliance's wasmtime repository
-(https://github.com/bytecodealliance/wasmtime), as wasmtime 36.0.24 and
-cranelift-codegen 0.123.24 were, under "Apache-2.0 WITH LLVM-exception",
+(https://github.com/bytecodealliance/wasmtime), as wasmtime 36.0.25 and
+cranelift-codegen 0.123.25 were, under "Apache-2.0 WITH LLVM-exception",
 whose text is wasmtime's LICENSE below:
-  cranelift-assembler-x64 0.123.24 and cranelift-bitset 0.123.24 (The
-  Cranelift Project Developers); pulley-interpreter 36.0.24 and
-  pulley-macros 36.0.24 (The Pulley Project Developers);
+  cranelift-assembler-x64 0.123.25 and cranelift-bitset 0.123.25 (The
+  Cranelift Project Developers); pulley-interpreter 36.0.25 and
+  pulley-macros 36.0.25 (The Pulley Project Developers);
   wasmtime-internal-asm-macros, wasmtime-internal-jit-icache-coherence,
   wasmtime-internal-math, wasmtime-internal-slab and
-  wasmtime-internal-versioned-export-macros 36.0.24 (The Wasmtime Project
+  wasmtime-internal-versioned-export-macros 36.0.25 (The Wasmtime Project
   Developers).
 
 From the Bytecode Alliance's wasm-tools repository
@@ -5603,8 +5604,8 @@ text is the same LICENSE:
   2020, 2024 Mozilla Foundation", under the Apache License, Version 2.0);
   wasmprinter 0.236.1 (Alex Crichton).
 
-wasmtime 36.0.24's LICENSE (byte for byte the same as cranelift-codegen
-0.123.24's and regalloc2 0.12.2's)
+wasmtime 36.0.25's LICENSE (byte for byte the same as cranelift-codegen
+0.123.25's and regalloc2 0.12.2's)
 --------------------------------------------------------------------------
 
 

@@ -873,170 +873,170 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/cranelift-assembler-x64/cranelift-assembler-x64-0.123.24.crate",
-        "sha256": "8b08739c0f04a8abf8476889b15b3182a4b361613818fa5abe09cfc23df764cf",
-        "dest": "cargo/vendor/cranelift-assembler-x64-0.123.24"
+        "url": "https://static.crates.io/crates/cranelift-assembler-x64/cranelift-assembler-x64-0.123.25.crate",
+        "sha256": "0f4962cd93c0895f0b2264349030490f1f13e75f081fa8cc3c14ce87bd90177e",
+        "dest": "cargo/vendor/cranelift-assembler-x64-0.123.25"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"8b08739c0f04a8abf8476889b15b3182a4b361613818fa5abe09cfc23df764cf\", \"files\": {}}",
-        "dest": "cargo/vendor/cranelift-assembler-x64-0.123.24",
+        "contents": "{\"package\": \"0f4962cd93c0895f0b2264349030490f1f13e75f081fa8cc3c14ce87bd90177e\", \"files\": {}}",
+        "dest": "cargo/vendor/cranelift-assembler-x64-0.123.25",
         "dest-filename": ".cargo-checksum.json"
     },
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/cranelift-assembler-x64-meta/cranelift-assembler-x64-meta-0.123.24.crate",
-        "sha256": "22cd7823f040c1c2cc054a82cd904cdf7fa0d7f08bbac88ba7271d10960d9538",
-        "dest": "cargo/vendor/cranelift-assembler-x64-meta-0.123.24"
+        "url": "https://static.crates.io/crates/cranelift-assembler-x64-meta/cranelift-assembler-x64-meta-0.123.25.crate",
+        "sha256": "504fd50d95541c53f68aa8d362971b5820e127e743ee88ef17d0db34cb3b89e2",
+        "dest": "cargo/vendor/cranelift-assembler-x64-meta-0.123.25"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"22cd7823f040c1c2cc054a82cd904cdf7fa0d7f08bbac88ba7271d10960d9538\", \"files\": {}}",
-        "dest": "cargo/vendor/cranelift-assembler-x64-meta-0.123.24",
+        "contents": "{\"package\": \"504fd50d95541c53f68aa8d362971b5820e127e743ee88ef17d0db34cb3b89e2\", \"files\": {}}",
+        "dest": "cargo/vendor/cranelift-assembler-x64-meta-0.123.25",
         "dest-filename": ".cargo-checksum.json"
     },
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/cranelift-bforest/cranelift-bforest-0.123.24.crate",
-        "sha256": "732ac7753ea4425afd7e6520637eed5fc59ab59dd7e61db1b07ec22e0e72d18b",
-        "dest": "cargo/vendor/cranelift-bforest-0.123.24"
+        "url": "https://static.crates.io/crates/cranelift-bforest/cranelift-bforest-0.123.25.crate",
+        "sha256": "5f75d82566cbb8ef37c9275e71dc8a12549ae9313189e81a62337b14572b6c5f",
+        "dest": "cargo/vendor/cranelift-bforest-0.123.25"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"732ac7753ea4425afd7e6520637eed5fc59ab59dd7e61db1b07ec22e0e72d18b\", \"files\": {}}",
-        "dest": "cargo/vendor/cranelift-bforest-0.123.24",
+        "contents": "{\"package\": \"5f75d82566cbb8ef37c9275e71dc8a12549ae9313189e81a62337b14572b6c5f\", \"files\": {}}",
+        "dest": "cargo/vendor/cranelift-bforest-0.123.25",
         "dest-filename": ".cargo-checksum.json"
     },
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/cranelift-bitset/cranelift-bitset-0.123.24.crate",
-        "sha256": "d50efbbde7ddc7eae13b325f783d06308fb653ed2b91fb431ce266988d5e0d6f",
-        "dest": "cargo/vendor/cranelift-bitset-0.123.24"
+        "url": "https://static.crates.io/crates/cranelift-bitset/cranelift-bitset-0.123.25.crate",
+        "sha256": "7e956520eb25217e8ef33d2cfce54cb66e455092c27dc966d11c860d377cbd8b",
+        "dest": "cargo/vendor/cranelift-bitset-0.123.25"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"d50efbbde7ddc7eae13b325f783d06308fb653ed2b91fb431ce266988d5e0d6f\", \"files\": {}}",
-        "dest": "cargo/vendor/cranelift-bitset-0.123.24",
+        "contents": "{\"package\": \"7e956520eb25217e8ef33d2cfce54cb66e455092c27dc966d11c860d377cbd8b\", \"files\": {}}",
+        "dest": "cargo/vendor/cranelift-bitset-0.123.25",
         "dest-filename": ".cargo-checksum.json"
     },
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/cranelift-codegen/cranelift-codegen-0.123.24.crate",
-        "sha256": "c35cea5163b5f70bc1c6fc74fe9caf9f5acb2a5d8f096c1e8073de532ad5697f",
-        "dest": "cargo/vendor/cranelift-codegen-0.123.24"
+        "url": "https://static.crates.io/crates/cranelift-codegen/cranelift-codegen-0.123.25.crate",
+        "sha256": "70dd4dd47cd8761bfbf432919f2d805b6cc2e9396c57d4eabbb12ac5118578c8",
+        "dest": "cargo/vendor/cranelift-codegen-0.123.25"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"c35cea5163b5f70bc1c6fc74fe9caf9f5acb2a5d8f096c1e8073de532ad5697f\", \"files\": {}}",
-        "dest": "cargo/vendor/cranelift-codegen-0.123.24",
+        "contents": "{\"package\": \"70dd4dd47cd8761bfbf432919f2d805b6cc2e9396c57d4eabbb12ac5118578c8\", \"files\": {}}",
+        "dest": "cargo/vendor/cranelift-codegen-0.123.25",
         "dest-filename": ".cargo-checksum.json"
     },
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/cranelift-codegen-meta/cranelift-codegen-meta-0.123.24.crate",
-        "sha256": "205b0f7d5ee6f4f2c6ad5d1c0b8d0a222ce31da73f1c6ce47f4b8e4fa015b76f",
-        "dest": "cargo/vendor/cranelift-codegen-meta-0.123.24"
+        "url": "https://static.crates.io/crates/cranelift-codegen-meta/cranelift-codegen-meta-0.123.25.crate",
+        "sha256": "ae916ce34f7cb1f5e686073fc3cf66c2d21647c5610f30267e4154f7185cc8d4",
+        "dest": "cargo/vendor/cranelift-codegen-meta-0.123.25"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"205b0f7d5ee6f4f2c6ad5d1c0b8d0a222ce31da73f1c6ce47f4b8e4fa015b76f\", \"files\": {}}",
-        "dest": "cargo/vendor/cranelift-codegen-meta-0.123.24",
+        "contents": "{\"package\": \"ae916ce34f7cb1f5e686073fc3cf66c2d21647c5610f30267e4154f7185cc8d4\", \"files\": {}}",
+        "dest": "cargo/vendor/cranelift-codegen-meta-0.123.25",
         "dest-filename": ".cargo-checksum.json"
     },
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/cranelift-codegen-shared/cranelift-codegen-shared-0.123.24.crate",
-        "sha256": "63ec81f00c3dcc5044537510e101904f541e0ac504f5443e3e3fe38451f6c38c",
-        "dest": "cargo/vendor/cranelift-codegen-shared-0.123.24"
+        "url": "https://static.crates.io/crates/cranelift-codegen-shared/cranelift-codegen-shared-0.123.25.crate",
+        "sha256": "e712567a1795e1cf84005718af629a1eb9ca366088150c5f6a151109c4316d84",
+        "dest": "cargo/vendor/cranelift-codegen-shared-0.123.25"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"63ec81f00c3dcc5044537510e101904f541e0ac504f5443e3e3fe38451f6c38c\", \"files\": {}}",
-        "dest": "cargo/vendor/cranelift-codegen-shared-0.123.24",
+        "contents": "{\"package\": \"e712567a1795e1cf84005718af629a1eb9ca366088150c5f6a151109c4316d84\", \"files\": {}}",
+        "dest": "cargo/vendor/cranelift-codegen-shared-0.123.25",
         "dest-filename": ".cargo-checksum.json"
     },
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/cranelift-control/cranelift-control-0.123.24.crate",
-        "sha256": "edd52868d57ba85974991dd0526ff08f74b9b67c86c5f1884e96b0c3e733e5c7",
-        "dest": "cargo/vendor/cranelift-control-0.123.24"
+        "url": "https://static.crates.io/crates/cranelift-control/cranelift-control-0.123.25.crate",
+        "sha256": "c5e4a8a1a607fe4a2d8c31a888437ce04253ef5b1f61dc20c71a301ccaf0af15",
+        "dest": "cargo/vendor/cranelift-control-0.123.25"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"edd52868d57ba85974991dd0526ff08f74b9b67c86c5f1884e96b0c3e733e5c7\", \"files\": {}}",
-        "dest": "cargo/vendor/cranelift-control-0.123.24",
+        "contents": "{\"package\": \"c5e4a8a1a607fe4a2d8c31a888437ce04253ef5b1f61dc20c71a301ccaf0af15\", \"files\": {}}",
+        "dest": "cargo/vendor/cranelift-control-0.123.25",
         "dest-filename": ".cargo-checksum.json"
     },
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/cranelift-entity/cranelift-entity-0.123.24.crate",
-        "sha256": "946d714d5a862a40dab3a71de2e498b5348172409c8b19df58ec4db68827c980",
-        "dest": "cargo/vendor/cranelift-entity-0.123.24"
+        "url": "https://static.crates.io/crates/cranelift-entity/cranelift-entity-0.123.25.crate",
+        "sha256": "52cc4756a9287e6f0347fb3bddb2aa4b79b0c66529af0bcdbaa4974fdb84d9dc",
+        "dest": "cargo/vendor/cranelift-entity-0.123.25"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"946d714d5a862a40dab3a71de2e498b5348172409c8b19df58ec4db68827c980\", \"files\": {}}",
-        "dest": "cargo/vendor/cranelift-entity-0.123.24",
+        "contents": "{\"package\": \"52cc4756a9287e6f0347fb3bddb2aa4b79b0c66529af0bcdbaa4974fdb84d9dc\", \"files\": {}}",
+        "dest": "cargo/vendor/cranelift-entity-0.123.25",
         "dest-filename": ".cargo-checksum.json"
     },
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/cranelift-frontend/cranelift-frontend-0.123.24.crate",
-        "sha256": "ae3c92f9bc431e149cc5b2260c3c85324c79d7100e27994215589f458e2ce255",
-        "dest": "cargo/vendor/cranelift-frontend-0.123.24"
+        "url": "https://static.crates.io/crates/cranelift-frontend/cranelift-frontend-0.123.25.crate",
+        "sha256": "fa154eb26ead0d8981b9693710b18bd4ff1b39ec67fb51349c28b7b8ec1fe13f",
+        "dest": "cargo/vendor/cranelift-frontend-0.123.25"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"ae3c92f9bc431e149cc5b2260c3c85324c79d7100e27994215589f458e2ce255\", \"files\": {}}",
-        "dest": "cargo/vendor/cranelift-frontend-0.123.24",
+        "contents": "{\"package\": \"fa154eb26ead0d8981b9693710b18bd4ff1b39ec67fb51349c28b7b8ec1fe13f\", \"files\": {}}",
+        "dest": "cargo/vendor/cranelift-frontend-0.123.25",
         "dest-filename": ".cargo-checksum.json"
     },
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/cranelift-isle/cranelift-isle-0.123.24.crate",
-        "sha256": "792a60262b064eceef7e8db2e28bbe1c159554a9036efd22b5e36a7f7cbb4ae4",
-        "dest": "cargo/vendor/cranelift-isle-0.123.24"
+        "url": "https://static.crates.io/crates/cranelift-isle/cranelift-isle-0.123.25.crate",
+        "sha256": "6755c35042de9d417cec58c2f435e3d778537d713fae6aee957ae28cc5f7f9ff",
+        "dest": "cargo/vendor/cranelift-isle-0.123.25"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"792a60262b064eceef7e8db2e28bbe1c159554a9036efd22b5e36a7f7cbb4ae4\", \"files\": {}}",
-        "dest": "cargo/vendor/cranelift-isle-0.123.24",
+        "contents": "{\"package\": \"6755c35042de9d417cec58c2f435e3d778537d713fae6aee957ae28cc5f7f9ff\", \"files\": {}}",
+        "dest": "cargo/vendor/cranelift-isle-0.123.25",
         "dest-filename": ".cargo-checksum.json"
     },
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/cranelift-native/cranelift-native-0.123.24.crate",
-        "sha256": "b78adee6dac5adafca33dd1921e968906c8364dde897071b42b6eec8ddeb1296",
-        "dest": "cargo/vendor/cranelift-native-0.123.24"
+        "url": "https://static.crates.io/crates/cranelift-native/cranelift-native-0.123.25.crate",
+        "sha256": "77ce490aaedd84425541fa263ed5d42249273a66681599f6bb931d055aa1ddbf",
+        "dest": "cargo/vendor/cranelift-native-0.123.25"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"b78adee6dac5adafca33dd1921e968906c8364dde897071b42b6eec8ddeb1296\", \"files\": {}}",
-        "dest": "cargo/vendor/cranelift-native-0.123.24",
+        "contents": "{\"package\": \"77ce490aaedd84425541fa263ed5d42249273a66681599f6bb931d055aa1ddbf\", \"files\": {}}",
+        "dest": "cargo/vendor/cranelift-native-0.123.25",
         "dest-filename": ".cargo-checksum.json"
     },
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/cranelift-srcgen/cranelift-srcgen-0.123.24.crate",
-        "sha256": "d82174c32fdb27e536426baa3d2cfd62fb0f7295ce07da3309988e80afcce1db",
-        "dest": "cargo/vendor/cranelift-srcgen-0.123.24"
+        "url": "https://static.crates.io/crates/cranelift-srcgen/cranelift-srcgen-0.123.25.crate",
+        "sha256": "5bafd582ee2897dd8455395fe2454912659fc61dccde0c8f54420fc1323ed7ee",
+        "dest": "cargo/vendor/cranelift-srcgen-0.123.25"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"d82174c32fdb27e536426baa3d2cfd62fb0f7295ce07da3309988e80afcce1db\", \"files\": {}}",
-        "dest": "cargo/vendor/cranelift-srcgen-0.123.24",
+        "contents": "{\"package\": \"5bafd582ee2897dd8455395fe2454912659fc61dccde0c8f54420fc1323ed7ee\", \"files\": {}}",
+        "dest": "cargo/vendor/cranelift-srcgen-0.123.25",
         "dest-filename": ".cargo-checksum.json"
     },
     {
@@ -3265,27 +3265,27 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/pulley-interpreter/pulley-interpreter-36.0.24.crate",
-        "sha256": "92e526de26e21ab4f448d512644f62a9e1004dd6126a602147053791a60984f8",
-        "dest": "cargo/vendor/pulley-interpreter-36.0.24"
+        "url": "https://static.crates.io/crates/pulley-interpreter/pulley-interpreter-36.0.25.crate",
+        "sha256": "7bec66840c4acdd14748acaa4e26f5d800515d3826f5e1e63b59a8ee7acf2d2b",
+        "dest": "cargo/vendor/pulley-interpreter-36.0.25"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"92e526de26e21ab4f448d512644f62a9e1004dd6126a602147053791a60984f8\", \"files\": {}}",
-        "dest": "cargo/vendor/pulley-interpreter-36.0.24",
+        "contents": "{\"package\": \"7bec66840c4acdd14748acaa4e26f5d800515d3826f5e1e63b59a8ee7acf2d2b\", \"files\": {}}",
+        "dest": "cargo/vendor/pulley-interpreter-36.0.25",
         "dest-filename": ".cargo-checksum.json"
     },
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/pulley-macros/pulley-macros-36.0.24.crate",
-        "sha256": "d773925f575f76e2c5e1e461a1d52f46322cb270eb984c54f0b041c66608c9ea",
-        "dest": "cargo/vendor/pulley-macros-36.0.24"
+        "url": "https://static.crates.io/crates/pulley-macros/pulley-macros-36.0.25.crate",
+        "sha256": "d40e4561f6209701cfe5432cf996841fe7a797e108c1e5dffa1f38afa24db102",
+        "dest": "cargo/vendor/pulley-macros-36.0.25"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"d773925f575f76e2c5e1e461a1d52f46322cb270eb984c54f0b041c66608c9ea\", \"files\": {}}",
-        "dest": "cargo/vendor/pulley-macros-36.0.24",
+        "contents": "{\"package\": \"d40e4561f6209701cfe5432cf996841fe7a797e108c1e5dffa1f38afa24db102\", \"files\": {}}",
+        "dest": "cargo/vendor/pulley-macros-36.0.25",
         "dest-filename": ".cargo-checksum.json"
     },
     {
@@ -4578,144 +4578,144 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/wasmtime/wasmtime-36.0.24.crate",
-        "sha256": "ec8638a9e88139cd99368c2d92a594192c21a2d61dfd9458bc1d0fa2783c7e34",
-        "dest": "cargo/vendor/wasmtime-36.0.24"
+        "url": "https://static.crates.io/crates/wasmtime/wasmtime-36.0.25.crate",
+        "sha256": "c0c483ec9741f1979426ca1f5d8ba20b498e5d09f2c9339fc43fec3525f1c6aa",
+        "dest": "cargo/vendor/wasmtime-36.0.25"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"ec8638a9e88139cd99368c2d92a594192c21a2d61dfd9458bc1d0fa2783c7e34\", \"files\": {}}",
-        "dest": "cargo/vendor/wasmtime-36.0.24",
+        "contents": "{\"package\": \"c0c483ec9741f1979426ca1f5d8ba20b498e5d09f2c9339fc43fec3525f1c6aa\", \"files\": {}}",
+        "dest": "cargo/vendor/wasmtime-36.0.25",
         "dest-filename": ".cargo-checksum.json"
     },
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/wasmtime-environ/wasmtime-environ-36.0.24.crate",
-        "sha256": "a29dd7788ea2fc2f6bc0372fa6666fc7a6e37188a8923d1b3a8d4cf70850a7b4",
-        "dest": "cargo/vendor/wasmtime-environ-36.0.24"
+        "url": "https://static.crates.io/crates/wasmtime-environ/wasmtime-environ-36.0.25.crate",
+        "sha256": "ce561dd1024b9c03817f62004558040f70a46dd1997b8294ed46b20f4ab15821",
+        "dest": "cargo/vendor/wasmtime-environ-36.0.25"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"a29dd7788ea2fc2f6bc0372fa6666fc7a6e37188a8923d1b3a8d4cf70850a7b4\", \"files\": {}}",
-        "dest": "cargo/vendor/wasmtime-environ-36.0.24",
+        "contents": "{\"package\": \"ce561dd1024b9c03817f62004558040f70a46dd1997b8294ed46b20f4ab15821\", \"files\": {}}",
+        "dest": "cargo/vendor/wasmtime-environ-36.0.25",
         "dest-filename": ".cargo-checksum.json"
     },
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/wasmtime-internal-asm-macros/wasmtime-internal-asm-macros-36.0.24.crate",
-        "sha256": "bba88ddf6dc8d5ed87f51169678d0415412c3d6e81c87f98079fddcc51a03487",
-        "dest": "cargo/vendor/wasmtime-internal-asm-macros-36.0.24"
+        "url": "https://static.crates.io/crates/wasmtime-internal-asm-macros/wasmtime-internal-asm-macros-36.0.25.crate",
+        "sha256": "33760a5766ee7a553dbf4842ccb39e4c9bf0ae07996fded89fd5354894a85d76",
+        "dest": "cargo/vendor/wasmtime-internal-asm-macros-36.0.25"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"bba88ddf6dc8d5ed87f51169678d0415412c3d6e81c87f98079fddcc51a03487\", \"files\": {}}",
-        "dest": "cargo/vendor/wasmtime-internal-asm-macros-36.0.24",
+        "contents": "{\"package\": \"33760a5766ee7a553dbf4842ccb39e4c9bf0ae07996fded89fd5354894a85d76\", \"files\": {}}",
+        "dest": "cargo/vendor/wasmtime-internal-asm-macros-36.0.25",
         "dest-filename": ".cargo-checksum.json"
     },
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/wasmtime-internal-cranelift/wasmtime-internal-cranelift-36.0.24.crate",
-        "sha256": "c49fadc934483c10585f1afb8d58c4bf3dc15201cd6eb53b7b76a8f9490534b2",
-        "dest": "cargo/vendor/wasmtime-internal-cranelift-36.0.24"
+        "url": "https://static.crates.io/crates/wasmtime-internal-cranelift/wasmtime-internal-cranelift-36.0.25.crate",
+        "sha256": "925246532fce007277d71fb871b23e5fcd6502e3a6ae772abaa4fcb7de792ab2",
+        "dest": "cargo/vendor/wasmtime-internal-cranelift-36.0.25"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"c49fadc934483c10585f1afb8d58c4bf3dc15201cd6eb53b7b76a8f9490534b2\", \"files\": {}}",
-        "dest": "cargo/vendor/wasmtime-internal-cranelift-36.0.24",
+        "contents": "{\"package\": \"925246532fce007277d71fb871b23e5fcd6502e3a6ae772abaa4fcb7de792ab2\", \"files\": {}}",
+        "dest": "cargo/vendor/wasmtime-internal-cranelift-36.0.25",
         "dest-filename": ".cargo-checksum.json"
     },
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/wasmtime-internal-fiber/wasmtime-internal-fiber-36.0.24.crate",
-        "sha256": "0cc03add9220e17040ca92ab80b1848d3979877bd78e07e9b35bb86301a82b93",
-        "dest": "cargo/vendor/wasmtime-internal-fiber-36.0.24"
+        "url": "https://static.crates.io/crates/wasmtime-internal-fiber/wasmtime-internal-fiber-36.0.25.crate",
+        "sha256": "2abdf8d80bb7de6f398e9cdc3fb4b350127554ab7d7c5a5aaa612a19d8d0424d",
+        "dest": "cargo/vendor/wasmtime-internal-fiber-36.0.25"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"0cc03add9220e17040ca92ab80b1848d3979877bd78e07e9b35bb86301a82b93\", \"files\": {}}",
-        "dest": "cargo/vendor/wasmtime-internal-fiber-36.0.24",
+        "contents": "{\"package\": \"2abdf8d80bb7de6f398e9cdc3fb4b350127554ab7d7c5a5aaa612a19d8d0424d\", \"files\": {}}",
+        "dest": "cargo/vendor/wasmtime-internal-fiber-36.0.25",
         "dest-filename": ".cargo-checksum.json"
     },
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/wasmtime-internal-jit-debug/wasmtime-internal-jit-debug-36.0.24.crate",
-        "sha256": "869c90438715bfb31491ba4c7fac623b709bb0c547d8cd8ad88a0582a71734c8",
-        "dest": "cargo/vendor/wasmtime-internal-jit-debug-36.0.24"
+        "url": "https://static.crates.io/crates/wasmtime-internal-jit-debug/wasmtime-internal-jit-debug-36.0.25.crate",
+        "sha256": "836e1012d7ae95a48da4db660ca4aa131e5b76351241287709ae0e143f2c6b13",
+        "dest": "cargo/vendor/wasmtime-internal-jit-debug-36.0.25"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"869c90438715bfb31491ba4c7fac623b709bb0c547d8cd8ad88a0582a71734c8\", \"files\": {}}",
-        "dest": "cargo/vendor/wasmtime-internal-jit-debug-36.0.24",
+        "contents": "{\"package\": \"836e1012d7ae95a48da4db660ca4aa131e5b76351241287709ae0e143f2c6b13\", \"files\": {}}",
+        "dest": "cargo/vendor/wasmtime-internal-jit-debug-36.0.25",
         "dest-filename": ".cargo-checksum.json"
     },
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/wasmtime-internal-jit-icache-coherence/wasmtime-internal-jit-icache-coherence-36.0.24.crate",
-        "sha256": "08c279f8d8d8a8948bd27baf78b6baf0da50595eb99b54d7d0c2663f9cca0bfb",
-        "dest": "cargo/vendor/wasmtime-internal-jit-icache-coherence-36.0.24"
+        "url": "https://static.crates.io/crates/wasmtime-internal-jit-icache-coherence/wasmtime-internal-jit-icache-coherence-36.0.25.crate",
+        "sha256": "24bfb98bf7d92d88b2f093dcb57d3e74ccdb1dc0d44dd58e741d88539436183f",
+        "dest": "cargo/vendor/wasmtime-internal-jit-icache-coherence-36.0.25"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"08c279f8d8d8a8948bd27baf78b6baf0da50595eb99b54d7d0c2663f9cca0bfb\", \"files\": {}}",
-        "dest": "cargo/vendor/wasmtime-internal-jit-icache-coherence-36.0.24",
+        "contents": "{\"package\": \"24bfb98bf7d92d88b2f093dcb57d3e74ccdb1dc0d44dd58e741d88539436183f\", \"files\": {}}",
+        "dest": "cargo/vendor/wasmtime-internal-jit-icache-coherence-36.0.25",
         "dest-filename": ".cargo-checksum.json"
     },
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/wasmtime-internal-math/wasmtime-internal-math-36.0.24.crate",
-        "sha256": "e1e9a353812b4ab021efb57721b011828440f1157992bbe5021ae1393247839d",
-        "dest": "cargo/vendor/wasmtime-internal-math-36.0.24"
+        "url": "https://static.crates.io/crates/wasmtime-internal-math/wasmtime-internal-math-36.0.25.crate",
+        "sha256": "ca0f3f194ce0a5e1f534918225da7ad3227cce5c59627b5fe5f793ecdcbdd947",
+        "dest": "cargo/vendor/wasmtime-internal-math-36.0.25"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"e1e9a353812b4ab021efb57721b011828440f1157992bbe5021ae1393247839d\", \"files\": {}}",
-        "dest": "cargo/vendor/wasmtime-internal-math-36.0.24",
+        "contents": "{\"package\": \"ca0f3f194ce0a5e1f534918225da7ad3227cce5c59627b5fe5f793ecdcbdd947\", \"files\": {}}",
+        "dest": "cargo/vendor/wasmtime-internal-math-36.0.25",
         "dest-filename": ".cargo-checksum.json"
     },
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/wasmtime-internal-slab/wasmtime-internal-slab-36.0.24.crate",
-        "sha256": "29dbc46600e67cf88b7090ea59c8d51ee719f3fdf307f2edf2bed9167fa47017",
-        "dest": "cargo/vendor/wasmtime-internal-slab-36.0.24"
+        "url": "https://static.crates.io/crates/wasmtime-internal-slab/wasmtime-internal-slab-36.0.25.crate",
+        "sha256": "552a8e8d7574cc18702258f843c492b2c86ce7152ad26d3904c6bae1ac25f8e8",
+        "dest": "cargo/vendor/wasmtime-internal-slab-36.0.25"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"29dbc46600e67cf88b7090ea59c8d51ee719f3fdf307f2edf2bed9167fa47017\", \"files\": {}}",
-        "dest": "cargo/vendor/wasmtime-internal-slab-36.0.24",
+        "contents": "{\"package\": \"552a8e8d7574cc18702258f843c492b2c86ce7152ad26d3904c6bae1ac25f8e8\", \"files\": {}}",
+        "dest": "cargo/vendor/wasmtime-internal-slab-36.0.25",
         "dest-filename": ".cargo-checksum.json"
     },
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/wasmtime-internal-unwinder/wasmtime-internal-unwinder-36.0.24.crate",
-        "sha256": "31c155dc3aa5a8b5e56ea09af12a2aed16fcbc7e8cf7981487f525555dda344c",
-        "dest": "cargo/vendor/wasmtime-internal-unwinder-36.0.24"
+        "url": "https://static.crates.io/crates/wasmtime-internal-unwinder/wasmtime-internal-unwinder-36.0.25.crate",
+        "sha256": "da3e9276dfad98301d25600422c88dee391ec2b4e3d1f5f0c424f52cc4133111",
+        "dest": "cargo/vendor/wasmtime-internal-unwinder-36.0.25"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"31c155dc3aa5a8b5e56ea09af12a2aed16fcbc7e8cf7981487f525555dda344c\", \"files\": {}}",
-        "dest": "cargo/vendor/wasmtime-internal-unwinder-36.0.24",
+        "contents": "{\"package\": \"da3e9276dfad98301d25600422c88dee391ec2b4e3d1f5f0c424f52cc4133111\", \"files\": {}}",
+        "dest": "cargo/vendor/wasmtime-internal-unwinder-36.0.25",
         "dest-filename": ".cargo-checksum.json"
     },
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/wasmtime-internal-versioned-export-macros/wasmtime-internal-versioned-export-macros-36.0.24.crate",
-        "sha256": "c28788a804dee400d0be9b55569d2a71123ca6a586f8005e2c6ef92b77a99d1b",
-        "dest": "cargo/vendor/wasmtime-internal-versioned-export-macros-36.0.24"
+        "url": "https://static.crates.io/crates/wasmtime-internal-versioned-export-macros/wasmtime-internal-versioned-export-macros-36.0.25.crate",
+        "sha256": "039ac1c274e574c3a302d8404b632a64cd477113fdc616966723be46957530ad",
+        "dest": "cargo/vendor/wasmtime-internal-versioned-export-macros-36.0.25"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"c28788a804dee400d0be9b55569d2a71123ca6a586f8005e2c6ef92b77a99d1b\", \"files\": {}}",
-        "dest": "cargo/vendor/wasmtime-internal-versioned-export-macros-36.0.24",
+        "contents": "{\"package\": \"039ac1c274e574c3a302d8404b632a64cd477113fdc616966723be46957530ad\", \"files\": {}}",
+        "dest": "cargo/vendor/wasmtime-internal-versioned-export-macros-36.0.25",
         "dest-filename": ".cargo-checksum.json"
     },
     {
