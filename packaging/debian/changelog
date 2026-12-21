@@ -69,7 +69,7 @@ gmnb (0.4.1-1) unstable; urgency=medium
   * Currency rates are now fetched with post-quantum hybrid key exchange
     (X25519MLKEM768): ureq 3.6, with AWS-LC's cryptography.
 
- -- Go08er <Go08er@users.noreply.github.com>  Sat, 12 Dec 2026 12:00:00 +0000
+ -- Go08er <Go08er@users.noreply.github.com>  Mon, 21 Dec 2026 12:00:00 +0000
 
 gmnb (0.4.0-1) unstable; urgency=medium
 

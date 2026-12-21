@@ -72,7 +72,7 @@
     <color type="primary" scheme_preference="dark">#1b1035</color>
   </branding>
   <releases>
-    <release version="0.4.1" date="2026-12-12">
+    <release version="0.4.1" date="2026-12-21">
       <description>
         <p>While GMNB draws with OpenGL or Vulkan, vector shapes a theme draws again unchanged no longer make GPU memory grow, up to about 8,000 different shapes a frame, and themes whose shapes mostly stand still use far less memory. Shapes a theme moves by changing their coordinates every frame still take new memory each frame, as in 0.4.0, but GMNB now has GTK free what no frame has used for 1 second, instead of 15: in our tests such themes then held about a fifth of the memory. To move a shape, translate it.</p>
         <p>Making a theme never means changing GMNB: a theme is a folder in your themes folder. The README's new quick start, "Creating a theme (without modifying GMNB)", shows where it goes and how to begin, in Luau or in Rust. For Rust themes, gmnb-sdk now has typed helpers for a theme's table, styles and options, and the template needs no build script: its install.sh builds the theme and installs it in one step (with --flatpak for the Flatpak).</p>

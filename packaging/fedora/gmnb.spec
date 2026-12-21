@@ -113,7 +113,7 @@ done
 %{_datadir}/icons/hicolor/scalable/apps/%{dapp_id}.svg
 
 %changelog
-* Sat Dec 12 2026 Go08er <Go08er@users.noreply.github.com> - 0.4.1-1
+* Mon Dec 21 2026 Go08er <Go08er@users.noreply.github.com> - 0.4.1-1
 - A theme that draws the same vector shapes on each repaint no longer
   makes GPU memory grow, up to about 8,000 different shapes a frame,
   and GPU-cached shapes are freed after 1 s unused; gmnb-sdk gets typed
