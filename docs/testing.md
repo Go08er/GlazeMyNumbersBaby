@@ -250,8 +250,11 @@ nix flake check
 ```
 
 CI also checks that DGMNB links none of GMNB's theme crates (Luau, the
-media and sound crates, wasmtime), and that the workspace builds with the
-minimum supported Rust (1.92).
+media and sound crates, wasmtime), that the workspace builds with the
+minimum supported Rust (1.92), and that no crate the apps or the built-in
+themes' modules are built from has a known vulnerability (`cargo audit`).
+Crates that are only unmaintained, unsound or yanked don't fail that one:
+it prints them as warnings.
 
 [`tools/native`](../tools/native) drives either app by real keystrokes in
 a private headless sway session and reads the display over AT-SPI, for

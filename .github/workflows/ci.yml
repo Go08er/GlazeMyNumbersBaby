@@ -133,3 +133,22 @@ jobs:
           # shellcheck disable=SC2016 # expanded inside the dev shell
           nix develop -c bash -c 'PATH="$1:$PATH" RUSTC="$1/rustc" "$1/cargo" "${@:2}"' _ "$tc" \
             check --workspace --all-targets --locked
+
+  audit:
+    name: No known vulnerabilities (cargo audit)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: cachix/install-nix-action@91f6a0f59e94dfb2cfed0f4000f36a68ead1d20c # v31.11.4
+      - name: cargo audit on what ships
+        run: |
+          # The crates the apps and the built-in themes' modules are built
+          # from, against the RustSec advisories of the day: it can fail with
+          # nothing changed here, so it is a job of its own. Vulnerabilities
+          # fail it; crates that are only unmaintained, unsound or yanked are
+          # printed as warnings. (tools/ has lock files too; nothing of them
+          # ships.)
+          for lock in Cargo.lock modules/Cargo.lock; do
+            nix shell --inputs-from . nixpkgs#cargo-audit nixpkgs#cargo -c \
+              cargo audit --file "$lock"
+          done

@@ -49,6 +49,15 @@ dgmnb_links_no_theme_engine() {
     "$logs/dgmnb-tree.txt"
 }
 
+# (Needs the network, for the RustSec advisories.)
+no_known_vulnerabilities() {
+  local lock
+  for lock in Cargo.lock modules/Cargo.lock; do
+    nix shell --inputs-from . nixpkgs#cargo-audit nixpkgs#cargo -c \
+      cargo audit --file "$lock" || return 1
+  done
+}
+
 # What the Packages workflow holds a tag to ($release, on this commit unless
 # the tag is there already).
 dated() {
@@ -125,6 +134,7 @@ gate appstream-util nix shell --inputs-from . nixpkgs#appstream-glib.dev -c \
 gate appstreamcli nix shell --inputs-from . nixpkgs#appstream -c \
   appstreamcli validate --no-net "${metainfo[@]}" &
 gate dgmnb-tree dgmnb_links_no_theme_engine &
+gate audit no_known_vulnerabilities &
 if [ -n "$release" ]; then
   gate release-version tag_is_the_version &
   gate release-dated dated &
