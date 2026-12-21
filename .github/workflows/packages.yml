@@ -231,7 +231,7 @@ jobs:
         with:
           path: artifacts
           merge-multiple: true
-      - name: Publish
+      - name: Prepare release and publish unless held for review
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
@@ -383,6 +383,11 @@ jobs:
           [ "$bad" = 0 ] || exit 1
           if [ "$draft" = true ]; then
             same_source
+            # The owner will review the complete 0.4.1 draft before publishing it.
+            if [ "$TAG" = v0.4.1 ]; then
+              echo "$TAG is ready for review as a draft, built from $GITHUB_SHA."
+              exit 0
+            fi
             gh release edit "$TAG" --repo "$REPO" --draft=false
           fi
           state=$(gh release view "$TAG" --repo "$REPO" --json isDraft,tagName -q '"\(.tagName) \(.isDraft)"')
