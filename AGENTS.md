@@ -1,9 +1,8 @@
 # Agents working on GMNB / DGMNB
 
-Read [`docs/directions.md`](docs/directions.md) before anything else. It is the
-owner's source of truth for `v0.4.0` and later work, and it supersedes earlier
-rules: older plans, briefs, review rules and review notes, and any
-"coordinator's ruling" recorded in commit messages.
+Read [`docs/directions.md`](docs/directions.md) before anything else. It holds
+the owner's rules in force, and it supersedes older plans, briefs, review
+rules and any "coordinator's ruling" recorded in commit messages.
 
 ## Asked to make a theme?
 
@@ -22,24 +21,17 @@ never both.
 
 ## Working on GMNB itself
 
-The short version of `docs/directions.md`:
+What `docs/directions.md` means for the code:
 
-- Third-party themes are trusted desktop plugins, not malware. Fix real bugs an
-  honest theme author or a normal user would hit; adversarial toolkit/compiler
-  DoS probes are out of scope (directions §1–2).
-- GMNB doesn't police themes (directions §12). There are no caps, clamps or
-  refusals on what a theme draws, loads or costs; the frame-rate floor,
-  `memory.rs`, the readability rules and the cost meter are gone. What stays
-  is the crash marker (`apps/gmnb/src/crash.rs`): a crash, an abort or a
-  hang that is killed, while a theme loads, compiles, paints or is read by
-  Settings, keeps that theme off from the next start on, until the user
-  chooses it again, and it remembers every such theme. The 2 s and 256 MiB
-  guardrails of §12.13–§12.16 are gone since 0.4.2. An ordinary error or
-  trap switches nothing off. A missing limit on what a theme asks for is by
-  design, never a finding. Don't write code or docs that promise one.
-- Theme tests in this repository are a lean smoke and contract suite
-  (directions §12.13, which reverses §12.4), run by `cargo test --workspace`
-  and CI: `crates/gmnb-theme/tests/smoke.rs` (Aurora, Swirls and Sprinkles
+- GMNB doesn't police themes: no cap, clamp, refusal or time or memory limit
+  on what a theme draws, loads or costs. Don't write code or docs that
+  promise one. What stays is the sandbox and the crash marker
+  (`apps/gmnb/src/crash.rs`): a crash, an abort or a hang that is killed,
+  while a theme loads, compiles, paints or is read by Settings, keeps that
+  theme off from the next start on, until the user chooses it again.
+- Theme tests in this repository are a lean smoke and contract suite, run by
+  `cargo test --workspace` and CI:
+  `crates/gmnb-theme/tests/smoke.rs` (Aurora, Swirls and Sprinkles
   load, style light and dark, and draw each layer with no note),
   `crates/gmnb-theme/tests/contract.rs` (the Luau and WebAssembly lifecycle,
   the both-files error, a refused `theme.wasm` and a module left out, the
@@ -63,12 +55,13 @@ The short version of `docs/directions.md`:
   calculator, graphing, settings, DGMNB, D-Bus and base-look app tests, and
   unit tests of GMNB's own code.
 - Never make an architectural ruling, or add a new limit, lock protocol or
-  defensive subsystem, without the owner's approval. Pause and ask (§2).
-- Active remote dev environment: `protonvm`. Work for 0.4 lands on the
-  `v0.4-cleanup` branch; follow the execution order at the end of
-  `docs/directions.md`.
+  defensive subsystem, without the owner's approval. Pause and ask.
+- The dev VM is `protonvm`. Each release's work has its own branch
+  (`v0.4.2-dev`), from the last release's commit.
 - Gates, as `.github/workflows/ci.yml` runs them; run them before you hand
-  back: `nix develop -c cargo test --workspace --locked` once, under one
+  back. `tools/gates.sh` runs them all, and `tools/gates.sh --release v0.4.2`
+  adds the release's own checks. They are:
+  `nix develop -c cargo test --workspace --locked` once, under one
   private headless Weston (the app tests need it; the D-Bus tests in the
   same pass; `docs/testing.md` has the run), `nix develop -c cargo clippy
   --workspace --all-targets --locked -- -D warnings` (and `-p graphing
