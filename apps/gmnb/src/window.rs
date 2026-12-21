@@ -753,6 +753,15 @@ impl Window {
             .css_classes(["gmnb"])
             .build();
         hub.attach(&win);
+        // GTK opens its Inspector on Ctrl+Shift+D and Ctrl+Shift+I where
+        // nothing takes them (gtkwindow.c, `enable-debugging`). They are the
+        // calculator's (Clear all history; Scientific's inverse hyperbolic
+        // cosecant), and do nothing on the other pages, as upstream's there.
+        // `GTK_DEBUG=interactive` still opens it.
+        win.connect_enable_debugging(|win, _| {
+            win.stop_signal_emission_by_name("enable-debugging");
+            true
+        });
 
         let backdrop = Backdrop::default();
         backdrop.set_hub(&hub);
