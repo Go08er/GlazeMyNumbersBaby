@@ -732,17 +732,10 @@ pub(crate) fn circle_op(center: [f32; 2], radius: f32, paint: Paint) -> Op {
 /// A plain value tree from a Luau value, for the arguments the style
 /// checks already know how to read (fonts, shadows): read as a hook's
 /// value is (`convert.rs`: raw, from a stack of its own, a table inside
-/// itself refused), functions refused. Reading it at the memory cap is
-/// the cap's error still, which ends the hook and the theme (Neon's final
-/// 5, L1: it was an ordinary error, and the theme stayed on).
+/// itself refused), functions refused.
 fn plain(lua: &Lua, what: &str, v: &Value) -> mlua::Result<ThemeValue> {
-    crate::convert::read(lua, v.clone(), crate::convert::Functions::Refused).map_err(|e| match e {
-        crate::ThemeError::Limit {
-            limit: crate::guard::Limit::Memory,
-            ..
-        } => mlua::Error::MemoryError(format!("draw:{what}: not enough memory")),
-        e => bad(what, e),
-    })
+    crate::convert::read(lua, v.clone(), crate::convert::Functions::Refused)
+        .map_err(|e| bad(what, e))
 }
 
 /// The first note of a check, as the call's error.
@@ -1711,33 +1704,4 @@ pub(crate) fn text_and_font_of(
 /// The path of a fill or a stroke.
 fn take_path(what: &str, v: &Value) -> mlua::Result<Rc<Path>> {
     path::read(v).map(Rc::new).map_err(|m| bad(what, m))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A draw call's table read at the memory cap fails with the cap's
-    /// error, which ends the hook and switches the theme off, not with an
-    /// ordinary one (Neon's final 5, L1).
-    #[test]
-    fn a_table_read_at_the_memory_cap_is_the_caps_error() {
-        let lua = Lua::new();
-        // (Nested deep enough that the read keeps more tables in the
-        // registry than it has room for, which it then grows.)
-        let font: Value = lua
-            .load("local t = { size = 12 } for i = 1, 200 do t = { t } end return t")
-            .eval()
-            .unwrap();
-        lua.set_memory_limit(lua.used_memory()).unwrap();
-        let e = plain(&lua, "text", &font).unwrap_err();
-        assert!(matches!(e, mlua::Error::MemoryError(_)), "{e}");
-        assert!(matches!(
-            crate::error::classify(&e),
-            crate::ThemeError::Limit {
-                limit: crate::guard::Limit::Memory,
-                ..
-            }
-        ));
-    }
 }

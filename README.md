@@ -55,18 +55,13 @@ your own, read the [theme guide](docs/theming.md).
 
 **Themes are trusted, like desktop plugins.** A theme runs in a sandbox
 (no files outside its folder, no network, no processes), but GMNB doesn't
-limit what it draws or loads, and is not responsible for what third-party
-themes do: use themes from authors you trust. Two limits catch a theme's
-mistakes: a call of its code that runs for more than 2 seconds, or code that
-takes more than 256 MiB of memory of its own, switches the theme off for the
-session (*Reload*, or choosing it again, brings it back). A call's time
-counts from its start, and GMNB looks at it now and then at the theme's
-loops and calls, so the stop can come late (a long call of a library
-function runs to its end first), and comes as the call returns at the
-latest ([The two limits](docs/theming.md#the-two-limits)). If GMNB ends
-unexpectedly while a theme loads, compiles or paints, the next start shows
-the base look and says which theme was on, until you choose it again or
-press *Reload*. `gmnb --theme base` always starts in the base look.
+limit what it draws or loads, how long its code runs or how much memory it
+takes, and is not responsible for what third-party themes do: use themes
+from authors you trust. A theme can crash GMNB, or freeze it until you
+[force it to quit](docs/theming.md#when-gmnb-ends-while-a-theme-is-on). The
+next start then shows the base look and says which theme was on, and every
+start after does too, until you choose it again or press *Reload*. `gmnb
+--theme base` always starts in the base look.
 
 ### Creating a theme (without modifying GMNB)
 

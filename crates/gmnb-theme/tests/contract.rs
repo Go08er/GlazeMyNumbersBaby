@@ -2,12 +2,12 @@
 //! theme in Luau and one that is its `theme.wasm` alone each load, style,
 //! draw and load again changed (what Reload does); a folder with both files
 //! doesn't load; a `theme.wasm` importing what the host doesn't offer is
-//! refused, and a module of a theme's importing anything is left out; the
-//! globals a theme's Luau has; and the upgrade from 0.3 of a built-in
-//! theme's folder, one with a file that can't be read for the moment, one
-//! made read-only, and one in a themes folder made read-only, for which
-//! GMNB's own copy is served meanwhile. The modules are made byte by byte,
-//! as sandbox.rs makes its own.
+//! refused, and a module of a theme's importing anything is left out; what
+//! a module's trap ends; the globals a theme's Luau has; and the upgrade
+//! from 0.3 of a built-in theme's folder, one with a file that can't be read
+//! for the moment, one made read-only, and one in a themes folder made
+//! read-only, for which GMNB's own copy is served meanwhile. The modules are
+//! made byte by byte, as sandbox.rs makes its own.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -16,7 +16,7 @@ use gmnb_theme::encoded::{NUMBER, STRING, TABLE};
 use gmnb_theme::install::{self, Record};
 use gmnb_theme::layer::{Failure, Frame, LayerKind};
 use gmnb_theme::theme::{BUILT_IN, BuiltIn, Source, Theme};
-use gmnb_theme::{Ctx, Engine, Op, ThemeValue};
+use gmnb_theme::{Ctx, Engine, Op, ThemeError, ThemeValue};
 
 /// A folder of the test's own, gone when dropped.
 struct Dir(PathBuf);
@@ -199,6 +199,39 @@ fn a_themes_module_importing_anything_is_left_out() {
         );
     }
     assert!(!said.iter().any(|n| n.contains("ok.wasm")), "{said:#?}");
+}
+
+/// A trap in a module fails the hook that met it, and switches nothing off:
+/// a module the theme names keeps its memory, and a `theme.wasm` starts
+/// afresh at its next call.
+#[test]
+fn a_modules_trap_fails_its_hook_alone() {
+    // The third count: the memory kept (1, 2 as it trapped, 3), or anew.
+    for (own, third) in [(false, 3.0), (true, 1.0)] {
+        let dir = Dir::new("trap");
+        if own {
+            dir.put("theme.wasm", counting_module("draw_background", true));
+        } else {
+            dir.put("m.wasm", counting_module("count", false)).put(
+                "theme.luau",
+                "local m = gmnb.module('m.wasm')
+                 return { api = 1, name = 'T', layers = { background = {
+                   draw = function() return m:call('count') end } } }",
+            );
+        }
+        let theme = Theme::load_ready(dir.source()).unwrap();
+        let frame = Frame::sized(10.0, 10.0);
+        let counts =
+            [(); 3].map(
+                |()| match theme.draw(LayerKind::Background, &Ctx::default(), &frame) {
+                    Ok(drawn) => drawn.again,
+                    Err(Failure::Failed(ThemeError::Runtime { .. })) => None,
+                    Err(e) => panic!("{e:?}"),
+                },
+            );
+        assert_eq!(counts, [Some(1.0), None, Some(third)], "own: {own}");
+        assert!(!theme.is_dead());
+    }
 }
 
 /// What a theme's Luau has, besides the API's own globals: the list
@@ -613,17 +646,54 @@ fn bump_module(imported: Option<(&str, &str)>) -> Vec<u8> {
     module(&sections)
 }
 
+/// A module whose `export` counts its calls in its memory and gives the
+/// count, but traps at the second; a theme that is its module alone, if
+/// `own`.
+fn counting_module(export: &str, own: bool) -> Vec<u8> {
+    // i32.const 0, i32.load.
+    const COUNT: [u8; 5] = [0x41, 0, 0x28, 2, 0];
+    let code = [
+        // No locals; count + 1, stored.
+        &[0, 0x41, 0][..],
+        &COUNT,
+        &[0x41, 1, 0x6a, 0x36, 2, 0],
+        // If it is 2, unreachable.
+        &COUNT,
+        &[0x41, 2, 0x46, 0x04, 0x40, 0x00, END],
+        // The count, as an f64.
+        &COUNT,
+        &[0xb7, END],
+    ]
+    .concat();
+    let mut sections = vec![
+        (1, vector(&[vec![0x60, 0, 1, F64]])),
+        (3, vector(&[vec![0]])),
+        (5, vector(&[vec![0, 1]])),
+        (
+            7,
+            vector(&[[counted(export.as_bytes()), vec![0, 0]].concat()]),
+        ),
+        (10, vector(&[counted(&code)])),
+    ];
+    if own {
+        sections.push(theme_section("Counts"));
+    }
+    module(&sections)
+}
+
 /// An encoded string or table key: its length, then its bytes.
 fn text(s: &str) -> Vec<u8> {
     [&(s.len() as u32).to_le_bytes()[..], s.as_bytes()].concat()
 }
 
-/// A theme that is its module alone, `{ api = 1, name = name }`: its
-/// `style` gives `{ keys = { gap = width / 10 } }`, and its background
-/// draws a white rectangle `width` wide through the import `rect`
-/// (`("gmnb", "rect")`, what the host offers; another, what it refuses).
-fn theme_module(name: &str, width: f32, rect: (&str, &str)) -> Vec<u8> {
-    let number = |x: f64| [&[0x44][..], &x.to_le_bytes()].concat();
+/// An encoded value, after its length.
+fn framed(value: &[u8]) -> Vec<u8> {
+    [&(value.len() as u32).to_le_bytes()[..], value].concat()
+}
+
+/// The section a theme that is its module alone carries its table in:
+/// `{ api = 1, name = name }`.
+fn theme_section(name: &str) -> (u8, Vec<u8>) {
     let table = [
         &[TABLE, 2, 0, 0, 0][..],
         &text("api"),
@@ -634,7 +704,15 @@ fn theme_module(name: &str, width: f32, rect: (&str, &str)) -> Vec<u8> {
         &text(name),
     ]
     .concat();
-    let framed = |value: &[u8]| [&(value.len() as u32).to_le_bytes()[..], value].concat();
+    (0, [counted(b"gmnb.theme"), framed(&table)].concat())
+}
+
+/// A theme that is its module alone, `{ api = 1, name = name }`: its
+/// `style` gives `{ keys = { gap = width / 10 } }`, and its background
+/// draws a white rectangle `width` wide through the import `rect`
+/// (`("gmnb", "rect")`, what the host offers; another, what it refuses).
+fn theme_module(name: &str, width: f32, rect: (&str, &str)) -> Vec<u8> {
+    let number = |x: f64| [&[0x44][..], &x.to_le_bytes()].concat();
     // The style's frame, at 16 in its memory.
     let style = [
         &[TABLE, 1, 0, 0, 0][..],
@@ -691,6 +769,6 @@ fn theme_module(name: &str, width: f32, rect: (&str, &str)) -> Vec<u8> {
             11,
             vector(&[[vec![0, 0x41, 16, END], counted(&framed(&style))].concat()]),
         ),
-        (0, [counted(b"gmnb.theme"), framed(&table)].concat()),
+        theme_section(name),
     ])
 }

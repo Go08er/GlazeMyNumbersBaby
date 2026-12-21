@@ -453,9 +453,8 @@ pub(crate) fn call(
     }
     let mut results = [Val::I32(0)];
     let wanted = usize::from(returns != Returns::Nothing);
-    let running = module::Running::new();
+    module::count_call();
     let result = func.call(&mut live.store, args, &mut results[..wanted]);
-    drop(running);
     let memory = live.store.data().host.as_ref().and_then(|h| h.memory);
     if let Some(host) = live.store.data_mut().host.as_mut() {
         host.end();

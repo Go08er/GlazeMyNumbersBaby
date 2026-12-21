@@ -31,7 +31,7 @@ use gmnb_theme::events::{Event, EventKind, Page};
 use gmnb_theme::layer::{Drawn, Failure, Frame, LayerKind};
 use gmnb_theme::theme::{self as themes, Action, FontFile, OptionDef, Origin, Source, Theme};
 use gmnb_theme::{
-    Ctx, Note, OptionValue, Style, TextMeasure, ThemeError, Update, Writer, css, install, schema,
+    Ctx, Note, OptionValue, Style, TextMeasure, Update, Writer, css, install, schema,
 };
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
@@ -1058,15 +1058,6 @@ impl Hub {
         // compile.
         self.theme.replace(None);
         self.epoch.set(self.epoch.get() + 1);
-        // (One of its modules is past the memory cap as it starts.)
-        let loaded = loaded.map(|loaded| {
-            let theme = loaded?;
-            let Some(why) = theme.dead() else {
-                return Ok(theme);
-            };
-            self.failed_modules.replace(theme.modules());
-            Err(themes::LoadError::Script(why))
-        });
         if !id.is_empty() {
             match loaded {
                 None => {
@@ -1093,10 +1084,7 @@ impl Hub {
                     let kept_off =
                         matches!(&e, themes::LoadError::Read(m) if m == crate::crash::NOTE);
                     self.error.replace(Some(e.to_string()));
-                    if let themes::LoadError::Script(why @ ThemeError::Limit { .. }) = &e {
-                        self.limited(why);
-                        self.tell(&told_stopped(id, why));
-                    } else if !kept_off {
+                    if !kept_off {
                         self.tell(&format!("Theme “{id}” couldn't be loaded"));
                     }
                 }
@@ -1310,18 +1298,16 @@ impl Hub {
         // to (its prints waited for a draw or a style, which a theme with no
         // layers at rest never had: Gemini's second review, item 5).
         let dead = self.with_theme(|t| {
-            t.and_then(|t| {
+            t.is_some_and(|t| {
                 self.hear(t);
-                t.dead()
+                t.is_dead()
             })
         });
         if let Some(e) = &asked.failed {
             eprintln!("gmnb: sound: {e}");
-            if !matches!(dead, Some(ThemeError::Limit { .. })) {
-                self.note("sound", e.clone());
-            }
+            self.note("sound", e.clone());
         }
-        if dead.is_some() {
+        if dead {
             self.layers.after_frame(|| {
                 if let Some(hub) = Hub::current() {
                     hub.unload_dead();
@@ -1475,7 +1461,7 @@ impl Hub {
         let ran = self.with_theme(|t| t.map(|t| t.run_action(action, &ctx)));
         if let Some(Err(e)) = &ran {
             eprintln!("gmnb: an action of the theme's failed: {e}");
-            self.note_failure("action", e);
+            self.note("action", e.to_string());
         }
         self.after_settings_hook();
         ran.and_then(Result::ok).unwrap_or_default()
@@ -1540,7 +1526,7 @@ impl Hub {
                         }
                         Err(e) => {
                             if theme.is_dead() {
-                                unload = Some(e.clone());
+                                unload = Some(e.to_string());
                             } else {
                                 self.note("style", e.to_string());
                                 if !self.style_failed.replace(true) {
@@ -1564,9 +1550,9 @@ impl Hub {
         };
         self.stats.set(stats);
         if let Some(why) = unload {
-            // Its engine was stopped: the theme is unloaded, for this
-            // session (the next start loads it again).
-            self.unload(&why, why.to_string());
+            // An internal error stopped its engine: the theme is unloaded,
+            // for this session (the next start loads it again).
+            self.unload(why);
             self.unloaded();
             return self.apply(false);
         }
@@ -1713,7 +1699,7 @@ impl Hub {
         match result {
             Ok(list) => Some(list),
             Err(e) => {
-                self.note_failure("preview", &e);
+                self.note("preview", e.to_string());
                 None
             }
         }
@@ -1746,14 +1732,6 @@ impl Hub {
         let mut notes = self.notes.borrow_mut();
         if !notes.contains(&note) {
             notes.push(note);
-        }
-    }
-
-    /// A hook failed (`path`). (One that went past a limit is noted as the
-    /// theme is unloaded for it: [`Hub::limited`].)
-    fn note_failure(&self, path: &str, e: &ThemeError) {
-        if !matches!(e, ThemeError::Limit { .. }) {
-            self.note(path, e.to_string());
         }
     }
 
@@ -1805,7 +1783,7 @@ impl Hub {
 
     /// After a hook of the theme's that Settings called (an option's
     /// `visible`, an action): what it printed, noted and made taken in, and,
-    /// if its engine was stopped there, the theme unloaded once
+    /// if an internal error stopped its engine there, the theme unloaded once
     /// Settings' pass is done, as after a draw (the Gemini review, item 2: a
     /// theme with no layers stayed loaded until something restyled it).
     fn after_settings_hook(&self) {
@@ -1825,12 +1803,12 @@ impl Hub {
     }
 
     /// A layer's hook failed. The frame draws nothing; the author gets a
-    /// note. A theme whose engine was stopped is unloaded, after the frame
-    /// being painted: this is called from a `snapshot`.
+    /// note. A theme whose engine an internal error stopped is unloaded,
+    /// after the frame being painted: this is called from a `snapshot`.
     pub fn layer_failed(&self, kind: LayerKind, failure: Failure) {
         if let Failure::Failed(e) = &failure {
             eprintln!("gmnb: layers.{}.draw: {e}", kind.name());
-            self.note_failure(&format!("layers.{}.draw", kind.name()), e);
+            self.note(&format!("layers.{}.draw", kind.name()), e.to_string());
         }
         let dead = self.with_theme(|t| t.is_some_and(Theme::is_dead));
         self.layers.sync_drawn();
@@ -1843,39 +1821,28 @@ impl Hub {
         }
     }
 
-    /// Unloads a theme whose engine was stopped: by an internal error, or
-    /// by a limit its code went past (docs/directions.md §12.14).
+    /// Unloads a theme whose engine an internal error stopped.
     fn unload_dead(&self) {
-        let Some(why) = self.with_theme(|t| t.and_then(Theme::dead)) else {
+        if !self.with_theme(|t| t.is_some_and(Theme::is_dead)) {
             return;
-        };
-        self.unload(&why, "an internal error stopped the theme".into());
+        }
+        self.unload("an internal error stopped the theme".into());
         self.apply(false);
         self.unloaded();
     }
 
-    /// Takes out the theme showing, which `why` stopped, and tells the user:
-    /// for this session (the next start loads it again). `error`: what
-    /// Settings says of an internal error.
-    fn unload(&self, why: &ThemeError, error: String) {
+    /// Takes out the theme showing, which an internal error stopped, and
+    /// tells the user: for this session (the next start loads it again).
+    /// `error`: what Settings says of it.
+    fn unload(&self, error: String) {
         let name = self.take_unloaded();
         self.nothing_on();
         self.error.replace(Some(error));
-        self.limited(why);
         self.layers.theme_changed();
         self.sounds_changed();
-        self.tell(&told_stopped(&name, why));
-    }
-
-    /// The chosen theme's code went past a limit, if that is `why`: what
-    /// Settings says of it, and the note that names the hook.
-    fn limited(&self, why: &ThemeError) {
-        if let ThemeError::Limit { hook, limit } = why {
-            self.error.replace(Some(format!(
-                "{why}; press Reload, or choose another theme and then this one"
-            )));
-            self.note(hook, limit.to_string());
-        }
+        self.tell(&format!(
+            "Theme “{name}” was unloaded: an internal error stopped it"
+        ));
     }
 
     /// The theme showing taken out, to be unloaded: its
@@ -2071,14 +2038,6 @@ impl Hub {
             s.corks,
             voice.subtitle()
         )
-    }
-}
-
-/// What the toast says of the theme `name`, which `why` stopped.
-fn told_stopped(name: &str, why: &ThemeError) -> String {
-    match why {
-        ThemeError::Limit { .. } => format!("Theme “{name}” was switched off: {why}"),
-        _ => format!("Theme “{name}” was unloaded: an internal error stopped it"),
     }
 }
 

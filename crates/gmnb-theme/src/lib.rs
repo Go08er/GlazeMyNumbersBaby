@@ -36,22 +36,14 @@
 //!
 //! # Limits
 //!
-//! Two, for honest mistakes (docs/directions.md §12.13): a call into a
-//! theme's code runs for 2 seconds (of processor time, from its start to
-//! within 2 ms) at most, and its Luau and each of its modules take 256 MiB
-//! at most; past either the theme is switched off (the `guard` module). The
-//! guard looks at the time now and then at the code's loops and calls (a
-//! module's at its epoch checks), and as the call returns: a long library
-//! call runs to its end first. The cap is the theme's own memory, not what
-//! it makes GMNB hold (draw lists, paints, printed lines), and the theme's
-//! own `pcall` can catch Luau's out-of-memory and go on (§12.16). GMNB
-//! doesn't limit what a theme draws or what it loads: one that crashes
-//! takes GMNB with it, and the crash marker brings the base look at the
-//! next start (§12). What is checked keeps GMNB's own code correct, or is
-//! what the theme API means.
+//! None on how long a theme's code runs, how much memory it takes, what it
+//! draws or what it loads: a theme that hangs, or that the system ends for
+//! its memory, takes GMNB with it, and the crash marker brings the base look
+//! at the next start (docs/directions.md, §12). What is checked keeps GMNB's
+//! own code correct, or is what the theme API means.
 //!
-//! Nothing a script does panics or aborts the process: errors come back as
-//! a [`ThemeError`].
+//! A script's errors, and a panic inside mlua, come back as a
+//! [`ThemeError`].
 //!
 //! Host functions registered with [`Engine::with_globals`] must not call
 //! script functions except through [`Engine::call`].
@@ -64,7 +56,6 @@ pub mod encoded;
 mod engine;
 mod error;
 pub mod events;
-mod guard;
 pub mod install;
 pub mod layer;
 pub mod library;
@@ -88,7 +79,6 @@ pub use check::{Note, Notes};
 pub use draw::{DisplayList, Op, TextMeasure};
 pub use engine::{Engine, HostTable};
 pub use error::ThemeError;
-pub use guard::Limit;
 pub use style::{Resolved, Style, resolve};
 pub use tokens::{Ctx, OptionValue, Tokens};
 pub use value::{FunctionHandle, ThemeValue};

@@ -12,15 +12,6 @@
 //! | Back on the theme's thread: [`Theme::install_modules`] | Each module is started (instantiated). The theme's hooks may run from then on, and not before. |
 //! | A hook calls a module | It runs on the hook's thread, as part of the hook's call. |
 //!
-//! # What stops a call
-//!
-//! The two guardrails (`guard.rs`): a module's memory is held to the cap as
-//! it starts and grows, and a call to the time its hook has. Compiled code
-//! looks at wasmtime's epoch at every loop and call; a thread moves that on
-//! every [`TICK`] while a module's call runs, and the store then asks the
-//! guard. The thread is started by the first call, and sleeps while no call
-//! runs.
-//!
 //! # The same pixels everywhere
 //!
 //! Relaxed SIMD is off and NaNs are made canonical, and there are no
@@ -48,19 +39,17 @@ use std::io::Read;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
-use std::time::Duration;
 
 use mlua::{Lua, MultiValue, Table, Value};
 use wasmtime::{Val, ValType};
 
 use crate::draw::Shared;
-use crate::guard::{Guard, Limit};
 use crate::picture::ImageId;
 use crate::theme::{Source, safe_relative};
 
 /// Compiled modules kept for the session.
 const CACHE_SIZE: usize = 8;
-/// The compile thread's stack: Cranelift's own, on a module of the cap.
+/// The compile thread's stack: Cranelift's own, on a large module.
 const COMPILE_STACK: usize = 16 << 20;
 
 /// Why a theme's hooks wait.
@@ -123,8 +112,7 @@ static ENGINE: OnceLock<Result<wasmtime::Engine, String>> = OnceLock::new();
 /// What the engine compiles and runs (see the module's docs).
 fn config() -> wasmtime::Config {
     let mut c = wasmtime::Config::new();
-    c.epoch_interruption(true)
-        .cranelift_opt_level(wasmtime::OptLevel::Speed)
+    c.cranelift_opt_level(wasmtime::OptLevel::Speed)
         // The same pixels on every machine.
         .wasm_simd(true)
         .wasm_relaxed_simd(false)
@@ -171,60 +159,9 @@ fn engine() -> Result<&'static wasmtime::Engine, String> {
         .map_err(String::clone)
 }
 
-// ---- Calls, and the epoch while one runs -----------------------------------------
-
-/// How often the epoch moves on while a call runs, and so how late a call
-/// past its time can be stopped.
-const TICK: Duration = Duration::from_millis(50);
-
-/// Calls running, and whether the ticking thread is awake.
-static TICKING: (Mutex<(usize, bool)>, Condvar) = (Mutex::new((0, false)), Condvar::new());
-
-fn ticking() -> std::sync::MutexGuard<'static, (usize, bool)> {
-    TICKING.0.lock().unwrap_or_else(|p| p.into_inner())
-}
-
-/// A call of a module runs, until this is dropped: the epoch moves on.
-pub(crate) struct Running(());
-
-impl Running {
-    pub(crate) fn new() -> Running {
-        static THREAD: std::sync::Once = std::sync::Once::new();
-        count(&CALLS);
-        // (With no thread to be had, its calls aren't timed.)
-        THREAD.call_once(|| {
-            let thread = std::thread::Builder::new().name("gmnb-epoch".into());
-            let _ = thread.spawn(tick);
-        });
-        let mut now = ticking();
-        now.0 += 1;
-        if !std::mem::replace(&mut now.1, true) {
-            TICKING.1.notify_one();
-        }
-        Running(())
-    }
-}
-
-impl Drop for Running {
-    fn drop(&mut self) {
-        ticking().0 -= 1;
-    }
-}
-
-/// The ticking thread.
-fn tick() {
-    loop {
-        let mut now = ticking();
-        now.1 = now.0 > 0;
-        while !now.1 {
-            now = TICKING.1.wait(now).unwrap_or_else(|p| p.into_inner());
-        }
-        drop(now);
-        std::thread::sleep(TICK);
-        if let Some(Ok(engine)) = ENGINE.get() {
-            engine.increment_epoch();
-        }
-    }
+/// One more call of a module ([`stats`]).
+pub(crate) fn count_call() {
+    count(&CALLS);
 }
 
 // ---- Compiled modules, kept for the session ------------------------------------------
@@ -430,44 +367,10 @@ pub(crate) fn precheck(bytes: &[u8], own: bool) -> Result<(), String> {
 // ---- A theme's modules ------------------------------------------------------------------
 
 /// What the running module is told, kept in its store: for a theme's own
-/// module, what its imports work with; and the limits it is held to.
+/// module, what its imports work with.
 pub(crate) struct Data {
     /// A theme's own module's (`theme.wasm`).
     pub(crate) host: Option<Box<crate::wasm::Host>>,
-    guard: Rc<Guard>,
-}
-
-impl Data {
-    /// The limits its theme is held to.
-    pub(crate) fn guard(&self) -> &Guard {
-        &self.guard
-    }
-}
-
-/// Its memory, held to the cap (a `StoreLimits` that says when it was the
-/// cap that refused it, and not the module's own maximum).
-impl wasmtime::ResourceLimiter for Data {
-    fn memory_growing(
-        &mut self,
-        _current: usize,
-        desired: usize,
-        maximum: Option<usize>,
-    ) -> wasmtime::Result<bool> {
-        if desired > self.guard.limits.memory && maximum.is_none_or(|max| desired <= max) {
-            self.guard.past(Limit::Memory);
-            return Err(wasmtime::Error::msg("more memory than a module may have"));
-        }
-        Ok(true)
-    }
-
-    fn table_growing(
-        &mut self,
-        _current: usize,
-        _desired: usize,
-        _maximum: Option<usize>,
-    ) -> wasmtime::Result<bool> {
-        Ok(true)
-    }
 }
 
 /// A module started: its store, instance and memory.
@@ -485,22 +388,13 @@ impl Drop for Live {
 
 /// Starts `module`. It has no start function (checked before it was
 /// compiled), so no code of it runs. A theme's own module is given the
-/// host's imports (`setup`). It is held to `guard`'s limits.
+/// host's imports (`setup`).
 fn instantiate(
     module: &wasmtime::Module,
     setup: Option<&crate::wasm::Setup>,
-    guard: &Rc<Guard>,
 ) -> Result<Live, String> {
     let host = setup.map(|s| Box::new(crate::wasm::Host::new(s.clone())));
-    let guard = Rc::clone(guard);
-    let mut store = wasmtime::Store::new(module.engine(), Data { host, guard });
-    store.limiter(|data| data);
-    store.epoch_deadline_callback(|store| {
-        if store.data().guard.stops() {
-            return Err(wasmtime::Trap::Interrupt.into());
-        }
-        Ok(wasmtime::UpdateDeadline::Continue(1))
-    });
+    let mut store = wasmtime::Store::new(module.engine(), Data { host });
     let instance = match setup {
         None => wasmtime::Instance::new(&mut store, module, &[]),
         Some(_) => {
@@ -599,12 +493,10 @@ pub(crate) struct Modules {
     /// (the second review's item 3: a file rebuilt in between paired one
     /// revision's table with another's code).
     own_bytes: Option<Arc<[u8]>>,
-    /// The limits they are held to.
-    guard: Rc<Guard>,
 }
 
 impl Modules {
-    pub(crate) fn new(source: Source, guard: Rc<Guard>) -> Modules {
+    pub(crate) fn new(source: Source) -> Modules {
         Modules {
             set: NEXT_SET.fetch_add(1, Ordering::Relaxed),
             source,
@@ -617,7 +509,6 @@ impl Modules {
             sites: HashSet::new(),
             setup: None,
             own_bytes: None,
-            guard,
         }
     }
 
@@ -870,7 +761,7 @@ impl Modules {
         if let State::Ready { module, live } = &mut self.slots[at].state
             && live.is_none()
         {
-            *live = Some(Box::new(instantiate(module, setup, &self.guard)?));
+            *live = Some(Box::new(instantiate(module, setup)?));
         }
         Ok(())
     }
@@ -1220,14 +1111,11 @@ fn call(lua: &Lua, modules: &RefCell<Modules>, args: MultiValue) -> mlua::Result
     let Some(live) = m.live(at) else {
         return Ok(MultiValue::new());
     };
+    count_call();
     let mut out = vec![Val::I32(0); results];
-    let running = Running::new();
-    let called = func.call(&mut live.store, &values, &mut out);
-    drop(running);
-    match called {
+    match func.call(&mut live.store, &values, &mut out) {
         Ok(()) => Ok(out.iter().map(result).collect()),
-        // A trap: the module keeps its memory. (One at a limit is the
-        // hook's end, whatever its `pcall` does: `Engine::held`.)
+        // A trap: the module keeps its memory.
         Err(e) => Err(mlua::Error::runtime(format!(
             "module:call: {file}: {name}: {}",
             short(&e)

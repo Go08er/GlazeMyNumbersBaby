@@ -163,9 +163,7 @@ Settings → Theme → *Open themes folder* opens it either way.)
   it (no `..`, no absolute paths, no link leading out).
 - `theme.wasm` is a module like the ones a Luau theme names
   ([Modules](theming.md#modules)): compiled when the theme is applied, no
-  hook run before it is ready, and no limit on its size. A call of a hook
-  has 2 seconds, and its memory 256 MiB
-  ([The two limits](theming.md#the-two-limits)).
+  hook run before it is ready, and no limit on its size.
 - While Settings is open, the chosen theme is loaded again when its
   `theme.wasm` is rebuilt. Build into the folder and look.
 
@@ -400,14 +398,8 @@ GMNB knows which hooks a theme has from its exports:
 
 - An option, a choice and an action are their index from 0 in the table
   as written (a choice that isn't one of them is −1).
-- A call of a hook is held to 2 seconds of processor time, what it calls
-  of the host included, and the module's memory to 256 MiB; past either
-  the whole theme is switched off
-  ([The two limits](theming.md#the-two-limits), which says how the time
-  is counted). GMNB doesn't limit its
-  tables. What the module asks of the host is GMNB's memory and isn't
-  counted: a loop that makes paints, draws or prints without end can run
-  the machine out of memory before its 2 seconds are up.
+- GMNB doesn't limit how long a call of a hook runs, nor the module's
+  memory (4 GiB at most, as any 32-bit one's) or its tables.
 - An export of another type is noted and left out, as if the module
   didn't export it: a `style` of another type is no `style` (the base
   look's), an option whose `preview` is one has no preview, one whose
@@ -647,18 +639,9 @@ rendered, as in Luau.
   doesn't.)
 - A value GMNB can't read (a hook's result written wrong) is the hook's
   failure, without a restart.
-- **A hook that runs for more than 2 seconds** from its start (GMNB looks
-  at the time now and then at its loops and calls: a long call of an
-  import runs to its end first, and the stop comes by the time the hook
-  returns at the latest),
-  and a `memory.grow` that would take the module's memory past 256 MiB (it
-  traps; one past the module's own maximum gives -1, as ever), switch the
-  whole theme off for the session, as in Luau: the base look, a toast, and
-  a note that names the export (`theme.wasm style`,
-  `theme.wasm draw_background`, …).
-  *Reload theme*, or choosing it again, runs it again
-  ([The two limits](theming.md#the-two-limits)). A module that starts past
-  256 MiB switches its theme off as it is applied.
+- **A hook that never ends** freezes GMNB until you force it to quit, as in
+  Luau, and the next start keeps the theme off
+  ([When GMNB ends while a theme is on](theming.md#when-gmnb-ends-while-a-theme-is-on)).
 
 What a call refuses that Luau's has no counterpart for, and the words it
 says (the call's name first):

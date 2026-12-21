@@ -2,7 +2,9 @@
 //! §12.10): one file, `$XDG_STATE_HOME/gmnb/active-theme`, naming the theme
 //! that is on while it loads, compiles its modules and paints, and the
 //! theme whose file Settings or About runs while it runs, so that a theme
-//! whose crash, abort or hang ended GMNB isn't run again by the next start.
+//! whose crash, abort or hang ended GMNB isn't run again by the next start,
+//! nor by any after, until the user asks for it. Nothing else stops a theme
+//! that hangs: GMNB is frozen until it is killed.
 //!
 //! - It is written as a theme starts to load ([`on`]), before its file
 //!   runs and its fonts are added, and stays while the theme waits for its
@@ -19,15 +21,17 @@
 //!   it, the theme still chosen ([`left`], `Hub::load`), and so does every
 //!   start after, until the user chooses the theme again or presses Reload,
 //!   which loads it. Meanwhile the name left stays in the file whatever
-//!   this run does: a theme on writes its own name over it, and the name
-//!   left is written back once that theme is off.
+//!   this run does: the file holds every theme left, one name a line, and
+//!   the theme on (or run) after them. So two themes that each end GMNB are
+//!   both kept off from the second time on: with one name alone they took
+//!   turns, each start running the one the last had forgotten.
 //! - Settings and About run a theme's file outside its load too: Settings
 //!   for its name and description, About for its credits
 //!   (docs/directions.md §12.10). Each such run is named meanwhile
 //!   ([`running`]), whatever theme is on, and then the marker holds again
 //!   what it held before. A crash or a hang there leaves the theme it ran
 //!   named, not the one on; the next start loads the theme chosen as it
-//!   would, and Settings and About don't run the theme left ([`left`]),
+//!   would, and Settings and About don't run a theme left ([`left`]),
 //!   which Settings lists by its folder's name with [`NOTE`], until it is on
 //!   again (chosen, or Reload). Opened while a theme compiles, neither runs
 //!   any theme's file: the marker goes on naming the theme compiling
@@ -57,27 +61,43 @@ pub fn told(id: &str) -> String {
 /// The marker's path, once this run keeps one.
 static PATH: OnceLock<PathBuf> = OnceLock::new();
 
-/// The theme a run before left the marker naming, till it is on again.
-static LEFT: Mutex<Option<String>> = Mutex::new(None);
+/// The themes the runs before left the marker naming, each till it is on
+/// again.
+static LEFT: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// The marker on disk names the theme on in this run.
 static OURS: AtomicBool = AtomicBool::new(false);
 
 /// This run keeps its marker in `state` (GMNB's state folder), and reads
-/// what a run before left there.
+/// what the runs before left there.
 pub fn keep_in(state: &Path) {
     let path = state.join("active-theme");
-    *left_lock() = read_at(&path);
+    *left_lock() = names(read_at(&path));
     let _ = PATH.set(path);
 }
 
-/// What the marker at `path` names, if there is one.
+/// What the marker at `path` holds, if there is one.
 fn read_at(path: &Path) -> Option<String> {
     std::fs::read_to_string(path).ok()
 }
 
-fn left_lock() -> std::sync::MutexGuard<'static, Option<String>> {
+/// The themes a marker's text names, one a line (0.4.1 and before wrote
+/// one name, as one theme's is written still).
+fn names(marker: Option<String>) -> Vec<String> {
+    let text = marker.unwrap_or_default();
+    text.lines().map(String::from).collect()
+}
+
+fn left_lock() -> std::sync::MutexGuard<'static, Vec<String>> {
     LEFT.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// The marker's text while `key` is on, or run: the themes left, and it.
+fn left_and(key: &str) -> String {
+    let mut names = left_lock().clone();
+    names.retain(|name| name != key);
+    names.push(key.to_string());
+    names.join("\n")
 }
 
 /// What the marker names `theme` by: its id; the development folder's theme
@@ -93,7 +113,7 @@ pub fn key(theme: &str) -> String {
     }
 }
 
-/// The theme `theme` starts to load: the marker names it (if it is the
+/// The theme `theme` starts to load: the marker names it (if it is a
 /// theme left, it is no longer kept off).
 pub fn on(theme: &str) {
     if let Some(path) = PATH.get() {
@@ -102,17 +122,17 @@ pub fn on(theme: &str) {
 }
 
 fn on_at(path: &Path, key: &str) {
-    left_lock().take_if(|left| left.as_str() == key);
-    if write_at(path, key) {
+    left_lock().retain(|left| left != key);
+    if write_at(path, &left_and(key)) {
         OURS.store(true, Ordering::Relaxed);
     }
 }
 
-/// The marker at `path` names `key` (its folder made if it isn't there):
+/// The marker at `path` holds `text` (its folder made if it isn't there):
 /// whether it could be written. Every write of it is this one: a temporary
 /// file, renamed over it, so that it is never half a name or none
 /// (`std::fs::write` on the marker itself emptied it first).
-fn write_at(path: &Path, key: &str) -> bool {
+fn write_at(path: &Path, text: &str) -> bool {
     use std::os::unix::fs::DirBuilderExt;
     let made = path.parent().map_or(Ok(()), |dir| {
         std::fs::DirBuilder::new()
@@ -122,7 +142,7 @@ fn write_at(path: &Path, key: &str) -> bool {
     });
     let tmp = path.with_extension("tmp");
     let written = made
-        .and_then(|()| std::fs::write(&tmp, key))
+        .and_then(|()| std::fs::write(&tmp, text))
         .and_then(|()| std::fs::rename(&tmp, path));
     match written {
         Ok(()) => true,
@@ -134,11 +154,11 @@ fn write_at(path: &Path, key: &str) -> bool {
     }
 }
 
-/// The marker at `path` holds `name` again, or goes.
-fn restore_at(path: &Path, name: Option<&str>) {
-    match name {
-        Some(name) => {
-            write_at(path, name);
+/// The marker at `path` holds `text` again, or goes.
+fn restore_at(path: &Path, text: Option<&str>) {
+    match text {
+        Some(text) => {
+            write_at(path, text);
         }
         None => {
             let _ = std::fs::remove_file(path);
@@ -147,10 +167,10 @@ fn restore_at(path: &Path, name: Option<&str>) {
 }
 
 /// Settings or About runs the theme `theme`'s file, outside its load (for
-/// its name and description, or its credits): the marker names it while
-/// `run` runs, and then holds again what it held before (the theme on, the
-/// theme left, or nothing). Not asked for a theme [`left`] names, which
-/// isn't run for these.
+/// its name and description, or its credits): the marker names it, and the
+/// themes left but not the theme on, while `run` runs, and then holds again
+/// what it held before. Not asked for a theme [`left`] names, which isn't
+/// run for these.
 pub fn running<R>(theme: &str, run: impl FnOnce() -> R) -> R {
     match PATH.get() {
         Some(path) => running_at(path, &key(theme), run),
@@ -160,10 +180,11 @@ pub fn running<R>(theme: &str, run: impl FnOnce() -> R) -> R {
 
 fn running_at<R>(path: &Path, key: &str, run: impl FnOnce() -> R) -> R {
     let before = read_at(path);
-    if before.as_deref() == Some(key) {
+    let named = left_and(key);
+    if before.as_deref() == Some(&*named) {
         return run();
     }
-    let written = write_at(path, key);
+    let written = write_at(path, &named);
     let ran = run();
     // (A crash or a hang in `run` never gets here: the theme run stays
     // named.)
@@ -173,7 +194,7 @@ fn running_at<R>(path: &Path, key: &str, run: impl FnOnce() -> R) -> R {
     ran
 }
 
-/// No theme is on: the marker goes, or names the theme left again.
+/// No theme is on: the marker goes, or names the themes left alone.
 pub fn off() {
     if let Some(path) = PATH.get() {
         off_at(path);
@@ -184,7 +205,8 @@ fn off_at(path: &Path) {
     if !OURS.swap(false, Ordering::Relaxed) {
         return;
     }
-    restore_at(path, left_lock().as_deref());
+    let left = left_lock().join("\n");
+    restore_at(path, (!left.is_empty()).then_some(&*left));
 }
 
 /// GMNB ends as it should: as [`off`].
@@ -195,7 +217,7 @@ pub fn quit() {
 /// Whether a run before ended while `theme` was on, or while Settings or
 /// About ran its file ([`running`]), and it hasn't been on since.
 pub fn left(theme: &str) -> bool {
-    PATH.get().is_some() && left_lock().as_deref() == Some(key(theme).as_str())
+    PATH.get().is_some() && left_lock().contains(&key(theme))
 }
 
 #[cfg(test)]
@@ -210,8 +232,7 @@ mod tests {
     }
 
     /// The marker names the theme on, and goes when none is; a theme left
-    /// stays named, written back after another theme was on, till it is on
-    /// again.
+    /// stays named, beside another theme that is on, till it is on again.
     #[test]
     fn the_marker_names_the_theme_on_and_a_theme_left_stays_till_it_is_on() {
         let _one = statics();
@@ -227,18 +248,54 @@ mod tests {
         assert_eq!(read(), None);
         // A run before left it naming aurora.
         std::fs::write(&path, "aurora").unwrap();
-        *left_lock() = read();
+        *left_lock() = names(read());
         off_at(&path);
         assert_eq!(read().as_deref(), Some("aurora"), "no theme on: it stays");
         on_at(&path, "swirls");
-        assert_eq!(read().as_deref(), Some("swirls"));
+        assert_eq!(read().as_deref(), Some("aurora\nswirls"));
         off_at(&path);
-        assert_eq!(read().as_deref(), Some("aurora"), "written back");
-        assert_eq!(left_lock().as_deref(), Some("aurora"));
+        assert_eq!(read().as_deref(), Some("aurora"), "swirls went well");
+        assert_eq!(*left_lock(), ["aurora"]);
         on_at(&path, "aurora");
-        assert_eq!(*left_lock(), None, "on again: no longer left");
+        assert_eq!(read().as_deref(), Some("aurora"));
+        assert!(left_lock().is_empty(), "on again: no longer left");
         off_at(&path);
         assert_eq!(read(), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Every theme that ended a run stays left, whichever ended the last:
+    /// two that hang don't take turns, one run at each start because the
+    /// other's name was written over its own. The user's retry of one clears
+    /// that one alone.
+    #[test]
+    fn themes_that_each_end_a_run_are_all_left() {
+        let _one = statics();
+        let dir = std::env::temp_dir().join(format!("gmnb-all-left-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("gmnb/active-theme");
+        // A run killed while the marker held `then`, and the next start.
+        let killed = |then: Option<String>| {
+            std::fs::write(&path, then.unwrap()).unwrap();
+            *left_lock() = names(read_at(&path));
+            OURS.store(false, Ordering::Relaxed);
+        };
+        // The theme chosen hangs as it loads; kept off, Settings then runs
+        // one that hangs, and at the next start another.
+        on_at(&path, "chosen");
+        killed(read_at(&path));
+        killed(running_at(&path, "one", || read_at(&path)));
+        killed(running_at(&path, "two", || read_at(&path)));
+        assert_eq!(*left_lock(), ["chosen", "one", "two"]);
+        // Another theme on, and Settings' run of a third: not the theme on's.
+        on_at(&path, "good");
+        killed(running_at(&path, "three", || read_at(&path)));
+        assert_eq!(*left_lock(), ["chosen", "one", "two", "three"]);
+        // The user tries `one` again, and it goes well.
+        on_at(&path, "one");
+        off_at(&path);
+        assert_eq!(read_at(&path).as_deref(), Some("chosen\ntwo\nthree"));
+        left_lock().clear();
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -247,6 +304,7 @@ mod tests {
     /// the theme run itself.
     #[test]
     fn a_theme_run_for_settings_is_named_while_it_runs_and_then_what_was_before() {
+        let _one = statics();
         let dir = std::env::temp_dir().join(format!("gmnb-running-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join("gmnb/active-theme");
@@ -295,9 +353,9 @@ mod tests {
                 on_at(&path, names[0]);
                 running_at(&path, names[2], || ());
                 on_at(&path, names[1]);
-                *left_lock() = Some(names[0].into());
+                *left_lock() = vec![names[0].into()];
                 off_at(&path);
-                *left_lock() = None;
+                left_lock().clear();
             }
             done.store(true, Ordering::Relaxed);
             reader.join().unwrap()
@@ -317,6 +375,7 @@ mod tests {
     /// marker, and the next write replaces it.
     #[test]
     fn a_temporary_file_left_behind_is_never_read_as_the_marker() {
+        let _one = statics();
         let dir = std::env::temp_dir().join(format!("gmnb-leftover-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();

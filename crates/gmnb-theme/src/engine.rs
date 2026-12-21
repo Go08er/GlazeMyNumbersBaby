@@ -8,7 +8,6 @@ use mlua::chunk::ChunkMode;
 use mlua::{Function, IntoLuaMulti, Lua, LuaOptions, LuaString, MultiValue, StdLib, Table, Value};
 
 use crate::error::{BYTECODE, classify};
-use crate::guard::{Guard, LIMITS};
 use crate::value::Hook;
 use crate::{FunctionHandle, ThemeError, ThemeValue};
 
@@ -38,13 +37,12 @@ pub struct Engine {
     lua: Lua,
     id: u64,
     shared: Rc<Shared>,
-    guard: Rc<Guard>,
 }
 
 /// What `print` shares with the engine.
 struct Shared {
-    /// The fatal error that stopped the engine (a panic inside mlua, a
-    /// limit gone past): everything after fails with it.
+    /// The fatal error that stopped the engine (a panic inside mlua):
+    /// everything after fails with it.
     dead: RefCell<Option<ThemeError>>,
     /// Why no hook may run yet, if one may not: the theme's modules are
     /// still being compiled ([`Engine::hold`]).
@@ -86,14 +84,6 @@ impl Engine {
     pub fn with_globals(
         register: impl FnOnce(&Lua) -> mlua::Result<()>,
     ) -> Result<Engine, ThemeError> {
-        Engine::guarded_by(Guard::new(LIMITS), register)
-    }
-
-    /// [`Engine::with_globals`], held to `guard`'s limits.
-    pub(crate) fn guarded_by(
-        guard: Rc<Guard>,
-        register: impl FnOnce(&Lua) -> mlua::Result<()>,
-    ) -> Result<Engine, ThemeError> {
         let lua = Lua::new_with(libs(), LuaOptions::default()).map_err(|e| classify(&e))?;
         let shared = Rc::new(Shared {
             dead: RefCell::new(None),
@@ -104,7 +94,6 @@ impl Engine {
             lua,
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             shared,
-            guard,
         };
         engine.set_up(register).map_err(|e| classify(&e))?;
         Ok(engine)
@@ -120,15 +109,6 @@ impl Engine {
         register(lua)?;
         freeze_reachable(&globals)?;
         lua.sandbox(true)?;
-        // Luau asks at every loop and call: the guard's own interrupt, which
-        // asks the guard of the call running on this thread (`guard.rs`).
-        // SAFETY: sets the VM's interrupt, in its callbacks, on its thread;
-        // mlua sets none of its own here, and clears it as the VM closes.
-        unsafe {
-            lua.exec_raw::<()>((), |state| {
-                (*mlua::ffi::lua_callbacks(state)).interrupt = Some(crate::guard::interrupt);
-            })?;
-        }
         Ok(())
     }
 
@@ -154,29 +134,20 @@ impl Engine {
         if chunk.mode() == ChunkMode::Binary {
             return Err(ThemeError::Unsupported(BYTECODE.into()));
         }
-        let what = name.trim_start_matches(['@', '=']);
         self.alive()?;
-        self.held(what, || {
-            let main = self.shielded(|| chunk.set_mode(ChunkMode::Text).into_function())?;
-            let value = self.enter(|| main.call::<Value>(()))?;
-            self.read(value)
-        })
+        let r = self.shielded(|| {
+            chunk
+                .set_mode(ChunkMode::Text)
+                .into_function()?
+                .call::<Value>(())
+        });
+        self.fatal(r.and_then(|v| self.read(v)))
     }
 
     /// Calls a hook and converts its first return value. A fatal error
     /// ([`ThemeError::is_fatal`]) stops the whole engine.
     pub fn call(
         &self,
-        hook: &FunctionHandle,
-        args: impl IntoLuaMulti,
-    ) -> Result<ThemeValue, ThemeError> {
-        self.call_as(hook.label(), hook, args)
-    }
-
-    /// [`Engine::call`], the hook named `what` if it goes past a limit.
-    pub(crate) fn call_as(
-        &self,
-        what: &str,
         hook: &FunctionHandle,
         args: impl IntoLuaMulti,
     ) -> Result<ThemeValue, ThemeError> {
@@ -195,13 +166,11 @@ impl Engine {
         if let Some(why) = self.shared.held.get() {
             return Err(ThemeError::Unsupported(why.into()));
         }
-        self.held(what, || {
-            let value = self.enter(|| {
-                let f: Function = self.lua.registry_value(key)?;
-                f.call::<Value>(args)
-            })?;
-            self.read(value)
-        })
+        let r = self.shielded(|| {
+            let f: Function = self.lua.registry_value(key)?;
+            f.call::<Value>(args)
+        });
+        self.fatal(r.and_then(|v| self.read(v)))
     }
 
     /// Holds every hook, with `why`, until it is called with `None`: a
@@ -240,30 +209,6 @@ impl Engine {
             Some(e) => Err(e.clone()),
             None => Ok(()),
         }
-    }
-
-    /// What came of `f`, a call into the theme's code: if that went past a
-    /// limit, that error, whatever `f` made of it (the theme's `pcall` may
-    /// have caught it), naming `what`. A fatal error stops the engine. (A
-    /// limit the call itself ended at was told the guard in [`Engine::enter`];
-    /// one met outside it, compiling the chunk or reading what it gave, is
-    /// told here.)
-    pub(crate) fn held<T>(
-        &self,
-        what: &str,
-        f: impl FnOnce() -> Result<T, ThemeError>,
-    ) -> Result<T, ThemeError> {
-        let mut r = f();
-        if let Err(ThemeError::Limit { limit, .. }) = &r {
-            self.guard.past(*limit);
-        }
-        if let Some(limit) = self.guard.hit() {
-            r = Err(ThemeError::Limit {
-                hook: what.to_string(),
-                limit,
-            });
-        }
-        self.fatal(r)
     }
 
     /// Stops the engine if `r` is a fatal error.
@@ -335,11 +280,6 @@ impl Engine {
         &self.lua
     }
 
-    /// What times the theme's calls.
-    pub(crate) fn guard(&self) -> &Guard {
-        &self.guard
-    }
-
     /// Bytes in the Luau heap.
     pub fn used_memory(&self) -> usize {
         self.lua.used_memory()
@@ -355,28 +295,6 @@ impl Engine {
             label,
             off: Cell::new(false),
         })))
-    }
-
-    /// Runs `f`, which runs the theme's code in the VM, inside the limits.
-    /// The heap's holds only meanwhile: under one, mlua takes two to three
-    /// times as long to fill and read the host's own tables. A call that
-    /// ends in Luau's out-of-memory tells the guard so before its look on
-    /// return, as a module's memory is told where it grows: a long library
-    /// call that ran past the time and then out of memory (`gmnb.linear`
-    /// over millions of colours) is past the memory (W5-V14: it was named
-    /// for the time if the guard had looked before it).
-    fn enter<T>(&self, f: impl FnOnce() -> mlua::Result<T>) -> Result<T, ThemeError> {
-        let cap = |bytes| self.lua.set_memory_limit(bytes).map_err(|e| classify(&e));
-        cap(self.guard.limits.memory)?;
-        let r = self.guard.timed(|| {
-            let r = self.shielded(f);
-            if let Err(ThemeError::Limit { limit, .. }) = &r {
-                self.guard.past(*limit);
-            }
-            r
-        });
-        cap(0)?;
-        r
     }
 
     /// Runs `f`, which enters the VM, and maps what goes wrong, with a

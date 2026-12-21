@@ -1,9 +1,9 @@
 //! The theme contract in the running app (docs/directions.md §12.13 and
-//! §12.15): the crash marker's round trip; Settings and About opened while
-//! a theme compiles run no theme's file, the marker naming the theme
-//! compiling all along; and GMNB 0.3's settings file, with a built-in theme
-//! 0.3 wrote, upgraded at start. And a theme loads under a language that
-//! writes decimals with a comma.
+//! §12.15): the crash marker's round trip, and two themes that each freeze
+//! GMNB once; Settings and About opened while a theme compiles run no
+//! theme's file, the marker naming the theme compiling all along; and GMNB
+//! 0.3's settings file, with a built-in theme 0.3 wrote, upgraded at start.
+//! And a theme loads under a language that writes decimals with a comma.
 //!
 //! It needs a display: `GMNB_TEST_WAYLAND_DISPLAY` (or
 //! `DGMNB_TEST_WAYLAND_DISPLAY`) names a compositor (a headless weston's
@@ -229,6 +229,38 @@ fn the_crash_marker_keeps_a_theme_off_until_it_is_reloaded() {
     );
     assert!(err.contains("GMNB_STEPS: quit"), "{err}");
     assert_eq!(profile.marker(), None);
+}
+
+/// A theme whose file never ends freezes GMNB as Settings runs it for its
+/// name, till GMNB is killed: once, and never again unasked. With two of
+/// them, the third start's Settings opens, both listed by their folders'
+/// names.
+#[test]
+fn each_theme_that_hangs_settings_does_so_once() {
+    let display = display_or_skip!();
+    let profile = Profile::new("hangs");
+    for id in ["hang-a", "hang-b"] {
+        profile.theme_file(id, "theme.luau", "while true do end");
+    }
+    let settings = ("GMNB_PREFS", "1");
+    for left in ["hang-a", "hang-a\nhang-b"] {
+        let app = Running::start(&display, &profile, &[settings]);
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while profile.marker().as_deref() != Some(left) {
+            assert!(Instant::now() < deadline, "{left:?}: {}", app.stderr());
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        app.kill();
+        assert_eq!(profile.marker().as_deref(), Some(left));
+    }
+    let env = [settings, ("GMNB_STEPS", "titles;quit")];
+    let err = Running::start(&display, &profile, &env).finish();
+    let titles = err.lines().find(|l| l.starts_with("titles: "));
+    let titles = titles.unwrap_or_else(|| panic!("no titles: {err}"));
+    for id in ["hang-a", "hang-b"] {
+        assert!(titles.contains(&format!("{id}={id}")), "{id}: {titles}");
+    }
+    assert_eq!(profile.marker().as_deref(), Some("hang-a\nhang-b"));
 }
 
 // ---- Settings and About while a theme compiles ---------------------------------

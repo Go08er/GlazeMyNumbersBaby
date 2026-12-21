@@ -30,16 +30,13 @@ The short version of `docs/directions.md`:
 - GMNB doesn't police themes (directions §12). There are no caps, clamps or
   refusals on what a theme draws, loads or costs; the frame-rate floor,
   `memory.rs`, the readability rules and the cost meter are gone. What stays
-  is the crash marker (a crash or abort while a theme loads, compiles or
-  paints brings the base look at the next start) and two guardrails for
-  honest mistakes (§12.13, §12.14; `crates/gmnb-theme/src/guard.rs`): a call
-  into a theme's code runs for 2 s of processor time at most (the calling
-  thread's, counted from the call's start to within 2 ms), and its Luau
-  heap and each module's memory are 256 MiB at most. Past either the whole
-  theme is switched off for the session; an ordinary error or trap switches
-  nothing off. Add nothing around them. Any other missing limit on what a
-  theme asks for is by design, never a finding. Don't write code or docs
-  that promise one.
+  is the crash marker (`apps/gmnb/src/crash.rs`): a crash, an abort or a
+  hang that is killed, while a theme loads, compiles, paints or is read by
+  Settings, keeps that theme off from the next start on, until the user
+  chooses it again, and it remembers every such theme. The 2 s and 256 MiB
+  guardrails of §12.13–§12.16 are gone since 0.4.2. An ordinary error or
+  trap switches nothing off. A missing limit on what a theme asks for is by
+  design, never a finding. Don't write code or docs that promise one.
 - Theme tests in this repository are a lean smoke and contract suite
   (directions §12.13, which reverses §12.4), run by `cargo test --workspace`
   and CI: `crates/gmnb-theme/tests/smoke.rs` (Aurora, Swirls and Sprinkles

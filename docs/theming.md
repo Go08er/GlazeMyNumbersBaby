@@ -29,15 +29,9 @@ GMNB comes with three themes, which are also the best examples:
   [`modules/aurora`](../modules/aurora/src/lib.rs).
 
 **A theme is trusted, as a desktop plugin is.** GMNB doesn't limit what a
-theme draws or loads. Two limits catch mistakes: a call of its code that
-runs for more than 2 seconds, or code that takes more than 256 MiB of
-memory of its own, switches the theme off. A call's time counts from its
-start, and GMNB looks at it now and then at the code's loops and calls, so
-the stop can come late (a long call of a library function runs to its end
-first), and comes as the call returns at the latest
-([The two limits](#the-two-limits)). A
-theme that crashes GMNB is the theme's fault: the next start falls back to
-the base look, until the theme is chosen again or reloaded
+theme draws or loads, how long its code runs or how much memory it takes. A
+theme that crashes or freezes GMNB is the theme's fault: the next start
+falls back to the base look, until the theme is chosen again or reloaded
 ([When GMNB ends while a theme is on](#when-gmnb-ends-while-a-theme-is-on)).
 
 ## Quick start: a theme of your own
@@ -249,8 +243,7 @@ no processes. It has Luau's standard library except `debug`, `require`,
 `loadstring`, `getfenv`, `setfenv` and `newproxy`. The libraries and the
 tables GMNB hands it are read-only. (In detail: mlua with Luau; those
 globals removed, `gmnb` registered, the globals frozen, then
-`sandbox(true)`; every chunk loaded as text. Its memory and its calls'
-time have a limit each: [The two limits](#the-two-limits).)
+`sandbox(true)`; every chunk loaded as text.)
 
 A theme's WebAssembly modules run in Wasmtime's sandbox, which gives them
 nothing but their own memory and, for a `theme.wasm`, GMNB's imports.
@@ -1459,14 +1452,11 @@ The rules:
    with `-C target-feature=+simd128` if you like. It **imports nothing**
    (it computes; the theme moves bytes in and out), has **no start
    function**, and exports its memory (plain 32-bit, not shared) as
-   `memory`. GMNB doesn't limit its tables, or how many modules a theme
-   has or how big they are. Its memory may be 256 MiB, and a call of it is
-   part of the hook's 2 seconds ([The two limits](#the-two-limits)).
+   `memory`. GMNB doesn't limit its memory, its tables or its time, nor
+   how many modules a theme has or how big they are.
 3. **Errors, and starting afresh.** A trap (`unreachable`, a division by
    zero, memory out of bounds, a stack too deep) is an error in the hook,
-   as a Luau error is: `pcall` catches it. (Not at one of the two limits:
-   that ends the hook, and the theme, whatever `pcall` is around it.) A
-   module the theme's Luau calls
+   as a Luau error is: `pcall` catches it. A module the theme's Luau calls
    keeps its memory after a trap. A call that is wrong (an export it
    hasn't, arguments that aren't numbers or don't fit, an offset or a
    length outside its memory, a picture of no size) does nothing and
@@ -1499,14 +1489,14 @@ as for any theme, trust its author.
 A theme is someone else's code running inside the calculator. It gets a
 sandbox (no files outside its folder, no network, no processes), and it
 can only change how GMNB looks and sounds. **GMNB doesn't limit what a
-theme draws or loads.** Its files, fonts, credits, pictures, animations,
-sounds and modules are as many and as big as it makes them, and so are its
-options, labels and notes. Its code has [two limits](#the-two-limits), a
-time and a memory, far past what GMNB's own themes take. A theme that makes
-the toolkit crash takes GMNB with it, and the crash marker brings the base
-look at the next start (below). **GMNB is not responsible for the actions of third-party themes:
-make sure you trust a theme's author before you use it.** Settings says so
-beside *Open themes folder*.
+theme draws or loads, how long its code runs or how much memory it takes.**
+Its files, fonts, credits, pictures, animations, sounds and modules are as
+many and as big as it makes them, and so are its options, labels and notes.
+A theme that makes the toolkit crash, or whose code never ends, takes GMNB
+with it, and the next start brings the base look (below). **GMNB is not
+responsible for the actions of third-party themes: make sure you trust a
+theme's author before you use it.** Settings says so beside *Open themes
+folder*.
 
 What GMNB checks is only what the API means: a value of the right type, a
 number that is finite, a file inside the theme's folder, a colour's part
@@ -1528,59 +1518,8 @@ shown as `�`.
 | A font, picture, animation or sound file can't be read, or isn't what its first bytes promise | The theme loads without it: it draws or plays nothing. A note. |
 | A module can't be read, isn't a module, imports something, has a start function, doesn't compile or can't be started | The theme loads without it: its calls do nothing. A note; no toast. |
 | A module is called at the top of the file | The file doesn't load, as for any error there. |
-| A call of the theme's code runs for more than 2 seconds, or its code takes more than 256 MiB of memory of its own | The theme is switched off for this session: the base look, a toast, and a note that names the hook ([The two limits](#the-two-limits)). |
+| A call of the theme's code never ends, or its memory grows without end | GMNB freezes until you force it to quit, or the system ends it. The next start shows the base look ([below](#when-gmnb-ends-while-a-theme-is-on)). |
 | An internal error stops the theme's engine (a panic in GMNB's Luau binding) | The theme is unloaded: the base look and a toast, for this session. |
-
-### The two limits
-
-They are there for mistakes, an endless loop or a table that never stops
-growing, so that one stops the theme and not GMNB:
-
-- **2 seconds** for one call of the theme's code: its file's run, or one
-  call of a hook. What the hook calls of its modules is part of its call.
-  It is processor time, what the call itself computes, counted from its
-  start to within 2 milliseconds: waiting doesn't count, nor does a busy
-  machine, a suspended laptop, or a module's compile. GMNB looks at it now
-  and then at the code's loops and calls (a module's at its epoch checks),
-  and a call past the limit is switched off by the time it returns at the
-  latest. A long call of the library, of GMNB or of a module's import runs
-  to its end first, so in a loop of slow library calls the stop can come a
-  few calls late: a `style` that calls a 0.7-second `string.find` over and
-  over is stopped after about 6 seconds, five or so calls late.
-- **256 MiB** for the theme's Luau (its tables, strings, buffers and
-  functions together), and 256 MiB for each module's memory. That is the
-  theme's own memory, not what it makes GMNB hold: pictures, sounds, what
-  a frame draws (a `theme.wasm`'s paints too) and what `print` prints
-  aren't counted. So a loop that draws or prints without end can run the
-  machine out of memory before its 2 seconds are up, and GMNB may be
-  ended for it
-  ([When GMNB ends while a theme is on](#when-gmnb-ends-while-a-theme-is-on)).
-
-A call that goes past either fails, and **the whole theme is switched off
-for the session**: the base look shows, with one toast, such as "Theme
-“Name” was switched off: layers.background.draw ran for more than 2
-seconds" (or "used more than 256 MiB of memory": a call that ends out of
-memory is named for that, unless GMNB saw its time pass first). Settings
-says the same under the theme, with a note under the hook's name: `style`,
-`layers.keypad.place`, `sound`, `preview`, … in Luau, the theme's file by
-its name, and the export in a `theme.wasm` (`theme.wasm style`). A module
-whose memory starts past 256 MiB switches its theme off as it is applied
-("starting its modules").
-
-*Reload theme*, or choosing the theme again, runs it again. Nothing is
-saved: the next start loads it as usual. An ordinary error or trap never
-switches a theme off, however often it happens.
-
-A `pcall` around an endless loop, or around a call of a module that goes
-past either limit, doesn't keep the theme on. Luau's memory is the
-exception: past 256 MiB Luau refuses the allocation with an error ("not
-enough memory"), and a `pcall` around it catches that as any error. The
-theme stays on and its code goes on; only an out-of-memory that ends the
-call switches the theme off.
-
-While Settings or About runs the file of a theme that isn't on, only that
-theme fails: Settings says why in its row, and the theme that is on stays
-on.
 
 ### When GMNB ends while a theme is on
 
@@ -1591,22 +1530,30 @@ unloaded) and when GMNB ends as it should: Quit, the window closed, a
 logout (SIGTERM), Ctrl+C (SIGINT) or a closed terminal (SIGHUP). Choosing
 another theme names that one instead.
 
-A crash or an abort while a theme is on (or GMNB killed outright) leaves
-the file. The next start with that theme shows the base look, the theme
-still chosen, with one toast: "Theme “id” was switched off: GMNB quit
+A crash or an abort while a theme is on (or GMNB killed outright, as a
+frozen one is) leaves the file. The next start with that theme shows the
+base look, the theme still chosen, with one toast: "Theme “id” was switched off: GMNB quit
 unexpectedly while it was on last time". Settings says under the theme:
 "GMNB quit unexpectedly while this theme was on last time; press Reload,
 or choose another theme and then this one". Every start after does the
 same, until you choose the theme again or press *Reload theme*, which
-loads it.
+loads it. Each theme that ended GMNB so is kept off until then, however
+many there are: the file holds a line for each.
+
+**A theme whose code never ends freezes GMNB**, and only you can end it: the
+window, its close button, Ctrl+C and `kill` all wait for the theme. Choose
+*Force Quit* when GNOME says that GMNB isn't responding, or run
+`pkill -KILL '^\.?gmnb'`, which also works when GMNB froze before its window
+appeared. While you write a theme, give a loop that might not end a bound of
+its own.
 
 Settings and About run a theme's file too: Settings runs every installed
 theme's for its name and description, and About → Legal for its credits.
-While each one runs, the file names that theme, and then it names again
-what it named before. So a theme that crashes there, even one that isn't
-chosen, is the one named at the next start. That start loads
-the chosen theme as usual, and Settings lists the theme named by its
-folder's name, with the words above under it, without running it; About
+While each one runs, the file names that theme and not the one that is on,
+and then it names again what it named before. So a theme that crashes or
+never ends there, even one that isn't chosen, is the one kept off. The next
+start loads the chosen theme as usual, and Settings lists the one kept off
+by its folder's name, with the words above under it, without running it; About
 leaves out its credits. It stays so until you choose it (or press
 *Reload theme* with it chosen), which runs it again.
 
@@ -1641,8 +1588,11 @@ changing the saved choice.
   theme that must run on 0.3 and 0.4 tests for `gmnb.module` instead.
 - 0.4 holds a theme to none of 0.3's limits on what it draws: a frame 0.3
   refused (too many calls, a blur past 100, text past 256 bytes) draws in
-  0.4. Nor to 0.3's few milliseconds a hook: a call has 2 seconds
-  ([The two limits](#the-two-limits)).
+  0.4. Nor to 0.3's few milliseconds a hook.
+- 0.4.2 removed the two limits 0.4.0 and 0.4.1 held a theme's code to, 2
+  seconds a call and 256 MiB of memory. What went past one switched the
+  theme off; now nothing stops it
+  ([When GMNB ends while a theme is on](#when-gmnb-ends-while-a-theme-is-on)).
 - The base look can change between releases. A theme that returns `{}`
   follows it; that is the point.
 
