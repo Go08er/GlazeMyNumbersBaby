@@ -129,12 +129,14 @@ impl<'a> Action<'a> {
 }
 
 /// A layer's flags (its `draw` hook is the export: `draw_background`, …):
-/// which events it is told of and for how long, whether it follows the
+/// which events it is told of and for how long, whether it is told of the
+/// typed keys whose button isn't on screen, whether it follows the
 /// pointer, and (the background only) whether GMNB fades it.
 #[derive(Clone, Copy, Debug)]
 pub struct Layer<'a> {
     pointer: bool,
     events: &'a [(&'a str, f64)],
+    unseen: bool,
     fade: Option<bool>,
 }
 
@@ -146,6 +148,7 @@ impl Layer<'static> {
         Layer {
             pointer: false,
             events: &[],
+            unseen: false,
             fade: None,
         }
     }
@@ -176,8 +179,18 @@ impl<'a> Layer<'a> {
         Layer {
             pointer: self.pointer,
             events,
+            unseen: self.unseen,
             fade: self.fade,
         }
+    }
+
+    /// `unseen`: `true`, the layer's `"press"` events include the keys
+    /// typed whose button isn't on screen
+    /// ([`Event::unseen`](crate::frame::Event::unseen)).
+    #[inline]
+    pub const fn unseen(mut self, unseen: bool) -> Layer<'a> {
+        self.unseen = unseen;
+        self
     }
 
     /// `fade` (the background only): `false`, GMNB doesn't fade it on a
@@ -190,7 +203,7 @@ impl<'a> Layer<'a> {
 
     #[inline]
     const fn is_set(&self) -> bool {
-        self.pointer || !self.events.is_empty() || self.fade.is_some()
+        self.pointer || !self.events.is_empty() || self.unseen || self.fade.is_some()
     }
 }
 
@@ -346,6 +359,7 @@ impl<'a> Theme<'a> {
             layers: [Layer {
                 pointer: false,
                 events: &[],
+                unseen: false,
                 fade: None,
             }; 4],
         }
@@ -522,6 +536,9 @@ impl<'a> Theme<'a> {
                     }
                     e.end();
                 }
+                if layer.unseen {
+                    e.key("unseen").bool(true);
+                }
                 if let Some(fade) = layer.fade {
                     e.key("fade").bool(fade);
                 }
@@ -631,6 +648,11 @@ impl<'a> Theme<'a> {
                         j += 1;
                     }
                     out.close(events, j);
+                }
+                if layer.unseen {
+                    keys += 1;
+                    out.key("unseen");
+                    out.bool(true);
                 }
                 if let Some(fade) = layer.fade {
                     keys += 1;
@@ -990,7 +1012,7 @@ mod tests {
                 .pointer()
                 .events(&[("press", 0.4), ("show", 1.0)]),
         )
-        .overlay(Layer::new().events(&[("result", 1.15)]));
+        .overlay(Layer::new().events(&[("press", 1.15)]).unseen(true));
 
     #[test]
     fn the_section_is_what_the_encoder_writes() {

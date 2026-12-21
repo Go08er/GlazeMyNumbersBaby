@@ -188,7 +188,7 @@ pub struct Stats {
     pub events: u64,
     /// Presses told to a layer (one or more), and presses heard only: a
     /// key typed whose button isn't on screen, told to sound alone
-    /// ([`Layers::heard_only`]).
+    /// ([`Layers::unseen`]; no layer asked for those).
     pub presses_told: u64,
     pub presses_heard_only: u64,
     /// Milliseconds spent in each kind's hooks, and in the slowest frame.
@@ -230,10 +230,11 @@ pub struct Happened<'a> {
     pub cause: Option<Cause>,
     pub action: Option<Action>,
     pub key: Option<(Option<u32>, KeyKind)>,
+    pub bit: Option<(u32, bool)>,
     pub option: Option<(String, OptionValue)>,
-    /// Heard, not drawn: told to sound alone, at `widget`, the window
-    /// ([`Layers::heard_only`]).
-    pub heard_only: bool,
+    /// Its button isn't on screen: `widget` is the window, sound is told
+    /// of it, and the layers that ask ([`Layers::unseen`]).
+    pub unseen: bool,
 }
 
 impl<'a> Happened<'a> {
@@ -248,16 +249,18 @@ impl<'a> Happened<'a> {
             cause: None,
             action: None,
             key: None,
+            bit: None,
             option: None,
-            heard_only: false,
+            unseen: false,
         }
     }
 
     /// The event as a widget sees it: its rectangle and point in
     /// `target`'s coordinates (`size`: the target's own, for an event
-    /// from nowhere in particular).
+    /// from nowhere in particular, or a press whose button isn't on
+    /// screen).
     fn seen_from(&self, target: &gtk::Widget, size: (f32, f32)) -> Option<Event> {
-        let rect = match self.widget {
+        let rect = match self.widget.filter(|_| !self.unseen) {
             None => [0.0, 0.0, size.0, size.1],
             Some(w) => {
                 let b = w.compute_bounds(target)?;
@@ -275,6 +278,8 @@ impl<'a> Happened<'a> {
         event.cause = self.cause;
         event.action = self.action;
         event.key = self.key;
+        event.bit = self.bit;
+        event.unseen = self.unseen;
         event.option = self.option.clone();
         Some(event)
     }
@@ -632,7 +637,7 @@ impl Layers {
     /// A keypad's key was used. `at`: the point of the click that did it,
     /// in the keypad's coordinates; `None` for a key typed on the
     /// keyboard, which presses the matching key on screen (one whose key
-    /// isn't on screen is [`Layers::heard_only`]).
+    /// isn't on screen is [`Layers::unseen`]).
     pub fn key_pressed(&self, pad: &Keypad, id: u32, at: Option<(f32, f32)>) {
         let Some(button) = pad.button(id) else {
             return;
@@ -668,15 +673,27 @@ impl Layers {
         self.emit(&happened);
     }
 
+    /// A bit of the bit-toggling keypad, `widget`, was toggled: `on` is its
+    /// value now. It has no `key`, as a button has none.
+    pub fn bit_pressed(&self, widget: &impl IsA<gtk::Widget>, index: u32, on: bool) {
+        let widget = widget.upcast_ref::<gtk::Widget>();
+        let mut happened = Happened::new(EventKind::Press, page_of(widget), Some(widget));
+        happened.source = Some(Source::Bit);
+        happened.via = Some(self.via());
+        happened.bit = Some((index, on));
+        self.emit(&happened);
+    }
+
     /// A key typed on the keyboard whose button isn't on screen (the
     /// bit-toggling keypad shown instead of Programmer's, a flyout closed,
     /// a memory key with no memory button showing): heard, not drawn, as
     /// Windows Calculator's runs the button's command and lights up no
-    /// button. Its press is what it would be on the button (`source`,
-    /// `key` and `action` its), by the keyboard, on `page`; sound is told
-    /// it with `window` as its rect, at the window's middle (`pan` 0), and
-    /// what it brings has it as its `cause`. No layer is told.
-    pub fn heard_only(
+    /// button, unless a layer asks for such presses (`unseen = true`). Its
+    /// press is what it would be on the button (`source`, `key` and
+    /// `action` its), by the keyboard, on `page`. Sound is told it with
+    /// `window` as its rect, at the window's middle (`pan` 0), a layer that
+    /// asks with its own area, and what it brings has it as its `cause`.
+    pub fn unseen(
         &self,
         window: &gtk::Widget,
         page: Page,
@@ -689,7 +706,7 @@ impl Layers {
         happened.via = Some(Via::Keyboard);
         happened.action = action;
         happened.key = key;
-        happened.heard_only = true;
+        happened.unseen = true;
         self.emit(&happened);
     }
 
@@ -781,7 +798,8 @@ impl Layers {
     }
 
     /// Something happened: every layer that listens for it is told, in
-    /// its own coordinates (none of a press heard only), then sound.
+    /// its own coordinates (of a press whose button isn't on screen, those
+    /// that ask), then sound.
     pub fn emit(&self, happened: &Happened) {
         self.poke();
         self.count(|s| s.events += 1);
@@ -793,9 +811,6 @@ impl Layers {
                 cause,
                 via: happened.via,
             }));
-        }
-        if happened.heard_only {
-            self.count(|s| s.presses_heard_only += 1);
         }
         // A keypad's layer is told of its own keypad's keys and showing,
         // not of another's.
@@ -816,8 +831,8 @@ impl Layers {
         }
         let at = stamp(happened.kind, input_time(), now(), self.last_stamp.get());
         self.last_stamp.set(at);
-        if motion && self.drawn.get().contains(&true) && !happened.heard_only {
-            let mut told = false;
+        let mut told = false;
+        if motion && self.drawn.get().contains(&true) {
             for instance in self.live() {
                 if !self.draws(instance.kind) {
                     continue;
@@ -835,9 +850,12 @@ impl Layers {
                     told |= instance.happened(at, event);
                 }
             }
-            if told && happened.kind == EventKind::Press {
-                self.count(|s| s.presses_told += 1);
-            }
+        }
+        if happened.kind == EventKind::Press {
+            self.count(|s| {
+                s.presses_told += u64::from(told);
+                s.presses_heard_only += u64::from(happened.unseen && !told);
+            });
         }
         if !self.hears() {
             return;
@@ -870,6 +888,8 @@ struct State {
     ring: Ring,
     /// The layer asked for the pointer.
     wants_pointer: bool,
+    /// The layer asked for the presses whose button isn't on screen.
+    wants_unseen: bool,
     /// The layer said `fade = false`: it thins itself on a see-through
     /// window, and the app doesn't fade it (the background layer).
     unfaded: bool,
@@ -1133,9 +1153,13 @@ impl Instance {
     }
 
     /// `event` happened at `at`. Whether the layer took it (it listens
-    /// for its kind): only then is it drawn again.
+    /// for its kind, and for a press whose button isn't on screen if it is
+    /// one): only then is it drawn again.
     fn happened(&self, at: f64, event: Event) -> bool {
-        let told = self.state.borrow_mut().ring.push(at, event);
+        let told = {
+            let mut st = self.state.borrow_mut();
+            (st.wants_unseen || !event.unseen) && st.ring.push(at, event)
+        };
         if told {
             self.redraw();
         }
@@ -1164,15 +1188,15 @@ impl Instance {
 
     /// Takes up the loaded theme's layer of this kind: which events it
     /// listens for and for how long, and whether it asked for the
-    /// pointer. From then on events are kept for it, also before its
-    /// first frame.
+    /// pointer and for unseen presses. From then on events are kept for
+    /// it, also before its first frame.
     fn adopt(&self, layers: &Layers) {
-        let (events, pointer, unfaded) = layers
+        let (events, pointer, unseen, unfaded) = layers
             .hub()
             .map(|hub| {
                 hub.with_theme(|t| {
                     t.and_then(|t| t.layer(self.kind))
-                        .map(|l| (l.events.clone(), l.pointer, l.unfaded))
+                        .map(|l| (l.events.clone(), l.pointer, l.unseen, l.unfaded))
                         .unwrap_or_default()
                 })
             })
@@ -1181,6 +1205,7 @@ impl Instance {
         st.clock.reset();
         st.ring = Ring::new(&events);
         st.wants_pointer = pointer;
+        st.wants_unseen = unseen;
         st.unfaded = unfaded;
         st.picture = None;
         st.generation = layers.generation.get();

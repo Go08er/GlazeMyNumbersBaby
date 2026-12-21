@@ -37,6 +37,8 @@ pub enum EventName {
     Clear,
     Backspace,
     Memory,
+    /// A bit of Programmer's bit-toggling keypad.
+    Bit,
     Button,
     Result,
     Error,
@@ -48,7 +50,7 @@ pub enum EventName {
 }
 
 impl EventName {
-    pub const ALL: [EventName; 14] = [
+    pub const ALL: [EventName; 15] = [
         EventName::Digit,
         EventName::Operator,
         EventName::Func,
@@ -57,6 +59,7 @@ impl EventName {
         EventName::Clear,
         EventName::Backspace,
         EventName::Memory,
+        EventName::Bit,
         EventName::Button,
         EventName::Result,
         EventName::Error,
@@ -64,6 +67,7 @@ impl EventName {
         EventName::Key,
         EventName::Press,
     ];
+    const COUNT: usize = Self::ALL.len();
 
     /// As a theme writes it.
     pub fn name(self) -> &'static str {
@@ -76,6 +80,7 @@ impl EventName {
             EventName::Clear => "clear",
             EventName::Backspace => "backspace",
             EventName::Memory => "memory",
+            EventName::Bit => "bit",
             EventName::Button => "button",
             EventName::Result => "result",
             EventName::Error => "error",
@@ -102,6 +107,7 @@ impl EventName {
             Clear => &[Clear, Key, Press],
             Backspace => &[Backspace, Key, Press],
             Memory => &[Memory, Button, Press],
+            Bit => &[Bit, Button, Press],
             Button => &[Button, Press],
             Result => &[Result],
             Error => &[Error],
@@ -201,7 +207,7 @@ pub enum Slot {
 /// A theme's `sounds` table.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SoundTable {
-    slots: [Option<Slot>; 14],
+    slots: [Option<Slot>; EventName::COUNT],
 }
 
 impl SoundTable {
@@ -278,11 +284,11 @@ fn key_hash(key: u64, field: u8) -> u32 {
 pub struct Resolver {
     table: SoundTable,
     /// How often each entry has been played (by the name it is under).
-    turns: [u32; 14],
+    turns: [u32; EventName::COUNT],
     random: u32,
     /// When each name last sounded; the last place is for events that
     /// have no name.
-    last: [Option<Instant>; 15],
+    last: [Option<Instant>; EventName::COUNT + 1],
 }
 
 impl Resolver {
@@ -291,9 +297,9 @@ impl Resolver {
     pub fn new(table: SoundTable, seed: u32) -> Resolver {
         Resolver {
             table,
-            turns: [0; 14],
+            turns: [0; EventName::COUNT],
             random: if seed == 0 { 0x9e37_79b9 } else { seed },
-            last: [None; 15],
+            last: [None; EventName::COUNT + 1],
         }
     }
 
@@ -305,7 +311,7 @@ impl Resolver {
     /// `option`) sounded less than 30 ms before `now` and is to be
     /// dropped. If not, `now` is noted as its time.
     pub fn too_soon(&mut self, name: Option<EventName>, now: Instant) -> bool {
-        let last = &mut self.last[name.map_or(14, EventName::slot)];
+        let last = &mut self.last[name.map_or(EventName::COUNT, EventName::slot)];
         if last.is_some_and(|t| now.saturating_duration_since(t) < limits::REPEAT) {
             return true;
         }
@@ -393,6 +399,7 @@ mod tests {
         // `false` stops the search, though `key` and `press` are set.
         assert_eq!(found(EventName::Equals), None);
         assert_eq!(found(EventName::Memory), Some((EventName::Button, 4)));
+        assert_eq!(found(EventName::Bit), Some((EventName::Button, 4)));
         assert_eq!(found(EventName::Button), Some((EventName::Button, 4)));
         // These three are themselves or nothing.
         assert_eq!(found(EventName::Result), None);
@@ -555,6 +562,7 @@ mod tests {
         assert!(r.too_soon(Some(EventName::Digit), t0 + ms(29)));
         // Another name is another matter.
         assert!(!r.too_soon(Some(EventName::Result), t0 + ms(10)));
+        assert!(!r.too_soon(Some(EventName::Press), t0 + ms(10)));
         assert!(!r.too_soon(None, t0 + ms(10)));
         assert!(r.too_soon(None, t0 + ms(20)));
         // Measured from the last one that sounded, not the last one tried:

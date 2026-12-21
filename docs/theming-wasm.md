@@ -280,7 +280,7 @@ isn't finite fails the build):
 | `.description(s)`, `.author(s)`, `.version(s)`, `.license(s)` | the same keys |
 | `.fonts(&["fonts/a.ttf"])`, `.credits(&[Credit::new(title, file)])` | `fonts`, `credits` |
 | `.options(&[…])` | `options`, in that order |
-| `.background(l)`, `.keypad(l)`, `.display(l)`, `.overlay(l)` | `layers`: each `Layer::new()` with `.pointer()`, `.events(&[("press", 0.4)])`, `.fade(false)` |
+| `.background(l)`, `.keypad(l)`, `.display(l)`, `.overlay(l)` | `layers`: each `Layer::new()` with `.pointer()`, `.events(&[("press", 0.4)])`, `.unseen(true)`, `.fade(false)` |
 
 An option is made by its type's constructor, then what differs:
 `Opt::choice(id, label, default, &[(id, label), …])`,
@@ -669,8 +669,8 @@ The imports that read what a hook is told take a field's number:
 | Import | Fields |
 |---|---|
 | `frame_number` | 0 width, 1 height, 2 time, 3 dt, 4 motion, 5 settled, 6 active, 7 the pointer is there, 8 its x, 9 its y, 10 the device pixels to a pixel |
-| `event_number(i, field)` | 0 age, 1 x, 2 y, 3–6 rect (x, y, w, h), 7 the key's id (NaN for a key with none, the graphing keypad's: the SDK's `key_id()` is `None`), 8 `pan` (a sound's event), 9 an option event's value as a number (a toggle's 0 or 1) |
-| `event_word(i, field)` (−1: none) | 0 kind (press, result, error, show, option, mode), 1 page (calculator, converter, date, graphing, settings), 2 source (key, button, swap, date), 3 via (pointer, keyboard, assistive), 4 cause (equals, operator, function, digit, clear, backspace, memory, button), 5 action (clear, backspace, memory), 6 the key's kind (number, operator, func, equals, toggle, other), 7 an option event's value's kind (0 none, 1 boolean, 2 number, 3 text) |
+| `event_number(i, field)` | 0 age, 1 x, 2 y, 3–6 rect (x, y, w, h), 7 the key's id (NaN for a key with none, the graphing keypad's: the SDK's `key_id()` is `None`), 8 `pan` (a sound's event), 9 an option event's value as a number (a toggle's 0 or 1), 10 the bit's index (NaN: no bit) |
+| `event_word(i, field)` (−1: none) | 0 kind (press, result, error, show, option, mode), 1 page (calculator, converter, date, graphing, settings), 2 source (key, button, swap, date, bit), 3 via (pointer, keyboard, assistive), 4 cause (equals, operator, function, digit, clear, backspace, memory, button), 5 action (clear, backspace, memory), 6 the key's kind (number, operator, func, equals, toggle, other), 7 an option event's value's kind (0 none, 1 boolean, 2 number, 3 text), 8 the bit's value after the press (0 or 1), 9 unseen (0 or 1) |
 | `event_text(i, field, out, cap)` | 0 an option event's id, 1 its text value |
 | `ctx_number` | 0 dark, 1 opacity, 2 motion, 3 there is an accent, 4–6 its r, g, b, 7 the desktop font's size; `ctx_text` 0 its family |
 | `key_number(cell, field)` | 0 id, 1–4 rect, 5 row, 6 col, 7 radius, 8 enabled, 9 hovered, 10 pressed, 11 checked; `key_word(cell, 0)` its kind |

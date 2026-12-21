@@ -173,6 +173,7 @@ pub fn named(name: EventName, id: u32, across: f32) -> Option<Event> {
         EventName::Clear => key(id, KeyKind::Func, Some(Action::Clear), across),
         EventName::Backspace => key(id, KeyKind::Func, Some(Action::Backspace), across),
         EventName::Memory => button(Source::Button, Some(Action::Memory), page, across),
+        EventName::Bit => button(Source::Bit, None, page, across),
         EventName::Button => button(Source::Button, None, page, across),
         EventName::Result => outcome(EventKind::Result, page),
         EventName::Error => outcome(EventKind::Error, page),

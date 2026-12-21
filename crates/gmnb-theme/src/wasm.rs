@@ -151,12 +151,13 @@ impl Setup {
 /// writes it.
 struct Happened {
     /// kind, page, source, via, cause, action, the key's kind, the option
-    /// value's kind (-1: none; the value's kind as `ctx_option_kind` says
-    /// it, 0 without an option).
-    words: [i32; 8],
+    /// value's kind, the bit's value after it, unseen (-1: none; the
+    /// option's kind as `ctx_option_kind` says it, 0 without one; unseen 0
+    /// or 1).
+    words: [i32; 10],
     /// age, x, y, rect x, y, w, h, the key's id, `pan` (a sound's event),
-    /// the option's value as a number (a toggle's 0 or 1).
-    numbers: [f64; 10],
+    /// the option's value as a number (a toggle's 0 or 1), the bit's index.
+    numbers: [f64; 11],
     /// The option's id, and its value if that is text.
     option: Option<(String, Option<String>)>,
 }
@@ -321,6 +322,8 @@ fn happened(age: f64, e: &Event) -> Happened {
             code(e.action.map(|a| a as i32)),
             key_kind,
             value_kind,
+            code(e.bit.map(|(_, on)| i32::from(on))),
+            i32::from(e.unseen),
         ],
         numbers: [
             age,
@@ -333,6 +336,7 @@ fn happened(age: f64, e: &Event) -> Happened {
             key_id,
             f64::NAN,
             value_number,
+            e.bit.map_or(f64::NAN, |(index, _)| f64::from(index)),
         ],
         option: e.option.as_ref().map(|(id, value)| {
             let text = match value {
@@ -2100,4 +2104,37 @@ pub(crate) fn linker(engine: &Engine) -> wasmtime::Result<Linker<Data>> {
     )?;
     calls::add(&mut l)?;
     Ok(l)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::events::{EventKind, Page, Source};
+
+    /// The numbers a module reads an event's newest fields by
+    /// (docs/theming-wasm.md, "Field numbers"; the SDK's `Event`).
+    #[test]
+    fn a_bit_and_an_unseen_press_by_number() {
+        let at = |kind| Event::at(kind, Page::Calculator, [0.0; 4]);
+        let bit = happened(
+            0.0,
+            &Event {
+                source: Some(Source::Bit),
+                bit: Some((5, true)),
+                ..at(EventKind::Press)
+            },
+        );
+        assert_eq!((bit.words[2], bit.words[8], bit.words[9]), (4, 1, 0));
+        assert_eq!(bit.numbers[10], 5.0);
+        assert!(bit.numbers[7].is_nan() && bit.words[6] == -1, "no key");
+        let unseen = happened(
+            0.0,
+            &Event {
+                unseen: true,
+                ..at(EventKind::Press)
+            },
+        );
+        assert_eq!((unseen.words[8], unseen.words[9]), (-1, 1));
+        assert!(unseen.numbers[10].is_nan());
+    }
 }

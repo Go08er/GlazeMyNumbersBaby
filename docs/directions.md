@@ -22,8 +22,8 @@ owner's rulings after it, which are kept outside this repository.
     language's own way with no trailing zeros, and takes the value it shows.
     Text it can't read, and anything past ±1,000,000,000, leaves the value as
     it was.
-  - A typed key whose button isn't on screen is heard, not drawn, in every
-    theme.
+  - A typed key whose button isn't on screen is heard, not drawn, in GMNB's
+    own themes. Another theme may ask to draw it (`unseen`).
 - **GMNB and DGMNB have the same default look.** What sets them apart is that
   DGMNB has no themes and is kept light on resources, so the look they share
   must be cheap enough for DGMNB to draw. Sizes come from `appcore::metrics`,

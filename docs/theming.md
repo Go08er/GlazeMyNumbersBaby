@@ -1005,6 +1005,7 @@ layers = {
 	background = {
 		draw = function(draw, frame) … return nil end,
 		events = { press = 1.15, result = 1.15 },  -- which events, and how long each is kept
+		unseen = false,                            -- true: told of typed keys with no button on screen, too
 		pointer = false,                           -- true: frame.pointer, and a redraw as it moves
 		fade = true,                               -- background only. false: not faded by the app on a see-through window
 	},
@@ -1067,7 +1068,7 @@ with its `age` growing.
 
 | `kind` | When | Extra fields |
 |---|---|---|
-| `"press"` | A control was used. | `source`, `via`, `key`, `action` |
+| `"press"` | A control was used. | `source`, `via`, `key`, `action`, `bit`, `unseen` |
 | `"result"` | A calculation produced a value in a readout. | `cause`, `via` |
 | `"error"` | It produced an error. | `cause`, `via` |
 | `"show"` | A keypad came into view (first shown, or the mode changed). | |
@@ -1095,10 +1096,15 @@ press that brought it; ages fall in order, newest last.
   function's key while 2nd shows the first, and the other way round; a
   trig variant the Trigonometry flyout's 2nd and hyp don't show), or is
   V, F-E's (a toggle, which Windows Calculator never lights up), is
-  heard, not drawn, as in Windows Calculator: no layer is told of it,
-  `sound` is ([Sound](theming-media.md#deciding-in-code)), and the
-  `result` or `error` it brings has it as its `cause`. In keep-on-top the
-  memory keys do nothing, and nothing is told of them.
+  *unseen*: heard, not drawn, as in Windows Calculator. `sound` is told
+  of it ([Sound](theming-media.md#deciding-in-code)), and the `result` or
+  `error` it brings has it as its `cause`; a layer is told of it only if
+  it says `unseen = true`. Such a press has `unseen = true` on it, and
+  there is no button to point at: its `rect` is the layer's own area, `x`
+  and `y` its middle. `source`, `key` and `action` say what was typed. A
+  layer that draws at `rect` for every press should look at `unseen`
+  first. In keep-on-top the memory keys do nothing, and nothing is told
+  of them.
 
 For `press`:
 
@@ -1108,7 +1114,14 @@ For `press`:
 | `"button"` | The memory row, F-E and their like (not the angle button, Programmer's radix list or its word-size button: they tell nothing, clicked or typed) | |
 | `"swap"` | The converter's swap button | |
 | `"date"` | A date was picked | |
+| `"bit"` | A bit of Programmer's bit-toggling keypad | |
 
+- **`key` is there on a `"key"` press only.** On `"button"`, `"swap"`,
+  `"date"` and `"bit"` it is absent (`nil`), so look at `source`, or at
+  `key` itself, before `event.key.kind`.
+- `bit` is there on a `"bit"` press only: `{ index, on }`, which bit (0
+  is the lowest) and its value after the press. Flipping a bit is like
+  typing a digit: no `result` follows it.
 - `key.id` is missing on the graphing keypad's keys (the calculator's and
   the converter's keys all have one): guard it, as in
   `local id = event.key.id or 0`. A key's `kind` is what its page styles
@@ -1116,8 +1129,7 @@ For `press`:
   keys `"func"`.
 - `via` is `"pointer"`, `"keyboard"` (a key typed on the keyboard presses
   the matching key on screen or, if it isn't on screen, shows another
-  function once the key has run or is F-E, is heard but not
-  drawn), or `"assistive"` (operated through the accessibility
+  function once the key has run or is F-E, is unseen: above), or `"assistive"` (operated through the accessibility
   interface).
 - `action` is set when the control clears (`"clear"`: C, CE), deletes
   (`"backspace"`) or is a memory button (`"memory"`). What a control *is*

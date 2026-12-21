@@ -465,6 +465,7 @@ that has one; `false` stops the search and plays nothing.
 | `clear` | C, CE, and the graphing keypad's clear | `key`, `press` |
 | `backspace` | Backspace | `key`, `press` |
 | `memory` | MC, MR, M+, M−, MS, and the buttons on a stored value | `button`, `press` |
+| `bit` | A bit of Programmer's bit-toggling keypad | `button`, `press` |
 | `button` | F-E, the converter's swap, a date picked, other buttons | `press` |
 | `result` | A calculation ended in a value, on the Calculator page: after `=` (or Enter) or a function key, not the running total an operator shows (its `cause` is `"equals"` or `"function"`) | |
 | `error` | It ended in an error, on the Calculator page, whatever brought it about (`1 ÷ 0 +` too) | |
@@ -514,9 +515,8 @@ a layer would see ([Events](theming.md#events)), in window coordinates,
 with `age` 0 and one more field, `pan`: where it happened across the
 window, −1 at the left edge to 1 at the right. A key typed whose button
 isn't on screen, shows another function once the key has run, or is F-E,
-is heard but not drawn
-([Events](theming.md#events)): no layer sees it, and here its `rect` is
-the window and `x`, `y` its middle, so its `pan` is 0. `ctx` is what
+has `unseen = true` ([Events](theming.md#events)): here its `rect` is the
+window and `x`, `y` its middle, so its `pan` is 0. `ctx` is what
 `style(ctx)` is given.
 
 | It returns | Meaning |

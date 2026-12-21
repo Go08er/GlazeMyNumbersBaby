@@ -502,6 +502,8 @@ pub mod frame {
         Button,
         Swap,
         Date,
+        /// A bit of Programmer's bit-toggling keypad ([`Event::bit`]).
+        Bit,
     }
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum Via {
@@ -566,7 +568,13 @@ pub mod frame {
             ALL.get(self.word(1) as usize).copied()
         }
         pub fn source(self) -> Option<Source> {
-            const ALL: [Source; 4] = [Source::Key, Source::Button, Source::Swap, Source::Date];
+            const ALL: [Source; 5] = [
+                Source::Key,
+                Source::Button,
+                Source::Swap,
+                Source::Date,
+                Source::Bit,
+            ];
             ALL.get(self.word(2) as usize).copied()
         }
         pub fn via(self) -> Option<Via> {
@@ -589,6 +597,17 @@ pub mod frame {
         pub fn key_id(self) -> Option<f64> {
             let id = self.number(7);
             (!id.is_nan()).then_some(id)
+        }
+        /// A press on a bit: which (0 the lowest), and its value after it.
+        pub fn bit(self) -> Option<(u32, bool)> {
+            let index = self.number(10);
+            (!index.is_nan()).then(|| (index as u32, self.word(8) == 1))
+        }
+        /// A press by a key typed whose button isn't on screen, shows
+        /// another function, or is a toggle: told to a layer with
+        /// [`unseen(true)`](super::theme::Layer::unseen), and to `sound`.
+        pub fn unseen(self) -> bool {
+            self.word(9) == 1
         }
         /// An option event's option id, into `buf`.
         pub fn option_id(self, buf: &mut [u8]) -> Option<&str> {

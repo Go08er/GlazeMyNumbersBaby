@@ -875,9 +875,9 @@ export type Event = {
 	age: number,
 	-- (An option change comes from nowhere in particular: its rect is the
 	-- layer's own area. A key typed whose button isn't on screen, shows
-	-- another function once the key has run, or is F-E, is heard, not drawn:
-	-- no layer is told of it, and `sound` gets it with the window as its
-	-- rect, at its middle.)
+	-- another function once the key has run, or is F-E, is told to `sound`,
+	-- with the window as its rect, at its middle, and to a layer that says
+	-- `unseen = true`, with the layer's own area.)
 	-- Where: the press point, or the middle of `rect`. In the layer's
 	-- coordinates, like `rect` (the control, the display, the keypad).
 	x: number,
@@ -885,7 +885,7 @@ export type Event = {
 	rect: Rect,
 	page: "calculator" | "converter" | "date" | "graphing" | "settings",
 	-- press: what was pressed and how.
-	source: ("key" | "button" | "swap" | "date")?,
+	source: ("key" | "button" | "swap" | "date" | "bit")?,
 	-- "assistive": operated through the accessibility interface. A result
 	-- or an error has the `via` of the press that brought it about.
 	via: ("pointer" | "keyboard" | "assistive")?,
@@ -901,6 +901,12 @@ export type Event = {
 	-- time; use it for variety, not meaning. The graphing keypad's keys
 	-- have none: `key.id or 0`.
 	key: { id: number?, kind: KeyKind }?,
+	-- press on a bit of Programmer's bit-toggling keypad: which (0 is the
+	-- lowest), and its value after the press.
+	bit: { index: number, on: boolean }?,
+	-- press by a key typed whose button isn't on screen (above): true.
+	-- Absent on every other.
+	unseen: boolean?,
 	-- option: which one, and its new value.
 	id: string?,
 	value: OptionValue?,
@@ -983,6 +989,9 @@ export type Layer = {
 	-- Which events this layer is told about, and for how many seconds each
 	-- stays in `frame.events`.
 	events: { press: number?, result: number?, error: number?, show: number?, option: number?, mode: number? }?,
+	-- True: `press` events include the keys typed whose button isn't on
+	-- screen, `unseen = true` on them and `rect` the layer's own area.
+	unseen: boolean?,
 	-- True: `frame.pointer` is filled in and the layer is redrawn as the
 	-- pointer moves over it.
 	pointer: boolean?,
@@ -1158,6 +1167,8 @@ export type Sounds = {
 	button: SoundEntry?,
 	-- The memory buttons; then `button`, then `press`.
 	memory: SoundEntry?,
+	-- A bit of Programmer's bit-toggling keypad; then `button`, then `press`.
+	bit: SoundEntry?,
 	-- A calculation gave a value, or an error, on the Calculator page.
 	result: SoundEntry?,
 	error: SoundEntry?,

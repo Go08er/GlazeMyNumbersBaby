@@ -542,6 +542,9 @@ pub struct Layer {
     /// Which events it is told about, and for how many seconds each is
     /// kept (as long as the theme says).
     pub events: BTreeMap<String, f64>,
+    /// It is told, too, of a key typed whose button isn't on screen
+    /// ([`Event::unseen`](crate::events::Event::unseen)).
+    pub unseen: bool,
     pub pointer: bool,
     /// Background only: the layer said `fade = false`. The app doesn't
     /// fade it to the Background opacity with `window.background`; it is
@@ -806,19 +809,24 @@ fn parse_layer(v: &ThemeValue, path: &str, notes: &mut Notes) -> Layer {
     };
     let dot = format!("{path}.");
     for key in m.keys() {
-        if !["draw", "events", "pointer", "place", "fade"].contains(&key.as_str()) {
+        if !["draw", "events", "unseen", "pointer", "place", "fade"].contains(&key.as_str()) {
             notes.push(&format!("{dot}{key}"), "unknown key");
         }
     }
     layer.draw = function_field(v, "draw", &dot, notes);
     layer.place = function_field(v, "place", &dot, notes);
-    match v.get("pointer") {
-        None => {}
-        Some(ThemeValue::Bool(b)) => layer.pointer = *b,
-        Some(other) => notes.push(
-            &format!("{dot}pointer"),
-            format!("expected true or false, got {}", other.type_name()),
-        ),
+    for (key, flag) in [
+        ("pointer", &mut layer.pointer),
+        ("unseen", &mut layer.unseen),
+    ] {
+        match v.get(key) {
+            None => {}
+            Some(ThemeValue::Bool(b)) => *flag = *b,
+            Some(other) => notes.push(
+                &format!("{dot}{key}"),
+                format!("expected true or false, got {}", other.type_name()),
+            ),
+        }
     }
     match v.get("fade") {
         None => {}

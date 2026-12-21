@@ -410,6 +410,15 @@ pub(crate) fn write_event(lua: &Lua, t: &Table, age: f64, e: &Event) -> mlua::Re
         key.raw_set("kind", kind.name())?;
         t.raw_set("key", frozen(key))?;
     }
+    if let Some((index, on)) = e.bit {
+        let bit = lua.create_table_with_capacity(0, 2)?;
+        bit.raw_set("index", index)?;
+        bit.raw_set("on", on)?;
+        t.raw_set("bit", frozen(bit))?;
+    }
+    if e.unseen {
+        t.raw_set("unseen", true)?;
+    }
     if let Some((id, value)) = &e.option {
         t.raw_set("id", id.as_str())?;
         match value {

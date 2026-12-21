@@ -92,7 +92,7 @@ const TYPING_RATE: f64 = 8.0;
 const RATE: f64 = 48_000.0;
 
 /// The events the app has a name for.
-const EVENTS: [EventName; 12] = [
+const EVENTS: [EventName; 13] = [
     EventName::Digit,
     EventName::Operator,
     EventName::Func,
@@ -101,6 +101,7 @@ const EVENTS: [EventName; 12] = [
     EventName::Clear,
     EventName::Backspace,
     EventName::Memory,
+    EventName::Bit,
     EventName::Button,
     EventName::Result,
     EventName::Error,

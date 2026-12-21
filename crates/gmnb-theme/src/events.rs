@@ -46,6 +46,8 @@ pub enum Source {
     Button,
     Swap,
     Date,
+    /// A bit of Programmer's bit-toggling keypad ([`Event::bit`]).
+    Bit,
 }
 
 impl Source {
@@ -55,6 +57,7 @@ impl Source {
             Source::Button => "button",
             Source::Swap => "swap",
             Source::Date => "date",
+            Source::Bit => "bit",
         }
     }
 }
@@ -114,7 +117,7 @@ pub enum Cause {
     Backspace,
     /// A memory button (MR, a stored value's M+ …).
     Memory,
-    /// Another control: the converter's swap, a date picked, F-E.
+    /// Another control: the converter's swap, a date picked, F-E, a bit.
     Button,
 }
 
@@ -216,6 +219,12 @@ pub struct Event {
     /// A press on a key: its number (the same every time; absent on a key
     /// the calculator doesn't number) and its kind.
     pub key: Option<(Option<u32>, KeyKind)>,
+    /// A press on a bit: which (0 the lowest), and its value after it.
+    pub bit: Option<(u32, bool)>,
+    /// A press by a key typed whose button isn't on screen, shows another
+    /// function, or is a toggle: sound is told of it, and the layers that
+    /// say `unseen = true`.
+    pub unseen: bool,
     /// An option change: which, and its new value.
     pub option: Option<(String, OptionValue)>,
 }
@@ -234,6 +243,8 @@ impl Event {
             cause: None,
             action: None,
             key: None,
+            bit: None,
+            unseen: false,
             option: None,
         }
     }

@@ -68,7 +68,7 @@ page, Settings, the focus ring, states of the base look, keys and the
 layers over the page, saved state, and *Open themes folder*:
 `themes_folder.rs`, which hides the desktop's apps in a mount namespace
 and skips where it can't make one), and the theme contract in the running
-app (`theme_contract.rs`, and eight of `layer_keys.rs`'s seventeen tests,
+app (`theme_contract.rs`, and nine of `layer_keys.rs`'s eighteen tests,
 each with a theme of its own; below).
 
 CI makes that run with two more things, so that `themes_folder.rs` runs:
@@ -215,10 +215,10 @@ workspace tests:
   upgraded at start, and Swirls loaded under German, which writes
   decimals with a comma (skipped, with a note, without de_DE.UTF-8; the
   dev shell's `LOCALE_ARCHIVE` has it).
-- `apps/gmnb/tests/layer_keys.rs`, on a compositor: eight of its tests,
-  each with a theme of its own that prints what `sound` is told. A key
-  typed whose button isn't on screen (Programmer's bit-toggling view,
-  Ctrl+P there) is heard, not drawn: told to `sound` in the window's
+- `apps/gmnb/tests/layer_keys.rs`, on a compositor: nine of its tests,
+  each with a theme of its own that prints what `sound` or its layers are
+  told. A key typed whose button isn't on screen (Programmer's bit-toggling
+  view, Ctrl+P there) is heard, not drawn: told to `sound` in the window's
   middle, to no layer, and the `=` typed there brings a result with its
   `cause`; so is one whose cell shows another function once it has run
   (Scientific's Delete, CE, whose place shows C after it), and V, F-E's
@@ -227,7 +227,9 @@ workspace tests:
   mode shortcuts and Ctrl+H do nothing (no theme is told, and the memory
   stays empty). Alt+1…5 switches the mode as its key comes up, not as it
   goes down, and types nothing (no theme is told of it). A press no layer
-  listens for isn't counted as told to one.
+  listens for isn't counted as told to one. A click on a bit is a press to
+  every layer that listens for one, and a layer that says `unseen = true`
+  is told of the keys typed whose button isn't on screen.
 
 It holds whether the shipped themes load and paint and what the host
 promises a theme; no adversarial, fuzz, limit, cost or parity tests. The

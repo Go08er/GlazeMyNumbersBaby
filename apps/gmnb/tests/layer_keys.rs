@@ -8,6 +8,7 @@
 //! test is skipped. Each run has a profile and a runtime folder of its
 //! own, no session bus and no sound (`GMNB_SOUND=null`).
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -602,6 +603,95 @@ fn a_typed_key_not_on_screen_is_heard_not_drawn() {
     };
     assert_eq!(count("presses_told"), 2, "{stats}");
     assert_eq!(count("presses_heard_only"), 5, "{stats}");
+}
+
+/// A theme whose layers print each press they are given, reading `key` as
+/// a theme written for keys, buttons and dates must (it is absent on all
+/// but a key's); its background asks for the unseen ones too.
+const SEEN: &str = r#"
+local function seen(name)
+	return function(draw, frame)
+		for _, e in frame.events do
+			print(string.format(
+				"%s: %s key=%s bit=%s unseen=%s whole=%s",
+				name,
+				tostring(e.source),
+				if e.key then e.key.kind else "none",
+				if e.bit then e.bit.index .. ":" .. tostring(e.bit.on) else "none",
+				tostring(e.unseen),
+				tostring(e.rect.w == frame.width and e.rect.h == frame.height)
+			))
+		end
+		return nil
+	end
+end
+return {
+	api = 1,
+	name = "Seen",
+	layers = {
+		background = { draw = seen("background"), events = { press = 30 }, unseen = true },
+		overlay = { draw = seen("overlay"), events = { press = 30 } },
+	},
+}
+"#;
+
+/// A click on a bit of Programmer's bit-toggling keypad is a press to
+/// every layer that listens for one, `source` `"bit"`, with the bit and its
+/// value after it and, as on a button, no `key` (a click told a theme
+/// nothing). A key typed whose button isn't on screen is told to the layer
+/// that says `unseen = true`, marked and with the layer's own area, and to
+/// no other.
+#[test]
+fn a_bit_is_a_press_and_a_layer_can_ask_for_unseen_keys() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    let theme = Profile::new();
+    let folder = theme.path("theme");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("theme.luau"), SEEN).unwrap();
+    let err = run(
+        &display,
+        &[
+            ("GMNB_THEME", ""),
+            ("GMNB_THEME_DIR", folder.to_str().unwrap()),
+            ("GMNB_ACTIVE", "1"),
+            ("GMNB_BITS", "1"),
+            ("GMNB_SIZE", "480x720"),
+            ("GMNB_THEME_STATS", "600000"),
+            (
+                "GMNB_STEPS",
+                "keys:{alt+4};wait:500;clicktip:Bit 5;clicktip:Bit 5;keys:1;wait:500;quit",
+            ),
+        ],
+        30_000,
+    );
+    let told: BTreeSet<&str> = err
+        .lines()
+        .filter(|l| l.starts_with("gmnb theme "))
+        .filter_map(|l| {
+            let at = l.find("background: ").or_else(|| l.find("overlay: "))?;
+            Some(&l[at..])
+        })
+        .collect();
+    assert_eq!(
+        told,
+        BTreeSet::from([
+            "background: bit key=none bit=5:true unseen=nil whole=false",
+            "background: bit key=none bit=5:false unseen=nil whole=false",
+            "background: key key=number bit=none unseen=true whole=true",
+            "overlay: bit key=none bit=5:true unseen=nil whole=false",
+            "overlay: bit key=none bit=5:false unseen=nil whole=false",
+        ]),
+        "{err}"
+    );
+    let stats = err
+        .lines()
+        .find(|l| l.starts_with("theme: "))
+        .unwrap_or_else(|| panic!("{err}"));
+    assert!(stats.contains(" presses_told: 3"), "{stats}");
+    assert!(stats.contains(" presses_heard_only: 0"), "{stats}");
 }
 
 /// A typed key is drawn only where its button shows it once the key has

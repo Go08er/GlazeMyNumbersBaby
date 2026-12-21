@@ -875,9 +875,11 @@ impl CalculatorPage {
         stack.add_named(&pad, Some("full"));
         let flip = BitFlip::new(&self.ctx.hub);
         let weak = Rc::downgrade(self);
-        flip.connect_flip(move |i| {
+        flip.connect_flip(move |button, i| {
             if let Some(p) = weak.upgrade() {
                 p.vm.borrow_mut().flip_bit(i);
+                let on = p.vm.borrow().bit(i);
+                p.ctx.hub.layers().bit_pressed(button, i, on);
                 p.sync(Some(Change::Typing));
             }
         });
@@ -1429,11 +1431,12 @@ impl CalculatorPage {
     }
 
     /// A key typed for `b`, just pressed, told to the theme: on its button
-    /// if that is on screen and shows `b` now, else heard, not drawn
-    /// ([`route`]). After the press, as Windows Calculator lights a button
-    /// up after its command has run; before the page shows what the press
-    /// brought ([`CalculatorPage::sync`]), so that that has the press as
-    /// its cause. The page's own light-up is [`CalculatorPage::light_up`].
+    /// if that is on screen and shows `b` now, else as unseen: heard, not
+    /// drawn, unless a layer asks for it ([`route`]). After the press, as
+    /// Windows Calculator lights a button up after its command has run;
+    /// before the page shows what the press brought
+    /// ([`CalculatorPage::sync`]), so that that has the press as its cause.
+    /// The page's own light-up is [`CalculatorPage::light_up`].
     fn tell_typed(self: &Rc<Self>, b: B) {
         use crate::layers::{Action as Does, Source};
         let mode = self.vm.borrow().mode();
@@ -1466,7 +1469,7 @@ impl CalculatorPage {
                 };
                 if let Some(window) = self.root.root() {
                     let page = gmnb_theme::events::Page::Calculator;
-                    layers.heard_only(window.upcast_ref(), page, source, key, action);
+                    layers.unseen(window.upcast_ref(), page, source, key, action);
                 }
             }
             // F-E, a toggle, is heard only ([`route`]).

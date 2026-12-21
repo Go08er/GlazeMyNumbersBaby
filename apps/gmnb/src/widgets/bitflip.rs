@@ -14,8 +14,8 @@ use gtk::glib;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 
-/// Called with the index of the bit the user toggled.
-type FlipFn = Box<dyn Fn(u32)>;
+/// Called with the bit the user toggled: its button, and its index.
+type FlipFn = Box<dyn Fn(&gtk::ToggleButton, u32)>;
 
 /// Half the bundled Inter's capitals, in em: DGMNB puts a line's baseline
 /// that far below its place's middle.
@@ -197,19 +197,19 @@ impl BitFlip {
         });
         for (i, b) in this.bits.iter().enumerate() {
             let weak = Rc::downgrade(&this);
-            b.connect_toggled(move |_| {
+            b.connect_toggled(move |b| {
                 if let Some(t) = weak.upgrade()
                     && !t.syncing.get()
                     && let Some(f) = t.on_flip.borrow().as_ref()
                 {
-                    f(i as u32);
+                    f(b, i as u32);
                 }
             });
         }
         this
     }
 
-    pub fn connect_flip(&self, f: impl Fn(u32) + 'static) {
+    pub fn connect_flip(&self, f: impl Fn(&gtk::ToggleButton, u32) + 'static) {
         self.on_flip.replace(Some(Box::new(f)));
     }
 

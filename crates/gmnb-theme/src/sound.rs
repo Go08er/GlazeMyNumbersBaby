@@ -24,7 +24,7 @@ use mlua::{Lua, Table, Value};
 
 use crate::ThemeValue;
 use crate::check::{Note, Notes};
-use crate::events::{Action, Cause, Event, EventKind, KeyKind, Page, Via};
+use crate::events::{Action, Cause, Event, EventKind, KeyKind, Page, Source, Via};
 use crate::theme::{Theme, safe_relative};
 
 // ---- Events, as sound takes them ------------------------------------------------
@@ -66,6 +66,7 @@ pub fn event_name(event: &Event) -> Option<EventName> {
             (None, Some((_, KeyKind::Equals))) => EventName::Equals,
             (None, Some((_, KeyKind::Toggle))) => EventName::Toggle,
             (None, Some((_, KeyKind::Func | KeyKind::Other))) => EventName::Func,
+            (None, None) if event.source == Some(Source::Bit) => EventName::Bit,
             (None, None) => EventName::Button,
         }),
         _ => None,
@@ -1396,6 +1397,18 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::*;
+
+    /// A bit has a name of its own in the `sounds` table, as a memory
+    /// button has.
+    #[test]
+    fn a_bit_goes_by_its_own_name() {
+        let press = |source| Event {
+            source: Some(source),
+            ..Event::at(EventKind::Press, Page::Calculator, [0.0; 4])
+        };
+        assert_eq!(event_name(&press(Source::Bit)), Some(EventName::Bit));
+        assert_eq!(event_name(&press(Source::Button)), Some(EventName::Button));
+    }
 
     /// The third outside review's item 4: a sound whose handle can't be made
     /// (the theme's heap full: here the test's fault) isn't declared, and
