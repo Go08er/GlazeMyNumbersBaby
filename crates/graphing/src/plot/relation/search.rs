@@ -20,12 +20,14 @@ const MARGIN_PX: f64 = 8.0;
 /// Largest size of the blocks of the view that share a budget (pixels).
 const BLOCK_PX: f64 = 256.0;
 
-/// Largest size of a cell taken for one arc (pixels), if the arc is nearly
-/// straight.
-const STRAIGHT_ARC_PX: f64 = 64.0;
+/// Largest size of a cell taken for one arc (pixels). (Twice as large, a
+/// search costs little less, and the arcs cost their shape more.)
+const ARC_PX: f64 = 64.0;
 
-/// Largest size of a cell taken for one arc of any shape (pixels).
-const ARC_PX: f64 = 8.0;
+/// How far an arc may be from its chord (pixels), but in the smallest
+/// cells. `x·y = sin(1/x)` is a graph over x in cells of any size, and near
+/// x = 0 one of this many pixels would hold hundreds of its swings.
+const BEND_PX: f64 = 32.0;
 
 /// Largest size of the smallest cells (pixels).
 const FLOOR_PX: f64 = 1.0;
@@ -101,11 +103,10 @@ struct Search<'a> {
     all: &'a [Condition],
     bounds: Bounds,
     block: Size,
-    straight_arc: Size,
     arc: Size,
     floor: Size,
-    /// The deviation of a nearly straight arc from its chord, in x and y.
-    tolerance: (f64, f64),
+    /// [`BEND_PX`] in x and y.
+    bend: (f64, f64),
     /// The most it may have spent.
     budget: usize,
     cancel: Cancel<'a>,
@@ -131,10 +132,7 @@ pub(crate) fn search(
     opts: &PlotOptions,
     cancel: &Cancel<'_>,
 ) -> Vec<Cells> {
-    let mut each: Vec<_> = any
-        .iter()
-        .map(|all| Search::new(all, vp, opts, cancel))
-        .collect();
+    let mut each: Vec<_> = any.iter().map(|all| Search::new(all, vp, cancel)).collect();
     // An alternative with nothing in the view is done with before the
     // blocks, and has no share of what comes after them.
     let left = share_out(&mut each, opts.relation_max_work, Search::divide_to_blocks);
@@ -159,22 +157,16 @@ fn share_out<'a>(each: &mut [Search<'a>], mut budget: usize, step: fn(&mut Searc
 }
 
 impl<'a> Search<'a> {
-    fn new(
-        all: &'a [Condition],
-        vp: &Viewport,
-        opts: &PlotOptions,
-        cancel: &Cancel<'a>,
-    ) -> Search<'a> {
+    fn new(all: &'a [Condition], vp: &Viewport, cancel: &Cancel<'a>) -> Search<'a> {
         let (ax, ay) = (vp.x_per_px(), vp.y_per_px());
         let size = |px: f64| (log2_floor(px * ax), log2_floor(px * ay));
         let bounds = Bounds::new(vp);
         Search {
             all,
             block: size(BLOCK_PX),
-            straight_arc: size(STRAIGHT_ARC_PX),
             arc: size(ARC_PX),
             floor: size(FLOOR_PX),
-            tolerance: (opts.tolerance_px * ax, opts.tolerance_px * ay),
+            bend: (BEND_PX * ax, BEND_PX * ay),
             budget: 0,
             cancel: *cancel,
             parts: Vec::new(),
@@ -307,7 +299,7 @@ impl<'a> Search<'a> {
 
     /// Looks at a cell in which only `condition` is open.
     fn look_for_arc(&mut self, c: Cell, condition: usize) -> Found {
-        if !within(c, self.straight_arc) {
+        if !within(c, self.arc) {
             return Found::Open(None);
         }
         let Some(gradient) = self.gradient(condition, &c.rect()) else {
@@ -316,19 +308,15 @@ impl<'a> Search<'a> {
         let Some(along) = arc_along(c, &gradient) else {
             return Found::Open(steeper(c, &gradient));
         };
-        if within(c, self.arc) || self.nearly_straight(c, &gradient, along) {
+        if within(c, self.floor) || self.bends_little(c, &gradient, along) {
             return Found::Is(State::Arc {
                 condition,
                 along,
                 gradient,
             });
         }
-        // Shorter arcs are straighter ones.
-        let (short, across) = match along {
-            Axis::X => (c.kx <= self.arc.0, Axis::Y),
-            Axis::Y => (c.ky <= self.arc.1, Axis::X),
-        };
-        Found::Open(Some(if short { across } else { along }))
+        // Shorter arcs bend less.
+        Found::Open(Some(along))
     }
 
     /// The gradient of a condition's field on `r`, where that is defined
@@ -344,16 +332,16 @@ impl<'a> Search<'a> {
         field.gradient(r)
     }
 
-    /// Whether an arc along `along` stays within the tolerance of its chord
-    /// in `c`: a graph over a width w with slopes in [a, b] is at most
+    /// Whether an arc along `along` stays within [`BEND_PX`] of its chord in
+    /// `c`: a graph over a width w with slopes in [a, b] is at most
     /// w·(b − a)/4 from it. (This only chooses a size, so it needn't be
     /// rounded outward: the arc is proven either way.)
-    fn nearly_straight(&self, c: Cell, &[dx, dy]: &Gradient, along: Axis) -> bool {
-        let (part, across, width, tolerance) = match along {
-            Axis::X => (dx, dy, exp2(c.kx), self.tolerance.1),
-            Axis::Y => (dy, dx, exp2(c.ky), self.tolerance.0),
+    fn bends_little(&self, c: Cell, &[dx, dy]: &Gradient, along: Axis) -> bool {
+        let (part, across, width, most) = match along {
+            Axis::X => (dx, dy, exp2(c.kx), self.bend.1),
+            Axis::Y => (dy, dx, exp2(c.ky), self.bend.0),
         };
-        part.is_bounded() && 0.25 * width * (part / across).width() <= tolerance
+        part.is_bounded() && 0.25 * width * (part / across).width() <= most
     }
 
     /// The halves of a cell in `axis`, or, if it doesn't matter or that is
