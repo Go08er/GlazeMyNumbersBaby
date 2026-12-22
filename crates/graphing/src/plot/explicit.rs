@@ -171,8 +171,10 @@ pub(crate) struct ExplicitSampler<'a> {
     pt_cost: usize,
     iv0_cost: usize,
     iv2_cost: usize,
-    /// Some detail wasn't resolved (a box over its share of the budget, a
-    /// continuous box finer than [`CONTINUOUS_FLOOR_PX`]).
+    /// Some detail wasn't resolved: a box over its share of the budget, a
+    /// column of more poles than a pixel shows, an undecided point. Not a
+    /// continuous piece under a pixel wide, as beside a removable hole:
+    /// it is drawn whole, and an app would say the plot isn't.
     partial: bool,
     axis: Axis,
     t0: f64,
@@ -667,7 +669,7 @@ impl<'a> ExplicitSampler<'a> {
                     let n = if kind == Kind::Steep {
                         1
                     } else {
-                        self.partial = true;
+                        self.partial |= (hi - lo) * self.t_px >= 1.0;
                         ((2.0 * (hi - lo) / h).ceil() as usize).clamp(1, 1 << 20)
                     };
                     self.work += (n + 1) * self.pt_cost;
