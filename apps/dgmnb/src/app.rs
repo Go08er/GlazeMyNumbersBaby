@@ -34,8 +34,8 @@ use crate::text::Text;
 use crate::theme::Theme;
 use crate::touch;
 use crate::ui::{
-    self, Align, BODY, CAPTION, Frame, Hit, Icons, Input, Node, SMALL, STRONG, Scroll, Sense,
-    TITLE, id,
+    self, Align, Arrows, BODY, CAPTION, Frame, Hit, Icons, Input, Node, SMALL, STRONG, Scroll,
+    Sense, TITLE, id,
 };
 
 pub const APP_ID: &str = "io.github.Go08er.DontGlazeMyNumbersBaby";
@@ -1442,6 +1442,36 @@ impl App {
         self.with_popup_focus(|app| app.route_key(el, kp, text));
     }
 
+    /// The arrows, Home and End with `focus` focused: the focus moves on in
+    /// its group ([`Arrows`]). True if `kp` did something.
+    fn arrow_key(&mut self, el: &ActiveEventLoop, kp: &KeyPress, focus: Option<ui::Id>) -> bool {
+        let Key::Named(key) = kp.key else {
+            return false;
+        };
+        if kp.ctrl || kp.alt {
+            return false;
+        }
+        let Some(focus) = focus else {
+            return false;
+        };
+        let layer = ui::active_layer(&self.hits);
+        let Some(to) = ui::arrow_target(layer, focus, key) else {
+            return false;
+        };
+        let chosen = layer
+            .iter()
+            .find(|h| h.id == to && matches!(h.arrows, Some(Arrows::Choice(_))))
+            .and_then(|h| h.msg.clone());
+        self.input.focus = Some(to);
+        self.input.focus_visible = true;
+        self.reveal(to);
+        if let Some(msg) = chosen {
+            self.dispatch(el, msg);
+        }
+        self.redraw();
+        true
+    }
+
     fn route_key(&mut self, el: &ActiveEventLoop, kp: KeyPress, text: Option<String>) {
         // Alt+1…5 switches as its key comes up ([`Self::key_release`]);
         // going down it does nothing else, wherever the focus is.
@@ -1530,6 +1560,9 @@ impl App {
                 }
             }
             _ => {}
+        }
+        if self.arrow_key(el, &kp, focus) {
+            return;
         }
         // An open date picker's calendar takes the arrow, page and
         // Home/End keys (DatePage::key).
@@ -1682,11 +1715,7 @@ impl App {
 
     fn move_focus(&mut self, forward: bool) {
         // Only cycle within the topmost overlay, if one is open.
-        let ids: Vec<ui::Id> = ui::active_layer(&self.hits)
-            .iter()
-            .filter(|h| h.focusable)
-            .map(|h| h.id)
-            .collect();
+        let ids = ui::tab_stops(ui::active_layer(&self.hits), self.input.focus);
         if ids.is_empty() {
             return;
         }
@@ -2563,6 +2592,7 @@ pub(crate) fn draw_nav(f: &mut Frame, full: Rect, mode: ViewMode, settings: bool
     let (foot, list) = (list, foot);
     let sid = id("nav-scroll");
     let off = f.scroll_begin(sid, list, "Modes");
+    f.arrows(Some(Arrows::List(sid)));
     let mut y = list.y - off + mnav::LIST_PAD;
     let mut group = None;
     for m in ViewMode::ALL {
@@ -2641,6 +2671,9 @@ pub(crate) fn draw_nav(f: &mut Frame, full: Rect, mode: ViewMode, settings: bool
         settings,
         "Settings",
     );
+    // The arrows go to it from the modes, and Tab too.
+    f.own_stop(id("nav-settings"));
+    f.arrows(None);
     f.icon(
         Rect::new(row.x + mnav::ROW_ICON_X, row.y, mnav::ROW_ICON_BOX, row.h),
         appcore::icons::SETTINGS,
@@ -2704,6 +2737,7 @@ pub(crate) fn draw_settings(f: &mut Frame, body: Rect, s: &Settings, desktop: De
     f.label(style, "Style", SMALL, t.fg_dim, Align::Start);
     text(f, "style", "Style", style);
     let seg = Rect::new(x + 12.0, y + 34.0, col_w - 24.0, 34.0);
+    f.arrows(Some(Arrows::Choice(id("theme"))));
     for (i, (key, label)) in [("system", "System"), ("light", "Light"), ("dark", "Dark")]
         .into_iter()
         .enumerate()
@@ -2720,6 +2754,7 @@ pub(crate) fn draw_settings(f: &mut Frame, body: Rect, s: &Settings, desktop: De
             true,
         );
     }
+    f.arrows(None);
     let row = Rect::new(x + 12.0, y + 76.0, col_w - 24.0, row_h);
     let top = row.y + (row_h - lines.len() as f32 * line_h) / 2.0;
     for (i, l) in lines.iter().enumerate() {

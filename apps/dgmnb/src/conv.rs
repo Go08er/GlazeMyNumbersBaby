@@ -13,7 +13,7 @@ use winit::event_loop::EventLoopProxy;
 use crate::app::{Cx, DATA_DIR, Msg as AppMsg, UserEvent};
 use crate::edit::TextEdit;
 use crate::gfx::Rect;
-use crate::ui::{Align, BODY, CAPTION, Frame, KeyLook, SMALL, Style, id, style};
+use crate::ui::{self, Align, Arrows, BODY, CAPTION, Frame, KeyLook, SMALL, Style, id, style};
 
 const WIDE: f32 = mc::WIDE;
 
@@ -65,7 +65,7 @@ fn network_status() -> Option<(bool, bool)> {
     Some((get("GetAvailable")?, get("GetMetered")?))
 }
 
-pub fn search_id() -> crate::ui::Id {
+pub fn search_id() -> ui::Id {
     id("unit-search")
 }
 
@@ -249,11 +249,11 @@ impl ConvPage {
         appcore::converter::paste(&mut self.vm, text);
     }
 
-    pub fn field(&mut self, fid: crate::ui::Id) -> Option<&mut TextEdit> {
+    pub fn field(&mut self, fid: ui::Id) -> Option<&mut TextEdit> {
         (self.picker.is_some() && fid == search_id()).then_some(&mut self.search)
     }
 
-    pub fn field_changed(&mut self, _id: crate::ui::Id) {}
+    pub fn field_changed(&mut self, _id: ui::Id) {}
 
     /// Whether a unit picker is open.
     pub fn picker_open(&self) -> bool {
@@ -389,7 +389,7 @@ impl ConvPage {
             f.hit(
                 fid,
                 field,
-                crate::ui::Sense::Click,
+                ui::Sense::Click,
                 Some(msg(Msg::Activate(which))),
                 true,
             );
@@ -559,6 +559,8 @@ impl ConvPage {
     fn keypad(&mut self, f: &mut Frame, r: Rect) {
         let layout = keys::converter();
         f.group(id("conv-pad"), accesskit::Role::Group, "Keypad", r);
+        // UnitConverter.xaml:709's XYFocusKeyboardNavigation.
+        f.arrows(Some(Arrows::Grid(id("conv-pad"))));
         for (k, row, col, rs, cs) in layout {
             let cell = r.cell_span(
                 mc::KEY_ROWS,
@@ -597,6 +599,7 @@ impl ConvPage {
             // ignore Enter (the converter has none of its own).
             f.calculator_key(kid);
         }
+        f.arrows(None);
         f.end_group();
     }
 
@@ -646,6 +649,7 @@ impl ConvPage {
         {
             f.reveal(sid, pos as f32 * row_h, (pos as f32 + 1.0) * row_h);
         }
+        f.arrows(Some(Arrows::List(sid)));
         let first = (off / row_h).floor().max(0.0) as usize;
         let last = ((off + list.h) / row_h).ceil() as usize + 1;
         for (i, (uid, name, spoken, abbr)) in items.iter().enumerate().take(last).skip(first) {
@@ -683,6 +687,7 @@ impl ConvPage {
                 Align::End,
             );
         }
+        f.arrows(None);
         if items.is_empty() {
             f.label(
                 list.take_top(mc::EMPTY_H).0,

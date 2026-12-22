@@ -150,6 +150,11 @@ and why.
   **GTK's own popups** in GMNB (a drop-down's list of units, the colour
   chooser) keep GTK's bindings: there only the bare Enter and Space
   activate.
+- **The arrow keys in GMNB** are GTK's. As in the original, they move the
+  focus about a keypad, a row of toggles or a list; but they also go on
+  from its edge to the next control that way, Tab goes through a list row
+  by row (in the original, and in DGMNB, a list is one stop), and Up and
+  Down stop at the navigation's headings.
 - **Where the focus goes when its History or Memory item goes.** As in
   the original (`OnDeleteMenuItemClicked`, `OnHistoryEmptied`,
   `OnMemoryEmptied`), deleting an item leaves the focus on the item now

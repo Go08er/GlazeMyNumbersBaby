@@ -10,9 +10,9 @@ use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use accesskit::Role;
-use appcore::KeyPress;
 use appcore::input::{self, Focus, FocusKey};
 use appcore::metrics::{controls as ctl, focus, shape, text as txt};
+use appcore::{KeyPress, Named};
 use tiny_skia::{Path, Transform};
 
 use crate::app::Msg;
@@ -55,6 +55,27 @@ pub enum Sense {
     Scroll,
 }
 
+/// How the arrow keys move the focus among a group's controls
+/// ([`Frame::arrows`]); each group by its own id.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Arrows {
+    /// To the nearest one that way: a keypad and the buttons over it,
+    /// upstream's `XYFocusKeyboardNavigation="Enabled"`.
+    Grid(Id),
+    /// To the next one or the one before, round and round: radio buttons.
+    /// The focus alone moves (WinUI's RadioButton_Partial.cpp:563-689);
+    /// Space or Enter chooses.
+    Radio(Id),
+    /// To the next one or the one before, which is chosen as it gets the
+    /// focus: WinUI's `RadioButtons` (RadioButtons.cpp), which Tab enters
+    /// at the chosen one.
+    Choice(Id),
+    /// Up and Down to the row above or below, Home and End to the first
+    /// or the last: a list, which Tab enters at its chosen row, or its
+    /// first, and leaves again with the next Tab.
+    List(Id),
+}
+
 #[derive(Clone, Debug)]
 pub struct Hit {
     pub id: Id,
@@ -82,6 +103,13 @@ pub struct Hit {
     /// Space alone activates it ([`input::selects_value`]), Enter is the
     /// page's: a converter's value field ([`Frame::space_only`]).
     pub space_only: bool,
+    /// The group whose arrow keys it is in, if any.
+    pub arrows: Option<Arrows>,
+    /// The chosen one of its group, where Tab enters it.
+    pub chosen: bool,
+    /// In a list for its arrow keys, but with a Tab stop of its own
+    /// ([`Frame::own_stop`]).
+    pub own_stop: bool,
 }
 
 impl Hit {
@@ -240,6 +268,8 @@ pub struct Frame<'a, 'p> {
     layer: usize,
     /// Controls lit up for a key typed for them ([`Frame::light`]).
     lit: Vec<Id>,
+    /// The group of the controls drawn next ([`Frame::arrows`]).
+    arrows: Option<Arrows>,
 }
 
 /// The hits of the topmost modal layer: everything recorded since the last
@@ -261,6 +291,110 @@ pub fn first_focus(layer: &[Hit], preferred: Option<Id>) -> Option<Id> {
         Some(p) if layer.iter().any(|h| h.focusable && h.id == p) => Some(p),
         _ => controls.next().map(|h| h.id),
     }
+}
+
+/// The controls Tab goes through in a layer, `focus` having the focus: each
+/// that takes it, but of a list ([`Arrows::List`], [`Arrows::Choice`]) one
+/// row alone, the focused one, else the chosen one, else the first.
+pub fn tab_stops(layer: &[Hit], focus: Option<Id>) -> Vec<Id> {
+    let stops = layer.iter().filter(|h| h.focusable);
+    let entry = |list: Arrows| {
+        let rows = || {
+            stops
+                .clone()
+                .filter(move |h| h.arrows == Some(list) && !h.own_stop)
+        };
+        rows()
+            .find(|h| Some(h.id) == focus)
+            .or_else(|| rows().find(|h| h.chosen))
+            .or_else(|| rows().next())
+            .map(|h| h.id)
+    };
+    stops
+        .clone()
+        .filter(|h| match h.arrows {
+            Some(list @ (Arrows::List(_) | Arrows::Choice(_))) => {
+                h.own_stop || entry(list) == Some(h.id)
+            }
+            _ => true,
+        })
+        .map(|h| h.id)
+        .collect()
+}
+
+/// Where the arrow key (or Home, End) `key` moves the focus from the
+/// control `focus` of a layer ([`Arrows`]); none if it has no group, or
+/// nothing lies that way.
+pub fn arrow_target(layer: &[Hit], focus: Id, key: Named) -> Option<Id> {
+    let from = layer.iter().find(|h| h.id == focus && h.focusable)?;
+    let group = from.arrows?;
+    let of_group = layer
+        .iter()
+        .filter(|h| h.focusable && h.arrows == Some(group));
+    let ids: Vec<Id> = of_group.clone().map(|h| h.id).collect();
+    let at = ids.iter().position(|&i| i == focus)?;
+    let to = match (group, key) {
+        (Arrows::Grid(_), _) => {
+            let others = of_group.filter(|h| h.id != focus);
+            return nearest(from.full, others, key);
+        }
+        (Arrows::Radio(_), Named::Down | Named::Right) => (at + 1) % ids.len(),
+        (Arrows::Radio(_), Named::Up | Named::Left) => (at + ids.len() - 1) % ids.len(),
+        (Arrows::List(_) | Arrows::Choice(_), Named::Down) | (Arrows::Choice(_), Named::Right) => {
+            at + 1
+        }
+        (Arrows::List(_) | Arrows::Choice(_), Named::Up) | (Arrows::Choice(_), Named::Left) => {
+            at.checked_sub(1)?
+        }
+        (Arrows::List(_), Named::Home) => 0,
+        (Arrows::List(_), Named::End) => ids.len() - 1,
+        _ => return None,
+    };
+    ids.get(to).copied()
+}
+
+/// The control nearest to `from` the way `key` points, as WinUI's
+/// directional navigation finds it (XYFocusAlgorithms.cpp): of those that
+/// lie wholly that way, the nearest of the ones beside it (they share at
+/// least a quarter of the shorter side with it), else the one the least
+/// further that way, then to the side; to the left and right none more
+/// to the side than ahead. The first drawn, of two alike.
+fn nearest<'h>(from: Rect, others: impl Iterator<Item = &'h Hit>, key: Named) -> Option<Id> {
+    const SLACK: f32 = 1.0;
+    let across = matches!(key, Named::Left | Named::Right);
+    // A rectangle's near and far edge along the way, and its two sides.
+    let span = |r: Rect| match key {
+        Named::Right => Some((r.x, r.right(), r.y, r.bottom())),
+        Named::Left => Some((-r.right(), -r.x, r.y, r.bottom())),
+        Named::Down => Some((r.y, r.bottom(), r.x, r.right())),
+        Named::Up => Some((-r.bottom(), -r.y, r.x, r.right())),
+        _ => None,
+    };
+    let (_, edge, a0, a1) = span(from)?;
+    let mut best: Option<(bool, f32, Id)> = None;
+    for h in others {
+        let (near, _, b0, b1) = span(h.full)?;
+        let ahead = near - edge;
+        if ahead < -SLACK {
+            continue;
+        }
+        let shared = a1.min(b1) - a0.max(b0);
+        let beside = shared >= 0.25 * (a1 - a0).min(b1 - b0);
+        let aside = (-shared).max(0.0);
+        if across && !beside && aside > ahead {
+            continue;
+        }
+        let far = if beside { ahead } else { ahead * 15.0 + aside };
+        let better = best.is_none_or(|(b, f, _)| match (beside, b) {
+            (true, false) => true,
+            (false, true) => false,
+            _ => far < f,
+        });
+        if better {
+            best = Some((beside, far, h.id));
+        }
+    }
+    best.map(|(.., id)| id)
 }
 
 /// A scroll area between `scroll_begin` and `scroll_end`.
@@ -300,6 +434,7 @@ impl<'a, 'p> Frame<'a, 'p> {
             again: false,
             layer: 0,
             lit: Vec::new(),
+            arrows: None,
         }
     }
 
@@ -381,7 +516,24 @@ impl<'a, 'p> Frame<'a, 'p> {
             focus_on_click: true,
             enter_is_equals: false,
             space_only: false,
+            arrows: self.arrows.filter(|_| focusable),
+            chosen: false,
+            own_stop: false,
         });
+    }
+
+    /// The controls drawn from here on are in the group `arrows`, or in
+    /// none: which way the arrow keys move the focus among them.
+    pub fn arrows(&mut self, arrows: Option<Arrows>) {
+        self.arrows = arrows;
+    }
+
+    /// Gives the row just recorded, `id`, a Tab stop of its own beside its
+    /// list's.
+    pub fn own_stop(&mut self, id: Id) {
+        if let Some(h) = self.hits.last_mut().filter(|h| h.id == id) {
+            h.own_stop = true;
+        }
     }
 
     /// Keeps a pointer press on the control just recorded, `id`, from
@@ -685,6 +837,9 @@ impl<'a, 'p> Frame<'a, 'p> {
         }
         if enabled {
             self.hit(id, r, Sense::Click, Some(msg), true);
+            if let Some(h) = self.hits.last_mut().filter(|h| h.id == id) {
+                h.chosen = lit;
+            }
         }
         let plain = crate::app::plain(label);
         // A trailing "▾" (a flyout) is drawn, not read.
@@ -758,6 +913,9 @@ impl<'a, 'p> Frame<'a, 'p> {
             self.focus_ring(r, shape::ROW_RADIUS);
         }
         self.hit(id, r, Sense::Click, Some(msg), true);
+        if let Some(h) = self.hits.last_mut().filter(|h| h.id == id) {
+            h.chosen = selected;
+        }
         if let Some(n) = self.node(id, Role::ListBoxOption, name, r) {
             n.selected = Some(selected);
             n.clickable = true;
@@ -1035,7 +1193,106 @@ mod tests {
             focus_on_click: true,
             enter_is_equals,
             space_only: false,
+            arrows: None,
+            chosen: false,
+            own_stop: false,
         }
+    }
+
+    /// A control of `group` at `x`, `y`, 40 a side.
+    fn cell(name: &str, group: Option<Arrows>, x: f32, y: f32) -> Hit {
+        let r = Rect::new(x, y, 40.0, 40.0);
+        Hit {
+            id: id(name),
+            rect: r,
+            full: r,
+            arrows: group,
+            ..hit(Sense::Click, Some(Msg::Minimize), false)
+        }
+    }
+
+    /// The arrows go to the nearest key that way in a keypad, over one
+    /// that is disabled (it has no hit), and stop at its edge; the keys
+    /// beside it are another group.
+    #[test]
+    fn the_arrows_move_about_a_keypad() {
+        let pad = Some(Arrows::Grid(id("pad")));
+        let other = Some(Arrows::Grid(id("other")));
+        // 1 2 3 / 4 _ 6 / a wide 0, and a key of another keypad.
+        let layer = [
+            cell("1", pad, 0.0, 0.0),
+            cell("2", pad, 44.0, 0.0),
+            cell("3", pad, 88.0, 0.0),
+            cell("4", pad, 0.0, 44.0),
+            cell("6", pad, 88.0, 44.0),
+            Hit {
+                full: Rect::new(0.0, 88.0, 84.0, 40.0),
+                ..cell("0", pad, 0.0, 88.0)
+            },
+            cell("x", other, 132.0, 0.0),
+        ];
+        let go = |from: &str, key| arrow_target(&layer, id(from), key);
+        assert_eq!(go("1", Named::Right), Some(id("2")));
+        assert_eq!(go("2", Named::Left), Some(id("1")));
+        assert_eq!(go("4", Named::Right), Some(id("6")));
+        assert_eq!(go("1", Named::Down), Some(id("4")));
+        assert_eq!(go("2", Named::Down), Some(id("0")));
+        assert_eq!(go("0", Named::Up), Some(id("4")));
+        for (from, key) in [
+            ("3", Named::Right),
+            ("1", Named::Up),
+            ("0", Named::Down),
+            ("1", Named::Home),
+        ] {
+            assert_eq!(go(from, key), None, "{from} {key:?}");
+        }
+        // One in no group moves nowhere.
+        let alone = [cell("a", None, 0.0, 0.0), cell("b", None, 44.0, 0.0)];
+        assert_eq!(arrow_target(&alone, id("a"), Named::Right), None);
+    }
+
+    /// Radio buttons go round; a list stops at its ends, has Home and End,
+    /// and is one Tab stop, entered at the chosen row (but for a row with
+    /// a stop of its own).
+    #[test]
+    fn the_arrows_move_about_radio_buttons_and_lists() {
+        let radio = Some(Arrows::Radio(id("radio")));
+        let list = Some(Arrows::List(id("list")));
+        let row = |name, group, y| cell(name, group, 0.0, y);
+        let layer = [
+            row("hex", radio, 0.0),
+            row("dec", radio, 40.0),
+            row("first", list, 80.0),
+            Hit {
+                chosen: true,
+                ..row("second", list, 120.0)
+            },
+            Hit {
+                own_stop: true,
+                ..row("third", list, 160.0)
+            },
+            row("after", None, 200.0),
+        ];
+        let go = |from: &str, key| arrow_target(&layer, id(from), key);
+        for key in [Named::Down, Named::Right, Named::Up, Named::Left] {
+            assert_eq!(go("dec", key), Some(id("hex")), "{key:?}");
+        }
+        assert_eq!(go("first", Named::Down), Some(id("second")));
+        assert_eq!(go("third", Named::Home), Some(id("first")));
+        assert_eq!(go("first", Named::End), Some(id("third")));
+        assert_eq!(go("first", Named::Up), None);
+        assert_eq!(go("third", Named::Down), None);
+        assert_eq!(go("first", Named::Right), None);
+
+        let ids = |names: [&str; 5]| names.map(id).to_vec();
+        assert_eq!(
+            tab_stops(&layer, None),
+            ids(["hex", "dec", "second", "third", "after"])
+        );
+        assert_eq!(
+            tab_stops(&layer, Some(id("first"))),
+            ids(["hex", "dec", "first", "third", "after"])
+        );
     }
 
     /// A converter's value field, focused, is selected by Space (with
