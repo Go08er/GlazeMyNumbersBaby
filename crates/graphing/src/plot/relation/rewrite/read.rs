@@ -1,0 +1,285 @@
+//! Expressions as polynomials in atoms, and back; constants.
+
+use std::cmp::Ordering;
+
+use super::poly::{Mono, Poly};
+use super::{Atom, Exponent, Head, MOST_POWER, Parity, Rewriter, number};
+use crate::ast::{BinOp, Constant, Expr, Func};
+use crate::big::Rat;
+use crate::compile::{Reading, Written, exact_number, slider, written};
+use crate::functions::TrigUnit;
+use crate::interval::{Ctx, DecInterval, Interval, enclose};
+use crate::simplify::{add, div, mul, neg, pow_rat, sub};
+
+impl Rewriter<'_> {
+    /// The rational number `e` is, if it is one written.
+    pub(super) fn rational(&self, e: &Expr) -> Option<Rat> {
+        match e {
+            Expr::Num(v, lit) => lit.rat(*v),
+            Expr::Var(name) => {
+                let (v, lit) = slider(self.opts.variables, name);
+                lit.rat(v)
+            }
+            Expr::Neg(a) => Some(self.rational(a)?.neg()),
+            _ => None,
+        }
+    }
+
+    /// `e` as a polynomial in atoms. `deep`: multiplied out. Otherwise a sum
+    /// that is a factor, or is under a power, stays one atom, as typed: that
+    /// keeps `(x + y)·(x − y)` a product, and enclosures as tight as typed.
+    pub(super) fn read(&mut self, e: &Expr, deep: bool) -> Option<Poly> {
+        if let Some(r) = self.rational(e) {
+            return Some(Poly::constant(r));
+        }
+        match e {
+            Expr::Neg(a) => Some(self.read(a, deep)?.neg()),
+            Expr::Degrees(a) if self.opts.trig_unit == TrigUnit::Degrees => self.read(a, deep),
+            Expr::Bin(BinOp::Add, a, b) => self.read(a, deep)?.add(&self.read(b, deep)?),
+            Expr::Bin(BinOp::Sub, a, b) => self.read(a, deep)?.sub(&self.read(b, deep)?),
+            Expr::Bin(BinOp::Mul, a, b) => {
+                let p = self.factor(a, deep)?.mul(&self.factor(b, deep)?)?;
+                self.without_squares(p, deep)
+            }
+            Expr::Bin(BinOp::Div, a, b) => {
+                let under = self.deeper(|r| r.factor(b, false))?.powi(-1)?;
+                self.factor(a, deep)?.mul(&under)
+            }
+            Expr::Bin(BinOp::Pow, a, k) => match self.whole_power(k) {
+                Some(k) => {
+                    let p = self.factor(a, deep && k > 0)?.powi(k)?;
+                    self.without_squares(p, deep)
+                }
+                None => Some(self.opaque(e)),
+            },
+            _ => Some(self.opaque(e)),
+        }
+    }
+
+    /// |u|² is u², and (√u)² is u where √u is defined.
+    pub(super) fn without_squares(&mut self, p: Poly, deep: bool) -> Option<Poly> {
+        let mut sum = Poly::zero();
+        for (m, c) in p.terms() {
+            let mut t = Poly::constant(c.clone());
+            for (n, k) in m.factors() {
+                let (u, each) = match &self.atoms[n].e {
+                    Expr::Call(Func::Abs, u) if k > 1 => (u[0].clone(), 2),
+                    Expr::Call(Func::Sqrt, u) if k > 1 => (u[0].clone(), 1),
+                    _ => {
+                        t = t.mul(&Poly::atom(n).powi(k)?)?;
+                        continue;
+                    }
+                };
+                let squares = self.factor(&u, deep)?.powi(k / 2 * each)?;
+                t = t.mul(&squares)?.mul(&Poly::atom(n).powi(k % 2)?)?;
+            }
+            sum = sum.add(&t)?;
+        }
+        Some(sum)
+    }
+
+    /// A whole exponent small enough to take apart. (Any constant that is a
+    /// whole number is an integer power, however it is written.)
+    pub(super) fn whole_power(&self, k: &Expr) -> Option<i32> {
+        let k = self.rational(k)?.as_int()?;
+        (k.abs() <= MOST_POWER).then_some(k as i32)
+    }
+
+    /// `e` as a factor: a sum is one atom, unless multiplied out.
+    pub(super) fn factor(&mut self, e: &Expr, deep: bool) -> Option<Poly> {
+        let p = self.read(e, deep)?;
+        if deep || p.len() <= 1 {
+            return Some(p);
+        }
+        let Some(d) = self.read(e, true) else {
+            return Some(self.atom(e, Head::Leaf, Vec::new()));
+        };
+        if d.len() <= 1 {
+            return Some(d);
+        }
+        // (y − x is −1 times the atom x − y.)
+        for (n, a) in self.atoms.iter().enumerate() {
+            if a.head == Head::Sum
+                && let Some(k) = d.multiple_of(&a.args[0])
+            {
+                return Some(Poly::term(k, Mono::atom(n)));
+            }
+        }
+        Some(self.atom(e, Head::Sum, vec![d]))
+    }
+
+    pub(super) fn opaque(&mut self, e: &Expr) -> Poly {
+        let read = match e {
+            // (exp(u) and e^u are one atom.)
+            Expr::Call(Func::Exp, u) => {
+                let base = self.opaque(&Expr::Const(Constant::E));
+                self.read(&u[0], true).map(|u| (Head::Pow, vec![base, u]))
+            }
+            Expr::Bin(BinOp::Pow, a, b) => {
+                let args = self.read(a, true).zip(self.read(b, true));
+                args.map(|(a, b)| (Head::Pow, vec![a, b]))
+            }
+            Expr::Call(f, args) => {
+                let args: Option<Vec<Poly>> = args.iter().map(|a| self.read(a, true)).collect();
+                args.map(|args| (Head::Call(*f), args))
+            }
+            _ => None,
+        };
+        let (head, mut args) = read.unwrap_or((Head::Leaf, Vec::new()));
+        // Even functions: |y − x| is |x − y|.
+        if matches!(head, Head::Call(Func::Abs | Func::Cos | Func::Cosh)) {
+            let first = args[0].terms().next_back();
+            if first.is_some_and(|(_, c)| c.is_negative()) {
+                args[0] = args[0].neg();
+            }
+        }
+        self.atom(e, head, args)
+    }
+
+    pub(super) fn atom(&mut self, e: &Expr, head: Head, args: Vec<Poly>) -> Poly {
+        let same = |a: &Atom| {
+            a.head == head
+                && match head {
+                    Head::Leaf => a.e == *e,
+                    _ => a.args == args,
+                }
+        };
+        let n = self.atoms.iter().position(same).unwrap_or_else(|| {
+            let e = e.clone();
+            self.atoms.push(Atom { e, head, args });
+            self.atoms.len() - 1
+        });
+        Poly::atom(n)
+    }
+
+    /// `p` written out, from its first term down.
+    pub(super) fn expr(&self, p: &Poly) -> Option<Expr> {
+        let mut sum = None;
+        for (m, c) in p.terms().rev() {
+            let t = self.term(c.clone().abs(), m)?;
+            sum = Some(match (sum, c.is_negative()) {
+                (None, false) => t,
+                (None, true) => neg(t),
+                (Some(s), false) => add(s, t),
+                (Some(s), true) => sub(s, t),
+            });
+        }
+        Some(sum.unwrap_or_else(|| number(0)))
+    }
+
+    pub(super) fn term(&self, c: Rat, m: &Mono) -> Option<Expr> {
+        let (mut over, mut under) = (exact_number(c)?, number(1));
+        for (n, k) in m.factors() {
+            let power = pow_rat(self.atoms[n].e.clone(), k.unsigned_abs().into(), 1);
+            if k > 0 {
+                over = mul(over, power);
+            } else {
+                under = mul(under, power);
+            }
+        }
+        Some(div(over, under))
+    }
+
+    /// `e` with its like terms taken together.
+    pub(super) fn tidy(&mut self, e: Expr) -> Expr {
+        let p = self.read(&e, false);
+        p.and_then(|p| self.expr(&p)).unwrap_or(e)
+    }
+
+    pub(super) fn difference(&mut self, a: &Expr, b: &Expr) -> Expr {
+        self.tidy(sub(a.clone(), b.clone()))
+    }
+
+    pub(super) fn varies(e: &Expr) -> bool {
+        e.contains_x() || e.contains_y()
+    }
+
+    /// The enclosure of a constant.
+    pub(super) fn enclosed(&self, e: &Expr) -> DecInterval {
+        enclose(e, Interval::point(0.0), &Ctx::new(*self.opts))
+    }
+
+    /// The constant `e` against the whole number `n`, where that is proven.
+    pub(super) fn against(&self, e: &Expr, n: u64) -> Option<Ordering> {
+        if Self::varies(e) {
+            return None;
+        }
+        if let Some(r) = self.rational(e) {
+            return Some(r.cmp(&Rat::int(n)));
+        }
+        let v = self.enclosed(e);
+        if v.is_empty() {
+            None
+        } else if v.lo() > n as f64 {
+            Some(Ordering::Greater)
+        } else if v.hi() < n as f64 {
+            Some(Ordering::Less)
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn exponent(&self, k: &Expr) -> Option<Exponent> {
+        let sign = self.against(k, 0)?;
+        let parity = match written(k, Reading::Typed) {
+            Some(Written::Ratio(r)) => match (r.odd_q(), r.odd_p()) {
+                (true, true) => Parity::Odd,
+                (true, false) => Parity::Even,
+                (false, _) => Parity::Base,
+            },
+            Some(Written::Long) => Parity::Unknown,
+            None => match self.rational(k) {
+                Some(r) if !r.is_integer() => Parity::Base,
+                Some(r) if r.is_even() => Parity::Even,
+                Some(_) => Parity::Odd,
+                None => {
+                    let v = self.enclosed(k);
+                    // (ln e is a whole number no enclosure tells.)
+                    if v.lo().ceil() > v.hi().floor() {
+                        Parity::Base
+                    } else {
+                        Parity::Unknown
+                    }
+                }
+            },
+        };
+        Some(Exponent { sign, parity })
+    }
+
+    /// `e` as a power to a constant exponent: the base, the exponent, what
+    /// it does. A root of degree n is the power 1/n, odd for an odd n and
+    /// else of a base ≥ 0.
+    pub(super) fn power(&self, e: &Expr) -> Option<(Expr, Expr, Exponent)> {
+        match e {
+            Expr::Bin(BinOp::Pow, a, k) => {
+                let exponent = self.exponent(k)?;
+                Some(((**a).clone(), (**k).clone(), exponent))
+            }
+            Expr::Call(Func::Root, args) => {
+                let n = self.rational(&args[1]).filter(|n| !n.is_zero())?;
+                let odd = n.is_integer() && !n.is_even();
+                let exponent = Exponent {
+                    sign: n.cmp(&Rat::int(0)),
+                    parity: if odd { Parity::Odd } else { Parity::Base },
+                };
+                let k = Expr::bin(BinOp::Div, number(1), args[1].clone());
+                Some((args[0].clone(), k, exponent))
+            }
+            _ => None,
+        }
+    }
+
+    /// `e` as c^u for a constant c > 0 but 1: c, u, and whether c > 1.
+    pub(super) fn exponential(&self, e: &Expr) -> Option<(Expr, Expr, bool)> {
+        let (c, u) = match e {
+            Expr::Call(Func::Exp, u) => (Expr::Const(Constant::E), u[0].clone()),
+            Expr::Bin(BinOp::Pow, c, u) if Self::varies(u) => ((**c).clone(), (**u).clone()),
+            _ => return None,
+        };
+        match (self.against(&c, 0)?, self.against(&c, 1)?) {
+            (_, Ordering::Greater) => Some((c, u, true)),
+            (Ordering::Greater, Ordering::Less) => Some((c, u, false)),
+            _ => None,
+        }
+    }
+}

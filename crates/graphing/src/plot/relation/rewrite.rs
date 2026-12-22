@@ -1,0 +1,476 @@
+//! A relation as alternatives and conditions that can be proven.
+//!
+//! A curve is found by F changing sign, so nothing is ever proven of
+//! `(x − y)² = 0`, whose F only touches 0, while `x − y = 0` is easy. Here
+//! F is rewritten until what is left changes sign where it is 0, is smooth
+//! where it can be, and has no pole that isn't one of the relation.
+//!
+//! **Exact, not nearly.** Each rule is an equivalence wherever F *as typed*
+//! is defined, and only there: `x·(1/x) = 1` becomes `0 = 0`. Where F is
+//! defined is worked out once, from the typed form ([`Rewriter::domain`]),
+//! and joined to every alternative ([`Rewriter::settle`]), so no rule has to
+//! think of it. Numbers are the rationals typed ([`Rat`]), sliders too;
+//! doubles only prove the sign of a constant like π − 3, by an enclosure.
+//!
+//! **Only what helps.** Where no rule applies to the relation itself it is
+//! left as typed, its terms in their order.
+
+mod domain;
+mod ends;
+mod poly;
+mod read;
+mod sign;
+#[cfg(test)]
+mod tests;
+mod zero;
+
+use std::cmp::Ordering;
+use std::collections::VecDeque;
+
+use super::{Condition, Field, Want};
+use crate::ast::{BinOp, Expr, Func, Lit};
+use crate::big::Rat;
+use crate::compile::{CompileOptions, fold_literals};
+use crate::simplify::{div, neg};
+use poly::{Mono, Poly};
+
+/// The largest relation that is rewritten (nodes): the work grows with the
+/// square of it, and a longer one is nothing a person typed.
+const MOST_NODES: usize = 500;
+
+/// The most alternatives of a curve: each is a search of the whole view. A
+/// product that would make more stays one condition.
+const MOST_ALTERNATIVES: usize = 16;
+
+/// The most rules applied to one relation, so that no two can take turns.
+const MOST_RULES: usize = 500;
+
+/// The largest whole power that is multiplied out or taken apart.
+const MOST_POWER: i64 = 64;
+
+/// How deep a rule may look into what another would make of a part, and
+/// fractions into fractions: each level at least doubles the work.
+const MOST_DEPTH: usize = 8;
+
+/// The most `|·|`, max and min of a sum that are told apart: each doubles
+/// the work.
+const MOST_CHOICES: usize = 3;
+
+/// The curve `f = 0` as alternatives, or `None` to leave it as typed. No
+/// alternative at all: no point is on it. In each, `= 0` comes first.
+pub(super) fn curve(f: &Expr, opts: &CompileOptions<'_>) -> Option<Vec<Vec<Condition>>> {
+    let any = curve_claims(f, opts)?;
+    any.iter().map(|all| lower(all, opts)).collect()
+}
+
+/// The condition `g < 0` (`strict`) or `g ≤ 0` as conditions that must all
+/// hold, or `None` to leave it as typed.
+pub(super) fn region(g: &Expr, strict: bool, opts: &CompileOptions<'_>) -> Option<Vec<Condition>> {
+    lower(&region_claims(g, strict, opts)?, opts)
+}
+
+fn curve_claims(f: &Expr, opts: &CompileOptions<'_>) -> Option<Any> {
+    let f = readable(f, opts)?;
+    let mut r = Rewriter::new(opts);
+    let domain = r.conditions(&f)?;
+    r.learn(&domain);
+    r.zero(&f)?;
+    let any = r.expand(vec![Claim::Zero(f)], MOST_ALTERNATIVES)?;
+    let mut settled = Any::new();
+    for all in any {
+        let Some(mut all) = r.settle(all, &domain) else {
+            continue;
+        };
+        // (An area, as |x| = x is.)
+        if !matches!(all.first(), Some(Claim::Zero(_))) {
+            all.insert(0, Claim::Zero(number(0)));
+        }
+        if !settled.contains(&all) {
+            settled.push(all);
+        }
+    }
+    Some(settled)
+}
+
+fn region_claims(g: &Expr, strict: bool, opts: &CompileOptions<'_>) -> Option<All> {
+    let g = readable(g, opts)?;
+    let mut r = Rewriter::new(opts);
+    let domain = r.conditions(&g)?;
+    let claim = Claim::sign(g, strict);
+    let holds = match r.expand(vec![claim.clone()], 1)?.pop() {
+        Some(all) if all.as_slice() == std::slice::from_ref(&claim) => return None,
+        Some(all) => r.settle(all, &domain),
+        None => None,
+    };
+    Some(match holds {
+        Some(all) if !all.is_empty() => all,
+        // Everywhere, or nowhere.
+        Some(_) => vec![Claim::NotPositive(number(0))],
+        None => vec![Claim::Negative(number(0))],
+    })
+}
+
+/// `e` with its constants folded exactly, if it is one to rewrite. Folded
+/// before a slider is read: `x^(a/3)` is no odd root when a is 1, as
+/// `x^(1/3)` is, and `a/3` folded is no ratio written any more.
+fn readable(e: &Expr, opts: &CompileOptions<'_>) -> Option<Expr> {
+    if e.depth_and_size().1 > MOST_NODES {
+        return None;
+    }
+    let e = fold_literals(e, opts);
+    // (Two numbers known only to round to one double may be two.)
+    let inexact = e.any(&|n| matches!(n, Expr::Num(_, Lit::Near)));
+    (!inexact).then_some(e)
+}
+
+fn lower(all: &All, opts: &CompileOptions<'_>) -> Option<Vec<Condition>> {
+    let condition = |c: &Claim| {
+        let (e, want) = match c {
+            Claim::Zero(e) => (e.clone(), Want::Zero),
+            Claim::Negative(e) => (e.clone(), Want::Negative),
+            Claim::NotPositive(e) => (e.clone(), Want::NotPositive),
+            Claim::NonZero(e) => (div(number(1), e.clone()), Want::Defined),
+            Claim::Defined(e) => (e.clone(), Want::Defined),
+        };
+        let field = Field::new(&e, opts).ok()?;
+        let line = true;
+        Some(Condition { field, want, line })
+    };
+    all.iter().map(condition).collect()
+}
+
+/// What is claimed of a point. None holds where its expression is
+/// undefined.
+#[derive(Clone, Debug, PartialEq)]
+enum Claim {
+    Zero(Expr),
+    Negative(Expr),
+    NotPositive(Expr),
+    NonZero(Expr),
+    Defined(Expr),
+}
+
+impl Claim {
+    fn sign(e: Expr, strict: bool) -> Claim {
+        if strict {
+            Claim::Negative(e)
+        } else {
+            Claim::NotPositive(e)
+        }
+    }
+
+    fn expr(&self) -> &Expr {
+        match self {
+            Claim::Zero(e)
+            | Claim::Negative(e)
+            | Claim::NotPositive(e)
+            | Claim::NonZero(e)
+            | Claim::Defined(e) => e,
+        }
+    }
+
+    /// Whether it holds of the value `v`.
+    fn of(&self, v: &Rat) -> bool {
+        match self {
+            Claim::Zero(_) => v.is_zero(),
+            Claim::Negative(_) => v.is_negative(),
+            Claim::NotPositive(_) => v.is_negative() || v.is_zero(),
+            Claim::NonZero(_) => !v.is_zero(),
+            Claim::Defined(_) => true,
+        }
+    }
+}
+
+/// Claims that must all hold (none: always).
+type All = Vec<Claim>;
+
+/// Alternatives, one of which must hold (none: never).
+type Any = Vec<All>;
+
+fn truth(holds: bool) -> Any {
+    if holds { vec![vec![]] } else { vec![] }
+}
+
+fn zero_at(e: Expr) -> Any {
+    vec![vec![Claim::Zero(e)]]
+}
+
+/// Both of them: each alternative of one with each of the other.
+fn both(a: &Any, b: &Any) -> Option<Any> {
+    let pairs = a
+        .iter()
+        .flat_map(|x| b.iter().map(move |y| [&x[..], &y[..]].concat()));
+    let all: Any = pairs.collect();
+    (all.len() <= MOST_ALTERNATIVES).then_some(all)
+}
+
+/// The least (or greatest) value of something, never passed, and where it
+/// is taken.
+#[derive(Clone, Debug)]
+struct End {
+    value: Rat,
+    at: Any,
+}
+
+impl End {
+    fn new(value: Rat, at: Any) -> Option<End> {
+        Some(End { value, at })
+    }
+
+    /// Never reached.
+    fn open(value: Rat) -> Option<End> {
+        End::new(value, truth(false))
+    }
+
+    fn not_negative(&self) -> bool {
+        !self.value.is_negative()
+    }
+
+    /// Everything from here up is above 0.
+    fn positive(&self) -> bool {
+        self.not_negative() && (!self.value.is_zero() || self.at.is_empty())
+    }
+}
+
+/// The least and the greatest value, where there is one that is known.
+type Ends = (Option<End>, Option<End>);
+
+/// Something that is no polynomial of others, or is kept as one thing.
+struct Atom {
+    e: Expr,
+    head: Head,
+    /// Its arguments, multiplied out: `sin(x + y)` and `sin(y + x)` are one
+    /// atom.
+    args: Vec<Poly>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Head {
+    /// Only itself, as it is written.
+    Leaf,
+    Call(Func),
+    Pow,
+    /// A sum in a product, kept as a factor.
+    Sum,
+}
+
+/// What a constant exponent k does to a base (`functions::pow` and the
+/// others there; docs/ti-conventions.md).
+struct Exponent {
+    /// k against 0.
+    sign: Ordering,
+    parity: Parity,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Parity {
+    /// sign(b)·|b|^k, for every b.
+    Odd,
+    /// |b|^k, for every b.
+    Even,
+    /// b ≥ 0 only (b > 0 for k ≤ 0).
+    Base,
+    /// Not known which.
+    Unknown,
+}
+
+/// A function of `u` that takes no value twice.
+struct OneToOne {
+    kind: Kind,
+    u: Expr,
+    /// Rising or falling all over where it is defined; `None` where it does
+    /// either in pieces, as 1/u.
+    rises: Option<bool>,
+    /// f(−u) = −f(u).
+    odd: bool,
+}
+
+/// Which function. Two of one kind are the same function.
+#[derive(PartialEq)]
+enum Kind {
+    Of(Func),
+    Log(Expr),
+    Power(Expr),
+    Exponential(Expr),
+}
+
+struct Rewriter<'a> {
+    opts: &'a CompileOptions<'a>,
+    atoms: Vec<Atom>,
+    /// What isn't 0 wherever F is defined.
+    nonzero: Vec<Poly>,
+    depth: usize,
+}
+
+impl<'a> Rewriter<'a> {
+    fn new(opts: &'a CompileOptions<'a>) -> Rewriter<'a> {
+        Rewriter {
+            opts,
+            atoms: Vec::new(),
+            nonzero: Vec::new(),
+            depth: 0,
+        }
+    }
+
+    /// `f`, one level down; `None` past the last ([`MOST_DEPTH`]).
+    fn deeper<T>(&mut self, f: impl FnOnce(&mut Self) -> Option<T>) -> Option<T> {
+        if self.depth == MOST_DEPTH {
+            return None;
+        }
+        self.depth += 1;
+        let r = f(self);
+        self.depth -= 1;
+        r
+    }
+
+    /// `all` with each claim replaced by what the rules make of it, until
+    /// none applies: at most `most` alternatives. (A claim that would make
+    /// more stays as it is.)
+    fn expand(&mut self, all: All, most: usize) -> Option<Any> {
+        let (mut open, mut done) = (VecDeque::from([all]), Any::new());
+        for _ in 0..MOST_RULES {
+            let Some(mut all) = open.pop_front() else {
+                return Some(done);
+            };
+            let others = open.len() + done.len();
+            let step = (0..all.len()).find_map(|n| {
+                let any = self.step(&all[n])?;
+                (any.len() <= 1 || others + any.len() <= most).then_some((n, any))
+            });
+            let Some((n, any)) = step else {
+                done.push(all);
+                continue;
+            };
+            all.remove(n);
+            for new in any.into_iter().rev() {
+                let mut joined = all.clone();
+                let fresh = new.into_iter().filter(|c| !all.contains(c));
+                drop(joined.splice(n..n, fresh));
+                open.push_front(joined);
+            }
+        }
+        None
+    }
+
+    fn step(&mut self, c: &Claim) -> Option<Any> {
+        match c {
+            Claim::Zero(e) => self.zero(e),
+            Claim::Negative(e) => self.sign(e, true),
+            Claim::NotPositive(e) => self.sign(e, false),
+            Claim::NonZero(e) => self.not_zero(e),
+            Claim::Defined(_) => None,
+        }
+    }
+
+    /// `all` and the domain of the relation as typed, without what follows
+    /// from the rest; what is 0 comes first. `None` if they contradict each
+    /// other.
+    fn settle(&mut self, all: All, domain: &All) -> Option<All> {
+        let (zeros, others): (All, All) =
+            all.into_iter().partition(|c| matches!(c, Claim::Zero(_)));
+        let (mut known, mut kept) = (Vec::new(), All::new());
+        for c in zeros {
+            let p = self.read(c.expr(), true);
+            match p.as_ref().and_then(|p| value(p, &known)) {
+                Some(v) if v.is_zero() => continue,
+                Some(_) => return None,
+                None => known.extend(p),
+            }
+            kept.push(c);
+        }
+        // Where what is kept is defined, so is what it is made of.
+        let mut carried = All::new();
+        for c in &kept {
+            carried.extend(self.conditions(c.expr()).unwrap_or_default());
+        }
+        for c in others.iter().chain(domain) {
+            let c = self.at_zero_base(c, &known);
+            if carried.contains(&c) || kept.contains(&c) {
+                continue;
+            }
+            match self.decide(&c, &known, &kept) {
+                Some(true) => {}
+                Some(false) => return None,
+                None => kept.push(c),
+            }
+        }
+        Some(kept)
+    }
+
+    /// a^b where a is known to be 0 is defined just where b > 0.
+    fn at_zero_base(&mut self, c: &Claim, known: &[Poly]) -> Claim {
+        if let Claim::Defined(Expr::Bin(BinOp::Pow, a, b)) = c
+            && Self::varies(b)
+            && let Some(a) = self.read(a, true)
+            && value(&a, known).is_some_and(|v| v.is_zero())
+        {
+            return Claim::Negative(neg((**b).clone()));
+        }
+        c.clone()
+    }
+
+    /// Whether `c` holds wherever its expression is defined, the polynomials
+    /// `known` are 0 and all of `kept` holds, if that is settled.
+    fn decide(&mut self, c: &Claim, known: &[Poly], kept: &All) -> Option<bool> {
+        if matches!(c, Claim::Defined(_)) {
+            return None;
+        }
+        let p = self.read(c.expr(), true)?;
+        if let Some(v) = value(&p, known) {
+            return Some(c.of(&v));
+        }
+        // What can't hold where p is 0 says that p isn't: xy = 1 has no
+        // x = 0, nor has xy < 0.
+        if matches!(c, Claim::NonZero(_)) {
+            for k in kept {
+                let at_zero = self.read(k.expr(), true);
+                let at_zero = at_zero.and_then(|k| value(&k, std::slice::from_ref(&p)));
+                if at_zero.is_some_and(|v| !k.of(&v)) {
+                    return Some(true);
+                }
+            }
+        }
+        match self.step(c)?.as_slice() {
+            [] => Some(false),
+            [all] if all.is_empty() => Some(true),
+            _ => None,
+        }
+    }
+}
+
+/// c·max(…) + r (or min), as c times the greatest (least) of these.
+struct Choice {
+    greatest: bool,
+    offers: Vec<Poly>,
+}
+
+/// The whole number `n`.
+fn number(n: u32) -> Expr {
+    Expr::exact(f64::from(n))
+}
+
+/// The number that `p` is wherever the polynomials `known` are 0, if one of
+/// them shows it: what p leaves divided by it.
+fn value(p: &Poly, known: &[Poly]) -> Option<Rat> {
+    p.as_constant().or_else(|| {
+        let left = |k: &Poly| p.div_rem(k)?.1.as_constant();
+        known.iter().find_map(left)
+    })
+}
+
+/// The claims that rule out every alternative of `any`, each of which is
+/// one `= 0`.
+fn none_of(any: &Any) -> Option<All> {
+    let not = |all: &All| match all.as_slice() {
+        [Claim::Zero(e)] => Some(Claim::NonZero(e.clone())),
+        _ => None,
+    };
+    any.iter().map(not).collect()
+}
+
+/// The greatest k for which both products are k-th powers.
+fn common_power(m: &Mono, n: &Mono) -> i32 {
+    let all = m.factors().chain(n.factors());
+    let gcd = |a: u128, k: u32| crate::big::gcd_u128(a, k.into());
+    all.fold(0, |a, (_, k)| gcd(a, k.unsigned_abs())) as i32
+}

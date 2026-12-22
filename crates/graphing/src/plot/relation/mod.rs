@@ -28,6 +28,7 @@
 //! any machine.
 
 mod field;
+mod rewrite;
 mod search;
 mod shape;
 
@@ -222,13 +223,14 @@ pub struct RelationFn {
 impl RelationFn {
     /// The curve `f(x, y) = 0`.
     pub(crate) fn curve(f: &Expr, opts: &CompileOptions<'_>) -> Result<RelationFn, EquationError> {
-        Ok(RelationFn {
-            any: vec![vec![Condition {
-                field: Field::new(f, opts)?,
-                want: Want::Zero,
-                line: true,
-            }]],
-        })
+        // (Compiled as typed in any case: an error in it is the user's.)
+        let field = Field::new(f, opts)?;
+        let typed = || {
+            let (want, line) = (Want::Zero, true);
+            vec![vec![Condition { field, want, line }]]
+        };
+        let any = rewrite::curve(f, opts).unwrap_or_else(typed);
+        Ok(RelationFn { any })
     }
 
     /// The region where every condition of an inequality holds.
@@ -236,20 +238,18 @@ impl RelationFn {
         conditions: &[crate::equation::Condition],
         opts: &CompileOptions<'_>,
     ) -> Result<RelationFn, EquationError> {
-        let all = conditions
-            .iter()
-            .map(|c| {
-                Ok(Condition {
-                    field: Field::new(&c.g, opts)?,
-                    want: if c.strict {
-                        Want::Negative
-                    } else {
-                        Want::NotPositive
-                    },
-                    line: true,
-                })
-            })
-            .collect::<Result<Vec<_>, EquationError>>()?;
+        let mut all = Vec::new();
+        for c in conditions {
+            let field = Field::new(&c.g, opts)?;
+            let want = if c.strict {
+                Want::Negative
+            } else {
+                Want::NotPositive
+            };
+            let line = true;
+            let typed = || vec![Condition { field, want, line }];
+            all.extend(rewrite::region(&c.g, c.strict, opts).unwrap_or_else(typed));
+        }
         Ok(RelationFn { any: vec![all] })
     }
 }
