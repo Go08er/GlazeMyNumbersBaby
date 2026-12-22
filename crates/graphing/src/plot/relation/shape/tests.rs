@@ -7,8 +7,11 @@
 //! [−8, 8]² at 50 pixels a unit, and the cells end exactly at its edges.
 
 use super::shape;
+use crate::compile::CompileOptions;
 use crate::equation::Axis;
-use crate::plot::relation::{Cancel, Cell, Cells, Condition, Shape, State, Truth, Want, parsed};
+use crate::plot::relation::{
+    Cancel, Cell, Cells, Condition, Field, Shape, State, Truth, Want, parsed,
+};
 use crate::plot::{PlotOptions, Point, Polyline, signed_area, total_area, total_length};
 use crate::viewport::Viewport;
 use std::f64::consts::{PI, SQRT_2};
@@ -63,6 +66,18 @@ fn condition(text: &str, line: bool) -> Condition {
         line,
         ..parsed(text).any.remove(0).remove(0)
     }
+}
+
+/// The curve `text` with its field as typed, whatever would be easier.
+fn as_typed(text: &str) -> Vec<Condition> {
+    let eq = crate::Equation::parse(text).expect("it parses");
+    let f = eq.implicit().expect("a curve");
+    let field = Field::new(f, &CompileOptions::default()).expect("it compiles");
+    vec![Condition {
+        field,
+        want: Want::Zero,
+        line: true,
+    }]
 }
 
 fn shaped(all: &[Condition], cells: &Cells, vp: &Viewport) -> Shape {
@@ -530,7 +545,7 @@ fn lines_cross_and_turn_without_a_gap() {
         ("(x-0.3)^2 = (y-0.2)^2", 31.4 * SQRT_2),
     ] {
         for arc in ARC_SIZES {
-            let s = picture_with(text, arc, -8..8).shape;
+            let s = picture_of(as_typed(text), arc, -8..8).shape;
             assert_eq!(lines(&s), (2, 0), "{text}, 2^{arc}");
             assert!(s.unknown.is_empty(), "{text}, 2^{arc}: {:?}", s.unknown);
             let l = total_length(&s.curves);
@@ -688,7 +703,7 @@ fn an_isolated_point_is_a_dot() {
 #[test]
 fn what_is_unknown_over_more_than_a_few_pixels_stays_unknown() {
     // (Twice the line x = y: no cell on it is an arc's.)
-    let s = picture("(x-y)^2 = 0").shape;
+    let s = picture_of(as_typed("(x-y)^2 = 0"), -3, -8..8).shape;
     assert!(s.curves.is_empty());
     assert_eq!(s.unknown.len(), 1);
     assert_eq!(winding(&s.unknown, Point::new(3.3, 3.3001)), 1);
