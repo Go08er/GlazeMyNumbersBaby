@@ -1682,7 +1682,7 @@ impl Theme {
     /// Runs a layer's hooks for one frame: `place` for each cell of a
     /// keypad (not under reduced motion), then `draw`.
     ///
-    /// A `draw` that fails or goes over a cap draws nothing that frame.
+    /// A `draw` that fails draws nothing that frame.
     pub fn draw(&self, kind: LayerKind, ctx: &Ctx, frame: &Frame) -> Result<Drawn, Failure> {
         let Some(layer) = self.layer(kind) else {
             return Err(Failure::Off);

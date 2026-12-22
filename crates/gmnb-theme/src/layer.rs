@@ -226,7 +226,7 @@ pub struct Drawn {
 /// Why a layer drew nothing.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Failure {
-    /// The hook failed (an error, a cap): nothing is drawn this frame.
+    /// The hook failed: nothing is drawn this frame.
     Failed(ThemeError),
     /// There is no `draw` to run: no theme, no hook, or an export of the
     /// theme's own module that is switched off (it can't be called as GMNB

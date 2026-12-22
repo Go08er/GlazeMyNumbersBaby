@@ -3,13 +3,12 @@
 //! call reaches: `draw.rs`'s recorder and checks, `path.rs`'s reading,
 //! `picture.rs`'s loaders and `set`, `appcore`'s colours as `gmnb.*` call
 //! them, `tokens.rs`'s base tokens, `sound.rs`'s declaring. The same ops,
-//! caps, errors and notes; no second path.
+//! errors and notes; no second path.
 //!
 //! - **Arguments** are numbers, and from the module's memory: UTF-8 text (a
 //!   pointer and a length), lists of `f64`, and tables in the value encoding
 //!   ([`crate::encoded`], a pointer to a frame; 0 for none). Every pointer and
-//!   length is checked against the memory before anything is read, and a
-//!   length against its cap before that.
+//!   length is checked against the memory before anything is read.
 //! - **Handles.** A picture is its number among the theme's pictures, from 1
 //!   (Luau's `id`); 0 is no picture, drawn as nothing (Luau's empty one).
 //!   Pictures are the theme's, kept for its life as a Luau theme's are, and
@@ -863,8 +862,7 @@ pub(super) fn add(l: &mut Linker<Data>) -> wasmtime::Result<()> {
 }
 
 /// A text call's text (`len` bytes at `at`) and font (a value at `font`, 0
-/// for none), as `draw:text` and `draw:text_size` take them: the text's
-/// bytes counted against the cap before they are read, then Luau's checks
+/// for none), as `draw:text` and `draw:text_size` take them: Luau's checks
 /// in Luau's order, the font read last.
 fn text_and_font(
     c: &mut Caller<'_, Data>,

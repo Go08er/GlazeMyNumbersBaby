@@ -402,8 +402,6 @@ pub fn register(
             colors_table(lua, &colors)
         })?,
     )?;
-    // (A gradient's tables grow with its colours, which nothing limits: it
-    // is built under the cap, as the theme's own code is.)
     for kind in ["linear", "radial", "conic"] {
         f(
             kind,

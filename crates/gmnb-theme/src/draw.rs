@@ -494,8 +494,7 @@ pub(crate) struct Keys {
     previous: LuaString,
     id: LuaString,
     // `draw:image`'s and `draw:tile`'s options. (Made once: a key made at
-    // each call is a string made, which under the heap's cap mlua makes a
-    // protected call of, and Sprinkles draws dozens a frame.)
+    // each call is a string made, and a theme can draw dozens a frame.)
     filter: LuaString,
     time: LuaString,
     looped: LuaString,

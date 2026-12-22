@@ -442,9 +442,8 @@ type Version = (ImageId, u64, Weak<Canvas>, gdk::Texture);
 /// Layouts kept at once: more, and the cache starts again.
 const LAYOUTS: usize = 256;
 /// Versions' textures of pictures a theme fills kept at once, should more
-/// than that ever be alive (a bound no theme within its limits comes
-/// near). The oldest goes, and is made again of its version's own bytes
-/// if it is drawn.
+/// than that ever be alive. The oldest goes, and is made again of its
+/// version's own bytes if it is drawn.
 const VERSIONS: usize = 64;
 
 /// What the animations have cost, for the gates (`GMNB_THEME_STATS`).
