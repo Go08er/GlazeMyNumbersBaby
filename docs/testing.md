@@ -10,11 +10,10 @@ graphing checks (the MPFR oracles and the CPU bit-identity check) are
 [`.github/workflows/graphing.yml`](../.github/workflows/graphing.yml)'s,
 which runs only when they could come out otherwise: on a push to `main` or
 a pull request that changes `crates/graphing`, `crates/crmath`,
-`Cargo.toml`, `Cargo.lock`, `flake.nix`, `flake.lock` or that workflow. In
-the same way
+`Cargo.toml`, `Cargo.lock`, `flake.nix`, `flake.lock` or that workflow.
 [`.github/workflows/saved-sessions.yml`](../.github/workflows/saved-sessions.yml)
-runs all of the random saved sessions (below) when what saves, loads or
-migrates them changes.
+runs all of the random saved sessions (below) in the same way, when what
+saves, loads or migrates them changes.
 
 ## The workspace tests
 
@@ -32,15 +31,16 @@ TMPDIR=/tmp GMNB_SOUND=null nix develop -c cargo test --workspace --locked
   models, the converter, the date calculator and paste. Regenerating the
   golden files needs the upstream repository checked out at
   `reference/calculator`.
-- A calculator restored from what it saved must show the same and go on the
-  same way: `calcvm`'s `restore_fuzz` tries it on random sessions, always
-  the same ones. An everyday run has a quarter of them, 24 and 8 that
-  mostly use memory; `RESTORE_FUZZ_ALL=1` has all 96 and 32. `tools/gates.sh`
-  sets it, fails if they didn't all run, and says so in what it prints.
+- A calculator restored from what it saved must show the same and go on
+  the same way. `calcvm`'s `restore_fuzz` tries that on random sessions,
+  always the same ones. An everyday run has a quarter of them: 24, and 8
+  that mostly use memory. With `RESTORE_FUZZ_ALL=1` it runs all 96 and 32.
+  [`tools/gates.sh`](../tools/gates.sh) sets it, fails if any didn't run,
+  and prints that all of them were restored.
 - Some tests are `#[ignore]`d, and neither this command nor CI runs them:
   - long ones, or ones that need the network (a live currency fetch, long
-    fuzz and sweep runs; `crossfuzz`'s short run is the graphing checks',
-    below);
+    fuzz and sweep runs). `crossfuzz`'s short run is one of the graphing
+    checks, below;
   - timing-sensitive ones, whose budget a loaded or a fast machine can
     miss: graphing's speeds (`crates/graphing/tests/perf.rs`, and
     `analysis_is_reasonably_fast` in `analysis.rs`,
@@ -200,14 +200,15 @@ python3 -I tools/theming/control_css.py --check apps/gmnb/src/style.css
 
 ## Themes
 
-A lean smoke and contract suite (docs/directions.md §12.13), in the
-workspace tests:
+A lean smoke and contract suite, in the workspace tests:
 
-- `crates/gmnb-theme/tests/smoke.rs`: the three built-in themes, and the two
-  GMNB came with before, load, give a style light and dark, opaque and
-  see-through, and draw a frame of each of their layers, with no note; Glaze's
-  lip is there in a wide window, Dapple's shade reaches a window's edges, and
-  a set bit and the calendar's chosen day keep their colour under the pointer.
+- `crates/gmnb-theme/tests/smoke.rs`: the three built-in themes, and
+  Sprinkles and Swirls, which GMNB came with up to 0.4.1, load, give a
+  style light and dark, and draw a frame of each of their layers, opaque
+  and see-through, with no note. Three tests hold fixes to the built-in
+  themes: Glaze's lip is there in a wide window, Dapple's shade reaches the
+  window's edges, and a set bit and the calendar's chosen day keep their
+  colour under the pointer and pressed.
 - `crates/gmnb-theme/tests/contract.rs`: a Luau theme and a WebAssembly one
   load, style, draw and reload; a folder with both files doesn't load; a
   `theme.wasm` importing what `gmnb` doesn't offer is refused, and a
@@ -217,19 +218,25 @@ workspace tests:
   updated; one made read-only (`0555`) is updated all the same; one in a
   themes folder made read-only is left as it is, its record too, while
   GMNB's own copy is listed once in its place, and updated once the
-  themes folder can be written; a theme GMNB no longer comes with, never
-  written nor restored; a module's trap, which fails its hook alone.
+  themes folder can be written; a theme GMNB no longer comes with is
+  never written nor restored, and a folder of it is kept; Aurora takes
+  the options saved for the Aurora before it; a module's trap fails its
+  hook alone.
 - `crates/gmnb-theme/tests/sandbox.rs`: no `require` or `loadstring`,
   bytecode refused, files outside the theme's folder refused.
-- `apps/gmnb/tests/theme_contract.rs`, on a compositor: the crash marker's
-  round trip, and two themes that each freeze Settings, once and no more;
-  Settings and About opened while a theme compiles (two
-  `#[ignore]`d tests: they need the compile still running, which depends
-  on the machine), 0.3's settings file with a built-in theme 0.3 wrote
-  upgraded at start, Swirls still shown to who chose it where no folder
-  of it can be written, and Glaze loaded under German, which writes
-  decimals with a comma (skipped, with a note, without de_DE.UTF-8; the
-  dev shell's `LOCALE_ARCHIVE` has it).
+- `apps/gmnb/tests/theme_contract.rs`, on a compositor:
+  - the crash marker's round trip, and two themes that each freeze
+    Settings: each does it once and no more;
+  - Settings and About opened while a theme compiles (two `#[ignore]`d
+    tests: they need the compile still running, which depends on the
+    machine);
+  - 0.3's settings file, with a built-in theme 0.3 wrote, upgraded at
+    start;
+  - Swirls still shown to a user who chose it, where no folder of it can
+    be written;
+  - Glaze loaded under German, which writes decimals with a comma (skipped,
+    with a note, without de_DE.UTF-8; the dev shell's `LOCALE_ARCHIVE` has
+    it).
 - `apps/gmnb/tests/layer_keys.rs`, on a compositor: nine of its tests,
   each with a theme of its own that prints what `sound` or its layers are
   told. A key typed whose button isn't on screen (Programmer's bit-toggling
@@ -255,10 +262,11 @@ someone works on a theme.
 
 ## Formatting, lints and packages
 
-[`tools/gates.sh`](../tools/gates.sh) runs everything CI does but the build
-with the minimum supported Rust, and `cargo fmt` and the metainfo files'
-validation besides. With `--release TAG` it also runs the checks the Packages
-workflow makes at a tag: the versions, the dates and the Flatpaks' sources.
+[`tools/gates.sh`](../tools/gates.sh) runs everything CI does except the
+build with the minimum supported Rust, and adds `cargo fmt` and the
+metainfo files' validation. With `--release TAG` it also runs the checks
+the Packages workflow makes at a tag: the versions, the dates and the
+Flatpaks' sources. With `--quick` it runs only what needs no compiling.
 Its logs are in `target/gates/`. The parts, by hand:
 
 ```sh

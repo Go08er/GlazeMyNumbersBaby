@@ -131,67 +131,77 @@ and why.
   original, whose controls read the key alone (`ButtonBase`'s `IsPress`,
   `ListViewBase::OnKeyDown`, `Slider`'s `KeyDown` in
   `SliderKeyProcess.h`), what else is held makes no difference to a
-  focused control's own keys: Enter with Shift, Ctrl or Alt, and Space
-  with Shift or Ctrl, activate a button, a toggle or a list item as the
-  bare key does; Enter with any of them submits a text field (Space is
-  typed into one, with Shift too, and does nothing there with Ctrl); a
-  calculator key ignores Enter, and only the bare Enter is "="; a slider
-  moves by the arrows, Home and End with Shift, Ctrl or Alt held as
-  without (Ctrl+Right is one step; Ctrl+Home on a focused slider is its
-  Home). What differs:
-  **Alt+Space** is never a control's key. Windows opens the window's menu
-  with it before the original has the key (`ListViewBase::OnKeyDown`
-  skips it for that reason); here it is left to the window manager the
-  same way, and does nothing where the window manager has no use for it.
-  **Page Up and Page Down** also move a slider, whatever is held: a graph
-  variable's by ten steps (GTK's binding for a scale, which DGMNB
-  follows), Settings' number precision by five digits. The design's
-  slider has no page keys.
-  **GTK's own popups** in GMNB (a drop-down's list of units, the colour
-  chooser) keep GTK's bindings: there only the bare Enter and Space
-  activate.
+  focused control's own keys:
+  - Enter with Shift, Ctrl or Alt, and Space with Shift or Ctrl, activate
+    a button, a toggle or a list item as the bare key does.
+  - Enter with any of them submits a text field. Space is typed into one,
+    with Shift too, and does nothing there with Ctrl.
+  - A calculator key ignores Enter, and only the bare Enter is "=".
+    Programmer's bases, its two keypad switches and its shift modes
+    ignore Enter too, so Enter calculates there and Space chooses; a wide
+    window's History and Memory tabs ignore it as well.
+  - A slider moves by the arrows, Home and End with Shift, Ctrl or Alt
+    held as without: Ctrl+Right is one step, and Ctrl+Home on a focused
+    slider is its Home.
+
+  What differs:
+  - **Alt+Space** is never a control's key. Windows opens the window's
+    menu with it before the original has the key
+    (`ListViewBase::OnKeyDown` skips it for that reason); here it is left
+    to the window manager the same way, and does nothing where the window
+    manager has no use for it.
+  - **Page Up and Page Down** also move a slider, whatever is held: a
+    graph variable's by ten steps (GTK's binding for a scale, which DGMNB
+    follows), Settings' number precision by five digits. The design's
+    slider has no page keys.
+  - **GTK's own popups** in GMNB (a drop-down's list of units, the colour
+    chooser) keep GTK's bindings: there only the bare Enter and Space
+    activate.
 - **The arrow keys in GMNB** are GTK's. As in the original, they move the
-  focus about a keypad, a row of toggles or a list; but they also go on
-  from its edge to the next control that way, Tab goes through a list row
-  by row (in the original, and in DGMNB, a list is one stop), and Up and
-  Down stop at the navigation's headings.
-- **Access keys** (a tap on Alt shows them) are the original's for
-  English, on the controls it has them on. The keys the hints don't know
-  do nothing while they show; Escape takes back a letter typed, then the
-  hints, and does nothing else (in the original the calculator has that
-  Escape too, and clears).
+  focus about a keypad, a row of toggles or a list. Unlike it, they go on
+  past the edge to the next control that way, and Up and Down stop at the
+  navigation's headings. Tab goes through a list row by row; in the
+  original, and in DGMNB, a list is one stop.
+- **Access keys** (tap Alt to show them) are the original's English ones,
+  on the same controls. While they show, a key they don't know does
+  nothing. Escape takes back a letter typed, then hides them, and does
+  nothing else; in the original the calculator gets that Escape too, and
+  clears.
 - **Escape closes Settings** in GMNB, where Settings is a dialog. In DGMNB
   it is a page, and only its Back button closes it.
-- **Graphing's keys** are the original's: Ctrl with plus, minus and 0
-  zoom and go between the automatic and the manual view, Enter goes to the
+- **Graphing's keys** are the original's: Ctrl with plus and minus zoom,
+  Ctrl+0 goes between the automatic and the manual view, Enter goes to the
   next equation or range field, and tracing lasts while the graph has the
-  focus, its cursor moved by the held arrows every 10 ms. What differs:
-  **The trace cursor follows the curve.** The original draws its cursor
-  apart from the point it traces, and the arrows move that; here only the
-  point is drawn, so the cursor goes back to the curve after each step.
-  **The automatic view is fitted as an equation is typed**, like the graph
-  itself, and left as it is while the text can't be drawn (`x^`).
-  **A new row comes with Enter alone**: leaving the last equation adds
-  none.
-  **A zoom key or button** zooms by four of the original's steps in GMNB,
-  and by one, as in the original, in DGMNB.
-  **An equation's menu** has the original's commands in GMNB. In DGMNB it
-  has the equation's own (analysis, line style, removal) and not the
-  editing ones, which its fields have by Ctrl+Z, X, C, V and A.
-  **Escape closes the analysis** of a function in DGMNB; in the original
-  and in GMNB only its Back button does.
-  **A window made narrow, or wide again**, leaves the focus on an equation
-  that stays on screen in DGMNB, as in the original; in GMNB it goes on to
-  another control.
-- **Date's keys** are the original's as far as the controls are the same.
-  The choice between the two calculations is a switch of two halves, not a
-  combo box: Up, Down, Home and End choose as in a closed one, and F4 and
-  Alt+Up or Down have no list to open. The years, months and days are
-  fields, not lists of 0 to 999: Up is one more and Down one fewer, where
-  the original's list, which begins at 0, has them the other way round. In
-  the calendar Ctrl+Up shows the year and then the decade, as in the
-  original, whose heading does it too when it is clicked; ours is no
-  button.
+  focus, its point moved by the held arrows every 10 ms. What differs:
+  - **The trace cursor follows the curve.** The original draws its cursor
+    apart from the point it traces, and the arrows move the cursor. Here
+    only the point is drawn, so the cursor goes back to the curve after
+    each step.
+  - **The automatic view is fitted as an equation is typed**, like the
+    graph itself, and stays as it is while the text can't be drawn
+    (`x^`).
+  - **A new row comes with Enter alone**: leaving the last equation adds
+    none.
+  - **A zoom key or button** zooms by four of the original's steps in
+    GMNB, and by one, as in the original, in DGMNB.
+  - **An equation's menu** has the original's commands in GMNB. In DGMNB
+    it has the equation's own (analysis, line style, removal) but not the
+    editing ones; its fields have those as Ctrl+Z, X, C, V and A.
+  - **Escape closes a function's analysis** in DGMNB. In the original and
+    in GMNB only its Back button does.
+  - **When the window is made narrow, or wide again**, the focus stays on
+    an equation that stays on screen in DGMNB, as in the original. In GMNB
+    it goes on to another control.
+- **Date's keys** are the original's where the controls are the same:
+  - The choice between the two calculations is a switch of two halves,
+    not a combo box. Up, Down, Home and End choose as in a closed combo
+    box; F4 and Alt+Up or Down have no list to open.
+  - The years, months and days are fields, not lists of 0 to 999. Up is
+    one more and Down one fewer; the original's list, which begins at 0,
+    has them the other way round.
+  - In the calendar, Ctrl+Up shows the year and then the decade, as in
+    the original. There a click on the heading does it too; ours is no
+    button.
 - **Where the focus goes when its History or Memory item goes.** As in
   the original (`OnDeleteMenuItemClicked`, `OnHistoryEmptied`,
   `OnMemoryEmptied`), deleting an item leaves the focus on the item now
@@ -244,18 +254,18 @@ and why.
   (a variable's `0.30` as `0.3`, in German `0,3`): that is part of the
   user's edit, and one Ctrl+Z takes both back; a value from their
   arrows or Page keys, like one from the slider, is the app's text.
-  DGMNB's variable fields take a typed value then too, and leave the text
-  as it was typed; its offsets take one as it is typed. Undo gives the
-  value of the text it puts back to a date's offset at once in both, and
-  to a variable at once in GMNB; in DGMNB the variable takes it as it
-  takes a typed one, on Enter or as the focus leaves the field, which is
-  Windows' way. Date's offsets take digits alone, refusing a whole
-  insertion with anything else in it, as GTK's numeric spin buttons do
-  (which also let a sign in at the start, and take a negative offset as
-  0). An equation's menu in GMNB has the design's Undo, off when there is
-  nothing to undo. GMNB's other fields
-  have it after the entries of GTK's own menu, which GTK leaves out of the
-  accessibility tree. DGMNB's fields have no menu but an equation's.
+  DGMNB's variable fields also take a typed value on Enter or as the
+  focus leaves them, and keep the text as it was typed; its offsets take
+  a value as it is typed. Undo gives a date's offset the value of the
+  text it puts back at once, in both. A variable gets it at once in GMNB;
+  in DGMNB it gets it as it gets a typed value, on Enter or as the focus
+  leaves the field, which is Windows' way. Date's offsets take digits
+  alone, and refuse a whole insertion with anything else in it, as GTK's
+  numeric spin buttons do (which also let a sign in at the start, and
+  take a negative offset as 0). In GMNB an equation's menu has the
+  design's Undo, off when there is nothing to undo; GMNB's other fields
+  have Undo after the entries of GTK's own menu, which GTK leaves out of
+  the accessibility tree. In DGMNB only an equation has a menu.
 - **What a screen reader is told** about the display and the parentheses
   follows the design's view model (`SetPrimaryDisplay`,
   `OnBinaryOperatorReceived`, `SetParenthesisCount`,
