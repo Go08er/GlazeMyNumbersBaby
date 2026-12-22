@@ -1,81 +1,154 @@
 //! From cells to what is drawn: curves, filled areas, unknown areas.
+//!
+//! 1. [`grid`]: the corners of the cells. Every edge is cut at the corners
+//!    of the cells beside it, so that neighbours of any size share the same
+//!    stretches of it.
+//! 2. [`arcs`]: where a condition's field is 0 on those stretches, each
+//!    found once for both sides; and the pieces of curve in a cell, which
+//!    run from one such point to another.
+//! 3. [`clusters`]: the few unknown cells at a crossing or a cusp, which a
+//!    line runs through; and isolated points.
+//! 4. [`lines`]: the pieces, joined end to end.
+//! 5. [`outline`]: neighbouring areas, merged.
+//!
+//! What is promised of `curves`:
+//!
+//! * In an arc's cell, every point of a line is within
+//!   [`PlotOptions::tolerance_px`] of the curve and every point of the curve
+//!   that near a line. Which pieces there are, and which join, follows from
+//!   the signs of enclosures, never from a value in floating point.
+//! * Where a line runs through unknown cells, no more than
+//!   [`clusters::ACROSS_PX`] across, it is that near the curve: the fields
+//!   are continuous there, so a boundary that enters also leaves. By which
+//!   way it leaves isn't proven, nor that nothing else is in there. A dot
+//!   stands for a proven point in the same way, that near it.
+//! * Every other cell that isn't proven is in `unknown`.
+//!
+//! `fill` is what is proven inside, up to the lines, which are its edges
+//! point for point. The unknown cells a line runs through aren't filled.
 
-use super::{Cancel, Cells, Condition, Field, PlotOptions, Rect, Shape, State, Viewport, Want};
-use crate::plot::{Point, Polyline};
+mod arcs;
+mod clusters;
+mod grid;
+mod groups;
+mod lines;
+mod outline;
+#[cfg(test)]
+mod tests;
+
+use super::{Cancel, Cell, Cells, Condition, Field, PlotOptions, Rect, Shape, State, Viewport};
+use crate::equation::Axis;
+use crate::interval::{DecInterval, Interval};
+use arcs::{Arcs, Tracer};
+use grid::Grid;
+use outline::Outline;
+
+/// A view's pixels in graph units, and how near a curve is to be drawn.
+#[derive(Clone, Copy, Debug)]
+struct Scale {
+    x_per_px: f64,
+    y_per_px: f64,
+    tolerance_px: f64,
+}
+
+impl Scale {
+    fn per_px(self, axis: Axis) -> f64 {
+        match axis {
+            Axis::X => self.x_per_px,
+            Axis::Y => self.y_per_px,
+        }
+    }
+}
+
+/// A field, asked for what a shape needs of it. (All of F's evaluations go
+/// through here: the place to count them, with `Cancel::spend`.)
+#[derive(Clone, Copy)]
+struct Probe<'a>(&'a Field);
+
+impl Probe<'_> {
+    fn value(self, x: f64, y: f64) -> f64 {
+        self.0.value(x, y)
+    }
+
+    fn enclose(self, r: &Rect) -> DecInterval {
+        self.0.enclose(r)
+    }
+
+    fn gradient(self, r: &Rect) -> Option<[Interval; 2]> {
+        self.0.gradient(r)
+    }
+}
+
+/// A cell that isn't decided.
+#[derive(Clone, Copy, Debug)]
+struct Unknown {
+    rect: Rect,
+    exists: bool,
+}
 
 pub(crate) fn shape(
     all: &[Condition],
     cells: &Cells,
-    _vp: &Viewport,
-    _opts: &PlotOptions,
+    vp: &Viewport,
+    opts: &PlotOptions,
     cancel: &Cancel<'_>,
 ) -> Shape {
-    let mut s = Shape::default();
-    for (n, (c, state)) in cells.cells.iter().enumerate() {
-        if n % 1024 == 0 && cancel.is_set() {
-            break;
-        }
-        let r = c.rect();
+    let scale = Scale {
+        x_per_px: vp.x_per_px(),
+        y_per_px: vp.y_per_px(),
+        tolerance_px: opts.tolerance_px,
+    };
+    let cells = &cells.cells;
+    let mut grid = Grid::new(cells.iter().map(|(c, _)| c.rect()));
+    let mut fill = Outline::default();
+    let mut unknown = Vec::new();
+    let mut corners = Vec::new();
+    for (c, state) in cells {
+        let rect = c.rect();
         match *state {
-            State::Inside => s.fill.push(corners(&r).to_vec()),
-            State::Unknown { .. } => s.unknown.push(corners(&r).to_vec()),
-            State::Arc { condition, .. } => arc(&all[condition], &r, &mut s),
+            State::Inside => {
+                grid.around(&rect, &mut corners);
+                fill.add_cell(&corners);
+            }
+            State::Unknown { exists } => unknown.push(Unknown { rect, exists }),
+            State::Arc { .. } => {}
         }
     }
-    s
-}
-
-/// The corners of `r`, counter-clockwise.
-fn corners(r: &Rect) -> [Point; 4] {
-    let (x0, x1, y0, y1) = (r.x.lo(), r.x.hi(), r.y.lo(), r.y.hi());
-    [
-        Point::new(x0, y0),
-        Point::new(x1, y0),
-        Point::new(x1, y1),
-        Point::new(x0, y1),
-    ]
-}
-
-/// The arc in a cell, as the chord between where it crosses the cell's
-/// edges, if a line is drawn there; for a region, the part of the cell on
-/// its inner side too.
-fn arc(cond: &Condition, r: &Rect, s: &mut Shape) {
-    let c = corners(r);
-    let v = c.map(|p| cond.field.value(p.x, p.y));
-    let inside = |v: f64| v < 0.0 || (v == 0.0 && cond.want == Want::NotPositive);
-    let mut ends: Polyline = Vec::new();
-    let mut area: Polyline = Vec::new();
-    for k in 0..4 {
-        let n = (k + 1) % 4;
-        if inside(v[k]) {
-            area.push(c[k]);
-        }
-        if inside(v[k]) != inside(v[n]) {
-            let p = crossing(&cond.field, c[k], c[n], inside(v[k]), &inside);
-            ends.push(p);
-            area.push(p);
-        }
+    let mut arcs = Arcs::default();
+    for (n, condition) in all.iter().enumerate() {
+        Tracer::new(condition, scale, &mut grid, &mut fill).trace(
+            arcs_of(n, cells),
+            &mut arcs,
+            cancel,
+        );
     }
-    if cond.line && ends.len() == 2 {
-        s.curves.push(ends);
+    if cancel.is_set() {
+        return Shape::default();
     }
-    if cond.want != Want::Zero && area.len() >= 3 {
-        s.fill.push(area);
+    unknown.extend(arcs.unproven.iter().map(|&rect| Unknown {
+        rect,
+        exists: false,
+    }));
+    let through = clusters::cross(all, &unknown, &grid, &fill, &mut arcs, scale);
+    let mut rest = Outline::default();
+    for (u, _) in unknown.iter().zip(&through.drawn).filter(|(_, d)| !**d) {
+        grid.around(&u.rect, &mut corners);
+        rest.add_cell(&corners);
+    }
+    let mut curves = lines::join(&grid, &arcs.pieces);
+    curves.extend(through.dots);
+    curves.shrink_to_fit();
+    Shape {
+        curves,
+        fill: fill.polygons(&grid),
+        unknown: rest.polygons(&grid),
     }
 }
 
-/// Where the field passes between inside and outside from `a` to `b`.
-fn crossing(f: &Field, a: Point, b: Point, a_in: bool, inside: &impl Fn(f64) -> bool) -> Point {
-    let at = |t: f64| Point::new(a.x + t * (b.x - a.x), a.y + t * (b.y - a.y));
-    let (mut lo, mut hi) = (0.0, 1.0);
-    for _ in 0..32 {
-        let m = 0.5 * (lo + hi);
-        let p = at(m);
-        if inside(f.value(p.x, p.y)) == a_in {
-            lo = m;
-        } else {
-            hi = m;
-        }
-    }
-    at(0.5 * (lo + hi))
+/// The cells of arcs of condition `n`.
+fn arcs_of(n: usize, cells: &[(Cell, State)]) -> impl Iterator<Item = (Rect, Axis)> {
+    cells.iter().filter_map(move |(c, state)| match *state {
+        State::Arc { condition, along } if condition == n => Some((c.rect(), along)),
+        _ => None,
+    })
 }

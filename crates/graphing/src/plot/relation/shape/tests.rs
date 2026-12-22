@@ -1,0 +1,766 @@
+//! Shapes against what is known of them: lengths and areas, how many lines
+//! there are and which close; and a judge that knows nothing of how a shape
+//! is made ([`faults`]), which has to catch faults planted in one.
+//!
+//! The cells come from a small search of their own, so that these tests
+//! hold whatever `search` gives, for cells of arcs of any size. The view is
+//! [−8, 8]² at 50 pixels a unit, and the cells end exactly at its edges.
+
+use super::shape;
+use crate::equation::Axis;
+use crate::plot::relation::{Cancel, Cell, Cells, Condition, Shape, State, Truth, Want, parsed};
+use crate::plot::{PlotOptions, Point, Polyline, signed_area, total_area, total_length};
+use crate::viewport::Viewport;
+use std::f64::consts::{PI, SQRT_2};
+use std::ops::Range;
+
+/// Pixels per unit.
+const PX: f64 = 50.0;
+
+/// Sizes of arcs' cells to try, as exponents: from 3 to 50 pixels.
+const ARC_SIZES: Range<i32> = -4..1;
+
+struct Picture {
+    all: Vec<Condition>,
+    cells: Cells,
+    shape: Shape,
+    x: Range<i64>,
+}
+
+fn viewport(x: &Range<i64>) -> Viewport {
+    let (x0, x1) = (x.start as f64, x.end as f64);
+    Viewport::new(x0, x1, -8.0, 8.0, (x1 - x0) * PX, 16.0 * PX)
+}
+
+fn picture(text: &str) -> Picture {
+    picture_with(text, -3, -8..8)
+}
+
+/// `text` drawn for the columns `x`, with arcs' cells of 2^`arc` units.
+fn picture_with(text: &str, arc: i32, x: Range<i64>) -> Picture {
+    let all = parsed(text).any.remove(0);
+    let mut cells = Cells::default();
+    for j in -8..8 {
+        for i in x.clone() {
+            divide(&all, Cell { i, j, kx: 0, ky: 0 }, arc, &mut cells);
+        }
+    }
+    let shape = shaped(&all, &cells, &viewport(&x));
+    Picture {
+        all,
+        cells,
+        shape,
+        x,
+    }
+}
+
+fn shaped(all: &[Condition], cells: &Cells, vp: &Viewport) -> Shape {
+    shape(all, cells, vp, &PlotOptions::default(), &Cancel(None))
+}
+
+/// Smallest cells: 1/64 of a unit, 0.8 pixels.
+const SMALLEST: i32 = -6;
+
+fn divide(all: &[Condition], c: Cell, arc: i32, out: &mut Cells) {
+    let r = c.rect();
+    let mut open = Vec::new();
+    for (n, cond) in all.iter().enumerate() {
+        match cond.on(&r, &mut Vec::new()) {
+            Truth::False => return,
+            Truth::True => {}
+            Truth::Unknown => open.push(n),
+        }
+    }
+    let state = match open[..] {
+        [] => Some(State::Inside),
+        [condition] if c.kx <= arc => {
+            let gradient = all[condition].field.gradient(&r);
+            gradient.and_then(|[x, y]| {
+                let flat = y.mid().abs() >= x.mid().abs();
+                let along = match (y.contains_zero(), x.contains_zero()) {
+                    (false, false) if flat => Axis::X,
+                    (false, true) => Axis::X,
+                    (_, false) => Axis::Y,
+                    (true, true) => return None,
+                };
+                Some(State::Arc { condition, along })
+            })
+        }
+        _ => None,
+    };
+    let unknown = State::Unknown { exists: false };
+    if let Some(state) = state.or((c.kx == SMALLEST).then_some(unknown)) {
+        out.cells.push((c, state));
+        return;
+    }
+    for half in c.split_x() {
+        for quarter in half.split_y() {
+            divide(all, quarter, arc, out);
+        }
+    }
+}
+
+fn is_closed(line: &[Point]) -> bool {
+    line.len() > 2 && line.first() == line.last()
+}
+
+/// How many lines are open, and how many are closed.
+fn lines(s: &Shape) -> (usize, usize) {
+    let closed = s.curves.iter().filter(|l| is_closed(l)).count();
+    (s.curves.len() - closed, closed)
+}
+
+/// How often `polygons` wind round `p`.
+fn winding(polygons: &[Polyline], p: Point) -> i32 {
+    let mut n = 0;
+    for polygon in polygons {
+        for (a, b) in polygon.iter().zip(polygon.iter().cycle().skip(1)) {
+            let left = (b.x - a.x) * (p.y - a.y) - (p.x - a.x) * (b.y - a.y);
+            if (a.y..b.y).contains(&p.y) && left > 0.0 {
+                n += 1;
+            } else if (b.y..a.y).contains(&p.y) && left < 0.0 {
+                n -= 1;
+            }
+        }
+    }
+    n
+}
+
+/// From `p` to the nearest point of a line, in pixels.
+fn distance(lines: &[Polyline], p: Point) -> f64 {
+    let mut best = f64::INFINITY;
+    for line in lines {
+        for w in line.windows(2) {
+            let (dx, dy) = (w[1].x - w[0].x, w[1].y - w[0].y);
+            let t = ((p.x - w[0].x) * dx + (p.y - w[0].y) * dy) / (dx * dx + dy * dy);
+            let t = t.clamp(0.0, 1.0);
+            let (x, y) = (w[0].x + t * dx - p.x, w[0].y + t * dy - p.y);
+            best = best.min(x.hypot(y) * PX);
+        }
+    }
+    best
+}
+
+fn close_to(value: f64, exact: f64, relative: f64) -> bool {
+    (value - exact).abs() <= relative * exact.abs()
+}
+
+// ------------------------------------------------------------- the judge
+
+/// What is wrong with a picture, by sampled values of F alone. For fields
+/// that are continuous throughout.
+fn faults(p: &Picture) -> Vec<String> {
+    let mut out = Vec::new();
+    lines_off_the_curve(p, &mut out);
+    boundary_without_a_line(p, &mut out);
+    fill_that_is_wrong(p, &mut out);
+    out
+}
+
+/// In the relation; for a curve, on the side of it where F < 0.
+fn inside(p: &Picture, x: f64, y: f64) -> bool {
+    p.all.iter().all(|c| {
+        let v = c.field.value(x, y);
+        v < 0.0 || (v == 0.0 && c.want == Want::NotPositive)
+    })
+}
+
+/// In a cell the search left unknown.
+fn undecided(p: &Picture, q: Point) -> bool {
+    p.cells.cells.iter().any(|(c, state)| {
+        let r = c.rect();
+        matches!(state, State::Unknown { .. }) && r.x.contains(q.x) && r.y.contains(q.y)
+    })
+}
+
+fn lines_off_the_curve(p: &Picture, out: &mut Vec<String>) {
+    let reach = 1.5 * PlotOptions::default().tolerance_px / PX;
+    for line in &p.shape.curves {
+        if line.len() < 2 || line.windows(2).any(|w| w[0] == w[1]) {
+            out.push(format!("a line with a point too few or too many: {line:?}"));
+        }
+        for w in line.windows(2) {
+            for k in 0..=4 {
+                let t = f64::from(k) / 4.0;
+                let (x, y) = (
+                    w[0].x + t * (w[1].x - w[0].x),
+                    w[0].y + t * (w[1].y - w[0].y),
+                );
+                // Both sides of the boundary are that near.
+                let sides = (0..16)
+                    .map(|n| f64::from(n) * PI / 8.0)
+                    .filter(|a| inside(p, x + reach * a.cos(), y + reach * a.sin()))
+                    .count();
+                if (sides == 0 || sides == 16) && !undecided(p, Point::new(x, y)) {
+                    out.push(format!("a line off the curve at ({x}, {y})"));
+                }
+            }
+        }
+    }
+}
+
+fn boundary_without_a_line(p: &Picture, out: &mut Vec<String>) {
+    let step = 1.0 / PX;
+    let end = |r: &Range<i64>| (r.end - r.start) as f64;
+    let mut scan = |from: Point, dx: f64, dy: f64, length: f64| {
+        let at = |k: usize| Point::new(from.x + k as f64 * dx, from.y + k as f64 * dy);
+        let mut before = inside(p, from.x, from.y);
+        for k in 1..(length / step) as usize {
+            let q = at(k);
+            let now = inside(p, q.x, q.y);
+            if now != before && winding(&p.shape.unknown, q) == 0 {
+                let reach = if undecided(p, q) { 5.0 } else { 1.3 };
+                if distance(&p.shape.curves, q) > reach {
+                    out.push(format!("no line at ({}, {})", q.x, q.y));
+                }
+            }
+            before = now;
+        }
+    };
+    // (Off the grid by an odd amount.)
+    let left = p.x.start as f64;
+    for k in 0..99 {
+        let far = 0.0371 + 0.1613 * f64::from(k);
+        if far < end(&p.x) {
+            scan(Point::new(left + far, -8.0 + 1e-4), 0.0, step, 16.0);
+        }
+        if far < 16.0 {
+            scan(Point::new(left + 1e-4, -8.0 + far), step, 0.0, end(&p.x));
+        }
+    }
+}
+
+fn fill_that_is_wrong(p: &Picture, out: &mut Vec<String>) {
+    let fill = &p.shape.fill;
+    for polygon in fill {
+        if signed_area(polygon) <= 0.0 {
+            out.push(format!("a polygon the wrong way round: {polygon:?}"));
+        }
+    }
+    let region = p.all[0].want != Want::Zero;
+    for j in 0..58 {
+        for i in 0..58 {
+            let q = Point::new(
+                p.x.start as f64 + 0.0137 + 0.2741 * f64::from(i),
+                -7.9863 + 0.2741 * f64::from(j),
+            );
+            if distance(&p.shape.curves, q) < 1.0 || winding(&p.shape.unknown, q) != 0 {
+                continue;
+            }
+            let should = i32::from(region && inside(p, q.x, q.y));
+            let is = winding(fill, q);
+            if is != should {
+                out.push(format!("filled {is} times at ({}, {})", q.x, q.y));
+            }
+        }
+    }
+}
+
+const RELATIONS: [&str; 12] = [
+    "x^2 + y^2 = 25",
+    "x*y = 1",
+    "(x^2+y^2)^2 = 36*(x^2-y^2)",
+    "x^2 + x*y + y^3 = 4",
+    "sin(x) + sin(y) = 0.5",
+    "x*sin(x) + y*cos(y) = 1",
+    "x^2 + y^2 < 25",
+    "4 < x^2 + y^2 < 25",
+    "x^2 < y < x + 2",
+    "sin(x)*sin(y) <= 0.3",
+    "x^2 - y^2 >= 1",
+    "x^2 < y^2",
+];
+
+#[test]
+fn nothing_is_wrong_with_the_pictures() {
+    for text in RELATIONS {
+        for arc in ARC_SIZES {
+            let p = picture_with(text, arc, -8..8);
+            let wrong = faults(&p);
+            assert!(
+                wrong.is_empty(),
+                "{text}, arcs' cells of 2^{arc}: {} faults: {:?}",
+                wrong.len(),
+                &wrong[..wrong.len().min(5)]
+            );
+            let unknown = total_area(&p.shape.unknown);
+            assert!(unknown == 0.0, "{text}, 2^{arc}: {unknown} unknown");
+        }
+    }
+}
+
+#[test]
+fn the_judge_catches_planted_faults() {
+    /// A picture of a ring, spoilt.
+    fn spoilt(spoil: impl Fn(&mut Shape)) -> bool {
+        let mut p = picture("4 < x^2 + y^2 < 25");
+        spoil(&mut p.shape);
+        !faults(&p).is_empty()
+    }
+    assert!(!spoilt(|_| {}));
+    // A point off by a pixel.
+    assert!(spoilt(|s| s.curves[0][3].x += 1.0 / PX));
+    // A line missing, a stretch of one missing, one that goes across.
+    assert!(spoilt(|s| drop(s.curves.pop())));
+    assert!(spoilt(|s| s.curves[1].truncate(20)));
+    assert!(spoilt(|s| {
+        let inner = s.curves.pop().expect("a second line");
+        s.curves[0].extend(inner);
+    }));
+    // The fill missing, there twice, the wrong way round, without its hole.
+    assert!(spoilt(|s| s.fill.clear()));
+    assert!(spoilt(|s| s.fill.push(s.fill[0].clone())));
+    assert!(spoilt(|s| s.fill[0].reverse()));
+    assert!(spoilt(|s| s.fill = vec![s.curves[0].clone()]));
+
+    // A cell of an arc that the search lost.
+    let mut p = picture("x^2 + y^2 = 25");
+    let lost = p.cells.cells.len() / 3;
+    p.cells.cells.drain(lost..lost + 4);
+    p.shape = shaped(&p.all, &p.cells, &viewport(&p.x));
+    assert!(!faults(&p).is_empty());
+}
+
+// ------------------------------------------------------ lengths and areas
+
+#[test]
+fn a_circle_and_its_disc() {
+    for arc in ARC_SIZES {
+        let s = picture_with("x^2 + y^2 = 25", arc, -8..8).shape;
+        assert_eq!(lines(&s), (0, 1), "2^{arc}");
+        let length = total_length(&s.curves);
+        assert!(close_to(length, 10.0 * PI, 1e-3), "2^{arc}: {length}");
+        assert!(s.fill.is_empty() && s.unknown.is_empty());
+
+        for text in ["x^2 + y^2 < 25", "x^2 + y^2 <= 25"] {
+            let s = picture_with(text, arc, -8..8).shape;
+            assert_eq!(lines(&s), (0, 1), "{text}, 2^{arc}");
+            assert_eq!(s.fill.len(), 1, "{text}, 2^{arc}");
+            let area = signed_area(&s.fill[0]);
+            assert!(close_to(area, 25.0 * PI, 2e-3), "{text}, 2^{arc}: {area}");
+        }
+    }
+}
+
+#[test]
+fn an_ellipse() {
+    // (The trapezoid rule over a period: exact to rounding.)
+    let exact: f64 = (0..1000)
+        .map(|k| f64::from(k) * PI / 500.0)
+        .map(|t| (6.0 * t.sin()).hypot(3.0 * t.cos()) * PI / 500.0)
+        .sum();
+    for arc in ARC_SIZES {
+        let s = picture_with("x^2/36 + y^2/9 = 1", arc, -8..8).shape;
+        assert_eq!(lines(&s), (0, 1));
+        let length = total_length(&s.curves);
+        assert!(close_to(length, exact, 1e-3), "2^{arc}: {length}, {exact}");
+    }
+}
+
+#[test]
+fn a_lemniscate_is_one_line_through_its_crossing() {
+    // 2ϖ times its half width, and its square.
+    let (length, area) = (5.244_115_108_584_24 * 6.0, 36.0);
+    for arc in ARC_SIZES {
+        let s = picture_with("(x^2+y^2)^2 = 36*(x^2-y^2)", arc, -8..8).shape;
+        assert_eq!(lines(&s), (0, 1), "2^{arc}");
+        let l = total_length(&s.curves);
+        assert!(close_to(l, length, 1e-3), "2^{arc}: {l}");
+        assert!(s.unknown.is_empty());
+
+        let s = picture_with("(x^2+y^2)^2 < 36*(x^2-y^2)", arc, -8..8).shape;
+        assert_eq!((lines(&s), s.fill.len()), ((0, 1), 2), "2^{arc}");
+        let a = total_area(&s.fill);
+        assert!(close_to(a, area, 3e-3), "2^{arc}: {a}");
+    }
+}
+
+#[test]
+fn a_hyperbola_ends_at_the_edges_of_the_cells() {
+    // ∫ √(1 + x⁻⁴) dx from 1/8 to 8, with x = eᵘ, by Simpson's rule.
+    let end = 8f64.ln();
+    let h = end / 1000.0;
+    let exact: f64 = (0..=2000)
+        .map(|k| {
+            let u = -end + f64::from(k) * h;
+            let weight = match k {
+                0 | 2000 => 1.0,
+                k if k % 2 == 1 => 4.0,
+                _ => 2.0,
+            };
+            weight * (h / 3.0) * u.exp().hypot((-u).exp())
+        })
+        .sum();
+    for arc in ARC_SIZES {
+        let s = picture_with("x*y = 1", arc, -8..8).shape;
+        assert_eq!(lines(&s), (2, 0), "2^{arc}");
+        let length = total_length(&s.curves);
+        assert!(close_to(length, 2.0 * exact, 1e-3), "{length}, {exact}");
+        for line in &s.curves {
+            for p in [line[0], line[line.len() - 1]] {
+                assert_eq!(p.x.abs().max(p.y.abs()), 8.0, "{p:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_disc_without_a_disc_is_one_polygon_with_a_hole() {
+    for arc in ARC_SIZES {
+        let s = picture_with("4 < x^2 + y^2 < 25", arc, -8..8).shape;
+        assert_eq!((lines(&s), s.fill.len()), ((0, 2), 1), "2^{arc}");
+        let area = signed_area(&s.fill[0]);
+        assert!(close_to(area, 21.0 * PI, 3e-3), "2^{arc}: {area}");
+        assert_eq!(winding(&s.fill, Point::new(0.1, 0.2)), 0);
+        assert_eq!(winding(&s.fill, Point::new(3.1, 0.2)), 1);
+        // The fill is cut along the very points of the lines.
+        for p in s.curves.iter().flatten() {
+            assert!(s.fill[0].contains(p), "{p:?}");
+        }
+    }
+}
+
+// --------------------------------------------------------- unknown cells
+
+#[test]
+fn lines_cross_and_turn_without_a_gap() {
+    // (On a corner of the grid, and off it.)
+    for (text, length) in [
+        ("x^2 = y^2", 32.0 * SQRT_2),
+        ("(x-0.3)^2 = (y-0.2)^2", 31.4 * SQRT_2),
+    ] {
+        for arc in ARC_SIZES {
+            let s = picture_with(text, arc, -8..8).shape;
+            assert_eq!(lines(&s), (2, 0), "{text}, 2^{arc}");
+            assert!(s.unknown.is_empty(), "{text}, 2^{arc}: {:?}", s.unknown);
+            let l = total_length(&s.curves);
+            assert!(close_to(l, length, 1e-3), "{text}, 2^{arc}: {l}");
+        }
+    }
+    for arc in ARC_SIZES {
+        let s = picture_with("y^2 = x^3", arc, -8..8).shape;
+        assert_eq!(lines(&s), (1, 0), "2^{arc}");
+        assert!(s.unknown.is_empty());
+    }
+}
+
+#[test]
+fn a_region_between_two_curves_has_one_boundary() {
+    let s = picture("x^2 < y < x + 2").shape;
+    assert_eq!((lines(&s), s.fill.len()), ((0, 1), 1));
+    let area = total_area(&s.fill);
+    assert!(close_to(area, 4.5, 5e-3), "{area}");
+}
+
+#[test]
+fn a_step_or_a_pole_is_not_joined() {
+    let s = picture("y + y^3 = floor(x)").shape;
+    assert_eq!(lines(&s), (16, 0));
+    for line in &s.curves {
+        let flat = line.iter().all(|p| (p.y - line[0].y).abs() < 1e-6);
+        assert!(flat, "{line:?}");
+    }
+    let s = picture("y + y^3 = 1/x").shape;
+    assert_eq!(lines(&s), (2, 0));
+    assert!(
+        s.curves
+            .iter()
+            .all(|l| (l[0].x < 0.0) == (l[l.len() - 1].x < 0.0))
+    );
+}
+
+/// The cells of `text`, those that hold the origin said to have a point.
+fn with_a_point_at_0(text: &str) -> Shape {
+    let mut p = picture(text);
+    for (c, state) in &mut p.cells.cells {
+        let r = c.rect();
+        if let State::Unknown { exists } = state {
+            *exists = r.x.contains(0.0) && r.y.contains(0.0);
+        }
+    }
+    shaped(&p.all, &p.cells, &viewport(&p.x))
+}
+
+#[test]
+fn an_isolated_point_is_a_dot() {
+    for text in ["x^2 + y^2 = 0", "x^2 + y^2 <= 0"] {
+        let s = with_a_point_at_0(text);
+        assert_eq!(s.curves, [[Point::new(0.0, 0.0)]], "{text}");
+        assert!(s.unknown.is_empty() && s.fill.is_empty(), "{text}");
+        // Not proven, it stays unknown: one area.
+        let s = picture(text).shape;
+        assert_eq!((s.curves.len(), s.unknown.len()), (0, 1), "{text}");
+    }
+    // The point a region lacks isn't one of its points.
+    let s = with_a_point_at_0("x^2 + y^2 > 0");
+    assert_eq!((s.curves.len(), s.unknown.len()), (0, 1));
+}
+
+#[test]
+fn what_is_unknown_over_more_than_a_few_pixels_stays_unknown() {
+    // (Twice the line x = y: no cell on it is an arc's.)
+    let s = picture("(x-y)^2 = 0").shape;
+    assert!(s.curves.is_empty());
+    assert_eq!(s.unknown.len(), 1);
+    assert_eq!(winding(&s.unknown, Point::new(3.3, 3.3001)), 1);
+}
+
+// ---------------------------------------------------------- hard places
+
+/// One cell of an arc, 8 pixels wide.
+fn one_cell(text: &str) -> Picture {
+    let all = parsed(text).any.remove(0);
+    let cell = Cell {
+        i: 0,
+        j: 0,
+        kx: -3,
+        ky: -3,
+    };
+    let state = State::Arc {
+        condition: 0,
+        along: Axis::X,
+    };
+    let cells = Cells {
+        cells: vec![(cell, state)],
+        ..Cells::default()
+    };
+    let vp = Viewport::new(0.0, 0.125, 0.0, 0.125, 8.0, 8.0);
+    let shape = shaped(&all, &cells, &vp);
+    Picture {
+        all,
+        cells,
+        shape,
+        x: 0..1,
+    }
+}
+
+#[test]
+fn a_curve_that_leaves_its_cell_comes_back() {
+    // In eighths: from (0, ¾) down to (¼, 0), and from (¾, 0) up to (1, ¾).
+    let s = one_cell("8*y < 4*(8*x-0.5)^2 - 0.25").shape;
+    assert_eq!((lines(&s), s.fill.len()), ((2, 0), 2));
+    assert!(s.unknown.is_empty());
+    let mut ends: Vec<f64> = s
+        .curves
+        .iter()
+        .flat_map(|l| [l[0], l[l.len() - 1]])
+        .map(|p| 8.0 * p.x)
+        .collect();
+    ends.sort_by(f64::total_cmp);
+    for (x, exact) in ends.iter().zip([0.0, 0.25, 0.75, 1.0]) {
+        assert!((x - exact).abs() < 1e-3, "{ends:?}");
+    }
+    let area = 64.0 * total_area(&s.fill);
+    assert!((area - 1.0 / 6.0).abs() < 0.01, "{area}");
+}
+
+#[test]
+fn a_curve_that_touches_an_edge_is_drawn() {
+    // (Just touching it, and a hair above and below.)
+    for lift in [
+        "",
+        "+ 0.0001",
+        "- 0.0001",
+        "+ 0.000000000001",
+        "- 0.000000000001",
+    ] {
+        let s = one_cell(&format!("8*y < 4*(8*x-0.5)^2 {lift}")).shape;
+        assert!(s.unknown.is_empty(), "{lift}");
+        assert!(matches!(lines(&s), (1 | 2, 0)), "{lift}: {:?}", s.curves);
+        let area = 64.0 * total_area(&s.fill);
+        assert!((area - 1.0 / 3.0).abs() < 0.02, "{lift}: {area}");
+    }
+}
+
+#[test]
+fn a_line_along_the_grid_is_drawn_once() {
+    // (3 is 27.3's place only in the decimals as typed.)
+    for text in [
+        "x^3 + 0.1*x = 27.3",
+        "x^3 + 0.1*x <= 27.3",
+        "x^3 + 0.1*x < 27.3",
+    ] {
+        let s = picture(text).shape;
+        assert_eq!(lines(&s), (1, 0), "{text}");
+        assert!(s.unknown.is_empty(), "{text}");
+        assert!(
+            s.curves[0].iter().all(|p| (p.x - 3.0).abs() < 1e-9),
+            "{text}"
+        );
+        assert!(close_to(total_length(&s.curves), 16.0, 1e-9), "{text}");
+    }
+    for text in ["x^2 < 4", "x^2 <= 4"] {
+        let s = picture(text).shape;
+        assert_eq!((lines(&s), s.fill.len()), ((2, 0), 1), "{text}");
+        assert_eq!(total_area(&s.fill), 64.0, "{text}");
+        assert_eq!(total_length(&s.curves), 32.0, "{text}");
+    }
+}
+
+// ------------------------------------------------- the same picture again
+
+#[test]
+fn a_mirrored_or_moved_curve_is_the_same_picture() {
+    let it = picture("x^2 + x*y + y^3 = 4").shape;
+    let mirrored = picture("x^2 - x*y + y^3 = 4").shape;
+    let moved = picture_with("(x-3)^2 + (x-3)*y + y^3 = 4", -3, -5..11).shape;
+    for other in [mirrored, moved] {
+        assert_eq!(lines(&other), lines(&it));
+        let points = |s: &Shape| s.curves.iter().map(Vec::len).sum::<usize>();
+        assert_eq!(points(&other), points(&it));
+        assert!(close_to(
+            total_length(&other.curves),
+            total_length(&it.curves),
+            1e-6
+        ));
+    }
+}
+
+#[test]
+fn a_pan_keeps_every_point() {
+    let text = "x^2 + x*y + y^3 = 4";
+    let points = |x: Range<i64>| {
+        let s = picture_with(text, -3, x).shape;
+        let mut bits: Vec<_> = s
+            .curves
+            .iter()
+            .flatten()
+            .filter(|p| -3.0 < p.x && p.x < 7.0)
+            .map(|p| (p.x.to_bits(), p.y.to_bits()))
+            .collect();
+        bits.sort_unstable();
+        bits.dedup();
+        bits
+    };
+    assert_eq!(points(-8..8), points(-4..12));
+}
+
+// --------------------------------------------------------- merged areas
+
+/// The outline of cells that are all inside.
+fn outline(cells: &[Cell]) -> Vec<Polyline> {
+    let cells = Cells {
+        cells: cells.iter().map(|&c| (c, State::Inside)).collect(),
+        ..Cells::default()
+    };
+    let all = parsed("x^2 < 1").any.remove(0);
+    shaped(&all, &cells, &viewport(&(-8..8))).fill
+}
+
+fn unit(i: i64, j: i64) -> Cell {
+    Cell { i, j, kx: 0, ky: 0 }
+}
+
+#[test]
+fn cells_side_by_side_become_one_polygon() {
+    let square: Vec<Cell> = (0..64).map(|k| unit(k % 8, k / 8)).collect();
+    let o = outline(&square);
+    assert_eq!((o.len(), o[0].len(), signed_area(&o[0])), (1, 4, 64.0));
+
+    // Cells of four sizes.
+    let mut sizes = vec![unit(0, 0)];
+    let mut corner = unit(1, 0);
+    for _ in 0..3 {
+        let [left, right] = corner.split_x();
+        let [low, high] = left.split_y();
+        let [below, above] = right.split_y();
+        sizes.extend([low, high, above]);
+        corner = below;
+    }
+    sizes.push(corner);
+    let o = outline(&sizes);
+    assert_eq!((o.len(), o[0].len(), signed_area(&o[0])), (1, 4, 2.0));
+
+    let ring: Vec<Cell> = square
+        .iter()
+        .copied()
+        .filter(|c| c.i < 3 && c.j < 3 && (c.i, c.j) != (1, 1))
+        .collect();
+    let o = outline(&ring);
+    assert_eq!((o.len(), signed_area(&o[0])), (1, 8.0));
+    assert_eq!(winding(&o, Point::new(1.5, 1.5)), 0);
+
+    // At corners alone they don't hang together.
+    let board: Vec<Cell> = square
+        .iter()
+        .copied()
+        .filter(|c| (c.i + c.j) % 2 == 0)
+        .collect();
+    let o = outline(&board);
+    assert_eq!((o.len(), total_area(&o)), (32, 32.0));
+}
+
+/// The number of groups of cells of `taken` (16 × 16) that hang together by
+/// their edges.
+fn islands(taken: &[bool]) -> usize {
+    let mut seen = vec![false; taken.len()];
+    let mut count = 0;
+    for start in 0..taken.len() {
+        let mut next = vec![start];
+        if taken[start] && !seen[start] {
+            count += 1;
+        }
+        while let Some(k) = next.pop() {
+            if !taken[k] || std::mem::replace(&mut seen[k], true) {
+                continue;
+            }
+            let (i, j) = (k % 16, k / 16);
+            next.extend((i > 0).then(|| k - 1));
+            next.extend((i < 15).then(|| k + 1));
+            next.extend((j > 0).then(|| k - 16));
+            next.extend((j < 15).then(|| k + 16));
+        }
+    }
+    count
+}
+
+#[test]
+fn any_set_of_cells_keeps_its_area_and_its_holes() {
+    let mut random = 1u64;
+    let mut dice = |sides: u64| {
+        random = random
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1);
+        (random >> 33) % sides
+    };
+    for round in 0..60 {
+        let taken: Vec<bool> = (0..256).map(|_| dice(10) < 2 + round % 8).collect();
+        let mut cells = Vec::new();
+        for k in (0..256).filter(|&k| taken[k]) {
+            let c = unit(k as i64 % 16 - 8, k as i64 / 16 - 8);
+            // Some of them in smaller parts.
+            if dice(3) == 0 {
+                cells.extend(c.split_x().into_iter().flat_map(Cell::split_y));
+            } else {
+                cells.push(c);
+            }
+        }
+        let o = outline(&cells);
+        assert_eq!(o.len(), islands(&taken), "round {round}");
+        assert!(o.iter().all(|p| signed_area(p) > 0.0), "round {round}");
+        let area = taken.iter().filter(|t| **t).count();
+        assert_eq!(total_area(&o), area as f64, "round {round}");
+        for (k, &t) in taken.iter().enumerate() {
+            let p = Point::new((k % 16) as f64 - 7.7, (k / 16) as f64 - 7.6);
+            assert_eq!(winding(&o, p), i32::from(t), "round {round}, {p:?}");
+        }
+    }
+}
+
+// --------------------------------------------------------------- memory
+
+#[test]
+fn a_shape_is_small() {
+    for text in RELATIONS {
+        let s = picture(text).shape;
+        let mut bytes = 0;
+        for all in [&s.curves, &s.fill, &s.unknown] {
+            assert_eq!(all.capacity(), all.len(), "{text}");
+            for line in all {
+                assert_eq!(line.capacity(), line.len(), "{text}");
+                bytes += size_of::<Polyline>() + size_of_val(&line[..]);
+            }
+        }
+        assert!(bytes < 200_000, "{text}: {bytes} bytes");
+    }
+}

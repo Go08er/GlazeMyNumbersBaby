@@ -117,7 +117,9 @@ impl Default for PlotOptions {
 /// Geometry for one equation.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Plot {
-    /// Curves to stroke (for inequalities: the region boundary).
+    /// Curves to stroke (for inequalities: the region boundary). A line of
+    /// exactly one point is an isolated point of a relation, to be drawn as
+    /// a dot; every other line has at least two.
     pub curves: Vec<Polyline>,
     /// Closed polygons (counter-clockwise, non-overlapping) to fill for an
     /// inequality's region. Fill them all as one path.
