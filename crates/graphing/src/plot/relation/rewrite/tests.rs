@@ -59,7 +59,7 @@ fn shown(any: &Any) -> String {
         let text = match c {
             Claim::Zero(e) => format!("{e} = 0"),
             Claim::Sign(e, s) => format!("{e} {} 0", if s.strict { "<" } else { "<=" }),
-            Claim::NonZero(e) => format!("{e} != 0"),
+            Claim::NonZero(e, _) => format!("{e} != 0"),
             Claim::Defined(e) => format!("{e} defined"),
         };
         if c.has_line() {
@@ -108,7 +108,15 @@ const REWRITTEN: &[(&str, &str)] = &[
     ("(x-y)^2<0", ""),
     ("max(x,y)<0", "x < 0, y < 0"),
     ("abs(x*y)<1", "x*y-1 < 0, -(x*y)-1 < 0"),
-    ("(x-y)^2*x<0", "x < 0, [x-y != 0]"),
+    // ≠ 0 as < 0 or > 0: with a line where F is 0, without one at a pole.
+    ("0<(x-y)^2", "x-y < 0 or -(x-y) < 0"),
+    ("0<(x^2+y^2-1)^2", "x^2+y^2-1 < 0 or -(x^2+y^2-1) < 0"),
+    ("0<1/(x-y)^2", "[x-y < 0] or [-(x-y) < 0]"),
+    ("(x-y)^2*x<0", "x < 0, x-y < 0 or x < 0, -(x-y) < 0"),
+    // Its line only where it is all there is.
+    ("x^2*y<=0", "y <= 0 or x = 0, [-y < 0]"),
+    ("abs(x)*y<=0", "y <= 0 or x = 0, [-y < 0]"),
+    ("x^2/y<=0", "[y < 0] or x = 0, [-y < 0]"),
     ("sqrt(x)*y<0", "y < 0, [-x < 0]"),
     ("ln(x)<ln(y)", "x-y < 0, [-x < 0], [-y < 0]"),
     ("sin(x)<=1", "[0 <= 0]"),
@@ -117,8 +125,9 @@ const REWRITTEN: &[(&str, &str)] = &[
     ("x/y<=0", "x <= 0, [-y < 0] or -x <= 0, [y < 0]"),
     ("x/y<=1", "x-y <= 0, [-y < 0] or -(x-y) <= 0, [y < 0]"),
     ("1/x<0", "[x < 0]"),
+    ("x^2/x*y<0", "y < 0, [-x < 0] or -y < 0, [x < 0]"),
     ("csch(x)*y<0", "y < 0, [-x < 0] or -y < 0, [x < 0]"),
-    ("y/x^2<0", "y < 0, [x != 0]"),
+    ("y/x^2<0", "y < 0, [x < 0] or y < 0, [-x < 0]"),
     (
         "2<(x-1)/(x-y)",
         "x-2y+1 < 0, [-(x-y) < 0] or -(x-2y+1) < 0, [x-y < 0]",
@@ -166,17 +175,28 @@ fn what_needs_no_rule_stays_as_typed() {
     }
 }
 
-/// The fill ends at y = 0 without a line: x/y has a pole there.
+/// A region is as large as it should be, and has a line where F is 0: none
+/// at a pole, where the fill just ends, and none inside the fill.
 #[test]
-fn no_line_is_drawn_at_a_pole() {
+fn regions_have_their_lines_and_no_others() {
     let view = Viewport::new(-10.0, 10.0, -10.0, 10.0, 800.0, 800.0);
     let options = PlotOptions::default();
-    let relation = super::super::parsed("x/y<0");
-    let plot = super::super::plot(&relation, true, &view, &options, &Cancel(None));
-    let (area, length) = (total_area(&plot.fill), total_length(&plot.curves));
-    assert!((area - 200.0).abs() < 1.0, "{area}");
-    // x = 0 alone.
-    assert!((length - 20.0).abs() < 0.2, "{length}");
+    let circle = 2.0 * std::f64::consts::PI;
+    let diagonal = 20.0 * std::f64::consts::SQRT_2;
+    for (text, area, length) in [
+        ("x/y<0", 200.0, 20.0),
+        ("(x-y)^2>0", 400.0, diagonal),
+        ("(x^2+y^2-1)^2>0", 400.0, circle),
+        ("1/(x-y)^2>0", 400.0, 0.0),
+        // y = 0, and x = 0 above it.
+        ("x^2*y<=0", 200.0, 30.0),
+    ] {
+        let relation = super::super::parsed(text);
+        let plot = super::super::plot(&relation, true, &view, &options, &Cancel(None));
+        let (fill, lines) = (total_area(&plot.fill), total_length(&plot.curves));
+        assert!((fill - area).abs() < 1.5, "{text}: area {fill}");
+        assert!((lines - length).abs() < 0.2, "{text}: length {lines}");
+    }
 }
 
 /// A long relation of nested fractions, products and |·| is given up on, or
@@ -493,7 +513,7 @@ mod oracle {
                 Claim::Zero(_) => v.is_zero(),
                 Claim::Negative(_) => v.sign().is_lt(),
                 Claim::NotPositive(_) => v.sign().is_le(),
-                Claim::NonZero(_) => !v.is_zero(),
+                Claim::NonZero(..) => !v.is_zero(),
                 Claim::Defined(_) => true,
             }
         }
@@ -526,8 +546,13 @@ mod oracle {
                     c.has_line() && self.is_zero(c) && others.all(|(_, c)| self.holds(c))
                 })
             };
-            if any.iter().any(edge) && !typed.iter().any(|c| self.is_zero(c)) {
+            let has_edge = any.iter().any(edge);
+            if has_edge && !typed.iter().any(|c| self.is_zero(c)) {
                 return Some("a line where F isn't 0");
+            }
+            let inside = |all: &All| self.holds_all(all) && !all.iter().any(|c| self.is_zero(c));
+            if is_region && has_edge && any.iter().any(inside) {
+                return Some("a line inside an area");
             }
             None
         }
@@ -753,6 +778,21 @@ mod oracle {
         "x<=0<1/x",
         "0<sqrt(x)*y<2",
         "x^2<=0<=y",
+        "0<x^2*y^2",
+        "0<1/x^2+1/y^2",
+        "x^2*y^4*(x-y)<=0",
+        "x^2*(x-y)/(y+1)<=0",
+        "abs(x)*abs(y)*(x+y)<=0",
+        "sqrt(x)*(x-y)<=0",
+        "(x^2+y^2)*(x-y)<=0",
+        "ln(x)^2*y<=0",
+        "ln(x)^2*y<0",
+        "x*ln(-x)^2<0",
+        "x^3/x*y<=0",
+        "(x^2-1)/(x-1)<0",
+        "0<=y<1/x^2",
+        "x/y<1<y+1",
+        "x<=0<x^2",
         "1/x<1/y",
         "x^3/y<=0",
         "x^2/y<0",
@@ -858,6 +898,12 @@ mod oracle {
             ("x/y<=1", &[&["x-y<=0", "0<y"], &["y-x<=0", "y<0"]]),
             ("x^(-1/3)*y<0", &[&["x*y<0"]]),
             ("ln(x)<ln(y)", &[&["x<y", "0<x", "0<y"]]),
+            ("0<1/(x-y)^2", &[&["x<y"], &["y<x"]]),
+            ("x^2/x*y<0", &[&["x*y<0"]]),
+            // A line without its area's points, or inside the area.
+            ("x^2*y<=0", &[&["y<=0"], &["x=0"]]),
+            ("0<(x-y)^2", &[&["x<y"]]),
+            ("0<(x-y)^2", &[&["x<=y"], &["y<x"]]),
             // Alternatives that overlap.
             (
                 "max(x,y)<=0",

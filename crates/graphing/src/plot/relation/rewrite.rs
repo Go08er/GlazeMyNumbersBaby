@@ -124,19 +124,16 @@ fn region_claims(
     if !helped {
         return None;
     }
-    let mut settled = Any::new();
-    for all in any {
-        let Some(mut all) = r.settle(all, &domain) else {
-            continue;
-        };
+    let settled = any.into_iter().filter_map(|all| r.settle(all, &domain));
+    let mut any = r.parted(settled.collect());
+    for all in &mut any {
         all.extend(typed.iter().cloned());
         // Everywhere: 0 ≤ 0.
         if all.is_empty() {
             all.push(Claim::bound(number(0), false));
         }
-        settled.push(all);
     }
-    Some(settled)
+    Some(any)
 }
 
 /// What the rules make of one condition of a region.
@@ -167,7 +164,7 @@ fn lower(all: &All, opts: &CompileOptions<'_>) -> Option<Vec<Condition>> {
             Claim::Zero(e) => (e.clone(), Want::Zero),
             Claim::Sign(e, s) if s.strict => (e.clone(), Want::Negative),
             Claim::Sign(e, _) => (e.clone(), Want::NotPositive),
-            Claim::NonZero(e) => (div(number(1), e.clone()), Want::Defined),
+            Claim::NonZero(e, _) => (div(number(1), e.clone()), Want::Defined),
             Claim::Defined(e) => (e.clone(), Want::Defined),
         };
         let field = Field::new(&e, opts).ok()?;
@@ -183,7 +180,8 @@ fn lower(all: &All, opts: &CompileOptions<'_>) -> Option<Vec<Condition>> {
 enum Claim {
     Zero(Expr),
     Sign(Expr, Sign),
-    NonZero(Expr),
+    /// ≠ 0, and whether F as typed is 0 where this isn't so ([`Sign::line`]).
+    NonZero(Expr, bool),
     Defined(Expr),
 }
 
@@ -216,13 +214,14 @@ impl Claim {
         match self {
             Claim::Zero(e) => *e != number(0),
             Claim::Sign(_, s) => s.line,
-            Claim::NonZero(_) | Claim::Defined(_) => false,
+            // (Its field has no 0 to draw: a region's are taken apart.)
+            Claim::NonZero(..) | Claim::Defined(_) => false,
         }
     }
 
     fn expr(&self) -> &Expr {
         match self {
-            Claim::Zero(e) | Claim::Sign(e, _) | Claim::NonZero(e) | Claim::Defined(e) => e,
+            Claim::Zero(e) | Claim::Sign(e, _) | Claim::NonZero(e, _) | Claim::Defined(e) => e,
         }
     }
 
@@ -231,7 +230,7 @@ impl Claim {
         match self {
             Claim::Zero(_) => v.is_zero(),
             Claim::Sign(_, s) => v.is_negative() || (!s.strict && v.is_zero()),
-            Claim::NonZero(_) => !v.is_zero(),
+            Claim::NonZero(..) => !v.is_zero(),
             Claim::Defined(_) => true,
         }
     }
@@ -375,7 +374,7 @@ enum Kind {
 struct Rewriter<'a> {
     opts: &'a CompileOptions<'a>,
     atoms: Vec<Atom>,
-    /// What isn't 0 wherever F is defined.
+    /// What isn't 0 wherever F is defined (for a region, its condition).
     nonzero: Vec<Poly>,
     depth: usize,
 }
@@ -435,7 +434,7 @@ impl<'a> Rewriter<'a> {
         match c {
             Claim::Zero(e) => self.zero(e),
             Claim::Sign(e, s) => self.sign(e, *s),
-            Claim::NonZero(e) => self.not_zero(e),
+            Claim::NonZero(e, line) => self.not_zero(e, *line),
             Claim::Defined(_) => None,
         }
     }
@@ -446,8 +445,11 @@ impl<'a> Rewriter<'a> {
         let domain = self.conditions(&g)?;
         self.learn(&domain);
         let claim = Claim::sign(g, c.strict);
-        let any = self.expand(vec![claim.clone()], Split::Signs(most))?;
+        let mut any = self.expand(vec![claim.clone()], Split::Signs(most))?;
         let helped = any != [[claim]];
+        for c in any.iter_mut().flatten() {
+            self.without_edge(c, &domain);
+        }
         // (As typed it is its own domain: said twice, both would be open at
         // its edge.)
         (helped || domain.is_empty()).then_some(Rewritten {
@@ -479,10 +481,10 @@ fn value(p: &Poly, known: &[Poly]) -> Option<Rat> {
 }
 
 /// The claims that rule out every alternative of `any`, each of which is
-/// one `= 0`.
-fn none_of(any: &Any) -> Option<All> {
+/// one `= 0`; `line`: F as typed is 0 there.
+fn none_of(any: &Any, line: bool) -> Option<All> {
     let not = |all: &All| match all.as_slice() {
-        [Claim::Zero(e)] => Some(Claim::NonZero(e.clone())),
+        [Claim::Zero(e)] => Some(Claim::NonZero(e.clone(), line)),
         _ => None,
     };
     any.iter().map(not).collect()

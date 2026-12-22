@@ -31,7 +31,7 @@ impl Rewriter<'_> {
                 self.domain(a, out);
                 self.domain(b, out);
                 match op {
-                    BinOp::Div => out.push(Claim::NonZero((**b).clone())),
+                    BinOp::Div => out.push(Claim::NonZero((**b).clone(), false)),
                     BinOp::Pow => self.power_domain(e, a, b, out),
                     _ => {}
                 }
@@ -63,17 +63,18 @@ impl Rewriter<'_> {
         let above = x.sign == Ordering::Greater;
         match x.parity {
             Parity::Odd | Parity::Even if above => None,
-            Parity::Odd | Parity::Even => Some(Claim::NonZero(a.clone())),
+            Parity::Odd | Parity::Even => Some(Claim::NonZero(a.clone(), false)),
             Parity::Base => Some(Claim::bound(neg(a.clone()), !above)),
             Parity::Unknown => Some(Claim::Defined(e.clone())),
         }
     }
 
     pub(super) fn call_domain(&mut self, f: Func, args: &[Expr], e: &Expr, out: &mut All) {
-        use Claim::{Defined, NonZero};
+        use Claim::Defined;
         use Func::*;
         let a = || args[0].clone();
         let one = || number(1);
+        let not_zero = |e| Claim::NonZero(e, false);
         let negative = |e| Claim::bound(e, true);
         let not_positive = |e| Claim::bound(e, false);
         match f {
@@ -81,16 +82,16 @@ impl Rewriter<'_> {
             Ln | Log => out.push(negative(neg(a()))),
             LogBase => {
                 out.push(negative(neg(a())));
-                out.push(NonZero(sub(a(), one())));
+                out.push(not_zero(sub(a(), one())));
                 out.push(negative(neg(args[1].clone())));
             }
             Root => out.extend(match self.power(e) {
                 Some((base, _, x)) => Self::constant_power_domain(e, &base, &x),
                 None => Some(Defined(e.clone())),
             }),
-            Tan | Sec => out.push(NonZero(Expr::call1(Cos, a()))),
-            Cot | Csc => out.push(NonZero(Expr::call1(Sin, a()))),
-            Csch | Coth | Acsch => out.push(NonZero(a())),
+            Tan | Sec => out.push(not_zero(Expr::call1(Cos, a()))),
+            Cot | Csc => out.push(not_zero(Expr::call1(Sin, a()))),
+            Csch | Coth | Acsch => out.push(not_zero(a())),
             Asin | Acos | Atanh => {
                 let open = f == Atanh;
                 out.push(Claim::bound(sub(a(), one()), open));
@@ -104,7 +105,7 @@ impl Rewriter<'_> {
                 out.push(negative(neg(a())));
                 out.push(not_positive(sub(a(), one())));
             }
-            Mod => out.push(NonZero(args[1].clone())),
+            Mod => out.push(not_zero(args[1].clone())),
             Factorial | DoubleFactorial | NCr | NPr => out.push(Defined(e.clone())),
             Sin | Cos | Atan | Acot | Sinh | Cosh | Tanh | Sech | Asinh | Cbrt | Exp | Abs
             | Floor | Ceil | Round | Sign | Min | Max => {}
@@ -120,15 +121,39 @@ impl Rewriter<'_> {
 
     /// Notes what the domain says isn't 0, to divide by.
     pub(super) fn learn(&mut self, domain: &All) {
+        self.nonzero.clear();
         for c in domain {
-            if matches!(
-                c,
-                Claim::NonZero(_) | Claim::Sign(_, Sign { strict: true, .. })
-            ) && let Some(p) = self.read(c.expr(), true)
+            let not_zero = match c {
+                Claim::NonZero(..) => true,
+                Claim::Sign(_, s) => s.strict,
+                _ => false,
+            };
+            if not_zero
+                && let Some(p) = self.read(c.expr(), true)
                 && p.as_constant().is_none()
             {
                 self.nonzero.push(p);
             }
+        }
+    }
+
+    /// Whether the domain says that `e` isn't 0.
+    pub(super) fn is_nonzero(&mut self, e: &Expr) -> bool {
+        let p = self.read(e, true);
+        p.is_some_and(|p| self.nonzero.iter().any(|q| p.multiple_of(q).is_some()))
+    }
+
+    /// Takes the line from `c` where its 0 is the edge of the domain, or a
+    /// hole in it: `(x² − 1)/(x − 1) < 0` has none at x = 1.
+    pub(super) fn without_edge(&mut self, c: &mut Claim, domain: &All) {
+        let Some(p) = self.read(c.expr(), true) else {
+            return;
+        };
+        let edges = domain.iter().filter(|d| !matches!(d, Claim::Defined(_)));
+        let mut edges = edges.filter_map(|d| self.read(d.expr(), true));
+        let at_edge = edges.any(|q| p.multiple_of(&q).is_some());
+        if let Claim::Sign(_, Sign { line, .. }) | Claim::NonZero(_, line) = c {
+            *line &= !at_edge;
         }
     }
 }

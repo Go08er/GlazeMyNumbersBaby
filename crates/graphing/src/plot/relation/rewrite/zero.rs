@@ -11,11 +11,11 @@ use crate::simplify::{add, div, mul, neg, pow_rat, sub};
 
 impl Rewriter<'_> {
     /// e ≠ 0, from the rules for e = 0: none of its alternatives holds.
-    pub(super) fn not_zero(&mut self, e: &Expr) -> Option<Any> {
+    pub(super) fn not_zero(&mut self, e: &Expr, line: bool) -> Option<Any> {
         if let Some(v) = self.rational(e) {
             return Some(truth(!v.is_zero()));
         }
-        none_of(&self.zero(e)?).map(|all| vec![all])
+        none_of(&self.zero(e)?, line).map(|all| vec![all])
     }
 
     /// e = 0 by one rule, or `None` where none applies.

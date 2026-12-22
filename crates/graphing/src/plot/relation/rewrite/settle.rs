@@ -5,8 +5,10 @@
 //! Two claims open at one place are more than the search can settle there,
 //! so one that says nothing new is not just waste.
 
+use std::collections::VecDeque;
+
 use super::poly::{Mono, Poly};
-use super::{All, Any, Claim, MOST_CHOICES, Rewriter, Sign, number, value};
+use super::{All, Any, Claim, MOST_ALTERNATIVES, MOST_CHOICES, Rewriter, Sign, number, value};
 use crate::ast::{BinOp, Expr, Func};
 use crate::simplify::neg;
 
@@ -15,6 +17,8 @@ impl Rewriter<'_> {
     /// from the rest; what is 0 comes first. `None` if they contradict each
     /// other.
     pub(super) fn settle(&mut self, all: All, domain: &All) -> Option<All> {
+        // The domain must not prove itself.
+        self.nonzero.clear();
         let (zeros, others): (All, All) =
             all.into_iter().partition(|c| matches!(c, Claim::Zero(_)));
         let (mut known, mut kept) = (Vec::new(), All::new());
@@ -37,10 +41,13 @@ impl Rewriter<'_> {
             if carried.contains(&c) || kept.contains(&c) {
                 continue;
             }
+            if self.join(&mut kept, &c) {
+                continue;
+            }
             match self.decide(&c, &known, &kept) {
                 Some(true) => {}
                 Some(false) => return None,
-                None => self.join(&mut kept, c),
+                None => kept.push(c),
             }
         }
         Some(kept)
@@ -69,7 +76,7 @@ impl Rewriter<'_> {
             return Some(c.of(&v));
         }
         let known = match c {
-            Claim::NonZero(_) => self.ruled_out(&p, kept).then_some(true),
+            Claim::NonZero(..) => self.ruled_out(&p, kept).then_some(true),
             _ => self.sign_known(c, &p, kept),
         };
         if known.is_some() {
@@ -109,33 +116,63 @@ impl Rewriter<'_> {
         None
     }
 
-    /// Adds `c`, as one with a claim it makes strict: p ≤ 0 and p ≠ 0 (or
-    /// p < 0) are p < 0.
-    fn join(&mut self, kept: &mut All, c: Claim) {
+    /// Makes `c` one with a kept claim about the same p, if there is one:
+    /// p ≤ 0 and p ≠ 0 are p < 0.
+    fn join(&mut self, kept: &mut All, c: &Claim) -> bool {
         for k in kept.iter_mut() {
-            if let Some(one) = self.strictly(k, &c).or_else(|| self.strictly(&c, k)) {
+            if let Some(one) = self.joined(k, c) {
                 *k = one;
-                return;
+                return true;
             }
         }
-        kept.push(c);
+        false
     }
 
-    /// p < 0, if `a` is p ≤ 0 and `b` says that p isn't 0. With a line only
-    /// if both have one: else F isn't defined at 0, or its domain ends there.
-    fn strictly(&mut self, a: &Claim, b: &Claim) -> Option<Claim> {
-        let Claim::Sign(e, s) = a else { return None };
-        let line = match b {
-            Claim::NonZero(_) => false,
-            Claim::Sign(_, t) if t.strict => s.line && t.line,
+    /// Both claims as one, with a line if either has one: then one of the
+    /// conditions as typed is 0 there.
+    fn joined(&mut self, a: &Claim, b: &Claim) -> Option<Claim> {
+        let (e, strict, line) = match (a, b) {
+            (Claim::Sign(e, s), Claim::Sign(_, t)) => (e, s.strict || t.strict, s.line || t.line),
+            (Claim::Sign(e, s), Claim::NonZero(_, line))
+            | (Claim::NonZero(_, line), Claim::Sign(e, s)) => (e, true, s.line || *line),
+            (Claim::NonZero(e, l), Claim::NonZero(_, m)) => (e, true, *l || *m),
             _ => return None,
         };
-        if s.strict {
-            return None;
+        let (p, q) = (self.read(a.expr(), true)?, self.read(b.expr(), true)?);
+        let r = p.multiple_of(&q)?;
+        match (a, b) {
+            (Claim::NonZero(..), Claim::NonZero(..)) => Some(Claim::NonZero(e.clone(), line)),
+            // (The two signs of p are no one claim.)
+            (Claim::Sign(..), Claim::Sign(..)) if r.is_negative() => None,
+            _ => Some(Claim::Sign(e.clone(), Sign { strict, line })),
         }
-        let (p, q) = (self.read(e, true)?, self.read(b.expr(), true)?);
-        p.multiple_of(&q)?;
-        Some(Claim::Sign(e.clone(), Sign { strict: true, line }))
+    }
+
+    /// The alternatives of a region with p ≠ 0 as p < 0 or p > 0, which can
+    /// be proven beside p = 0 where p ≠ 0 can't. (Where that would make too
+    /// many, it stays.) Only what is left once they are settled: the most
+    /// follow from the other claims.
+    pub(super) fn parted(&mut self, settled: Any) -> Any {
+        let (mut open, mut done) = (VecDeque::from(settled), Any::new());
+        while let Some(all) = open.pop_front() {
+            let not_zero = all.iter().enumerate().find_map(|(n, c)| match c {
+                Claim::NonZero(e, line) => Some((n, e.clone(), *line)),
+                _ => None,
+            });
+            let few = open.len() + done.len() + 2 <= MOST_ALTERNATIVES;
+            let Some((n, e, line)) = not_zero.filter(|_| few) else {
+                done.push(all);
+                continue;
+            };
+            for e in [neg(e.clone()), e] {
+                let mut side = all.clone();
+                side[n] = Claim::Sign(e, Sign { strict: true, line });
+                if let Some(side) = self.settle(side, &All::new()) {
+                    open.push_front(side);
+                }
+            }
+        }
+        done
     }
 
     /// The alternatives of a curve without those that lie in one that is an

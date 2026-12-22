@@ -68,7 +68,7 @@ impl Rewriter<'_> {
             return Some(truth(true));
         }
         if hi.value.is_zero() {
-            return none_of(&hi.at).map(|all| vec![all]);
+            return none_of(&hi.at, s.line).map(|all| vec![all]);
         }
         None
     }
@@ -76,19 +76,22 @@ impl Rewriter<'_> {
     /// The sign of m·`rest`: of its factors' signs. A factor never below 0
     /// goes (≠ 0 stays, for <), and a power is its base.
     pub(super) fn sign_of_product(&mut self, rest: &Poly, m: &Mono, s: Sign) -> Option<Any> {
-        let (mut over, mut under, mut also) = (number(1), number(1), All::new());
-        let mut changed = false;
+        let (mut over, mut under, mut touching) = (number(1), number(1), number(1));
+        let (mut also, mut changed) = (All::new(), false);
         for (n, k) in m.factors() {
             let e = self.atoms[n].e.clone();
             let lo = self.ends_of_atom(n).0;
             let positive = lo.as_ref().is_some_and(End::positive);
             let even = k % 2 == 0 || lo.is_some_and(|lo| lo.not_negative());
             // (Below the line it isn't 0: F's domain says so.)
-            let never_zero = k < 0 || positive;
+            let never_zero = k < 0 || positive || self.is_nonzero(&e);
             if even && (s.strict || never_zero) {
                 if !never_zero {
-                    also.push(Claim::NonZero(e));
+                    also.push(Claim::NonZero(e, s.line));
                 }
+                changed = true;
+            } else if even && s.line {
+                touching = mul(touching, self.zero_like(e));
                 changed = true;
             } else if k % 2 == 0 {
                 // (≤ 0 where it is 0 too, so it has to stay a square.)
@@ -96,7 +99,8 @@ impl Rewriter<'_> {
                 changed |= k != 2;
             } else {
                 let like = self.atom_like(&e);
-                let pole = k < 0 || self.has_pole(&e);
+                // (A hole too: x²/x is 0 nowhere.)
+                let pole = k < 0 || self.has_pole(&e) || (s.line && never_zero);
                 changed |= pole || k != 1 || like.is_some();
                 let side = if pole { &mut under } else { &mut over };
                 *side = mul(side.clone(), like.unwrap_or(e));
@@ -106,9 +110,27 @@ impl Rewriter<'_> {
             return None;
         }
         let over = mul(over, self.shortest(rest)?);
-        let any = self.sign_of_quotient(over, under, s);
-        let with = |all: All| [&all[..], &also[..]].concat();
-        Some(any.into_iter().map(with).collect())
+        let above = neg(mul(over.clone(), under.clone()));
+        let mut any = self.sign_of_quotient(over, under, s);
+        for all in &mut any {
+            all.extend(also.iter().cloned());
+        }
+        // g·r ≤ 0 for g ≥ 0 is r ≤ 0, or g = 0 where r > 0: apart, so that
+        // g = 0 is no line in the area of the first.
+        if touching != number(1) {
+            any.push(vec![Claim::Zero(touching), Claim::bound(above, true)]);
+        }
+        Some(any)
+    }
+
+    /// Something that is 0 just where `e` is, by one rule: x for |x|.
+    fn zero_like(&mut self, e: Expr) -> Expr {
+        if let Some([all]) = self.zero(&e).as_deref()
+            && let [Claim::Zero(u)] = all.as_slice()
+        {
+            return u.clone();
+        }
+        e
     }
 
     /// The sign of over/under, all of the denominators together: by the sign
