@@ -3,10 +3,9 @@
 //! its areas apart and its edge drawn only where F as typed is 0.
 
 use super::*;
-use crate::ast::Expr;
 use crate::functions::TrigUnit;
 use crate::parser::parse_expression;
-use crate::plot::{Cancel, PlotOptions, total_area, total_length};
+use crate::plot::{Cancel, PlotOptions, Point, Polyline, total_area, total_length};
 use crate::viewport::Viewport;
 
 /// The sliders of every relation here.
@@ -22,7 +21,7 @@ fn opts(unit: TrigUnit) -> CompileOptions<'static> {
 /// `text` as the claims it makes: one `=`, or a chain of `<` and `<=`.
 fn typed(text: &str) -> All {
     let side = |s: &str| parse_expression(s).unwrap_or_else(|e| panic!("{text}: {e}"));
-    let minus = |l, r| crate::simplify::sub(side(l), side(r));
+    let minus = |l: &str, r: &str| crate::simplify::sub(side(l), side(r));
     if !text.contains('<') {
         let (l, r) = text.split_once('=').expect("a relation");
         return vec![Claim::Zero(minus(l, r))];
@@ -72,17 +71,75 @@ fn shown(any: &Any) -> String {
     any.iter().map(all).collect::<Vec<_>>().join(" or ")
 }
 
+fn view() -> Viewport {
+    Viewport::new(-8.0, 8.0, -8.0, 8.0, 800.0, 800.0)
+}
+
+/// The area and the length drawn within the view (a plot goes a little
+/// beyond it).
+fn drawn(text: &str) -> (f64, f64) {
+    let relation = super::super::parsed(text);
+    let plot = super::super::plot(
+        &relation,
+        true,
+        &view(),
+        &PlotOptions::default(),
+        &Cancel(None),
+    );
+    let fill: Vec<Polyline> = plot.fill.iter().map(|p| in_view(p)).collect();
+    // (A segment is a polygon of two corners, there and back.)
+    let segments = plot.curves.iter().flat_map(|l| l.windows(2));
+    let there_and_back = segments.map(|w| {
+        let mut p = in_view(w);
+        p.extend(p.first().copied());
+        p
+    });
+    let length = total_length(&there_and_back.collect::<Vec<_>>()) / 2.0;
+    (total_area(&fill), length)
+}
+
+/// The part of a polygon in the view: cut along each side of it in turn.
+fn in_view(polygon: &[Point]) -> Polyline {
+    let v = view();
+    let sides: [&dyn Fn(&Point) -> f64; 4] = [
+        &|p| p.x - v.x_min,
+        &|p| v.x_max - p.x,
+        &|p| p.y - v.y_min,
+        &|p| v.y_max - p.y,
+    ];
+    let mut left = polygon.to_vec();
+    for inside in sides {
+        let mut cut = Vec::new();
+        for (n, a) in left.iter().enumerate() {
+            let b = &left[(n + 1) % left.len()];
+            let (da, db) = (inside(a), inside(b));
+            if da >= 0.0 {
+                cut.push(*a);
+            }
+            if (da < 0.0) != (db < 0.0) {
+                let t = da / (da - db);
+                cut.push(Point {
+                    x: a.x + t * (b.x - a.x),
+                    y: a.y + t * (b.y - a.y),
+                });
+            }
+        }
+        left = cut;
+    }
+    left
+}
+
 /// Relations a rule applies to, in radians and what becomes of them.
 const REWRITTEN: &[(&str, &str)] = &[
     // Touching zeros.
     ("(x-y)^2=0", "x-y = 0"),
     ("abs(x^2-y)=0", "x^2-y = 0"),
     ("sqrt(x^2+y^2-1)=0", "x^2+y^2-1 = 0"),
-    ("sin(x)^2+cos(y)^2=0", "sin(x) = 0, cos(y) = 0"),
-    ("x^2+y^2=0", "x = 0, y = 0"),
-    ("(x-1)^2+abs(y+2)=0", "x-1 = 0, y+2 = 0"),
-    ("x^2-2x*y+y^2=0", "x-y = 0"),
-    ("x^2+y^2-2x-4y+5=0", "x-1 = 0, y-2 = 0"),
+    ("sin(x)^2+cos(y)^2=0", "cos(y) = 0, sin(x) = 0"),
+    ("x^2+y^2=0", "y = 0, x = 0"),
+    ("(x-1)^2+abs(y+2)=0", "y+2 = 0, x-1 = 0"),
+    ("x^2-2x*y+y^2=0", "-x+y = 0"),
+    ("x^2+y^2-2x-4y+5=0", "y-2 = 0, x-1 = 0"),
     ("x^2+y^2+1=0", ""),
     ("e^(x*y)=0", ""),
     // Products and quotients.
@@ -93,11 +150,11 @@ const REWRITTEN: &[(&str, &str)] = &[
     ("(x^2-y^2)/(x-y)=1", "x+y-1 = 0, [x-y != 0]"),
     ("x*(1/x)=1", "[0 = 0], [x != 0]"),
     ("x*y=x", "x = 0 or y-1 = 0"),
-    ("1/x+1/y=1", "x*y-x-y = 0, [x != 0], [y != 0]"),
+    ("1/x+1/y=1", "-(x*y)+x+y = 0, [x != 0], [y != 0]"),
     ("x*y-x-y+1=0", "x-1 = 0 or y-1 = 0"),
     // Equal squares, equal functions.
-    ("x^2=y^2", "x-y = 0 or x+y = 0"),
-    ("abs(y)=x^2", "x^2-y = 0 or x^2+y = 0"),
+    ("x^2=y^2", "-x+y = 0 or x+y = 0"),
+    ("abs(y)=x^2", "-y+x^2 = 0 or y+x^2 = 0"),
     ("x^3=y^3", "x-y = 0"),
     ("e^x=e^(y^2)", "x-y^2 = 0"),
     // Identities, whole and in part.
@@ -108,11 +165,12 @@ const REWRITTEN: &[(&str, &str)] = &[
     ("(x-y)^2<0", ""),
     ("max(x,y)<0", "x < 0, y < 0"),
     ("abs(x*y)<1", "x*y-1 < 0, -(x*y)-1 < 0"),
-    // ≠ 0 as < 0 or > 0: with a line where F is 0, without one at a pole.
-    ("0<(x-y)^2", "x-y < 0 or -(x-y) < 0"),
-    ("0<(x^2+y^2-1)^2", "x^2+y^2-1 < 0 or -(x^2+y^2-1) < 0"),
+    // ≠ 0 as < 0 or > 0: with a line (once) where F is 0, without one at a
+    // pole.
+    ("0<(x-y)^2", "x-y < 0 or [-(x-y) < 0]"),
+    ("0<(x^2+y^2-1)^2", "x^2+y^2-1 < 0 or [-(x^2+y^2-1) < 0]"),
     ("0<1/(x-y)^2", "[x-y < 0] or [-(x-y) < 0]"),
-    ("(x-y)^2*x<0", "x < 0, x-y < 0 or x < 0, -(x-y) < 0"),
+    ("(x-y)^2*x<0", "x < 0, x-y < 0 or x < 0, [-(x-y) < 0]"),
     // Its line only where it is all there is.
     ("x^2*y<=0", "y <= 0 or x = 0, [-y < 0]"),
     ("abs(x)*y<=0", "y <= 0 or x = 0, [-y < 0]"),
@@ -123,21 +181,21 @@ const REWRITTEN: &[(&str, &str)] = &[
     // By the sign of the denominator, and no line at a pole.
     ("x/y<0", "x < 0, [-y < 0] or -x < 0, [y < 0]"),
     ("x/y<=0", "x <= 0, [-y < 0] or -x <= 0, [y < 0]"),
-    ("x/y<=1", "x-y <= 0, [-y < 0] or -(x-y) <= 0, [y < 0]"),
+    ("x/y<=1", "-y+x <= 0, [-y < 0] or -(-y+x) <= 0, [y < 0]"),
     ("1/x<0", "[x < 0]"),
     ("x^2/x*y<0", "y < 0, [-x < 0] or -y < 0, [x < 0]"),
     ("csch(x)*y<0", "y < 0, [-x < 0] or -y < 0, [x < 0]"),
     ("y/x^2<0", "y < 0, [x < 0] or y < 0, [-x < 0]"),
     (
         "2<(x-1)/(x-y)",
-        "x-2y+1 < 0, [-(x-y) < 0] or -(x-2y+1) < 0, [x-y < 0]",
+        "x-2*y+1 < 0, [-(x-y) < 0] or -(x-2*y+1) < 0, [x-y < 0]",
     ),
     (
         "0<x/y<1",
-        "-x < 0, [-y < 0], x-y < 0 or x < 0, [y < 0], -(x-y) < 0",
+        "-x < 0, [-y < 0], -y+x < 0 or x < 0, [y < 0], -(-y+x) < 0",
     ),
     // An area, and no line at its edge.
-    ("abs(x)=x", "[0 = 0], [-(2x) <= 0]"),
+    ("abs(x)=x", "[0 = 0], [-(2*x) <= 0]"),
 ];
 
 /// Relations left as they are typed.
@@ -153,18 +211,27 @@ const TYPED: &[&str] = &[
     "x*y<1",
     "abs(x)+abs(y)<1",
     "0<x*y<1",
-    // Two areas that overlap.
+    "x^0=y",
+    "root(x,y)=0",
+    "log(x,y)=0",
+    "sqrt(x)^2=y^2/y",
+    // Areas that overlap.
+    "min(x,y)+max(x,y)=x+y",
     "(abs(x)-x)*(abs(y)-y)=0",
     "(floor(x)-floor(y))*(abs(x)-x)=0",
 ];
 
 #[test]
 fn what_the_rules_make_of_relations() {
+    let mut wrong = Vec::new();
     for (text, expected) in REWRITTEN {
         let any = rewritten(text, TrigUnit::Radians);
-        let any = any.unwrap_or_else(|| panic!("{text}: left as typed"));
-        assert_eq!(shown(&any), *expected, "{text}");
+        let found = any.map_or("left as typed".into(), |any| shown(&any));
+        if found != *expected {
+            wrong.push(format!("{text}: {found}, not {expected}"));
+        }
     }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 #[test]
@@ -179,24 +246,23 @@ fn what_needs_no_rule_stays_as_typed() {
 /// at a pole, where the fill just ends, and none inside the fill.
 #[test]
 fn regions_have_their_lines_and_no_others() {
-    let view = Viewport::new(-10.0, 10.0, -10.0, 10.0, 800.0, 800.0);
-    let options = PlotOptions::default();
+    let mut wrong = Vec::new();
     let circle = 2.0 * std::f64::consts::PI;
-    let diagonal = 20.0 * std::f64::consts::SQRT_2;
+    let diagonal = 16.0 * std::f64::consts::SQRT_2;
     for (text, area, length) in [
-        ("x/y<0", 200.0, 20.0),
-        ("(x-y)^2>0", 400.0, diagonal),
-        ("(x^2+y^2-1)^2>0", 400.0, circle),
-        ("1/(x-y)^2>0", 400.0, 0.0),
+        ("x/y<0", 128.0, 16.0),
+        ("(x-y)^2>0", 256.0, diagonal),
+        ("(x^2+y^2-1)^2>0", 256.0, circle),
+        ("1/(x-y)^2>0", 256.0, 0.0),
         // y = 0, and x = 0 above it.
-        ("x^2*y<=0", 200.0, 30.0),
+        ("x^2*y<=0", 128.0, 24.0),
     ] {
-        let relation = super::super::parsed(text);
-        let plot = super::super::plot(&relation, true, &view, &options, &Cancel(None));
-        let (fill, lines) = (total_area(&plot.fill), total_length(&plot.curves));
-        assert!((fill - area).abs() < 1.5, "{text}: area {fill}");
-        assert!((lines - length).abs() < 0.2, "{text}: length {lines}");
+        let (fill, lines) = drawn(text);
+        if (fill - area).abs() > 1.5 || (lines - length).abs() > 0.2 {
+            wrong.push(format!("{text}: area {fill}, length {lines}"));
+        }
     }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// A long relation of nested fractions, products and |·| is given up on, or
@@ -220,27 +286,96 @@ fn nesting_ends() {
 /// The plotter draws what a rule made provable.
 #[test]
 fn touching_zeros_are_drawn() {
-    let view = Viewport::new(-10.0, 10.0, -10.0, 10.0, 800.0, 800.0);
-    let options = PlotOptions::default();
-    let drawn = |text| {
-        let relation = super::super::parsed(text);
-        super::super::plot(&relation, false, &view, &options, &Cancel(None))
-    };
-    let diagonal = 20.0 * std::f64::consts::SQRT_2;
-    for (text, exact) in [
-        ("(x-y)^2=0", diagonal),
-        ("abs(x-y)=0", diagonal),
-        ("(x^2-y^2)/(x-y)=0", diagonal),
-        ("x^2=y^2", 2.0 * diagonal),
+    let diagonal = 16.0 * std::f64::consts::SQRT_2;
+    let mut wrong = Vec::new();
+    for (text, area, length) in [
+        ("(x-y)^2=0", 0.0, diagonal),
+        ("abs(x-y)=0", 0.0, diagonal),
+        ("(x^2-y^2)/(x-y)=0", 0.0, diagonal),
+        ("x^2=y^2", 0.0, 2.0 * diagonal),
+        ("x^2+y^2+1=0", 0.0, 0.0),
+        ("max(x,y)<0", 64.0, 16.0),
+        ("abs(x)=x", 128.0, 0.0),
     ] {
-        let length = total_length(&drawn(text).curves);
-        // (Up to a cell of the pole's line is left unknown.)
-        assert!((length - exact).abs() < 0.2, "{text}: {length}");
+        let (fill, lines) = drawn(text);
+        // (Up to a cell of a crossing or a pole is left unknown.)
+        if (fill - area).abs() > 0.5 || (lines - length).abs() > 0.2 {
+            wrong.push(format!("{text}: area {fill}, length {lines}"));
+        }
     }
-    let quadrant = total_area(&drawn("max(x,y)<0").fill);
-    assert!((quadrant - 100.0).abs() < 0.5, "{quadrant}");
-    let nothing = drawn("x^2+y^2+1=0");
-    assert!(nothing.curves.is_empty() && nothing.unknown.is_empty());
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Rewriting runs at every edit and every step of a slider: about 1 ms at
+/// most for a relation people type, 5 ms for the worst under the limits.
+/// (By the clock, so on a machine with nothing else to do.)
+#[test]
+#[ignore = "timing"]
+fn rewriting_takes_no_time() {
+    let sum =
+        |n: usize, term: &dyn Fn(usize) -> String| (0..n).map(term).collect::<Vec<_>>().join("+");
+    let nested =
+        |n: usize, wrap: &dyn Fn(String) -> String| (0..n).fold("y".to_string(), |e, _| wrap(e));
+    let long = [
+        format!("{}=0", sum(60, &|n| format!("{n}x^{n}*y"))),
+        format!("{}=0", sum(40, &|n| format!("1/(x+{n}y)"))),
+        format!("{}=1", sum(40, &|n| format!("sin({n}x+y)^2"))),
+        format!("{}=1", sum(40, &|n| format!("abs(x-{n}y)"))),
+        format!(
+            "max({})=1",
+            (0..60)
+                .map(|n| format!("x-{n}y"))
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
+        format!(
+            "{}=0",
+            (1..60)
+                .map(|n| format!("(x-{n}y)"))
+                .collect::<Vec<_>>()
+                .join("*")
+        ),
+        format!(
+            "{}<0",
+            (1..60)
+                .map(|n| format!("(x-{n}y)"))
+                .collect::<Vec<_>>()
+                .join("/")
+        ),
+        "(x+y+1)^64=(x-y)^64".into(),
+        "(x+y+sin(x)+cos(y))^8=1".into(),
+        "((x+y)^8-1)*((x-y)^8-1)=2".into(),
+        format!("{}=x", nested(60, &|e| format!("(1+1/{e})"))),
+        format!("{}=x", nested(60, &|e| format!("({e}*x+1)"))),
+        format!("{}=x", nested(60, &|e| format!("abs({e}-1)"))),
+        format!("{}=x", nested(60, &|e| format!("sqrt({e}+x)"))),
+        format!("{}<x", nested(60, &|e| format!("max({e},x)"))),
+        format!("{}<x", nested(40, &|e| format!("(x+1/({e}*y))"))),
+        format!("0<{}", nested(30, &|e| format!("(x-{e})^2"))),
+        format!("{}<1", ["x/y"; 12].join("<")),
+        "0<(x*(x-1)*(x-2)*(y-3)*y*(y-1)*(y-2))^2".into(),
+    ];
+    let everyday = REWRITTEN.iter().map(|(text, _)| text).chain(TYPED);
+    let everyday = everyday.map(|text| (text.to_string(), 1.0));
+    let mut slow = Vec::new();
+    for (text, most) in everyday.chain(long.map(|text| (text, 5.0))) {
+        // The least of a few: what else runs only adds to it.
+        let once = |_| {
+            let start = std::time::Instant::now();
+            // (Compiled too, as they are at every step.)
+            for all in rewritten(&text, TrigUnit::Radians).unwrap_or_default() {
+                lower(&all, &opts(TrigUnit::Radians));
+            }
+            start.elapsed().as_secs_f64() * 1000.0
+        };
+        let ms = (0..5).map(once).fold(f64::INFINITY, f64::min);
+        let short: String = text.chars().take(50).collect();
+        println!("{ms:9.3} ms  {short}");
+        if ms > most {
+            slow.push(format!("{ms:.1} ms: {short}"));
+        }
+    }
+    assert!(slow.is_empty(), "{}", slow.join("\n"));
 }
 
 #[cfg(feature = "mpfr-oracle")]
@@ -251,7 +386,7 @@ mod oracle {
     //! docs/ti-conventions.md, and by none of the rewriter's code.
 
     use super::*;
-    use crate::ast::Constant;
+    use crate::ast::{BinOp, Constant};
     use crate::compile::{Reading, Written, written};
     use rug::float::Constant as Mp;
     use rug::ops::Pow;
@@ -511,8 +646,8 @@ mod oracle {
             };
             match c {
                 Claim::Zero(_) => v.is_zero(),
-                Claim::Negative(_) => v.sign().is_lt(),
-                Claim::NotPositive(_) => v.sign().is_le(),
+                Claim::Sign(_, s) if s.strict => v.sign().is_lt(),
+                Claim::Sign(..) => v.sign().is_le(),
                 Claim::NonZero(..) => !v.is_zero(),
                 Claim::Defined(_) => true,
             }
@@ -546,7 +681,11 @@ mod oracle {
                     c.has_line() && self.is_zero(c) && others.all(|(_, c)| self.holds(c))
                 })
             };
-            let has_edge = any.iter().any(edge);
+            let edges = any.iter().filter(|all| edge(all)).count();
+            let has_edge = edges > 0;
+            if is_region && edges > 1 {
+                return Some("a line drawn twice");
+            }
             if has_edge && !typed.iter().any(|c| self.is_zero(c)) {
                 return Some("a line where F isn't 0");
             }
@@ -650,7 +789,6 @@ mod oracle {
         "x^(2/3)=0",
         "x^(-2)*y=0",
         "x^0=1",
-        "x^0=y",
         "x^y=0",
         "x^y*(x-y)=0",
         "x^0.2=y^0.2",
@@ -662,7 +800,6 @@ mod oracle {
         "root(x,3)=root(y,3)",
         "root(x,4)*y=0",
         "root(x,-3)*y=0",
-        "root(x,y)=0",
         "cbrt(x*y)=0",
         "x^4=y^4",
         "x^4=y^2",
@@ -695,14 +832,12 @@ mod oracle {
         "max(0,x^2+y^2-4)=0",
         "min(x^2,y)=0",
         "min(abs(x),abs(y))=0",
-        "min(x,y)+max(x,y)=x+y",
         "sqrt(x^2+y^2)=abs(x)",
         "sqrt(x^2+y^2)=x",
         "sqrt(x^2+y^2)=x+y",
         "sqrt((x-y)^2+4)=2",
         "sqrt(x-y)=sqrt(y-x)",
         "sqrt(x)=sqrt(y)",
-        "sqrt(x)^2=y^2/y",
         // Logarithms and exponentials.
         "ln(x)=ln(y)",
         "ln(x^2)=ln(y^2)",
@@ -710,7 +845,6 @@ mod oracle {
         "ln((x-y)^2+1)=0",
         "log(x)*log(y)=0",
         "log(0.5,x)=log(0.5,y)",
-        "log(x,y)=0",
         "2^x=2^y",
         "0.5^(x^2)=0.5^y",
         "e^(-(x-y)^2)=1",
@@ -904,6 +1038,8 @@ mod oracle {
             ("x^2*y<=0", &[&["y<=0"], &["x=0"]]),
             ("0<(x-y)^2", &[&["x<y"]]),
             ("0<(x-y)^2", &[&["x<=y"], &["y<x"]]),
+            // The one line of both.
+            ("0<(x-y)^2", &[&["x<y"], &["y<x"]]),
             // Alternatives that overlap.
             (
                 "max(x,y)<=0",

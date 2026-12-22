@@ -29,16 +29,29 @@ impl Rewriter<'_> {
     /// that is a factor, or is under a power, stays one atom, as typed: that
     /// keeps `(x + y)·(x − y)` a product, and enclosures as tight as typed.
     pub(super) fn read(&mut self, e: &Expr, deep: bool) -> Option<Poly> {
+        if self.exhausted() {
+            return None;
+        }
+        self.spend(1);
         if let Some(r) = self.rational(e) {
             return Some(Poly::constant(r));
         }
         match e {
             Expr::Neg(a) => Some(self.read(a, deep)?.neg()),
             Expr::Degrees(a) if self.opts.trig_unit == TrigUnit::Degrees => self.read(a, deep),
-            Expr::Bin(BinOp::Add, a, b) => self.read(a, deep)?.add(&self.read(b, deep)?),
-            Expr::Bin(BinOp::Sub, a, b) => self.read(a, deep)?.sub(&self.read(b, deep)?),
+            Expr::Bin(op @ (BinOp::Add | BinOp::Sub), a, b) => {
+                let (p, q) = (self.read(a, deep)?, self.read(b, deep)?);
+                self.spend_terms(p.len() + q.len());
+                if *op == BinOp::Add {
+                    p.add(&q)
+                } else {
+                    p.sub(&q)
+                }
+            }
             Expr::Bin(BinOp::Mul, a, b) => {
-                let p = self.factor(a, deep)?.mul(&self.factor(b, deep)?)?;
+                let (p, q) = (self.factor(a, deep)?, self.factor(b, deep)?);
+                self.spend_terms(p.len() * q.len());
+                let p = p.mul(&q)?;
                 self.without_squares(p, deep)
             }
             Expr::Bin(BinOp::Div, a, b) => {
@@ -47,7 +60,9 @@ impl Rewriter<'_> {
             }
             Expr::Bin(BinOp::Pow, a, k) => match self.whole_power(k) {
                 Some(k) => {
-                    let p = self.factor(a, deep && k > 0)?.powi(k)?;
+                    let p = self.factor(a, deep && k > 0)?;
+                    let p = p.powi(k)?;
+                    self.spend_terms(p.len() * p.len());
                     self.without_squares(p, deep)
                 }
                 None => Some(self.opaque(e)),
@@ -97,6 +112,7 @@ impl Rewriter<'_> {
         if d.len() <= 1 {
             return Some(d);
         }
+        self.spend_terms(d.len());
         // (y − x is −1 times the atom x − y.)
         for (n, a) in self.atoms.iter().enumerate() {
             if a.head == Head::Sum
@@ -137,6 +153,7 @@ impl Rewriter<'_> {
     }
 
     pub(super) fn atom(&mut self, e: &Expr, head: Head, args: Vec<Poly>) -> Poly {
+        self.spend(self.atoms.len() / 4);
         let same = |a: &Atom| {
             a.head == head
                 && match head {
@@ -170,6 +187,7 @@ impl Rewriter<'_> {
     pub(super) fn term(&self, c: Rat, m: &Mono) -> Option<Expr> {
         let (mut over, mut under) = (exact_number(c)?, number(1));
         for (n, k) in m.factors() {
+            self.spend_copy(&self.atoms[n].e);
             let power = pow_rat(self.atoms[n].e.clone(), k.unsigned_abs().into(), 1);
             if k > 0 {
                 over = mul(over, power);
@@ -184,6 +202,7 @@ impl Rewriter<'_> {
     /// `2(x − y) − (x − 1)` is `x − 2y + 1`. An enclosure is the tighter
     /// the fewer times x and y are in it.
     pub(super) fn shortest(&mut self, p: &Poly) -> Option<Expr> {
+        self.spend_terms(p.len());
         let out = self.multiplied_out(p);
         let shorter = |out: &Poly| self.names(out) < self.names(p);
         self.expr(out.as_ref().filter(|out| shorter(out)).unwrap_or(p))

@@ -1,7 +1,7 @@
 //! The rules for e = 0.
 
 use super::poly::{Mono, Poly};
-use super::{All, Any, Choice, Claim, End, Head, MOST_CHOICES, Rewriter};
+use super::{Any, Choice, Claim, End, Head, MOST_CHOICES, Rewriter};
 use super::{common_power, none_of, number, truth, zero_at};
 use crate::ast::{Constant, Expr, Func};
 use crate::big::Rat;
@@ -96,6 +96,7 @@ impl Rewriter<'_> {
 
     /// A sum = 0, no atom in all its terms.
     pub(super) fn zero_of_sum(&mut self, p: &Poly) -> Option<Any> {
+        self.spend_terms(p.len());
         if let Some(any) = self.zero_by_range(p) {
             return Some(any);
         }
@@ -270,7 +271,7 @@ impl Rewriter<'_> {
             let other = Expr::call1(other, u[0].clone());
             let k = if sign < 0 { k.clone().neg() } else { k.clone() };
             let gone = p.sub(&Poly::term(p.coefficient(m), m.clone()))?;
-            let gone = gone.sub(&Poly::constant(c))?;
+            let gone = gone.sub(&Poly::constant(c.clone()))?;
             let new = gone.add(&self.opaque(&other).powi(2)?.scale(&k)?)?;
             if new.len() <= 2 {
                 return Some(zero_at(self.expr(&new)?));
@@ -353,6 +354,7 @@ impl Rewriter<'_> {
                 Expr::Call(Func::Min, args) => (false, args.clone()),
                 _ => continue,
             };
+            self.spend_terms(p.len() * (1 + args.len()));
             let rest = p.sub(&Poly::term(c.clone(), m.clone()))?;
             let rest = rest.scale(&Rat::int(1).div(c)?)?;
             let offer = |a: &Expr| self.read(a, false)?.add(&rest);
@@ -375,7 +377,8 @@ impl Rewriter<'_> {
             let v = rest.scale(&Rat::int(1).div(c)?)?.neg();
             let square = self.multiplied_out(&v)?.powi(2)?;
             let square = self.without_squares(square, true)?;
-            let left = self.expr(&self.read(&u, true)?.sub(&square)?)?;
+            let left = self.read(&u, true)?.sub(&square)?;
+            let left = self.expr(&left)?;
             if self.zero(&left).is_some() || left == number(0) {
                 let above = Claim::bound(self.expr(&v.neg())?, false);
                 return Some(vec![vec![Claim::Zero(left), above]]);
@@ -402,6 +405,7 @@ impl Rewriter<'_> {
             });
         }
         let mut divided = false;
+        self.spend_terms(d.len() * self.nonzero.iter().map(Poly::len).sum::<usize>());
         for q in &self.nonzero {
             while let Some(less) = d.divided(q) {
                 d = less;
@@ -418,6 +422,7 @@ impl Rewriter<'_> {
             return Some(any);
         }
         // c·s² = 0 just where s = 0.
+        self.spend_terms(d.len() * d.len());
         let root = d.square_root()?;
         Some(zero_at(self.expr(&root)?))
     }

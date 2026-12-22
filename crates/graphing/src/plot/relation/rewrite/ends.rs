@@ -14,6 +14,7 @@ impl Rewriter<'_> {
     /// The least value of `p`: each term's, added. Taken where each term
     /// takes its own. Or that of a sum of squares and a number.
     pub(super) fn low(&mut self, p: &Poly) -> Option<End> {
+        self.spend_terms(p.len());
         self.low_by_terms(p).or_else(|| {
             let (squares, rest) = p.squares()?;
             let value = rest.as_constant()?;
@@ -74,6 +75,7 @@ impl Rewriter<'_> {
     pub(super) fn ends_by_rule(&mut self, n: usize) -> Ends {
         use Func::*;
         let e = self.atoms[n].e.clone();
+        self.spend_copy(&e);
         let one = || Rat::int(1);
         let nil = || Rat::int(0);
         if !Self::varies(&e) {

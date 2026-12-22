@@ -30,6 +30,7 @@ mod sign;
 mod tests;
 mod zero;
 
+use std::cell::Cell;
 use std::cmp::Ordering;
 use std::collections::VecDeque;
 
@@ -48,8 +49,11 @@ const MOST_NODES: usize = 500;
 /// product that would make more stays one condition.
 const MOST_ALTERNATIVES: usize = 16;
 
-/// The most rules applied to one relation, so that no two can take turns.
-const MOST_RULES: usize = 500;
+/// The most work for one relation, in the units of [`Rewriter::spend`]:
+/// past it the relation is left as typed. Counted, not timed, so that every
+/// machine makes the same of it. (What people type takes up to a few
+/// thousand, and a tenth of a microsecond or two each.)
+const MOST_WORK: usize = 12_000;
 
 /// The largest whole power that is multiplied out or taken apart.
 const MOST_POWER: i64 = 64;
@@ -100,7 +104,8 @@ fn curve_claims(f: &Expr, opts: &CompileOptions<'_>) -> Option<Any> {
         }
     }
     let settled = r.uncovered(settled);
-    r.fills_once(&settled).then_some(settled)
+    // (Past its work a rule may have looked at less than it had to.)
+    (r.fills_once(&settled) && !r.exhausted()).then_some(settled)
 }
 
 fn region_claims(
@@ -125,7 +130,8 @@ fn region_claims(
         return None;
     }
     let settled = any.into_iter().filter_map(|all| r.settle(all, &domain));
-    let mut any = r.parted(settled.collect());
+    let settled = settled.collect();
+    let mut any = r.parted(settled);
     for all in &mut any {
         all.extend(typed.iter().cloned());
         // Everywhere: 0 ≤ 0.
@@ -133,7 +139,7 @@ fn region_claims(
             all.push(Claim::bound(number(0), false));
         }
     }
-    Some(any)
+    (!r.exhausted()).then_some(any)
 }
 
 /// What the rules make of one condition of a region.
@@ -377,6 +383,7 @@ struct Rewriter<'a> {
     /// What isn't 0 wherever F is defined (for a region, its condition).
     nonzero: Vec<Poly>,
     depth: usize,
+    spent: Cell<usize>,
 }
 
 impl<'a> Rewriter<'a> {
@@ -386,7 +393,28 @@ impl<'a> Rewriter<'a> {
             atoms: Vec::new(),
             nonzero: Vec::new(),
             depth: 0,
+            spent: Cell::new(0),
         }
+    }
+
+    /// Counts the work on so many terms of polynomials, each a list of its
+    /// atoms' exponents.
+    fn spend_terms(&self, terms: usize) {
+        self.spend(terms * (4 + self.atoms.len() / 2));
+    }
+
+    /// Counts the work of copying `e` and of searching it for x and y.
+    fn spend_copy(&self, e: &Expr) {
+        self.spend(e.depth_and_size().1 / 2);
+    }
+
+    /// Counts work: about one for a node of an expression.
+    fn spend(&self, work: usize) {
+        self.spent.set(self.spent.get().saturating_add(work));
+    }
+
+    fn exhausted(&self) -> bool {
+        self.spent.get() > MOST_WORK
     }
 
     /// `f`, one level down; `None` past the last ([`MOST_DEPTH`]).
@@ -404,13 +432,14 @@ impl<'a> Rewriter<'a> {
     /// none applies. (A claim that would make more alternatives than `split`
     /// allows stays as it is.)
     fn expand(&mut self, all: All, split: Split) -> Option<Any> {
-        let (mut open, mut done) = (VecDeque::from([all]), Any::new());
-        for _ in 0..MOST_RULES {
-            let Some(mut all) = open.pop_front() else {
-                return Some(done);
-            };
+        // With each, how many of its claims no rule applies to.
+        let (mut open, mut done) = (VecDeque::from([(0, all)]), Any::new());
+        while let Some((from, mut all)) = open.pop_front() {
+            if self.exhausted() {
+                return None;
+            }
             let others = open.len() + done.len();
-            let step = (0..all.len()).find_map(|n| {
+            let step = (from..all.len()).find_map(|n| {
                 let any = self.step(&all[n])?;
                 let few = any.len() <= 1 || split.allows(&all[n], others + any.len());
                 few.then_some((n, any))
@@ -420,14 +449,15 @@ impl<'a> Rewriter<'a> {
                 continue;
             };
             all.remove(n);
-            for new in any.into_iter().rev() {
-                let mut joined = all.clone();
+            let copies = vec![all; any.len()];
+            for (mut all, new) in copies.into_iter().zip(any).rev() {
                 let fresh = new.into_iter().filter(|c| !all.contains(c));
-                drop(joined.splice(n..n, fresh));
-                open.push_front(joined);
+                let fresh: All = fresh.collect();
+                all.splice(n..n, fresh);
+                open.push_front((n, all));
             }
         }
-        None
+        Some(done)
     }
 
     fn step(&mut self, c: &Claim) -> Option<Any> {

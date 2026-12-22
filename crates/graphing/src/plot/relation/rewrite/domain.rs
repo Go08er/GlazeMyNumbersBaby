@@ -12,6 +12,7 @@ impl Rewriter<'_> {
     /// The conditions for `e` to be defined, one for each of its operations
     /// that isn't defined everywhere (`functions.rs`).
     pub(super) fn domain(&mut self, e: &Expr, out: &mut All) {
+        self.spend_copy(e);
         if !Self::varies(e) {
             if self.rational(e).is_none() && self.enclosed(e).dec < Dec::Def {
                 out.push(Claim::Defined(e.clone()));

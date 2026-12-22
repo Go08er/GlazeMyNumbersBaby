@@ -72,6 +72,7 @@ impl Rewriter<'_> {
             return None;
         }
         let p = self.read(c.expr(), true)?;
+        self.spend_terms(p.len() * known.iter().map(Poly::len).sum::<usize>());
         if let Some(v) = value(&p, known) {
             return Some(c.of(&v));
         }
@@ -94,6 +95,7 @@ impl Rewriter<'_> {
     fn ruled_out(&mut self, p: &Poly, kept: &All) -> bool {
         kept.iter().any(|k| {
             let at_zero = self.read(k.expr(), true);
+            self.spend_terms(p.len() * at_zero.as_ref().map_or(0, Poly::len));
             let at_zero = at_zero.and_then(|k| value(&k, std::slice::from_ref(p)));
             at_zero.is_some_and(|v| !k.of(&v))
         })
@@ -160,16 +162,22 @@ impl Rewriter<'_> {
                 _ => None,
             });
             let few = open.len() + done.len() + 2 <= MOST_ALTERNATIVES;
-            let Some((n, e, line)) = not_zero.filter(|_| few) else {
+            let Some((n, e, mut line)) = not_zero.filter(|_| few) else {
                 done.push(all);
                 continue;
             };
-            for e in [neg(e.clone()), e] {
+            let mut sides = Vec::new();
+            for e in [e.clone(), neg(e)] {
                 let mut side = all.clone();
                 side[n] = Claim::Sign(e, Sign { strict: true, line });
                 if let Some(side) = self.settle(side, &All::new()) {
-                    open.push_front(side);
+                    sides.push(side);
+                    // The line is the edge of both, and drawn once.
+                    line = false;
                 }
+            }
+            for side in sides.into_iter().rev() {
+                open.push_front(side);
             }
         }
         done
@@ -190,7 +198,7 @@ impl Rewriter<'_> {
         let zeros = line.iter().filter(|c| matches!(c, Claim::Zero(_)));
         let known: Vec<Poly> = zeros.filter_map(|c| self.read(c.expr(), true)).collect();
         let mut holds = |c: &Claim| line.contains(c) || self.decide(c, &known, line) == Some(true);
-        area.iter().all(|c| holds(c))
+        area.iter().all(&mut holds)
     }
 
     /// Whether at most one of a curve's alternatives may be an area: two
