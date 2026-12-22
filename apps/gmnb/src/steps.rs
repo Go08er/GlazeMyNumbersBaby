@@ -41,6 +41,10 @@
 //! - `titles`: the same rows, a line on stderr: `titles: ` and each row's
 //!   `<theme>=<title>`, separated by `; ` (what a theme's table names it, or
 //!   its folder's name when it doesn't load);
+//! - `options`: a line `GMNB_STEPS: options` and the title of each option
+//!   row of the theme in Settings, as it was given (markup), separated by
+//!   `; `; `optiontext`: a line `GMNB_STEPS: optiontext` for each of those
+//!   rows and the texts it shows, as they read, separated by ` | `;
 //! - `slide:<class>:<v>,<v>,...`: the slider with that CSS class (in
 //!   Settings: `wc-opacity-slider`) set to each value in turn, all at once,
 //!   as a drag the toolkit reports faster than the screen shows it,
@@ -177,6 +181,7 @@ enum Step {
     UntilShown(String, Option<std::time::Instant>),
     SetHeldSwitch(bool),
     Options,
+    OptionText,
     Tiles,
     HoldColour,
     OpenHeld,
@@ -224,6 +229,7 @@ fn parse(spec: &str) -> VecDeque<Step> {
                 "appearance" => return Some(Step::Appearance),
                 "tiles" => return Some(Step::Tiles),
                 "options" => return Some(Step::Options),
+                "optiontext" => return Some(Step::OptionText),
                 _ => {}
             }
             let (what, arg) = part.trim().split_once(':')?;
@@ -813,6 +819,21 @@ fn next(win: Rc<Window>, steps: std::cell::RefCell<VecDeque<Step>>, gap: u64) {
                 .map(|row| row.title().to_string())
                 .collect();
             eprintln!("GMNB_STEPS: options {}", titles.join("; "));
+        }
+        Step::OptionText => {
+            for row in widgets(&win.widget().upcast()) {
+                if !row.has_css_class("wc-option-row") {
+                    continue;
+                }
+                let texts: Vec<String> = widgets(&row)
+                    .into_iter()
+                    .filter(|w| w.is_mapped())
+                    .filter_map(|w| w.downcast::<gtk::Label>().ok())
+                    .map(|label| label.text().to_string())
+                    .filter(|text| !text.is_empty())
+                    .collect();
+                eprintln!("GMNB_STEPS: optiontext {}", texts.join(" | "));
+            }
         }
         Step::Tiles => {
             let (drawn, all) = crate::layers::tile::drawn_in(win.widget().upcast_ref());

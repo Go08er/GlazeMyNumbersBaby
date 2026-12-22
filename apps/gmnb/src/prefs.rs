@@ -1409,7 +1409,10 @@ impl ThemeSettings {
                     Some(OptionValue::Text(v)) => ids.iter().position(|c| c == v).unwrap_or(0),
                     _ => 0,
                 };
+                // (Its texts are markup, as the other rows' are: a ComboRow
+                // alone starts with that off, and showed `don&apos;t`.)
                 let row = adw::ComboRow::builder()
+                    .use_markup(true)
                     .title(title)
                     .subtitle(subtitle)
                     .model(&gtk::StringList::new(&labels))

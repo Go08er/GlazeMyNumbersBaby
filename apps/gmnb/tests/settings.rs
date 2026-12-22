@@ -252,6 +252,67 @@ fn settings_has_a_sound_switch_and_a_volume_slider() {
     }
 }
 
+/// A theme with a row of each kind of option that has a title and a
+/// description beside it, each text with an apostrophe, `<` and `&`.
+const APOSTROPHES: &str = r##"
+local label = "Don't <b> & R"
+local description = "It doesn't <i> & so on"
+return {
+	api = 1,
+	name = "Texts",
+	options = {
+		{ id = "a", type = "toggle", label = label, description = description, default = true },
+		{ id = "b", type = "choice", label = label, description = description, default = "one",
+		  choices = { { id = "one", label = "Isn't <u> & one" }, { id = "two", label = "Two" } } },
+		{ id = "c", type = "color", label = label, description = description, default = "#336699" },
+		{ id = "d", type = "slider", label = label, description = description,
+		  min = 0, max = 1, step = 0.1, default = 0.5 },
+	},
+}
+"##;
+
+/// Every option row of a theme shows its title and its description as the
+/// theme wrote them. The drop-down's showed the markup they were escaped
+/// for (`don&apos;t`): libadwaita's ComboRow alone starts with
+/// `use-markup` off.
+#[test]
+fn an_options_texts_show_as_the_theme_wrote_them() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    let theme = Profile::new("texts");
+    let folder = theme.path("theme");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("theme.luau"), APOSTROPHES).unwrap();
+    let err = run(
+        &display,
+        &[
+            ("GMNB_THEME", ""),
+            ("GMNB_THEME_DIR", folder.to_str().unwrap()),
+            ("GMNB_SIZE", "500x700"),
+            ("GMNB_STEPS", "settings;wait:1500;optiontext;quit"),
+        ],
+        30_000,
+    );
+    let rows: Vec<Vec<&str>> = err
+        .lines()
+        .filter_map(|l| l.strip_prefix("GMNB_STEPS: optiontext "))
+        .map(|texts| texts.split(" | ").collect())
+        .collect();
+    assert_eq!(rows.len(), 4, "a row for each option: {err}");
+    for (row, kind) in rows.iter().zip(["toggle", "choice", "color", "slider"]) {
+        for text in ["Don't <b> & R", "It doesn't <i> & so on"] {
+            assert!(row.contains(&text), "the {kind}'s row shows {row:?}");
+        }
+    }
+    assert!(
+        rows[1].contains(&"Isn't <u> & one"),
+        "the drop-down shows {:?}",
+        rows[1]
+    );
+}
+
 /// In a narrow window the open History sheet keeps the keyboard's focus:
 /// Tab went first to the header's buttons under it (menu, keep on top,
 /// History, minimize, maximize, close), where Enter would have minimized
