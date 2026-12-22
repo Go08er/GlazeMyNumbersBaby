@@ -1267,11 +1267,15 @@ fn write(e: &mut W, s: &Scheme, family: &str, system_size: f64, opacity: f64) {
         .words(&["tnum"])
         .end()
         .kc("color", fg)
-        .key("hover");
-    flat_hover(e);
-    e.key("active");
-    flat_active(e);
-    e.kt("checked")
+        // (Laid over the day, so that the chosen one keeps its accent under
+        // its number.)
+        .kt("hover")
+        .kc("overlay", alpha(fg, 0.07))
+        .end()
+        .kt("active")
+        .kc("overlay", alpha(fg, 0.16))
+        .end()
+        .kt("checked")
         .kc("background", accent)
         .kc("color", on_accent)
         .end()

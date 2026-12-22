@@ -13,7 +13,7 @@ use gmnb_theme::layer::{
     DisplayValue, Failure, Frame, GlyphBox, Glyphs, KeyCell, Keys, LayerKind, Role,
 };
 use gmnb_theme::theme::{self, Source, Theme};
-use gmnb_theme::{Ctx, Op};
+use gmnb_theme::{Ctx, Op, css};
 
 /// A keypad of 4 rows of 4, the equals key last.
 fn cells() -> Vec<KeyCell> {
@@ -242,5 +242,37 @@ fn dapple_shades_a_window_to_its_edges() {
             }),
             "{w} by {h}: {shade:?}"
         );
+    }
+}
+
+/// A set bit and the calendar's chosen day keep what they are chosen by
+/// under the pointer and pressed: their text is in the colour that reads
+/// on it, and Aurora's was left on the page's own.
+#[test]
+fn what_is_chosen_stays_so_under_the_pointer() {
+    for id in ["aurora", "dapple", "glaze"] {
+        let mut theme = shipped(id);
+        for dark in [false, true] {
+            let ctx = Ctx {
+                dark,
+                options: theme::complete_options(&theme.def.options, &Default::default()),
+                ..Ctx::default()
+            };
+            let css = css::properties(&theme.style(&ctx).unwrap().style);
+            for path in ["programmer.bit", "date.calendar.day"] {
+                let of = |state: &str| {
+                    ["background-color", "background-image"]
+                        .map(|p| css[&css::property(&format!("{path}.{state}"), p)].clone())
+                };
+                let [color, image] = of("checked");
+                for state in ["checked-hover", "checked-active"] {
+                    let [c, i] = of(state);
+                    assert!(
+                        c == color && (image == "none" || i.ends_with(&image)),
+                        "{id}'s {path} {state} dark={dark}: {c} {i}, not {color} {image}"
+                    );
+                }
+            }
+        }
     }
 }

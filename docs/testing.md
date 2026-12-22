@@ -206,7 +206,8 @@ workspace tests:
 - `crates/gmnb-theme/tests/smoke.rs`: the three built-in themes, and the two
   GMNB came with before, load, give a style light and dark, opaque and
   see-through, and draw a frame of each of their layers, with no note; Glaze's
-  lip is there in a wide window, and Dapple's shade reaches a window's edges.
+  lip is there in a wide window, Dapple's shade reaches a window's edges, and
+  a set bit and the calendar's chosen day keep their colour under the pointer.
 - `crates/gmnb-theme/tests/contract.rs`: a Luau theme and a WebAssembly one
   load, style, draw and reload; a folder with both files doesn't load; a
   `theme.wasm` importing what `gmnb` doesn't offer is refused, and a
