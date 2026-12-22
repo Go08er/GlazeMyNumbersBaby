@@ -818,6 +818,7 @@ pub fn focus_ring(v: &ThemeValue, base: FocusRing, path: &str, notes: &mut Notes
     {
         ring.edge = edge;
     }
+    ring.lit_gap = 0.0;
     ring
 }
 

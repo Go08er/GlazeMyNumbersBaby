@@ -1182,9 +1182,13 @@ impl Keypad {
         // corners the key's grown as much (the toolkit's outline): one
         // line just outside it, and one just inside it where it stands
         // off the key (none over the key itself).
-        let gap = ring.offset - ring.width;
+        let lit = key.has_css_class("wc-eq")
+            || key.has_css_class("wc-on")
+            || key.state_flags().contains(gtk::StateFlags::CHECKED);
+        let offset = ring.offset + if lit { ring.lit_gap } else { 0.0 };
+        let gap = offset - ring.width;
         let lines = [
-            (ring.offset + edge.width, edge.width),
+            (offset + edge.width, edge.width),
             (gap, edge.width.min(gap)),
         ];
         for (out, line) in lines {

@@ -4019,6 +4019,14 @@ window.gmnb.own-focus :focus:focus-visible:not(text):not(entry):not(spinbutton):
   outline-offset: calc(var(--gmnb-focus-offset) - var(--gmnb-focus-width));
 }
 
+/* Round one filled with the accent it stands off, in the plain look. */
+window.gmnb.own-focus button.wc-eq:focus:focus-visible,
+window.gmnb.own-focus button.wc-on:focus:focus-visible,
+window.gmnb.own-focus button:checked:not(.wc-icon-button):focus:focus-visible,
+window.gmnb.own-focus toggle-group:not(.wc-panel-tabs)>toggle:checked:focus:focus-visible {
+  outline-offset: calc(var(--gmnb-focus-offset) - var(--gmnb-focus-width) + var(--gmnb-focus-lit-gap));
+}
+
 /* -------------------------------------------------------- scrollbars */
 
 /* DGMNB's thumb over a list (window.rs scroller): `scrollbar.inset` in

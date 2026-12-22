@@ -761,18 +761,16 @@ impl<'a, 'p> Frame<'a, 'p> {
     /// The ring round `id`, drawn in `r`, if it has the focus and shows it.
     pub fn ring_if_focused(&mut self, id: Id, r: Rect, radius: f32) {
         if self.ring(id) {
-            self.focus_ring(r, radius);
+            self.focus_ring(r, radius, false);
         }
     }
 
-    fn focus_ring(&mut self, r: Rect, radius: f32) {
+    /// `lit`: round a control filled with the accent.
+    fn focus_ring(&mut self, r: Rect, radius: f32, lit: bool) {
         let c = self.t.accent_text;
-        self.cv.rounded_border(
-            r.inset(-focus::OFFSET),
-            radius + focus::RADIUS_GROW,
-            c,
-            focus::WIDTH,
-        );
+        let out = focus::OFFSET + if lit { focus::LIT_GAP } else { 0.0 };
+        self.cv
+            .rounded_border(r.inset(-out), radius + out, c, focus::WIDTH);
     }
 
     // ------------------------------------------------------------ widgets
@@ -858,7 +856,8 @@ impl<'a, 'p> Frame<'a, 'p> {
             }
         }
         if self.ring(id) {
-            self.focus_ring(r, RADIUS);
+            let lit = matches!(look, KeyLook::Equals | KeyLook::Toggle(true));
+            self.focus_ring(r, RADIUS, lit);
         }
         if enabled {
             self.hit(id, r, Sense::Click, Some(msg), true);
@@ -914,7 +913,7 @@ impl<'a, 'p> Frame<'a, 'p> {
         let inner = r.inset_xy(pad, 0.0);
         self.label_fit(inner, label, st, txt::BUTTON_MIN_SIZE, fg, Align::Center);
         if self.ring(id) {
-            self.focus_ring(r, RADIUS);
+            self.focus_ring(r, RADIUS, lit);
         }
         if enabled {
             self.hit(id, r, Sense::Click, Some(msg), true);
@@ -972,7 +971,7 @@ impl<'a, 'p> Frame<'a, 'p> {
         };
         self.icon(r, d, ctl::ICON_BUTTON_ICON, c);
         if self.ring(id) {
-            self.focus_ring(r, rad);
+            self.focus_ring(r, rad, false);
         }
         if enabled {
             self.hit(id, r, Sense::Click, Some(msg), true);
@@ -999,7 +998,7 @@ impl<'a, 'p> Frame<'a, 'p> {
             self.cv.rounded(r, shape::ROW_RADIUS, t.hover);
         }
         if self.ring(id) {
-            self.focus_ring(r, shape::ROW_RADIUS);
+            self.focus_ring(r, shape::ROW_RADIUS, false);
         }
         self.hit(id, r, Sense::Click, Some(msg), true);
         if let Some(h) = self.hits.last_mut().filter(|h| h.id == id) {
@@ -1137,6 +1136,7 @@ impl<'a, 'p> Frame<'a, 'p> {
             self.focus_ring(
                 Rect::new(kx - b / 2.0, r.cy() - b / 2.0, b, b),
                 focus::SLIDER_RADIUS,
+                false,
             );
         }
         self.hit(id, r, Sense::Drag, None, true);
@@ -1207,7 +1207,8 @@ impl<'a, 'p> Frame<'a, 'p> {
         let before = self.hits.len();
         self.hit(id, r, Sense::Scroll, None, false);
         let hit = (self.hits.len() > before).then_some(before);
-        self.push_clip(r);
+        // As wide as the focus ring of a control at its edge.
+        self.push_clip(r.inset_xy(-focus::OFFSET, 0.0));
         let s = self.scrolls.entry(id).or_default();
         s.view = r.h;
         s.offset = s.offset.clamp(0.0, s.max());
@@ -1264,7 +1265,7 @@ impl<'a, 'p> Frame<'a, 'p> {
             n.focusable = focusable;
         }
         if focusable && self.ring(id) {
-            self.focus_ring(r.inset(focus::SCROLL_INSET), focus::SCROLL_RADIUS);
+            self.focus_ring(r.inset(focus::SCROLL_INSET), focus::SCROLL_RADIUS, false);
         }
     }
 

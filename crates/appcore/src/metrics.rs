@@ -161,10 +161,12 @@ pub mod shape {
 pub mod focus {
     /// The ring's line width.
     pub const WIDTH: f32 = 2.0;
-    /// The ring's distance from the control.
+    /// The ring's outer edge from the control's, and its corners' radius
+    /// beyond the control's.
     pub const OFFSET: f32 = 2.0;
-    /// The ring's corner radius is the control's plus this.
-    pub const RADIUS_GROW: f32 = 2.0;
+    /// It stands this much further off a control filled with the accent
+    /// ("="), which would only look a little larger with it.
+    pub const LIT_GAP: f32 = 2.0;
     /// A scroll view's ring: its distance inside the view...
     pub const SCROLL_INSET: f32 = 3.0;
     /// ...and its corner radius.

@@ -650,6 +650,7 @@ pub static ROWS: &[Row] = &[
                 width: 1.0,
                 color: bg,
             }),
+            lit_gap: metrics::focus::LIT_GAP,
         })
     }),
     // -- Header and window buttons.
@@ -1703,6 +1704,7 @@ pub fn neutral(kind: &Kind) -> Value {
             offset: 0.0,
             radius: None,
             edge: None,
+            lit_gap: 0.0,
         }),
         Kind::Text => Value::Text(Text {
             color: TRANSPARENT,
