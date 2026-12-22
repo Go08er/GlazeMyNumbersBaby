@@ -749,6 +749,13 @@ pub mod graph {
     pub const AXIS_WIDTH: f32 = 1.3;
     /// `graph.canvas.fill_opacity`.
     pub const FILL_OPACITY: f32 = 0.18;
+    /// The stripes over an area where a relation isn't known
+    /// (`appcore::graph::Stripes`): from one to the next, how wide one is,
+    /// its opacity, and that of the wash between them.
+    pub const UNKNOWN_PERIOD: f32 = 8.0;
+    pub const UNKNOWN_STRIPE: f32 = 1.25;
+    pub const UNKNOWN_STRIPE_OPACITY: f32 = 0.7;
+    pub const UNKNOWN_WASH_OPACITY: f32 = 0.05;
     /// `graph.canvas.trace.hair_opacity` and the hair's width.
     pub const HAIR_OPACITY: f32 = 0.45;
     pub const HAIR_WIDTH: f32 = 1.0;
@@ -762,6 +769,11 @@ pub mod graph {
     pub const BUBBLE_H: f32 = 28.0;
     pub const BUBBLE_OFFSET: f32 = 14.0;
     pub const BUBBLE_EDGE: f32 = 6.0;
+    /// The note that not everything is drawn, a bubble in the canvas's
+    /// bottom left corner: a dot for each equation it is about, its radius,
+    /// and the step from one to the next (and to the words).
+    pub const NOTE_DOT_RADIUS: f32 = 4.0;
+    pub const NOTE_DOT_STEP: f32 = 13.0;
     /// `graph.toolbar`: its distance from the canvas's right and top,
     /// width, padding left and top (the same below), the button's size
     /// and the step past it.

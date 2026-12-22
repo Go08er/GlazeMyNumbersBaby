@@ -1,16 +1,20 @@
 //! Graphing session state that outlives the widgets: saved equations
 //! (text, colour, line style, visibility), validated on restore, and the
-//! limits both twins enforce on input; and how a variable's slider and the
-//! trace cursor move.
+//! limits both twins enforce on input; how a variable's slider and the
+//! trace cursor move; and how what a plot doesn't know is shown and said.
 
+use std::f64::consts::FRAC_1_SQRT_2;
 use std::time::{Duration, Instant};
 
 use graphing::equation::LineStyle;
+use graphing::plot::total_area;
 use graphing::trace;
 use graphing::variable::Variable;
+use graphing::{Plot, Viewport};
 use serde::{Deserialize, Serialize};
 
 use crate::input::{Key, KeyPress, Named};
+use crate::metrics::graph as mg;
 
 /// Longest equation text the apps accept (typed, pasted or restored).
 pub const MAX_EQUATION_CHARS: usize = 1000;
@@ -259,6 +263,81 @@ pub fn trace_cursor(at: Option<(f64, f64)>, size: (f64, f64)) -> (f64, f64) {
     let (dx, dy) = trace::ACTIVE_TRACE_START_OFFSET_PX;
     at.filter(|p| (0.0..size.0).contains(&p.0) && (0.0..size.1).contains(&p.1))
         .unwrap_or((size.0 / 2.0 + dx, size.1 / 2.0 + dy))
+}
+
+/// How an area where a relation is neither proven nor ruled out
+/// ([`Plot::unknown`]) is painted, in the equation's colour: striped, as a
+/// filled region never is, over a faint wash, so that an area too small to
+/// meet a stripe shows too.
+///
+/// It is a linear gradient, repeated: opacities (`stops`, each at its place
+/// from 0 to 1) from `from` to `to`, two points of the canvas in pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stripes {
+    pub from: (f32, f32),
+    pub to: (f32, f32),
+    pub stops: [(f32, f32); 6],
+}
+
+impl Stripes {
+    /// The stripes of the `n`th plot of a view. They move with the graph.
+    /// Every other plot's lean the other way, and each pair's lie a third
+    /// of the way on from the last pair's, so that areas on top of each
+    /// other all show.
+    pub fn of(n: usize, view: &Viewport) -> Stripes {
+        let period = f64::from(mg::UNKNOWN_PERIOD);
+        let lean = if n.is_multiple_of(2) { 1.0 } else { -1.0 };
+        // One pixel across the stripes.
+        let (dx, dy) = (FRAC_1_SQRT_2, lean * FRAC_1_SQRT_2);
+        let (x, y) = view.to_screen(0.0, 0.0);
+        let start = (x * dx + y * dy + (n / 2) as f64 * period / 3.0).rem_euclid(period);
+        let point = |t: f64| ((t * dx) as f32, (t * dy) as f32);
+
+        // Its edges fade over a pixel, half of it outside the stripe:
+        // neither toolkit smooths a gradient's steps.
+        let half = mg::UNKNOWN_STRIPE / 2.0;
+        let (inner, outer) = (
+            (half - 0.5) / mg::UNKNOWN_PERIOD,
+            (half + 0.5) / mg::UNKNOWN_PERIOD,
+        );
+        let (stripe, wash) = (mg::UNKNOWN_STRIPE_OPACITY, mg::UNKNOWN_WASH_OPACITY);
+        Stripes {
+            from: point(start),
+            to: point(start + period),
+            stops: [
+                (0.0, wash),
+                (0.5 - outer, wash),
+                (0.5 - inner, stripe),
+                (0.5 + inner, stripe),
+                (0.5 + outer, wash),
+                (1.0, wash),
+            ],
+        }
+    }
+}
+
+/// The share of the view that can be unknown without a word: at 1920x1080 a
+/// patch 64 pixels across. Specks along a curve stay below it.
+const UNNOTICED_SHARE: f64 = 0.002;
+
+/// Whether `plot`, of `view`, leaves enough of its equation out to say so
+/// ([`not_all_drawn`]): its work budget ran out, or some of the equation is
+/// finer than the pixels.
+pub fn leaves_out(plot: &Plot, view: &Viewport) -> bool {
+    let share = total_area(&plot.unknown) / (view.x_span() * view.y_span());
+    plot.has_missing_data || share > UNNOTICED_SHARE
+}
+
+/// What the note on the graph says when an equation isn't drawn in full.
+/// Zooming in helps, whatever the reason. (Upstream is told too and says
+/// nothing: `hasMissingData`, RenderMain.cpp:257-258.)
+// TODO: a placeholder until its wording is decided.
+pub const NOT_ALL_DRAWN: &str = "Not everything is drawn";
+
+/// The note as a screen reader says it, which can't tell the equations by
+/// the colours of its dots: with `equations`, as typed.
+pub fn not_all_drawn(equations: &[&str]) -> String {
+    format!("{NOT_ALL_DRAWN}: {}", equations.join("; "))
 }
 
 /// "Number precision": how many significant digits each number typed in
@@ -556,6 +635,69 @@ mod tests {
         let left = KeyPress::named(Named::Left).ctrl();
         keys.key(&left, true);
         assert_eq!(keys.step((3.0, 10.0), size), (0.0, 10.0));
+    }
+
+    /// How far across its stripes a point is from the nearest one's middle.
+    fn off_stripe(s: &Stripes, (x, y): (f64, f64)) -> f64 {
+        let (dx, dy) = (
+            f64::from(s.to.0 - s.from.0),
+            f64::from(s.to.1 - s.from.1),
+        );
+        let period = dx.hypot(dy);
+        let along = (x - f64::from(s.from.0)) * dx + (y - f64::from(s.from.1)) * dy;
+        ((along / period).rem_euclid(period) - period / 2.0).abs()
+    }
+
+    /// Stripes keep their place on the graph as it is panned, and two
+    /// plots' never cover each other: they cross, or lie side by side.
+    #[test]
+    fn stripes_stay_on_the_graph_and_apart() {
+        let view = Viewport::default_for_size(760.0, 700.0);
+        let mut panned = view;
+        panned.pan_pixels(37.0, -11.5);
+        for n in 0..6 {
+            let (before, after) = (Stripes::of(n, &view), Stripes::of(n, &panned));
+            for p in [(100.0, 50.0), (3.0, 640.5)] {
+                let moved = (p.0 + 37.0, p.1 - 11.5);
+                let off = off_stripe(&before, p) - off_stripe(&after, moved);
+                assert!(off.abs() < 1e-3, "{n}: {off}");
+            }
+        }
+        let across = |n| {
+            let s = Stripes::of(n, &view);
+            (s.to.0 - s.from.0) * (s.to.1 - s.from.1)
+        };
+        assert!(across(0) * across(1) < 0.0, "they cross");
+        let mut on_first = view.to_screen(0.0, 0.0);
+        on_first.0 += f64::from(mg::UNKNOWN_PERIOD) / 2.0 / FRAC_1_SQRT_2;
+        assert!(off_stripe(&Stripes::of(0, &view), on_first) < 1e-3);
+        for n in [2, 4] {
+            let off = off_stripe(&Stripes::of(n, &view), on_first);
+            assert!(off > f64::from(mg::UNKNOWN_STRIPE), "{n}: {off}");
+        }
+    }
+
+    /// A plot says it isn't whole when its budget ran out or a patch of it
+    /// is unknown, not for a speck.
+    #[test]
+    fn a_plot_says_when_it_leaves_something_out() {
+        let view = Viewport::new(0.0, 100.0, 0.0, 100.0, 1000.0, 1000.0);
+        let square = |side: f64| {
+            let at = graphing::Point::new;
+            vec![at(5.0, 5.0), at(5.0 + side, 5.0), at(5.0 + side, 5.0 + side), at(5.0, 5.0 + side)]
+        };
+        let unknown = |side| Plot {
+            unknown: vec![square(side)],
+            ..Plot::default()
+        };
+        assert!(!leaves_out(&Plot::default(), &view));
+        assert!(!leaves_out(&unknown(0.05), &view));
+        assert!(leaves_out(&unknown(10.0), &view));
+        let spent = Plot {
+            has_missing_data: true,
+            ..Plot::default()
+        };
+        assert!(leaves_out(&spent, &view));
     }
 
     /// The held arrows make up for the ticks a slow frame took, but for a
