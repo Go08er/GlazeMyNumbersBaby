@@ -137,6 +137,10 @@ fn msg(m: Msg) -> AppMsg {
     AppMsg::Graph(m)
 }
 
+/// The narrow window's header buttons, by their names.
+pub const GRAPH_BUTTON: &str = "Graph (Ctrl+Home)";
+pub const EQUATIONS_BUTTON: &str = "Equations";
+
 fn eq_field(eq: EquationId) -> ui::Id {
     id(("eq", eq))
 }
@@ -314,6 +318,17 @@ impl GraphPage {
 
     pub fn narrow_toggle(&self, width: f32) -> Option<bool> {
         (width < WIDE).then_some(self.show_graph)
+    }
+
+    /// Where the focus lands on the page: narrow, the header's button of
+    /// what shows, wide, the first equation, as upstream's
+    /// SetDefaultFocus (GraphingCalculator.xaml.cs:244-254).
+    pub fn landing(&self, width: f32) -> ui::Id {
+        match self.narrow_toggle(width) {
+            Some(true) => id(("hdr", GRAPH_BUTTON)),
+            Some(false) => id(("hdr", EQUATIONS_BUTTON)),
+            None => self.rows.first().map_or(id("eq-add"), |r| eq_field(r.id)),
+        }
     }
 
     /// Whether an equation's style or the graph's settings are open.

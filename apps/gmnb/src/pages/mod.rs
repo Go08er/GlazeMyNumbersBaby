@@ -138,6 +138,10 @@ pub trait Page {
     /// The window is switching to a different page.
     fn deactivate(&self) {}
 
+    /// Where the keyboard's focus lands on the page (upstream's
+    /// SetDefaultFocus, `Window::land`).
+    fn landing(&self) -> gtk::Widget;
+
     /// Closes what of the page's another page's showing closes, as
     /// upstream's MainPage does as it shows Date or a calculator
     /// (`Window::set_mode`): the calculator's History and Memory sheet as
@@ -192,6 +196,9 @@ pub trait Page {
 
     /// Persist page state into the store (called on close).
     fn save(&self) {}
+
+    /// The calculator's docked lists tapped, for `GMNB_STEPS`' `tappanel`.
+    fn tap_lists(&self) {}
 
     /// The value of the variable `name` as the page's model holds it
     /// (Graphing's graph, which draws with it), for `GMNB_STEPS`' `var`.

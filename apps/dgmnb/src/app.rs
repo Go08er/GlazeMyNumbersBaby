@@ -441,14 +441,44 @@ impl App {
         self.theme = Theme::new(dark, accent);
     }
 
-    fn wide(&self) -> bool {
-        self.gfx.as_ref().is_some_and(|g| {
-            let s = g
-                .window
-                .inner_size()
-                .to_logical::<f32>(g.window.scale_factor());
-            s.width >= calc::WIDE
+    /// The window's width, 0 before there is one.
+    fn width(&self) -> f32 {
+        self.gfx.as_ref().map_or(0.0, |g| {
+            let s = g.window.inner_size();
+            s.to_logical::<f32>(g.window.scale_factor()).width
         })
+    }
+
+    fn wide(&self) -> bool {
+        self.width() >= calc::WIDE
+    }
+
+    /// Where the focus lands: on what Windows Calculator's MainPage and
+    /// pages give it to (SetDefaultFocus, MainPage.xaml.cs:111-129) as the
+    /// app starts, the mode changes, the navigation or Settings closes, and
+    /// keep on top begins and ends. In Settings, on the theme
+    /// (Settings.xaml.cs:63).
+    fn landing(&self) -> Option<ui::Id> {
+        if self.settings {
+            return Some(theme_button(&self.store.data.borrow().theme));
+        }
+        match self.mode.page() {
+            PageKind::Calculator => Some(calc::result()),
+            PageKind::Converter => Some(conv::value_field(1)),
+            PageKind::Date => self.date.as_ref().map(DatePage::landing),
+            PageKind::Graphing => self.graph.as_ref().map(|g| g.landing(self.width())),
+        }
+    }
+
+    /// Opens the navigation, the focus staying on the button that did, or
+    /// closes it, however it closes (MainPage.xaml.cs:377-390).
+    fn show_nav(&mut self, open: bool) {
+        self.nav = open;
+        self.input.focus = if open {
+            Some(id("nav-close"))
+        } else {
+            self.landing()
+        };
     }
 
     fn set_mode(&mut self, mode: ViewMode) {
@@ -473,7 +503,6 @@ impl App {
         if mode != ViewMode::Standard {
             self.set_compact(false);
         }
-        self.input.focus = None;
         self.popup_return = None;
         let store = &self.store;
         match mode.page() {
@@ -516,6 +545,7 @@ impl App {
             }
         }
         self.store.data.borrow_mut().mode = mode.key().into();
+        self.input.focus = self.landing();
         self.redraw();
     }
 
@@ -524,6 +554,7 @@ impl App {
             return;
         }
         self.compact = on;
+        self.input.focus = self.landing();
         if let Some(g) = &self.gfx {
             let size = if on {
                 LogicalSize::new(320.0, 420.0)
@@ -638,12 +669,13 @@ impl App {
 
     fn dispatch(&mut self, el: &ActiveEventLoop, msg: Msg) {
         match msg {
-            Msg::Nav(open) => self.nav = open,
+            Msg::Nav(open) => self.show_nav(open),
             Msg::Mode(m) => self.set_mode(m),
             Msg::Settings(open) => {
                 self.settings = open;
                 self.nav = false;
                 self.licences = false;
+                self.input.focus = self.landing();
             }
             Msg::Licences(open) => self.licences = open,
             Msg::Theme(t) => {
@@ -882,11 +914,24 @@ impl App {
                     self.input.focus,
                     &mut self.popup_return,
                 );
-                let back = back.filter(|f| self.hits.iter().any(|h| h.id == *f));
+                let back = back
+                    .filter(|f| self.hits.iter().any(|h| h.id == *f))
+                    .or_else(|| self.landing());
                 if back != self.input.focus {
                     self.input.focus = back;
                     again = true;
                 }
+            }
+            // A list that came back as the page was laid out anew took the
+            // place of the one with the focus.
+            if self.mode.page() == PageKind::Calculator
+                && let Some(tab) = self
+                    .calc
+                    .as_ref()
+                    .and_then(|c| c.list_gone(self.input.focus))
+            {
+                self.input.focus = Some(tab);
+                again = true;
             }
             // A focused scroll view whose content now fits isn't a stop
             // any more: let go of it.
@@ -1178,6 +1223,11 @@ impl App {
     fn pointer_released(&mut self, el: &ActiveEventLoop) {
         let pressed = self.input.pressed.take();
         self.drag = None;
+        // Up on what it went down on, a control or none: a tap.
+        let tap = self.input.pointer.filter(|_| pressed == self.input.hover);
+        if let Some(calc) = self.calc.as_mut() {
+            calc.tapped(tap);
+        }
         if let Some(p) = pressed
             && self.input.hover == Some(p)
             && let Some(msg) = self
@@ -1699,11 +1749,14 @@ impl App {
             return true;
         }
         if self.nav {
-            self.nav = false;
+            self.show_nav(false);
             return true;
         }
         match self.mode.page() {
-            PageKind::Calculator => self.calc.as_mut().is_some_and(|p| p.popup.take().is_some()),
+            PageKind::Calculator => {
+                let (mut cx, calc, ..) = self.cx_parts();
+                calc.as_mut().is_some_and(|p| p.close_popup(&mut cx))
+            }
             PageKind::Converter => self.conv.as_mut().is_some_and(|p| p.close_popup()),
             PageKind::Date => {
                 let (mut cx, _, _, date, _) = self.cx_parts();
@@ -1731,6 +1784,11 @@ impl App {
         };
         self.input.focus = Some(ids[next]);
         self.input.focus_visible = true;
+        // Tab into a text field selects what is in it, as Windows' text
+        // boxes do (a click places the caret).
+        if let Some(e) = self.field(ids[next]) {
+            e.select_all();
+        }
         self.reveal(ids[next]);
         self.sync_ime();
         self.redraw();
@@ -1758,7 +1816,7 @@ impl App {
         match page {
             PageKind::Calculator => {
                 if let Some(p) = calc {
-                    p.paste(&text);
+                    p.pasted(&text, &mut cx);
                 }
             }
             PageKind::Converter => {
@@ -2077,6 +2135,8 @@ impl ApplicationHandler<UserEvent> for App {
             surface,
             adapter,
         });
+        // Now that the window has a width.
+        self.input.focus = self.landing();
         let now = Instant::now();
         if self.dev.screenshot.is_some() {
             let delay = env("SCREENSHOT_DELAY_MS")
@@ -2319,6 +2379,9 @@ impl ApplicationHandler<UserEvent> for App {
                     Gesture::Cancel | Gesture::PinchStart => {
                         self.input.pressed = None;
                         self.drag = None;
+                        if let Some(calc) = self.calc.as_mut() {
+                            calc.tapped(None);
+                        }
                     }
                     Gesture::Zoom { x, y, factor } => {
                         if self.mode == ViewMode::Graphing
@@ -2487,13 +2550,13 @@ pub(crate) fn draw_header(
                     && c.wants_history_button(wide)
                 {
                     if c.history_lit() {
-                        f.light(id(("hdr", "History (Ctrl+H)")));
+                        f.light(id(("hdr", calc::HISTORY_BUTTON)));
                     }
                     rbtn(
                         f,
                         &mut rx,
                         appcore::icons::HISTORY,
-                        "History (Ctrl+H)",
+                        calc::HISTORY_BUTTON,
                         Msg::Calc(calc::Msg::OpenPanel(calc::Tab::History)),
                         None,
                     );
@@ -2512,13 +2575,13 @@ pub(crate) fn draw_header(
                     && c.wants_history_button(wide)
                 {
                     if c.history_lit() {
-                        f.light(id(("hdr", "History (Ctrl+H)")));
+                        f.light(id(("hdr", calc::HISTORY_BUTTON)));
                     }
                     rbtn(
                         f,
                         &mut rx,
                         appcore::icons::HISTORY,
-                        "History (Ctrl+H)",
+                        calc::HISTORY_BUTTON,
                         Msg::Calc(calc::Msg::OpenPanel(calc::Tab::History)),
                         None,
                     );
@@ -2532,7 +2595,7 @@ pub(crate) fn draw_header(
                         f,
                         &mut rx,
                         appcore::icons::GRAPHING,
-                        "Graph (Ctrl+Home)",
+                        graph::GRAPH_BUTTON,
                         Msg::Graph(graph::Msg::ShowGraph(true)),
                         Some(showing_graph),
                     );
@@ -2540,7 +2603,7 @@ pub(crate) fn draw_header(
                         f,
                         &mut rx,
                         appcore::icons::FUNCTION,
-                        "Equations",
+                        graph::EQUATIONS_BUTTON,
                         Msg::Graph(graph::Msg::ShowGraph(false)),
                         Some(!showing_graph),
                     );
@@ -2744,7 +2807,7 @@ pub(crate) fn draw_settings(f: &mut Frame, body: Rect, s: &Settings, desktop: De
     {
         let c = seg.cell(1, 3, 0, i, 4.0);
         f.button(
-            id(("theme", key)),
+            theme_button(key),
             c,
             label,
             BODY,
@@ -2891,6 +2954,11 @@ pub(crate) fn draw_settings(f: &mut Frame, body: Rect, s: &Settings, desktop: De
     }
     y += card.h + 16.0;
     f.scroll_end(sid, area, y + off - area.y);
+}
+
+/// Settings' button for the theme `key`.
+fn theme_button(key: &str) -> ui::Id {
+    id(("theme", key))
 }
 
 /// Settings' number precision slider.

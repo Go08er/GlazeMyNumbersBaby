@@ -21,13 +21,11 @@ use crate::widgets::width_bin::{Cells, FixedBin, Strip, WidthBin};
 use appcore::KeyPress;
 use appcore::input::{self, Action};
 use appcore::keys::{self, KEY_HYP, KEY_SECOND, KEY_TRIG_SECOND};
+use appcore::metrics::calc::{Docked, docked};
 use appcore::modes::ViewMode;
 use gmnb_theme::Style;
 use gmnb_theme::events::KeyKind;
 use gmnb_theme::types::{Spacing, Value};
-
-/// Width at which history/memory docks beside the keypad.
-const WIDE_PX: i32 = appcore::metrics::calc::WIDE as i32;
 
 pub struct CalculatorPage {
     ctx: Rc<Ctx>,
@@ -66,7 +64,9 @@ pub struct CalculatorPage {
     sheet: adw::BottomSheet,
     sheet_holder: gtk::Box,
     history_btn: gtk::Button,
-    wide: Cell<bool>,
+    /// The layout that has the lists beside the keypad, while the window
+    /// is wide enough for one.
+    docked: Cell<Option<Docked>>,
     /// Set while pushing VM state into widgets, so their change signals
     /// don't feed back into the VM.
     syncing: Cell<bool>,
@@ -86,6 +86,8 @@ pub struct CalculatorPage {
     /// Whether the memory was empty when last synced: a change is
     /// upstream's IsMemoryEmpty changing (Calculator.xaml.cs:483-487).
     memory_empty: Cell<bool>,
+    /// Whether an error showed when last synced.
+    had_error: Cell<bool>,
 }
 
 /// The panel's tab `name`, as `last_list` keeps it.
@@ -155,6 +157,9 @@ fn chevron_menu(ctx: &Ctx, label: &str, class: &str, popover: &gtk::Popover) -> 
 impl CalculatorPage {
     pub fn new(ctx: Rc<Ctx>) -> Rc<Self> {
         let display = Display::new(64.0);
+        // Where the focus lands (`landing`), and a stop for Tab as
+        // upstream's result.
+        display.set_focusable(true);
         // The readout is exactly `display.heights` high (`sync_display`).
         let display_bin = FixedBin::new(&display);
 
@@ -278,7 +283,7 @@ impl CalculatorPage {
             sheet,
             sheet_holder,
             history_btn,
-            wide: Cell::new(false),
+            docked: Cell::new(None),
             syncing: Cell::new(false),
             programmer: Cell::new(false),
             compact_btn: icon_toggle(paths::KEEP_ON_TOP, "Keep on top (Alt+Up)"),
@@ -287,32 +292,29 @@ impl CalculatorPage {
             left: Cell::new(false),
             last_list: Cell::new(None),
             memory_empty: Cell::new(true),
+            had_error: Cell::new(false),
         });
         {
-            // The sheet opened: the list it shows is its last.
+            // The sheet opened: the list it shows is its last, and it has
+            // the focus, as a flyout does upstream. Closed: the focus goes
+            // to the button that opens it on that list (HistoryFlyout_Closed
+            // and OnMemoryFlyoutClosed, Calculator.xaml.cs:679-688, 806-820).
             let weak = Rc::downgrade(&page);
             page.sheet.connect_open_notify(move |sheet| {
-                if sheet.is_open()
-                    && let Some(p) = weak.upgrade()
-                {
+                let Some(p) = weak.upgrade() else { return };
+                if sheet.is_open() {
                     p.last_list.set(Some(list_name(&p.panel.current_tab())));
+                    p.panel.focus_tabs();
+                } else {
+                    p.sheet_opener().grab_focus();
                 }
             });
-            // Upstream's DockPanelTapped (Calculator.xaml.cs:898-907), on
-            // its docked pivot (Calculator.xaml:1173-1176): a press of the
-            // pointer or a touch anywhere on the docked lists forgets the
-            // sheet's last list. Seen first (the capture phase) and never
-            // claimed: the lists' rows and buttons take the press as
-            // before. A tab chosen with the keys is no tap.
-            let tap = gtk::GestureClick::new();
-            tap.set_propagation_phase(gtk::PropagationPhase::Capture);
             let weak = Rc::downgrade(&page);
-            tap.connect_pressed(move |_, _, _, _| {
+            on_tap(&page.side, move || {
                 if let Some(p) = weak.upgrade() {
                     p.last_list.set(None);
                 }
             });
-            page.side.add_controller(tap);
         }
         {
             let weak = Rc::downgrade(&page);
@@ -332,11 +334,14 @@ impl CalculatorPage {
             });
         }
         {
-            // The sheet is DGMNB's share of the page's height.
+            // The sheet is DGMNB's share of the page's height, and the
+            // layout goes by the window's size. (Told of a new width too.)
             let weak = Rc::downgrade(&page);
             page.root.connect_height(move |h| {
                 if let Some(p) = weak.upgrade() {
                     p.fit_sheet(h);
+                    let window = p.root.root().map_or(h, |r| r.height());
+                    p.set_docked(docked(p.root.width() as f32, window as f32));
                 }
             });
         }
@@ -346,16 +351,6 @@ impl CalculatorPage {
         page.ensure_mode_built(CalcMode::Standard);
         page.wire_panel();
         page.install_display_menu();
-
-        let weak = Rc::downgrade(&page);
-        root.connect_width(move |w| {
-            if let Some(p) = weak.upgrade() {
-                let wide = w >= WIDE_PX;
-                if wide != p.wide.get() {
-                    p.set_wide(wide);
-                }
-            }
-        });
 
         if let Some(state) = ctx
             .store
@@ -531,7 +526,7 @@ impl CalculatorPage {
         toggle.connect_clicked(move |_| {
             if let Some(p) = weak.upgrade() {
                 p.panel.show_tab("memory");
-                if !p.wide.get() {
+                if !p.wide() {
                     p.sheet.set_open(true);
                 }
             }
@@ -572,8 +567,8 @@ impl CalculatorPage {
             r.set_visible(!on);
         }
         self.history_btn
-            .set_visible(!on && !self.wide.get() && !self.programmer.get());
-        self.side_bin.set_visible(!on && self.wide.get());
+            .set_visible(!on && !self.wide() && !self.programmer.get());
+        self.side_bin.set_visible(!on && self.wide());
         if let Some(pad) = self.keypads.borrow().get(&CalcMode::Standard) {
             pad.set_compact(on);
         }
@@ -974,9 +969,7 @@ impl CalculatorPage {
             if let Some(p) = weak.upgrade() {
                 p.vm.borrow_mut().history_recall(i);
                 p.sync(None);
-                if !p.wide.get() {
-                    p.sheet.set_open(false);
-                }
+                p.recalled();
             }
         });
         let weak = Rc::downgrade(self);
@@ -1013,8 +1006,8 @@ impl CalculatorPage {
                     }
                 }
                 p.sync(None);
-                if op == MemOp::Recall && !p.wide.get() {
-                    p.sheet.set_open(false);
+                if op == MemOp::Recall {
+                    p.recalled();
                 }
             }
         });
@@ -1027,9 +1020,29 @@ impl CalculatorPage {
         });
     }
 
+    /// The window's layout is `docked` now. Each change to one with the
+    /// lists beside the keypad runs upstream's UpdatePanelViewState
+    /// (OnLayoutVisualStateCompleted, Calculator.xaml.cs:494-497), from
+    /// another such one too.
+    fn set_docked(&self, docked: Option<Docked>) {
+        let was = self.docked.replace(docked);
+        if was.is_some() != docked.is_some() {
+            self.set_wide(docked.is_some());
+        }
+        if was != docked {
+            self.show_last_list(true, true);
+        }
+    }
+
+    /// Whether the lists are beside the keypad.
+    fn wide(&self) -> bool {
+        self.docked.get().is_some()
+    }
+
     fn set_wide(&self, wide: bool) {
-        self.wide.set(wide);
         let root = &self.panel.root;
+        // The panel moves, and what had the focus in it loses it.
+        let focused = self.sheet.is_open() || self.focus().is_some_and(|f| f.is_ancestor(root));
         if let Some(parent) = root.parent().and_downcast::<gtk::Box>() {
             parent.remove(root);
         }
@@ -1045,11 +1058,55 @@ impl CalculatorPage {
         for t in self.mem_toggles.borrow().iter() {
             t.set_visible(!wide);
         }
-        // Docked: upstream's layout visual state runs its
-        // UpdatePanelViewState (OnLayoutVisualStateCompleted,
-        // Calculator.xaml.cs:494-497).
-        if wide {
-            self.show_last_list(true, true);
+        if focused {
+            self.display.grab_focus();
+        }
+    }
+
+    // ------------------------------------------------------------- focus
+
+    /// What in the window has the keyboard's focus.
+    fn focus(&self) -> Option<gtk::Widget> {
+        self.root.root().and_then(|r| r.focus())
+    }
+
+    /// Gives the focus to `w`, unless an open flyout has it.
+    fn focus_on(&self, w: &impl IsA<gtk::Widget>) {
+        let flyout = |f: gtk::Widget| f.ancestor(gtk::Popover::static_type()).is_some();
+        if !self.focus().is_some_and(flyout) {
+            w.grab_focus();
+        }
+    }
+
+    /// The button that opens the sheet on the list it shows; where that is
+    /// off (the memory is empty now) or gone, the next best.
+    fn sheet_opener(&self) -> gtk::Widget {
+        if self.panel.current_tab() == "history" && self.history_btn.get_visible() {
+            return self.history_btn.clone().upcast();
+        }
+        let toggles = self.mem_toggles.borrow();
+        toggles
+            .iter()
+            .chain(self.prog_mem_toggle.borrow().iter())
+            .find(|t| on_screen(*t) && t.get_sensitive())
+            .map_or_else(|| self.memory_add(), |t| t.clone().upcast())
+    }
+
+    /// M+; the result where there is none, or an error turns it off.
+    fn memory_add(&self) -> gtk::Widget {
+        let add = self.memory_button(B::MemoryAdd);
+        add.filter(gtk::Widget::get_sensitive)
+            .unwrap_or_else(|| self.display.clone().upcast())
+    }
+
+    /// A History or Memory item was recalled: the sheet closes, or the
+    /// result has the focus (OnHistoryItemClicked and OnMemoryItemClicked
+    /// call Focus: Calculator.xaml.cs:230-240, 696-712).
+    fn recalled(&self) {
+        if self.sheet.is_open() {
+            self.sheet.set_open(false);
+        } else {
+            self.focus_on(&self.display);
         }
     }
 
@@ -1064,7 +1121,7 @@ impl CalculatorPage {
     /// history (:191, `history` alone) and when the memory empties or
     /// fills (:483-487, `memory` alone).
     fn show_last_list(&self, history: bool, memory: bool) {
-        if !self.wide.get() || self.compact.get() || self.programmer.get() {
+        if !self.wide() || self.compact.get() || self.programmer.get() {
             return;
         }
         match self.last_list.get() {
@@ -1085,6 +1142,9 @@ impl CalculatorPage {
             .pressed(widget, Source::Button, memory);
         self.vm.borrow_mut().press(b);
         self.sync(None);
+        if b == B::MemoryRecall {
+            self.recalled();
+        }
     }
 
     fn on_key(self: &Rc<Self>, pad: &Keypad, id: u32, x: f32, y: f32) {
@@ -1147,6 +1207,10 @@ impl CalculatorPage {
                 self.relabel();
             }
             flyout.popdown();
+            // (GTK gave it to the flyout's button: an error's is `sync`'s.)
+            if self.vm.borrow().is_error() {
+                self.display.grab_focus();
+            }
         }
     }
 
@@ -1265,6 +1329,9 @@ impl CalculatorPage {
         });
         self.display
             .set_value(&vm.display_value(), change, vm.is_error());
+        let error = vm.is_error();
+        let new_error = !self.had_error.replace(error) && error;
+        self.panel.set_memory_enabled(!error);
         self.display.set_expression(&vm.expression());
 
         // The focus was in a list (or on what clears it) that is now empty:
@@ -1392,6 +1459,11 @@ impl CalculatorPage {
         }
 
         self.focus_after_emptied(history_emptied, memory_emptied);
+        // An error turns most of the keys off: the focus goes to the result
+        // (OnErrorVisualStateCompleted, Calculator.xaml.cs:526-529).
+        if new_error {
+            self.focus_on(&self.display);
+        }
     }
 
     /// The focus was in a list (or on what clears it) that is now empty.
@@ -1411,19 +1483,12 @@ impl CalculatorPage {
     /// `MemPlus.Focus`, the Memory flyout closed first while narrow, the
     /// keys being under it).
     fn focus_after_memory_emptied(&self) {
-        if !self.wide.get() {
+        if !self.wide() {
             self.sheet.set_open(false);
         }
-        let add = self
-            .mem_buttons
-            .borrow()
-            .iter()
-            .find(|(b, w)| *b == B::MemoryAdd && w.is_mapped())
-            .map(|(_, w)| w.clone());
         // Once the closing sheet has uncovered it, if it hasn't yet.
-        if let Some(add) = add
-            && !add.grab_focus()
-        {
+        let add = self.memory_add();
+        if !add.grab_focus() {
             glib::idle_add_local_once(move || {
                 add.grab_focus();
             });
@@ -1838,6 +1903,41 @@ fn set_text(button: &gtk::Button, text: &str) {
     }
 }
 
+/// Upstream's DockPanelTapped (Calculator.xaml.cs:898-907), on its docked
+/// pivot (Calculator.xaml:1173-1176): `f` runs for a tap of the pointer or
+/// a finger anywhere on `w`, let go where it was made (no swipe that
+/// scrolls the list, nor one the compositor took back). It only looks on:
+/// the lists' rows and buttons take the press as before. (No GestureClick:
+/// one of those hears nothing of the end of a press that a button in `w`
+/// claims.) A tab chosen with the keys is no tap.
+fn on_tap(w: &impl IsA<gtk::Widget>, f: impl Fn() + 'static) {
+    let events = gtk::EventControllerLegacy::new();
+    events.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let down: Cell<Option<(f64, f64)>> = Cell::new(None);
+    let widget = w.upcast_ref::<gtk::Widget>().downgrade();
+    events.connect_event(move |_, event| {
+        use gdk::EventType as E;
+        let primary = event
+            .downcast_ref::<gdk::ButtonEvent>()
+            .is_none_or(|b| b.button() == gdk::BUTTON_PRIMARY);
+        match event.event_type() {
+            E::ButtonPress | E::TouchBegin if primary => down.set(event.position()),
+            E::ButtonRelease | E::TouchEnd if primary => {
+                if let (Some(a), Some(b), Some(w)) =
+                    (down.take(), event.position(), widget.upgrade())
+                    && !w.drag_check_threshold(a.0 as i32, a.1 as i32, b.0 as i32, b.1 as i32)
+                {
+                    f();
+                }
+            }
+            E::TouchCancel => down.set(None),
+            _ => {}
+        }
+        glib::Propagation::Proceed
+    });
+    w.add_controller(events);
+}
+
 /// The spacing at `path` (none if there is none).
 fn spacing(style: &Style, path: &str) -> Spacing {
     match style.get(path) {
@@ -1961,8 +2061,7 @@ impl CalculatorPage {
         } else if returning {
             self.show_last_list(true, false);
         }
-        self.history_btn
-            .set_visible(!self.wide.get() && !programmer);
+        self.history_btn.set_visible(!self.wide() && !programmer);
         self.modes.set_visible_child_name(match calc_mode {
             CalcMode::Standard => "standard",
             CalcMode::Scientific => "scientific",
@@ -1985,6 +2084,9 @@ impl CalculatorPage {
                 self.tell_typed(b);
                 self.sync(None);
                 self.light_up(b);
+                if b == B::MemoryRecall {
+                    self.recalled();
+                }
             }
             // Keep on top disables upstream's History button, Ctrl+H's
             // (Calculator.xaml:673-682, IsEnabled: not IsAlwaysOnTop), and
@@ -2007,9 +2109,22 @@ impl CalculatorPage {
                     keypad::light_up(&self.history_btn);
                 }
             }
-            Action::Angle(u) => self.set_angle(u),
+            // The button the key stands for has the focus, showing the new
+            // unit or size (CalculatorScientificAngleButtons.xaml.cs:59-84,
+            // CalculatorProgrammerDisplayPanel.xaml.cs:65-96).
+            Action::Angle(u) => {
+                self.set_angle(u);
+                if let Some(b) = self.angle_btn.borrow().as_ref() {
+                    self.focus_on(b);
+                }
+            }
             Action::Radix(r) => self.set_radix(r),
-            Action::Word(w) => self.set_word(w),
+            Action::Word(w) => {
+                self.set_word(w);
+                if let Some(b) = self.word_btn.borrow().as_ref() {
+                    self.focus_on(b);
+                }
+            }
         }
     }
 
@@ -2022,13 +2137,17 @@ impl CalculatorPage {
                 // (ToggleHistoryFlyout) and as DGMNB's does.
                 let showing = self.sheet.is_open() && self.panel.current_tab() == "history";
                 self.panel.show_tab("history");
-                if !self.wide.get() {
+                if !self.wide() {
                     self.sheet.set_open(!showing);
                 }
             }
             Action::ClearHistory => {
                 self.vm.borrow_mut().history_clear();
                 self.sync(None);
+                // An empty one too: upstream says it is cleared either way,
+                // which runs its UpdateHistoryState
+                // (Calculator.xaml.cs:191).
+                self.show_last_list(true, false);
             }
             _ => {}
         }
@@ -2079,6 +2198,15 @@ impl Page for CalculatorHandle {
             self.0.compact_btn.clone().upcast(),
             self.0.history_btn.clone().upcast(),
         ]
+    }
+
+    /// The result (Calculator.xaml.cs:526-529's Results).
+    fn landing(&self) -> gtk::Widget {
+        self.0.display.clone().upcast()
+    }
+
+    fn tap_lists(&self) {
+        self.0.last_list.set(None);
     }
 
     fn key_pressed(&self, kp: &KeyPress) -> bool {

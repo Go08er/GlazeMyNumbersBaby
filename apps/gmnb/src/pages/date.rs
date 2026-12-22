@@ -34,6 +34,8 @@ pub struct DatePage {
     _days: [Rc<DayGrid>; 3],
     /// The pickers' buttons, whose popovers are the calendars.
     pickers: [gtk::MenuButton; 3],
+    /// What it calculates: the difference, or a date.
+    mode: adw::ToggleGroup,
 }
 
 struct DateButton {
@@ -466,6 +468,7 @@ impl DatePage {
             state: state.clone(),
             _days: [from.days.clone(), to.days.clone(), start.days.clone()],
             pickers: [from.button.clone(), to.button.clone(), start.button.clone()],
+            mode: mode.clone(),
         });
         {
             let st = state.borrow();
@@ -638,6 +641,13 @@ impl Page for DatePage {
     }
 
     fn activate(&self, _mode: ViewMode) {}
+
+    /// What the page calculates, its first control
+    /// (DateCalculator.xaml.cs:113-116): the switch gives the focus to the
+    /// half that is on.
+    fn landing(&self) -> gtk::Widget {
+        self.mode.clone().upcast()
+    }
 
     /// The open calendar closes, as a pick closes it (`popdown`). (GTK
     /// closes it already as the page goes, hiding a popover whose

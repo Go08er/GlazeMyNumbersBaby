@@ -75,6 +75,8 @@
 //!   `GMNB_STEPS: focus row <theme>` (`base` for the base look's row) when
 //!   the focus is in a row of that list, `GMNB_STEPS: focus row none`
 //!   when it is not;
+//! - `focusnext:<type>`: the keyboard's focus given to the first widget of
+//!   that type on screen that takes it (`GtkDropDown`), as Tab to it would;
 //! - `sidebar`: a line `GMNB_STEPS: sidebar open` or `GMNB_STEPS: sidebar
 //!   closed`;
 //! - `mode`: the mode showing, a line `GMNB_STEPS: mode <mode>` (as
@@ -89,8 +91,8 @@
 //!   the calculator isn't made);
 //! - `showtab:<history|memory>`: that tab of the calculator's History and
 //!   Memory lists chosen, as the keys choose it (no click);
-//! - `tappanel`: the docked History and Memory lists pressed, as the
-//!   pointer's primary button presses them (the click gesture there);
+//! - `tappanel`: the docked History and Memory lists tapped, as the
+//!   pointer's primary button taps them ([`crate::pages::Page::tap_lists`]);
 //! - `clicktip:<tooltip>`: the first button shown with that tooltip
 //!   (`Memory`: M▾) clicked, as a click on it;
 //! - `size:<w>x<h>`: the window's size asked for, as a drag of its edge
@@ -175,6 +177,7 @@ enum Step {
     BackTab,
     Unfocus,
     Focused,
+    FocusNext(String),
     FocusRow(String),
     FocusedRow,
     Sidebar,
@@ -245,6 +248,7 @@ fn parse(spec: &str) -> VecDeque<Step> {
                 "keydown" => Step::KeyEdges(arg.to_string(), false),
                 "keyup" => Step::KeyEdges(arg.to_string(), true),
                 "goto" => Step::Goto(arg.trim().to_string()),
+                "focusnext" => Step::FocusNext(arg.trim().to_string()),
                 "showtab" => Step::ShowTab(arg.trim().to_string()),
                 "clicktip" => Step::ClickTip(arg.trim().to_string()),
                 "size" => {
@@ -365,26 +369,31 @@ fn next(win: Rc<Window>, steps: std::cell::RefCell<VecDeque<Step>>, gap: u64) {
             }
         }
         Step::TapPanel => {
-            let tap = widgets(&win.widget().upcast())
+            let docked = widgets(&win.widget().upcast())
                 .into_iter()
-                .filter(|w| w.has_css_class("wc-side-panel") && w.is_drawable())
-                .find_map(|w| {
-                    w.observe_controllers()
-                        .into_iter()
-                        .filter_map(Result::ok)
-                        .find_map(|c| c.downcast::<gtk::GestureClick>().ok())
-                });
-            match tap {
-                Some(g) => g.emit_by_name::<()>("pressed", &[&1i32, &8f64, &8f64]),
-                None => eprintln!("GMNB_STEPS: no docked lists shown"),
+                .any(|w| w.has_css_class("wc-side-panel") && w.is_drawable());
+            match win.shown_page() {
+                Some(page) if docked => page.tap_lists(),
+                _ => eprintln!("GMNB_STEPS: no docked lists shown"),
+            }
+        }
+        Step::FocusNext(kind) => {
+            let there = widgets(&win.widget().upcast())
+                .into_iter()
+                .filter(|w| w.is_drawable() && w.type_().name() == kind)
+                .any(|w| w.grab_focus());
+            if !there {
+                eprintln!("GMNB_STEPS: no {kind} takes the focus");
             }
         }
         Step::ClickTip(tip) => {
-            let button = widgets(&win.widget().upcast())
+            let buttons: Vec<gtk::Button> = widgets(&win.widget().upcast())
                 .into_iter()
                 .filter(|w| w.is_drawable() && w.tooltip_text().as_deref() == Some(tip.as_str()))
-                .find_map(|w| w.downcast::<gtk::Button>().ok());
-            match button {
+                .filter_map(|w| w.downcast().ok())
+                .collect();
+            let on = buttons.iter().find(|b| b.is_sensitive());
+            match on.or(buttons.first()) {
                 Some(b) if b.is_sensitive() => b.emit_clicked(),
                 Some(_) => eprintln!("GMNB_STEPS: {tip} is insensitive"),
                 None => eprintln!("GMNB_STEPS: no button {tip} shown"),

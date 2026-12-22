@@ -1706,6 +1706,18 @@ impl Page for GraphingHandle {
 
     fn activate(&self, _mode: ViewMode) {}
 
+    /// Narrow, the header's button of what shows; wide, the first equation
+    /// (GraphingCalculator.xaml.cs:244-254).
+    fn landing(&self) -> gtk::Widget {
+        let p = &self.0;
+        let first = p.rows.borrow().first().map(|r| r.entry.clone());
+        match first {
+            Some(entry) if p.wide.get() => entry.upcast(),
+            _ if p.mode_toggle.graph.is_active() => p.mode_toggle.graph.clone().upcast(),
+            _ => p.mode_toggle.equations.clone().upcast(),
+        }
+    }
+
     fn header_end(&self) -> Vec<gtk::Widget> {
         self.0.mode_toggle.widgets()
     }
