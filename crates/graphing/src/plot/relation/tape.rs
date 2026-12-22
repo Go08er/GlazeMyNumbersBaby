@@ -53,8 +53,6 @@ enum Exponent {
     Varying,
     /// One number, perhaps an integer.
     Constant,
-    /// Written as a ratio too long to carry ([`Written::Long`]).
-    Long,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -405,11 +403,12 @@ impl Builder<'_> {
 
     fn power(&mut self, base: &Expr, exponent: &Expr) -> usize {
         let a = self.expr(base);
-        let kind = match written(exponent, Reading::Typed) {
+        match written(exponent, Reading::Typed) {
             Some(Written::Ratio(r)) => return self.ratio_power(a, &r),
-            Some(Written::Long) => Exponent::Long,
-            None => Exponent::Constant,
-        };
+            // (More digits than the parser takes.)
+            Some(Written::Long) => return self.constant(DecInterval::unknown()),
+            None => {}
+        }
         let b = self.expr(exponent);
         match self.value_of(b) {
             None if matches!(base, Expr::Const(Constant::E)) => self.unary(Op::PowE, b),
@@ -417,11 +416,11 @@ impl Builder<'_> {
             // An integer written otherwise (x^(1+1), a slider at 2) is an
             // integer power too.
             Some(k) => match whole(&k) {
-                Some(m) if kind == Exponent::Constant => {
+                Some(m) => {
                     let p = self.integer_power(a, m);
                     self.within(p, b)
                 }
-                _ => self.binary(Op::Pow(kind), a, b),
+                None => self.binary(Op::Pow(Exponent::Constant), a, b),
             },
         }
     }
@@ -543,7 +542,7 @@ impl Rules {
             Acsch => elem::acsch(a),
             Acoth => elem::acoth(a),
             Sqrt => elem::sqrt(a),
-            Log => elem::log10(a).refine(&elem::mul(&elem::ln(a), b)),
+            Log => elem::log10(a),
             Ln => elem::ln(a),
             Exp => elem::exp(a),
             Abs => elem::abs(a),
@@ -664,15 +663,6 @@ fn pow_ratio(a: &DecInterval, r: &RatioPower) -> DecInterval {
 /// side of 1, e^(b·ln a) would add nothing to it: the same corners, rounded
 /// more often.)
 fn pow(a: &DecInterval, b: &DecInterval, kind: Exponent) -> DecInterval {
-    if kind == Exponent::Long && !a.gt0() {
-        // Whether p and q are odd isn't known.
-        let any = if a.is_empty() {
-            Interval::EMPTY
-        } else {
-            Interval::ENTIRE
-        };
-        return DecInterval::result(any, Dec::Trv, &[a]);
-    }
     let mut own = elem::pow(a, b);
     if a.lo() >= 0.0 {
         own.iv = own.iv.intersect(side_of_one(a.iv, b.iv));
@@ -1087,8 +1077,9 @@ impl Rules {
             Abs if a.lo() >= 0.0 => o.sa,
             Abs if a.hi() <= 0.0 => each(&o.sa, |da| -da),
             Abs => each(&o.sa, |da| da * Interval::new(-1.0, 1.0)),
-            Floor | Ceil | Round | Sign if h.iv.is_point() => o.level(),
-            Floor | Ceil | Round | Sign => o.any(),
+            // One number where it is continuous. (Where it isn't F is not, or
+            // is the other argument of a min or a max.)
+            Floor | Ceil | Round | Sign => o.level(),
             Mod => match steady_quotient(h, a, b) {
                 Some(k) => sum(&o.sa, |da| da, &o.sb, |db| -(db * k.iv)),
                 None => o.any(),
