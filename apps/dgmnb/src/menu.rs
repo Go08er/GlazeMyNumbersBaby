@@ -7,7 +7,7 @@ use appcore::metrics::{calc as mc, controls as ctl, shape};
 
 use crate::app::Msg;
 use crate::gfx::Rect;
-use crate::ui::{Align, Arrows, BODY, Frame, Id, id};
+use crate::ui::{self, Align, Arrows, BODY, Frame, Hit, Id, id};
 
 /// One line of a menu: what it says, and what it does. None is one that
 /// can't be chosen now (Paste, with no text to paste).
@@ -27,6 +27,12 @@ pub fn copy_and_paste(copy: Msg, paste: Msg, can_paste: bool) -> Vec<Item> {
 }
 
 impl Menu {
+    /// Whether what it is the menu of is gone from `hits` (a docked list's
+    /// row, as the window narrows), and `landing` is there to go back to.
+    pub fn gone(&self, hits: &[Hit], landing: Option<Id>) -> bool {
+        ui::focus_gone(hits, self.back, landing).is_some()
+    }
+
     /// Draws it over everything in `area`.
     pub fn draw(&self, f: &mut Frame, area: Rect) {
         let t = f.t;

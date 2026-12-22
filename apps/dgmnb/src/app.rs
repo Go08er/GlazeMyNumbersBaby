@@ -974,7 +974,7 @@ impl App {
             // The menu of a docked list's row goes with the row.
             if self.mode.page() == PageKind::Calculator
                 && let Some(menu) = &self.menu
-                && ui::focus_gone(&self.hits, menu.back, self.landing()).is_some()
+                && menu.gone(&self.hits, self.landing())
             {
                 again |= self.close_menu();
             }

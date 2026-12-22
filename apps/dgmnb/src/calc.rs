@@ -1991,6 +1991,30 @@ mod tests {
         assert_eq!(ui::focus_gone(&narrow, None, Some(result())), None);
     }
 
+    /// The window narrows with the menu of a docked list's row open: the
+    /// menu goes with the row (it stayed, its commands still acting on the
+    /// item), as GMNB's. The result's menu stays: the result is there.
+    #[test]
+    fn a_docked_rows_menu_goes_with_the_row() {
+        let menu = |back| menu::Menu {
+            items: Vec::new(),
+            at: (0.0, 0.0),
+            back: Some(back),
+        };
+        let mut p = CalcPage::new(None);
+        assert!(type_keys(&mut p, "1+1={ctrl+m}", false));
+        let (hist, mem) = (menu(id(("hist", 0usize))), menu(id(("memrow", 0usize))));
+        for (tab, row) in [(Tab::History, hist), (Tab::Memory, mem)] {
+            p.tab = tab;
+            let wide = laid_out(&mut p, 900.0, false);
+            assert!(!row.gone(&wide, Some(result())), "{:?}", row.back);
+            assert!(!menu(result()).gone(&wide, Some(result())));
+            let narrow = laid_out(&mut p, 420.0, false);
+            assert!(row.gone(&narrow, Some(result())), "{:?}", row.back);
+            assert!(!menu(result()).gone(&narrow, Some(result())));
+        }
+    }
+
     /// The programmer bar's buttons lie beside each other at every width:
     /// in the least window (300), in the default one (360), where MS and M▾
     /// lay on each other, and where the bar has room to spare.
