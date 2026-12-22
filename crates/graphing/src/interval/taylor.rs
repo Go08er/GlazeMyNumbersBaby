@@ -70,6 +70,12 @@ pub fn enclose(e: &Expr, x: Interval, ctx: &Ctx<'_>) -> DecInterval {
     taylor(e, x, 0, ctx)[0]
 }
 
+/// `e` as one operation on operands already enclosed: x stands for the
+/// operand `x`, y for [`Ctx::y`], each with its decoration and signs.
+pub(crate) fn apply(e: &Expr, x: &DecInterval, ctx: &Ctx<'_>) -> DecInterval {
+    ev(e, &vec![*x], 0, ctx)[0]
+}
+
 /// True when the coefficients up to `k` are usable on the box: f defined
 /// and continuous there and the coefficients bounded and from defined
 /// operations. They are then f's ordinary derivatives at every point of

@@ -27,6 +27,7 @@
 //! Work is counted, never timed: the same view gives the same picture on
 //! any machine.
 
+mod cuts;
 mod field;
 mod search;
 mod shape;

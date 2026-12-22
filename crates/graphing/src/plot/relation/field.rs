@@ -1,6 +1,7 @@
 //! A relation's field F(x, y) as interval arithmetic sees it.
 
 use super::Rect;
+use super::cuts::Cuts;
 use crate::ast::Expr;
 use crate::compile::{CompileOptions, Program, fold_literals};
 use crate::error::EquationError;
@@ -15,6 +16,8 @@ pub(crate) struct Field {
     /// (the evaluator differentiates in x alone).
     in_x: IntervalFn,
     in_y: IntervalFn,
+    /// Its steps, poles and domain ends; `None` for a field without.
+    cuts: Option<Cuts>,
 }
 
 impl Field {
@@ -22,6 +25,7 @@ impl Field {
         let folded = fold_literals(f, opts);
         Ok(Field {
             f: Program::compile_typed(f, opts)?,
+            cuts: Cuts::new(&folded, opts),
             in_y: IntervalFn::new(folded.swap_xy(), opts),
             in_x: IntervalFn::new(folded, opts),
         })
@@ -44,17 +48,24 @@ impl Field {
     /// other): each of the cell's own points is in a part whose values one
     /// entry encloses. A point on an upper edge may be in none: it is the
     /// next cell's own. One entry where no step (floor, round, mod …) jumps
-    /// in `r` and no pole lies in it; else one for each side, as far as they
-    /// are told apart. An entry is decorated for the points of its part
-    /// alone, never as continuous where F isn't on `r`.
+    /// in `r` and no pole or end of a domain lies in it; else one for each
+    /// side, as far as they are told apart. An entry is decorated for the
+    /// points of its part alone, never as continuous where F isn't on `r`.
     ///
     /// Returns how many of the entries, at least one, cover `r` without
     /// its edges. Those after them are proven to have points on its lower
     /// edges alone: a condition false of the first and not of the last is
     /// false of the cell but for a lower edge.
     pub(crate) fn parts(&self, r: &Rect, out: &mut Vec<DecInterval>) -> usize {
-        out.push(self.enclose(r));
-        1
+        let whole = self.enclose(r);
+        match &self.cuts {
+            // (Continuous on `r`: no jump, pole or domain end in it.)
+            Some(cuts) if whole.dec < Dec::Dac => cuts.parts(r, &whole, out),
+            _ => {
+                out.push(whole);
+                1
+            }
+        }
     }
 
     /// ∂F/∂x and ∂F/∂y of F as it is on `r`; `None` unless F is proven
