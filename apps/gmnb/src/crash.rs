@@ -9,11 +9,13 @@
 //! - It is written as a theme starts to load ([`on`]), before its file
 //!   runs and its fonts are added, and stays while the theme waits for its
 //!   modules and while it shows.
-//! - It goes ([`off`]) when no theme is on any more: the base look chosen,
-//!   a theme that failed to load or isn't installed (a theme's error as
-//!   any other: nothing is kept of it). Another theme chosen writes its own name in its place. It goes too as GMNB ends as
-//!   it should ([`quit`]): Quit, the window closed, and SIGTERM, SIGINT or
-//!   SIGHUP, which GMNB takes in its main loop (`main.rs`).
+//! - The name goes ([`off`]) when no theme is on any more: the base look
+//!   chosen, a theme that failed to load or isn't installed (a theme's
+//!   error as any other: nothing is kept of it). Another theme chosen
+//!   writes its own name in its place. It goes too as GMNB ends as it
+//!   should ([`quit`]): Quit, the window closed, and SIGTERM, SIGINT or
+//!   SIGHUP, which GMNB takes in its main loop (`main.rs`). The file goes
+//!   with the last name in it.
 //! - A run that ends any other way while a theme is on (a crash in the
 //!   theme's load, a compiler's abort, a crash in GTK, Cairo or a driver as
 //!   it paints, an allocation that fails, a SIGKILL) leaves it. The
@@ -106,11 +108,18 @@ fn left_and(key: &str) -> String {
 pub fn key(theme: &str) -> String {
     match std::env::var_os("GMNB_THEME_DIR") {
         Some(dir) if theme == gmnb_theme::theme::DEV_ID => {
-            let dir = std::fs::canonicalize(&dir).unwrap_or_else(|_| PathBuf::from(&dir));
-            format!("dev {}", dir.to_string_lossy())
+            dev_key(&std::fs::canonicalize(&dir).unwrap_or_else(|_| PathBuf::from(&dir)))
         }
         _ => theme.to_string(),
     }
+}
+
+/// The development folder's theme, in one line of the marker: a line break
+/// in the folder's name would make two names of it, neither its own, and
+/// the second could be another theme's.
+fn dev_key(dir: &Path) -> String {
+    let dir = dir.to_string_lossy();
+    format!("dev {}", dir.replace(['\n', '\r'], "\u{fffd}"))
 }
 
 /// The theme `theme` starts to load: the marker names it (if it is a
@@ -297,6 +306,24 @@ mod tests {
         assert_eq!(read_at(&path).as_deref(), Some("chosen\ntwo\nthree"));
         left_lock().clear();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A line break in the development folder's name is no second theme: the
+    /// folder's theme is kept off, and the theme the rest of the name would
+    /// name isn't.
+    #[test]
+    fn a_development_folder_with_a_line_break_in_its_name_is_one_theme() {
+        let _one = statics();
+        left_lock().clear();
+        for dir in [
+            "/themes/mine\nswirls",
+            "/themes/mine\r\nswirls",
+            "/themes/mine\r",
+        ] {
+            let key = dev_key(Path::new(dir));
+            assert_eq!(names(Some(left_and(&key))), [key], "{dir:?}");
+        }
+        assert_eq!(dev_key(Path::new("/themes/mine")), "dev /themes/mine");
     }
 
     /// A theme Settings or About runs is named while it runs, and then the

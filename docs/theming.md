@@ -30,8 +30,9 @@ GMNB comes with three themes, which are also the best examples:
 
 **A theme is trusted, as a desktop plugin is.** GMNB doesn't limit what a
 theme draws or loads, how long its code runs or how much memory it takes. A
-theme that crashes or freezes GMNB is the theme's fault: the next start
-falls back to the base look, until the theme is chosen again or reloaded
+theme that crashes or freezes GMNB is the theme's fault: it is kept off,
+and a start with it chosen shows the base look, until it is chosen again or
+reloaded
 ([When GMNB ends while a theme is on](#when-gmnb-ends-while-a-theme-is-on)).
 
 ## Quick start: a theme of your own
@@ -1530,20 +1531,21 @@ shown as `�`.
 | A font, picture, animation or sound file can't be read, or isn't what its first bytes promise | The theme loads without it: it draws or plays nothing. A note. |
 | A module can't be read, isn't a module, imports something, has a start function, doesn't compile or can't be started | The theme loads without it: its calls do nothing. A note; no toast. |
 | A module is called at the top of the file | The file doesn't load, as for any error there. |
-| A call of the theme's code never ends, or its memory grows without end | GMNB freezes until you force it to quit, or the system ends it. The next start shows the base look ([below](#when-gmnb-ends-while-a-theme-is-on)). |
+| A call of the theme's code never ends, or its memory grows without end | GMNB freezes until you force it to quit, or the system ends it. The theme is then kept off ([below](#when-gmnb-ends-while-a-theme-is-on)). |
 | An internal error stops the theme's engine (a panic in GMNB's Luau binding) | The theme is unloaded: the base look and a toast, for this session. |
 
 ### When GMNB ends while a theme is on
 
 While a theme loads, compiles its modules and shows, one file,
-`$XDG_STATE_HOME/gmnb/active-theme`, names it. The file goes when no
+`$XDG_STATE_HOME/gmnb/active-theme`, names it. Its name goes when no
 theme is on (the base look chosen, a theme that fails to load or is
 unloaded) and when GMNB ends as it should: Quit, the window closed, a
 logout (SIGTERM), Ctrl+C (SIGINT) or a closed terminal (SIGHUP). Choosing
-another theme names that one instead.
+another theme names that one instead. With no name left in it, the file
+goes too.
 
 A crash or an abort while a theme is on (or GMNB killed outright, as a
-frozen one is) leaves the file. The next start with that theme shows the
+frozen one is) leaves the name. The next start with that theme shows the
 base look, the theme still chosen, with one toast: "Theme “id” was switched off: GMNB quit
 unexpectedly while it was on last time". Settings says under the theme:
 "GMNB quit unexpectedly while this theme was on last time; press Reload,

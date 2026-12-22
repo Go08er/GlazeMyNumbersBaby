@@ -19,8 +19,8 @@ gmnb-sound.workspace = true
 # Luau only (its C++ is built by `cc`; mlua has no default features). No
 # `send` (GMNB's themes live on the main thread), no `async`, no JIT.
 mlua = { version = "0.12.2", default-features = false, features = ["luau"] }
-# The processor time a call has had (clock_gettime): what its time limit
-# measures.
+# Luau's `os.clock` for modules, and theme files opened and renamed without
+# following links or replacing anything (install.rs).
 libc = "0.2"
 # A theme's WebAssembly modules (docs/theming.md, "Modules"): Cranelift, the
 # 36 LTS line. Only what is needed: no Pulley, no Wasmtime disk cache,

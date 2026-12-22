@@ -58,10 +58,10 @@ your own, read the [theme guide](docs/theming.md).
 limit what it draws or loads, how long its code runs or how much memory it
 takes, and is not responsible for what third-party themes do: use themes
 from authors you trust. A theme can crash GMNB, or freeze it until you
-[force it to quit](docs/theming.md#when-gmnb-ends-while-a-theme-is-on). The
-next start then shows the base look and says which theme was on, and every
-start after does too, until you choose it again or press *Reload*. `gmnb
---theme base` always starts in the base look.
+[force it to quit](docs/theming.md#when-gmnb-ends-while-a-theme-is-on). GMNB
+then keeps that theme off, and says so: if it is the theme you chose, every
+start shows the base look until you choose it again or press *Reload*.
+`gmnb --theme base` always starts in the base look.
 
 ### Creating a theme (without modifying GMNB)
 
