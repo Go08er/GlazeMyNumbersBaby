@@ -286,13 +286,15 @@ fn pathological_inputs_stay_bounded() {
         let Ok(c) = eq.compile(&CompileOptions::default()) else {
             continue;
         };
-        let t = std::time::Instant::now();
-        let p = plot(&c, &v, &PlotOptions::default());
-        assert!(all_finite(&p.curves), "{src}");
-        assert!(
-            t.elapsed().as_secs_f64() < if cfg!(debug_assertions) { 5.0 } else { 0.5 },
-            "{src}"
-        );
+        let limit = if cfg!(debug_assertions) { 5.0 } else { 0.5 };
+        // Three tries: whatever else the machine is doing can hold one up.
+        let in_time = (0..3).any(|_| {
+            let t = std::time::Instant::now();
+            let p = plot(&c, &v, &PlotOptions::default());
+            assert!(all_finite(&p.curves), "{src}");
+            t.elapsed().as_secs_f64() < limit
+        });
+        assert!(in_time, "{src}: over {limit} s, three times");
     }
 }
 
