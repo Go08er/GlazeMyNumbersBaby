@@ -92,6 +92,51 @@ fn k(id: B, label: &str, kind: KeyKind, tip: &str) -> Key {
 /// (key, row, col)
 pub type Layout = Vec<(Key, i32, i32)>;
 
+/// A plate: the cells joined into one piece behind a keypad's keys.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Plate {
+    /// `Number` (the digits' plate) or `Operator` (the operators' rail).
+    pub kind: KeyKind,
+    pub row: i32,
+    pub col: i32,
+    pub rows: i32,
+    pub cols: i32,
+}
+
+/// The plates of a keypad: one under each block of number keys, one under
+/// the operators and the equals key that ends them. Each is the largest
+/// rectangle that starts at its first free cell, widest first. Function
+/// keys and toggles have none: they sit on the window.
+pub fn plates(cells: impl Iterator<Item = (KeyKind, i32, i32)>) -> Vec<Plate> {
+    let mut free: Vec<(KeyKind, i32, i32)> = cells
+        .filter_map(|(kind, row, col)| match kind {
+            Num => Some((Num, row, col)),
+            Op | Equ => Some((Op, row, col)),
+            Fn_ | Tog => None,
+        })
+        .collect();
+    free.sort_by_key(|c| (c.1, c.2));
+    let mut out = Vec::new();
+    while let Some(&(kind, row, col)) = free.first() {
+        let has = |r, c| free.contains(&(kind, r, c));
+        let cols = (1..).find(|n| !has(row, col + n)).unwrap_or(1);
+        let rows = (1..)
+            .find(|n| !(0..cols).all(|c| has(row + n, col + c)))
+            .unwrap_or(1);
+        free.retain(|&(k, r, c)| {
+            k != kind || !(row..row + rows).contains(&r) || !(col..col + cols).contains(&c)
+        });
+        out.push(Plate {
+            kind,
+            row,
+            col,
+            rows,
+            cols,
+        });
+    }
+    out
+}
+
 pub fn standard() -> Layout {
     let rows: [[Key; 4]; 6] = [
         [
@@ -649,6 +694,25 @@ pub const GRAPH_PAD: &[&[(&str, &str)]] = &[
         ("csc", "csc("),
         ("cot", "cot("),
     ],
+];
+
+/// The graphing keypad's plates ([`plates`]): under the digits with the
+/// point and the comma, and under ÷, ×, − and +.
+pub const GRAPH_PAD_PLATES: [Plate; 2] = [
+    Plate {
+        kind: Num,
+        row: 2,
+        col: 0,
+        rows: 4,
+        cols: 3,
+    },
+    Plate {
+        kind: Op,
+        row: 2,
+        col: 3,
+        rows: 4,
+        cols: 1,
+    },
 ];
 
 /// Spoken name for a graphing keypad key.

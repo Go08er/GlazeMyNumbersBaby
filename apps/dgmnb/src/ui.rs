@@ -11,6 +11,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 use accesskit::Role;
 use appcore::input::{self, Focus, FocusKey};
+use appcore::keys::{KeyKind, Plate};
 use appcore::metrics::{controls as ctl, focus, shape, text as txt};
 use appcore::{KeyPress, Named};
 use tiny_skia::{Path, Transform};
@@ -771,6 +772,20 @@ impl<'a, 'p> Frame<'a, 'p> {
 
     // ------------------------------------------------------------ widgets
 
+    /// The plates behind a keypad's keys (`appcore::keys::plates`), drawn
+    /// before them.
+    pub fn plates(&mut self, r: Rect, (rows, cols): (usize, usize), gap: f32, plates: &[Plate]) {
+        for p in plates {
+            let [row, col, high, wide] = [p.row, p.col, p.rows, p.cols].map(|n| n as usize);
+            let bg = match p.kind {
+                KeyKind::Number => self.t.surface,
+                _ => self.t.rail,
+            };
+            let at = r.cell_span(rows, cols, row, col, high, wide, gap);
+            self.cv.rounded(at.snapped(), RADIUS, bg);
+        }
+    }
+
     /// A keypad key: how it looks. Whether it ignores Enter is the
     /// caller's to say ([`Frame::calculator_key`]): the 2nd and hyp
     /// toggles are drawn alike and take Enter.
@@ -787,19 +802,19 @@ impl<'a, 'p> Frame<'a, 'p> {
         enabled: bool,
     ) {
         let t = self.t;
-        let (bg, fg) = match look {
-            KeyLook::Number => (t.surface, t.fg),
-            KeyLook::Function => (t.surface2, t.fg),
-            KeyLook::Operator => (t.surface2, t.accent_text),
-            KeyLook::Equals => (t.accent, t.on_accent),
-            KeyLook::Toggle(true) => (t.accent, t.on_accent),
-            KeyLook::Toggle(false) => (t.surface2, t.fg),
+        let box_ = r.snapped();
+        let fg = match look {
+            KeyLook::Operator => t.accent_text,
+            KeyLook::Equals | KeyLook::Toggle(true) => {
+                self.cv.rounded(box_, RADIUS, t.accent);
+                t.on_accent
+            }
+            _ => t.fg,
         };
-        self.cv.rounded(r, RADIUS, bg);
         if enabled && self.pressed(id) {
-            self.cv.rounded(r, RADIUS, t.press);
+            self.cv.rounded(box_, RADIUS, t.press);
         } else if enabled && self.hovered(id) {
-            self.cv.rounded(r, RADIUS, t.hover);
+            self.cv.rounded(box_, RADIUS, t.hover);
         }
         let fg = if enabled {
             fg
@@ -807,13 +822,21 @@ impl<'a, 'p> Frame<'a, 'p> {
             fg.alpha(ctl::DISABLED_ALPHA)
         };
         match icon {
-            Some(d) => self.icon(r, d, ctl::KEY_ICON, fg),
+            Some(d) => {
+                // Centred on whole pixels, as GMNB's.
+                let size = ctl::KEY_ICON;
+                let mid = |from: f32, long: f32| from + ((long - size) / 2.0).floor();
+                let at = Rect::new(mid(box_.x, box_.w), mid(box_.y, box_.h), size, size);
+                self.icon(at, d, size, fg);
+            }
             None => {
-                let st = if matches!(look, KeyLook::Number) {
+                let mut st = if matches!(look, KeyLook::Number) {
                     Style::new(KEY.size + txt::NUMBER_KEY_SIZE_ADD, txt::NUMBER_KEY_WEIGHT)
+                        .open_digits()
                 } else {
                     KEY
                 };
+                st.size = st.size.min(box_.h * ctl::KEY_LABEL_FILL);
                 let line = self.text.layout_markup(label, st);
                 let line = if line.width > r.w - ctl::KEY_LABEL_MARGIN {
                     let st = Style {
@@ -894,6 +917,14 @@ impl<'a, 'p> Frame<'a, 'p> {
             n.disabled = !enabled;
             n.clickable = enabled;
             n.focusable = enabled;
+        }
+    }
+
+    /// A panel's tab: the chosen one on a quiet fill.
+    pub fn tab(&mut self, id: Id, r: Rect, label: &str, msg: Msg, on: bool) {
+        self.button(id, r, label, STRONG, msg, true, None, on);
+        if let Some(n) = self.nodes.as_mut().and_then(|v| v.last_mut()) {
+            n.toggled = Some(on);
         }
     }
 

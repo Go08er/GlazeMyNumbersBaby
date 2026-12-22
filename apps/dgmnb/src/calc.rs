@@ -1034,9 +1034,9 @@ impl CalcPage {
             self.keypad(f, pad, &layout, gap, "keypad");
         }
         self.dock = panel.map(|p| {
-            p.inset_xy(0.0, mc::PANEL_MARGIN_Y)
-                .take_right(PANEL_W - mc::PANEL_MARGIN_LEFT)
-                .0
+            let (_, p) = p.take_top(mc::PANEL_MARGIN_TOP);
+            let (_, p) = p.take_bottom(mc::PANEL_MARGIN_BOTTOM);
+            p.take_left(PANEL_W - mc::PANEL_MARGIN_RIGHT).0
         });
         if let Some(r) = self.dock {
             self.side_panel(f, r);
@@ -1181,6 +1181,8 @@ impl CalcPage {
         let cols = layout.iter().map(|k| k.2 + 1).max().unwrap_or(1) as usize;
         f.group(id(group), accesskit::Role::Group, "Keypad", r);
         f.arrows(Some(Arrows::Grid(id(group))));
+        let kinds = layout.iter().map(|(k, row, col)| (k.kind, *row, *col));
+        f.plates(r, (rows, cols), gap, &keys::plates(kinds));
         for (k, row, col) in layout {
             let cell = r.cell(rows, cols, *row as usize, *col as usize, gap);
             let (label, name) = self.key_label(k);
@@ -1459,7 +1461,7 @@ impl CalcPage {
 
     fn side_panel(&mut self, f: &mut Frame, r: Rect) {
         let t = f.t;
-        f.cv.rounded(r, shape::CARD_RADIUS, t.surface2);
+        f.cv.rounded(r, shape::CARD_RADIUS, t.surface);
         let r = r.inset(mp::PADDING);
         let programmer = self.vm.mode() == CalcMode::Programmer;
         let (tabs, body) = r.take_top(mp::TAB_H);
@@ -1467,26 +1469,20 @@ impl CalcPage {
         // (Upstream's are a Pivot's headers, Calculator.xaml:1173.)
         f.arrows(Some(Arrows::Choice(id("panel-tabs"))));
         if !programmer {
-            f.button(
+            f.tab(
                 id("tab-history"),
                 h,
                 "History",
-                STRONG,
                 msg(Msg::Tab(Tab::History)),
-                true,
-                Some(self.tab == Tab::History),
-                false,
+                self.tab == Tab::History,
             );
         }
-        f.button(
+        f.tab(
             id("tab-memory"),
             if programmer { tabs } else { m },
             "Memory",
-            STRONG,
             msg(Msg::Tab(Tab::Memory)),
-            true,
-            Some(self.tab == Tab::Memory || programmer),
-            false,
+            self.tab == Tab::Memory || programmer,
         );
         f.arrows(None);
         let tab = if programmer { Tab::Memory } else { self.tab };
@@ -1760,26 +1756,20 @@ impl CalcPage {
                 let (tabs, body) = inner.take_top(mp::TAB_H);
                 let (hh, mm) = tabs.take_left(tabs.w / 2.0);
                 if !programmer {
-                    f.button(
+                    f.tab(
                         id("tab-history"),
                         hh,
                         "History",
-                        STRONG,
                         msg(Msg::Tab(Tab::History)),
-                        true,
-                        Some(self.tab == Tab::History),
-                        false,
+                        self.tab == Tab::History,
                     );
                 }
-                f.button(
+                f.tab(
                     id("tab-memory"),
                     if programmer { tabs } else { mm },
                     "Memory",
-                    STRONG,
                     msg(Msg::Tab(Tab::Memory)),
-                    true,
-                    Some(self.tab == Tab::Memory || programmer),
-                    false,
+                    self.tab == Tab::Memory || programmer,
                 );
                 let tab = if programmer { Tab::Memory } else { self.tab };
                 self.panel_body(f, body, tab);

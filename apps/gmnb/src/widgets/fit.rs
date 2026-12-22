@@ -293,7 +293,8 @@ mod imp {
         /// The cell of a grid whose middle the line is set about
         /// (DGMNB's keys sit in cells of fractional size).
         pub cell: RefCell<Option<CellAt>>,
-        /// It asks for no least height ([`super::FitLabel::set_loose`]).
+        /// It asks for no least height, and is set to its height
+        /// ([`super::FitLabel::set_loose`]).
         pub loose: Cell<bool>,
         /// How far its line is moved from where its alignment puts it
         /// ([`super::FitLabel::set_shift`]), worked out as it is drawn.
@@ -355,7 +356,10 @@ mod imp {
             let obj = self.obj();
             let (w, h) = (obj.width() as f32, obj.height() as f32);
             let lead = obj.prefix_width();
-            let size = obj.fitted_size(w - lead);
+            let mut size = obj.fitted_size(w - lead);
+            if self.loose.get() {
+                size = size.min(h * appcore::metrics::controls::KEY_LABEL_FILL);
+            }
             let layout = obj.layout_at_size(size, &self.text.borrow(), None);
             // The capitals centred, on a whole pixel, as DGMNB sets a line
             // (`H`'s ink is the cap height).
