@@ -867,6 +867,50 @@ mod tests {
         }
     }
 
+    /// Each keypad's plates: (operators' rail or digits' plate, row, column,
+    /// rows, columns). The flyouts' keys are all functions: none.
+    #[test]
+    fn the_keys_share_plates() {
+        let of = |cells: Vec<(KeyKind, i32, i32)>| -> Vec<_> {
+            plates(cells.into_iter())
+                .iter()
+                .map(|p| (p.kind, p.row, p.col, p.rows, p.cols))
+                .collect()
+        };
+        let laid = |l: Layout| of(l.iter().map(|(k, r, c)| (k.kind, *r, *c)).collect());
+        assert_eq!(laid(standard()), [(Op, 1, 3, 5, 1), (Num, 2, 0, 4, 3)]);
+        assert_eq!(laid(scientific()), [(Op, 2, 4, 5, 1), (Num, 3, 1, 4, 3)]);
+        // Programmer's A to F run beside the digits as a plate of their own.
+        assert_eq!(
+            laid(programmer()),
+            [(Num, 0, 0, 6, 1), (Op, 1, 4, 5, 1), (Num, 2, 1, 4, 3)]
+        );
+        let converter = converter();
+        let cells = converter.iter().map(|(k, r, c, ..)| (k.kind, *r, *c));
+        assert_eq!(of(cells.collect()), [(Num, 1, 0, 4, 3)]);
+        for flyout in [trig(), functions(), bitwise()] {
+            assert!(laid(flyout).is_empty());
+        }
+    }
+
+    /// The graphing keypad's two plates are the ones its digits, with the
+    /// point and the comma, and its four operators would get.
+    #[test]
+    fn the_graphing_keypads_plates_are_under_its_digits_and_operators() {
+        let cells = GRAPH_PAD.iter().enumerate().flat_map(|(r, row)| {
+            row.iter().enumerate().map(move |(c, (label, _))| {
+                let kind = match *label {
+                    "÷" | "×" | "−" | "+" => Op,
+                    "." | "," => Num,
+                    l if l.parse::<u8>().is_ok() => Num,
+                    _ => Fn_,
+                };
+                (kind, r as i32, c as i32)
+            })
+        });
+        assert_eq!(plates(cells), GRAPH_PAD_PLATES);
+    }
+
     #[test]
     fn second_flips_resolve_and_describe_both_states() {
         for f in &SECOND_FLIPS {
