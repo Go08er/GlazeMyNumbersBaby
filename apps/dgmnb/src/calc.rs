@@ -504,7 +504,10 @@ impl CalcPage {
     /// History button or M▾, whichever opens the list it showed, as
     /// upstream's as its flyouts close (HistoryFlyout_Closed,
     /// OnMemoryFlyoutClosed, Calculator.xaml.cs:679-688, 806-820),
-    /// whatever had it before. M▾ is off while the memory is empty: M+.
+    /// whatever had it before; after a History item is picked too, whose
+    /// OnHistoryItemClicked (:706-712) focuses the calculator itself, but
+    /// before the flyout is closed (WinUI's FlyoutBase_partial.cpp:
+    /// 2327-2336). M▾ is off while the memory is empty: M+.
     fn sheet_opener(&self) -> ui::Id {
         if self.tab == Tab::History && self.vm.mode() != CalcMode::Programmer {
             id(("hdr", HISTORY_BUTTON))
