@@ -121,8 +121,8 @@
 //! - `across:<tooltip>`: how far from the window's left edge the first
 //!   button shown with that tooltip starts and ends, a line `GMNB_STEPS:
 //!   across <from> <to> <tooltip>`;
-//! - `debugging`: GtkWindow's `enable-debugging` sent to the window, as
-//!   GTK's own Ctrl+Shift+D and Ctrl+Shift+I send it;
+//! - `debugging`: GtkWindow's `enable-debugging` sent to every window
+//!   showing, as GTK's own Ctrl+Shift+D and Ctrl+Shift+I send it;
 //! - `size:<w>x<h>`: the window's size asked for, as a drag of its edge
 //!   leaves it;
 //! - `opencalendar`: Date's first calendar (From's) opened, as a click on
@@ -547,8 +547,12 @@ fn next(win: Rc<Window>, steps: std::cell::RefCell<VecDeque<Step>>, gap: u64) {
             }
         }
         Step::Debugging => {
-            for toggle in [false, true] {
-                let _: bool = win.widget().emit_by_name("enable-debugging", &[&toggle]);
+            for w in gtk::Window::list_toplevels() {
+                for toggle in [false, true] {
+                    if w.is_visible() {
+                        let _: bool = w.emit_by_name("enable-debugging", &[&toggle]);
+                    }
+                }
             }
         }
         Step::Size(w, h) => {

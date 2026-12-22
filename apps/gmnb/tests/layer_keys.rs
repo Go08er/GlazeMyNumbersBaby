@@ -1370,6 +1370,24 @@ fn ctrl_shift_d_and_i_open_no_inspector() {
     let seen = told(&err, &["windows"]);
     assert_eq!(seen.len(), 2, "{err}");
     assert_eq!(seen[0], seen[1], "{err}");
+    // Nor in the window GTK makes for a colour option's dialog.
+    let err = run(
+        &display,
+        &[
+            ("GMNB_THEME", "aurora"),
+            ("GMNB_PREFS", "1"),
+            ("GMNB_STEPS_AFTER_MS", "500"),
+            (
+                "GMNB_STEPS",
+                "holdcolour;openheld;wait:500;windows;debugging;wait:500;windows;quit",
+            ),
+        ],
+        25_000,
+    );
+    let seen = told(&err, &["windows"]);
+    assert_eq!(seen.len(), 2, "{err}");
+    assert!(seen[0].contains(' '), "no dialog: {err}");
+    assert_eq!(seen[0], seen[1], "{err}");
 }
 
 /// Programmer's bar narrows with the window, down to the least one: MS

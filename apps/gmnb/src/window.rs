@@ -646,6 +646,26 @@ pub fn ephemeral() -> bool {
     std::env::var_os("GMNB_SCREENSHOT").is_some() && std::env::var_os("GMNB_REAL_STORE").is_none()
 }
 
+/// Keeps GTK's Inspector from opening on Ctrl+Shift+D and Ctrl+Shift+I,
+/// which open it in any window where nothing takes them (gtkwindow.c,
+/// `enable-debugging`). They are the calculator's (Clear all history;
+/// Scientific's inverse hyperbolic cosecant), and do nothing on the other
+/// pages, as upstream's there. In every window there is or comes to be: a
+/// colour option's dialog is a window GTK makes for itself.
+/// `GTK_DEBUG=interactive` still opens it.
+pub fn refuse_inspector() {
+    gtk::Window::toplevels().connect_items_changed(|windows, at, _, added| {
+        for i in at..at + added {
+            if let Some(win) = windows.item(i).and_downcast::<gtk::Window>() {
+                win.connect_enable_debugging(|win, _| {
+                    win.stop_signal_emission_by_name("enable-debugging");
+                    true
+                });
+            }
+        }
+    });
+}
+
 /// What the theme hub starts with: the saved settings, and what the
 /// environment asks of this run (`GMNB_*` variables and the like), which
 /// is never saved.
@@ -768,15 +788,6 @@ impl Window {
             .css_classes(["gmnb"])
             .build();
         hub.attach(&win);
-        // GTK opens its Inspector on Ctrl+Shift+D and Ctrl+Shift+I where
-        // nothing takes them (gtkwindow.c, `enable-debugging`). They are the
-        // calculator's (Clear all history; Scientific's inverse hyperbolic
-        // cosecant), and do nothing on the other pages, as upstream's there.
-        // `GTK_DEBUG=interactive` still opens it.
-        win.connect_enable_debugging(|win, _| {
-            win.stop_signal_emission_by_name("enable-debugging");
-            true
-        });
 
         let backdrop = Backdrop::default();
         backdrop.set_hub(&hub);

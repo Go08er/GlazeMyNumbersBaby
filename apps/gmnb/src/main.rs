@@ -276,6 +276,7 @@ fn started_up() {
     // Every activatable row can be activated by assistive technology,
     // and a label offers only the actions it can carry out.
     a11y::install();
+    window::refuse_inspector();
     register_fonts();
     launch::mark("fonts");
     load_static_css();
