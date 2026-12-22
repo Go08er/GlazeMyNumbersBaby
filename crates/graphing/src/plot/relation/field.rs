@@ -142,7 +142,6 @@ impl Field {
     }
 
     /// F at the rational point (x, y), as [`IntervalFn::exact_at_xy`].
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn exact_at(&self, x: Q, y: Q) -> Option<Q> {
         self.tree.exact_at_xy(x, y)
     }

@@ -183,7 +183,7 @@ impl Condition {
     }
 
     /// Whether it holds where the field's values are `v`.
-    fn of(&self, v: &DecInterval) -> Truth {
+    pub(crate) fn of(&self, v: &DecInterval) -> Truth {
         if v.dec == Dec::Ill {
             return Truth::Unknown;
         }
