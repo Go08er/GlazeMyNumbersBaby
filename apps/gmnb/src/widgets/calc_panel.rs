@@ -4,11 +4,13 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use adw::prelude::*;
+use appcore::access::Target;
 use calcvm::HistoryEntry;
 use gtk::glib;
 
 use super::fit::{self, FitLabel};
 use super::icon::paths;
+use crate::access;
 use crate::menu;
 use crate::theme::Hub;
 use crate::window::{follow_icon, icon_button, scroller};
@@ -322,6 +324,29 @@ impl CalcPanel {
     /// stays (Memory.xaml:56-63, 126-135: the list's IsEnabled alone).
     pub fn set_memory_enabled(&self, on: bool) {
         self.memory_list.set_sensitive(on);
+    }
+
+    /// The tabs and the button that clears the list shown, for their
+    /// access keys (HistoryList.xaml, Memory.xaml).
+    pub fn access_controls(&self) -> Vec<access::Control> {
+        let mut all = Vec::new();
+        for (group, targets) in [
+            (&self.switcher, &[Target::HistoryTab, Target::MemoryTab][..]),
+            (&self.memory_only, &[Target::MemoryTab][..]),
+        ] {
+            // An AdwToggleGroup's toggles are buttons of its own, among the
+            // separators between them.
+            let children = std::iter::successors(group.first_child(), |w| w.next_sibling());
+            let toggles = children.filter(|w| w.is::<gtk::ToggleButton>());
+            all.extend(targets.iter().copied().zip(toggles));
+        }
+        let clears = if self.current_tab() == "history" {
+            Target::ClearHistory
+        } else {
+            Target::ClearMemory
+        };
+        all.push((clears, self.trash.clone().upcast()));
+        all
     }
 
     /// Puts the keyboard focus on the History/Memory tabs (upstream's

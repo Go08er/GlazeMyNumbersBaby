@@ -142,6 +142,12 @@ pub trait Page {
     /// SetDefaultFocus, `Window::land`).
     fn landing(&self) -> gtk::Widget;
 
+    /// The page's controls that have an access key, whether or not they
+    /// can be pressed now.
+    fn access_controls(&self) -> Vec<crate::access::Control> {
+        Vec::new()
+    }
+
     /// Closes what of the page's another page's showing closes, as
     /// upstream's MainPage does as it shows Date or a calculator
     /// (`Window::set_mode`): the calculator's History and Memory sheet as

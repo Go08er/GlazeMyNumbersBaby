@@ -1112,6 +1112,22 @@ impl<'a, 'p> Frame<'a, 'p> {
         self.cv.rounded_border(r, radius, t.border, shape::BORDER);
     }
 
+    /// An access key's hint on the control drawn in `r`: `letters`, under
+    /// the control's middle, in a tooltip's look.
+    pub fn key_tip(&mut self, r: Rect, letters: &str) {
+        let line = self.text.layout(letters, CAPTION);
+        let h = CAPTION.size + ctl::MENU_PAD * 2.0;
+        let w = (line.width + ctl::MENU_PAD * 2.0).max(h);
+        let tip = Rect::new(
+            (r.cx() - w / 2.0).clamp(0.0, (self.width() - w).max(0.0)),
+            (r.bottom() - h / 2.0).clamp(0.0, (self.height() - h).max(0.0)),
+            w,
+            h,
+        );
+        self.surface(tip, shape::ROW_RADIUS);
+        self.draw_line(&line, tip, Align::Center, self.t.fg);
+    }
+
     /// Dim everything and close the overlay when clicked outside it. What
     /// was drawn before is covered from here on: see [`active_layer`] and
     /// [`Frame::take_nodes`].

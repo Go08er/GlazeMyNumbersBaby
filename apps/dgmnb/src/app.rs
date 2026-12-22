@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use appcore::access::{AccessKeys, Step, Target};
 use appcore::graph::NumberPrecision;
 use appcore::history;
 use appcore::input::{self, Focus, FocusKey, WindowAction};
@@ -323,6 +324,8 @@ pub struct App {
     focus_into_popup: bool,
     /// The open menu of a control ([`App::open_menu`]).
     menu: Option<Menu>,
+    /// The access keys, and whether their hints show.
+    access: AccessKeys,
     toasts: Vec<(String, Instant)>,
     dev: Dev,
 }
@@ -406,6 +409,7 @@ impl App {
             pointer_event: false,
             focus_into_popup: false,
             menu: None,
+            access: AccessKeys::default(),
             toasts: Vec::new(),
             dev: Dev {
                 keys: env("KEYS").map(|k| k.replace("\\n", "\n")),
@@ -507,6 +511,7 @@ impl App {
         self.nav = false;
         self.settings = false;
         self.menu = None;
+        self.access.end();
         if mode != ViewMode::Standard {
             self.set_compact(false);
         }
@@ -874,6 +879,13 @@ impl App {
         }
         if self.nav {
             draw_nav(&mut f, full, self.mode, self.settings);
+        }
+        if self.access.shown() {
+            for key in access_targets(ui::active_layer(&f.hits)) {
+                if let (Some(r), Some(hint)) = (key.shown, self.access.hint(key.target)) {
+                    f.key_tip(r, hint);
+                }
+            }
         }
         // Toasts.
         if let Some((msg, _)) = self.toasts.last() {
@@ -1505,6 +1517,40 @@ impl App {
         self.with_popup_focus(|app| app.route_key(el, kp, text));
     }
 
+    /// The access keys' part of a key press ([`AccessKeys::key`]); true if
+    /// it was theirs.
+    fn access_key(&mut self, el: &ActiveEventLoop, kp: &KeyPress) -> bool {
+        let shown = self.access.shown();
+        let there = if shown || kp.alt {
+            access_targets(ui::active_layer(&self.hits))
+        } else {
+            Vec::new()
+        };
+        let targets: Vec<Target> = there.iter().map(|k| k.target).collect();
+        let step = self.access.key(kp, &targets);
+        if shown {
+            self.redraw();
+        }
+        match step {
+            Step::Pass => false,
+            Step::Taken => true,
+            Step::Invoke(target) => {
+                if let Some(key) = there.into_iter().find(|k| k.target == target) {
+                    self.dispatch(el, key.msg);
+                }
+                true
+            }
+        }
+    }
+
+    /// The hints go, if they show ([`AccessKeys::end`]).
+    fn end_access(&mut self) {
+        if self.access.shown() {
+            self.redraw();
+        }
+        self.access.end();
+    }
+
     /// Opens the menu of the control `on`, if it has one: at the pointer
     /// (`at`), or from the keys on the control, the focus in it. False if
     /// there is none.
@@ -1613,6 +1659,9 @@ impl App {
     }
 
     fn route_key(&mut self, el: &ActiveEventLoop, kp: KeyPress, text: Option<String>) {
+        if self.access_key(el, &kp) {
+            return;
+        }
         // Alt+1…5 switches as its key comes up ([`Self::key_release`]);
         // going down it does nothing else, wherever the focus is.
         if input::mode_key(&kp).is_some() {
@@ -2414,6 +2463,7 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => self.redraw(),
             WindowEvent::RedrawRequested => self.render(),
             WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
+            WindowEvent::Focused(false) => self.end_access(),
             WindowEvent::CursorMoved { position, .. } => {
                 self.pointer_moved(position.x as f32 / scale, position.y as f32 / scale)
             }
@@ -2426,6 +2476,7 @@ impl ApplicationHandler<UserEvent> for App {
                 self.redraw();
             }
             WindowEvent::MouseInput { state, button, .. } => {
+                self.end_access();
                 let Some((x, y)) = self.input.pointer else {
                     return;
                 };
@@ -2443,6 +2494,7 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::Touch(t) => {
                 use touch::Gesture;
                 use winit::event::TouchPhase;
+                self.end_access();
                 let (x, y) = (t.location.x as f32 / scale, t.location.y as f32 / scale);
                 let gesture = match t.phase {
                     TouchPhase::Started => {
@@ -2490,6 +2542,7 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
+                self.end_access();
                 let Some((x, y)) = self.input.pointer else {
                     return;
                 };
@@ -2500,6 +2553,22 @@ impl ApplicationHandler<UserEvent> for App {
                 self.wheel(dy, x, y);
             }
             WindowEvent::KeyboardInput { event, .. } => {
+                let pressed = event.state == ElementState::Pressed;
+                if event.logical_key == WKey::Named(NamedKey::Alt) {
+                    if pressed && !event.repeat {
+                        // The modifiers held besides, whether Alt is among
+                        // them yet or not.
+                        let others = self.mods.difference(ModifiersState::ALT);
+                        self.access.alt_down(others.is_empty());
+                    } else if !pressed {
+                        let any = !access_targets(ui::active_layer(&self.hits)).is_empty();
+                        self.access.alt_up(any);
+                        self.redraw();
+                    }
+                    return;
+                }
+                // A tap on Alt has nothing between its two ends.
+                self.access.disarm();
                 let Some(kp) = translate_key(&event, self.mods) else {
                     return;
                 };
@@ -3048,6 +3117,48 @@ pub(crate) fn draw_settings(f: &mut Frame, body: Rect, s: &Settings, desktop: De
 /// Settings' button for the theme `key`.
 fn theme_button(key: &str) -> ui::Id {
     id(("theme", key))
+}
+
+/// A control on the screen that has an access key: which, what a click on it
+/// sends, and where it is, if it can be seen.
+pub(crate) struct AccessKey {
+    pub target: Target,
+    msg: Msg,
+    pub shown: Option<Rect>,
+}
+
+/// The controls of `layer` (the topmost, [`ui::active_layer`]) that have an
+/// access key and can be pressed.
+pub(crate) fn access_targets(layer: &[Hit]) -> Vec<AccessKey> {
+    let controls = [
+        (Target::Navigation, id(("hdr", "Open Navigation"))),
+        (Target::Navigation, id("nav-close")),
+        (Target::HistoryButton, id(("hdr", calc::HISTORY_BUTTON))),
+        (Target::HistoryTab, id("tab-history")),
+        (Target::MemoryTab, id("tab-memory")),
+        (Target::MemoryButton, id("mem-toggle")),
+        (Target::ClearHistory, id("hist-clear")),
+        (Target::ClearMemory, id("mem-clear")),
+    ];
+    let modes = ViewMode::ALL.map(|m| (Target::Mode(m), id(("nav", m.key()))));
+    let mut keys: Vec<AccessKey> = controls
+        .into_iter()
+        .chain(modes)
+        .filter_map(|(target, id)| {
+            let h = layer.iter().find(|h| h.id == id)?;
+            Some(AccessKey {
+                target,
+                msg: h.msg.clone()?,
+                shown: h.visible.then_some(h.rect),
+            })
+        })
+        .collect();
+    // The wide Programmer's M▾ only shows the docked Memory list, whose tab
+    // has the same letter; upstream has no Memory button there.
+    if keys.iter().any(|k| k.target == Target::MemoryTab) {
+        keys.retain(|k| k.target != Target::MemoryButton);
+    }
+    keys
 }
 
 /// Settings' number precision slider.

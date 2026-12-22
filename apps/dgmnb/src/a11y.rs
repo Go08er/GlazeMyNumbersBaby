@@ -1730,6 +1730,66 @@ mod tests {
         assert_eq!(go(&mut p, five, CLEAR_MEMORY), five);
     }
 
+    /// Which controls have an access key, page by page, as upstream's: the
+    /// narrow window's buttons, the lists' tabs and bins where they are
+    /// docked or in the open sheet, each mode in the navigation, and none
+    /// of what one of those covers.
+    #[test]
+    fn the_access_keys_are_those_of_the_topmost_layer() {
+        use crate::calc::{CalcPage, Msg, Popup, Tab};
+        use appcore::access::Target::{self, *};
+        use appcore::modes::ViewMode;
+        let mut p = CalcPage::new(None);
+        press(&mut p, "1+1={ctrl+m}");
+        // The page with its header, `w` wide, and what lies over it.
+        fn keys(p: &mut CalcPage, w: u32, mode: ViewMode, nav: bool) -> Vec<Target> {
+            let mut hits = window_hits(w, mode, Some(p), None);
+            let page = |f: &mut Frame, body| {
+                p.view(f, body, false);
+                p.overlay(f, body);
+                if nav {
+                    crate::app::draw_nav(f, full(), mode, false);
+                }
+            };
+            hits.extend(frame_sized(w, &mut HashMap::new(), page).1);
+            crate::app::access_targets(crate::ui::active_layer(&hits))
+                .iter()
+                .map(|k| k.target)
+                .collect()
+        }
+        let standard = ViewMode::Standard;
+        assert_eq!(
+            keys(&mut p, 400, standard, false),
+            [Navigation, HistoryButton, MemoryButton]
+        );
+        assert_eq!(
+            keys(&mut p, 1000, standard, false),
+            [Navigation, HistoryTab, MemoryTab, ClearHistory]
+        );
+        with_cx(|cx| p.update(Msg::Tab(Tab::Memory), cx));
+        assert_eq!(
+            keys(&mut p, 1000, standard, false),
+            [Navigation, HistoryTab, MemoryTab, ClearMemory]
+        );
+        // The sheet, over the page's own.
+        keys(&mut p, 400, standard, false);
+        p.popup = Some(Popup::Panel);
+        assert_eq!(
+            keys(&mut p, 400, standard, false),
+            [HistoryTab, MemoryTab, ClearMemory]
+        );
+        p.popup = None;
+        let nav = keys(&mut p, 400, standard, true);
+        assert_eq!(nav[0], Navigation);
+        assert_eq!(nav[1..], ViewMode::ALL.map(Mode));
+        // Programmer has no History, and no Memory button beside its list.
+        p.set_mode(calcvm::CalcMode::Programmer);
+        assert_eq!(
+            keys(&mut p, 1000, ViewMode::Programmer, false),
+            [Navigation, MemoryTab, ClearMemory]
+        );
+    }
+
     /// Where the focus lands on each page is a control it draws, narrow and
     /// wide.
     #[test]

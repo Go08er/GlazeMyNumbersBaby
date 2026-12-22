@@ -7,11 +7,13 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use adw::prelude::*;
+use appcore::access::Target;
 use appcore::input::{self, Focus, FocusKey, WindowAction};
 use appcore::modes::{Group, PageKind, ViewMode};
 use appcore::{KeyPress, Named};
 use gtk::{gdk, glib};
 
+use crate::access::{self, Hints};
 use crate::keymap::key_press;
 use crate::pages::{self, Ctx, Page};
 use crate::settings::{Persist, Store};
@@ -36,7 +38,11 @@ pub struct Window {
     /// `win.paste`, enabled only while the page it pastes into isn't
     /// covered (an AT client is offered only enabled actions).
     paste_action: gtk::gio::SimpleAction,
+    /// The header's menu button, and the open navigation's.
+    menu: gtk::ToggleButton,
     close_nav: gtk::Button,
+    /// The access keys' hints.
+    hints: Rc<Hints>,
 }
 
 /// What covers the window's parts now, from [`crate::inert::Layers`]'s
@@ -924,6 +930,7 @@ impl Window {
                 },
             );
         }
+        let hints = Hints::new();
         {
             // The drawer is `nav.width` wide but leaves `MIN_UNCOVERED` of
             // the window beside it.
@@ -954,7 +961,11 @@ impl Window {
                 });
             }
             hub.subscribe_style(&sized, move |_, _| fit(last.get()));
-            toasts.set_child(Some(&sized));
+            // The access keys' hints lie over all of it.
+            let hinted = gtk::Overlay::new();
+            hinted.set_child(Some(&sized));
+            hinted.add_overlay(&hints.layer);
+            toasts.set_child(Some(&hinted));
         }
         // The window gets its content in `present`.
         backdrop.set_child(Some(&toasts));
@@ -987,8 +998,18 @@ impl Window {
             mode: Cell::new(ViewMode::Standard),
             page_generation: Cell::new(0),
             paste_action: gtk::gio::SimpleAction::new("paste", None),
+            menu: menu.clone(),
             close_nav: close_nav.clone(),
+            hints,
         });
+        {
+            let weak = Rc::downgrade(&this);
+            this.hints.set_controls(move || {
+                weak.upgrade()
+                    .map_or_else(Vec::new, |w| w.access_controls())
+            });
+            this.hints.end_with(&win);
+        }
         {
             // Opened, the navigation has the focus on its own button, in
             // the place of the one that opened it (upstream's is the same
@@ -1314,6 +1335,7 @@ impl Window {
             }
         }
         self.sync_actions();
+        self.hints.end();
         self.land();
     }
 
@@ -1360,6 +1382,37 @@ impl Window {
             });
             glib::ControlFlow::Break
         });
+    }
+
+    /// The window's controls that have an access key, the page's too,
+    /// covered or not.
+    fn access_controls(&self) -> Vec<access::Control> {
+        let menus = [self.menu.clone().upcast(), self.close_nav.clone().upcast()];
+        let mut all: Vec<access::Control> =
+            menus.into_iter().map(|b| (Target::Navigation, b)).collect();
+        let rows = self.nav_rows.borrow();
+        all.extend(
+            rows.iter()
+                .map(|(m, row, _)| (Target::Mode(*m), row.clone().upcast())),
+        );
+        all.extend(
+            self.shown_page()
+                .map_or_else(Vec::new, |p| p.access_controls()),
+        );
+        all
+    }
+
+    /// The access keys' hints on screen (`GMNB_STEPS`' `hints`), and a tap
+    /// on Alt (its `alt`).
+    pub fn hints(&self) -> Vec<String> {
+        self.hints.letters()
+    }
+
+    pub fn tap_alt(&self) {
+        let none = gdk::ModifierType::empty();
+        for down in [true, false] {
+            self.hints.watch(gdk::Key::Alt_L, none, down);
+        }
     }
 
     /// The current page, if it is made already (never makes one).
@@ -1483,15 +1536,30 @@ impl Window {
         // every controller a key's release, whoever took its press.
         let weak = Rc::downgrade(self);
         keys.connect_key_released(move |_, key, code, mods| {
-            if let (Some(w), Some(kp)) = (weak.upgrade(), key_press(key, code, mods)) {
+            let Some(w) = weak.upgrade() else { return };
+            if !flyout {
+                w.hints.watch(key, mods, false);
+            }
+            if let Some(kp) = key_press(key, code, mods) {
                 w.handle_key_release(&kp);
             }
         });
         let weak = Rc::downgrade(self);
         keys.connect_key_pressed(move |_, key, code, mods| {
-            let (Some(w), Some(kp)) = (weak.upgrade(), key_press(key, code, mods)) else {
+            let Some(w) = weak.upgrade() else {
                 return glib::Propagation::Proceed;
             };
+            // The access keys come first, but not in a flyout, which has
+            // none.
+            if !flyout {
+                w.hints.watch(key, mods, true);
+            }
+            let Some(kp) = key_press(key, code, mods) else {
+                return glib::Propagation::Proceed;
+            };
+            if !flyout && w.hints.key(&kp) {
+                return glib::Propagation::Stop;
+            }
             // Let text entries (graph equations, dialogs) type normally, but
             // still honour the app-wide chords a text field has no use for;
             // and let a focused control have its own keys.
@@ -1575,7 +1643,9 @@ impl Window {
     /// through the real keyboard path, each key going down and coming up.
     pub fn simulate_keys(self: &Rc<Self>, text: &str) {
         for kp in input::parse_key_script(text) {
-            self.handle_key(&kp);
+            if !self.hints.key(&kp) {
+                self.handle_key(&kp);
+            }
             self.handle_key_release(&kp);
         }
     }
