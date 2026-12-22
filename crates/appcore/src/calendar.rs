@@ -271,7 +271,7 @@ impl Calendar {
         }
         let (scope, c) = (self.scope, self.cursor);
         let row = scope.grid().0 as i32;
-        self.cursor = within(match key {
+        let to = within(match key {
             Named::Left => scope.step(c, -1),
             Named::Right => scope.step(c, 1),
             Named::Up => scope.step(c, -row),
@@ -282,6 +282,9 @@ impl Calendar {
             Named::PageDown => add_months(c, scope.months()),
             _ => return false,
         });
+        // A month or a year moved to is its first day (FocusItemByIndex,
+        // CalendarView_Partial_Interaction.cpp:319-365).
+        self.cursor = within(scope.cell(to));
         true
     }
 
@@ -344,21 +347,21 @@ mod tests {
             (Month, End, d(2026, 10, 31)),
             (Month, PageUp, d(2026, 9, 30)),
             (Month, PageDown, d(2026, 11, 30)),
-            (Year, Right, d(2026, 11, 30)),
-            (Year, Up, d(2026, 6, 30)),
+            (Year, Right, d(2026, 11, 1)),
+            (Year, Up, d(2026, 6, 1)),
             (Year, Home, d(2026, 1, 1)),
-            (Year, End, d(2026, 12, 31)),
-            (Year, PageDown, d(2027, 10, 31)),
-            (Decade, Left, d(2025, 10, 31)),
-            (Decade, Down, d(2030, 10, 31)),
+            (Year, End, d(2026, 12, 1)),
+            (Year, PageDown, d(2027, 10, 1)),
+            (Decade, Left, d(2025, 1, 1)),
+            (Decade, Down, d(2030, 1, 1)),
             (Decade, Home, d(2020, 1, 1)),
-            (Decade, End, d(2029, 12, 31)),
-            (Decade, PageUp, d(2016, 10, 31)),
+            (Decade, End, d(2029, 1, 1)),
+            (Decade, PageUp, d(2016, 1, 1)),
         ] {
             assert_eq!(to(scope, from, key), want, "{scope:?} {key:?}");
         }
         assert_eq!(to(Month, d(1601, 1, 3), Up), d(1601, 1, 1));
-        assert_eq!(to(Decade, d(2545, 6, 1), PageDown), d(2550, 12, 31));
+        assert_eq!(to(Decade, d(2545, 6, 1), PageDown), d(2550, 1, 1));
         // Only bare: Shift+Page Up was a year.
         let mut c = Calendar::new(from);
         assert!(!c.key(&KeyPress::named(PageUp).shift()));
