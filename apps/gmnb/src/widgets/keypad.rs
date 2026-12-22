@@ -725,7 +725,7 @@ impl Keypad {
         }
     }
 
-    /// Lays the plates behind its keys, once they are all added.
+    /// Lays the plates, behind every key whenever it is added.
     pub fn lay_plates(&self, plates: Vec<Plate>) {
         let laid = plates.into_iter().map(|p| {
             let widget = plate_widget(&p);
