@@ -199,7 +199,7 @@ pub enum UserEvent {
     Network(Option<(bool, bool)>),
     Analysis(u64, Box<graphing::analysis::KeyGraphFeatures>),
     /// A worker plot: `None` if it was cancelled for a newer one.
-    Plot(u64, Option<Vec<graphing::graph::EquationPlot>>, f64),
+    Plot(u64, Option<Vec<graphing::graph::EquationPlot>>),
     /// The portal couldn't open a link.
     OpenFailed(&'static str),
 }
@@ -2515,10 +2515,10 @@ impl ApplicationHandler<UserEvent> for App {
                 }
                 self.redraw();
             }
-            UserEvent::Plot(seq, plots, ms) => {
+            UserEvent::Plot(seq, plots) => {
                 let (mut cx, _, _, _, graph) = self.cx_parts();
                 if let Some(g) = graph.as_mut() {
-                    g.plot_done(seq, plots, ms, &mut cx);
+                    g.plot_done(seq, plots, &mut cx);
                 }
                 self.redraw();
             }

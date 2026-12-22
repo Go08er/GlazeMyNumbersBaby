@@ -544,19 +544,23 @@ fn keyboard_tracing_reaches_domain_ends_and_texts_are_exact() {
     }
 }
 
-/// PREREVIEW_C Low: an edit that makes the graph much heavier is predicted
-/// slow (so the apps plot it on a worker, not the UI thread), a light one
-/// quick.
+/// PREREVIEW_C Low: an edit that makes the graph much heavier can't freeze
+/// the window: the work the apps allow on the UI thread runs out, and a
+/// worker plots it. A light graph is plotted within it, as anywhere else.
 #[test]
-fn heavy_edits_are_predicted_slow() {
-    use graphing::graph::predicted_plot_ms;
+fn only_light_graphs_are_plotted_within_the_inline_work() {
+    use graphing::graph::{INLINE_WORK, is_quick};
+    let vp = Viewport::default_for_size(760.0, 700.0);
+    let inline = |g: &Graph| g.plot_parallel_within(&vp, INLINE_WORK);
     let mut g = Graph::new();
+    assert!(inline(&g).expect("nothing to plot").is_empty());
     let id = g.add_equation("y=x");
-    let light = g.plot_weight();
-    // The light graph plotted in well under a millisecond.
-    let last_ms = 0.3;
-    g.set_equation_text(id, "y=x^2-3");
-    assert!(predicted_plot_ms(last_ms, light, g.plot_weight()) < 2.0);
+    for light in ["y=x", "y=x^2-3"] {
+        g.set_equation_text(id, light);
+        let plots = inline(&g).expect(light);
+        assert!(is_quick(&plots), "{light}");
+        assert_eq!(plots[0].plot, g.plot_parallel(&vp)[0].plot, "{light}");
+    }
     let heavy = format!(
         "y={}",
         (1..70)
@@ -565,16 +569,13 @@ fn heavy_edits_are_predicted_slow() {
             .join("+")
     );
     g.set_equation_text(id, &heavy);
-    assert!(predicted_plot_ms(last_ms, light, g.plot_weight()) > 12.0);
+    assert!(inline(&g).is_none(), "69 sines");
     // 14 such rows.
     let ids: Vec<_> = (0..13).map(|_| g.add_equation(&heavy)).collect();
-    assert!(predicted_plot_ms(last_ms, light, g.plot_weight()) > 100.0);
+    assert!(inline(&g).is_none(), "14 rows of 69 sines");
     for id in ids {
         g.remove_equation(id);
     }
     g.set_equation_text(id, "sin(x*y)<0");
-    assert!(predicted_plot_ms(last_ms, light, g.plot_weight()) > 2.0);
-    // With no plot to scale from: an absolute guess.
-    assert!(predicted_plot_ms(0.0, 0.0, Graph::new().plot_weight()) < 1.0);
-    assert!(predicted_plot_ms(0.0, 0.0, g.plot_weight()) > 1.0);
+    assert!(inline(&g).is_none(), "sin(x*y)<0");
 }

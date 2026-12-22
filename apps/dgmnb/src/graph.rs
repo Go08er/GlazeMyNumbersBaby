@@ -13,7 +13,7 @@ use appcore::keys::GRAPH_PAD;
 use appcore::metrics::{graph as mg, shape, text as txt};
 use graphing::analysis::KeyGraphFeatures;
 use graphing::equation::LineStyle;
-use graphing::graph::EquationPlot;
+use graphing::graph::{EquationPlot, INLINE_WORK, is_quick};
 use graphing::grid::Grid;
 use graphing::trace::TracePoint;
 use graphing::{EquationId, Graph, TrigUnit, Viewport};
@@ -29,7 +29,6 @@ use crate::ui::{self, Align, BODY, CAPTION, Frame, Hit, SMALL, STRONG, Sense, id
 pub const WIDE: f32 = mg::WIDE;
 const SIDE_W: f32 = mg::SIDE_W;
 const PAD_H: f32 = mg::PAD_H;
-const INLINE_PLOT_MS: f64 = 12.0;
 /// Re-analysis waits this long after the last edit (typing `sin(x)` doesn't
 /// start six analyses).
 const REANALYZE_AFTER: Duration = Duration::from_millis(150);
@@ -102,11 +101,10 @@ pub struct GraphPage {
     /// edited leaves it; else it is the automatic best fit.
     manual: bool,
     plots: Vec<EquationPlot>,
-    /// How long the plot shown took, its `Graph::plot_weight`, and that of
-    /// the plot running on the worker.
-    plot_ms: f64,
-    plot_weight: f64,
-    pending_weight: f64,
+    /// The graph took too much work to plot inline ([`INLINE_WORK`]) when
+    /// last plotted or tried, and hasn't changed since: it goes straight to
+    /// a worker.
+    too_long: bool,
     dirty: bool,
     /// The latest plot request (inline or not), and the one the running
     /// worker job answers: a job's plots are shown only if no request came
@@ -230,9 +228,16 @@ impl GraphPage {
     /// lists (`Graph::refresh` keeps a slider for an equation not drawn for
     /// now and lists it again as it was).
     fn equations_reread(&mut self) {
-        self.dirty = true;
+        self.graph_changed();
         self.sync_vars();
         self.analysis_inputs_changed();
+    }
+
+    /// The equations, a slider or a setting changed: the graph is plotted
+    /// again, and what it took says nothing of what it takes now.
+    fn graph_changed(&mut self) {
+        self.dirty = true;
+        self.too_long = false;
     }
 
     pub fn new(saved: Vec<SavedEquation>, proxy: EventLoopProxy<UserEvent>) -> GraphPage {
@@ -252,9 +257,7 @@ impl GraphPage {
             vp: None,
             manual: false,
             plots: Vec::new(),
-            plot_ms: 0.0,
-            plot_weight: 0.0,
-            pending_weight: 0.0,
+            too_long: false,
             dirty: true,
             plot_seq: 0,
             plot_job: None,
@@ -331,7 +334,7 @@ impl GraphPage {
             color: self.next_color,
         });
         self.next_color += 1;
-        self.dirty = true;
+        self.graph_changed();
         Some(id)
     }
 
@@ -474,7 +477,7 @@ impl GraphPage {
             // Every text on the way, each key typed: a slider the text
             // stops using for a while is remembered (Graph::refresh).
             self.graph.set_equation_text(id, &text);
-            self.dirty = true;
+            self.graph_changed();
             self.sync_vars();
             self.analysis_inputs_changed();
             self.fit_after_edit(id);
@@ -512,7 +515,7 @@ impl GraphPage {
             }
         });
         self.graph.set_variable(name, x);
-        self.dirty = true;
+        self.graph_changed();
         self.analysis_inputs_changed();
         true
     }
@@ -635,7 +638,7 @@ impl GraphPage {
                 }
                 self.graph.remove_equation(id);
                 self.rows.remove(at);
-                self.dirty = true;
+                self.graph_changed();
                 self.sync_vars();
                 if self.rows.is_empty() {
                     self.add("");
@@ -650,7 +653,7 @@ impl GraphPage {
             Msg::Toggle(id) => {
                 let on = !self.graph.is_line_enabled(id);
                 self.graph.set_line_enabled(id, on);
-                self.dirty = true;
+                self.graph_changed();
                 // A hidden equation's variables aren't listed (kept, as
                 // they were, for when it is shown).
                 self.sync_vars();
@@ -677,7 +680,7 @@ impl GraphPage {
             }
             Msg::Line(id, style) => {
                 self.graph.set_line_style(id, style);
-                self.dirty = true;
+                self.graph_changed();
             }
             Msg::SettingsPopup(open) => {
                 self.popup = open.then_some(Popup::Settings);
@@ -881,7 +884,7 @@ impl GraphPage {
         if let Some(e) = self.vars.get_mut(&name) {
             e.set_text(&format_value(value));
         }
-        self.dirty = true;
+        self.graph_changed();
         self.analysis_inputs_changed();
         true
     }
@@ -1094,41 +1097,30 @@ impl GraphPage {
     /// Its plots are shown only if no request came after its own, inline
     /// or not (R12-M-06: an old job finishing after a quick inline plot
     /// put its old graph's curves back).
-    pub fn plot_done(&mut self, seq: u64, plots: Option<Vec<EquationPlot>>, ms: f64, _cx: &mut Cx) {
+    pub fn plot_done(&mut self, seq: u64, plots: Option<Vec<EquationPlot>>, _cx: &mut Cx) {
         if self.plot_job != Some(seq) {
             return;
         }
         self.plot_job = None;
         self.plot_cancel = None;
-        let heavy = plots.is_some() && ms >= INLINE_PLOT_MS;
         if seq == self.plot_seq
             && let Some(plots) = plots
         {
-            self.plot_ms = ms;
-            self.plot_weight = self.pending_weight;
+            self.too_long = !is_quick(&plots);
             self.plots = plots;
         }
         if self.again {
             self.again = false;
             self.dirty = true;
-        } else if heavy {
-            // A heavy plot's scratch (and the plots it replaced, just
-            // freed) stays in the allocator's per-thread arenas: hand it
-            // back, off this thread (it takes ~15 ms), once no newer plot
-            // is wanted (a trim during a pan would contend with its
-            // allocations).
+        } else {
+            // A worker's plot is a heavy one, or replaces one. Its scratch
+            // (and the plots it replaced, just freed) stays in the
+            // allocator's per-thread arenas: hand it back, off this thread
+            // (it takes ~15 ms), once no newer plot is wanted (a trim
+            // during a pan would contend with its allocations).
             release_free_memory();
         }
         self.update_trace();
-    }
-
-    /// Whether plots can go to a worker (the app's; tests holding jobs).
-    fn can_spawn(&self) -> bool {
-        #[cfg(test)]
-        if self.held_jobs.is_some() {
-            return true;
-        }
-        self.proxy.is_some()
     }
 
     fn replot(&mut self) {
@@ -1142,18 +1134,14 @@ impl GraphPage {
         if let Some(c) = &self.plot_cancel {
             c.store(true, Ordering::Relaxed);
         }
-        // Inline only if this plot, scaled from the last by the graph's
-        // weight, is quick: an edit to a heavy row goes to the worker.
-        let weight = self.graph.plot_weight();
-        let predicted = graphing::graph::predicted_plot_ms(self.plot_ms, self.plot_weight, weight);
-        if predicted < INLINE_PLOT_MS || !self.can_spawn() {
-            self.again = false;
-            let t = Instant::now();
-            self.plots = self.graph.plot_parallel(&vp);
-            self.plot_ms = t.elapsed().as_secs_f64() * 1e3;
-            self.plot_weight = weight;
-            self.update_trace();
-            return;
+        if !self.too_long {
+            if let Some(plots) = self.graph.plot_parallel_within(&vp, INLINE_WORK) {
+                self.again = false;
+                self.plots = plots;
+                self.update_trace();
+                return;
+            }
+            self.too_long = true;
         }
         // Heavy graph: plot on a worker and keep drawing the last result
         // (curves are in graph coordinates, so they still line up while
@@ -1165,7 +1153,6 @@ impl GraphPage {
         }
         let seq = self.plot_seq;
         self.plot_job = Some(seq);
-        self.pending_weight = weight;
         let cancel = Arc::new(AtomicBool::new(false));
         self.plot_cancel = Some(cancel.clone());
         let graph = self.graph.clone();
@@ -1179,23 +1166,23 @@ impl GraphPage {
             });
             return;
         }
-        let Some(proxy) = self.proxy.clone() else {
-            return;
-        };
-        let spawned = std::thread::Builder::new()
-            .name("plot".into())
-            .spawn(move || {
-                let t = Instant::now();
-                let plots = graph.plot_parallel_cancellable(&vp, &cancel);
-                let ms = t.elapsed().as_secs_f64() * 1e3;
-                let _ = proxy.send_event(UserEvent::Plot(seq, plots, ms));
-            });
-        if spawned.is_err() {
-            // No thread to be had: plot here, one equation after another
-            // (plot_parallel would need threads too), rather than wait.
+        let spawned = self.proxy.clone().is_some_and(|proxy| {
+            std::thread::Builder::new()
+                .name("plot".into())
+                .spawn(move || {
+                    let plots = graph.plot_parallel_cancellable(&vp, &cancel);
+                    let _ = proxy.send_event(UserEvent::Plot(seq, plots));
+                })
+                .is_ok()
+        });
+        if !spawned {
+            // No thread to be had (or a test's page, with no app to report
+            // to): plot here, one equation after another (plot_parallel
+            // would need threads too), rather than wait.
             self.plot_job = None;
             self.plot_cancel = None;
             self.plots = self.graph.plot(&vp);
+            self.too_long = !is_quick(&self.plots);
             self.update_trace();
         }
     }
@@ -2985,8 +2972,8 @@ mod tests {
         );
     }
 
-    /// A row too long to plot inline with no plot before it to go by,
-    /// on a page that holds its worker jobs to report them back by hand.
+    /// A row that takes too much work to plot inline, on a page that holds
+    /// its worker jobs to report them back by hand.
     fn heavy_page() -> (GraphPage, Viewport) {
         let terms: Vec<String> = (1..=30).map(|k| format!("sin({k}x)")).collect();
         let mut g = GraphPage::for_test(session::from_list(&format!("y={}", terms.join("+"))));
@@ -3038,10 +3025,10 @@ mod tests {
             .plot_parallel_cancellable(&job.vp, &AtomicBool::new(false))
             .expect("not cancelled");
         assert_ne!(geometry(&stale), geometry(&new));
-        g.plot_done(job.seq, Some(stale), 900.0, &mut cx);
+        g.plot_done(job.seq, Some(stale), &mut cx);
         assert_eq!(geometry(&g.plots), geometry(&new));
         assert!(!g.dirty, "nothing waits");
-        // The prediction is still the inline plot's.
+        // The graph is still a quick one.
         g.dirty = true;
         g.replot();
         assert!(g.held_jobs.as_ref().unwrap().is_empty());
@@ -3068,17 +3055,17 @@ mod tests {
         assert!(g.held_jobs.as_ref().unwrap().is_empty(), "waits");
         assert!(first.cancel.load(Ordering::Relaxed));
         let plots = g.graph.plot_parallel(&vp);
-        g.plot_done(first.seq, Some(plots.clone()), 900.0, &mut cx);
+        g.plot_done(first.seq, Some(plots.clone()), &mut cx);
         assert!(g.plots.is_empty(), "a newer request came after it");
         assert!(g.dirty, "the waiting request is made again");
 
         g.replot();
         let second = g.held_jobs.as_mut().unwrap().pop().unwrap();
         assert!(second.seq > first.seq && !second.cancel.load(Ordering::Relaxed));
-        g.plot_done(second.seq, Some(plots.clone()), 900.0, &mut cx);
+        g.plot_done(second.seq, Some(plots.clone()), &mut cx);
         assert_eq!(geometry(&g.plots), geometry(&plots));
-        g.plot_done(second.seq, Some(Vec::new()), 1.0, &mut cx);
-        g.plot_done(first.seq, Some(Vec::new()), 1.0, &mut cx);
+        g.plot_done(second.seq, Some(Vec::new()), &mut cx);
+        g.plot_done(first.seq, Some(Vec::new()), &mut cx);
         assert_eq!(geometry(&g.plots), geometry(&plots));
         assert!(!g.dirty);
     }

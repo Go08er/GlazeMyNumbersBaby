@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use graphing::equation::LineStyle;
-use graphing::graph::EquationPlot;
+use graphing::graph::{EquationPlot, INLINE_WORK, is_quick};
 use graphing::grid::Grid;
 use graphing::trace::TracePoint;
 use graphing::{EquationId, Graph, Polyline, Viewport};
@@ -43,9 +43,6 @@ use gmnb_theme::types::{
 
 use super::animations_enabled;
 use super::fit::{draw_line, pango_font};
-/// Graphs that sample faster than this re-plot inline (perfectly in step
-/// with panning); slower ones move to a worker thread.
-const INLINE_PLOT_MS: f64 = 12.0;
 
 type ViewportFn = Box<dyn Fn(&Viewport)>;
 
@@ -252,6 +249,7 @@ impl GraphView {
 
     /// Re-sample everything (equations, variables or units changed).
     pub fn invalidate(&self) {
+        self.imp().jobs.borrow_mut().graph_changed();
         self.imp().dirty.set(true);
         self.queue_draw();
     }
@@ -651,16 +649,9 @@ impl GraphView {
         let (Some(vp), Some(graph)) = (imp.vp.get(), imp.graph.borrow().clone()) else {
             return;
         };
-        let weight = graph.borrow().plot_weight();
-        let plan = imp.jobs.borrow_mut().request(weight);
+        let plan = imp.jobs.borrow_mut().request(&graph.borrow(), &vp);
         match plan {
-            Plan::Inline => {
-                let started = Instant::now();
-                let plots = graph.borrow().plot_parallel(&vp);
-                let ms = started.elapsed().as_secs_f64() * 1e3;
-                imp.jobs.borrow_mut().install(plots, ms, weight);
-                self.plots_changed();
-            }
+            Plan::Shown => self.plots_changed(),
             Plan::Wait => {}
             Plan::Worker(job, cancel) => {
                 // Heavy graph: plot on a worker and keep drawing the last
@@ -669,14 +660,12 @@ impl GraphView {
                 let graph = graph.borrow().clone();
                 let weak = self.downgrade();
                 glib::spawn_future_local(async move {
-                    let started = Instant::now();
                     let plots =
                         gio::spawn_blocking(move || graph.plot_parallel_cancellable(&vp, &cancel))
                             .await;
                     let Some(this) = weak.upgrade() else { return };
-                    let ms = started.elapsed().as_secs_f64() * 1e3;
                     let imp = this.imp();
-                    if imp.jobs.borrow_mut().finish(job, plots.ok().flatten(), ms) {
+                    if imp.jobs.borrow_mut().finish(job, plots.ok().flatten()) {
                         imp.dirty.set(true);
                     }
                     this.plots_changed();
@@ -1426,13 +1415,13 @@ fn surface(
 }
 
 /// The geometry a [`GraphView`] shows, and the plot requests that replace
-/// it: inline when the prediction from the last plot
-/// ([`graphing::graph::predicted_plot_ms`]) is quick, else on a worker,
-/// one job at a time. Every request supersedes all older work, even one
-/// plotted inline: it cancels the running job, and a job's plots are
-/// installed only if no request came after its own (R12-M-06: an old
-/// worker finishing after a quick inline plot put its old graph's curves
-/// back). A request made while a job runs waits for it to report back.
+/// it: inline when that takes little work ([`INLINE_WORK`]), so a light
+/// graph keeps in step with panning, else on a worker, one job at a time.
+/// Every request supersedes all older work, even one plotted inline: it
+/// cancels the running job, and a job's plots are shown only if no request
+/// came after its own (R12-M-06: an old worker finishing after a quick
+/// inline plot put its old graph's curves back). A request made while a job
+/// runs waits for it to report back.
 #[derive(Default)]
 pub struct PlotJobs {
     /// The geometry shown.
@@ -1443,22 +1432,21 @@ pub struct PlotJobs {
     running: Option<Job>,
     /// A request is waiting for the running job to report back.
     again: bool,
-    /// How long the plot shown took, and its `Graph::plot_weight`.
-    ms: f64,
-    weight: f64,
+    /// The graph took too much work to plot inline when last plotted or
+    /// tried, and hasn't changed since: it goes straight to a worker.
+    too_long: bool,
 }
 
 struct Job {
     /// The request it answers.
     request: u64,
     cancel: Arc<AtomicBool>,
-    weight: f64,
 }
 
-/// How to answer a plot request.
+/// How a plot request is answered.
 pub enum Plan {
-    /// Plot now, on this thread, then [`PlotJobs::install`].
-    Inline,
+    /// Plotted inline: [`PlotJobs::plots`] are the new ones.
+    Shown,
     /// Plot on a worker, polling the flag, then [`PlotJobs::finish`] with
     /// this request's number.
     Worker(u64, Arc<AtomicBool>),
@@ -1468,18 +1456,26 @@ pub enum Plan {
 }
 
 impl PlotJobs {
-    /// A new request, for a graph of `Graph::plot_weight` `weight`.
-    pub fn request(&mut self, weight: f64) -> Plan {
+    /// The equations, a slider or a setting changed: what the graph took
+    /// to plot says nothing of what it takes now.
+    pub fn graph_changed(&mut self) {
+        self.too_long = false;
+    }
+
+    /// A new request: `graph` as `vp` shows it.
+    pub fn request(&mut self, graph: &Graph, vp: &Viewport) -> Plan {
         self.latest += 1;
         // Whatever runs now answers an older request.
         if let Some(job) = &self.running {
             job.cancel.store(true, Ordering::Relaxed);
         }
-        // Inline only if this plot, scaled from the last by the graph's
-        // weight, is quick: an edit to a heavy row goes to the worker.
-        if graphing::graph::predicted_plot_ms(self.ms, self.weight, weight) < INLINE_PLOT_MS {
-            self.again = false;
-            return Plan::Inline;
+        if !self.too_long {
+            if let Some(plots) = graph.plot_parallel_within(vp, INLINE_WORK) {
+                self.again = false;
+                self.plots = plots;
+                return Plan::Shown;
+            }
+            self.too_long = true;
         }
         if self.running.is_some() {
             self.again = true;
@@ -1489,29 +1485,22 @@ impl PlotJobs {
         self.running = Some(Job {
             request: self.latest,
             cancel: cancel.clone(),
-            weight,
         });
         Plan::Worker(self.latest, cancel)
     }
 
-    /// Shows the inline plot of the latest request, which took `ms`.
-    pub fn install(&mut self, plots: Vec<EquationPlot>, ms: f64, weight: f64) {
-        self.plots = plots;
-        self.ms = ms;
-        self.weight = weight;
-    }
-
     /// The worker job for request `request` reported back with its plots
-    /// (`None`: cancelled or failed) after `ms`. They are shown only if no
-    /// request came after it. True if a request is waiting: make it again.
-    pub fn finish(&mut self, request: u64, plots: Option<Vec<EquationPlot>>, ms: f64) -> bool {
-        let Some(job) = self.running.take_if(|j| j.request == request) else {
+    /// (`None`: cancelled or failed). They are shown only if no request
+    /// came after it. True if a request is waiting: make it again.
+    pub fn finish(&mut self, request: u64, plots: Option<Vec<EquationPlot>>) -> bool {
+        if self.running.take_if(|j| j.request == request).is_none() {
             return false;
-        };
+        }
         if request == self.latest
             && let Some(plots) = plots
         {
-            self.install(plots, ms, job.weight);
+            self.too_long = !is_quick(&plots);
+            self.plots = plots;
         }
         std::mem::take(&mut self.again)
     }
@@ -1530,7 +1519,7 @@ mod tests {
     use super::*;
     use graphing::plot::Plot;
 
-    /// A row too long to plot inline with no plot before it to go by.
+    /// A row that takes too much work to plot inline.
     fn heavy() -> String {
         let terms: Vec<String> = (1..=30).map(|k| format!("sin({k}x)")).collect();
         format!("y={}", terms.join("+"))
@@ -1550,25 +1539,26 @@ mod tests {
         let mut graph = Graph::new();
         let id = graph.add_equation(&heavy());
         let mut jobs = PlotJobs::default();
-        let Plan::Worker(job, cancel) = jobs.request(graph.plot_weight()) else {
+        let Plan::Worker(job, cancel) = jobs.request(&graph, &vp) else {
             panic!("a heavy first plot is a worker's");
         };
         let old = graph.clone();
 
         graph.set_equation_text(id, "y=x");
-        assert!(matches!(jobs.request(graph.plot_weight()), Plan::Inline));
+        jobs.graph_changed();
+        assert!(matches!(jobs.request(&graph, &vp), Plan::Shown));
         let new = graph.plot_parallel(&vp);
-        jobs.install(new.clone(), 1.0, graph.plot_weight());
+        assert_eq!(geometry(&jobs.plots), geometry(&new));
         assert!(cancel.load(Ordering::Relaxed), "the old job is cancelled");
 
         let stale = old
             .plot_parallel_cancellable(&vp, &AtomicBool::new(false))
             .expect("not cancelled");
         assert_ne!(geometry(&stale), geometry(&new));
-        assert!(!jobs.finish(job, Some(stale), 900.0), "nothing waits");
+        assert!(!jobs.finish(job, Some(stale)), "nothing waits");
         assert_eq!(geometry(&jobs.plots), geometry(&new));
-        // The prediction is still the inline plot's.
-        assert!(matches!(jobs.request(graph.plot_weight()), Plan::Inline));
+        // The graph is still a quick one.
+        assert!(matches!(jobs.request(&graph, &vp), Plan::Shown));
     }
 
     /// A request made while a job runs cancels it and waits; the job's
@@ -1579,25 +1569,24 @@ mod tests {
         let vp = Viewport::default_for_size(760.0, 700.0);
         let mut graph = Graph::new();
         graph.add_equation(&heavy());
-        let weight = graph.plot_weight();
         let mut jobs = PlotJobs::default();
-        let Plan::Worker(first, cancel) = jobs.request(weight) else {
+        let Plan::Worker(first, cancel) = jobs.request(&graph, &vp) else {
             panic!("a heavy first plot is a worker's");
         };
-        assert!(matches!(jobs.request(weight), Plan::Wait));
+        assert!(matches!(jobs.request(&graph, &vp), Plan::Wait));
         assert!(cancel.load(Ordering::Relaxed));
         let plots = graph.plot_parallel(&vp);
-        assert!(jobs.finish(first, Some(plots.clone()), 900.0));
+        assert!(jobs.finish(first, Some(plots.clone())));
         assert!(jobs.plots.is_empty(), "a newer request came after it");
 
-        let Plan::Worker(second, cancel) = jobs.request(weight) else {
+        let Plan::Worker(second, cancel) = jobs.request(&graph, &vp) else {
             panic!("the waiting request runs");
         };
         assert!(second > first && !cancel.load(Ordering::Relaxed));
-        assert!(!jobs.finish(second, Some(plots.clone()), 900.0));
+        assert!(!jobs.finish(second, Some(plots.clone())));
         assert_eq!(geometry(&jobs.plots), geometry(&plots));
-        assert!(!jobs.finish(second, Some(Vec::new()), 1.0));
-        assert!(!jobs.finish(first, Some(Vec::new()), 1.0));
+        assert!(!jobs.finish(second, Some(Vec::new())));
+        assert!(!jobs.finish(first, Some(Vec::new())));
         assert_eq!(geometry(&jobs.plots), geometry(&plots));
     }
 }
