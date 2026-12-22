@@ -469,35 +469,28 @@ fn json_string_lengths_are_serde_jsons() {
 /// or one of 40 pastes in progress, is saved within the budget, and is a
 /// state `fit_state` reads and gives back as it is: no state the page
 /// saves is one the settings' load has to fit, or one it can't. (0.3's
-/// save, a426f5f, run on the same sessions: within the budget too.)
+/// save, a426f5f, run on the same sessions: within the budget too.) Two
+/// tests, so that they run side by side: the calculation shown, and in
+/// progress.
 #[test]
 fn the_largest_session_saves_within_its_budget() {
-    let slot = "-1.234567890123456789012345678901e+9999";
-    let memory = vec![slot; 100];
-    let full = || session(vec![long_item(); 20], vec![long_item(); 20], &memory);
-    let check = |vm: &CalculatorViewModel, what: &str| {
-        let saved = vm.save_state();
-        let len = json_string_len(&saved);
-        assert!(len <= MAX_STATE_BYTES, "{what}: {len}");
-        assert_eq!(
-            crate::fit_state(&saved).as_deref(),
-            Some(saved.as_str()),
-            "{what}"
-        );
-        let mut restored = new_vm();
-        restored.restore_state(&saved);
-        assert_eq!(restored.memory().len(), 100, "{what}");
-        assert_eq!(restored.save_state(), saved, "{what}");
-    };
-    let mut vm = full();
+    let mut vm = session(
+        vec![long_item(); 20],
+        vec![long_item(); 20],
+        &[LONG_SLOT; 100],
+    );
     assert_eq!(vm.memory().len(), 100);
     assert_eq!(held(&vm).map(|h| h.len()), [20, 20]);
     assert!(unbudgeted(&vm) > 28_000_000, "{}", unbudgeted(&vm));
-    check(&vm, "Scientific");
+    saves_within_its_budget(&vm, "Scientific");
     vm.set_mode(CalcMode::Programmer);
-    check(&vm, "Programmer");
+    saves_within_its_budget(&vm, "Programmer");
     vm.set_mode(CalcMode::Standard);
-    check(&vm, "Standard");
+    saves_within_its_budget(&vm, "Standard");
+}
+
+#[test]
+fn the_largest_session_in_progress_saves_within_its_budget() {
     // (Pasted first, then given the Histories and memory: pasting beside
     // them takes a minute.)
     let mut vm = new_vm();
@@ -510,9 +503,29 @@ fn the_largest_session_saves_within_its_budget() {
         pasted,
         vec![long_item(); 20],
         vec![long_item(); 20],
-        &memory,
+        &[LONG_SLOT; 100],
     );
     assert!(!vm.expression().is_empty());
     assert_eq!(held(&vm).map(|h| h.len()), [20, 20]);
-    check(&vm, "in progress");
+    saves_within_its_budget(&vm, "in progress");
+}
+
+/// A number of 39 characters in memory.
+const LONG_SLOT: &str = "-1.234567890123456789012345678901e+9999";
+
+/// `vm`, with 100 numbers in memory, is saved within the budget, as a
+/// state that needs no fitting and comes back as it was saved.
+fn saves_within_its_budget(vm: &CalculatorViewModel, what: &str) {
+    let saved = vm.save_state();
+    let len = json_string_len(&saved);
+    assert!(len <= MAX_STATE_BYTES, "{what}: {len}");
+    assert_eq!(
+        crate::fit_state(&saved).as_deref(),
+        Some(saved.as_str()),
+        "{what}"
+    );
+    let mut restored = new_vm();
+    restored.restore_state(&saved);
+    assert_eq!(restored.memory().len(), 100, "{what}");
+    assert_eq!(restored.save_state(), saved, "{what}");
 }
