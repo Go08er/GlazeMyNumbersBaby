@@ -5,7 +5,8 @@
 //! area, and all of them are looked at before any is divided further. When
 //! the budget can't pay for a whole level, its rest is shared out between
 //! equal blocks of the view, so that a hard spot stops at coarser cells and
-//! the rest of the view goes on.
+//! the rest of the view goes on. An arc is taken only with the work of
+//! drawing it, so the budget is the whole plot's.
 
 use super::{Cancel, Cell, Cells, Condition, Field, PlotOptions};
 use super::{Rect, State, Truth, Viewport, Want, exp2, log2_floor};
@@ -28,6 +29,14 @@ const ARC_PX: f64 = 64.0;
 /// x = 0 one of this many pixels would hold hundreds of its swings.
 const BEND_PX: f64 = 32.0;
 
+/// The work of drawing one piece of an arc, in gradients. (Measured: 1.3 to
+/// 3.6 where slopes are bounded, on twenty relations.)
+const PIECE_GRADIENTS: usize = 4;
+
+/// The work of joining a cell that is no arc to its neighbours, for the
+/// outline of an area (2 to 4 µs).
+const JOIN: usize = 3_000;
+
 /// Largest size of the smallest cells (pixels).
 const FLOOR_PX: f64 = 1.0;
 
@@ -41,8 +50,17 @@ type Size = (i32, i32);
 enum Found {
     Outside,
     Is(State),
+    Arc(Arc),
     /// Undecided; the variable to divide it in, if one is better.
     Open(Option<Axis>),
+}
+
+#[derive(Clone, Copy)]
+struct Arc {
+    cell: Cell,
+    state: State,
+    /// Of drawing it, about.
+    work: usize,
 }
 
 /// The part of the plane that is searched.
@@ -86,10 +104,14 @@ struct Search<'a> {
     block: Size,
     arc: Size,
     floor: Size,
-    /// [`BEND_PX`] in x and y.
-    bend: (f64, f64),
-    /// The most it may have spent.
+    /// A pixel in x and y.
+    px: (f64, f64),
+    /// [`PlotOptions::tolerance_px`].
+    tolerance: f64,
+    /// The most it may have spent and reserved.
     budget: usize,
+    /// The work of drawing the arcs found, which comes after the search.
+    reserved: usize,
     cancel: Cancel<'a>,
     /// Scratch space for [`Condition::on`].
     parts: Vec<DecInterval>,
@@ -113,10 +135,15 @@ pub(crate) fn search(
     opts: &PlotOptions,
     cancel: &Cancel<'_>,
 ) -> Vec<Cells> {
-    let mut each: Vec<_> = any.iter().map(|all| Search::new(all, vp, cancel)).collect();
+    let mut each: Vec<_> = any
+        .iter()
+        .map(|all| Search::new(all, vp, opts, cancel))
+        .collect();
+    let open = each.iter().map(Search::used).sum();
+    let budget = opts.relation_max_work.saturating_sub(open);
     // An alternative with nothing in the view is done with before the
     // blocks, and has no share of what comes after them.
-    let left = share_out(&mut each, opts.relation_max_work, Search::divide_to_blocks);
+    let left = share_out(&mut each, budget, Search::divide_to_blocks);
     share_out(&mut each, left, Search::finish);
     each.into_iter().map(|s| s.out).collect()
 }
@@ -128,17 +155,22 @@ fn share_out<'a>(each: &mut [Search<'a>], mut budget: usize, step: fn(&mut Searc
     for s in each {
         let next = s.next_cost();
         let share = budget as f64 * (next as f64 / to_pay.max(1) as f64);
-        let before = s.out.spent;
-        s.budget = before + share as usize;
+        let before = s.used();
+        s.budget = before.saturating_add(share as usize);
         step(s);
-        budget = budget.saturating_sub(s.out.spent - before);
+        budget = budget.saturating_add(before).saturating_sub(s.used());
         to_pay -= next;
     }
     budget
 }
 
 impl<'a> Search<'a> {
-    fn new(all: &'a [Condition], vp: &Viewport, cancel: &Cancel<'a>) -> Search<'a> {
+    fn new(
+        all: &'a [Condition],
+        vp: &Viewport,
+        opts: &PlotOptions,
+        cancel: &Cancel<'a>,
+    ) -> Search<'a> {
         let (ax, ay) = (vp.x_per_px(), vp.y_per_px());
         let size = |px: f64| (log2_floor(px * ax), log2_floor(px * ay));
         let bounds = Bounds::new(vp);
@@ -147,8 +179,10 @@ impl<'a> Search<'a> {
             block: size(BLOCK_PX),
             arc: size(ARC_PX),
             floor: size(FLOOR_PX),
-            bend: (BEND_PX * ax, BEND_PX * ay),
+            px: (ax, ay),
+            tolerance: opts.tolerance_px,
             budget: 0,
+            reserved: 0,
             cancel: *cancel,
             parts: Vec::new(),
             level: bounds.cover(),
@@ -161,6 +195,18 @@ impl<'a> Search<'a> {
     fn spend(&mut self, work: usize) {
         self.out.spent += work;
         self.cancel.spend(work);
+    }
+
+    /// What is gone of the budget, if the cells still open stay unknown.
+    fn used(&self) -> usize {
+        let open = self.level.len() + self.smallest.len();
+        self.out.spent + self.reserved + open * JOIN
+    }
+
+    /// Adds a cell that is no arc to those found.
+    fn settle(&mut self, c: Cell, state: State) {
+        self.spend(JOIN);
+        self.out.cells.push((c, state));
     }
 
     fn dearest_gradient(&self) -> usize {
@@ -201,7 +247,7 @@ impl<'a> Search<'a> {
             self.divide_level();
         }
         let mut smallest = std::mem::take(&mut self.smallest);
-        self.keep_affordable(&mut smallest, self.proof_cost());
+        self.keep_affordable(&mut smallest, self.proof_cost(), |c| *c);
         self.prove_points(&smallest);
     }
 
@@ -209,7 +255,8 @@ impl<'a> Search<'a> {
     /// next one.
     fn divide_level(&mut self) {
         let mut level = std::mem::take(&mut self.level);
-        self.out.exhausted |= !self.keep_affordable(&mut level, self.look_cost());
+        self.out.exhausted |= !self.keep_affordable(&mut level, self.look_cost() + JOIN, |c| *c);
+        let mut arcs = Vec::new();
         for c in level {
             if self.cancel.is_set() {
                 self.out.exhausted = true;
@@ -218,7 +265,8 @@ impl<'a> Search<'a> {
             }
             match self.look(c) {
                 Found::Outside => {}
-                Found::Is(s) => self.out.cells.push((c, s)),
+                Found::Is(s) => self.settle(c, s),
+                Found::Arc(arc) => arcs.push(arc),
                 Found::Open(axis) => match self.halves(c, axis) {
                     Some(halves) => {
                         let seen = halves.into_iter().filter(|&h| self.bounds.touches(h));
@@ -228,29 +276,49 @@ impl<'a> Search<'a> {
                 },
             }
         }
+        self.keep_arcs(arcs);
     }
 
-    /// Takes the cells the budget can't pay for, at `each` a cell, out of
-    /// `level`: they are unknown. Every block of the view has the same
+    /// Reserves the work of drawing a level's arcs; those the budget can't
+    /// pay for are unknown.
+    fn keep_arcs(&mut self, mut arcs: Vec<Arc>) {
+        let work = |arcs: &[Arc]| arcs.iter().map(|a| a.work).sum::<usize>();
+        let average = work(&arcs) / arcs.len().max(1);
+        self.out.exhausted |= !self.keep_affordable(&mut arcs, average.max(1), |a| a.cell);
+        self.reserved += work(&arcs);
+        self.out
+            .cells
+            .extend(arcs.iter().map(|a| (a.cell, a.state)));
+    }
+
+    /// Takes the cells the budget can't pay for, at `each` a cell more than
+    /// if it stays unknown, out of `level`: they are unknown. Every block of the view has the same
     /// share, and what one leaves goes to those that need more: a block
     /// crossed by a few curves goes on where one that is open all over
     /// stops. False if any had to go.
-    fn keep_affordable(&mut self, level: &mut Vec<Cell>, each: usize) -> bool {
-        let affordable = self.budget.saturating_sub(self.out.spent) / each;
+    fn keep_affordable<T: Copy>(
+        &mut self,
+        level: &mut Vec<T>,
+        each: usize,
+        cell: fn(&T) -> Cell,
+    ) -> bool {
+        let used = self.used() + level.len() * JOIN;
+        let affordable = self.budget.saturating_sub(used) / each;
         if level.len() <= affordable {
             return true;
         }
         let size = self.block;
         // (A block's cells stay together from level to level.)
-        let blocks = || level.chunk_by(|a, b| block(*a, size) == block(*b, size));
-        let most = fair_share(blocks().map(<[Cell]>::len).collect(), affordable);
+        let blocks = || level.chunk_by(|a, b| block(cell(a), size) == block(cell(b), size));
+        let most = fair_share(blocks().map(<[T]>::len).collect(), affordable);
         let mut kept = Vec::new();
         for cells in blocks() {
             if cells.len() <= most {
                 kept.extend_from_slice(cells);
             } else {
-                let unknown = State::Unknown { exists: false };
-                self.out.cells.extend(cells.iter().map(|&c| (c, unknown)));
+                for c in cells {
+                    self.settle(cell(c), State::Unknown { exists: false });
+                }
             }
         }
         *level = kept;
@@ -292,27 +360,42 @@ impl<'a> Search<'a> {
         let Some(along) = arc_along(c, &gradient) else {
             return Found::Open(steeper(c, &gradient));
         };
-        if within(c, self.floor) || self.bends_little(c, &gradient, along) {
-            return Found::Is(State::Arc {
-                condition,
-                along,
-                gradient,
+        let bend = self.bend(c, &gradient, along);
+        if within(c, self.floor) || bend <= BEND_PX {
+            return Found::Arc(Arc {
+                cell: c,
+                state: State::Arc {
+                    condition,
+                    along,
+                    gradient,
+                },
+                work: self.pieces(bend) * PIECE_GRADIENTS * field.costs().gradient,
             });
         }
         // Shorter arcs bend less.
         Found::Open(Some(along))
     }
 
-    /// Whether an arc along `along` stays within [`BEND_PX`] of its chord in
-    /// `c`: a graph over a width w with slopes in [a, b] is at most
-    /// w·(b − a)/4 from it. (This only chooses a size, so it needn't be
-    /// rounded outward: the arc is proven either way.)
-    fn bends_little(&self, c: Cell, &[dx, dy]: &Gradient, along: Axis) -> bool {
-        let (part, across, width, most) = match along {
-            Axis::X => (dx, dy, exp2(c.kx), self.bend.1),
-            Axis::Y => (dy, dx, exp2(c.ky), self.bend.0),
+    /// How far an arc along `along` in `c` may be from its chord (pixels): a
+    /// graph over a width w with slopes in [a, b] is at most w·(b − a)/4
+    /// from it. (This only chooses a size, so it needn't be rounded outward:
+    /// the arc is proven either way.)
+    fn bend(&self, c: Cell, &[dx, dy]: &Gradient, along: Axis) -> f64 {
+        let (part, across, width, px) = match along {
+            Axis::X => (dx, dy, exp2(c.kx), self.px.1),
+            Axis::Y => (dy, dx, exp2(c.ky), self.px.0),
         };
-        part.is_bounded() && 0.25 * width * (part / across).width() <= most
+        if part.is_bounded() {
+            0.25 * width * (part / across).width() / px
+        } else {
+            f64::INFINITY
+        }
+    }
+
+    /// About how many chords an arc needs: half as long, it is four times as
+    /// near its chord. (The most for one of any bend, in a smallest cell.)
+    fn pieces(&self, bend: f64) -> usize {
+        (bend.min(BEND_PX) / self.tolerance).sqrt().ceil().max(1.0) as usize
     }
 
     /// The halves of a cell in `axis`, or, if it doesn't matter or that is
@@ -343,7 +426,7 @@ impl<'a> Search<'a> {
                 Zero::In(near) if self.others_hold(&near) => true,
                 _ => self.has_point(&r),
             };
-            self.out.cells.push((c, State::Unknown { exists }));
+            self.settle(c, State::Unknown { exists });
         }
     }
 
@@ -571,6 +654,7 @@ mod tests {
     use super::*;
     use crate::compile::CompileOptions;
     use crate::equation::Equation;
+    use crate::plot::{Meter, relation::shape};
     use std::sync::atomic::AtomicBool;
 
     fn vp(x: (f64, f64), y: (f64, f64)) -> Viewport {
@@ -616,12 +700,15 @@ mod tests {
         all
     }
 
-    fn each(any: &[Vec<Condition>], vp: &Viewport, budget: usize) -> Vec<Cells> {
-        let opts = PlotOptions {
+    fn options(budget: usize) -> PlotOptions {
+        PlotOptions {
             relation_max_work: budget,
             ..PlotOptions::default()
-        };
-        search(any, vp, &opts, &Cancel(None))
+        }
+    }
+
+    fn each(any: &[Vec<Condition>], vp: &Viewport, budget: usize) -> Vec<Cells> {
+        search(any, vp, &options(budget), &Cancel(None))
     }
 
     fn cells(all: &[Condition], vp: &Viewport, budget: usize) -> Cells {
@@ -681,7 +768,9 @@ mod tests {
         for text in ["sin(9x*y) < 0", "x^2 + y^2 = 25", "(x^2 - y^2)^2 = 0"] {
             for budget in [0, 1_000_000, 5_000_000, 20_000_000] {
                 let found = cells(&conditions(text), &square(), budget);
-                assert!(found.spent <= budget, "{text}: {} of {budget}", found.spent);
+                // (With none, the first cells are unknown.)
+                let most = budget.max(4 * JOIN);
+                assert!(found.spent <= most, "{text}: {} of {budget}", found.spent);
             }
         }
     }
@@ -745,21 +834,30 @@ mod tests {
         let found = cells(&conditions("abs(x) + abs(y) = 1"), &square(), 100_000_000);
         assert!(!found.exhausted);
         for (c, s) in &found.cells {
-            let r = c.rect();
-            let kink = r.x.contains_zero() || r.y.contains_zero();
-            match s {
-                State::Arc {
-                    along,
-                    gradient: [dx, dy],
-                    ..
-                } => {
-                    let across = if *along == Axis::X { dy } else { dx };
-                    assert!(across.gt0() || across.lt0(), "{c:?}: {across:?}");
-                }
-                // (A field's gradient may not know a variable's slope beside
-                // the other's kink: then no arc is proven there.)
-                _ => assert!(kink, "{c:?} is {s:?}"),
-            }
+            let State::Arc {
+                along,
+                gradient: [dx, dy],
+                ..
+            } = s
+            else {
+                panic!("{c:?} is {s:?}");
+            };
+            let across = if *along == Axis::X { dy } else { dx };
+            assert!(across.gt0() || across.lt0(), "{c:?}: {across:?}");
+        }
+    }
+
+    #[test]
+    fn a_plot_takes_about_what_its_budget_allows() {
+        let (rings, vp) = (conditions("sin(x^2 + y^2) = 0.3"), square());
+        for budget in [3_000_000, 30_000_000] {
+            let meter = Meter::new(Cancel(None), usize::MAX);
+            let (opts, cancel) = (options(budget), Cancel(Some(&meter)));
+            let found = search(std::slice::from_ref(&rings), &vp, &opts, &cancel);
+            assert!(found[0].exhausted, "{budget}");
+            shape::shape(&rings, &found[0], &vp, &opts, &cancel);
+            let most = budget + budget / 4;
+            assert!(meter.spent() <= most, "{budget}: {}", meter.spent());
         }
     }
 
@@ -852,20 +950,27 @@ mod tests {
             ("y*x = sin(1/x)", wide(2.0)),
             ("x*y = 1", near_one),
             ("x*y = x^2", far),
+            ("sin(x^2 + y^2) = 0.3", wide(10.0)),
+            ("tan(x) = 2*y^2", wide(10.0)),
         ];
         println!(
-            "{:28} {:>6} {:>7} {:>7} {:>7} {:>7} {:>6} {:>11} {:>8} {:>7}",
-            "", "px", "inside", "arcs", "unknown", "exists", "ended", "work", "ms", "ns/unit"
+            "{:28} {:>6} {:>7} {:>6} {:>7} {:>6} {:>5} {:>9} {:>7} {:>9} {:>7}",
+            "", "px", "inside", "arcs", "unknown", "exists", "ended", "search", "ms", "shape", "ms"
         );
+        let ms = |start: std::time::Instant| start.elapsed().as_secs_f64() * 1e3;
         for (text, vp) in views {
-            let all = conditions(text);
+            let (all, opts) = (conditions(text), PlotOptions::default());
             let start = std::time::Instant::now();
-            let found = cells(&all, &vp, 100_000_000);
-            let ms = start.elapsed().as_secs_f64() * 1e3;
+            let found = cells(&all, &vp, opts.relation_max_work);
+            let search_ms = ms(start);
+            let meter = Meter::new(Cancel(None), usize::MAX);
+            let start = std::time::Instant::now();
+            shape::shape(&all, &found, &vp, &opts, &Cancel(Some(&meter)));
+            let shape_ms = ms(start);
             let count =
                 |wanted: fn(&State) -> bool| found.cells.iter().filter(|(_, s)| wanted(s)).count();
             println!(
-                "{text:28} {:>6} {:>7} {:>7} {:>7} {:>7} {:>6} {:>11} {ms:>8.2} {:>7.2}",
+                "{text:28} {:>6} {:>7} {:>6} {:>7} {:>6} {:>5} {:>9} {search_ms:>7.2} {:>9} {shape_ms:>7.2}",
                 vp.width,
                 count(|s| *s == State::Inside),
                 count(|s| matches!(s, State::Arc { .. })),
@@ -873,7 +978,7 @@ mod tests {
                 count(|s| *s == State::Unknown { exists: true }),
                 found.exhausted,
                 found.spent,
-                ms * 1e6 / found.spent as f64,
+                meter.spent(),
             );
         }
     }

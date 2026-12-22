@@ -33,7 +33,7 @@ pub const LINE_WIDTHS: [f64; 4] = [1.0, 2.0, 3.0, 4.0];
 /// Work budget shared by the relations plotted together from proofs
 /// ([`crate::plot::Relations::Proven`]), in the units of
 /// [`PlotOptions::relation_max_work`], which is the most one of them gets.
-pub const MAX_RELATION_WORK: usize = 200_000_000;
+pub const MAX_RELATION_WORK: usize = 300_000_000;
 
 /// Refinement budget shared by the implicit relations and inequality
 /// regions plotted together, in fine cells × field evaluation cost
@@ -70,7 +70,8 @@ pub fn trace_point_radius(width: f64) -> f64 {
 
 /// The most work ([`PlotOptions::max_work`]'s units) worth doing on a UI
 /// thread: for [`Graph::plot_parallel_within`], and [`is_quick`] of the
-/// plots shown. About 6 ms on a 2020s desktop core, if one does it all.
+/// plots shown. At most about 10 ms on a 2020s desktop core, if one does
+/// it all.
 pub const INLINE_WORK: usize = 6_000_000;
 
 /// Whether these plots took no more than [`INLINE_WORK`]: if the last ones
