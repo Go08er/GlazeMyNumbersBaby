@@ -119,7 +119,9 @@ tests() {
     echo "a test skipped"
     return 1
   fi
-  awk '/^test result:/ {p += $4; f += $6; i += $8} END {print p " passed, " f " failed, " i " ignored"}' \
+  # The workspace run has no filter. GMNB's square-cap test runs itself
+  # with --exact in a child, whose result would count that test twice.
+  awk '/^test result:/ && /; 0 filtered out;/ {p += $4; f += $6; i += $8} END {print p " passed, " f " failed, " i " ignored"}' \
     "$logs/test.log" | tee "$logs/counts"
   for t in 96 32; do
     grep -Eq "^$t scripts: .* 0 failed;" "$logs/test.log" ||
