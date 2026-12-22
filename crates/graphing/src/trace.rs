@@ -10,7 +10,7 @@
 //! inequality boundaries are traced in floating point alone, and say so.
 
 use crate::analysis::MIN_SHOWN_DIGITS;
-use crate::equation::{Axis, CompiledEquation, CompiledForm};
+use crate::equation::{Axis, CompiledBound, CompiledEquation, CompiledForm};
 use crate::interval::{Dec, DecInterval, derivs_valid};
 use crate::plot::{IntervalFn, Plot, PlotOptions, Point, drawn_value};
 use crate::simplify::Q;
@@ -583,7 +583,11 @@ pub fn nearest_point(
     };
     for (index, (eq, plot)) in curves.iter().enumerate() {
         match &eq.form {
-            CompiledForm::Explicit { axis, f, iv } => {
+            CompiledForm::Explicit { axis, f, iv }
+            | CompiledForm::Inequality {
+                bound: Some(CompiledBound { axis, f, iv, .. }),
+                ..
+            } => {
                 let axis = *axis;
                 let (cx, cy) = vp.to_world(px, py);
                 let (t_px, d_px) = match axis {
