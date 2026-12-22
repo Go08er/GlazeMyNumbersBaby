@@ -3,7 +3,8 @@
 //! draw and load again changed (what Reload does); a folder with both files
 //! doesn't load; a `theme.wasm` importing what the host doesn't offer is
 //! refused, and a module of a theme's importing anything is left out; what
-//! a module's trap ends; the globals a theme's Luau has; and the upgrade
+//! a module's trap ends; which of the base look's plates a theme's keys
+//! leave; the globals a theme's Luau has; and the upgrade
 //! from 0.3 of a built-in theme's folder, one with a file that can't be read
 //! for the moment, one made read-only, and one in a themes folder made
 //! read-only, for which GMNB's own copy is served meanwhile. The modules are
@@ -231,6 +232,55 @@ fn a_modules_trap_fails_its_hook_alone() {
             );
         assert_eq!(counts, [Some(1.0), None, Some(third)], "own: {own}");
         assert!(!theme.is_dead());
+    }
+}
+
+/// The base look's plates under the keys stay out of the way of a theme's
+/// own keys: a class it gives a background, a clear one or none at all
+/// (`{}`) included, has no plate; the rest keep theirs, and one it writes
+/// itself it gets.
+#[test]
+fn a_key_class_with_its_own_background_has_no_plate() {
+    for (keys, plates) in [
+        ("", [true, true, true]),
+        (
+            "number = { color = '#ff0000', radius = 4 }",
+            [true, true, true],
+        ),
+        ("equals = { background = '#102030' }", [true, true, true]),
+        ("number = { background = '#102030' }", [true, false, true]),
+        ("func = { background = {} }", [false, true, true]),
+        (
+            "func = { background = gmnb.transparent }",
+            [false, true, true],
+        ),
+        (
+            "func = { background = '#102030' }, number = { background = '#102030' },
+             operator = { background = '#102030' }",
+            [false, false, false],
+        ),
+        (
+            "number = { background = {} }, plates = { number = '#102030' }",
+            [true, true, true],
+        ),
+    ] {
+        let dir = Dir::new("plates");
+        let source = format!(
+            "return {{ api = 1, name = 'T',
+               style = function() return {{ keys = {{ {keys} }} }} end }}"
+        );
+        dir.put("theme.luau", source);
+        let mut theme = Theme::load_ready(dir.source()).unwrap();
+        let resolved = theme.style(&Ctx::default()).unwrap();
+        assert!(resolved.notes.is_empty(), "{keys}: {:#?}", resolved.notes);
+        let has = ["under", "number", "operator"].map(|p| {
+            !resolved
+                .style
+                .fill(&format!("keys.plates.{p}"))
+                .0
+                .is_empty()
+        });
+        assert_eq!(has, plates, "{keys}");
     }
 }
 
