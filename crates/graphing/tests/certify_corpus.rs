@@ -22,6 +22,8 @@ use graphing::certify::{
 use graphing::compile::{CompileOptions, compile_str};
 use graphing::functions::TrigUnit;
 
+mod cores;
+
 const CASES: &str = include_str!("fixtures/certify/cases.tsv");
 const ENGINE: &str = include_str!("fixtures/certify/engine_grades.tsv");
 
@@ -1956,7 +1958,9 @@ fn run(
 
 #[test]
 fn no_row_is_certified_wrong() {
-    let mut runs = Vec::new();
+    // (set, label, source, digits, truth, the engine's grades where they are
+    // on record)
+    let mut cases = Vec::new();
     for line in CASES.lines().filter(|l| !l.trim().is_empty()) {
         let f: Vec<&str> = line.split('\t').collect();
         let (id, variant, src) = (f[0], f[1], f[2]);
@@ -1970,36 +1974,19 @@ fn no_row_is_certified_wrong() {
             "adversarial"
         };
         let grades = engine_grades(id, variant).unwrap_or(['?'; 11]);
-        runs.push(run(
-            set,
-            format!("{id} {src}"),
-            src,
-            None,
-            &truth(t.1),
-            grades,
-        ));
+        cases.push((set, format!("{id} {src}"), src, None, t.1, Some(grades)));
     }
-    for (src, t) in REVIEW.iter().chain(UNMODELLED) {
-        runs.push(run(
-            "review",
-            src.to_string(),
-            src,
-            None,
-            &truth(t),
-            engine(src),
-        ));
+    for &(src, t) in REVIEW.iter().chain(UNMODELLED) {
+        cases.push(("review", src.to_string(), src, None, t, None));
     }
-    for (src, digits, t) in DIGITS {
+    for &(src, digits, t) in DIGITS {
         let label = format!("{src} ({digits} digits)");
-        runs.push(run(
-            "review",
-            label,
-            src,
-            Some(*digits),
-            &truth(t),
-            ['?'; 11],
-        ));
+        cases.push(("review", label, src, Some(digits), t, Some(['?'; 11])));
     }
+    let runs = cores::each(&cases, |(set, label, src, digits, t, grades)| {
+        let grades = grades.unwrap_or_else(|| engine(src));
+        run(*set, label.clone(), src, *digits, &truth(t), grades)
+    });
 
     // Per function.
     println!(

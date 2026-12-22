@@ -11,9 +11,10 @@
 //! <command>\t<expected result>
 //! ```
 //!
-//! and is replayed here, in order, on a single thread (ratpack's globals are
-//! per-thread and `ChangeConstants` is order dependent), requiring exact
-//! textual equality of the result.
+//! and is replayed here, in order, requiring exact textual equality of the
+//! result. Ratpack's globals are per-thread and `ChangeConstants` is order
+//! dependent: each thread runs every line that changes them or a register,
+//! and its share of the rest.
 //!
 //! Command grammar (rationals are `P/Q` with each number written as
 //! `sign:exp:d0,d1,...` in base 2^31, least significant digit first, or
@@ -301,22 +302,32 @@ fn scientific_deviation(
 /// pinned, so that the set can't grow or shrink unnoticed.
 const SCIENTIFIC_DEVIATIONS: usize = 87;
 
-#[test]
-fn golden_against_cpp_oracle() {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/ratpack_golden.txt");
-    let data = std::fs::read_to_string(path).expect("golden file");
+/// What one thread found in its share of the golden cases.
+#[derive(Default)]
+struct Found {
+    cases: usize,
+    deviations: usize,
+    /// By line number.
+    failures: Vec<(usize, String)>,
+}
 
+/// Replays the golden file's cases in order: all that change what later
+/// ones see (the constants, the separator, the registers), and every
+/// `threads`th of the others, from `thread` on. The first are counted by
+/// thread 0.
+fn replay(data: &str, thread: usize, threads: usize, slow_ms: Option<f64>) -> Found {
     let mut regs: HashMap<String, Rational> = HashMap::new();
-    let mut cases = 0usize;
-    let mut deviations = 0usize;
-    let mut failures: Vec<String> = Vec::new();
-    // RATPACK_GOLDEN_SLOW_MS=<ms>: report cases slower than that (profiling aid).
-    let slow_ms: Option<f64> = std::env::var("RATPACK_GOLDEN_SLOW_MS")
-        .ok()
-        .and_then(|v| v.parse().ok());
-
+    let mut found = Found::default();
     for (lineno, line) in data.lines().enumerate() {
         if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let shared = line.starts_with("CC ")
+            || line.starts_with("SEP ")
+            || line.starts_with('@')
+            || line.contains('$');
+        let mine = if shared { 0 } else { lineno % threads } == thread;
+        if !shared && !mine {
             continue;
         }
         let (cmd, expected) = line
@@ -347,33 +358,60 @@ fn golden_against_cpp_oracle() {
         if let (Some(reg), Some(v)) = (reg, value) {
             regs.insert(reg, v);
         }
-        cases += 1;
+        if !mine {
+            continue;
+        }
+        found.cases += 1;
         if actual != expected {
             match scientific_deviation(&tokens, &regs, expected, &actual) {
-                Ok(()) => deviations += 1,
-                Err(why) => failures.push(format!(
-                    "line {}: {}\n    expected: {}\n    actual:   {}\n    ({why})",
+                Ok(()) => found.deviations += 1,
+                Err(why) => found.failures.push((
                     lineno + 1,
-                    cmd,
-                    expected,
-                    actual
+                    format!("{cmd}\n    expected: {expected}\n    actual:   {actual}\n    ({why})"),
                 )),
             }
         }
     }
+    found
+}
+
+#[test]
+fn golden_against_cpp_oracle() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/ratpack_golden.txt");
+    let data = std::fs::read_to_string(path).expect("golden file");
+    // RATPACK_GOLDEN_SLOW_MS=<ms>: report cases slower than that (profiling aid).
+    let slow_ms: Option<f64> = std::env::var("RATPACK_GOLDEN_SLOW_MS")
+        .ok()
+        .and_then(|v| v.parse().ok());
+
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+    let found: Vec<Found> = std::thread::scope(|scope| {
+        let data = &data;
+        let replays: Vec<_> = (0..threads)
+            .map(|thread| scope.spawn(move || replay(data, thread, threads, slow_ms)))
+            .collect();
+        replays
+            .into_iter()
+            .map(|r| r.join().unwrap_or_else(|p| std::panic::resume_unwind(p)))
+            .collect()
+    });
+    let cases: usize = found.iter().map(|f| f.cases).sum();
+    let deviations: usize = found.iter().map(|f| f.deviations).sum();
+    let mut failures: Vec<_> = found.into_iter().flat_map(|f| f.failures).collect();
+    failures.sort();
 
     if !failures.is_empty() {
-        let shown: Vec<&String> = failures.iter().take(25).collect();
+        let shown: Vec<String> = failures
+            .iter()
+            .take(25)
+            .map(|(line, f)| format!("line {line}: {f}"))
+            .collect();
         panic!(
             "{} of {} golden cases differ from the C++ oracle; first {}:\n{}",
             failures.len(),
             cases,
             shown.len(),
-            shown
-                .iter()
-                .map(|s| s.as_str())
-                .collect::<Vec<_>>()
-                .join("\n")
+            shown.join("\n")
         );
     }
     assert!(cases > 1000, "golden file looks truncated ({cases} cases)");

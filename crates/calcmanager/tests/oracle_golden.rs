@@ -17,6 +17,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use calcmanager::*;
 
@@ -530,39 +531,46 @@ fn run_golden(name: &str) {
         .map(|n| n.get())
         .unwrap_or(4)
         .clamp(1, 16);
-    let mut failures: Vec<String> = Vec::new();
-    for chunk in seqs.chunks(workers) {
-        let results: Vec<Option<String>> = std::thread::scope(|scope| {
-            let handles: Vec<_> = chunk
-                .iter()
-                .map(|seq| {
-                    // One fresh thread per sequence => pristine thread-local state.
-                    std::thread::Builder::new()
-                        .stack_size(16 * 1024 * 1024)
-                        .spawn_scoped(scope, move || {
-                            replay(seq, deviations.get(&sequence_key(seq)).map(Vec::as_slice))
-                        })
-                        .expect("spawn")
-                })
-                .collect();
-            handles
-                .into_iter()
-                .zip(chunk.iter())
-                .map(|(h, seq)| match h.join() {
-                    Ok(r) => r,
-                    Err(p) => {
-                        let msg = p
-                            .downcast_ref::<String>()
-                            .cloned()
-                            .or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string()))
-                            .unwrap_or_default();
-                        Some(format!("{}\n  PANIC: {msg}", seq.header))
-                    }
-                })
-                .collect()
-        });
-        failures.extend(results.into_iter().flatten());
-    }
+    // Each worker takes the next sequence as it finishes one (they were
+    // dealt out a round at a time, and each round waited for its slowest).
+    let next = AtomicUsize::new(0);
+    let worker = || {
+        let mut failed = Vec::new();
+        loop {
+            let i = next.fetch_add(1, Ordering::Relaxed);
+            let Some(seq) = seqs.get(i) else {
+                return failed;
+            };
+            // One fresh thread per sequence => pristine thread-local state.
+            let replayed = std::thread::scope(|scope| {
+                std::thread::Builder::new()
+                    .stack_size(16 * 1024 * 1024)
+                    .spawn_scoped(scope, || {
+                        replay(seq, deviations.get(&sequence_key(seq)).map(Vec::as_slice))
+                    })
+                    .expect("spawn")
+                    .join()
+            });
+            let failure = replayed.unwrap_or_else(|p| {
+                let msg = p
+                    .downcast_ref::<String>()
+                    .cloned()
+                    .or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string()))
+                    .unwrap_or_default();
+                Some(format!("{}\n  PANIC: {msg}", seq.header))
+            });
+            failed.extend(failure.map(|f| (i, f)));
+        }
+    };
+    let mut failures: Vec<(usize, String)> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..workers).map(|_| scope.spawn(&worker)).collect();
+        workers
+            .into_iter()
+            .flat_map(|w| w.join().expect("a worker"))
+            .collect()
+    });
+    failures.sort();
+    let failures: Vec<String> = failures.into_iter().map(|(_, f)| f).collect();
 
     if !failures.is_empty() {
         let shown: Vec<&String> = failures.iter().take(12).collect();

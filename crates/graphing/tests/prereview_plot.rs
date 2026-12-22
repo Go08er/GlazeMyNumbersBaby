@@ -3,6 +3,8 @@
 use graphing::viewport::{ChangeRangeAction, MAX_COORD, RangeError};
 use graphing::{Graph, Viewport};
 
+mod cores;
+
 fn finite_plot(g: &Graph, vp: &Viewport) {
     for p in g.plot_parallel(vp) {
         for l in p.plot.curves.iter().chain(&p.plot.fill) {
@@ -270,13 +272,14 @@ fn suspicious_joins(
 /// joined across the hole, unmarked).
 #[test]
 fn holes_marked_and_unjoined_at_every_size() {
-    for (src, hole, val) in [
+    let cases = [
         ("y=x/x", 0.0, 1.0),
         ("y=(x^2-1)/(x-1)", 1.0, 2.0),
         ("y=sin(x)/x", 0.0, 1.0),
         ("y=x^2/x^2", 0.0, 1.0),
         ("y=(x^3-8)/(x-2)", 2.0, 12.0),
-    ] {
+    ];
+    cores::each(&cases, |&(src, hole, val)| {
         let mut g = Graph::new();
         let id = g.add_equation(src);
         let mut sizes = 0;
@@ -306,7 +309,7 @@ fn holes_marked_and_unjoined_at_every_size() {
             }
         }
         assert!(sizes > 50, "{src}: {sizes}");
-    }
+    });
 }
 
 /// PREREVIEW_B B-M1: no open circle inside an interval where f is

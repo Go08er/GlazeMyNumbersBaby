@@ -25,6 +25,8 @@ use graphing::equation::Equation;
 use graphing::functions::{self as fns, TrigUnit};
 use graphing::strings as s;
 
+mod cores;
+
 const INF: f64 = f64::INFINITY;
 
 fn k(src: &str) -> KeyGraphFeatures {
@@ -894,9 +896,8 @@ fn report(bad: Vec<String>) {
 /// densely checked.
 #[test]
 fn metamorphic_core() {
-    let mut bad = Vec::new();
-    for b in BASE {
-        bad.extend(shift_failures(b, 1e3));
+    let mut bad = cores::each(BASE, |b| {
+        let mut bad = shift_failures(b, 1e3);
         for c in [1e-9, -1e-9, 1e6] {
             bad.extend(map_failures(b, 1.0, c));
         }
@@ -905,12 +906,13 @@ fn metamorphic_core() {
         }
         let src = format!("y={}", subst(b, "x"));
         bad.extend(dense_check(&src, &k(&src), 0.0));
-    }
-    for src in FINE {
+        bad
+    });
+    bad.extend(cores::each(FINE, |src| {
         let src = format!("y={src}");
-        bad.extend(dense_check(&src, &k(&src), 0.0));
-    }
-    report(bad);
+        dense_check(&src, &k(&src), 0.0)
+    }));
+    report(bad.concat());
 }
 
 /// The whole matrix: every shift, offset and scale, each densely checked.
