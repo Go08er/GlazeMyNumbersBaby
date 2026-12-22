@@ -18,11 +18,12 @@
 use super::Rect;
 use crate::ast::{BinOp, Constant, Expr, Func};
 use crate::compile::{CompileOptions, Ratio, Reading, Written, slider, written};
-use crate::functions::TrigUnit;
+use crate::functions::{SMALL_COUNT, TrigUnit};
 use crate::interval::{Dec, DecInterval, Interval, elem, typed_odd, unit_scale};
 use std::array::from_fn;
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::sync::LazyLock;
 
 /// The slopes of a register's chords in one variable within the rectangle,
 /// (g(p) − g(q))/(p − q) for any two points that differ in that variable
@@ -888,19 +889,29 @@ fn power_slopes(a: &DecInterval, sa: &Slopes, m: u32) -> Slopes {
 fn count_product(a: &DecInterval, sa: &Slopes, k: u32, perm: bool) -> (DecInterval, Slopes) {
     let mut h = DecInterval::point(1.0);
     let mut s = FREE;
-    let mut factorial = DecInterval::point(1.0);
     for i in 0..k {
         let factor = elem::sub(a, &DecInterval::point(i as f64));
         s = mul_slopes(&h, &s, &factor, sa);
         h = elem::mul(&h, &factor);
-        factorial = elem::mul(&factorial, &DecInterval::point((i + 1) as f64));
     }
     if perm {
         return (h, s);
     }
-    let r = elem::recip(&factorial);
-    (elem::mul(&h, &r), each(&s, |d| d * r.iv))
+    let r = &INVERSE_FACTORIALS[k as usize];
+    (elem::mul(&h, r), each(&s, |d| d * r.iv))
 }
+
+/// 1/k! for each k that [`elem::small_count`] finds.
+static INVERSE_FACTORIALS: LazyLock<Vec<DecInterval>> = LazyLock::new(|| {
+    let mut factorial = DecInterval::point(1.0);
+    let after_0 = (1..=SMALL_COUNT as u32).map(|k| {
+        factorial = elem::mul(&factorial, &DecInterval::point(k as f64));
+        elem::recip(&factorial)
+    });
+    std::iter::once(DecInterval::point(1.0))
+        .chain(after_0)
+        .collect()
+});
 
 /// A slope of aʳ (`h`), a real root, r = p/q not 1, from one of a:
 /// r·aʳ⁻¹·a′, `lower` enclosing aʳ⁻¹ where a ≠ 0, and r·(h/a)·a′, which
