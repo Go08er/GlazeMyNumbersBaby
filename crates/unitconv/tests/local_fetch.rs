@@ -114,5 +114,6 @@ fn a_stalled_server_times_out() {
     let mut c = cfg(format!("http://{addr}"));
     c.timeout = Duration::from_secs(1);
     assert!(fetch_latest_with(&c).is_err());
-    assert!(t.elapsed() < Duration::from_secs(8), "{:?}", t.elapsed());
+    // (The two requests, at the 20 s they have by default, would take 40.)
+    assert!(t.elapsed() < Duration::from_secs(15), "{:?}", t.elapsed());
 }

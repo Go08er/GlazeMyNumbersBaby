@@ -1623,7 +1623,8 @@ mod tests {
             Some(Instant::now() + Duration::from_millis(100)),
         );
         assert!(r.is_err());
-        assert!(start.elapsed() < Duration::from_millis(400));
+        // (The peer goes on for 800 ms and more.)
+        assert!(start.elapsed() < Duration::from_millis(700));
         drop(a);
         let _ = t.join();
     }

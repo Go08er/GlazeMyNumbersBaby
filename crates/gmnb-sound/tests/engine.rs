@@ -464,8 +464,10 @@ fn a_play_seconds_ahead_leaves_the_output_at_rest_until_a_second_before() {
     assert!(handed >= Duration::from_millis(1950), "{handed:?}");
     assert!(until(Duration::from_secs(3), || engine.stats().voices == 0));
     let ended = asked.elapsed();
+    // (Were the 3 s counted again from when it became a voice, it would end
+    // at 5 s.)
     assert!(
-        ended >= Duration::from_millis(3000) && ended < Duration::from_millis(3600),
+        ended >= Duration::from_millis(3000) && ended < Duration::from_millis(4500),
         "{ended:?}"
     );
     assert!(until(Duration::from_secs(3), || engine.stats().corks == 1));

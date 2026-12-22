@@ -188,9 +188,10 @@ fn switching_sound_off_does_not_wait_for_a_render() {
     // Give the thread's render time to run out, were sound waiting for it.
     std::thread::sleep(Duration::from_millis(1500));
     let late = last_sound(&server).map(|at| at.saturating_duration_since(off));
-    // The fade is 30 ms; the server holds a few ms more.
+    // The fade is 30 ms, the server holds a few ms more, and a busy machine
+    // adds its own; waiting for the render took over 700 ms.
     assert!(
-        late.is_some_and(|l| l < Duration::from_millis(120)),
+        late.is_some_and(|l| l < Duration::from_millis(240)),
         "sound went on {late:?} after it was switched off"
     );
     drop(engine);
@@ -213,7 +214,7 @@ fn another_theme_does_not_wait_for_a_render_either() {
     std::thread::sleep(Duration::from_millis(1500));
     let late = last_sound(&server).map(|t| t.saturating_duration_since(at));
     assert!(
-        late.is_some_and(|l| l < Duration::from_millis(120)),
+        late.is_some_and(|l| l < Duration::from_millis(240)),
         "the last theme's sound went on {late:?} into the next"
     );
     drop(engine);

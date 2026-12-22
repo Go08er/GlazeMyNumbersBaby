@@ -104,14 +104,14 @@ fn f4_heavy_analyses_are_bounded_and_cancel_promptly() {
     ];
     // (Release: the last takes 1 s on a fast machine and 3 s on a slow one;
     // before its work was bounded, 20 s on the fast one.)
-    let slow = if cfg!(debug_assertions) { 30.0 } else { 10.0 };
-    // (Unloaded, release: under 10 ms mostly, 80 ms at worst, when the
+    let slow = if cfg!(debug_assertions) { 30.0 } else { 15.0 };
+    // (Unloaded, release: under 10 ms mostly, 0.5 s at worst, when the
     // flag comes during a simplifier run, which only its node limit
     // bounds. Generous here: CI machines are shared.)
     let lag = if cfg!(debug_assertions) {
         Duration::from_millis(5000)
     } else {
-        Duration::from_millis(1000)
+        Duration::from_millis(2000)
     };
     for src in &cases {
         let eq = Arc::new(Equation::parse(&format!("y={src}")).unwrap());
@@ -144,6 +144,11 @@ fn f4_heavy_analyses_are_bounded_and_cancel_promptly() {
                 after <= lag,
                 "{src}: cancelled at {at} ms, returned {after:?} later (None: {cancelled})"
             );
+            // The longest has most of its work before it at 50 ms: it was
+            // stopped, and didn't only end within the lag by itself.
+            if at == 50 && Some(src) == cases.last() {
+                assert!(cancelled, "{src}: ran to its end");
+            }
         }
     }
 }

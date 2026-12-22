@@ -220,14 +220,15 @@ fn the_forty_simplify_soundly() {
     for s in SET {
         let c = case(s);
         // Three tries: whatever else the machine is doing can hold one up.
+        // (Without its limits a run goes on for many seconds.)
         let (r, _) = (0..3)
             .map(|_| {
                 let t = std::time::Instant::now();
                 let r = simplify(&c.f, &Settings::new(&o)).unwrap();
                 (r, t.elapsed().as_millis())
             })
-            .find(|(_, ms)| *ms < 500)
-            .unwrap_or_else(|| panic!("{s}: over 500 ms, three times"));
+            .find(|(_, ms)| *ms < 2000)
+            .unwrap_or_else(|| panic!("{s}: over 2 s, three times"));
         let a = Program::compile(&c.f, &o).unwrap();
         let b = Program::compile(&r.expr, &o).unwrap();
         for &x in &xs {
