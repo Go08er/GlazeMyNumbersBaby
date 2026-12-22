@@ -517,7 +517,7 @@ impl GraphingPage {
         view_stack.add_named(&side, Some("equations"));
         view_stack.add_named(&overlay, Some("graph"));
         page.build_pad(&pad);
-        settings.set_popover(Some(&page.settings_popover()));
+        settings.set_popover(Some(&page.settings_popover(&settings)));
 
         {
             let weak = Rc::downgrade(&page);
@@ -1738,7 +1738,8 @@ impl GraphingPage {
         }
     }
 
-    fn settings_popover(self: &Rc<Self>) -> gtk::Popover {
+    /// What `button`, the graph's options, opens.
+    fn settings_popover(self: &Rc<Self>, button: &gtk::MenuButton) -> gtk::Popover {
         let grid = gtk::Grid::builder()
             .row_spacing(6)
             .column_spacing(8)
@@ -1830,7 +1831,7 @@ impl GraphingPage {
                     // The one being edited (its GtkText has the focus) keeps
                     // what is typed.
                     let text = e.upgrade().and_then(|e| e.delegate());
-                    if text.is_some_and(|text| !text.is_focus()) {
+                    if text.is_some_and(|text| !text.is_focus() || !undo.can_undo()) {
                         undo.write(&t);
                     }
                 }
@@ -1842,7 +1843,8 @@ impl GraphingPage {
             self.graph_view
                 .connect_viewport_changed(move |vp| on_change(vp));
             let (gv, fill) = (self.graph_view.downgrade(), fill.clone());
-            pop.connect_show(move |_| {
+            // Before it opens, which gives the first field the focus.
+            button.set_create_popup_func(move |_| {
                 if let Some(vp) = gv.upgrade().and_then(|gv| gv.viewport()) {
                     fill(&vp);
                 }

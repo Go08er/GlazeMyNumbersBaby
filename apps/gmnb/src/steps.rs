@@ -72,8 +72,8 @@
 //!   focus none` otherwise;
 //! - `state`: a line `GMNB_STEPS: state focus <what>; on <toggles>;
 //!   equations <n>; traced <text>; switch <i>`: what has the focus (an
-//!   equation's field as `equation <i>`, else its tooltip, its label or its
-//!   type), the toggle buttons shown on, by tooltip, how many equations
+//!   equation's field as `equation <i>`, else its tooltip, its label or
+//!   text, or its type), the toggle buttons shown on, by tooltip, how many equations
 //!   there are, the point traced on the graph, and which choice of the
 //!   first switch shown is on;
 //! - `focusrow:<id>`: that theme's row in Settings' list given the
@@ -481,7 +481,11 @@ fn next(win: Rc<Window>, steps: std::cell::RefCell<VecDeque<Step>>, gap: u64) {
             let buttons: Vec<gtk::Button> = widgets(&win.widget().upcast())
                 .into_iter()
                 .filter(|w| w.is_drawable() && w.tooltip_text().as_deref() == Some(tip.as_str()))
-                .filter_map(|w| w.downcast().ok())
+                // A menu button's is the button in it.
+                .filter_map(|w| {
+                    let button = w.clone().downcast().ok();
+                    button.or_else(|| w.first_child().and_downcast())
+                })
                 .collect();
             let on = buttons.iter().find(|b| b.is_sensitive());
             match on.or(buttons.first()) {
@@ -807,6 +811,7 @@ fn next(win: Rc<Window>, steps: std::cell::RefCell<VecDeque<Step>>, gap: u64) {
                 || "none".to_string(),
                 |f| {
                     let label = f.downcast_ref::<gtk::Button>().and_then(|b| b.label());
+                    let label = label.or(f.downcast_ref::<gtk::Text>().map(|t| t.text()));
                     match equations.iter().position(|e| f.is_ancestor(*e)) {
                         Some(i) => format!("equation {i}"),
                         None => f
