@@ -64,6 +64,9 @@ PYTHON=${PYTHON:-python3}
 
 if [ -z "${NATIVE_INNER:-}" ]; then
   unset WAYLAND_DISPLAY DISPLAY WAYLAND_SOCKET DBUS_SESSION_BUS_ADDRESS AT_SPI_BUS_ADDRESS
+  # Set to "none" (or 1) where an app is run without an accessibility bus, they
+  # keep GMNB off this one, and nothing can be read.
+  unset GTK_A11Y NO_AT_BRIDGE
   rt=$(mktemp -d "${NATIVE_TMP:-/tmp}/nat.XXXXXX")
   chmod 700 "$rt"
   conf=${PRIVBUS_CONF:-$rt/bus.conf}
