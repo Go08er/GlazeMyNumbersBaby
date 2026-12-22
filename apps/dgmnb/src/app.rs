@@ -2609,8 +2609,14 @@ impl ApplicationHandler<UserEvent> for App {
                     }
                     return;
                 }
-                // A tap on Alt has nothing between its two ends.
-                self.access.disarm();
+                // A tap on Alt has nothing between its two ends. A key held
+                // since before it (an arrow, tracing) isn't typed again: its
+                // repeats leave the hints there.
+                if !event.repeat {
+                    self.access.disarm();
+                } else if self.access.shown() {
+                    return;
+                }
                 let Some(kp) = translate_key(&event, self.mods) else {
                     return;
                 };

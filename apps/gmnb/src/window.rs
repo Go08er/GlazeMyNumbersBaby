@@ -1356,7 +1356,8 @@ impl Window {
         let Some(page) = self.shown_page() else {
             return;
         };
-        page.landing().grab_focus();
+        // (An equation, its text not selected: the next key would replace it.)
+        crate::menu::focus_back(&page.landing());
         // A page that isn't laid out in the window as it is now (shown for
         // the first time, or hidden while the window changed) may yet
         // change its layout, and its landing place: again after that.
@@ -1385,7 +1386,7 @@ impl Window {
             // (The page lays itself out in an idle of its own, before.)
             glib::idle_add_local_once(move || {
                 if let Some(page) = w.shown_page() {
-                    page.landing().grab_focus();
+                    crate::menu::focus_back(&page.landing());
                 }
             });
             glib::ControlFlow::Break

@@ -171,9 +171,16 @@ and why.
   itself, and left as it is while the text can't be drawn (`x^`).
   **A new row comes with Enter alone**: leaving the last equation adds
   none.
+  **A zoom key or button** zooms by four of the original's steps in GMNB,
+  and by one, as in the original, in DGMNB.
   **An equation's menu** has the original's commands in GMNB. In DGMNB it
   has the equation's own (analysis, line style, removal) and not the
   editing ones, which its fields have by Ctrl+Z, X, C, V and A.
+  **Escape closes the analysis** of a function in DGMNB; in the original
+  and in GMNB only its Back button does.
+  **A window made narrow, or wide again**, leaves the focus on an equation
+  that stays on screen in DGMNB, as in the original; in GMNB it goes on to
+  another control.
 - **Date's keys** are the original's as far as the controls are the same.
   The choice between the two calculations is a switch of two halves, not a
   combo box: Up, Down, Home and End choose as in a closed one, and F4 and

@@ -570,6 +570,7 @@ fn graphings_keys_are_windows_calculators() {
         return;
     };
     let steps = [
+        "focuskeys:{menu};wait:300;menu;focuskeys:{esc};wait:300",
         "focus:wc-eq-entry;focuskeys:{shift+enter};state",
         "focuskeys:{shift+enter};state;focuskeys:{menu};wait:300;menu;focuskeys:{esc}",
         "wait:300;state",
@@ -598,6 +599,9 @@ fn graphings_keys_are_windows_calculators() {
     assert_eq!(
         menus,
         [
+            // The page has just been shown: its equation has the focus,
+            // and nothing in it is selected.
+            format!("(Cut) | (Copy) | Paste | (Undo) | Select all | {on}"),
             format!("(Cut) | (Copy) | Paste | (Undo) | (Select all) | {off}"),
             format!("(Cut) | (Copy) | Paste | (Undo) | Select all | {on}"),
             format!("Cut | Copy | Paste | (Undo) | Select all | {on}"),
