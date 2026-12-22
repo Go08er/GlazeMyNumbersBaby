@@ -1912,6 +1912,7 @@ impl App {
     /// What is open over the page as a key comes ([`refused`]).
     fn over(&self) -> Over {
         Over {
+            menu: self.menu.is_some(),
             sheet: self.mode.page() == PageKind::Calculator
                 && self.calc.as_ref().is_some_and(CalcPage::sheet_open),
             nav: self.nav,
@@ -3500,6 +3501,8 @@ fn closes_on_entry(to: PageKind) -> (bool, bool) {
 /// What is open over the page as a key comes ([`refused`]).
 #[derive(Clone, Copy, Debug, Default)]
 struct Over {
+    /// A control's menu.
+    menu: bool,
     /// The calculator's narrow History and Memory sheet, over its keys.
     sheet: bool,
     /// The navigation.
@@ -3551,6 +3554,9 @@ fn flips_switch(kp: &KeyPress, focus: Option<ui::Id>) -> bool {
 /// over the page (`over`), as GMNB refuses it (window::route, and its
 /// calculator page's `layer_key_pressed`).
 ///
+/// - Under a control's menu: every key its lines have no use for, as
+///   GMNB's menu, a popover, keeps the keyboard to itself (Alt+1…5
+///   switches as its key comes up, [`released`], the menu closing).
 /// - Under the sheet: keep on top's keys (the calculator's own keys are
 ///   its, [`CalcPage::key`]; Escape, which closes it, is not refused, and
 ///   Alt+1…5 switches as its key comes up, [`released`]). Copy and paste
@@ -3571,7 +3577,8 @@ fn flips_switch(kp: &KeyPress, focus: Option<ui::Id>) -> bool {
 fn refused(kp: &KeyPress, over: Over) -> bool {
     let window = input::window_shortcut(kp);
     let copy_paste = matches!(window, Some(WindowAction::Copy | WindowAction::Paste));
-    (over.sheet && input::compact_shortcut(kp).is_some())
+    over.menu
+        || (over.sheet && input::compact_shortcut(kp).is_some())
         || ((over.nav || over.settings) && copy_paste)
         || (matches!(window, Some(WindowAction::SwitchMode(_))) && !switches(over))
 }
@@ -3595,6 +3602,7 @@ mod tests {
     }
 
     const OPEN: Over = Over {
+        menu: false,
         sheet: false,
         nav: false,
         settings: false,
@@ -3613,6 +3621,27 @@ mod tests {
         on_top: true,
         ..OPEN
     };
+
+    /// Under a control's menu every key of the page and the window is
+    /// refused, as under GMNB's (7 typed over the result's menu went into
+    /// the value, and Ctrl+H opened the sheet under it).
+    #[test]
+    fn an_open_menu_refuses_the_keys_under_it() {
+        let over = Over { menu: true, ..OPEN };
+        for c in [
+            "7",
+            "backspace",
+            "ctrl+h",
+            "ctrl+v",
+            "ctrl+shift+d",
+            "alt+up",
+            "ctrl+e",
+        ] {
+            let kp = input::parse_chord(c).unwrap();
+            assert!(refused(&kp, over), "{c}");
+            assert!(!refused(&kp, OPEN), "{c}");
+        }
+    }
 
     /// Under the calculator's narrow History and Memory sheet, keep on
     /// top's keys are refused, as GMNB's; copy and paste are not, as
