@@ -170,7 +170,7 @@ impl<'a> Search<'a> {
 
     /// The most that [`Search::look`] can cost.
     fn look_cost(&self) -> usize {
-        2 * cost(self.all) + self.dearest_gradient()
+        cost(self.all) + self.dearest_gradient()
     }
 
     /// The most that looking at the next level can cost.
@@ -283,7 +283,10 @@ impl<'a> Search<'a> {
         if !within(c, self.arc) {
             return Found::Open(None);
         }
-        let Some(gradient) = self.gradient(condition, &c.rect()) else {
+        let field = &self.all[condition].field;
+        self.spend(field.costs().gradient);
+        // (None beside a jump or a pole.)
+        let Some(gradient) = field.gradient(&c.rect()) else {
             return Found::Open(None);
         };
         let Some(along) = arc_along(c, &gradient) else {
@@ -298,19 +301,6 @@ impl<'a> Search<'a> {
         }
         // Shorter arcs bend less.
         Found::Open(Some(along))
-    }
-
-    /// The gradient of a condition's field on `r`, where that is defined
-    /// and continuous. Beside a jump or a pole it isn't, and an enclosure
-    /// that says so costs less than the gradient.
-    fn gradient(&mut self, condition: usize, r: &Rect) -> Option<Gradient> {
-        let field = &self.all[condition].field;
-        self.spend(field.costs().enclosure);
-        if field.enclose(r).dec < Dec::Dac {
-            return None;
-        }
-        self.spend(field.costs().gradient);
-        field.gradient(r)
     }
 
     /// Whether an arc along `along` stays within [`BEND_PX`] of its chord in
