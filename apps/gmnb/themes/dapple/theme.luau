@@ -158,7 +158,8 @@ local function shade(draw: Draw, frame: Frame): Again
 	end
 
 	local scale = math.min(0.5, math.sqrt(200000 / (w * h)))
-	local pw, ph = math.max(1, math.floor(w * scale)), math.max(1, math.floor(h * scale))
+	-- (Rounded up: a window's last pixels, right and below, are in the shade too.)
+	local pw, ph = math.ceil(w * scale), math.ceil(h * scale)
 	local shadow = gmnb.color(here.shade)
 	local dark = (if ctx.dark then 0.95 else 0.62) * strength
 	local key = `{pw} {ph} {kind} {gmnb.to_hex(shadow)} {dark}`

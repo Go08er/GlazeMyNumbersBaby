@@ -228,3 +228,19 @@ fn glaze_has_its_lip_in_a_wide_window() {
         );
     }
 }
+
+/// Dapple's shade reaches a window's last pixels, right and below: its
+/// picture was rounded down, and left a bright line there.
+#[test]
+fn dapple_shades_a_window_to_its_edges() {
+    let mut dapple = shipped("dapple");
+    for (w, h) in [(420.0, 640.0), (421.0, 641.0), (1923.0, 1081.0)] {
+        let shade = pictures(&mut dapple, LayerKind::Background, w, h);
+        assert!(
+            shade.iter().any(|([x, y, pw, ph], shows)| {
+                *shows && *x <= 0.0 && *y <= 0.0 && x + pw >= w && y + ph >= h
+            }),
+            "{w} by {h}: {shade:?}"
+        );
+    }
+}
