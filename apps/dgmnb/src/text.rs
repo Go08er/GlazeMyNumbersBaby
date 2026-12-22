@@ -435,10 +435,9 @@ impl Text {
         for g in &line.glyphs {
             let px = (x + g.x) * s;
             let py = ((y + g.y) * s).round();
-            // Quarter-pixel horizontal positioning.
-            let q = ((px - px.floor()) * 4.0).round() as i32;
-            let ix = px.floor() as i32 + q / 4;
-            let subpx = (q % 4) as u8;
+            let px = appcore::metrics::text::quarter(px);
+            let ix = px.floor() as i32;
+            let subpx = ((px - px.floor()) * 4.0) as u8;
             let key = Key {
                 font: g.font,
                 id: g.id,

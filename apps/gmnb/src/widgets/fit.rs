@@ -458,7 +458,7 @@ pub fn draw_line(
     baseline: f32,
     color: &gtk::gdk::RGBA,
 ) {
-    let quarter = |v: f32| (v * 4.0).round() / 4.0;
+    use appcore::metrics::text::quarter;
     // (Pango's units widened: a line of glyphs of any size, its pen and
     // offsets, stays in range; an offset is set saturated to `i32`.)
     let wide = |units: i64| units as f32 / pango::SCALE as f32;

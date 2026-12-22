@@ -57,6 +57,12 @@ pub mod text {
     /// A button's label shrinks to fit down to this size.
     pub const BUTTON_MIN_SIZE: f32 = 10.0;
 
+    /// Where a glyph is drawn across: the nearest quarter pixel, a tie (or
+    /// what the two apps' arithmetic makes of one) to the left.
+    pub fn quarter(x: f32) -> f32 {
+        (x * 4.0 - 0.05).round() / 4.0
+    }
+
     /// The calculator display's value: largest size and weight.
     pub const DISPLAY_VALUE: TextStyle = TextStyle::new(60.0, 300.0);
     /// The compact (keep on top) display's value.
