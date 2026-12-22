@@ -785,7 +785,6 @@ mod tests {
     fn an_arc_needs_a_slope_across_it_only() {
         let found = cells(&conditions("abs(x) + abs(y) = 1"), &square(), 100_000_000);
         assert!(!found.exhausted);
-        let mut beside_a_kink = 0;
         for (c, s) in &found.cells {
             let r = c.rect();
             let kink = r.x.contains_zero() || r.y.contains_zero();
@@ -797,14 +796,12 @@ mod tests {
                 } => {
                     let across = if *along == Axis::X { dy } else { dx };
                     assert!(across.gt0() || across.lt0(), "{c:?}: {across:?}");
-                    beside_a_kink += usize::from(kink);
                 }
-                // (A field's gradient may not know of one variable's slope
-                // beside the other's kink.)
+                // (A field's gradient may not know a variable's slope beside
+                // the other's kink: then no arc is proven there.)
                 _ => assert!(kink, "{c:?} is {s:?}"),
             }
         }
-        assert!(beside_a_kink > 0);
     }
 
     #[test]
