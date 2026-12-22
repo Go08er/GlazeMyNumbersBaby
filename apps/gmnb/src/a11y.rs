@@ -24,7 +24,7 @@
 //! while what holds them is covered (`crate::inert`: insensitive).
 
 use adw::prelude::*;
-use glib::translate::{Borrowed, FromGlibPtrBorrow, IntoGlib};
+use glib::translate::{Borrowed, FromGlibPtrBorrow, IntoGlib, ToGlibPtr, from_glib_full};
 use gtk::{gio, glib};
 
 /// Marks a widget given its actions, or a label watched.
@@ -80,6 +80,28 @@ fn realized(widget: &gtk::Widget) {
     }
     // SAFETY: as above.
     unsafe { widget.set_data(DONE, ()) };
+}
+
+/// Has a screen reader say `message`, as from `widget`.
+///
+/// Everything GMNB tells goes through here, not GTK's own `announce`.
+/// Where no accessibility service answers (no session bus, or no AT-SPI
+/// on it), GTK gives widgets a stand-in without that function, and
+/// `gtk_at_context_announce` (gtkatcontext.c) calls it all the same: a
+/// crash. Nobody would hear it there. GTK_A11Y=test gives that stand-in
+/// anywhere, so GMNB's tests run with it.
+pub fn announce(widget: &impl IsA<gtk::Accessible>, message: &str) {
+    let accessible = widget.upcast_ref::<gtk::Accessible>();
+    // SAFETY: a reference of our own, or null with GTK_A11Y=none, which
+    // the safe `at_context` doesn't allow for.
+    let context: Option<gtk::ATContext> = unsafe {
+        from_glib_full(gtk::ffi::gtk_accessible_get_at_context(
+            accessible.to_glib_none().0,
+        ))
+    };
+    if context.is_some_and(|c| c.type_().name() != "GtkTestATContext") {
+        accessible.announce(message, gtk::AccessibleAnnouncementPriority::Medium);
+    }
 }
 
 /// Names a button that shows a label: GTK names it by that label (a

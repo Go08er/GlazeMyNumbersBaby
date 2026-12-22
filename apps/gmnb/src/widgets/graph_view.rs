@@ -327,10 +327,7 @@ impl GraphView {
         } else if self.end_ticks()
             && let Some((_, t)) = imp.trace.borrow().as_ref()
         {
-            self.announce(
-                &t.spoken_text(),
-                gtk::AccessibleAnnouncementPriority::Medium,
-            );
+            crate::a11y::announce(self, &t.spoken_text());
         }
     }
 

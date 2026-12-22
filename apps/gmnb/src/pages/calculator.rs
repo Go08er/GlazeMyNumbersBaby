@@ -469,10 +469,7 @@ impl CalculatorPage {
             {
                 let count = vm.open_parens();
                 drop(vm);
-                key.announce(
-                    &keys::open_parenthesis_count_announcement(count),
-                    gtk::AccessibleAnnouncementPriority::Medium,
-                );
+                crate::a11y::announce(&key, &keys::open_parenthesis_count_announcement(count));
             }
         });
         open.add_controller(focus);
@@ -1495,10 +1492,7 @@ impl CalculatorPage {
         // paste's "Open parenthesis count 1", "Display is 1", "Open
         // parenthesis count 0".
         for a in &said {
-            self.display.announce(
-                &keys::announcement(a),
-                gtk::AccessibleAnnouncementPriority::Medium,
-            );
+            crate::a11y::announce(&self.display, &keys::announcement(a));
         }
 
         self.focus_after_emptied(history_emptied, memory_emptied);
