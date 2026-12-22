@@ -14,7 +14,7 @@ use calcvm::{
 
 use crate::app::{Cx, Msg as AppMsg};
 use crate::gfx::Rect;
-use crate::ui::{self, Align, CAPTION, Frame, KeyLook, SMALL, STRONG, Style, id};
+use crate::ui::{self, Align, Arrows, CAPTION, Frame, KeyLook, SMALL, STRONG, Style, id};
 
 pub const WIDE: f32 = mc::WIDE;
 const PANEL_W: f32 = mc::PANEL_W;
@@ -801,6 +801,7 @@ impl CalcPage {
         if mode == CalcMode::Scientific {
             let (row, r) = rest.take_top(mc::FLYOUT_ROW_H);
             rest = r;
+            f.arrows(Some(keys_group()));
             let (t, row) = row.take_left(mc::TRIG_W);
             f.button(
                 id("trig-btn"),
@@ -823,6 +824,7 @@ impl CalcPage {
                 Some(self.popup == Some(Popup::Functions)),
                 false,
             );
+            f.arrows(None);
         }
         let pad = rest.inset_xy(0.0, mc::KEYPAD_PAD_Y);
         if mode == CalcMode::Programmer && self.bit_view {
@@ -969,6 +971,7 @@ impl CalcPage {
         let rows = layout.iter().map(|k| k.1 + 1).max().unwrap_or(1) as usize;
         let cols = layout.iter().map(|k| k.2 + 1).max().unwrap_or(1) as usize;
         f.group(id(group), accesskit::Role::Group, "Keypad", r);
+        f.arrows(Some(Arrows::Grid(id(group))));
         for (k, row, col) in layout {
             let cell = r.cell(rows, cols, *row as usize, *col as usize, gap);
             let (label, name) = self.key_label(k);
@@ -1018,6 +1021,7 @@ impl CalcPage {
                 f.no_focus_on_click(kid);
             }
         }
+        f.arrows(None);
         f.end_group();
     }
 
@@ -1061,6 +1065,7 @@ impl CalcPage {
     fn radix_list(&mut self, f: &mut Frame, r: Rect) {
         let t = f.t;
         let cur = self.vm.radix();
+        f.arrows(Some(Arrows::Radio(id("radix"))));
         for (i, radix) in Radix::ALL.into_iter().enumerate() {
             let row = Rect::new(
                 r.x,
@@ -1100,12 +1105,14 @@ impl CalcPage {
                 Align::Start,
             );
         }
+        f.arrows(None);
     }
 
     fn programmer_bar(&mut self, f: &mut Frame, r: Rect) {
         let r = r.inset_xy(0.0, mpg::BAR_PAD_Y);
         let share = mpg::bar_share(r.w);
         let (full, rest) = r.take_left(mpg::BAR_SWITCH_W);
+        f.arrows(Some(Arrows::Radio(id("keypads"))));
         f.icon_button(
             id("full-keypad"),
             full,
@@ -1125,6 +1132,7 @@ impl CalcPage {
             true,
             Some(self.bit_view),
         );
+        f.arrows(None);
         let word = match self.vm.word_size() {
             WordSize::Qword => "QWORD",
             WordSize::Dword => "DWORD",
@@ -1148,6 +1156,7 @@ impl CalcPage {
             "Word size (F2/F3/F4/F12)",
         );
         let (bw, rest) = rest.take_left(mpg::BITWISE_W * share);
+        f.arrows(Some(keys_group()));
         f.button(
             id("bitwise-btn"),
             bw.inset_xy(mpg::BAR_BUTTON_INSET, 0.0),
@@ -1169,6 +1178,7 @@ impl CalcPage {
             Some(self.popup == Some(Popup::Shift)),
             false,
         );
+        f.arrows(None);
         let (mt, rest) = rest.take_right(mpg::MEMORY_BUTTON_W * share);
         f.button(
             id("mem-toggle"),
@@ -1245,6 +1255,8 @@ impl CalcPage {
         let programmer = self.vm.mode() == CalcMode::Programmer;
         let (tabs, body) = r.take_top(mp::TAB_H);
         let (h, m) = tabs.take_left(tabs.w / 2.0);
+        // (Upstream's are a Pivot's headers, Calculator.xaml:1173.)
+        f.arrows(Some(Arrows::Choice(id("panel-tabs"))));
         if !programmer {
             f.button(
                 id("tab-history"),
@@ -1267,6 +1279,7 @@ impl CalcPage {
             Some(self.tab == Tab::Memory || programmer),
             false,
         );
+        f.arrows(None);
         let tab = if programmer { Tab::Memory } else { self.tab };
         self.panel_body(f, body, tab);
     }
@@ -1288,6 +1301,7 @@ impl CalcPage {
                     );
                 } else {
                     let off = f.scroll_begin(sid, list, "History");
+                    f.arrows(Some(Arrows::List(sid)));
                     let mut y = list.y - off;
                     for (i, h) in items.iter().enumerate() {
                         let row = Rect::new(list.x, y, list.w, mp::HISTORY_ROW_H);
@@ -1336,6 +1350,7 @@ impl CalcPage {
                         );
                         y += mp::HISTORY_ROW_STEP;
                     }
+                    f.arrows(None);
                     f.scroll_end(sid, list, items.len() as f32 * mp::HISTORY_ROW_STEP);
                 }
                 if !items.is_empty() {
@@ -1362,6 +1377,7 @@ impl CalcPage {
                     );
                 } else {
                     let off = f.scroll_begin(sid, list, "Memory");
+                    f.arrows(Some(Arrows::List(sid)));
                     let mut y = list.y - off;
                     for (i, m) in items.iter().enumerate() {
                         let row = Rect::new(list.x, y, list.w, mp::MEMORY_ROW_H);
@@ -1409,6 +1425,7 @@ impl CalcPage {
                         }
                         y += mp::MEMORY_ROW_STEP;
                     }
+                    f.arrows(None);
                     f.scroll_end(sid, list, items.len() as f32 * mp::MEMORY_ROW_STEP);
                     f.icon_button(
                         id("mem-clear"),
@@ -1490,6 +1507,7 @@ impl CalcPage {
                 );
                 f.card(r, shape::POPUP_RADIUS);
                 let cur = self.vm.shift_mode();
+                f.arrows(Some(Arrows::Radio(id("shift-modes"))));
                 for (i, (mode, label)) in SHIFT_MODES.into_iter().enumerate() {
                     let row = Rect::new(
                         r.x + ctl::LIST_POPUP_PAD,
@@ -1513,6 +1531,7 @@ impl CalcPage {
                         Align::Start,
                     );
                 }
+                f.arrows(None);
             }
             Popup::Panel => {
                 f.scrim(close, true);
@@ -1592,6 +1611,14 @@ impl CalcPage {
     pub fn wants_history_button(&self, wide: bool) -> bool {
         !wide && self.vm.mode() != CalcMode::Programmer
     }
+}
+
+/// The keypad and the buttons over it that open more of its keys: one group
+/// for the arrow keys, as upstream's operator panels are
+/// (CalculatorScientificOperators.xaml:17,
+/// CalculatorProgrammerRadixOperators.xaml:17).
+fn keys_group() -> Arrows {
+    Arrows::Grid(id("keypad"))
 }
 
 /// The memory buttons: shown, named (as upstream's: ClearMemoryButton
@@ -1964,6 +1991,20 @@ mod tests {
         assert_eq!((p.popup, p.tab, p.docked), (None, Tab::History, false));
         laid_out(&mut p, 800.0, false);
         assert_eq!(p.tab, Tab::Memory, "keep on top's end");
+    }
+
+    /// The History and Memory tabs are one Tab stop, the one that shows,
+    /// and the arrows go from one to the other.
+    #[test]
+    fn the_arrows_choose_between_the_tabs() {
+        use appcore::Named;
+        let mut p = CalcPage::new(None);
+        let (history, memory) = (id("tab-history"), id("tab-memory"));
+        let hits = laid_out(&mut p, 800.0, false);
+        assert_eq!(ui::arrow_target(&hits, history, Named::Right), Some(memory));
+        assert_eq!(ui::arrow_target(&hits, memory, Named::Left), Some(history));
+        let stops = ui::tab_stops(&hits, None);
+        assert!(stops.contains(&history) && !stops.contains(&memory));
     }
 
     /// The language's decimal separator reaches the calculator's and the
