@@ -527,8 +527,7 @@ impl<'a> Tracer<'a> {
         zeros.sort_by(|a, b| along(a).total_cmp(&along(b)));
         let mut pieces = Vec::with_capacity(zeros.len() / 2);
         self.looks = LOOKS;
-        for ends in zeros.chunks_exact(2) {
-            let ends = [ends[0], ends[1]];
+        for &ends in zeros.as_chunks::<2>().0 {
             let first = self.grid.end();
             let [a, b] = ends.map(|id| self.grid.at(id));
             if !self.bend(arc, a, b, arc.slope) {
