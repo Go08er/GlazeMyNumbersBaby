@@ -49,8 +49,6 @@ pub(crate) struct Rect {
 }
 
 impl Rect {
-    // (Not used yet: for values and signs proven at a point.)
-    #[allow(dead_code)]
     pub(crate) fn point(x: f64, y: f64) -> Rect {
         Rect {
             x: Interval::point(x),
@@ -252,6 +250,12 @@ impl RelationFn {
             .collect::<Result<Vec<_>, EquationError>>()?;
         Ok(RelationFn { any: vec![all] })
     }
+
+    /// The work of enclosing every condition once, in the units of
+    /// [`PlotOptions::relation_max_work`].
+    pub(crate) fn cost(&self) -> usize {
+        self.any.iter().map(|all| search::cost(all)).sum()
+    }
 }
 
 /// What is proven of a cell that isn't outside the relation.
@@ -312,12 +316,12 @@ pub(super) fn plot(
         boundary_dashed: strict,
         ..Plot::default()
     };
-    for all in &r.any {
-        let cells = search::search(all, vp, opts, cancel);
+    let found = search::search(&r.any, vp, opts, cancel);
+    for (all, cells) in r.any.iter().zip(&found) {
         if cancel.is_set() {
             break;
         }
-        let s = shape::shape(all, &cells, vp, opts, cancel);
+        let s = shape::shape(all, cells, vp, opts, cancel);
         out.curves.extend(s.curves);
         out.fill.extend(s.fill);
         out.unknown.extend(s.unknown);
