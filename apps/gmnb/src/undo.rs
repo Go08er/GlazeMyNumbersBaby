@@ -58,7 +58,8 @@
 //! assistive technology's Value) is the program's text, and ends the
 //! history, as a variable's value written by its slider ends DGMNB's. An
 //! undo or a redo in a spin button gives it the value of the text it puts
-//! back, as DGMNB's value field takes every text as it changes.
+//! back at once, as in DGMNB's date offsets; a variable's field in DGMNB
+//! waits for Enter or the focus leaving it, as Windows' does.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;

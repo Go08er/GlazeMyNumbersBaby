@@ -160,6 +160,8 @@ and why.
   do nothing while they show; Escape takes back a letter typed, then the
   hints, and does nothing else (in the original the calculator has that
   Escape too, and clears).
+- **Escape closes Settings** in GMNB, where Settings is a dialog. In DGMNB
+  it is a page, and only its Back button closes it.
 - **Graphing's keys** are the original's: Ctrl with plus, minus and 0
   zoom and go between the automatic and the manual view, Enter goes to the
   next equation or range field, and tracing lasts while the graph has the
@@ -243,13 +245,15 @@ and why.
   user's edit, and one Ctrl+Z takes both back; a value from their
   arrows or Page keys, like one from the slider, is the app's text.
   DGMNB's variable fields take a typed value then too, and leave the text
-  as it was typed; its offsets take one as it is typed. In both, undo in a
-  value field gives the variable (or the
-  offset) the value of the text it puts back, and Date's offsets take
-  digits alone, refusing a whole insertion with anything else in it, as
-  GTK's numeric spin buttons do (which also let a sign in at the start,
-  and take a negative offset as 0). An equation's menu in GMNB has the
-  design's Undo, off when there is nothing to undo. GMNB's other fields
+  as it was typed; its offsets take one as it is typed. Undo gives the
+  value of the text it puts back to a date's offset at once in both, and
+  to a variable at once in GMNB; in DGMNB the variable takes it as it
+  takes a typed one, on Enter or as the focus leaves the field, which is
+  Windows' way. Date's offsets take digits alone, refusing a whole
+  insertion with anything else in it, as GTK's numeric spin buttons do
+  (which also let a sign in at the start, and take a negative offset as
+  0). An equation's menu in GMNB has the design's Undo, off when there is
+  nothing to undo. GMNB's other fields
   have it after the entries of GTK's own menu, which GTK leaves out of the
   accessibility tree. DGMNB's fields have no menu but an equation's.
 - **What a screen reader is told** about the display and the parentheses
