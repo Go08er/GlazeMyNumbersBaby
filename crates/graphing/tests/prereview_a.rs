@@ -71,8 +71,9 @@ fn l1_approximate_multiples_keep_their_mark() {
 }
 
 /// F4 (and pre-review D, M1, L1): the slowest functions known take about
-/// a second at most, and a cancelled analysis returns soon after the
-/// flag, whenever it is set (generous limits: shared CI machines).
+/// a second at most on a fast machine, and a cancelled analysis returns
+/// soon after the flag, whenever it is set (generous limits: slow and
+/// shared machines run this too, in the Arch package's check()).
 #[test]
 fn f4_heavy_analyses_are_bounded_and_cancel_promptly() {
     use std::sync::Arc;
@@ -101,7 +102,9 @@ fn f4_heavy_analyses_are_bounded_and_cancel_promptly() {
         list(79, &|k| format!("tan({k}x)")),
         list(59, &|k| format!("sin({k}x)^{k}")),
     ];
-    let slow = if cfg!(debug_assertions) { 30.0 } else { 3.0 };
+    // (Release: the last takes 1 s on a fast machine and 3 s on a slow one;
+    // before its work was bounded, 20 s on the fast one.)
+    let slow = if cfg!(debug_assertions) { 30.0 } else { 10.0 };
     // (Unloaded, release: under 10 ms mostly, 80 ms at worst, when the
     // flag comes during a simplifier run, which only its node limit
     // bounds. Generous here: CI machines are shared.)
