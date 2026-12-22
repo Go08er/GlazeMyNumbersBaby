@@ -1425,25 +1425,31 @@ impl CalcPage {
         let r = r.inset_xy(0.0, mpg::BITS_PAD_Y);
         f.group(id("bits"), accesskit::Role::Group, "Bit toggling keypad", r);
         let rows = r.h / mpg::BITS_ROWS;
+        let (index_h, inset) = mpg::bit_row(rows);
         for row in 0..4u32 {
             let rr = Rect::new(r.x, r.y + row as f32 * rows, r.w, rows);
             for nib in 0..4u32 {
                 let nr = rr.cell(1, 4, 0, nib as usize, mpg::NIBBLE_GAP);
-                let (idx_r, bits_r) = nr.take_bottom(mpg::BIT_INDEX_H);
+                let (idx_r, bits_r) = nr.take_bottom(index_h);
                 let top = 63 - (row * 16 + nib * 4);
-                f.label(idx_r, &top.to_string(), CAPTION, t.fg_faint, Align::Start);
+                let fitted = |mut st: ui::Style, h: f32| {
+                    st.size = st.size.min(h * mpg::BIT_TEXT_FILL);
+                    st
+                };
+                let index = fitted(CAPTION, index_h);
+                f.label(idx_r, &top.to_string(), index, t.fg_faint, Align::Start);
                 for j in 0..4u32 {
                     let bit = top - j;
                     let cell = bits_r
                         .cell(1, 4, 0, j as usize, mpg::BIT_GAP)
-                        .inset_xy(0.0, mpg::BIT_INSET_Y);
+                        .inset_xy(0.0, inset);
                     let on = bit < width && self.vm.bit(bit);
                     let bid = id(("bit", bit));
                     f.button(
                         bid,
                         cell,
                         if on { "1" } else { "0" },
-                        ui::style(if on { txt::BIT_ON } else { txt::BIT }),
+                        fitted(ui::style(if on { txt::BIT_ON } else { txt::BIT }), cell.h),
                         msg(Msg::FlipBit(bit)),
                         bit < width,
                         Some(on),

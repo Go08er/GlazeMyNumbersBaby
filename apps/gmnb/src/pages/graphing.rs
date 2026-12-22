@@ -815,6 +815,7 @@ impl GraphingPage {
                 };
                 if *label == "⌫" {
                     let icon = PathIcon::new(paths::BACKSPACE, ctl::KEY_ICON as i32);
+                    icon.set_loose(true);
                     b.set_child(Some(&icon));
                     self.icons
                         .borrow_mut()

@@ -1,10 +1,10 @@
 //! Programmer-mode bit toggling keypad (upstream CalculatorProgrammerBitFlipPanel):
 //! 64 bits in four rows of four nibbles, MSB first, laid out as DGMNB's
 //! (`calc.rs` `bit_flip`): each row a quarter of the grid, each nibble its
-//! four bits over the index of its first, the bits `BIT_INSET_Y` in from
-//! the top and bottom of their room. DGMNB's cells fall on fractions of a
-//! pixel; the grid places its buttons there, and their labels' baselines
-//! on the whole pixel DGMNB's land on.
+//! four bits over the index of its first, the bits a little in from the
+//! top and bottom of their room (`bit_row`). DGMNB's cells fall on
+//! fractions of a pixel; the grid places its buttons there, and their
+//! labels' baselines on the whole pixel DGMNB's land on.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -75,30 +75,23 @@ mod imp {
             let indexes = self.indexes.borrow();
             let top = mpg::BITS_PAD_Y;
             let row_h = (height as f32 - 2.0 * top) / mpg::BITS_ROWS;
+            let (index_h, inset) = mpg::bit_row(row_h);
             let nibble_w = (width as f32 - 3.0 * mpg::NIBBLE_GAP) / 4.0;
             let bit_w = (nibble_w - 3.0 * mpg::BIT_GAP) / 4.0;
             for row in 0..4 {
                 let y = top + row as f32 * row_h;
                 for nibble in 0..4 {
                     let x = nibble as f32 * (nibble_w + mpg::NIBBLE_GAP);
-                    let index_y = y + row_h - mpg::BIT_INDEX_H;
+                    let index_y = y + row_h - index_h;
                     if let Some(label) = indexes.get(row * 4 + nibble) {
-                        place(
-                            label,
-                            x,
-                            index_y,
-                            nibble_w,
-                            mpg::BIT_INDEX_H,
-                            index_size,
-                            false,
-                        );
+                        place(label, x, index_y, nibble_w, index_h, index_size, false);
                     }
                     let top_bit = 63 - (row * 16 + nibble * 4);
                     for j in 0..4 {
                         let bit = top_bit - j;
                         let bx = x + j as f32 * (bit_w + mpg::BIT_GAP);
-                        let by = y + mpg::BIT_INSET_Y;
-                        let bh = row_h - mpg::BIT_INDEX_H - 2.0 * mpg::BIT_INSET_Y;
+                        let by = y + inset;
+                        let bh = row_h - index_h - 2.0 * inset;
                         if let Some(b) = bits.get(bit) {
                             place(b, bx, by, bit_w, bh, bit_size, true);
                         }
@@ -112,20 +105,25 @@ mod imp {
     /// whole number of pixels wide, centred on the cell's middle (or at
     /// its start, `centre` false) to the fraction; an even number high, at
     /// the whole pixel that puts its text's baseline (text `size` px,
-    /// centred in it: css.rs `text_line`) where DGMNB rounds it to.
+    /// centred in it: css.rs `text_line`) where DGMNB rounds it to. Where
+    /// the text would be too large for the cell the widget is drawn smaller.
     fn place(w: &impl IsA<gtk::Widget>, x: f32, y: f32, cw: f32, ch: f32, size: f32, centre: bool) {
         let w = w.as_ref();
-        let width = (cw.round() as i32).max(w.measure(gtk::Orientation::Horizontal, -1).0);
-        let height = ((ch / 2.0).round() as i32).saturating_mul(2).max(0);
+        let scale = (ch * mpg::BIT_TEXT_FILL / size).clamp(0.1, 1.0);
+        let least = w.measure(gtk::Orientation::Horizontal, -1).0;
+        let width = ((cw / scale).round() as i32).max(least);
+        let height = ((ch / scale / 2.0).round() as i32).saturating_mul(2).max(0);
         let at_x = if centre {
-            x + (cw - width as f32) / 2.0
+            x + (cw - width as f32 * scale) / 2.0
         } else {
             x
         };
         let half_cap = size * HALF_CAP_EM;
-        let baseline = (y + ch / 2.0 + half_cap).round();
-        let at_y = baseline - half_cap.round() - (height / 2) as f32;
-        let t = gtk::gsk::Transform::new().translate(&gtk::graphene::Point::new(at_x, at_y));
+        let baseline = (y + ch / 2.0 + half_cap * scale).round();
+        let at_y = baseline - (half_cap.round() + (height / 2) as f32) * scale;
+        let t = gtk::gsk::Transform::new()
+            .translate(&gtk::graphene::Point::new(at_x, at_y))
+            .scale(scale, scale);
         w.allocate(width, height, -1, Some(t));
     }
 }

@@ -283,10 +283,17 @@ pub mod controls {
     pub const DISABLED_ALPHA: f32 = 0.35;
     /// `keys.icon` size.
     pub const KEY_ICON: f32 = 24.0;
-    /// A key's label is shrunk to fit inside its width less this...
+    /// A key's label is shrunk to fit inside its width less this.
     pub const KEY_LABEL_MARGIN: f32 = 8.0;
-    /// ...and is set no larger than its key's height times this.
-    pub const KEY_LABEL_FILL: f32 = 1.15;
+    /// A key's icon shrunk to fit keeps a line at least this wide.
+    pub const KEY_ICON_LINE_MIN: f32 = 1.2;
+
+    /// The largest a label or icon is in a key `height` high: the tallest
+    /// label, `|x|`, stays inside it.
+    pub fn key_label_most(height: f32) -> f32 {
+        (height * 0.8).max(super::text::BUTTON_MIN_SIZE)
+    }
+
     /// `field` padding, left and right.
     pub const FIELD_PAD_X: f32 = 10.0;
     /// `field` height in a dialog-like place (the unit search).
@@ -511,6 +518,19 @@ pub mod programmer {
     pub const BIT_GAP: f32 = 2.0;
     pub const BIT_INDEX_H: f32 = 16.0;
     pub const BIT_INSET_Y: f32 = 4.0;
+    /// A bit's and an index's digits are no larger than their height times
+    /// this.
+    pub const BIT_TEXT_FILL: f32 = 1.1;
+
+    /// The index's height and a bit button's inset in a row of the grid
+    /// `row` high: less of both in a short window, where they would leave
+    /// the bits no room.
+    pub fn bit_row(row: f32) -> (f32, f32) {
+        (
+            BIT_INDEX_H.min(row * 0.4),
+            ((row - 24.0) / 4.0).clamp(1.0, BIT_INSET_Y),
+        )
+    }
 }
 
 /// The date page.

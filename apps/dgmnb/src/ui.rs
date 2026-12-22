@@ -745,11 +745,16 @@ impl<'a, 'p> Frame<'a, 'p> {
     /// Stroke one of the 24×24 line icons centred in `r` at `size` px.
     pub fn icon(&mut self, r: Rect, d: &'static str, size: f32, color: Color) {
         let k = size / shape::ICON_GRID;
+        self.icon_lined(r, d, size, shape::ICON_STROKE * k * k, color);
+    }
+
+    /// An icon whose line is `line` pixels wide.
+    fn icon_lined(&mut self, r: Rect, d: &'static str, size: f32, line: f32, color: Color) {
+        let k = size / shape::ICON_GRID;
         let t =
             Transform::from_scale(k, k).post_translate(r.cx() - size / 2.0, r.cy() - size / 2.0);
         if let Some(p) = self.icons.get(d).cloned() {
-            self.cv
-                .stroke_path_t(&p, color, shape::ICON_STROKE * k, None, t);
+            self.cv.stroke_path_t(&p, color, line / k, None, t);
         }
     }
 
@@ -821,13 +826,15 @@ impl<'a, 'p> Frame<'a, 'p> {
         } else {
             fg.alpha(ctl::DISABLED_ALPHA)
         };
+        let most = ctl::key_label_most(box_.h);
         match icon {
             Some(d) => {
                 // Centred on whole pixels, as GMNB's.
-                let size = ctl::KEY_ICON;
+                let size = ctl::KEY_ICON.min(most);
                 let mid = |from: f32, long: f32| from + ((long - size) / 2.0).floor();
                 let at = Rect::new(mid(box_.x, box_.w), mid(box_.y, box_.h), size, size);
-                self.icon(at, d, size, fg);
+                let line = shape::ICON_STROKE * size / ctl::KEY_ICON;
+                self.icon_lined(at, d, size, line.max(ctl::KEY_ICON_LINE_MIN), fg);
             }
             None => {
                 let mut st = if matches!(look, KeyLook::Number) {
@@ -836,7 +843,7 @@ impl<'a, 'p> Frame<'a, 'p> {
                 } else {
                     KEY
                 };
-                st.size = st.size.min(box_.h * ctl::KEY_LABEL_FILL);
+                st.size = st.size.min(most);
                 let line = self.text.layout_markup(label, st);
                 let line = if line.width > r.w - ctl::KEY_LABEL_MARGIN {
                     let st = Style {
@@ -898,7 +905,13 @@ impl<'a, 'p> Frame<'a, 'p> {
             (true, true) => t.on_accent,
             (true, false) => t.fg,
         };
-        let inner = r.inset_xy(ctl::BUTTON_PAD_X, 0.0);
+        // One digit (a bit) has its button to itself.
+        let pad = if label.len() == 1 {
+            0.0
+        } else {
+            ctl::BUTTON_PAD_X
+        };
+        let inner = r.inset_xy(pad, 0.0);
         self.label_fit(inner, label, st, txt::BUTTON_MIN_SIZE, fg, Align::Center);
         if self.ring(id) {
             self.focus_ring(r, RADIUS);

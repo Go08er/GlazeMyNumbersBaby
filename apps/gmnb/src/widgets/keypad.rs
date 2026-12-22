@@ -577,6 +577,7 @@ impl Keypad {
         let (size, stroke) = self.icon_style();
         for i in self.imp().icons.borrow().iter() {
             i.set_style(size, stroke);
+            i.set_own_size(self.imp().short.get());
         }
     }
 
@@ -655,6 +656,7 @@ impl Keypad {
         let (Some(text), Some(button)) = (texts.get(&id), self.button(id)) else {
             return;
         };
+        text.label.set_own_size(imp.short.get());
         let enabled = button.is_sensitive();
         if enabled {
             text.label.set_halo(&imp.halo.borrow());

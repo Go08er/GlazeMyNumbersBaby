@@ -296,6 +296,8 @@ mod imp {
         /// It asks for no least height, and is set to its height
         /// ([`super::FitLabel::set_loose`]).
         pub loose: Cell<bool>,
+        /// Its size stands ([`super::FitLabel::set_own_size`]).
+        pub own_size: Cell<bool>,
         /// How far its line is moved from where its alignment puts it
         /// ([`super::FitLabel::set_shift`]), worked out as it is drawn.
         pub shift: RefCell<Option<ShiftFn>>,
@@ -317,6 +319,7 @@ mod imp {
                 halo: RefCell::default(),
                 cell: RefCell::default(),
                 loose: Cell::new(false),
+                own_size: Cell::new(false),
                 shift: RefCell::default(),
                 field: Cell::new(None),
             }
@@ -357,8 +360,8 @@ mod imp {
             let (w, h) = (obj.width() as f32, obj.height() as f32);
             let lead = obj.prefix_width();
             let mut size = obj.fitted_size(w - lead);
-            if self.loose.get() {
-                size = size.min(h * appcore::metrics::controls::KEY_LABEL_FILL);
+            if self.loose.get() && !self.own_size.get() {
+                size = size.min(appcore::metrics::controls::key_label_most(h));
             }
             let layout = obj.layout_at_size(size, &self.text.borrow(), None);
             // The capitals centred, on a whole pixel, as DGMNB sets a line
@@ -550,11 +553,18 @@ impl FitLabel {
     }
 
     /// A label that asks for no least height: its line is set about the
-    /// middle of whatever it is given, past its edges if need be (a key's
-    /// label: DGMNB's keys shrink below what they show).
+    /// middle of whatever it is given, no larger than fits there (a key's
+    /// label, as DGMNB's).
     pub fn set_loose(&self, loose: bool) {
         if self.imp().loose.replace(loose) != loose {
             self.queue_resize();
+        }
+    }
+
+    /// Its size stands whatever its height: a theme's own for short keys.
+    pub fn set_own_size(&self, own: bool) {
+        if self.imp().own_size.replace(own) != own {
+            self.queue_draw();
         }
     }
 
