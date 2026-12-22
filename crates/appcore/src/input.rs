@@ -608,7 +608,13 @@ pub enum Focus {
     /// M− and MS) and bit `FlipButtons`: Space presses it and the arrows
     /// move on, but it ignores Enter, as upstream's do: Enter is the
     /// page's ("=" on the calculator, nothing on the converter or the
-    /// graph's keypad).
+    /// graph's keypad). So do, on the calculator, the controls WinUI has
+    /// ignore Enter: its radio buttons (`SetAcceptsReturn(false)`,
+    /// RadioButton_Partial.cpp:30: Programmer's bases, its two keypads and
+    /// its shift modes) and a pivot's tabs (Pivot_Partial.cpp and
+    /// PivotHeaderItem.cpp have no case for it: the docked History and
+    /// Memory). Where there is no "=" (Date, Settings, the graph's
+    /// settings) a radio button is a [`Focus::Control`].
     CalculatorKey,
     /// A slider (a graph variable's, Settings'): the arrows, Home/End and
     /// Page Up/Down move it whatever is held with them, as upstream's
@@ -616,8 +622,8 @@ pub enum Focus {
     /// SliderKeyProcess.h: Ctrl+Right steps as Right does, and Ctrl+Home
     /// is its Home, not the graph's chord). Enter and Space aren't its.
     Slider,
-    /// Any other control: a button, a toggle or menu button, a radio
-    /// button, a list row, a switch, a calendar day, a link. Its
+    /// Any other control: a button, a toggle or menu button, a list row,
+    /// a switch, a calendar day, a link, another page's radio button. Its
     /// activation and navigation keys are its own: Enter on a History
     /// item recalls it rather than evaluating (R16-M-03).
     Control,

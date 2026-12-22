@@ -363,6 +363,11 @@ impl CalcPanel {
             .any(|g| g.is_mapped() && g.grab_focus())
     }
 
+    /// Whether `widget` is one of the tabs.
+    pub fn is_tab(&self, widget: &gtk::Widget) -> bool {
+        widget.is_ancestor(&self.switcher) || widget.is_ancestor(&self.memory_only)
+    }
+
     /// The row of `list` that has the keyboard's focus, by its place. (Its
     /// open menu is in the row.)
     fn focus_in(list: &gtk::ListBox) -> Option<usize> {

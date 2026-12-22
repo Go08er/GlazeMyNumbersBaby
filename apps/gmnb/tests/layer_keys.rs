@@ -1178,6 +1178,46 @@ fn the_focus_lands_where_windows_calculators_does() {
     assert_eq!(told(&err, &["ring"]), ["off", "on"], "{err}");
 }
 
+/// Enter is "=" on what ignores it in Windows Calculator: Programmer's radio
+/// buttons (WinUI's `SetAcceptsReturn(false)`, RadioButton_Partial.cpp:30),
+/// which are the bases, the two keypads and, in their open flyout, the shift
+/// modes; and the docked lists' tabs (a Pivot's). It pressed them. Under
+/// the open sheet, whose tabs those are when narrow, it calculates nothing,
+/// and chooses the tab.
+#[test]
+fn enter_calculates_at_a_radio_button_and_a_docked_tab() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    let typed = "keys:9+9;focuskeys:{enter};value;focused";
+    let err = lists_after(
+        &display,
+        "programmer",
+        &format!(
+            "focus:wc-radix-row;{typed};\
+             focus:GtkToggleButton;tab;{typed};bits;\
+             focus:wc-text-flyout;tab;focuskeys:{{shift+enter}};wait:500;\
+             focus:GtkCheckButton;{typed};\
+             goto:standard;wait:600;size:900x700;focus:wc-panel-tabs;{typed};\
+             size:360x600;keys:{{esc}}9+9{{ctrl+h}};wait:500;showtab:memory;focused;\
+             paneltab;focuskeys:{{shift+enter}};paneltab;value;sheet;quit"
+        ),
+    );
+    assert_eq!(
+        told(&err, &["value", "focus", "bits", "paneltab", "sheet"]),
+        [
+            ["18", "GtkButton"].as_slice(),
+            &["18", "GtkToggleButton", "full"],
+            &["18", "GtkCheckButton"],
+            &["18", "GtkToggleButton"],
+            &["GtkToggleButton", "memory", "history", "9", "open"],
+        ]
+        .concat(),
+        "{err}"
+    );
+}
+
 /// A right click on a base's row doesn't focus it, as a button's upstream:
 /// its menu gives the focus back to what had it. The Menu key's gives it
 /// back to the row. A list's item is focused by a right click (WinUI's

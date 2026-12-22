@@ -1302,6 +1302,9 @@ impl CalcPage {
                 radix == cur,
                 &format!("{} {value}", radix.label()),
             );
+            // A radio button, which ignores Enter (as the keypads' and the
+            // shift modes).
+            f.calculator_key(rid);
             let (name, val) = row
                 .inset_xy(mpg::RADIX_PAD_X, 0.0)
                 .take_left(mpg::RADIX_NAME_W);
@@ -1342,6 +1345,7 @@ impl CalcPage {
             true,
             Some(!self.bit_view),
         );
+        f.calculator_key(id("full-keypad"));
         let (bits, rest) = rest.take_left(mpg::BAR_SWITCH_W);
         f.icon_button(
             id("bit-keypad"),
@@ -1352,6 +1356,7 @@ impl CalcPage {
             true,
             Some(self.bit_view),
         );
+        f.calculator_key(id("bit-keypad"));
         f.arrows(None);
         let word = match self.vm.word_size() {
             WordSize::Qword => "QWORD",
@@ -1475,7 +1480,8 @@ impl CalcPage {
         let programmer = self.vm.mode() == CalcMode::Programmer;
         let (tabs, body) = r.take_top(mp::TAB_H);
         let (h, m) = tabs.take_left(tabs.w / 2.0);
-        // (Upstream's are a Pivot's headers, Calculator.xaml:1173.)
+        // (Upstream's are a Pivot's headers, Calculator.xaml:1173, which
+        // ignore Enter: it is "=". The sheet, over the keys, draws its own.)
         f.arrows(Some(Arrows::Choice(id("panel-tabs"))));
         if !programmer {
             f.button(
@@ -1488,6 +1494,7 @@ impl CalcPage {
                 Some(self.tab == Tab::History),
                 false,
             );
+            f.calculator_key(id("tab-history"));
         }
         f.button(
             id("tab-memory"),
@@ -1499,6 +1506,7 @@ impl CalcPage {
             Some(self.tab == Tab::Memory || programmer),
             false,
         );
+        f.calculator_key(id("tab-memory"));
         f.arrows(None);
         let tab = if programmer { Tab::Memory } else { self.tab };
         self.panel_body(f, body, tab);
@@ -1743,6 +1751,7 @@ impl CalcPage {
                         mode == cur,
                         label,
                     );
+                    f.calculator_key(id(("shift", i)));
                     let t = f.t;
                     f.label(
                         row.inset_xy(ctl::MENU_LABEL_X, 0.0),
@@ -2338,6 +2347,49 @@ mod tests {
         p.set_mode(CalcMode::Programmer);
         let to = focus_typing(&mut p, seven, false, "{f3}");
         assert_eq!(to, Some(id("word")));
+    }
+
+    /// Enter is "=" on what ignores it in Windows Calculator: Programmer's
+    /// radio buttons (WinUI's `SetAcceptsReturn(false)`,
+    /// RadioButton_Partial.cpp:30), which are the bases, the two keypads
+    /// and the shift modes of the open flyout; and the docked lists' tabs (a
+    /// Pivot's). Space presses them. In the open sheet, over the keys, a tab
+    /// keeps its Enter.
+    #[test]
+    fn enter_calculates_at_a_radio_button_and_a_docked_tab() {
+        use appcore::{KeyPress, Named};
+        // The message of `kp` on `on`, if it presses it.
+        let pressed = |p: &mut CalcPage, w: f32, on: ui::Id, kp: &KeyPress| {
+            let hits = laid_out(p, w, false);
+            let hit = hits.iter().rev().find(|h| h.id == on).expect("drawn");
+            hit.activated_by(kp).then(|| clicked(&hits, on))
+        };
+        let (enter, space) = (KeyPress::named(Named::Enter), KeyPress::char(' '));
+        let mut p = CalcPage::new(None);
+        p.set_mode(CalcMode::Programmer);
+        let radix = p.vm.radix();
+        let radios = Radix::ALL
+            .map(|r| (id(("radix", r.label())), None))
+            .into_iter()
+            .chain([(id("full-keypad"), None), (id("bit-keypad"), None)])
+            .chain((0..SHIFT_MODES.len()).map(|i| (id(("shift", i)), Some(Popup::Shift))));
+        for (on, popup) in radios {
+            p.popup = popup;
+            assert!(pressed(&mut p, 420.0, on, &space).is_some());
+            assert!(pressed(&mut p, 420.0, on, &enter).is_none());
+            assert!(pressed(&mut p, 420.0, on, &enter.shift()).is_none());
+            assert!(type_keys(&mut p, "9+9\n", false));
+            assert_eq!((p.vm.display_value(), p.vm.radix()), ("18".into(), radix));
+        }
+        p.popup = None;
+        p.set_mode(CalcMode::Standard);
+        for tab in [id("tab-history"), id("tab-memory")] {
+            assert!(pressed(&mut p, 900.0, tab, &space).is_some());
+            assert!(pressed(&mut p, 900.0, tab, &enter).is_none(), "docked");
+            p.popup = Some(Popup::Panel);
+            assert!(pressed(&mut p, 420.0, tab, &enter).is_some(), "the sheet's");
+            p.popup = None;
+        }
     }
 
     /// A right click on a base's row doesn't focus it, as a button's
