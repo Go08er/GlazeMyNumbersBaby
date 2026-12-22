@@ -91,6 +91,7 @@ clippy() {
 # everyday run has a quarter). A test that skips fails the gate.
 tests() {
   local run weston status t
+  : > "$logs/counts"
   run=$(mktemp -d /tmp/gmnb-gates.XXXXXX) || return 1
   XDG_RUNTIME_DIR=$run nix shell --inputs-from . nixpkgs#weston -c weston --backend=headless \
     --renderer=pixman --socket=gates-wayland --idle-time=0 > "$logs/weston.log" 2>&1 &
