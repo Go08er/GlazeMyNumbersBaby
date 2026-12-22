@@ -11,6 +11,7 @@ use calcvm::{
 use gtk::{gdk, glib};
 
 use super::{Ctx, Page};
+use crate::access;
 use crate::menu;
 use crate::widgets::bitflip::BitFlip;
 use crate::widgets::calc_panel::{CalcPanel, MemOp};
@@ -20,6 +21,7 @@ use crate::widgets::icon::{PathIcon, icon_toggle, paths};
 use crate::widgets::keypad::{self, Keypad};
 use crate::widgets::width_bin::{Cells, FixedBin, Strip, WidthBin};
 use appcore::KeyPress;
+use appcore::access::Target;
 use appcore::input::{self, Action};
 use appcore::keys::{self, KEY_HYP, KEY_SECOND, KEY_TRIG_SECOND};
 use appcore::metrics::calc::{Docked, docked};
@@ -2219,6 +2221,21 @@ impl Page for CalculatorHandle {
     /// The result (Calculator.xaml.cs:526-529's Results).
     fn landing(&self) -> gtk::Widget {
         self.0.display.clone().upcast()
+    }
+
+    /// Docked, the lists have their tabs' keys and M▾ none, as upstream,
+    /// whose narrow buttons aren't there then.
+    fn access_controls(&self) -> Vec<access::Control> {
+        let p = &self.0;
+        let mut all = vec![(Target::HistoryButton, p.history_btn.clone().upcast())];
+        if !p.wide() {
+            let toggles = p.mem_toggles.borrow();
+            let bar = p.prog_mem_toggle.borrow();
+            let shown = toggles.iter().chain(bar.iter()).filter(|t| on_screen(*t));
+            all.extend(shown.map(|t| (Target::MemoryButton, t.clone().upcast())));
+        }
+        all.extend(p.panel.access_controls());
+        all
     }
 
     fn tap_lists(&self) {

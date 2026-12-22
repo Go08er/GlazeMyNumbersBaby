@@ -1264,6 +1264,58 @@ fn a_closed_unit_list_chooses_and_one_escape_closes_it() {
     );
 }
 
+/// A tap on Alt shows a hint on each control that has an access key and
+/// can be pressed, and typing one presses it: H opens the navigation,
+/// where each mode has its own (Resources.resw:3170-3256,
+/// NavCategory.cs:247-251); a letter of two leaves those that go on;
+/// Escape goes back one letter, then ends them, and so does a change of
+/// mode. The narrow History button's stay, for the sheet's own.
+#[test]
+fn a_tap_on_alt_shows_the_access_keys() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    let err = lists_after(
+        &display,
+        "standard",
+        "hints;alt;hints;alt;hints;keys:1+1=5{ctrl+m};alt;hints;keys:i;wait:600;hints;\
+         keys:y;wait:300;hints;keys:{esc};wait:500;\
+         alt;keys:h;wait:600;hints;sidebar;alt;hints;keys:t;hints;keys:{esc};hints;keys:t;keys:e;\
+         wait:600;hints;sidebar;mode;alt;hints;keys:{alt+1};wait:500;hints;mode;quit",
+    );
+    let mut seen = told(&err, &["hints", "sidebar", "mode"]);
+    // (As many of the list's as fit: it scrolls.)
+    for i in [8, 10] {
+        assert!(seen[i].starts_with("H 1 2 3 4 5 C V L W TE E"), "{err}");
+        seen[i] = "the list's";
+    }
+    assert!(seen[9].starts_with('E'), "{err}");
+    seen.remove(9);
+    assert_eq!(
+        seen,
+        [
+            "none",
+            "H I",
+            "none",
+            "H I M",
+            "I M Y",
+            "none",
+            "none",
+            "open",
+            "the list's",
+            "the list's",
+            "none",
+            "closed",
+            "temperature",
+            "H",
+            "none",
+            "standard"
+        ],
+        "{err}"
+    );
+}
+
 /// A result too long for its place scrolls with Left and Right, from its
 /// end, where typing leaves it, by 70 % of what shows
 /// (CalculationResult.cs:424-449, 465). It showed its last digits only.

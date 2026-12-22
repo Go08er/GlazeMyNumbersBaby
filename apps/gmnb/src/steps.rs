@@ -83,6 +83,8 @@
 //!   `menu`: the open menu's lines, a line `GMNB_STEPS: menu <line> |
 //!   <line>` (one that is off in brackets; `none` if none is open);
 //!   `menuline:<line>`: that line chosen, as a click on it;
+//! - `alt`: Alt tapped; `hints`: the access keys' hints on screen, a line
+//!   `GMNB_STEPS: hints H I M` (`none` when none are);
 //! - `value`: what each readout on screen shows, a line `GMNB_STEPS: value
 //!   <text> | <text>`, one too long for its place with ` from <px>`: how
 //!   far it is scrolled from its start;
@@ -191,6 +193,8 @@ enum Step {
     FocusKeys(String),
     Menu,
     MenuLine(String),
+    Alt,
+    Hints,
     Value,
     FocusRow(String),
     FocusedRow,
@@ -234,6 +238,8 @@ fn parse(spec: &str) -> VecDeque<Step> {
                 "unfocus" => return Some(Step::Unfocus),
                 "focused" => return Some(Step::Focused),
                 "menu" => return Some(Step::Menu),
+                "alt" => return Some(Step::Alt),
+                "hints" => return Some(Step::Hints),
                 "value" => return Some(Step::Value),
                 "focusedrow" => return Some(Step::FocusedRow),
                 "sidebar" => return Some(Step::Sidebar),
@@ -429,6 +435,15 @@ fn next(win: Rc<Window>, steps: std::cell::RefCell<VecDeque<Step>>, gap: u64) {
                     .collect();
                 eprintln!("GMNB_STEPS: menu {}", lines.join(" | "));
             }
+        }
+        Step::Alt => win.tap_alt(),
+        Step::Hints => {
+            let hints = win.hints();
+            let hints = match hints.is_empty() {
+                true => "none".to_string(),
+                false => hints.join(" "),
+            };
+            eprintln!("GMNB_STEPS: hints {hints}");
         }
         Step::Value => {
             let values: Vec<String> = widgets(&win.widget().upcast())

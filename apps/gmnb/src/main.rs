@@ -1,4 +1,5 @@
 mod a11y;
+mod access;
 mod bench;
 mod compile;
 mod crash;

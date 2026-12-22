@@ -155,6 +155,11 @@ and why.
   from its edge to the next control that way, Tab goes through a list row
   by row (in the original, and in DGMNB, a list is one stop), and Up and
   Down stop at the navigation's headings.
+- **Access keys** (a tap on Alt shows them) are the original's for
+  English, on the controls it has them on. The keys the hints don't know
+  do nothing while they show; Escape takes back a letter typed, then the
+  hints, and does nothing else (in the original the calculator has that
+  Escape too, and clears).
 - **Where the focus goes when its History or Memory item goes.** As in
   the original (`OnDeleteMenuItemClicked`, `OnHistoryEmptied`,
   `OnMemoryEmptied`), deleting an item leaves the focus on the item now
