@@ -69,7 +69,8 @@
 //!   has it, as a click on the graph takes it from a field; `focused`: a
 //!   line `GMNB_STEPS: focus header` when the focus is in the header bar,
 //!   `GMNB_STEPS: focus <widget type>` for another widget, `GMNB_STEPS:
-//!   focus none` otherwise;
+//!   focus none` otherwise; `ring`: a line `GMNB_STEPS: ring on` or
+//!   `GMNB_STEPS: ring off`, whether what has the focus shows its ring;
 //! - `state`: a line `GMNB_STEPS: state focus <what>; on <toggles>;
 //!   equations <n>; traced <text>; switch <i>`: what has the focus (an
 //!   equation's field as `equation <i>`, else its tooltip, its label or
@@ -208,6 +209,7 @@ enum Step {
     BackTab,
     Unfocus,
     Focused,
+    Ring,
     Focus(String),
     /// The keys, whether they go down and whether they come up.
     FocusKeys(String, bool, bool),
@@ -925,6 +927,10 @@ fn next(win: Rc<Window>, steps: std::cell::RefCell<VecDeque<Step>>, gap: u64) {
                 "GMNB_STEPS: focus row {}",
                 row.map_or("none".to_string(), |r| r.widget_name().to_string())
             );
+        }
+        Step::Ring => {
+            let on = gtk::prelude::GtkWindowExt::gets_focus_visible(&win.widget());
+            eprintln!("GMNB_STEPS: ring {}", if on { "on" } else { "off" });
         }
         Step::Focused => {
             let focus = gtk::prelude::RootExt::focus(win.widget().upcast_ref::<gtk::Window>());

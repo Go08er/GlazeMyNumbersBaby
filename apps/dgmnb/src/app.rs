@@ -1540,7 +1540,18 @@ impl App {
     // ------------------------------------------------------------ keys
 
     fn key_press(&mut self, el: &ActiveEventLoop, kp: KeyPress, text: Option<String>) {
-        self.with_popup_focus(|app| app.route_key(el, kp, text));
+        self.by_keys(|app| app.route_key(el, kp, text));
+    }
+
+    /// Runs `event`, a key's: the ring shows where the key moved the focus
+    /// ([`moved_by_key`]).
+    fn by_keys(&mut self, event: impl FnOnce(&mut Self)) {
+        let before = self.input.focus;
+        self.with_popup_focus(event);
+        if moved_by_key(before, self.input.focus) {
+            self.input.focus_visible = true;
+            self.redraw();
+        }
     }
 
     /// The access keys' part of a key press ([`AccessKeys::key`]); true if
@@ -1747,9 +1758,8 @@ impl App {
                         .cloned()
                 });
                 // The focused control's, ring drawn or not (R17-L-03): a
-                // pointer hides the ring, not the focus, which Escape also
-                // puts back on a calendar's opener without it. With Shift
-                // or Ctrl held as without, not with Alt (R18-L-02).
+                // pointer hides the ring, not the focus. With Shift or
+                // Ctrl held as without, not with Alt (R18-L-02).
                 if let Some(h) = focused
                     && h.activated_by(&kp)
                     && let Some(m) = h.msg
@@ -1901,7 +1911,7 @@ impl App {
     /// given what is open.
     fn key_release(&mut self, kp: &KeyPress) {
         if let Some(mode) = released(kp, self.over()) {
-            self.with_popup_focus(|app| app.set_mode(mode));
+            self.by_keys(|app| app.set_mode(mode));
             self.redraw();
         }
         if self.graph.as_mut().is_some_and(|g| g.key_up(kp)) {
@@ -3264,6 +3274,13 @@ pub(crate) fn popup_focus(
     }
 }
 
+/// Whether a key moved the focus, from `before` to `now`: its ring then
+/// shows, as GTK's (`_gtk_window_update_focus_visible`) and upstream's,
+/// which draws it for a focus the code gives while the keyboard is in use.
+fn moved_by_key(before: Option<ui::Id>, now: Option<ui::Id>) -> bool {
+    now.is_some() && now != before
+}
+
 /// The slider's position as a fraction of its track.
 fn precision_fraction(position: f32) -> f32 {
     let first = f32::from(*NumberPrecision::POSITIONS.start());
@@ -4002,6 +4019,16 @@ mod tests {
         assert_eq!(size(65536, 65536, screen), (1920.0, 1080.0));
         assert_eq!(size(1200, 900, screen), (1200.0, 900.0));
         assert_eq!(size(100, 100, Some((200.0, 200.0))), (300.0, 400.0));
+    }
+
+    /// A key that moves the focus shows the ring where it went (F3 in
+    /// Programmer: the word size, which Enter then changes; it was not
+    /// seen); one that leaves it where it was, or on nothing, shows none.
+    #[test]
+    fn a_key_that_moves_the_focus_shows_its_ring() {
+        let (result, word) = (Some(calc::result()), Some(id("word")));
+        assert!(moved_by_key(result, word) && moved_by_key(None, word));
+        assert!(!moved_by_key(word, word) && !moved_by_key(word, None));
     }
 
     /// A popup gives the focus back to its opener when it closes, however

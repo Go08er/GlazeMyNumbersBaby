@@ -1139,8 +1139,8 @@ fn told<'a>(err: &'a str, what: &[&str]) -> Vec<&'a str> {
 /// at the start, after a change of mode, after Settings (which has it on
 /// its first choice) and as an error comes up; on the button that opened
 /// the sheet (the header's History; M▾) as it closes; on the angle button
-/// after F4; on each page's own first control. It stayed where it was, or
-/// went nowhere.
+/// after F4, its ring showing; on each page's own first control. It stayed
+/// where it was, or went nowhere.
 #[test]
 fn the_focus_lands_where_windows_calculators_does() {
     let Some(display) = display() else {
@@ -1154,7 +1154,7 @@ fn the_focus_lands_where_windows_calculators_does() {
          keys:5{ctrl+m};clicktip:Memory;wait:500;keys:{esc};wait:500;focused;\
          keys:1/0=;focused;\
          settings;wait:800;focused;close;wait:800;focused;\
-         keys:{alt+2};wait:600;focused;keys:{f4};focused;\
+         keys:{alt+2};wait:600;focused;ring;focusdown:{f4};ring;focusup:{f4};focused;\
          goto:length;wait:600;focused;goto:date;wait:600;focused;\
          goto:graphing;wait:600;focused;quit",
     );
@@ -1175,6 +1175,7 @@ fn the_focus_lands_where_windows_calculators_does() {
         ],
         "{err}"
     );
+    assert_eq!(told(&err, &["ring"]), ["off", "on"], "{err}");
 }
 
 /// The Menu key and Shift+F10 open the focused control's menu: the

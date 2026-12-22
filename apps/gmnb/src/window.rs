@@ -1587,11 +1587,17 @@ impl Window {
                     true
                 }
             };
-            if handled {
-                glib::Propagation::Stop
-            } else {
-                glib::Propagation::Proceed
+            if !handled {
+                return glib::Propagation::Proceed;
             }
+            // GTK shows the ring where a key moved the focus, but not for a
+            // key it doesn't see (gtkwindow.c,
+            // `_gtk_window_update_focus_visible`): F4, to the angle button.
+            let now = gtk::prelude::GtkWindowExt::focus(&w.win);
+            if now.is_some() && now != focus {
+                w.win.set_focus_visible(true);
+            }
+            glib::Propagation::Stop
         });
         keys
     }
