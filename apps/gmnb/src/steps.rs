@@ -73,6 +73,10 @@
 //!   `GMNB_STEPS: focus <widget type>` for another widget, `GMNB_STEPS:
 //!   focus none` otherwise; `ring`: a line `GMNB_STEPS: ring on` or
 //!   `GMNB_STEPS: ring off`, whether what has the focus shows its ring;
+//! - `a11yon`: the accessibility context of every widget made active, as
+//!   the keyboard's focus makes a widget's (a compositor without a
+//!   keyboard, as the tests' one, never gives a window the focus): until
+//!   then GTK leaves out what is announced from it;
 //! - `state`: a line `GMNB_STEPS: state focus <what>; on <toggles>;
 //!   equations <n>; traced <text>; switch <i>`: what has the focus (an
 //!   equation's field as `equation <i>`, else its tooltip, its label or
@@ -213,6 +217,7 @@ enum Step {
     Var,
     Tab,
     BackTab,
+    A11yOn,
     Unfocus,
     Focused,
     Ring,
@@ -268,6 +273,7 @@ fn parse(spec: &str) -> VecDeque<Step> {
                 "var" => return Some(Step::Var),
                 "tab" => return Some(Step::Tab),
                 "backtab" => return Some(Step::BackTab),
+                "a11yon" => return Some(Step::A11yOn),
                 "unfocus" => return Some(Step::Unfocus),
                 "focused" => return Some(Step::Focused),
                 "ring" => return Some(Step::Ring),
@@ -892,6 +898,11 @@ fn next(win: Rc<Window>, steps: std::cell::RefCell<VecDeque<Step>>, gap: u64) {
         }
         Step::BackTab => {
             win.widget().child_focus(gtk::DirectionType::TabBackward);
+        }
+        Step::A11yOn => {
+            for w in widgets(&win.widget().upcast()) {
+                w.update_platform_state(gtk::AccessiblePlatformState::Focusable);
+            }
         }
         Step::Unfocus => {
             gtk::prelude::RootExt::set_focus(
