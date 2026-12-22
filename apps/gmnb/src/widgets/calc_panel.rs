@@ -324,6 +324,11 @@ impl CalcPanel {
     /// stays (Memory.xaml:56-63, 126-135: the list's IsEnabled alone).
     pub fn set_memory_enabled(&self, on: bool) {
         self.memory_list.set_sensitive(on);
+        // GTK tells assistive technology of the list alone.
+        let rows = (0..).map_while(|i| self.memory_list.row_at_index(i));
+        for row in rows {
+            row.update_state(&[gtk::accessible::State::Disabled(!on)]);
+        }
     }
 
     /// The tabs and the button that clears the list shown, for their

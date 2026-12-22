@@ -3331,6 +3331,17 @@ list.wc-panel-list > row.wc-panel-row {
   padding: var(--gmnb-panel-row-padding);
 }
 
+/* The Memory list off, while an error shows: its numbers are as faint as
+   its buttons. */
+.wc-mem-row:disabled fitlabel.wc-hist-result {
+  color: var(--gmnb-panel-memory-button-disabled-color);
+  text-shadow: none;
+}
+.wc-inert .wc-mem-row:disabled:not(.wc-off) fitlabel.wc-hist-result {
+  color: var(--gmnb-panel-result-color);
+  text-shadow: var(--gmnb-panel-result-text-shadow);
+}
+
 /* text panel.expression fitlabel.wc-hist-expr */
 fitlabel.wc-hist-expr {
   color: var(--gmnb-panel-expression-color);
