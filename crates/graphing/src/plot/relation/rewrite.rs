@@ -51,9 +51,9 @@ const MOST_ALTERNATIVES: usize = 16;
 
 /// The most work for one relation, in the units of [`Rewriter::spend`]:
 /// past it the relation is left as typed. Counted, not timed, so that every
-/// machine makes the same of it. (What people type takes up to a few
-/// thousand, and a tenth of a microsecond or two each.)
-const MOST_WORK: usize = 12_000;
+/// machine makes the same of it. (What people type takes a few hundred to
+/// 12,000, as sin²x + cos²y = 1 does; each is 0.1 to 0.3 µs.)
+const MOST_WORK: usize = 20_000;
 
 /// The largest whole power that is multiplied out or taken apart.
 const MOST_POWER: i64 = 64;

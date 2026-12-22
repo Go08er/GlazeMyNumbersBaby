@@ -242,7 +242,9 @@ impl Rewriter<'_> {
 
     /// sin(u/2), 0 just where u is a number of whole turns.
     pub(super) fn half_sine(&mut self, u: Expr) -> Expr {
-        let half = self.tidy(div(u, number(2)));
+        let half = div(u, number(2));
+        let p = self.read(&half, false);
+        let half = p.and_then(|p| self.shortest(&p)).unwrap_or(half);
         Expr::call1(Func::Sin, half)
     }
 

@@ -198,13 +198,14 @@ impl Rewriter<'_> {
         Some(div(over, under))
     }
 
-    /// `p` written out, or multiplied out where that names fewer atoms:
+    /// `p` written out, or multiplied out where that names no more atoms:
     /// `2(x − y) − (x − 1)` is `x − 2y + 1`. An enclosure is the tighter
-    /// the fewer times x and y are in it.
+    /// the fewer times x and y are in it. (With as many, too: a sum
+    /// kept whole is written as it came, terms that cancel included.)
     pub(super) fn shortest(&mut self, p: &Poly) -> Option<Expr> {
         self.spend_terms(p.len());
         let out = self.multiplied_out(p);
-        let shorter = |out: &Poly| self.names(out) < self.names(p);
+        let shorter = |out: &Poly| self.names(out) <= self.names(p);
         self.expr(out.as_ref().filter(|out| shorter(out)).unwrap_or(p))
     }
 

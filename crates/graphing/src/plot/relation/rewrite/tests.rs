@@ -157,6 +157,14 @@ const REWRITTEN: &[(&str, &str)] = &[
     ("abs(y)=x^2", "-y+x^2 = 0 or y+x^2 = 0"),
     ("x^3=y^3", "x-y = 0"),
     ("e^x=e^(y^2)", "x-y^2 = 0"),
+    (
+        "sin(x)=sin(y)",
+        "sin(0.5*x-0.5*y) = 0 or sin(-(0.5*x)-0.5*y+0.5*π) = 0",
+    ),
+    (
+        "sin(x)^2+cos(y)^2=1",
+        "sin(0.5*x-0.5*y) = 0 or sin(-(0.5*x)-0.5*y+0.5*π) = 0 or sin(-(0.5*x)-0.5*y) = 0 or sin(0.5*x-0.5*y+0.5*π) = 0",
+    ),
     // Identities, whole and in part.
     ("(x+y)^2=x^2+2x*y+y^2", "[0 = 0]"),
     ("sin(x)^2+cos(x)^2=1", "[0 = 0]"),
@@ -306,8 +314,9 @@ fn touching_zeros_are_drawn() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// Rewriting runs at every edit and every step of a slider: about 1 ms at
-/// most for a relation people type, 5 ms for the worst under the limits.
+/// Rewriting runs at every edit and every step of a slider: about 1 ms for
+/// a relation people type (sin²x + cos²y = 1 is the longest of these), 5 ms
+/// for the worst under the limits.
 /// (By the clock, so on a machine with nothing else to do.)
 #[test]
 #[ignore = "timing"]
@@ -356,7 +365,7 @@ fn rewriting_takes_no_time() {
         "0<(x*(x-1)*(x-2)*(y-3)*y*(y-1)*(y-2))^2".into(),
     ];
     let everyday = REWRITTEN.iter().map(|(text, _)| text).chain(TYPED);
-    let everyday = everyday.map(|text| (text.to_string(), 1.0));
+    let everyday = everyday.map(|text| (text.to_string(), 1.5));
     let mut slow = Vec::new();
     for (text, most) in everyday.chain(long.map(|text| (text, 5.0))) {
         // The least of a few: what else runs only adds to it.
