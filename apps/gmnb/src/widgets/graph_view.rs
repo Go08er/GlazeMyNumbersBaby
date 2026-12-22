@@ -598,13 +598,16 @@ impl GraphView {
         });
         self.add_controller(keys);
 
-        // Tracing ends as the graph loses the focus, to another widget or
-        // with the window's, which GTK tells it of too
-        // (GraphingControl_LostFocus, GraphingCalculator.xaml.cs:498-513).
+        // Tracing ends as the graph loses the focus, to another widget, to
+        // its own menu (a widget in it) or with the window's, which GTK
+        // tells it of too (GraphingControl_LostFocus,
+        // GraphingCalculator.xaml.cs:498-513).
         let focus = gtk::EventControllerFocus::new();
         let weak = self.downgrade();
-        focus.connect_leave(move |_| {
-            if let Some(g) = weak.upgrade() {
+        focus.connect_is_focus_notify(move |focus| {
+            if let Some(g) = weak.upgrade()
+                && !focus.is_focus()
+            {
                 g.set_trace(false);
             }
         });

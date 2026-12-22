@@ -559,7 +559,8 @@ fn states(said: &str) -> Vec<Vec<String>> {
 /// equation, or to a new one after the last; the empty last one can't be
 /// removed, and after a removal the next has the focus, as an equation does
 /// after its analysis. Tracing starts with the focus on the graph, a held
-/// arrow moves it, and Escape ends it on its button. Ctrl+0 goes to the
+/// arrow moves it, and Escape ends it on its button; so does the graph's
+/// menu as it opens. Ctrl+0 goes to the
 /// manual view and back. A slider's key keeps it on its step. An
 /// equation's menu, by Shift+F10 or the Menu key, edits it and has what its
 /// buttons do, each off when it can't be done, what was selected staying so.
@@ -584,6 +585,7 @@ fn graphings_keys_are_windows_calculators() {
         "focusdown:{right};wait:300;focusup:{right};state",
         "focuskeys:{esc};state",
         "keys:{ctrl+0};state;keys:{ctrl+0};state",
+        "clicktip:Trace;focuskeys:{menu};wait:300;state",
     ]
     .join(";");
     let more = [("GMNB_EQUATIONS", "x+1;x")];
@@ -637,6 +639,7 @@ fn graphings_keys_are_windows_calculators() {
     assert_eq!(ended[..2], ["focus Trace", "on "]);
     assert_eq!(ended[3], "traced nothing");
     assert_eq!(got[9][1], "on Manual view (Ctrl+0)");
+    assert_eq!(got[11][3], "traced nothing", "its menu open");
     assert_eq!(got[10][1], "on ");
 
     let slid = "varfocus;vartype:1.019;varenter;focus:wc-var-slider;focuskeys:{shift+right};var";
