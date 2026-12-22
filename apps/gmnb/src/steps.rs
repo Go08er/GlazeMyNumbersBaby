@@ -1210,7 +1210,11 @@ fn press_focused(win: &Window, kp: &appcore::KeyPress, up: bool) {
             break;
         }
     }
-    let args: [&dyn glib::value::ToValue; 3] = [&key.into_glib(), &0u32, &mods];
+    // Where a digit of the top row is (the kernel's KEY_1 is 2, KEY_0 11;
+    // GDK's are 8 more): Alt+1…5 are known by it.
+    let place = |digit: u8| if digit == 0 { 19 } else { u32::from(digit) + 9 };
+    let code = kp.top_row.map_or(0, place);
+    let args: [&dyn glib::value::ToValue; 3] = [&key.into_glib(), &code, &mods];
     let takes = |w: &gtk::Widget, capture: bool| {
         let all = w.observe_controllers();
         let keys = all.into_iter().filter_map(Result::ok);

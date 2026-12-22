@@ -15,6 +15,15 @@ pub type Item = (&'static str, Option<Rc<dyn Fn()>>);
 thread_local! {
     /// The menu that is open: it holds the keyboard, so there is one.
     static OPEN: RefCell<Option<gtk::Popover>> = const { RefCell::new(None) };
+    /// What the window gives each menu: the keys that switch the page.
+    static KEYS: RefCell<Option<Keys>> = const { RefCell::new(None) };
+}
+
+type Keys = Box<dyn Fn(&gtk::Popover)>;
+
+/// Each menu is given its window's keys by `keys` as it opens.
+pub fn set_window_keys(keys: impl Fn(&gtk::Popover) + 'static) {
+    KEYS.set(Some(Box::new(keys)));
 }
 
 /// Closes the open menu and takes it off its control, which is about to
@@ -118,6 +127,11 @@ fn open(on: &impl IsA<gtk::Widget>, items: Vec<Item>, (x, y): (i32, i32)) {
         .has_arrow(false)
         .build();
     crate::window::own_keys(&menu);
+    KEYS.with_borrow(|keys| {
+        if let Some(keys) = keys {
+            keys(&menu);
+        }
+    });
     for (says, does) in items {
         let line = gtk::Button::with_label(says);
         line.add_css_class("flat");

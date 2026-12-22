@@ -1281,6 +1281,7 @@ impl Window {
     }
 
     pub fn set_mode(self: &Rc<Self>, mode: ViewMode) {
+        crate::menu::close();
         // Upstream's MainPage closes the other page's flyouts as it shows
         // Date or a calculator ([`Page::close_flyouts`]): Date the
         // calculator's sheet, a calculator Date's calendar. Graphing and
@@ -1501,7 +1502,10 @@ impl Window {
         // Popovers of the page's controls: the page switch alone is the
         // window's (their other keys are their controls' own,
         // [`own_keys`]): Alt+1…5, which switches as it comes up, and the
-        // mode shortcuts the window has as a key goes down.
+        // mode shortcuts the window has as a key goes down. Each a moment
+        // later: the page switched away from may take the popover with it,
+        // which GTK's own keys in it, run after these, don't survive
+        // (`gtk_popover_key_released` needs its window).
         let weak = Rc::downgrade(self);
         *self.ctx.switch_keys.borrow_mut() = Some(Box::new(move |popover| {
             let keys = gtk::EventControllerKey::new();
@@ -1516,19 +1520,28 @@ impl Window {
                         input::window_shortcut(&kp),
                         Some(WindowAction::SwitchMode(_))
                     );
-                if switch && w.handle_key(&kp) {
-                    return glib::Propagation::Stop;
+                if !switch {
+                    return glib::Propagation::Proceed;
                 }
-                glib::Propagation::Proceed
+                glib::idle_add_local_once(move || {
+                    w.handle_key(&kp);
+                });
+                glib::Propagation::Stop
             });
             let up = weak.clone();
             keys.connect_key_released(move |_, key, code, mods| {
                 if let (Some(w), Some(kp)) = (up.upgrade(), key_press(key, code, mods)) {
-                    w.handle_key_release(&kp);
+                    glib::idle_add_local_once(move || w.handle_key_release(&kp));
                 }
             });
             popover.add_controller(keys);
         }));
+        let ctx = Rc::downgrade(&self.ctx);
+        crate::menu::set_window_keys(move |menu| {
+            if let Some(ctx) = ctx.upgrade() {
+                ctx.switch_keys(menu);
+            }
+        });
     }
 
     /// The keys' way through the window, before any widget has them

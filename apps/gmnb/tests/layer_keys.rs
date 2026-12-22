@@ -1205,12 +1205,17 @@ fn the_menu_key_opens_the_focused_controls_menu() {
                  menuline:Clear memory item;wait:300;menu;focused;\
                  keys:5{ctrl+m}/0=;focus:GtkListBoxRow;\
                  clicktip:Clear all memory (Ctrl+L);wait:300;\
-                 clicktip:Clear all memory (Ctrl+L);quit",
+                 clicktip:Clear all memory (Ctrl+L);\
+                 focus:GmnbDisplay;focuskeys:{menu};wait:300;mode;focuskeys:{alt+2};\
+                 wait:600;mode;menu;focused;quit",
             ),
         ],
         25_000,
     );
     let seen = told(&err, &["menu", "focus"]);
+    // Alt+2 switches the page under an open menu, which closes
+    // (KeyboardShortcutManager.cs:721-742, on the window's dispatcher).
+    assert_eq!(told(&err, &["mode"]), ["standard", "scientific"], "{err}");
     assert!(seen[0].starts_with("Copy | "), "{err}");
     assert_eq!(
         seen[1..],
@@ -1222,7 +1227,9 @@ fn the_menu_key_opens_the_focused_controls_menu() {
             "GtkToggleButton",
             "Clear memory item | Add to memory item | Subtract from memory item",
             "none",
-            "GtkButton"
+            "GtkButton",
+            "none",
+            "GmnbDisplay"
         ],
         "{err}"
     );

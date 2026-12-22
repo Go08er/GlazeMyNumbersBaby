@@ -3587,8 +3587,9 @@ fn flips_switch(kp: &KeyPress, focus: Option<ui::Id>) -> bool {
 /// calculator page's `layer_key_pressed`).
 ///
 /// - Under a control's menu: every key its lines have no use for, as
-///   GMNB's menu, a popover, keeps the keyboard to itself (Alt+1…5
-///   switches as its key comes up, [`released`], the menu closing).
+///   GMNB's menu, a popover, keeps the keyboard to itself, but the mode
+///   shortcuts, which close it: upstream's ask only for Alt or Ctrl
+///   (KeyboardShortcutManager.cs:654-658, 721-742).
 /// - Under the sheet: keep on top's keys (the calculator's own keys are
 ///   its, [`CalcPage::key`]; Escape, which closes it, is not refused, and
 ///   Alt+1…5 switches as its key comes up, [`released`]). Copy and paste
@@ -3609,7 +3610,7 @@ fn flips_switch(kp: &KeyPress, focus: Option<ui::Id>) -> bool {
 fn refused(kp: &KeyPress, over: Over) -> bool {
     let window = input::window_shortcut(kp);
     let copy_paste = matches!(window, Some(WindowAction::Copy | WindowAction::Paste));
-    over.menu
+    (over.menu && !matches!(window, Some(WindowAction::SwitchMode(_))))
         || (over.sheet && input::compact_shortcut(kp).is_some())
         || ((over.nav || over.settings) && copy_paste)
         || (matches!(window, Some(WindowAction::SwitchMode(_))) && !switches(over))
@@ -3667,12 +3668,14 @@ mod tests {
             "ctrl+v",
             "ctrl+shift+d",
             "alt+up",
-            "ctrl+e",
         ] {
             let kp = input::parse_chord(c).unwrap();
             assert!(refused(&kp, over), "{c}");
             assert!(!refused(&kp, OPEN), "{c}");
         }
+        assert!(!refused(&input::parse_chord("ctrl+e").unwrap(), over));
+        let alt_2 = input::parse_chord("alt+2").unwrap();
+        assert_eq!(released(&alt_2, over), Some(ViewMode::Scientific));
     }
 
     /// Under the calculator's narrow History and Memory sheet, keep on
