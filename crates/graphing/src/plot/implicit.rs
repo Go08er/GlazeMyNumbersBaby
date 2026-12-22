@@ -8,6 +8,7 @@
 //! lattice edge from node values only, so neighbouring cells agree exactly
 //! and segments can be joined into polylines by edge identity.
 
+use super::explicit::costs;
 use super::{Cancel, PlotOptions, Point, Polyline};
 use crate::compile::{Input, Program};
 use crate::viewport::Viewport;
@@ -209,6 +210,7 @@ pub(crate) fn contour(
     let b = opts.implicit_block.max(1) as i64;
     // Refining every block of a relation that oscillates everywhere costs
     // the whole fine lattice; past the budget, a coarser lattice is used.
+    let point_cost = costs(f.cost()).0;
     let coarse = loop {
         let Some(c) = coarse_pass(f, vp, b, cell_px) else {
             return ContourResult {
@@ -217,6 +219,7 @@ pub(crate) fn contour(
                 missing: true,
             };
         };
+        cancel.spend((c.corners.len() + c.centres.len()) * point_cost);
         let refined = c.marked.iter().filter(|m| **m).count() as f64 * (b * b) as f64;
         if refined > opts.implicit_max_refined.max(1.0) && cell_px < MAX_CELL_PX {
             cell_px *= 1.5;
@@ -299,6 +302,8 @@ pub(crate) fn contour(
                 }
             }
             f.eval_batch(Input::Slice(&bxs), Input::Slice(&bys), &mut vals);
+            // (About as much again for its crossings.)
+            cancel.spend(2 * n * n * point_cost);
             hcache.iter_mut().for_each(|c| *c = None);
             vcache.iter_mut().for_each(|c| *c = None);
             let node = |ii: usize, jj: usize| (bxs[jj * n + ii], bys[jj * n + ii]);

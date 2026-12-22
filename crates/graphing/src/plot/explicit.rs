@@ -108,7 +108,7 @@ const HOLE_RUN_PX: f64 = 1e-3;
 /// nanosecond each on x/x, tan x, sin(3x)·e^(−x/4)+x², x! and a 59-term
 /// max of sin(kx)^k (within a factor of two). Fixed numbers: the budget
 /// is counted, not timed.
-fn costs(c: usize) -> (usize, usize, usize) {
+pub(super) fn costs(c: usize) -> (usize, usize, usize) {
     (4 + 4 * c, 500 + 70 * c, 1200 + 300 * c)
 }
 
@@ -186,6 +186,8 @@ pub(crate) struct ExplicitSampler<'a> {
     opts: PlotOptions,
     /// Work done so far (see [`costs`]).
     work: usize,
+    /// The part of it `cancel` has been told of.
+    reported: usize,
     exhausted: bool,
     cancel: Cancel<'a>,
     pieces: Vec<Vec<(f64, f64)>>,
@@ -242,6 +244,7 @@ impl<'a> ExplicitSampler<'a> {
             band_hi: d1 + h,
             opts: *opts,
             work: 0,
+            reported: 0,
             exhausted: false,
             cancel: Cancel(None),
             pieces: Vec::new(),
@@ -275,12 +278,17 @@ impl<'a> ExplicitSampler<'a> {
     fn eval(&mut self, t: f64) -> f64 {
         let before = self.work;
         self.work += self.pt_cost;
-        if self.work >= self.opts.max_work
-            || (self.work >> 16 != before >> 16 && self.cancel.is_set())
-        {
+        if self.work >= self.opts.max_work || (self.work >> 16 != before >> 16 && self.stopped()) {
             self.exhausted = true;
         }
         self.f.eval(t, 0.0)
+    }
+
+    /// Tells `cancel` of the work since the last time; whether it is set.
+    fn stopped(&mut self) -> bool {
+        self.cancel.spend(self.work - self.reported);
+        self.reported = self.work;
+        self.cancel.is_set()
     }
 
     pub(crate) fn exhausted(&self) -> bool {
@@ -294,10 +302,15 @@ impl<'a> ExplicitSampler<'a> {
     }
 
     pub(crate) fn run(&mut self) {
-        if let Some(iv) = self.iv {
-            self.run_certified(iv);
-            return;
+        match self.iv {
+            Some(iv) => self.run_certified(iv),
+            None => self.run_sampled(),
         }
+        // (The work since the last poll.)
+        self.stopped();
+    }
+
+    fn run_sampled(&mut self) {
         let h = self.opts.seed_px.max(0.05) / self.t_px;
         if !(h.is_finite() && h > 0.0) {
             return;
@@ -320,7 +333,7 @@ impl<'a> ExplicitSampler<'a> {
     /// caller cancelled), or the box's or the pass's share is.
     fn charge(&mut self, n: usize) -> bool {
         self.work += n;
-        if self.work >= self.opts.max_work || self.cancel.is_set() {
+        if self.stopped() || self.work >= self.opts.max_work {
             self.exhausted = true;
         }
         !self.exhausted && self.work < self.chunk_limit && self.work < self.pass_limit
@@ -936,8 +949,7 @@ impl<'a> ExplicitSampler<'a> {
         if !self.exhausted {
             return self.is_jump(a, fa, b, fb);
         }
-        if self.fallback_work as f64 >= self.opts.max_work as f64 * FALLBACK_SHARE
-            || self.cancel.is_set()
+        if self.fallback_work as f64 >= self.opts.max_work as f64 * FALLBACK_SHARE || self.stopped()
         {
             return true;
         }

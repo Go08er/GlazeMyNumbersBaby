@@ -23,7 +23,7 @@ mod relation;
 
 use crate::equation::{Axis, CompiledEquation, CompiledForm, EquationKind};
 use crate::viewport::Viewport;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 pub(crate) use explicit::ExplicitSampler;
 pub use ifn::IntervalFn;
@@ -80,7 +80,11 @@ pub struct PlotOptions {
     /// side are plotted.
     pub relations: Relations,
     /// Work budget of a proven plot of one relation, counted as
-    /// [`PlotOptions::max_work`] is.
+    /// [`PlotOptions::max_work`] is. When it runs out, the cells not yet
+    /// decided are unknown, the finest detail first and evenly over the
+    /// view, and `has_missing_data` is set. [`crate::Graph`] lowers it to
+    /// share [`crate::graph::MAX_RELATION_WORK`] between the relations
+    /// plotted together.
     pub relation_max_work: usize,
 }
 
@@ -159,14 +163,71 @@ pub fn plot_cancellable(
     (!c.is_set()).then_some(p)
 }
 
-/// An optional cancel flag, polled by the samplers.
+/// What can stop a plot before it is finished.
+pub(crate) trait Stop: Sync {
+    fn is_set(&self) -> bool;
+
+    /// Told of work done, in the units of [`PlotOptions::max_work`].
+    fn spend(&self, _work: usize) {}
+}
+
+impl Stop for AtomicBool {
+    fn is_set(&self) -> bool {
+        self.load(Ordering::Relaxed)
+    }
+}
+
+/// What may stop a plot, if anything: polled by the plotters, which tell it
+/// of the work they do.
 #[derive(Clone, Copy)]
-pub(crate) struct Cancel<'a>(pub(crate) Option<&'a AtomicBool>);
+pub(crate) struct Cancel<'a>(pub(crate) Option<&'a dyn Stop>);
 
 impl Cancel<'_> {
     #[inline]
     pub(crate) fn is_set(&self) -> bool {
-        self.0.is_some_and(|c| c.load(Ordering::Relaxed))
+        self.0.is_some_and(|s| s.is_set())
+    }
+
+    #[inline]
+    pub(crate) fn spend(&self, work: usize) {
+        if let Some(s) = self.0 {
+            s.spend(work);
+        }
+    }
+}
+
+/// Counts the work of the plots that report to it, and stops them once it
+/// is more than `most`. Whether that happens depends on their work alone,
+/// not on which thread does it first.
+pub(crate) struct Meter<'a> {
+    /// What else may stop them, and is told of the work too.
+    outer: Cancel<'a>,
+    most: usize,
+    spent: AtomicUsize,
+}
+
+impl<'a> Meter<'a> {
+    pub(crate) fn new(outer: Cancel<'a>, most: usize) -> Meter<'a> {
+        Meter {
+            outer,
+            most,
+            spent: AtomicUsize::new(0),
+        }
+    }
+
+    pub(crate) fn spent(&self) -> usize {
+        self.spent.load(Ordering::Relaxed)
+    }
+}
+
+impl Stop for Meter<'_> {
+    fn is_set(&self) -> bool {
+        self.spent() > self.most || self.outer.is_set()
+    }
+
+    fn spend(&self, work: usize) {
+        self.spent.fetch_add(work, Ordering::Relaxed);
+        self.outer.spend(work);
     }
 }
 
