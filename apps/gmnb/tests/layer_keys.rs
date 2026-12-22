@@ -371,7 +371,7 @@ fn the_last_list_shows_again_docked() {
         return;
     };
     let memory_flag = "keys:5{ctrl+m};clicktip:Memory;wait:500;keys:{esc};wait:500;\
-                       size:900x700;wait:800;paneltab;";
+                       size:900x700;paneltab;";
     // Standard and Scientific, with the Memory flag: Memory; the memory
     // emptied: Memory.
     let err = lists_after(
@@ -393,7 +393,7 @@ fn the_last_list_shows_again_docked() {
     let err = lists_after(
         &display,
         "standard",
-        "keys:{ctrl+h};wait:500;keys:{esc};wait:500;size:900x700;wait:800;paneltab;\
+        "keys:{ctrl+h};wait:500;keys:{esc};wait:500;size:900x700;paneltab;\
          showtab:memory;keys:1+1=;wait:300;paneltab;\
          tappanel;showtab:memory;keys:2+2=;wait:300;paneltab;quit",
     );
@@ -404,8 +404,8 @@ fn the_last_list_shows_again_docked() {
         &display,
         "standard",
         &format!(
-            "{memory_flag}showtab:history;keys:{{alt+up}};wait:800;sheet;keys:{{ctrl+h}};\
-             wait:300;sheet;keys:3+3=;keys:{{alt+down}};wait:800;paneltab;quit"
+            "{memory_flag}showtab:history;keys:{{alt+up}};laidout;sheet;keys:{{ctrl+h}};\
+             wait:300;sheet;keys:3+3=;keys:{{alt+down}};laidout;paneltab;quit"
         ),
     );
     assert_eq!(

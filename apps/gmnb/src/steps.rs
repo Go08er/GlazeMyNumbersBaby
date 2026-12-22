@@ -19,6 +19,9 @@
 //! - `activate:<id>`: the same key activated as assistive technology
 //!   activates it (no pointer, no key);
 //! - `wait:<ms>`: a longer pause;
+//! - `laidout`: a pause until the window is laid out at the size last asked
+//!   for (`size:`, which does this itself, or keep on top's start and end),
+//!   however late the compositor is;
 //! - `theme:<id>`: that theme chosen for the run, as `--theme` chooses it
 //!   (`base`: the base look): the saved choice is left as it is;
 //! - `settings`: Settings opened, as its menu item opens it; `close`: the
@@ -151,6 +154,7 @@ enum Step {
     Click(u32),
     Activate(u32),
     Wait(u64),
+    LaidOut,
     Theme(String),
     Settings,
     Close,
@@ -218,6 +222,7 @@ fn parse(spec: &str) -> VecDeque<Step> {
                 "paneltab" => return Some(Step::PanelTab),
                 "bits" => return Some(Step::Bits),
                 "sheet" => return Some(Step::Sheet),
+                "laidout" => return Some(Step::LaidOut),
                 "tappanel" => return Some(Step::TapPanel),
                 "opencalendar" => return Some(Step::OpenCalendar),
                 "calendar" => return Some(Step::Calendar),
@@ -385,7 +390,18 @@ fn next(win: Rc<Window>, steps: std::cell::RefCell<VecDeque<Step>>, gap: u64) {
                 None => eprintln!("GMNB_STEPS: no button {tip} shown"),
             }
         }
-        Step::Size(w, h) => win.widget().set_default_size(w, h),
+        Step::Size(w, h) => {
+            win.widget().set_default_size(w, h);
+            steps.borrow_mut().push_front(Step::LaidOut);
+        }
+        Step::LaidOut => {
+            // GTK keeps the size asked for as the default one, and makes
+            // it the size it gave as it lays the window out.
+            let w = win.widget();
+            if w.default_size() != (w.width(), w.height()) {
+                steps.borrow_mut().push_front(Step::LaidOut);
+            }
+        }
         Step::OpenCalendar | Step::Calendar => {
             let calendars: Vec<gtk::MenuButton> = widgets(&win.widget().upcast())
                 .into_iter()
