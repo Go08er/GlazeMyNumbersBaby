@@ -424,17 +424,23 @@ fn the_variable_field_reads_in_the_language() {
         "3.25 3.25",
         "3.25 3.25",
     ];
-    for (name, more, want) in [
-        ("de", &[("LANG", "de_DE.UTF-8")][..], &comma),
-        (
-            "mixed",
-            &[("LANG", "en_US.UTF-8"), ("LC_NUMERIC", "de_DE.UTF-8")][..],
-            &comma,
-        ),
-        ("en", &[("LANG", "en_US.UTF-8")][..], &point),
-    ] {
-        assert_eq!(variable_steps(&display, name, &steps, more), want, "{name}");
-    }
+    // (Side by side: most of a run is waiting between its steps.)
+    let (display, steps) = (&display, &steps);
+    std::thread::scope(|runs| {
+        for (name, more, want) in [
+            ("de", &[("LANG", "de_DE.UTF-8")][..], comma),
+            (
+                "mixed",
+                &[("LANG", "en_US.UTF-8"), ("LC_NUMERIC", "de_DE.UTF-8")][..],
+                comma,
+            ),
+            ("en", &[("LANG", "en_US.UTF-8")][..], point),
+        ] {
+            runs.spawn(move || {
+                assert_eq!(variable_steps(display, name, steps, more), want, "{name}");
+            });
+        }
+    });
 }
 
 /// Graphing's variable field takes as its value what it shows, three
@@ -460,15 +466,7 @@ fn the_variable_field_keeps_the_value_it_shows() {
     // Enter twice, Tab out and back, and focus taken away, nothing typed.
     let after = "var;varenter;var;varenter;var;tab;var;backtab;focused;var;unfocus;var";
     let reset = "varfocus;vartype:1;varenter";
-    for (name, more, separator) in [
-        ("de", &[("LANG", "de_DE.UTF-8")][..], ","),
-        (
-            "mixed",
-            &[("LANG", "en_US.UTF-8"), ("LC_NUMERIC", "de_DE.UTF-8")][..],
-            ",",
-        ),
-        ("en", &[("LANG", "en_US.UTF-8")][..], "."),
-    ] {
+    let keeps = |name: &str, more: &[(&str, &str)], separator: &str| {
         let p = |t: &str| t.replace('.', separator);
         let steps = [
             format!("{reset};varfocus;vartype:{};varenter;{after}", p("0.0001")),
@@ -505,7 +503,14 @@ fn the_variable_field_keeps_the_value_it_shows() {
         want.push("focus GtkText".to_string());
         want.extend(vec![read; 4]);
         assert_eq!(variable_steps(&display, name, &steps, more), want, "{name}");
-    }
+    };
+    // (Side by side: most of a run is waiting between its steps.)
+    std::thread::scope(|runs| {
+        runs.spawn(|| keeps("de", &[("LANG", "de_DE.UTF-8")], ","));
+        let mixed = [("LANG", "en_US.UTF-8"), ("LC_NUMERIC", "de_DE.UTF-8")];
+        runs.spawn(move || keeps("mixed", &mixed, ","));
+        runs.spawn(|| keeps("en", &[("LANG", "en_US.UTF-8")], "."));
+    });
 }
 
 /// Undo in Graphing's variable field selects again what a run typed over

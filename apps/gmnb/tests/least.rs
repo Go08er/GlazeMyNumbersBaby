@@ -134,8 +134,8 @@ fn every_page_fits(theme: &str) {
         eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
         return;
     };
-    let mut bad = Vec::new();
-    for dark in [false, true] {
+    let every_page = |dark: bool| {
+        let mut bad = Vec::new();
         for (mode, more) in PAGES {
             let (size, err) = least(&display, theme, dark, mode, more);
             if size != "300x400" {
@@ -151,7 +151,14 @@ fn every_page_fits(theme: &str) {
                 bad.push(format!("{theme} {mode}{what} dark={dark}: {said}"));
             }
         }
-    }
+        bad
+    };
+    // (Light and dark side by side: most of a run is its picture's delay.)
+    let bad = std::thread::scope(|runs| {
+        let dark = runs.spawn(|| every_page(true));
+        let light = every_page(false);
+        [light, dark.join().expect("the dark pages")].concat()
+    });
     assert!(bad.is_empty(), "the least window grew:\n{}", bad.join("\n"));
 }
 
