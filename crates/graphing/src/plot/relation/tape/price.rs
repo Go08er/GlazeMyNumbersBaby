@@ -2,7 +2,7 @@
 //! timed: the sum over its operations of about the nanoseconds each took on
 //! a 2020s desktop core.
 
-use super::{Exponent, Op, Tape};
+use super::{Op, Tape};
 use crate::ast::Func;
 
 /// The work of an enclosure, and of one with both slopes.
@@ -33,7 +33,7 @@ fn operation(op: Op) -> Price {
             [350 + 90 * doublings, 1200 + 500 * doublings]
         }
         Op::PowRat(..) | Op::PowRatio(_) => [800, 2200],
-        Op::Pow(Exponent::Varying | Exponent::Constant | Exponent::Long) => [300, 2000],
+        Op::Pow(_) => [300, 2000],
         Op::PowE => [80, 170],
         Op::Within => [10, 20],
         Op::Root(_) => [720, 3600],

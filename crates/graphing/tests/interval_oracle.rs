@@ -2924,11 +2924,15 @@ fn beside(p: &Float, to: &Float) -> Float {
     Float::with_val(1024, way * Float::with_val(1024, 2f64.powi(-60))) + p
 }
 
-fn run_relations(n_boxes: usize, seed: u64) -> Tally {
+fn run_relations(
+    relations: impl Iterator<Item = (&'static str, TrigUnit)>,
+    n_boxes: usize,
+    seed: u64,
+) -> Tally {
     init();
     let mut rng = Rng(seed);
     let mut t = Tally::default();
-    for (src, unit) in relation_cases() {
+    for (src, unit) in relations {
         // (With `=`, one that can be solved for y would be a curve y = f(x).)
         let eq = Equation::parse(&format!("{src}<0")).unwrap_or_else(|e| panic!("{src}: {e:?}"));
         let f = &eq.conditions().expect("a relation")[0].g;
@@ -3005,15 +3009,40 @@ fn run_relations(n_boxes: usize, seed: u64) -> Tally {
 /// and of F cut with them.
 #[test]
 fn relations_and_their_slopes_enclose_mpfr() {
-    let t = run_relations(60, 0xD1B5_4A32_D192_ED03);
+    let t = run_relations(relation_cases().into_iter(), 60, 0xD1B5_4A32_D192_ED03);
     report(&t);
     assert!(t.violations.is_empty(), "{} violations", t.violations.len());
 }
 
-#[test]
-#[ignore = "long: random fuzz of the plotter's tape"]
-fn relations_and_their_slopes_enclose_mpfr_fuzz() {
-    let t = run_relations(4000, 0x8CB9_2BA7_2F3D_8DD7);
+/// Every fourth relation from the `part`th on, on many more rectangles: four
+/// tests, which run side by side.
+fn fuzz_relations(part: usize) {
+    let relations = relation_cases().into_iter().skip(part).step_by(4);
+    let t = run_relations(relations, 4000, 0x8CB9_2BA7_2F3D_8DD7 + part as u64);
     report(&t);
     assert!(t.violations.is_empty());
+}
+
+#[test]
+#[ignore = "long: random fuzz of the plotter's tape"]
+fn relations_fuzz_1() {
+    fuzz_relations(0);
+}
+
+#[test]
+#[ignore = "long: random fuzz of the plotter's tape"]
+fn relations_fuzz_2() {
+    fuzz_relations(1);
+}
+
+#[test]
+#[ignore = "long: random fuzz of the plotter's tape"]
+fn relations_fuzz_3() {
+    fuzz_relations(2);
+}
+
+#[test]
+#[ignore = "long: random fuzz of the plotter's tape"]
+fn relations_fuzz_4() {
+    fuzz_relations(3);
 }
