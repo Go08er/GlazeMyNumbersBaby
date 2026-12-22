@@ -11,7 +11,10 @@
 //! So every area that hangs together by its edges becomes one polygon,
 //! counter-clockwise, that winds once round what is in it and not round its
 //! holes, and no two polygons have an edge in common that could show as a
-//! hairline. Nothing is computed for it: the points are those of the cells.
+//! hairline. (Beside a jump, where one of two cells sees a zero on their
+//! edge and the other doesn't, both sides stay: at the same place, in one
+//! path, so they don't show either.) Nothing is computed for it: the points
+//! are those of the cells.
 
 use super::grid::Grid;
 use super::groups::Groups;

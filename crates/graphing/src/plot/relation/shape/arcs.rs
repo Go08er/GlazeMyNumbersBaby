@@ -18,6 +18,12 @@
 //! taken all the same, as if F were 0 there, and the largest |F| it may have
 //! is kept as the doubt. That moves the curve by no more than |F| / |∂F/∂
 //! across|: a cell where this isn't far below the tolerance isn't proven.
+//!
+//! **Chords.** How far the curve may be from the chord between two of its
+//! points follows from its slopes, if they are bounded; if they aren't
+//! (`√x + √y = 1` at x = 0) but have one sign, from the box between the
+//! points; else (a kink, a factorial) from F's sign along lines beside the
+//! chord. The chord is halved until one of them proves it.
 
 use super::grid::Grid;
 use super::lines::Piece;
@@ -36,9 +42,17 @@ const CHORD: f64 = 0.75;
 const PLACE: f64 = 1.0 / 16.0;
 const DOUBT: f64 = 1.0 / 16.0;
 
-/// How often a piece is halved for its chords before it is given up. (Each
-/// time quarters what a chord is off by, where F is smooth.)
-const HALVINGS: u32 = 12;
+/// Where slopes prove nothing, [`CHORD`] is made up of how wide a piece may
+/// be to be taken for a line across, and how far it may go past its ends.
+const NARROW: f64 = 0.5;
+const PAST: f64 = CHORD - NARROW;
+
+/// Most chords tried in a cell before it is given up. (A halving quarters
+/// what a chord is off by where F is smooth: a few are enough.)
+const CHORDS: u32 = 512;
+
+/// How often a chord is halved to look at F beside it.
+const PARTS: u32 = 10;
 
 /// Steps of the search for a zero in floating point. (It takes about five.)
 const GUESSES: usize = 16;
@@ -124,7 +138,7 @@ struct Arc {
     rises: bool,
     /// F is monotone along, too.
     once: bool,
-    /// The curve's slope, across by along.
+    /// The curve's slopes, across by along. (Unbounded where F's are.)
     slope: Interval,
     /// The largest doubt that moves the curve little enough.
     doubt: f64,
@@ -173,6 +187,21 @@ fn one_sign(v: Interval) -> bool {
     v.lo() >= 0.0 || v.hi() <= 0.0
 }
 
+/// The parts of a gradient along and across.
+fn turned([x, y]: [Interval; 2], along: Axis) -> (Interval, Interval) {
+    match along {
+        Axis::X => (x, y),
+        Axis::Y => (y, x),
+    }
+}
+
+/// The slopes of the curve where F's are `by_along` and `by_across`; `None`
+/// unless F is proven monotone across. (No end of the quotient is ∞/∞
+/// alone: `by_across` has an end that is finite.)
+fn slopes((by_along, by_across): (Interval, Interval)) -> Option<Interval> {
+    (!by_across.contains_zero()).then(|| -(by_along / by_across))
+}
+
 /// Finds the arcs of one condition.
 pub(super) struct Tracer<'a> {
     probe: Probe<'a>,
@@ -182,6 +211,8 @@ pub(super) struct Tracer<'a> {
     fill: &'a mut Outline,
     /// The corners' sides, as far as they were asked for.
     sides: Vec<Option<Side>>,
+    /// Chords left to try in the cell at hand.
+    chords: u32,
 }
 
 impl<'a> Tracer<'a> {
@@ -196,27 +227,26 @@ impl<'a> Tracer<'a> {
             want: condition.want,
             scale,
             sides: vec![None; grid.corners()],
+            chords: 0,
             grid,
             fill,
         }
     }
 
-    /// Adds the arcs in `cells` to `out`, and for a region what is inside
-    /// of them to the fill.
+    /// Adds the arcs in `cells` (each with the axis along it and F's
+    /// gradient) to `out`, and for a region what is inside of them to the
+    /// fill.
     pub(super) fn trace(
         mut self,
-        cells: impl Iterator<Item = (Rect, Axis)>,
+        cells: impl Iterator<Item = (Rect, Axis, [Interval; 2])>,
         out: &mut Arcs,
         cancel: &Cancel<'_>,
     ) {
         let mut arcs = Vec::new();
-        for (cell, along) in cells {
-            match self.look(cell, along) {
+        for (cell, along, gradient) in cells {
+            match self.arc(cell, along, gradient) {
                 Some(arc) => arcs.push(arc),
                 None => out.unproven.push(cell),
-            }
-            if cancel.is_set() {
-                return;
             }
         }
         let mut edges = self.edges(&arcs);
@@ -244,28 +274,21 @@ impl<'a> Tracer<'a> {
         out.edges.extend(edges);
     }
 
-    /// What the gradient says of a cell; `None` where it can't say enough.
-    fn look(&self, cell: Rect, along: Axis) -> Option<Arc> {
-        let (by_along, by_across) = self.partials(&cell, along)?;
-        let tolerance = self.scale.tolerance_px * self.scale.per_px(other(along));
+    fn arc(&self, cell: Rect, along: Axis, gradient: [Interval; 2]) -> Option<Arc> {
+        let (by_along, by_across) = turned(gradient, along);
         Some(Arc {
             cell,
             along,
             rises: by_across.lo() > 0.0,
             once: one_sign(by_along),
-            slope: -(by_along / by_across),
-            doubt: DOUBT * tolerance * by_across.mig_mag().0,
+            slope: slopes((by_along, by_across))?,
+            doubt: self.tolerance(DOUBT, other(along)) * by_across.mig_mag().0,
         })
     }
 
-    /// F's derivatives along and across, the second one never 0.
-    fn partials(&self, r: &Rect, along: Axis) -> Option<(Interval, Interval)> {
-        let [x, y] = self.probe.gradient(r)?;
-        let (t, d) = match along {
-            Axis::X => (x, y),
-            Axis::Y => (y, x),
-        };
-        (!d.contains_zero()).then_some((t, d))
+    /// A part of the tolerance, in graph units along an axis.
+    fn tolerance(&self, part: f64, axis: Axis) -> f64 {
+        part * self.scale.tolerance_px * self.scale.per_px(axis)
     }
 
     /// The edges of the cells of `arcs`, each once, in order.
@@ -395,7 +418,7 @@ impl<'a> Tracer<'a> {
 
     /// How well a zero's place on `line` is to be known.
     fn place(&self, line: Line) -> f64 {
-        PLACE * self.scale.tolerance_px * self.scale.per_px(line.runs)
+        self.tolerance(PLACE, line.runs)
     }
 
     /// Where F passes 0 between two points on different sides: a zero is
@@ -492,11 +515,12 @@ impl<'a> Tracer<'a> {
         let along = |id: &u32| coordinate(self.grid.at(*id), arc.along);
         zeros.sort_by(|a, b| along(a).total_cmp(&along(b)));
         let mut pieces = Vec::with_capacity(zeros.len() / 2);
+        self.chords = CHORDS;
         for ends in zeros.chunks_exact(2) {
             let ends = [ends[0], ends[1]];
             let first = self.grid.end();
             let [a, b] = ends.map(|id| self.grid.at(id));
-            if !self.bend(arc, a, b, arc.slope, HALVINGS) {
+            if !self.bend(arc, a, b, arc.slope) {
                 return None;
             }
             let inner = first..self.grid.end();
@@ -542,54 +566,145 @@ impl<'a> Tracer<'a> {
     /// Adds points between `a` and `b`, two points of the curve, until every
     /// chord is near enough to it. `slope` holds the curve's slopes between
     /// them. False where that isn't reached.
-    fn bend(&mut self, arc: &Arc, a: Point, b: Point, slope: Interval, halvings: u32) -> bool {
-        let across = other(arc.along);
-        let tolerance = self.scale.tolerance_px * self.scale.per_px(across);
-        let (from, to) = (coordinate(a, arc.along), coordinate(b, arc.along));
-        // A curve that leaves its chord at one end with a slope s₁ above the
-        // chord's and must be back at the other with a slope s₂ below it is
-        // farthest from it in between: by (s₂ − s₁)/4 of the length at most.
-        let sag = slope.width() * (to - from) / 4.0;
-        if sag <= CHORD * tolerance {
+    fn bend(&mut self, arc: &Arc, a: Point, b: Point, slope: Interval) -> bool {
+        if self.chords == 0 {
+            return false;
+        }
+        self.chords -= 1;
+        if self.slopes_hold(arc, a, b, slope) || self.is_narrow(arc, a, b) {
             return true;
         }
-        let t = 0.5 * (from + to);
-        if halvings == 0 || !(from < t && t < to) {
+        let Some(m) = self.midway(arc, a, b) else {
             return false;
-        }
-        let line = Line {
-            runs: across,
-            at: t,
         };
-        let edges = extent(&arc.cell, across);
-        let [low, high] = [(edges.lo(), arc.rises), (edges.hi(), !arc.rises)]
-            .map(|(t, inside)| Mark { t, inside });
-        let (d, doubt) = self.zero(line, low, high);
-        if doubt > arc.doubt {
-            return false;
+        if !slope.is_bounded() && self.is_beside(arc, a, b, m) {
+            return true;
         }
-        let m = line.point(d);
-        let near = sag + tolerance;
-        let before = self.slope_between(arc, a, m, near).intersect(slope);
-        let after = self.slope_between(arc, m, b, near).intersect(slope);
-        self.bend(arc, a, m, before, halvings - 1) && {
+        let before = self.slope_between(arc, a, m, slope);
+        let after = self.slope_between(arc, m, b, slope);
+        self.bend(arc, a, m, before) && {
             self.grid.add(m);
-            self.bend(arc, m, b, after, halvings - 1)
+            self.bend(arc, m, b, after)
         }
     }
 
-    /// The curve's slopes between two points of it, where it is no farther
-    /// than `near` from the chord.
-    fn slope_between(&self, arc: &Arc, a: Point, b: Point, near: f64) -> Interval {
+    /// The point of the curve halfway along from `a` to `b`.
+    fn midway(&self, arc: &Arc, a: Point, b: Point) -> Option<Point> {
+        let (from, to) = (coordinate(a, arc.along), coordinate(b, arc.along));
+        let t = 0.5 * (from + to);
+        if !(from < t && t < to) {
+            return None;
+        }
+        let runs = other(arc.along);
+        let line = Line { runs, at: t };
+        let edges = extent(&arc.cell, runs);
+        let [low, high] = [(edges.lo(), arc.rises), (edges.hi(), !arc.rises)]
+            .map(|(t, inside)| Mark { t, inside });
+        let (d, doubt) = self.zero(line, low, high);
+        (doubt <= arc.doubt).then(|| line.point(d))
+    }
+
+    /// How far the curve can be from the chord from `a` to `b`, across, as
+    /// its slopes have it.
+    ///
+    /// A curve that leaves its chord at one end with a slope s₁ above the
+    /// chord's and must be back at the other with a slope s₂ below it is
+    /// farthest from it in between: by (s₂ − s₁)/4 of the length at most.
+    fn sag(arc: &Arc, a: Point, b: Point, slope: Interval) -> f64 {
+        if slope.is_bounded() {
+            slope.width() * (coordinate(b, arc.along) - coordinate(a, arc.along)) / 4.0
+        } else {
+            f64::INFINITY
+        }
+    }
+
+    /// Whether the slopes alone prove the chord.
+    fn slopes_hold(&self, arc: &Arc, a: Point, b: Point, slope: Interval) -> bool {
+        let across = other(arc.along);
+        if Self::sag(arc, a, b, slope) <= self.tolerance(CHORD, across) {
+            return true;
+        }
+        // A monotone curve stays in the box between two of its points, and
+        // nothing in a box is farther from its diagonal than the box is
+        // wide, or high.
+        let within = |axis: Axis| {
+            (coordinate(b, axis) - coordinate(a, axis)).abs() <= self.tolerance(CHORD, axis)
+        };
+        one_sign(slope) && (within(arc.along) || within(across))
+    }
+
+    /// Whether a piece is so narrow that its chord is a line across, and
+    /// the curve goes hardly past its ends. The chord then has a point as
+    /// high as any of the curve's, but for that, and no farther than the
+    /// piece is wide.
+    fn is_narrow(&self, arc: &Arc, a: Point, b: Point) -> bool {
+        let across = other(arc.along);
+        let width = coordinate(b, arc.along) - coordinate(a, arc.along);
+        width <= self.tolerance(NARROW, arc.along)
+            && self.stays_near(arc, a, b, self.tolerance(PAST, across))
+    }
+
+    /// Whether the curve is near enough to the chord from `a` to `b`, by
+    /// F's signs on both sides of it. (`m`, a point of the curve between
+    /// them, tells whether that is worth a try.)
+    fn is_beside(&self, arc: &Arc, a: Point, b: Point, m: Point) -> bool {
+        let across = other(arc.along);
+        let chord = 0.5 * (coordinate(a, across) + coordinate(b, across));
+        (coordinate(m, across) - chord).abs() <= self.tolerance(PAST, across)
+            && self.parts_are_beside(arc, a, b, PARTS)
+    }
+
+    fn parts_are_beside(&self, arc: &Arc, a: Point, b: Point, halvings: u32) -> bool {
+        let m = Point::new(0.5 * (a.x + b.x), 0.5 * (a.y + b.y));
+        self.stays_near(arc, a, b, self.tolerance(CHORD, other(arc.along)))
+            || (halvings > 0
+                && self.parts_are_beside(arc, a, m, halvings - 1)
+                && self.parts_are_beside(arc, m, b, halvings - 1))
+    }
+
+    /// Whether the curve is proven to go nowhere past the higher or the
+    /// lower of `a` and `b` by more than `past`, from one to the other: F is
+    /// on one side all along each of these levels, and monotone across.
+    fn stays_near(&self, arc: &Arc, a: Point, b: Point, past: f64) -> bool {
         let across = other(arc.along);
         let (da, db) = (coordinate(a, across), coordinate(b, across));
-        let t = Interval::new(coordinate(a, arc.along), coordinate(b, arc.along));
+        let edges = extent(&arc.cell, across);
+        let t = self.stretch(arc, a, b);
+        let clear = |at: f64, inside: bool| {
+            let runs = arc.along;
+            let v = self.probe.enclose(&Line { runs, at }.rect(t));
+            let side = Side::of(&v, self.want);
+            side.doubt == 0.0 && side.inside == inside
+        };
+        let (low, high) = (da.min(db) - past, da.max(db) + past);
+        (low <= edges.lo() || clear(low, arc.rises))
+            && (high >= edges.hi() || clear(high, !arc.rises))
+    }
+
+    /// The part of the cell along from `a` to `b`, and as much more as they
+    /// may be off their places.
+    fn stretch(&self, arc: &Arc, a: Point, b: Point) -> Interval {
+        let more = self.tolerance(PLACE, arc.along);
+        Interval::new(
+            coordinate(a, arc.along) - more,
+            coordinate(b, arc.along) + more,
+        )
+        .intersect(extent(&arc.cell, arc.along))
+    }
+
+    /// The curve's slopes between two points of it, given that they are in
+    /// `slope`: F's gradient on the part of the cell the curve can be in.
+    fn slope_between(&self, arc: &Arc, a: Point, b: Point, slope: Interval) -> Interval {
+        let across = other(arc.along);
+        let (da, db) = (coordinate(a, across), coordinate(b, across));
+        let near = Self::sag(arc, a, b, slope) + self.tolerance(1.0, across);
         let d = Interval::new(da.min(db) - near, da.max(db) + near);
-        let part = rect(arc.along, t, d.intersect(extent(&arc.cell, across)));
-        match self.partials(&part, arc.along) {
-            Some((by_along, by_across)) => -(by_along / by_across),
-            None => arc.slope,
-        }
+        let d = d.intersect(extent(&arc.cell, across));
+        let part = rect(arc.along, self.stretch(arc, a, b), d);
+        self.probe
+            .gradient(&part)
+            .and_then(|g| slopes(turned(g, arc.along)))
+            .map_or(slope, |s| s.intersect(slope))
     }
 
     /// Adds what of a cell is inside to the fill, cut along `pieces`.

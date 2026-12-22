@@ -145,10 +145,15 @@ pub(crate) fn shape(
     }
 }
 
-/// The cells of arcs of condition `n`.
-fn arcs_of(n: usize, cells: &[(Cell, State)]) -> impl Iterator<Item = (Rect, Axis)> {
+/// The cells of arcs of condition `n`, with the axis along each and the
+/// field's gradient on it.
+fn arcs_of(n: usize, cells: &[(Cell, State)]) -> impl Iterator<Item = (Rect, Axis, [Interval; 2])> {
     cells.iter().filter_map(move |(c, state)| match *state {
-        State::Arc { condition, along } if condition == n => Some((c.rect(), along)),
+        State::Arc {
+            condition,
+            along,
+            gradient,
+        } if condition == n => Some((c.rect(), along, gradient)),
         _ => None,
     })
 }

@@ -75,7 +75,7 @@ fn divide(all: &[Condition], c: Cell, arc: i32, out: &mut Cells) {
         [] => Some(State::Inside),
         [condition] if c.kx <= arc => {
             let gradient = all[condition].field.gradient(&r);
-            gradient.and_then(|[x, y]| {
+            gradient.and_then(|gradient @ [x, y]| {
                 let flat = y.mid().abs() >= x.mid().abs();
                 let along = match (y.contains_zero(), x.contains_zero()) {
                     (false, false) if flat => Axis::X,
@@ -83,7 +83,11 @@ fn divide(all: &[Condition], c: Cell, arc: i32, out: &mut Cells) {
                     (_, false) => Axis::Y,
                     (true, true) => return None,
                 };
-                Some(State::Arc { condition, along })
+                Some(State::Arc {
+                    condition,
+                    along,
+                    gradient,
+                })
             })
         }
         _ => None,
@@ -256,7 +260,7 @@ fn fill_that_is_wrong(p: &Picture, out: &mut Vec<String>) {
     }
 }
 
-const RELATIONS: [&str; 12] = [
+const RELATIONS: [&str; 18] = [
     "x^2 + y^2 = 25",
     "x*y = 1",
     "(x^2+y^2)^2 = 36*(x^2-y^2)",
@@ -269,6 +273,12 @@ const RELATIONS: [&str; 12] = [
     "sin(x)*sin(y) <= 0.3",
     "x^2 - y^2 >= 1",
     "x^2 < y^2",
+    "|x| + |y| = 1",
+    "|x| + |y| < 1",
+    "x^2 + (y - sqrt(|x|))^2 = 1",
+    "x^2 + (y - sqrt(|x|))^2 < 1",
+    "y + y^3 = |x - 0.3|",
+    "y + y^3 = (x^2 + 1)!",
 ];
 
 #[test]
@@ -420,6 +430,70 @@ fn a_disc_without_a_disc_is_one_polygon_with_a_hole() {
     }
 }
 
+// ------------------------------------------- slopes without a bound
+
+#[test]
+fn a_square_on_its_corner() {
+    for arc in ARC_SIZES {
+        let s = picture_with("|x| + |y| = 1", arc, -8..8).shape;
+        assert_eq!(lines(&s), (0, 1), "2^{arc}");
+        assert!(s.unknown.is_empty(), "2^{arc}");
+        for (x, y) in [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)] {
+            assert!(s.curves[0].contains(&Point::new(x, y)), "2^{arc}: {x}, {y}");
+        }
+        let length = total_length(&s.curves);
+        assert!(close_to(length, 4.0 * SQRT_2, 1e-5), "2^{arc}: {length}");
+
+        let s = picture_with("|x| + |y| < 1", arc, -8..8).shape;
+        assert_eq!((lines(&s), s.fill.len()), ((0, 1), 1), "2^{arc}");
+        assert!(s.unknown.is_empty(), "2^{arc}");
+        let area = signed_area(&s.fill[0]);
+        assert!(close_to(area, 2.0, 1e-5), "2^{arc}: {area}");
+    }
+}
+
+#[test]
+fn a_curve_that_ends_upright_on_the_axes() {
+    // Part of a parabola, 1 + ln(1 + √2)/√2 long.
+    let exact = 1.0 + (1.0 + SQRT_2).ln() / SQRT_2;
+    for arc in ARC_SIZES {
+        let s = picture_with("sqrt(x) + sqrt(y) = 1", arc, -8..8).shape;
+        assert_eq!(lines(&s), (1, 0), "2^{arc}");
+        assert!(s.unknown.is_empty(), "2^{arc}: {:?}", s.unknown);
+        let line = &s.curves[0];
+        let ends = [line[0], line[line.len() - 1]];
+        assert_eq!(ends, [Point::new(0.0, 1.0), Point::new(1.0, 0.0)]);
+        let length = total_length(&s.curves);
+        assert!(close_to(length, exact, 2e-3), "2^{arc}: {length}, {exact}");
+        // (How far off it is up or across, whichever is less, is at most √2
+        // of the distance.)
+        for w in line.windows(2) {
+            let (x, y) = (0.5 * (w[0].x + w[1].x), 0.5 * (w[0].y + w[1].y));
+            let on_it = |x: f64| (1.0 - x.sqrt()).powi(2);
+            let off = (y - on_it(x)).abs().min((x - on_it(y)).abs());
+            assert!(off * PX < 0.25 * SQRT_2, "2^{arc}: {off} at ({x}, {y})");
+        }
+    }
+}
+
+#[test]
+fn a_heart() {
+    for arc in ARC_SIZES {
+        let s = picture_with("x^2 + (y - sqrt(|x|))^2 = 1", arc, -8..8).shape;
+        assert_eq!(lines(&s), (0, 1), "2^{arc}");
+        assert!(s.unknown.is_empty(), "2^{arc}");
+        for y in [-1.0, 1.0] {
+            assert!(s.curves[0].contains(&Point::new(0.0, y)), "2^{arc}: {y}");
+        }
+
+        // As high as a circle everywhere, so as large.
+        let s = picture_with("x^2 + (y - sqrt(|x|))^2 < 1", arc, -8..8).shape;
+        assert_eq!((lines(&s), s.fill.len()), ((0, 1), 1), "2^{arc}");
+        let area = signed_area(&s.fill[0]);
+        assert!(close_to(area, PI, 5e-3), "2^{arc}: {area}");
+    }
+}
+
 // --------------------------------------------------------- unknown cells
 
 #[test]
@@ -469,6 +543,44 @@ fn a_step_or_a_pole_is_not_joined() {
     );
 }
 
+#[test]
+fn a_fill_ends_at_a_jump_without_a_line() {
+    for arc in ARC_SIZES {
+        // Steps: over [n, n + 1) what is above n.
+        let s = picture_with("floor(x) < y", arc, -8..8).shape;
+        assert_eq!(lines(&s), (16, 0), "2^{arc}");
+        for line in &s.curves {
+            let flat = line.iter().all(|p| p.y == line[0].y);
+            assert!(flat, "2^{arc}: {line:?}");
+        }
+        // A cell at the end of each step may stay unknown.
+        let cell = f64::powi(2.0, 2 * SMALLEST);
+        let unknown = total_area(&s.unknown);
+        assert!(unknown <= 16.0 * cell, "2^{arc}: {unknown}");
+        let area = total_area(&s.fill);
+        assert!((area + unknown - 136.0).abs() < 1e-9, "2^{arc}: {area}");
+        for n in -7..8 {
+            for (x, step) in [(-0.01, f64::from(n - 1)), (0.01, f64::from(n))] {
+                for (y, times) in [(step - 0.1, 0), (step + 0.1, 1), (step + 0.99, 1)] {
+                    let p = Point::new(f64::from(n) + x, y);
+                    let outside = p.y < -8.0 || p.y > 8.0;
+                    assert!(outside || winding(&s.fill, p) == times, "2^{arc}: {p:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn squares_have_no_lines() {
+    let s = picture("floor(x) = floor(y)").shape;
+    assert!(s.curves.is_empty(), "{:?}", s.curves);
+    assert_eq!((s.fill.len(), s.unknown.len()), (16, 0));
+    for square in &s.fill {
+        assert_eq!((square.len(), signed_area(square)), (4, 1.0), "{square:?}");
+    }
+}
+
 /// The cells of `text`, those that hold the origin said to have a point.
 fn with_a_point_at_0(text: &str) -> Shape {
     let mut p = picture(text);
@@ -516,9 +628,11 @@ fn one_cell(text: &str) -> Picture {
         kx: -3,
         ky: -3,
     };
+    let gradient = all[0].field.gradient(&cell.rect());
     let state = State::Arc {
         condition: 0,
         along: Axis::X,
+        gradient: gradient.expect("a continuous field"),
     };
     let cells = Cells {
         cells: vec![(cell, state)],
