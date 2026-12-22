@@ -45,10 +45,10 @@
 # "\n\n y=a*x+2\ny=3" set is " y=a*x+2". A keypad key over a selection and
 # a paste over the whole text are one Ctrl+Z each, and so are Backspace over
 # a selection and a cut; a move ends a run of typing. In GMNB, the field's
-# context menu (Shift+F10) has an Undo (U), which takes back an edit too.
-# Then a's value field: 0.7 typed (and Enter) and 0.5 set over AT-SPI are
-# one Ctrl+Z each, a following the text; a's slider moved, nothing is left
-# to undo.
+# context menu (Shift+F10) has an Undo, which takes back an edit too.
+# Then a's value field: 0.7 typed and 0.5 set over AT-SPI, an Enter after
+# each, are one Ctrl+Z each, a following the text on Enter; a's slider
+# moved, nothing is left to undo.
 # Pointer input (wlrctl, swaymsg) has not been tried.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -377,21 +377,24 @@ edit() {
   undo
   expect "Ctrl+Z" "y=a*x+1" 0.3
 
-  # GMNB: the context menu's Undo, as upstream's equation box has one.
-  # GTK 4.22 leaves a GtkText's menu out of the accessibility tree (the
-  # GtkText isn't presented, nor anything in it), so it is opened with
-  # Shift+F10 and its Undo chosen by its mnemonic, U: typed into the field
-  # instead, the u would show in the equation.
+  # GMNB: the context menu's Undo, as upstream's equation box has one
+  # (DGMNB's menu has no editing commands). Opened with Shift+F10, it has the
+  # keyboard on its first line that can be chosen; Down goes on to Undo.
   if [ "$app" = gmnb ]; then
     settext "y=a*x+4"
     focus_equation
     keys -M shift -k F10 -m shift
     settle
     local focused
-    focused=$(atspi focused "$app" 2>/dev/null || true)
-    echo "Shift+F10: focused = '$focused', menu items in the tree: $(atspi items "$app" | wc -l)"
-    [ "$focused" != Equation ] || fail "the context menu didn't take the focus"
-    keys u
+    for _ in 1 2 3 4 5; do
+      focused=$(atspi focused "$app" 2>/dev/null || true)
+      echo "Shift+F10, the menu: focused = '$focused'"
+      [ "$focused" != Equation ] || fail "the context menu didn't take the focus"
+      [ "$focused" = Undo ] && break
+      keys -k Down
+    done
+    [ "$focused" = Undo ] || fail "never reached the menu's Undo"
+    keys -k Return
     settle
     expect "context menu Undo" "y=a*x+1" 0.3
     [ "$(atspi focused "$app" 2>/dev/null || true)" = Equation ] || fail "the menu stayed open"
@@ -400,9 +403,11 @@ edit() {
   # a's value field (GMNB: a spin button, which shows three decimals at
   # most, without trailing zeros, with the language's decimal separator
   # (LC_NUMERIC), and takes a typed value on Enter; DGMNB: a field, which
-  # takes it as typed). Typed, set over AT-SPI: one Ctrl+Z each, the
-  # slider following the text. Its slider moved: the program's text, after
-  # which there is nothing to undo. (These values have no trailing zeros.)
+  # takes it as typed). Typed, set over AT-SPI: one Ctrl+Z each. The field
+  # gives its value on Enter, as upstream's, what an undo or a redo puts back
+  # too (GMNB's gives that one at once). Its slider moved: the program's
+  # text, after which there is nothing to undo. (These values have no
+  # trailing zeros.)
   point=$(locale decimal_point 2>/dev/null) || point=.
   shown() { [ "$app" = gmnb ] && printf '%s' "${1/./${point:-.}}" || printf '%s' "$1"; }
   value_is() {
@@ -413,6 +418,7 @@ edit() {
     [ "$text" = "$(shown "$2")" ] || fail "$1: expected the value '$(shown "$2")'"
     [ "$a" = "$2" ] || fail "$1: expected a = $2"
   }
+  enter() { keys -k Return; settle; }
   value_is "start" 0.3
   focus_on "Value of a"
   keys -M ctrl -k a -m ctrl
@@ -420,22 +426,24 @@ edit() {
     keys "$c"
     sleep 0.3
   done
-  keys -k Return
-  settle
+  enter
   value_is "typed 0.7, Enter" 0.7
   undo
-  value_is "Ctrl+Z" 0.3
+  enter
+  value_is "Ctrl+Z, Enter" 0.3
   redo
-  value_is "Ctrl+Shift+Z" 0.7
+  enter
+  value_is "Ctrl+Shift+Z, Enter" 0.7
   undo
-  value_is "Ctrl+Z" 0.3
+  enter
+  value_is "Ctrl+Z, Enter" 0.3
   atspi settext "$app" "Value of a" 0.5 || fail "SetTextContents refused"
   settle
-  keys -k Return
-  settle
+  enter
   value_is "SetTextContents 0.5, Enter" 0.5
   undo
-  value_is "Ctrl+Z" 0.3
+  enter
+  value_is "Ctrl+Z, Enter" 0.3
   atspi setvalue "$app" "Variable a" 0.6 || fail "a refused 0.6"
   settle
   value_is "slider set to 0.6" 0.6

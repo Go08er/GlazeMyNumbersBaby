@@ -19,7 +19,6 @@ A control is found by its accessible NAME (the first one showing):
                                      there is no such control
     atspi.py setvalue APP NAME VALUE sets its Value
     atspi.py press APP NAME          its first action (a button's click)
-    atspi.py items APP               the menu items showing: name | enabled
 
 APP is matched (case-insensitively) against the application names on the
 accessibility bus. Needs PyGObject and the Atspi typelib (see run.sh).
@@ -134,19 +133,8 @@ def control(app, name):
     return node
 
 
-MENU_ITEMS = ("menu item", "check menu item", "radio menu item")
-
-
 def edits(cmd, app, args):
     """The commands that read or change one control."""
-    if cmd == "items":
-        app.set_cache_mask(Atspi.Cache(0))
-        for n in walk(app):
-            states = states_of(n)
-            if n.get_role_name() in MENU_ITEMS and "showing" in states:
-                enabled = "enabled" if "enabled" in states else "disabled"
-                print(f"{n.get_name()} | {enabled}")
-        return
     if cmd == "value":
         node = find(app, args[0])
         print("none" if node is None else Atspi.Value.get_current_value(node.get_value_iface()))
@@ -176,7 +164,7 @@ def edits(cmd, app, args):
 
 # The commands of `edits`, and how many arguments each takes after APP.
 EDITS = {"text": 1, "settext": 2, "inserttext": 3, "deletetext": 3, "value": 1,
-         "setvalue": 2, "press": 1, "items": 0}
+         "setvalue": 2, "press": 1}
 
 
 def main():
