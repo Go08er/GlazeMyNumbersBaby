@@ -938,6 +938,13 @@ impl App {
             self.hits_stale.set(false);
             again = stale;
             if popup_was && !self.page_popup_open() {
+                // A menu open in it goes with it.
+                let focus_was = if self.close_menu() {
+                    again = true;
+                    self.input.focus
+                } else {
+                    focus_was
+                };
                 let back = popup_focus(
                     true,
                     false,
@@ -962,6 +969,14 @@ impl App {
                     .and_then(|c| c.list_gone(self.input.focus))
             {
                 self.input.focus = Some(tab);
+                again = true;
+            }
+            // What had the focus went with the layout (a docked list's row,
+            // as the window narrows) or can't take it any more.
+            if self.mode.page() == PageKind::Calculator
+                && let Some(to) = ui::focus_gone(&self.hits, self.input.focus, self.landing())
+            {
+                self.input.focus = Some(to);
                 again = true;
             }
             // A focused scroll view whose content now fits isn't a stop

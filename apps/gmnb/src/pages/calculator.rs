@@ -1052,6 +1052,8 @@ impl CalculatorPage {
     }
 
     fn set_wide(&self, wide: bool) {
+        // A menu open on one of its rows goes with the layout.
+        menu::close();
         let root = &self.panel.root;
         // The panel moves, and what had the focus in it loses it.
         let focused = self.sheet.is_open() || self.focus().is_some_and(|f| f.is_ancestor(root));

@@ -1960,6 +1960,37 @@ mod tests {
         assert_eq!(p.docked, None);
     }
 
+    /// The sheet opened from the keys has the focus on the tab it shows, as
+    /// GMNB's (Memory's opened with it on History).
+    #[test]
+    fn the_sheet_opens_with_the_focus_on_its_tab() {
+        let mut p = CalcPage::new(None);
+        p.popup = Some(Popup::Panel);
+        for (tab, on) in [
+            (Tab::Memory, id("tab-memory")),
+            (Tab::History, id("tab-history")),
+        ] {
+            p.tab = tab;
+            let hits = laid_out(&mut p, 420.0, false);
+            let layer = ui::active_layer(&hits);
+            assert_eq!(ui::first_focus(layer, p.popup_focus()), Some(on));
+        }
+    }
+
+    /// The window narrows with a docked list's row focused: the row is gone,
+    /// and the result has the focus, as GMNB's (nothing had it).
+    #[test]
+    fn a_docked_row_gone_leaves_the_focus_on_the_result() {
+        let mut p = CalcPage::new(None);
+        assert!(type_keys(&mut p, "1+1=", false));
+        let row = Some(id(("hist", 0usize)));
+        let wide = laid_out(&mut p, 900.0, false);
+        assert_eq!(ui::focus_gone(&wide, row, Some(result())), None);
+        let narrow = laid_out(&mut p, 420.0, false);
+        assert_eq!(ui::focus_gone(&narrow, row, Some(result())), Some(result()));
+        assert_eq!(ui::focus_gone(&narrow, None, Some(result())), None);
+    }
+
     /// The programmer bar's buttons lie beside each other at every width:
     /// in the least window (300), in the default one (360), where MS and M▾
     /// lay on each other, and where the bar has room to spare.

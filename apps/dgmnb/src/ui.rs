@@ -293,6 +293,16 @@ pub fn first_focus(layer: &[Hit], preferred: Option<Id>) -> Option<Id> {
     }
 }
 
+/// Where the focus goes when what has it (`focus`) isn't among the hits any
+/// more: to `landing`, if that is.
+pub fn focus_gone(hits: &[Hit], focus: Option<Id>, landing: Option<Id>) -> Option<Id> {
+    let shown = |id: Id| hits.iter().any(|h| h.id == id);
+    focus
+        .filter(|&f| !shown(f))
+        .and(landing)
+        .filter(|&l| shown(l))
+}
+
 /// The controls Tab goes through in a layer, `focus` having the focus: each
 /// that takes it, but of a list ([`Arrows::List`], [`Arrows::Choice`]) one
 /// row alone, the focused one, else the chosen one, else the first.
