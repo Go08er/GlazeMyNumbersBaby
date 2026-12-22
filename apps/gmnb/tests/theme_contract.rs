@@ -215,7 +215,7 @@ fn the_crash_marker_keeps_a_theme_off_until_it_is_reloaded() {
     app.kill();
     assert_eq!(profile.marker().as_deref(), Some("t"));
 
-    let steps = "styled;settings;press:wc-reload-theme;wait:500;styled;quit";
+    let steps = "styled;settings;press:wc-reload-theme;untilshown:t;styled;quit";
     let err = Running::start(&display, &profile, &[env[0], ("GMNB_STEPS", steps)]).finish();
     let styled: Vec<&str> = err
         .lines()
