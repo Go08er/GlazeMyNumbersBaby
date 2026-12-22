@@ -272,6 +272,53 @@ impl DisplayList {
     pub fn is_empty(&self) -> bool {
         self.ops.is_empty()
     }
+
+    /// The same drawing with the value's characters, and what is drawn
+    /// round or through them, cut to `rect`; the rest of it reaches as far
+    /// as it did. For a value too long for its readout, part of which is
+    /// scrolled out.
+    pub fn with_value_clipped(&self, rect: Rect) -> DisplayList {
+        let clip = Op::PushClip { rect, radius: None };
+        let mut ops = Vec::with_capacity(self.ops.len() + 2);
+        // What is open, the current group's start and whether it shows a
+        // character: a group is an operation, or a push or a save with all
+        // up to what closes it.
+        let (mut open, mut start, mut shows, mut clipped) = (0usize, 0, false, false);
+        for (i, op) in self.ops.iter().enumerate() {
+            match op {
+                Op::PushClip { .. }
+                | Op::PushOpacity(_)
+                | Op::PushBlur(_)
+                | Op::PushShadow(_)
+                | Op::Save => open += 1,
+                Op::PushMask(_) | Op::PushBlend(_) => open += 2,
+                Op::Pop | Op::Restore => open = open.saturating_sub(1),
+                Op::Glyph { .. } => shows = true,
+                // Moved for all that follows: the clip can't come and go
+                // between them.
+                Op::Translate(..) | Op::Scale(..) | Op::Rotate(_) if open == 0 => {
+                    let mut ops = vec![clip];
+                    ops.extend(self.ops.iter().cloned());
+                    ops.push(Op::Pop);
+                    return DisplayList { ops };
+                }
+                _ => {}
+            }
+            if open > 0 {
+                continue;
+            }
+            if shows != clipped {
+                ops.push(if shows { clip.clone() } else { Op::Pop });
+                clipped = shows;
+            }
+            ops.extend(self.ops[start..=i].iter().cloned());
+            (start, shows) = (i + 1, false);
+        }
+        if clipped {
+            ops.push(Op::Pop);
+        }
+        DisplayList { ops }
+    }
 }
 
 /// Measures text for `draw:text_size`. The app's is Pango; without one
@@ -1703,4 +1750,76 @@ pub(crate) fn text_and_font_of(
 /// The path of a fill or a stroke.
 fn take_path(what: &str, v: &Value) -> mlua::Result<Rc<Path>> {
     path::read(v).map(Rc::new).map_err(|m| bad(what, m))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A value scrolled in its readout is cut there with its shadow, and
+    /// what a theme draws past the readout (Glaze's lip and margins) isn't.
+    #[test]
+    fn only_the_value_is_clipped_where_it_is_scrolled() {
+        let rect = [0.0, 0.0, 300.0, 90.0];
+        let coat = Op::Rect {
+            rect: [-6.0, 0.0, 312.0, 120.0],
+            paint: Paint::Color([0.0, 0.0, 0.0, 1.0]),
+        };
+        let glyph = |index| Op::Glyph {
+            previous: false,
+            index,
+            paint: Paint::Color([1.0; 4]),
+        };
+        let clip = Op::PushClip { rect, radius: None };
+        let shadow = Op::PushShadow(Vec::new());
+        let mask = Op::PushMask(MaskMode::Alpha);
+        let clipped = |ops: &[Op]| {
+            DisplayList { ops: ops.to_vec() }
+                .with_value_clipped(rect)
+                .ops
+        };
+        let (p, c, m, s) = (Op::Pop, coat.clone(), mask, shadow);
+        assert_eq!(
+            clipped(&[
+                c.clone(),
+                s.clone(),
+                glyph(0),
+                p.clone(),
+                glyph(1),
+                c.clone(),
+                m.clone(),
+                glyph(2),
+                p.clone(),
+                c.clone(),
+                p.clone(),
+            ]),
+            [
+                c.clone(),
+                clip.clone(),
+                s,
+                glyph(0),
+                p.clone(),
+                glyph(1),
+                p.clone(),
+                c.clone(),
+                clip.clone(),
+                m,
+                glyph(2),
+                p.clone(),
+                c.clone(),
+                p.clone(),
+                p.clone(),
+            ]
+        );
+        let only = DisplayList {
+            ops: vec![c.clone()],
+        };
+        assert_eq!(only.with_value_clipped(rect), only);
+        // Moved for good: all of it is cut.
+        let moved = Op::Translate(5.0, 0.0);
+        assert_eq!(
+            clipped(&[c.clone(), moved.clone(), glyph(0)]),
+            [clip, c, moved, glyph(0), p]
+        );
+    }
 }

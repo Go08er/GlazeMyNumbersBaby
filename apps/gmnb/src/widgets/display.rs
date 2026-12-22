@@ -1011,17 +1011,17 @@ impl Display {
         if let Some((layout, baseline, color)) = &laid.prefix {
             fit::draw_line(s, layout, 0.0, *baseline, color);
         }
-        // What is scrolled out of the readout isn't drawn beside it.
-        let clip = self.overflow().is_some();
-        if clip {
-            let (w, h) = (self.width() as f32, self.height() as f32);
-            s.push_clip(&graphene::Rect::new(0.0, 0.0, w, h));
-        }
         if !self.draw_layer(s, &laid) {
+            // What is scrolled out of the readout isn't drawn beside it.
+            let clip = self.overflow().is_some();
+            if clip {
+                let (w, h) = (self.width() as f32, self.height() as f32);
+                s.push_clip(&graphene::Rect::new(0.0, 0.0, w, h));
+            }
             self.draw_base(s, &laid);
-        }
-        if clip {
-            s.pop();
+            if clip {
+                s.pop();
+            }
         }
         if !halo.is_empty() {
             s.pop();
@@ -1084,7 +1084,15 @@ impl Display {
                 continue;
             }
             let old = previous.as_ref().map_or(&[][..], |p| &p.glyphs[..]);
-            layers::paint(s, self, &picture.list, [&laid.glyphs, old]);
+            let glyphs = [&laid.glyphs[..], old];
+            if self.overflow().is_some() {
+                // What is scrolled out of the readout isn't drawn beside
+                // it; what else the theme draws there stays.
+                let list = picture.list.with_value_clipped([0.0, 0.0, size.0, size.1]);
+                layers::paint_once(s, self, &list, glyphs);
+            } else {
+                layers::paint(s, self, &picture.list, glyphs);
+            }
             return true;
         }
         false
