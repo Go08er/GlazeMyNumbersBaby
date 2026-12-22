@@ -1231,6 +1231,39 @@ fn the_menu_key_opens_the_focused_controls_menu() {
     assert_eq!((list, clear.count()), (1, 1), "{err}");
 }
 
+/// A unit list's keys are a Windows combo box's (WinUI's
+/// ComboBox_Partial.cpp:3008-3133): closed, Down and End choose without
+/// opening it; Alt+Down opens it, and one Escape closes it. They moved the
+/// focus or did nothing, and Escape had to be pressed twice.
+#[test]
+fn a_closed_unit_list_chooses_and_one_escape_closes_it() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    let err = lists_after(
+        &display,
+        "volume",
+        "keys:5;value;focusnext:GtkDropDown;focused;\
+         focuskeys:{down}{down};value;focuskeys:{up}{up};value;focuskeys:{end};value;focused;\
+         focuskeys:{alt+down};wait:600;focused;focuskeys:{esc};wait:400;focused;quit",
+    );
+    let seen = told(&err, &["value", "focus"]);
+    assert_eq!(seen.len(), 8, "{err}");
+    let (first, down, up, end) = (seen[0], seen[2], seen[3], seen[4]);
+    assert!(first == up && first != down && down != end, "{err}");
+    assert_eq!(
+        [seen[1], seen[5], seen[6], seen[7]],
+        [
+            "GtkToggleButton",
+            "GtkToggleButton",
+            "GtkText",
+            "GtkToggleButton"
+        ],
+        "{err}"
+    );
+}
+
 /// A result too long for its place scrolls with Left and Right, from its
 /// end, where typing leaves it, by 70 % of what shows
 /// (CalculationResult.cs:424-449, 465). It showed its last digits only.

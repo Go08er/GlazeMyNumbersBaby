@@ -1551,9 +1551,21 @@ impl App {
     }
 
     /// The arrows, Home and End with `focus` focused: a result too long for
-    /// its place scrolls, and in any group ([`Arrows`]) the focus moves on.
-    /// True if `kp` did something.
+    /// its place scrolls, a unit list has its own, and in any other group
+    /// ([`Arrows`]) the focus moves on. True if `kp` did something.
     fn arrow_key(&mut self, el: &ActiveEventLoop, kp: &KeyPress, focus: Option<ui::Id>) -> bool {
+        if self.mode.page() == PageKind::Converter && !self.settings && !self.nav {
+            let (mut cx, _, conv, ..) = self.cx_parts();
+            if conv
+                .as_mut()
+                .is_some_and(|p| p.unit_key(kp, focus, &mut cx))
+            {
+                self.input.focus_visible = true;
+                self.sync_ime();
+                self.redraw();
+                return true;
+            }
+        }
         let Key::Named(key) = kp.key else {
             return false;
         };

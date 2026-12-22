@@ -523,6 +523,53 @@ pub fn opens_menu(kp: &KeyPress) -> bool {
     plain && (kp.is(Named::Menu) || kp.shift && kp.is(Named::F(10)))
 }
 
+/// What a key does to a closed drop-down list that has the focus.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClosedList {
+    /// The list opens.
+    Open,
+    /// The item before the chosen one is chosen, or the one after it.
+    Previous,
+    Next,
+    First,
+    Last,
+}
+
+impl ClosedList {
+    /// The item then chosen of `items`, `chosen` being the chosen one:
+    /// none if the list only opens, or is at its end already.
+    pub fn chooses(self, chosen: usize, items: usize) -> Option<usize> {
+        let last = items.checked_sub(1)?;
+        let to = match self {
+            ClosedList::Open => return None,
+            ClosedList::Previous => chosen.saturating_sub(1),
+            ClosedList::Next => (chosen + 1).min(last),
+            ClosedList::First => 0,
+            ClosedList::Last => last,
+        };
+        (to != chosen).then_some(to)
+    }
+}
+
+/// The keys of a Windows combo box while its list is closed, besides Enter
+/// and Space, which open it as they press any control ([`control_key`]):
+/// Up and Down choose the item before or after without opening it, Home and
+/// End the first and the last, F4 opens it, and so do Alt+Up and Alt+Down
+/// (WinUI's ComboBox_Partial.cpp:3008-3133, OnKeyDown).
+pub fn closed_list_key(kp: &KeyPress) -> Option<ClosedList> {
+    let Key::Named(key) = kp.key else { return None };
+    match (key, kp.alt) {
+        _ if kp.ctrl || kp.shift => None,
+        (Named::Up | Named::Down, true) | (Named::F(4), false) => Some(ClosedList::Open),
+        (_, true) => None,
+        (Named::Up, _) => Some(ClosedList::Previous),
+        (Named::Down, _) => Some(ClosedList::Next),
+        (Named::Home, _) => Some(ClosedList::First),
+        (Named::End, _) => Some(ClosedList::Last),
+        _ => None,
+    }
+}
+
 /// How far a result too long for its place has been scrolled, from its
 /// start, once it scrolls to the left or the right: by 70 % of what shows,
 /// as upstream's does with its arrow buttons and the Left and Right keys
@@ -835,6 +882,27 @@ mod tests {
         let opens = |chord: &str| opens_menu(&parse_chord(chord).unwrap());
         assert!(opens("menu") && opens("shift+f10"));
         assert!(!opens("f10") && !opens("ctrl+shift+f10") && !opens("alt+menu"));
+    }
+
+    #[test]
+    fn a_closed_lists_keys_are_a_combo_boxs() {
+        let after = |chord: &str, chosen| {
+            closed_list_key(&parse_chord(chord).unwrap()).map(|k| k.chooses(chosen, 5))
+        };
+        assert_eq!(after("up", 2), Some(Some(1)));
+        assert_eq!(after("down", 2), Some(Some(3)));
+        assert_eq!(after("home", 2), Some(Some(0)));
+        assert_eq!(after("end", 2), Some(Some(4)));
+        // It stops at the ends.
+        assert_eq!(after("up", 0), Some(None));
+        assert_eq!(after("down", 4), Some(None));
+        for chord in ["f4", "alt+up", "alt+down"] {
+            let key = closed_list_key(&parse_chord(chord).unwrap());
+            assert_eq!(key, Some(ClosedList::Open), "{chord}");
+        }
+        for chord in ["alt+f4", "ctrl+home", "alt+home", "left", "x"] {
+            assert_eq!(after(chord, 2), None, "{chord}");
+        }
     }
 
     #[test]
