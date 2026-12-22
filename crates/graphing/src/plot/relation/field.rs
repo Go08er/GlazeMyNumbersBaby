@@ -10,6 +10,16 @@ use crate::interval::{DecInterval, Interval, elem};
 use crate::plot::IntervalFn;
 use crate::simplify::Q;
 
+/// The work of an evaluation of F, in the units of
+/// [`crate::plot::PlotOptions::relation_max_work`]: about a nanosecond.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Costs {
+    pub(crate) value: usize,
+    pub(crate) enclosure: usize,
+    /// (With the enclosure it is made of.)
+    pub(crate) gradient: usize,
+}
+
 /// F, compiled: for points in floating point, for rectangles in intervals.
 #[derive(Clone, Debug)]
 pub(crate) struct Field {
@@ -17,19 +27,25 @@ pub(crate) struct Field {
     tape: Tape,
     /// F's tree, its literals folded: for its exact values at a point.
     tree: IntervalFn,
-    cost: usize,
+    costs: Costs,
 }
 
 impl Field {
     pub(crate) fn new(f: &Expr, opts: &CompileOptions<'_>) -> Result<Field, EquationError> {
         let folded = fold_literals(f, opts);
         let tape = Tape::new(&folded, opts);
-        let tree = IntervalFn::new(folded, opts);
+        let f = Program::compile_typed(f, opts)?;
+        let [enclosure, gradient] = tape.price();
+        let value = 20 + 8 * f.cost();
         Ok(Field {
-            f: Program::compile_typed(f, opts)?,
+            costs: Costs {
+                value,
+                enclosure,
+                gradient,
+            },
+            tree: IntervalFn::new(folded, opts),
             tape,
-            cost: tree.cost(),
-            tree,
+            f,
         })
     }
 
@@ -119,9 +135,8 @@ impl Field {
         self.tree.exact_at_xy(x, y)
     }
 
-    /// Relative cost of [`Field::enclose`], as [`IntervalFn::cost`].
-    pub(crate) fn cost(&self) -> usize {
-        self.cost
+    pub(crate) fn costs(&self) -> Costs {
+        self.costs
     }
 }
 

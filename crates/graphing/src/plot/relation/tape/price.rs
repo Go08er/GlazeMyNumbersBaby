@@ -1,0 +1,147 @@
+//! What a tape's evaluations cost, for budgets that are counted and never
+//! timed: the sum over its operations of about the nanoseconds each took on
+//! a 2020s desktop core.
+
+use super::{Exponent, Op, Tape};
+use crate::ast::Func;
+
+/// The work of an enclosure, and of one with both slopes.
+pub(in super::super) type Price = [usize; 2];
+
+/// What an evaluation costs before its first operation.
+const START: Price = [15, 20];
+
+impl Tape {
+    /// The work of [`Tape::enclose`] and of [`Tape::with_gradient`].
+    pub(in super::super) fn price(&self) -> Price {
+        self.code.iter().fold(START, |sum, i| {
+            let own = operation(i.op);
+            [sum[0] + own[0], sum[1] + own[1]]
+        })
+    }
+}
+
+fn operation(op: Op) -> Price {
+    match op {
+        Op::Neg => [20, 40],
+        Op::Add | Op::Sub => [40, 65],
+        Op::Mul => [85, 245],
+        Op::Div => [140, 500],
+        Op::Sqr => [35, 185],
+        Op::Powi(m) => {
+            let doublings = m.unsigned_abs().max(1).ilog2() as usize;
+            [350 + 90 * doublings, 1200 + 500 * doublings]
+        }
+        Op::PowRat(..) | Op::PowRatio(_) => [800, 2200],
+        Op::Pow(Exponent::Varying | Exponent::Constant | Exponent::Long) => [300, 2000],
+        Op::PowE => [80, 170],
+        Op::Within => [10, 20],
+        Op::Root(_) => [720, 3600],
+        Op::SinCos => [300, 500],
+        Op::Call(f) => function(f),
+    }
+}
+
+fn function(f: Func) -> Price {
+    use Func::*;
+    match f {
+        Abs | Floor | Ceil | Round | Sign | Min | Max | DoubleFactorial => [25, 45],
+        Sqrt | Ln | Exp => [70, 220],
+        Sinh | Cosh | Tanh | Asinh | Acosh | Asin | Acos | Atan | Atanh => [100, 350],
+        Tan => [230, 380],
+        Factorial => [200, 220],
+        Log => [290, 520],
+        Cot | Acot => [460, 1000],
+        Sec | Csc | Asec | Acsc | Acsch => [540, 1700],
+        Mod => [540, 1050],
+        Sech | Csch | Asech | Acoth => [800, 2200],
+        Coth => [1250, 2000],
+        // (With a whole r, a product of r factors.)
+        NCr | NPr => [3000, 6000],
+        Sin | Cos | Cbrt | Root | LogBase => unreachable!("built from other operations"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::super::{Field, Rect};
+    use super::Tape;
+    use crate::Equation;
+    use crate::compile::{CompileOptions, fold_literals};
+    use crate::interval::Interval;
+
+    fn tape(text: &str) -> Tape {
+        let opts = CompileOptions::default();
+        let eq = Equation::parse(text).expect("it parses");
+        let f = eq.implicit().expect("a relation");
+        Tape::new(&fold_literals(f, &opts), &opts)
+    }
+
+    #[test]
+    fn what_is_computed_once_is_paid_once() {
+        let price = |text: &str| tape(text).price()[0];
+        assert_eq!(price("sin(x*y) + sin(x*y) = 1"), price("sin(x*y) + 1 = 1"));
+        assert!(price("sin(x*y) + sin(x+y) = 1") > price("sin(x*y) + sin(x*y) = 1"));
+    }
+
+    #[test]
+    #[ignore = "timing: prints, in a release build, the prices beside the nanoseconds"]
+    fn prices() {
+        use std::hint::black_box;
+        let side = |n: i32| Interval::new(f64::from(n) * 0.25 - 8.0, f64::from(n) * 0.25 - 7.75);
+        let rects: Vec<Rect> = (0..4096)
+            .map(|n| Rect {
+                x: side(n % 64),
+                y: side(n / 64),
+            })
+            .collect();
+        let time = |f: &dyn Fn(&Rect)| {
+            let run = || {
+                let start = std::time::Instant::now();
+                rects.iter().for_each(f);
+                start.elapsed().as_nanos() as usize / rects.len()
+            };
+            (0..15).map(|_| run()).min().unwrap_or(0)
+        };
+        let long: Vec<_> = (1..12).map(|k| format!("sin({k}x*y)")).collect();
+        let long = format!("{} = 1", long.join("+"));
+        println!("value, enclosure, gradient: price / ns");
+        for text in [
+            "x*y = 1",
+            "x^2 + y^2 = 25",
+            "y^2 = x^3 - 4x",
+            "(x^2 + y^2 - 1)^3 = x^2*y^3",
+            "sin(x*y) = 0.5",
+            "sin(x) + cos(y) = 0.5",
+            "x*y = sin(1/x)",
+            "x^2.5 + y^3.5 = 7",
+            "x^(2/3) + y^(2/3) = 4",
+            "abs(x) + abs(y) = 3",
+            "mod(x, 2) = mod(y, 3)",
+            "e^(x*y) + ln(x^2+1) = 3",
+            "x*y*(x+y)*(x-y)*(x+2y)*(2x+y) = 1",
+            "tan(x*y) = x^2",
+            "x! = y^2",
+            "nCr(x, 3) = y^2",
+            &long,
+        ] {
+            let eq = Equation::parse(text).expect("it parses");
+            let f = eq.implicit().expect("a relation");
+            let f = Field::new(f, &CompileOptions::default()).expect("it compiles");
+            let c = f.costs();
+            let v = time(&|r| {
+                black_box(f.value(r.x.lo(), r.y.lo()));
+            });
+            let e = time(&|r| {
+                black_box(f.enclose(r));
+            });
+            let g = time(&|r| {
+                black_box(f.gradient(r));
+            });
+            println!(
+                "{:5} /{v:5} {:6} /{e:6} {:6} /{g:6}  {text:.40}",
+                c.value, c.enclosure, c.gradient
+            );
+        }
+    }
+}

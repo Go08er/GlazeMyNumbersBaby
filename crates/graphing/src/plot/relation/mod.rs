@@ -40,9 +40,9 @@ use crate::error::EquationError;
 use crate::interval::{Dec, DecInterval, Interval};
 use crate::viewport::Viewport;
 
-pub(crate) use field::Field;
 #[cfg(feature = "mpfr-oracle")]
 pub use field::probe;
+pub(crate) use field::{Costs, Field};
 
 /// A closed rectangle of the plane.
 #[derive(Clone, Copy, Debug, PartialEq)]

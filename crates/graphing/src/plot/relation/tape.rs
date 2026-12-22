@@ -15,6 +15,8 @@
 //! enclosure can't say which side of a jump it is on (what
 //! [`crate::interval::Ctx::steady_constants`] is to the tree walk).
 
+mod price;
+
 use super::Rect;
 use crate::ast::{BinOp, Constant, Expr, Func};
 use crate::compile::{CompileOptions, Ratio, Reading, Written, slider, written};

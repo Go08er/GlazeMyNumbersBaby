@@ -41,8 +41,7 @@ mod outline;
 #[cfg(test)]
 mod tests;
 
-use super::search::{enclose_cost, gradient_cost, value_cost};
-use super::{Cancel, Cell, Cells, Condition, PlotOptions, Rect, Shape, State, Viewport};
+use super::{Cancel, Cell, Cells, Condition, Costs, PlotOptions, Rect, Shape, State, Viewport};
 use crate::equation::Axis;
 use crate::interval::{DecInterval, Interval};
 use arcs::{Arcs, Tracer};
@@ -72,32 +71,30 @@ impl Scale {
 struct Probe<'a> {
     condition: &'a Condition,
     cancel: Cancel<'a>,
-    /// The work of a value, an enclosure and a gradient.
-    costs: [usize; 3],
+    costs: Costs,
 }
 
 impl<'a> Probe<'a> {
     fn new(condition: &'a Condition, cancel: Cancel<'a>) -> Probe<'a> {
-        let f = &condition.field;
         Probe {
             condition,
             cancel,
-            costs: [value_cost(f), enclose_cost(f), gradient_cost(f)],
+            costs: condition.field.costs(),
         }
     }
 
     fn value(&self, x: f64, y: f64) -> f64 {
-        self.cancel.spend(self.costs[0]);
+        self.cancel.spend(self.costs.value);
         self.condition.field.value(x, y)
     }
 
     fn enclose(&self, r: &Rect) -> DecInterval {
-        self.cancel.spend(self.costs[1]);
+        self.cancel.spend(self.costs.enclosure);
         self.condition.field.enclose(r)
     }
 
     fn gradient(&self, r: &Rect) -> Option<[Interval; 2]> {
-        self.cancel.spend(self.costs[2]);
+        self.cancel.spend(self.costs.gradient);
         self.condition.field.gradient(r)
     }
 }

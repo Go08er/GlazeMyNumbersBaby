@@ -11,7 +11,6 @@ use super::{Cancel, Cell, Cells, Condition, Field, PlotOptions};
 use super::{Rect, State, Truth, Viewport, Want, exp2, log2_floor};
 use crate::equation::Axis;
 use crate::interval::{Dec, DecInterval, Interval};
-use crate::plot::explicit::costs;
 
 /// How far past the view the relation is plotted (pixels), so that a
 /// stroke cut at the edge isn't seen.
@@ -31,24 +30,6 @@ const BEND_PX: f64 = 32.0;
 
 /// Largest size of the smallest cells (pixels).
 const FLOOR_PX: f64 = 1.0;
-
-/// The work of a value of `f` in floating point, in the units of
-/// [`PlotOptions::relation_max_work`].
-pub(super) fn value_cost(f: &Field) -> usize {
-    costs(f.cost()).0
-}
-
-/// The work of an enclosure: of the tree, as an explicit curve's.
-pub(super) fn enclose_cost(f: &Field) -> usize {
-    costs(f.cost()).1
-}
-
-/// The work of a gradient: of two series of order 1, taken for one of
-/// order 0 and one of order 2.
-pub(super) fn gradient_cost(f: &Field) -> usize {
-    let (_, value, second) = costs(f.cost());
-    value + second
-}
 
 /// The slopes of a field in x and in y ([`Field::gradient`]).
 type Gradient = [Interval; 2];
@@ -121,7 +102,7 @@ struct Search<'a> {
 
 /// The work of enclosing every condition of `all` once (at least 1).
 pub(crate) fn cost(all: &[Condition]) -> usize {
-    let each = all.iter().map(|c| enclose_cost(&c.field));
+    let each = all.iter().map(|c| c.field.costs().enclosure);
     each.sum::<usize>().max(1)
 }
 
@@ -183,7 +164,7 @@ impl<'a> Search<'a> {
     }
 
     fn dearest_gradient(&self) -> usize {
-        let each = self.all.iter().map(|c| gradient_cost(&c.field));
+        let each = self.all.iter().map(|c| c.field.costs().gradient);
         each.max().unwrap_or(0)
     }
 
@@ -201,7 +182,7 @@ impl<'a> Search<'a> {
     /// enclosures of [`Search::has_point`], and two Newton steps for two
     /// conditions `= 0`.
     fn proof_cost(&self) -> usize {
-        let values: usize = self.all.iter().map(|c| value_cost(&c.field)).sum();
+        let values: usize = self.all.iter().map(|c| c.field.costs().value).sum();
         let zeros = self.all.iter().filter(|c| c.want == Want::Zero).count();
         let gradients = if zeros > 1 { 4 } else { 0 };
         8 * values + 5 * cost(self.all) + gradients * self.dearest_gradient()
@@ -280,7 +261,7 @@ impl<'a> Search<'a> {
         let mut open = None;
         let mut several = false;
         for (n, cond) in self.all.iter().enumerate() {
-            self.spend(enclose_cost(&cond.field));
+            self.spend(cond.field.costs().enclosure);
             match cond.on(&c.rect(), &mut self.parts) {
                 Truth::False => return Found::Outside,
                 Truth::True => {}
@@ -324,11 +305,11 @@ impl<'a> Search<'a> {
     /// that says so costs less than the gradient.
     fn gradient(&mut self, condition: usize, r: &Rect) -> Option<Gradient> {
         let field = &self.all[condition].field;
-        self.spend(enclose_cost(field));
+        self.spend(field.costs().enclosure);
         if field.enclose(r).dec < Dec::Dac {
             return None;
         }
-        self.spend(gradient_cost(field));
+        self.spend(field.costs().gradient);
         field.gradient(r)
     }
 
@@ -379,7 +360,7 @@ impl<'a> Search<'a> {
     /// Whether every condition but the `= 0` ones holds throughout `r`.
     fn others_hold(&mut self, r: &Rect) -> bool {
         self.all.iter().filter(|c| c.want != Want::Zero).all(|c| {
-            self.spend(enclose_cost(&c.field));
+            self.spend(c.field.costs().enclosure);
             holds(c, r)
         })
     }
@@ -413,7 +394,7 @@ impl<'a> Search<'a> {
     /// point: a guess, worth a proof.
     fn seems_to_hold(&mut self, x: f64, y: f64) -> bool {
         self.all.iter().all(|c| {
-            self.spend(value_cost(&c.field));
+            self.spend(c.field.costs().value);
             let v = c.field.value(x, y);
             match c.want {
                 Want::Zero => v == 0.0,
@@ -428,13 +409,13 @@ impl<'a> Search<'a> {
     /// one of the corners and positive at another: then it is 0 between
     /// them. Its values in floating point choose the corners.
     fn changes_sign(&mut self, c: &Condition, r: &Rect, corners: &[(f64, f64); 4]) -> bool {
-        self.spend(corners.len() * value_cost(&c.field));
+        self.spend(corners.len() * c.field.costs().value);
         let values = corners.map(|(x, y)| c.field.value(x, y));
         let corner = |wanted: fn(&f64) -> bool| values.iter().position(wanted).map(|n| corners[n]);
         let (Some(below), Some(above)) = (corner(|v| *v < 0.0), corner(|v| *v > 0.0)) else {
             return false;
         };
-        self.spend(3 * enclose_cost(&c.field));
+        self.spend(3 * c.field.costs().enclosure);
         let at = |(x, y): (f64, f64)| c.field.enclose(&Rect::point(x, y));
         at(below).lt0() && at(above).gt0() && c.field.enclose(r).dec >= Dec::Dac
     }
@@ -451,7 +432,7 @@ impl<'a> Search<'a> {
         // The step proves a zero only in the interior of its rectangle: the
         // larger one is for a zero on the cell's edge.
         for around in [*r, grown(r)] {
-            self.spend(cost(self.all) + gradient_cost(&f.field) + gradient_cost(&g.field));
+            self.spend(cost(self.all) + f.field.costs().gradient + g.field.costs().gradient);
             let Some(k) = newton([&f.field, &g.field], &around) else {
                 continue;
             };
