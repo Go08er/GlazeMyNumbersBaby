@@ -33,17 +33,28 @@ impl Field {
     }
 
     /// F's values where it is defined on `r`, and whether it is defined and
-    /// continuous on it.
+    /// continuous on it: at every point of any rectangle, its edges
+    /// included.
     pub(crate) fn enclose(&self, r: &Rect) -> DecInterval {
         self.in_x.enclose_xy(r.x, r.y)
     }
 
-    /// F's values on a cover of `r`, appended to `out`: every point of `r`
-    /// is in a part of it whose values one entry encloses. One entry where
-    /// no step (floor, round, mod …) jumps in `r`; with the jumps told
-    /// apart, one for each side.
-    pub(crate) fn parts(&self, r: &Rect, out: &mut Vec<DecInterval>) {
+    /// F's values on a cover of `r`, appended to `out`, for the rectangle of
+    /// a [`super::Cell`] and nothing else ([`Field::enclose`] is for any
+    /// other): each of the cell's own points is in a part whose values one
+    /// entry encloses. A point on an upper edge may be in none: it is the
+    /// next cell's own. One entry where no step (floor, round, mod …) jumps
+    /// in `r` and no pole lies in it; else one for each side, as far as they
+    /// are told apart. An entry is decorated for the points of its part
+    /// alone, never as continuous where F isn't on `r`.
+    ///
+    /// Returns how many of the entries, at least one, cover `r` without
+    /// its edges. Those after them are proven to have points on its lower
+    /// edges alone: a condition false of the first and not of the last is
+    /// false of the cell but for a lower edge.
+    pub(crate) fn parts(&self, r: &Rect, out: &mut Vec<DecInterval>) -> usize {
         out.push(self.enclose(r));
+        1
     }
 
     /// ∂F/∂x and ∂F/∂y of F as it is on `r`; `None` unless F is proven

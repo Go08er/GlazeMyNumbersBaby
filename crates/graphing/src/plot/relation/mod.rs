@@ -13,9 +13,10 @@
 //!    from the cells.
 //!
 //! What is promised: no point of a filled area is outside the relation but
-//! within the tolerance of its boundary; nothing of the relation is outside
-//! what is drawn; and what is neither proven nor ruled out is reported as
-//! unknown, never drawn as if it were known.
+//! within the tolerance of its boundary (or on a line without width, itself
+//! a boundary: `1/x² > 0` is filled across x = 0); nothing of the relation
+//! is outside what is drawn; and what is neither proven nor ruled out is
+//! reported as unknown, never drawn as if it were known.
 //!
 //! One exception: where lines cross, meet or turn too sharply for the
 //! smallest cells, a line is drawn through a group of unknown cells a few
@@ -61,6 +62,10 @@ impl Rect {
 /// The rectangle `[i·2^kx, (i+1)·2^kx] × [j·2^ky, (j+1)·2^ky]`. Its edges
 /// are exact doubles, the same ones for its neighbours of any size, and it
 /// is the same rectangle whatever the view: a pan or a zoom can keep it.
+///
+/// Its own points are those of `[lo, hi) × [lo, hi)`: a point on an upper
+/// edge, where x or y is greatest, is the next cell's. So cells of any
+/// sizes that fill an area without overlapping have each point once.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Cell {
     pub i: i64,
@@ -131,12 +136,17 @@ pub(crate) enum Want {
     Defined,
 }
 
-/// Whether something holds throughout a rectangle.
+/// Whether something holds throughout a cell.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Truth {
-    /// At every point of it.
+    /// At every point of it, but maybe for some on its edges: a step may
+    /// jump, or a pole lie, exactly there (⌊x⌋ on [1, 2] is 2 at 2 alone).
+    /// An area drawn there is wrong on lines without width at most.
     True,
-    /// At no point of it.
+    /// At none of its own points ([`Cell`]). On an upper edge it may hold:
+    /// that is the next cell's to say. (Every condition of a relation leaves
+    /// out the same edges: a point that one gave to the cell on its left and
+    /// another to the one on its right would be in neither.)
     False,
     Unknown,
 }
@@ -153,17 +163,19 @@ pub(crate) struct Condition {
 }
 
 impl Condition {
-    /// Whether it holds on `r`. `parts` is scratch space.
+    /// Whether it holds on `r`, the rectangle of a [`Cell`] and nothing
+    /// else: what [`Truth`] leaves out is right only where cells fill the
+    /// plane. For any other rectangle, ask [`Field::enclose`]. `parts` is
+    /// scratch space.
     pub(crate) fn on(&self, r: &Rect, parts: &mut Vec<DecInterval>) -> Truth {
         parts.clear();
-        self.field.parts(r, parts);
-        let mut all = parts.iter().map(|p| self.of(p));
-        // (A cover of `r`: what holds on every part holds on `r`.)
-        let Some(first) = all.next() else {
-            return Truth::Unknown;
-        };
-        if all.all(|t| t == first) {
-            first
+        let inner = self.field.parts(r, parts);
+        let all = |parts: &[DecInterval], t| parts.iter().all(|p| self.of(p) == t);
+        // (A cover of `r`, but for the edges `Truth` leaves out.)
+        if all(&parts[..], Truth::False) {
+            Truth::False
+        } else if all(&parts[..inner], Truth::True) {
+            Truth::True
         } else {
             Truth::Unknown
         }
@@ -245,15 +257,16 @@ impl RelationFn {
 /// What is proven of a cell that isn't outside the relation.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum State {
-    /// Every point of it is in the relation.
+    /// Every point of it is in the relation, but maybe for some on lines
+    /// without width: its edges ([`Truth::True`]).
     Inside,
-    /// Every other condition holds throughout it, and the field of
-    /// `condition` is defined and continuous on it and strictly monotone in
-    /// the variable that isn't `along`: its zeros in the cell are at most
-    /// one for each value of `along`, a graph `y = g(x)` (`Axis::X`) or
-    /// `x = g(y)` (`Axis::Y`). There may be none. `gradient` is that
-    /// field's [`Field::gradient`] on the cell: the part across is clear of
-    /// 0, the part `along` may be all of ℝ.
+    /// Every other condition holds throughout it ([`Truth::True`]), and the
+    /// field of `condition` is defined and continuous on it, its edges
+    /// included, and strictly monotone in the variable that isn't `along`:
+    /// its zeros in the cell are at most one for each value of `along`, a
+    /// graph `y = g(x)` (`Axis::X`) or `x = g(y)` (`Axis::Y`). There may be
+    /// none. `gradient` is that field's [`Field::gradient`] on the cell: the
+    /// part across is clear of 0, the part `along` may be all of ℝ.
     Arc {
         condition: usize,
         along: Axis,
@@ -268,7 +281,9 @@ pub(crate) enum State {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Cells {
     /// Disjoint but for their edges. Every point of the view that is in
-    /// none of them is proven outside the relation.
+    /// none of them is proven outside the relation. (One on an edge between
+    /// two cells is the upper one's own: the lower one may be missing here
+    /// though the point is in the relation, and then the upper one isn't.)
     pub cells: Vec<(Cell, State)>,
     /// Work done, in the units of [`Field::cost`].
     pub spent: usize,
