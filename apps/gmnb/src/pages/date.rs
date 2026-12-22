@@ -8,6 +8,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use adw::prelude::*;
+use appcore::input;
 use appcore::metrics::{controls as ctl, date as md, text as txt};
 use chrono::{Local, NaiveDate};
 use datecalc::{DateCalculatorState, strings as S};
@@ -170,6 +171,30 @@ fn buttons(w: &gtk::Widget) -> impl Iterator<Item = gtk::Button> {
     all.into_iter()
 }
 
+/// Up, Down, Home and End choose on a switch that is upstream's combo box
+/// (`input::selects`). The toolkit's own arrows only move the focus from a
+/// choice to the next.
+fn choose_by_keys(switch: &adw::ToggleGroup) {
+    let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    keys.connect_key_pressed(|c, key, code, mods| {
+        if let Some(switch) = c.widget().and_downcast::<adw::ToggleGroup>()
+            && let Some(kp) = crate::keymap::key_press(key, code, mods)
+            && let (at, count) = (switch.active() as usize, switch.n_toggles() as usize)
+            && let Some(to) = input::selects(&kp, at, count)
+        {
+            switch.set_active(to as u32);
+            // The focus stays on the choice made, the one Tab enters at.
+            if let Some(b) = buttons(switch.upcast_ref()).nth(to) {
+                b.grab_focus();
+            }
+            return glib::Propagation::Stop;
+        }
+        glib::Propagation::Proceed
+    });
+    switch.add_controller(keys);
+}
+
 /// The space between a part and the next.
 fn below(w: &impl IsA<gtk::Widget>, px: f32) {
     w.set_margin_bottom(px.round() as i32);
@@ -328,6 +353,7 @@ impl DatePage {
             crate::a11y::name_button(&b, name);
         }
         mode.add_css_class("wc-toggle-group");
+        choose_by_keys(&mode);
         mode.upcast_ref::<gtk::Widget>()
             .update_property(&[gtk::accessible::Property::Label(
                 S::DATE_CALCULATION_OPTION_AUTOMATION_NAME,

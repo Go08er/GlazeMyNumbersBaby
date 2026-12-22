@@ -160,6 +160,15 @@ and why.
   do nothing while they show; Escape takes back a letter typed, then the
   hints, and does nothing else (in the original the calculator has that
   Escape too, and clears).
+- **Date's keys** are the original's as far as the controls are the same.
+  The choice between the two calculations is a switch of two halves, not a
+  combo box: Up, Down, Home and End choose as in a closed one, and F4 and
+  Alt+Up or Down have no list to open. The years, months and days are
+  fields, not lists of 0 to 999: Up is one more and Down one fewer, where
+  the original's list, which begins at 0, has them the other way round. In
+  the calendar Ctrl+Up shows the year and then the decade, as in the
+  original, whose heading does it too when it is clicked; ours is no
+  button.
 - **Where the focus goes when its History or Memory item goes.** As in
   the original (`OnDeleteMenuItemClicked`, `OnHistoryEmptied`,
   `OnMemoryEmptied`), deleting an item leaves the focus on the item now

@@ -591,6 +591,22 @@ impl<'a, 'p> Frame<'a, 'p> {
         }
     }
 
+    /// Leaves the control just recorded, `id`, out of Tab's way (upstream's
+    /// `IsTabStop="False"`): a click still activates it but leaves the
+    /// focus where it is. For the buttons of an equation, which its menu
+    /// has for the keys, and for the halves of a switch, or the cells of a
+    /// calendar, that aren't the one the keys are on. Nothing for a control
+    /// not recorded.
+    pub fn no_tab_stop(&mut self, id: Id) {
+        if let Some(h) = self.hits.last_mut().filter(|h| h.id == id) {
+            h.focusable = false;
+        }
+        let node = self.nodes.as_mut().and_then(|n| n.last_mut());
+        if let Some(n) = node.filter(|n| n.id == id) {
+            n.focusable = false;
+        }
+    }
+
     /// Record an accessibility node under the current group.
     pub fn node(&mut self, id: Id, role: Role, label: &str, rect: Rect) -> Option<&mut Node> {
         let parent = self.parents.last().copied().unwrap_or(0);

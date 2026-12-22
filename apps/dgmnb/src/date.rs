@@ -1,8 +1,9 @@
 //! Date calculation (upstream DateCalculator.xaml).
 
+use appcore::calendar::{Calendar, Scope};
 use appcore::input::{self, Key, KeyPress, Named};
 use appcore::metrics::{controls as ctl, date as md, shape, text as txt};
-use chrono::{Datelike, Days, Local, Months, NaiveDate};
+use chrono::{Datelike, Local, NaiveDate};
 use datecalc::{DateCalculatorState, strings as S};
 
 use crate::app::{Cx, Msg as AppMsg};
@@ -16,7 +17,10 @@ pub enum Msg {
     Add(bool),
     Step(u8, i32),
     Calendar(Option<u8>),
-    Month(i32),
+    /// The open calendar turned by this many months.
+    Turn(i32),
+    /// The cell beginning on this day activated: a day picked, or a month
+    /// or a year shown.
     Pick(u8, NaiveDate),
 }
 
@@ -24,11 +28,9 @@ pub struct DatePage {
     state: DateCalculatorState,
     /// Which picker is open: 0 from, 1 to, 2 start.
     calendar: Option<u8>,
-    /// First day of the month shown in the open calendar.
-    shown: NaiveDate,
-    /// The day the keys are on in the open calendar (the one day Tab
-    /// reaches, and where the focus goes when it opens).
-    cursor: NaiveDate,
+    /// What the open calendar shows. Tab reaches the one cell the keys are
+    /// on, which has the focus when it opens.
+    days: Calendar,
     offsets: [TextEdit; 3],
     /// What the shown result said when the page was last drawn: it is told
     /// when it says something else ([`DatePage::view`]).
@@ -47,52 +49,13 @@ fn offset_id(i: usize) -> crate::ui::Id {
 /// year buttons.
 const NAV: [&str; 4] = ["cal-prev-year", "cal-prev", "cal-next", "cal-next-year"];
 
-fn day_id(d: NaiveDate) -> crate::ui::Id {
-    id(("cal-day", d.num_days_from_ce()))
+/// The calendar's cell beginning on `first`: a day, a month or a year.
+fn cell_id(scope: Scope, first: NaiveDate) -> crate::ui::Id {
+    id(("cal-cell", scope, first.num_days_from_ce()))
 }
 
-fn first_of_month(d: NaiveDate) -> NaiveDate {
-    d.with_day(1).unwrap_or(d)
-}
-
-fn clamp(d: NaiveDate) -> NaiveDate {
-    d.clamp(datecalc::picker_min_date(), datecalc::picker_max_date())
-}
-
-/// `d` moved by whole months (the day kept where the month has it, else
-/// its last), within the pickers' range.
-fn add_months(d: NaiveDate, months: i32) -> NaiveDate {
-    let moved = if months >= 0 {
-        d.checked_add_months(Months::new(months.unsigned_abs()))
-    } else {
-        d.checked_sub_months(Months::new(months.unsigned_abs()))
-    };
-    clamp(moved.unwrap_or(d))
-}
-
-fn add_days(d: NaiveDate, days: i64) -> NaiveDate {
-    let moved = if days >= 0 {
-        d.checked_add_days(Days::new(days as u64))
-    } else {
-        d.checked_sub_days(Days::new(days.unsigned_abs()))
-    };
-    clamp(moved.unwrap_or(d))
-}
-
-const MONTHS: [&str; 12] = [
-    "January",
-    "February",
-    "March",
-    "April",
-    "May",
-    "June",
-    "July",
-    "August",
-    "September",
-    "October",
-    "November",
-    "December",
-];
+/// The page's switch: the difference, then add or subtract.
+const MODES: [&str; 2] = ["date-diff", "date-add"];
 
 impl DatePage {
     pub fn new() -> DatePage {
@@ -100,8 +63,7 @@ impl DatePage {
         DatePage {
             state: DateCalculatorState::with_today(today),
             calendar: None,
-            cursor: today,
-            shown: today.with_day(1).unwrap_or(today),
+            days: Calendar::new(today),
             offsets: std::array::from_fn(|_| {
                 let mut e = TextEdit::new("0", 3);
                 e.digits_only = true;
@@ -134,18 +96,14 @@ impl DatePage {
                 if let Some(w) = which {
                     // Opened, the keys (and assistive technology) start on
                     // the date chosen.
-                    let d = self.date(w);
-                    self.shown = first_of_month(d);
-                    self.cursor = d;
-                    *cx.focus = Some(day_id(d));
+                    self.days = Calendar::new(self.date(w));
+                    *cx.focus = Some(self.keys_cell());
                 } else if let Some(w) = was {
                     *cx.focus = Some(id(("date-btn", w)));
                 }
             }
-            Msg::Month(delta) => {
-                let from = self.focused_day(*cx.focus);
-                self.cursor = add_months(from.unwrap_or(self.cursor), delta);
-                self.shown = first_of_month(self.cursor);
+            Msg::Turn(months) => {
+                self.days.turn(months);
                 // A month button with the focus keeps it: the keyboard's,
                 // or the pointer's, whose press gave it the focus (as
                 // GMNB's). Otherwise (an assistive technology's click
@@ -153,11 +111,14 @@ impl DatePage {
                 // new month's day, rather than be lost with the old
                 // month's (R16-L-03, as GMNB's).
                 if !NAV.iter().any(|&b| *cx.focus == Some(id(b))) {
-                    *cx.focus = Some(day_id(self.cursor));
+                    *cx.focus = Some(self.keys_cell());
                 }
             }
-            Msg::Pick(which, d) => {
-                let d = d.clamp(datecalc::picker_min_date(), datecalc::picker_max_date());
+            Msg::Pick(which, first) => {
+                let Some(d) = self.days.activate(first) else {
+                    *cx.focus = Some(self.keys_cell());
+                    return;
+                };
                 let dt = datecalc::utc_midnight(d);
                 match which {
                     0 => self.state.set_from_date(dt),
@@ -210,63 +171,65 @@ impl DatePage {
         }
     }
 
-    /// The open calendar's day that has the focus, if one has (only the
-    /// keys' day takes it).
-    fn focused_day(&self, focus: Option<crate::ui::Id>) -> Option<NaiveDate> {
-        let focus = focus?;
-        let lead = i64::from(self.shown.weekday().num_days_from_sunday());
-        let start = self.shown - chrono::Duration::days(lead);
-        (0..42)
-            .map(|i| start + chrono::Duration::days(i))
-            .find(|&d| day_id(d) == focus)
+    /// The open calendar's cell the keys are on, the one that takes the
+    /// focus.
+    fn keys_cell(&self) -> crate::ui::Id {
+        cell_id(self.days.scope(), self.days.cursor_cell())
     }
 
-    /// The open calendar's keys: the arrows move a day or a week, Page
-    /// Up/Down a month (with Shift a year), Home/End to the week's ends,
-    /// into the months around as they go; the focus follows. Space and
-    /// Enter pick the focused day however the calendar was opened: an
-    /// assistive technology's click or the pointer puts the focus on the
-    /// chosen day without the keyboard's ring, which the app's own Space
-    /// and Enter wait for (R16-L-03).
+    /// The page's keys: the open calendar's ([`Calendar::key`]), the focus
+    /// following them, else a focused selector's
+    /// ([`DatePage::selector_key`]). Space and Enter pick the focused day
+    /// however the calendar was opened: an assistive technology's click or
+    /// the pointer puts the focus on the chosen day without the keyboard's
+    /// ring, which the app's own Space and Enter wait for (R16-L-03).
     pub fn key(&mut self, kp: &KeyPress, cx: &mut Cx) -> bool {
-        if self.calendar.is_none() {
-            return false;
-        }
+        let Some(which) = self.calendar else {
+            return self.selector_key(kp, cx);
+        };
         // Space and Enter pick whatever is held with them (but Alt+Space),
         // as they activate any control (`input::control_key`, R18-L-02).
-        if matches!(kp.key, Key::Char(' ') | Key::Named(Named::Enter)) {
-            let picks = input::control_key(kp) == Some(input::ControlKey::Activate);
-            return match (self.calendar, self.focused_day(*cx.focus)) {
-                (Some(which), Some(d)) if picks => {
-                    self.update(Msg::Pick(which, d), cx);
-                    true
-                }
-                _ => false,
-            };
+        if input::control_key(kp) == Some(input::ControlKey::Activate) {
+            let on_cell = *cx.focus == Some(self.keys_cell());
+            if on_cell {
+                self.update(Msg::Pick(which, self.days.cursor_cell()), cx);
+            }
+            return on_cell;
         }
-        if kp.ctrl || kp.alt {
-            return false;
+        let moved = self.days.key(kp);
+        if moved {
+            *cx.focus = Some(self.keys_cell());
         }
-        let c = self.focused_day(*cx.focus).unwrap_or(self.cursor);
-        let weekday = i64::from(c.weekday().num_days_from_sunday());
-        let Key::Named(n) = kp.key else {
+        moved
+    }
+
+    /// The keys of a focused selector: upstream's combo boxes'
+    /// ([`input::selects`]) on the page's switch, whose lit half has the
+    /// focus, and one more or fewer on a years, months or days field.
+    fn selector_key(&mut self, kp: &KeyPress, cx: &mut Cx) -> bool {
+        let Some(focus) = *cx.focus else {
             return false;
         };
-        let to = match n {
-            Named::Left if !kp.shift => add_days(c, -1),
-            Named::Right if !kp.shift => add_days(c, 1),
-            Named::Up if !kp.shift => add_days(c, -7),
-            Named::Down if !kp.shift => add_days(c, 7),
-            Named::Home if !kp.shift => add_days(c, -weekday),
-            Named::End if !kp.shift => add_days(c, 6 - weekday),
-            Named::PageUp => add_months(c, if kp.shift { -12 } else { -1 }),
-            Named::PageDown => add_months(c, if kp.shift { 12 } else { 1 }),
+        let modes = MODES.map(id);
+        if let Some(at) = modes.iter().position(|&m| m == focus) {
+            let to = input::selects(kp, at, MODES.len());
+            if let Some(to) = to {
+                self.update(Msg::DiffMode(to == 0), cx);
+                *cx.focus = Some(modes[to]);
+            }
+            return to.is_some();
+        }
+        let step = match kp.key {
+            Key::Named(Named::Up) => 1,
+            Key::Named(Named::Down) => -1,
             _ => return false,
         };
-        self.cursor = to;
-        self.shown = first_of_month(to);
-        *cx.focus = Some(day_id(to));
-        true
+        let field = (0..3).find(|&i| offset_id(i) == focus);
+        if let Some(i) = field.filter(|_| !kp.ctrl && !kp.alt && !kp.shift) {
+            self.set_offset(i, self.offset(i) + step);
+            return true;
+        }
+        false
     }
 
     /// Where the focus lands on the page: what it calculates, upstream's
@@ -354,7 +317,7 @@ impl DatePage {
             seg.cell(1, 2, 0, 1, ctl::SEGMENTED_GAP),
         );
         f.button(
-            id("date-diff"),
+            id(MODES[0]),
             a,
             S::DATE_DIFFERENCE_OPTION,
             SMALL,
@@ -363,8 +326,12 @@ impl DatePage {
             Some(diff),
             true,
         );
+        // One stop for Tab, as upstream's combo box: the half that is on.
+        if !diff {
+            f.no_tab_stop(id(MODES[0]));
+        }
         f.button(
-            id("date-add"),
+            id(MODES[1]),
             b,
             S::DATE_ADD_SUBTRACT_OPTION,
             SMALL,
@@ -373,6 +340,9 @@ impl DatePage {
             Some(!diff),
             true,
         );
+        if diff {
+            f.no_tab_stop(id(MODES[1]));
+        }
         let mut y = seg.bottom() + md::SWITCH_GAP;
         if diff {
             self.date_button(
@@ -557,14 +527,11 @@ impl DatePage {
         f.card(card, shape::POPUP_RADIUS);
         let inner = card.inset(md::CALENDAR_PAD);
         let (head, grid) = inner.take_top(md::CALENDAR_HEAD_H);
-        let title = format!(
-            "{} {}",
-            MONTHS[self.shown.month0() as usize],
-            self.shown.year()
-        );
+        let title = self.days.title();
         let title_rect = head.inset_xy(md::CALENDAR_TITLE_INSET, 0.0);
         f.label(title_rect, &title, STRONG, t.fg, Align::Center);
-        // The month, a heading (as GMNB's), said when it changes.
+        // The month (or year, or decade), a heading (as GMNB's), said when
+        // it changes.
         if let Some(n) = f.node(
             id("cal-title"),
             accesskit::Role::Heading,
@@ -573,122 +540,80 @@ impl DatePage {
         ) {
             n.live = true;
         }
-        let (min, max) = (datecalc::picker_min_date(), datecalc::picker_max_date());
         let (left, rest) = head.take_left(md::CALENDAR_ARROWS_W);
         let (left2, _) = rest.take_left(md::CALENDAR_ARROWS_W);
         let (right, rest) = head.take_right(md::CALENDAR_ARROWS_W);
         let (right2, _) = rest.take_right(md::CALENDAR_ARROWS_W);
-        for (bid, r, icon, name, delta, enabled) in [
-            (
-                NAV[0],
-                left,
-                "M17 6l-6 6 6 6M11 6l-6 6 6 6",
-                "Previous year",
-                -12,
-                self.shown > first_of_month(min),
-            ),
-            (
-                NAV[1],
-                left2,
-                appcore::icons::CHEVRON_LEFT,
-                "Previous month",
-                -1,
-                self.shown > first_of_month(min),
-            ),
-            (
-                NAV[2],
-                right2,
-                "M9 6l6 6-6 6",
-                "Next month",
-                1,
-                self.shown < first_of_month(max),
-            ),
-            (
-                NAV[3],
-                right,
-                "M7 6l6 6-6 6M13 6l6 6-6 6",
-                "Next year",
-                12,
-                self.shown < first_of_month(max),
-            ),
-        ] {
-            f.icon_button(
-                id(bid),
-                r,
-                icon,
-                name,
-                msg(Msg::Month(delta)),
-                enabled,
-                None,
-            );
-        }
-        let (dow, days) = grid.take_top(md::CALENDAR_WEEKDAY_H);
-        for (i, d) in ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"]
+        for (((bid, r), icon), arrow) in NAV
             .into_iter()
-            .enumerate()
+            .zip([left, left2, right2, right])
+            .zip([
+                "M17 6l-6 6 6 6M11 6l-6 6 6 6",
+                appcore::icons::CHEVRON_LEFT,
+                "M9 6l6 6-6 6",
+                "M7 6l6 6-6 6M13 6l6 6-6 6",
+            ])
+            .zip(self.days.arrows())
         {
-            f.label(
-                dow.cell(1, 7, 0, i, md::CALENDAR_GRID_GAP),
-                d,
-                CAPTION,
-                t.fg_dim,
-                Align::Center,
-            );
+            if let Some((name, months, enabled)) = arrow {
+                let turn = msg(Msg::Turn(months));
+                f.icon_button(id(bid), r, icon, name, turn, enabled, None);
+            }
         }
-        let selected = self.date(which);
+        let scope = self.days.scope();
+        let (columns, rows) = scope.grid();
+        // Weekdays over a month's days; months and years have the room.
+        let mut cells = grid;
+        if scope == Scope::Month {
+            let (dow, days) = grid.take_top(md::CALENDAR_WEEKDAY_H);
+            cells = days;
+            for (i, d) in ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"]
+                .into_iter()
+                .enumerate()
+            {
+                f.label(
+                    dow.cell(1, 7, 0, i, md::CALENDAR_GRID_GAP),
+                    d,
+                    CAPTION,
+                    t.fg_dim,
+                    Align::Center,
+                );
+            }
+        }
         let today = Local::now().date_naive();
-        let lead = self.shown.weekday().num_days_from_sunday() as i64;
-        let start = self.shown - chrono::Duration::days(lead);
-        for i in 0..42 {
-            let d = start + chrono::Duration::days(i);
-            let c = days.cell(
-                6,
-                7,
-                (i / 7) as usize,
-                (i % 7) as usize,
-                md::CALENDAR_GRID_GAP,
-            );
-            let in_month = d.month() == self.shown.month();
-            let enabled = d >= min && d <= max;
-            let did = day_id(d);
-            let sel = d == selected;
-            let label = d.day().to_string();
-            if sel {
+        for (i, cell) in self.days.cells(today).into_iter().enumerate() {
+            let gap = md::CALENDAR_GRID_GAP;
+            let c = cells.cell(rows, columns, i / columns, i % columns, gap);
+            if cell.chosen {
                 f.cv.rounded(c, c.h / 2.0, t.accent);
-            } else if d == today {
+            } else if cell.today {
                 f.cv.rounded_border(c, c.h / 2.0, t.accent_text, md::TODAY_BORDER);
             }
-            if enabled {
-                f.row(
-                    did,
-                    c,
-                    msg(Msg::Pick(which, d)),
-                    false,
-                    &datecalc::format_long_date(&datecalc::utc_midnight(d)),
-                );
+            if cell.enabled {
+                let cid = cell_id(scope, cell.first);
+                let pick = msg(Msg::Pick(which, cell.first));
+                f.row(cid, c, pick, false, &cell.name);
                 // Drawn as the accent circle above; tell AT which it is,
-                // and which is today (as GMNB's). One day takes Tab: the
-                // one the keys are on.
-                let keys_here = d == self.cursor;
+                // and which is today (as GMNB's).
                 if let Some(n) = f.nodes.as_mut().and_then(|v| v.last_mut()) {
-                    n.selected = Some(sel);
-                    n.focusable = keys_here;
-                    if d == today {
+                    n.selected = Some(cell.chosen);
+                    if cell.today && scope == Scope::Month {
                         n.description = Some(("Today".into(), None));
                     }
                 }
-                if let Some(h) = f.hits.last_mut() {
-                    h.focusable = keys_here;
+                // One cell takes Tab: the one the keys are on.
+                if !cell.cursor {
+                    f.no_tab_stop(cid);
                 }
             }
-            let color = if sel {
+            let color = if cell.chosen {
                 t.on_accent
-            } else if !in_month || !enabled {
+            } else if !cell.inside || !cell.enabled {
                 t.fg_faint
             } else {
                 t.fg
             };
-            f.label(c, &label, SMALL, color, Align::Center);
+            f.label(c, &cell.label, SMALL, color, Align::Center);
         }
     }
 }
@@ -696,6 +621,69 @@ impl DatePage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn day_id(d: NaiveDate) -> crate::ui::Id {
+        cell_id(Scope::Month, d)
+    }
+
+    /// `f` told of the page's messages and keys, the focus on `focus`.
+    fn with_cx<R>(focus: &mut Option<crate::ui::Id>, f: impl FnOnce(&mut Cx) -> R) -> R {
+        f(&mut Cx {
+            toasts: &mut Vec::new(),
+            clipboard: None,
+            wide: true,
+            focus,
+            language_separator: '.',
+        })
+    }
+
+    /// Ctrl+Up shows the year's months and Ctrl+Down the days again, the
+    /// focus on the keys' cell; a month picked shows its days, with the
+    /// calendar still open; Home is the month's first day.
+    #[test]
+    fn the_calendar_shows_months_and_years() {
+        let mut d = DatePage::new();
+        let mut focus = None;
+        with_cx(&mut focus, |cx| {
+            d.update(Msg::Calendar(Some(0)), cx);
+            assert!(d.key(&KeyPress::named(Named::Home), cx));
+            let first = d.days.cursor();
+            assert_eq!(first.day(), 1);
+            assert_eq!(*cx.focus, Some(day_id(first)));
+            assert!(d.key(&KeyPress::named(Named::Up).ctrl(), cx));
+            assert_eq!(*cx.focus, Some(cell_id(Scope::Year, first)));
+            assert!(d.key(&KeyPress::named(Named::Enter), cx));
+            assert_eq!((d.calendar, d.days.scope()), (Some(0), Scope::Month));
+            assert_eq!(*cx.focus, Some(day_id(first)));
+        });
+    }
+
+    /// The page's switch takes a combo box's keys, the focus with them, and
+    /// Up and Down count a years, months or days field.
+    #[test]
+    fn the_selectors_take_a_combo_boxes_keys() {
+        let mut d = DatePage::new();
+        let mut focus = Some(id(MODES[0]));
+        with_cx(&mut focus, |cx| {
+            for (key, diff) in [
+                (Named::Down, false),
+                (Named::Down, false),
+                (Named::Up, true),
+                (Named::End, false),
+                (Named::Home, true),
+            ] {
+                assert!(d.key(&KeyPress::named(key), cx), "{key:?}");
+                assert_eq!(d.state.is_date_diff_mode(), diff, "{key:?}");
+                assert_eq!(*cx.focus, Some(id(MODES[usize::from(!diff)])));
+            }
+            *cx.focus = Some(offset_id(1));
+            for (key, months) in [(Named::Up, 1), (Named::Down, 0), (Named::Down, 0)] {
+                assert!(d.key(&KeyPress::named(key), cx));
+                assert_eq!(d.state.months_offset(), months);
+                assert_eq!(d.offsets[1].text, months.to_string());
+            }
+        });
+    }
 
     /// R16-L-03: however the calendar was opened (an assistive technology's
     /// click leaves the focus on the chosen day without the keyboard's
@@ -737,7 +725,7 @@ mod tests {
         ] {
             d.update(Msg::Calendar(Some(0)), &mut cx);
             assert!(d.key(&KeyPress::named(Named::Right), &mut cx));
-            let day = d.cursor;
+            let day = d.days.cursor();
             assert!(d.key(&held, &mut cx), "{held:?}");
             assert_eq!((d.calendar, d.date(0)), (None, day), "{held:?}");
             assert_eq!(*cx.focus, Some(opener));
@@ -755,22 +743,23 @@ mod tests {
 
         // Reopened on the chosen date; "Next month" by assistive technology.
         d.update(Msg::Calendar(Some(0)), &mut cx);
-        d.update(Msg::Month(1), &mut cx);
-        let next = add_months(today, 1);
-        assert_eq!((d.cursor, d.shown), (next, first_of_month(next)));
+        d.update(Msg::Turn(1), &mut cx);
+        let next = today + chrono::Months::new(1);
+        assert_eq!(d.days.cursor(), next);
         assert_eq!(*cx.focus, Some(day_id(next)));
         assert!(d.key(&KeyPress::named(Named::Right), &mut cx));
-        assert_eq!(*cx.focus, Some(day_id(add_days(next, 1))));
+        let after = next.succ_opt().unwrap();
+        assert_eq!(*cx.focus, Some(day_id(after)));
         assert!(d.key(&KeyPress::named(Named::Enter), &mut cx));
-        assert_eq!(d.date(0), add_days(next, 1));
+        assert_eq!(d.date(0), after);
         assert_eq!(*cx.focus, Some(opener));
 
         // From the keyboard, on the month button.
         d.update(Msg::Calendar(Some(1)), &mut cx);
         *cx.focus = Some(id(NAV[2]));
-        d.update(Msg::Month(1), &mut cx);
+        d.update(Msg::Turn(1), &mut cx);
         assert_eq!(*cx.focus, Some(id(NAV[2])));
-        assert_eq!(d.cursor, add_months(d.date(1), 1));
+        assert_eq!(d.days.cursor(), d.date(1) + chrono::Months::new(1));
         // Space there is the button's, not a pick.
         assert!(!d.key(&KeyPress::char(' '), &mut cx));
         assert_eq!(d.calendar, Some(1));

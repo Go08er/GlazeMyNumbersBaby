@@ -9,23 +9,21 @@
 //! between "Previous month"/"Next month" (and year) buttons. Sunday comes
 //! first, as in upstream's en-US picker and DGMNB's.
 //!
-//! Keys: Tab reaches the four buttons and one day (the one the keys are
-//! on); the arrow keys move a day or a week, Page Up/Down a month (with
-//! Shift a year), Home/End to the week's ends, crossing into the months
-//! around as they go; Space or Enter picks the day, as a click does. The
-//! focus, the keys' day and what the focused day is called stay in step:
-//! the month buttons move the focus with the keys when a day had it (an
-//! assistive technology's click), and each opening starts again on the
-//! date chosen ([`DayGrid::show_chosen`]).
+//! What it shows and where the keys go are `appcore::calendar`'s: a year's
+//! months and a decade's years too (Ctrl+Up). Tab reaches the arrows and
+//! one cell, the one the keys are on; Space or Enter activates it, as a
+//! click does. The focus stays with the keys: an arrow about the heading
+//! moves it when a cell had it (an assistive technology's click), and each
+//! opening starts again on the date chosen ([`DayGrid::show_chosen`]).
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use chrono::{Datelike, Days, Local, Months, NaiveDate};
-use gtk::gdk;
+use chrono::{Local, NaiveDate};
 use gtk::glib;
 use gtk::prelude::*;
 
+use appcore::calendar::{Calendar, Scope};
 use appcore::metrics::date as md;
 use gmnb_theme::Style;
 
@@ -42,56 +40,66 @@ const WEEKDAYS: [&str; 7] = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];
 pub struct DayGrid {
     root: gtk::Box,
     title: gtk::Label,
-    /// Previous year, previous month, next month, next year.
+    /// The arrows about the heading, in [`Calendar::arrows`]' order.
     nav: [gtk::Button; 4],
     nav_icons: [PathIcon; 4],
-    days: Vec<gtk::Button>,
-    /// The first of the month shown.
-    shown: Cell<NaiveDate>,
-    /// The date chosen.
-    selected: Cell<NaiveDate>,
-    /// The day the keys are on: the one day Tab reaches.
-    cursor: Cell<NaiveDate>,
+    weekdays: gtk::Grid,
+    /// A month's days, then a year's months or a decade's years: one of
+    /// the two is shown.
+    cells: [Cells; 2],
+    calendar: Cell<Calendar>,
     picked: RefCell<Vec<Picked>>,
 }
 
-/// One of the month and year arrows: an icon button, DGMNB's 36 square.
-fn nav_button(icon: &str, name: &str) -> (gtk::Button, PathIcon) {
+/// A list named by the heading, so moving into it says which month it is;
+/// each cell a list item, as DGMNB's (GTK reads an "option" as an option
+/// pane).
+struct Cells {
+    grid: gtk::Grid,
+    buttons: Vec<gtk::Button>,
+}
+
+impl Cells {
+    fn new(scope: Scope, title: &gtk::Label) -> Self {
+        let gap = md::CALENDAR_GRID_GAP as i32;
+        let grid = gtk::Grid::builder()
+            .accessible_role(gtk::AccessibleRole::List)
+            .row_homogeneous(true)
+            .column_homogeneous(true)
+            .row_spacing(gap)
+            .column_spacing(gap)
+            .vexpand(true)
+            .build();
+        grid.update_relation(&[gtk::accessible::Relation::LabelledBy(&[title.upcast_ref()])]);
+        let (columns, rows) = scope.grid();
+        let buttons = (0..columns * rows)
+            .map(|i| {
+                let b = gtk::Button::builder()
+                    .accessible_role(gtk::AccessibleRole::ListItem)
+                    .css_classes(["wc-day"])
+                    .build();
+                grid.attach(&b, (i % columns) as i32, (i / columns) as i32, 1, 1);
+                b
+            })
+            .collect();
+        Cells { grid, buttons }
+    }
+}
+
+/// One of the arrows about the heading: an icon button, DGMNB's 36 square.
+fn nav_button(icon: &str) -> (gtk::Button, PathIcon) {
     let icon = PathIcon::new(icon, 18);
     let b = gtk::Button::builder()
         .child(&icon)
-        .tooltip_text(name)
         .css_classes(["wc-days-nav"])
         .build();
     let side = md::CALENDAR_ARROWS_W as i32;
     b.set_size_request(side, side);
-    b.update_property(&[gtk::accessible::Property::Label(name)]);
     (b, icon)
 }
 
-/// The days the grid shows for the month starting `first`: from the Sunday
-/// on or before it, six weeks.
-fn first_cell(first: NaiveDate) -> NaiveDate {
-    first - Days::new(u64::from(first.weekday().num_days_from_sunday()))
-}
-
-fn clamp(d: NaiveDate) -> NaiveDate {
-    d.clamp(datecalc::picker_min_date(), datecalc::picker_max_date())
-}
-
-fn first_of_month(d: NaiveDate) -> NaiveDate {
-    d.with_day(1).unwrap_or(d)
-}
-
-/// `d` moved by `months` (whole months, the day kept where the month has
-/// it, else its last), within the pickers' range.
-fn add_months(d: NaiveDate, months: i32) -> NaiveDate {
-    let moved = if months >= 0 {
-        d.checked_add_months(Months::new(months.unsigned_abs()))
-    } else {
-        d.checked_sub_months(Months::new(months.unsigned_abs()))
-    };
-    clamp(moved.unwrap_or(d))
+fn today() -> NaiveDate {
+    Local::now().date_naive()
 }
 
 impl DayGrid {
@@ -103,10 +111,10 @@ impl DayGrid {
             .build();
         title.update_property(&[gtk::accessible::Property::Level(2)]);
         let [(n0, i0), (n1, i1), (n2, i2), (n3, i3)] = [
-            nav_button(DOUBLE_LEFT, "Previous year"),
-            nav_button(paths::CHEVRON_LEFT, "Previous month"),
-            nav_button(CHEVRON_RIGHT, "Next month"),
-            nav_button(DOUBLE_RIGHT, "Next year"),
+            nav_button(DOUBLE_LEFT),
+            nav_button(paths::CHEVRON_LEFT),
+            nav_button(CHEVRON_RIGHT),
+            nav_button(DOUBLE_RIGHT),
         ];
         let (nav, nav_icons) = ([n0, n1, n2, n3], [i0, i1, i2, i3]);
         // DGMNB's card: a 36 px head, a 26 px row of weekdays, six rows of
@@ -119,13 +127,12 @@ impl DayGrid {
         head.append(&nav[2]);
         head.append(&nav[3]);
 
-        let gap = md::CALENDAR_GRID_GAP as i32;
-        let grid = gtk::Grid::builder()
+        let weekdays = gtk::Grid::builder()
             .column_homogeneous(true)
-            .column_spacing(gap)
+            .column_spacing(md::CALENDAR_GRID_GAP as i32)
             .css_classes(["wc-days-grid"])
             .build();
-        grid.set_size_request(-1, md::CALENDAR_WEEKDAY_H as i32);
+        weekdays.set_size_request(-1, md::CALENDAR_WEEKDAY_H as i32);
         // The weekdays are read with each day's date; drawn only.
         for (c, w) in WEEKDAYS.into_iter().enumerate() {
             let l = gtk::Label::builder()
@@ -133,28 +140,12 @@ impl DayGrid {
                 .accessible_role(gtk::AccessibleRole::Presentation)
                 .css_classes(["wc-days-weekday"])
                 .build();
-            grid.attach(&l, c as i32, 0, 1, 1);
+            weekdays.attach(&l, c as i32, 0, 1, 1);
         }
-        // A list named by the month (the heading's text), so moving into
-        // it says which month it is; each day a list item, as DGMNB's (GTK
-        // reads an "option" as an option pane).
-        let days_box = gtk::Grid::builder()
-            .accessible_role(gtk::AccessibleRole::List)
-            .row_homogeneous(true)
-            .column_homogeneous(true)
-            .row_spacing(gap)
-            .column_spacing(gap)
-            .vexpand(true)
-            .build();
-        days_box.update_relation(&[gtk::accessible::Relation::LabelledBy(&[title.upcast_ref()])]);
-        let mut days = Vec::with_capacity(42);
-        for i in 0..42 {
-            let b = gtk::Button::builder()
-                .accessible_role(gtk::AccessibleRole::ListItem)
-                .css_classes(["wc-day"])
-                .build();
-            days_box.attach(&b, i % 7, i / 7, 1, 1);
-            days.push(b);
+        let cells = [Scope::Month, Scope::Year].map(|scope| Cells::new(scope, &title));
+        let both = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        for c in &cells {
+            both.append(&c.grid);
         }
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
         root.add_css_class("wc-days");
@@ -167,91 +158,75 @@ impl DayGrid {
         root.set_margin_start(pad);
         root.set_margin_end(pad);
         root.append(&head);
-        root.append(&grid);
-        root.append(&days_box);
+        root.append(&weekdays);
+        root.append(&both);
 
-        let today = Local::now().date_naive();
         let this = Rc::new(DayGrid {
             root,
             title,
             nav,
             nav_icons,
-            days,
-            shown: Cell::new(first_of_month(today)),
-            selected: Cell::new(today),
-            cursor: Cell::new(today),
+            weekdays,
+            cells,
+            calendar: Cell::new(Calendar::new(today())),
             picked: RefCell::default(),
         });
 
-        for (b, months) in this.nav.iter().zip([-12, -1, 1, 12]) {
+        for (i, b) in this.nav.iter().enumerate() {
             let weak = Rc::downgrade(&this);
             b.connect_clicked(move |_| {
-                if let Some(g) = weak.upgrade() {
-                    // Clicked from the keyboard, the button keeps the focus.
-                    // Clicked by assistive technology while a day has it,
-                    // the focus moves with the keys to the new month's day,
-                    // rather than stay on a button now showing another
-                    // date (R16-L-02).
-                    let from = g.focused_day();
-                    let c = from.unwrap_or(g.cursor.get());
-                    g.move_cursor(add_months(c, months), from.is_some());
-                    // The heading changed under a button that kept the
-                    // focus: say the month.
-                    g.title
-                        .announce(&g.title.text(), gtk::AccessibleAnnouncementPriority::Medium);
-                }
+                let Some(g) = weak.upgrade() else { return };
+                let mut calendar = g.calendar.get();
+                let Some((_, months, _)) = calendar.arrows()[i] else {
+                    return;
+                };
+                calendar.turn(months);
+                g.calendar.set(calendar);
+                // Clicked from the keyboard, the button keeps the focus.
+                // Clicked by assistive technology while a cell has it, the
+                // focus moves with the keys, rather than stay on a button
+                // now showing another date (R16-L-02).
+                g.render(
+                    g.cells
+                        .iter()
+                        .flat_map(|c| &c.buttons)
+                        .any(|b| b.is_focus()),
+                );
+                // The heading changed under a button that kept the focus:
+                // say it.
+                g.title
+                    .announce(&g.title.text(), gtk::AccessibleAnnouncementPriority::Medium);
             });
         }
-        for (i, b) in this.days.iter().enumerate() {
-            let weak = Rc::downgrade(&this);
-            b.connect_clicked(move |_| {
-                if let Some(g) = weak.upgrade() {
-                    let d = first_cell(g.shown.get()) + Days::new(i as u64);
-                    g.pick(clamp(d));
-                }
-            });
+        for cells in &this.cells {
+            for (i, b) in cells.buttons.iter().enumerate() {
+                let weak = Rc::downgrade(&this);
+                b.connect_clicked(move |_| {
+                    if let Some(g) = weak.upgrade() {
+                        g.activate(i);
+                    }
+                });
+            }
         }
         let keys = gtk::EventControllerKey::new();
         {
             let weak = Rc::downgrade(&this);
-            keys.connect_key_pressed(move |_, key, _, mods| {
-                let Some(g) = weak.upgrade() else {
-                    return glib::Propagation::Proceed;
-                };
-                if mods.intersects(gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::ALT_MASK) {
-                    return glib::Propagation::Proceed;
+            keys.connect_key_pressed(move |_, key, code, mods| {
+                if let Some(g) = weak.upgrade()
+                    && let Some(kp) = crate::keymap::key_press(key, code, mods)
+                {
+                    let mut calendar = g.calendar.get();
+                    if calendar.key(&kp) {
+                        g.calendar.set(calendar);
+                        g.render(true);
+                        return glib::Propagation::Stop;
+                    }
                 }
-                let shift = mods.contains(gdk::ModifierType::SHIFT_MASK);
-                // From the day focused (always the keys' own, but should
-                // they differ, the one announced).
-                let c = g.focused_day().unwrap_or(g.cursor.get());
-                let weekday = i64::from(c.weekday().num_days_from_sunday());
-                let by_days = |n: i64| {
-                    let moved = if n >= 0 {
-                        c.checked_add_days(Days::new(n as u64))
-                    } else {
-                        c.checked_sub_days(Days::new(n.unsigned_abs()))
-                    };
-                    clamp(moved.unwrap_or(c))
-                };
-                use gdk::Key;
-                let to = match key {
-                    Key::Left | Key::KP_Left if !shift => by_days(-1),
-                    Key::Right | Key::KP_Right if !shift => by_days(1),
-                    Key::Up | Key::KP_Up if !shift => by_days(-7),
-                    Key::Down | Key::KP_Down if !shift => by_days(7),
-                    Key::Home | Key::KP_Home if !shift => by_days(-weekday),
-                    Key::End | Key::KP_End if !shift => by_days(6 - weekday),
-                    Key::Page_Up | Key::KP_Page_Up => add_months(c, if shift { -12 } else { -1 }),
-                    Key::Page_Down | Key::KP_Page_Down => add_months(c, if shift { 12 } else { 1 }),
-                    _ => return glib::Propagation::Proceed,
-                };
-                g.move_cursor(to, true);
-                glib::Propagation::Stop
+                glib::Propagation::Proceed
             });
         }
-        days_box.add_controller(keys);
-        this.render();
+        both.add_controller(keys);
+        this.render(false);
         this
     }
 
@@ -271,34 +246,23 @@ impl DayGrid {
 
     /// Shows `d`'s month with `d` chosen and the keys on it.
     pub fn set_date(&self, d: NaiveDate) {
-        let d = clamp(d);
-        self.selected.set(d);
-        self.cursor.set(d);
-        self.shown.set(first_of_month(d));
-        self.render();
+        self.calendar.set(Calendar::new(d));
+        self.render(false);
     }
 
     /// Shows the chosen date's month with the keys on it again, whatever
     /// was browsed since: each time the picker opens, it starts on the
     /// date chosen, shown and selected (R16-L-02).
     pub fn show_chosen(&self) {
-        let d = self.selected.get();
-        self.cursor.set(d);
-        self.shown.set(first_of_month(d));
-        self.render();
+        self.set_date(self.calendar.get().chosen());
     }
 
-    /// Puts the keyboard's focus on the day the keys are on.
+    /// Puts the keyboard's focus on the cell the keys are on.
     pub fn focus_day(&self) {
-        if let Some(b) = self.button(self.cursor.get()) {
+        // The one that takes it ([`DayGrid::render`]).
+        if let Some(b) = self.shown().buttons.iter().find(|b| b.is_focusable()) {
             b.grab_focus();
         }
-    }
-
-    /// The date of the day button that has the focus, if one has.
-    fn focused_day(&self) -> Option<NaiveDate> {
-        let i = self.days.iter().position(|b| b.is_focus())?;
-        Some(clamp(first_cell(self.shown.get()) + Days::new(i as u64)))
     }
 
     /// Calls `f` with each date picked (clicked, or Space/Enter).
@@ -306,58 +270,56 @@ impl DayGrid {
         self.picked.borrow_mut().push(Box::new(f));
     }
 
-    fn pick(&self, d: NaiveDate) {
-        self.selected.set(d);
-        self.cursor.set(d);
-        self.render();
-        for f in self.picked.borrow().iter() {
-            f(d);
+    fn shown(&self) -> &Cells {
+        &self.cells[usize::from(self.calendar.get().scope() != Scope::Month)]
+    }
+
+    /// The `i`th cell clicked: a day picked, a month or a year opened.
+    fn activate(&self, i: usize) {
+        let mut calendar = self.calendar.get();
+        let Some(cell) = calendar.cells(today()).into_iter().nth(i) else {
+            return;
+        };
+        let picked = calendar.activate(cell.first);
+        self.calendar.set(calendar);
+        self.render(picked.is_none());
+        if let Some(d) = picked {
+            for f in self.picked.borrow().iter() {
+                f(d);
+            }
         }
     }
 
-    fn button(&self, d: NaiveDate) -> Option<&gtk::Button> {
-        let i = (d - first_cell(self.shown.get())).num_days();
-        usize::try_from(i).ok().and_then(|i| self.days.get(i))
-    }
-
-    /// Moves the keys to `d`, showing its month if it isn't shown; with
-    /// `focus`, the focus too.
-    fn move_cursor(&self, d: NaiveDate, focus: bool) {
-        self.cursor.set(d);
-        if first_of_month(d) != self.shown.get() {
-            self.shown.set(first_of_month(d));
+    /// Shows the calendar as it is; with `focus`, the focus on the cell
+    /// the keys are on.
+    fn render(&self, focus: bool) {
+        let calendar = self.calendar.get();
+        self.title.set_text(&calendar.title());
+        for (b, arrow) in self.nav.iter().zip(calendar.arrows()) {
+            b.set_visible(arrow.is_some());
+            if let Some((name, _, more)) = arrow {
+                b.set_tooltip_text(Some(name));
+                b.update_property(&[gtk::accessible::Property::Label(name)]);
+                b.set_sensitive(more);
+            }
         }
-        self.render();
-        if focus {
-            self.focus_day();
-        }
-    }
-
-    fn render(&self) {
-        let shown = self.shown.get();
-        self.title.set_text(&shown.format("%B %Y").to_string());
-        let (min, max) = (datecalc::picker_min_date(), datecalc::picker_max_date());
-        let today = Local::now().date_naive();
-        let start = first_cell(shown);
-        for (i, b) in self.days.iter().enumerate() {
-            let d = start + Days::new(i as u64);
-            b.set_label(&d.day().to_string());
+        self.weekdays.set_visible(calendar.scope() == Scope::Month);
+        let shown = self.shown();
+        for (b, cell) in shown.buttons.iter().zip(calendar.cells(today())) {
+            b.set_label(&cell.label);
             // A button with a label is labelled by it: named by the date.
             b.reset_relation(gtk::AccessibleRelation::LabelledBy);
-            b.update_property(&[gtk::accessible::Property::Label(
-                &datecalc::format_long_date(&datecalc::utc_midnight(d)),
-            )]);
-            if d == today {
+            b.update_property(&[gtk::accessible::Property::Label(&cell.name)]);
+            if cell.today && calendar.scope() == Scope::Month {
                 b.update_property(&[gtk::accessible::Property::Description("Today")]);
             } else {
                 b.reset_property(gtk::AccessibleProperty::Description);
             }
-            let selected = d == self.selected.get();
-            b.update_state(&[gtk::accessible::State::Selected(Some(selected))]);
+            b.update_state(&[gtk::accessible::State::Selected(Some(cell.chosen))]);
             for (on, class) in [
-                (d.month() != shown.month(), "wc-day-other"),
-                (d == today, "wc-day-today"),
-                (selected, "wc-day-selected"),
+                (!cell.inside, "wc-day-other"),
+                (cell.today, "wc-day-today"),
+                (cell.chosen, "wc-day-selected"),
             ] {
                 if on {
                     b.add_css_class(class);
@@ -365,36 +327,18 @@ impl DayGrid {
                     b.remove_css_class(class);
                 }
             }
-            b.set_sensitive(d >= min && d <= max);
-            // One day takes Tab's focus: the one the keys are on.
-            b.set_focusable(d == self.cursor.get());
+            b.set_sensitive(cell.enabled);
+            // One cell takes Tab's focus: the one the keys are on.
+            b.set_focusable(cell.cursor);
         }
-        let first = first_of_month(min);
-        let last = first_of_month(max);
-        self.nav[0].set_sensitive(add_months(shown, -12) >= first && shown > first);
-        self.nav[1].set_sensitive(shown > first);
-        self.nav[2].set_sensitive(shown < last);
-        self.nav[3].set_sensitive(shown < last);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Six weeks from the Sunday on or before the 1st; whole months keep
-    /// the day where they have it, else take their last; nothing leaves
-    /// the pickers' range (1601-2550).
-    #[test]
-    fn days_and_months_move_as_a_calendar_does() {
-        let d = |y, m, day| NaiveDate::from_ymd_opt(y, m, day).unwrap();
-        // October 2026 starts on a Thursday.
-        assert_eq!(first_cell(d(2026, 10, 1)), d(2026, 9, 27));
-        assert_eq!(first_cell(d(2026, 11, 1)), d(2026, 11, 1));
-        assert_eq!(add_months(d(2026, 1, 31), 1), d(2026, 2, 28));
-        assert_eq!(add_months(d(2024, 3, 31), -1), d(2024, 2, 29));
-        assert_eq!(add_months(d(2026, 10, 6), -12), d(2025, 10, 6));
-        assert_eq!(add_months(d(1601, 3, 1), -12), d(1601, 1, 1));
-        assert_eq!(add_months(d(2550, 11, 30), 12), d(2550, 12, 31));
+        // The other cells go once the focus has left them, or GTK would
+        // put it somewhere of its own choosing.
+        shown.grid.set_visible(true);
+        if focus {
+            self.focus_day();
+        }
+        for c in &self.cells {
+            c.grid.set_visible(std::ptr::eq(c, shown));
+        }
     }
 }

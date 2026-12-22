@@ -570,6 +570,24 @@ pub fn closed_list_key(kp: &KeyPress) -> Option<ClosedList> {
     }
 }
 
+/// Which of `count` choices `kp` selects on a selector focused with choice
+/// `at` selected, as a closed combo box has it: Up and Down the one before
+/// and after (the first and the last stay), Home and End the first and the
+/// last, whatever is held but Alt, with which the arrows open a combo box's
+/// list (WinUI's `ComboBox::MainKeyDown`, ComboBox_Partial.cpp:3091-3108 at
+/// fd1299e0). `None` for any other key.
+pub fn selects(kp: &KeyPress, at: usize, count: usize) -> Option<usize> {
+    let last = count.saturating_sub(1);
+    match kp.key {
+        _ if kp.alt => None,
+        Key::Named(Named::Up) => Some(at.saturating_sub(1)),
+        Key::Named(Named::Down) => Some((at + 1).min(last)),
+        Key::Named(Named::Home) => Some(0),
+        Key::Named(Named::End) => Some(last),
+        _ => None,
+    }
+}
+
 /// How far a result too long for its place has been scrolled, from its
 /// start, once it scrolls to the left or the right: by 70 % of what shows,
 /// as upstream's does with its arrow buttons and the Left and Right keys
