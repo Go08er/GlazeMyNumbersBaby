@@ -28,6 +28,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 pub(crate) use explicit::ExplicitSampler;
 pub use ifn::IntervalFn;
 pub use relation::RelationFn;
+#[cfg(feature = "mpfr-oracle")]
+#[doc(hidden)]
+pub use relation::probe as relation_probe;
 
 /// A point in world coordinates.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

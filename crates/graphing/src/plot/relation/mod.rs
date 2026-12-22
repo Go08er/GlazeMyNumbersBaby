@@ -30,6 +30,7 @@
 mod field;
 mod search;
 mod shape;
+mod tape;
 
 use super::{Cancel, Plot, PlotOptions};
 use crate::ast::Expr;
@@ -40,6 +41,8 @@ use crate::interval::{Dec, DecInterval, Interval};
 use crate::viewport::Viewport;
 
 pub(crate) use field::Field;
+#[cfg(feature = "mpfr-oracle")]
+pub use field::probe;
 
 /// A closed rectangle of the plane.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -49,8 +52,6 @@ pub(crate) struct Rect {
 }
 
 impl Rect {
-    // (Not used yet: for values and signs proven at a point.)
-    #[allow(dead_code)]
     pub(crate) fn point(x: f64, y: f64) -> Rect {
         Rect {
             x: Interval::point(x),
