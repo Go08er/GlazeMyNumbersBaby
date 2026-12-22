@@ -160,6 +160,15 @@ and why.
   do nothing while they show; Escape takes back a letter typed, then the
   hints, and does nothing else (in the original the calculator has that
   Escape too, and clears).
+- **Graphing's keys** are the original's: Ctrl with plus, minus and 0
+  zoom and go between the automatic and the manual view, and tracing lasts
+  while the graph has the focus, its cursor moved by the held arrows every
+  10 ms. What differs:
+  **The trace cursor follows the curve.** The original draws its cursor
+  apart from the point it traces, and the arrows move that; here only the
+  point is drawn, so the cursor goes back to the curve after each step.
+  **The automatic view is fitted as an equation is typed**, like the graph
+  itself, and left as it is while the text can't be drawn (`x^`).
 - **Date's keys** are the original's as far as the controls are the same.
   The choice between the two calculations is a switch of two halves, not a
   combo box: Up, Down, Home and End choose as in a closed one, and F4 and

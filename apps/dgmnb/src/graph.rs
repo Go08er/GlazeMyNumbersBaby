@@ -49,6 +49,9 @@ pub enum Msg {
     Thickness(usize),
     ZoomIn,
     ZoomOut,
+    /// Between the automatic view and the one set by hand (Ctrl+0).
+    ToggleFit,
+    /// The automatic view, from the settings.
     Reset,
     Trace(bool),
     CopyImage,
@@ -91,7 +94,12 @@ pub struct GraphPage {
     graph: Graph,
     rows: Vec<Row>,
     next_color: usize,
+    /// The view; `None` until the graph is next drawn, which fits one to
+    /// the equations.
     vp: Option<Viewport>,
+    /// The view was set by hand (zoomed, moved or typed), and an equation
+    /// edited leaves it; else it is the automatic best fit.
+    manual: bool,
     plots: Vec<EquationPlot>,
     /// How long the plot shown took, its `Graph::plot_weight`, and that of
     /// the plot running on the worker.
@@ -116,8 +124,15 @@ pub struct GraphPage {
     /// The analysed equation changed: re-run analysis at this time.
     reanalyze_at: Option<Instant>,
     trace_on: bool,
-    pointer: Option<(f32, f32)>,
+    /// The trace cursor, on the canvas, once the arrows or the pointer have
+    /// moved it, and the arrows held on the graph, which next move it at
+    /// `trace_due`.
+    trace_at: Option<(f64, f64)>,
+    trace_keys: session::TraceKeys,
+    trace_due: Option<Instant>,
     trace: Option<(EquationId, TracePoint)>,
+    /// What had the focus when the page was last told ([`Self::focus_moved`]).
+    focus: Option<ui::Id>,
     show_graph: bool,
     side: Side,
     popup: Option<Popup>,
@@ -138,7 +153,7 @@ fn msg(m: Msg) -> AppMsg {
 }
 
 /// The narrow window's header buttons, by their names.
-pub const GRAPH_BUTTON: &str = "Graph (Ctrl+Home)";
+pub const GRAPH_BUTTON: &str = "Graph";
 pub const EQUATIONS_BUTTON: &str = "Equations";
 
 fn eq_field(eq: EquationId) -> ui::Id {
@@ -183,6 +198,13 @@ fn canvas_id() -> ui::Id {
     id("graph-canvas")
 }
 
+/// The toolbar's trace button, the fourth.
+const TRACE_TOOL: usize = 3;
+
+fn tool(k: usize) -> ui::Id {
+    id(("gtool", k))
+}
+
 impl GraphPage {
     /// Rounds each number typed in an equation to `p` (Settings' "Number
     /// precision"), then shows the equations as read afresh.
@@ -219,6 +241,7 @@ impl GraphPage {
             rows: Vec::new(),
             next_color: session::next_color(&saved),
             vp: None,
+            manual: false,
             plots: Vec::new(),
             plot_ms: 0.0,
             plot_weight: 0.0,
@@ -234,8 +257,11 @@ impl GraphPage {
             analysis_cancel: None,
             reanalyze_at: None,
             trace_on: false,
-            pointer: None,
+            trace_at: None,
+            trace_keys: session::TraceKeys::default(),
+            trace_due: None,
             trace: None,
+            focus: None,
             show_graph: false,
             side: Side::Equations,
             popup: None,
@@ -336,8 +362,16 @@ impl GraphPage {
         self.popup.is_some()
     }
 
-    pub fn close_popup(&mut self) -> bool {
+    /// Escape: closes what is open, else ends tracing, the focus on its
+    /// button (upstream's ActiveTracing_KeyUp, GraphingCalculator.xaml.cs:
+    /// 631-638), else leaves the analysis.
+    pub fn close_popup(&mut self, cx: &mut Cx) -> bool {
         if self.popup.take().is_some() {
+            return true;
+        }
+        if self.trace_on {
+            self.end_trace();
+            *cx.focus = Some(tool(TRACE_TOOL));
             return true;
         }
         if matches!(self.side, Side::Analysis { .. }) {
@@ -347,20 +381,19 @@ impl GraphPage {
         false
     }
 
-    pub fn copy_text(&self) -> Option<String> {
-        let f = self.last_field?;
-        self.rows
-            .iter()
-            .find(|r| eq_field(r.id) == f)
-            .map(|r| r.edit.text.clone())
-    }
-
-    pub fn paste(&mut self, text: &str, cx: &mut Cx) {
-        // One line of it, as a field's own paste takes (App::edit_key).
-        let line = input::single_line(text);
-        if !line.is_empty() {
-            self.insert(&line, cx);
+    /// The focus is on `focus` now: tracing ends, and the arrows are let go
+    /// of, as the graph loses it (GraphingControl_LostFocus,
+    /// GraphingCalculator.xaml.cs:498-513). True if there is something to
+    /// draw.
+    pub fn focus_moved(&mut self, focus: Option<ui::Id>) -> bool {
+        let was = std::mem::replace(&mut self.focus, focus);
+        if was == focus {
+            return false;
         }
+        if focus != Some(canvas_id()) {
+            self.end_trace();
+        }
+        true
     }
 
     // ------------------------------------------------------------ fields
@@ -390,6 +423,7 @@ impl GraphPage {
             self.dirty = true;
             self.sync_vars();
             self.analysis_inputs_changed();
+            self.fit_after_edit(id);
             return;
         }
         let var = self
@@ -470,6 +504,7 @@ impl GraphPage {
                 let ok = vp.set_display_ranges(x0, x1, y0, y1).is_ok();
                 if ok {
                     self.vp = Some(vp);
+                    self.manual = true;
                     self.dirty = true;
                 }
                 ok
@@ -514,6 +549,7 @@ impl GraphPage {
                     self.add("");
                 }
                 self.analysis_inputs_changed();
+                self.fit_after_edit(id);
             }
             Msg::Toggle(id) => {
                 let on = !self.graph.is_line_enabled(id);
@@ -557,19 +593,19 @@ impl GraphPage {
             }
             Msg::ZoomIn => self.zoom(|vp| vp.zoom_in()),
             Msg::ZoomOut => self.zoom(|vp| vp.zoom_out()),
+            Msg::ToggleFit => self.toggle_fit(),
             Msg::Reset => {
-                self.vp = None;
-                self.dirty = true;
+                self.fit();
                 if self.popup == Some(Popup::Settings) {
                     self.popup = None;
                 }
             }
-            Msg::Trace(on) => {
-                self.trace_on = on;
-                if !on {
-                    self.trace = None;
-                }
+            Msg::Trace(true) => {
+                self.trace_on = true;
+                self.update_trace();
+                *cx.focus = Some(canvas_id());
             }
+            Msg::Trace(false) => self.end_trace(),
             Msg::CopyImage => {} // handled by the app (it owns the fonts)
             Msg::ShowGraph(on) => self.show_graph = on,
             Msg::Pad(text) => self.insert(text, cx),
@@ -579,6 +615,7 @@ impl GraphPage {
     fn zoom(&mut self, f: impl FnOnce(&mut Viewport)) {
         if let Some(vp) = self.vp.as_mut() {
             f(vp);
+            self.manual = true;
             self.dirty = true;
             if self.popup == Some(Popup::Settings) {
                 self.fill_ranges();
@@ -586,28 +623,53 @@ impl GraphPage {
         }
     }
 
+    /// The automatic best fit, as the graph is next drawn.
+    fn fit(&mut self) {
+        self.manual = false;
+        self.vp = None;
+        self.dirty = true;
+    }
+
+    /// Ctrl+0 and its button: from the view set by hand to the automatic
+    /// one, which is fitted again; from that to the view it shows, kept as
+    /// if set by hand (upstream's GraphViewButton_Click resets the grid on
+    /// entering the automatic one alone, GraphingCalculator.xaml.cs:845-
+    /// 865).
+    fn toggle_fit(&mut self) {
+        if self.manual {
+            self.fit();
+        } else {
+            self.manual = true;
+        }
+    }
+
+    /// The equation `eq` was edited or removed: the automatic view is
+    /// fitted again, unless `eq` can't be drawn (half typed). With nothing
+    /// left to draw the view is automatic again, as upstream's.
+    fn fit_after_edit(&mut self, eq: EquationId) {
+        if let [only] = &self.rows[..]
+            && only.edit.text.trim().is_empty()
+        {
+            self.manual = false;
+        }
+        if !self.manual && self.graph.error(eq).is_none() {
+            self.fit();
+        }
+    }
+
     pub fn key(&mut self, kp: &KeyPress, cx: &mut Cx) -> bool {
         use appcore::input::{Focus, FocusKey};
         use appcore::{Key, Named};
+        let focus = *cx.focus;
         if let Key::Named(n) = kp.key {
-            let focus = *cx.focus;
-            if focus == Some(canvas_id()) && !kp.ctrl && !kp.alt {
-                let d = if kp.shift { 1.0 } else { 5.0 };
-                let moved = match n {
-                    Named::Left => self.trace_key(-d, 0.0),
-                    Named::Right => self.trace_key(d, 0.0),
-                    Named::Up => self.trace_key(0.0, -d),
-                    Named::Down => self.trace_key(0.0, d),
-                    _ => false,
-                };
-                if moved {
-                    return true;
-                }
+            if focus == Some(canvas_id()) && self.trace_keys.key(kp, true) {
+                let next = Instant::now() + session::TRACE_TICK;
+                self.trace_due.get_or_insert(next);
+                return true;
             }
             // A variable's slider takes its keys whatever is held with
             // them, as upstream's Slider reads the key alone
-            // (input::Focus::Slider): Ctrl+Right steps as Right does, and
-            // Ctrl+Home is its Home, before the graph's chord below.
+            // (input::Focus::Slider): Ctrl+Right steps as Right does.
             if let Some(f) = focus
                 && input::focus_key(Focus::Slider, kp) == FocusKey::Navigate
             {
@@ -630,14 +692,27 @@ impl GraphPage {
         match input::graph_shortcut(kp) {
             Some(GraphAction::ZoomIn) => self.zoom(|vp| vp.zoom_in()),
             Some(GraphAction::ZoomOut) => self.zoom(|vp| vp.zoom_out()),
-            Some(GraphAction::ResetView) => {
-                self.vp = None;
-                self.dirty = true;
-            }
-            Some(GraphAction::ShowGraph) => self.show_graph = true,
+            Some(GraphAction::ToggleFit) => self.toggle_fit(),
             None => return false,
         }
         true
+    }
+
+    /// A key coming up. True if there is something to draw: the arrows let
+    /// go of, the point traced is told.
+    pub fn key_up(&mut self, kp: &KeyPress) -> bool {
+        let held = self.trace_keys.held();
+        self.trace_keys.key(kp, false);
+        if !held || self.trace_keys.held() {
+            return false;
+        }
+        self.trace_due = None;
+        self.trace_on
+    }
+
+    /// Shift going down or coming up, which the held arrows go by.
+    pub fn shift(&mut self, held: bool) {
+        self.trace_keys.shift = held;
     }
 
     // ------------------------------------------------------------ pointer
@@ -663,6 +738,7 @@ impl GraphPage {
                 && (dx != 0.0 || dy != 0.0)
             {
                 vp.pan_pixels(dx as f64, dy as f64);
+                self.manual = true;
                 self.dirty = true;
             }
             return;
@@ -704,32 +780,34 @@ impl GraphPage {
         true
     }
 
-    /// Keyboard tracing, as the design's Grapher does: with the graph
-    /// focused, the arrows move the trace cursor (5 px, or 1 px with Shift)
-    /// and the traced point follows. The cursor keeps every step along the
-    /// arrow's axis, even one too small to move the traced point, and
-    /// moves to the curve across it.
-    fn trace_key(&mut self, dx: f32, dy: f32) -> bool {
-        let c = self.canvas;
-        if c.w <= 1.0 || c.h <= 1.0 {
+    fn canvas_size(&self) -> (f64, f64) {
+        (f64::from(self.canvas.w), f64::from(self.canvas.h))
+    }
+
+    /// A tick with arrows held: they move the trace cursor, traced or not,
+    /// and the traced point follows ([`session::TraceKeys`]). True if it is
+    /// drawn.
+    fn trace_step(&mut self) -> bool {
+        let size = self.canvas_size();
+        let keys = self.trace_keys;
+        let at = keys.step(session::trace_cursor(self.trace_at, size), size);
+        self.trace_at = Some(at);
+        if !self.trace_on {
             return false;
         }
-        self.trace_on = true;
-        let (x, y) = self
-            .pointer
-            .filter(|&(x, y)| c.contains(x, y))
-            .unwrap_or((c.cx(), c.cy()));
-        let (x, y) = (
-            (x + dx).clamp(c.x, c.right() - 1.0),
-            (y + dy).clamp(c.y, c.bottom() - 1.0),
-        );
-        self.pointer = Some((x, y));
         self.update_trace();
         if let Some((_, t)) = &self.trace {
-            let (tx, ty) = (c.x + t.screen_x as f32, c.y + t.screen_y as f32);
-            self.pointer = Some(if dx != 0.0 { (x, ty) } else { (tx, y) });
+            self.trace_at = Some(keys.follow(at, (t.screen_x, t.screen_y), size));
         }
         true
+    }
+
+    /// Ends tracing, the arrows let go of; the cursor stays for the next.
+    fn end_trace(&mut self) {
+        self.trace_on = false;
+        self.trace = None;
+        self.trace_keys = session::TraceKeys::default();
+        self.trace_due = None;
     }
 
     pub fn wheel(&mut self, x: f32, y: f32, dy: f32, hits: &[Hit]) -> bool {
@@ -747,6 +825,7 @@ impl GraphPage {
                 (y - c.y) as f64,
                 dy as f64 / 48.0 * graphing::viewport::WHEEL_DELTA,
             );
+            self.manual = true;
             self.dirty = true;
         }
         true
@@ -767,17 +846,20 @@ impl GraphPage {
         let (px, py) = ((x - c.x).clamp(0.0, c.w), (y - c.y).clamp(0.0, c.h));
         if let Some(vp) = self.vp.as_mut() {
             vp.zoom_about_pixel(px as f64, py as f64, factor);
+            self.manual = true;
             self.dirty = true;
         }
         true
     }
 
-    /// Pointer moved; returns true if the trace changed.
+    /// Pointer moved: on the graph it is the trace cursor. True if the
+    /// trace changed.
     pub fn pointer(&mut self, x: f32, y: f32) -> bool {
-        self.pointer = Some((x, y));
-        if !self.trace_on {
+        let c = self.canvas;
+        if !self.trace_on || !c.contains(x, y) {
             return false;
         }
+        self.trace_at = Some((f64::from(x - c.x), f64::from(y - c.y)));
         let before = self
             .trace
             .as_ref()
@@ -790,28 +872,15 @@ impl GraphPage {
                 .map(|t| (t.0, t.1.screen_x, t.1.screen_y))
     }
 
-    pub fn pointer_left(&mut self) {
-        self.pointer = None;
-        self.trace = None;
-    }
-
     fn update_trace(&mut self) {
-        let (Some(vp), Some((x, y))) = (self.vp, self.pointer) else {
-            self.trace = None;
-            return;
-        };
-        let c = self.canvas;
-        if !c.contains(x, y) {
-            self.trace = None;
-            return;
+        self.trace = None;
+        if let Some(vp) = self.vp
+            && self.trace_on
+        {
+            let (x, y) = session::trace_cursor(self.trace_at, self.canvas_size());
+            let radius = graphing::trace::DEFAULT_TRACE_RADIUS_PX;
+            self.trace = self.graph.trace(&vp, &self.plots, x, y, radius);
         }
-        self.trace = self.graph.trace(
-            &vp,
-            &self.plots,
-            (x - c.x) as f64,
-            (y - c.y) as f64,
-            graphing::trace::DEFAULT_TRACE_RADIUS_PX,
-        );
     }
 
     // ------------------------------------------------------------ async results
@@ -880,21 +949,29 @@ impl GraphPage {
         self.reanalyze_at = Some(Instant::now() + REANALYZE_AFTER);
     }
 
-    /// When the page next needs waking (pending re-analysis).
+    /// When the page next needs waking (pending re-analysis, arrows held on
+    /// the graph).
     pub fn deadline(&self) -> Option<Instant> {
-        self.reanalyze_at
+        self.reanalyze_at.into_iter().chain(self.trace_due).min()
     }
 
     /// Timer tick; true if something changed.
     pub fn tick(&mut self, now: Instant) -> bool {
-        match (self.reanalyze_at, &self.side) {
-            (Some(t), Side::Analysis { id, .. }) if now >= t => {
-                let id = *id;
-                self.start_analysis(id);
-                true
-            }
-            _ => false,
+        let mut changed = false;
+        // Every tick due by now, so that frames that take longer than one
+        // don't slow the arrows down.
+        while let Some(due) = self.trace_due.filter(|due| now >= *due) {
+            self.trace_due = Some(due + session::TRACE_TICK);
+            changed |= self.trace_step();
         }
+        if let (Some(t), Side::Analysis { id, .. }) = (self.reanalyze_at, &self.side)
+            && now >= t
+        {
+            let id = *id;
+            self.start_analysis(id);
+            changed = true;
+        }
+        changed
     }
 
     pub fn analysis_done(&mut self, seq: u64, features: KeyGraphFeatures) {
@@ -1466,6 +1543,9 @@ impl GraphPage {
             None if w > 2.0 && h > 2.0 => {
                 self.vp = Some(self.graph.fit_viewport(w, h));
                 self.dirty = true;
+                if self.popup == Some(Popup::Settings) {
+                    self.fill_ranges();
+                }
             }
             _ => {}
         }
@@ -1662,9 +1742,12 @@ impl GraphPage {
             let bubble = Rect::new(bx, by, bw, bh);
             f.surface(bubble, shape::BUBBLE_RADIUS);
             f.draw_line(&line, bubble, Align::Center, t.fg);
-            // Read as a screen reader should: "≈" as "approximately".
+            // Read as a screen reader should: "≈" as "approximately"; and
+            // once the arrows are let go of, not at every step.
             let spoken = graphing::trace::spoken(&text);
-            if let Some(n) = f.node(id("trace"), accesskit::Role::Label, &spoken, bubble) {
+            if !self.trace_keys.held()
+                && let Some(n) = f.node(id("trace"), accesskit::Role::Label, &spoken, bubble)
+            {
                 n.live = true;
             }
         }
@@ -1704,9 +1787,9 @@ impl GraphPage {
             ),
             (
                 appcore::icons::ZOOM_FIT,
-                "Reset view (Ctrl+0)",
-                Msg::Reset,
-                None,
+                "Manual view (Ctrl+0)",
+                Msg::ToggleFit,
+                Some(self.manual),
             ),
             (
                 appcore::icons::TRACE,
@@ -1734,7 +1817,12 @@ impl GraphPage {
                 mg::TOOLBAR_BUTTON,
                 mg::TOOLBAR_BUTTON,
             );
-            f.icon_button(id(("gtool", k)), b, icon, name, msg(m), true, on);
+            f.icon_button(tool(k), b, icon, name, msg(m), true, on);
+            // A press on it leaves the focus on the graph: losing it would
+            // end the trace, and the click then start it again.
+            if k == TRACE_TOOL {
+                f.no_focus_on_click(tool(k));
+            }
         }
     }
 
@@ -1816,7 +1904,7 @@ impl GraphPage {
                 let anchor = f
                     .hits
                     .iter()
-                    .find(|h| h.id == id(("gtool", 5usize)))
+                    .find(|h| h.id == tool(5))
                     .map(|h| h.rect)
                     .unwrap_or(area);
                 let (w, h) = mg::OPTIONS_POPUP;
@@ -1962,9 +2050,9 @@ mod tests {
     }
 
     /// Pre-review: a variable's slider works from the keyboard (and says
-    /// its number), and arrows on the focused graph trace it.
+    /// its number).
     #[test]
-    fn sliders_and_tracing_work_from_the_keyboard() {
+    fn sliders_work_from_the_keyboard() {
         use appcore::Named;
         let mut g = GraphPage::for_test(session::from_list("y=a*x"));
         let mut pm = tiny_skia::Pixmap::new(760, 700).unwrap();
@@ -2028,11 +2116,101 @@ mod tests {
         assert_eq!(value(&g), 7.06);
         assert!(g.adjust_slider(var_slider("a"), Adjust::Fraction(1.0)));
         assert_eq!(value(&g), 7.06);
+    }
 
-        *cx.focus = Some(canvas_id());
+    /// `f` told of the page's messages and keys, the focus on `focus`; the
+    /// page is told where that leaves it, as the app tells it.
+    fn with_cx<R>(
+        g: &mut GraphPage,
+        focus: &mut Option<ui::Id>,
+        f: impl FnOnce(&mut GraphPage, &mut Cx) -> R,
+    ) -> R {
+        let r = f(
+            g,
+            &mut Cx {
+                toasts: &mut Vec::new(),
+                clipboard: None,
+                wide: true,
+                focus,
+                language_separator: '.',
+            },
+        );
+        g.focus_moved(*focus);
+        r
+    }
+
+    /// Arrows on the graph don't turn tracing on; its button does, giving
+    /// the graph the focus. Held arrows then move the point both ways at
+    /// once, a tick at a time, until they are let go of. Tracing ends as
+    /// the focus leaves, and by Escape, the focus back on the button.
+    #[test]
+    fn tracing_is_the_focused_graphs() {
+        use appcore::Named;
+        let mut g = GraphPage::for_test(session::from_list("y=x"));
+        frame_nodes(&mut g);
+        let mut focus = Some(canvas_id());
+        let (right, up) = (KeyPress::named(Named::Right), KeyPress::named(Named::Up));
+        assert!(with_cx(&mut g, &mut focus, |g, cx| g.key(&right, cx)));
+        assert!(!g.tick(Instant::now() + session::TRACE_TICK));
+        assert!(!g.trace_on && g.trace.is_none());
+        g.key_up(&right);
+        assert_eq!(g.deadline(), None);
+
+        focus = Some(tool(TRACE_TOOL));
+        with_cx(&mut g, &mut focus, |g, cx| g.update(Msg::Trace(true), cx));
+        assert_eq!(focus, Some(canvas_id()));
+        let (_, from) = g.trace.expect("traced at once");
+        for key in [&right, &up] {
+            assert!(with_cx(&mut g, &mut focus, |g, cx| g.key(key, cx)));
+        }
+        assert!(g.tick(g.deadline().expect("a tick is due")));
+        let (_, t) = g.trace.expect("still traced");
+        assert_eq!(g.trace_at, Some((t.screen_x, t.screen_y)));
+        let moved = (t.screen_x - from.screen_x, t.screen_y - from.screen_y);
+        assert!(
+            (moved.0 - 5.0).abs() < 1.0 && (moved.1 + 5.0).abs() < 1.0,
+            "{moved:?}"
+        );
+        assert!(!g.key_up(&up), "Right is still held");
+        assert!(g.key_up(&right) && g.deadline().is_none());
+        assert_ne!(g.trace.expect("still traced").1.x, from.x);
+
+        assert!(with_cx(&mut g, &mut focus, |g, cx| g.close_popup(cx)));
+        assert_eq!(focus, Some(tool(TRACE_TOOL)));
         assert!(!g.trace_on);
-        assert!(g.key(&KeyPress::named(Named::Right), &mut cx));
-        assert!(g.trace_on && g.pointer.is_some());
+        with_cx(&mut g, &mut focus, |g, cx| g.update(Msg::Trace(true), cx));
+        assert!(g.focus_moved(Some(eq_field(g.rows[0].id))));
+        assert!(!g.trace_on && g.trace.is_none());
+    }
+
+    /// Ctrl+0 keeps the view as if set by hand, then fits it again; an
+    /// equation edited is fitted in the automatic view alone.
+    #[test]
+    fn the_view_is_fitted_until_set_by_hand() {
+        let mut g = GraphPage::for_test(session::from_list("y=x"));
+        frame_nodes(&mut g);
+        let (fitted, mut focus) = (g.vp, None);
+        let ctrl = |c| KeyPress::char(c).ctrl();
+        let edit = |g: &mut GraphPage, text: &str| {
+            let field = eq_field(g.rows[0].id);
+            g.field(field).unwrap().set_text(text);
+            with_cx(g, &mut None, |g, cx| g.field_changed(field, cx));
+            frame_nodes(g);
+            g.vp.unwrap()
+        };
+        let far = edit(&mut g, "y=x+1000");
+        assert!(far.y_min > 900.0, "fitted to the equation");
+        assert_eq!(edit(&mut g, "y=x+"), far, "half typed");
+        assert_eq!(Some(edit(&mut g, "y=x")), fitted);
+
+        with_cx(&mut g, &mut focus, |g, cx| g.key(&ctrl('0'), cx));
+        assert!(g.manual && g.vp == fitted);
+        assert_eq!(Some(edit(&mut g, "y=x+1000")), fitted, "kept");
+        with_cx(&mut g, &mut focus, |g, cx| g.key(&ctrl('0'), cx));
+        frame_nodes(&mut g);
+        assert!(!g.manual && g.vp == Some(far));
+        with_cx(&mut g, &mut focus, |g, cx| g.key(&ctrl('='), cx));
+        assert!(g.manual && g.vp != Some(far));
     }
 
     /// R9-M-05: repeated arrows keep moving the traced point along a steep
@@ -2082,9 +2260,11 @@ mod tests {
                 shift,
                 ..KeyPress::named(Named::Up)
             };
+            g.update(Msg::Trace(true), &mut cx);
+            assert!(g.key(&up, &mut cx));
             let mut ys = Vec::new();
             for _ in 0..21 {
-                assert!(g.key(&up, &mut cx));
+                assert!(g.trace_step());
                 let (_, t) = g.trace.expect("still on the curve");
                 ys.push(t.y);
             }
@@ -2160,9 +2340,15 @@ mod tests {
             focus: &mut focus,
             language_separator: '.',
         };
+        g.update(Msg::Trace(true), &mut cx);
         assert!(g.key(&KeyPress::named(Named::Right), &mut cx));
+        assert!(g.trace_step());
         let (_, t) = g.trace.expect("tracing");
         assert!(t.text().contains('≈'), "{}", t.text());
+        // Not while the arrow is held, which steps a hundred times a second.
+        let nodes = frame(&mut g, &mut pm, &mut text, &mut icons, &mut scrolls);
+        assert!(nodes.iter().all(|n| n.id != id("trace")));
+        assert!(g.key_up(&KeyPress::named(Named::Right)));
         let nodes = frame(&mut g, &mut pm, &mut text, &mut icons, &mut scrolls);
         let label = &nodes
             .iter()
@@ -2469,6 +2655,7 @@ mod tests {
         g.held_jobs = Some(Vec::new());
         let vp = Viewport::default_for_size(760.0, 700.0);
         g.vp = Some(vp);
+        g.manual = true;
         (g, vp)
     }
 

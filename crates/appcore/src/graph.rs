@@ -1,10 +1,16 @@
 //! Graphing session state that outlives the widgets: saved equations
 //! (text, colour, line style, visibility), validated on restore, and the
-//! limits both twins enforce on input; and how a variable's slider moves.
+//! limits both twins enforce on input; and how a variable's slider and the
+//! trace cursor move.
+
+use std::time::Duration;
 
 use graphing::equation::LineStyle;
+use graphing::trace;
 use graphing::variable::Variable;
 use serde::{Deserialize, Serialize};
+
+use crate::input::{Key, KeyPress, Named};
 
 /// Longest equation text the apps accept (typed, pasted or restored).
 pub const MAX_EQUATION_CHARS: usize = 1000;
@@ -121,6 +127,92 @@ pub fn on_step(v: &Variable, x: f64) -> f64 {
     };
     let (below, above) = (grid((x / step).floor()), grid((x / step).ceil()));
     if above - x <= x - below { above } else { below }
+}
+
+/// Tracing by the keys, as upstream's Grapher does it (Grapher.cpp:886-1008):
+/// while arrows are held, every [`TRACE_TICK`] moves the trace cursor by all
+/// of them together, 5 pixels or with Shift 1. It reads the arrows alone,
+/// whatever else is held.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TraceKeys {
+    left: bool,
+    right: bool,
+    up: bool,
+    down: bool,
+    /// Whether Shift is held now, which can change while an arrow is.
+    pub shift: bool,
+}
+
+/// How often the held arrows move the trace cursor.
+pub const TRACE_TICK: Duration = Duration::from_millis(trace::ACTIVE_TRACE_TICK_MS);
+
+impl TraceKeys {
+    /// Notes `kp` going down or coming up. False for a key that isn't an
+    /// arrow.
+    pub fn key(&mut self, kp: &KeyPress, down: bool) -> bool {
+        let arrow = match kp.key {
+            Key::Named(Named::Left) => &mut self.left,
+            Key::Named(Named::Right) => &mut self.right,
+            Key::Named(Named::Up) => &mut self.up,
+            Key::Named(Named::Down) => &mut self.down,
+            _ => return false,
+        };
+        *arrow = down;
+        self.shift = kp.shift;
+        true
+    }
+
+    /// Whether an arrow is held.
+    pub fn held(&self) -> bool {
+        self.left || self.right || self.up || self.down
+    }
+
+    /// The cursor after one tick, from `at` on a graph of `size`: held off
+    /// the right and bottom edges by a step, as upstream's is.
+    pub fn step(&self, at: (f64, f64), size: (f64, f64)) -> (f64, f64) {
+        let d = if self.shift {
+            trace::ACTIVE_TRACE_FINE_STEP_PX
+        } else {
+            trace::ACTIVE_TRACE_STEP_PX
+        };
+        let along = |mut p: f64, back: bool, on: bool, size: f64| {
+            if back {
+                p = (p - d).max(0.0);
+            }
+            if on {
+                p = (p + d).min(size - d);
+            }
+            p
+        };
+        (
+            along(at.0, self.left, self.right, size.0),
+            along(at.1, self.up, self.down, size.1),
+        )
+    }
+
+    /// Where the cursor goes on from on a graph of `size`, `at` having
+    /// traced `point`: on the curve, so that the arrows follow it, but
+    /// along one axis it keeps every step, even one too small to move the
+    /// traced point. Upstream's stays off the curve, where its own pointer
+    /// shows it; ours isn't drawn, and would be lost.
+    pub fn follow(&self, at: (f64, f64), point: (f64, f64), size: (f64, f64)) -> (f64, f64) {
+        // A point traced just outside the graph doesn't take it out.
+        let inside = |p: f64, size: f64| p.min(size - 1.0).max(0.0);
+        match (self.left || self.right, self.up || self.down) {
+            (true, false) => (at.0, inside(point.1, size.1)),
+            (false, true) => (inside(point.0, size.0), at.1),
+            _ => (inside(point.0, size.0), inside(point.1, size.1)),
+        }
+    }
+}
+
+/// The trace cursor on a graph of `size`: `at` while that is inside it,
+/// else where upstream's starts, 40 pixels right of the middle and 40
+/// above it (RenderMain.cpp:129-134).
+pub fn trace_cursor(at: Option<(f64, f64)>, size: (f64, f64)) -> (f64, f64) {
+    let (dx, dy) = trace::ACTIVE_TRACE_START_OFFSET_PX;
+    at.filter(|p| (0.0..size.0).contains(&p.0) && (0.0..size.1).contains(&p.1))
+        .unwrap_or((size.0 / 2.0 + dx, size.1 / 2.0 + dy))
 }
 
 /// "Number precision": how many significant digits each number typed in
@@ -369,5 +461,40 @@ mod tests {
         for (x, want) in [(7.04, 7.04), (7.03, 7.04), (7.01, 7.0), (-0.25, -0.26)] {
             assert_eq!(on_step(&v, x), want, "{x}");
         }
+    }
+
+    /// The held arrows move the trace cursor together, 5 pixels a tick, 1
+    /// with Shift; it stops at 0 and a step short of the far edges; it
+    /// begins 40 pixels right of the middle and above it.
+    #[test]
+    fn held_arrows_move_the_trace_cursor() {
+        let size = (200.0, 100.0);
+        assert_eq!(trace_cursor(None, size), (140.0, 10.0));
+        assert_eq!(trace_cursor(Some((7.0, 8.0)), size), (7.0, 8.0));
+        assert_eq!(trace_cursor(Some((250.0, 8.0)), size), (140.0, 10.0));
+
+        let (right, down) = (KeyPress::named(Named::Right), KeyPress::named(Named::Down));
+        let mut keys = TraceKeys::default();
+        assert!(!keys.key(&KeyPress::char('a'), true) && !keys.held());
+        assert!(keys.key(&right, true) && keys.key(&down, true));
+        assert_eq!(keys.step((140.0, 10.0), size), (145.0, 15.0));
+        assert_eq!(keys.step((193.0, 98.0), size), (195.0, 95.0));
+        keys.shift = true;
+        assert_eq!(keys.step((140.0, 10.0), size), (141.0, 11.0));
+        // On the curve again; with one arrow, across its axis.
+        assert_eq!(
+            keys.follow((141.0, 11.0), (143.0, 22.0), size),
+            (143.0, 22.0)
+        );
+        keys.key(&down, false);
+        assert_eq!(keys.step((140.0, 10.0), size), (145.0, 10.0));
+        let follow = |point| keys.follow((145.0, 10.0), point, size);
+        assert_eq!(follow((143.0, 22.0)), (145.0, 22.0));
+        assert_eq!(follow((143.0, 104.0)), (145.0, 99.0));
+        keys.key(&right, false);
+        assert!(!keys.held());
+        let left = KeyPress::named(Named::Left).ctrl();
+        keys.key(&left, true);
+        assert_eq!(keys.step((3.0, 10.0), size), (0.0, 10.0));
     }
 }

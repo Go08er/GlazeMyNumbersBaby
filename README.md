@@ -251,6 +251,10 @@ tools/                         C++ oracles, font subsets, benches, theming tools
   Shift+F10 opens the menu of the result, a converter value, a base in
   Programmer, or a History or Memory item. With the focus on the result,
   Left and Right scroll one that is too long for its place.
+- **Graphing's keys**, in both: Ctrl with plus and minus zoom, and Ctrl+0
+  goes between the view fitted to the equations and the one you set. While
+  you trace, the held arrows move the point, with Shift finely, and Escape
+  ends it.
 - **The date calendar's keys**, in both: Home and End go to the month's
   ends, Page Up and Page Down a month back or on; Ctrl+Up shows the year's
   months, then the decade's years, and Ctrl+Down goes back.

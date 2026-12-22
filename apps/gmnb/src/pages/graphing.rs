@@ -15,7 +15,7 @@ use std::time::Duration;
 use adw::prelude::*;
 use appcore::KeyPress;
 use appcore::graph::{self as session, SavedEquation};
-use appcore::input::{self, GraphAction};
+use appcore::input::{self, GraphAction, Named};
 use appcore::keys::GRAPH_PAD;
 use appcore::metrics::{controls as ctl, graph as mg};
 use appcore::modes::ViewMode;
@@ -194,6 +194,24 @@ fn small_button(icon: &str, tip: &str, class: &str) -> (gtk::Button, PathIcon) {
     (b, icon)
 }
 
+/// A button as [`small_button`]'s that is on or off, as `click` has it.
+fn small_toggle(
+    icon: &str,
+    tip: &str,
+    class: &str,
+    click: impl Fn() + 'static,
+) -> (gtk::ToggleButton, PathIcon) {
+    let icon = PathIcon::new(icon, ctl::ICON_BUTTON_ICON as i32);
+    let b = gtk::ToggleButton::builder()
+        .child(&icon)
+        .tooltip_text(tip)
+        .css_classes([class])
+        .build();
+    b.update_property(&[gtk::accessible::Property::Label(tip)]);
+    b.connect_clicked(move |_| click());
+    (b, icon)
+}
+
 /// The header's Equations and Graph switch in a narrow window: two round
 /// icon buttons of the header, one of them on, as DGMNB's (`rbtn` with its
 /// `on`), not a segmented control.
@@ -207,7 +225,7 @@ impl ModeToggle {
     fn new(hub: &crate::theme::Hub) -> Self {
         use crate::widgets::icon::icon_toggle;
         let equations = icon_toggle(paths::FUNCTION, "Equations");
-        let graph = icon_toggle(paths::GRAPHING, "Graph (Ctrl+Home)");
+        let graph = icon_toggle(paths::GRAPHING, "Graph");
         graph.set_group(Some(&equations));
         equations.set_active(true);
         for b in [&equations, &graph] {
@@ -269,16 +287,19 @@ impl GraphingPage {
         icons.push((i, "graph.toolbar_button"));
         let (zoom_out, i) = small_button(paths::ZOOM_OUT, "Zoom out (Ctrl+Minus)", tool);
         icons.push((i, "graph.toolbar_button"));
-        let (reset, i) = small_button(paths::ZOOM_FIT, "Reset view (Ctrl+0)", tool);
+        let gv = graph_view.clone();
+        let (manual, i) = small_toggle(paths::ZOOM_FIT, "Manual view (Ctrl+0)", tool, move || {
+            gv.toggle_fit()
+        });
         icons.push((i, "graph.toolbar_button"));
-        let trace_icon = PathIcon::new(paths::TRACE, ctl::ICON_BUTTON_ICON as i32);
-        let trace_btn = gtk::ToggleButton::builder()
-            .child(&trace_icon)
-            .tooltip_text("Trace")
-            .css_classes([tool])
-            .build();
-        trace_btn.update_property(&[gtk::accessible::Property::Label("Trace")]);
-        icons.push((trace_icon, "graph.toolbar_button"));
+        let gv = graph_view.clone();
+        let (trace_btn, i) = small_toggle(paths::TRACE, "Trace", tool, move || {
+            gv.set_trace(!gv.is_tracing())
+        });
+        // A click leaves the focus on the graph: taken from it, the focus
+        // would end the trace first, and the click start it again.
+        trace_btn.set_focus_on_click(false);
+        icons.push((i, "graph.toolbar_button"));
         let (copy, i) = small_button(paths::COPY, "Copy graph image", tool);
         icons.push((i, "graph.toolbar_button"));
         let settings_icon = PathIcon::new(paths::SLIDERS, ctl::ICON_BUTTON_ICON as i32);
@@ -297,7 +318,7 @@ impl GraphingPage {
         for w in [
             zoom_in.upcast_ref::<gtk::Widget>(),
             zoom_out.upcast_ref(),
-            reset.upcast_ref(),
+            manual.upcast_ref(),
             trace_btn.upcast_ref(),
             copy.upcast_ref(),
             settings.upcast_ref(),
@@ -533,16 +554,19 @@ impl GraphingPage {
             zoom_in.connect_clicked(move |_| gv.zoom_in());
             let gv = graph_view.clone();
             zoom_out.connect_clicked(move |_| gv.zoom_out());
-            let gv = graph_view.clone();
-            reset.connect_clicked(move |_| gv.reset_view());
-            let gv = graph_view.clone();
-            trace_btn.connect_toggled(move |b| gv.set_trace(b.is_active()));
-            let tb = trace_btn.downgrade();
-            graph_view.connect_trace_wanted(move || {
-                if let Some(tb) = tb.upgrade() {
-                    tb.set_active(true);
+            let (gv, m, t) = (
+                graph_view.downgrade(),
+                manual.downgrade(),
+                trace_btn.downgrade(),
+            );
+            let show_mode = move || {
+                if let (Some(gv), Some(m), Some(t)) = (gv.upgrade(), m.upgrade(), t.upgrade()) {
+                    m.set_active(gv.is_manual());
+                    t.set_active(gv.is_tracing());
                 }
-            });
+            };
+            show_mode();
+            graph_view.connect_mode(show_mode);
             let weak = Rc::downgrade(&page);
             copy.connect_clicked(move |_| {
                 if let Some(p) = weak.upgrade()
@@ -553,6 +577,24 @@ impl GraphingPage {
                     p.ctx.toast("Graph copied to clipboard");
                 }
             });
+        }
+        {
+            // Escape on the graph ends the trace, on its button
+            // (ActiveTracing_KeyUp, GraphingCalculator.xaml.cs:631-638).
+            let keys = gtk::EventControllerKey::new();
+            let (gv, trace_btn) = (graph_view.downgrade(), trace_btn.downgrade());
+            keys.connect_key_pressed(move |_, key, code, mods| {
+                let escape = crate::keymap::key_press(key, code, mods)
+                    .is_some_and(|kp| kp.is(Named::Escape));
+                match (gv.upgrade(), trace_btn.upgrade()) {
+                    (Some(gv), Some(trace_btn)) if escape && gv.is_tracing() => {
+                        trace_btn.grab_focus();
+                        glib::Propagation::Stop
+                    }
+                    _ => glib::Propagation::Proceed,
+                }
+            });
+            graph_view.add_controller(keys);
         }
         {
             let weak = Rc::downgrade(&page);
@@ -735,9 +777,9 @@ impl GraphingPage {
             return;
         };
         {
-            // The keypad and page paste edit like the field's own keys:
-            // replace the selection, retain undo, and notify only the final
-            // text (as bounded field paste does, R16-M-02 / R17-M-03).
+            // The keypad edits like the field's own keys: replace the
+            // selection, retain undo, and notify only the final text (as
+            // bounded field paste does, R16-M-02 / R17-M-03).
             let _one_edit = field.freeze_notify();
             if text == "\u{8}" {
                 field.emit_backspace();
@@ -1026,11 +1068,26 @@ impl GraphingPage {
             p.graph_view.invalidate();
             p.sync_variables();
             p.analysis_inputs_changed();
+            p.fit_after_edit(id);
         });
         if !text.is_empty() {
             self.equation_changed(id, text);
         }
         Some(row)
+    }
+
+    /// The equation `id` was edited or removed: the automatic view is
+    /// fitted again, unless `id` can't be drawn (half typed). With nothing
+    /// left to draw the view is automatic again, as upstream's.
+    fn fit_after_edit(&self, id: EquationId) {
+        let nothing = match &self.rows.borrow()[..] {
+            [only] => only.entry.text().trim().is_empty(),
+            _ => false,
+        };
+        let drawn = self.graph.borrow().error(id).is_none();
+        if nothing || (drawn && !self.graph_view.is_manual()) {
+            self.graph_view.reset_view();
+        }
     }
 
     /// Upstream EquationStylePanelControl: colour + line style.
@@ -1172,6 +1229,7 @@ impl GraphingPage {
         if self.analysis_id.get() == Some(id) {
             self.analysis_inputs_changed();
         }
+        self.fit_after_edit(id);
     }
 
     /// Shows the equation's error under its row, or none; returns it.
@@ -1737,8 +1795,7 @@ impl Page for GraphingHandle {
         match input::graph_shortcut(kp) {
             Some(GraphAction::ZoomIn) => p.graph_view.zoom_in(),
             Some(GraphAction::ZoomOut) => p.graph_view.zoom_out(),
-            Some(GraphAction::ResetView) => p.graph_view.reset_view(),
-            Some(GraphAction::ShowGraph) => p.mode_toggle.set_active_name(Some("graph")),
+            Some(GraphAction::ToggleFit) => p.graph_view.toggle_fit(),
             None => return false,
         }
         true
@@ -1748,26 +1805,6 @@ impl Page for GraphingHandle {
     /// which ignore Enter (graphing mode has no Enter of its own there).
     fn is_calculator_key(&self, widget: &gtk::Widget) -> bool {
         widget.is_ancestor(&self.0.pad)
-    }
-
-    fn copy(&self) -> Option<String> {
-        let p = &self.0;
-        let text = p
-            .focused
-            .borrow()
-            .as_ref()
-            .and_then(|w| w.upgrade())
-            .map(|e| e.text().to_string())?;
-        p.ctx.copy_to_clipboard(&text);
-        Some(text)
-    }
-
-    fn paste(&self, text: &str) {
-        // One line of it, as the field's own paste takes (crate::paste).
-        let line = input::single_line(text);
-        if !line.is_empty() {
-            self.0.insert_text(&line);
-        }
     }
 
     fn variable(&self, name: &str) -> Option<f64> {

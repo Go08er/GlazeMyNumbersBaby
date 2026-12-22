@@ -759,12 +759,13 @@ pub fn mode_key(kp: &KeyPress) -> Option<ViewMode> {
 /// Shortcuts that work even while a text field has focus: mode switching
 /// (Alt+1…5, [`mode_key`], and Ctrl+E, [`window_shortcut`]: neither app's
 /// text fields bind Ctrl+E, GTK 4's included, so none keeps it, as an
-/// upstream TextBox that took it would, `args.Handled`) and upstream's
-/// Ctrl+Home "graph view". Everything else belongs to the text field.
+/// upstream TextBox that took it would, `args.Handled`) and the graph's
+/// zoom and fit keys ([`graph_shortcut`]), which no field uses either.
+/// Everything else belongs to the text field.
 pub fn is_global_chord(kp: &KeyPress) -> bool {
     mode_key(kp).is_some()
         || matches!(window_shortcut(kp), Some(WindowAction::SwitchMode(_)))
-        || (kp.ctrl && !kp.alt && kp.is(Named::Home))
+        || graph_shortcut(kp).is_some()
 }
 
 /// Graphing page chords.
@@ -772,19 +773,36 @@ pub fn is_global_chord(kp: &KeyPress) -> bool {
 pub enum GraphAction {
     ZoomIn,
     ZoomOut,
-    ResetView,
-    ShowGraph,
+    /// Between automatic best fit, where an equation's edit fits the view
+    /// again, and the manual view, which zooming, panning and typed ranges
+    /// go to as well: the view is reset only on the way to automatic
+    /// (GraphViewButton_Click, GraphingCalculator.xaml.cs:845-865).
+    ToggleFit,
 }
 
+/// The graph's chords: upstream's keyboard accelerators on the graph's
+/// buttons, each with Ctrl and nothing else held, on the keypad's Add and
+/// Subtract, the main keyboard's plus and minus keys (VirtualKey 187 and
+/// 189) and the top row's 0 (GraphingCalculator.xaml:722-767 and
+/// .xaml.cs:55-68).
+///
+/// Windows gives 187 and 189 to the keys that type `=` or `+`, and `-`, on
+/// their own in the layout, so what the key types without Shift says which
+/// it is. The 0 is known by its place, as Alt+1…5 are ([`mode_key`]): a
+/// French layout's types `à`.
+///
+/// Upstream names Ctrl+Home for its graph switch too
+/// (Resources.resw, `GraphSwitchToGraphMode`), but its shortcut manager
+/// is off while Graphing is shown, so there it does nothing: Ctrl+Home is
+/// the text field's.
 pub fn graph_shortcut(kp: &KeyPress) -> Option<GraphAction> {
-    if !kp.ctrl || kp.alt {
+    if !kp.ctrl || kp.alt || kp.shift {
         return None;
     }
     match kp.key {
         Key::Char('+' | '=') => Some(GraphAction::ZoomIn),
         Key::Char('-') => Some(GraphAction::ZoomOut),
-        Key::Char('0') => Some(GraphAction::ResetView),
-        Key::Named(Named::Home) => Some(GraphAction::ShowGraph),
+        _ if kp.top_row == Some(0) => Some(GraphAction::ToggleFit),
         _ => None,
     }
 }
@@ -1213,7 +1231,9 @@ mod tests {
     fn global_chords_pass_through_text_fields() {
         assert!(is_global_chord(&KeyPress::char('1').alt()));
         assert!(is_global_chord(&KeyPress::char('5').alt()));
-        assert!(is_global_chord(&KeyPress::named(Named::Home).ctrl()));
+        // The graph's zoom, which no field uses; Ctrl+Home is the field's.
+        assert!(is_global_chord(&KeyPress::char('-').ctrl()));
+        assert!(!is_global_chord(&KeyPress::named(Named::Home).ctrl()));
         assert!(!is_global_chord(&KeyPress::char('1')));
         assert!(!is_global_chord(&KeyPress::char('9').alt()));
         assert!(!is_global_chord(&KeyPress::named(Named::Home)));
@@ -1337,10 +1357,11 @@ mod tests {
     /// The other keys routed by focus: the navigation keys are a focused
     /// control's (a calculator key's too) bare or with Shift, a slider's
     /// whatever is held (upstream's reads the key alone: Ctrl+Right steps,
-    /// Ctrl+Home is its Home), and a text field's whatever is held, but
-    /// for Ctrl+Home, the graph view's chord. Everything else (what is
-    /// typed, Escape, Backspace, Tab) is the page's from a control and the
-    /// field's from a text field, but for Alt+1…5.
+    /// Ctrl+Home is its Home), and a text field's whatever is held
+    /// (Ctrl+Home left an equation for the graph). Everything else (what
+    /// is typed, Escape, Backspace, Tab) is the page's from a control and
+    /// the field's from a text field, but for Alt+1…5 and the graph's
+    /// chords.
     #[test]
     fn the_other_keys_by_focus() {
         use FocusKey::*;
@@ -1351,8 +1372,7 @@ mod tests {
                 assert_eq!(focus_key(Focus::CalculatorKey, &kp), own, "{kp:?}");
                 assert_eq!(focus_key(Focus::Slider, &kp), Navigate, "{kp:?}");
                 assert_eq!(focus_key(Focus::Other, &kp), Page, "{kp:?}");
-                let field = if is_global_chord(&kp) { Page } else { Edit };
-                assert_eq!(focus_key(Focus::Text, &kp), field, "{kp:?}");
+                assert_eq!(focus_key(Focus::Text, &kp), Edit, "{kp:?}");
             }
         }
         for key in [
@@ -1373,14 +1393,11 @@ mod tests {
                 ] {
                     assert_eq!(focus_key(focus, &kp), Page, "{focus:?} {kp:?}");
                 }
-                assert_eq!(focus_key(Focus::Text, &kp), Edit, "{kp:?}");
+                let field = if is_global_chord(&kp) { Page } else { Edit };
+                assert_eq!(focus_key(Focus::Text, &kp), field, "{kp:?}");
             }
         }
         assert_eq!(focus_key(Focus::Text, &KeyPress::char('2').alt()), Page);
-        assert_eq!(
-            focus_key(Focus::Text, &KeyPress::named(Named::Home).ctrl()),
-            Page
-        );
     }
 
     /// R18-L-02: the named calculator keys are upstream's plain
@@ -1536,10 +1553,6 @@ mod tests {
             Some(WindowAction::Paste)
         );
         assert_eq!(
-            graph_shortcut(&KeyPress::char('0').ctrl()),
-            Some(GraphAction::ResetView)
-        );
-        assert_eq!(
             compact_shortcut(&KeyPress::named(Named::Up).alt()),
             Some(true)
         );
@@ -1548,6 +1561,40 @@ mod tests {
             Some(crate::keys::conv::DIGIT0 + 4)
         );
         assert_eq!(converter_shortcut(&KeyPress::char('x'), '.'), None);
+    }
+
+    /// The graph zooms and fits by Windows' keys with Ctrl alone held: the
+    /// keypad's and the main keyboard's plus and minus, and the top row's
+    /// 0 whatever it types (`à` on a French layout). Not with Shift held
+    /// (it zoomed), nor by the keypad's 0 (it fitted).
+    #[test]
+    fn the_graph_zooms_by_windows_keys() {
+        use GraphAction::*;
+        let keypad = |c| KeyPress {
+            keypad: true,
+            top_row: None,
+            ..KeyPress::char(c)
+        };
+        let french_0 = KeyPress {
+            top_row: Some(0),
+            ..KeyPress::char('à')
+        };
+        for (key, action) in [
+            (KeyPress::char('='), Some(ZoomIn)),
+            (KeyPress::char('+'), Some(ZoomIn)),
+            (keypad('+'), Some(ZoomIn)),
+            (KeyPress::char('-'), Some(ZoomOut)),
+            (keypad('-'), Some(ZoomOut)),
+            (KeyPress::char('0'), Some(ToggleFit)),
+            (french_0, Some(ToggleFit)),
+            (keypad('0'), None),
+            (KeyPress::named(Named::Home), None),
+        ] {
+            assert_eq!(graph_shortcut(&key.ctrl()), action, "{key:?}");
+            for other in [key, key.ctrl().shift(), key.ctrl().alt()] {
+                assert_eq!(graph_shortcut(&other), None, "{other:?}");
+            }
+        }
     }
 
     /// A converter's value field is selected by Space, with Shift or Ctrl

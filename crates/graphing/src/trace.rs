@@ -27,8 +27,9 @@ pub const DEFAULT_TRACE_RADIUS_PX: f64 = 50.0;
 pub const ACTIVE_TRACE_STEP_PX: f64 = 5.0;
 /// … or this many with Shift held.
 pub const ACTIVE_TRACE_FINE_STEP_PX: f64 = 1.0;
-/// Tick interval of active tracing.
-pub const ACTIVE_TRACE_TICK_MS: u64 = 100;
+/// Tick interval of active tracing: 100,000 units of 100 ns
+/// (Grapher.cpp:936, whose comment says ".1 second").
+pub const ACTIVE_TRACE_TICK_MS: u64 = 10;
 /// A hole within this many pixels of the pointer is traced in preference
 /// to the curve around it.
 pub const HOLE_SNAP_PX: f64 = 4.0;
