@@ -342,6 +342,17 @@ fn an_upper_end_left_out_inside_is_seen() {
     }
 }
 
+/// x is cut at 0, so x/2 − 1 has a part for x = 0 alone, and is itself
+/// cut: which of its values are an edge's is told by the range of all its
+/// parts. By that one part's own, x = 0 would be an upper edge's and left
+/// out, and the field, undefined there, claimed defined at each point.
+#[test]
+fn an_edge_is_told_by_the_range_of_all_parts() {
+    let (inner, edges) = parts("((x/2-1)*x)^(-2)=0*y", (0.0, 0.5), (0.0, 4.0));
+    assert!(inner.iter().all(|p| p.dec == Dec::Def), "{inner:?}");
+    assert!(edges.iter().any(|p| p.is_empty()), "{inner:?} {edges:?}");
+}
+
 /// Without a width in x there is no edge in x to leave out: every point
 /// has an entry, and none is an edge's.
 #[test]
@@ -613,6 +624,23 @@ fn a_wide_step_has_few_parts() {
     }
 }
 
+/// Each level of nesting costs once. Lowered twice, a subterm would take
+/// 2³⁰ times as long at 30 levels, and this wouldn't end.
+#[test]
+fn nesting_costs_once() {
+    for (open, close) in [("(1+", ")^(-1)"), ("root(1+", ",-3)"), ("csch(", ")")] {
+        let text = |n: usize| format!("{}x{}<y", open.repeat(n), close.repeat(n));
+        let parses = |n: &usize| crate::Equation::parse(&text(*n)).is_ok();
+        let deepest = (30..).take_while(parses).last().expect("30 levels");
+        for n in [30, deepest] {
+            condition(&text(n), true);
+            let cuts = Cuts::new(&tree(&text(n)), &CompileOptions::default());
+            let nodes = cuts.expect("it has poles").nodes.len();
+            assert!(nodes <= 2 * n + 10, "{open} {n} times: {nodes} nodes");
+        }
+    }
+}
+
 #[test]
 fn positions_of_steps() {
     let at = |f, p| step(f, &DecInterval::unknown(), Span { lo: p, hi: p }).iv;
@@ -768,7 +796,7 @@ fn nothing_is_unknown_along_poles() {
 #[test]
 fn only_the_cells_on_a_jump_are_unknown() {
     type OnJump = fn(&Rect) -> bool;
-    let on_a_jump: [(&str, OnJump); 3] = [
+    let on_a_jump: [(&str, OnJump); 4] = [
         ("y*floor(x)<1", |r| holds_multiple(r.x, 1.0)),
         ("mod(x,2)=mod(y,3)", |r| {
             holds_multiple(r.x, 2.0) || holds_multiple(r.y, 3.0)
@@ -776,6 +804,9 @@ fn only_the_cells_on_a_jump_are_unknown() {
         ("sign(sin(x*y/8))=1", |r| {
             holds_multiple(r.x * r.y, 8.0 * std::f64::consts::PI)
         }),
+        // A known seam: ⅓ is on no cell's edge, so the pole is inside the
+        // smallest cells, and true of them but for a line.
+        ("1/(3*x-1)^2>0", |r| holds_multiple(r.x, 1.0 / 3.0)),
     ];
     for (text, jumps) in on_a_jump {
         for c in unknown(&cells(text)) {

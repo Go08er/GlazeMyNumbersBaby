@@ -777,9 +777,9 @@ impl Builder<'_> {
                 let (a, b) = (self.lower(a), self.lower(&minus_b));
                 self.either_order(Op::Add, a, b)
             }
-            Expr::Bin(BinOp::Pow, a, b) => {
+            Expr::Bin(BinOp::Pow, _, b) => {
                 let n = self.other(e);
-                self.cut_base(a, b);
+                self.cut_base(n, b);
                 n
             }
             Expr::Bin(op, a, b) => {
@@ -824,13 +824,12 @@ impl Builder<'_> {
             }
             Csch | Coth | Acsch => {
                 let n = self.other(e);
-                let a = self.lower(&args[0]);
-                self.cut_zero(a);
+                self.cut_operand(n);
                 n
             }
             Root => {
                 let n = self.other(e);
-                self.cut_base(&args[0], &args[1]);
+                self.cut_base(n, &args[1]);
                 n
             }
             Min | Max if args.len() == 1 => self.lower(&args[0]),
@@ -952,17 +951,24 @@ impl Builder<'_> {
         self.node(Op::Cut(f, a, site))
     }
 
-    /// A power or a root has a pole where its base is 0, if its exponent
-    /// (a constant: one that varies needs a base > 0) may be below 0. (0⁰
-    /// is undefined too.)
-    fn cut_base(&mut self, base: &Expr, exponent: &Expr) {
+    /// The power or root at the node `n` has a pole where its base is 0, if
+    /// its exponent (a constant: one that varies needs a base > 0) may be
+    /// below 0. (0⁰ is undefined too.)
+    fn cut_base(&mut self, n: usize, exponent: &Expr) {
         if is_constant(exponent) {
             let e = self.constant(exponent);
             let positive = matches!(&self.nodes[e].op, Op::Const(_, v) if v.gt0());
             if !positive {
-                let base = self.lower(base);
-                self.cut_zero(base);
+                self.cut_operand(n);
             }
+        }
+    }
+
+    /// Cuts where the first operand of the node `n` is 0. (Its node, not its
+    /// tree lowered again: each level of nesting would double the work.)
+    fn cut_operand(&mut self, n: usize) {
+        if let Op::Other(_, a, _) = self.nodes[n].op {
+            self.cut_zero(a);
         }
     }
 
