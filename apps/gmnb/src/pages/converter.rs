@@ -23,7 +23,7 @@ use crate::widgets::fit::{self, Align, FitLabel, Prefix, SizeBin, Texts, pango_f
 use crate::widgets::icon::{PathIcon, paths};
 use crate::widgets::keypad::{self, Keypad};
 use appcore::KeyPress;
-use appcore::input;
+use appcore::input::{self, ClosedList};
 use appcore::keys::{self, conv};
 use appcore::modes::ViewMode;
 
@@ -241,6 +241,56 @@ fn name_units(dropdown: &gtk::DropDown, spoken: &Rc<RefCell<HashMap<String, Stri
     }
 }
 
+/// Gives `dropdown` a Windows combo box's keys, where GTK's differ
+/// (WinUI's ComboBox_Partial.cpp:2770-2937, 3008-3133): closed, Up, Down,
+/// Home and End choose a unit without opening the list (in GTK they move
+/// the focus or do nothing); F4, Alt+Up and Alt+Down open and close it;
+/// and Escape closes it at once. (GTK's search field takes the first
+/// Escape to clear a search, one that is empty too: gtkdropdown.c,
+/// `search_stop`.) `opened` is told of each opening and closing.
+fn combo_keys(dropdown: &gtk::DropDown, opened: impl Fn(bool) + 'static) {
+    let list = std::iter::successors(dropdown.first_child(), |w| w.next_sibling())
+        .find_map(|w| w.downcast::<gtk::Popover>().ok());
+    let Some(list) = list else { return };
+    list.connect_visible_notify(move |list| opened(list.get_visible()));
+    let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let popup = list.downgrade();
+    keys.connect_key_pressed(move |c, key, code, mods| {
+        let key = crate::keymap::key_press(key, code, mods)
+            .as_ref()
+            .and_then(input::closed_list_key);
+        let closed = popup.upgrade().is_some_and(|p| !p.get_visible());
+        let (Some(key), Some(d), true) = (key, c.widget().and_downcast::<gtk::DropDown>(), closed)
+        else {
+            return glib::Propagation::Proceed;
+        };
+        let units = d.model().map_or(0, |m| m.n_items() as usize);
+        if key == ClosedList::Open {
+            d.activate();
+        } else if let Some(to) = key.chooses(d.selected() as usize, units) {
+            d.set_selected(to as u32);
+        }
+        glib::Propagation::Stop
+    });
+    dropdown.add_controller(keys);
+    let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    keys.connect_key_pressed(|c, key, code, mods| {
+        let closes = crate::keymap::key_press(key, code, mods).is_some_and(|kp| {
+            kp.is(appcore::Named::Escape) || input::closed_list_key(&kp) == Some(ClosedList::Open)
+        });
+        match c.widget().and_downcast::<gtk::Popover>() {
+            Some(list) if closes => {
+                list.popdown();
+                glib::Propagation::Stop
+            }
+            _ => glib::Propagation::Proceed,
+        }
+    });
+    list.add_controller(keys);
+}
+
 /// Map GIO's view of connectivity onto the loader's behaviour enum.
 fn network_behavior(m: &gio::NetworkMonitor) -> NetworkAccessBehavior {
     appcore::converter::network_behavior(m.is_network_available(), m.is_network_metered())
@@ -440,6 +490,15 @@ impl ConverterPage {
         for (which, f) in [(1, &page.f1), (2, &page.f2)] {
             ctx.layers.hold_list(&f.dropdown);
             name_units(&f.dropdown, &page.spoken);
+            // The view model is told, as upstream's
+            // (UnitConverter.xaml.cs:166-170): nothing clears the value
+            // while a list is open.
+            let weak = Rc::downgrade(&page);
+            combo_keys(&f.dropdown, move |open| {
+                if let Some(p) = weak.upgrade() {
+                    p.vm.borrow_mut().set_drop_down_open(open);
+                }
+            });
             let pick = {
                 let weak = Rc::downgrade(&page);
                 Rc::new(move || {

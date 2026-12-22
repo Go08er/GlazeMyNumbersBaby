@@ -2,11 +2,11 @@
 
 use std::time::{Duration, Instant};
 
-use appcore::KeyPress;
 use appcore::dbus;
-use appcore::input;
+use appcore::input::{self, ClosedList};
 use appcore::keys::{self, conv};
 use appcore::metrics::{controls as ctl, converter as mc, shape, text as txt};
+use appcore::{Key, KeyPress, Named};
 use unitconv::{ConverterMode, UnitConverterViewModel};
 use winit::event_loop::EventLoopProxy;
 
@@ -46,6 +46,9 @@ pub struct ConvPage {
     proxy: Option<EventLoopProxy<UserEvent>>,
     /// The keypad's key typed last, and when, while it is lit up.
     lit: Option<(u32, Instant)>,
+    /// The row of the open unit list to scroll to: the keys moved the
+    /// focus there.
+    to_show: Option<usize>,
 }
 
 fn msg(m: Msg) -> AppMsg {
@@ -80,6 +83,11 @@ pub fn value_field(which: u8) -> ui::Id {
     id(("conv-value", which))
 }
 
+/// The button that shows the `which`th value's unit and opens its list.
+fn unit_button(which: u8) -> ui::Id {
+    id(("unit-btn", which))
+}
+
 impl ConvPage {
     pub fn new(saved: Option<serde_json::Value>) -> ConvPage {
         ConvPage {
@@ -91,6 +99,7 @@ impl ConvPage {
             checking: false,
             proxy: None,
             lit: None,
+            to_show: None,
         }
     }
 
@@ -100,7 +109,7 @@ impl ConvPage {
 
     pub fn activate(&mut self, mode: ConverterMode, proxy: &EventLoopProxy<UserEvent>) {
         self.proxy = Some(proxy.clone());
-        self.picker = None;
+        self.set_picker(None);
         self.vm.set_current_mode(mode);
         if mode == ConverterMode::Currency {
             self.check_network();
@@ -177,17 +186,13 @@ impl ConvPage {
             Msg::Activate(1) => self.vm.activate_value1(),
             Msg::Activate(_) => self.vm.activate_value2(),
             Msg::Units(which) => {
-                self.picker = which;
+                self.set_picker(which);
                 self.search.set_text("");
                 *cx.focus = which.map(|_| search_id());
             }
             Msg::Pick(which, unit) => {
-                if which == 1 {
-                    self.vm.set_unit1(unit);
-                } else {
-                    self.vm.set_unit2(unit);
-                }
-                self.picker = None;
+                self.set_unit(which, unit);
+                self.set_picker(None);
                 *cx.focus = None;
             }
             Msg::Copy => cx.copy(&self.copy_text()),
@@ -205,6 +210,22 @@ impl ConvPage {
         }
     }
 
+    fn set_unit(&mut self, which: u8, unit: i32) {
+        if which == 1 {
+            self.vm.set_unit1(unit);
+        } else {
+            self.vm.set_unit2(unit);
+        }
+    }
+
+    /// Opens a field's unit list, or closes the open one. The view model is
+    /// told, as upstream's (UnitConverter.xaml.cs:166-170): Escape and
+    /// Delete clear nothing while one is open.
+    fn set_picker(&mut self, which: Option<u8>) {
+        self.picker = which;
+        self.vm.set_drop_down_open(which.is_some());
+    }
+
     /// The menu of a value's field `on`, if it is one: Copy and Paste, the
     /// value selected first, as upstream's OnContextRequested
     /// (UnitConverter.xaml.cs:117-135).
@@ -216,6 +237,77 @@ impl ConvPage {
         }
         let items = menu::copy_and_paste(msg(Msg::Copy), msg(Msg::Paste), can_paste);
         Some((on, items))
+    }
+
+    /// The keys of a unit list, `focus` having the focus: a combo box's
+    /// while it is closed ([`input::closed_list_key`]). While it is open,
+    /// Up, Down, Home and End move the focus among its rows, from the
+    /// search field (Down) and back to it (Up from the first row), and F4,
+    /// Alt+Up and Alt+Down close it. True if `kp` is one of them.
+    pub fn unit_key(&mut self, kp: &KeyPress, focus: Option<ui::Id>, cx: &mut Cx) -> bool {
+        let closed = input::closed_list_key(kp);
+        let Some(which) = self.picker else {
+            let of = [1, 2].into_iter().find(|&w| focus == Some(unit_button(w)));
+            let (Some(which), Some(key)) = (of, closed) else {
+                return false;
+            };
+            if key == ClosedList::Open {
+                self.update(Msg::Units(Some(which)), cx);
+                return true;
+            }
+            let units: Vec<i32> = self.vm.units().iter().map(|u| u.id).collect();
+            let chosen = units.iter().position(|&u| Some(u) == self.unit_of(which));
+            if let Some(to) = chosen.and_then(|c| key.chooses(c, units.len())) {
+                self.set_unit(which, units[to]);
+            }
+            return true;
+        };
+        if closed == Some(ClosedList::Open) {
+            self.update(Msg::Units(None), cx);
+            return true;
+        }
+        let Key::Named(key) = kp.key else {
+            return false;
+        };
+        if kp.ctrl || kp.alt {
+            return false;
+        }
+        let rows: Vec<i32> = self.matches().iter().map(|m| m.0).collect();
+        let row = |u: i32| id(("unit", which, u));
+        let at = rows.iter().position(|&u| focus == Some(row(u)));
+        let searching = focus == Some(search_id());
+        let to = match (key, at) {
+            (Named::Down, Some(at)) => at + 1,
+            // Into the list: at the chosen unit, or the first found.
+            (Named::Down, None) if searching => {
+                let chosen = self.unit_of(which);
+                let chosen = rows.iter().position(|&u| Some(u) == chosen);
+                chosen.unwrap_or(0)
+            }
+            (Named::Up, Some(0)) => {
+                *cx.focus = Some(search_id());
+                return true;
+            }
+            (Named::Up, Some(at)) => at - 1,
+            (Named::Home, Some(_)) => 0,
+            (Named::End, Some(_)) => rows.len() - 1,
+            _ => return false,
+        };
+        if let Some(&u) = rows.get(to) {
+            *cx.focus = Some(row(u));
+            self.to_show = Some(to);
+        }
+        true
+    }
+
+    /// The unit of the `which`th value.
+    fn unit_of(&self, which: u8) -> Option<i32> {
+        let unit = if which == 1 {
+            self.vm.unit1()
+        } else {
+            self.vm.unit2()
+        };
+        unit.map(|u| u.id)
     }
 
     fn press(&mut self, id: u32) {
@@ -248,7 +340,7 @@ impl ConvPage {
                 // while a drop-down is (KeyboardShortcutManager.cs, the
                 // s_IsDropDownOpen check), its OnCharacterReceivedHandler
                 // (the digits, the point, -) lights them up all the same.
-                if self.picker.is_none() || matches!(kp.key, appcore::Key::Char(_)) {
+                if self.picker.is_none() || matches!(kp.key, Key::Char(_)) {
                     self.lit = Some((id, Instant::now()));
                 }
                 true
@@ -291,7 +383,9 @@ impl ConvPage {
     }
 
     pub fn close_popup(&mut self) -> bool {
-        self.picker.take().is_some()
+        let open = self.picker_open();
+        self.set_picker(None);
+        open
     }
 
     /// The units the search leaves: id, name shown, name spoken (as
@@ -442,7 +536,7 @@ impl ConvPage {
                 mc::UNIT_H,
             );
             f.button(
-                id(("unit-btn", which)),
+                unit_button(which),
                 ur,
                 &format!("{unit_name} ▾"),
                 BODY,
@@ -641,7 +735,7 @@ impl ConvPage {
         let anchor = f
             .hits
             .iter()
-            .find(|h| h.id == id(("unit-btn", which)))
+            .find(|h| h.id == unit_button(which))
             .map(|h| h.rect)
             .unwrap_or(area);
         let w = area.w.min(mc::LIST_MAX_W) - mc::LIST_EDGE * 2.0;
@@ -664,12 +758,7 @@ impl ConvPage {
             "Search units",
         );
         let list = list.take_top(list.h).0.inset_xy(0.0, mc::LIST_INNER_PAD_Y);
-        let current = if which == 1 {
-            self.vm.unit1()
-        } else {
-            self.vm.unit2()
-        }
-        .map(|u| u.id);
+        let current = self.unit_of(which);
         let items = self.matches();
         let sid = id(("unit-scroll", which));
         let off = f.scroll_begin(sid, list, "Units");
@@ -678,6 +767,9 @@ impl ConvPage {
             && self.search.text.is_empty()
             && f.scrolls.get(&sid).is_none_or(|s| s.content == 0.0)
         {
+            f.reveal(sid, pos as f32 * row_h, (pos as f32 + 1.0) * row_h);
+        }
+        if let Some(pos) = self.to_show.take() {
             f.reveal(sid, pos as f32 * row_h, (pos as f32 + 1.0) * row_h);
         }
         f.arrows(Some(Arrows::List(sid)));
@@ -734,12 +826,8 @@ impl ConvPage {
     /// Enter in the search field picks the first match.
     pub fn activate_search(&mut self) {
         if let (Some(which), Some(first)) = (self.picker, self.matches().first().map(|m| m.0)) {
-            if which == 1 {
-                self.vm.set_unit1(first);
-            } else {
-                self.vm.set_unit2(first);
-            }
-            self.picker = None;
+            self.set_unit(which, first);
+            self.set_picker(None);
         }
     }
 }
@@ -748,6 +836,107 @@ impl ConvPage {
 mod tests {
     use super::*;
     use crate::ui::{Frame, Icons, Input};
+
+    /// The page on Weight, whose units come in no other order.
+    fn weights() -> ConvPage {
+        let mut page = ConvPage::new(None);
+        page.vm.set_current_mode(ConverterMode::Weight);
+        page
+    }
+
+    /// `chord` typed with the focus on `focus`: whether the unit list took
+    /// it, and the focus after it.
+    fn typed_at(page: &mut ConvPage, focus: ui::Id, chord: &str) -> (bool, Option<ui::Id>) {
+        let (mut toasts, mut after) = (Vec::new(), Some(focus));
+        let mut cx = Cx {
+            toasts: &mut toasts,
+            clipboard: None,
+            wide: false,
+            focus: &mut after,
+            language_separator: '.',
+        };
+        let kp = input::parse_chord(chord).unwrap();
+        let taken = page.unit_key(&kp, Some(focus), &mut cx);
+        (taken, after)
+    }
+
+    /// A closed unit list has a combo box's keys: Up and Down choose the
+    /// unit before or after, Home and End the first and the last, F4,
+    /// Alt+Up and Alt+Down open it. Elsewhere they are not its.
+    #[test]
+    fn a_closed_unit_list_has_a_combo_boxs_keys() {
+        let mut page = weights();
+        let units: Vec<i32> = page.vm.units().iter().map(|u| u.id).collect();
+        for which in [1, 2] {
+            let button = unit_button(which);
+            for (chord, unit) in [
+                ("home", units[0]),
+                ("down", units[1]),
+                ("down", units[2]),
+                ("up", units[1]),
+                ("end", units[units.len() - 1]),
+            ] {
+                assert_eq!(typed_at(&mut page, button, chord), (true, Some(button)));
+                assert_eq!(page.unit_of(which), Some(unit), "{chord}");
+                assert!(!page.picker_open());
+            }
+            for chord in ["f4", "alt+down", "alt+up"] {
+                let after = typed_at(&mut page, button, chord);
+                assert_eq!(after, (true, Some(search_id())), "{chord}");
+                assert_eq!(page.picker, Some(which));
+                // And close it again.
+                assert!(typed_at(&mut page, search_id(), chord).0);
+                assert!(!page.picker_open(), "{chord}");
+            }
+        }
+        assert!(!typed_at(&mut page, value_field(1), "down").0);
+    }
+
+    /// In the open list Down goes from the search field to the chosen
+    /// unit, Home and End to the first and last row, and Up from the first
+    /// one back to the field.
+    #[test]
+    fn the_arrows_move_about_the_open_unit_list() {
+        let mut page = weights();
+        let units: Vec<i32> = page.matches().iter().map(|m| m.0).collect();
+        let row = |i: usize| id(("unit", 1u8, units[i]));
+        let chosen = units
+            .iter()
+            .position(|&u| Some(u) == page.unit_of(1))
+            .unwrap();
+        typed_at(&mut page, unit_button(1), "f4");
+        let mut go = |from, chord| typed_at(&mut page, from, chord).1.unwrap();
+        assert_eq!(go(search_id(), "down"), row(chosen));
+        assert_eq!(go(row(chosen), "home"), row(0));
+        assert_eq!(go(row(0), "down"), row(1));
+        assert_eq!(go(row(1), "up"), row(0));
+        assert_eq!(go(row(0), "up"), search_id());
+        assert_eq!(go(row(1), "end"), row(units.len() - 1));
+        assert_eq!(go(row(units.len() - 1), "down"), row(units.len() - 1));
+        assert_eq!(page.to_show, Some(units.len() - 1));
+    }
+
+    /// Escape's and Delete's Clear leaves the value alone while a unit list
+    /// is open; a value's menu selects it.
+    #[test]
+    fn an_open_unit_list_keeps_the_value() {
+        let mut page = weights();
+        let typed = |page: &mut ConvPage, chord| page.key(&input::parse_chord(chord).unwrap(), '.');
+        typed(&mut page, "7");
+        typed_at(&mut page, unit_button(1), "f4");
+        typed(&mut page, "delete");
+        assert_eq!(page.vm.value1(), "7");
+        assert!(page.close_popup());
+        typed(&mut page, "delete");
+        assert_eq!(page.vm.value1(), "0");
+
+        assert!(page.vm.value1_active());
+        let (on, items) = page.menu(value_field(2), false).unwrap();
+        assert_eq!(on, value_field(2));
+        assert!(page.vm.value2_active());
+        assert_eq!(items, [("Copy", Some(msg(Msg::Copy))), ("Paste", None)]);
+        assert!(page.menu(unit_button(1), true).is_none());
+    }
 
     /// Pre-review: the currency rate line, its age and status reach screen
     /// readers (they were drawn only). Uses the bundled rates, not a cache.
@@ -762,6 +951,7 @@ mod tests {
             checking: false,
             proxy: None,
             lit: None,
+            to_show: None,
         };
         page.vm.set_current_mode(ConverterMode::Currency);
         let mut pm = tiny_skia::Pixmap::new(760, 700).unwrap();
@@ -810,6 +1000,7 @@ mod tests {
             checking: false,
             proxy: None,
             lit: None,
+            to_show: None,
         };
         let typed = |page: &mut ConvPage, chord: &str| {
             page.lit = None;
