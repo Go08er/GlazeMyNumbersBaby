@@ -935,6 +935,10 @@ impl<'a, 'p> Frame<'a, 'p> {
     /// A panel's tab: the chosen one on a quiet fill.
     pub fn tab(&mut self, id: Id, r: Rect, label: &str, msg: Msg, on: bool) {
         self.button(id, r, label, STRONG, msg, true, None, on);
+        // The quiet fill is no accent, but the tab is the chosen one.
+        if let Some(h) = self.hits.last_mut().filter(|h| h.id == id) {
+            h.chosen = on;
+        }
         if let Some(n) = self.nodes.as_mut().and_then(|v| v.last_mut()) {
             n.toggled = Some(on);
         }

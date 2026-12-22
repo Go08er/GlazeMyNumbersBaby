@@ -2329,7 +2329,7 @@ mod tests {
     }
 
     /// The History and Memory tabs are one Tab stop, the one that shows,
-    /// and the arrows go from one to the other.
+    /// and the arrows go from one to the other. The chosen one takes Tab.
     #[test]
     fn the_arrows_choose_between_the_tabs() {
         use appcore::Named;
@@ -2340,6 +2340,9 @@ mod tests {
         assert_eq!(ui::arrow_target(&hits, memory, Named::Left), Some(history));
         let stops = ui::tab_stops(&hits, None);
         assert!(stops.contains(&history) && !stops.contains(&memory));
+        with_cx(true, |cx| p.update(Msg::Tab(Tab::Memory), cx));
+        let stops = ui::tab_stops(&laid_out(&mut p, 800.0, false), None);
+        assert!(stops.contains(&memory) && !stops.contains(&history));
     }
 
     /// A result too long for its place shows its end as it is typed, and
