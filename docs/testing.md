@@ -212,17 +212,20 @@ workspace tests:
   theme's module importing anything is left out; the globals a theme's Luau
   has; a built-in theme's folder from 0.3, updated as written, kept when
   changed, and left as it is while a file in it can't be read, then
-  updated; a theme GMNB no longer comes with, never written nor restored; one made read-only (`0555`) is updated all the same; one in a
+  updated; one made read-only (`0555`) is updated all the same; one in a
   themes folder made read-only is left as it is, its record too, while
   GMNB's own copy is listed once in its place, and updated once the
-  themes folder can be written.
+  themes folder can be written; a theme GMNB no longer comes with, never
+  written nor restored; a module's trap, which fails its hook alone.
 - `crates/gmnb-theme/tests/sandbox.rs`: no `require` or `loadstring`,
   bytecode refused, files outside the theme's folder refused.
 - `apps/gmnb/tests/theme_contract.rs`, on a compositor: the crash marker's
-  round trip, Settings and About opened while a theme compiles (two
+  round trip, and two themes that each freeze Settings, once and no more;
+  Settings and About opened while a theme compiles (two
   `#[ignore]`d tests: they need the compile still running, which depends
   on the machine), 0.3's settings file with a built-in theme 0.3 wrote
-  upgraded at start, and Glaze loaded under German, which writes
+  upgraded at start, Swirls still shown to who chose it where no folder
+  of it can be written, and Glaze loaded under German, which writes
   decimals with a comma (skipped, with a note, without de_DE.UTF-8; the
   dev shell's `LOCALE_ARCHIVE` has it).
 - `apps/gmnb/tests/layer_keys.rs`, on a compositor: nine of its tests,
