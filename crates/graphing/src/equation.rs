@@ -13,7 +13,7 @@ use crate::compile::{CompileOptions, Program};
 use crate::error::{EquationError, ErrorCode, SyntaxErrorCode};
 use crate::lexer::{ParseOptions, RelOp};
 use crate::parser::{ParsedInput, parse_input};
-use crate::plot::IntervalFn;
+use crate::plot::{IntervalFn, RelationFn};
 use crate::simplify;
 use std::sync::Arc;
 
@@ -266,6 +266,7 @@ impl Equation {
             }
             Form::Implicit { f } => CompiledForm::Implicit {
                 f: Program::compile_typed(f, opts).map_err(fix)?,
+                rel: Arc::new(RelationFn::curve(f, opts).map_err(fix)?),
             },
             Form::Inequality {
                 conditions,
@@ -301,10 +302,18 @@ impl Equation {
                         .map(|c| Ok((Program::compile_typed(&c.g, opts).map_err(fix)?, c.strict)))
                         .collect::<Result<Vec<_>, EquationError>>()?
                 };
+                let rel = match bound {
+                    Some(_) => None,
+                    None => {
+                        let r = RelationFn::region(conditions, opts).map_err(fix)?;
+                        Some(Arc::new(r))
+                    }
+                };
                 CompiledForm::Inequality {
                     field,
                     conditions: conds,
                     bound,
+                    rel,
                     strict: self.is_strict(),
                 }
             }
@@ -336,6 +345,8 @@ pub(crate) enum CompiledForm {
     },
     Implicit {
         f: Program,
+        /// The relation for its proven plot.
+        rel: Arc<RelationFn>,
     },
     /// `field(x, y) < 0` (or `≤ 0`) inside the region; `field` is the max
     /// of the individual conditions `(g, strict)`.
@@ -343,6 +354,8 @@ pub(crate) enum CompiledForm {
         field: Program,
         conditions: Vec<(Program, bool)>,
         bound: Option<CompiledBound>,
+        /// The region for its proven plot, where it has no bound.
+        rel: Option<Arc<RelationFn>>,
         strict: bool,
     },
 }
@@ -362,8 +375,22 @@ impl CompiledEquation {
             CompiledForm::Inequality { bound: Some(b), .. } => {
                 b.iv.as_ref().map_or(b.f.cost(), |iv| iv.cost())
             }
-            CompiledForm::Implicit { f } => f.cost(),
+            CompiledForm::Implicit { f, .. } => f.cost(),
             CompiledForm::Inequality { field, .. } => field.cost(),
+        }
+    }
+
+    /// For a relation plotted over an area (an implicit curve, or a region
+    /// without an isolated side): the relation, and whether it is strict.
+    pub(crate) fn relation(&self) -> Option<(&RelationFn, bool)> {
+        match &self.form {
+            CompiledForm::Implicit { rel, .. } => Some((rel, false)),
+            CompiledForm::Inequality {
+                rel: Some(r),
+                strict,
+                ..
+            } => Some((r, *strict)),
+            _ => None,
         }
     }
 
@@ -388,7 +415,7 @@ impl CompiledEquation {
             CompiledForm::Explicit {
                 axis: Axis::Y, f, ..
             } => x - f.eval(y, 0.0),
-            CompiledForm::Implicit { f } => f.eval(x, y),
+            CompiledForm::Implicit { f, .. } => f.eval(x, y),
             CompiledForm::Inequality { field, .. } => field.eval(x, y),
         }
     }

@@ -75,6 +75,26 @@ impl IntervalFn {
         self.with_ctx(|ctx| enclose(&self.expr, Interval::new(lo, hi), ctx))
     }
 
+    /// An enclosure of a relation's field in x and y over the rectangle
+    /// `x` × `y`, decorated.
+    pub(crate) fn enclose_xy(&self, x: Interval, y: Interval) -> DecInterval {
+        self.with_ctx(|ctx| {
+            let mut ctx = *ctx;
+            ctx.y = DecInterval::new(y);
+            enclose(&self.expr, x, &ctx)
+        })
+    }
+
+    /// Taylor coefficients in x of a relation's field, over the rectangle
+    /// `x` × `y`: each encloses its values at every point of it.
+    pub(crate) fn series_xy(&self, x: Interval, y: Interval, n: usize) -> Series {
+        self.with_ctx(|ctx| {
+            let mut ctx = *ctx;
+            ctx.y = DecInterval::new(y);
+            taylor(&self.expr, x, n, &ctx)
+        })
+    }
+
     /// Whether f is unbounded at `x` because a factorial there is at a
     /// pole of Γ (see [`Ctx::pole_probe`]): a pole, not a hole, however
     /// small the values beside it.

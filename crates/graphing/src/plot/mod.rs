@@ -19,6 +19,7 @@
 mod explicit;
 mod ifn;
 mod implicit;
+mod relation;
 
 use crate::equation::{Axis, CompiledEquation, CompiledForm, EquationKind};
 use crate::viewport::Viewport;
@@ -26,6 +27,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(crate) use explicit::ExplicitSampler;
 pub use ifn::IntervalFn;
+pub use relation::RelationFn;
 
 /// A point in world coordinates.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -74,6 +76,22 @@ pub struct PlotOptions {
     /// [`crate::Graph`] lowers it to share [`crate::graph::MAX_IMPLICIT_WORK`]
     /// between the relations plotted together.
     pub implicit_max_refined: f64,
+    /// How implicit relations and inequality regions without an isolated
+    /// side are plotted.
+    pub relations: Relations,
+    /// Work budget of a proven plot of one relation, counted as
+    /// [`PlotOptions::max_work`] is.
+    pub relation_max_work: usize,
+}
+
+/// How a relation in x and y is plotted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Relations {
+    /// From samples in floating point (marching squares).
+    #[default]
+    Sampled,
+    /// Proven with interval arithmetic (`relation`).
+    Proven,
 }
 
 impl Default for PlotOptions {
@@ -86,6 +104,8 @@ impl Default for PlotOptions {
             implicit_cell_px: 2.0,
             implicit_block: 8,
             implicit_max_refined: 4.0e6,
+            relations: Relations::Sampled,
+            relation_max_work: 100_000_000,
         }
     }
 }
@@ -108,6 +128,10 @@ pub struct Plot {
     /// while the curve meets itself across (`x/x` at 0), drawn as open
     /// circles.
     pub holes: Vec<Point>,
+    /// Closed polygons, not overlapping `fill` or each other, in which a
+    /// relation is neither proven nor ruled out. Empty for an explicit
+    /// curve.
+    pub unknown: Vec<Polyline>,
 }
 
 impl Plot {
@@ -151,7 +175,7 @@ impl Cancel<'_> {
 pub(crate) fn contour_cost(eq: &CompiledEquation) -> Option<usize> {
     match &eq.form {
         CompiledForm::Explicit { .. } => None,
-        CompiledForm::Implicit { f } => Some(f.cost()),
+        CompiledForm::Implicit { f, .. } => Some(f.cost()),
         CompiledForm::Inequality { bound: Some(_), .. } => None,
         CompiledForm::Inequality { field, .. } => Some(field.cost()),
     }
@@ -169,6 +193,11 @@ pub(crate) fn plot_with(
             ..Plot::default()
         };
     }
+    if opts.relations == Relations::Proven
+        && let Some((r, strict)) = eq.relation()
+    {
+        return relation::plot(r, strict, vp, opts, cancel);
+    }
     match &eq.form {
         CompiledForm::Explicit { axis, f, iv } => {
             let mut s = ExplicitSampler::new(f, *axis, vp, opts);
@@ -181,9 +210,10 @@ pub(crate) fn plot_with(
                 boundary_dashed: false,
                 has_missing_data: s.exhausted(),
                 holes: s.hole_points(),
+                unknown: Vec::new(),
             }
         }
-        CompiledForm::Implicit { f } => {
+        CompiledForm::Implicit { f, .. } => {
             let r = implicit::contour(f, vp, opts, false, false, cancel);
             Plot {
                 curves: r.curves,
@@ -191,6 +221,7 @@ pub(crate) fn plot_with(
                 boundary_dashed: false,
                 has_missing_data: r.missing,
                 holes: Vec::new(),
+                unknown: Vec::new(),
             }
         }
         CompiledForm::Inequality {
@@ -210,6 +241,7 @@ pub(crate) fn plot_with(
                     boundary_dashed: *strict,
                     has_missing_data: s.exhausted(),
                     holes: s.hole_points(),
+                    unknown: Vec::new(),
                 }
             } else {
                 let r = implicit::contour(field, vp, opts, true, *strict, cancel);
@@ -219,6 +251,7 @@ pub(crate) fn plot_with(
                     boundary_dashed: *strict,
                     has_missing_data: r.missing,
                     holes: Vec::new(),
+                    unknown: Vec::new(),
                 }
             }
         }
