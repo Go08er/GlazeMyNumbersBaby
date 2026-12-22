@@ -1,0 +1,363 @@
+//! Points traced on relations: `F(x, y) = 0` and the boundaries of regions.
+//!
+//! With `--features mpfr-oracle`, every point is checked against MPFR: the
+//! enclosure holds a zero of F on the line of the decimal shown, and every
+//! digit shown is a digit of that zero.
+
+use graphing::compile::CompileOptions;
+use graphing::equation::{CompiledEquation, Equation};
+use graphing::plot::{Plot, PlotOptions, Relations, plot};
+use graphing::trace::{
+    ACTIVE_TRACE_FINE_STEP_PX, ACTIVE_TRACE_STEP_PX, DEFAULT_TRACE_RADIUS_PX, TracePoint,
+    TraceValue, nearest_point,
+};
+use graphing::viewport::Viewport;
+
+/// A square view about (0, 0), `half` either way.
+fn view(half: f64) -> Viewport {
+    Viewport::new(-half, half, -half, half, 800.0, 800.0)
+}
+
+struct Drawn {
+    vp: Viewport,
+    eq: CompiledEquation,
+    plot: Plot,
+}
+
+impl Drawn {
+    fn new(text: &str, vp: Viewport, relations: Relations) -> Drawn {
+        let eq = Equation::parse(text)
+            .unwrap()
+            .compile(&CompileOptions::default())
+            .unwrap();
+        let opts = PlotOptions {
+            relations,
+            ..PlotOptions::default()
+        };
+        let plot = plot(&eq, &vp, &opts);
+        Drawn { vp, eq, plot }
+    }
+
+    /// The point traced from the pixel (px, py).
+    fn trace_pixel(&self, px: f64, py: f64) -> Option<TracePoint> {
+        let curves = [(&self.eq, &self.plot)];
+        nearest_point(&self.vp, &curves, px, py, DEFAULT_TRACE_RADIUS_PX)
+    }
+
+    /// The point traced from the point (x, y).
+    fn trace_point(&self, x: f64, y: f64) -> Option<TracePoint> {
+        let (px, py) = self.vp.to_screen(x, y);
+        self.trace_pixel(px, py)
+    }
+}
+
+const PLOTTERS: [Relations; 2] = [Relations::Sampled, Relations::Proven];
+
+#[test]
+fn exact_points_read_as_exact() {
+    for relations in PLOTTERS {
+        for (text, x, y, shown) in [
+            ("x^2 + y^2 = 25", 3.0, 4.0, "(3.00, 4.00)"),
+            ("x^2 + y^2 = 25", -4.0, 3.0, "(−4.00, 3.00)"),
+            ("x^2 + y^2 = 25", 0.0, 5.0, "(0.00, 5.00)"),
+            ("x^2 + y^2 = 25", -5.0, 0.0, "(−5.00, 0.00)"),
+            // 1.6 is no double: in rational arithmetic.
+            ("x*y = 2", 1.6, 1.25, "(1.60, 1.25)"),
+            ("x^2/9 + y^2/4 = 1", 0.0, -2.0, "(0.00, −2.00)"),
+            ("1 < x^2 + y^2 < 4", 0.0, 1.0, "(0.00, 1.00)"),
+            ("1 < x^2 + y^2 < 4", 2.0, 0.0, "(2.00, 0.00)"),
+            // A region with an isolated side: an explicit curve.
+            ("y < x^2", 0.5, 0.25, "(0.50, 0.25)"),
+        ] {
+            let t = Drawn::new(text, view(10.0), relations)
+                .trace_point(x + 0.002, y - 0.003)
+                .unwrap_or_else(|| panic!("{text}: lost"));
+            assert_eq!(t.text(), shown, "{text} {relations:?}: {t:?}");
+        }
+    }
+}
+
+#[test]
+fn values_carry_their_mark_for_screen_readers_too() {
+    let d = Drawn::new("x^2 + y^2 = 25", view(10.0), Relations::Sampled);
+    let t = d.trace_point(1.0, 24f64.sqrt()).unwrap();
+    assert_eq!(t.text(), "(1.00, ≈4.90)");
+    assert_eq!(t.spoken_text(), "(1.00, approximately 4.90)");
+    // Steep there: y is the decimal.
+    let t = d.trace_point(24f64.sqrt(), 1.0).unwrap();
+    assert_eq!(t.text(), "(≈4.90, 1.00)");
+}
+
+/// Where nothing is proven a point is still traced, as before.
+#[test]
+fn points_without_a_proof_are_not_lost() {
+    for relations in PLOTTERS {
+        for (text, x, y) in [
+            ("x^2 = y^2", 0.0, 0.0),
+            ("y^2 = x^3", 0.0, 0.0),
+            ("y^2 = x^2*(x + 1)", 0.0, 0.0),
+        ] {
+            // Beside the point itself, where the curve is drawn whatever
+            // becomes of the cell on it.
+            for (dx, dy) in [(0.0, 0.0), (0.05, 0.05), (0.05, -0.05)] {
+                let d = Drawn::new(text, view(10.0), relations);
+                let t = d.trace_point(x + dx, y + dy);
+                assert!(
+                    t.is_some_and(|t| t.distance_px < 6.0),
+                    "{text} {relations:?} +({dx}, {dy}): {t:?}"
+                );
+            }
+        }
+    }
+}
+
+/// The arrow that leads on clockwise from (x, y) about the origin, as a
+/// step in pixels (y grows downwards).
+fn arrow(x: f64, y: f64) -> (f64, f64) {
+    if y.abs() >= x.abs() {
+        (y.signum(), 0.0)
+    } else {
+        (0.0, x.signum())
+    }
+}
+
+/// Holding the arrow that leads on, as the apps' keyboard tracing does
+/// (`appcore::graph::TraceKeys`: along the arrow the cursor keeps its own
+/// place, across it the point's), goes round a circle and comes back,
+/// moving on at every step and never far.
+#[test]
+fn the_arrows_walk_round_a_circle() {
+    use std::f64::consts::TAU;
+    // The second view's step, 0.01, is 0.8 px.
+    for (half, relations) in [
+        (10.0, Relations::Sampled),
+        (10.0, Relations::Proven),
+        (5.5, Relations::Sampled),
+    ] {
+        let vp = if half == 5.5 {
+            Viewport::new(-half, half, -half, half, 880.0, 880.0)
+        } else {
+            view(half)
+        };
+        let d = Drawn::new("x^2 + y^2 = 25", vp, relations);
+        let radius_px = 5.0 / vp.x_per_px();
+        for step in [ACTIVE_TRACE_STEP_PX, ACTIVE_TRACE_FINE_STEP_PX] {
+            let mut t = d.trace_point(0.0, 5.0).unwrap();
+            let mut at = (t.screen_x, t.screen_y);
+            let (mut turned, mut steps) = (0.0, 0);
+            while turned < TAU {
+                let (dx, dy) = arrow(t.x, t.y);
+                at = (at.0 + dx * step, at.1 + dy * step);
+                let next = d.trace_pixel(at.0, at.1).expect("the circle");
+                assert!(matches!(next.value, TraceValue::Defined { .. }), "{next:?}");
+                if dx != 0.0 {
+                    at.1 = next.screen_y;
+                } else {
+                    at.0 = next.screen_x;
+                }
+                let clockwise = (t.y.atan2(t.x) - next.y.atan2(next.x)).rem_euclid(TAU);
+                let moved = clockwise * radius_px;
+                assert!(
+                    moved > 0.0 && moved < 3.0 * step,
+                    "{half} {relations:?} {step}: {moved} px from {} to {}",
+                    t.text(),
+                    next.text()
+                );
+                turned += clockwise;
+                steps += 1;
+                t = next;
+            }
+            assert!((turned - TAU) * radius_px < 3.0 * step, "{}", t.text());
+            let round = TAU * radius_px / step;
+            assert!(
+                (0.6 * round..1.6 * round).contains(&f64::from(steps)),
+                "{steps} steps, {round} lengths"
+            );
+        }
+    }
+}
+
+#[cfg(feature = "mpfr-oracle")]
+mod against_mpfr {
+    use super::*;
+    use graphing::equation::Axis;
+    use rug::Float;
+
+    const P: u32 = 400;
+
+    fn mp(v: f64) -> Float {
+        Float::with_val(P, v)
+    }
+
+    /// A decimal, exact to 400 bits.
+    fn decimal(s: &str) -> Float {
+        Float::with_val(P, Float::parse(s).unwrap())
+    }
+
+    /// A relation's fields, each `= 0`, or each `< 0`.
+    type Fields = fn(&Float, &Float) -> Vec<Float>;
+
+    struct Case {
+        text: &'static str,
+        half: f64,
+        fields: Fields,
+        /// Fewest points of a view that must be proven, in a hundred.
+        proven: usize,
+    }
+
+    fn sum_of_squares(x: &Float, y: &Float) -> Float {
+        Float::with_val(P, x * x) + Float::with_val(P, y * y)
+    }
+
+    fn case(text: &'static str, half: f64, proven: usize, fields: Fields) -> Case {
+        Case {
+            text,
+            half,
+            fields,
+            proven,
+        }
+    }
+
+    fn cases() -> Vec<Case> {
+        vec![
+            case("x^2 + y^2 = 25", 10.0, 99, |x, y| {
+                vec![sum_of_squares(x, y) - 25u32]
+            }),
+            case("x^2/9 + y^2/4 = 1", 5.0, 99, |x, y| {
+                let (a, b) = (Float::with_val(P, x * x), Float::with_val(P, y * y));
+                vec![a / 9u32 + b / 4u32 - 1u32]
+            }),
+            case("x*y = 1", 10.0, 99, |x, y| {
+                vec![Float::with_val(P, x * y) - 1u32]
+            }),
+            case("sin(x) + cos(y) = 0.5", 10.0, 98, |x, y| {
+                vec![x.clone().sin() + y.clone().cos() - 0.5f64]
+            }),
+            case("1 < x^2 + y^2 < 4", 3.0, 98, |x, y| {
+                let s = sum_of_squares(x, y);
+                vec![1u32 - s.clone(), s - 4u32]
+            }),
+            // Two arcs that meet at corners.
+            case("y + 1 < x^2 < 4 - y^2", 3.0, 95, |x, y| {
+                let (a, b) = (Float::with_val(P, x * x), Float::with_val(P, y * y));
+                vec![Float::with_val(P, y + 1u32) - &a, a - 4u32 + b]
+            }),
+            // Views 10⁻¹² and 10¹² wide.
+            case("x^2 + y^2 = 10^(-25)", 5e-13, 98, |x, y| {
+                vec![sum_of_squares(x, y) - decimal("1e-25")]
+            }),
+            case("x*y = 10^(-26)", 5e-13, 98, |x, y| {
+                vec![Float::with_val(P, x * y) - decimal("1e-26")]
+            }),
+            case("x^2 + y^2 = 1.6*10^23", 5e11, 98, |x, y| {
+                vec![sum_of_squares(x, y) - decimal("1.6e23")]
+            }),
+            // Near (0, 0) F loses 25 to 25: few digits are left, or none.
+            case("(x - 5)^2 + y^2 = 25", 5e-13, 0, |x, y| {
+                vec![sum_of_squares(&Float::with_val(P, x - 5u32), y) - 25u32]
+            }),
+        ]
+    }
+
+    /// For each field on the line where `axis`'s coordinate is `t`:
+    /// whether it is 0 between `lo` and `hi` by its signs there, and
+    /// whether it is negative at both.
+    fn signs(fields: Fields, axis: Axis, t: &Float, lo: &Float, hi: &Float) -> Vec<(bool, bool)> {
+        let at = |u: &Float| match axis {
+            Axis::X => fields(t, u),
+            Axis::Y => fields(u, t),
+        };
+        // (0 to the precision of the decimals read.)
+        let zero = |v: &Float| v.clone().abs() < 1e-90;
+        at(lo)
+            .iter()
+            .zip(&at(hi))
+            .map(|(a, b)| {
+                let crosses = zero(a) || zero(b) || a.is_sign_negative() != b.is_sign_negative();
+                (crosses, *a < 0 && *b < 0)
+            })
+            .collect()
+    }
+
+    /// A coordinate as shown, `step` its step: whether it is marked "≈",
+    /// the decimal, and half its last digit's step. None for m×10ⁿ, whose
+    /// last zeros aren't shown.
+    fn read(shown: &str, step: f64) -> Option<(bool, Float, Float)> {
+        if shown.contains('×') {
+            return None;
+        }
+        let marked = shown.starts_with('≈');
+        let s = shown.trim_start_matches('≈').replace('−', "-");
+        let half_step = match s.split_once('.') {
+            Some((_, d)) => decimal(&format!("0.5e-{}", d.len())),
+            None => mp(0.5 * step.max(1.0)),
+        };
+        Some((marked, decimal(&s), half_step))
+    }
+
+    fn check(case: &Case, t: &TracePoint) {
+        let TraceValue::Defined { lo, hi } = t.value else {
+            return;
+        };
+        let text = t.text();
+        let (x, y) = text
+            .trim_matches(['(', ')'])
+            .split_once(", ")
+            .expect("(x, y)");
+        let (traced, value, t_step, v_step) = match t.axis {
+            Axis::X => (x, y, t.x_step, t.y_step),
+            Axis::Y => (y, x, t.y_step, t.x_step),
+        };
+        let what = format!("{} at ±{}: {text}, {t:?}", case.text, case.half);
+        let (marked, at, _) = read(traced, t_step).expect("a decimal");
+        assert!(!marked, "{what}: the traced coordinate is exact");
+        let signs = |lo: &Float, hi: &Float| signs(case.fields, t.axis, &at, lo, hi);
+        // The enclosure holds a zero of one field where the others hold.
+        let enclosed = signs(&mp(lo), &mp(hi));
+        let zero_of = (0..enclosed.len()).find(|&k| {
+            let mut others = enclosed.iter().enumerate().filter(|&(i, _)| i != k);
+            enclosed[k].0 && others.all(|(_, s)| s.1)
+        });
+        let Some(k) = zero_of else {
+            panic!("{what}: no zero enclosed");
+        };
+        // And that zero rounds to the digits shown.
+        let Some((marked, v, half_step)) = read(value, v_step) else {
+            return;
+        };
+        if marked {
+            let (a, b) = (Float::with_val(P, &v - &half_step), v + half_step);
+            assert!(signs(&a, &b)[k].0, "{what}: a digit is wrong");
+        } else {
+            assert!(signs(&v, &v)[k].0, "{what}: not exact");
+        }
+    }
+
+    #[test]
+    fn every_digit_shown_is_a_digit_of_the_zero() {
+        for case in cases() {
+            for relations in PLOTTERS {
+                let d = Drawn::new(case.text, view(case.half), relations);
+                let drawn: Vec<_> = d.plot.curves.iter().flatten().collect();
+                assert!(!drawn.is_empty(), "{} {relations:?}: not drawn", case.text);
+                let (mut all, mut proven) = (0, 0);
+                // About 500 points of the curve, the pointer 2 px off them.
+                for q in drawn.iter().step_by(drawn.len().div_ceil(500)) {
+                    let (px, py) = d.vp.to_screen(q.x, q.y);
+                    let Some(t) = d.trace_pixel(px + 1.3, py - 1.5) else {
+                        panic!("{} {relations:?}: lost at {q:?}", case.text);
+                    };
+                    check(&case, &t);
+                    all += 1;
+                    proven += usize::from(matches!(t.value, TraceValue::Defined { .. }));
+                }
+                println!("{} {relations:?}: {proven} of {all} proven", case.text);
+                assert!(
+                    100 * proven >= case.proven * all,
+                    "{} {relations:?}: {proven} of {all} proven",
+                    case.text
+                );
+            }
+        }
+    }
+}
