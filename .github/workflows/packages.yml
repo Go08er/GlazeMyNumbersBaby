@@ -231,7 +231,7 @@ jobs:
         with:
           path: artifacts
           merge-multiple: true
-      - name: Prepare release and publish unless held for review
+      - name: Prepare the release as a draft
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
@@ -242,7 +242,7 @@ jobs:
           cat SHA256SUMS
           # The tag must still name the commit these packages were built
           # from (annotated tags are peeled); checked before anything is
-          # created or uploaded, and again right before publishing.
+          # created or uploaded, and again once every file is there.
           tag_commit() {
             local kind sha hops=0
             read -r kind sha < <(gh api "repos/$REPO/git/ref/tags/$TAG" -q '"\(.object.type) \(.object.sha)"') || true
@@ -299,8 +299,8 @@ jobs:
           }
           if [ "$existed" = false ]; then
             # Start as a draft holding just the manifest, so whatever state
-            # an interruption leaves says which build it belongs to; it's
-            # published only once every file is there and complete.
+            # an interruption leaves says which build it belongs to. It
+            # stays a draft until the owner publishes it by hand.
             gh release create "$TAG" SHA256SUMS --draft --verify-tag \
               --repo "$REPO" \
               --title "GMNB & DGMNB $TAG" \
@@ -361,8 +361,8 @@ jobs:
                 ;;
             esac
           done
-          # Every file must be there and complete before the release goes
-          # public.
+          # Every file must be there and complete before the release is
+          # ready to go public.
           assets=$(listing)
           bad=0
           for f in SHA256SUMS artifacts/*; do
@@ -383,16 +383,10 @@ jobs:
           [ "$bad" = 0 ] || exit 1
           if [ "$draft" = true ]; then
             same_source
-            # The owner will review the complete 0.4.1 draft before publishing it.
-            if [ "$TAG" = v0.4.1 ]; then
-              echo "$TAG is ready for review as a draft, built from $GITHUB_SHA."
-              exit 0
-            fi
-            gh release edit "$TAG" --repo "$REPO" --draft=false
+            # Every release stops here: the owner looks at the complete
+            # draft and publishes it by hand.
+            echo "$TAG is ready for review as a draft, built from $GITHUB_SHA."
+            exit 0
           fi
-          state=$(gh release view "$TAG" --repo "$REPO" --json isDraft,tagName -q '"\(.tagName) \(.isDraft)"')
-          if [ "$state" != "$TAG false" ]; then
-            echo "::error::$TAG didn't end up published ($state)."
-            exit 1
-          fi
+          # A re-run after the owner published it.
           echo "$TAG is published with every file, built from $GITHUB_SHA."
