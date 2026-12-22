@@ -339,15 +339,11 @@ impl GraphPage {
         let vars = self.graph.variables().clone();
         self.vars.retain(|k, _| vars.contains_key(k));
         for (name, v) in vars {
-            let fmt = format_value(v.value());
-            self.vars
-                .entry(name)
-                .and_modify(|e| {
-                    if e.text.parse::<f64>().ok() != Some(v.value()) {
-                        e.set_text(&fmt);
-                    }
-                })
-                .or_insert_with(|| TextEdit::new(&fmt, 24));
+            let e = self.vars.entry(name);
+            let e = e.or_insert_with(|| TextEdit::new("", 24));
+            if value_in(e) != Some(v.value()) {
+                e.show(v.value(), &format_value(v.value()));
+            }
         }
     }
 
@@ -489,33 +485,30 @@ impl GraphPage {
     /// keypad's keys) or without it (an assistive technology's), and may
     /// write over the field or take it away with its variable.
     fn graph_mut(&mut self) -> &mut Graph {
-        let typed = self.vars.iter().find(|(_, e)| e.edited());
-        if let Some(fid) = typed.map(|(name, _)| var_field(name)) {
+        let fields: Vec<ui::Id> = self.vars.keys().map(|k| var_field(k)).collect();
+        for fid in fields {
             self.take_value(fid);
         }
         &mut self.graph
     }
 
-    /// Takes the text of a variable's field as its value, as Enter does and
-    /// leaving the field: its slider is widened to it, and a text that is
-    /// no number becomes the value again. One not edited changes nothing:
-    /// the value may have more decimals than are shown. False if `fid` is
-    /// no such field.
+    /// Takes what a variable's field has as its value ([`value_in`]), as
+    /// Enter does and leaving the field: its slider is widened to it, and a
+    /// text that is no number becomes the value again. The value it shows
+    /// already changes nothing. False if `fid` is no such field.
     fn take_value(&mut self, fid: ui::Id) -> bool {
         let var = self.vars.iter_mut().find(|(k, _)| var_field(k) == fid);
         let Some((name, e)) = var else { return false };
         let Some(v) = self.graph.variable(name).map(|v| v.value()) else {
             return true;
         };
-        if !e.edited() {
-            return true;
-        }
-        let typed = e.text.replace('−', "-").trim().parse::<f64>();
-        let Some(x) = typed.ok().filter(|x| x.is_finite()) else {
-            e.set_text(&format_value(v));
+        let Some(x) = value_in(e) else {
+            e.show(v, &format_value(v));
             return true;
         };
-        e.taken();
+        if x == v {
+            return true;
+        }
         self.graph.update_variable(name, |v| {
             if x < v.min() {
                 v.set_min(x);
@@ -888,7 +881,7 @@ impl GraphPage {
         let value = session::on_step(&v, to);
         self.graph.set_variable(&name, value);
         if let Some(e) = self.vars.get_mut(&name) {
-            e.set_text(&format_value(value));
+            e.show(value, &format_value(value));
         }
         self.dirty = true;
         self.analysis_inputs_changed();
@@ -2145,6 +2138,13 @@ fn release_free_memory() {
     }
 }
 
+/// The value a variable's field has: the one it shows, to its last decimal,
+/// or the number the user typed; none if that is no number.
+fn value_in(e: &TextEdit) -> Option<f64> {
+    let typed = || e.text.replace('−', "-").trim().parse().ok();
+    e.shows().or_else(typed).filter(|x: &f64| x.is_finite())
+}
+
 fn format_value(v: f64) -> String {
     // To 3 decimals, as the field shows; past 10¹⁵ (where v·1000 can
     // overflow and every double is whole anyway) in e-notation.
@@ -2505,6 +2505,73 @@ mod tests {
         g.field(a).unwrap().replace("");
         enter(&mut g);
         assert_eq!((g.vars["a"].text.as_str(), value(&g)), ("1", 1.0));
+    }
+
+    /// The value is what its field has, in any order of typing, Enter, undo,
+    /// redo, leaving, and values set from outside that show alike: undone,
+    /// the one shown then, to its last decimal; redone, the one typed. (The
+    /// graph kept 5.0004 under a 5 typed, undone and redone, the slider
+    /// moved in between.)
+    #[test]
+    fn a_value_is_what_its_field_has_in_any_order() {
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 32) as usize % n
+        };
+        let a = var_field("a");
+        for _ in 0..400 {
+            let mut g = GraphPage::for_test(session::from_list("a*x"));
+            // The texts undo and redo go through, each with its value.
+            let first = g.graph.variable("a").unwrap().value();
+            let (mut texts, mut at) = (vec![(format_value(first), first)], 0);
+            let mut done = Vec::new();
+            for _ in 0..20 {
+                let (act, x) = (next(6), [5.0, 5.0004, 4.9996, 4.0][next(4)]);
+                done.push((act, x));
+                if act < 5 {
+                    g.focus_moved(Some(a));
+                }
+                match act {
+                    0 | 1 => {
+                        g.field(a).unwrap().select_all();
+                        type_value(&mut g, &x.to_string());
+                        texts.truncate(at + 1);
+                        texts.push((x.to_string(), x));
+                        at += 1;
+                    }
+                    2 if g.field(a).unwrap().undo() => at -= 1,
+                    3 if g.field(a).unwrap().redo() => at += 1,
+                    4 => {
+                        with_cx(&mut g, &mut Some(a), |g, cx| g.field_activate(a, cx));
+                    }
+                    5 => {
+                        g.graph_mut().set_variable("a", x);
+                        g.sync_vars();
+                        // The field keeps a text that has the value.
+                        if texts[at].1 != x {
+                            let shown = format_value(x);
+                            if texts[at].0 != shown {
+                                (texts, at) = (vec![(shown.clone(), x)], 0);
+                            }
+                            texts[at] = (shown, x);
+                        }
+                    }
+                    _ => {}
+                }
+                if next(2) == 0 {
+                    g.focus_moved(None);
+                }
+                let (text, value) = &texts[at];
+                assert_eq!(&g.vars["a"].text, text, "{done:?}");
+                if g.focus.is_none() || act == 4 {
+                    let graph = g.graph.variable("a").unwrap().value();
+                    assert_eq!(graph, *value, "{done:?}");
+                }
+            }
+        }
     }
 
     /// A value typed and not yet entered is taken before anything else

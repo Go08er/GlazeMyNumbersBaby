@@ -18,10 +18,8 @@ pub struct TextEdit {
     pub digits_only: bool,
     /// Uncommitted input-method text shown at the caret.
     pub preedit: String,
-    /// The text last given to the field or taken from it, and whether the
-    /// user has edited it since ([`TextEdit::edited`]).
-    given: String,
-    edited: bool,
+    /// The value the text shows, if it is the page's ([`TextEdit::shows`]).
+    shows: Option<f64>,
     /// The edits Ctrl+Z takes back ([`TextEdit::undo`]); positions in it
     /// are byte offsets, as here.
     history: History,
@@ -62,21 +60,21 @@ impl TextEdit {
             self.anchor = self.cursor;
             self.history.clear();
         }
-        self.taken();
+        self.shows = None;
     }
 
-    /// Whether the user has edited the text since it was given
-    /// ([`TextEdit::set_text`]) or taken ([`TextEdit::taken`]): the same
-    /// text typed over it is an edit too, one undone is none, one redone is
-    /// one again.
-    pub fn edited(&self) -> bool {
-        self.edited
+    /// [`TextEdit::set_text`] with the value `text` shows, which may have
+    /// more decimals.
+    pub fn show(&mut self, value: f64, text: &str) {
+        self.set_text(text);
+        self.shows = Some(value);
     }
 
-    /// The page has taken the text as it is.
-    pub fn taken(&mut self) {
-        self.given.clone_from(&self.text);
-        self.edited = false;
+    /// The value the text shows, as the page gave it ([`TextEdit::show`]).
+    /// None for a text of the user's: any edit makes it one, the same text
+    /// typed over it too. Undo and redo bring it back with the text.
+    pub fn shows(&self) -> Option<f64> {
+        self.shows
     }
 
     fn now(&self) -> Snapshot {
@@ -84,7 +82,7 @@ impl TextEdit {
             text: self.text.clone(),
             cursor: self.cursor,
             anchor: self.anchor,
-            edited: self.edited,
+            shows: self.shows,
         }
     }
 
@@ -97,7 +95,9 @@ impl TextEdit {
     fn edit(&mut self, typing: bool, change: impl FnOnce(&mut Self)) {
         let was = self.now();
         change(self);
-        self.edited |= self.text != was.text;
+        if self.text != was.text {
+            self.shows = None;
+        }
         self.history.record(was, &self.text, self.cursor, typing);
     }
 
@@ -124,9 +124,7 @@ impl TextEdit {
         self.text = was.text;
         self.cursor = was.cursor;
         self.anchor = was.anchor;
-        // As it was then; and one the page hasn't been given or taken since
-        // is news to it.
-        self.edited = was.edited || self.text != self.given;
+        self.shows = was.shows;
         true
     }
 
@@ -200,7 +198,7 @@ impl TextEdit {
         let was = self.now();
         self.put(s);
         if self.text != was.text {
-            self.edited = true;
+            self.shows = None;
             self.history.record(was, &self.text, self.cursor, false);
         }
     }
@@ -224,7 +222,9 @@ impl TextEdit {
             self.max_chars.saturating_sub(self.text.chars().count())
         };
         let clean: String = clean.chars().take(room).collect();
-        self.edited |= !clean.is_empty();
+        if !clean.is_empty() {
+            self.shows = None;
+        }
         self.text.insert_str(self.cursor, &clean);
         self.cursor += clean.len();
         self.anchor = self.cursor;
@@ -518,84 +518,36 @@ mod tests {
         assert_eq!(e.text, "w", "the one before");
     }
 
-    /// Whether a text is the user's own ([`TextEdit::edited`]) goes with it
-    /// through undo and redo: 1 typed over a 1 only shown, taken back, is
-    /// shown again, and redone is typed again.
+    /// The value a text shows goes with it through undo and redo: a 1 that
+    /// shows 1.0004, typed over with a 1, is a 1; taken back it shows 1.0004
+    /// again; and made again it is a 1.
     #[test]
-    fn undo_and_redo_keep_whether_it_was_edited() {
-        let mut e = TextEdit::new("1", 0);
+    fn undo_and_redo_keep_the_value_shown() {
+        let mut e = TextEdit::new("", 0);
+        e.show(1.0004, "1");
         e.select_all();
         e.type_in("1");
-        assert!(e.edited());
-        assert!(e.undo() && !e.edited());
-        assert!(e.redo() && e.edited());
-        // Taken as it was redone; and undone, the page has the other text.
-        e.taken();
-        e.type_in("2");
-        assert!(e.undo() && !e.edited());
-        assert!(e.redo() && e.edited());
-        e.taken();
-        assert!(e.undo() && e.edited());
+        assert_eq!((e.text.as_str(), e.shows()), ("1", None));
+        assert!(e.undo());
+        assert_eq!((e.text.as_str(), e.shows()), ("1", Some(1.0004)));
+        assert!(e.redo());
+        assert_eq!((e.text.as_str(), e.shows()), ("1", None));
+        // Another value that shows the same leaves the others theirs.
+        e.show(0.9996, "1");
+        assert!(e.undo());
+        assert_eq!(e.shows(), Some(1.0004));
+        assert!(e.redo());
+        assert_eq!(e.shows(), Some(0.9996));
         // Cleared as a whole by an assistive technology, and taken back.
-        let mut e = TextEdit::new("3", 0);
         e.replace("");
-        assert!(e.edited());
-        assert!(e.undo() && !e.edited());
-        assert!(e.redo() && e.edited());
-    }
-
-    /// Whatever is done to a field, in any order: a text other than the one
-    /// given or taken is always an edit, and an undo and a redo in a row
-    /// leave the text and whether it is one as they were.
-    #[test]
-    fn no_edit_is_forgotten_in_any_order() {
-        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
-        let mut next = |n: u64| {
-            seed ^= seed << 13;
-            seed ^= seed >> 7;
-            seed ^= seed << 17;
-            (seed >> 32) % n
-        };
-        for _ in 0..2_000 {
-            let mut e = TextEdit::new("1", 3);
-            let mut page = e.text.clone();
-            let mut done = Vec::new();
-            for _ in 0..25 {
-                let text = ["", "1", "2", "12"][next(4) as usize];
-                let act = next(12);
-                done.push((act, text));
-                match act {
-                    0 | 1 => e.select_all(),
-                    2 | 3 => e.type_in(text),
-                    4 => e.insert(text),
-                    5 => e.replace(text),
-                    6 => e.backspace(false),
-                    7 => _ = e.delete_selection(),
-                    8 => _ = e.undo(),
-                    9 => _ = e.redo(),
-                    10 => {
-                        e.taken();
-                        page.clone_from(&e.text);
-                    }
-                    _ => {
-                        e.set_text(text);
-                        page.clone_from(&e.text);
-                    }
-                }
-                assert!(e.edited() || e.text == page, "{done:?}");
-                let now = (e.text.clone(), e.edited());
-                let mut back = e.clone();
-                if back.undo() {
-                    assert!(back.redo());
-                    assert_eq!((back.text, back.edited), now, "undone, redone: {done:?}");
-                }
-                let mut on = e.clone();
-                if on.redo() {
-                    assert!(on.undo());
-                    assert_eq!((on.text, on.edited), now, "redone, undone: {done:?}");
-                }
-            }
-        }
+        assert_eq!((e.text.as_str(), e.shows()), ("", None));
+        assert!(e.undo());
+        assert_eq!((e.text.as_str(), e.shows()), ("1", Some(0.9996)));
+        // What types nothing leaves it.
+        e.insert("");
+        e.end(false);
+        e.delete(false);
+        assert_eq!(e.shows(), Some(0.9996));
     }
 
     #[test]

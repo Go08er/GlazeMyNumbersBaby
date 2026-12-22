@@ -50,15 +50,15 @@ pub fn types(kp: &KeyPress) -> bool {
 
 /// A field's text and selection, as an undo or a redo puts them back:
 /// the caret (`cursor`) and the selection's other end (`anchor`, the caret
-/// itself when nothing is selected). With it, for a field that tells a
-/// text the user typed from the same one only shown (DGMNB's; GMNB's
-/// don't), which it was (`edited`).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// itself when nothing is selected). With it, for a field that a page shows
+/// a value in (DGMNB's; GMNB's have none), the value the text showed, which
+/// may have more decimals; none if the user typed it.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Snapshot {
     pub text: String,
     pub cursor: usize,
     pub anchor: usize,
-    pub edited: bool,
+    pub shows: Option<f64>,
 }
 
 impl Snapshot {
@@ -173,7 +173,7 @@ mod tests {
             text: text.into(),
             cursor,
             anchor,
-            edited: false,
+            shows: None,
         }
     }
 
