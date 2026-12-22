@@ -573,6 +573,7 @@ fn graphings_keys_are_windows_calculators() {
         return;
     };
     let steps = [
+        "focuskeys:{menu};wait:300;menu;menuline:Analyze function;wait:300;press:wc-back;wait:300",
         "focuskeys:{menu};wait:300;menu;focuskeys:{esc};wait:300",
         "focus:wc-eq-entry;focuskeys:{shift+enter};state",
         "focuskeys:{shift+enter};state;focuskeys:{menu};wait:300;menu;focuskeys:{esc}",
@@ -607,7 +608,8 @@ fn graphings_keys_are_windows_calculators() {
         menus,
         [
             // The page has just been shown: its equation has the focus,
-            // and nothing in it is selected.
+            // and nothing in it is selected; nor after its analysis.
+            format!("(Cut) | (Copy) | Paste | (Undo) | Select all | {on}"),
             format!("(Cut) | (Copy) | Paste | (Undo) | Select all | {on}"),
             format!("(Cut) | (Copy) | Paste | (Undo) | (Select all) | {off}"),
             format!("(Cut) | (Copy) | Paste | (Undo) | Select all | {on}"),

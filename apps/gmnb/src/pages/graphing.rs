@@ -1650,10 +1650,12 @@ impl GraphingPage {
         self.cancel_analysis();
         let row = self.analysis_id.take().and_then(|id| self.row(id));
         self.analysis_seq.set(self.analysis_seq.get() + 1);
-        self.side_stack.set_visible_child_name("equations");
+        // Before the stack, which gives the focus back itself, the whole
+        // text selected.
         if let Some(row) = row {
             menu::focus_back(&row.entry);
         }
+        self.side_stack.set_visible_child_name("equations");
     }
 
     /// Something the open analysis depends on changed (its equation, a
