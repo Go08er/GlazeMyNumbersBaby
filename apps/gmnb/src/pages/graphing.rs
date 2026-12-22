@@ -1967,11 +1967,13 @@ impl Page for GraphingHandle {
     fn activate(&self, _mode: ViewMode) {}
 
     /// Narrow, the header's button of what shows; wide, the first equation
-    /// (GraphingCalculator.xaml.cs:244-254).
+    /// (GraphingCalculator.xaml.cs:244-254), or an analysis's way back,
+    /// which covers the equations.
     fn landing(&self) -> gtk::Widget {
         let p = &self.0;
         let first = p.rows.borrow().first().map(|r| r.entry.clone());
         match first {
+            _ if p.wide.get() && p.analysis_id.get().is_some() => p.back.clone().upcast(),
             Some(entry) if p.wide.get() => entry.upcast(),
             _ if p.mode_toggle.graph.is_active() => p.mode_toggle.graph.clone().upcast(),
             _ => p.mode_toggle.equations.clone().upcast(),

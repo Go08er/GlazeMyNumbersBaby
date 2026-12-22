@@ -558,7 +558,8 @@ fn states(said: &str) -> Vec<Vec<String>> {
 /// Graphing's keys as Windows Calculator's: Enter goes to the next
 /// equation, or to a new one after the last; the empty last one can't be
 /// removed, and after a removal the next has the focus, as an equation does
-/// after its analysis; a value being typed meanwhile is its variable's. Tracing starts with the focus on the graph, a held
+/// after its analysis, whose way back has it before and after Settings; a
+/// value being typed meanwhile is its variable's. Tracing starts with the focus on the graph, a held
 /// arrow moves it, and Escape ends it on its button; so does the graph's
 /// menu as it opens. Ctrl+0 goes to the
 /// manual view and back. A slider's key keeps it on its step. An
@@ -586,6 +587,8 @@ fn graphings_keys_are_windows_calculators() {
         "focuskeys:{esc};state",
         "keys:{ctrl+0};state;keys:{ctrl+0};state",
         "clicktip:Trace;focuskeys:{menu};wait:300;state",
+        "focus:wc-eq-entry;focuskeys:{menu};wait:300;menuline:Analyze function;wait:300",
+        "settings;wait:500;close;wait:500;state",
     ]
     .join(";");
     let more = [("GMNB_EQUATIONS", "x+1;x")];
@@ -640,6 +643,7 @@ fn graphings_keys_are_windows_calculators() {
     assert_eq!(ended[3], "traced nothing");
     assert_eq!(got[9][1], "on Manual view (Ctrl+0)");
     assert_eq!(got[11][3], "traced nothing", "its menu open");
+    assert_eq!(got[12][0], "focus GtkButton", "Settings closed");
     assert_eq!(got[10][1], "on ");
 
     // Another equation removed by a click, the focus in the field.

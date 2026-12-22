@@ -357,10 +357,12 @@ impl GraphPage {
 
     /// Where the focus lands on the page: narrow, the header's switch,
     /// wide, the first equation, as upstream's
-    /// SetDefaultFocus (GraphingCalculator.xaml.cs:244-254).
+    /// SetDefaultFocus (GraphingCalculator.xaml.cs:244-254), or an
+    /// analysis's way back, which covers the equations.
     pub fn landing(&self, width: f32) -> ui::Id {
         match self.narrow_toggle(width) {
             Some(graph) => view_half(graph),
+            None if matches!(self.side, Side::Analysis { .. }) => id("an-back"),
             None => self.rows.first().map_or(id("eq-add"), |r| eq_field(r.id)),
         }
     }
@@ -2462,6 +2464,8 @@ mod tests {
             g.update(Msg::Analyze(ids[1]), cx)
         });
         assert_eq!(focus, Some(id("an-back")));
+        assert_eq!(g.landing(WIDE), id("an-back"));
+        assert_eq!(g.landing(WIDE - 1.0), view_half(false));
         assert!(with_cx(&mut g, &mut focus, |g, cx| g.close_popup(cx)));
         assert_eq!(focus, Some(eq_field(ids[1])));
 

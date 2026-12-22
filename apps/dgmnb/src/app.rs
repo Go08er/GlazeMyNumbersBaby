@@ -1933,6 +1933,10 @@ impl App {
             self.show_nav(false);
             return true;
         }
+        // What is open on the page under Settings stays open.
+        if self.settings {
+            return false;
+        }
         match self.mode.page() {
             PageKind::Calculator => {
                 let (mut cx, calc, ..) = self.cx_parts();
