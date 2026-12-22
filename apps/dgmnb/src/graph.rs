@@ -626,6 +626,11 @@ impl GraphPage {
                     return;
                 };
                 self.popup = None;
+                // A value still being typed is its variable's, as when its
+                // field loses the focus, where the click left it.
+                if let Some(field) = self.focus {
+                    self.take_value(field);
+                }
                 self.graph.remove_equation(id);
                 self.rows.remove(at);
                 self.dirty = true;
@@ -2416,6 +2421,14 @@ mod tests {
         type_in(&mut g, "-");
         g.focus_moved(None);
         assert_eq!((g.vars["a"].text.as_str(), value(&g)), ("30", 30.0));
+
+        let other = g.add("y=x").unwrap();
+        g.focus_moved(Some(a));
+        type_in(&mut g, "7");
+        with_cx(&mut g, &mut Some(a), |g, cx| {
+            g.update(Msg::Remove(other), cx)
+        });
+        assert_eq!((g.vars["a"].text.as_str(), value(&g)), ("7", 7.0));
     }
 
     /// An equation's menu has what its buttons do, off the way of Tab. The

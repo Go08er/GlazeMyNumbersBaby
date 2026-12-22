@@ -1168,6 +1168,16 @@ impl GraphingPage {
         let Some(at) = self.rows.borrow().iter().position(|r| r.id == id) else {
             return;
         };
+        // A value still being typed is its variable's, as when its field
+        // loses the focus: the click left it there, and the variables' rows
+        // are made anew below.
+        let var = self
+            .vars_box
+            .focus_child()
+            .and_then(|row| row.focus_child());
+        if let Some(value) = var.and_downcast::<gtk::SpinButton>() {
+            value.update();
+        }
         let row = self.rows.borrow_mut().remove(at);
         // Its text, whatever it was last, goes with it.
         row.edit.take();
