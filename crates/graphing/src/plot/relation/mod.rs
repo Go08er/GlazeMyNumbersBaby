@@ -170,7 +170,11 @@ impl Condition {
     /// scratch space.
     pub(crate) fn on(&self, r: &Rect, parts: &mut Vec<DecInterval>) -> Truth {
         parts.clear();
-        let inner = self.field.parts(r, parts);
+        let inner = if self.line {
+            self.field.parts(r, parts)
+        } else {
+            self.field.parts_without_line(r, parts)
+        };
         let all = |parts: &[DecInterval], t| parts.iter().all(|p| self.of(p) == t);
         // (A cover of `r`, but for the edges `Truth` leaves out.)
         if all(&parts[..], Truth::False) {

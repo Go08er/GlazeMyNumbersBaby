@@ -643,6 +643,26 @@ impl Cuts {
     /// `None` for a field without steps, poles and domain ends that are cut.
     /// `f`'s literals are folded ([`crate::compile::fold_literals`]).
     pub(super) fn new(f: &Expr, opts: &CompileOptions<'_>) -> Option<Cuts> {
+        Cuts::made(f, opts, |_, _| {})
+    }
+
+    /// A field with a slope, cut where it is 0; `None` for any other.
+    pub(super) fn at_zero(f: &Expr, opts: &CompileOptions<'_>) -> Option<Cuts> {
+        Cuts::made(f, opts, |b, root| {
+            if b.nodes[root].slope.is_some() {
+                b.cut_zero(root);
+            } else {
+                b.sites.clear();
+            }
+        })
+    }
+
+    /// The cuts of `f` and those that `more` makes, if any.
+    fn made(
+        f: &Expr,
+        opts: &CompileOptions<'_>,
+        more: impl FnOnce(&mut Builder<'_>, usize),
+    ) -> Option<Cuts> {
         // 5° is an angle in degrees and nothing else: F is ill-formed.
         if opts.trig_unit != TrigUnit::Degrees && f.any(&|e| matches!(e, Expr::Degrees(_))) {
             return None;
@@ -653,6 +673,7 @@ impl Cuts {
             sites: Vec::new(),
         };
         let root = b.lower(f);
+        more(&mut b, root);
         (!b.sites.is_empty()).then_some(Cuts {
             nodes: b.nodes,
             root,

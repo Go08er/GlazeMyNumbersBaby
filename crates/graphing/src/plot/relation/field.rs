@@ -18,6 +18,9 @@ pub(crate) struct Field {
     in_y: IntervalFn,
     /// Its steps, poles and domain ends; `None` for a field without.
     cuts: Option<Cuts>,
+    /// Its zero, for a field that is x or y with constants added,
+    /// multiplied or divided.
+    zero: Option<Cuts>,
 }
 
 impl Field {
@@ -26,6 +29,7 @@ impl Field {
         Ok(Field {
             f: Program::compile_typed(f, opts)?,
             cuts: Cuts::new(&folded, opts),
+            zero: Cuts::at_zero(&folded, opts),
             in_y: IntervalFn::new(folded.swap_xy(), opts),
             in_x: IntervalFn::new(folded, opts),
         })
@@ -65,6 +69,17 @@ impl Field {
                 out.push(whole);
                 1
             }
+        }
+    }
+
+    /// The same for a condition that draws no line: a zero on an edge may
+    /// be left out or put last too, for a field that has its zeros on one
+    /// line x = c or y = c. ([`Field::parts`] keeps it: where a boundary
+    /// lies on an edge, only the undecided cell beside it draws it.)
+    pub(crate) fn parts_without_line(&self, r: &Rect, out: &mut Vec<DecInterval>) -> usize {
+        match &self.zero {
+            Some(zero) => zero.parts(r, &self.enclose(r), out),
+            None => self.parts(r, out),
         }
     }
 

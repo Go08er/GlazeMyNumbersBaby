@@ -109,6 +109,9 @@ fn a_field_without_steps_poles_and_ends_has_no_cuts() {
     ] {
         assert!(Cuts::new(&tree(text), &opts).is_none(), "{text}");
     }
+    // A zero is cut only where it is a line x = c or y = c.
+    assert!(Cuts::at_zero(&tree("x^2+y^2=25"), &opts).is_none());
+    assert!(Cuts::at_zero(&tree("floor(x)=y"), &opts).is_none());
     // An angle in degrees has no value as a number.
     let degrees = Expr::Degrees(Box::new(Expr::X));
     let sum = Expr::bin(BinOp::Add, Expr::call1(Func::Floor, Expr::X), degrees);
@@ -717,7 +720,7 @@ fn nothing_is_unknown_beyond_the_end_of_a_domain() {
 }
 
 /// A boundary on the cells' edges has its line from the undecided cells on
-/// one side of it.
+/// one side of it. Where no line is wanted there are none.
 #[test]
 fn a_boundary_on_an_edge_has_its_line() {
     for text in ["x+0*y>0", "x+0*y>=0", "x>0", "x>=0", "y<=0", "-2*y-2<0"] {
@@ -739,6 +742,14 @@ fn a_boundary_on_an_edge_has_its_line() {
             assert!(arc && along_edge(c), "{text}: {c:?} {s:?}");
         }
     }
+    let on = |text: &str, x| condition(text, false).on(&rect(x, (0.0, 1.0)), &mut Vec::new());
+    assert_eq!(on("x>=0", (-1.0, 0.0)), Truth::False);
+    assert_eq!(on("x>=0", (0.0, 1.0)), Truth::True);
+    assert_eq!(on("x>0", (-1.0, 0.0)), Truth::False);
+    assert_eq!(on("x>0", (0.0, 1.0)), Truth::True);
+    assert_eq!(on("x>0", (-1.0, 1.0)), Truth::Unknown);
+    // (0 is on the lower edge, and in the region.)
+    assert_eq!(on("x<=0", (0.0, 1.0)), Truth::Unknown);
 }
 
 #[test]
