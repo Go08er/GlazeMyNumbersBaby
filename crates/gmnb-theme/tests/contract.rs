@@ -3,7 +3,8 @@
 //! draw and load again changed (what Reload does); a folder with both files
 //! doesn't load; a `theme.wasm` importing what the host doesn't offer is
 //! refused, and a module of a theme's importing anything is left out; what
-//! a module's trap ends; the globals a theme's Luau has; and the upgrade
+//! a module's trap ends; what `frame.settled` is; the globals a theme's Luau
+//! has; and the upgrade
 //! from 0.3 of a built-in theme's folder, one with a file that can't be read
 //! for the moment, one made read-only, and one in a themes folder made
 //! read-only, for which GMNB's own copy is served meanwhile. The modules are
@@ -231,6 +232,47 @@ fn a_modules_trap_fails_its_hook_alone() {
             );
         assert_eq!(counts, [Some(1.0), None, Some(third)], "own: {own}");
         assert!(!theme.is_dead());
+    }
+}
+
+/// `frame.settled` is still told, to a theme in Luau and to a module (its
+/// field 5), and is false: nothing settles since 0.5, and a theme that
+/// stands still while it is true (Dapple and Glaze read it) never does.
+#[test]
+fn a_frame_is_never_settled() {
+    let luau = Dir::new("settled-luau");
+    luau.put(
+        "theme.luau",
+        "return { api = 1, name = 'S', layers = { background = {
+           draw = function(_, frame) return if frame.settled == false then 0 else 1 end } } }",
+    );
+    // draw_background gives frame_number(5).
+    let wasm = Dir::new("settled-wasm");
+    wasm.put(
+        "theme.wasm",
+        module(&[
+            (
+                1,
+                vector(&[vec![0x60, 1, I32, 1, F64], vec![0x60, 0, 1, F64]]),
+            ),
+            (2, vector(&[import("gmnb", "frame_number", 0)])),
+            (3, vector(&[vec![1]])),
+            (
+                7,
+                vector(&[[counted(b"draw_background"), vec![0, 1]].concat()]),
+            ),
+            (10, vector(&[counted(&[0, 0x41, 5, 0x10, 0, END])])),
+            theme_section("S"),
+        ]),
+    );
+    for dir in [luau, wasm] {
+        let theme = Theme::load_ready(dir.source()).unwrap_or_else(|e| panic!("{e}"));
+        let frame = Frame::sized(10.0, 10.0);
+        let drawn = match theme.draw(LayerKind::Background, &Ctx::default(), &frame) {
+            Ok(drawn) => drawn,
+            Err(e) => panic!("{e:?}"),
+        };
+        assert_eq!(drawn.again, Some(0.0), "{}", dir.0.display());
     }
 }
 

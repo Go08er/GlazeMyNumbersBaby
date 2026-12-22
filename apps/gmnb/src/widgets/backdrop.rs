@@ -14,10 +14,10 @@
 //! The overlay is paint, not a widget: it never takes a click.
 //!
 //! Being the window's content, the backdrop is also where the window's
-//! doings are watched for the layers: the pointer moving over it and keys
-//! pressed in it wake the clock that settles after 45 seconds, and the
-//! window being the one in use lets layers animate. The controllers that
-//! do so run nothing of their own: no timer, no frame callback.
+//! doings are watched for the layers: where the pointer is over it, what is
+//! pressed in it, and whether it is the one in use and can be seen, which
+//! lets layers animate. What watches them runs nothing of its own: no
+//! timer, no frame callback.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -42,8 +42,8 @@ mod imp {
         /// The theme's `background` and `overlay` layers.
         pub background: RefCell<Option<Rc<Instance>>>,
         pub overlay: RefCell<Option<Rc<Instance>>>,
-        /// The window whose being in use is followed.
-        pub watched: RefCell<Option<(gtk::Window, glib::SignalHandlerId)>>,
+        /// The window whose being in use and being seen are followed.
+        pub watched: RefCell<Option<(gtk::Window, [glib::SignalHandlerId; 2])>>,
     }
 
     impl Default for Backdrop {
@@ -85,8 +85,10 @@ mod imp {
         }
 
         fn dispose(&self) {
-            if let Some((window, id)) = self.watched.take() {
-                window.disconnect(id);
+            if let Some((window, ids)) = self.watched.take() {
+                for id in ids {
+                    window.disconnect(id);
+                }
             }
             while let Some(child) = self.obj().first_child() {
                 child.unparent();
@@ -183,14 +185,13 @@ impl Backdrop {
         imp.background.replace(Some(background.clone()));
         imp.overlay.replace(Some(overlay.clone()));
 
-        // The pointer over the window: it wakes the settled clock, and a
-        // layer that asked for it is told where it is.
+        // The pointer over the window: a layer that asked for it is told
+        // where it is.
         let motion = gtk::EventControllerMotion::new();
         motion.set_propagation_phase(gtk::PropagationPhase::Capture);
         {
-            let (all, bg, over) = (all.clone(), background.clone(), overlay.clone());
+            let (bg, over) = (background.clone(), overlay.clone());
             motion.connect_motion(move |_, x, y| {
-                all.poke();
                 let at = Some((x as f32, y as f32));
                 bg.set_pointer(at);
                 over.set_pointer(at);
@@ -210,7 +211,6 @@ impl Backdrop {
         {
             let all = all.clone();
             keys.connect_key_pressed(move |_, key, _, _| {
-                all.poke();
                 use gtk::gdk::Key;
                 if matches!(
                     key,
@@ -231,12 +231,14 @@ impl Backdrop {
         all.follow_pointer(&click);
         self.add_controller(click);
 
-        // The window being the one in use.
+        // The window being the one in use, and being seen.
         let weak = Rc::downgrade(&all);
         self.connect_root_notify(move |backdrop| {
             let imp = backdrop.imp();
-            if let Some((window, id)) = imp.watched.take() {
-                window.disconnect(id);
+            if let Some((window, ids)) = imp.watched.take() {
+                for id in ids {
+                    window.disconnect(id);
+                }
             }
             let (Some(all), Some(window)) = (
                 weak.upgrade(),
@@ -245,13 +247,20 @@ impl Backdrop {
                 return;
             };
             all.set_active(window.is_active());
-            let weak = weak.clone();
-            let id = window.connect_is_active_notify(move |window| {
-                if let Some(all) = weak.upgrade() {
+            all.set_suspended(window.is_suspended());
+            let layers = weak.clone();
+            let active = window.connect_is_active_notify(move |window| {
+                if let Some(all) = layers.upgrade() {
                     all.set_active(window.is_active());
                 }
             });
-            imp.watched.replace(Some((window, id)));
+            let layers = weak.clone();
+            let suspended = window.connect_suspended_notify(move |window| {
+                if let Some(all) = layers.upgrade() {
+                    all.set_suspended(window.is_suspended());
+                }
+            });
+            imp.watched.replace(Some((window, [active, suspended])));
         });
     }
 }

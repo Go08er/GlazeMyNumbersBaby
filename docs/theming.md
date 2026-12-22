@@ -1021,7 +1021,7 @@ layers = {
 | `time` | Seconds this layer has spent animating. It stands still whenever the layer isn't being animated. |
 | `dt` | Seconds since this layer's previous frame, if that frame asked for another and the clock has run since; else 0. Never more than 0.25, however long the wait. Add it up to run your own clock. |
 | `motion` | `false`: the desktop asked for reduced motion. Draw a still picture. There are no events, `dt` is 0 and what you return is ignored. |
-| `settled` | `true`: nothing has happened for 45 seconds and the app stopped the clock. Requests for frames wait until something happens. |
+| `settled` | Always `false` since 0.5. (Until then `true` once nothing had happened for 45 seconds, when the app stopped the clock.) |
 | `active` | The window is the one in use. |
 | `pointer` | `{ x, y }` while the pointer is over the layer, for layers with `pointer = true`. |
 | `events` | What happened recently, newest last. |
@@ -1049,17 +1049,30 @@ What `draw` returns decides when it runs again:
   animating doesn't redraw the others.
 - A layer has at most one request pending; each frame's return value
   replaces it.
-- Requests are honoured only while the window is shown and active, motion
-  is allowed and the app hasn't settled. Otherwise they wait; when the
-  wait ends the layer is drawn once with `dt = 0` and carries on.
+- Requests are honoured only while the window is shown and active, can be
+  seen as far as the desktop says, and motion is allowed. Otherwise they
+  wait; when the wait ends the layer is drawn once with `dt = 0` and
+  carries on.
 - "Next frame" is the display's refresh, at most 120 a second. A wait of
   1/30 s or more uses a plain timer, which is not in step with the screen:
   a layer that returns exactly `1 / 30` on a 60 Hz screen can get 20
   pictures a second instead of 30. For steady motion at such a rate,
   return a little less than `1 / 30`.
-- The app settles after 45 seconds without a key press, a pointer move
-  over the window, an event, or the window becoming active. Any of those
-  wakes it.
+- While the window is active and seen, nothing else stops a layer that
+  keeps asking: it moves for as long as GMNB is open, whether anyone
+  touches it or not. What it costs is what GMNB uses at rest, so ask for as
+  few frames as the motion needs: a slow drift may need no more than one
+  every 0.1 s, a fraction of the work of the display's rate, and a layer
+  with nothing to move for a while returns `nil` or that wait.
+- A locked screen, a display asleep, another workspace and a minimised or
+  covered window stop a layer in one of two ways. The desktop says that
+  nobody sees the window (KDE, GNOME), or that another is in use, and the
+  requests wait as above. Or it only stops asking the window for frames
+  (sway): the frame that comes when it is seen again then has the `dt` of
+  any long wait, 0.25 at most. While the computer sleeps the clock stands
+  still. So run your clock on `dt`, never on `os.clock()`, and nothing
+  jumps. (KDE says nothing of a window that is only covered: while it is
+  still the one in use, under a window kept above, its layers go on.)
 
 ### Events
 
@@ -1607,6 +1620,9 @@ changing the saved choice.
   seconds a call and 256 MiB of memory. What went past one switched the
   theme off; now nothing stops it
   ([When GMNB ends while a theme is on](#when-gmnb-ends-while-a-theme-is-on)).
+- 0.5 took out the stop after 45 seconds without use: a theme moves for as
+  long as the window is in use and seen ([Asking for the next frame](#asking-for-the-next-frame)).
+  `frame.settled` is still there, always `false`.
 - The base look can change between releases. A theme that returns `{}`
   follows it; that is the point.
 
