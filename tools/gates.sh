@@ -106,7 +106,7 @@ tests() {
   wait "$weston"
   rmdir "$run" 2> /dev/null || echo "left behind: $run"
   [ "$status" = 0 ] || return 1
-  for t in least settings focus base_states layer_keys saved_state themes_folder theme_contract; do
+  for t in least settings focus base_states layer_keys saved_state themes_folder theme_contract focus_in_view; do
     awk -v t="Running tests/$t.rs" 'index($0, t) {f = 1; next} f && /^test result:/ {print; exit}' \
       "$logs/test.log" | grep -Eq "^test result: ok\. [1-9][0-9]* passed; 0 failed;" ||
       { echo "tests/$t.rs didn't run"; return 1; }

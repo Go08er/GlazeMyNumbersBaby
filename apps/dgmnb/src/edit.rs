@@ -18,6 +18,10 @@ pub struct TextEdit {
     pub digits_only: bool,
     /// Uncommitted input-method text shown at the caret.
     pub preedit: String,
+    /// The text last given to the field or taken from it, and whether the
+    /// user has edited it since ([`TextEdit::edited`]).
+    given: String,
+    edited: bool,
     /// The edits Ctrl+Z takes back ([`TextEdit::undo`]); positions in it
     /// are byte offsets, as here.
     history: History,
@@ -52,13 +56,26 @@ impl TextEdit {
     pub fn set_text(&mut self, text: &str) {
         let line = appcore::input::single_line(text);
         let line = self.clamp(&line);
-        if line == self.text {
-            return;
+        if line != self.text {
+            self.text = line.to_string();
+            self.cursor = self.text.len();
+            self.anchor = self.cursor;
+            self.history.clear();
         }
-        self.text = line.to_string();
-        self.cursor = self.text.len();
-        self.anchor = self.cursor;
-        self.history.clear();
+        self.taken();
+    }
+
+    /// Whether the user has edited the text since it was given
+    /// ([`TextEdit::set_text`]) or taken ([`TextEdit::taken`]): the same
+    /// text typed over it is an edit too, one undone is none.
+    pub fn edited(&self) -> bool {
+        self.edited
+    }
+
+    /// The page has taken the text as it is.
+    pub fn taken(&mut self) {
+        self.given.clone_from(&self.text);
+        self.edited = false;
     }
 
     fn now(&self) -> Snapshot {
@@ -78,6 +95,7 @@ impl TextEdit {
     fn edit(&mut self, typing: bool, change: impl FnOnce(&mut Self)) {
         let was = self.now();
         change(self);
+        self.edited |= self.text != was.text;
         self.history.record(was, &self.text, self.cursor, typing);
     }
 
@@ -104,6 +122,7 @@ impl TextEdit {
         self.text = was.text;
         self.cursor = was.cursor;
         self.anchor = was.anchor;
+        self.edited = self.text != self.given;
         true
     }
 
@@ -200,6 +219,7 @@ impl TextEdit {
             self.max_chars.saturating_sub(self.text.chars().count())
         };
         let clean: String = clean.chars().take(room).collect();
+        self.edited |= !clean.is_empty();
         self.text.insert_str(self.cursor, &clean);
         self.cursor += clean.len();
         self.anchor = self.cursor;

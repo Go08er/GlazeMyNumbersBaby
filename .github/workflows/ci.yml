@@ -55,8 +55,9 @@ jobs:
           # (docs/directions.md, section 12.13): the crash marker's round
           # trip, and 0.3's settings and built-in theme upgraded at start
           # (theme_contract.rs; its two tests while a theme compiles are
-          # #[ignore]d, for they depend on the machine's speed).
-          for t in least settings focus base_states layer_keys saved_state themes_folder theme_contract; do
+          # #[ignore]d, for they depend on the machine's speed). DGMNB's: what
+          # has the focus is in view (focus_in_view.rs).
+          for t in least settings focus base_states layer_keys saved_state themes_folder theme_contract focus_in_view; do
             awk -v t="Running tests/$t.rs" 'index($0, t) {f = 1; next} f && /^test result:/ {print; exit}' \
               test.log | grep -Eq "^test result: ok\. [1-9][0-9]* passed; 0 failed;" \
               || { echo "::error::tests/$t.rs didn't run"; exit 1; }

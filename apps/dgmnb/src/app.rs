@@ -287,6 +287,9 @@ pub struct App {
     icons: Icons,
     input: Input,
     scrolls: HashMap<ui::Id, Scroll>,
+    /// The focus last brought into view, or given by a press of the
+    /// pointer, which only reaches what is ([`App::show_focus`]).
+    shown_focus: Option<ui::Id>,
     hits: Vec<Hit>,
     /// A redraw is pending, so `hits` may describe a frame that's out of
     /// date (an overlay opened since, say).
@@ -385,6 +388,7 @@ impl App {
             icons: Icons::default(),
             input: Input::default(),
             scrolls: HashMap::new(),
+            shown_focus: None,
             hits: Vec::new(),
             hits_stale: std::cell::Cell::new(false),
             mods: ModifiersState::empty(),
@@ -480,15 +484,22 @@ impl App {
         }
     }
 
+    /// Puts the focus where it lands ([`App::landing`]), in view, even if
+    /// it was there already and scrolled away.
+    fn land(&mut self) {
+        self.input.focus = self.landing();
+        self.shown_focus = None;
+    }
+
     /// Opens the navigation, the focus staying on the button that did, or
     /// closes it, however it closes (MainPage.xaml.cs:377-390).
     fn show_nav(&mut self, open: bool) {
         self.nav = open;
-        self.input.focus = if open {
-            Some(id("nav-close"))
+        if open {
+            self.input.focus = Some(id("nav-close"));
         } else {
-            self.landing()
-        };
+            self.land();
+        }
     }
 
     fn set_mode(&mut self, mode: ViewMode) {
@@ -557,7 +568,7 @@ impl App {
             }
         }
         self.store.data.borrow_mut().mode = mode.key().into();
-        self.input.focus = self.landing();
+        self.land();
         self.redraw();
     }
 
@@ -566,7 +577,7 @@ impl App {
             return;
         }
         self.compact = on;
-        self.input.focus = self.landing();
+        self.land();
         if let Some(g) = &self.gfx {
             let size = if on {
                 LogicalSize::new(320.0, 420.0)
@@ -693,7 +704,7 @@ impl App {
                 self.settings = open;
                 self.nav = false;
                 self.licences = false;
-                self.input.focus = self.landing();
+                self.land();
             }
             Msg::Licences(open) => self.licences = open,
             Msg::Theme(t) => {
@@ -1016,6 +1027,7 @@ impl App {
                     again = true;
                 }
             }
+            again |= self.show_focus();
             self.dev.frames += 1;
             if let Some(nodes) = nodes {
                 let title = format!("{} — {}", APP_NAME, self.mode.title());
@@ -1095,18 +1107,34 @@ impl App {
             .then_some(f)
     }
 
-    /// Scroll `id` into view within its scroll area (keyboard / AT focus).
-    fn reveal(&mut self, id: ui::Id) {
-        let Some(h) = self.hits.iter().rev().find(|h| h.id == id) else {
-            return;
-        };
-        let (Some((sid, view)), full) = (h.scroll, h.full) else {
-            return;
-        };
-        if let Some(s) = self.scrolls.get_mut(&sid) {
-            s.offset = s.revealing(full, view);
+    /// Brings what has the focus into view, once it is drawn, whatever gave
+    /// it the focus but a press of the pointer: a key, the page, a popup
+    /// that closed, an assistive technology. What is typed next is seen
+    /// where it goes. Once only: the wheel can scroll away from it. True if
+    /// that scrolled.
+    fn show_focus(&mut self) -> bool {
+        let focus = self.input.focus;
+        let drawn = |f| self.hits.iter().any(|h| h.id == f);
+        if focus == self.shown_focus || !focus.is_none_or(drawn) {
+            return false;
         }
-        self.redraw();
+        self.shown_focus = focus;
+        focus.is_some_and(|f| self.reveal(f))
+    }
+
+    /// Scrolls `id` into view within its scroll area, as little as will do.
+    /// True if it moved.
+    fn reveal(&mut self, id: ui::Id) -> bool {
+        let hit = self.hits.iter().rev().find(|h| h.id == id);
+        let Some((full, (sid, view))) = hit.and_then(|h| Some((h.full, h.scroll?))) else {
+            return false;
+        };
+        let Some(s) = self.scrolls.get_mut(&sid) else {
+            return false;
+        };
+        let was = s.offset;
+        s.offset = s.revealing(full, view);
+        s.offset != was
     }
 
     /// Move an area's scroll offset to `to(current)`, within bounds.
@@ -1256,6 +1284,9 @@ impl App {
         // it where it is, a field's included.
         let before = self.input.focus;
         self.input.focus = hit.focus_after_press(before);
+        if self.input.focus != before {
+            self.shown_focus = self.input.focus;
+        }
         match hit.sense {
             // A variable's field has its text selected as it gets the
             // focus (GraphPage::focus_moved); the next click places the
@@ -1717,7 +1748,7 @@ impl App {
             .and_then(|h| h.msg.clone());
         self.input.focus = Some(to);
         self.input.focus_visible = true;
-        self.reveal(to);
+        self.shown_focus = None;
         if let Some(msg) = chosen {
             self.dispatch(el, msg);
         }
@@ -2015,7 +2046,7 @@ impl App {
         if let Some(e) = self.field(ids[next]) {
             e.select_all();
         }
-        self.reveal(ids[next]);
+        self.shown_focus = None;
         self.sync_ime();
         self.redraw();
     }
@@ -2128,10 +2159,12 @@ impl App {
             accesskit::Action::Focus => {
                 self.input.focus = Some(target);
                 self.input.focus_visible = true;
-                self.reveal(target);
+                self.shown_focus = None;
                 self.sync_ime();
             }
-            accesskit::Action::ScrollIntoView => self.reveal(target),
+            accesskit::Action::ScrollIntoView => {
+                self.reveal(target);
+            }
             // Text fields, as the AT-SPI Text/EditableText interfaces drive
             // them (positions are in characters).
             accesskit::Action::SetTextSelection => {
@@ -2360,7 +2393,7 @@ impl ApplicationHandler<UserEvent> for App {
             adapter,
         });
         // Now that the window has a width.
-        self.input.focus = self.landing();
+        self.land();
         let now = Instant::now();
         if self.dev.screenshot.is_some() {
             let delay = env("SCREENSHOT_DELAY_MS")
