@@ -1,0 +1,43 @@
+name: Saved-session checks
+
+# All of calcvm's random saved sessions: each is saved, restored, and must
+# show the same and go on the same way. CI's tests run a quarter of them. They
+# run here when what saves, loads or migrates saved data changes, or what
+# builds it, and in tools/gates.sh, which every release must pass
+# (docs/directions.md, "Releases").
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - "crates/calcvm/**"
+      - "crates/calcmanager/**"
+      - "crates/ratpack/**"
+      - "crates/copypaste/**"
+      - "crates/appcore/src/settings.rs"
+      - "apps/gmnb/src/settings.rs"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "flake.nix"
+      - "flake.lock"
+      - ".github/workflows/saved-sessions.yml"
+  pull_request:
+    paths: *paths
+
+permissions:
+  contents: read
+
+jobs:
+  sessions:
+    name: All random saved sessions
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: cachix/install-nix-action@91f6a0f59e94dfb2cfed0f4000f36a68ead1d20c # v31.11.4
+      - name: 96 sessions, and 32 that mostly use memory
+        run: |
+          set -o pipefail
+          RESTORE_FUZZ_ALL=1 nix develop -c cargo test --locked -p calcvm --lib \
+            restore_fuzz -- --nocapture 2>&1 | tee sessions.log
+          # All of them ran.
+          grep -Eq "(^|[^0-9])96 scripts: .* 0 failed;" sessions.log
+          grep -Eq "(^|[^0-9])32 scripts: .* 0 failed;" sessions.log

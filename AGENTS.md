@@ -70,5 +70,7 @@ What `docs/directions.md` means for the code:
   `make_assets.py`, `nix build -L .#gmnb .#dgmnb`, `nix flake check`.
   Graphing's bit-identity and MPFR checks are
   `.github/workflows/graphing.yml`'s, run when graphing or what builds it
-  changes. Timing-sensitive tests are `#[ignore]`d; `docs/testing.md` lists
+  changes. All of the random saved sessions (an everyday run has a quarter)
+  are `tools/gates.sh`'s and `.github/workflows/saved-sessions.yml`'s, run
+  when what saves or loads them changes. Timing-sensitive tests are `#[ignore]`d; `docs/testing.md` lists
   them.

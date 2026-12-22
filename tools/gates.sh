@@ -86,8 +86,9 @@ clippy() {
     cargo clippy -p graphing --all-targets --features mpfr-oracle --locked -- -D warnings'
 }
 
-# The workspace's tests under a private headless weston, as ci.yml has them:
-# a test that skips fails the gate.
+# The workspace's tests under a private headless weston, as ci.yml has them,
+# but with all 128 of calcvm's random saved sessions (RESTORE_FUZZ_ALL; an
+# everyday run has a quarter). A test that skips fails the gate.
 tests() {
   local run weston status t
   run=$(mktemp -d /tmp/gmnb-gates.XXXXXX) || return 1
@@ -95,7 +96,7 @@ tests() {
     --renderer=pixman --socket=gates-wayland --idle-time=0 > "$logs/weston.log" 2>&1 &
   weston=$!
   for _ in $(seq 150); do [ -S "$run/gates-wayland" ] && break; sleep 0.2; done
-  XDG_RUNTIME_DIR=$run TMPDIR=/tmp GMNB_SOUND=null WAYLAND_DISPLAY=gates-wayland \
+  XDG_RUNTIME_DIR=$run TMPDIR=/tmp GMNB_SOUND=null RESTORE_FUZZ_ALL=1 WAYLAND_DISPLAY=gates-wayland \
     GMNB_TEST_WAYLAND_DISPLAY=gates-wayland DGMNB_TEST_WAYLAND_DISPLAY=gates-wayland \
     nix shell --inputs-from . nixpkgs#util-linux -c nix develop -c \
     cargo test --workspace --locked -- --show-output 2>&1 | tee "$logs/test.log"
@@ -120,6 +121,11 @@ tests() {
   fi
   awk '/^test result:/ {p += $4; f += $6; i += $8} END {print p " passed, " f " failed, " i " ignored"}' \
     "$logs/test.log" | tee "$logs/counts"
+  for t in 96 32; do
+    grep -Eq "^$t scripts: .* 0 failed;" "$logs/test.log" ||
+      { echo "not all $t of calcvm's random saved sessions ran"; return 1; }
+  done
+  echo "all 96 random saved sessions and 32 with memory restored" | tee -a "$logs/counts"
 }
 
 echo "$(git rev-parse HEAD) $(git log -1 --format=%s)"

@@ -73,7 +73,8 @@ owner's rulings after it, which are kept outside this repository.
   their dependencies change.
 - Tests that depend on the machine's speed are `#[ignore]`d.
 - Graphing's bit-identity and MPFR checks run when graphing or what builds it
-  changes.
+  changes. All of the random saved sessions run when what saves, loads or
+  migrates them changes, and before every release.
 - **While developing,** check what the change touches: its own gates, and one
   reproduction in the real app of the bug it fixes.
 - **Before a push to `main` or a release tag is recommended,** the full
@@ -91,6 +92,15 @@ owner's rulings after it, which are kept outside this repository.
   issue. What the last release already had goes to the next one, unless the
   owner says otherwise.
 - Release notes are checked against the last release's tag.
+- **Checked on the commit to be tagged, and written down with the release's
+  other results:**
+  - `tools/gates.sh --release <tag>` passes. Its output says that all 128
+    random saved sessions were restored; an everyday run has a quarter.
+  - Every job of CI's run is green, Clippy's and the Nix packages' too, and
+    so are the Graphing checks, the saved-session checks and the packages.
+  - Each packaged app, installed as a user has it, starts, calculates,
+    saves a session and opens it again, and GMNB loads a theme. (The Arch
+    package's tests are built with less optimisation than its apps.)
 - `main` is only ever fast-forwarded. The tag goes on the commit that CI and
   the Packages workflow passed. After publication, the Flatpak and Arch
   sources are pinned to it.

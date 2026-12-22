@@ -1090,18 +1090,29 @@ fn threads() -> u64 {
     std::thread::available_parallelism().map_or(4, |n| n.get() as u64)
 }
 
-/// A few seconds' worth of scripts on every test run.
+/// How many of `all` scripts to run: the first quarter on every test run,
+/// all with `RESTORE_FUZZ_ALL` set, as tools/gates.sh and the saved-session
+/// checks (.github/workflows/saved-sessions.yml) set it.
+fn share(all: u64) -> u64 {
+    if std::env::var_os("RESTORE_FUZZ_ALL").is_some() {
+        all
+    } else {
+        all / 4
+    }
+}
+
+/// 24 scripts, always the same, on every test run, and 96 in all.
 #[test]
 fn random_sessions_restore_and_continue() {
-    let counts = fuzz(Kind::Any, 1, 96, threads(), None);
+    let counts = fuzz(Kind::Any, 1, share(96), threads(), None);
     report(&counts, "");
     assert_clean(&counts);
 }
 
-/// And of sessions that mostly work with memory.
+/// And of sessions that mostly work with memory: 8, and 32 in all.
 #[test]
 fn random_memory_sessions_restore_and_continue() {
-    let counts = fuzz(Kind::Memory { ends: false }, 1, 32, threads(), None);
+    let counts = fuzz(Kind::Memory { ends: false }, 1, share(32), threads(), None);
     report(&counts, ".memory");
     assert_clean(&counts);
 }
