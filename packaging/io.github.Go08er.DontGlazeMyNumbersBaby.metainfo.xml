@@ -68,6 +68,38 @@
     <color type="primary" scheme_preference="dark">#2a2a30</color>
   </branding>
   <releases>
+    <release version="0.4.2" date="2026-12-23">
+      <description>
+        <p>Released with GMNB 0.4.2. The keyboard now works as in Windows Calculator nearly everywhere. What still differs is listed in the project's <code>docs/differences.md</code>.</p>
+        <p>Keyboard:</p>
+        <ul>
+          <li>The arrow keys move the focus about a keypad, a switch or a list; only Tab did. A list is one stop for Tab, and Home and End go to its first and last row.</li>
+          <li>Tap Alt to see the access keys, then type one to press its control.</li>
+          <li>The Menu key and Shift+F10 open the focused control's menu, as a right click does. The result, a converter's value, a base in Programmer, a History or Memory item, an equation and the graph each have one.</li>
+          <li>After a change of mode, a recall or an error, the focus goes where Windows Calculator puts it. It was often lost.</li>
+          <li>Left and Right scroll a result too long for its place, such as a long binary number, while it has the focus.</li>
+          <li>Unit lists: Up, Down, Home and End choose a unit without opening the list. F4, Alt+Up and Alt+Down open and close it.</li>
+          <li>Graphing: Enter in an equation goes to the next one. Ctrl+0 switches between the view fitted to the equations and the one you set. While you trace, held arrows move the point, two at once too, and with Shift finely. Escape stops tracing.</li>
+          <li>Date's calendar: Home and End go to the first and last day of the month, Page Up and Page Down a month back or on. Ctrl+Up shows the months of the year, then the years of the decade; Ctrl+Down goes back.</li>
+          <li>Letter shortcuts work on Russian, Greek, Hebrew and other layouts without Latin letters. Not on a key where Greek or Hebrew types a sign: Q, and W on Hebrew.</li>
+          <li>Tab into a text field selects its text.</li>
+        </ul>
+        <p>What works differently:</p>
+        <ul>
+          <li>In a narrow window, after you close History or Memory, Enter opens it again, as in Windows Calculator. In 0.4.1 Enter calculated. The = key still calculates.</li>
+          <li>In Programmer, Enter calculates while the focus is on a base (HEX, DEC, OCT, BIN), a keypad switch or a shift mode. Space chooses them.</li>
+          <li>After the key for the angle unit or the word size, the focus is on that button, so Enter moves it on to the next unit or size.</li>
+          <li>Graphing: the arrows no longer start tracing; use the Trace button. Ctrl+C and Ctrl+V work only in the text fields; the graph's image has its own copy button and menu.</li>
+          <li>Graphing: a variable takes a typed value when you press Enter or leave its field, not while you type.</li>
+          <li>The small buttons on History and Memory items, and on an equation's row, are no longer stops for Tab. Their commands are in the item's menu.</li>
+        </ul>
+        <p>Fixed:</p>
+        <ul>
+          <li>In Programmer, MS and M▾ no longer overlap in a window of the default width or narrower.</li>
+          <li>With the focus on a History or Memory item beside the keys, making the window narrow no longer leaves the focus nowhere: it goes to the result.</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.4.1" date="2026-12-21">
       <description>
         <p>Released alongside GMNB 0.4.1, from the same shared core. Currency rates are now fetched with post-quantum hybrid key exchange (X25519MLKEM768).</p>
