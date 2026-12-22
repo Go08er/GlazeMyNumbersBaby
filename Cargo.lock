@@ -199,7 +199,9 @@ name = "appcore"
 version = "0.4.1"
 dependencies = [
  "calcvm",
+ "chrono",
  "copypaste",
+ "datecalc",
  "graphing",
  "libc",
  "serde",

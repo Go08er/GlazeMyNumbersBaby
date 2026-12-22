@@ -1,14 +1,15 @@
 //! Everything GMNB and DGMNB share that isn't drawing: navigation modes,
 //! key layouts, the keyboard map and the access keys, a text field's undo
-//! history, settings storage, colour maths, graph session persistence and a
-//! little desktop integration (D-Bus, time zone, the language's decimal
-//! separator).
+//! history, the date pickers' calendar, settings storage, colour maths,
+//! graph session persistence and a little desktop integration (D-Bus, time
+//! zone, the language's decimal separator).
 //!
 //! The calculator engines themselves live in their own crates (`calcvm`,
 //! `unitconv`, `datecalc`, `graphing`); this crate is the layer between
 //! them and a UI toolkit, so each twin only has to render and route input.
 
 pub mod access;
+pub mod calendar;
 pub mod color;
 pub mod converter;
 pub mod dbus;

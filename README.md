@@ -251,6 +251,9 @@ tools/                         C++ oracles, font subsets, benches, theming tools
   Shift+F10 opens the menu of the result, a converter value, a base in
   Programmer, or a History or Memory item. With the focus on the result,
   Left and Right scroll one that is too long for its place.
+- **The date calendar's keys**, in both: Home and End go to the month's
+  ends, Page Up and Page Down a month back or on; Ctrl+Up shows the year's
+  months, then the decade's years, and Ctrl+Down goes back.
 - DGMNB's clipboard is the Wayland one; copied graphs are offered as
   `image/png`. Pastes over 1 MiB are refused.
 - GMNB sets `__GL_YIELD=USLEEP` for its own process unless you've set it,

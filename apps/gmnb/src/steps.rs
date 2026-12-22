@@ -70,6 +70,18 @@
 //!   line `GMNB_STEPS: focus header` when the focus is in the header bar,
 //!   `GMNB_STEPS: focus <widget type>` for another widget, `GMNB_STEPS:
 //!   focus none` otherwise;
+//! - `focus:<css class>`: the first widget with that class given the
+//!   focus; `focuskey:<accelerator>` (`<Control>Up`, as
+//!   `gtk_accelerator_parse` reads it): that key pressed and let go of in
+//!   what has the focus, `focusdown:` and `focusup:` the one or the other
+//!   ([`focus_key`]); `action:<name>`: that action activated from there, as
+//!   its context menu's item does (`equation.remove`);
+//! - `state`: a line `GMNB_STEPS: state focus <what>; on <toggles>;
+//!   equations <n>; traced <text>; switch <i>`: what has the focus (an
+//!   equation's field as `equation <i>`, else its tooltip, its label or its
+//!   type), the toggle buttons shown on, by tooltip, how many equations
+//!   there are, the point traced on the graph, and which choice of the
+//!   first switch shown is on;
 //! - `focusrow:<id>`: that theme's row in Settings' list given the
 //!   keyboard's focus, as Tab to it would; `focusedrow`: a line
 //!   `GMNB_STEPS: focus row <theme>` (`base` for the base look's row) when
@@ -196,6 +208,10 @@ enum Step {
     Alt,
     Hints,
     Value,
+    Focus(String),
+    FocusKey(String, bool, bool),
+    Action(String),
+    State,
     FocusRow(String),
     FocusedRow,
     Sidebar,
@@ -241,6 +257,7 @@ fn parse(spec: &str) -> VecDeque<Step> {
                 "alt" => return Some(Step::Alt),
                 "hints" => return Some(Step::Hints),
                 "value" => return Some(Step::Value),
+                "state" => return Some(Step::State),
                 "focusedrow" => return Some(Step::FocusedRow),
                 "sidebar" => return Some(Step::Sidebar),
                 "mode" => return Some(Step::Mode),
@@ -303,6 +320,11 @@ fn parse(spec: &str) -> VecDeque<Step> {
                 "holdswitch" => Step::HoldSwitch(arg.trim().to_string()),
                 "untilshown" => Step::UntilShown(arg.trim().to_string(), None),
                 "setheldswitch" => Step::SetHeldSwitch(arg.trim() == "on"),
+                "focus" => Step::Focus(arg.trim().to_string()),
+                "focuskey" => Step::FocusKey(arg.trim().to_string(), true, true),
+                "focusdown" => Step::FocusKey(arg.trim().to_string(), true, false),
+                "focusup" => Step::FocusKey(arg.trim().to_string(), false, true),
+                "action" => Step::Action(arg.trim().to_string()),
                 "focusrow" => Step::FocusRow(arg.trim().to_string()),
                 "slide" => {
                     let (class, values) = arg.split_once(':')?;
@@ -774,6 +796,75 @@ fn next(win: Rc<Window>, steps: std::cell::RefCell<VecDeque<Step>>, gap: u64) {
                 None::<&gtk::Widget>,
             );
         }
+        Step::Focus(class) => {
+            match find(&win.widget().upcast(), |w| {
+                w.has_css_class(&class) && w.is_mapped()
+            }) {
+                Some(w) => {
+                    w.grab_focus();
+                }
+                None => eprintln!("GMNB_STEPS: nothing with class {class}"),
+            }
+        }
+        Step::FocusKey(key, down, up) => {
+            if down {
+                focus_key(&win, &key, false);
+            }
+            if up {
+                focus_key(&win, &key, true);
+            }
+        }
+        Step::Action(name) => {
+            if let Some(focus) = focus(&win)
+                && focus.activate_action(&name, None).is_err()
+            {
+                eprintln!("GMNB_STEPS: no action {name}");
+            }
+        }
+        Step::State => {
+            let shown: Vec<gtk::Widget> = widgets(&win.widget().upcast())
+                .into_iter()
+                .filter(|w| w.is_mapped())
+                .collect();
+            let equations: Vec<_> = shown
+                .iter()
+                .filter(|w| w.has_css_class("wc-eq-entry"))
+                .collect();
+            let focus = focus(&win).map_or_else(
+                || "none".to_string(),
+                |f| {
+                    let label = f.downcast_ref::<gtk::Button>().and_then(|b| b.label());
+                    match equations.iter().position(|e| f.is_ancestor(*e)) {
+                        Some(i) => format!("equation {i}"),
+                        None => f
+                            .tooltip_text()
+                            .or(label)
+                            .map_or_else(|| f.type_().name().to_string(), Into::into),
+                    }
+                },
+            );
+            let on: Vec<String> = shown
+                .iter()
+                .filter_map(|w| w.downcast_ref::<gtk::ToggleButton>())
+                .filter(|b| b.is_active())
+                .filter_map(|b| b.tooltip_text().map(Into::into))
+                .collect();
+            let traced = shown
+                .iter()
+                .find_map(|w| w.downcast_ref::<crate::widgets::graph_view::GraphView>())
+                .and_then(|g| g.traced())
+                .unwrap_or_else(|| "nothing".to_string());
+            let switch = shown
+                .iter()
+                .find_map(|w| w.downcast_ref::<adw::ToggleGroup>())
+                .map_or_else(|| "none".to_string(), |s| s.active().to_string());
+            eprintln!(
+                "GMNB_STEPS: state focus {focus}; on {}; equations {}; traced {traced}; switch \
+                 {switch}",
+                on.join(", "),
+                equations.len()
+            );
+        }
         Step::FocusRow(id) => {
             let all = widgets(&win.widget().upcast());
             let row = all
@@ -1031,6 +1122,45 @@ fn variable_field(win: &Window) -> Option<(gtk::SpinButton, gtk::Text)> {
         .and_then(|w| w.downcast::<gtk::SpinButton>().ok())?;
     let text = field.delegate().and_downcast::<gtk::Text>()?;
     Some((field, text))
+}
+
+fn focus(win: &Window) -> Option<gtk::Widget> {
+    gtk::prelude::RootExt::focus(win.widget().upcast_ref::<gtk::Window>())
+}
+
+/// The key `accel` pressed, or coming `up`, in what has the focus, as GTK
+/// hands it on: to the key controllers from the window (or the open
+/// popover) in to it and back out, until one takes it. What GTK's own
+/// classes bind to it isn't reached (a text field's Enter, Tab).
+fn focus_key(win: &Window, accel: &str, up: bool) {
+    let Some((key, mods)) = gtk::accelerator_parse(accel) else {
+        eprintln!("GMNB_STEPS: no key {accel}");
+        return;
+    };
+    let chain: Vec<gtk::Widget> = std::iter::successors(focus(win), |w| {
+        w.parent().filter(|_| !w.is::<gtk::Popover>())
+    })
+    .collect();
+    let inward = chain
+        .iter()
+        .rev()
+        .map(|w| (w, gtk::PropagationPhase::Capture));
+    let outward = chain.iter().map(|w| (w, gtk::PropagationPhase::Bubble));
+    for (w, phase) in inward.chain(outward) {
+        let controllers = w.observe_controllers();
+        let keys: Vec<gtk::EventControllerKey> = (0..controllers.n_items())
+            .filter_map(|i| controllers.item(i).and_downcast())
+            .filter(|c: &gtk::EventControllerKey| c.propagation_phase() == phase)
+            .collect();
+        for c in keys {
+            let args: [&dyn glib::value::ToValue; 3] = [&key, &0u32, &mods];
+            if up {
+                c.emit_by_name::<()>("key-released", &args);
+            } else if c.emit_by_name::<bool>("key-pressed", &args) {
+                return;
+            }
+        }
+    }
 }
 
 /// `root` and every widget in it, parents first.

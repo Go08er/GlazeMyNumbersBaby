@@ -232,6 +232,11 @@ impl GraphView {
         }
     }
 
+    /// The point traced, as its bubble has it.
+    pub fn traced(&self) -> Option<String> {
+        self.imp().trace.borrow().as_ref().map(|(_, t)| t.text())
+    }
+
     /// Called when keyboard tracing needs tracing switched on.
     pub fn connect_trace_wanted(&self, f: impl Fn() + 'static) {
         self.imp().trace_wanted.replace(Some(Box::new(f)));

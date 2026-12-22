@@ -1760,8 +1760,9 @@ impl App {
             return;
         }
         // An open date picker's calendar takes the arrow, page and
-        // Home/End keys (DatePage::key).
-        if self.mode.page() == PageKind::Date {
+        // Home/End keys, and the date page's selectors theirs
+        // (DatePage::key).
+        if self.mode.page() == PageKind::Date && !self.settings && !self.nav {
             let handled = {
                 let (mut cx, _, _, date, _) = self.cx_parts();
                 date.as_mut().is_some_and(|p| p.key(&kp, &mut cx))

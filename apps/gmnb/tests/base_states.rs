@@ -266,9 +266,8 @@ fn the_narrow_graphing_switch_is_the_headers_round_buttons() {
 
 /// GMNB in its base look on Graphing with the equation `a*x`, its steps
 /// (`GMNB_STEPS`) then `quit`, with `more` in its environment and no
-/// language but what `more` names: the `GMNB_STEPS: var` lines it wrote,
-/// as `<value> <text>`.
-fn variable_steps(display: &Path, name: &str, steps: &str, more: &[(&str, &str)]) -> Vec<String> {
+/// language but what `more` names: what it wrote.
+fn stepped(display: &Path, name: &str, steps: &str, more: &[(&str, &str)]) -> String {
     let profile = Profile::new(name);
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_gmnb"));
     for (name, _) in std::env::vars_os() {
@@ -316,9 +315,15 @@ fn variable_steps(display: &Path, name: &str, steps: &str, more: &[(&str, &str)]
         .stderr(Stdio::piped())
         .output()
         .expect("GMNB ran");
-    let err = String::from_utf8_lossy(&out.stderr);
+    let err = String::from_utf8_lossy(&out.stderr).to_string();
     assert!(err.contains("GMNB_STEPS: quit"), "{err}");
-    err.lines()
+    err
+}
+
+/// [`stepped`]'s `GMNB_STEPS: var` lines, as `<value> <text>`.
+fn variable_steps(display: &Path, name: &str, steps: &str, more: &[(&str, &str)]) -> Vec<String> {
+    stepped(display, name, steps, more)
+        .lines()
         .filter_map(|l| {
             if let Some(focus) = l.strip_prefix("GMNB_STEPS: focus ") {
                 return Some(format!("focus {focus}"));
@@ -539,4 +544,36 @@ fn undo_after_retyping_the_variable_field_selects_it_again() {
     ] {
         assert_eq!(variable_steps(&display, name, steps, more), want, "{name}");
     }
+}
+
+/// The `GMNB_STEPS: state` lines of [`stepped`], each as its parts.
+fn states(display: &Path, name: &str, steps: &str, more: &[(&str, &str)]) -> Vec<Vec<String>> {
+    stepped(display, name, steps, more)
+        .lines()
+        .filter_map(|l| l.strip_prefix("GMNB_STEPS: state "))
+        .map(|l| l.split("; ").map(str::to_string).collect())
+        .collect()
+}
+
+/// On Date, Down chooses the other calculation, as in Windows' combo box,
+/// and an open calendar's Ctrl+Up shows the year's months, then the decade's
+/// years, whose first is Home's.
+#[test]
+fn dates_selector_and_calendar_take_windows_keys() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    let steps = "focus:wc-toggle-group;focuskey:Down;state;focuskey:Home;state;\
+                 opencalendar;wait:500;focuskey:<Control>Up;state;\
+                 focuskey:<Control>Up;focuskey:Home;state";
+    let got = states(&display, "date-keys", steps, &[("GMNB_MODE", "date")]);
+    assert_eq!(
+        (got[0][4].as_str(), got[1][4].as_str()),
+        ("switch 1", "switch 0")
+    );
+    let today = chrono::Local::now();
+    assert_eq!(got[2][0], format!("focus {}", today.format("%b")));
+    let decade = today.format("%Y").to_string()[..3].to_string() + "0";
+    assert_eq!(got[3][0], format!("focus {decade}"));
 }
