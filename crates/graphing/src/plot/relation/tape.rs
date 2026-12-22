@@ -559,6 +559,8 @@ impl Rules {
             NCr | NPr => {
                 let h = elem::ncr_npr(a, b, f == NPr);
                 match elem::small_count(b) {
+                    // (The same product, whose factors have strict signs:
+                    // nCr(x, 3) > 0 down to the least double.)
                     Some(k) if h.dec >= Dec::Dac => {
                         h.refine(&count_product(a, &FREE, k, f == NPr).0)
                     }
@@ -1433,6 +1435,7 @@ mod tests {
             assert!(v.gt0() || !w.gt0(), "{}: {v:?}, the tree {w:?}", at());
             assert!(v.lt0() || !w.lt0(), "{}: {v:?}, the tree {w:?}", at());
         }
+        assert_eq!(gradient.is_some(), v.dec >= Dec::Dac, "{}: {v:?}", at());
         if let Some(expected) = expected {
             let g = gradient.unwrap_or_else(|| panic!("{}: no gradient", at()));
             for along in variables_with_chords(r) {
@@ -1642,6 +1645,51 @@ mod tests {
         let (v, gradient) = Tape::new(&e, &opts).with_gradient(&r, |_| true);
         assert!(v.dec >= Dec::Dac, "{v:?}");
         assert_eq!(gradient, Some([Interval::point(1.0); 2]));
+    }
+
+    #[test]
+    fn there_is_no_gradient_across_a_jump() {
+        let opts = CompileOptions::default();
+        let steps = Expr::call1(Func::Floor, Expr::X);
+        let tape = Tape::new(&Expr::bin(BinOp::Add, steps, Expr::Y), &opts);
+        let i = Interval::new;
+        let (across, beside) = (i(0.5, 1.5), i(0.5, 0.75));
+        let gradient = |x| {
+            let r = Rect { x, y: i(0.0, 1.0) };
+            tape.with_gradient(&r, |_| true).1
+        };
+        assert_eq!(gradient(across), None);
+        let level = [Interval::point(0.0), Interval::point(1.0)];
+        assert_eq!(gradient(beside), Some(level));
+    }
+
+    /// The square root is of −10⁻³⁰, though its enclosure is about 0: the
+    /// degree and the exponent, enclosed by 3 alone, are numbers nowhere.
+    #[test]
+    fn a_power_is_undefined_where_its_exponent_is() {
+        let opts = CompileOptions::default();
+        let r = Rect::point(1.5, 1.0);
+        let nowhere = "3 + floor(sqrt(ln(e) - 1 - 10^(-30)))";
+        for text in [format!("root(x, {nowhere})"), format!("x^({nowhere})")] {
+            let e = field(&format!("{text} - y^2 = 0"), &opts);
+            let (v, gradient) = Tape::new(&e, &opts).with_gradient(&r, |_| true);
+            assert!(v.dec < Dec::Def, "{text}: {v:?}");
+            assert_eq!(gradient, None, "{text}");
+        }
+    }
+
+    /// nCr(x, 3) and the power are positive, though both their enclosures
+    /// reach 0.
+    #[test]
+    fn a_count_keeps_its_strict_sign() {
+        let opts = CompileOptions::default();
+        let e = field("log(y^1000001 / nCr(x, 3)) = 0", &opts);
+        let r = Rect {
+            x: Interval::new(5e-324, 0.848),
+            y: Interval::new(1.0 / 32.0, 5.0 / 128.0),
+        };
+        let v = Tape::new(&e, &opts).enclose(&r);
+        assert!(v.dec >= Dec::Def, "{v:?}");
     }
 
     /// Nanoseconds for each evaluation, on cells of a view.
