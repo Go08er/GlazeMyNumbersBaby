@@ -1183,10 +1183,12 @@ mod tests {
         for (what, h) in &all {
             // A click focuses every control (Hit::focus_after_press)
             // but the graph's keys, which type into the focused equation,
-            // and the Scientific 2nd, as upstream's.
+            // the Scientific 2nd, as upstream's, and the trace button, which
+            // gives the graph the focus.
+            use crate::graph::Msg as Graph;
             let leaves_the_focus = matches!(
                 h.msg,
-                Some(App::Graph(crate::graph::Msg::Pad(_)) | App::Calc(Msg::Key(KEY_SECOND)))
+                Some(App::Graph(Graph::Pad(_) | Graph::Trace(_)) | App::Calc(Msg::Key(KEY_SECOND)))
             );
             assert_eq!(h.focus_on_click, !leaves_the_focus, "{what}: {:?}", h.msg);
             assert_eq!(

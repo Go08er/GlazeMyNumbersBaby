@@ -555,6 +555,37 @@ fn states(display: &Path, name: &str, steps: &str, more: &[(&str, &str)]) -> Vec
         .collect()
 }
 
+/// Graphing's keys as Windows Calculator's. Tracing starts with the focus on
+/// the graph, a held arrow moves it, and Escape ends it on its button.
+/// Ctrl+0 goes to the manual view and back. A slider's key keeps it on its
+/// step.
+#[test]
+fn graphings_keys_are_windows_calculators() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    let steps = "clicktip:Trace;state;focusdown:Right;wait:300;focusup:Right;state;\
+                 focuskey:Escape;state;keys:{ctrl+0};state;keys:{ctrl+0};state";
+    let got = states(
+        &display,
+        "graph-keys",
+        steps,
+        &[("GMNB_EQUATIONS", "x+1;x")],
+    );
+    let (started, moved, ended) = (&got[0], &got[1], &got[2]);
+    assert_eq!(started[..2], ["focus GmnbGraphView", "on Trace"]);
+    assert_ne!(started[3], "traced nothing");
+    assert_ne!(moved[3], started[3]);
+    assert_eq!(ended[..2], ["focus Trace", "on "]);
+    assert_eq!(ended[3], "traced nothing");
+    assert_eq!(got[3][1], "on Manual view (Ctrl+0)");
+    assert_eq!(got[4][1], "on ");
+
+    let slid = "varfocus;vartype:1.019;varenter;focus:wc-var-slider;focuskey:<Shift>Right;var";
+    assert_eq!(variable_steps(&display, "slid", slid, &[]), ["1.1 1.1"]);
+}
+
 /// On Date, Down chooses the other calculation, as in Windows' combo box,
 /// and an open calendar's Ctrl+Up shows the year's months, then the decade's
 /// years, whose first is Home's.

@@ -7,6 +7,11 @@
 //! the curves, a dashed cross-hair, a ring round the dot. Curves can draw
 //! themselves in (`motion.graph_draw`) and the view glide to a new zoom
 //! (`motion.graph_zoom`). Drag to pan, scroll or pinch to zoom.
+//!
+//! The view is fitted to the graph until it is set by hand (zoomed, panned,
+//! its ranges typed), and again once [`GraphView::toggle_fit`] says so.
+//! Tracing lasts while the graph has the focus, the arrows moving its
+//! cursor (`appcore::graph::TraceKeys`).
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -26,6 +31,7 @@ use gtk::{gdk, gio, glib, graphene, gsk, pango};
 
 use std::collections::BTreeMap;
 
+use appcore::graph::{TRACE_TICK, TraceKeys, trace_cursor};
 use appcore::metrics::graph as mg;
 use gmnb_theme::Style;
 use gmnb_theme::types::{
@@ -59,9 +65,17 @@ mod imp {
         pub zoom_secs: Cell<f32>,
         pub line_width: Cell<f64>,
         pub trace_on: Cell<bool>,
-        /// Asks the page to switch tracing on (keeps its toggle in step).
-        pub trace_wanted: RefCell<Option<Box<dyn Fn()>>>,
+        /// The view was set by hand: edits leave it as it is.
+        pub manual: Cell<bool>,
+        /// Told when `trace_on` or `manual` changes, for their buttons.
+        pub on_mode: RefCell<Option<Box<dyn Fn()>>>,
+        /// Where the pointer is, for the wheel's zoom.
         pub pointer: Cell<Option<(f64, f64)>>,
+        /// The trace cursor, once the pointer or the arrows have moved it.
+        pub trace_at: Cell<Option<(f64, f64)>>,
+        pub trace_keys: Cell<TraceKeys>,
+        /// The held arrows' ticks.
+        pub trace_tick: RefCell<Option<glib::SourceId>>,
         pub trace: RefCell<Option<(EquationId, TracePoint)>>,
         pub draw_in: RefCell<HashMap<EquationId, Instant>>,
         pub drag_origin: Cell<Option<Viewport>>,
@@ -85,8 +99,12 @@ mod imp {
                 zoom_secs: Cell::new(0.0),
                 line_width: Cell::new(graphing::graph::DEFAULT_LINE_WIDTH),
                 trace_on: Cell::new(false),
-                trace_wanted: RefCell::default(),
+                manual: Cell::new(false),
+                on_mode: RefCell::default(),
                 pointer: Cell::new(None),
+                trace_at: Cell::new(None),
+                trace_keys: Cell::default(),
+                trace_tick: RefCell::default(),
                 trace: RefCell::new(None),
                 draw_in: RefCell::default(),
                 drag_origin: Cell::new(None),
@@ -115,12 +133,12 @@ mod imp {
             self.parent_constructed();
             self.obj().setup_input();
             self.obj().set_focusable(true);
-            // Screenshot/dev hook: trace at a fixed pointer position "x,y".
+            // Screenshot/dev hook: trace at a fixed position "x,y".
             if let Some((x, y)) = std::env::var("GMNB_GRAPH_POINTER").ok().and_then(|v| {
                 let (a, b) = v.split_once(',')?;
                 Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
             }) {
-                self.pointer.set(Some((x, y)));
+                self.trace_at.set(Some((x, y)));
                 self.trace_on.set(true);
             }
             self.obj()
@@ -130,6 +148,7 @@ mod imp {
             if let Some(id) = self.tick.take() {
                 id.remove();
             }
+            self.obj().end_ticks();
         }
     }
 
@@ -232,62 +251,103 @@ impl GraphView {
         }
     }
 
+    /// Calls `f` when tracing starts or ends and when the view becomes
+    /// manual or automatic, for the buttons that show them.
+    pub fn connect_mode(&self, f: impl Fn() + 'static) {
+        self.imp().on_mode.replace(Some(Box::new(f)));
+    }
+
+    fn tell_mode(&self) {
+        if let Some(f) = self.imp().on_mode.borrow().as_ref() {
+            f();
+        }
+    }
+
+    pub fn is_tracing(&self) -> bool {
+        self.imp().trace_on.get()
+    }
+
     /// The point traced, as its bubble has it.
     pub fn traced(&self) -> Option<String> {
         self.imp().trace.borrow().as_ref().map(|(_, t)| t.text())
     }
 
-    /// Called when keyboard tracing needs tracing switched on.
-    pub fn connect_trace_wanted(&self, f: impl Fn() + 'static) {
-        self.imp().trace_wanted.replace(Some(Box::new(f)));
+    /// Starts tracing, the focus on the graph, or ends it (as the focus
+    /// leaving the graph does), the arrows let go of; the cursor stays
+    /// where it was for the next time.
+    pub fn set_trace(&self, on: bool) {
+        let imp = self.imp();
+        let was = imp.trace_on.replace(on);
+        if on {
+            self.grab_focus();
+            self.update_trace();
+        } else {
+            imp.trace.replace(None);
+            imp.trace_keys.set(TraceKeys::default());
+            self.end_ticks();
+        }
+        self.queue_draw();
+        if was != on {
+            self.tell_mode();
+        }
     }
 
-    /// Move the trace cursor by keyboard and announce the traced value. The
-    /// cursor keeps every step along the arrow's axis, even one too small to
-    /// move the traced point, and moves to the curve across it.
-    fn trace_key(&self, dx: f64, dy: f64) {
+    fn size(&self) -> (f64, f64) {
+        (f64::from(self.width()), f64::from(self.height()))
+    }
+
+    /// An arrow went down or came up: held, they move the trace cursor on
+    /// every tick; let go of, the point traced is told.
+    fn arrows_held(&self) {
         let imp = self.imp();
-        if !imp.trace_on.get() {
-            if let Some(f) = imp.trace_wanted.borrow().as_ref() {
-                f();
+        if imp.trace_keys.get().held() {
+            if imp.trace_tick.borrow().is_none() {
+                let weak = self.downgrade();
+                let mut due = Instant::now() + TRACE_TICK;
+                let id = glib::timeout_add_local(TRACE_TICK, move || {
+                    // Every tick due by now, so that frames that take
+                    // longer than one don't slow the arrows down.
+                    while let Some(g) = weak.upgrade()
+                        && due <= Instant::now()
+                    {
+                        g.trace_step();
+                        due += TRACE_TICK;
+                    }
+                    glib::ControlFlow::Continue
+                });
+                imp.trace_tick.replace(Some(id));
             }
-            if !imp.trace_on.get() {
-                self.set_trace(true);
-            }
-        }
-        let (w, h) = (self.width() as f64, self.height() as f64);
-        if w <= 1.0 || h <= 1.0 {
-            return;
-        }
-        let (x, y) = imp
-            .pointer
-            .get()
-            .filter(|&(x, y)| (0.0..w).contains(&x) && (0.0..h).contains(&y))
-            .unwrap_or((w / 2.0, h / 2.0));
-        let (x, y) = ((x + dx).clamp(0.0, w - 1.0), (y + dy).clamp(0.0, h - 1.0));
-        imp.pointer.set(Some((x, y)));
-        self.update_trace();
-        let traced = imp.trace.borrow().as_ref().map(|(_, t)| *t);
-        if let Some(t) = traced {
-            imp.pointer.set(Some(if dx != 0.0 {
-                (x, t.screen_y)
-            } else {
-                (t.screen_x, y)
-            }));
+        } else if self.end_ticks()
+            && let Some((_, t)) = imp.trace.borrow().as_ref()
+        {
             self.announce(
                 &t.spoken_text(),
                 gtk::AccessibleAnnouncementPriority::Medium,
             );
         }
-        self.queue_draw();
     }
 
-    pub fn set_trace(&self, on: bool) {
-        self.imp().trace_on.set(on);
-        if !on {
-            self.imp().trace.replace(None);
+    /// Whether the arrows were moving the cursor; they no longer are.
+    fn end_ticks(&self) -> bool {
+        let id = self.imp().trace_tick.take();
+        id.map(glib::SourceId::remove).is_some()
+    }
+
+    /// A tick with arrows held: they move the trace cursor, traced or not,
+    /// and the traced point follows.
+    fn trace_step(&self) {
+        let imp = self.imp();
+        let (size, keys) = (self.size(), imp.trace_keys.get());
+        let at = keys.step(trace_cursor(imp.trace_at.get(), size), size);
+        imp.trace_at.set(Some(at));
+        if !self.is_tracing() {
+            return;
         }
         self.update_trace();
+        if let Some((_, t)) = imp.trace.borrow().as_ref() {
+            let on_curve = keys.follow(at, (t.screen_x, t.screen_y), size);
+            imp.trace_at.set(Some(on_curve));
+        }
         self.queue_draw();
     }
 
@@ -323,10 +383,14 @@ impl GraphView {
     }
 
     /// Animate to `target` (or jump when animations are off).
-    pub fn animate_to(&self, target: Viewport) {
+    fn animate_to(&self, target: Viewport) {
         let Some(cur) = self.imp().vp.get() else {
             return;
         };
+        self.imp().anim.set(None);
+        if cur == target {
+            return;
+        }
         if animations_enabled() && self.imp().zoom_secs.get() > 0.0 {
             self.imp().anim.set(Some((cur, target, Instant::now())));
             self.ensure_ticking();
@@ -340,6 +404,7 @@ impl GraphView {
             for _ in 0..4 {
                 vp.zoom_in();
             }
+            self.set_manual(true);
             self.animate_to(vp);
         }
     }
@@ -349,15 +414,41 @@ impl GraphView {
             for _ in 0..4 {
                 vp.zoom_out();
             }
+            self.set_manual(true);
             self.animate_to(vp);
         }
     }
 
-    /// "Reset view" / best fit.
+    /// The view is set by hand from now on, or fitted to the graph.
+    fn set_manual(&self, manual: bool) {
+        if self.imp().manual.replace(manual) != manual {
+            self.tell_mode();
+        }
+    }
+
+    pub fn is_manual(&self) -> bool {
+        self.imp().manual.get()
+    }
+
+    /// The automatic best fit ("Reset view").
     pub fn reset_view(&self) {
-        let (w, h) = (self.width() as f64, self.height() as f64);
+        self.set_manual(false);
+        let (w, h) = self.size();
         if w > 0.0 {
             self.animate_to(self.fitted_viewport(w, h));
+        }
+    }
+
+    /// Ctrl+0 and its button: from the view set by hand to the automatic
+    /// one, which is fitted again; from that to the view it shows, kept as
+    /// if set by hand (upstream's GraphViewButton_Click resets the grid on
+    /// entering the automatic one alone, GraphingCalculator.xaml.cs:845-
+    /// 865).
+    pub fn toggle_fit(&self) {
+        if self.is_manual() {
+            self.reset_view();
+        } else {
+            self.set_manual(true);
         }
     }
 
@@ -366,6 +457,7 @@ impl GraphView {
             return false;
         };
         if vp.set_display_ranges(x_min, x_max, y_min, y_max).is_ok() {
+            self.set_manual(true);
             self.animate_to(vp);
             true
         } else {
@@ -419,6 +511,7 @@ impl GraphView {
                 && let Some(mut vp) = g.imp().drag_origin.get()
             {
                 vp.pan_pixels(dx, dy);
+                g.set_manual(true);
                 g.set_vp(vp);
             }
         });
@@ -440,6 +533,7 @@ impl GraphView {
                 .unwrap_or((vp.width / 2.0, vp.height / 2.0));
             g.imp().anim.set(None);
             vp.wheel_zoom(px, py, -dy * Viewport::WHEEL_DELTA_LINE);
+            g.set_manual(true);
             g.set_vp(vp);
             glib::Propagation::Stop
         });
@@ -460,45 +554,62 @@ impl GraphView {
                 && let Some((mut vp, cx, cy)) = g.imp().zoom_origin.get()
             {
                 vp.zoom_about_pixel(cx, cy, 1.0 / scale.max(0.05));
+                g.set_manual(true);
                 g.set_vp(vp);
             }
         });
         self.add_controller(zoom);
 
-        // Keyboard tracing, as the design's Grapher: with the graph
-        // focused, the arrows move the trace cursor (5 px, 1 px with Shift).
+        // The arrows, held, move the trace cursor, Shift or not as it is
+        // at each tick.
         let keys = gtk::EventControllerKey::new();
         let weak = self.downgrade();
-        keys.connect_key_pressed(move |_, key, _, state| {
+        let key = move |key: gdk::Key, code, mods, down| {
             let Some(g) = weak.upgrade() else {
-                return glib::Propagation::Proceed;
+                return false;
             };
-            if state.intersects(gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::ALT_MASK) {
-                return glib::Propagation::Proceed;
+            let mut held = g.imp().trace_keys.get();
+            let arrow = match key {
+                gdk::Key::Shift_L | gdk::Key::Shift_R => {
+                    held.shift = down;
+                    false
+                }
+                _ => {
+                    crate::keymap::key_press(key, code, mods).is_some_and(|kp| held.key(&kp, down))
+                }
+            };
+            g.imp().trace_keys.set(held);
+            if arrow {
+                g.arrows_held();
             }
-            let d = if state.contains(gdk::ModifierType::SHIFT_MASK) {
-                1.0
-            } else {
-                5.0
-            };
-            let (dx, dy) = match key {
-                gdk::Key::Left => (-d, 0.0),
-                gdk::Key::Right => (d, 0.0),
-                gdk::Key::Up => (0.0, -d),
-                gdk::Key::Down => (0.0, d),
-                _ => return glib::Propagation::Proceed,
-            };
-            g.trace_key(dx, dy);
-            glib::Propagation::Stop
+            arrow
+        };
+        let released = key.clone();
+        keys.connect_key_pressed(move |_, k, code, mods| key(k, code, mods, true).into());
+        keys.connect_key_released(move |_, k, code, mods| {
+            released(k, code, mods, false);
         });
         self.add_controller(keys);
+
+        // Tracing ends as the graph loses the focus, to another widget or
+        // with the window's, which GTK tells it of too
+        // (GraphingControl_LostFocus, GraphingCalculator.xaml.cs:498-513).
+        let focus = gtk::EventControllerFocus::new();
+        let weak = self.downgrade();
+        focus.connect_leave(move |_| {
+            if let Some(g) = weak.upgrade() {
+                g.set_trace(false);
+            }
+        });
+        self.add_controller(focus);
 
         let motion = gtk::EventControllerMotion::new();
         let weak = self.downgrade();
         motion.connect_motion(move |_, x, y| {
             if let Some(g) = weak.upgrade() {
                 g.imp().pointer.set(Some((x, y)));
-                if g.imp().trace_on.get() {
+                if g.is_tracing() {
+                    g.imp().trace_at.set(Some((x, y)));
                     g.update_trace();
                     g.queue_draw();
                 }
@@ -508,8 +619,6 @@ impl GraphView {
         motion.connect_leave(move |_| {
             if let Some(g) = weak.upgrade() {
                 g.imp().pointer.set(None);
-                g.imp().trace.replace(None);
-                g.queue_draw();
             }
         });
         self.add_controller(motion);
@@ -563,11 +672,10 @@ impl GraphView {
             return;
         }
         self.replot_if_dirty();
-        let (Some(vp), Some((px, py)), Some(graph)) =
-            (imp.vp.get(), imp.pointer.get(), imp.graph.borrow().clone())
-        else {
+        let (Some(vp), Some(graph)) = (imp.vp.get(), imp.graph.borrow().clone()) else {
             return;
         };
+        let (px, py) = trace_cursor(imp.trace_at.get(), self.size());
         let t = graph.borrow().trace(
             &vp,
             &imp.jobs.borrow().plots,
@@ -614,7 +722,7 @@ impl GraphView {
             return;
         }
         self.replot_if_dirty();
-        if imp.trace_on.get() && imp.trace.borrow().is_none() && imp.pointer.get().is_some() {
+        if imp.trace.borrow().is_none() {
             self.update_trace();
         }
         let Some(vp) = imp.vp.get() else { return };

@@ -1863,7 +1863,9 @@ mod tests {
             assert_eq!(at(Text, k), Step::Widget, "{k:?}");
         }
         assert_eq!(at(Text, &alt_2), Step::Page);
-        assert_eq!(at(Text, &KeyPress::named(Named::Home).ctrl()), Step::Page);
+        // Ctrl+Home is the field's (it left an equation for the graph).
+        let ctrl_home = KeyPress::named(Named::Home).ctrl();
+        assert_eq!(at(Text, &ctrl_home), Step::Widget);
     }
 
     /// R18-L-02: Enter and Space with something held are the focused

@@ -1388,9 +1388,19 @@ impl App {
         }
     }
 
+    /// Tells the graph page where the focus is ([`GraphPage::focus_moved`]).
+    fn follow_focus(&mut self) {
+        let shown = self.mode == ViewMode::Graphing && !self.settings;
+        let focus = self.input.focus.filter(|_| shown);
+        if self.graph.as_mut().is_some_and(|g| g.focus_moved(focus)) {
+            self.redraw();
+        }
+    }
+
     /// Enable the input method while a text field has focus (only telling
-    /// the compositor when something changed).
+    /// the compositor when something changed). The focus may have moved.
     fn sync_ime(&mut self) {
+        self.follow_focus();
         let focus = self.live_focus();
         let field = focus.and_then(|f| {
             ui::active_layer(&self.hits)
@@ -1441,7 +1451,7 @@ impl App {
                     e.right(shift, ctrl);
                     changed = false;
                 }
-                Key::Named(Named::Home) if !ctrl => {
+                Key::Named(Named::Home) => {
                     e.home(shift);
                     changed = false;
                 }
@@ -1875,6 +1885,9 @@ impl App {
             self.with_popup_focus(|app| app.set_mode(mode));
             self.redraw();
         }
+        if self.graph.as_mut().is_some_and(|g| g.key_up(kp)) {
+            self.redraw();
+        }
     }
 
     /// What is open over the page as a key comes ([`refused`]).
@@ -1911,7 +1924,10 @@ impl App {
                 let (mut cx, _, _, date, _) = self.cx_parts();
                 date.as_mut().is_some_and(|p| p.close_popup(&mut cx))
             }
-            PageKind::Graphing => self.graph.as_mut().is_some_and(|p| p.close_popup()),
+            PageKind::Graphing => {
+                let (mut cx, _, _, _, graph) = self.cx_parts();
+                graph.as_mut().is_some_and(|p| p.close_popup(&mut cx))
+            }
         }
     }
 
@@ -1948,7 +1964,8 @@ impl App {
             PageKind::Calculator => self.calc.as_ref().map(CalcPage::copy_text),
             PageKind::Converter => self.conv.as_ref().map(ConvPage::copy_text),
             PageKind::Date => self.date.as_ref().and_then(DatePage::copy_text),
-            PageKind::Graphing => self.graph.as_ref().and_then(GraphPage::copy_text),
+            // Its fields' own (App::edit_key), as upstream's.
+            PageKind::Graphing => None,
         };
         if let Some(t) = text {
             let (mut cx, ..) = self.cx_parts();
@@ -1961,7 +1978,7 @@ impl App {
             return;
         };
         let page = self.mode.page();
-        let (mut cx, calc, conv, _, graph) = self.cx_parts();
+        let (mut cx, calc, conv, ..) = self.cx_parts();
         match page {
             PageKind::Calculator => {
                 if let Some(p) = calc {
@@ -1973,12 +1990,8 @@ impl App {
                     p.paste(&text);
                 }
             }
-            PageKind::Graphing => {
-                if let Some(p) = graph {
-                    p.paste(&text, &mut cx);
-                }
-            }
-            PageKind::Date => {}
+            // The graph's go into its fields alone (App::edit_key).
+            PageKind::Graphing | PageKind::Date => {}
         }
     }
 
@@ -2463,16 +2476,25 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => self.redraw(),
             WindowEvent::RedrawRequested => self.render(),
-            WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
-            WindowEvent::Focused(false) => self.end_access(),
+            WindowEvent::ModifiersChanged(m) => {
+                self.mods = m.state();
+                if let Some(g) = self.graph.as_mut() {
+                    g.shift(self.mods.shift_key());
+                }
+            }
+            // The window's focus lost is its control's, for the graph: no
+            // arrow is seen coming up from here on.
+            WindowEvent::Focused(false) => {
+                self.end_access();
+                if self.graph.as_mut().is_some_and(|g| g.focus_moved(None)) {
+                    self.redraw();
+                }
+            }
             WindowEvent::CursorMoved { position, .. } => {
                 self.pointer_moved(position.x as f32 / scale, position.y as f32 / scale)
             }
             WindowEvent::CursorLeft { .. } => {
                 self.input.pointer = None;
-                if let Some(g) = self.graph.as_mut() {
-                    g.pointer_left();
-                }
                 self.update_hover();
                 self.redraw();
             }
