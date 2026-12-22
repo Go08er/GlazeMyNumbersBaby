@@ -43,9 +43,13 @@ struct Row {
     /// the swatch so they follow palette and theme changes.
     pickers: RefCell<Vec<(gtk::Button, gtk::CssProvider)>>,
     error: gtk::Label,
-    /// Analyze function: on only for an equation that is text and has no
-    /// error, as DGMNB's (`eq-analyze`).
-    analyze: gtk::Button,
+    /// Line color and style's button, whose popover its menu's item opens.
+    style: gtk::MenuButton,
+    /// Analysis, style and removal, by the row's buttons and its field's
+    /// menu ([`GraphingPage::sync_actions`]).
+    actions: [gio::SimpleAction; 3],
+    /// What the row slides in and out in.
+    revealer: gtk::Revealer,
     color: Cell<usize>,
     /// The field's text, waiting to be told to the graph ([`Deferred`]).
     edit: Deferred,
@@ -153,6 +157,8 @@ pub struct GraphingPage {
     list: gtk::Box,
     vars_box: gtk::Box,
     vars_header: gtk::Label,
+    /// The way back from an analysis to its equation.
+    back: gtk::Button,
     analysis_title: gtk::Label,
     analysis_body: gtk::Box,
     side_stack: gtk::Stack,
@@ -210,6 +216,21 @@ fn small_toggle(
     b.update_property(&[gtk::accessible::Property::Label(tip)]);
     b.connect_clicked(move |_| click());
     (b, icon)
+}
+
+/// Gives an equation the focus as its menu, its style or its analysis
+/// closes, its caret where it was. GTK gives a field the focus itself then,
+/// all of its text selected: what is typed next would replace it.
+fn focus_again(entry: &gtk::Entry) {
+    let caret = entry.position();
+    entry.grab_focus_without_selecting();
+    let entry = entry.downgrade();
+    glib::idle_add_local_full(glib::Priority::HIGH, move || {
+        if let Some(entry) = entry.upgrade() {
+            entry.select_region(caret, caret);
+        }
+        glib::ControlFlow::Break
+    });
 }
 
 /// The header's Equations and Graph switch in a narrow window: two round
@@ -450,6 +471,7 @@ impl GraphingPage {
             list,
             vars_box,
             vars_header,
+            back: back.clone(),
             analysis_title,
             analysis_body,
             side_stack: side_stack.clone(),
@@ -567,34 +589,50 @@ impl GraphingPage {
             };
             show_mode();
             graph_view.connect_mode(show_mode);
+            let actions = gio::SimpleActionGroup::new();
+            let copy_image = gio::SimpleAction::new("copy", None);
             let weak = Rc::downgrade(&page);
-            copy.connect_clicked(move |_| {
-                if let Some(p) = weak.upgrade()
-                    && let (Some(tex), Some(display)) =
-                        (p.graph_view.to_texture(), gdk::Display::default())
-                {
-                    display.clipboard().set_texture(&tex);
-                    p.ctx.toast("Graph copied to clipboard");
+            copy_image.connect_activate(move |_, _| {
+                if let Some(p) = weak.upgrade() {
+                    p.copy_image();
                 }
             });
+            actions.add_action(&copy_image);
+            overlay.insert_action_group("graph", Some(&actions));
+            copy.set_action_name(Some("graph.copy"));
         }
         {
-            // Escape on the graph ends the trace, on its button
-            // (ActiveTracing_KeyUp, GraphingCalculator.xaml.cs:631-638).
+            // The graph's keys that aren't its cursor's: Escape ends the
+            // trace on its button (ActiveTracing_KeyUp,
+            // GraphingCalculator.xaml.cs:631-638), and its menu's.
             let keys = gtk::EventControllerKey::new();
-            let (gv, trace_btn) = (graph_view.downgrade(), trace_btn.downgrade());
+            let (weak, trace_btn) = (Rc::downgrade(&page), trace_btn.downgrade());
             keys.connect_key_pressed(move |_, key, code, mods| {
-                let escape = crate::keymap::key_press(key, code, mods)
-                    .is_some_and(|kp| kp.is(Named::Escape));
-                match (gv.upgrade(), trace_btn.upgrade()) {
-                    (Some(gv), Some(trace_btn)) if escape && gv.is_tracing() => {
-                        trace_btn.grab_focus();
-                        glib::Propagation::Stop
-                    }
-                    _ => glib::Propagation::Proceed,
+                let (Some(p), Some(trace_btn), Some(kp)) = (
+                    weak.upgrade(),
+                    trace_btn.upgrade(),
+                    crate::keymap::key_press(key, code, mods),
+                ) else {
+                    return glib::Propagation::Proceed;
+                };
+                if kp.is(Named::Escape) && p.graph_view.is_tracing() {
+                    trace_btn.grab_focus();
+                } else if input::opens_menu(&kp) {
+                    p.graph_menu(None);
+                } else {
+                    return glib::Propagation::Proceed;
                 }
+                glib::Propagation::Stop
             });
             graph_view.add_controller(keys);
+            let click = gtk::GestureClick::builder().button(3).build();
+            let weak = Rc::downgrade(&page);
+            click.connect_pressed(move |_, _, x, y| {
+                if let Some(p) = weak.upgrade() {
+                    p.graph_menu(Some((x, y)));
+                }
+            });
+            graph_view.add_controller(click);
         }
         {
             let weak = Rc::downgrade(&page);
@@ -637,6 +675,48 @@ impl GraphingPage {
         page.set_number_precision(ctx.precision.get());
         page.restore();
         page
+    }
+
+    fn copy_image(&self) {
+        if let (Some(tex), Some(display)) = (self.graph_view.to_texture(), gdk::Display::default())
+        {
+            display.clipboard().set_texture(&tex);
+            self.ctx.toast("Graph copied to clipboard");
+        }
+    }
+
+    /// The graph's menu, `at` a right click or in its middle.
+    fn graph_menu(&self, at: Option<(f64, f64)>) {
+        let view = &self.graph_view;
+        // A button, as in the display's menu: assistive technology is told
+        // no name for a GtkPopoverMenu's items.
+        let copy = gtk::Button::with_label("Copy graph image");
+        copy.add_css_class("flat");
+        copy.set_action_name(Some("graph.copy"));
+        let pop = gtk::Popover::builder()
+            .child(&copy)
+            .has_arrow(false)
+            .build();
+        let closes = pop.downgrade();
+        copy.connect_clicked(move |_| {
+            if let Some(pop) = closes.upgrade() {
+                pop.popdown();
+            }
+        });
+        crate::window::own_keys(&pop);
+        self.ctx.switch_keys(&pop);
+        pop.set_parent(view);
+        let (x, y) = at.unwrap_or((
+            f64::from(view.width()) / 2.0,
+            f64::from(view.height()) / 2.0,
+        ));
+        pop.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+        // Gone once it is closed and what was chosen in it is done.
+        pop.connect_closed(|pop| {
+            let pop = pop.clone();
+            glib::idle_add_local_once(move || pop.unparent());
+        });
+        pop.popup();
     }
 
     /// Rounds each number typed in an equation to `p` (Settings' "Number
@@ -897,6 +977,38 @@ impl GraphingPage {
             .css_classes([row_button])
             .build();
         crate::a11y::name_menu_button(&style, "Line color and style");
+        // Tab goes from field to field: the buttons are the keyboard's in
+        // the field's menu, as upstream's (IsTabStop="False",
+        // EquationInputArea.xaml). (The menu button's focus is its inner
+        // toggle's.)
+        analyze.set_focusable(false);
+        remove.set_focusable(false);
+        if let Some(toggle) = style.first_child() {
+            toggle.set_focusable(false);
+        }
+        let actions = gio::SimpleActionGroup::new();
+        let action = |name: &str, act: fn(&Rc<Self>, EquationId)| {
+            let action = gio::SimpleAction::new(name, None);
+            let weak = Rc::downgrade(self);
+            action.connect_activate(move |_, _| {
+                if let Some(p) = weak.upgrade() {
+                    act(&p, id);
+                }
+            });
+            actions.add_action(&action);
+            action
+        };
+        let row_actions = [
+            action("analyze", Self::analyze),
+            action("style", Self::choose_style),
+            action("remove", Self::remove_equation),
+        ];
+        analyze.set_action_name(Some("equation.analyze"));
+        remove.set_action_name(Some("equation.remove"));
+        row_actions[1]
+            .bind_property("enabled", &style, "sensitive")
+            .sync_create()
+            .build();
         let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         buttons.set_valign(gtk::Align::Start);
         buttons.set_margin_top(mg::ROW_BUTTON_Y as i32);
@@ -956,6 +1068,13 @@ impl GraphingPage {
         let outer = gtk::Box::new(gtk::Orientation::Vertical, 0);
         outer.append(&root);
         outer.append(&error);
+        outer.insert_action_group("equation", Some(&actions));
+        let style_now = self.ctx.hub.style();
+        let revealer = gtk::Revealer::builder()
+            .child(&outer)
+            .transition_type(gtk::RevealerTransitionType::SlideDown)
+            .transition_duration(style_now.number("motion.equation_row").round() as u32)
+            .build();
         let swatch_css = colour_provider(&dot);
         let row = Rc::new(Row {
             id,
@@ -966,31 +1085,33 @@ impl GraphingPage {
             swatch_css,
             pickers: RefCell::default(),
             error,
-            analyze: analyze.clone(),
+            style: style.clone(),
+            actions: row_actions,
+            revealer: revealer.clone(),
             color: Cell::new(color),
             edit: Deferred::new(glib::MainContext::default()),
         });
-        // An empty equation has nothing to analyze; a text's own state
-        // follows its error (`show_error`).
-        analyze.set_sensitive(false);
         // Undo from appcore's history, not GtkText's (R20-M-04, R20-M-05).
         crate::undo::attach(&entry);
+        // The row's own commands after it in the field's menu.
+        if let Some(menu) = entry.extra_menu().and_downcast::<gio::Menu>() {
+            let commands = gio::Menu::new();
+            commands.append(Some("Analyze function"), Some("equation.analyze"));
+            commands.append(Some("Line color and style"), Some("equation.style"));
+            commands.append(Some("Remove equation"), Some("equation.remove"));
+            menu.append_section(None, &commands);
+        }
         style.set_popover(Some(&self.style_popover(&row)));
         self.paint_swatch(&row);
         self.show_drawn(&row);
-        let style_now = self.ctx.hub.style();
         self.graph_view.set_color(id, series(&style_now, color));
-        let revealer = gtk::Revealer::builder()
-            .child(&outer)
-            .transition_type(gtk::RevealerTransitionType::SlideDown)
-            .transition_duration(style_now.number("motion.equation_row").round() as u32)
-            .build();
         self.list.append(&revealer);
         glib::idle_add_local_once({
             let r = revealer.clone();
             move || r.set_reveal_child(true)
         });
         self.rows.borrow_mut().push(row.clone());
+        self.sync_actions();
 
         // The text once each operation is over, not each step of it
         // (Deferred): the graph never draws a text that was only on the way
@@ -1018,13 +1139,7 @@ impl GraphingPage {
         let weak = Rc::downgrade(self);
         entry.connect_activate(move |_| {
             if let Some(p) = weak.upgrade() {
-                // Enter plots and moves on to a fresh expression, like upstream.
-                p.tell_edits();
-                p.graph_view.animate_draw(id);
-                let last = p.rows.borrow().last().map(|r| r.id) == Some(id);
-                if last && let Some(r) = p.add_equation("") {
-                    r.entry.grab_focus();
-                }
+                p.entered(id);
             }
         });
         let weak = Rc::downgrade(self);
@@ -1037,43 +1152,93 @@ impl GraphingPage {
                 p.set_drawn(id, on);
             }
         });
-        let weak = Rc::downgrade(self);
-        analyze.connect_clicked(move |_| {
-            if let Some(p) = weak.upgrade() {
-                p.tell_edits();
-                p.show_analysis(id);
-            }
-        });
-        let weak = Rc::downgrade(self);
-        // Weak: the revealer contains this button, so a strong capture cycles.
-        let rev = revealer.downgrade();
-        remove.connect_clicked(move |_| {
-            let (Some(p), Some(rev)) = (weak.upgrade(), rev.upgrade()) else {
-                return;
-            };
-            // Its text, whatever it was last, goes with it.
-            if let Some(row) = p.row(id) {
-                row.edit.take();
-            }
-            p.graph.borrow_mut().remove_equation(id);
-            p.rows.borrow_mut().retain(|r| r.id != id);
-            p.graph_view.forget_color(id);
-            rev.set_reveal_child(false);
-            let (list, rev2) = (p.list.clone(), rev.clone());
-            let leave = rev.transition_duration();
-            glib::timeout_add_local_once(
-                std::time::Duration::from_millis(u64::from(leave) + 20),
-                move || list.remove(&rev2),
-            );
-            p.graph_view.invalidate();
-            p.sync_variables();
-            p.analysis_inputs_changed();
-            p.fit_after_edit(id);
-        });
         if !text.is_empty() {
             self.equation_changed(id, text);
         }
         Some(row)
+    }
+
+    /// Enter in an equation: it is plotted, shown if it was hidden, and the
+    /// focus moves on to the next one, a new one after the last
+    /// (EquationTextBox_Submitted, EquationInputArea.xaml.cs:252-286).
+    fn entered(self: &Rc<Self>, id: EquationId) {
+        self.tell_edits();
+        if self.graph.borrow().is_line_enabled(id) {
+            self.graph_view.animate_draw(id);
+        } else {
+            self.set_drawn(id, true);
+        }
+        let next = {
+            let rows = self.rows.borrow();
+            let mut after = rows.iter().skip_while(|r| r.id != id).skip(1);
+            after.next().cloned()
+        };
+        if let Some(row) = next.or_else(|| self.add_equation("")) {
+            row.entry.grab_focus_without_selecting();
+        }
+    }
+
+    /// The analysis of an equation, asked for: the focus goes to the way
+    /// back from it (KeyGraphFeaturesPanel.xaml.cs:49).
+    fn analyze(self: &Rc<Self>, id: EquationId) {
+        self.tell_edits();
+        self.show_analysis(id);
+        self.back.grab_focus();
+    }
+
+    fn choose_style(self: &Rc<Self>, id: EquationId) {
+        if let Some(row) = self.row(id) {
+            row.style.popup();
+        }
+    }
+
+    /// Removes an equation. The one now in its place has the focus
+    /// (EquationInputArea.xaml.cs:403), or the last, or an empty one.
+    fn remove_equation(self: &Rc<Self>, id: EquationId) {
+        let Some(at) = self.rows.borrow().iter().position(|r| r.id == id) else {
+            return;
+        };
+        let row = self.rows.borrow_mut().remove(at);
+        // Its text, whatever it was last, goes with it.
+        row.edit.take();
+        self.graph.borrow_mut().remove_equation(id);
+        self.graph_view.forget_color(id);
+        row.revealer.set_reveal_child(false);
+        let (list, leaving) = (self.list.clone(), row.revealer.clone());
+        let leave = leaving.transition_duration();
+        glib::timeout_add_local_once(Duration::from_millis(u64::from(leave) + 20), move || {
+            list.remove(&leaving)
+        });
+        if self.rows.borrow().is_empty() {
+            self.add_equation("");
+        }
+        self.sync_actions();
+        self.graph_view.invalidate();
+        self.sync_variables();
+        self.analysis_inputs_changed();
+        self.fit_after_edit(id);
+        let next = {
+            let rows = self.rows.borrow();
+            rows.get(at).or(rows.last()).cloned()
+        };
+        if let Some(next) = next {
+            focus_again(&next.entry);
+        }
+    }
+
+    /// What can be done to each equation now, by its buttons and its menu.
+    fn sync_actions(&self) {
+        let (graph, rows) = (self.graph.borrow(), self.rows.borrow());
+        for (i, row) in rows.iter().enumerate() {
+            let can = session::equation_actions(
+                graph.text(row.id).unwrap_or_default(),
+                graph.error(row.id).is_some(),
+                i + 1 == rows.len(),
+            );
+            for (action, on) in row.actions.iter().zip([can.analyze, can.style, can.remove]) {
+                action.set_enabled(on);
+            }
+        }
     }
 
     /// The equation `id` was edited or removed: the automatic view is
@@ -1163,6 +1328,13 @@ impl GraphingPage {
             .build();
         crate::window::own_keys(&pop);
         self.ctx.switch_keys(&pop);
+        // Closed, it leaves the focus with its equation.
+        let entry = row.entry.downgrade();
+        pop.connect_closed(move |_| {
+            if let Some(entry) = entry.upgrade().filter(|e| e.is_mapped()) {
+                focus_again(&entry);
+            }
+        });
         pop
     }
 
@@ -1235,10 +1407,9 @@ impl GraphingPage {
     /// Shows the equation's error under its row, or none; returns it.
     fn show_error(&self, id: EquationId) -> Option<graphing::EquationError> {
         let err = self.graph.borrow().error(id).cloned();
+        self.sync_actions();
         if let Some(row) = self.rows.borrow().iter().find(|r| r.id == id) {
             let show = err.is_some() && !row.entry.text().trim().is_empty();
-            row.analyze
-                .set_sensitive(err.is_none() && !row.entry.text().trim().is_empty());
             row.error.set_visible(show);
             if let Some(e) = &err {
                 row.error.set_text(e.message());
@@ -1336,6 +1507,21 @@ impl GraphingPage {
             crate::undo::attach(&value);
             // Its value written in the language (`1,5`), after undo's.
             super::variable::write_in_language(&value, self.ctx.language_separator);
+            // Its text is selected as it gets the focus (upstream's
+            // TextBoxGotFocus, EquationInputArea.xaml.cs:480-483): once the
+            // click that gave it is over, which puts the cursor somewhere.
+            let focus = gtk::EventControllerFocus::new();
+            focus.connect_enter(|c| {
+                let field = c.widget().and_downcast::<gtk::SpinButton>();
+                let field = field.map(|f| f.downgrade());
+                glib::idle_add_local_full(glib::Priority::HIGH, move || {
+                    if let Some(field) = field.as_ref().and_then(|f| f.upgrade()) {
+                        field.select_region(0, -1);
+                    }
+                    glib::ControlFlow::Break
+                });
+            });
+            value.add_controller(focus);
             scale.add_css_class("wc-var-slider");
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
             row.add_css_class("wc-var-row");
@@ -1460,11 +1646,15 @@ impl GraphingPage {
         }
     }
 
+    /// Back to the equations, the focus on the one analysed.
     fn close_analysis(&self) {
         self.cancel_analysis();
-        self.analysis_id.set(None);
+        let row = self.analysis_id.take().and_then(|id| self.row(id));
         self.analysis_seq.set(self.analysis_seq.get() + 1);
         self.side_stack.set_visible_child_name("equations");
+        if let Some(row) = row {
+            focus_again(&row.entry);
+        }
     }
 
     /// Something the open analysis depends on changed (its equation, a
@@ -1638,9 +1828,10 @@ impl GraphingPage {
                 // The program's text, not the user's edit: it ends the
                 // field's history (crate::undo).
                 for ((e, undo), t) in entries.iter().zip(&undo).zip(texts) {
-                    if let Some(e) = e.upgrade()
-                        && !e.has_focus()
-                    {
+                    // The one being edited (its GtkText has the focus) keeps
+                    // what is typed.
+                    let text = e.upgrade().and_then(|e| e.delegate());
+                    if text.is_some_and(|text| !text.is_focus()) {
                         undo.write(&t);
                     }
                 }
@@ -1666,7 +1857,9 @@ impl GraphingPage {
                 ymin.downgrade(),
                 ymax.downgrade(),
             );
-            e.connect_activate(move |_| {
+            e.connect_activate(move |e| {
+                // On to the next (GraphingSettings.xaml.cs:94-100).
+                e.emit_move_focus(gtk::DirectionType::TabForward);
                 let (Some(gv), Some(a), Some(b), Some(c), Some(d)) = (
                     gv.upgrade(),
                     a.upgrade(),

@@ -149,6 +149,10 @@ mod imp {
                 id.remove();
             }
             self.obj().end_ticks();
+            // Its menu, if it is open (the page's).
+            while let Some(child) = self.obj().first_child() {
+                child.unparent();
+            }
         }
     }
 

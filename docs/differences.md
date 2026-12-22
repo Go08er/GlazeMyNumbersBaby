@@ -161,14 +161,20 @@ and why.
   hints, and does nothing else (in the original the calculator has that
   Escape too, and clears).
 - **Graphing's keys** are the original's: Ctrl with plus, minus and 0
-  zoom and go between the automatic and the manual view, and tracing lasts
-  while the graph has the focus, its cursor moved by the held arrows every
-  10 ms. What differs:
+  zoom and go between the automatic and the manual view, Enter goes to the
+  next equation or range field, and tracing lasts while the graph has the
+  focus, its cursor moved by the held arrows every 10 ms. What differs:
   **The trace cursor follows the curve.** The original draws its cursor
   apart from the point it traces, and the arrows move that; here only the
   point is drawn, so the cursor goes back to the curve after each step.
   **The automatic view is fitted as an equation is typed**, like the graph
   itself, and left as it is while the text can't be drawn (`x^`).
+  **A new row comes with Enter alone**: leaving the last equation adds
+  none.
+  **An equation's menu** (Shift+F10, the Menu key or a right click) has
+  its analysis, its line's style and its removal in both. The original's
+  also has the editing commands: GMNB's come from GTK, and DGMNB's has
+  none (its fields take Ctrl+Z, X, C, V and A).
 - **Date's keys** are the original's as far as the controls are the same.
   The choice between the two calculations is a switch of two halves, not a
   combo box: Up, Down, Home and End choose as in a closed one, and F4 and
@@ -230,15 +236,17 @@ and why.
   (a variable's `0.30` as `0.3`, in German `0,3`): that is part of the
   user's edit, and one Ctrl+Z takes both back; a value from their
   arrows or Page keys, like one from the slider, is the app's text.
-  DGMNB's fields take a value as it is
-  typed. In both, undo in a value field gives the variable (or the
+  DGMNB's variable fields take a typed value then too, and leave the text
+  as it was typed; its offsets take one as it is typed. In both, undo in a
+  value field gives the variable (or the
   offset) the value of the text it puts back, and Date's offsets take
   digits alone, refusing a whole insertion with anything else in it, as
   GTK's numeric spin buttons do (which also let a sign in at the start,
   and take a negative offset as 0). GMNB's fields' context menu has the
   design's Undo (its equation box's menu has one, enabled when there
   is something to undo), after GTK's own entries; GtkText's menu has no
-  Undo, and DGMNB's fields have no context menu. GTK leaves that menu,
+  Undo, and DGMNB's fields have no context menu but an equation's
+  commands. GTK leaves that menu,
   its own entries too, out of the accessibility tree (Shift+F10 or the
   Menu key opens it).
 - **What a screen reader is told** about the display and the parentheses
