@@ -28,10 +28,16 @@ impl Drop for Profile {
     }
 }
 
-/// Graphing with eight equations, `x` and 1 to 7, after `keys`: the top and
-/// the bottom of the equation that then reads `text`, and those of the
+/// Graphing with `equations` in a window of `size`, after `keys`: the top
+/// and the bottom of the equation that then reads `text`, and those of the
 /// room its list has, from under the header down to the keypad.
-fn drawn(display: &Path, keys: &str, text: &str) -> ([f64; 2], [f64; 2]) {
+fn drawn(
+    display: &Path,
+    size: &str,
+    equations: &str,
+    keys: &str,
+    text: &str,
+) -> ([f64; 2], [f64; 2]) {
     let named = format!("dgmnb-view-{}-{text}", std::process::id());
     let profile = Profile(std::env::temp_dir().join(named));
     let dir = |sub: &str| profile.0.join(sub);
@@ -60,8 +66,8 @@ fn drawn(display: &Path, keys: &str, text: &str) -> ([f64; 2], [f64; 2]) {
         .env("XDG_CACHE_HOME", dir("cache"))
         .env("XDG_STATE_HOME", dir("state"))
         .env("DGMNB_MODE", "graphing")
-        .env("DGMNB_SIZE", "810x480")
-        .env("DGMNB_EQUATIONS", "x;1;2;3;4;5;6;7")
+        .env("DGMNB_SIZE", size)
+        .env("DGMNB_EQUATIONS", equations)
         .env("DGMNB_KEYS", keys)
         .env("DGMNB_TEXT_BOXES", dir("boxes.json"))
         .env("DGMNB_SCREENSHOT", dir("shot.png"))
@@ -102,10 +108,35 @@ fn an_equation_given_the_focus_is_in_view() {
     let hidden: Vec<String> = runs
         .iter()
         .filter_map(|(keys, text)| {
-            let ([top, bottom], [from, to]) = drawn(&display, keys, text);
+            let ([top, bottom], [from, to]) =
+                drawn(&display, "810x480", "x;1;2;3;4;5;6;7", keys, text);
             let seen = from <= top && bottom <= to;
             (!seen).then(|| format!("{keys}: {text} at {top}..{bottom}, the list {from}..{to}"))
         })
         .collect();
     assert!(hidden.is_empty(), "out of view: {hidden:#?}");
+}
+
+/// The list ends sooner in the draw that brings the focus into view: from
+/// the end of the last equation on to `c`'s value, the list scrolled down to
+/// it, and the keypad's `+`, which leaves the equation without its variables
+/// and gives it the focus. Its row was scrolled out below.
+#[test]
+fn an_equation_is_in_view_as_its_variables_go() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    let tabs = |n| "{tab}".repeat(n);
+    // Two stops a row to the last one, its end; past the "+" row and each
+    // variable's slider and value to `c`'s; on the keypad, key by key.
+    let (to_last, to_value, to_plus) = (tabs(6), tabs(7), tabs(39));
+    let end = "{pagedown}{pagedown}{pagedown}";
+    let keys = format!("{end}{to_last}{{end}}{to_value}3{to_plus}{{space}}");
+    let text = "a*x+b+c+";
+    let ([top, bottom], [from, to]) = drawn(&display, "810x400", "x;1;2;a*x+b+c", &keys, text);
+    assert!(
+        from <= top && bottom <= to,
+        "{text} at {top}..{bottom}, the list {from}..{to}"
+    );
 }
