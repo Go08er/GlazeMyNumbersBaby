@@ -805,49 +805,37 @@ impl GraphView {
         s.push_rounded_clip(&rr);
         paint_rect(s, &look.background, &bounds);
 
-        // Grid. Lines have round ends, as DGMNB strokes them.
+        // Grid, each line as a rectangle: GTK draws one itself, and strokes a
+        // path on the processor.
         let grid = Grid::for_viewport(&vp);
         let to_sx = |x: f64| vp.to_screen(x, 0.0).0 as f32;
         let to_sy = |y: f64| vp.to_screen(0.0, y).1 as f32;
-        let line = |s: &gtk::Snapshot,
-                    x0: f32,
-                    y0: f32,
-                    x1: f32,
-                    y1: f32,
-                    color: gtk::gdk::RGBA,
-                    width: f32| {
-            let b = gsk::PathBuilder::new();
-            b.move_to(x0, y0);
-            b.line_to(x1, y1);
-            let st = gsk::Stroke::new(width);
-            st.set_line_cap(gsk::LineCap::Round);
-            s.append_stroke(&b.to_path(), &st, &color);
+        let down = |x: f32, color: &gdk::RGBA, width: f32| {
+            s.append_color(color, &graphene::Rect::new(x - width / 2.0, 0.0, width, h));
+        };
+        let across = |y: f32, color: &gdk::RGBA, width: f32| {
+            s.append_color(color, &graphene::Rect::new(0.0, y - width / 2.0, w, width));
         };
         let (minor, major) = (rgba(look.grid_minor), rgba(look.grid_major));
-        let gw = mg::GRID_WIDTH;
         for x in &grid.x.minor {
-            let sx = to_sx(*x);
-            line(s, sx, 0.0, sx, h, minor, gw);
+            down(to_sx(*x), &minor, mg::GRID_WIDTH);
         }
         for y in &grid.y.minor {
-            let sy = to_sy(*y);
-            line(s, 0.0, sy, w, sy, minor, gw);
+            across(to_sy(*y), &minor, mg::GRID_WIDTH);
         }
         for t in &grid.x.major {
-            let sx = to_sx(t.value);
-            line(s, sx, 0.0, sx, h, major, gw);
+            down(to_sx(t.value), &major, mg::GRID_WIDTH);
         }
         for t in &grid.y.major {
-            let sy = to_sy(t.value);
-            line(s, 0.0, sy, w, sy, major, gw);
+            across(to_sy(t.value), &major, mg::GRID_WIDTH);
         }
         let axis = rgba(look.axis.0);
         let (ax, ay) = (to_sx(0.0), to_sy(0.0));
         if (0.0..=w).contains(&ax) {
-            line(s, ax, 0.0, ax, h, axis, look.axis.1);
+            down(ax, &axis, look.axis.1);
         }
         if (0.0..=h).contains(&ay) {
-            line(s, 0.0, ay, w, ay, axis, look.axis.1);
+            across(ay, &axis, look.axis.1);
         }
         // Labels hug the axes, or the edges when an axis is off-screen
         // (DGMNB's offsets).
