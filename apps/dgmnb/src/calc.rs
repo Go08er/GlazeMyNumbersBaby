@@ -269,8 +269,8 @@ impl CalcPage {
     }
 
     /// Where the focus goes in the open popup when the keys open it, if
-    /// not on its first control: the Bit shift flyout's chosen mode, as
-    /// GMNB's radio buttons.
+    /// not on its first control: the Bit shift flyout's chosen mode and the
+    /// sheet's chosen tab, as GMNB's.
     pub fn popup_focus(&self) -> Option<crate::ui::Id> {
         let cur = self.vm.shift_mode();
         match self.popup {
@@ -278,6 +278,10 @@ impl CalcPage {
                 .iter()
                 .position(|(m, _)| *m == cur)
                 .map(|i| id(("shift", i))),
+            Some(Popup::Panel) => Some(match self.tab {
+                Tab::History => id("tab-history"),
+                Tab::Memory => id("tab-memory"),
+            }),
             _ => None,
         }
     }
