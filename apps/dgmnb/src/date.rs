@@ -1,7 +1,7 @@
 //! Date calculation (upstream DateCalculator.xaml).
 
 use appcore::calendar::{Calendar, Scope};
-use appcore::input::{self, Key, KeyPress, Named};
+use appcore::input::{self, ClosedList, Key, KeyPress, Named};
 use appcore::metrics::{controls as ctl, date as md, shape, text as txt};
 use chrono::{Datelike, Local, NaiveDate};
 use datecalc::{DateCalculatorState, strings as S};
@@ -203,8 +203,9 @@ impl DatePage {
         moved
     }
 
-    /// The keys of a focused selector: upstream's combo boxes'
-    /// ([`input::selects`]) on the page's switch, whose lit half has the
+    /// The keys of a focused selector: a closed combo box's
+    /// ([`input::closed_list_key`]) on the page's switch, which is one
+    /// upstream (here it has no list to open) and whose lit half has the
     /// focus, and one more or fewer on a years, months or days field.
     fn selector_key(&mut self, kp: &KeyPress, cx: &mut Cx) -> bool {
         let Some(focus) = *cx.focus else {
@@ -212,12 +213,12 @@ impl DatePage {
         };
         let modes = MODES.map(id);
         if let Some(at) = modes.iter().position(|&m| m == focus) {
-            let to = input::selects(kp, at, MODES.len());
-            if let Some(to) = to {
+            let key = input::closed_list_key(kp).filter(|&k| k != ClosedList::Open);
+            if let Some(to) = key.and_then(|k| k.chooses(at, MODES.len())) {
                 self.update(Msg::DiffMode(to == 0), cx);
                 *cx.focus = Some(modes[to]);
             }
-            return to.is_some();
+            return key.is_some();
         }
         let step = match kp.key {
             Key::Named(Named::Up) => 1,

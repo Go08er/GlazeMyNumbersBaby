@@ -516,11 +516,11 @@ pub fn selects_value(kp: &KeyPress) -> bool {
 }
 
 /// Whether `kp` opens the focused control's menu, as a right click on it
-/// does: the Menu key, or Shift+F10 (what Windows raises `ContextRequested`
-/// for from the keyboard).
+/// does: the Menu key, or F10 with Shift, whatever else is held (what
+/// Windows raises `ContextRequested` for from the keyboard: WinUI's
+/// ContextMenuProcessor.cpp:33-35 at fd1299e0).
 pub fn opens_menu(kp: &KeyPress) -> bool {
-    let plain = !kp.ctrl && !kp.alt;
-    plain && (kp.is(Named::Menu) || kp.shift && kp.is(Named::F(10)))
+    kp.is(Named::Menu) || kp.shift && kp.is(Named::F(10))
 }
 
 /// What a key does to a closed drop-down list that has the focus.
@@ -554,36 +554,19 @@ impl ClosedList {
 /// The keys of a Windows combo box while its list is closed, besides Enter
 /// and Space, which open it as they press any control ([`control_key`]):
 /// Up and Down choose the item before or after without opening it, Home and
-/// End the first and the last, F4 opens it, and so do Alt+Up and Alt+Down
-/// (WinUI's ComboBox_Partial.cpp:3008-3133, OnKeyDown).
+/// End the first and the last, whatever is held; with Alt, Up and Down open
+/// it, and so does F4 with nothing held (WinUI's `ComboBox::MainKeyDown`,
+/// ComboBox_Partial.cpp:3008-3133 at fd1299e0, whose `HandleNavigationKey`
+/// reads the key alone).
 pub fn closed_list_key(kp: &KeyPress) -> Option<ClosedList> {
     let Key::Named(key) = kp.key else { return None };
-    match (key, kp.alt) {
-        _ if kp.ctrl || kp.shift => None,
-        (Named::Up | Named::Down, true) | (Named::F(4), false) => Some(ClosedList::Open),
-        (_, true) => None,
-        (Named::Up, _) => Some(ClosedList::Previous),
-        (Named::Down, _) => Some(ClosedList::Next),
-        (Named::Home, _) => Some(ClosedList::First),
-        (Named::End, _) => Some(ClosedList::Last),
-        _ => None,
-    }
-}
-
-/// Which of `count` choices `kp` selects on a selector focused with choice
-/// `at` selected, as a closed combo box has it: Up and Down the one before
-/// and after (the first and the last stay), Home and End the first and the
-/// last, whatever is held but Alt, with which the arrows open a combo box's
-/// list (WinUI's `ComboBox::MainKeyDown`, ComboBox_Partial.cpp:3091-3108 at
-/// fd1299e0). `None` for any other key.
-pub fn selects(kp: &KeyPress, at: usize, count: usize) -> Option<usize> {
-    let last = count.saturating_sub(1);
-    match kp.key {
-        _ if kp.alt => None,
-        Key::Named(Named::Up) => Some(at.saturating_sub(1)),
-        Key::Named(Named::Down) => Some((at + 1).min(last)),
-        Key::Named(Named::Home) => Some(0),
-        Key::Named(Named::End) => Some(last),
+    match key {
+        Named::Up | Named::Down if kp.alt => Some(ClosedList::Open),
+        Named::F(4) if !kp.ctrl && !kp.alt && !kp.shift => Some(ClosedList::Open),
+        Named::Up => Some(ClosedList::Previous),
+        Named::Down => Some(ClosedList::Next),
+        Named::Home => Some(ClosedList::First),
+        Named::End => Some(ClosedList::Last),
         _ => None,
     }
 }
@@ -916,8 +899,16 @@ mod tests {
     #[test]
     fn a_menu_opens_by_its_key_or_shift_f10() {
         let opens = |chord: &str| opens_menu(&parse_chord(chord).unwrap());
-        assert!(opens("menu") && opens("shift+f10"));
-        assert!(!opens("f10") && !opens("ctrl+shift+f10") && !opens("alt+menu"));
+        for chord in [
+            "menu",
+            "shift+menu",
+            "alt+menu",
+            "shift+f10",
+            "ctrl+shift+f10",
+        ] {
+            assert!(opens(chord), "{chord}");
+        }
+        assert!(!opens("f10") && !opens("ctrl+f10"));
     }
 
     #[test]
@@ -932,11 +923,16 @@ mod tests {
         // It stops at the ends.
         assert_eq!(after("up", 0), Some(None));
         assert_eq!(after("down", 4), Some(None));
-        for chord in ["f4", "alt+up", "alt+down"] {
+        // Whatever is held, but for the arrows with Alt.
+        assert_eq!(after("ctrl+up", 2), Some(Some(1)));
+        assert_eq!(after("shift+down", 2), Some(Some(3)));
+        assert_eq!(after("ctrl+home", 2), Some(Some(0)));
+        assert_eq!(after("alt+end", 2), Some(Some(4)));
+        for chord in ["f4", "alt+up", "alt+down", "ctrl+alt+down"] {
             let key = closed_list_key(&parse_chord(chord).unwrap());
             assert_eq!(key, Some(ClosedList::Open), "{chord}");
         }
-        for chord in ["alt+f4", "ctrl+home", "alt+home", "left", "x"] {
+        for chord in ["alt+f4", "shift+f4", "left", "x"] {
             assert_eq!(after(chord, 2), None, "{chord}");
         }
     }

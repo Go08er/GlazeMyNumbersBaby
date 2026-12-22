@@ -8,7 +8,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use adw::prelude::*;
-use appcore::input;
+use appcore::input::{self, ClosedList};
 use appcore::metrics::{controls as ctl, date as md, text as txt};
 use chrono::{Local, NaiveDate};
 use datecalc::{DateCalculatorState, strings as S};
@@ -172,21 +172,23 @@ fn buttons(w: &gtk::Widget) -> impl Iterator<Item = gtk::Button> {
 }
 
 /// Up, Down, Home and End choose on a switch that is upstream's combo box
-/// (`input::selects`). The toolkit's own arrows only move the focus from a
-/// choice to the next.
+/// (`input::closed_list_key`; here it has no list to open). The toolkit's
+/// own arrows only move the focus from a choice to the next.
 fn choose_by_keys(switch: &adw::ToggleGroup) {
     let keys = gtk::EventControllerKey::new();
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
     keys.connect_key_pressed(|c, key, code, mods| {
         if let Some(switch) = c.widget().and_downcast::<adw::ToggleGroup>()
             && let Some(kp) = crate::keymap::key_press(key, code, mods)
-            && let (at, count) = (switch.active() as usize, switch.n_toggles() as usize)
-            && let Some(to) = input::selects(&kp, at, count)
+            && let Some(key) = input::closed_list_key(&kp).filter(|&k| k != ClosedList::Open)
         {
-            switch.set_active(to as u32);
-            // The focus stays on the choice made, the one Tab enters at.
-            if let Some(b) = buttons(switch.upcast_ref()).nth(to) {
-                b.grab_focus();
+            let (at, count) = (switch.active() as usize, switch.n_toggles() as usize);
+            if let Some(to) = key.chooses(at, count) {
+                switch.set_active(to as u32);
+                // The focus stays on the choice made, the one Tab enters at.
+                if let Some(b) = buttons(switch.upcast_ref()).nth(to) {
+                    b.grab_focus();
+                }
             }
             return glib::Propagation::Stop;
         }
