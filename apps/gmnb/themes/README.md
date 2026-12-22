@@ -1,12 +1,15 @@
 # GMNB's built-in themes
 
-Each folder here is one theme GMNB comes with, or came with (Sprinkles and
-Swirls, up to 0.4.1: they are only used to update a folder an older GMNB
-wrote, and as examples). GMNB carries their files
-and writes each folder into the user's themes folder the first time it
-starts; from then on it is a folder like any other there, to edit or
-delete, and Settings → Theme → *Restore built-in themes* brings back one
-that was deleted ([The themes folder](../../../docs/theming.md#the-themes-folder)).
+Each folder here is a theme GMNB comes with (Aurora, Dapple and Glaze) or
+came with up to 0.4.1 (Sprinkles and Swirls). GMNB carries their files.
+It writes the folders of the three it comes with into the user's themes
+folder the first time it starts. From then on each is a folder like any
+other there, to edit or delete, and Settings → Theme → *Restore built-in
+themes* brings back one that was deleted
+([The themes folder](../../../docs/theming.md#the-themes-folder)).
+Sprinkles and Swirls are never written for a new user nor restored: they
+are here to update a folder an older GMNB wrote and nobody changed, and
+as examples.
 The contract they are written against is
 [docs/theming.md](../../../docs/theming.md).
 A theme that is its WebAssembly module alone, as Aurora is, is written as

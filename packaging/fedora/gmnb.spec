@@ -114,6 +114,21 @@ done
 %{_datadir}/icons/hicolor/scalable/apps/%{dapp_id}.svg
 
 %changelog
+* Wed Dec 23 2026 Go08er <Go08er@users.noreply.github.com> - 0.4.2-1
+- GMNB comes with Aurora, Dapple and Glaze. Sprinkles and Swirls are no
+  longer installed or restored; folders users already have stay
+- Themes' code has no time or memory limit any more. A theme that
+  freezes GMNB is kept off from the next start, until the user chooses
+  it again or reloads it
+- The keyboard follows Windows Calculator in both apps: access keys,
+  the Menu key and Shift+F10, the focus after a change of mode, unit
+  lists, Graphing, the date calendar, letter shortcuts on non-Latin
+  layouts
+- In a narrow window Enter opens History or Memory again after it is
+  closed; 0.4.1 calculated
+- Wasmtime 36.0.25
+- Two new embedded fonts, both OFL-1.1: Ysabeau Office (Dapple)
+  and Zen Maru Gothic (Glaze)
 * Mon Dec 21 2026 Go08er <Go08er@users.noreply.github.com> - 0.4.1-1
 - A theme that draws the same vector shapes on each repaint no longer
   makes GPU memory grow, up to about 8,000 different shapes a frame,

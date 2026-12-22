@@ -22,17 +22,16 @@ definitions are in [`types/gmnb.d.luau`](../types/gmnb.d.luau).
 GMNB comes with three themes, which are also good examples:
 
 - [`dapple`](../apps/gmnb/themes/dapple/theme.luau): one layer, a shadow
-  that a WebAssembly module it ships
-  ([`modules/shade`](../modules/shade/src/lib.rs)) works out, which the keys
-  stir;
-- [`glaze`](../apps/gmnb/themes/glaze/theme.luau): a background, a keypad and
-  a display layer drawn from a liquid that a module
-  ([`modules/glaze`](../modules/glaze/src/lib.rs)) moves;
+  that the keys stir, worked out by a WebAssembly module the theme ships
+  ([`modules/shade`](../modules/shade/src/lib.rs));
+- [`glaze`](../apps/gmnb/themes/glaze/theme.luau): a background, a keypad
+  and a display layer, drawn from a liquid that a module the theme ships
+  moves ([`modules/glaze`](../modules/glaze/src/lib.rs));
 - `aurora`: a theme that is a WebAssembly module alone, built from
   [`modules/aurora`](../modules/aurora/src/lib.rs).
 
-Two more are in the source, and show parts of the API those don't use. GMNB
-came with them up to 0.4.1:
+Two more are in the source. GMNB came with them up to 0.4.1, and they show
+parts of the API the three above don't use:
 
 - [`sprinkles`](../apps/gmnb/themes/sprinkles/theme.luau): pictures, keys
   that move, an overlay, a scale of sounds;
@@ -40,10 +39,10 @@ came with them up to 0.4.1:
   computes, coloured by a WebAssembly module it ships, behind glass.
 
 **A theme is trusted, as a desktop plugin is.** GMNB doesn't limit what a
-theme draws or loads, how long its code runs or how much memory it takes. A
-theme that crashes or freezes GMNB is the theme's fault: it is kept off,
-and a start with it chosen shows the base look, until it is chosen again or
-reloaded
+theme draws or loads, how long its code runs or how much memory it takes.
+A theme that crashes or freezes GMNB is the theme's fault. GMNB then keeps
+it off: a start with it chosen shows the base look, until it is chosen
+again or reloaded
 ([When GMNB ends while a theme is on](#when-gmnb-ends-while-a-theme-is-on)).
 
 ## Quick start: a theme of your own
@@ -1106,23 +1105,26 @@ press that brought it; ages fall in order, newest last.
 - An `option` event's `rect` is the layer's own area.
 - A layer that is not on screen is told nothing, and a readout that is
   not on screen sends no `result` or `error`.
-- A key typed on the keyboard whose button is not on screen (Programmer's
-  keypad while the bit-toggling keypad shows, a key of a flyout that is
-  closed, Programmer's MC, MR, M+ and M−, its bar having MS alone), or
-  whose button shows another function once the key has run (Delete's CE
-  in Scientific and Programmer, whose place shows C after it; a 2nd
-  function's key while 2nd shows the first, and the other way round; a
-  trig variant the Trigonometry flyout's 2nd and hyp don't show), or is
-  V, F-E's (a toggle, which Windows Calculator never lights up), is
-  *unseen*: heard, not drawn, as in Windows Calculator. `sound` is told
-  of it ([Sound](theming-media.md#deciding-in-code)), and the `result` or
-  `error` it brings has it as its `cause`; a layer is told of it only if
-  it says `unseen = true`. Such a press has `unseen = true` on it, and
-  there is no button to point at: its `rect` is the layer's own area, `x`
-  and `y` its middle. `source`, `key` and `action` say what was typed. A
-  layer that draws at `rect` for every press should look at `unseen`
-  first. In keep-on-top the memory keys do nothing, and nothing is told
-  of them.
+- Some keys typed on the keyboard are *unseen*: heard, not drawn, as in
+  Windows Calculator. They are:
+  - a key whose button is not on screen: Programmer's keypad while the
+    bit-toggling keypad shows, a key of a flyout that is closed, and
+    Programmer's MC, MR, M+ and M− (its bar has MS alone);
+  - a key whose button shows another function once the key has run:
+    Delete's CE in Scientific and Programmer, whose place then shows C; a
+    2nd function's key while 2nd shows the first, and the other way
+    round; a trig variant the Trigonometry flyout's 2nd and hyp don't
+    show;
+  - V, F-E's key: a toggle, which Windows Calculator never lights up.
+
+  `sound` is told of an unseen press
+  ([Sound](theming-media.md#deciding-in-code)), and the `result` or
+  `error` it brings has it as its `cause`. A layer is told of it only if
+  it says `unseen = true`. Such a press has `unseen = true` on it. There
+  is no button to point at, so its `rect` is the layer's own area and `x`,
+  `y` its middle; `source`, `key` and `action` say what was typed. A layer
+  that draws at `rect` for every press should look at `unseen` first.
+- In keep-on-top the memory keys do nothing, and nothing is told of them.
 
 For `press`:
 
@@ -1145,10 +1147,9 @@ For `press`:
   `local id = event.key.id or 0`. A key's `kind` is what its page styles
   it as: the graphing keypad's digits and point are `"number"`, its other
   keys `"func"`.
-- `via` is `"pointer"`, `"keyboard"` (a key typed on the keyboard presses
-  the matching key on screen or, if it isn't on screen, shows another
-  function once the key has run or is F-E, is unseen: above), or `"assistive"` (operated through the accessibility
-  interface).
+- `via` is `"pointer"`, `"keyboard"` (a key typed on the keyboard: it
+  presses the matching key on screen, or is unseen, above) or
+  `"assistive"` (operated through the accessibility interface).
 - `action` is set when the control clears (`"clear"`: C, CE), deletes
   (`"backspace"`) or is a memory button (`"memory"`). What a control *is*
   (`key.kind`) and what it *does* differ: C and sin are both function
@@ -1548,45 +1549,48 @@ shown as `�`.
 | A font, picture, animation or sound file can't be read, or isn't what its first bytes promise | The theme loads without it: it draws or plays nothing. A note. |
 | A module can't be read, isn't a module, imports something, has a start function, doesn't compile or can't be started | The theme loads without it: its calls do nothing. A note; no toast. |
 | A module is called at the top of the file | The file doesn't load, as for any error there. |
-| A call of the theme's code never ends, or its memory grows without end | GMNB freezes until you force it to quit, or the system ends it. The theme is then kept off ([below](#when-gmnb-ends-while-a-theme-is-on)). |
+| A call of the theme's code never ends, or its memory grows without end | GMNB freezes until you force it to quit, or until the system ends it. Either way, the next start keeps the theme off ([below](#when-gmnb-ends-while-a-theme-is-on)). |
 | An internal error stops the theme's engine (a panic in GMNB's Luau binding) | The theme is unloaded: the base look and a toast, for this session. |
 
 ### When GMNB ends while a theme is on
 
-While a theme loads, compiles its modules and shows, one file,
-`$XDG_STATE_HOME/gmnb/active-theme`, names it. Its name goes when no
-theme is on (the base look chosen, a theme that fails to load or is
+If GMNB ends while a theme is on, by a crash, an abort, or being killed as
+a frozen GMNB is, the next start keeps that theme off.
+
+**What you see.** The next start with that theme shows the base look, the
+theme still chosen, with one toast: "Theme “id” was switched off: GMNB
+quit unexpectedly while it was on last time". Settings says under the
+theme: "GMNB quit unexpectedly while this theme was on last time; press
+Reload, or choose another theme and then this one". Every start after does
+the same, until you choose the theme again or press *Reload theme*, which
+loads it. Every theme that ended GMNB this way is kept off until then,
+however many there are.
+
+**A theme that freezes GMNB.** A theme whose code never ends freezes GMNB,
+and only you can end it: the window, its close button, Ctrl+C and `kill`
+all wait for the theme. Choose *Force Quit* when GNOME says that GMNB isn't
+responding, or run `pkill -KILL '^\.?gmnb'`, which also works when GMNB
+froze before its window appeared. While you write a theme, give a loop
+that might not end a bound of its own.
+
+**How GMNB knows.** While a theme loads, compiles its modules and shows,
+one file, `$XDG_STATE_HOME/gmnb/active-theme`, names it. Its name goes when
+no theme is on (the base look chosen, a theme that fails to load or is
 unloaded) and when GMNB ends as it should: Quit, the window closed, a
 logout (SIGTERM), Ctrl+C (SIGINT) or a closed terminal (SIGHUP). Choosing
-another theme names that one instead. With no name left in it, the file
-goes too.
+another theme names that one instead. A crash, an abort or a kill leaves
+the name. The file has a line for each theme kept off and one for the
+theme that is on, and goes when no name is left in it.
 
-A crash or an abort while a theme is on (or GMNB killed outright, as a
-frozen one is) leaves the name. The next start with that theme shows the
-base look, the theme still chosen, with one toast: "Theme “id” was switched off: GMNB quit
-unexpectedly while it was on last time". Settings says under the theme:
-"GMNB quit unexpectedly while this theme was on last time; press Reload,
-or choose another theme and then this one". Every start after does the
-same, until you choose the theme again or press *Reload theme*, which
-loads it. Each theme that ended GMNB so is kept off until then, however
-many there are: the file holds a line for each.
-
-**A theme whose code never ends freezes GMNB**, and only you can end it: the
-window, its close button, Ctrl+C and `kill` all wait for the theme. Choose
-*Force Quit* when GNOME says that GMNB isn't responding, or run
-`pkill -KILL '^\.?gmnb'`, which also works when GMNB froze before its window
-appeared. While you write a theme, give a loop that might not end a bound of
-its own.
-
-Settings and About run a theme's file too: Settings runs every installed
-theme's for its name and description, and About → Legal for its credits.
-While each one runs, the file names that theme and not the one that is on,
-and then it names again what it named before. So a theme that crashes or
-never ends there, even one that isn't chosen, is the one kept off. The next
-start loads the chosen theme as usual, and Settings lists the one kept off
-by its folder's name, with the words above under it, without running it; About
-leaves out its credits. It stays so until you choose it (or press
-*Reload theme* with it chosen), which runs it again.
+**Settings and About** run a theme's file too: Settings runs every
+installed theme's for its name and description, and About → Legal for its
+credits. While each one runs, the file names that theme and not the one
+that is on, and then it names again what it named before. So a theme that
+crashes or never ends there, even one that isn't chosen, is the one kept
+off. The next start loads the chosen theme as usual. Settings lists the
+one kept off by its folder's name, with the words above under it, without
+running it, and About leaves out its credits. It stays so until you choose
+it (or press *Reload theme* with it chosen), which runs it again.
 
 While a theme compiles, neither runs any theme, and `active-theme` goes
 on naming the one compiling until you choose another. Settings opened
@@ -1620,10 +1624,15 @@ changing the saved choice.
 - 0.4 holds a theme to none of 0.3's limits on what it draws: a frame 0.3
   refused (too many calls, a blur past 100, text past 256 bytes) draws in
   0.4. Nor to 0.3's few milliseconds a hook.
-- 0.4.2 removed the two limits 0.4.0 and 0.4.1 held a theme's code to, 2
-  seconds a call and 256 MiB of memory. What went past one switched the
-  theme off; now nothing stops it
+- **0.4.2 removed the two limits on a theme's code** that 0.4.0 and 0.4.1
+  had: 2 seconds a call and 256 MiB of memory. A theme that went past one
+  was switched off for the session. Now nothing stops it, and a call that
+  never ends freezes GMNB
   ([When GMNB ends while a theme is on](#when-gmnb-ends-while-a-theme-is-on)).
+- **0.4.2 added** a `"bit"` press, for a click on a bit of Programmer's
+  bit-toggling keypad, and a layer's `unseen = true`, which tells it of
+  unseen presses too ([Events](#events)). A theme that looks at `source`
+  or `key` before `event.key.kind`, as Events says, needs no change.
 - The base look can change between releases. A theme that returns `{}`
   follows it; that is the point.
 
