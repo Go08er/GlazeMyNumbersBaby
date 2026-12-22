@@ -31,6 +31,8 @@
 //!
 //! Ctrl+Z, Ctrl+Shift+Z and Ctrl+Y ([`appcore::history::chord`]), and
 //! GTK's Undo and Redo keys, take the field's own keys over from GtkText's.
+//! So do Ctrl+A, C, X and V ([`command`]): GtkText knows them by the
+//! character typed, which a Russian, Greek or Hebrew layout has none of.
 //! Its context menu has no Undo of GtkText's (GTK 4.22
 //! `gtk_text_get_menu_model`: Cut, Copy, Paste, Delete, Select All,
 //! Insert Emoji); upstream's equation box has one (Cut, Copy, Paste, Undo,
@@ -61,6 +63,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use appcore::KeyPress;
 use appcore::history::{self, Chord, History, Snapshot};
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
@@ -98,12 +101,37 @@ pub struct FieldUndo {
 enum KeyRole {
     Undo,
     Redo,
+    Does(Command),
     /// It types a character: the edit it makes is typing.
     Types,
     /// Anything else that is a key of its own: a run of typing ends.
     Other,
     /// A modifier by itself, or a key GMNB knows nothing of: nothing.
     Nothing,
+}
+
+/// What GtkText's own letter keys do, but for undo and redo.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Command {
+    SelectAll,
+    Copy,
+    Cut,
+    Paste,
+}
+
+/// The command of a field's Ctrl+A, C, X or V, its letter known as every
+/// shortcut's is ([`KeyPress::lower`]).
+fn command(kp: &KeyPress) -> Option<Command> {
+    if !kp.ctrl || kp.shift || kp.alt {
+        return None;
+    }
+    match kp.lower()? {
+        'a' => Some(Command::SelectAll),
+        'c' => Some(Command::Copy),
+        'x' => Some(Command::Cut),
+        'v' => Some(Command::Paste),
+        _ => None,
+    }
 }
 
 fn key_role(key: gdk::Key, code: u32, mods: gdk::ModifierType) -> KeyRole {
@@ -119,7 +147,7 @@ fn key_role(key: gdk::Key, code: u32, mods: gdk::ModifierType) -> KeyRole {
         Some(Chord::Undo) => KeyRole::Undo,
         Some(Chord::Redo) => KeyRole::Redo,
         None if history::types(&kp) => KeyRole::Types,
-        None => KeyRole::Other,
+        None => command(&kp).map_or(KeyRole::Other, KeyRole::Does),
     }
 }
 
@@ -293,6 +321,11 @@ impl FieldUndo {
         match key_role(key, code, mods) {
             KeyRole::Undo => self.step(Chord::Undo),
             KeyRole::Redo => self.step(Chord::Redo),
+            KeyRole::Does(command) => {
+                self.typing.set(false);
+                self.history.borrow_mut().end_run();
+                self.does(command);
+            }
             KeyRole::Types => {
                 self.typing.set(true);
                 // A key whose character doesn't go in (the field full, an
@@ -314,6 +347,20 @@ impl FieldUndo {
         }
         // The field's own keys: GtkText's would undo its (empty) history.
         glib::Propagation::Stop
+    }
+
+    /// Does `command` as GtkText's key for it does: the paste is
+    /// [`crate::paste`]'s, which stands in for the signal's own.
+    fn does(&self, command: Command) {
+        let Some(text) = self.text.upgrade() else {
+            return;
+        };
+        match command {
+            Command::SelectAll => text.select_region(0, -1),
+            Command::Copy => text.emit_copy_clipboard(),
+            Command::Cut => text.emit_cut_clipboard(),
+            Command::Paste => text.emit_paste_clipboard(),
+        }
     }
 
     /// Undoes or redoes the field's last edit, if there is one: its text
@@ -393,6 +440,29 @@ mod tests {
         // Russian's я, on the Z key.
         let ya = super::key_role(K::Cyrillic_ya, 44 + 8, ctrl);
         assert_eq!(ya, KeyRole::Undo);
+        // The A, C, X and V keys (30, 46, 45 and 47) of Russian, Greek and
+        // Hebrew layouts, and Dvorak's C, on another key.
+        for (key, place, does) in [
+            (K::Cyrillic_ef, 30, Command::SelectAll),
+            (K::Cyrillic_es, 46, Command::Copy),
+            (K::Cyrillic_che, 45, Command::Cut),
+            (K::Cyrillic_em, 47, Command::Paste),
+            (K::Greek_alpha, 30, Command::SelectAll),
+            (K::Greek_psi, 46, Command::Copy),
+            (K::Greek_chi, 45, Command::Cut),
+            (K::Greek_omega, 47, Command::Paste),
+            (K::hebrew_shin, 30, Command::SelectAll),
+            (K::hebrew_bet, 46, Command::Copy),
+            (K::hebrew_samech, 45, Command::Cut),
+            (K::hebrew_he, 47, Command::Paste),
+            (K::c, 23, Command::Copy),
+        ] {
+            let role = super::key_role(key, place + 8, ctrl);
+            assert_eq!(role, KeyRole::Does(does), "{key:?}");
+        }
+        assert_eq!(super::key_role(K::j, 46 + 8, ctrl), KeyRole::Other);
+        let shifted = super::key_role(K::Cyrillic_EF, 30 + 8, ctrl | M::SHIFT_MASK);
+        assert_eq!(shifted, KeyRole::Other);
         let key_role = |key, mods| super::key_role(key, 0, mods);
         assert_eq!(key_role(K::z, ctrl), KeyRole::Undo);
         assert_eq!(key_role(K::Z, ctrl | M::SHIFT_MASK), KeyRole::Redo);
@@ -402,7 +472,8 @@ mod tests {
         assert_eq!(key_role(K::z, ctrl | M::ALT_MASK), KeyRole::Other);
         assert_eq!(key_role(K::x, M::empty()), KeyRole::Types);
         assert_eq!(key_role(K::plus, M::SHIFT_MASK), KeyRole::Types);
-        assert_eq!(key_role(K::a, ctrl), KeyRole::Other);
+        assert_eq!(key_role(K::a, ctrl), KeyRole::Does(Command::SelectAll));
+        assert_eq!(key_role(K::b, ctrl), KeyRole::Other);
         assert_eq!(key_role(K::BackSpace, M::empty()), KeyRole::Other);
         assert_eq!(key_role(K::Left, M::empty()), KeyRole::Other);
         assert_eq!(key_role(K::Shift_L, M::empty()), KeyRole::Nothing);

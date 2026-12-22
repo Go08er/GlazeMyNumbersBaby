@@ -89,7 +89,11 @@
 //!   focus, `focusdown:<script>` and `focusup:<script>` the one or the
 //!   other: given to the key controllers of what has the focus and of what
 //!   holds it, the window's or the open popover's first, as GTK gives them
-//!   a key (GTK's own bindings don't run);
+//!   a key (GTK's own bindings don't run); `ctrlkey:<character><letter>`:
+//!   the same with Ctrl and the key that types `<character>`, where a US
+//!   layout has `<letter>` (`фa`: a Russian layout's A key); `fieldtext`: a
+//!   line `GMNB_STEPS: fieldtext <text> | <selected>` of the field that
+//!   has the focus;
 //!   `menu`: the open menu's lines, a line `GMNB_STEPS: menu <line> |
 //!   <line>` (one that is off in brackets; `none` if none is open);
 //!   `menuline:<line>`: that line chosen, as a click on it;
@@ -213,6 +217,9 @@ enum Step {
     Focus(String),
     /// The keys, whether they go down and whether they come up.
     FocusKeys(String, bool, bool),
+    /// Ctrl and the key that types the one and is the other on a US layout.
+    CtrlKey(char, char),
+    FieldText,
     Menu,
     MenuLine(String),
     Alt,
@@ -269,6 +276,7 @@ fn parse(spec: &str) -> VecDeque<Step> {
                 "value" => return Some(Step::Value),
                 "state" => return Some(Step::State),
                 "focusedrow" => return Some(Step::FocusedRow),
+                "fieldtext" => return Some(Step::FieldText),
                 "sidebar" => return Some(Step::Sidebar),
                 "mode" => return Some(Step::Mode),
                 "paneltab" => return Some(Step::PanelTab),
@@ -301,6 +309,10 @@ fn parse(spec: &str) -> VecDeque<Step> {
                 "focuskeys" => Step::FocusKeys(arg.to_string(), true, true),
                 "focusdown" => Step::FocusKeys(arg.to_string(), true, false),
                 "focusup" => Step::FocusKeys(arg.to_string(), false, true),
+                "ctrlkey" => {
+                    let mut chars = arg.chars();
+                    Step::CtrlKey(chars.next()?, chars.next()?)
+                }
                 "menuline" => Step::MenuLine(arg.trim().to_string()),
                 "showtab" => Step::ShowTab(arg.trim().to_string()),
                 "clicktip" => Step::ClickTip(arg.trim().to_string()),
@@ -440,6 +452,23 @@ fn next(win: Rc<Window>, steps: std::cell::RefCell<VecDeque<Step>>, gap: u64) {
             if !there {
                 eprintln!("GMNB_STEPS: no {what} takes the focus");
             }
+        }
+        Step::CtrlKey(types, letter) => {
+            let kp = appcore::KeyPress {
+                ctrl: true,
+                letter: Some(letter),
+                ..appcore::KeyPress::char(types)
+            };
+            press_focused(&win, &kp, false);
+            press_focused(&win, &kp, true);
+        }
+        Step::FieldText => {
+            let text = focus(&win).and_downcast::<gtk::Text>();
+            let (all, selected) = text.map_or_else(Default::default, |t| {
+                let (from, to) = t.selection_bounds().unwrap_or_default();
+                (t.text(), gtk::prelude::EditableExt::chars(&t, from, to))
+            });
+            eprintln!("GMNB_STEPS: fieldtext {all} | {selected}");
         }
         Step::FocusKeys(keys, down, up) => {
             for kp in appcore::input::parse_key_script(&keys) {
@@ -787,14 +816,7 @@ fn next(win: Rc<Window>, steps: std::cell::RefCell<VecDeque<Step>>, gap: u64) {
                 // The field's history, which it has already.
                 let undo = crate::undo::attach(&field);
                 for c in typed.chars() {
-                    // SAFETY: a keyval is any number (gdk4 takes any from a
-                    // GValue too); this one is the character's.
-                    let key = unsafe {
-                        <gdk::Key as glib::translate::FromGlib<u32>>::from_glib(
-                            gdk::unicode_to_keyval(u32::from(c)),
-                        )
-                    };
-                    let _ = undo.key(key, 0, gdk::ModifierType::empty());
+                    let _ = undo.key(typing(c), 0, gdk::ModifierType::empty());
                     crate::paste::replace_selection(&text, c.encode_utf8(&mut [0; 4]));
                 }
             }
@@ -1186,6 +1208,13 @@ fn widgets(root: &gtk::Widget) -> Vec<gtk::Widget> {
     out
 }
 
+/// The key value that types `c`.
+fn typing(c: char) -> gdk::Key {
+    // SAFETY: a keyval is any number (gdk4 takes any from a GValue too);
+    // this one is the character's.
+    unsafe { glib::translate::FromGlib::from_glib(gdk::unicode_to_keyval(u32::from(c))) }
+}
+
 /// Gives `kp`, pressed or coming `up`, to the key controllers of what has
 /// the focus, as GTK gives them a key, until one takes it: from the window
 /// (or the open popover, which holds the keyboard) to the focus in the
@@ -1193,8 +1222,7 @@ fn widgets(root: &gtk::Widget) -> Vec<gtk::Widget> {
 fn press_focused(win: &Window, kp: &appcore::KeyPress, up: bool) {
     use appcore::{Key, Named};
     let name = match kp.key {
-        Key::Char(' ') => "space".to_string(),
-        Key::Char(c) => c.to_string(),
+        Key::Char(c) => typing(c).name().unwrap_or_default().to_string(),
         Key::Named(Named::Enter) => "Return".to_string(),
         Key::Named(Named::F(n)) => format!("F{n}"),
         Key::Named(named) => format!("{named:?}"),
@@ -1217,7 +1245,15 @@ fn press_focused(win: &Window, kp: &appcore::KeyPress, up: bool) {
     // Where a digit of the top row is (the kernel's KEY_1 is 2, KEY_0 11;
     // GDK's are 8 more): Alt+1…5 are known by it.
     let place = |digit: u8| if digit == 0 { 19 } else { u32::from(digit) + 9 };
-    let code = kp.top_row.map_or(0, place);
+    // And where a letter's key is, for a layout of another script.
+    let letter = |l: char| {
+        [(24, "qwertyuiop"), (38, "asdfghjkl"), (52, "zxcvbnm")]
+            .into_iter()
+            .find_map(|(first, row)| Some(first + u32::try_from(row.find(l)?).ok()?))
+    };
+    let code = (kp.top_row.map(place))
+        .or_else(|| kp.letter.and_then(letter))
+        .unwrap_or(0);
     let args: [&dyn glib::value::ToValue; 3] = [&key.into_glib(), &code, &mods];
     let takes = |w: &gtk::Widget, capture: bool| {
         let all = w.observe_controllers();

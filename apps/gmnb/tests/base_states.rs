@@ -666,6 +666,42 @@ fn graphings_keys_are_windows_calculators() {
     assert_eq!(variable_steps(&display, "slid", slid, &[]), ["1.1 1.1"]);
 }
 
+/// Ctrl+A, C, X and V in GMNB's fields where the layout types another
+/// script's letters on those keys: an equation (Russian), the graph's range
+/// (Greek) and a variable's value (Hebrew). They did nothing: GTK knows
+/// them by the letter typed.
+#[test]
+fn a_fields_letter_keys_work_on_a_layout_of_another_script() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    let steps = [
+        "focus:wc-eq-entry;ctrlkey:фa;fieldtext;ctrlkey:чx;fieldtext",
+        "ctrlkey:мv;wait:300;fieldtext;ctrlkey:яz;fieldtext;ctrlkey:нy;fieldtext",
+        "clicktip:Graph options;wait:300;ctrlkey:αa;ctrlkey:ωv;wait:300;fieldtext",
+        "focuskeys:{esc};wait:300;varfocus;varpaste:25;ctrlkey:שa;ctrlkey:בc",
+        "varpaste:7;fieldtext;ctrlkey:הv;wait:300;fieldtext",
+    ]
+    .join(";");
+    let said = stepped(&display, "scripts", &steps, &[]);
+    let fields: Vec<&str> = said
+        .lines()
+        .filter_map(|l| l.strip_prefix("GMNB_STEPS: fieldtext "))
+        .collect();
+    let want = [
+        "a*x | a*x",
+        " | ",
+        "a*x | ",
+        " | ",
+        "a*x | ",
+        "a*x | ",
+        "7 | ",
+        "725 | ",
+    ];
+    assert_eq!(fields, want, "{said}");
+}
+
 /// In a narrow window Graphing's switch is one Tab stop, and Space goes
 /// over to its other half with the focus, once however long it is held. On
 /// Date, Down chooses the other calculation, as in Windows' combo box, and
