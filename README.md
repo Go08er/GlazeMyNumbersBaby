@@ -252,6 +252,12 @@ tools/                         C++ oracles, font subsets, benches, theming tools
   `image/png`. Pastes over 1 MiB are refused.
 - GMNB sets `__GL_YIELD=USLEEP` for its own process unless you've set it,
   since NVIDIA's driver otherwise busy-waits on GPU fences.
+- **A key or panel turns black after a pause, on an NVIDIA card:** this is
+  a fault in NVIDIA's OpenGL driver, and Vulkan, GMNB's default, isn't
+  affected. It shows when GTK draws with OpenGL, because `GSK_RENDERER=gl`
+  is set or Vulkan isn't working. Unset `GSK_RENDERER` to get Vulkan back.
+  Without Vulkan, turn off **Settings → Window → Vulkan acceleration** and
+  start GMNB again: it then draws in software.
 
 ## Licences
 
