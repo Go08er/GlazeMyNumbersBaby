@@ -72,6 +72,10 @@ fn shaped(all: &[Condition], cells: &Cells, vp: &Viewport) -> Shape {
 /// Smallest cells: 1/64 of a unit, 0.8 pixels.
 const SMALLEST: i32 = -6;
 
+/// Largest cells of arcs whose slopes have no bound, 6 pixels: as in the
+/// search, where a larger one is nearly straight.
+const STEEP: i32 = -3;
+
 fn divide(all: &[Condition], c: Cell, arc: i32, out: &mut Cells) {
     let r = c.rect();
     let mut open = Vec::new();
@@ -94,6 +98,10 @@ fn divide(all: &[Condition], c: Cell, arc: i32, out: &mut Cells) {
                     (_, false) => Axis::Y,
                     (true, true) => return None,
                 };
+                let part = if along == Axis::X { x } else { y };
+                if c.kx > STEEP && !part.is_bounded() {
+                    return None;
+                }
                 Some(State::Arc {
                     condition,
                     along,

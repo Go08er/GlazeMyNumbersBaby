@@ -47,12 +47,13 @@ const DOUBT: f64 = 1.0 / 16.0;
 const NARROW: f64 = 0.5;
 const PAST: f64 = CHORD - NARROW;
 
-/// Most chords tried in a cell before it is given up. (A halving quarters
-/// what a chord is off by where F is smooth: a few are enough.)
-const CHORDS: u32 = 512;
+/// Most chords, and parts of chords, looked at in a cell before it is given
+/// up. (A cell of 8 pixels that can be proven takes a dozen at a kink, and
+/// one of 50 pixels rarely more than 64.)
+const LOOKS: u32 = 128;
 
 /// How often a chord is halved to look at F beside it.
-const PARTS: u32 = 10;
+const PARTS: u32 = 6;
 
 /// Steps of the search for a zero in floating point. (It takes about five.)
 const GUESSES: usize = 16;
@@ -217,8 +218,8 @@ pub(super) struct Tracer<'a> {
     fill: &'a mut Outline,
     /// The corners' sides, as far as they were asked for.
     sides: Vec<Option<Side>>,
-    /// Chords left to try in the cell at hand.
-    chords: u32,
+    /// What is left of [`LOOKS`] in the cell at hand.
+    looks: u32,
 }
 
 impl<'a> Tracer<'a> {
@@ -236,7 +237,7 @@ impl<'a> Tracer<'a> {
             line: probe.condition.line,
             scale,
             sides: vec![None; grid.corners()],
-            chords: 0,
+            looks: 0,
             grid,
             fill,
         }
@@ -525,7 +526,7 @@ impl<'a> Tracer<'a> {
         let along = |id: &u32| coordinate(self.grid.at(*id), arc.along);
         zeros.sort_by(|a, b| along(a).total_cmp(&along(b)));
         let mut pieces = Vec::with_capacity(zeros.len() / 2);
-        self.chords = CHORDS;
+        self.looks = LOOKS;
         for ends in zeros.chunks_exact(2) {
             let ends = [ends[0], ends[1]];
             let first = self.grid.end();
@@ -578,10 +579,9 @@ impl<'a> Tracer<'a> {
     /// chord is near enough to it. `slope` holds the curve's slopes between
     /// them. False where that isn't reached.
     fn bend(&mut self, arc: &Arc, a: Point, b: Point, slope: Interval) -> bool {
-        if self.chords == 0 {
+        if !self.may_look() {
             return false;
         }
-        self.chords -= 1;
         if self.slopes_hold(arc, a, b, slope) || self.is_narrow(arc, a, b) {
             return true;
         }
@@ -597,6 +597,13 @@ impl<'a> Tracer<'a> {
             self.grid.add(m);
             self.bend(arc, m, b, after)
         }
+    }
+
+    /// Counts a look; false where the cell has had its share.
+    fn may_look(&mut self) -> bool {
+        let more = self.looks > 0;
+        self.looks = self.looks.saturating_sub(1);
+        more
     }
 
     /// The point of the curve halfway along from `a` to `b`.
@@ -658,14 +665,17 @@ impl<'a> Tracer<'a> {
     /// Whether the curve is near enough to the chord from `a` to `b`, by
     /// F's signs on both sides of it. (`m`, a point of the curve between
     /// them, tells whether that is worth a try.)
-    fn is_beside(&self, arc: &Arc, a: Point, b: Point, m: Point) -> bool {
+    fn is_beside(&mut self, arc: &Arc, a: Point, b: Point, m: Point) -> bool {
         let across = other(arc.along);
         let chord = 0.5 * (coordinate(a, across) + coordinate(b, across));
         (coordinate(m, across) - chord).abs() <= self.tolerance(PAST, across)
             && self.parts_are_beside(arc, a, b, PARTS)
     }
 
-    fn parts_are_beside(&self, arc: &Arc, a: Point, b: Point, halvings: u32) -> bool {
+    fn parts_are_beside(&mut self, arc: &Arc, a: Point, b: Point, halvings: u32) -> bool {
+        if !self.may_look() {
+            return false;
+        }
         let m = Point::new(0.5 * (a.x + b.x), 0.5 * (a.y + b.y));
         self.stays_near(arc, a, b, self.tolerance(CHORD, other(arc.along)))
             || (halvings > 0
