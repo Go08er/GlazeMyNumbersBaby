@@ -8,7 +8,7 @@ use crate::equation::{Axis, CompiledEquation, CompiledForm, Equation, EquationKi
 use crate::error::EquationError;
 use crate::functions::TrigUnit;
 use crate::lexer::ParseOptions;
-use crate::plot::{Cancel, Plot, PlotOptions, contour_cost, plot, plot_with};
+use crate::plot::{Cancel, Meter, Plot, PlotOptions, contour_cost, plot, plot_with};
 use crate::trace::{TracePoint, nearest_point};
 use crate::variable::Variable;
 use crate::viewport::Viewport;
@@ -29,6 +29,11 @@ pub const REMEMBERED_VARIABLES: usize = 64;
 pub const DEFAULT_LINE_WIDTH: f64 = 2.0;
 /// Line widths offered by the graph settings.
 pub const LINE_WIDTHS: [f64; 4] = [1.0, 2.0, 3.0, 4.0];
+
+/// Work budget shared by the relations plotted together from proofs
+/// ([`crate::plot::Relations::Proven`]), in the units of
+/// [`PlotOptions::relation_max_work`], which is the most one of them gets.
+pub const MAX_RELATION_WORK: usize = 200_000_000;
 
 /// Refinement budget shared by the implicit relations and inequality
 /// regions plotted together, in fine cells × field evaluation cost
@@ -61,6 +66,19 @@ pub fn selected_line_width(width: f64) -> f64 {
 /// Radius of the trace point (`RenderMain::SetPointRadius(LineWidth + 1)`).
 pub fn trace_point_radius(width: f64) -> f64 {
     width + 1.0
+}
+
+/// The most work ([`PlotOptions::max_work`]'s units) worth doing on a UI
+/// thread: for [`Graph::plot_parallel_within`], and [`is_quick`] of the
+/// plots shown. About 6 ms on a 2020s desktop core, if one does it all.
+pub const INLINE_WORK: usize = 6_000_000;
+
+/// Whether these plots took no more than [`INLINE_WORK`]: if the last ones
+/// did, the next are worth trying on the UI thread
+/// ([`Graph::plot_parallel_within`]); if not, trying would most likely be
+/// in vain, and they belong on a worker at once.
+pub fn is_quick(plots: &[EquationPlot]) -> bool {
+    plots.iter().map(|p| p.work).sum::<usize>() <= INLINE_WORK
 }
 
 /// Stable identifier of an equation in a [`Graph`]
@@ -143,6 +161,22 @@ pub struct EquationPlot {
     pub id: EquationId,
     /// Its geometry.
     pub plot: Plot,
+    /// The work it took, in the units of [`PlotOptions::max_work`].
+    pub work: usize,
+}
+
+impl EquationPlot {
+    fn new(
+        (id, c): (EquationId, &CompiledEquation),
+        vp: &Viewport,
+        opts: &PlotOptions,
+        cancel: Cancel<'_>,
+    ) -> EquationPlot {
+        let meter = Meter::new(cancel, usize::MAX);
+        let plot = plot_with(c, vp, opts, &Cancel(Some(&meter)));
+        let work = meter.spent();
+        EquationPlot { id, plot, work }
+    }
 }
 
 /// A set of equations plotted together.
@@ -537,17 +571,29 @@ impl Graph {
             .collect()
     }
 
-    /// Plot options for plotting `work` together: [`MAX_IMPLICIT_WORK`] is
-    /// shared between the relations that are contoured.
-    fn shared_options(&self, work: &[(EquationId, &CompiledEquation)]) -> PlotOptions {
-        let mut opts = self.plot_options;
+    /// Plot options for each of `work`, plotted together:
+    /// [`MAX_IMPLICIT_WORK`] is shared between the relations that are
+    /// contoured, [`MAX_RELATION_WORK`] between those that are proven, by
+    /// their cost, so that each can be drawn in the same detail.
+    fn shared_options(&self, work: &[(EquationId, &CompiledEquation)]) -> Vec<PlotOptions> {
+        let mut shared = self.plot_options;
         let cost: usize = work.iter().filter_map(|(_, c)| contour_cost(c)).sum();
         if cost > 0 {
-            opts.implicit_max_refined = opts
+            shared.implicit_max_refined = shared
                 .implicit_max_refined
                 .min(MAX_IMPLICIT_WORK / cost as f64);
         }
-        opts
+        let proven = |c: &CompiledEquation| c.relation().map_or(0, |(r, _)| r.cost());
+        let all: usize = work.iter().map(|(_, c)| proven(c)).sum();
+        let share = |c: &CompiledEquation| {
+            let part = proven(c) as f64 / all.max(1) as f64;
+            let most = (MAX_RELATION_WORK as f64 * part) as usize;
+            PlotOptions {
+                relation_max_work: shared.relation_max_work.min(most),
+                ..shared
+            }
+        };
+        work.iter().map(|(_, c)| share(c)).collect()
     }
 
     /// A rough, deterministic measure of the work of plotting the drawn
@@ -570,10 +616,8 @@ impl Graph {
         let work = self.plot_work();
         let opts = self.shared_options(&work);
         work.into_iter()
-            .map(|(id, c)| EquationPlot {
-                id,
-                plot: plot(c, vp, &opts),
-            })
+            .zip(&opts)
+            .map(|(equation, opts)| EquationPlot::new(equation, vp, opts, Cancel(None)))
             .collect()
     }
 
@@ -586,7 +630,8 @@ impl Graph {
     /// returns `None` soon after it is set (e.g. because the viewport moved
     /// on and a newer request superseded this one). The work itself is
     /// bounded: explicit curves by [`PlotOptions::max_work`], implicit
-    /// relations by [`MAX_IMPLICIT_WORK`].
+    /// relations by [`MAX_IMPLICIT_WORK`] or, proven, by
+    /// [`MAX_RELATION_WORK`].
     ///
     /// ```
     /// use std::sync::{Arc, atomic::AtomicBool};
@@ -615,27 +660,33 @@ impl Graph {
         (!c.is_set()).then_some(plots)
     }
 
+    /// [`Graph::plot_parallel`] for a UI thread: the same plots, or `None`
+    /// once they take more than `work` together ([`INLINE_WORK`]), and
+    /// then they belong on a worker. The work is counted, never timed, so
+    /// which of the two it is depends on the graph and the view alone.
+    pub fn plot_parallel_within(&self, vp: &Viewport, work: usize) -> Option<Vec<EquationPlot>> {
+        let meter = Meter::new(Cancel(None), work);
+        let plots = self.plot_parallel_with(vp, &Cancel(Some(&meter)));
+        (meter.spent() <= work).then_some(plots)
+    }
+
     fn plot_parallel_with(&self, vp: &Viewport, cancel: &Cancel<'_>) -> Vec<EquationPlot> {
         let work = self.plot_work();
         let opts = self.shared_options(&work);
         if work.len() <= 1 {
             return work
                 .into_iter()
-                .map(|(id, c)| EquationPlot {
-                    id,
-                    plot: plot_with(c, vp, &opts, cancel),
-                })
+                .zip(&opts)
+                .map(|(equation, opts)| EquationPlot::new(equation, vp, opts, *cancel))
                 .collect();
         }
         let cancel = *cancel;
         std::thread::scope(|s| {
             let handles: Vec<_> = work
                 .iter()
-                .map(|&(id, c)| {
-                    s.spawn(move || EquationPlot {
-                        id,
-                        plot: plot_with(c, vp, &opts, &cancel),
-                    })
+                .zip(&opts)
+                .map(|(&equation, opts)| {
+                    s.spawn(move || EquationPlot::new(equation, vp, opts, cancel))
                 })
                 .collect();
             handles
@@ -783,6 +834,7 @@ impl Graph {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::plot::Relations;
 
     #[test]
     fn variables_follow_equations() {
@@ -1019,6 +1071,31 @@ mod tests {
         let par = g.plot_parallel(&vp);
         assert_eq!(par.len(), 2);
         assert_eq!(par[0].plot, plots[0].plot);
+    }
+
+    /// Within exactly the work it takes a plot is the same as without a
+    /// limit; within any less there is none.
+    #[test]
+    fn a_plot_within_its_work_is_the_same_plot() {
+        let vp = Viewport::default_for_size(800.0, 600.0);
+        for relations in [Relations::Sampled, Relations::Proven] {
+            let mut g = Graph::new();
+            g.set_plot_options(PlotOptions {
+                relations,
+                ..PlotOptions::default()
+            });
+            g.add_equation("y = tan(x)");
+            g.add_equation("y < x^2 - 4");
+            g.add_equation("x^2 + y^2 = 9");
+            let plots = g.plot_parallel(&vp);
+            let work: usize = plots.iter().map(|p| p.work).sum();
+            assert!(plots.iter().all(|p| p.work > 0));
+            let within = g.plot_parallel_within(&vp, work).expect("enough work");
+            for (a, b) in plots.iter().zip(&within) {
+                assert_eq!((a.id, &a.plot, a.work), (b.id, &b.plot, b.work));
+            }
+            assert!(g.plot_parallel_within(&vp, work - 1).is_none());
+        }
     }
 
     #[test]
