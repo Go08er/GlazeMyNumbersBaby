@@ -1632,8 +1632,9 @@ mod tests {
     /// as upstream's does (HistoryList.xaml.cs:71-95, Memory.xaml.cs:68-93,
     /// Calculator.xaml.cs:714-744): on the item now in its place, or the
     /// last one; on the History tab, or on M+, when none is left.
-    /// Whatever made it go: the item's menu, the list's clear button, Ctrl+Shift+D or Ctrl+L with the focus on the keypad's MC.
-    /// And each time on a control the next frame has.
+    /// Whatever made it go: the item's menu, the list's clear button,
+    /// Ctrl+Shift+D or Ctrl+L with the focus on the keypad's MC. And each
+    /// time on a control the next frame has.
     #[test]
     fn the_focus_follows_a_history_or_memory_item_that_goes() {
         use crate::calc::{CalcPage, MemOp, Msg, Tab};

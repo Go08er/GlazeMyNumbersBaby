@@ -786,7 +786,6 @@ pub mod graph {
 mod tests {
     use super::*;
 
-    /// The six text styles of the theming reference, as DGMNB draws them.
     /// Calculator.xaml:489-523's sizes, with our own least width.
     #[test]
     fn the_docked_layouts_are_upstreams() {
@@ -804,6 +803,7 @@ mod tests {
         }
     }
 
+    /// The six text styles of the theming reference, as DGMNB draws them.
     #[test]
     fn the_text_styles_are_the_references() {
         let all = [
