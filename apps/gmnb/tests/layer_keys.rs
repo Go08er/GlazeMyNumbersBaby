@@ -1329,7 +1329,7 @@ fn left_and_right_scroll_a_result_that_overflows() {
         &display,
         "programmer",
         &format!(
-            "keys:{{f8}}{};wait:300;value;focuskeys:{{left}};value;\
+            "keys:{{f8}}{};wait:300;tab;clickvalue;value;focuskeys:{{left}};value;\
              focuskeys:{{left}}{{left}}{{left}};value;focuskeys:{{right}};value;quit",
             "1".repeat(64)
         ),
@@ -1343,6 +1343,50 @@ fn left_and_right_scroll_a_result_that_overflows() {
     };
     assert!(end > left && left > start && start == 0.0, "{from:?}");
     assert!(right > start && right <= end, "{from:?}");
+}
+
+/// Ctrl+Shift+D and Ctrl+Shift+I, the calculator's keys, don't open GTK's
+/// Inspector, nor its question whether to, on a page with no use for them.
+#[test]
+fn ctrl_shift_d_and_i_open_no_inspector() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    let err = lists_after(
+        &display,
+        "length",
+        "windows;debugging;wait:500;windows;quit",
+    );
+    let seen = told(&err, &["windows"]);
+    assert_eq!(seen.len(), 2, "{err}");
+    assert_eq!(seen[0], seen[1], "{err}");
+}
+
+/// Programmer's bar narrows with the window, down to the least one: MS
+/// ends where M▾ starts (they lay on each other), and both are wide enough
+/// to be pressed.
+#[test]
+fn programmers_memory_buttons_lie_apart_in_the_least_window() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    let err = lists_after(
+        &display,
+        "programmer",
+        "keys:5{ctrl+m};size:300x600;across:Memory store (Ctrl+M);across:Memory;quit",
+    );
+    let across: Vec<f32> = told(&err, &["across"])
+        .iter()
+        .flat_map(|a| a.split(' ').take(2))
+        .map(|x| x.parse().unwrap())
+        .collect();
+    let [ms, ms_end, list, list_end] = across[..] else {
+        panic!("{err}");
+    };
+    assert!(ms_end <= list + 0.5 && list_end <= 300.0, "{across:?}");
+    assert!(ms_end - ms >= 24.0 && list_end - list >= 24.0, "{across:?}");
 }
 
 /// The docked lists show the sheet's last list again when an empty history

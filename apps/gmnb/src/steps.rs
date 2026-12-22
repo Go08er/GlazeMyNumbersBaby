@@ -115,6 +115,13 @@
 //!   pointer's primary button taps them ([`crate::pages::Page::tap_lists`]);
 //! - `clicktip:<tooltip>`: the first button shown with that tooltip
 //!   (`Memory`: M▾) clicked, as a click on it;
+//! - `clickvalue`: the first readout on screen clicked by the pointer, at
+//!   its middle;
+//! - `across:<tooltip>`: how far from the window's left edge the first
+//!   button shown with that tooltip starts and ends, a line `GMNB_STEPS:
+//!   across <from> <to> <tooltip>`;
+//! - `debugging`: GtkWindow's `enable-debugging` sent to the window, as
+//!   GTK's own Ctrl+Shift+D and Ctrl+Shift+I send it;
 //! - `size:<w>x<h>`: the window's size asked for, as a drag of its edge
 //!   leaves it;
 //! - `opencalendar`: Date's first calendar (From's) opened, as a click on
@@ -169,6 +176,9 @@ enum Step {
     ShowTab(String),
     TapPanel,
     ClickTip(String),
+    ClickValue,
+    Across(String),
+    Debugging,
     Size(i32, i32),
     OpenCalendar,
     Calendar,
@@ -248,6 +258,9 @@ fn parse(spec: &str) -> VecDeque<Step> {
                 "backtab" => return Some(Step::BackTab),
                 "unfocus" => return Some(Step::Unfocus),
                 "focused" => return Some(Step::Focused),
+                "ring" => return Some(Step::Ring),
+                "clickvalue" => return Some(Step::ClickValue),
+                "debugging" => return Some(Step::Debugging),
                 "menu" => return Some(Step::Menu),
                 "alt" => return Some(Step::Alt),
                 "hints" => return Some(Step::Hints),
@@ -289,6 +302,7 @@ fn parse(spec: &str) -> VecDeque<Step> {
                 "menuline" => Step::MenuLine(arg.trim().to_string()),
                 "showtab" => Step::ShowTab(arg.trim().to_string()),
                 "clicktip" => Step::ClickTip(arg.trim().to_string()),
+                "across" => Step::Across(arg.trim().to_string()),
                 "size" => {
                     let (w, h) = arg.trim().split_once('x')?;
                     Step::Size(w.parse().ok()?, h.parse().ok()?)
@@ -492,6 +506,47 @@ fn next(win: Rc<Window>, steps: std::cell::RefCell<VecDeque<Step>>, gap: u64) {
                 Some(b) if b.is_sensitive() => b.emit_clicked(),
                 Some(_) => eprintln!("GMNB_STEPS: {tip} is insensitive"),
                 None => eprintln!("GMNB_STEPS: no button {tip} shown"),
+            }
+        }
+        Step::ClickValue => {
+            let click = widgets(&win.widget().upcast())
+                .into_iter()
+                .filter(|w| w.is_drawable() && w.is::<crate::widgets::display::Display>())
+                .find_map(|w| {
+                    let all = w.observe_controllers();
+                    let mut all = all.iter::<glib::Object>().flatten();
+                    let click = all.find_map(|c| {
+                        let click = c.downcast::<gtk::GestureClick>().ok()?;
+                        (click.button() == gdk::BUTTON_PRIMARY).then_some(click)
+                    })?;
+                    Some((
+                        click,
+                        f64::from(w.width()) / 2.0,
+                        f64::from(w.height()) / 2.0,
+                    ))
+                });
+            match click {
+                Some((click, x, y)) => {
+                    click.emit_by_name::<()>("pressed", &[&1i32, &x, &y]);
+                    click.emit_by_name::<()>("released", &[&1i32, &x, &y]);
+                }
+                None => eprintln!("GMNB_STEPS: no readout to click"),
+            }
+        }
+        Step::Across(tip) => {
+            let root: gtk::Widget = win.widget().upcast();
+            let button = widgets(&root)
+                .into_iter()
+                .filter(|w| w.is_drawable() && w.is::<gtk::Button>())
+                .find(|w| w.tooltip_text().as_deref() == Some(tip.as_str()));
+            match button.and_then(|b| b.compute_bounds(&root)) {
+                Some(r) => eprintln!("GMNB_STEPS: across {} {} {tip}", r.x(), r.x() + r.width()),
+                None => eprintln!("GMNB_STEPS: no button {tip} shown"),
+            }
+        }
+        Step::Debugging => {
+            for toggle in [false, true] {
+                let _: bool = win.widget().emit_by_name("enable-debugging", &[&toggle]);
             }
         }
         Step::Size(w, h) => {
