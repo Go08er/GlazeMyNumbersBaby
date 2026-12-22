@@ -563,7 +563,7 @@ fn run_golden(name: &str) {
         }
     };
     let mut failures: Vec<(usize, String)> = std::thread::scope(|scope| {
-        let workers: Vec<_> = (0..workers).map(|_| scope.spawn(&worker)).collect();
+        let workers: Vec<_> = (0..workers).map(|_| scope.spawn(worker)).collect();
         workers
             .into_iter()
             .flat_map(|w| w.join().expect("a worker"))
