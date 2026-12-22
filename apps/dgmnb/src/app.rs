@@ -30,6 +30,7 @@ use crate::date::{self, DatePage};
 use crate::edit::TextEdit;
 use crate::gfx::{Canvas, Rect};
 use crate::graph::{self, GraphPage};
+use crate::menu::Menu;
 use crate::text::Text;
 use crate::theme::Theme;
 use crate::touch;
@@ -182,6 +183,8 @@ pub enum Msg {
     Conv(conv::Msg),
     Date(date::Msg),
     Graph(graph::Msg),
+    /// A click beside the open menu ([`App::menu`]).
+    CloseMenu,
 }
 
 /// Things that wake the event loop from elsewhere.
@@ -318,6 +321,8 @@ pub struct App {
     /// A popup the keys or assistive technology just opened: the next
     /// frame puts the focus in it ([`ui::first_focus`]).
     focus_into_popup: bool,
+    /// The open menu of a control ([`App::open_menu`]).
+    menu: Option<Menu>,
     toasts: Vec<(String, Instant)>,
     dev: Dev,
 }
@@ -400,6 +405,7 @@ impl App {
             popup_return: None,
             pointer_event: false,
             focus_into_popup: false,
+            menu: None,
             toasts: Vec::new(),
             dev: Dev {
                 keys: env("KEYS").map(|k| k.replace("\\n", "\n")),
@@ -500,6 +506,7 @@ impl App {
         self.mode = mode;
         self.nav = false;
         self.settings = false;
+        self.menu = None;
         if mode != ViewMode::Standard {
             self.set_compact(false);
         }
@@ -668,7 +675,10 @@ impl App {
     }
 
     fn dispatch(&mut self, el: &ActiveEventLoop, msg: Msg) {
+        // What is chosen in the open menu, or clicked beside it.
+        self.close_menu();
         match msg {
+            Msg::CloseMenu => {}
             Msg::Nav(open) => self.show_nav(open),
             Msg::Mode(m) => self.set_mode(m),
             Msg::Settings(open) => {
@@ -858,6 +868,9 @@ impl App {
         }
         if self.licences {
             draw_licences(&mut f, full);
+        }
+        if let Some(menu) = &self.menu {
+            menu.draw(&mut f, body);
         }
         if self.nav {
             draw_nav(&mut f, full, self.mode, self.settings);
@@ -1492,6 +1505,51 @@ impl App {
         self.with_popup_focus(|app| app.route_key(el, kp, text));
     }
 
+    /// Opens the menu of the control `on`, if it has one: at the pointer
+    /// (`at`), or from the keys on the control, the focus in it. False if
+    /// there is none.
+    fn open_menu(&mut self, on: ui::Id, at: Option<(f32, f32)>) -> bool {
+        if self.settings || self.nav || self.menu.is_some() {
+            return false;
+        }
+        let pasted = self.clipboard.as_ref().and_then(Clipboard::paste_text);
+        let can_paste = pasted.is_some_and(|t| !t.is_empty());
+        let found = match self.mode.page() {
+            PageKind::Calculator => self.calc.as_ref().and_then(|p| p.menu(on, can_paste)),
+            PageKind::Converter => self.conv.as_mut().and_then(|p| p.menu(on, can_paste)),
+            PageKind::Date | PageKind::Graphing => None,
+        };
+        let Some((on, items)) = found else {
+            return false;
+        };
+        let keys = at.is_none();
+        let middle = || {
+            let hit = self.hits.iter().rev().find(|h| h.id == on);
+            hit.map_or((0.0, 0.0), |h| (h.rect.cx(), h.rect.cy()))
+        };
+        self.menu = Some(Menu {
+            items,
+            at: at.unwrap_or_else(middle),
+            back: Some(on),
+        });
+        self.input.focus = keys.then(|| id(("menu", 0usize)));
+        self.input.focus_visible = keys;
+        self.sync_ime();
+        self.redraw();
+        true
+    }
+
+    /// Closes the open menu, the focus going back to its control; false if
+    /// none is open.
+    fn close_menu(&mut self) -> bool {
+        let Some(menu) = self.menu.take() else {
+            return false;
+        };
+        self.input.focus = menu.back;
+        self.redraw();
+        true
+    }
+
     /// The arrows, Home and End with `focus` focused: the focus moves on in
     /// its group ([`Arrows`]). True if `kp` did something.
     fn arrow_key(&mut self, el: &ActiveEventLoop, kp: &KeyPress, focus: Option<ui::Id>) -> bool {
@@ -1502,7 +1560,16 @@ impl App {
             return false;
         }
         let Some(focus) = focus else {
-            return false;
+            // A menu the pointer opened: into it.
+            let from_top = match key {
+                Named::Down | Named::Home => true,
+                Named::Up | Named::End => false,
+                _ => return false,
+            };
+            if self.menu.is_some() {
+                self.move_focus(from_top);
+            }
+            return self.menu.is_some();
         };
         let layer = ui::active_layer(&self.hits);
         let Some(to) = ui::arrow_target(layer, focus, key) else {
@@ -1531,6 +1598,12 @@ impl App {
         // Text fields first (except app-wide chords). Keys reach only what
         // the topmost overlay, if any, holds.
         let focus = self.live_focus();
+        if input::opens_menu(&kp)
+            && let Some(on) = focus
+            && self.open_menu(on, None)
+        {
+            return;
+        }
         if self.field(focus.unwrap_or(0)).is_some()
             && !input::is_global_chord(&kp)
             && !matches!(
@@ -1744,6 +1817,9 @@ impl App {
     }
 
     fn close_overlay(&mut self) -> bool {
+        if self.close_menu() {
+            return true;
+        }
         if self.licences {
             self.licences = false;
             return true;
@@ -1988,6 +2064,7 @@ fn translate(
             NamedKey::ArrowDown => Named::Down,
             NamedKey::ArrowLeft => Named::Left,
             NamedKey::ArrowRight => Named::Right,
+            NamedKey::ContextMenu => Named::Menu,
             NamedKey::Space => Named::F(0),
             other => {
                 let f = format!("{other:?}");
@@ -2333,20 +2410,9 @@ impl ApplicationHandler<UserEvent> for App {
                     (MouseButton::Left, ElementState::Pressed) => self.pointer_pressed(el, x, y),
                     (MouseButton::Left, ElementState::Released) => self.pointer_released(el),
                     (MouseButton::Right, ElementState::Pressed) => {
-                        self.pointer_event = true;
-                        self.with_popup_focus(|app| {
-                            if app.mode.page() == PageKind::Calculator
-                                && !app.settings
-                                && let Some(c) = app.calc.as_mut()
-                            {
-                                let hit = app.hits.iter().rev().find(|h| h.rect.contains(x, y));
-                                if hit.is_some_and(|h| h.id == id("display")) {
-                                    c.popup = Some(calc::Popup::DisplayMenu(x, y));
-                                    app.redraw();
-                                }
-                            }
-                        });
-                        self.pointer_event = false;
+                        if let Some(on) = self.topmost(x, y).map(|h| h.id) {
+                            self.open_menu(on, Some((x, y)));
+                        }
                     }
                     _ => {}
                 }

@@ -36,7 +36,6 @@ pub struct Window {
     /// `win.paste`, enabled only while the page it pastes into isn't
     /// covered (an AT client is offered only enabled actions).
     paste_action: gtk::gio::SimpleAction,
-    /// The open navigation's menu button.
     close_nav: gtk::Button,
 }
 
@@ -269,7 +268,7 @@ fn own_key(focus: &gtk::Widget, kp: &KeyPress, step: Step) -> bool {
 /// something held activates the focused one, and a slider's keys move it
 /// whatever is held, as in the window. For a page's popovers that aren't
 /// flyouts of its own keys (the date pickers' calendars, the graph's
-/// settings and line styles, the display's and a History item's menus)
+/// settings and line styles, the menus of `crate::menu`)
 /// and for the dialogs (Settings, About, the licences): GTK's own popups
 /// (a drop-down's list, a colour dialog) keep GTK's bindings.
 pub fn own_keys(layer: &impl IsA<gtk::Widget>) {

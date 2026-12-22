@@ -11,6 +11,7 @@ mod date;
 mod edit;
 mod gfx;
 mod graph;
+mod menu;
 mod svgpath;
 mod text;
 mod theme;

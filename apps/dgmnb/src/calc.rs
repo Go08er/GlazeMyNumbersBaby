@@ -15,6 +15,7 @@ use calcvm::{
 
 use crate::app::{Cx, Msg as AppMsg};
 use crate::gfx::Rect;
+use crate::menu::{self, Item};
 use crate::ui::{self, Align, Arrows, CAPTION, Frame, KeyLook, SMALL, STRONG, Style, id};
 
 pub const WIDE: f32 = mc::WIDE;
@@ -42,8 +43,6 @@ pub enum Popup {
     Shift,
     /// History/memory as a sheet when the window is narrow.
     Panel,
-    /// Right-click on the display.
-    DisplayMenu(f32, f32),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -59,6 +58,7 @@ pub enum Msg {
     Key(u32),
     Tab(Tab),
     HistoryRecall(usize),
+    HistoryCopy(usize),
     HistoryRemove(usize),
     HistoryClear,
     Memory(MemOp, usize),
@@ -68,6 +68,7 @@ pub enum Msg {
     Angle,
     FToE,
     Radix(Radix),
+    RadixCopy(Radix),
     Word,
     Shift(ShiftMode),
     BitView(bool),
@@ -121,15 +122,14 @@ pub struct CalcPage {
 /// How long a typed key's buttons are lit up (GMNB's `wc-flash`).
 pub const LIGHT_UP: Duration = Duration::from_millis(ctl::TYPED_LIGHT_UP_MS);
 
-/// What of the History and Memory panel has the focus: a History row (or
-/// its Delete), a Memory row (or the `j`th of its MC, M+, M−), the key
-/// that clears either list, or the keypad's MC or MR, which an empty
-/// memory disables.
+/// What of the History and Memory panel has the focus: a History or a
+/// Memory row, the key that clears either list, or the keypad's MC or MR,
+/// which an empty memory disables.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PanelFocus {
-    History(usize, bool),
+    History(usize),
     HistoryClear,
-    Memory(usize, Option<usize>),
+    Memory(usize),
     MemoryClear,
     MemoryKey,
 }
@@ -447,45 +447,34 @@ impl CalcPage {
     }
 
     /// What of the History or Memory list (or the keys that empty them)
-    /// has the focus now, and how long the lists are: for
-    /// [`CalcPage::follow_panel`], after a change.
-    fn panel_focus(&self, focus: Option<ui::Id>) -> Before {
-        let (history, memory) = (self.vm.history().len(), self.vm.memory().len());
-        let at = focus.and_then(|f| {
-            use PanelFocus::*;
-            let row = |n: usize, of: &dyn Fn(usize) -> Option<PanelFocus>| (0..n).find_map(of);
-            if f == id("hist-clear") {
-                Some(HistoryClear)
-            } else if f == id("mem-clear") {
-                Some(MemoryClear)
-            } else if [B::MemoryClear, B::MemoryRecall]
-                .iter()
-                .any(|b| f == id(("mem", *b as u32)))
-            {
-                Some(MemoryKey)
-            } else {
-                row(history, &|i| {
-                    (f == id(("hist", i)))
-                        .then_some(History(i, false))
-                        .or((f == id(("hist-del", i))).then_some(History(i, true)))
-                })
-                .or_else(|| {
-                    row(memory, &|i| {
-                        (f == id(("memrow", i)))
-                            .then_some(Memory(i, None))
-                            .or_else(|| {
-                                (0..3).find_map(|j| {
-                                    (f == id(("memop", i, j))).then_some(Memory(i, Some(j)))
-                                })
-                            })
-                    })
-                })
-            }
-        });
+    /// is `focus`.
+    fn panel_focus(&self, focus: Option<ui::Id>) -> Option<PanelFocus> {
+        use PanelFocus::*;
+        let f = focus?;
+        if f == id("hist-clear") {
+            return Some(HistoryClear);
+        }
+        if f == id("mem-clear") {
+            return Some(MemoryClear);
+        }
+        if [B::MemoryClear, B::MemoryRecall]
+            .iter()
+            .any(|b| f == id(("mem", *b as u32)))
+        {
+            return Some(MemoryKey);
+        }
+        let row = |of: &str, n: usize| (0..n).find(|&i| f == id((of, i)));
+        row("hist", self.vm.history().len())
+            .map(History)
+            .or_else(|| row("memrow", self.vm.memory().len()).map(Memory))
+    }
+
+    /// What [`CalcPage::follow`] asks of the page before a change.
+    fn before(&self, focus: Option<ui::Id>) -> Before {
         Before {
-            at,
-            history,
-            memory,
+            at: self.panel_focus(focus),
+            history: self.vm.history().len(),
+            memory: self.vm.memory().len(),
             sheet: self.sheet_open(),
             error: self.vm.is_error(),
         }
@@ -522,9 +511,9 @@ impl CalcPage {
     pub fn list_gone(&self, focus: Option<ui::Id>) -> Option<ui::Id> {
         use PanelFocus::*;
         self.docked?;
-        match (self.panel_focus(focus).at?, self.tab) {
-            (History(..) | HistoryClear, Tab::Memory) => Some(id("tab-memory")),
-            (Memory(..) | MemoryClear, Tab::History) => Some(id("tab-history")),
+        match (self.panel_focus(focus)?, self.tab) {
+            (History(_) | HistoryClear, Tab::Memory) => Some(id("tab-memory")),
+            (Memory(_) | MemoryClear, Tab::History) => Some(id("tab-history")),
             _ => None,
         }
     }
@@ -568,25 +557,20 @@ impl CalcPage {
             *cx.focus = Some(page.memory_add());
         };
         // The open sheet has all there is to focus, whatever was clicked.
-        let in_history = before.sheet || matches!(before.at, Some(History(..) | HistoryClear));
+        let in_history = before.sheet || matches!(before.at, Some(History(_) | HistoryClear));
         let in_memory =
-            before.sheet || matches!(before.at, Some(Memory(..) | MemoryClear | MemoryKey));
+            before.sheet || matches!(before.at, Some(Memory(_) | MemoryClear | MemoryKey));
         if in_history && history == 0 && before.history > 0 {
             *cx.focus = Some(id("tab-history"));
         } else if in_memory && memory == 0 && before.memory > 0 {
             memory_emptied(self, cx);
         } else {
             match before.at {
-                Some(History(row, delete)) if history != before.history => {
-                    let row = moved(row, before.history, history);
-                    *cx.focus = Some(id((if delete { "hist-del" } else { "hist" }, row)));
+                Some(History(row)) if history != before.history => {
+                    *cx.focus = Some(id(("hist", moved(row, before.history, history))));
                 }
-                Some(Memory(row, op)) if memory != before.memory => {
-                    let row = moved(row, before.memory, memory);
-                    *cx.focus = Some(match op {
-                        Some(j) => id(("memop", row, j)),
-                        None => id(("memrow", row)),
-                    });
+                Some(Memory(row)) if memory != before.memory => {
+                    *cx.focus = Some(id(("memrow", moved(row, before.memory, memory))));
                 }
                 _ => {}
             }
@@ -594,7 +578,7 @@ impl CalcPage {
     }
 
     pub fn update(&mut self, m: Msg, cx: &mut Cx) {
-        let before = self.panel_focus(*cx.focus);
+        let before = self.before(*cx.focus);
         self.update_page(m, cx);
         self.follow(before, cx);
     }
@@ -606,6 +590,43 @@ impl CalcPage {
             self.update(Msg::Popup(None), cx);
         }
         open
+    }
+
+    /// The menu of the control `on`, and which it is of, if it has one: the
+    /// result's (upstream's m_displayFlyout), a radix row's, a History
+    /// item's, a Memory item's (its ContextFlyouts: Calculator.xaml.cs:
+    /// 373-389, CalculatorProgrammerOperators.xaml:168-173, HistoryList.xaml:
+    /// 52-61, Memory.xaml:21-46), the small buttons on an item being part of
+    /// it.
+    pub fn menu(&self, on: ui::Id, can_paste: bool) -> Option<(ui::Id, Vec<Item>)> {
+        let item = |label, m| (label, Some(msg(m)));
+        if on == result() {
+            let items = menu::copy_and_paste(msg(Msg::Copy), msg(Msg::Paste), can_paste);
+            return Some((on, items));
+        }
+        if let Some(radix) = Radix::ALL
+            .into_iter()
+            .find(|r| on == id(("radix", r.label())))
+        {
+            return Some((on, vec![item("Copy", Msg::RadixCopy(radix))]));
+        }
+        let history = (0..self.vm.history().len())
+            .find(|&i| on == id(("hist", i)) || on == id(("hist-del", i)));
+        if let Some(i) = history {
+            let items = vec![
+                item("Copy", Msg::HistoryCopy(i)),
+                item("Delete", Msg::HistoryRemove(i)),
+            ];
+            return Some((id(("hist", i)), items));
+        }
+        let i = (0..self.vm.memory().len()).find(|&i| {
+            on == id(("memrow", i)) || (0..MEMORY_ITEM.len()).any(|j| on == id(("memop", i, j)))
+        })?;
+        let items = MEMORY_ITEM
+            .iter()
+            .map(|&(op, _, name)| item(name, Msg::Memory(op, i)))
+            .collect();
+        Some((id(("memrow", i)), items))
     }
 
     fn update_page(&mut self, m: Msg, cx: &mut Cx) {
@@ -674,6 +695,11 @@ impl CalcPage {
                 }
                 *cx.focus = Some(result());
             }
+            Msg::HistoryCopy(i) => {
+                if let Some(h) = self.vm.history().get(i) {
+                    cx.copy(&h.result);
+                }
+            }
             Msg::HistoryRemove(i) => self.vm.history_remove(i),
             Msg::HistoryClear => self.vm.history_clear(),
             Msg::Memory(op, i) => {
@@ -721,6 +747,7 @@ impl CalcPage {
             }
             Msg::FToE => self.press(B::FToE),
             Msg::Radix(r) => self.vm.set_radix(r),
+            Msg::RadixCopy(r) => cx.copy(&self.vm.radix_copy_text(r)),
             Msg::Word => {
                 let next = self.vm.word_size().next();
                 self.vm.set_word_size(next);
@@ -736,12 +763,8 @@ impl CalcPage {
             }
             Msg::BitView(on) => self.bit_view = on,
             Msg::FlipBit(i) => self.vm.flip_bit(i),
-            Msg::Copy => {
-                self.popup = None;
-                cx.copy(&self.vm.copy_text());
-            }
+            Msg::Copy => cx.copy(&self.vm.copy_text()),
             Msg::Paste => {
-                self.popup = None;
                 if let Some(t) = cx.paste() {
                     self.paste(&t);
                 }
@@ -766,7 +789,7 @@ impl CalcPage {
 
     /// Ctrl+V's text; one that is no number is an error, as any other.
     pub fn pasted(&mut self, text: &str, cx: &mut Cx) {
-        let before = self.panel_focus(*cx.focus);
+        let before = self.before(*cx.focus);
         self.paste(text);
         self.follow(before, cx);
     }
@@ -778,7 +801,7 @@ impl CalcPage {
     /// Keyboard input; true if handled. `compact` is keep on top, as
     /// [`CalcPage::view`] is given it.
     pub fn key(&mut self, kp: &KeyPress, cx: &mut Cx, compact: bool) -> bool {
-        let before = self.panel_focus(*cx.focus);
+        let before = self.before(*cx.focus);
         let handled = self.key_page(kp, cx, compact);
         self.follow(before, cx);
         handled
@@ -1498,6 +1521,7 @@ impl CalcPage {
                             true,
                             None,
                         );
+                        f.no_focus(id(("hist-del", i)));
                         y += mp::HISTORY_ROW_STEP;
                     }
                     f.arrows(None);
@@ -1556,14 +1580,7 @@ impl CalcPage {
                             Align::End,
                         );
                         let (ops, _) = ops.take_right(mp::MEMORY_BUTTONS_W);
-                        for (j, (op, label, name)) in [
-                            (MemOp::Clear, "MC", "Clear memory item"),
-                            (MemOp::Add, "M+", "Add to memory item"),
-                            (MemOp::Subtract, "M−", "Subtract from memory item"),
-                        ]
-                        .into_iter()
-                        .enumerate()
-                        {
+                        for (j, (op, label, name)) in MEMORY_ITEM.into_iter().enumerate() {
                             let c = ops.cell(1, 3, 0, j, mp::MEMORY_BUTTONS_GAP);
                             f.button(
                                 id(("memop", i, j)),
@@ -1575,6 +1592,7 @@ impl CalcPage {
                                 None,
                                 true,
                             );
+                            f.no_focus(id(("memop", i, j)));
                             if let Some(n) = f.nodes.as_mut().and_then(|v| v.last_mut()) {
                                 n.label = name.into();
                             }
@@ -1730,36 +1748,6 @@ impl CalcPage {
                 let tab = if programmer { Tab::Memory } else { self.tab };
                 self.panel_body(f, body, tab);
             }
-            Popup::DisplayMenu(x, y) => {
-                f.scrim(close, false);
-                let r = Rect::new(
-                    x.min(area.right() - mc::DISPLAY_MENU_EDGE.0),
-                    y.min(area.bottom() - mc::DISPLAY_MENU_EDGE.1),
-                    mc::DISPLAY_MENU.0,
-                    mc::DISPLAY_MENU.1,
-                );
-                f.card(r, shape::MENU_RADIUS);
-                let t = f.t;
-                for (i, (label, m)) in [("Copy", Msg::Copy), ("Paste", Msg::Paste)]
-                    .into_iter()
-                    .enumerate()
-                {
-                    let row = Rect::new(
-                        r.x + ctl::MENU_PAD,
-                        r.y + ctl::MENU_PAD + i as f32 * ctl::ROW_H,
-                        r.w - ctl::MENU_PAD * 2.0,
-                        ctl::ROW_H,
-                    );
-                    f.row(id(("dmenu", i)), row, msg(m), false, label);
-                    f.label(
-                        row.inset_xy(ctl::MENU_LABEL_X, 0.0),
-                        label,
-                        ui::BODY,
-                        t.fg,
-                        Align::Start,
-                    );
-                }
-            }
         }
     }
 
@@ -1776,6 +1764,14 @@ impl CalcPage {
 fn keys_group() -> Arrows {
     Arrows::Grid(id("keypad"))
 }
+
+/// A Memory item's own buttons, and its menu's lines: what each does, is
+/// labelled and is called.
+const MEMORY_ITEM: [(MemOp, &str, &str); 3] = [
+    (MemOp::Clear, "MC", "Clear memory item"),
+    (MemOp::Add, "M+", "Add to memory item"),
+    (MemOp::Subtract, "M−", "Subtract from memory item"),
+];
 
 /// The memory buttons: shown, named (as upstream's: ClearMemoryButton
 /// "Clear all memory", ...) and their tooltip (GMNB's description).
@@ -2239,6 +2235,65 @@ mod tests {
         p.set_mode(CalcMode::Programmer);
         let to = focus_typing(&mut p, seven, false, "{f3}");
         assert_eq!(to, Some(id("word")));
+    }
+
+    /// The menus of the result, the radix rows and the History and Memory
+    /// items, and what they do. An item's own small buttons, which its menu
+    /// has too, are no Tab stops.
+    #[test]
+    fn each_item_has_its_menu() {
+        let mut p = CalcPage::new(None);
+        assert!(type_keys(&mut p, "1+1=2+2={ctrl+m}", true));
+        let labels = |p: &CalcPage, on, paste| {
+            let (_, items) = p.menu(on, paste).expect("a menu");
+            items
+                .into_iter()
+                .filter(|(_, m)| m.is_some())
+                .map(|(l, _)| l)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(labels(&p, result(), true), ["Copy", "Paste"]);
+        assert_eq!(labels(&p, result(), false), ["Copy"]);
+        let row = id(("memrow", 0usize));
+        let memory = [
+            "Clear memory item",
+            "Add to memory item",
+            "Subtract from memory item",
+        ];
+        assert_eq!(labels(&p, row, true), memory);
+        // The menu of an item's button is the item's; its Delete deletes
+        // that item, the focus going to the one in its place.
+        let (on, items) = p.menu(id(("hist-del", 0usize)), true).unwrap();
+        assert_eq!(on, id(("hist", 0usize)));
+        assert_eq!(items[0], ("Copy", Some(msg(Msg::HistoryCopy(0)))));
+        assert_eq!(items[1], ("Delete", Some(msg(Msg::HistoryRemove(0)))));
+        assert_eq!(
+            focus_after(&mut p, on, true, Msg::HistoryRemove(0)),
+            Some(on)
+        );
+        assert_eq!(p.vm.history()[0].result, "2");
+        assert!(p.menu(id(("keypad", B::Seven.id())), true).is_none());
+
+        for tab in [Tab::History, Tab::Memory] {
+            with_cx(true, |cx| p.update(Msg::Tab(tab), cx));
+            let hits = laid_out(&mut p, 800.0, false);
+            let buttons = hits.iter().filter(|h| {
+                h.id == id(("hist-del", 0usize))
+                    || (0..3usize).any(|j| h.id == id(("memop", 0usize, j)))
+            });
+            let focusable: Vec<bool> = buttons.map(|h| h.focusable).collect();
+            assert!(
+                !focusable.is_empty() && !focusable.contains(&true),
+                "{tab:?}"
+            );
+        }
+
+        p.set_mode(CalcMode::Programmer);
+        assert!(type_keys(&mut p, "{escape}123456", true));
+        let dec = id(("radix", Radix::Dec.label()));
+        assert_eq!(labels(&p, dec, true), ["Copy"]);
+        assert_eq!(p.vm.radix_value(Radix::Dec), "123,456");
+        assert_eq!(p.vm.radix_copy_text(Radix::Dec), "123456");
     }
 
     /// The History and Memory tabs are one Tab stop, the one that shows,

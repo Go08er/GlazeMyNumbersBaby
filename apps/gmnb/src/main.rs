@@ -6,6 +6,7 @@ mod inert;
 mod keymap;
 mod launch;
 mod layers;
+mod menu;
 mod paced;
 mod pages;
 mod paste;
