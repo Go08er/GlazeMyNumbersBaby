@@ -649,7 +649,7 @@ fn the_switches_and_the_calendar_take_windows_keys() {
         eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
         return;
     };
-    let steps = "clicktip:Equations;state;focuskeys:{space};state;backtab;state";
+    let steps = "clicktip:Equations;state;focuskeys:{shift+space};state;backtab;state";
     let got = states(&stepped(
         &display,
         "narrow",

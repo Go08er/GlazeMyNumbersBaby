@@ -246,6 +246,7 @@ impl ModeToggle {
         equations.set_active(true);
         for (b, other) in [(&equations, &graph), (&graph, &equations)] {
             crate::window::follow_icon(hub, b, "header.button");
+            b.add_css_class(crate::window::SPACE_ONLY);
             b.bind_property("active", b, "focusable")
                 .sync_create()
                 .build();
