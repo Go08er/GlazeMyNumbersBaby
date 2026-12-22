@@ -84,6 +84,7 @@
           <li>After a change of mode, a recall or an error, the focus goes where Windows Calculator puts it. It was often lost.</li>
           <li>In a narrow window, after you close History or Memory, Enter opens it again, as in Windows Calculator. In 0.4.1 Enter calculated. The = key still calculates.</li>
           <li>In Programmer, Enter calculates while the focus is on a base (HEX, DEC, OCT, BIN), a keypad switch or a shift mode. Space chooses them.</li>
+          <li>In a wide window, Enter calculates while the focus is on the History or Memory tab; in 0.4.1 it chose the tab. Space chooses it. In a narrow window, Enter still chooses a tab.</li>
           <li>Graphing: the arrows no longer start tracing; use the Trace button. Ctrl+C and Ctrl+V work only in the text fields.</li>
           <li>In Programmer, MS and M▾ no longer overlap in a window of the default width or narrower.</li>
         </ul>
