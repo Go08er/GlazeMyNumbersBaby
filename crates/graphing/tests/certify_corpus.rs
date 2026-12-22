@@ -1985,7 +1985,7 @@ fn no_row_is_certified_wrong() {
     }
     let runs = cores::each(&cases, |(set, label, src, digits, t, grades)| {
         let grades = grades.unwrap_or_else(|| engine(src));
-        run(*set, label.clone(), src, *digits, &truth(t), grades)
+        run(set, label.clone(), src, *digits, &truth(t), grades)
     });
 
     // Per function.
