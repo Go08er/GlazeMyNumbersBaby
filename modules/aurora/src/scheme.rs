@@ -365,21 +365,21 @@ pub struct Glass {
 fn glass_for(dark: bool, sky: Rgba) -> Glass {
     if dark {
         return Glass {
-            top: alpha(sky, 0.22),
-            bottom: alpha(sky, 0.32),
-            number: alpha(sky, 0.40),
-            panel_top: alpha(sky, 0.48),
-            panel_bottom: alpha(sky, 0.56),
-            rim: alpha(WHITE, 0.12),
+            top: alpha(sky, 0.18),
+            bottom: alpha(sky, 0.22),
+            number: alpha(sky, 0.22),
+            panel_top: alpha(sky, 0.47),
+            panel_bottom: alpha(sky, 0.52),
+            rim: alpha(WHITE, 0.17),
             veil: 0.5,
         };
     }
     Glass {
-        top: alpha(WHITE, 0.68),
-        bottom: alpha(WHITE, 0.46),
-        number: alpha(WHITE, 0.64),
-        panel_top: alpha(WHITE, 0.80),
-        panel_bottom: alpha(WHITE, 0.64),
+        top: alpha(WHITE, 0.44),
+        bottom: alpha(WHITE, 0.26),
+        number: alpha(WHITE, 0.40),
+        panel_top: alpha(WHITE, 0.62),
+        panel_bottom: alpha(WHITE, 0.50),
         rim: alpha(WHITE, 0.85),
         veil: 0.625,
     }
@@ -474,7 +474,7 @@ fn legible(color: Rgba, grounds: &[Rgba], target: f64) -> Rgba {
     color
 }
 
-const ON_KEYS: f64 = 0.86;
+const ON_KEYS: f64 = 0.96;
 const STEP_BACK: f64 = 0.70;
 const KEPT: f64 = 0.3;
 
@@ -635,11 +635,11 @@ fn finish(p: &Palette, dark_text: Option<Rgba>) -> Scheme {
     };
     let tempered = |light: Rgba| -> Rgba {
         let (h, s, l) = color::to_hsl(light);
-        let at = |step: f64| hsl(h, s, level + (l - level) * step / 32.0);
-        if bearable(at(32.0)) {
-            return at(32.0);
+        let at = |step: f64| hsl(h, s, level + (l - level) * step / 128.0);
+        if bearable(at(128.0)) {
+            return at(128.0);
         }
-        let (mut fits, mut too_much) = (0.0f64, 32.0f64);
+        let (mut fits, mut too_much) = (0.0f64, 128.0f64);
         while too_much - fits > 1.0 {
             let middle = floor((fits + too_much) / 2.0);
             if bearable(at(middle)) {
@@ -960,8 +960,11 @@ fn remembered(id: &str, word: impl FnOnce(&mut Hasher)) -> &'static Scheme {
 
 // ---- The frost --------------------------------------------------------------
 
-const SEE_THROUGH: f64 = 0.7;
-const FROSTS_OVER: f64 = 0.4;
+const SEE_THROUGH: f64 = 0.86;
+const FROSTS_OVER: f64 = 0.10;
+/// How much of what is behind a window that has no opacity of its own the
+/// light's own night covers.
+const NIGHT: f64 = 0.62;
 
 /// How much of each light is drawn at this opacity of the window.
 pub fn light_strength(opacity: f64) -> f64 {
@@ -970,6 +973,15 @@ pub fn light_strength(opacity: f64) -> f64 {
     } else {
         SEE_THROUGH + (1.0 - SEE_THROUGH) * max(opacity, 0.0)
     }
+}
+
+/// The night the light hangs in, in a see-through window: under the light, so
+/// that the keys over it can be clear and the light is seen through them.
+pub fn night(s: &Scheme, opacity: f64) -> Rgba {
+    if opacity >= 1.0 {
+        return NONE;
+    }
+    alpha(mix(s.sky_bottom, s.lights[3], 0.12), NIGHT * (1.0 - max(opacity, 0.0)))
 }
 
 /// How strong the frost under `checks` has to be for each to hold over
@@ -1022,7 +1034,7 @@ pub fn frost_for(s: &Scheme, opacity: f64) -> (f64, f64, f64) {
     };
     for desktop in [BLACK, WHITE] {
         for sky in [s.sky_top, s.sky_bottom] {
-            let air = over(alpha(sky, opacity), desktop);
+            let air = over(night(s, opacity), over(alpha(sky, opacity), desktop));
             put(air);
             for light in s.lights {
                 put(over(alpha(light, strength), air));
@@ -1054,7 +1066,7 @@ pub fn frost_for(s: &Scheme, opacity: f64) -> (f64, f64, f64) {
             base,
             backs.all(),
             &s.bare,
-            veil + (1.0 - veil) * FROSTS_OVER * clear,
+            veil,
         ),
         frost_needed(base, backs.all(), &s.under_glass, FROSTS_OVER * clear),
         frost_needed(base, backs.all(), &s.plotted, 0.0),

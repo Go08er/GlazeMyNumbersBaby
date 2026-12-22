@@ -1,0 +1,29 @@
+# glaze: Glaze's lip, drips and wet tiles (docs/theming.md, "Modules"). Built by
+# `modules/build.sh` into apps/gmnb/themes/glaze/glaze.wasm, which is
+# committed; not part of the workspace, and nothing else uses it.
+[workspace]
+resolver = "3"
+
+[package]
+name = "glaze"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.92"
+license = "MIT"
+publish = false
+build = "build.rs"
+
+[lib]
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+# No dependencies: `no_std`, its memory laid out statically.
+[dependencies]
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+debug = false

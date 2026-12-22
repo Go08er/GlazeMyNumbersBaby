@@ -825,8 +825,8 @@ pub fn theme(e: &mut Encoder) {
     e.key("api").number(1.0);
     e.key("name").str("Aurora");
     e.key("description").str(
-        "An aurora behind glass keys, in seven palettes: curtains of light drifting over a \
-         night sky. The look GMNB was born with.",
+        "Aurora from close by: broad curtains of light that fill the whole window, behind glass \
+         keys, in seven palettes.",
     );
     e.key("author").str("GMNB contributors");
     e.key("license").str("MIT");

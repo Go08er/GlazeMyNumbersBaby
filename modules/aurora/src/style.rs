@@ -1291,7 +1291,7 @@ fn write(e: &mut W, s: &Scheme, family: &str, system_size: f64, opacity: f64) {
         .kt("field")
         .kn("radius", 18.0)
         .key("padding")
-        .nums(&[6.0, 4.0, 8.0, 4.0])
+        .nums(&[3.0, 4.0, 4.0, 4.0])
         .kt("transition")
         .kn("background", 200.0)
         .kn("shadow", 240.0)

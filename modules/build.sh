@@ -6,6 +6,8 @@
 #   modules/aurora ->  apps/gmnb/themes/aurora/theme.wasm  (Aurora: the
 #                      theme as its own module alone, with modules/sdk, its
 #                      table in its gmnb.theme section)
+#   modules/glaze  ->  apps/gmnb/themes/glaze/glaze.wasm   (Glaze's drips)
+#   modules/shade  ->  apps/gmnb/themes/dapple/shade.wasm  (Dapple's shadow)
 #   modules/field  ->  apps/gmnb/themes/swirls/paint.wasm  (Swirls' paint)
 #
 # modules/grain, modules/template and modules/tour are the SDK's examples
@@ -84,6 +86,8 @@ build() {
 status=0
 for pair in \
   "aurora:apps/gmnb/themes/aurora/theme.wasm" \
+  "glaze:apps/gmnb/themes/glaze/glaze.wasm" \
+  "shade:apps/gmnb/themes/dapple/shade.wasm" \
   "field:apps/gmnb/themes/swirls/paint.wasm"; do
   crate=${pair%%:*}; dest=$root/${pair#*:}
   build "$crate"

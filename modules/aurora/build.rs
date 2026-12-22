@@ -1,8 +1,7 @@
-//! Aurora's light and grain are modules/field's and modules/grain's own
-//! code, the very source that builds light.wasm and grain.wasm. Each is
-//! included here as a module (src/lib.rs), less what only a crate's root
-//! may have: its inner attributes and docs (`#![…]`, `//!`), and its panic
-//! handler (a theme has one, the SDK's).
+//! Aurora's grain is modules/grain's own code. It is included here as a
+//! module (src/lib.rs), less what only a crate's root may have: its inner
+//! attributes and docs (`#![…]`, `//!`), and its panic handler (a theme has
+//! one, the SDK's).
 //!
 //! And its theme table (src/table.rs, the experiment's M2), written here on
 //! the host with the SDK's own encoder (modules/sdk/src/value.rs) into
@@ -49,7 +48,7 @@ fn main() {
         bytes.join(",")
     );
     std::fs::write(Path::new(&out).join("theme.rs"), rust).expect("written");
-    for name in ["field", "grain"] {
+    for name in ["grain"] {
         let src = Path::new("..").join(name).join("src").join("lib.rs");
         println!("cargo:rerun-if-changed={}", src.display());
         let text = std::fs::read_to_string(&src).expect("the module's source");

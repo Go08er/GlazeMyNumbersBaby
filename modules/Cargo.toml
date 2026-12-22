@@ -5,12 +5,12 @@
 # One workspace, so that cargo hashes the SDK's place relative to it: a path
 # dependency outside its dependent's workspace is hashed by its absolute path,
 # and Aurora's bytes then changed with the checkout's (link order follows the
-# symbols' hashes). `field` and `grain` depend on nothing and keep their own
+# symbols' hashes). `field`, `glaze`, `grain` and `shade` depend on nothing and keep their own
 # workspaces and locks.
 [workspace]
 resolver = "3"
 members = ["aurora", "sdk", "template", "tour"]
-exclude = ["field", "grain"]
+exclude = ["field", "glaze", "grain", "shade"]
 
 [profile.release]
 opt-level = 3

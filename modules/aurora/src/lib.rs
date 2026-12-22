@@ -1,12 +1,12 @@
-//! Aurora's background, from WebAssembly (the first step of its port; a
-//! theme in WebAssembly is docs/theming-wasm.md's). A port of Luau Aurora's theme.luau (the
-//! 0.3 one, kept with the theme checks outside the repo, whose section
-//! numbers the comments below keep), sections 1 and 2 (as far as the
-//! background needs: each palette's lights and star, tempered for the text
-//! over them) and 3 (the background), the same numbers in the same order:
-//! it draws what the Luau drew, op for op and pixel for pixel.
+//! Aurora: a theme that is its WebAssembly module alone
+//! (docs/theming-wasm.md). It began as a port of theme.luau (the 0.3 one,
+//! kept with the theme checks outside the repo), whose section numbers the
+//! comments below keep. The background (section 3) is no longer that one:
+//! three ribbons of light fill the window (`light.rs`), a pressed key throws
+//! up a small curtain of its own, and the palettes are finished for text
+//! over full light (`scheme.rs`).
 //!
-//! Porting notes, kept to by every line below:
+//! Porting notes, kept to by what is still the port:
 //! - Luau's numbers are `f64`, and a buffer's `readf32`/`writef32` round to
 //!   `f32` as `as f32` does.
 //! - `math.sin`, `cos` and `x ^ y` call the C library: here the host's
@@ -16,9 +16,8 @@
 //!   times: the guard and the timing of a new size decide as the Luau's
 //!   did. The Luau's cut-off for the key pulses is gone: every frame draws
 //!   its pulses, however long it takes.
-//! - The light and the grain are modules/field's and modules/grain's own
-//!   code (build.rs): their exports are called as functions, their memory
-//!   is this module's.
+//! - The grain is modules/grain's own code (build.rs): its export is called
+//!   as a function, its memory is this module's.
 //!
 //! The second step: the theme table (sections 7 to 9 but for their hooks: `table.rs`,
 //! which build.rs writes into the `gmnb.theme` section), the options'
@@ -32,10 +31,6 @@
 #![allow(clippy::too_many_arguments)]
 
 #[allow(dead_code, clippy::all)]
-mod field {
-    include!(concat!(env!("OUT_DIR"), "/field.rs"));
-}
-#[allow(dead_code, clippy::all)]
 mod grain {
     include!(concat!(env!("OUT_DIR"), "/grain.rs"));
 }
@@ -45,6 +40,8 @@ mod display;
 mod ease;
 /// Section 5: the keypad, and its `place`.
 mod keypad;
+/// The light: ribbons that fill the window.
+mod light;
 /// Sections 1 and 2: the palettes, and what is worked out from them.
 mod scheme;
 /// Section 8: the sound for an event.
@@ -60,9 +57,9 @@ use gmnb_sdk::value::Encoder;
 use core::cell::UnsafeCell;
 
 use gmnb_sdk::frame::{Event, KeyKind, Kind, Page, Source, Via};
-use gmnb_sdk::math::{self, ceil, clamp, floor, max, min, modulo, sqrt};
+use gmnb_sdk::math::{self, clamp, floor, max, min, modulo};
 use gmnb_sdk::{
-    Filter, GradientKind, MaskMode, Paint, Picture, Placement, Rgba, clock, color, ctx, draw, frame,
+    Filter, GradientKind, Paint, Picture, Placement, Rgba, clock, color, ctx, draw, frame,
 };
 
 /// One thread, one call at a time: each export borrows the state once.
@@ -77,172 +74,40 @@ use scheme::{BLACK, WHITE, light_strength};
 // 3. The background
 // ---------------------------------------------------------------------------
 
-const TAU: f64 = 2.0 * core::f64::consts::PI;
-
-const BACK: u32 = 0;
-const TILES: u32 = 1;
-
-/// A curtain (theme.luau's `Curtain`).
-struct Curtain {
-    y: f64,
-    lean: f64,
-    waves: &'static [[f64; 4]],
-    tall: f64,
-    bright: f64,
-    fine: f64,
-    broad: f64,
-    drift: f64,
-    seed: f64,
-}
-
-const CURTAINS: [Curtain; 3] = [
-    Curtain {
-        y: 0.61,
-        lean: -0.12,
-        waves: &[
-            [0.034, 1.70, 0.045, 0.9],
-            [0.013, 0.52, -0.075, 2.0],
-            [0.005, 0.17, 0.120, 4.1],
-        ],
-        tall: 0.50,
-        bright: 1.0,
-        fine: 0.020,
-        broad: 0.17,
-        drift: 0.004,
-        seed: 0.0,
-    },
-    Curtain {
-        y: 0.52,
-        lean: -0.07,
-        waves: &[[0.030, 1.55, 0.045, 2.3], [0.012, 0.44, -0.070, 5.2]],
-        tall: 0.36,
-        bright: 0.55,
-        fine: 0.017,
-        broad: 0.14,
-        drift: 0.003,
-        seed: 41.0,
-    },
-    Curtain {
-        y: 0.29,
-        lean: 0.07,
-        waves: &[[0.020, 1.10, -0.035, 4.0], [0.007, 0.31, 0.065, 0.4]],
-        tall: 0.24,
-        bright: 0.5,
-        fine: 0.013,
-        broad: 0.11,
-        drift: -0.003,
-        seed: 97.0,
-    },
-];
-const REACH: f64 = 0.80;
-const BAND: f64 = 0.075;
-const UNDERGLOW: f64 = 0.27;
-const UNDER: f64 = 0.10;
-const SHOWN_RATE: f64 = 15.0;
-const FIELD_RATE: f64 = 3.0;
-const SHOWN_PER_FIELD: f64 = SHOWN_RATE / FIELD_RATE;
-const DRIFT_FRAME: f64 = 0.066;
-const PULSE_LIFE: f64 = 1.15;
-const PULSE_FRAME: f64 = 0.032;
-const POINTS: f64 = 9000.0;
-const FINEST: f64 = 3.0;
-const PIXELS: f64 = 100000.0;
+/// Seconds between two pictures of the light when nobody is there: eight a
+/// second (99 pixels of 100 change by 6 levels of 255 at most). Every picture is a
+/// whole window to draw for the app, which is what the theme costs.
+const DRIFT_FRAME: f64 = 0.124;
+const FLARE_LIFE: f64 = 1.15;
+const FLARE_FRAME: f64 = 0.032;
+const FLARES: usize = 12;
+const PIXELS: f64 = 34000.0;
+/// The palettes there are tiles of.
+const TILES: usize = 8;
 const GRAIN: u32 = 192;
 const GRAIN_SEED: u32 = 0x9e37_79b9;
-const STILL: f64 = 37.0;
-const HEIGHTS: [f64; 6] = [0.04, 0.22, 0.35, 0.45, 0.58, 0.80];
-const STAR_ROOM: f64 = 3000.0;
-const SLOW: f64 = 0.002;
-const AFFORDED: f64 = 0.0015;
+const STILL: f64 = 76.0;
+const STAR_ROOM: f64 = 6000.0;
+/// Fainter than this through the window, a star is not worth a drawing.
+const STAR_SEEN: f64 = 0.24;
 const SLOW_FRAME: f64 = 0.0045;
 const STALLED: f64 = 0.016;
 const SLOW_FRAMES: u32 = 3;
 const COARSER: f64 = 1.6;
 const CALM_FRAMES: u32 = 300;
 
-/// The grid's most points along a side, and in all.
-const SIDE: usize = 256;
-const CELLS: usize = SIDE * SIDE;
-/// What is kept at once: the background's, and up to three made while a
-/// new size is timed (the pool's first four); and the tiles' (its last).
-const KEPT: usize = 4;
-const TILE_KEPT: usize = KEPT;
-
-/// What the background keeps between frames (theme.luau's `Kept`).
-struct Kept {
-    /// Which this is: a new one for each made (theme.luau compares them).
-    id: u64,
-    width: f64,
-    height: f64,
-    reach: f64,
-    cols: usize,
-    rows: usize,
-    /// The snapshots `a`, `b` and `c`: indices of buffers.
-    bufs: [usize; 3],
-    hem: [[f64; SIDE]; 3],
-    inv: [[f64; SIDE]; 3],
-    crest: [[f64; SIDE]; 3],
-    body: [[f64; SIDE]; 3],
-    tick: f64,
-    begun: bool,
-    done: usize,
-    shown: f64,
-    mix: f64,
-    sa: f64,
-    sb: f64,
-    sc: f64,
-}
-
-/// All zeros, so that the pool costs the module no data: `make` sets
-/// `tick` and `shown` to -1 as theme.luau's `make` does.
-const NEW_KEPT: Kept = Kept {
-    id: 0,
-    width: 0.0,
-    height: 0.0,
-    reach: 0.0,
-    cols: 0,
-    rows: 0,
-    bufs: [0, 0, 0],
-    hem: [[0.0; SIDE]; 3],
-    inv: [[0.0; SIDE]; 3],
-    crest: [[0.0; SIDE]; 3],
-    body: [[0.0; SIDE]; 3],
-    tick: 0.0,
-    begun: false,
-    done: 0,
-    shown: 0.0,
-    mix: 0.0,
-    sa: 0.0,
-    sb: 0.0,
-    sc: 0.0,
-};
-
-/// What a slot of the light module holds, as the theme knows it.
+/// What the picture in hand was made for.
 #[derive(Clone, Copy, PartialEq)]
 struct Made {
-    sa: f64,
-    sb: f64,
-    mix: u64,
-    cols: usize,
-    rows: usize,
-    width: u32,
-    height: u32,
+    at: u64,
+    width: f64,
+    height: f64,
+    pw: usize,
+    ph: usize,
+    lights: [[f32; 3]; 6],
+    strength: f64,
+    lit_up: bool,
 }
-
-#[derive(Clone, Copy)]
-struct Held {
-    data: f64,
-    next: f64,
-    ramp: bool,
-    made: Option<Made>,
-}
-
-const NOTHING_HELD: Held = Held {
-    data: -1.0,
-    next: -1.0,
-    ramp: false,
-    made: None,
-};
 
 struct Grain {
     picture: Option<Picture>,
@@ -255,21 +120,17 @@ struct Grain {
 
 struct State {
     started: bool,
-    noise: [f64; 256],
+    noise: [f32; 256],
     stars: [[f64; 4]; 160],
     lit: Option<Picture>,
+    tiles: [Option<Picture>; TILES],
     grains: [Grain; 2],
-    in_slot: [Held; 2],
-    /// `at`'s answers, by slot × 4 + part (0: not asked).
-    where_: [u32; 8],
-    stamps: f64,
     drift: f64,
+    /// The moment of the light that the window shows.
+    shown: f64,
     thin: f64,
-    made_count: u64,
-    /// Which of `pool` is kept.
-    kept: Option<usize>,
-    /// The tiles' light is kept (`tile_kept`, at `TILE_KEPT`).
-    tile_kept: bool,
+    /// The window the last picture was for.
+    size: [f64; 2],
     starlight: Option<(Rgba, f64, [Rgba; 160])>,
     back_last: Option<Made>,
     slow_frames: u32,
@@ -281,6 +142,7 @@ static STATE: Global<State> = Global(UnsafeCell::new(State {
     noise: [0.0; 256],
     stars: [[0.0; 4]; 160],
     lit: None,
+    tiles: [None; TILES],
     grains: [
         Grain {
             picture: None,
@@ -295,14 +157,10 @@ static STATE: Global<State> = Global(UnsafeCell::new(State {
             filled: false,
         },
     ],
-    in_slot: [NOTHING_HELD; 2],
-    where_: [0; 8],
-    stamps: 0.0,
     drift: STILL,
+    shown: STILL,
     thin: 1.0,
-    made_count: 0,
-    kept: None,
-    tile_kept: false,
+    size: [0.0; 2],
     starlight: None,
     back_last: None,
     slow_frames: 0,
@@ -314,23 +172,6 @@ fn state() -> &'static mut State {
     unsafe { &mut *STATE.0.get() }
 }
 
-// What is kept, and its snapshots: all zeros at the start, so they cost
-// the module's file nothing (a static with anything else in it is written
-// out whole).
-static POOL: Global<[Kept; KEPT + 1]> = Global(UnsafeCell::new([NEW_KEPT; KEPT + 1]));
-static BUFS: Global<[[f32; CELLS]; (KEPT + 1) * 3]> =
-    Global(UnsafeCell::new([[0.0; CELLS]; (KEPT + 1) * 3]));
-
-fn pool() -> &'static mut [Kept; KEPT + 1] {
-    // SAFETY: one call at a time; borrowed for one statement or one function.
-    unsafe { &mut *POOL.0.get() }
-}
-
-fn bufs() -> &'static mut [[f32; CELLS]; (KEPT + 1) * 3] {
-    // SAFETY: as `pool`.
-    unsafe { &mut *BUFS.0.get() }
-}
-
 /// What theme.luau works out when its file runs: the noise and the stars,
 /// and its pictures.
 fn start(s: &mut State) {
@@ -339,10 +180,10 @@ fn start(s: &mut State) {
         x ^= x << 13;
         x ^= x >> 17;
         x ^= x << 5;
-        s.noise[i] = f64::from(x % 65536) / 65535.0;
+        s.noise[i] = (x % 65536) as f32 / 65535.0;
     }
     for i in 1..=160usize {
-        let n = |j: usize| s.noise[j % 256];
+        let n = |j: usize| f64::from(s.noise[j % 256]);
         let size = n(i * 7);
         let bright = n(i * 13 + 57);
         s.stars[i - 1] = [
@@ -355,489 +196,46 @@ fn start(s: &mut State) {
     s.lit = Picture::new();
     s.grains[0].picture = Picture::new();
     s.grains[1].picture = Picture::new();
-    forget(s);
     s.started = true;
 }
 
-fn noise(s: &State, x: f64) -> f64 {
-    let i = floor(x);
-    let f = x - i;
-    let a = s.noise[modulo(i, 256.0) as usize];
-    let b = s.noise[modulo(i + 1.0, 256.0) as usize];
-    a + (b - a) * f * f * (3.0 - 2.0 * f)
-}
+// ---- The light ----
 
-// ---- The light's module ----
-
-fn forget(s: &mut State) {
-    s.in_slot = [NOTHING_HELD; 2];
-    s.where_ = [0; 8];
-}
-
-fn stamp(s: &mut State) -> f64 {
-    s.stamps += 1.0;
-    s.stamps
-}
-
-fn at(s: &mut State, slot: u32, part: u32) -> Option<u32> {
-    let key = (slot * 4 + part) as usize;
-    if s.where_[key] == 0 {
-        let a = field::at(slot, part);
-        if a == 0 {
-            return None;
-        }
-        s.where_[key] = a;
-    }
-    Some(s.where_[key])
-}
-
-/// `pass:write(into, …)` of floats.
-fn write(into: u32, from: &[f32]) {
-    // SAFETY: `into` is where the light module said a slot's part is, in
-    // this memory, with room for a field's points.
-    unsafe { core::ptr::copy_nonoverlapping(from.as_ptr(), into as usize as *mut f32, from.len()) }
-}
-
-fn set_ramp(s: &mut State, slot: u32) -> bool {
-    if s.in_slot[slot as usize].ramp {
-        return true;
-    }
-    let Some(into) = at(s, slot, 2) else {
-        return false;
-    };
-    // LIGHT: alpha(white, 0), then white.
-    write(into, &[1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0, 1.0]);
-    if field::ramp(slot, 2, 0.0, 1.0, 0) != 1 {
-        return false;
-    }
-    let h = &mut s.in_slot[slot as usize];
-    h.ramp = true;
-    h.made = None;
-    true
-}
-
-fn set_data(s: &mut State, slot: u32, k: usize, glide: bool) -> bool {
-    let (sa, sb, cells) = {
-        let k = &pool()[k];
-        (k.sa, k.sb, k.cols * k.rows)
-    };
-    if s.in_slot[slot as usize].data != sa {
-        let Some(into) = at(s, slot, 0) else {
-            return false;
-        };
-        let a = pool()[k].bufs[0];
-        write(into, &bufs()[a][..cells]);
-        let h = &mut s.in_slot[slot as usize];
-        h.data = sa;
-        h.made = None;
-    }
-    if glide && s.in_slot[slot as usize].next != sb {
-        let Some(into) = at(s, slot, 1) else {
-            return false;
-        };
-        let b = pool()[k].bufs[1];
-        write(into, &bufs()[b][..cells]);
-        let h = &mut s.in_slot[slot as usize];
-        h.next = sb;
-        h.made = None;
-    }
-    true
-}
-
-fn paint_light(
-    s: &mut State,
-    slot: u32,
-    k: usize,
-    glide: bool,
-    key: Made,
-    width: u32,
-    height: u32,
-) -> bool {
-    for _ in 0..2 {
-        if s.in_slot[slot as usize].made == Some(key) {
-            if field::made(slot) != 0 {
-                return true;
-            }
-            forget(s);
-        } else {
-            if !(set_ramp(s, slot) && set_data(s, slot, k, glide)) {
-                return false;
-            }
-            let (cols, rows, mix) = {
-                let k = &pool()[k];
-                (k.cols, k.rows, k.mix)
-            };
-            #[cfg(feature = "trace")]
-            let rendering = clock();
-            let done = field::render(
-                slot,
-                cols as u32,
-                rows as u32,
-                1,
-                u32::from(glide),
-                mix as f32,
-                1.0,
-                0.0,
-                width,
-                height,
-            );
-            #[cfg(feature = "trace")]
-            trace(format_args!("RENDER {}", clock() - rendering));
-            if done == 1 {
-                s.in_slot[slot as usize].made = Some(key);
-                return true;
-            } else if done != 0 {
-                return false;
-            }
-            forget(s);
-        }
-    }
-    false
-}
-
+/// The light of a `w × h` window at `t`, drawn over it; worked out anew only
+/// if it isn't the one `lit` has.
 fn show_light(
     s: &mut State,
-    slot: u32,
-    k: usize,
-    glide: bool,
-    w: f64,
-    quality: f64,
-    last: Option<Made>,
-) -> Option<Made> {
-    let (reach, sa, sb, mix, cols, rows) = {
-        let k = &pool()[k];
-        (k.reach, k.sa, k.sb, k.mix, k.cols, k.rows)
-    };
-    let size = field::size(w as f32, reach as f32, quality as f32);
-    let width = floor(size / 1048576.0);
-    let height = size - width * 1048576.0;
+    (w, h): (f64, f64),
+    t: f64,
+    (lights, spark, strength, night): ([Rgba; 6], Rgba, f64, Rgba),
+    flares: &[light::Flare],
+) {
+    let (pw, ph) = light::size(w, h, PIXELS / s.thin);
+    let lights = lights.map(|c| [c.r, c.g, c.b]);
     let key = Made {
-        sa,
-        sb: if glide { sb } else { -1.0 },
-        mix: if glide && sb != sa {
-            mix.to_bits()
-        } else {
-            0.0f64.to_bits()
-        },
-        cols,
-        rows,
-        width: width as u32,
-        height: height as u32,
+        at: t.to_bits(),
+        width: w,
+        height: h,
+        pw,
+        ph,
+        lights,
+        strength,
+        lit_up: !flares.is_empty(),
     };
-    let mut last = last;
-    let lit = s.lit;
-    if last != Some(key)
-        && (s.in_slot[slot as usize].made == Some(key) || lit.is_some_and(Picture::ready))
-        && paint_light(s, slot, k, glide, key, width as u32, height as u32)
-        && let Some(from) = at(s, slot, 3)
-        && let Some(lit) = lit
-        // SAFETY: the slot's picture, `width × height` pixels, in this memory.
-        && unsafe { lit.take(from as usize as *const u8, width as u32, height as u32) }
-    {
-        last = Some(key);
-    }
-    if let Some(lit) = lit {
-        draw::image(lit, 0.0, 0.0, w, reach, Filter::Linear);
-    }
-    last
-}
-
-// ---- Snapshots of the field ----
-
-fn grid(s: &State, width: f64, height: f64) -> (usize, usize) {
-    let step = max(FINEST, sqrt(width * height * s.thin / (POINTS * 1.5)));
-    (
-        clamp(ceil(width / step) + 1.0, 2.0, 256.0) as usize,
-        clamp(ceil(height / (step * 1.5)) + 1.0, 2.0, 256.0) as usize,
-    )
-}
-
-fn sharpness(s: &State, width: f64, height: f64) -> f64 {
-    clamp(sqrt(PIXELS / s.thin / (width * height)), 0.1, 1.0)
-}
-
-/// A new kept, in a place of the background's part of the pool none of
-/// `busy` is in.
-fn make(s: &mut State, width: f64, height: f64, busy: &[Option<usize>]) -> usize {
-    let at = (0..KEPT).find(|i| !busy.contains(&Some(*i))).unwrap_or(0);
-    make_at(s, at, width, height)
-}
-
-/// A new kept at `at` of the pool (theme.luau's `make`).
-fn make_at(s: &mut State, at: usize, width: f64, height: f64) -> usize {
-    let reach = height * REACH;
-    let (cols, rows) = grid(s, width, reach);
-    s.made_count += 1;
-    let id = s.made_count;
-    let (sa, sb, sc) = (stamp(s), stamp(s), stamp(s));
-    let k = &mut pool()[at];
-    *k = Kept {
-        id,
-        width,
-        height,
-        reach,
-        cols,
-        rows,
-        bufs: [at * 3, at * 3 + 1, at * 3 + 2],
-        tick: -1.0,
-        shown: -1.0,
-        sa,
-        sb,
-        sc,
-        ..NEW_KEPT
-    };
-    for b in k.bufs {
-        bufs()[b][..cols * rows].fill(0.0);
-    }
-    at
-}
-
-fn columns(s: &mut State, k: usize, t: f64) {
-    let noise_of = |x: f64| noise(s, x);
-    let (width, height, cols) = (pool()[k].width, pool()[k].height, pool()[k].cols);
-    let unit = min(height, width * 1.2);
-    let mut out = [[[0.0f64; SIDE]; 4]; 3];
-    for (c, curtain) in CURTAINS.iter().enumerate() {
-        let slide = t * curtain.drift;
-        for i in 1..=cols {
-            let across = (i as f64 - 1.0) / (cols as f64 - 1.0);
-            let x = (across - 0.5) * width / unit;
-            let mut y = curtain.y + curtain.lean * (across - 0.5);
-            let mut slope = 0.0;
-            for wave in curtain.waves {
-                let at = TAU * x / wave[1] + wave[2] * t + wave[3];
-                y += wave[0] * math::sin(at);
-                slope += wave[0] * TAU / wave[1] * math::cos(at);
-            }
-            slope *= height / unit;
-            let along = x + slide;
-            let fine = noise_of(along / curtain.fine + curtain.seed);
-            let finer = noise_of(along / (curtain.fine * 0.37) + curtain.seed * 1.9 + 40.0);
-            let patch = noise_of(along / curtain.broad + curtain.seed * 3.7 + t * 0.021);
-            let tall = noise_of(along / (curtain.broad * 0.6) + curtain.seed * 5.3 - t * 0.017);
-            let ray = 0.7 * fine + 0.3 * finer;
-            let fold = min(1.0 + 6.0 * slope * slope, 1.4);
-            out[c][0][i - 1] = y * height;
-            out[c][1][i - 1] =
-                1.0 / (curtain.tall * height * (0.62 + 0.58 * tall) * (0.85 + 0.30 * ray));
-            out[c][2][i - 1] = curtain.bright * min((0.66 + 0.34 * patch) * fold, 1.0);
-            out[c][3][i - 1] =
-                curtain.bright * (0.34 + 0.66 * ray * ray) * (0.62 + 0.38 * patch) * fold;
+    let Some(lit) = s.lit else { return };
+    // (While something is lit up every picture is another.)
+    if (key.lit_up || s.back_last != Some(key)) && lit.ready() {
+        let night = [night.r, night.g, night.b, night.a];
+        let from = light::paint(&s.noise, &lights, [spark.r, spark.g, spark.b], strength as f32, night, (w, h), t, flares, (pw, ph));
+        // SAFETY: the picture just made, `pw × ph` pixels, in this memory.
+        if unsafe { lit.take(from, pw as u32, ph as u32) } {
+            s.back_last = Some(key);
         }
     }
-    let k = &mut pool()[k];
-    for c in 0..3 {
-        k.hem[c][..cols].copy_from_slice(&out[c][0][..cols]);
-        k.inv[c][..cols].copy_from_slice(&out[c][1][..cols]);
-        k.crest[c][..cols].copy_from_slice(&out[c][2][..cols]);
-        k.body[c][..cols].copy_from_slice(&out[c][3][..cols]);
-    }
+    draw::image(lit, 0.0, 0.0, w, h, Filter::Linear);
 }
 
-/// A point of a snapshot plus two numbers, as Luau sums
-/// `readf32(buf, o) + a + b`: `(point + a) + b`, then written as `f32`.
-#[inline(always)]
-fn sum3(point: f32, a: f64, b: f64) -> f32 {
-    ((f64::from(point) + a) + b) as f32
-}
-
-/// The light of columns `first` up to (not including) `last` of kept `k`
-/// into its snapshot `buf` (0, 1, 2: `a`, `b`, `c`), from the columns
-/// worked out last (theme.luau's `light_columns`).
-fn light_columns(k: usize, buf: usize, first: usize, last: usize) {
-    let (pool, bufs) = (pool(), bufs());
-    let k = &pool[k];
-    let buf = &mut bufs[k.bufs[buf]];
-    let cols = k.cols;
-    let rows_f = k.rows as f64;
-    let pitch = k.reach / (rows_f - 1.0);
-    let down = cols;
-    let edge = 1.0 / max(pitch * 1.3, 3.0);
-    let glows = UNDER * k.height;
-    let under = 1.0 / glows;
-    let band = 1.0 / (BAND * k.height);
-    for c in 0..CURTAINS.len() {
-        for i in first..last {
-            let (hem, inv, crest, body) = (k.hem[c][i], k.inv[c][i], k.crest[c][i], k.body[c][i]);
-            let top = max(ceil((hem - 1.0 / inv) / pitch), 0.0);
-            let at = min(floor(hem / pitch), rows_f - 1.0);
-            let banded = max(ceil((hem - 1.0 / band) / pitch), top);
-            let step = body * pitch * inv;
-            let mut ray = body * (1.0 - hem * inv) + top * step;
-            let mut o = top as usize * cols + i;
-            let mut j = top;
-            let upto = min(banded - 1.0, at);
-            while j <= upto {
-                buf[o] = (f64::from(buf[o]) + ray) as f32;
-                ray += step;
-                o += down;
-                j += 1.0;
-            }
-            let mut j = banded;
-            while j <= at {
-                let b = 1.0 - (hem - j * pitch) * band;
-                buf[o] = sum3(buf[o], ray, (crest - ray) * b * b);
-                ray += step;
-                o += down;
-                j += 1.0;
-            }
-            let from = max(at + 1.0, 0.0);
-            let fade = crest * UNDERGLOW * pitch * under;
-            let mut glow = crest * UNDERGLOW * (1.0 + (hem - from * pitch) * under);
-            let mut o = from as usize * cols + i;
-            let mut j = from;
-            let end = min(floor((hem + glows) / pitch), rows_f - 1.0);
-            while j <= end {
-                let u = 1.0 + (hem - j * pitch) * edge;
-                if u > 0.0 {
-                    buf[o] = sum3(buf[o], glow, crest * (1.0 - UNDERGLOW) * u);
-                } else {
-                    buf[o] = (f64::from(buf[o]) + glow) as f32;
-                }
-                glow -= fade;
-                o += down;
-                j += 1.0;
-            }
-        }
-    }
-}
-
-/// A whole snapshot's time at this size, and the snapshot (`timed`).
-fn timed(s: &mut State, width: f64, height: f64, busy: &[Option<usize>]) -> (usize, f64, usize) {
-    let made = make(s, width, height, busy);
-    let drift = s.drift;
-    let started = clock();
-    columns(s, made, drift);
-    let spent = clock() - started;
-    let (mut column, mut quickest) = (0usize, f64::INFINITY);
-    let cols = pool()[made].cols;
-    while (column + 8) as f64 <= min(cols as f64, 24.0) {
-        let started = clock();
-        light_columns(made, 0, column, column + 8);
-        quickest = min(quickest, clock() - started);
-        column += 8;
-    }
-    (made, spent + quickest / 8.0 * cols as f64, column)
-}
-
-#[cfg(feature = "trace")]
-fn trace(args: core::fmt::Arguments) {
-    struct Line {
-        buf: [u8; 128],
-        len: usize,
-    }
-    impl core::fmt::Write for Line {
-        fn write_str(&mut self, t: &str) -> core::fmt::Result {
-            let room = self.buf.len() - self.len;
-            let n = t.len().min(room);
-            self.buf[self.len..self.len + n].copy_from_slice(&t.as_bytes()[..n]);
-            self.len += n;
-            Ok(())
-        }
-    }
-    let mut line = Line {
-        buf: [0; 128],
-        len: 0,
-    };
-    let _ = core::fmt::write(&mut line, args);
-    gmnb_sdk::print(core::str::from_utf8(&line.buf[..line.len]).unwrap_or(""));
-}
-
-/// What is kept for a picture of this size, and whether it was just made.
-fn keep(s: &mut State, width: f64, height: f64) -> (usize, bool) {
-    if let Some(k) = s.kept
-        && pool()[k].width == width
-        && pool()[k].height == height
-    {
-        return (k, false);
-    }
-    let began = clock();
-    let old = s.kept;
-    let (mut made, mut whole, mut column) = timed(s, width, height, &[old]);
-    if column > 0 && whole > SLOW && s.thin < 16.0 && clock() - began < 0.004 {
-        let (again, whole_again, column_again) = timed(s, width, height, &[old, Some(made)]);
-        if whole_again < whole {
-            (made, whole, column) = (again, whole_again, column_again);
-        }
-    }
-    let steer =
-        column > 0 && ((whole > SLOW && s.thin < 16.0) || (whole < AFFORDED / 2.0 && s.thin > 1.0));
-    if steer {
-        s.thin = clamp(s.thin * whole / AFFORDED, 1.0, 16.0);
-        made = make(s, width, height, &[old]);
-        let drift = s.drift;
-        columns(s, made, drift);
-        column = 0;
-    }
-    #[cfg(feature = "trace")]
-    trace(format_args!("KEEP {} {}", whole, s.thin));
-    let cols = pool()[made].cols;
-    light_columns(made, 0, column, cols);
-    let (a, b) = (pool()[made].bufs[0], pool()[made].bufs[1]);
-    let cells = cols * pool()[made].rows;
-    let (lo, hi) = bufs().split_at_mut(a.max(b));
-    if a < b {
-        hi[0][..cells].copy_from_slice(&lo[a][..cells]);
-    } else {
-        lo[b][..cells].copy_from_slice(&hi[0][..cells]);
-    }
-    let sa = stamp(s);
-    let k = &mut pool()[made];
-    k.sa = sa;
-    k.sb = sa;
-    s.kept = Some(made);
-    (made, true)
-}
-
-fn advance(s: &mut State, k: usize, fresh: bool) {
-    let shown = floor(s.drift * SHOWN_RATE + 0.03);
-    if !fresh && shown == pool()[k].shown {
-        return;
-    }
-    let tick = floor(shown / SHOWN_PER_FIELD);
-    if pool()[k].tick < 0.0 {
-        pool()[k].tick = tick;
-    } else if tick != pool()[k].tick && pool()[k].begun {
-        let (done, cols) = (pool()[k].done, pool()[k].cols);
-        if done < cols {
-            light_columns(k, 2, done, cols);
-        }
-        let kk = &mut pool()[k];
-        kk.bufs = [kk.bufs[1], kk.bufs[2], kk.bufs[0]];
-        (kk.sa, kk.sb, kk.sc) = (kk.sb, kk.sc, kk.sa);
-        kk.tick = tick;
-        kk.begun = false;
-    }
-    if !pool()[k].begun {
-        let t = (pool()[k].tick + 2.0) / FIELD_RATE;
-        columns(s, k, t);
-        let (c, cells) = (pool()[k].bufs[2], pool()[k].cols * pool()[k].rows);
-        bufs()[c][..cells].fill(0.0);
-        let sc = stamp(s);
-        let kk = &mut pool()[k];
-        kk.sc = sc;
-        kk.done = 0;
-        kk.begun = true;
-    }
-    let (done, cols) = (pool()[k].done, pool()[k].cols);
-    if done < cols {
-        let upto = min(
-            cols as f64,
-            done as f64 + ceil(cols as f64 / (SHOWN_PER_FIELD - 1.0)),
-        ) as usize;
-        light_columns(k, 2, done, upto);
-        pool()[k].done = upto;
-    }
-    let kk = &mut pool()[k];
-    kk.mix = clamp(
-        (shown - kk.tick * SHOWN_PER_FIELD) / SHOWN_PER_FIELD,
-        0.0,
-        1.0,
-    );
-    kk.shown = shown;
-}
-
-// ---- Stars, pulses, grain ----
+// ---- Stars, flares, grain ----
 
 fn star_colours(s: &mut State, star: Rgba, opacity: f64) {
     let same = matches!(&s.starlight, Some((of, o, _)) if *of == star && *o == opacity);
@@ -851,59 +249,39 @@ fn star_colours(s: &mut State, star: Rgba, opacity: f64) {
     }
 }
 
-fn light(w: f64, h: f64, cx: f64, cy: f64, rx: f64, ry: f64, colors: &[Rgba], stops: &[f64]) {
-    let (left, top) = (max(cx - rx, 0.0), max(cy - ry, 0.0));
-    let (right, bottom) = (min(cx + rx, w), min(cy + ry, h));
-    if right > left && bottom > top {
-        let place = Placement {
-            center: [cx, cy],
-            radius: rx,
-            radius_y: ry,
-            ..Placement::default()
+/// What is lit up in this frame.
+struct Flares {
+    all: [light::Flare; FLARES],
+    n: usize,
+}
+
+impl Flares {
+    /// One more, `age` seconds old: it leaps up from under (`x`, `y`), wide by
+    /// `half` and high by `reach`, and sinks back.
+    fn put(&mut self, (w, h): (f64, f64), (x, y): (f64, f64), (half, reach, under): (f64, f64, f64), strength: f64, age: f64) {
+        if self.n == FLARES || !(0.0..FLARE_LIFE).contains(&age) {
+            return;
+        }
+        let p = min(age / 0.06, 1.0);
+        let rise = 1.0 - (1.0 - p) * (1.0 - p);
+        let q = 1.0 - age / FLARE_LIFE;
+        let grown = 1.0 - q * q * q;
+        let unit = light::unit(w, h);
+        self.all[self.n] = light::Flare {
+            x: ((x - w * 0.5) / unit) as f32,
+            half: ((half * (0.55 + 0.6 * grown)) / unit) as f32,
+            y: (y / h) as f32,
+            tall: ((26.0 + grown * reach) / h) as f32,
+            much: (3.4 * strength * rise * math::pow(q, 1.6)) as f32,
+            draws: (min(1.1 * strength, 0.85) * rise * q) as f32,
+            under: (under / h) as f32,
+            seed: (x * 0.37 + y * 0.11) as f32 - floor((x * 0.37 + y * 0.11) / 200.0) as f32 * 200.0,
         };
-        let paint = Paint::gradient(GradientKind::Radial, colors, Some(stops), &place);
-        draw::rect(left, top, right - left, bottom - top, paint);
+        self.n += 1;
     }
 }
 
-fn pulse_at(w: f64, h: f64, x: f64, y: f64, strength: f64, reach: f64, age: f64) {
-    let life = age / PULSE_LIFE;
-    // ease.out_quad and out_cubic: 1 - (1 - p) * (1 - p), 1 - (1 - p) ^ 3.
-    let p = min(age / 0.06, 1.0);
-    let rise = 1.0 - (1.0 - p) * (1.0 - p);
-    let q = 1.0 - life;
-    let grown = 1.0 - q * q * q;
-    let a = min(math::pow(1.0 - life, 1.6) * 0.6 * strength * rise, 1.0);
-    let ry = 26.0 + grown * reach * 0.5;
-    let rx = 24.0 + grown * (26.0 + reach * 0.09);
-    let alpha = |x: f64| color::alpha(WHITE, x);
-    light(
-        w,
-        h,
-        x,
-        y + 14.0 - ry * 0.85,
-        rx,
-        ry,
-        &[alpha(a), alpha(a * 0.5), alpha(0.0)],
-        &[0.0, 0.5, 1.0],
-    );
-    if strength >= 1.0 {
-        let q = 1.0 - life;
-        let b = q * q * 0.3 * strength * rise;
-        light(
-            w,
-            h,
-            x,
-            y,
-            60.0 + grown * w * 0.45,
-            40.0 + grown * h * 0.32,
-            &[alpha(b), alpha(0.0)],
-            &[0.0, 1.0],
-        );
-    }
-}
-
-fn press_pulse(e: Event) -> (f64, f64) {
+fn press_flare(e: Event) -> (f64, f64) {
     let page = e.page();
     match e.source() {
         Some(Source::Key) if e.key_kind().is_some() => {
@@ -972,7 +350,7 @@ fn background_frame(s: &mut State) -> f64 {
         return f64::NAN;
     }
     let opacity = clamp(ctx::opacity(), 0.0, 1.0);
-    if sch.dark {
+    if sch.dark && opacity >= STAR_SEEN {
         star_colours(s, sch.star, opacity);
         let count = min(160.0, floor(w * h / STAR_ROOM)) as usize;
         for i in 0..count {
@@ -988,75 +366,63 @@ fn background_frame(s: &mut State) -> f64 {
             );
         }
     }
-    let (k, fresh) = keep(s, w, h);
-    if living && frame::motion() && !fresh {
-        advance(s, k, fresh);
-    }
-    draw::push_mask(MaskMode::Alpha);
-    let reach = pool()[k].reach;
-    let quality = sharpness(s, w, reach);
-    let last = s.back_last;
-    s.back_last = show_light(s, BACK, k, true, w, quality, last);
-    let mut pulsing = false;
+    s.size = [w, h];
+    let mut flares = Flares {
+        all: [light::Flare { x: 0.0, half: 0.0, y: 0.0, tall: 0.0, much: 0.0, seed: 0.0, draws: 0.0, under: 0.0 }; FLARES],
+        n: 0,
+    };
+    let window = (w, h);
     let events = frame::events();
     for i in (0..events).rev() {
         let e = Event(i as i32);
         let age = e.age();
-        if age < PULSE_LIFE {
-            match e.kind() {
-                Some(Kind::Press) => {
-                    let (strength, reach) = press_pulse(e);
-                    pulsing = true;
-                    pulse_at(w, h, e.x(), e.y(), strength, reach * h, age);
+        if age >= FLARE_LIFE {
+            continue;
+        }
+        match e.kind() {
+            Some(Kind::Press) => {
+                let (strength, reach) = press_flare(e);
+                let r = e.rect();
+                // From under the key; from under the pointer where there is none.
+                let (x, foot, half) = if r[2] > 0.0 {
+                    (r[0] + r[2] * 0.5, r[1] + r[3] + 2.0, max(r[2] * 0.62, 26.0))
+                } else {
+                    (e.x(), e.y() + 22.0, 34.0)
+                };
+                let under = clamp(r[3] * 0.2, 5.0, 13.0);
+                flares.put(window, (x, foot), (half, reach * h, under), strength, age);
+                if strength >= 1.0 {
+                    flares.put(window, (w * 0.5, foot), (w * 0.62, 0.5 * h, under), 0.35 * strength, age);
                 }
-                Some(kind @ (Kind::Result | Kind::Error)) if e.page() == Some(Page::Calculator) => {
-                    pulsing = true;
-                    let strength = if kind == Kind::Error { 0.6 } else { 1.1 };
-                    let r = e.rect();
-                    pulse_at(
-                        w,
-                        h,
-                        r[0] + r[2] * 0.8,
-                        r[1] + r[3] * 0.65,
-                        strength,
-                        0.3 * h,
-                        age,
-                    );
-                }
-                Some(Kind::Option) => {
-                    let mut buf = [0u8; 16];
-                    if e.option_id(&mut buf) == Some("palette") {
-                        pulsing = true;
-                        for i in 0..4 {
-                            let fi = f64::from(i);
-                            let age = age - 0.09 * fi;
-                            if age > 0.0 {
-                                pulse_at(w, h, w * (0.2 + 0.2 * fi), h * 0.92, 0.9, h * 0.95, age);
-                            }
-                        }
+            }
+            Some(kind @ (Kind::Result | Kind::Error)) if e.page() == Some(Page::Calculator) => {
+                let strength = if kind == Kind::Error { 0.6 } else { 1.1 };
+                let r = e.rect();
+                let foot = r[1] + r[3];
+                flares.put(window, (r[0] + r[2] * 0.72, foot), (r[2] * 0.42, r[3] + 0.1 * h, 10.0), strength, age);
+            }
+            Some(Kind::Option) => {
+                let mut buf = [0u8; 16];
+                if e.option_id(&mut buf) == Some("palette") {
+                    for i in 0..4 {
+                        let fi = f64::from(i);
+                        flares.put(window, (w * (0.2 + 0.2 * fi), h * 0.94), (w * 0.2, h * 0.9, 20.0), 0.9, age - 0.09 * fi);
                     }
                 }
-                _ => {}
             }
+            _ => {}
         }
     }
-    draw::pop();
-    let lights = sch.lights;
-    let strength = light_strength(opacity);
-    let colors = [5, 4, 3, 2, 1, 0].map(|i| color::alpha(lights[i], strength));
-    let place = Placement {
-        from: [0.0, 0.0],
-        to: [0.0, h],
-        ..Placement::default()
-    };
-    draw::rect(
-        0.0,
-        0.0,
-        w,
-        h,
-        Paint::gradient(GradientKind::Linear, &colors, Some(&HEIGHTS), &place),
-    );
-    draw::pop();
+    let lit_up = flares.n > 0;
+    // The light moves on with `DRIFT_FRAME`, however often the window is drawn
+    // for something else; while something is lit up, with every frame.
+    if lit_up || !(0.0..DRIFT_FRAME * 0.8).contains(&(s.drift - s.shown)) {
+        s.shown = s.drift;
+    }
+    let t = s.shown;
+    let night = scheme::night(sch, opacity);
+    let spark = if sch.dark { sch.accent } else { color::mix(sch.lights[1], sch.accent, 0.35) };
+    show_light(s, (w, h), t, (sch.lights, spark, light_strength(opacity), night), &flares.all[..flares.n]);
     if opacity < 1.0 {
         draw::push_opacity(opacity);
     }
@@ -1067,8 +433,8 @@ fn background_frame(s: &mut State) -> f64 {
     if opacity < 1.0 {
         draw::pop();
     }
-    if pulsing {
-        PULSE_FRAME
+    if lit_up {
+        FLARE_FRAME
     } else if living {
         DRIFT_FRAME
     } else {
@@ -1096,10 +462,10 @@ pub extern "C" fn draw_background() -> f64 {
         start(s);
     }
     let started = clock();
-    let before = s.kept.map(|k| pool()[k].id);
+    let before = s.size;
     let again = background_frame(s);
-    let now = s.kept.map(|k| pool()[k].id);
-    if frame::motion() && before.is_some() && before == now {
+    let now = s.size;
+    if frame::motion() && before == now {
         let spent = clock() - started;
         #[cfg(feature = "trace")]
         trace(format_args!("SEEN {}", spent));
@@ -1110,7 +476,6 @@ pub extern "C" fn draw_background() -> f64 {
                 s.thin = clamp(s.thin * COARSER, 1.0, 16.0);
                 #[cfg(feature = "trace")]
                 trace(format_args!("TRIP"));
-                s.kept = None;
                 s.slow_frames = 0;
             }
         } else {
@@ -1122,8 +487,7 @@ pub extern "C" fn draw_background() -> f64 {
                 s.calm_frames = 0;
                 if s.thin > 1.0 {
                     s.thin = 1.0;
-                    s.kept = None;
-                }
+                    }
             }
         }
     }
@@ -1133,23 +497,6 @@ pub extern "C" fn draw_background() -> f64 {
 // ---------------------------------------------------------------------------
 // 7. The palettes' tiles
 // ---------------------------------------------------------------------------
-
-/// The curtains in a window the size of a tile, standing still: one small
-/// field serves every palette's tile (theme.luau's `tile_light`).
-fn tile_light(s: &mut State, w: f64, h: f64) -> usize {
-    let k = &pool()[TILE_KEPT];
-    if s.tile_kept && k.width == w && k.height == h {
-        return TILE_KEPT;
-    }
-    make_at(s, TILE_KEPT, w, h);
-    columns(s, TILE_KEPT, STILL);
-    let cols = pool()[TILE_KEPT].cols;
-    light_columns(TILE_KEPT, 0, 0, cols);
-    let sa = stamp(s);
-    pool()[TILE_KEPT].sa = sa;
-    s.tile_kept = true;
-    TILE_KEPT
-}
 
 /// A palette's tile in Settings: its sky, its aurora, and a dot of its hot
 /// gradient (theme.luau's `tile`). Only the palette has tiles. A choice
@@ -1180,14 +527,21 @@ pub extern "C" fn preview(option: i32, choice: i32) {
     };
     draw::push_clip_round(0.0, 0.0, w, h, 12.0);
     draw::rect(0.0, 0.0, w, h, down(&[sch.sky_top, sch.sky_bottom], None));
-    if w >= 2.0 && h >= 2.0 {
-        let k = tile_light(s, w, h);
-        draw::push_mask(MaskMode::Alpha);
-        show_light(s, TILES, k, false, w, 1.0, None);
-        draw::pop();
-        let colors = [5, 4, 3, 2, 1, 0].map(|i| sch.lights[i]);
-        draw::rect(0.0, 0.0, w, h, down(&colors, Some(&HEIGHTS)));
-        draw::pop();
+    let slot = usize::try_from(choice).unwrap_or(0) % TILES;
+    if s.tiles[slot].is_none() {
+        s.tiles[slot] = Picture::new();
+    }
+    if let (Some(tile), true) = (s.tiles[slot], w >= 2.0 && h >= 2.0) {
+        // Each its own picture: the light in its colours, as if it filled a
+        // window twice as wide as the tile, at the scale of any screen.
+        let (pw, ph) = light::size(w * 2.0, h * 2.0, 30000.0);
+        if tile.ready() {
+            let lights = sch.lights.map(|c| [c.r, c.g, c.b]);
+            let from = light::paint(&s.noise, &lights, lights[0], 1.0, [0.0; 4], (w * 2.0, h * 2.0), STILL, &[], (pw, ph));
+            // SAFETY: the picture just made, `pw × ph` pixels, in this memory.
+            unsafe { tile.take(from, pw as u32, ph as u32) };
+        }
+        draw::image(tile, 0.0, 0.0, w, h, Filter::Linear);
     }
     let place = Placement {
         from: [w - 34.0, h - 26.0],
