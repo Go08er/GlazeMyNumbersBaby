@@ -83,8 +83,10 @@ export SWAYSOCK
 wtype -s 3600000 &
 PIDS+=($!)
 # A headless sway has no pointer device, so its seat has no pointer: hold a
-# virtual one open (vptr.py), then drive it with sway's own IPC.
-python3 "$HERE/vptr.py" >"$SW_RT/vptr.log" 2>&1 &
+# virtual one open (vptr.py), then drive it with sway's own IPC; its wheel is
+# turned by vptr.py, told how far through a pipe.
+mkfifo -m 600 "$SW_RT/wheel"
+python3 "$HERE/vptr.py" <>"$SW_RT/wheel" >"$SW_RT/vptr.log" 2>&1 &
 PIDS+=($!)
 sleep 0.5
 
@@ -109,11 +111,11 @@ point() { _ptr set "$1" "$2"; }
 press() { _ptr press "${1:-button1}"; }
 release() { _ptr release "${1:-button1}"; }
 click() { point "$1" "$2"; sleep 0.1; press; sleep 0.05; release; sleep "${CLICK_WAIT:-0.3}"; }
-# scroll X Y AMOUNT: the wheel (positive down), as button5/button4 presses.
+# scroll X Y AMOUNT: the wheel, AMOUNT notches (positive down), by vptr.py.
 scroll() {
-  point "$1" "$2"; local n=${3:-1} b=button5
-  if [ "$n" -lt 0 ]; then b=button4; n=$((-n)); fi
-  while [ "$n" -gt 0 ]; do press "$b"; release "$b"; n=$((n-1)); sleep 0.1; done
+  point "$1" "$2"; local n=${3:-1}; sleep 0.1
+  echo "$n" >"$SW_RT/wheel"
+  sleep "$(( ${n#-} / 10 )).$(( ${n#-} % 10 ))"; sleep 0.3
 }
 wait_() { sleep "$1"; }
 shot() { grim "$OUT/$1.png"; }

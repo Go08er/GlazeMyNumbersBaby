@@ -170,7 +170,7 @@ that combination's env (`THEME_ENV`). With `APP=dgmnb` there are no themes.
 | `keys ARGS` | `wtype -s 80 ARGS` (text, or `-k Escape`, `-M ctrl -k h -m ctrl`), then waits 0.4 s (`KEY_WAIT`) |
 | `isokey` | Shift+Tab as a real keyboard sends it: Shift with the `ISO_Left_Tab` keysym. wtype's plain Shift+Tab (`-M shift -k Tab`) does not move GTK's focus backwards |
 | `point X Y`, `press [BTN]`, `release [BTN]`, `click X Y` | The pointer, through sway's IPC (`swaymsg seat seat0 cursor set / press / release`) |
-| `scroll X Y N` | The wheel, N notches (negative up), as `cursor press button5` / `button4` |
+| `scroll X Y N` | The wheel, N notches (negative up), as a mouse's (`vptr.py` turns it: `cursor press button5` / `button4` come without a wheel's steps, and DGMNB doesn't scroll for them) |
 | `wait_ S` | Sleeps |
 | `shot NAME` | `grim $OUT/NAME.png` |
 | `size W H` | Resizes the window (`swaymsg resize set`) |
@@ -178,7 +178,7 @@ that combination's env (`THEME_ENV`). With `APP=dgmnb` there are no themes.
 A headless sway has no pointer device, so the seat would have no pointer and a
 click would reach nothing; `realinput/vptr.py` (standard-library Python, plain
 Wayland wire protocol) holds a wlr virtual pointer open so the seat has one,
-and the IPC does the rest.
+and turns its wheel; the IPC does the rest.
 
 Example (`realinput/scenarios/standard.sh`, run at 1000x800: GMNB's Standard
 page in a narrow window):

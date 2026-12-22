@@ -1,13 +1,18 @@
 #!/usr/bin/env python3
-"""Holds a wlr virtual pointer open on the seat, and does nothing else.
+"""Holds a wlr virtual pointer open on the seat, and turns its wheel.
 
 A headless sway has no pointer device, so its seat has no pointer capability
 and a client never gets pointer events, however `swaymsg seat seat0 cursor ...`
 moves the cursor. While this runs the seat has a pointer, and sway's own IPC
-(cursor set / press / release) drives it. Plain Wayland wire protocol over
-the socket, standard library only. Exits when killed (sw.sh kills it by PID).
+(cursor set / press / release) drives it. The wheel is turned here: a line on
+stdin, a number of notches (negative: up), is sent as a mouse's wheel is, each
+notch with its source, its step and a frame (IPC's button4 and button5 are no
+wheel: they come with no step, and DGMNB doesn't scroll for them). Plain
+Wayland wire protocol over the socket, standard library only. Exits when
+killed (sw.sh kills it by PID).
 """
 import os
+import select
 import socket
 import struct
 import sys
@@ -63,5 +68,22 @@ s.sendall(bind("wl_seat", 1, 4) + bind("zwlr_virtual_pointer_manager_v1", 1, 5))
 s.sendall(msg(5, 0, struct.pack("<II", 4, 6)))
 print("vptr: ready", flush=True)
 while True:
-    if not s.recv(65536):
+    ready = select.select([s, sys.stdin], [], [])[0]
+    if s in ready and not s.recv(65536):
         break
+    if sys.stdin in ready:
+        told = os.read(0, 4096)
+        if not told:
+            break
+        for n in map(int, told.split()):
+            step = 1 if n > 0 else -1
+            for _ in range(abs(n)):
+                now = int(time.monotonic() * 1000) & 0xFFFFFFFF
+                # axis_source (the wheel), axis_discrete (vertical: 15 a
+                # notch, as wl_fixed), frame
+                s.sendall(
+                    msg(6, 5, struct.pack("<I", 0))
+                    + msg(6, 7, struct.pack("<IIii", now, 0, step * 15 * 256, step))
+                    + msg(6, 4)
+                )
+                time.sleep(0.05)
