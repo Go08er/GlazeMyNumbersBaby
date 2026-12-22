@@ -55,6 +55,19 @@ fn text_in(widget: &gtk::Widget) -> Option<gtk::Text> {
     field.delegate().and_downcast()
 }
 
+/// Where the selection in `widget`'s text starts, and its caret; none if
+/// it isn't a text field.
+pub fn selection_in(widget: &gtk::Widget) -> Option<(i32, i32)> {
+    text_in(widget).map(|text| (text.property("selection-bound"), text.position()))
+}
+
+/// Selects in `widget`'s text what [`selection_in`] told.
+pub fn select_in(widget: &gtk::Widget, (from, caret): (i32, i32)) {
+    if let Some(text) = text_in(widget) {
+        text.select_region(from, caret);
+    }
+}
+
 /// Gives `widget` the focus, back from what was opened from it or over its
 /// page; a text field keeps its caret and what is selected. (GTK selects
 /// all of a field's text as it gives it the focus, which it also does itself

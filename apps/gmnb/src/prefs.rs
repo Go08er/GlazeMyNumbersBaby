@@ -293,6 +293,9 @@ pub fn show(win: &Rc<Window>) {
     // has closed, nothing more is asked of the theme for it, the watch on
     // the themes folder ends, and the hub tells the window again.
     let weak = Rc::downgrade(win);
+    // (The dialog gives the focus back as it closes, before the page is
+    // told, and GTK selects all of an equation as it gets it.)
+    let selected = win.landing_selection();
     dialog.connect_closed(move |_| {
         themes.stop();
         themes.unwatch();
@@ -302,7 +305,7 @@ pub fn show(win: &Rc<Window>) {
         let weak = weak.clone();
         gtk::glib::idle_add_local_once(move || {
             if let Some(win) = weak.upgrade() {
-                win.land();
+                win.land_with(selected);
             }
         });
     });

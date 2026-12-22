@@ -1359,6 +1359,20 @@ impl Window {
         self.land();
     }
 
+    /// What is selected in the page's landing place, if that is a text
+    /// field (an equation): for [`Window::land_with`].
+    pub fn landing_selection(&self) -> Option<(i32, i32)> {
+        crate::menu::selection_in(&self.shown_page()?.landing())
+    }
+
+    /// [`Window::land`], with that selected there again.
+    pub fn land_with(self: &Rc<Self>, selected: Option<(i32, i32)>) {
+        if let (Some(page), Some(selected)) = (self.shown_page(), selected) {
+            crate::menu::select_in(&page.landing(), selected);
+        }
+        self.land();
+    }
+
     /// Gives the focus to the page's landing place ([`Page::landing`]), as
     /// upstream's SetDefaultFocus does (MainPage.xaml.cs:111-129): when
     /// another mode is shown (:332), and as the navigation (:389) or

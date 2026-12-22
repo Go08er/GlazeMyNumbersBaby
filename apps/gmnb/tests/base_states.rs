@@ -702,6 +702,24 @@ fn a_fields_letter_keys_work_on_a_layout_of_another_script() {
     assert_eq!(fields, want, "{said}");
 }
 
+/// An equation has the focus back as Settings closes with nothing of it
+/// selected, as before: the next key replaced it all. (libadwaita's dialog
+/// gives the focus back first, and GTK selects a field's text then.)
+#[test]
+fn settings_closed_over_an_equation_selects_none_of_it() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    let steps = "fieldtext;settings;wait:800;close;wait:800;fieldtext";
+    let said = stepped(&display, "settings-closed", steps, &[]);
+    let fields: Vec<&str> = said
+        .lines()
+        .filter_map(|l| l.strip_prefix("GMNB_STEPS: fieldtext "))
+        .collect();
+    assert_eq!(fields, ["a*x | ", "a*x | "], "{said}");
+}
+
 /// In a narrow window Graphing's switch is one Tab stop, and Space goes
 /// over to its other half with the focus, once however long it is held. On
 /// Date, Down chooses the other calculation, as in Windows' combo box, and
