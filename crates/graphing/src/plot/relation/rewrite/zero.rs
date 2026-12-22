@@ -53,7 +53,7 @@ impl Rewriter<'_> {
             .map(|(n, _)| vec![Claim::Zero(self.atoms[n].e.clone())])
             .collect();
         if constant.is_none() {
-            any.push(vec![Claim::Zero(self.expr(&rest)?)]);
+            any.push(vec![Claim::Zero(self.shortest(&rest)?)]);
         }
         Some(any)
     }
@@ -333,7 +333,7 @@ impl Rewriter<'_> {
             for (k, w) in choice.offers.iter().enumerate() {
                 if k != n {
                     let w = if choice.greatest { w.clone() } else { w.neg() };
-                    all.push(Claim::NotPositive(self.expr(&w)?));
+                    all.push(Claim::bound(self.expr(&w)?, false));
                 }
             }
             Some(all)
@@ -377,7 +377,7 @@ impl Rewriter<'_> {
             let square = self.without_squares(square, true)?;
             let left = self.expr(&self.read(&u, true)?.sub(&square)?)?;
             if self.zero(&left).is_some() || left == number(0) {
-                let above = Claim::NotPositive(self.expr(&v.neg())?);
+                let above = Claim::bound(self.expr(&v.neg())?, false);
                 return Some(vec![vec![Claim::Zero(left), above]]);
             }
         }

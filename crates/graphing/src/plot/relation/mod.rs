@@ -238,19 +238,22 @@ impl RelationFn {
         conditions: &[crate::equation::Condition],
         opts: &CompileOptions<'_>,
     ) -> Result<RelationFn, EquationError> {
-        let mut all = Vec::new();
-        for c in conditions {
-            let field = Field::new(&c.g, opts)?;
-            let want = if c.strict {
-                Want::Negative
-            } else {
-                Want::NotPositive
-            };
-            let line = true;
-            let typed = || vec![Condition { field, want, line }];
-            all.extend(rewrite::region(&c.g, c.strict, opts).unwrap_or_else(typed));
-        }
-        Ok(RelationFn { any: vec![all] })
+        let typed = conditions
+            .iter()
+            .map(|c| {
+                Ok(Condition {
+                    field: Field::new(&c.g, opts)?,
+                    want: if c.strict {
+                        Want::Negative
+                    } else {
+                        Want::NotPositive
+                    },
+                    line: true,
+                })
+            })
+            .collect::<Result<Vec<_>, EquationError>>()?;
+        let any = rewrite::region(conditions, opts).unwrap_or_else(|| vec![typed]);
+        Ok(RelationFn { any })
     }
 }
 

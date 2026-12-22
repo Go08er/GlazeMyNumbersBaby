@@ -96,7 +96,7 @@ impl Rewriter<'_> {
             Expr::Bin(BinOp::Pow, a, b) => {
                 let at = vec![
                     Claim::Zero((**a).clone()),
-                    Claim::Negative(neg((**b).clone())),
+                    Claim::bound(neg((**b).clone()), true),
                 ];
                 return (End::new(nil(), vec![at]), None);
             }
@@ -216,7 +216,7 @@ impl Rewriter<'_> {
         let low = low.reduce(greatest).and_then(|m| {
             let m_e = exact_number(m.clone())?;
             let above = args.iter().map(|a| sub(a.clone(), m_e.clone()));
-            End::new(m, vec![above.map(Claim::NotPositive).collect()])
+            End::new(m, vec![above.map(|e| Claim::bound(e, false)).collect()])
         });
         // The greatest of their greatest values, where one of them takes it.
         let high: Option<Vec<&End>> = ends.iter().map(|(_, hi)| hi.as_ref()).collect();

@@ -180,6 +180,24 @@ impl Rewriter<'_> {
         Some(div(over, under))
     }
 
+    /// `p` written out, or multiplied out where that names fewer atoms:
+    /// `2(x − y) − (x − 1)` is `x − 2y + 1`. An enclosure is the tighter
+    /// the fewer times x and y are in it.
+    pub(super) fn shortest(&mut self, p: &Poly) -> Option<Expr> {
+        let out = self.multiplied_out(p);
+        let shorter = |out: &Poly| self.names(out) < self.names(p);
+        self.expr(out.as_ref().filter(|out| shorter(out)).unwrap_or(p))
+    }
+
+    /// How many atoms `p` names, those in its sums counted too.
+    fn names(&self, p: &Poly) -> usize {
+        let of_atom = |(n, _): (usize, i32)| match &self.atoms[n] {
+            a if a.head == Head::Sum => a.args[0].len(),
+            _ => 1,
+        };
+        p.terms().flat_map(|(m, _)| m.factors()).map(of_atom).sum()
+    }
+
     /// `e` with its like terms taken together.
     pub(super) fn tidy(&mut self, e: Expr) -> Expr {
         let p = self.read(&e, false);

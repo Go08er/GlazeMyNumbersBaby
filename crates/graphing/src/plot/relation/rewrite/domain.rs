@@ -2,7 +2,7 @@
 
 use std::cmp::Ordering;
 
-use super::{All, Claim, Exponent, Parity, Rewriter, number};
+use super::{All, Claim, Exponent, Parity, Rewriter, Sign, Split, number};
 use crate::ast::{BinOp, Expr, Func};
 use crate::functions::TrigUnit;
 use crate::interval::Dec;
@@ -64,23 +64,25 @@ impl Rewriter<'_> {
         match x.parity {
             Parity::Odd | Parity::Even if above => None,
             Parity::Odd | Parity::Even => Some(Claim::NonZero(a.clone())),
-            Parity::Base => Some(Claim::sign(neg(a.clone()), !above)),
+            Parity::Base => Some(Claim::bound(neg(a.clone()), !above)),
             Parity::Unknown => Some(Claim::Defined(e.clone())),
         }
     }
 
     pub(super) fn call_domain(&mut self, f: Func, args: &[Expr], e: &Expr, out: &mut All) {
-        use Claim::{Defined, Negative, NonZero, NotPositive};
+        use Claim::{Defined, NonZero};
         use Func::*;
         let a = || args[0].clone();
         let one = || number(1);
+        let negative = |e| Claim::bound(e, true);
+        let not_positive = |e| Claim::bound(e, false);
         match f {
-            Sqrt => out.push(NotPositive(neg(a()))),
-            Ln | Log => out.push(Negative(neg(a()))),
+            Sqrt => out.push(not_positive(neg(a()))),
+            Ln | Log => out.push(negative(neg(a()))),
             LogBase => {
-                out.push(Negative(neg(a())));
+                out.push(negative(neg(a())));
                 out.push(NonZero(sub(a(), one())));
-                out.push(Negative(neg(args[1].clone())));
+                out.push(negative(neg(args[1].clone())));
             }
             Root => out.extend(match self.power(e) {
                 Some((base, _, x)) => Self::constant_power_domain(e, &base, &x),
@@ -91,16 +93,16 @@ impl Rewriter<'_> {
             Csch | Coth | Acsch => out.push(NonZero(a())),
             Asin | Acos | Atanh => {
                 let open = f == Atanh;
-                out.push(Claim::sign(sub(a(), one()), open));
-                out.push(Claim::sign(sub(neg(a()), one()), open));
+                out.push(Claim::bound(sub(a(), one()), open));
+                out.push(Claim::bound(sub(neg(a()), one()), open));
             }
             Asec | Acsc | Acoth => {
-                out.push(Claim::sign(sub(one(), Expr::call1(Abs, a())), f == Acoth));
+                out.push(Claim::bound(sub(one(), Expr::call1(Abs, a())), f == Acoth));
             }
-            Acosh => out.push(NotPositive(sub(one(), a()))),
+            Acosh => out.push(not_positive(sub(one(), a()))),
             Asech => {
-                out.push(Negative(neg(a())));
-                out.push(NotPositive(sub(a(), one())));
+                out.push(negative(neg(a())));
+                out.push(not_positive(sub(a(), one())));
             }
             Mod => out.push(NonZero(args[1].clone())),
             Factorial | DoubleFactorial | NCr | NPr => out.push(Defined(e.clone())),
@@ -113,14 +115,16 @@ impl Rewriter<'_> {
     pub(super) fn conditions(&mut self, e: &Expr) -> Option<All> {
         let mut all = Vec::new();
         self.domain(e, &mut all);
-        self.expand(all, 1)?.pop()
+        self.expand(all, Split::Never)?.pop()
     }
 
     /// Notes what the domain says isn't 0, to divide by.
     pub(super) fn learn(&mut self, domain: &All) {
         for c in domain {
-            if let Claim::NonZero(e) | Claim::Negative(e) = c
-                && let Some(p) = self.read(e, true)
+            if matches!(
+                c,
+                Claim::NonZero(_) | Claim::Sign(_, Sign { strict: true, .. })
+            ) && let Some(p) = self.read(c.expr(), true)
                 && p.as_constant().is_none()
             {
                 self.nonzero.push(p);

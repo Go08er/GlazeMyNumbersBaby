@@ -12,6 +12,11 @@
 //! think of it. Numbers are the rationals typed ([`Rat`]), sliders too;
 //! doubles only prove the sign of a constant like π − 3, by an enclosure.
 //!
+//! **Lines.** The edge of a region is drawn where F as typed is 0, and not
+//! where the fill just ends: at a pole, or where F's domain does. So each
+//! claim of a sign says which it is ([`Sign::line`]), and a quotient is
+//! taken apart by the sign of its denominator rather than made a product.
+//!
 //! **Only what helps.** Where no rule applies to the relation itself it is
 //! left as typed, its terms in their order.
 
@@ -19,6 +24,7 @@ mod domain;
 mod ends;
 mod poly;
 mod read;
+mod settle;
 mod sign;
 #[cfg(test)]
 mod tests;
@@ -28,10 +34,10 @@ use std::cmp::Ordering;
 use std::collections::VecDeque;
 
 use super::{Condition, Field, Want};
-use crate::ast::{BinOp, Expr, Func, Lit};
+use crate::ast::{Expr, Func, Lit};
 use crate::big::Rat;
 use crate::compile::{CompileOptions, fold_literals};
-use crate::simplify::{div, neg};
+use crate::simplify::div;
 use poly::{Mono, Poly};
 
 /// The largest relation that is rewritten (nodes): the work grows with the
@@ -63,10 +69,14 @@ pub(super) fn curve(f: &Expr, opts: &CompileOptions<'_>) -> Option<Vec<Vec<Condi
     any.iter().map(|all| lower(all, opts)).collect()
 }
 
-/// The condition `g < 0` (`strict`) or `g ≤ 0` as conditions that must all
-/// hold, or `None` to leave it as typed.
-pub(super) fn region(g: &Expr, strict: bool, opts: &CompileOptions<'_>) -> Option<Vec<Condition>> {
-    lower(&region_claims(g, strict, opts)?, opts)
+/// The region where all of `conditions` hold as alternatives, or `None` to
+/// leave it as typed. No two of them have a point in common but on lines.
+pub(super) fn region(
+    conditions: &[crate::equation::Condition],
+    opts: &CompileOptions<'_>,
+) -> Option<Vec<Vec<Condition>>> {
+    let any = region_claims(conditions, opts)?;
+    any.iter().map(|all| lower(all, opts)).collect()
 }
 
 fn curve_claims(f: &Expr, opts: &CompileOptions<'_>) -> Option<Any> {
@@ -75,7 +85,7 @@ fn curve_claims(f: &Expr, opts: &CompileOptions<'_>) -> Option<Any> {
     let domain = r.conditions(&f)?;
     r.learn(&domain);
     r.zero(&f)?;
-    let any = r.expand(vec![Claim::Zero(f)], MOST_ALTERNATIVES)?;
+    let any = r.expand(vec![Claim::Zero(f)], Split::Zeros(MOST_ALTERNATIVES))?;
     let mut settled = Any::new();
     for all in any {
         let Some(mut all) = r.settle(all, &domain) else {
@@ -89,25 +99,53 @@ fn curve_claims(f: &Expr, opts: &CompileOptions<'_>) -> Option<Any> {
             settled.push(all);
         }
     }
+    let settled = r.uncovered(settled);
+    r.fills_once(&settled).then_some(settled)
+}
+
+fn region_claims(
+    conditions: &[crate::equation::Condition],
+    opts: &CompileOptions<'_>,
+) -> Option<Any> {
+    let mut r = Rewriter::new(opts);
+    let (mut any, mut domain, mut typed) = (truth(true), All::new(), All::new());
+    let mut helped = false;
+    for c in conditions {
+        // (None left: a condition before never holds.)
+        let most = MOST_ALTERNATIVES / any.len().max(1);
+        if let Some(new) = r.condition(c, most) {
+            any = both(&any, &new.any)?;
+            domain.extend(new.domain);
+            helped |= new.helped;
+        } else {
+            typed.push(Claim::sign(c.g.clone(), c.strict));
+        }
+    }
+    if !helped {
+        return None;
+    }
+    let mut settled = Any::new();
+    for all in any {
+        let Some(mut all) = r.settle(all, &domain) else {
+            continue;
+        };
+        all.extend(typed.iter().cloned());
+        // Everywhere: 0 ≤ 0.
+        if all.is_empty() {
+            all.push(Claim::bound(number(0), false));
+        }
+        settled.push(all);
+    }
     Some(settled)
 }
 
-fn region_claims(g: &Expr, strict: bool, opts: &CompileOptions<'_>) -> Option<All> {
-    let g = readable(g, opts)?;
-    let mut r = Rewriter::new(opts);
-    let domain = r.conditions(&g)?;
-    let claim = Claim::sign(g, strict);
-    let holds = match r.expand(vec![claim.clone()], 1)?.pop() {
-        Some(all) if all.as_slice() == std::slice::from_ref(&claim) => return None,
-        Some(all) => r.settle(all, &domain),
-        None => None,
-    };
-    Some(match holds {
-        Some(all) if !all.is_empty() => all,
-        // Everywhere, or nowhere.
-        Some(_) => vec![Claim::NotPositive(number(0))],
-        None => vec![Claim::Negative(number(0))],
-    })
+/// What the rules make of one condition of a region.
+struct Rewritten {
+    any: Any,
+    /// Where it is defined.
+    domain: All,
+    /// Whether it isn't as it was typed.
+    helped: bool,
 }
 
 /// `e` with its constants folded exactly, if it is one to rewrite. Folded
@@ -127,13 +165,13 @@ fn lower(all: &All, opts: &CompileOptions<'_>) -> Option<Vec<Condition>> {
     let condition = |c: &Claim| {
         let (e, want) = match c {
             Claim::Zero(e) => (e.clone(), Want::Zero),
-            Claim::Negative(e) => (e.clone(), Want::Negative),
-            Claim::NotPositive(e) => (e.clone(), Want::NotPositive),
+            Claim::Sign(e, s) if s.strict => (e.clone(), Want::Negative),
+            Claim::Sign(e, _) => (e.clone(), Want::NotPositive),
             Claim::NonZero(e) => (div(number(1), e.clone()), Want::Defined),
             Claim::Defined(e) => (e.clone(), Want::Defined),
         };
         let field = Field::new(&e, opts).ok()?;
-        let line = true;
+        let line = c.has_line();
         Some(Condition { field, want, line })
     };
     all.iter().map(condition).collect()
@@ -144,28 +182,47 @@ fn lower(all: &All, opts: &CompileOptions<'_>) -> Option<Vec<Condition>> {
 #[derive(Clone, Debug, PartialEq)]
 enum Claim {
     Zero(Expr),
-    Negative(Expr),
-    NotPositive(Expr),
+    Sign(Expr, Sign),
     NonZero(Expr),
     Defined(Expr),
 }
 
+/// Below 0, or not above it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Sign {
+    /// < 0, else ≤ 0.
+    strict: bool,
+    /// Whether F as typed is 0 where this is, so that the region's edge is
+    /// a line there.
+    line: bool,
+}
+
 impl Claim {
+    /// The sign that a region is.
     fn sign(e: Expr, strict: bool) -> Claim {
-        if strict {
-            Claim::Negative(e)
-        } else {
-            Claim::NotPositive(e)
+        Claim::Sign(e, Sign { strict, line: true })
+    }
+
+    /// A sign that only bounds where the relation is looked for: the edge of
+    /// a domain, a denominator's sign, the half of a curve.
+    fn bound(e: Expr, strict: bool) -> Claim {
+        let line = false;
+        Claim::Sign(e, Sign { strict, line })
+    }
+
+    /// Whether a line is drawn where its expression is 0. (0 = 0 is an
+    /// area, and has none.)
+    fn has_line(&self) -> bool {
+        match self {
+            Claim::Zero(e) => *e != number(0),
+            Claim::Sign(_, s) => s.line,
+            Claim::NonZero(_) | Claim::Defined(_) => false,
         }
     }
 
     fn expr(&self) -> &Expr {
         match self {
-            Claim::Zero(e)
-            | Claim::Negative(e)
-            | Claim::NotPositive(e)
-            | Claim::NonZero(e)
-            | Claim::Defined(e) => e,
+            Claim::Zero(e) | Claim::Sign(e, _) | Claim::NonZero(e) | Claim::Defined(e) => e,
         }
     }
 
@@ -173,10 +230,31 @@ impl Claim {
     fn of(&self, v: &Rat) -> bool {
         match self {
             Claim::Zero(_) => v.is_zero(),
-            Claim::Negative(_) => v.is_negative(),
-            Claim::NotPositive(_) => v.is_negative() || v.is_zero(),
+            Claim::Sign(_, s) => v.is_negative() || (!s.strict && v.is_zero()),
             Claim::NonZero(_) => !v.is_zero(),
             Claim::Defined(_) => true,
+        }
+    }
+}
+
+/// Which claims may become several alternatives, and how many there may be.
+#[derive(Clone, Copy)]
+enum Split {
+    Never,
+    /// Those of `= 0`: a curve's may cross.
+    Zeros(usize),
+    /// Those of a sign: a region's must not overlap, and the rules for a
+    /// sign see to it.
+    Signs(usize),
+}
+
+impl Split {
+    fn allows(self, c: &Claim, alternatives: usize) -> bool {
+        match (self, c) {
+            (Split::Zeros(most), Claim::Zero(_)) | (Split::Signs(most), Claim::Sign(..)) => {
+                alternatives <= most
+            }
+            _ => false,
         }
     }
 }
@@ -324,9 +402,9 @@ impl<'a> Rewriter<'a> {
     }
 
     /// `all` with each claim replaced by what the rules make of it, until
-    /// none applies: at most `most` alternatives. (A claim that would make
-    /// more stays as it is.)
-    fn expand(&mut self, all: All, most: usize) -> Option<Any> {
+    /// none applies. (A claim that would make more alternatives than `split`
+    /// allows stays as it is.)
+    fn expand(&mut self, all: All, split: Split) -> Option<Any> {
         let (mut open, mut done) = (VecDeque::from([all]), Any::new());
         for _ in 0..MOST_RULES {
             let Some(mut all) = open.pop_front() else {
@@ -335,7 +413,8 @@ impl<'a> Rewriter<'a> {
             let others = open.len() + done.len();
             let step = (0..all.len()).find_map(|n| {
                 let any = self.step(&all[n])?;
-                (any.len() <= 1 || others + any.len() <= most).then_some((n, any))
+                let few = any.len() <= 1 || split.allows(&all[n], others + any.len());
+                few.then_some((n, any))
             });
             let Some((n, any)) = step else {
                 done.push(all);
@@ -355,86 +434,27 @@ impl<'a> Rewriter<'a> {
     fn step(&mut self, c: &Claim) -> Option<Any> {
         match c {
             Claim::Zero(e) => self.zero(e),
-            Claim::Negative(e) => self.sign(e, true),
-            Claim::NotPositive(e) => self.sign(e, false),
+            Claim::Sign(e, s) => self.sign(e, *s),
             Claim::NonZero(e) => self.not_zero(e),
             Claim::Defined(_) => None,
         }
     }
 
-    /// `all` and the domain of the relation as typed, without what follows
-    /// from the rest; what is 0 comes first. `None` if they contradict each
-    /// other.
-    fn settle(&mut self, all: All, domain: &All) -> Option<All> {
-        let (zeros, others): (All, All) =
-            all.into_iter().partition(|c| matches!(c, Claim::Zero(_)));
-        let (mut known, mut kept) = (Vec::new(), All::new());
-        for c in zeros {
-            let p = self.read(c.expr(), true);
-            match p.as_ref().and_then(|p| value(p, &known)) {
-                Some(v) if v.is_zero() => continue,
-                Some(_) => return None,
-                None => known.extend(p),
-            }
-            kept.push(c);
-        }
-        // Where what is kept is defined, so is what it is made of.
-        let mut carried = All::new();
-        for c in &kept {
-            carried.extend(self.conditions(c.expr()).unwrap_or_default());
-        }
-        for c in others.iter().chain(domain) {
-            let c = self.at_zero_base(c, &known);
-            if carried.contains(&c) || kept.contains(&c) {
-                continue;
-            }
-            match self.decide(&c, &known, &kept) {
-                Some(true) => {}
-                Some(false) => return None,
-                None => kept.push(c),
-            }
-        }
-        Some(kept)
-    }
-
-    /// a^b where a is known to be 0 is defined just where b > 0.
-    fn at_zero_base(&mut self, c: &Claim, known: &[Poly]) -> Claim {
-        if let Claim::Defined(Expr::Bin(BinOp::Pow, a, b)) = c
-            && Self::varies(b)
-            && let Some(a) = self.read(a, true)
-            && value(&a, known).is_some_and(|v| v.is_zero())
-        {
-            return Claim::Negative(neg((**b).clone()));
-        }
-        c.clone()
-    }
-
-    /// Whether `c` holds wherever its expression is defined, the polynomials
-    /// `known` are 0 and all of `kept` holds, if that is settled.
-    fn decide(&mut self, c: &Claim, known: &[Poly], kept: &All) -> Option<bool> {
-        if matches!(c, Claim::Defined(_)) {
-            return None;
-        }
-        let p = self.read(c.expr(), true)?;
-        if let Some(v) = value(&p, known) {
-            return Some(c.of(&v));
-        }
-        // What can't hold where p is 0 says that p isn't: xy = 1 has no
-        // x = 0, nor has xy < 0.
-        if matches!(c, Claim::NonZero(_)) {
-            for k in kept {
-                let at_zero = self.read(k.expr(), true);
-                let at_zero = at_zero.and_then(|k| value(&k, std::slice::from_ref(&p)));
-                if at_zero.is_some_and(|v| !k.of(&v)) {
-                    return Some(true);
-                }
-            }
-        }
-        match self.step(c)?.as_slice() {
-            [] => Some(false),
-            [all] if all.is_empty() => Some(true),
-            _ => None,
-        }
+    /// One condition of a region; `None` to keep it apart, as typed.
+    fn condition(&mut self, c: &crate::equation::Condition, most: usize) -> Option<Rewritten> {
+        let g = readable(&c.g, self.opts)?;
+        let domain = self.conditions(&g)?;
+        self.learn(&domain);
+        let claim = Claim::sign(g, c.strict);
+        let any = self.expand(vec![claim.clone()], Split::Signs(most))?;
+        let helped = any != [[claim]];
+        // (As typed it is its own domain: said twice, both would be open at
+        // its edge.)
+        (helped || domain.is_empty()).then_some(Rewritten {
+            any,
+            domain,
+            helped,
+        })
     }
 }
 

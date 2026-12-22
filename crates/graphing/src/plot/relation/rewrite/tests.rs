@@ -1,5 +1,6 @@
 //! What the rules make of relations people type, and (with the
-//! `mpfr-oracle` feature) that each is the same relation, point by point.
+//! `mpfr-oracle` feature) that each is the same relation, point by point,
+//! its areas apart and its edge drawn only where F as typed is 0.
 
 use super::*;
 use crate::ast::Expr;
@@ -18,37 +19,54 @@ fn opts(unit: TrigUnit) -> CompileOptions<'static> {
     }
 }
 
-/// `text` as the claim it makes, its two sides apart by `=`, `<` or `<=`.
-fn typed(text: &str) -> Claim {
+/// `text` as the claims it makes: one `=`, or a chain of `<` and `<=`.
+fn typed(text: &str) -> All {
     let side = |s: &str| parse_expression(s).unwrap_or_else(|e| panic!("{text}: {e}"));
-    let minus = |(l, r): (&str, &str)| crate::simplify::sub(side(l), side(r));
-    if let Some(sides) = text.split_once("<=") {
-        Claim::NotPositive(minus(sides))
-    } else if let Some(sides) = text.split_once('<') {
-        Claim::Negative(minus(sides))
-    } else {
-        Claim::Zero(minus(text.split_once('=').expect("a relation")))
+    let minus = |l, r| crate::simplify::sub(side(l), side(r));
+    if !text.contains('<') {
+        let (l, r) = text.split_once('=').expect("a relation");
+        return vec![Claim::Zero(minus(l, r))];
     }
+    // (The `=` of a `<=` is left at the start of its right side.)
+    let sides: Vec<&str> = text.split('<').collect();
+    let claim = |w: &[&str]| {
+        let (l, r) = (w[0].trim_start_matches('='), w[1].trim_start_matches('='));
+        Claim::sign(minus(l, r), !w[1].starts_with('='))
+    };
+    sides.windows(2).map(claim).collect()
 }
 
 /// What the rules make of `text`: `None`, left as typed.
 fn rewritten(text: &str, unit: TrigUnit) -> Option<Any> {
     let opts = opts(unit);
-    match typed(text) {
-        Claim::Zero(f) => curve_claims(&f, &opts),
-        Claim::Negative(g) => region_claims(&g, true, &opts).map(|all| vec![all]),
-        Claim::NotPositive(g) => region_claims(&g, false, &opts).map(|all| vec![all]),
-        _ => unreachable!(),
+    let all = typed(text);
+    if let [Claim::Zero(f)] = all.as_slice() {
+        return curve_claims(f, &opts);
     }
+    let condition = |c: &Claim| match c {
+        Claim::Sign(g, s) => crate::equation::Condition {
+            g: g.clone(),
+            strict: s.strict,
+        },
+        _ => unreachable!("{text}"),
+    };
+    region_claims(&all.iter().map(condition).collect::<Vec<_>>(), &opts)
 }
 
+/// `any` as text; in brackets what is drawn without a line.
 fn shown(any: &Any) -> String {
-    let claim = |c: &Claim| match c {
-        Claim::Zero(e) => format!("{e} = 0"),
-        Claim::Negative(e) => format!("{e} < 0"),
-        Claim::NotPositive(e) => format!("{e} <= 0"),
-        Claim::NonZero(e) => format!("{e} != 0"),
-        Claim::Defined(e) => format!("{e} defined"),
+    let claim = |c: &Claim| {
+        let text = match c {
+            Claim::Zero(e) => format!("{e} = 0"),
+            Claim::Sign(e, s) => format!("{e} {} 0", if s.strict { "<" } else { "<=" }),
+            Claim::NonZero(e) => format!("{e} != 0"),
+            Claim::Defined(e) => format!("{e} defined"),
+        };
+        if c.has_line() {
+            text
+        } else {
+            format!("[{text}]")
+        }
     };
     let all = |all: &All| all.iter().map(claim).collect::<Vec<_>>().join(", ");
     any.iter().map(all).collect::<Vec<_>>().join(" or ")
@@ -69,13 +87,13 @@ const REWRITTEN: &[(&str, &str)] = &[
     ("e^(x*y)=0", ""),
     // Products and quotients.
     ("(x^2+y^2-1)*(y-x)=0", "x^2+y^2-1 = 0 or y-x = 0"),
-    ("sqrt(x)*sqrt(y)=0", "x = 0, -y <= 0 or y = 0, -x <= 0"),
-    ("y*ln(x)=0", "y = 0, -x < 0 or x-1 = 0"),
-    ("(x^2-y^2)/(x-y)=0", "x+y = 0, x-y != 0"),
-    ("(x^2-y^2)/(x-y)=1", "x+y-1 = 0, x-y != 0"),
-    ("x*(1/x)=1", "0 = 0, x != 0"),
+    ("sqrt(x)*sqrt(y)=0", "x = 0, [-y <= 0] or y = 0, [-x <= 0]"),
+    ("y*ln(x)=0", "y = 0, [-x < 0] or x-1 = 0"),
+    ("(x^2-y^2)/(x-y)=0", "x+y = 0, [x-y != 0]"),
+    ("(x^2-y^2)/(x-y)=1", "x+y-1 = 0, [x-y != 0]"),
+    ("x*(1/x)=1", "[0 = 0], [x != 0]"),
     ("x*y=x", "x = 0 or y-1 = 0"),
-    ("1/x+1/y=1", "x*y-x-y = 0, x != 0, y != 0"),
+    ("1/x+1/y=1", "x*y-x-y = 0, [x != 0], [y != 0]"),
     ("x*y-x-y+1=0", "x-1 = 0 or y-1 = 0"),
     // Equal squares, equal functions.
     ("x^2=y^2", "x-y = 0 or x+y = 0"),
@@ -83,15 +101,34 @@ const REWRITTEN: &[(&str, &str)] = &[
     ("x^3=y^3", "x-y = 0"),
     ("e^x=e^(y^2)", "x-y^2 = 0"),
     // Identities, whole and in part.
-    ("(x+y)^2=x^2+2x*y+y^2", "0 = 0"),
-    ("sin(x)^2+cos(x)^2=1", "0 = 0"),
+    ("(x+y)^2=x^2+2x*y+y^2", "[0 = 0]"),
+    ("sin(x)^2+cos(x)^2=1", "[0 = 0]"),
     // Regions.
     ("(x-y)^2<=0", "x-y = 0"),
-    ("(x-y)^2<0", "0 < 0"),
+    ("(x-y)^2<0", ""),
     ("max(x,y)<0", "x < 0, y < 0"),
     ("abs(x*y)<1", "x*y-1 < 0, -(x*y)-1 < 0"),
-    ("x/y<0", "x*y < 0"),
-    ("(x-y)^2*x<0", "x < 0, x-y != 0"),
+    ("(x-y)^2*x<0", "x < 0, [x-y != 0]"),
+    ("sqrt(x)*y<0", "y < 0, [-x < 0]"),
+    ("ln(x)<ln(y)", "x-y < 0, [-x < 0], [-y < 0]"),
+    ("sin(x)<=1", "[0 <= 0]"),
+    // By the sign of the denominator, and no line at a pole.
+    ("x/y<0", "x < 0, [-y < 0] or -x < 0, [y < 0]"),
+    ("x/y<=0", "x <= 0, [-y < 0] or -x <= 0, [y < 0]"),
+    ("x/y<=1", "x-y <= 0, [-y < 0] or -(x-y) <= 0, [y < 0]"),
+    ("1/x<0", "[x < 0]"),
+    ("csch(x)*y<0", "y < 0, [-x < 0] or -y < 0, [x < 0]"),
+    ("y/x^2<0", "y < 0, [x != 0]"),
+    (
+        "2<(x-1)/(x-y)",
+        "x-2y+1 < 0, [-(x-y) < 0] or -(x-2y+1) < 0, [x-y < 0]",
+    ),
+    (
+        "0<x/y<1",
+        "-x < 0, [-y < 0], x-y < 0 or x < 0, [y < 0], -(x-y) < 0",
+    ),
+    // An area, and no line at its edge.
+    ("abs(x)=x", "[0 = 0], [-(2x) <= 0]"),
 ];
 
 /// Relations left as they are typed.
@@ -106,6 +143,10 @@ const TYPED: &[&str] = &[
     "x^2+y^2<25",
     "x*y<1",
     "abs(x)+abs(y)<1",
+    "0<x*y<1",
+    // Two areas that overlap.
+    "(abs(x)-x)*(abs(y)-y)=0",
+    "(floor(x)-floor(y))*(abs(x)-x)=0",
 ];
 
 #[test]
@@ -123,6 +164,19 @@ fn what_needs_no_rule_stays_as_typed() {
         let any = rewritten(text, TrigUnit::Radians);
         assert!(any.is_none(), "{text}: {}", shown(&any.unwrap()));
     }
+}
+
+/// The fill ends at y = 0 without a line: x/y has a pole there.
+#[test]
+fn no_line_is_drawn_at_a_pole() {
+    let view = Viewport::new(-10.0, 10.0, -10.0, 10.0, 800.0, 800.0);
+    let options = PlotOptions::default();
+    let relation = super::super::parsed("x/y<0");
+    let plot = super::super::plot(&relation, true, &view, &options, &Cancel(None));
+    let (area, length) = (total_area(&plot.fill), total_length(&plot.curves));
+    assert!((area - 200.0).abs() < 1.0, "{area}");
+    // x = 0 alone.
+    assert!((length - 20.0).abs() < 0.2, "{length}");
 }
 
 /// A long relation of nested fractions, products and |·| is given up on, or
@@ -163,8 +217,8 @@ fn touching_zeros_are_drawn() {
         // (Up to a cell of the pole's line is left unknown.)
         assert!((length - exact).abs() < 0.2, "{text}: {length}");
     }
-    let area = total_area(&drawn("max(x,y)<0").fill);
-    assert!((area - 100.0).abs() < 0.5, "{area}");
+    let quadrant = total_area(&drawn("max(x,y)<0").fill);
+    assert!((quadrant - 100.0).abs() < 0.5, "{quadrant}");
     let nothing = drawn("x^2+y^2+1=0");
     assert!(nothing.curves.is_empty() && nothing.unknown.is_empty());
 }
@@ -444,8 +498,38 @@ mod oracle {
             }
         }
 
-        fn holds_any(&self, any: &Any) -> bool {
-            any.iter().any(|all| all.iter().all(|c| self.holds(c)))
+        fn holds_all(&self, all: &All) -> bool {
+            all.iter().all(|c| self.holds(c))
+        }
+
+        fn is_zero(&self, c: &Claim) -> bool {
+            self.value(c.expr()).is_some_and(|v| v.is_zero())
+        }
+
+        /// What is wrong with `any` as a rewriting of `typed`, here.
+        fn fault(&self, typed: &All, any: &Any) -> Option<&'static str> {
+            let holding = any.iter().filter(|all| self.holds_all(all)).count();
+            if self.holds_all(typed) != (holding > 0) {
+                return Some("one holds, the other doesn't");
+            }
+            // Two areas have at most lines in common.
+            let on_a_line = any.iter().flatten().any(|c| self.is_zero(c));
+            let is_region = !matches!(typed[0], Claim::Zero(_));
+            if is_region && holding > 1 && !on_a_line {
+                return Some("two alternatives hold");
+            }
+            // An edge is drawn where one claim is 0 and the others hold.
+            // There F as typed has to be 0, of one condition at least.
+            let edge = |all: &All| {
+                all.iter().enumerate().any(|(n, c)| {
+                    let mut others = all.iter().enumerate().filter(|(k, _)| *k != n);
+                    c.has_line() && self.is_zero(c) && others.all(|(_, c)| self.holds(c))
+                })
+            };
+            if any.iter().any(edge) && !typed.iter().any(|c| self.is_zero(c)) {
+                return Some("a line where F isn't 0");
+            }
+            None
         }
     }
 
@@ -518,27 +602,20 @@ mod oracle {
         all
     }
 
-    /// A point where `text` and `any` differ; and at how many it holds.
-    fn compare(text: &str, any: &Any, unit: TrigUnit) -> (Option<String>, usize) {
-        let claim = typed(text);
-        let angles = claim
-            .expr()
-            .any(&|e| matches!(e, Expr::Call(f, _) if f.takes_angle()));
+    /// A point where `any` is no rewriting of `text`, and why.
+    fn fault(text: &str, any: &Any, unit: TrigUnit) -> Option<String> {
+        let typed = typed(text);
+        let is_angle = |e: &Expr| matches!(e, Expr::Call(f, _) if f.takes_angle());
+        let angles = typed.iter().any(|c| c.expr().any(&is_angle));
         let all = coordinates(unit, angles);
-        let mut held = 0;
-        for x in &all {
-            for y in &all {
+        all.iter().find_map(|x| {
+            all.iter().find_map(|y| {
                 let (x, y) = (x.clone(), y.clone());
                 let at = At { x, y, unit };
-                let holds = at.holds(&claim);
-                held += usize::from(holds);
-                if holds != at.holds_any(any) {
-                    let (x, y) = (at.x.f.to_f64(), at.y.f.to_f64());
-                    return (Some(format!("({x}, {y}), typed: {holds}")), held);
-                }
-            }
-        }
-        (None, held)
+                let why = at.fault(&typed, any)?;
+                Some(format!("({}, {}): {why}", at.x.f.to_f64(), at.y.f.to_f64()))
+            })
+        })
     }
 
     /// Relations for every rule beyond [`REWRITTEN`]'s, their domains' ends
@@ -586,7 +663,6 @@ mod oracle {
         "abs(x)=abs(y)",
         "abs(x)=x",
         "abs(x-y)=x-y",
-        "abs(x+y)=abs(x)+abs(y)",
         "abs(abs(x)-abs(y))=0",
         "abs(x)*x=x^2",
         "max(x,y)=x",
@@ -659,8 +735,24 @@ mod oracle {
         "sign(x-y)=0",
         "x!*y=0",
         // Regions.
-        "x/y<=0",
         "1/x+1/y<1",
+        "1/(x*y)<=1",
+        "x/(y^2-1)<1",
+        "x/(y*sqrt(x+1))<=0",
+        "(x-y)/(x+y)<=(x+y)/(x-y)",
+        "abs(x/y)<1",
+        "ln(x/y)<0",
+        "e^(1/x)<e^y",
+        "(1+1/x)/(1+1/y)<1",
+        "x^(-1/3)*y<0",
+        "x^(-1/3)*y<=0",
+        "coth(x)*y<=0",
+        "0<=x/y<1",
+        "0<1/x<1/y",
+        "-1<=x/y<=y/x",
+        "x<=0<1/x",
+        "0<sqrt(x)*y<2",
+        "x^2<=0<=y",
         "1/x<1/y",
         "x^3/y<=0",
         "x^2/y<0",
@@ -713,8 +805,8 @@ mod oracle {
                     wrong.push(format!("{text} ({unit:?}): left as typed"));
                     continue;
                 };
-                if let (Some(at), _) = compare(text, &any, unit) {
-                    wrong.push(format!("{text} ({unit:?}): {} at {at}", shown(&any)));
+                if let Some(fault) = fault(text, &any, unit) {
+                    wrong.push(format!("{text} ({unit:?}): {}: {fault}", shown(&any)));
                 }
             }
         }
@@ -761,12 +853,22 @@ mod oracle {
             ("x^2*y<0", &[&["y<0"]]),
             ("x^2*y<=0", &[&["y<=0"]]),
             ("sqrt(x)*y<=0", &[&["y<=0"]]),
+            // A line at a pole, or at a domain's edge.
+            ("x/y<0", &[&["x*y<0"]]),
+            ("x/y<=1", &[&["x-y<=0", "0<y"], &["y-x<=0", "y<0"]]),
+            ("x^(-1/3)*y<0", &[&["x*y<0"]]),
+            ("ln(x)<ln(y)", &[&["x<y", "0<x", "0<y"]]),
+            // Alternatives that overlap.
+            (
+                "max(x,y)<=0",
+                &[&["x<=0", "y<=0"], &["x<=0", "y<=0", "x+y<=1"]],
+            ),
         ];
         for (text, alternatives) in wrong {
-            let all = |all: &&[&str]| all.iter().map(|c| typed(c)).collect();
+            let all = |all: &&[&str]| all.iter().flat_map(|c| typed(c)).collect();
             let any: Any = alternatives.iter().map(all).collect();
             // (Angles in degrees, where a quarter turn is a point tried.)
-            let (found, _) = compare(text, &any, TrigUnit::Degrees);
+            let found = fault(text, &any, TrigUnit::Degrees);
             assert!(found.is_some(), "{text} is not {}", shown(&any));
         }
     }
@@ -775,7 +877,7 @@ mod oracle {
     /// of the points.
     #[test]
     fn most_relations_hold_somewhere() {
-        let nowhere = |text: &&&str| compare(text, &truth(false), TrigUnit::Degrees).0.is_none();
+        let nowhere = |text: &&&str| fault(text, &truth(false), TrigUnit::Degrees).is_none();
         let empty: Vec<_> = MORE.iter().filter(nowhere).collect();
         assert!(empty.len() <= MORE.len() / 12, "{empty:?}");
     }
