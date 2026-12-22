@@ -644,16 +644,18 @@ fn graphings_keys_are_windows_calculators() {
 }
 
 /// In a narrow window Graphing's switch is one Tab stop, and Space goes
-/// over to its other half with the focus. On Date, Down chooses the other
-/// calculation, as in Windows' combo box, and an open calendar's Ctrl+Up
-/// shows the year's months, then the decade's years, whose first is Home's.
+/// over to its other half with the focus, once however long it is held. On
+/// Date, Down chooses the other calculation, as in Windows' combo box, and
+/// an open calendar's Ctrl+Up shows the year's months, then the decade's
+/// years, whose first is Home's.
 #[test]
 fn the_switches_and_the_calendar_take_windows_keys() {
     let Some(display) = display() else {
         eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
         return;
     };
-    let steps = "clicktip:Equations;state;focuskeys:{shift+space};state;backtab;state";
+    let steps = "clicktip:Equations;state;focuskeys:{shift+space};state;backtab;state;\
+                 clicktip:Equations;focusdown:{shift+space}{shift+space};focusup:{shift+space};state";
     let got = states(&stepped(
         &display,
         "narrow",
@@ -663,6 +665,7 @@ fn the_switches_and_the_calendar_take_windows_keys() {
     assert_eq!(got[0][..2], ["focus Equations", "on Equations"]);
     assert_eq!(got[1][..2], ["focus Graph", "on Graph"]);
     assert_ne!(got[2][0], "focus Equations");
+    assert_eq!(got[3][..2], ["focus Graph", "on Graph"]);
 
     let steps = "focus:wc-toggle-group;focuskeys:{down};state;focuskeys:{ctrl+home};state;\
                  opencalendar;wait:500;focuskeys:{ctrl+up};state;\

@@ -255,17 +255,25 @@ impl ModeToggle {
             });
             let keys = gtk::EventControllerKey::new();
             keys.set_propagation_phase(gtk::PropagationPhase::Capture);
-            let other = other.downgrade();
+            // As Space comes up, as WinUI's ToggleSwitch: held, it repeats.
+            let pressed = Rc::new(Cell::new(false));
+            let down = pressed.clone();
             keys.connect_key_pressed(move |_, key, code, mods| {
                 let space = crate::keymap::key_press(key, code, mods)
                     .is_some_and(|kp| input::selects_value(&kp));
-                match other.upgrade() {
-                    Some(other) if space => {
-                        other.set_active(true);
-                        other.grab_focus();
-                        glib::Propagation::Stop
-                    }
-                    _ => glib::Propagation::Proceed,
+                down.set(space);
+                match space {
+                    true => glib::Propagation::Stop,
+                    false => glib::Propagation::Proceed,
+                }
+            });
+            let other = other.downgrade();
+            keys.connect_key_released(move |_, key, _, _| {
+                if let (gdk::Key::space | gdk::Key::KP_Space, Some(other)) = (key, other.upgrade())
+                    && pressed.take()
+                {
+                    other.set_active(true);
+                    other.grab_focus();
                 }
             });
             b.add_controller(keys);

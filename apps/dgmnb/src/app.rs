@@ -2624,6 +2624,9 @@ impl ApplicationHandler<UserEvent> for App {
                     self.key_release(&kp);
                     return;
                 }
+                if event.repeat && flips_switch(&kp, self.input.focus) {
+                    return;
+                }
                 let text = event.text.as_ref().map(|t| t.to_string());
                 self.key_press(el, kp, text);
             }
@@ -3532,6 +3535,14 @@ pub(crate) fn by_key(msg: Msg) -> Msg {
     }
 }
 
+/// Whether `kp` flips the narrow graph's switch ([`by_key`]), the focus on
+/// `focus`: once a press, as upstream's ToggleSwitch, however long Space is
+/// held.
+fn flips_switch(kp: &KeyPress, focus: Option<ui::Id>) -> bool {
+    let halves = [graph::view_half(false), graph::view_half(true)];
+    input::selects_value(kp) && focus.is_some_and(|f| halves.contains(&f))
+}
+
 /// Whether `kp` is refused before the page's own keys, given what is open
 /// over the page (`over`), as GMNB refuses it (window::route, and its
 /// calculator page's `layer_key_pressed`).
@@ -3564,6 +3575,20 @@ fn refused(kp: &KeyPress, over: Over) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Space held on the narrow graph's switch flips it once; held
+    /// elsewhere, and any other key there, it repeats as ever.
+    #[test]
+    fn a_held_space_flips_the_switch_once() {
+        let space = KeyPress::char(' ');
+        for half in [false, true].map(graph::view_half) {
+            assert!(flips_switch(&space, Some(half)));
+            assert!(flips_switch(&KeyPress::char(' ').shift(), Some(half)));
+            assert!(!flips_switch(&KeyPress::named(Named::Tab), Some(half)));
+        }
+        assert!(!flips_switch(&space, Some(id("nav"))));
+        assert!(!flips_switch(&space, None));
+    }
 
     const OPEN: Over = Over {
         sheet: false,
