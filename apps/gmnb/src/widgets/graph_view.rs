@@ -13,7 +13,7 @@
 //! Tracing lasts while the graph has the focus, the arrows moving its
 //! cursor (`appcore::graph::TraceKeys`).
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -24,14 +24,17 @@ use graphing::equation::LineStyle;
 use graphing::graph::EquationPlot;
 use graphing::grid::Grid;
 use graphing::trace::TracePoint;
-use graphing::{EquationId, Graph, Viewport};
+use graphing::{EquationId, Graph, Polyline, Viewport};
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 use gtk::{gdk, gio, glib, graphene, gsk, pango};
 
 use std::collections::BTreeMap;
 
-use appcore::graph::{TRACE_TICK, TraceKeys, trace_cursor, trace_ticks};
+use appcore::graph::{
+    NOT_ALL_DRAWN, Stripes, TRACE_TICK, TraceKeys, leaves_out, not_all_drawn, trace_cursor,
+    trace_ticks,
+};
 use appcore::metrics::graph as mg;
 use gmnb_theme::Style;
 use gmnb_theme::types::{
@@ -56,6 +59,10 @@ mod imp {
         /// The geometry shown, and the plot requests and worker job that
         /// replace it.
         pub jobs: RefCell<PlotJobs>,
+        /// What `jobs` shows, as paths on the canvas ([`GraphView::paths`]).
+        pub paths: RefCell<Option<Rc<Paths>>>,
+        /// The equations not drawn in full.
+        pub left_out: RefCell<Vec<EquationId>>,
         pub dirty: Cell<bool>,
         pub colors: RefCell<HashMap<EquationId, [f32; 3]>>,
         pub style: RefCell<Option<Rc<Style>>>,
@@ -92,6 +99,8 @@ mod imp {
                 vp: Cell::new(None),
                 anim: Cell::new(None),
                 jobs: RefCell::default(),
+                paths: RefCell::default(),
+                left_out: RefCell::default(),
                 dirty: Cell::new(true),
                 colors: RefCell::default(),
                 style: RefCell::default(),
@@ -650,6 +659,7 @@ impl GraphView {
                 let plots = graph.borrow().plot_parallel(&vp);
                 let ms = started.elapsed().as_secs_f64() * 1e3;
                 imp.jobs.borrow_mut().install(plots, ms, weight);
+                self.plots_changed();
             }
             Plan::Wait => {}
             Plan::Worker(job, cancel) => {
@@ -669,9 +679,61 @@ impl GraphView {
                     if imp.jobs.borrow_mut().finish(job, plots.ok().flatten(), ms) {
                         imp.dirty.set(true);
                     }
+                    this.plots_changed();
                     this.update_trace();
                     this.queue_draw();
                 });
+            }
+        }
+    }
+
+    /// Other plots are shown: their paths are to be made, and assistive
+    /// technology is told which equations aren't drawn in full.
+    fn plots_changed(&self) {
+        let imp = self.imp();
+        imp.paths.replace(None);
+        let (Some(vp), Some(graph)) = (imp.vp.get(), imp.graph.borrow().clone()) else {
+            return;
+        };
+        let jobs = imp.jobs.borrow();
+        let left_out: Vec<EquationId> = jobs
+            .plots
+            .iter()
+            .filter(|p| leaves_out(&p.plot, &vp))
+            .map(|p| p.id)
+            .collect();
+        let before = imp.left_out.replace(left_out.clone());
+        if before == left_out {
+            return;
+        }
+        let graph = graph.borrow();
+        let texts: Vec<&str> = left_out.iter().filter_map(|id| graph.text(*id)).collect();
+        let note = if texts.is_empty() {
+            String::new()
+        } else {
+            not_all_drawn(&texts)
+        };
+        self.update_property(&[gtk::accessible::Property::Description(&note)]);
+        if left_out.iter().any(|id| !before.contains(id)) {
+            self.announce(&note, gtk::AccessibleAnnouncementPriority::Medium);
+        }
+    }
+
+    /// The plots shown as paths on the canvas of `vp`. The same ones from
+    /// frame to frame until the plots or the view change: GTK knows a path
+    /// by its identity, and draws one again only where something else
+    /// changed (a trace moves over it), where it would draw all of a new
+    /// one, on the processor.
+    fn paths(&self, vp: &Viewport) -> Rc<Paths> {
+        let imp = self.imp();
+        let line_width = imp.line_width.get();
+        let mut kept = imp.paths.borrow_mut();
+        match kept.as_ref() {
+            Some(p) if p.vp == *vp && p.line_width == line_width => p.clone(),
+            _ => {
+                let new = Rc::new(Paths::new(&imp.jobs.borrow().plots, vp, line_width));
+                *kept = Some(new.clone());
+                new
             }
         }
     }
@@ -824,138 +886,13 @@ impl GraphView {
             draw_line(s, &layout, x, (y + cap / 2.0).round(), &label_color);
         }
 
-        // Curves.
-        let graph = imp.graph.borrow().clone();
-        let lw = imp.line_width.get() as f32;
-        let series = &style.tokens.colors.series;
-        let draw_secs = imp.draw_secs.get();
-        for (i, ep) in imp.jobs.borrow().plots.iter().enumerate() {
-            let color = imp
-                .colors
-                .borrow()
-                .get(&ep.id)
-                .copied()
-                .unwrap_or_else(|| rgb3(series[i % series.len()]));
-            let line_style = graph
-                .as_ref()
-                .map(|g| g.borrow().line_style(ep.id))
-                .unwrap_or_default();
-            let draw_p = imp
-                .draw_in
-                .borrow()
-                .get(&ep.id)
-                .filter(|_| draw_secs > 0.0)
-                .map(|t| {
-                    let p = (t.elapsed().as_secs_f32() / draw_secs).min(1.0);
-                    1.0 - (1.0 - p).powi(3)
-                })
-                .unwrap_or(1.0);
-
-            if !ep.plot.fill.is_empty() {
-                let b = gsk::PathBuilder::new();
-                for poly in &ep.plot.fill {
-                    for (k, p) in poly.iter().enumerate() {
-                        let (sx, sy) = vp.to_screen(p.x, p.y);
-                        if k == 0 {
-                            b.move_to(sx as f32, sy as f32);
-                        } else {
-                            b.line_to(sx as f32, sy as f32);
-                        }
-                    }
-                    b.close();
-                }
-                s.append_fill(
-                    &b.to_path(),
-                    gsk::FillRule::Winding,
-                    &rgba3(color, look.fill_opacity * draw_p),
-                );
-            }
-
-            let b = gsk::PathBuilder::new();
-            let mut any = false;
-            for poly in &ep.plot.curves {
-                for (k, p) in poly.iter().enumerate() {
-                    let (sx, sy) = vp.to_screen(p.x, p.y);
-                    if k == 0 {
-                        b.move_to(sx as f32, sy as f32);
-                    } else {
-                        b.line_to(sx as f32, sy as f32);
-                    }
-                    any = true;
-                }
-            }
-            if !any {
-                continue;
-            }
-            let path = b.to_path();
-            let len = if draw_p < 1.0 {
-                gsk::PathMeasure::new(&path).length()
-            } else {
-                0.0
-            };
-            let make = |width: f32| {
-                let st = gsk::Stroke::new(width);
-                st.set_line_cap(gsk::LineCap::Round);
-                st.set_line_join(gsk::LineJoin::Round);
-                let pattern: &[f32] = match (ep.plot.boundary_dashed, line_style) {
-                    (true, _) | (_, LineStyle::Dash) => &[8.0, 6.0],
-                    (_, LineStyle::Dot) => &[0.1, 5.0],
-                    (_, LineStyle::DashDot) => &[8.0, 5.0, 0.1, 5.0],
-                    (_, LineStyle::DashDotDot) => &[8.0, 5.0, 0.1, 5.0, 0.1, 5.0],
-                    _ => &[],
-                };
-                if draw_p < 1.0 {
-                    st.set_dash(&[len * draw_p, len + 1.0]);
-                } else if !pattern.is_empty() {
-                    st.set_dash(pattern);
-                }
-                st
-            };
-            // Proven holes ((x²−1)/(x−1) at 1): the curve is cut away
-            // inside an open circle.
-            let hole_r = graphing::graph::trace_point_radius(imp.line_width.get()) as f32 + 1.0;
-            let holes = || {
-                let b = gsk::PathBuilder::new();
-                for p in &ep.plot.holes {
-                    let (sx, sy) = vp.to_screen(p.x, p.y);
-                    b.add_circle(&graphene::Point::new(sx as f32, sy as f32), hole_r);
-                }
-                b.to_path()
-            };
-            let has_holes = !ep.plot.holes.is_empty();
-            if has_holes {
-                s.push_mask(gsk::MaskMode::InvertedAlpha);
-                s.append_fill(
-                    &holes(),
-                    gsk::FillRule::Winding,
-                    &rgba3([1.0, 1.0, 1.0], 1.0),
-                );
-                s.pop();
-            }
-            // A theme's glow: a blurred, wider copy under the line.
-            if let Some((blur, width, opacity)) = look.glow {
-                s.push_blur(f64::from(blur));
-                s.append_stroke(&path, &make(lw * width), &rgba3(color, opacity));
-                s.pop();
-            }
-            s.append_stroke(&path, &make(lw), &rgba3(color, 1.0));
-            if has_holes {
-                s.pop();
-                s.append_stroke(
-                    &holes(),
-                    &gsk::Stroke::new((lw * 0.75).max(1.25)),
-                    &rgba3(color, draw_p),
-                );
-            }
-        }
+        self.draw_plots(s, &style, &look, &vp);
+        self.draw_note(s, &style, &look, h);
 
         // Trace.
         if let Some((id, tp)) = imp.trace.borrow().as_ref() {
-            let color = imp
-                .colors
-                .borrow()
-                .get(id)
-                .copied()
+            let color = self
+                .color(*id)
                 .unwrap_or_else(|| rgb3(style.tokens.colors.accent));
             let (sx, sy) = (tp.screen_x as f32, tp.screen_y as f32);
             let hair = rgba3(color, look.hair_opacity);
@@ -1010,15 +947,7 @@ impl GraphView {
             if by < mg::BUBBLE_EDGE {
                 by = sy + mg::BUBBLE_OFFSET;
             }
-            let rect = graphene::Rect::new(bx, by, bw, bh);
-            surface(
-                s,
-                &rect,
-                bubble.radius,
-                &Fill::color(bubble.background),
-                bubble.border,
-                &bubble.shadow,
-            );
+            bubble.draw(s, &graphene::Rect::new(bx, by, bw, bh));
             let cap = self.cap(&bubble.font);
             let tx = bx + (bw - tw) / 2.0;
             draw_line(
@@ -1036,6 +965,253 @@ impl GraphView {
             s.append_border(&rr, &[b.width; 4], &[rgba(b.color); 4]);
         }
     }
+
+    fn color(&self, id: EquationId) -> Option<[f32; 3]> {
+        self.imp().colors.borrow().get(&id).copied()
+    }
+
+    /// How much of `id`'s curve has drawn itself in, 1 once it all has.
+    fn drawn_in(&self, id: EquationId) -> f32 {
+        let imp = self.imp();
+        let secs = imp.draw_secs.get();
+        match imp.draw_in.borrow().get(&id) {
+            Some(start) if secs > 0.0 => {
+                let p = (start.elapsed().as_secs_f32() / secs).min(1.0);
+                1.0 - (1.0 - p).powi(3)
+            }
+            _ => 1.0,
+        }
+    }
+
+    /// The plots: each one's filled region, what isn't known of it, and its
+    /// curve on top.
+    fn draw_plots(&self, s: &gtk::Snapshot, style: &Style, look: &Look, vp: &Viewport) {
+        let series = &style.tokens.colors.series;
+        for (i, p) in self.paths(vp).of.iter().enumerate() {
+            let color = self
+                .color(p.id)
+                .unwrap_or_else(|| rgb3(series[i % series.len()]));
+            let drawn = self.drawn_in(p.id);
+            if let Some(fill) = &p.fill {
+                let color = rgba3(color, look.fill_opacity * drawn);
+                s.append_fill(fill, gsk::FillRule::Winding, &color);
+            }
+            if let Some(unknown) = &p.unknown {
+                append_striped(s, unknown, &Stripes::of(i, vp), color, drawn);
+            }
+            self.draw_curve(s, look, p, color, drawn);
+        }
+    }
+
+    /// A plot's curve and its points alone, open circles where it has holes.
+    fn draw_curve(
+        &self,
+        s: &gtk::Snapshot,
+        look: &Look,
+        p: &PlotPaths,
+        color: [f32; 3],
+        drawn: f32,
+    ) {
+        let imp = self.imp();
+        let width = imp.line_width.get() as f32;
+        // The curve is cut away inside its holes ((x²−1)/(x−1) at 1).
+        if let Some(holes) = &p.holes {
+            s.push_mask(gsk::MaskMode::InvertedAlpha);
+            s.append_fill(holes, gsk::FillRule::Winding, &gdk::RGBA::WHITE);
+            s.pop();
+        }
+        if let Some(curve) = &p.curve {
+            let line_style = match imp.graph.borrow().as_ref() {
+                Some(g) => g.borrow().line_style(p.id),
+                None => LineStyle::default(),
+            };
+            let growing;
+            let dash: &[f32] = if drawn < 1.0 {
+                let length = p.length();
+                growing = [length * drawn, length + 1.0];
+                &growing
+            } else {
+                dashes(p.dashed, line_style)
+            };
+            // A theme's glow: a blurred, wider copy under the line.
+            if let Some((blur, times, opacity)) = look.glow {
+                s.push_blur(f64::from(blur));
+                s.append_stroke(curve, &stroke(width * times, dash), &rgba3(color, opacity));
+                s.pop();
+            }
+            s.append_stroke(curve, &stroke(width, dash), &rgba3(color, 1.0));
+        }
+        if let Some(points) = &p.points {
+            s.append_fill(points, gsk::FillRule::Winding, &rgba3(color, drawn));
+        }
+        if let Some(holes) = &p.holes {
+            s.pop();
+            let ring = gsk::Stroke::new((width * 0.75).max(1.25));
+            s.append_stroke(holes, &ring, &rgba3(color, drawn));
+        }
+    }
+
+    /// In the corner of the canvas, `h` high, that not everything is drawn:
+    /// a dot in the colour of each equation it is about, then the words.
+    fn draw_note(&self, s: &gtk::Snapshot, style: &Style, look: &Look, h: f32) {
+        let left_out = self.imp().left_out.borrow();
+        if left_out.is_empty() {
+            return;
+        }
+        let bubble = &look.bubble;
+        let words = self.label_layout(NOT_ALL_DRAWN, &bubble.font);
+        let dots = left_out.len() as f32 * mg::NOTE_DOT_STEP;
+        let (x, y) = (mg::BUBBLE_EDGE, h - mg::BUBBLE_EDGE - mg::BUBBLE_H);
+        let width = layout_width(&words) + dots + mg::BUBBLE_PAD;
+        bubble.draw(s, &graphene::Rect::new(x, y, width, mg::BUBBLE_H));
+
+        let (x, middle) = (x + mg::BUBBLE_PAD / 2.0, y + mg::BUBBLE_H / 2.0);
+        for (k, id) in left_out.iter().enumerate() {
+            let color = self
+                .color(*id)
+                .unwrap_or_else(|| rgb3(style.tokens.colors.fg));
+            let r = mg::NOTE_DOT_RADIUS;
+            let left = x + k as f32 * mg::NOTE_DOT_STEP;
+            let dot = graphene::Rect::new(left, middle - r, 2.0 * r, 2.0 * r);
+            s.push_rounded_clip(&gsk::RoundedRect::from_rect(dot, r));
+            s.append_color(&rgba3(color, 1.0), &dot);
+            s.pop();
+        }
+        let base = (middle + self.cap(&bubble.font) / 2.0).round();
+        draw_line(s, &words, x + dots, base, &rgba(bubble.color));
+    }
+}
+
+/// Plots as paths on a canvas: of what view, and for lines how wide.
+pub struct Paths {
+    vp: Viewport,
+    line_width: f64,
+    of: Vec<PlotPaths>,
+}
+
+/// An equation's plot, each part `None` where it has none.
+struct PlotPaths {
+    id: EquationId,
+    fill: Option<gsk::Path>,
+    unknown: Option<gsk::Path>,
+    curve: Option<gsk::Path>,
+    /// The curve's length, once asked for.
+    length: OnceCell<f32>,
+    /// The relation's points alone, filled, and the curve's holes.
+    points: Option<gsk::Path>,
+    holes: Option<gsk::Path>,
+    /// The boundary isn't part of the region.
+    dashed: bool,
+}
+
+impl Paths {
+    fn new(plots: &[EquationPlot], vp: &Viewport, line_width: f64) -> Paths {
+        let dot = graphing::graph::trace_point_radius(line_width) as f32;
+        let of = plots.iter().map(|EquationPlot { id, plot }| PlotPaths {
+            id: *id,
+            fill: path(vp, &plot.fill, true),
+            unknown: path(vp, &plot.unknown, true),
+            curve: path(vp, &plot.curves, false),
+            length: OnceCell::new(),
+            // A line of one point is a point alone (x² + y² = 0).
+            points: circles(
+                vp,
+                plot.curves.iter().filter(|l| l.len() == 1).map(|l| l[0]),
+                dot,
+            ),
+            holes: circles(vp, plot.holes.iter().copied(), dot + 1.0),
+            dashed: plot.boundary_dashed,
+        });
+        Paths {
+            vp: *vp,
+            line_width,
+            of: of.collect(),
+        }
+    }
+}
+
+impl PlotPaths {
+    fn length(&self) -> f32 {
+        let measure = |c| gsk::PathMeasure::new(c).length();
+        *self
+            .length
+            .get_or_init(|| self.curve.as_ref().map_or(0.0, measure))
+    }
+}
+
+/// `lines` on the canvas of `vp`, as one path.
+fn path(vp: &Viewport, lines: &[Polyline], closed: bool) -> Option<gsk::Path> {
+    let b = gsk::PathBuilder::new();
+    for line in lines.iter().filter(|l| l.len() > 1) {
+        for (k, p) in line.iter().enumerate() {
+            let (x, y) = vp.to_screen(p.x, p.y);
+            if k == 0 {
+                b.move_to(x as f32, y as f32);
+            } else {
+                b.line_to(x as f32, y as f32);
+            }
+        }
+        if closed {
+            b.close();
+        }
+    }
+    Some(b.to_path()).filter(|p| !p.is_empty())
+}
+
+/// A circle of radius `r` round each of `points`, as one path.
+fn circles(
+    vp: &Viewport,
+    points: impl Iterator<Item = graphing::Point>,
+    r: f32,
+) -> Option<gsk::Path> {
+    let b = gsk::PathBuilder::new();
+    for p in points {
+        let (x, y) = vp.to_screen(p.x, p.y);
+        b.add_circle(&graphene::Point::new(x as f32, y as f32), r);
+    }
+    Some(b.to_path()).filter(|p| !p.is_empty())
+}
+
+/// A curve's line: round ends and joins, `dash` as GSK takes it (empty: a
+/// whole line).
+fn stroke(width: f32, dash: &[f32]) -> gsk::Stroke {
+    let st = gsk::Stroke::new(width);
+    st.set_line_cap(gsk::LineCap::Round);
+    st.set_line_join(gsk::LineJoin::Round);
+    if !dash.is_empty() {
+        st.set_dash(dash);
+    }
+    st
+}
+
+/// The dashes of an equation's line; the boundary of a strict inequality
+/// is dashed whatever its style.
+fn dashes(boundary: bool, style: LineStyle) -> &'static [f32] {
+    match (boundary, style) {
+        (true, _) | (_, LineStyle::Dash) => &[8.0, 6.0],
+        (_, LineStyle::Dot) => &[0.1, 5.0],
+        (_, LineStyle::DashDot) => &[8.0, 5.0, 0.1, 5.0],
+        (_, LineStyle::DashDotDot) => &[8.0, 5.0, 0.1, 5.0, 0.1, 5.0],
+        _ => &[],
+    }
+}
+
+/// `area` filled with `stripes` in `color`, at `opacity`.
+fn append_striped(
+    s: &gtk::Snapshot,
+    area: &gsk::Path,
+    stripes: &Stripes,
+    color: [f32; 3],
+    opacity: f32,
+) {
+    let Some(bounds) = area.bounds() else { return };
+    let point = |(x, y)| graphene::Point::new(x, y);
+    let stops = stripes
+        .stops
+        .map(|(at, stripe)| gsk::ColorStop::new(at, rgba3(color, stripe * opacity)));
+    s.push_fill(area, gsk::FillRule::Winding);
+    s.append_repeating_linear_gradient(&bounds, &point(stripes.from), &point(stripes.to), &stops);
+    s.pop();
 }
 
 /// What the canvas is drawn with, from the style (`graph.canvas`).
@@ -1066,6 +1242,19 @@ struct Bubble {
     font: Font,
     border: Option<Border>,
     shadow: Vec<Shadow>,
+}
+
+impl Bubble {
+    fn draw(&self, s: &gtk::Snapshot, rect: &graphene::Rect) {
+        surface(
+            s,
+            rect,
+            self.radius,
+            &Fill::color(self.background),
+            self.border,
+            &self.shadow,
+        );
+    }
 }
 
 /// The parts of the record at `path`.
