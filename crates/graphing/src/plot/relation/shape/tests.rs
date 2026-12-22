@@ -209,12 +209,15 @@ fn lines_off_the_curve(p: &Picture, out: &mut Vec<String>) {
                     w[0].x + t * (w[1].x - w[0].x),
                     w[0].y + t * (w[1].y - w[0].y),
                 );
-                // Both sides of the boundary are that near.
-                let sides = (0..16)
-                    .map(|n| f64::from(n) * PI / 8.0)
-                    .filter(|a| inside(p, x + reach * a.cos(), y + reach * a.sin()))
-                    .count();
-                if (sides == 0 || sides == 16) && !undecided(p, Point::new(x, y)) {
+                // Both sides of the boundary are that near. (At a cusp one
+                // of them is thinner than any fixed step.)
+                let near = (0..6).flat_map(|halvings| {
+                    let far = reach / f64::from(1 << halvings);
+                    (0..16).map(move |n| (far, f64::from(n) * PI / 8.0))
+                });
+                let mut sides = near.map(|(r, a)| inside(p, x + r * a.cos(), y + r * a.sin()));
+                let first = sides.next();
+                if sides.all(|side| Some(side) == first) && !undecided(p, Point::new(x, y)) {
                     out.push(format!("a line off the curve at ({x}, {y})"));
                 }
             }
