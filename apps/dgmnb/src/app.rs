@@ -1766,7 +1766,7 @@ impl App {
                     && h.activated_by(&kp)
                     && let Some(m) = h.msg
                 {
-                    self.update(el, m);
+                    self.update(el, by_key(m));
                     return;
                 }
                 // Enter in a text field submits it, by the same rule.
@@ -2804,22 +2804,21 @@ pub(crate) fn draw_header(
                 if let Some(g) = graph
                     && let Some(showing_graph) = g.narrow_toggle(f.width())
                 {
-                    rbtn(
-                        f,
-                        &mut rx,
-                        appcore::icons::GRAPHING,
-                        graph::GRAPH_BUTTON,
-                        Msg::Graph(graph::Msg::ShowGraph(true)),
-                        Some(showing_graph),
-                    );
-                    rbtn(
-                        f,
-                        &mut rx,
-                        appcore::icons::FUNCTION,
-                        graph::EQUATIONS_BUTTON,
-                        Msg::Graph(graph::Msg::ShowGraph(false)),
-                        Some(!showing_graph),
-                    );
+                    for (graph, icon, name) in [
+                        (true, appcore::icons::GRAPHING, "Graph"),
+                        (false, appcore::icons::FUNCTION, "Equations"),
+                    ] {
+                        let lit = graph == showing_graph;
+                        let half = graph::view_half(graph);
+                        let show = Msg::Graph(graph::Msg::ShowGraph(graph));
+                        rbtn(f, &mut rx, icon, name, show, Some(lit));
+                        // Upstream's ToggleSwitch is one stop for Tab, and
+                        // Space alone flips it.
+                        f.space_only(half);
+                        if !lit {
+                            f.no_tab_stop(half);
+                        }
+                    }
                 }
             }
             _ => {}
@@ -3528,6 +3527,16 @@ fn switches(over: Over) -> bool {
 /// ([`input::mode_key`]) where it switches ([`switches`]).
 fn released(kp: &KeyPress, over: Over) -> Option<ViewMode> {
     input::mode_key(kp).filter(|_| switches(over))
+}
+
+/// What a key does that activates the control a click on does `msg`: the
+/// same, but the narrow graph's switch, on whose lit half the keys are, is
+/// flipped, as upstream's ToggleSwitch.
+pub(crate) fn by_key(msg: Msg) -> Msg {
+    match msg {
+        Msg::Graph(graph::Msg::ShowGraph(on)) => Msg::Graph(graph::Msg::ShowGraph(!on)),
+        msg => msg,
+    }
 }
 
 /// Whether `kp` is refused before the page's own keys, given what is open

@@ -157,10 +157,6 @@ fn msg(m: Msg) -> AppMsg {
     AppMsg::Graph(m)
 }
 
-/// The narrow window's header buttons, by their names.
-pub const GRAPH_BUTTON: &str = "Graph";
-pub const EQUATIONS_BUTTON: &str = "Equations";
-
 fn eq_field(eq: EquationId) -> ui::Id {
     id(("eq", eq))
 }
@@ -214,6 +210,12 @@ const COPY_IMAGE: &str = "Copy graph image";
 
 fn tool(k: usize) -> ui::Id {
     id(("gtool", k))
+}
+
+/// A half of the narrow window's switch, in the header: the graph's or the
+/// equations'.
+pub fn view_half(graph: bool) -> ui::Id {
+    id(("hdr", if graph { "Graph" } else { "Equations" }))
 }
 
 impl GraphPage {
@@ -357,13 +359,12 @@ impl GraphPage {
         (width < WIDE).then_some(self.show_graph)
     }
 
-    /// Where the focus lands on the page: narrow, the header's button of
-    /// what shows, wide, the first equation, as upstream's
+    /// Where the focus lands on the page: narrow, the header's switch,
+    /// wide, the first equation, as upstream's
     /// SetDefaultFocus (GraphingCalculator.xaml.cs:244-254).
     pub fn landing(&self, width: f32) -> ui::Id {
         match self.narrow_toggle(width) {
-            Some(true) => id(("hdr", GRAPH_BUTTON)),
-            Some(false) => id(("hdr", EQUATIONS_BUTTON)),
+            Some(graph) => view_half(graph),
             None => self.rows.first().map_or(id("eq-add"), |r| eq_field(r.id)),
         }
     }
@@ -707,7 +708,10 @@ impl GraphPage {
             Msg::Trace(false) => self.end_trace(),
             // The app's, which owns the fonts; its menu closes.
             Msg::CopyImage => self.popup = None,
-            Msg::ShowGraph(on) => self.show_graph = on,
+            Msg::ShowGraph(on) => {
+                self.show_graph = on;
+                *cx.focus = Some(view_half(on));
+            }
             Msg::Pad(text) => self.insert(text, cx),
         }
     }
@@ -2366,6 +2370,55 @@ mod tests {
         assert!(!g.manual && g.vp == Some(far));
         with_cx(&mut g, &mut focus, |g, cx| g.key(&ctrl('='), cx));
         assert!(g.manual && g.vp != Some(far));
+    }
+
+    /// The narrow window's switch is one stop for Tab, its lit half: Space
+    /// goes over to the other, with the focus, and Enter doesn't.
+    #[test]
+    fn space_flips_the_narrow_switch() {
+        let mut g = GraphPage::for_test(session::from_list("y=x"));
+        let mut focus = Some(view_half(false));
+        for graph in [true, false] {
+            let half = switch_stop(&g);
+            assert_eq!(Some(half.id), focus);
+            assert!(!half.activated_by(&KeyPress::named(appcore::Named::Enter)));
+            assert!(half.activated_by(&KeyPress::char(' ')));
+            let Some(AppMsg::Graph(flip)) = half.msg.map(crate::app::by_key) else {
+                panic!("the graph's own message");
+            };
+            with_cx(&mut g, &mut focus, |g, cx| g.update(flip, cx));
+            assert_eq!((g.show_graph, focus), (graph, Some(view_half(graph))));
+        }
+    }
+
+    /// Where Tab stops on the narrow window's switch, in its header: once.
+    fn switch_stop(g: &GraphPage) -> Hit {
+        let mut pm = tiny_skia::Pixmap::new(400, 46).unwrap();
+        let (mut text, mut icons, input) = (
+            crate::text::Text::new(),
+            ui::Icons::default(),
+            ui::Input::default(),
+        );
+        let mut scrolls = std::collections::HashMap::new();
+        let mut f = Frame::new(
+            crate::gfx::Canvas::new(pm.as_mut(), 1.0, false),
+            &mut text,
+            &mut icons,
+            crate::theme::Theme::new(false, None),
+            &input,
+            &mut scrolls,
+            false,
+        );
+        let (r, mode) = (
+            Rect::new(0.0, 0.0, 400.0, 46.0),
+            appcore::ViewMode::Graphing,
+        );
+        crate::app::draw_header(&mut f, r, mode, false, false, false, false, None, Some(g));
+        let halves = [view_half(true), view_half(false)];
+        let on_switch = |h: &&Hit| h.focusable && halves.contains(&h.id);
+        let stops: Vec<Hit> = f.hits.iter().filter(on_switch).cloned().collect();
+        assert_eq!(stops.len(), 1);
+        stops.into_iter().next().unwrap()
     }
 
     /// Enter goes from an equation to the next, and from the last to a new

@@ -235,7 +235,9 @@ fn focus_again(entry: &gtk::Entry) {
 
 /// The header's Equations and Graph switch in a narrow window: two round
 /// icon buttons of the header, one of them on, as DGMNB's (`rbtn` with its
-/// `on`), not a segmented control.
+/// `on`), not a segmented control. To the keys it is one control, as
+/// upstream's ToggleSwitch: Tab reaches the one that is on, and Space goes
+/// over to the other, the focus with it.
 #[derive(Clone)]
 struct ModeToggle {
     equations: gtk::ToggleButton,
@@ -249,8 +251,30 @@ impl ModeToggle {
         let graph = icon_toggle(paths::GRAPHING, "Graph");
         graph.set_group(Some(&equations));
         equations.set_active(true);
-        for b in [&equations, &graph] {
+        for (b, other) in [(&equations, &graph), (&graph, &equations)] {
             crate::window::follow_icon(hub, b, "header.button");
+            b.bind_property("active", b, "focusable")
+                .sync_create()
+                .build();
+            b.connect_clicked(|b| {
+                b.grab_focus();
+            });
+            let keys = gtk::EventControllerKey::new();
+            keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+            let other = other.downgrade();
+            keys.connect_key_pressed(move |_, key, code, mods| {
+                let space = crate::keymap::key_press(key, code, mods)
+                    .is_some_and(|kp| input::selects_value(&kp));
+                match other.upgrade() {
+                    Some(other) if space => {
+                        other.set_active(true);
+                        other.grab_focus();
+                        glib::Propagation::Stop
+                    }
+                    _ => glib::Propagation::Proceed,
+                }
+            });
+            b.add_controller(keys);
         }
         Self { equations, graph }
     }
