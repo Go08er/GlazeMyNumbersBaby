@@ -920,7 +920,8 @@ impl CalculatorPage {
     }
 
     /// The result's menu, Copy and Paste (upstream's m_displayFlyout,
-    /// Calculator.xaml.cs:373-389).
+    /// Calculator.xaml.cs:373-389), and the keys that scroll one too long
+    /// for the readout, while it has the focus.
     fn wire_display(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
         menu::attach(&self.display, move |display| {
@@ -938,6 +939,23 @@ impl CalculatorPage {
             };
             menu::copy_and_paste(display, copy, paste)
         });
+        let keys = gtk::EventControllerKey::new();
+        let display = self.display.downgrade();
+        keys.connect_key_pressed(move |_, key, code, mods| {
+            use appcore::input::{Key, Named};
+            let plain = crate::keymap::key_press(key, code, mods)
+                .filter(|kp| !(kp.ctrl || kp.shift || kp.alt));
+            let right = match plain.map(|kp| kp.key) {
+                Some(Key::Named(Named::Left)) => false,
+                Some(Key::Named(Named::Right)) => true,
+                _ => return glib::Propagation::Proceed,
+            };
+            match display.upgrade() {
+                Some(d) if d.scroll(right) => glib::Propagation::Stop,
+                _ => glib::Propagation::Proceed,
+            }
+        });
+        self.display.add_controller(keys);
     }
 
     fn wire_panel(self: &Rc<Self>) {
@@ -1319,8 +1337,14 @@ impl CalculatorPage {
                 Change::None
             }
         });
+        let was = self.display.value();
         self.display
             .set_value(&vm.display_value(), change, vm.is_error());
+        // One too long shows its first digits after an operator, its last
+        // while it is typed (CalculationResult.cs:170-200).
+        if self.display.value() != was {
+            self.display.show_end(!vm.is_operator_command());
+        }
         let error = vm.is_error();
         let new_error = !self.had_error.replace(error) && error;
         self.panel.set_memory_enabled(!error);

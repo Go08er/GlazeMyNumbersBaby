@@ -83,6 +83,9 @@
 //!   `menu`: the open menu's lines, a line `GMNB_STEPS: menu <line> |
 //!   <line>` (one that is off in brackets; `none` if none is open);
 //!   `menuline:<line>`: that line chosen, as a click on it;
+//! - `value`: what each readout on screen shows, a line `GMNB_STEPS: value
+//!   <text> | <text>`, one too long for its place with ` from <px>`: how
+//!   far it is scrolled from its start;
 //! - `sidebar`: a line `GMNB_STEPS: sidebar open` or `GMNB_STEPS: sidebar
 //!   closed`;
 //! - `mode`: the mode showing, a line `GMNB_STEPS: mode <mode>` (as
@@ -188,6 +191,7 @@ enum Step {
     FocusKeys(String),
     Menu,
     MenuLine(String),
+    Value,
     FocusRow(String),
     FocusedRow,
     Sidebar,
@@ -230,6 +234,7 @@ fn parse(spec: &str) -> VecDeque<Step> {
                 "unfocus" => return Some(Step::Unfocus),
                 "focused" => return Some(Step::Focused),
                 "menu" => return Some(Step::Menu),
+                "value" => return Some(Step::Value),
                 "focusedrow" => return Some(Step::FocusedRow),
                 "sidebar" => return Some(Step::Sidebar),
                 "mode" => return Some(Step::Mode),
@@ -424,6 +429,18 @@ fn next(win: Rc<Window>, steps: std::cell::RefCell<VecDeque<Step>>, gap: u64) {
                     .collect();
                 eprintln!("GMNB_STEPS: menu {}", lines.join(" | "));
             }
+        }
+        Step::Value => {
+            let values: Vec<String> = widgets(&win.widget().upcast())
+                .into_iter()
+                .filter(|w| w.is_drawable())
+                .filter_map(|w| w.downcast::<crate::widgets::display::Display>().ok())
+                .map(|d| match d.scrolled() {
+                    Some(from) => format!("{} from {}", d.value(), from.round()),
+                    None => d.value(),
+                })
+                .collect();
+            eprintln!("GMNB_STEPS: value {}", values.join(" | "));
         }
         Step::ClickTip(tip) => {
             let buttons: Vec<gtk::Button> = widgets(&win.widget().upcast())

@@ -1550,8 +1550,9 @@ impl App {
         true
     }
 
-    /// The arrows, Home and End with `focus` focused: the focus moves on in
-    /// its group ([`Arrows`]). True if `kp` did something.
+    /// The arrows, Home and End with `focus` focused: a result too long for
+    /// its place scrolls, and in any group ([`Arrows`]) the focus moves on.
+    /// True if `kp` did something.
     fn arrow_key(&mut self, el: &ActiveEventLoop, kp: &KeyPress, focus: Option<ui::Id>) -> bool {
         let Key::Named(key) = kp.key else {
             return false;
@@ -1571,6 +1572,16 @@ impl App {
             }
             return self.menu.is_some();
         };
+        if focus == calc::result()
+            && matches!(key, Named::Left | Named::Right)
+            && let Some(calc) = self.calc.as_mut()
+        {
+            let scrolled = calc.scroll_result(key == Named::Right);
+            if scrolled {
+                self.redraw();
+            }
+            return scrolled;
+        }
         let layer = ui::active_layer(&self.hits);
         let Some(to) = ui::arrow_target(layer, focus, key) else {
             return false;

@@ -1231,6 +1231,35 @@ fn the_menu_key_opens_the_focused_controls_menu() {
     assert_eq!((list, clear.count()), (1, 1), "{err}");
 }
 
+/// A result too long for its place scrolls with Left and Right, from its
+/// end, where typing leaves it, by 70 % of what shows
+/// (CalculationResult.cs:424-449, 465). It showed its last digits only.
+#[test]
+fn left_and_right_scroll_a_result_that_overflows() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    let err = lists_after(
+        &display,
+        "programmer",
+        &format!(
+            "keys:{{f8}}{};wait:300;value;focuskeys:{{left}};value;\
+             focuskeys:{{left}}{{left}}{{left}};value;focuskeys:{{right}};value;quit",
+            "1".repeat(64)
+        ),
+    );
+    let from: Vec<f32> = told(&err, &["value"])
+        .iter()
+        .filter_map(|v| v.split_once(" from ")?.1.parse().ok())
+        .collect();
+    let [end, left, start, right] = from[..] else {
+        panic!("{err}");
+    };
+    assert!(end > left && left > start && start == 0.0, "{from:?}");
+    assert!(right > start && right <= end, "{from:?}");
+}
+
 /// The docked lists show the sheet's last list again when an empty history
 /// is cleared (Calculator.xaml.cs:191), as Windows Calculator's do; and the
 /// focus, if it was in the list that goes, is then on the tab of the one
