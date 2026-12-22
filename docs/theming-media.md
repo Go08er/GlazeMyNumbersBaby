@@ -256,8 +256,8 @@ numbers, in Luau. A WebAssembly module ([Modules](theming.md#modules))
 interpolates the field for every pixel of a picture and only then looks
 up the colour in a **ramp** the theme gave it; the theme takes the
 picture (`picture:take`) and draws it scaled up smoothly (`draw:image`).
-GMNB's own module for this is `modules/field`, which is Swirls' paint and
-Aurora's light. (Until 0.4 the app did this itself with `draw:field` and
+GMNB's own module for this is `modules/field`, which is Swirls' paint.
+(Until 0.4 the app did this itself with `draw:field` and
 `gmnb.ramp`, which 0.4 removed: [Versions](theming.md#versions).)
 
 **The field.** A buffer of 32-bit floats (`buffer.writef32`),
@@ -373,14 +373,13 @@ second, and colouring it at `quality` 0.5 well under a millisecond; the
 same picture worked out per pixel on the processor takes some 60 ms a
 frame.
 
-The built-in theme Swirls
+Swirls, which GMNB came with up to 0.4.1
 ([`apps/gmnb/themes/swirls`](../apps/gmnb/themes/swirls/theme.luau)) is
 this grown into a theme: a grid that keeps its number of points whatever
 the window's size, a clock quantised to thirtieths of a second, the paint
 stirred where keys are pressed, and the readout's figures cut out of a
 slice of it. Read its `paint_field`, `set_ramp` and `forget` for how a
-theme drives the module. Aurora's light is the same module with one
-channel and a ramp that is only white, drawn as a mask.
+theme drives the module.
 
 ### Grain through a module
 

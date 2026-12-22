@@ -1202,7 +1202,7 @@ return {
 	author = "GMNB",
 	version = "4.1",
 	fonts = { "fonts/ZenMaruGothic-Medium.ttf", "fonts/ZenMaruGothic-Bold.ttf" },
-	credits = { { title = "Zen Maru Gothic", file = "fonts/OFL-ZenMaruGothic.txt" } },
+	credits = { { title = "Zen Maru Gothic typeface", file = "fonts/OFL-ZenMaruGothic.txt" } },
 	options = options,
 	style = style,
 	layers = {

@@ -23,10 +23,16 @@ use crate::{Engine, FunctionHandle, HostTable, ThemeError, ThemeValue};
 
 // ---- Where themes are ------------------------------------------------------
 
-/// A theme GMNB comes with: its files, which GMNB carries and writes into
-/// the themes folder ([`crate::install`]).
+/// A theme GMNB comes with, or came with: its files, which GMNB carries and
+/// writes into the themes folder ([`crate::install`]).
 pub struct BuiltIn {
     pub id: &'static str,
+    /// GMNB came with it once and doesn't any more: it isn't written for
+    /// anyone who hasn't got it, nor offered by *Restore built-in themes*,
+    /// nor marked "Comes with GMNB". Its files are carried for one thing: a
+    /// folder an older GMNB wrote and nobody changed is brought to its last
+    /// version, since what that GMNB wrote may not load in this one.
+    pub retired: bool,
     /// Its `theme.luau`; `None` for a theme that is its `theme.wasm` alone
     /// (Aurora; docs/theming-wasm.md), among its files.
     pub source: Option<&'static str>,
@@ -35,13 +41,15 @@ pub struct BuiltIn {
 }
 
 /// The themes GMNB comes with, from `apps/gmnb/themes/`, in the order
-/// Settings lists them.
-pub static BUILT_IN: [BuiltIn; 3] = [
+/// Settings lists them; then those it came with once
+/// ([`BuiltIn::retired`]).
+pub static BUILT_IN: [BuiltIn; 5] = [
     // Aurora is its theme.wasm alone (0.4; docs/theming-wasm.md):
     // built from modules/aurora by modules/build.sh, its table in the
     // module.
     BuiltIn {
         id: "aurora",
+        retired: false,
         source: None,
         files: &[
             (
@@ -59,7 +67,53 @@ pub static BUILT_IN: [BuiltIn; 3] = [
         ],
     },
     BuiltIn {
+        id: "dapple",
+        retired: false,
+        source: Some(include_str!("../../../apps/gmnb/themes/dapple/theme.luau")),
+        files: &[
+            // Its tree's shadow: built from modules/shade (modules/build.sh).
+            (
+                "shade.wasm",
+                include_bytes!("../../../apps/gmnb/themes/dapple/shade.wasm"),
+            ),
+            (
+                "fonts/YsabeauOffice.ttf",
+                include_bytes!("../../../apps/gmnb/themes/dapple/fonts/YsabeauOffice.ttf"),
+            ),
+            (
+                "fonts/OFL-YsabeauOffice.txt",
+                include_bytes!("../../../apps/gmnb/themes/dapple/fonts/OFL-YsabeauOffice.txt"),
+            ),
+        ],
+    },
+    BuiltIn {
+        id: "glaze",
+        retired: false,
+        source: Some(include_str!("../../../apps/gmnb/themes/glaze/theme.luau")),
+        files: &[
+            // Its drips and wet tiles: built from modules/glaze.
+            (
+                "glaze.wasm",
+                include_bytes!("../../../apps/gmnb/themes/glaze/glaze.wasm"),
+            ),
+            (
+                "fonts/ZenMaruGothic-Medium.ttf",
+                include_bytes!("../../../apps/gmnb/themes/glaze/fonts/ZenMaruGothic-Medium.ttf"),
+            ),
+            (
+                "fonts/ZenMaruGothic-Bold.ttf",
+                include_bytes!("../../../apps/gmnb/themes/glaze/fonts/ZenMaruGothic-Bold.ttf"),
+            ),
+            (
+                "fonts/OFL-ZenMaruGothic.txt",
+                include_bytes!("../../../apps/gmnb/themes/glaze/fonts/OFL-ZenMaruGothic.txt"),
+            ),
+        ],
+    },
+    // Sprinkles and Swirls came with 0.3 to 0.4.1.
+    BuiltIn {
         id: "sprinkles",
+        retired: true,
         source: Some(include_str!(
             "../../../apps/gmnb/themes/sprinkles/theme.luau"
         )),
@@ -100,6 +154,7 @@ pub static BUILT_IN: [BuiltIn; 3] = [
     },
     BuiltIn {
         id: "swirls",
+        retired: true,
         source: Some(include_str!("../../../apps/gmnb/themes/swirls/theme.luau")),
         files: &[
             (

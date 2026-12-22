@@ -4,7 +4,7 @@
 //! load; in a hook, that call of the hook fails, an ordinary error that
 //! switches nothing off), with an error that says
 //! so and what to use instead: a WebAssembly module the theme ships, of
-//! which GMNB's own `modules/field` (Swirls' paint, Aurora's light) and
+//! which GMNB's own `modules/field` (Swirls' paint) and
 //! `modules/grain` (Aurora's grain) are examples. The same words each time,
 //! so a hook that fails each frame is noted once.
 

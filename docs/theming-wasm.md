@@ -22,7 +22,7 @@ A theme is a folder in your themes folder, and a Rust theme is a crate of
 your own, anywhere on your machine, that builds that folder's
 `theme.wasm`. You don't change GMNB for it: no patch and no rebuild of
 the calculator, nothing in GMNB's `apps/gmnb/themes/` (which holds the
-three themes GMNB ships) or `modules/`.
+themes GMNB ships) or `modules/`.
 
 1. Rust's WebAssembly target, once: `rustup target add wasm32-unknown-unknown`.
 2. A crate, `mytheme/`, of three files:
@@ -616,7 +616,7 @@ rendered, as in Luau.
   `random`, …): use your language's own.
 - `gmnb.noise`, `gmnb.ramp`, `draw:field`: removed in 0.4. Make such a
   picture in the module and hand it over with `picture_take`, as Aurora
-  makes its grain and its light (it compiles in `modules/field`'s and
+  makes its light and its grain (for which it compiles in
   `modules/grain`'s code).
 
 ## When something goes wrong

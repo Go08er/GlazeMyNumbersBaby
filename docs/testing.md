@@ -184,7 +184,7 @@ sources that make them:
 
 ```sh
 python3 -I apps/gmnb/themes/sprinkles/make_assets.py --check   # Sprinkles' pictures
-nix develop -c modules/build.sh --check                       # Aurora's theme.wasm, Swirls' paint.wasm
+nix develop -c modules/build.sh --check                       # the themes' WebAssembly modules
 ```
 
 `modules/build.sh` (without `--check`) rebuilds the modules; their bytes
@@ -203,16 +203,16 @@ python3 -I tools/theming/control_css.py --check apps/gmnb/src/style.css
 A lean smoke and contract suite (docs/directions.md §12.13), in the
 workspace tests:
 
-- `crates/gmnb-theme/tests/smoke.rs`: Aurora, Swirls and Sprinkles load,
-  give a style light and dark, and draw a frame of each of their layers,
-  with no note.
+- `crates/gmnb-theme/tests/smoke.rs`: the three built-in themes, and the two
+  GMNB came with before, load, give a style light and dark, opaque and
+  see-through, and draw a frame of each of their layers, with no note.
 - `crates/gmnb-theme/tests/contract.rs`: a Luau theme and a WebAssembly one
   load, style, draw and reload; a folder with both files doesn't load; a
   `theme.wasm` importing what `gmnb` doesn't offer is refused, and a
   theme's module importing anything is left out; the globals a theme's Luau
   has; a built-in theme's folder from 0.3, updated as written, kept when
   changed, and left as it is while a file in it can't be read, then
-  updated; one made read-only (`0555`) is updated all the same; one in a
+  updated; a theme GMNB no longer comes with, never written nor restored; one made read-only (`0555`) is updated all the same; one in a
   themes folder made read-only is left as it is, its record too, while
   GMNB's own copy is listed once in its place, and updated once the
   themes folder can be written.
@@ -222,7 +222,7 @@ workspace tests:
   round trip, Settings and About opened while a theme compiles (two
   `#[ignore]`d tests: they need the compile still running, which depends
   on the machine), 0.3's settings file with a built-in theme 0.3 wrote
-  upgraded at start, and Swirls loaded under German, which writes
+  upgraded at start, and Glaze loaded under German, which writes
   decimals with a comma (skipped, with a note, without de_DE.UTF-8; the
   dev shell's `LOCALE_ARCHIVE` has it).
 - `apps/gmnb/tests/layer_keys.rs`, on a compositor: nine of its tests,

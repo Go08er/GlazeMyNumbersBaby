@@ -8,7 +8,8 @@ Name:           gmnb
 Version:        0.4.1
 Release:        1%{?dist}
 Summary:        GlazeMyNumbers,Baby: a pointlessly beautiful calculator
-# The Inter, Noto subset, Outfit and Jersey 10 typefaces embedded in the binary are OFL-1.1; Swirls'
+# The Inter, Noto subset, Outfit, Ysabeau Office, Zen Maru Gothic and Jersey 10 typefaces embedded
+# in the binary are OFL-1.1; Swirls'
 # swirl is adapted from ly's ColorMix (WTFPL); the rest are the crates compiled in
 # (THIRD-PARTY-LICENSES.txt), wasmtime's and Cranelift's under Apache-2.0 WITH LLVM-exception.
 License:        MIT AND OFL-1.1 AND WTFPL AND Apache-2.0 AND Apache-2.0 WITH LLVM-exception AND BSD-3-Clause AND CDLA-Permissive-2.0 AND ISC AND Unicode-3.0 AND Zlib
@@ -97,7 +98,7 @@ for id in %{app_id} %{dapp_id}; do
 done
 
 %files
-%license LICENSE THIRD-PARTY-LICENSES.txt apps/gmnb/themes/aurora/fonts/OFL-Outfit.txt apps/gmnb/themes/sprinkles/fonts/OFL-Jersey10.txt apps/gmnb/themes/swirls/credits/ColorMix.txt apps/dgmnb/assets/fonts/OFL-Inter.txt apps/dgmnb/assets/fonts/OFL-Noto.txt
+%license LICENSE THIRD-PARTY-LICENSES.txt apps/gmnb/themes/aurora/fonts/OFL-Outfit.txt apps/gmnb/themes/dapple/fonts/OFL-YsabeauOffice.txt apps/gmnb/themes/glaze/fonts/OFL-ZenMaruGothic.txt apps/gmnb/themes/sprinkles/fonts/OFL-Jersey10.txt apps/gmnb/themes/swirls/credits/ColorMix.txt apps/dgmnb/assets/fonts/OFL-Inter.txt apps/dgmnb/assets/fonts/OFL-Noto.txt
 %doc README.md
 %{_bindir}/gmnb
 %{_datadir}/applications/%{app_id}.desktop

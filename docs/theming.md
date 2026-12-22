@@ -19,14 +19,25 @@ Pictures, animations, pictures a theme computes, and sound have a chapter
 of their own: [Pictures and sound](theming-media.md). The Luau type
 definitions are in [`types/gmnb.d.luau`](../types/gmnb.d.luau).
 
-GMNB comes with three themes, which are also the best examples:
+GMNB comes with three themes, which are also good examples:
+
+- [`dapple`](../apps/gmnb/themes/dapple/theme.luau): one layer, a shadow
+  that a WebAssembly module it ships
+  ([`modules/shade`](../modules/shade/src/lib.rs)) works out, which the keys
+  stir;
+- [`glaze`](../apps/gmnb/themes/glaze/theme.luau): a background, a keypad and
+  a display layer drawn from a liquid that a module
+  ([`modules/glaze`](../modules/glaze/src/lib.rs)) moves;
+- `aurora`: a theme that is a WebAssembly module alone, built from
+  [`modules/aurora`](../modules/aurora/src/lib.rs).
+
+Two more are in the source, and show parts of the API those don't use. GMNB
+came with them up to 0.4.1:
 
 - [`sprinkles`](../apps/gmnb/themes/sprinkles/theme.luau): pictures, keys
   that move, an overlay, a scale of sounds;
 - [`swirls`](../apps/gmnb/themes/swirls/theme.luau): a picture the theme
-  computes, coloured by a WebAssembly module it ships, behind glass;
-- `aurora`: a theme that is a WebAssembly module alone, built from
-  [`modules/aurora`](../modules/aurora/src/lib.rs).
+  computes, coloured by a WebAssembly module it ships, behind glass.
 
 **A theme is trusted, as a desktop plugin is.** GMNB doesn't limit what a
 theme draws or loads, how long its code runs or how much memory it takes. A
@@ -39,7 +50,7 @@ reloaded
 
 A theme is a folder in your themes folder. You make it without changing
 GMNB: no patch and no rebuild of the calculator, and nothing in GMNB's
-`apps/gmnb/themes/` (which holds the three themes GMNB ships).
+`apps/gmnb/themes/` (which holds the themes GMNB ships).
 
 1. Make the folder. Its name is the theme's id: lower-case letters,
    digits, `-` and `_`.
@@ -251,8 +262,8 @@ nothing but their own memory and, for a `theme.wasm`, GMNB's imports.
 
 ### The themes folder
 
-GMNB carries the files of its three themes, `aurora`, `sprinkles` and
-`swirls`, and writes each one's folder into the themes folder the first
+GMNB carries the files of its three themes, `aurora`, `dapple` and
+`glaze`, and writes each one's folder into the themes folder the first
 time it starts. From then on they are folders like any other: yours to
 edit, delete or replace.
 
@@ -271,6 +282,12 @@ edit, delete or replace.
   `aurora-mine`, it lists as a theme of yours) and restore.
 - **A folder of yours with a built-in theme's id**, one GMNB didn't write,
   is never written to.
+- **Sprinkles and Swirls** came with GMNB up to 0.4.1. A folder of theirs
+  stays and works like any theme of yours: listed, chosen if it was, not
+  marked "Comes with GMNB". Deleted, neither can be restored from Settings,
+  and a new themes folder doesn't get them. GMNB still carries their last
+  versions for one thing: a folder an older GMNB wrote and you didn't
+  change is updated to them, as above.
 - **Never over anything, never through a link.** A folder is written into
   a hidden folder (`.gmnb-new-…`) and renamed into place only if nothing
   is at its name by then. A folder it replaces goes to `.gmnb-old-…`
@@ -586,7 +603,7 @@ theme's.
   over it at full strength, to do with `frame.ctx.opacity` what it likes.
   (Only the background layer takes this key; the other layers are never
   faded, and it is noted on them.) Aurora keeps its lights and lets its
-  sky go; Sprinkles' wall thins and a shop window appears.
+  sky go; Dapple keeps its shade and lets its wall go.
 
 The base look's own treatment below opacity 1, which a theme that keeps
 the base values gets too:

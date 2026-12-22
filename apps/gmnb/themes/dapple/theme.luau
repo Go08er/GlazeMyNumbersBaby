@@ -549,7 +549,7 @@ return {
 	author = "GMNB",
 	version = "1.1",
 	fonts = { "fonts/YsabeauOffice.ttf" },
-	credits = { { title = "Ysabeau Office", file = "fonts/OFL-YsabeauOffice.txt" } },
+	credits = { { title = "Ysabeau Office typeface", file = "fonts/OFL-YsabeauOffice.txt" } },
 	options = options,
 	style = style,
 	layers = {

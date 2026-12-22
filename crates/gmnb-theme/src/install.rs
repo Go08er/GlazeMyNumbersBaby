@@ -24,6 +24,11 @@
 //!   place; one that can't be removed (a folder made read-only) stays
 //!   there, and no list shows it.
 //!
+//! A theme GMNB came with once ([`BuiltIn::retired`]) is only ever brought
+//! up to date: a folder an older GMNB wrote is replaced as above, by the
+//! theme's last version, and a folder GMNB would have written before is no
+//! longer written, by a start or by [`restore`].
+//!
 //! Nothing here knows the toolkit or the settings file: the app keeps the
 //! record, and serves a built-in theme from its own copy for a run in which
 //! its folder couldn't be written, or one an older GMNB wrote couldn't be
@@ -171,11 +176,12 @@ fn changed_or<T>(e: io::Error) -> Found<T> {
 }
 
 /// The built-in themes of `built_in` with nothing at their name in
-/// `themes`: what *Restore built-in themes* brings back.
+/// `themes`: what *Restore built-in themes* brings back. (Not one GMNB
+/// doesn't come with any more: [`BuiltIn::retired`].)
 pub fn missing(themes: &Path, built_in: &[BuiltIn]) -> Vec<String> {
     built_in
         .iter()
-        .filter(|b| is_missing(&themes.join(b.id)))
+        .filter(|b| !b.retired && is_missing(&themes.join(b.id)))
         .map(|b| b.id.to_string())
         .collect()
 }
@@ -185,7 +191,7 @@ pub fn missing(themes: &Path, built_in: &[BuiltIn]) -> Vec<String> {
 ///
 /// - never written: its folder is written, unless something is at its
 ///   name (the user's; or GMNB's own, if it is exactly what GMNB carries,
-///   which is then recorded);
+///   which is then recorded); a retired one ([`BuiltIn::retired`]) isn't;
 /// - written, and gone: the user deleted it, and it stays deleted;
 /// - written, and this GMNB carries another version: the folder is
 ///   replaced if it is still exactly what GMNB wrote, else kept (the
@@ -265,6 +271,8 @@ pub fn install(themes: &Path, built_in: &[BuiltIn], record: &Record) -> Pass {
                     },
                 },
             },
+            // One GMNB no longer comes with, and never wrote here.
+            None if theme.retired => {}
             None => match fs::symlink_metadata(&target) {
                 Err(e) if e.kind() == io::ErrorKind::NotFound => write(&mut pass, themes, theme),
                 Err(e) => {
@@ -302,8 +310,8 @@ fn stand_in(pass: &mut Pass, id: String, why: String) {
 }
 
 /// *Restore built-in themes*: the folder of each theme of `built_in` with
-/// nothing at its name is written (and recorded). A folder that is there
-/// is never written to.
+/// nothing at its name is written (and recorded), but a retired one's
+/// ([`BuiltIn::retired`]). A folder that is there is never written to.
 pub fn restore(themes: &Path, built_in: &[BuiltIn], record: &Record) -> Pass {
     let mut pass = Pass {
         record: record.clone(),
@@ -311,7 +319,7 @@ pub fn restore(themes: &Path, built_in: &[BuiltIn], record: &Record) -> Pass {
     };
     sweep(themes);
     for theme in built_in {
-        if is_missing(&themes.join(theme.id)) {
+        if !theme.retired && is_missing(&themes.join(theme.id)) {
             write(&mut pass, themes, theme);
         }
     }

@@ -31,6 +31,16 @@ Files: apps/gmnb/themes/aurora/fonts/*
 Copyright: 2021 The Outfit Project Authors (https://github.com/Outfitio/Outfit-Fonts)
 License: OFL-1.1
 
+Files: apps/gmnb/themes/dapple/fonts/*
+Copyright: 2023 The Ysabeau Project Authors (https://github.com/CatharsisFonts/Ysabeau)
+License: OFL-1.1
+Comment: Ysabeau Office, a subset of the file in https://github.com/google/fonts.
+
+Files: apps/gmnb/themes/glaze/fonts/*
+Copyright: 2021 The Zen Maru Gothic Project Authors (https://github.com/googlefonts/zen-marugothic)
+License: OFL-1.1
+Comment: Zen Maru Gothic, subsets of the files in https://github.com/google/fonts.
+
 Files: apps/gmnb/themes/sprinkles/fonts/*
 Copyright: 2023 The Soft Type Project Authors (https://github.com/scfried/soft-type-jersey)
 License: OFL-1.1

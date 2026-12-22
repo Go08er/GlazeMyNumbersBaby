@@ -22,12 +22,12 @@ function-for-function and is checked against the real C++ engine.
 
 <p align="center">
   <img src="docs/screenshots/standard.png" width="49%" alt="GMNB Standard mode with history, in the Aurora theme">
-  <img src="docs/screenshots/graphing.png" width="49%" alt="GMNB Graphing mode, in the Swirls theme">
+  <img src="docs/screenshots/graphing.png" width="49%" alt="GMNB Graphing mode, in the Glaze theme">
 </p>
 <p align="center">
   <img src="docs/screenshots/programmer.png" width="24%" alt="GMNB Programmer in the default look, light">
-  <img src="docs/screenshots/currency.png" width="24%" alt="GMNB Currency, in the Sprinkles theme">
-  <img src="docs/screenshots/scientific.png" width="24%" alt="GMNB Scientific, in the Sprinkles theme, dark">
+  <img src="docs/screenshots/currency.png" width="24%" alt="GMNB Currency, in the Dapple theme">
+  <img src="docs/screenshots/scientific.png" width="24%" alt="GMNB Scientific, in the Glaze theme, light">
   <img src="docs/screenshots/themes.png" width="24%" alt="GMNB's theme settings">
 </p>
 
@@ -38,20 +38,25 @@ Every other look is a **theme**: a folder with a small
 the calculator and can draw on it, with pictures, animations and sounds
 of its own. GMNB comes with three:
 
-- **Aurora**, the look GMNB was born with: an aurora behind glass keys,
-  curtains of light drifting over a night sky, in seven palettes.
-- **Sprinkles**, an 8-bit doughnut shop: press = and your number comes out
-  glazed, with sprinkles and chip-tune sounds. Five flavours, plus System
-  (iced in your desktop's accent colour) and Freestyle (colours you pick).
-- **Swirls**, flowing paint inspired by ly's ColorMix, under a calculator
-  of dark glass; the keys stir it. Six sets of colours, plus System and
-  Freestyle.
+- **Aurora**, the look GMNB was born with, from close by: broad curtains of
+  light that fill the whole window, behind glass keys, in seven palettes.
+- **Dapple**, a calculator in the shade of a tree. The leaves are never
+  drawn, only their shadow: keys stir them, and a result shakes one loose.
+  Four trees, plus System (your desktop's accent colour) and Custom
+  (colours you pick).
+- **Glaze**, your numbers in wet ceramic glaze, thick as syrup: it gathers
+  along the lip, draws a thread and lets it go. Four glazes, plus System
+  and Custom.
 
 They are installed into your themes folder the first time GMNB starts,
 where they are folders like any you add: delete the ones you don't want
 (Settings → Theme → *Restore built-in themes* brings them back), and drag
 in new ones (*Open themes folder* opens it in your file manager). To write
 your own, read the [theme guide](docs/theming.md).
+
+Sprinkles and Swirls came with GMNB up to 0.4.1. If you have them, they stay
+in your themes folder and go on working, and nothing of yours is deleted; a
+new installation doesn't get them.
 
 **Themes are trusted, like desktop plugins.** A theme runs in a sandbox
 (no files outside its folder, no network, no processes), but GMNB doesn't
@@ -67,7 +72,7 @@ start shows the base look until you choose it again or press *Reload*.
 
 A theme is a folder of its own in your themes folder, never a change to
 GMNB's source: you don't patch or rebuild the calculator, and nothing
-goes into `apps/gmnb/themes/` (that holds the three themes GMNB ships).
+goes into `apps/gmnb/themes/` (that holds the themes GMNB ships).
 
 | | Themes folder (the folder's name is the theme's id) |
 |---|---|
@@ -94,7 +99,8 @@ A folder holds one of the two files, not both.
 ### Upgrading from 0.3: themes
 
 0.4 removed `draw:field`, `gmnb.ramp` and `gmnb.noise`. Aurora and Swirls
-as 0.3 installed them are updated. Your copies and edits of them, and any
+as 0.3 installed them are updated (Swirls too, though GMNB no longer comes
+with it). Your copies and edits of them, and any
 theme whose file calls one of the three as it loads, don't load: their
 files are kept, Settings says "Doesn't load" and why, and the base look
 shows. (A theme that calls one only in a hook loads; that hook fails, with
@@ -123,21 +129,23 @@ shares one (kept readable), no GPU, no animations, no idle CPU.
 | --- | --- | --- | --- |
 | GMNB, default (Vulkan) | 329 MiB | 252 MiB | 0.1–0.3% |
 | GMNB, software renderer (`GSK_RENDERER=cairo`) | 70 MiB | 58 MiB | 0% |
-| GMNB with a built-in theme, software renderer, once it settles | 74–79 MiB | 62–67 MiB | 0% |
+| GMNB with a built-in theme, software renderer, once it settles | 80–92 MiB | 52–73 MiB | 0% |
 | **DGMNB** | **11.7 MiB** | **8.6 MiB** | **0%** |
 | DGMNB, Graphing with three equations | 13.7 MiB | 9.5 MiB | 0% |
 | DGMNB at 2× scale (the window buffer quadruples) | 21.1 MiB | 12.8 MiB | 0% |
 | *KCalc 26.08.1, for reference (Qt 6)* | *79 MiB* | *36 MiB* | |
 
 Measured with [`tools/bench/mem.sh`](tools/bench) on NixOS with an RTX
-3070, in a headless weston session. RSS counts shared libraries in full;
-PSS splits them between the processes using them. Numbers differ with
-other GPUs, drivers and fonts, the Vulkan row most of all: it is mostly
-the driver's own memory (205 to 329 MiB RSS on that machine). DGMNB's
-toolkit was picked by measuring a bare window with keys in each candidate
-(winit + softbuffer + tiny-skia 9 MB, iced 14 MB, Slint 21 MB, GTK 4
-without libadwaita 50 MB); it draws straight into the compositor's
-shared-memory buffer and only redraws when something changes.
+3070, in a headless weston session; the built-in themes' row on a
+virtual machine without a GPU, where GMNB's own look takes 64 MiB RSS.
+RSS counts shared libraries in full; PSS splits them between the
+processes using them. Numbers differ with other GPUs, drivers and fonts,
+the Vulkan row most of all: it is mostly the driver's own memory (205 to
+329 MiB RSS on that machine). DGMNB's toolkit was picked by measuring a
+bare window with keys in each candidate (winit + softbuffer + tiny-skia
+9 MB, iced 14 MB, Slint 21 MB, GTK 4 without libadwaita 50 MB); it draws
+straight into the compositor's shared-memory buffer and only redraws
+when something changes.
 
 On Vulkan, GMNB's extra memory is nearly all the GPU driver. To trade animation
 smoothness for memory, turn off **Settings → Window → Vulkan
@@ -276,17 +284,24 @@ tools/                         C++ oracles, font subsets, benches, theming tools
 The code is MIT; see [LICENSE](LICENSE), which carries Microsoft's original
 notice. Both embed *Inter* and subsets of *Noto Sans*
 (`apps/dgmnb/assets/fonts/`); GMNB's Aurora theme brings the *Outfit*
-typeface (`apps/gmnb/themes/aurora/fonts/`) and its Sprinkles theme
-*Jersey 10* (`apps/gmnb/themes/sprinkles/fonts/`). All are under the SIL Open
-Font License. Sprinkles' pictures are drawn by a script of its own
-(`apps/gmnb/themes/sprinkles/make_assets.py`) and its sounds are recipes in
-its `theme.luau`: MIT, like the code. GMNB's Swirls theme draws a field
-inspired by and adapted from the ColorMix animation of
-[ly](https://github.com/fairyglade/ly) (WTFPL; the theme's credits are in
-`apps/gmnb/themes/swirls/credits/`), coloured by a WebAssembly module it
-ships (`paint.wasm`, built from `modules/field`); Aurora is a WebAssembly
-module of its own (`theme.wasm`, from `modules/aurora`, which compiles in
-`modules/field`'s and `modules/grain`'s code): MIT, like the code.
+typeface (`apps/gmnb/themes/aurora/fonts/`), Dapple *Ysabeau Office*
+(`apps/gmnb/themes/dapple/fonts/`) and Glaze *Zen Maru Gothic*
+(`apps/gmnb/themes/glaze/fonts/`), both subsets. All are under the SIL Open
+Font License. Aurora is a WebAssembly module (`theme.wasm`, from
+`modules/aurora`, which compiles in `modules/grain`'s code); Dapple and Glaze
+ship one each (`shade.wasm` and `glaze.wasm`, from `modules/shade` and
+`modules/glaze`): MIT, like the code.
+
+GMNB also carries the last versions of the two themes it no longer installs,
+to update folders an older GMNB wrote. Sprinkles has *Jersey 10*
+(`apps/gmnb/themes/sprinkles/fonts/`, SIL Open Font License), pictures drawn
+by a script of its own (`apps/gmnb/themes/sprinkles/make_assets.py`) and
+sounds that are recipes in its `theme.luau`: MIT, like the code. Swirls draws
+a field inspired by and adapted from the ColorMix animation of
+[ly](https://github.com/fairyglade/ly) (WTFPL; its credits are in
+`apps/gmnb/themes/swirls/credits/`), coloured by a module it ships
+(`paint.wasm`, from `modules/field`).
+
 Exchange-rate data comes from Frankfurter (central bank reference rates).
 
 Both also contain code by others:

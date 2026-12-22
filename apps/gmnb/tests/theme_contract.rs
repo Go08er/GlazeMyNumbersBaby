@@ -397,7 +397,7 @@ fn settings_opened_while_a_theme_compiles_runs_no_themes_file() {
         .lines()
         .find_map(|l| l.strip_prefix("titles: "))
         .unwrap_or_else(|| panic!("no titles: {err}"));
-    for id in ["slow", "other", "aurora", "sprinkles", "swirls"] {
+    for id in ["slow", "other", "aurora", "dapple", "glaze"] {
         assert!(titles.contains(&format!("{id}={id}")), "{id}: {titles}");
     }
     assert_eq!(names, BTreeSet::from(["slow".to_string()]), "{err}");
@@ -419,6 +419,7 @@ fn about_opened_while_a_theme_compiles_runs_no_themes_file() {
 /// says why it isn't 0.3's bytes).
 const SWIRLS_0_3: BuiltIn = BuiltIn {
     id: "swirls",
+    retired: false,
     source: Some(
         "local paint = gmnb.ramp({ colors = { '#ff0000', '#0000ff' } })\n\
          return { api = 1, name = 'Swirls' }\n",
@@ -431,8 +432,10 @@ const SWIRLS_0_3: BuiltIn = BuiltIn {
 
 /// GMNB 0.3's settings file (`data/settings-written-by-0.3.json`, Swirls
 /// chosen), with the Swirls 0.3 wrote still as it wrote it and recorded:
-/// GMNB starts with this Swirls in its place and shows it, and saves the
-/// file's settings as they were but for that record.
+/// GMNB starts with its last Swirls in its place, though it no longer comes
+/// with it, and shows it; it writes the themes it does come with and that
+/// had no folder, and saves the file's settings as they were but for that
+/// record.
 #[test]
 fn settings_and_a_built_in_theme_from_0_3_are_upgraded_at_start() {
     let display = display_or_skip!();
@@ -460,6 +463,13 @@ fn settings_and_a_built_in_theme_from_0_3_are_upgraded_at_start() {
 
     let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     settings["built_in_themes"]["swirls"] = install::digest(swirls).into();
+    // (Aurora and Sprinkles, recorded there with no folder, were deleted.)
+    for new in BUILT_IN
+        .iter()
+        .filter(|b| ["dapple", "glaze"].contains(&b.id))
+    {
+        settings["built_in_themes"][new.id] = install::digest(new).into();
+    }
     // (`pages` is what the pages hold as GMNB ends, saved from the live
     // pages: settings.rs's own test holds it to what 0.3 wrote.)
     for (key, value) in settings.as_object().unwrap() {
@@ -468,6 +478,34 @@ fn settings_and_a_built_in_theme_from_0_3_are_upgraded_at_start() {
         }
     }
     assert!(!profile.path("config/gmnb/settings.json.bad").exists());
+}
+
+/// Swirls chosen, and no folder of it nor a record: the themes folder can't
+/// be written, and the GMNB before showed its own copy. GMNB no longer comes
+/// with Swirls, and shows it still, the choice kept; Sprinkles, which isn't
+/// chosen, isn't there. Once the folder can be written, so is Swirls.
+#[test]
+fn a_chosen_theme_gmnb_no_longer_comes_with_shows_without_its_folder() {
+    use std::os::unix::fs::PermissionsExt;
+    let display = display_or_skip!();
+    let profile = Profile::new("chosen-no-folder");
+    let path = profile.path("config/gmnb/settings.json");
+    std::fs::write(&path, r#"{"active_theme":"swirls"}"#).unwrap();
+    let steps = "untilshown:swirls;styled;settings;wait:500;themes;quit";
+    for (mode, written) in [(0o555, false), (0o755, true)] {
+        std::fs::set_permissions(profile.themes(), PermissionsExt::from_mode(mode)).unwrap();
+        let err = Running::start(&display, &profile, &[("GMNB_STEPS", steps)]).finish();
+        assert!(err.contains("GMNB_STEPS: styled shown swirls "), "{err}");
+        assert!(!err.contains("\nerror: "), "{err}");
+        assert!(
+            err.contains("themes: base aurora* dapple* glaze* swirls;"),
+            "{err}"
+        );
+        assert_eq!(profile.themes().join("swirls").exists(), written, "{err}");
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved["active_theme"], "swirls");
+    }
 }
 
 // ---- Under a comma language ----------------------------------------------------
@@ -504,10 +542,10 @@ fn a_theme_loads_under_a_comma_language() {
     let env = [
         ("LC_ALL", "de_DE.UTF-8"),
         ("LANG", "de_DE.UTF-8"),
-        ("GMNB_THEME", "swirls"),
-        ("GMNB_STEPS", "untilshown:swirls;styled;quit"),
+        ("GMNB_THEME", "glaze"),
+        ("GMNB_STEPS", "untilshown:glaze;styled;quit"),
     ];
     let err = Running::start(&display, &profile, &env).finish();
-    assert!(err.contains("GMNB_STEPS: styled shown swirls "), "{err}");
+    assert!(err.contains("GMNB_STEPS: styled shown glaze "), "{err}");
     assert!(!err.contains("\nerror: "), "{err}");
 }

@@ -335,17 +335,27 @@ pub fn user_dir() -> PathBuf {
 /// (a run that touches no saved state: a screenshot's): nothing is
 /// written, and GMNB's own copies stand in for the built-in themes that
 /// have no folder.
+///
+/// A theme GMNB no longer comes with stays the user's who has it chosen,
+/// also where no folder of it was ever written (a themes folder that can't
+/// be: an older GMNB showed its own copy, and recorded nothing): for them
+/// it is still one GMNB comes with.
 pub fn install_built_ins(store: &crate::settings::Store, write: bool) -> BuiltIns {
     use crate::settings::Persist;
     let dir = user_dir();
     let record = store.data.borrow().built_in_record();
+    let chosen = store.data.borrow().active_theme.clone();
+    let built_in = themes::BUILT_IN.each_ref().map(|b| themes::BuiltIn {
+        retired: b.retired && b.id != chosen,
+        ..*b
+    });
     if !write {
         return BuiltIns {
-            embedded: install::missing(&dir, &themes::BUILT_IN),
+            embedded: install::missing(&dir, &built_in),
             installed: record.into_keys().collect(),
         };
     }
-    let pass = install::install(&dir, &themes::BUILT_IN, &record);
+    let pass = install::install(&dir, &built_in, &record);
     for line in &pass.failed {
         eprintln!("gmnb: {line}");
     }
@@ -671,7 +681,7 @@ impl Hub {
                 Ok(meta) => (meta.name, meta.description.unwrap_or_default(), None),
                 Err(e) => (l.id.clone(), String::new(), Some(e)),
             };
-            let built_in = themes::BUILT_IN.iter().any(|b| b.id == l.id);
+            let built_in = themes::BUILT_IN.iter().any(|b| b.id == l.id && !b.retired);
             let comes_with = built_in
                 && match l.origin {
                     Origin::BuiltIn => true,
@@ -2120,8 +2130,18 @@ fn credits(sources: &[Source]) -> Vec<(String, String)> {
 /// What the built-in themes credit, as their own files give it: the theme,
 /// the title and the text's file. (`every_built_in_credit_is_in_every_package`
 /// holds it to what they give.)
-const BUILT_IN_CREDITS: [(&str, &str, &str); 3] = [
+const BUILT_IN_CREDITS: [(&str, &str, &str); 5] = [
     ("aurora", "Outfit typeface", "fonts/OFL-Outfit.txt"),
+    (
+        "dapple",
+        "Ysabeau Office typeface",
+        "fonts/OFL-YsabeauOffice.txt",
+    ),
+    (
+        "glaze",
+        "Zen Maru Gothic typeface",
+        "fonts/OFL-ZenMaruGothic.txt",
+    ),
     ("sprinkles", "Jersey 10 typeface", "fonts/OFL-Jersey10.txt"),
     (
         "swirls",

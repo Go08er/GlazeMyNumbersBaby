@@ -6,17 +6,19 @@
 //! a module's trap ends; the globals a theme's Luau has; and the upgrade
 //! from 0.3 of a built-in theme's folder, one with a file that can't be read
 //! for the moment, one made read-only, and one in a themes folder made
-//! read-only, for which GMNB's own copy is served meanwhile. The modules are
-//! made byte by byte, as sandbox.rs makes its own.
+//! read-only, for which GMNB's own copy is served meanwhile; a theme GMNB
+//! doesn't come with any more; and Aurora's options. The modules are made
+//! byte by byte, as sandbox.rs makes its own.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use gmnb_theme::encoded::{NUMBER, STRING, TABLE};
 use gmnb_theme::install::{self, Record};
 use gmnb_theme::layer::{Failure, Frame, LayerKind};
-use gmnb_theme::theme::{BUILT_IN, BuiltIn, Source, Theme};
-use gmnb_theme::{Ctx, Engine, Op, ThemeError, ThemeValue};
+use gmnb_theme::theme::{self, BUILT_IN, BuiltIn, Source, Theme};
+use gmnb_theme::{Ctx, Engine, Op, OptionValue, ThemeError, ThemeValue};
 
 /// A folder of the test's own, gone when dropped.
 struct Dir(PathBuf);
@@ -288,6 +290,7 @@ fn the_globals_left() {
 /// Swirls are in the checks kept outside the repository.)
 const SWIRLS_0_3: BuiltIn = BuiltIn {
     id: "swirls",
+    retired: false,
     source: Some(
         "local paint = gmnb.ramp({ colors = { '#ff0000', '#0000ff' } })\n\
          return { api = 1, name = 'Swirls' }\n",
@@ -319,7 +322,7 @@ fn a_built_in_theme_from_0_3_is_updated_and_a_changed_copy_says_why_it_broke() {
             pass.failed.is_empty() && pass.embedded.is_empty(),
             "{pass:?}"
         );
-        assert_eq!(pass.written, ["aurora", "sprinkles"], "{pass:?}");
+        assert_eq!(pass.written, ["aurora", "dapple", "glaze"], "{pass:?}");
         let loaded = Theme::load_ready(Source::folder("swirls", &themes.join("swirls")));
         if changed {
             assert!(pass.updated.is_empty(), "{pass:?}");
@@ -507,13 +510,15 @@ fn a_built_in_folder_from_0_3_made_read_only_is_updated() {
         swirls_served(&themes, &pass.embedded),
         [Some(folder.clone())]
     );
-    // Listed: the built-in themes' folders, and nothing left beside them.
+    // Listed: the built-in themes' folders and Swirls', and nothing left
+    // beside them.
     let listed: Vec<_> = gmnb_theme::theme::discover(Some(&themes), &pass.embedded, None)
         .iter()
         .map(|s| (s.id.clone(), s.dir().map(PathBuf::from)))
         .collect();
     let built_in: Vec<_> = BUILT_IN
         .iter()
+        .filter(|b| !b.retired || b.id == "swirls")
         .map(|b| (b.id.to_string(), Some(themes.join(b.id))))
         .collect();
     assert_eq!(listed, built_in);
@@ -580,6 +585,95 @@ fn a_built_in_folder_from_0_3_that_cant_be_replaced_stands_in_gmnbs_own_copy() {
         swirls_served(&themes, &next.embedded),
         [Some(folder.clone())]
     );
+}
+
+// ---- Themes GMNB came with, and Aurora's options --------------------------------
+
+/// Sprinkles and Swirls, which GMNB came with up to 0.4.1, are nobody's who
+/// hasn't got them: a start doesn't write them, *Restore built-in themes*
+/// neither offers nor writes them, and one that was deleted stays so. A
+/// folder of theirs as the last GMNB that came with them wrote it stays, to
+/// the byte, is listed after the built-in themes, and loads.
+#[test]
+fn a_theme_gmnb_no_longer_comes_with_stays_and_is_never_written() {
+    let come_with = ["aurora", "dapple", "glaze"];
+    let retired: Vec<&BuiltIn> = BUILT_IN.iter().filter(|b| b.retired).collect();
+    let ids: Vec<&str> = retired.iter().map(|b| b.id).collect();
+    assert_eq!(ids, ["sprinkles", "swirls"]);
+
+    // Someone new.
+    let dir = Dir::new("retired-new");
+    let themes = dir.0.join("themes");
+    assert_eq!(install::missing(&themes, &BUILT_IN), come_with);
+    let pass = install::install(&themes, &BUILT_IN, &Record::new());
+    assert_eq!(pass.written, come_with, "{pass:?}");
+    assert!(install::missing(&themes, &BUILT_IN).is_empty());
+    std::fs::remove_dir_all(themes.join("glaze")).unwrap();
+    let back = install::restore(&themes, &BUILT_IN, &pass.record);
+    assert_eq!(back.written, ["glaze"], "{back:?}");
+    for id in &ids {
+        assert!(!themes.join(id).exists(), "{id}");
+        assert!(!back.record.contains_key(*id), "{id}");
+    }
+
+    // Someone who had them from the GMNB before, and deleted Sprinkles.
+    let before: Vec<BuiltIn> = retired
+        .iter()
+        .map(|b| BuiltIn {
+            id: b.id,
+            retired: false,
+            source: b.source,
+            files: b.files,
+        })
+        .collect();
+    let dir = Dir::new("retired-had");
+    let themes = dir.0.join("themes");
+    let had = install::install(&themes, &before, &Record::new());
+    assert_eq!(had.written, ids, "{had:?}");
+    std::fs::remove_dir_all(themes.join("sprinkles")).unwrap();
+    let swirls = listing(&themes.join("swirls"));
+    for pass in [
+        install::install(&themes, &BUILT_IN, &had.record),
+        install::restore(&themes, &BUILT_IN, &had.record),
+    ] {
+        assert!(
+            pass.updated.is_empty() && pass.failed.is_empty() && pass.embedded.is_empty(),
+            "{pass:?}"
+        );
+        assert!(!themes.join("sprinkles").exists());
+        assert_eq!(listing(&themes.join("swirls")), swirls);
+        assert_eq!(pass.record["swirls"], had.record["swirls"]);
+    }
+    let listed: Vec<String> = gmnb_theme::theme::discover(Some(&themes), &[], None)
+        .iter()
+        .map(|s| s.id.clone())
+        .collect();
+    assert_eq!(listed, ["aurora", "dapple", "glaze", "swirls"]);
+    let loaded = Theme::load_ready(Source::folder("swirls", &themes.join("swirls")));
+    let theme = loaded.unwrap_or_else(|e| panic!("{e}"));
+    assert!(theme.notes.is_empty(), "{:#?}", theme.notes);
+}
+
+/// Aurora takes every option a GMNB before saved for it, 0.2's palettes
+/// (settings.rs moves them over) among them, and has no other.
+#[test]
+fn aurora_takes_the_options_saved_for_the_one_before() {
+    let theme = Theme::load_ready(Source::built_in("aurora").unwrap()).unwrap();
+    let text = |s: &str| OptionValue::Text(s.into());
+    for palette in [
+        "aurora", "ember", "abyss", "orchard", "graphite", "system", "custom",
+    ] {
+        let saved = BTreeMap::from([
+            ("living".to_string(), OptionValue::Bool(false)),
+            ("palette".to_string(), text(palette)),
+            ("primary".to_string(), text("#336699")),
+            ("secondary".to_string(), text("#aabbcc")),
+        ]);
+        assert_eq!(theme::complete_options(&theme.def.options, &saved), saved);
+    }
+    let default = theme::complete_options(&theme.def.options, &BTreeMap::new());
+    assert_eq!(default["living"], OptionValue::Bool(true));
+    assert_eq!(default["palette"], text("aurora"));
 }
 
 // ---- The modules, byte by byte -------------------------------------------------

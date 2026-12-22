@@ -1,7 +1,8 @@
-//! The shipped themes' smoke test (docs/directions.md §12.13): Aurora,
-//! Swirls and Sprinkles, from GMNB's own copies, each load with their
-//! modules compiled, give a style light and dark, and draw a frame of each
-//! of their layers, with no note, no error and nothing printed.
+//! The shipped themes' smoke test (docs/directions.md §12.13): the
+//! built-in themes, and the two GMNB came with before (`BuiltIn::retired`),
+//! from GMNB's own copies, each load with their modules compiled, give a
+//! style light and dark, opaque and see-through, and draw a frame of each of
+//! their layers, with no note, no error and nothing printed.
 //!
 //! What a theme draws is not checked here, only that it draws: the
 //! thorough checks of each theme are kept outside the repository (AGENTS.md
@@ -64,8 +65,8 @@ fn shipped(id: &str) -> Theme {
     theme
 }
 
-/// Each layer `id` has is drawn once, light and dark, at its options'
-/// defaults; and its style is worked out first.
+/// Each layer `id` has is drawn once, light and dark, opaque and
+/// see-through, at its options' defaults; and its style is worked out first.
 fn smoke(id: &str, name: &str, layers: &[LayerKind]) {
     let mut theme = shipped(id);
     assert_eq!(theme.def.meta.name, name);
@@ -76,9 +77,10 @@ fn smoke(id: &str, name: &str, layers: &[LayerKind]) {
     assert_eq!(has, layers, "{id}'s layers");
     let cells = cells();
     let glyphs = glyphs();
-    for dark in [false, true] {
+    for (dark, opacity) in [(false, 1.0), (true, 1.0), (false, 0.1), (true, 0.1)] {
         let ctx = Ctx {
             dark,
+            opacity,
             options: theme::complete_options(&theme.def.options, &Default::default()),
             ..Ctx::default()
         };
@@ -114,9 +116,12 @@ fn smoke(id: &str, name: &str, layers: &[LayerKind]) {
             });
             match theme.draw(kind, &ctx, &frame) {
                 // (A layer may rest, drawing nothing, while nothing
-                // happens: the background never does.)
+                // happens: the background never does, but for Glaze's in an
+                // opaque window, where the window's own colour is the wall.)
                 Ok(drawn) => assert!(
-                    kind != LayerKind::Background || !drawn.list.ops.is_empty(),
+                    kind != LayerKind::Background
+                        || !drawn.list.ops.is_empty()
+                        || (id == "glaze" && opacity == 1.0),
                     "{id}'s background dark={dark} drew nothing"
                 ),
                 Err(Failure::Failed(e)) => panic!("{id} {} dark={dark}: {e}", kind.name()),
@@ -139,6 +144,18 @@ fn smoke(id: &str, name: &str, layers: &[LayerKind]) {
 fn aurora_loads_styles_and_draws() {
     use LayerKind::*;
     smoke("aurora", "Aurora", &[Background, Keypad, Display]);
+}
+
+#[test]
+fn dapple_loads_styles_and_draws() {
+    use LayerKind::*;
+    smoke("dapple", "Dapple", &[Background]);
+}
+
+#[test]
+fn glaze_loads_styles_and_draws() {
+    use LayerKind::*;
+    smoke("glaze", "Glaze", &[Background, Keypad, Display]);
 }
 
 #[test]

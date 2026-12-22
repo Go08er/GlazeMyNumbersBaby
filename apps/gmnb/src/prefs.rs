@@ -2453,6 +2453,14 @@ mod tests {
                 include_str!("../themes/aurora/fonts/OFL-Outfit.txt"),
             ),
             (
+                "Ysabeau Office typeface",
+                include_str!("../themes/dapple/fonts/OFL-YsabeauOffice.txt"),
+            ),
+            (
+                "Zen Maru Gothic typeface",
+                include_str!("../themes/glaze/fonts/OFL-ZenMaruGothic.txt"),
+            ),
+            (
                 "Jersey 10 typeface",
                 include_str!("../themes/sprinkles/fonts/OFL-Jersey10.txt"),
             ),
