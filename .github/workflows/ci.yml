@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   test:
-    name: Tests, Nix build, flake check
+    name: Tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -107,11 +107,27 @@ jobs:
           # toolchain's build, so a nixpkgs or Rust update must rebuild the
           # modules (nix develop -c modules/build.sh) in the same commit.
           nix develop -c modules/build.sh --check
+
+  # (Clippy and the packages beside the tests, not after them: the whole
+  # takes as long as its longest job.)
+  clippy:
+    name: Clippy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: cachix/install-nix-action@91f6a0f59e94dfb2cfed0f4000f36a68ead1d20c # v31.11.4
       - name: Clippy (all targets, warnings are errors)
         run: |
           nix develop -c cargo clippy --workspace --all-targets --locked -- -D warnings
           nix develop -c cargo clippy -p graphing --all-targets --features mpfr-oracle \
             --locked -- -D warnings
+
+  nix:
+    name: Nix packages, flake check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: cachix/install-nix-action@91f6a0f59e94dfb2cfed0f4000f36a68ead1d20c # v31.11.4
       - name: Nix packages
         run: nix build -L .#gmnb .#dgmnb
       - name: Flake check
