@@ -458,7 +458,8 @@ local function draw_pour(draw: Draw, frame: Frame, failed: boolean): Again
 	for i = 0, 8 do band(low + 3 * i, 3, 0.9 - 0.1 * i) end
 
 	local tall = ABOVE + p.down
-	local scale = math.min(2, math.sqrt(390000 / (w * tall)))
+	-- (No wider than 4096: the module draws no wider one, and there would be no lip.)
+	local scale = math.min(2, math.sqrt(390000 / (w * tall)), 4096 / w)
 	local pw, ph = math.floor(w * scale / 4) * 4, math.floor(tall * scale)
 	ready_inks(ctx, g, a)
 	local begins, ends = ABOVE - (1 - FADE[1]) * h, ABOVE - (1 - FADE[2]) * h

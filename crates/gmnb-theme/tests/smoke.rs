@@ -8,12 +8,12 @@
 //! thorough checks of each theme are kept outside the repository (AGENTS.md
 //! says where).
 
-use gmnb_theme::Ctx;
 use gmnb_theme::events::KeyKind;
 use gmnb_theme::layer::{
     DisplayValue, Failure, Frame, GlyphBox, Glyphs, KeyCell, Keys, LayerKind, Role,
 };
 use gmnb_theme::theme::{self, Source, Theme};
+use gmnb_theme::{Ctx, Op};
 
 /// A keypad of 4 rows of 4, the equals key last.
 fn cells() -> Vec<KeyCell> {
@@ -172,4 +172,59 @@ fn sprinkles_loads_styles_and_draws() {
         "Sprinkles",
         &[Background, Keypad, Display, Overlay],
     );
+}
+
+/// The pictures layer `kind` of `theme` draws in a frame of this size with
+/// "123" in its readout: where each lies, and whether it shows anything (a
+/// module's that was never taken doesn't, and is no error).
+fn pictures(theme: &mut Theme, kind: LayerKind, w: f32, h: f32) -> Vec<([f32; 4], bool)> {
+    let ctx = Ctx {
+        options: theme::complete_options(&theme.def.options, &Default::default()),
+        ..Ctx::default()
+    };
+    theme.style(&ctx).unwrap();
+    let glyphs = glyphs();
+    let mut frame = Frame::sized(w, h);
+    frame.value = Some(DisplayValue {
+        readout: 1,
+        version: 1,
+        text: "123",
+        glyphs: &glyphs,
+        band: [0.0, 36.0, w, 48.0],
+        error: false,
+        align_end: true,
+        role: Role::Calculator,
+        change: None,
+        previous: None,
+    });
+    let Ok(drawn) = theme.draw(kind, &ctx, &frame) else {
+        panic!("{} at {w} by {h}", kind.name());
+    };
+    drawn
+        .list
+        .ops
+        .iter()
+        .filter_map(|op| match op {
+            Op::Image { rect, canvas, .. } => {
+                let shows = canvas
+                    .as_ref()
+                    .is_some_and(|c| c.pixels.iter().any(|b| *b > 0));
+                Some((*rect, shows))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Glaze's lip under the readout is there however wide the window is: its
+/// module refused a picture wider than 2048, so a maximised window had none.
+#[test]
+fn glaze_has_its_lip_in_a_wide_window() {
+    for w in [348.0, 1588.0, 3828.0] {
+        let lip = pictures(&mut shipped("glaze"), LayerKind::Display, w, 118.0);
+        assert!(
+            !lip.is_empty() && lip.iter().all(|(rect, shows)| *shows && rect[2] >= w),
+            "{w} wide: {lip:?}"
+        );
+    }
 }

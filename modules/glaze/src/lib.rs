@@ -11,6 +11,8 @@ use simd::V;
 use wet::{WETS, Wet};
 
 const MAX: usize = 400 * 1024;
+/// The widest picture of the lip.
+const ACROSS: usize = 4096;
 const RUNS: usize = 8;
 const CELLS: usize = 120;
 const ROWS: usize = 512;
@@ -20,9 +22,9 @@ const KEYS: usize = 96;
 /// outside it, falling off evenly.
 static mut SWELL: [f32; MAX] = [0.0; MAX];
 static mut IMAGE: [u32; MAX] = [0; MAX];
-static mut LINE: [[f32; 2048]; 2] = [[0.0; 2048]; 2];
+static mut LINE: [[f32; ACROSS]; 2] = [[0.0; ACROSS]; 2];
 /// Soft unevenness of the film, row by row; it creeps down into the lip.
-static mut STREAK: [[f32; 2048]; 6] = [[0.0; 2048]; 6];
+static mut STREAK: [[f32; ACROSS]; 6] = [[0.0; ACROSS]; 6];
 /// x, y, width, height, corner, and three more numbers of each tile: `tones`.
 static mut KEY: [f32; KEYS * 8] = [0.0; KEYS * 8];
 /// Thin, coat, deep: red, green, blue, opacity each; the shadow's opacity, the
@@ -837,7 +839,7 @@ pub extern "C" fn film(
     whole: u32,
 ) -> u32 {
     let (w, h) = (w as usize & !3, h as usize);
-    if w < 8 || h < 3 || w > 2048 || h > ROWS || w * h > MAX {
+    if w < 8 || h < 3 || w > ACROSS || h > ROWS || w * h > MAX {
         return 0;
     }
     unsafe {
