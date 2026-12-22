@@ -192,7 +192,8 @@ impl CalculatorPage {
         let sheet = adw::BottomSheet::builder()
             .content(&column)
             .sheet(&sheet_holder)
-            .show_drag_handle(true)
+            // It would lie over the tabs (and DGMNB's has none).
+            .show_drag_handle(false)
             .build();
         sheet_holder.append(&panel.root);
 
