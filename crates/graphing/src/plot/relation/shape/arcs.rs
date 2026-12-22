@@ -71,6 +71,8 @@ pub(super) struct Arcs {
 pub(super) struct Edge {
     /// Its ends, the lower number first.
     pub ends: (u32, u32),
+    /// The condition whose zeros these are.
+    pub condition: usize,
     /// F is monotone along it.
     once: bool,
     /// The largest doubt its cells can do with.
@@ -204,8 +206,12 @@ fn slopes((by_along, by_across): (Interval, Interval)) -> Option<Interval> {
 
 /// Finds the arcs of one condition.
 pub(super) struct Tracer<'a> {
+    /// The condition's number.
+    condition: usize,
     probe: Probe<'a>,
     want: Want,
+    /// Whether its arcs are drawn.
+    line: bool,
     scale: Scale,
     grid: &'a mut Grid,
     fill: &'a mut Outline,
@@ -217,14 +223,17 @@ pub(super) struct Tracer<'a> {
 
 impl<'a> Tracer<'a> {
     pub(super) fn new(
+        number: usize,
         condition: &'a Condition,
         scale: Scale,
         grid: &'a mut Grid,
         fill: &'a mut Outline,
     ) -> Tracer<'a> {
         Tracer {
+            condition: number,
             probe: Probe(&condition.field),
             want: condition.want,
+            line: condition.line,
             scale,
             sides: vec![None; grid.corners()],
             chords: 0,
@@ -301,6 +310,7 @@ impl<'a> Tracer<'a> {
                 let ends = (a.min(b), a.max(b));
                 edges.push(Edge {
                     ends,
+                    condition: self.condition,
                     once: arc.once || self.line(ends).runs != arc.along,
                     enough: arc.doubt,
                     zeros: 0..0,
@@ -524,7 +534,8 @@ impl<'a> Tracer<'a> {
                 return None;
             }
             let inner = first..self.grid.end();
-            pieces.push(Piece { ends, inner });
+            let drawn = self.line;
+            pieces.push(Piece { ends, inner, drawn });
         }
         if self.want != Want::Zero {
             self.fill_inside(&stops, &pieces);

@@ -11,18 +11,20 @@ pub(super) struct Piece {
     pub ends: [u32; 2],
     /// The points between them, from the first end to the second.
     pub inner: Range<u32>,
+    /// Whether it is part of a line, or only an edge of the fill.
+    pub drawn: bool,
 }
 
 const NONE: u32 = u32::MAX;
 
-/// The lines `pieces` make. One that closes ends with the very point it
-/// starts with. Points are numbered from the left, so each line starts at
-/// its left end, whatever order the cells came in.
+/// The lines the drawn ones of `pieces` make. One that closes ends with the
+/// very point it starts with. The points on edges are numbered from the
+/// left, so a line starts at its left end, whatever order the cells came in.
 pub(super) fn join(grid: &Grid, pieces: &[Piece]) -> Vec<Polyline> {
     // At each point the pieces that end there: at most two, one from each
     // side of the edge it is on.
     let mut at = vec![[NONE; 2]; grid.end() as usize];
-    for (k, p) in pieces.iter().enumerate() {
+    for (k, p) in pieces.iter().enumerate().filter(|(_, p)| p.drawn) {
         for end in p.ends {
             let here = &mut at[end as usize];
             here[usize::from(here[0] != NONE)] = k as u32;
@@ -61,7 +63,7 @@ impl Lines<'_> {
         let mut line = vec![self.grid.at(id)];
         while k != NONE && !self.done[k as usize] {
             self.done[k as usize] = true;
-            let Piece { ends, inner } = self.pieces[k as usize].clone();
+            let Piece { ends, inner, .. } = self.pieces[k as usize].clone();
             if ends[0] == id {
                 inner.for_each(|i| push(&mut line, self.grid.at(i)));
                 id = ends[1];

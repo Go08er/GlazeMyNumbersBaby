@@ -38,7 +38,10 @@ fn picture(text: &str) -> Picture {
 
 /// `text` drawn for the columns `x`, with arcs' cells of 2^`arc` units.
 fn picture_with(text: &str, arc: i32, x: Range<i64>) -> Picture {
-    let all = parsed(text).any.remove(0);
+    picture_of(parsed(text).any.remove(0), arc, x)
+}
+
+fn picture_of(all: Vec<Condition>, arc: i32, x: Range<i64>) -> Picture {
     let mut cells = Cells::default();
     for j in -8..8 {
         for i in x.clone() {
@@ -51,6 +54,14 @@ fn picture_with(text: &str, arc: i32, x: Range<i64>) -> Picture {
         cells,
         shape,
         x,
+    }
+}
+
+/// The first condition of `text`, its zeros a line or not.
+fn condition(text: &str, line: bool) -> Condition {
+    Condition {
+        line,
+        ..parsed(text).any.remove(0).remove(0)
     }
 }
 
@@ -524,6 +535,57 @@ fn a_region_between_two_curves_has_one_boundary() {
     assert_eq!((lines(&s), s.fill.len()), ((0, 1), 1));
     let area = total_area(&s.fill);
     assert!(close_to(area, 4.5, 5e-3), "{area}");
+    // Its corners are sharp.
+    for (x, y) in [(-1.0, 1.0), (2.0, 4.0)] {
+        let near = |p: &Point| (p.x - x).hypot(p.y - y) < 1e-6;
+        assert!(s.curves[0].iter().any(near), "({x}, {y})");
+    }
+}
+
+// (Both as they are rewritten, one alternative after the other.)
+
+#[test]
+fn an_edge_without_a_line_ends_the_fill_and_the_lines() {
+    // x/y < 0
+    for arc in ARC_SIZES {
+        for (x, y, end) in [("x < 0", "y > 0", 8.0), ("x > 0", "y < 0", -8.0)] {
+            let all = vec![condition(x, true), condition(y, false)];
+            let s = picture_of(all, arc, -8..8).shape;
+            assert_eq!((lines(&s), s.fill.len()), ((1, 0), 1), "{x}, 2^{arc}");
+            assert!(s.unknown.is_empty(), "{x}, 2^{arc}: {:?}", s.unknown);
+            let line = &s.curves[0];
+            assert!(line.iter().all(|p| p.x == 0.0), "{x}, 2^{arc}: {line:?}");
+            for p in [Point::new(0.0, 0.0), Point::new(0.0, end)] {
+                assert!(line.contains(&p), "{x}, 2^{arc}: {p:?}");
+            }
+            assert_eq!(total_length(&s.curves), 8.0, "{x}, 2^{arc}");
+            // (But for the cell at the corner.)
+            let cell = f64::powi(2.0, 2 * SMALLEST);
+            let area = total_area(&s.fill);
+            assert!((area - 64.0).abs() <= cell, "{x}, 2^{arc}: {area}");
+        }
+    }
+}
+
+#[test]
+fn a_curve_ends_where_its_domain_does() {
+    // √x·√y = 0. (x + x³ is 0 where x is, and isn't solved for x.)
+    for arc in ARC_SIZES {
+        for (zero, domain, far) in [
+            ("x + x^3 = 0", "y >= 0", Point::new(0.0, 8.0)),
+            ("y + y^3 = 0", "x >= 0", Point::new(8.0, 0.0)),
+        ] {
+            let all = vec![condition(zero, true), condition(domain, false)];
+            let s = picture_of(all, arc, -8..8).shape;
+            assert_eq!(lines(&s), (1, 0), "{zero}, 2^{arc}");
+            assert!(s.fill.is_empty() && s.unknown.is_empty(), "{zero}, 2^{arc}");
+            for p in [Point::new(0.0, 0.0), far] {
+                assert!(s.curves[0].contains(&p), "{zero}, 2^{arc}: {p:?}");
+            }
+            let length = total_length(&s.curves);
+            assert!(close_to(length, 8.0, 1e-9), "{zero}, 2^{arc}: {length}");
+        }
+    }
 }
 
 #[test]

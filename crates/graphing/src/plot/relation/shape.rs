@@ -19,13 +19,18 @@
 //!   the signs of enclosures, never from a value in floating point.
 //! * Where a line runs through unknown cells, no more than
 //!   [`clusters::ACROSS_PX`] across, it is that near the curve: the fields
-//!   are continuous there, so a boundary that enters also leaves. By which
-//!   way it leaves isn't proven, nor that nothing else is in there. A dot
-//!   stands for a proven point in the same way, that near it.
+//!   are continuous there, so a boundary that enters also leaves, or it is
+//!   a curve's that ends at another condition's edge. By which way it leaves
+//!   isn't proven, nor that nothing else is in there. A dot stands for a
+//!   proven point in the same way, that near it.
 //! * Every other cell that isn't proven is in `unknown`.
 //!
 //! `fill` is what is proven inside, up to the lines, which are its edges
 //! point for point. The unknown cells a line runs through aren't filled.
+//!
+//! The arcs of a condition without a line ([`Condition::line`]) are found
+//! and joined like any other, since the fill ends at them and lines that
+//! are drawn end where they meet them. They are left out of `curves`.
 
 mod arcs;
 mod clusters;
@@ -116,7 +121,7 @@ pub(crate) fn shape(
     }
     let mut arcs = Arcs::default();
     for (n, condition) in all.iter().enumerate() {
-        Tracer::new(condition, scale, &mut grid, &mut fill).trace(
+        Tracer::new(n, condition, scale, &mut grid, &mut fill).trace(
             arcs_of(n, cells),
             &mut arcs,
             cancel,
@@ -129,7 +134,7 @@ pub(crate) fn shape(
         rect,
         exists: false,
     }));
-    let through = clusters::cross(all, &unknown, &grid, &fill, &mut arcs, scale);
+    let through = clusters::cross(all, &unknown, &mut grid, &fill, &mut arcs, scale);
     let mut rest = Outline::default();
     for (u, _) in unknown.iter().zip(&through.drawn).filter(|(_, d)| !**d) {
         grid.around(&u.rect, &mut corners);
