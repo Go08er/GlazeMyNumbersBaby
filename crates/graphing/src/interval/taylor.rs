@@ -227,7 +227,7 @@ fn sqrt(u: &Series) -> Series {
 }
 
 /// Radians per unit, enclosed.
-fn unit_scale(unit: TrigUnit) -> DecInterval {
+pub(crate) fn unit_scale(unit: TrigUnit) -> DecInterval {
     match unit {
         TrigUnit::Radians => DecInterval::point(1.0),
         u => DecInterval::new(elem::pi() / Interval::point(u.full_turn() / 2.0)),
@@ -588,7 +588,7 @@ fn keep_winner(winner: Series, loser: &Series, steady: impl FnOnce() -> bool) ->
 /// an odd integer, by its own exact value (the decimal typed: `Lit`);
 /// `None` when that isn't known (a degree computed otherwise, or a number
 /// known only to round to its double).
-fn typed_odd(e: &Expr) -> Option<bool> {
+pub(crate) fn typed_odd(e: &Expr) -> Option<bool> {
     let r = match e {
         Expr::Num(v, lit) => lit.rat(*v)?,
         Expr::Neg(a) => match &**a {

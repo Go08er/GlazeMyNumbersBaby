@@ -75,18 +75,10 @@ impl IntervalFn {
         self.with_ctx(|ctx| enclose(&self.expr, Interval::new(lo, hi), ctx))
     }
 
-    /// An enclosure of a relation's field in x and y over the rectangle
-    /// `x` × `y`, decorated.
-    pub(crate) fn enclose_xy(&self, x: Interval, y: Interval) -> DecInterval {
-        self.with_ctx(|ctx| {
-            let mut ctx = *ctx;
-            ctx.y = DecInterval::new(y);
-            enclose(&self.expr, x, &ctx)
-        })
-    }
-
     /// Taylor coefficients in x of a relation's field, over the rectangle
-    /// `x` × `y`: each encloses its values at every point of it.
+    /// `x` × `y`: each encloses its values at every point of it. (What the
+    /// relations' tape is tested against.)
+    #[cfg(test)]
     pub(crate) fn series_xy(&self, x: Interval, y: Interval, n: usize) -> Series {
         self.with_ctx(|ctx| {
             let mut ctx = *ctx;
@@ -151,18 +143,32 @@ impl IntervalFn {
     /// doubles exactly. None for anything else, where f is undefined, or
     /// past the range of [`Q`].
     pub(crate) fn exact_at(&self, x: Q) -> Option<Q> {
-        fn ev(e: &Expr, x: Q, f: &IntervalFn) -> Option<Q> {
+        self.exact(x, None)
+    }
+
+    /// [`IntervalFn::exact_at`] for a relation's field in x and y.
+    pub(crate) fn exact_at_xy(&self, x: Q, y: Q) -> Option<Q> {
+        self.exact(x, Some(y))
+    }
+
+    fn exact(&self, x: Q, y: Option<Q>) -> Option<Q> {
+        fn ev(e: &Expr, x: Q, y: Option<Q>, f: &IntervalFn) -> Option<Q> {
             match e {
                 Expr::Num(v, Lit::Exact) => Q::from_f64(*v),
                 Expr::X => Some(x),
+                Expr::Y => y,
                 Expr::Var(n) => {
                     let (v, lit) = f.vars.0.get(n)?;
                     lit.q(*v)
                 }
-                Expr::Neg(a) => ev(a, x, f)?.neg(),
+                Expr::Neg(a) => ev(a, x, y, f)?.neg(),
                 Expr::Bin(op, a, b) => {
-                    let (a, b) = (ev(a, x, f)?, ev(b, x, f)?);
+                    let varies = b.contains_x() || b.contains_y();
+                    let (a, b) = (ev(a, x, y, f)?, ev(b, x, y, f)?);
                     match op {
+                        // The TI rule: no negative base to a power that
+                        // varies, a whole one at this point or not.
+                        BinOp::Pow if varies && a.signum() < 0 => None,
                         BinOp::Add => a.add(b),
                         BinOp::Sub => a.sub(b),
                         BinOp::Mul => a.mul(b),
@@ -177,6 +183,6 @@ impl IntervalFn {
                 _ => None,
             }
         }
-        ev(&self.expr, x, self)
+        ev(&self.expr, x, y, self)
     }
 }

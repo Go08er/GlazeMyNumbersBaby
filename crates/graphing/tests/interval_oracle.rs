@@ -18,6 +18,7 @@ use graphing::ast::{BinOp, Constant, Expr, Func, Lit};
 use graphing::compile::CompileOptions;
 use graphing::functions::TrigUnit;
 use graphing::interval::{Ctx, Dec, DecInterval, Interval, derivs_valid, elem, taylor};
+use graphing::plot::relation_probe;
 use rug::Float;
 use rug::float::Constant as MpConst;
 use rug::ops::Pow;
@@ -28,6 +29,8 @@ const P: u32 = 256;
 thread_local! {
     /// The MPFR precision of the truths (raised for finite differences).
     static PREC: std::cell::Cell<u32> = const { std::cell::Cell::new(P) };
+    /// y, for the truths of a relation in x and y.
+    static Y: std::cell::RefCell<Option<Float>> = const { std::cell::RefCell::new(None) };
 }
 
 fn p() -> u32 {
@@ -1951,7 +1954,8 @@ fn mp_eval(e: &Expr, x: &Float, unit: TrigUnit, prec: u32) -> Option<Float> {
         Expr::Const(Constant::Pi) => Float::with_val(prec, MpConst::Pi),
         Expr::Const(Constant::E) => Float::with_val(prec, 1u32).exp(),
         Expr::X => x.clone(),
-        Expr::Y | Expr::Var(_) => return None,
+        Expr::Y => Y.with_borrow(|y| y.clone())?,
+        Expr::Var(_) => return None,
         Expr::Neg(a) => -ev(a)?,
         Expr::Degrees(a) => ev(a)?,
         Expr::Bin(BinOp::Pow, a, b) => {
@@ -1964,7 +1968,8 @@ fn mp_eval(e: &Expr, x: &Float, unit: TrigUnit, prec: u32) -> Option<Float> {
                 };
             }
             let v = ev(b)?;
-            if !b.contains_x() && v.is_integer() && v.clone().abs() < 1e6 {
+            let constant = !b.contains_x() && !b.contains_y();
+            if constant && v.is_integer() && v.clone().abs() < 1e6 {
                 return mp_powi(&u, v.to_f64() as i32);
             }
             return mp_pow(&u, &v);
@@ -2850,4 +2855,165 @@ fn an_odd_exponent_past_the_doubles_is_enclosed() {
             );
         }
     }
+}
+
+// ------------------------------------------------- relations in x and y
+
+/// Left sides of relations `… = 0` covering the operations of the
+/// plotter's tape, with their units.
+fn relation_cases() -> Vec<(&'static str, TrigUnit)> {
+    use TrigUnit::*;
+    vec![
+        ("x^2+y^2-25", Radians),
+        ("sin(x*y)-cos(x)*y", Radians),
+        ("(x^2+y^2-2x)^2-4(x^2+y^2)", Radians),
+        ("(x^2+y^2-1)^3-x^2*y^3", Radians),
+        ("(x-y)^4+(x+y)^5-(x*y)^(-3)+(x-y)^(-2)", Radians),
+        ("x/(y^2+1)-y/(x-3)+1/(x*y)", Radians),
+        ("sin(x+y)+cos(x-y)+tan(x*y/30)", Degrees),
+        ("tan(x)-2y+sec(x*y)", Radians),
+        ("csc(x+y)+cot(x-y)", Grads),
+        ("asin(x*y/4)+acos(x-y)+atan(y/x)", Radians),
+        ("asec(x+y)+acsc(x*y)+acot(x-y)", Degrees),
+        ("sinh(x-y)+cosh(x*y/4)-tanh(x+y)", Radians),
+        ("sech(x*y)+csch(x-y)+coth(x+y)", Radians),
+        ("asinh(x*y)+acosh(x+y+2)+atanh(x/(y^2+3))", Radians),
+        ("asech(x*y/4)+acsch(x-y)+acoth(x+y)", Radians),
+        ("sqrt(x^2+y^2)-ln(x+y)+log(x*y)+log(3,x+2y)", Radians),
+        ("e^(x*y)+exp(x-y)-2^(x+y)", Radians),
+        ("x^y-y^x", Radians),
+        ("(x+y)^(2/3)-(x-y)^(1/3)+(x*y)^(-3/5)+cbrt(y-x)", Radians),
+        ("(x-y)^(1000001/3)+(x+y)^(7/2)", Radians),
+        ("root(x*y,5)+root(x+y,4)+root(x,y)", Radians),
+        ("(x*y)^1.0000000000000001+(x+y)^(0.5+0.5)", Radians),
+        ("abs(x-y)+abs(x*y)-3", Radians),
+        ("floor(x+y)-round(x*y)+ceil(x)*sign(y)", Radians),
+        ("mod(x+y,3)+mod(x*y,y+5)-1", Radians),
+        ("min(x,y^2)+max(x*y,1,x-2)", Radians),
+        ("min(x,floor(y)+0.5)+max(y,sqrt(x)-1)", Radians),
+        ("nCr(x+y,3)-nPr(y,2)+nCr(floor(x-2),0)*y", Radians),
+        ("(x-y)^0+(floor(x-1)+y)^0", Radians),
+        // Kinks and infinite slopes at the edges of cells.
+        ("abs(x)+abs(y)-1", Radians),
+        ("sqrt(x)+sqrt(y)-1", Radians),
+        ("x^2+(y-sqrt(abs(x)))^2-1", Radians),
+        ("x^0.5+y^1.5+root(x,2.5)-y^x", Radians),
+        ("asin(x)+acos(y/2)+acosh(x+1)", Radians),
+        ("x!-2y", Radians),
+    ]
+}
+
+/// The slope of f's chord in x from `p` to `q` (y as it is set), and f's
+/// value at `p`, at 1024 bits; `None` where f is undefined at either.
+fn mp_chord(f: &Expr, p: &Float, q: &Float, y: &Float, unit: TrigUnit) -> Option<[Float; 2]> {
+    let pr = 1024;
+    PREC.set(pr);
+    Y.set(Some(Float::with_val(pr, y)));
+    let at = |v: &Float| mp_eval(f, &Float::with_val(pr, v), unit, pr);
+    let ends = at(p).zip(at(q));
+    PREC.set(P);
+    let (fp, fq) = ends?;
+    let rise = Float::with_val(pr, &fq - &fp);
+    let run = Float::with_val(pr, q - p);
+    Some([Float::with_val(pr, rise / run), fp])
+}
+
+/// `p`, moved toward `to` by 2⁻⁶⁰ of the way.
+fn beside(p: &Float, to: &Float) -> Float {
+    let way = Float::with_val(1024, to - p);
+    Float::with_val(1024, way * Float::with_val(1024, 2f64.powi(-60))) + p
+}
+
+fn run_relations(n_boxes: usize, seed: u64) -> Tally {
+    init();
+    let mut rng = Rng(seed);
+    let mut t = Tally::default();
+    for (src, unit) in relation_cases() {
+        // (With `=`, one that can be solved for y would be a curve y = f(x).)
+        let eq = Equation::parse(&format!("{src}<0")).unwrap_or_else(|e| panic!("{src}: {e:?}"));
+        let f = &eq.conditions().expect("a relation")[0].g;
+        let swapped = f.swap_xy();
+        let opts = CompileOptions {
+            trig_unit: unit,
+            ..CompileOptions::default()
+        };
+        // Cells of a view, thinner ones, and edges and corners of cells.
+        let side = |rng: &mut Rng| {
+            let w = 2f64.powi(-((rng.next() % 12) as i32));
+            let i = ((rng.unit() - 0.5) * 12.0 / w).floor();
+            if rng.next().is_multiple_of(6) {
+                Interval::point(i * w)
+            } else {
+                Interval::new(i * w, (i + 1.0) * w)
+            }
+        };
+        for _ in 0..n_boxes {
+            let (x, y) = (side(&mut rng), side(&mut rng));
+            let (v, gradient, cut) = relation_probe(f, &opts, x, y);
+            t.cases += 1;
+            let at = |what: &str, p: &Float, q: &Float| {
+                let (p, q) = (p.to_f64(), q.to_f64());
+                format!("{src} on {x:?} × {y:?}: {what} at ({p:e}, {q:e})")
+            };
+            let (xs, ys) = (samples(x, &mut rng, &[]), samples(y, &mut rng, &[]));
+            for n in 0..xs.len().max(ys.len()) {
+                let (p, q) = (&xs[n % xs.len()], &ys[(3 * n + 1) % ys.len()]);
+                t.samples += 1;
+                Y.set(Some(q.clone()));
+                match mp_eval(f, p, unit, P) {
+                    Some(truth) => {
+                        for (name, e) in [("F", &v), ("F, cut", &cut)] {
+                            if !inside(&truth, e.iv)
+                                || (e.gt0() && truth <= 0)
+                                || (e.lt0() && truth >= 0)
+                            {
+                                t.fail(at(&format!("{name} {e:?} misses {truth:.20}"), p, q));
+                            }
+                        }
+                    }
+                    None if v.dec >= Dec::Def => t.fail(at("claimed defined, isn't", p, q)),
+                    None => {}
+                }
+                let Some([dx, dy]) = gradient else {
+                    continue;
+                };
+                // A long chord in each variable, and one so short that its
+                // slope is the derivative.
+                let (p2, q2) = (&xs[(n + 1) % xs.len()], &ys[(3 * n + 2) % ys.len()]);
+                for (name, f, d, from, to, other) in [
+                    ("∂F/∂x", f, dx, p, p2, q),
+                    ("∂F/∂y", &swapped, dy, q, q2, p),
+                ] {
+                    for to in [to.clone(), beside(from, to)] {
+                        if to == *from {
+                            continue;
+                        }
+                        let chord = mp_chord(f, from, &to, other, unit);
+                        if chord.is_some_and(|[slope, f0]| !inside_fd(&slope, d, &f0)) {
+                            t.fail(at(&format!("a slope isn't in {name}, {d:?},"), p, q));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Y.set(None);
+    t
+}
+
+/// The plotter's enclosures of F, of the slopes of its chords in x and in y,
+/// and of F cut with them.
+#[test]
+fn relations_and_their_slopes_enclose_mpfr() {
+    let t = run_relations(60, 0xD1B5_4A32_D192_ED03);
+    report(&t);
+    assert!(t.violations.is_empty(), "{} violations", t.violations.len());
+}
+
+#[test]
+#[ignore = "long: random fuzz of the plotter's tape"]
+fn relations_and_their_slopes_enclose_mpfr_fuzz() {
+    let t = run_relations(4000, 0x8CB9_2BA7_2F3D_8DD7);
+    report(&t);
+    assert!(t.violations.is_empty());
 }
