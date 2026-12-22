@@ -829,6 +829,7 @@ pub fn parse_chord(chord: &str) -> Option<KeyPress> {
                     "insert" => Key::Named(Named::Insert),
                     "tab" => Key::Named(Named::Tab),
                     "menu" => Key::Named(Named::Menu),
+                    "space" => Key::Char(' '),
                     "plus" => Key::Char('+'),
                     "minus" => Key::Char('-'),
                     f if f.len() > 1 && f.starts_with('f') && f[1..].parse::<u8>().is_ok() => {

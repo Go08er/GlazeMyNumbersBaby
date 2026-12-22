@@ -1198,11 +1198,11 @@ fn the_menu_key_opens_the_focused_controls_menu() {
                 "GMNB_STEPS",
                 "keys:1+1={ctrl+m};focuskeys:{menu};wait:300;menu;menuline:Copy;wait:300;menu;\
                  focused;\
-                 focusnext:GtkListBoxRow;focuskeys:{shift+f10};wait:300;menu;menuline:Delete;\
+                 focus:GtkListBoxRow;focuskeys:{shift+f10};wait:300;menu;menuline:Delete;\
                  wait:300;menu;focused;\
-                 showtab:memory;wait:300;focusnext:GtkListBoxRow;focuskeys:{menu};wait:300;menu;\
+                 showtab:memory;wait:300;focus:GtkListBoxRow;focuskeys:{menu};wait:300;menu;\
                  menuline:Clear memory item;wait:300;menu;focused;\
-                 keys:5{ctrl+m}/0=;focusnext:GtkListBoxRow;\
+                 keys:5{ctrl+m}/0=;focus:GtkListBoxRow;\
                  clicktip:Clear all memory (Ctrl+L);wait:300;\
                  clicktip:Clear all memory (Ctrl+L);quit",
             ),
@@ -1244,7 +1244,7 @@ fn a_closed_unit_list_chooses_and_one_escape_closes_it() {
     let err = lists_after(
         &display,
         "volume",
-        "keys:5;value;focusnext:GtkDropDown;focused;\
+        "keys:5;value;focus:GtkDropDown;focused;\
          focuskeys:{down}{down};value;focuskeys:{up}{up};value;focuskeys:{end};value;focused;\
          focuskeys:{alt+down};wait:600;focused;focuskeys:{esc};wait:400;focused;quit",
     );
@@ -1362,7 +1362,7 @@ fn the_last_list_comes_back_as_an_empty_history_is_cleared() {
         "standard",
         "keys:5{ctrl+m}{ctrl+h};wait:500;keys:{esc};wait:500;size:900x700;\
          showtab:memory;paneltab;keys:{ctrl+shift+d};wait:300;paneltab;\
-         showtab:memory;wait:300;focusnext:GtkListBoxRow;focused;keys:1+1=;wait:300;paneltab;\
+         showtab:memory;wait:300;focus:GtkListBoxRow;focused;keys:1+1=;wait:300;paneltab;\
          focused;quit",
     );
     assert_eq!(

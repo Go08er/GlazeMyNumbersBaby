@@ -570,8 +570,8 @@ fn graphings_keys_are_windows_calculators() {
         return;
     };
     let steps = [
-        "focus:wc-eq-entry;focuskey:<Shift>Return;state",
-        "focuskey:<Shift>Return;state;focuskeys:{menu};wait:300;menu;focuskeys:{esc}",
+        "focus:wc-eq-entry;focuskeys:{shift+enter};state",
+        "focuskeys:{shift+enter};state;focuskeys:{menu};wait:300;menu;focuskeys:{esc}",
         "wait:300;state",
         "focus:wc-eq-entry;focuskeys:{shift+f10};wait:300;menuline:Remove equation;wait:300;state",
         "focuskeys:{menu};wait:300;menu;menuline:Select all;wait:300",
@@ -580,8 +580,8 @@ fn graphings_keys_are_windows_calculators() {
         "focuskeys:{menu};wait:300;menu;menuline:Analyze function;wait:300;state",
         "press:wc-back;wait:300;state",
         "clicktip:Trace;state",
-        "focusdown:Right;wait:300;focusup:Right;state",
-        "focuskey:Escape;state",
+        "focusdown:{right};wait:300;focusup:{right};state",
+        "focuskeys:{esc};state",
         "keys:{ctrl+0};state;keys:{ctrl+0};state",
     ]
     .join(";");
@@ -635,7 +635,7 @@ fn graphings_keys_are_windows_calculators() {
     assert_eq!(got[9][1], "on Manual view (Ctrl+0)");
     assert_eq!(got[10][1], "on ");
 
-    let slid = "varfocus;vartype:1.019;varenter;focus:wc-var-slider;focuskey:<Shift>Right;var";
+    let slid = "varfocus;vartype:1.019;varenter;focus:wc-var-slider;focuskeys:{shift+right};var";
     assert_eq!(variable_steps(&display, "slid", slid, &[]), ["1.1 1.1"]);
 }
 
@@ -649,7 +649,7 @@ fn the_switches_and_the_calendar_take_windows_keys() {
         eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
         return;
     };
-    let steps = "clicktip:Equations;state;focuskey:space;state;backtab;state";
+    let steps = "clicktip:Equations;state;focuskeys:{space};state;backtab;state";
     let got = states(&stepped(
         &display,
         "narrow",
@@ -660,9 +660,9 @@ fn the_switches_and_the_calendar_take_windows_keys() {
     assert_eq!(got[1][..2], ["focus Graph", "on Graph"]);
     assert_ne!(got[2][0], "focus Equations");
 
-    let steps = "focus:wc-toggle-group;focuskey:Down;state;focuskey:Home;state;\
-                 opencalendar;wait:500;focuskey:<Control>Up;state;\
-                 focuskey:<Control>Up;focuskey:Home;state";
+    let steps = "focus:wc-toggle-group;focuskeys:{down};state;focuskeys:{ctrl+home};state;\
+                 opencalendar;wait:500;focuskeys:{ctrl+up};state;\
+                 focuskeys:{ctrl+up}{home};state";
     let got = states(&stepped(
         &display,
         "date-keys",
