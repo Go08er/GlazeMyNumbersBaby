@@ -182,6 +182,16 @@ mod imp {
             self.dirty.set(true);
         }
 
+        /// Off screen, it plots nothing and keeps no paths: both are made
+        /// again when it is next drawn.
+        fn unmap(&self) {
+            self.parent_unmap();
+            self.paths.replace(None);
+            if self.jobs.borrow_mut().cancel() {
+                self.dirty.set(true);
+            }
+        }
+
         fn snapshot(&self, s: &gtk::Snapshot) {
             self.obj().draw(s);
         }
@@ -1417,16 +1427,17 @@ fn surface(
 /// The geometry a [`GraphView`] shows, and the plot requests that replace
 /// it: inline when that takes little work ([`INLINE_WORK`]), so a light
 /// graph keeps in step with panning, else on a worker, one job at a time.
-/// Every request supersedes all older work, even one plotted inline: it
-/// cancels the running job, and a job's plots are shown only if no request
-/// came after its own (R12-M-06: an old worker finishing after a quick
-/// inline plot put its old graph's curves back). A request made while a job
-/// runs waits for it to report back.
+/// A request made while a job runs waits for it to report back. If only the
+/// view has moved since, the job's plots are shown (they are in the graph's
+/// coordinates, so they lie where they should), and a long pan shows some
+/// on the way. A graph that changed cancels the job, and a cancelled job's
+/// plots are never shown (R12-M-06: an old worker finishing after a quick
+/// inline plot put its old graph's curves back).
 #[derive(Default)]
 pub struct PlotJobs {
     /// The geometry shown.
     pub plots: Vec<EquationPlot>,
-    /// The latest request (requests are numbered from 1).
+    /// The latest job (jobs are numbered from 1).
     latest: u64,
     /// The worker job running, if any.
     running: Option<Job>,
@@ -1438,8 +1449,7 @@ pub struct PlotJobs {
 }
 
 struct Job {
-    /// The request it answers.
-    request: u64,
+    number: u64,
     cancel: Arc<AtomicBool>,
 }
 
@@ -1448,7 +1458,7 @@ pub enum Plan {
     /// Plotted inline: [`PlotJobs::plots`] are the new ones.
     Shown,
     /// Plot on a worker, polling the flag, then [`PlotJobs::finish`] with
-    /// this request's number.
+    /// this job's number.
     Worker(u64, Arc<AtomicBool>),
     /// Nothing yet: a job is running; [`PlotJobs::finish`] asks for this
     /// request to be made again.
@@ -1457,18 +1467,24 @@ pub enum Plan {
 
 impl PlotJobs {
     /// The equations, a slider or a setting changed: what the graph took
-    /// to plot says nothing of what it takes now.
+    /// to plot says nothing of what it takes now, and what is being plotted
+    /// is an older graph.
     pub fn graph_changed(&mut self) {
         self.too_long = false;
+        self.cancel();
+    }
+
+    /// Cancels the running job, whose plots then won't be shown. True if
+    /// there was one.
+    pub fn cancel(&mut self) -> bool {
+        if let Some(job) = &self.running {
+            job.cancel.store(true, Ordering::Relaxed);
+        }
+        self.running.is_some()
     }
 
     /// A new request: `graph` as `vp` shows it.
     pub fn request(&mut self, graph: &Graph, vp: &Viewport) -> Plan {
-        self.latest += 1;
-        // Whatever runs now answers an older request.
-        if let Some(job) = &self.running {
-            job.cancel.store(true, Ordering::Relaxed);
-        }
         if !self.too_long {
             if let Some(plots) = graph.plot_parallel_within(vp, INLINE_WORK) {
                 self.again = false;
@@ -1481,22 +1497,24 @@ impl PlotJobs {
             self.again = true;
             return Plan::Wait;
         }
+        self.latest += 1;
         let cancel = Arc::new(AtomicBool::new(false));
         self.running = Some(Job {
-            request: self.latest,
+            number: self.latest,
             cancel: cancel.clone(),
         });
         Plan::Worker(self.latest, cancel)
     }
 
-    /// The worker job for request `request` reported back with its plots
-    /// (`None`: cancelled or failed). They are shown only if no request
-    /// came after it. True if a request is waiting: make it again.
-    pub fn finish(&mut self, request: u64, plots: Option<Vec<EquationPlot>>) -> bool {
-        if self.running.take_if(|j| j.request == request).is_none() {
+    /// The worker job `number` reported back with its plots (`None`:
+    /// cancelled or failed). They are shown unless it was cancelled, even
+    /// if it finished before it saw that. True if a request is waiting:
+    /// make it again.
+    pub fn finish(&mut self, number: u64, plots: Option<Vec<EquationPlot>>) -> bool {
+        let Some(job) = self.running.take_if(|j| j.number == number) else {
             return false;
-        }
-        if request == self.latest
+        };
+        if !job.cancel.load(Ordering::Relaxed)
             && let Some(plots) = plots
         {
             self.too_long = !is_quick(&plots);
@@ -1561,32 +1579,46 @@ mod tests {
         assert!(matches!(jobs.request(&graph, &vp), Plan::Shown));
     }
 
-    /// A request made while a job runs cancels it and waits; the job's
-    /// report (stale) is dropped and asks for the request again, which
-    /// then runs; a report from no running job changes nothing.
+    /// A view moved while a job runs waits for it: its plots are shown, and
+    /// the request is made again, which then runs. A graph that changed
+    /// cancels the job, and its report (stale) is dropped. A report from no
+    /// running job changes nothing.
     #[test]
     fn a_request_during_a_job_is_made_again_after_it() {
-        let vp = Viewport::default_for_size(760.0, 700.0);
+        let mut vp = Viewport::default_for_size(760.0, 700.0);
         let mut graph = Graph::new();
         graph.add_equation(&heavy());
         let mut jobs = PlotJobs::default();
         let Plan::Worker(first, cancel) = jobs.request(&graph, &vp) else {
             panic!("a heavy first plot is a worker's");
         };
-        assert!(matches!(jobs.request(&graph, &vp), Plan::Wait));
-        assert!(cancel.load(Ordering::Relaxed));
         let plots = graph.plot_parallel(&vp);
+        vp.pan_pixels(3.0, 1.0);
+        assert!(matches!(jobs.request(&graph, &vp), Plan::Wait));
+        assert!(!cancel.load(Ordering::Relaxed), "only the view moved");
         assert!(jobs.finish(first, Some(plots.clone())));
-        assert!(jobs.plots.is_empty(), "a newer request came after it");
+        assert_eq!(geometry(&jobs.plots), geometry(&plots));
 
         let Plan::Worker(second, cancel) = jobs.request(&graph, &vp) else {
             panic!("the waiting request runs");
         };
         assert!(second > first && !cancel.load(Ordering::Relaxed));
-        assert!(!jobs.finish(second, Some(plots.clone())));
-        assert_eq!(geometry(&jobs.plots), geometry(&plots));
-        assert!(!jobs.finish(second, Some(Vec::new())));
+        let old = graph.plot_parallel(&vp);
+        graph.add_equation("y=x");
+        jobs.graph_changed();
+        assert!(cancel.load(Ordering::Relaxed), "the graph changed");
+        assert!(matches!(jobs.request(&graph, &vp), Plan::Wait));
+        assert!(jobs.finish(second, Some(old)));
+        assert_eq!(geometry(&jobs.plots), geometry(&plots), "stale");
+
+        let Plan::Worker(third, _) = jobs.request(&graph, &vp) else {
+            panic!("the waiting request runs");
+        };
+        let new = graph.plot_parallel(&vp);
+        assert!(!jobs.finish(third, Some(new.clone())));
+        assert_eq!(geometry(&jobs.plots), geometry(&new));
+        assert!(!jobs.finish(third, Some(Vec::new())));
         assert!(!jobs.finish(first, Some(Vec::new())));
-        assert_eq!(geometry(&jobs.plots), geometry(&plots));
+        assert_eq!(geometry(&jobs.plots), geometry(&new));
     }
 }

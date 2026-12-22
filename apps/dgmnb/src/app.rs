@@ -198,7 +198,7 @@ pub enum UserEvent {
     /// The network portal's (available, metered), or `None` without one.
     Network(Option<(bool, bool)>),
     Analysis(u64, Box<graphing::analysis::KeyGraphFeatures>),
-    /// A worker plot: `None` if it was cancelled for a newer one.
+    /// A worker plot: `None` if it was cancelled.
     Plot(u64, Option<Vec<graphing::graph::EquationPlot>>),
     /// The portal couldn't open a link.
     OpenFailed(&'static str),
@@ -506,6 +506,11 @@ impl App {
             if let Some(date) = date.as_mut() {
                 date.close_popup(&mut cx);
             }
+        }
+        if mode.page() != PageKind::Graphing
+            && let Some(g) = self.graph.as_mut()
+        {
+            g.left();
         }
         self.mode = mode;
         self.nav = false;

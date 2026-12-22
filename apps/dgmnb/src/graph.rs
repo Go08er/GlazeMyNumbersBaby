@@ -106,14 +106,14 @@ pub struct GraphPage {
     /// a worker.
     too_long: bool,
     dirty: bool,
-    /// The latest plot request (inline or not), and the one the running
-    /// worker job answers: a job's plots are shown only if no request came
-    /// after its own.
+    /// The latest worker job (jobs are numbered from 1), and the one
+    /// running.
     plot_seq: u64,
     plot_job: Option<u64>,
     /// A request is waiting for the running job to report back.
     again: bool,
-    /// Cancels the running plot job when a newer request supersedes it.
+    /// Cancels the running plot job, once it plots an older graph or the
+    /// page is left.
     plot_cancel: Option<Arc<AtomicBool>>,
     /// Tests: worker jobs are held here, to be reported back by hand.
     #[cfg(test)]
@@ -234,10 +234,30 @@ impl GraphPage {
     }
 
     /// The equations, a slider or a setting changed: the graph is plotted
-    /// again, and what it took says nothing of what it takes now.
+    /// again, what it took says nothing of what it takes now, and what is
+    /// being plotted is an older graph.
     fn graph_changed(&mut self) {
         self.dirty = true;
         self.too_long = false;
+        self.cancel_plot();
+    }
+
+    /// Another page is shown: a plot still running is made again when this
+    /// one is next drawn.
+    pub fn left(&mut self) {
+        if self.cancel_plot() {
+            self.dirty = true;
+            self.again = false;
+        }
+    }
+
+    /// Cancels the running plot job, whose plots then won't be shown. True
+    /// if there was one.
+    fn cancel_plot(&self) -> bool {
+        if let Some(c) = &self.plot_cancel {
+            c.store(true, Ordering::Relaxed);
+        }
+        self.plot_cancel.is_some()
     }
 
     pub fn new(saved: Vec<SavedEquation>, proxy: EventLoopProxy<UserEvent>) -> GraphPage {
@@ -1093,17 +1113,18 @@ impl GraphPage {
         }
     }
 
-    /// A worker plot finished (`None`: it was cancelled for a newer one).
-    /// Its plots are shown only if no request came after its own, inline
-    /// or not (R12-M-06: an old job finishing after a quick inline plot
-    /// put its old graph's curves back).
+    /// A worker plot finished (`None`: it was cancelled). Its plots are
+    /// shown unless it was cancelled, even if it finished before it saw
+    /// that (R12-M-06: an old job finishing after a quick inline plot put
+    /// its old graph's curves back). If only the view moved since it began,
+    /// they lie where they should: they are in the graph's coordinates.
     pub fn plot_done(&mut self, seq: u64, plots: Option<Vec<EquationPlot>>, _cx: &mut Cx) {
         if self.plot_job != Some(seq) {
             return;
         }
         self.plot_job = None;
-        self.plot_cancel = None;
-        if seq == self.plot_seq
+        let cancel = self.plot_cancel.take();
+        if !cancel.is_some_and(|c| c.load(Ordering::Relaxed))
             && let Some(plots) = plots
         {
             self.too_long = !is_quick(&plots);
@@ -1129,11 +1150,6 @@ impl GraphPage {
             return;
         }
         self.dirty = false;
-        // A new request: whatever runs now answers an older one.
-        self.plot_seq += 1;
-        if let Some(c) = &self.plot_cancel {
-            c.store(true, Ordering::Relaxed);
-        }
         if !self.too_long {
             if let Some(plots) = self.graph.plot_parallel_within(&vp, INLINE_WORK) {
                 self.again = false;
@@ -1145,12 +1161,13 @@ impl GraphPage {
         }
         // Heavy graph: plot on a worker and keep drawing the last result
         // (curves are in graph coordinates, so they still line up while
-        // panning). One job at a time: a request made while one runs (and
-        // was cancelled above) is made again once it reports back.
+        // panning). One job at a time: a request made while one runs is
+        // made again once it reports back.
         if self.plot_job.is_some() {
             self.again = true;
             return;
         }
+        self.plot_seq += 1;
         let seq = self.plot_seq;
         self.plot_job = Some(seq);
         let cancel = Arc::new(AtomicBool::new(false));
@@ -3034,9 +3051,10 @@ mod tests {
         assert!(g.held_jobs.as_ref().unwrap().is_empty());
     }
 
-    /// A request made while a job runs cancels it and waits; the job's
-    /// report (stale) is dropped and asks for the request again, which
-    /// then runs; a report from no running job changes nothing.
+    /// A view moved while a job runs waits for it: its plots are shown, and
+    /// the request is made again, which then runs. A graph that changed
+    /// cancels the job, and its report (stale) is dropped, as is one for a
+    /// page left. A report from no running job changes nothing.
     #[test]
     fn a_request_during_a_job_is_made_again_after_it() {
         let (mut g, vp) = heavy_page();
@@ -3048,25 +3066,42 @@ mod tests {
             focus: &mut focus,
             language_separator: '.',
         };
-        g.replot();
-        let first = g.held_jobs.as_mut().unwrap().pop().unwrap();
-        g.dirty = true;
-        g.replot();
-        assert!(g.held_jobs.as_ref().unwrap().is_empty(), "waits");
-        assert!(first.cancel.load(Ordering::Relaxed));
+        let next_job = |g: &mut GraphPage| {
+            g.replot();
+            g.held_jobs.as_mut().unwrap().pop()
+        };
+        let first = next_job(&mut g).unwrap();
         let plots = g.graph.plot_parallel(&vp);
+        g.zoom(|vp| vp.pan_pixels(3.0, 1.0));
+        assert!(next_job(&mut g).is_none(), "waits");
+        assert!(!first.cancel.load(Ordering::Relaxed), "only the view moved");
         g.plot_done(first.seq, Some(plots.clone()), &mut cx);
-        assert!(g.plots.is_empty(), "a newer request came after it");
+        assert_eq!(geometry(&g.plots), geometry(&plots));
         assert!(g.dirty, "the waiting request is made again");
 
-        g.replot();
-        let second = g.held_jobs.as_mut().unwrap().pop().unwrap();
-        assert!(second.seq > first.seq && !second.cancel.load(Ordering::Relaxed));
-        g.plot_done(second.seq, Some(plots.clone()), &mut cx);
+        let second = next_job(&mut g).unwrap();
+        assert!(second.seq > first.seq && second.vp != first.vp);
+        let old = second.graph.plot_parallel(&second.vp);
+        g.add("y=x");
+        assert!(second.cancel.load(Ordering::Relaxed), "the graph changed");
+        assert!(next_job(&mut g).is_none(), "waits");
+        g.plot_done(second.seq, Some(old), &mut cx);
+        assert_eq!(geometry(&g.plots), geometry(&plots), "stale");
+
+        let third = next_job(&mut g).unwrap();
+        g.left();
+        assert!(third.cancel.load(Ordering::Relaxed), "the page is left");
+        g.plot_done(third.seq, None, &mut cx);
         assert_eq!(geometry(&g.plots), geometry(&plots));
-        g.plot_done(second.seq, Some(Vec::new()), &mut cx);
+        assert!(g.dirty, "plotted when it is back");
+
+        let fourth = next_job(&mut g).unwrap();
+        let new = fourth.graph.plot_parallel(&fourth.vp);
+        g.plot_done(fourth.seq, Some(new.clone()), &mut cx);
+        assert_eq!(geometry(&g.plots), geometry(&new));
+        g.plot_done(fourth.seq, Some(Vec::new()), &mut cx);
         g.plot_done(first.seq, Some(Vec::new()), &mut cx);
-        assert_eq!(geometry(&g.plots), geometry(&plots));
+        assert_eq!(geometry(&g.plots), geometry(&new));
         assert!(!g.dirty);
     }
 }
