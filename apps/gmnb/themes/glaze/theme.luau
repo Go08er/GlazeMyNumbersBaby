@@ -244,7 +244,7 @@ local function pour_at(place: string, w: number): Pour
 	local down = down_of[place] or DOWN[place]
 	if p and p.place == place then
 		if p.down ~= down or p.w ~= w then
-			p.down, p.w = down, w
+			p.down, p.w, p.drawn = down, w, NEVER -- (another size: nothing of the old picture fits)
 			for i in p.runs do hang(p, i, 0) end
 		end
 		return p
