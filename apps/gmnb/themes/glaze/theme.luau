@@ -441,6 +441,15 @@ local function draw_pour(draw: Draw, frame: Frame, failed: boolean): Again
 	local plain = alpha(g.coat, a)
 	draw:rect(-MARGIN, 0, MARGIN, h, fading(plain))
 	draw:rect(w - 2 * MARGIN, 0, MARGIN, h, fading(plain))
+	-- At 125 %, 150 % and 175 % the readout can end within a pixel of the
+	-- screen, where its edge and the margin's leave a line. One pixel of coat
+	-- over that edge closes it: only where the coat is opaque, so that it shows
+	-- nowhere else.
+	if a >= 1 then
+		local tall = math.max(FADE[1] * h, math.round(FADE[1] * h))
+		draw:rect(-1, 0, 2, tall, plain)
+		draw:rect(w - 2 * MARGIN - 1, 0, 2, tall, plain)
+	end
 	local at = w * (0.42 + 0.30 * math.sin(p.now * 0.13 + 0.6))
 	local soft = alpha(g.rim, (if ctx.dark then 0.075 else 0.34) * number(ctx.options.gloss, 0.7) * a)
 	local function band(y: number, tall: number, much: number)
