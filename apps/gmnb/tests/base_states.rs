@@ -546,10 +546,10 @@ fn undo_after_retyping_the_variable_field_selects_it_again() {
     }
 }
 
-/// The `GMNB_STEPS: state` lines of [`stepped`], each as its parts.
-fn states(display: &Path, name: &str, steps: &str, more: &[(&str, &str)]) -> Vec<Vec<String>> {
-    stepped(display, name, steps, more)
-        .lines()
+/// The `GMNB_STEPS: state` lines of what [`stepped`] said, each as its
+/// parts.
+fn states(said: &str) -> Vec<Vec<String>> {
+    said.lines()
         .filter_map(|l| l.strip_prefix("GMNB_STEPS: state "))
         .map(|l| l.split("; ").map(str::to_string).collect())
         .collect()
@@ -560,7 +560,9 @@ fn states(display: &Path, name: &str, steps: &str, more: &[(&str, &str)]) -> Vec
 /// removed, and after a removal the next has the focus, as an equation does
 /// after its analysis. Tracing starts with the focus on the graph, a held
 /// arrow moves it, and Escape ends it on its button. Ctrl+0 goes to the
-/// manual view and back. A slider's key keeps it on its step.
+/// manual view and back. A slider's key keeps it on its step. An
+/// equation's menu, by Shift+F10 or the Menu key, edits it and has what its
+/// buttons do, each off when it can't be done, what was selected staying so.
 #[test]
 fn graphings_keys_are_windows_calculators() {
     let Some(display) = display() else {
@@ -569,10 +571,13 @@ fn graphings_keys_are_windows_calculators() {
     };
     let steps = [
         "focus:wc-eq-entry;focuskey:<Shift>Return;state",
-        "focuskey:<Shift>Return;state",
-        "action:equation.remove;state",
-        "focus:wc-eq-entry;action:equation.remove;state",
-        "action:equation.analyze;wait:300;state",
+        "focuskey:<Shift>Return;state;focuskeys:{menu};wait:300;menu;focuskeys:{esc}",
+        "wait:300;state",
+        "focus:wc-eq-entry;focuskeys:{shift+f10};wait:300;menuline:Remove equation;wait:300;state",
+        "focuskeys:{menu};wait:300;menu;menuline:Select all;wait:300",
+        "focuskeys:{menu};wait:300;menu;menuline:Cut;wait:300",
+        "focuskeys:{menu};wait:300;menu;menuline:Undo;wait:300",
+        "focuskeys:{menu};wait:300;menu;menuline:Analyze function;wait:300;state",
         "press:wc-back;wait:300;state",
         "clicktip:Trace;state",
         "focusdown:Right;wait:300;focusup:Right;state",
@@ -581,7 +586,29 @@ fn graphings_keys_are_windows_calculators() {
     ]
     .join(";");
     let more = [("GMNB_EQUATIONS", "x+1;x")];
-    let got = states(&display, "graph-keys", &steps, &more);
+    let said = stepped(&display, "graph-keys", &steps, &more);
+    let menus: Vec<_> = said
+        .lines()
+        .filter_map(|l| l.strip_prefix("GMNB_STEPS: menu "))
+        // Whatever is on the clipboard.
+        .map(|l| l.replace("(Paste)", "Paste"))
+        .collect();
+    let off = "(Analyze function) | (Line color and style) | (Remove equation)";
+    let on = "Analyze function | Line color and style | Remove equation";
+    assert_eq!(
+        menus,
+        [
+            format!("(Cut) | (Copy) | Paste | (Undo) | (Select all) | {off}"),
+            format!("(Cut) | (Copy) | Paste | (Undo) | Select all | {on}"),
+            format!("Cut | Copy | Paste | (Undo) | Select all | {on}"),
+            "(Cut) | (Copy) | Paste | Undo | (Select all) | \
+             (Analyze function) | Line color and style | Remove equation"
+                .to_string(),
+            format!("Cut | Copy | Paste | (Undo) | Select all | {on}"),
+        ],
+        "{said}"
+    );
+    let got = states(&said);
     let focus: Vec<&str> = got.iter().map(|s| s[0].as_str()).collect();
     assert_eq!(
         focus[..6],
@@ -623,7 +650,12 @@ fn the_switches_and_the_calendar_take_windows_keys() {
         return;
     };
     let steps = "clicktip:Equations;state;focuskey:space;state;backtab;state";
-    let got = states(&display, "narrow", steps, &[("GMNB_SIZE", "420x640")]);
+    let got = states(&stepped(
+        &display,
+        "narrow",
+        steps,
+        &[("GMNB_SIZE", "420x640")],
+    ));
     assert_eq!(got[0][..2], ["focus Equations", "on Equations"]);
     assert_eq!(got[1][..2], ["focus Graph", "on Graph"]);
     assert_ne!(got[2][0], "focus Equations");
@@ -631,7 +663,12 @@ fn the_switches_and_the_calendar_take_windows_keys() {
     let steps = "focus:wc-toggle-group;focuskey:Down;state;focuskey:Home;state;\
                  opencalendar;wait:500;focuskey:<Control>Up;state;\
                  focuskey:<Control>Up;focuskey:Home;state";
-    let got = states(&display, "date-keys", steps, &[("GMNB_MODE", "date")]);
+    let got = states(&stepped(
+        &display,
+        "date-keys",
+        steps,
+        &[("GMNB_MODE", "date")],
+    ));
     assert_eq!(
         (got[0][4].as_str(), got[1][4].as_str()),
         ("switch 1", "switch 0")

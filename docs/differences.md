@@ -171,10 +171,9 @@ and why.
   itself, and left as it is while the text can't be drawn (`x^`).
   **A new row comes with Enter alone**: leaving the last equation adds
   none.
-  **An equation's menu** (Shift+F10, the Menu key or a right click) has
-  its analysis, its line's style and its removal in both. The original's
-  also has the editing commands: GMNB's come from GTK, and DGMNB's has
-  none (its fields take Ctrl+Z, X, C, V and A).
+  **An equation's menu** has the original's commands in GMNB. In DGMNB it
+  has the equation's own (analysis, line style, removal) and not the
+  editing ones, which its fields have by Ctrl+Z, X, C, V and A.
 - **Date's keys** are the original's as far as the controls are the same.
   The choice between the two calculations is a switch of two halves, not a
   combo box: Up, Down, Home and End choose as in a closed one, and F4 and
@@ -242,13 +241,10 @@ and why.
   offset) the value of the text it puts back, and Date's offsets take
   digits alone, refusing a whole insertion with anything else in it, as
   GTK's numeric spin buttons do (which also let a sign in at the start,
-  and take a negative offset as 0). GMNB's fields' context menu has the
-  design's Undo (its equation box's menu has one, enabled when there
-  is something to undo), after GTK's own entries; GtkText's menu has no
-  Undo, and DGMNB's fields have no context menu but an equation's
-  commands. GTK leaves that menu,
-  its own entries too, out of the accessibility tree (Shift+F10 or the
-  Menu key opens it).
+  and take a negative offset as 0). An equation's menu in GMNB has the
+  design's Undo, off when there is nothing to undo. GMNB's other fields
+  have it after the entries of GTK's own menu, which GTK leaves out of the
+  accessibility tree. DGMNB's fields have no menu but an equation's.
 - **What a screen reader is told** about the display and the parentheses
   follows the design's view model (`SetPrimaryDisplay`,
   `OnBinaryOperatorReceived`, `SetParenthesisCount`,

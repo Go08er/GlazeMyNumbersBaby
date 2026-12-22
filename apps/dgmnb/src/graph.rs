@@ -10,7 +10,7 @@ use appcore::KeyPress;
 use appcore::graph::{self as session, SavedEquation};
 use appcore::input::{self, GraphAction};
 use appcore::keys::GRAPH_PAD;
-use appcore::metrics::{controls as ctl, graph as mg, shape, text as txt};
+use appcore::metrics::{graph as mg, shape, text as txt};
 use graphing::analysis::KeyGraphFeatures;
 use graphing::equation::LineStyle;
 use graphing::graph::EquationPlot;
@@ -23,6 +23,7 @@ use winit::event_loop::EventLoopProxy;
 use crate::app::{Cx, Msg as AppMsg, UserEvent};
 use crate::edit::TextEdit;
 use crate::gfx::{Color, Rect};
+use crate::menu::Item;
 use crate::ui::{self, Align, BODY, CAPTION, Frame, Hit, SMALL, STRONG, Sense, id, style};
 
 pub const WIDE: f32 = mg::WIDE;
@@ -57,9 +58,6 @@ pub enum Msg {
     CopyImage,
     ShowGraph(bool),
     Pad(&'static str),
-    /// The menu of an equation, or of the graph (`None`), where a right
-    /// click was, or by the control the keys opened it from.
-    Menu(Option<EquationId>, Option<(f32, f32)>),
 }
 
 struct Row {
@@ -82,8 +80,6 @@ enum Side {
 enum Popup {
     Style(EquationId),
     Settings,
-    /// As [`Msg::Menu`].
-    Menu(Option<EquationId>, Option<(f32, f32)>),
 }
 
 /// A worker plot job a test holds instead of running it.
@@ -369,7 +365,7 @@ impl GraphPage {
         }
     }
 
-    /// Whether an equation's style, the graph's settings or a menu is open.
+    /// Whether an equation's style or the graph's settings are open.
     pub fn popup_open(&self) -> bool {
         self.popup.is_some()
     }
@@ -393,17 +389,23 @@ impl GraphPage {
         false
     }
 
-    /// The menu of the control `on`, an equation's field or the graph, `at`
-    /// a right click or by the control.
-    pub fn menu(&self, on: ui::Id, at: Option<(f32, f32)>) -> Option<Msg> {
-        if self.popup.is_some() {
-            return None;
-        }
+    /// The menu of the control `on`, and which it is of, if it has one: the
+    /// graph's (upstream's graphContextMenu) or an equation's (its
+    /// MathRichEditContextMenu, EquationInputArea.xaml:672, less the
+    /// editing commands).
+    pub fn menu(&self, on: ui::Id) -> Option<(ui::Id, Vec<Item>)> {
+        let item = |label, can: bool, m| (label, can.then(|| msg(m)));
         if on == canvas_id() {
-            return Some(Msg::Menu(None, at));
+            return Some((on, vec![item(COPY_IMAGE, true, Msg::CopyImage)]));
         }
-        let row = self.rows.iter().find(|r| eq_field(r.id) == on)?;
-        Some(Msg::Menu(Some(row.id), at))
+        let eq = self.rows.iter().find(|r| eq_field(r.id) == on)?.id;
+        let can = self.actions(eq);
+        let items = vec![
+            item(ANALYZE, can.analyze, Msg::Analyze(eq)),
+            item(STYLE, can.style, Msg::StylePopup(Some(eq))),
+            item(REMOVE, can.remove, Msg::Remove(eq)),
+        ];
+        Some((on, items))
     }
 
     /// What can be done to the equation `eq`.
@@ -660,14 +662,7 @@ impl GraphPage {
                 }
                 self.side = Side::Equations;
             }
-            Msg::StylePopup(p) => {
-                // From the menu, whose row had the focus.
-                if p.is_some() && matches!(self.popup, Some(Popup::Menu(..))) {
-                    *cx.focus = Some(id(("color", 0usize)));
-                }
-                self.popup = p.map(Popup::Style);
-            }
-            Msg::Menu(eq, at) => self.popup = Some(Popup::Menu(eq, at)),
+            Msg::StylePopup(p) => self.popup = p.map(Popup::Style),
             Msg::Color(id, c) => {
                 if let Some(r) = self.rows.iter_mut().find(|r| r.id == id) {
                     r.color = c;
@@ -765,12 +760,6 @@ impl GraphPage {
         use appcore::input::{Focus, FocusKey};
         use appcore::{Key, Named};
         let focus = *cx.focus;
-        if input::opens_menu(kp)
-            && let Some(menu) = focus.and_then(|f| self.menu(f, None))
-        {
-            self.update(menu, cx);
-            return true;
-        }
         if let Key::Named(n) = kp.key {
             if focus == Some(canvas_id()) && self.trace_keys.key(kp, true) {
                 let next = Instant::now() + session::TRACE_TICK;
@@ -1943,52 +1932,6 @@ impl GraphPage {
         let Some(popup) = self.popup else { return };
         let t = f.t;
         match popup {
-            Popup::Menu(eq, at) => {
-                f.scrim(msg(Msg::StylePopup(None)), false);
-                let items = match eq {
-                    Some(eq) => {
-                        let can = self.actions(eq);
-                        vec![
-                            (ANALYZE, Msg::Analyze(eq), can.analyze),
-                            (STYLE, Msg::StylePopup(Some(eq)), can.style),
-                            (REMOVE, Msg::Remove(eq), can.remove),
-                        ]
-                    }
-                    None => vec![(COPY_IMAGE, Msg::CopyImage, true)],
-                };
-                let on = eq.map_or(canvas_id(), eq_field);
-                let on = f.hits.iter().find(|h| h.id == on).map_or(area, |h| h.rect);
-                let (x, y) = at.unwrap_or(match eq {
-                    Some(_) => (on.x, on.bottom() + ctl::MENU_PAD),
-                    None => (on.cx(), on.cy()),
-                });
-                let inset = (ctl::MENU_PAD + ctl::MENU_LABEL_X) * 2.0;
-                let widths = items.iter().map(|i| f.layout(i.0, BODY).width);
-                let w = widths.fold(0.0, f32::max).ceil() + inset;
-                let h = items.len() as f32 * ctl::ROW_H + ctl::MENU_PAD * 2.0;
-                let edge = ctl::MENU_PAD * 2.0;
-                let card = Rect::new(
-                    x.min(area.right() - w - edge),
-                    y.min(area.bottom() - h - edge),
-                    w,
-                    h,
-                );
-                f.card(card, shape::MENU_RADIUS);
-                let rows = items.len();
-                for (i, (label, m, enabled)) in items.into_iter().enumerate() {
-                    let row = card.inset(ctl::MENU_PAD).cell(rows, 1, i, 0, 0.0);
-                    let rid = id(("graph-menu", i));
-                    if enabled {
-                        f.row(rid, row, msg(m), false, label);
-                    } else if let Some(n) = f.node(rid, accesskit::Role::ListBoxOption, label, row)
-                    {
-                        n.disabled = true;
-                    }
-                    let color = if enabled { t.fg } else { t.fg_faint };
-                    let text = row.inset_xy(ctl::MENU_LABEL_X, 0.0);
-                    f.label(text, label, BODY, color, Align::Start);
-                }
-            }
             Popup::Style(eid) => {
                 f.scrim(msg(Msg::StylePopup(None)), false);
                 let anchor = f
@@ -2474,13 +2417,12 @@ mod tests {
         assert_eq!((g.vars["a"].text.as_str(), value(&g)), ("30", 30.0));
     }
 
-    /// Shift+F10 and the Menu key open an equation's menu, which has what
-    /// its buttons do, off the way of Tab. The equation after one removed
-    /// has the focus, and the empty last one stays; an analysis closed
-    /// gives it back to its equation. The graph's menu copies its image.
+    /// An equation's menu has what its buttons do, off the way of Tab. The
+    /// equation after one removed has the focus, and the empty last one
+    /// stays; an analysis closed gives it back to its equation. The graph's
+    /// menu copies its image.
     #[test]
     fn an_equation_has_a_menu() {
-        use appcore::Named;
         let mut g = GraphPage::for_test(session::from_list("y=x;y=2x"));
         let ids: Vec<EquationId> = g.rows.iter().map(|r| r.id).collect();
         let nodes = frame_nodes(&mut g);
@@ -2489,14 +2431,18 @@ mod tests {
             assert!(named.all(|n| n.clickable && !n.focusable), "{name}");
         }
         let mut focus = Some(eq_field(ids[0]));
-        let menu = KeyPress::named(Named::Menu);
-        assert!(with_cx(&mut g, &mut focus, |g, cx| g.key(&menu, cx)));
-        assert!(g.popup == Some(Popup::Menu(Some(ids[0]), None)));
+        let (on, items) = g.menu(eq_field(ids[0])).expect("a menu");
+        assert_eq!(on, eq_field(ids[0]));
+        let all = [
+            (ANALYZE, Some(msg(Msg::Analyze(ids[0])))),
+            (STYLE, Some(msg(Msg::StylePopup(Some(ids[0]))))),
+            (REMOVE, Some(msg(Msg::Remove(ids[0])))),
+        ];
+        assert_eq!(items, all);
         with_cx(&mut g, &mut focus, |g, cx| {
             g.update(Msg::Remove(ids[0]), cx)
         });
         assert_eq!(focus, Some(eq_field(ids[1])));
-        assert!(!g.popup_open());
 
         with_cx(&mut g, &mut focus, |g, cx| {
             g.update(Msg::Analyze(ids[1]), cx)
@@ -2510,12 +2456,12 @@ mod tests {
         });
         let empty = g.rows[0].id;
         assert_eq!(focus, Some(eq_field(empty)));
-        assert!(!g.actions(empty).remove);
+        let (_, items) = g.menu(eq_field(empty)).expect("a menu");
+        assert!(items.iter().all(|(_, does)| does.is_none()));
 
-        focus = Some(canvas_id());
-        let shift_f10 = KeyPress::named(Named::F(10)).shift();
-        assert!(with_cx(&mut g, &mut focus, |g, cx| g.key(&shift_f10, cx)));
-        assert!(g.popup == Some(Popup::Menu(None, None)));
+        let copy = vec![(COPY_IMAGE, Some(msg(Msg::CopyImage)))];
+        assert_eq!(g.menu(canvas_id()), Some((canvas_id(), copy)));
+        assert!(g.menu(tool(TRACE_TOOL)).is_none());
     }
 
     /// R9-M-05: repeated arrows keep moving the traced point along a steep

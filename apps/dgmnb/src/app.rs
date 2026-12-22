@@ -638,7 +638,7 @@ impl App {
         )
     }
 
-    /// Whether the page's popup is open: a flyout, a menu, the narrow
+    /// Whether the page's popup is open: a flyout, the narrow
     /// History panel, the converter's unit picker, the graph's style or
     /// settings. (The date page gives the focus back from its calendar
     /// itself.)
@@ -655,11 +655,13 @@ impl App {
     }
 
     /// Runs `event`, giving the focus back to what had it when the page's
-    /// popup opened once it closes ([`popup_focus`]). A popup the keys or
-    /// assistive technology open gets the focus on its first control,
-    /// one the pointer opens doesn't (`focus_into_popup`).
+    /// popup opened once it closes ([`popup_focus`]): for one opened from a
+    /// control's menu, that control, the menu being gone too. A popup the
+    /// keys or assistive technology open gets the focus on its first
+    /// control, one the pointer opens doesn't (`focus_into_popup`).
     fn with_popup_focus<R>(&mut self, event: impl FnOnce(&mut Self) -> R) -> R {
-        let (was, before) = (self.page_popup_open(), self.input.focus);
+        let was = self.page_popup_open();
+        let before = self.menu.as_ref().map_or(self.input.focus, |m| m.back);
         let r = event(self);
         let now = self.page_popup_open();
         if !was && now && !self.pointer_event {
@@ -1259,23 +1261,6 @@ impl App {
         self.redraw();
     }
 
-    /// A right click on an equation or the graph: it takes the focus and
-    /// opens its menu.
-    fn graph_menu(&mut self, el: &ActiveEventLoop, x: f32, y: f32) {
-        if self.mode != ViewMode::Graphing || self.settings {
-            return;
-        }
-        let on = self.topmost(x, y).map(|h| h.id);
-        let menu = self.graph.as_ref().zip(on);
-        if let Some(menu) = menu.and_then(|(g, on)| g.menu(on, Some((x, y)))) {
-            self.input.focus = on;
-            self.input.focus_visible = false;
-            self.pointer_event = true;
-            self.update(el, Msg::Graph(menu));
-            self.pointer_event = false;
-        }
-    }
-
     fn pointer_released(&mut self, el: &ActiveEventLoop) {
         let pressed = self.input.pressed.take();
         self.drag = None;
@@ -1604,12 +1589,15 @@ impl App {
         let found = match self.mode.page() {
             PageKind::Calculator => self.calc.as_ref().and_then(|p| p.menu(on, can_paste)),
             PageKind::Converter => self.conv.as_mut().and_then(|p| p.menu(on, can_paste)),
-            PageKind::Date | PageKind::Graphing => None,
+            PageKind::Graphing => self.graph.as_ref().and_then(|p| p.menu(on)),
+            PageKind::Date => None,
         };
         let Some((on, items)) = found else {
             return false;
         };
         let keys = at.is_none();
+        let first = items.iter().position(|(_, does)| does.is_some());
+        let first = first.map(|i| id(("menu", i)));
         let middle = || {
             let hit = self.hits.iter().rev().find(|h| h.id == on);
             hit.map_or((0.0, 0.0), |h| (h.rect.cx(), h.rect.cy()))
@@ -1619,7 +1607,7 @@ impl App {
             at: at.unwrap_or_else(middle),
             back: Some(on),
         });
-        self.input.focus = keys.then(|| id(("menu", 0usize)));
+        self.input.focus = first.filter(|_| keys);
         self.input.focus_visible = keys;
         self.sync_ime();
         self.redraw();
@@ -2541,7 +2529,6 @@ impl ApplicationHandler<UserEvent> for App {
                         if let Some(on) = self.topmost(x, y).map(|h| h.id) {
                             self.open_menu(on, Some((x, y)));
                         }
-                        self.graph_menu(el, x, y);
                     }
                     _ => {}
                 }

@@ -249,14 +249,14 @@ tools/                         C++ oracles, font subsets, benches, theming tools
   its own). Tab moves the focus from control to control, and the arrow
   keys move it about a keypad, a switch or a list. The Menu key or
   Shift+F10 opens the menu of the result, a converter value, a base in
-  Programmer, or a History or Memory item. With the focus on the result,
-  Left and Right scroll one that is too long for its place.
+  Programmer, a History or Memory item, an equation (its analysis, its
+  line's style, its removal) or the graph (copying its image), as a right
+  click does. With the focus on the result, Left and Right scroll one that
+  is too long for its place.
 - **Graphing's keys**, in both: Ctrl with plus and minus zoom, and Ctrl+0
   goes between the view fitted to the equations and the one you set. Enter
-  in an equation goes to the next. Shift+F10 or the Menu key opens an
-  equation's menu (its analysis, its line's style, its removal) or the
-  graph's (copying its image). While you trace, the held arrows move the
-  point, with Shift finely, and Escape ends it.
+  in an equation goes to the next. While you trace, the held arrows move
+  the point, with Shift finely, and Escape ends it.
 - **The date calendar's keys**, in both: Home and End go to the month's
   ends, Page Up and Page Down a month back or on; Ctrl+Up shows the year's
   months, then the decade's years, and Ctrl+Down goes back.

@@ -40,7 +40,7 @@
 //! presents neither a GtkText nor anything in it to assistive technology,
 //! so that menu, GTK's own entries too, is not in the accessibility tree
 //! (GTK 4.22 `gtk_accessible_should_present`); Shift+F10 or the Menu key
-//! opens it.)
+//! opens it. An equation's menu is GMNB's own, [`crate::menu::editing`].)
 //!
 //! A text the program writes itself ([`FieldUndo::write`]: a range field
 //! following the graph; GTK clearing the unit search as its list closes,
@@ -348,6 +348,11 @@ impl FieldUndo {
         }
         self.undo_action
             .set_enabled(self.history.borrow().can_undo());
+    }
+
+    /// Whether there is something to undo.
+    pub fn can_undo(&self) -> bool {
+        self.history.borrow().can_undo()
     }
 
     /// Writes `text` into the field for the program (not the user's edit):

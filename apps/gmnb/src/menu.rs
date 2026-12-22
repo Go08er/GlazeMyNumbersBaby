@@ -1,6 +1,7 @@
 //! The menus of the controls that have one (the result, a converter
-//! value, a radix row, a History or Memory item): a right click opens it,
-//! and so do the Menu key and Shift+F10 on the focused control.
+//! value, a radix row, a History or Memory item, an equation, the graph):
+//! a right click opens it, and so do the Menu key and Shift+F10 on the
+//! focused control.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -38,27 +39,68 @@ pub fn lines() -> Vec<gtk::Button> {
         .collect()
 }
 
-/// Gives `widget` the menu of `items`, asked for each time it opens.
+/// The GtkText in `widget`, if it is a text field: what has the focus when
+/// the field does.
+fn text_in(widget: &gtk::Widget) -> Option<gtk::Text> {
+    let field = widget.dynamic_cast_ref::<gtk::Editable>()?;
+    field.delegate().and_downcast()
+}
+
+/// Gives `widget` the focus, back from what was opened from it or over its
+/// page; a text field keeps its caret and what is selected. (GTK selects
+/// all of a field's text as it gives it the focus, which it also does itself
+/// as a popover closes: what is typed next would replace it.)
+pub fn focus_back(widget: &impl IsA<gtk::Widget>) {
+    let Some(text) = text_in(widget.upcast_ref()) else {
+        widget.grab_focus();
+        return;
+    };
+    let (from, caret) = (text.property::<i32>("selection-bound"), text.position());
+    text.grab_focus_without_selecting();
+    let text = text.downgrade();
+    // After GTK, and before what was chosen in a menu is done.
+    glib::idle_add_local_full(glib::Priority::HIGH, move || {
+        if let Some(text) = text.upgrade() {
+            text.select_region(from, caret);
+        }
+        glib::ControlFlow::Break
+    });
+}
+
+/// Gives `widget` the menu of `items`, asked for each time it opens. A text
+/// field's is in place of GTK's own, of which assistive technology is told
+/// nothing (GTK 4.22 `gtk_accessible_should_present`: nothing in a GtkText
+/// is).
 pub fn attach<W: IsA<gtk::Widget>>(widget: &W, items: impl Fn(&W) -> Vec<Item> + 'static) {
     let items = Rc::new(items);
-    let click = gtk::GestureClick::builder().button(3).build();
+    // Before GTK's own menu of a text field.
+    let click = gtk::GestureClick::builder()
+        .button(3)
+        .propagation_phase(gtk::PropagationPhase::Capture)
+        .build();
     {
         let items = items.clone();
         click.connect_pressed(move |c, _, x, y| {
             if let Some(w) = c.widget().and_downcast::<W>() {
+                c.set_state(gtk::EventSequenceState::Claimed);
                 // The menu's control has the focus, as after any click.
-                w.grab_focus();
+                focus_back(&w);
                 open(&w, items(&w), (x as i32, y as i32));
             }
         });
     }
     widget.add_controller(click);
     let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
     keys.connect_key_pressed(move |c, key, code, mods| {
         let opens = crate::keymap::key_press(key, code, mods)
             .is_some_and(|kp| appcore::input::opens_menu(&kp));
+        let focused = |w: &W| match text_in(w.upcast_ref()) {
+            Some(text) => text.is_focus(),
+            None => w.is_focus(),
+        };
         match c.widget().and_downcast::<W>() {
-            Some(w) if opens && w.is_focus() => {
+            Some(w) if opens && focused(&w) => {
                 open(&w, items(&w), (w.width() / 2, w.height() / 2));
                 glib::Propagation::Stop
             }
@@ -107,7 +149,7 @@ fn open(on: &impl IsA<gtk::Widget>, items: Vec<Item>, (x, y): (i32, i32)) {
         });
         // GTK gives the focus to nothing in particular.
         if let Some(back) = back.upgrade() {
-            back.grab_focus();
+            focus_back(&back);
         }
         let menu = menu.clone();
         glib::idle_add_local_once(move || {
@@ -132,5 +174,32 @@ pub fn copy_and_paste(
             "Paste",
             crate::paste::has_text(widget).then(|| Rc::new(paste) as Rc<dyn Fn()>),
         ),
+    ]
+}
+
+/// The editing commands of `field`'s menu, as upstream's equation has them
+/// (MathRichEditContextMenu, EquationInputArea.xaml:672), each GTK's own
+/// action: its paste is [`crate::paste`]'s, and Undo that of
+/// [`crate::undo`], which says whether it `can_undo`.
+pub fn editing(field: &gtk::Entry, can_undo: bool) -> Vec<Item> {
+    let Some(text) = text_in(field.upcast_ref()) else {
+        return Vec::new();
+    };
+    let item = |says, action: &'static str, on: bool| -> Item {
+        let text = text.downgrade();
+        let does = move || {
+            if let Some(text) = text.upgrade() {
+                let _ = text.activate_action(action, None);
+            }
+        };
+        (says, on.then(|| Rc::new(does) as Rc<dyn Fn()>))
+    };
+    let selected = text.selection_bounds().is_some();
+    vec![
+        item("Cut", "clipboard.cut", selected),
+        item("Copy", "clipboard.copy", selected),
+        item("Paste", "clipboard.paste", crate::paste::has_text(&text)),
+        item("Undo", "field.undo", can_undo),
+        item("Select all", "selection.select-all", text.text_length() > 0),
     ]
 }

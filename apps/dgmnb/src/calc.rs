@@ -1557,7 +1557,7 @@ impl CalcPage {
                             true,
                             None,
                         );
-                        f.no_focus(id(("hist-del", i)));
+                        f.no_tab_stop(id(("hist-del", i)));
                         y += mp::HISTORY_ROW_STEP;
                     }
                     f.arrows(None);
@@ -1628,7 +1628,7 @@ impl CalcPage {
                                 None,
                                 true,
                             );
-                            f.no_focus(id(("memop", i, j)));
+                            f.no_tab_stop(id(("memop", i, j)));
                             if let Some(n) = f.nodes.as_mut().and_then(|v| v.last_mut()) {
                                 n.label = name.into();
                             }

@@ -1,6 +1,7 @@
 //! A control's menu: what a right click on it, the Menu key or Shift+F10
 //! opens. The page says what it offers (`CalcPage::menu`,
-//! `ConvPage::menu`); the window opens, draws and closes it.
+//! `ConvPage::menu`, `GraphPage::menu`); the window opens, draws and
+//! closes it.
 
 use appcore::metrics::{calc as mc, controls as ctl, shape};
 
