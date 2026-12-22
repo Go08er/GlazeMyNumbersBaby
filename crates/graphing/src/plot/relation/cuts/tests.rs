@@ -783,3 +783,425 @@ fn only_the_cells_on_a_jump_are_unknown() {
         }
     }
 }
+
+// ------------------------------------------------------------- with MPFR
+
+/// The parts against F's values at points, in rationals where those are
+/// exact and in MPFR at 400 bits elsewhere.
+#[cfg(feature = "mpfr-oracle")]
+mod oracle {
+    use super::*;
+    use rug::{Float, Rational};
+
+    const BITS: u32 = 400;
+
+    /// F at a point.
+    enum At {
+        Undefined,
+        /// Too near a jump or a pole for its digits.
+        Unsure,
+        Is(Real),
+    }
+
+    #[derive(Clone)]
+    struct Real {
+        q: Rational,
+        exact: bool,
+    }
+
+    fn exact(q: Rational) -> At {
+        At::Is(Real { q, exact: true })
+    }
+
+    fn rational(v: f64) -> Rational {
+        Rational::from_f64(v).expect("a finite double")
+    }
+
+    /// 2⁻²⁰⁰: far more than any error at [`BITS`] here.
+    fn tiny() -> Rational {
+        rational(2f64.powi(-200))
+    }
+
+    impl Real {
+        /// `q`, computed from the numbers `from`.
+        fn of(q: Rational, from: &[&Real]) -> At {
+            let exact = from.iter().all(|r| r.exact);
+            At::Is(Real { q, exact })
+        }
+
+        /// By a function of MPFR's.
+        fn rounded(&self, f: impl Fn(Float) -> Float) -> At {
+            match f(Float::with_val(BITS, &self.q)).to_rational() {
+                Some(q) => At::Is(Real { q, exact: false }),
+                None => At::Unsure,
+            }
+        }
+
+        /// The same for one with the domain [`lo`, `hi`].
+        fn on_domain(&self, lo: i32, hi: Option<i32>, f: impl Fn(Float) -> Float) -> At {
+            let ends = [Some(lo), hi];
+            if ends
+                .iter()
+                .flatten()
+                .any(|e| self.near(&Rational::from(*e)))
+            {
+                At::Unsure
+            } else if self.q < lo || hi.is_some_and(|hi| self.q > hi) {
+                At::Undefined
+            } else {
+                self.rounded(f)
+            }
+        }
+
+        fn near(&self, q: &Rational) -> bool {
+            !self.exact && Rational::from(&self.q - q).abs() < tiny()
+        }
+
+        /// By a step that jumps at the multiples of ½.
+        fn step(&self, f: impl Fn(Rational) -> Rational) -> At {
+            let half = Rational::from(&self.q * 2u32).round() / 2u32;
+            if self.near(&half) {
+                return At::Unsure;
+            }
+            exact(f(self.q.clone()))
+        }
+
+        fn over(&self, d: &Real) -> At {
+            if d.near(&Rational::new()) {
+                At::Unsure
+            } else if d.q == 0 {
+                At::Undefined
+            } else {
+                Real::of(Rational::from(&self.q / &d.q), &[self, d])
+            }
+        }
+    }
+
+    fn at(e: &Expr, x: &Rational, y: &Rational) -> At {
+        let go = |e: &Expr| at(e, x, y);
+        // The value of an operand, or what F is for the want of one.
+        macro_rules! real {
+            ($e:expr) => {
+                match $e {
+                    At::Is(r) => r,
+                    other => return other,
+                }
+            };
+        }
+        match e {
+            Expr::X => exact(x.clone()),
+            Expr::Y => exact(y.clone()),
+            Expr::Num(v, Lit::Exact) => exact(rational(*v)),
+            // (A literal folded to a number that is no double.)
+            Expr::Num(..) => At::Unsure,
+            Expr::Neg(a) => {
+                let a = real!(go(a));
+                Real::of(Rational::from(-&a.q), &[&a])
+            }
+            Expr::Bin(BinOp::Pow, a, n) => {
+                let a = real!(go(a));
+                let Expr::Num(n, Lit::Exact) = **n else {
+                    unreachable!("a whole exponent")
+                };
+                let mut p = Real {
+                    q: Rational::from(1),
+                    exact: a.exact,
+                };
+                for _ in 0..n.abs() as u32 {
+                    p.q *= &a.q;
+                }
+                let one = Real {
+                    q: Rational::from(1),
+                    exact: true,
+                };
+                if n > 0.0 {
+                    return At::Is(p);
+                }
+                // (0⁰ is undefined, as 0⁻¹ is.)
+                real!(one.over(&a));
+                one.over(&p)
+            }
+            Expr::Bin(op, a, b) => {
+                // (Undefined wins over unsure: neither is checked.)
+                let (a, b) = (real!(go(a)), real!(go(b)));
+                match op {
+                    BinOp::Add => Real::of(Rational::from(&a.q + &b.q), &[&a, &b]),
+                    BinOp::Sub => Real::of(Rational::from(&a.q - &b.q), &[&a, &b]),
+                    BinOp::Mul => Real::of(Rational::from(&a.q * &b.q), &[&a, &b]),
+                    _ => a.over(&b),
+                }
+            }
+            Expr::Call(f, args) => {
+                let a = real!(go(&args[0]));
+                match f {
+                    Func::Floor => a.step(|q| q.floor()),
+                    Func::Ceil => a.step(|q| q.ceil()),
+                    Func::Round => a.step(|q| q.round()),
+                    Func::Sign => a.step(|q| q.signum()),
+                    Func::Abs => Real::of(a.q.clone().abs(), &[&a]),
+                    Func::Sqrt => a.on_domain(0, None, Float::sqrt),
+                    Func::Asin => a.on_domain(-1, Some(1), Float::asin),
+                    Func::Acosh => a.on_domain(1, None, Float::acosh),
+                    Func::Sin => a.rounded(Float::sin),
+                    Func::Tan => a.rounded(Float::tan),
+                    Func::Sec => a.rounded(Float::sec),
+                    Func::Csc if a.q == 0 && a.exact => At::Undefined,
+                    Func::Csc => a.rounded(Float::csc),
+                    Func::Cot if a.q == 0 && a.exact => At::Undefined,
+                    Func::Cot => a.rounded(Float::cot),
+                    Func::Mod => {
+                        let b = real!(go(&args[1]));
+                        let q = real!(a.over(&b));
+                        let k = real!(q.step(|q| q.floor()));
+                        Real::of(&a.q - &b.q * k.q, &[&a, &b])
+                    }
+                    _ => unreachable!("not made here"),
+                }
+            }
+            _ => unreachable!("not made here"),
+        }
+    }
+
+    /// Whether `p` is right for a point with the value `v`; `None` if that
+    /// isn't known.
+    fn right(p: &DecInterval, v: &At) -> Option<bool> {
+        let r = match v {
+            At::Undefined => return Some(p.dec < Dec::Def),
+            At::Unsure => return None,
+            At::Is(r) => r,
+        };
+        if p.is_empty() {
+            return Some(false);
+        }
+        let slack = if r.exact {
+            Rational::new()
+        } else {
+            (r.q.clone().abs() + 1u32) * tiny()
+        };
+        let above = p.lo() == -INF || rational(p.lo()) <= Rational::from(&r.q + &slack);
+        let below = p.hi() == INF || rational(p.hi()) >= Rational::from(&r.q - &slack);
+        Some(above && below)
+    }
+
+    /// The first point of `r`, of a grid on it without the upper edges,
+    /// that no part is right for; inside it, no part but those of the
+    /// edges.
+    fn missed(cuts: &Cuts, f: &Expr, r: &Rect) -> Option<(f64, f64)> {
+        let (inner, edges) = parts_of(cuts, f, r);
+        const N: u32 = 8;
+        let on = |iv: Interval, k: u32| iv.lo() + (iv.hi() - iv.lo()) * f64::from(k) / f64::from(N);
+        for i in 0..N {
+            for j in 0..N {
+                let (x, y) = (on(r.x, i), on(r.y, j));
+                let v = at(f, &rational(x), &rational(y));
+                // (No width, no edges.)
+                let edge = (i == 0 && !r.x.is_point()) || (j == 0 && !r.y.is_point());
+                let mut all = inner.iter().chain(edges.iter().filter(|_| edge));
+                if !all.any(|p| right(p, &v) != Some(false)) {
+                    return Some((x, y));
+                }
+            }
+        }
+        None
+    }
+
+    struct Random(u64);
+
+    impl Random {
+        fn below(&mut self, n: usize) -> usize {
+            // (xorshift64*)
+            self.0 ^= self.0 >> 12;
+            self.0 ^= self.0 << 25;
+            self.0 ^= self.0 >> 27;
+            (self.0.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 33) as usize % n
+        }
+
+        /// A tree of operations with cuts and without. Often one that was
+        /// made before, so that its cuts are met twice.
+        fn tree(&mut self, depth: usize, made: &mut Vec<Expr>) -> Expr {
+            if !made.is_empty() && self.below(4) == 0 {
+                return made[self.below(made.len())].clone();
+            }
+            if depth == 0 {
+                let k = self.below(9);
+                return match k {
+                    0..=2 => Expr::X,
+                    3..=5 => Expr::Y,
+                    _ => Expr::num((k - 5) as f64),
+                };
+            }
+            let a = self.tree(depth - 1, made);
+            let e = match self.below(22) {
+                k @ 0..=8 => {
+                    let ops = [BinOp::Add, BinOp::Sub, BinOp::Mul, BinOp::Div];
+                    Expr::bin(ops[k % 4], a, self.tree(depth - 1, made))
+                }
+                9 => {
+                    let n = [-3.0, -2.0, -1.0, 0.0, 2.0, 3.0][self.below(6)];
+                    Expr::bin(BinOp::Pow, a, Expr::num(n))
+                }
+                10 | 11 => Expr::Call(Func::Mod, vec![a, self.tree(depth - 1, made)]),
+                k @ 20.. => {
+                    let ends = [Func::Sqrt, [Func::Asin, Func::Acosh][self.below(2)]];
+                    Expr::call1(ends[k - 20], a)
+                }
+                k => {
+                    let functions = [
+                        Func::Floor,
+                        Func::Ceil,
+                        Func::Round,
+                        Func::Sign,
+                        Func::Tan,
+                        Func::Sec,
+                        [Func::Cot, Func::Csc][self.below(2)],
+                        [Func::Abs, Func::Sin][self.below(2)],
+                    ];
+                    Expr::call1(functions[k - 12], a)
+                }
+            };
+            made.push(e.clone());
+            e
+        }
+
+        /// A cell of the plotter's grid, not far from 0; now and then one
+        /// without width.
+        fn rect(&mut self) -> Rect {
+            let mut r = Cell {
+                i: self.below(17) as i64 - 8,
+                j: self.below(17) as i64 - 8,
+                kx: self.below(7) as i32 - 4,
+                ky: self.below(7) as i32 - 4,
+            }
+            .rect();
+            match self.below(16) {
+                0 => r.x = Interval::point(r.x.lo()),
+                1 => r.y = Interval::point(r.y.lo()),
+                _ => {}
+            }
+            r
+        }
+    }
+
+    fn check_random(seed: u64, trees: usize) {
+        let mut rng = Random(seed);
+        let mut with_cuts = 0;
+        for n in 0..trees {
+            let depth = 2 + n % 3;
+            let f = rng.tree(depth, &mut Vec::new());
+            let f = fold_literals(&f, &CompileOptions::default());
+            let Some(cuts) = Cuts::new(&f, &CompileOptions::default()) else {
+                continue;
+            };
+            with_cuts += 1;
+            for _ in 0..8 {
+                let r = rng.rect();
+                let missed = missed(&cuts, &f, &r);
+                assert_eq!(missed, None, "{f} on {r:?}, tree {n} of {seed}");
+            }
+        }
+        assert!(with_cuts > trees / 3, "only {with_cuts} of {trees}");
+    }
+
+    #[test]
+    fn every_point_has_a_part_that_is_right() {
+        check_random(0x5eed, 400);
+    }
+
+    #[test]
+    #[ignore = "minutes"]
+    fn every_point_has_a_part_that_is_right_long() {
+        for seed in 1..=8 {
+            check_random(seed, 5000);
+        }
+    }
+
+    /// The check finds each of these faults.
+    #[test]
+    fn planted_faults_are_found() {
+        type Plant = fn(&mut Cuts);
+        let faults: [(&str, Plant); 9] = [
+            // Another function's side of the same cut.
+            ("floor(x)=y", |c| {
+                for n in &mut c.nodes {
+                    if let Op::Cut(f, ..) = &mut n.op {
+                        *f = Func::Ceil;
+                    }
+                }
+            }),
+            // One cut taken for another: ⌊y⌋ at the side of ⌊x⌋.
+            ("floor(x)-floor(y)=x", |c| {
+                let cuts = |n: &Node| matches!(n.op, Op::Cut(..));
+                let first = c.nodes.iter().position(cuts).expect("a floor");
+                let op = c.nodes[first].op.clone();
+                let last = c.nodes.iter().rposition(cuts).expect("another");
+                c.nodes[last].op = op;
+            }),
+            // A cut in the wrong place.
+            ("floor(x)=y", |c| {
+                c.sites[0].lattice = Lattice::Quarters(TrigUnit::Radians)
+            }),
+            // A line through the rectangle taken for its edge.
+            ("ceil(abs(x-1))=y", |c| {
+                for n in &mut c.nodes {
+                    n.slope = rising(Axis::X);
+                }
+            }),
+            // An upper end reached inside the cell left out.
+            ("floor(1-(x-1)^2)=y", |c| {
+                for n in &mut c.nodes {
+                    n.slope = rising(Axis::X);
+                }
+            }),
+            // The end of a domain on a lower edge taken for an upper one.
+            ("sqrt(-x)=y", |c| {
+                for n in &mut c.nodes {
+                    n.slope = n.slope.map(|s| Slope { up: !s.up, ..s });
+                }
+            }),
+            // A domain on the wrong side of its end.
+            ("sqrt(x)=y", |c| {
+                for n in &mut c.nodes {
+                    if let Op::Kept(_, _, domain) = &mut n.op {
+                        *domain = vec![Span {
+                            hi: -1,
+                            ..Span::ALL
+                        }];
+                    }
+                }
+            }),
+            // A pole where there is none, and none where there is one.
+            ("tan(x)=y", |c| {
+                for n in &mut c.nodes {
+                    if let Op::Cut(f, ..) = &mut n.op {
+                        *f = Func::Cot;
+                    }
+                }
+            }),
+            // A remainder kept to the range of another divisor.
+            ("mod(x,y)=1", |c| {
+                let x = c.nodes.iter().position(|n| matches!(n.op, Op::X));
+                for n in &mut c.nodes {
+                    if let Op::Remainder(_, b) = &mut n.op {
+                        *b = x.expect("x is in it");
+                    }
+                }
+            }),
+        ];
+        for (k, (text, plant)) in faults.into_iter().enumerate() {
+            let f = tree(text);
+            let sound = Cuts::new(&f, &CompileOptions::default()).expect("it has cuts");
+            let mut faulty = sound.clone();
+            plant(&mut faulty);
+            let mut rng = Random(7);
+            let rects: Vec<Rect> = (0..1000).map(|_| rng.rect()).collect();
+            assert!(
+                rects.iter().all(|r| missed(&sound, &f, r).is_none()),
+                "{text}"
+            );
+            assert!(
+                rects.iter().any(|r| missed(&faulty, &f, r).is_some()),
+                "fault {k} in {text} isn't found"
+            );
+        }
+    }
+}
