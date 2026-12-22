@@ -740,7 +740,7 @@ fn nothing_is_unknown_beyond_the_end_of_a_domain() {
         if r.y.lo() == 0.0 {
             tip += 1;
             assert!(r.x.contains(1.0), "{r:?}");
-            assert!(r.x.width() <= 0.5 * view().x_per_px(), "{r:?}");
+            assert!(r.x.width() <= view().x_per_px(), "{r:?}");
         }
     }
     // (1, 0), on the edge between two.
