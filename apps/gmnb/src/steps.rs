@@ -41,6 +41,8 @@
 //! - `themes`: what Settings lists, a line on stderr: `themes: ` and each
 //!   row's theme (`base` for the base look), `*` after one marked "Comes
 //!   with GMNB"; then `restore shown` or `restore hidden`;
+//! - `rightclick:<css class or type name>`: the first shown widget of that
+//!   kind right-clicked at its middle, if it has a menu;
 //! - `titles`: the same rows, a line on stderr: `titles: ` and each row's
 //!   `<theme>=<title>`, separated by `; ` (what a theme's table names it, or
 //!   its folder's name when it doesn't load);
@@ -222,6 +224,7 @@ enum Step {
     FieldText,
     Menu,
     MenuLine(String),
+    RightClick(String),
     Alt,
     Hints,
     Value,
@@ -314,6 +317,7 @@ fn parse(spec: &str) -> VecDeque<Step> {
                     Step::CtrlKey(chars.next()?, chars.next()?)
                 }
                 "menuline" => Step::MenuLine(arg.trim().to_string()),
+                "rightclick" => Step::RightClick(arg.trim().to_string()),
                 "showtab" => Step::ShowTab(arg.trim().to_string()),
                 "clicktip" => Step::ClickTip(arg.trim().to_string()),
                 "across" => Step::Across(arg.trim().to_string()),
@@ -499,6 +503,20 @@ fn next(win: Rc<Window>, steps: std::cell::RefCell<VecDeque<Step>>, gap: u64) {
                     })
                     .collect();
                 eprintln!("GMNB_STEPS: menu {}", lines.join(" | "));
+            }
+        }
+        Step::RightClick(what) => {
+            let kind = |w: &gtk::Widget| w.type_().name() == what || w.has_css_class(&what);
+            let on = widgets(&win.widget().upcast()).into_iter();
+            if let Some(w) = on.filter(|w| w.is_drawable()).find(kind) {
+                let (x, y) = (f64::from(w.width() / 2), f64::from(w.height() / 2));
+                for c in w.observe_controllers().into_iter().filter_map(Result::ok) {
+                    if let Ok(click) = c.downcast::<gtk::GestureClick>()
+                        && click.button() == 3
+                    {
+                        click.emit_by_name::<()>("pressed", &[&1i32, &x, &y]);
+                    }
+                }
             }
         }
         Step::Alt => win.tap_alt(),

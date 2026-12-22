@@ -59,6 +59,7 @@ pub struct CalculatorPage {
     /// Programmer's "Full keypad" toggle, the bit-toggling keypad's other
     /// half: set, the bit view is off.
     full_btn: RefCell<Option<gtk::ToggleButton>>,
+    bits_btn: RefCell<Option<gtk::ToggleButton>>,
     bitflip: RefCell<Option<Rc<BitFlip>>>,
     shift_radios: RefCell<Vec<(ShiftMode, gtk::CheckButton)>>,
     panel: Rc<CalcPanel>,
@@ -278,6 +279,7 @@ impl CalculatorPage {
             word_btn: RefCell::default(),
             prog_stack: RefCell::default(),
             full_btn: RefCell::default(),
+            bits_btn: RefCell::default(),
             bitflip: RefCell::default(),
             shift_radios: RefCell::default(),
             panel: panel.clone(),
@@ -747,7 +749,7 @@ impl CalculatorPage {
             });
             // Its value's menu (CalculatorProgrammerOperators.xaml:168-173).
             let weak = Rc::downgrade(self);
-            menu::attach(&button, move |_| {
+            menu::attach_unfocused(&button, move |_| {
                 let weak = weak.clone();
                 let copy = move || {
                     if let Some(p) = weak.upgrade() {
@@ -780,6 +782,7 @@ impl CalculatorPage {
         bits.set_group(Some(&full));
         full.set_active(true);
         self.full_btn.replace(Some(full.clone()));
+        self.bits_btn.replace(Some(bits.clone()));
         for t in [&full, &bits] {
             crate::window::follow_icon(&self.ctx.hub, t, "icon_button");
             in_bar(t.upcast_ref(), mpg::BAR_SWITCH_W, 0.0);
@@ -1064,8 +1067,15 @@ impl CalculatorPage {
         // A menu open on one of its rows goes with the layout.
         menu::close();
         let root = &self.panel.root;
-        // The panel moves, and what had the focus in it loses it.
-        let focused = self.sheet.is_open() || self.focus().is_some_and(|f| f.is_ancestor(root));
+        // The panel moves, and what had the focus in it loses it, as do the
+        // buttons that open the sheet, which go: GTK would give it to the
+        // next control (Minimize, from History).
+        let goes = |f: gtk::Widget| {
+            f.is_ancestor(root)
+                || f == self.history_btn
+                || self.mem_toggles.borrow().iter().any(|t| f == *t)
+        };
+        let focused = self.sheet.is_open() || self.focus().is_some_and(goes);
         if let Some(parent) = root.parent().and_downcast::<gtk::Box>() {
             parent.remove(root);
         }
@@ -1122,9 +1132,13 @@ impl CalculatorPage {
             .unwrap_or_else(|| self.display.clone().upcast())
     }
 
-    /// A History or Memory item was recalled: the sheet closes, or the
-    /// result has the focus (OnHistoryItemClicked and OnMemoryItemClicked
-    /// call Focus: Calculator.xaml.cs:230-240, 696-712).
+    /// A History or Memory item was recalled: the sheet closes, its opener
+    /// getting the focus, or the result has it. (Upstream's
+    /// OnHistoryItemClicked, Calculator.xaml.cs:706-712, hides the flyout
+    /// and focuses the calculator itself. The flyout is closed only after
+    /// that, as its content unloads (WinUI's FlyoutBase_partial.cpp:
+    /// 2327-2336), and HistoryFlyout_Closed, :679-688, focuses the History
+    /// button.)
     fn recalled(&self) {
         if self.sheet.is_open() {
             self.sheet.set_open(false);
@@ -2276,14 +2290,25 @@ impl Page for CalculatorHandle {
     /// keys (the flyouts' too) but the 2nd and hyp toggles (ToggleButtons
     /// there, which Enter toggles), and the memory buttons MC, MR, M+, M−
     /// and MS; and the bit toggles (`FlipButtons`, which ignore it too).
-    /// Not the angle, F-E, word size, radix, keypad kind or flyout buttons,
-    /// nor M▾, the History or Memory items and their buttons: plain
-    /// buttons, toggles, radio buttons and list items upstream.
+    /// And what WinUI has ignore it: Programmer's radio buttons (the bases,
+    /// the two keypads, the shift modes) and the docked lists' tabs, not
+    /// the open sheet's, "=" being under it.
+    /// Not the angle, F-E, word size or flyout buttons, nor M▾, the History
+    /// or Memory items and their buttons: plain buttons, toggles and list
+    /// items upstream.
     fn is_calculator_key(&self, widget: &gtk::Widget) -> bool {
         let p = &self.0;
         let key = widget.ancestor(Keypad::static_type()).is_some()
             && widget.accessible_role() != gtk::AccessibleRole::ToggleButton;
-        key || p.mem_buttons.borrow().iter().any(|(_, b)| b == widget)
+        let radio = || {
+            p.radix_rows.borrow().iter().any(|(_, b, _)| b == widget)
+                || p.full_btn.borrow().iter().any(|b| b == widget)
+                || p.bits_btn.borrow().iter().any(|b| b == widget)
+                || p.shift_radios.borrow().iter().any(|(_, b)| b == widget)
+        };
+        key || radio()
+            || (p.wide() && p.panel.is_tab(widget))
+            || p.mem_buttons.borrow().iter().any(|(_, b)| b == widget)
             || p.bitflip
                 .borrow()
                 .as_ref()

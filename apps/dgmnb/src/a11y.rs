@@ -892,6 +892,7 @@ mod tests {
         let menu = crate::menu::Menu {
             items: p.menu(crate::calc::result(), true).expect("a menu").1,
             at: (600.0, 200.0),
+            on: crate::calc::result(),
             back: None,
         };
         check_modal("the result's menu", |f, r, page, over| {
@@ -1089,10 +1090,12 @@ mod tests {
     /// and flyout's key (`calc::Msg::Key`) but the 2nd and hyp toggles, MC,
     /// MR, M+, M− and MS, the bits, and the converter's and the graph's
     /// keys. By what they do, not by how they are drawn (2nd and hyp look
-    /// like keys, MS and the bits like buttons). Every other control
-    /// (menus, toggles, the angle, radix and word size, the History and
-    /// Memory items and their buttons, the navigation and Settings) takes
-    /// Enter itself, as in GMNB.
+    /// like keys, MS and the bits like buttons). So do the calculator's
+    /// radio buttons (the bases, the two keypads, the shift modes) and its
+    /// docked lists' tabs. Every other control (menus, toggles, the angle
+    /// and word size, the History and Memory items and their buttons, the
+    /// open sheet's tabs, the navigation and Settings) takes Enter itself,
+    /// as in GMNB.
     #[test]
     fn enter_is_equals_on_the_calculators_own_keys() {
         use crate::app::Msg as App;
@@ -1101,9 +1104,12 @@ mod tests {
         use appcore::keys::{KEY_HYP, KEY_SECOND, KEY_TRIG_SECOND};
         use calcvm::{Button as B, CalcMode};
 
-        let presses_a_key = |h: &Hit| match &h.msg {
+        let ignores_enter = |what: &str, h: &Hit| match &h.msg {
             Some(App::Calc(Msg::Key(k))) => ![KEY_SECOND, KEY_TRIG_SECOND, KEY_HYP].contains(k),
             Some(App::Calc(Msg::FlipBit(_))) => true,
+            // WinUI's radio buttons, and a Pivot's tabs where they are docked.
+            Some(App::Calc(Msg::Radix(_) | Msg::BitView(_) | Msg::Shift(_))) => true,
+            Some(App::Calc(Msg::Tab(_))) => !what.ends_with("Panel"),
             Some(App::Conv(crate::conv::Msg::Key(_)) | App::Graph(crate::graph::Msg::Pad(_))) => {
                 true
             }
@@ -1152,6 +1158,7 @@ mod tests {
                 let menu = crate::menu::Menu {
                     items: p.menu(crate::calc::result(), true).expect("a menu").1,
                     at: (300.0, 200.0),
+                    on: crate::calc::result(),
                     back: None,
                 };
                 let what = format!("{what} menu");
@@ -1199,7 +1206,7 @@ mod tests {
             );
             assert_eq!(
                 h.enter_is_equals,
-                presses_a_key(h),
+                ignores_enter(what, h),
                 "{what}: {:?} {:?}",
                 h.id,
                 h.msg
@@ -1225,7 +1232,7 @@ mod tests {
                         assert!(h.activated_by(&space), "{what}: {:?}", h.msg);
                         assert_eq!(
                             h.activated_by(&enter),
-                            !presses_a_key(h) && !h.space_only,
+                            !ignores_enter(what, h) && !h.space_only,
                             "{what}: {:?} {enter:?}",
                             h.msg
                         );
@@ -1259,7 +1266,10 @@ mod tests {
         assert!(flag("Programmer bits", id(("bit", 0u32))));
         assert!(flag("Programmer bits", id(("mem", B::Memory as u32))));
         assert!(!flag("Programmer", id("word")));
-        assert!(!flag("Programmer Shift", id(("shift", 0usize))));
+        assert!(flag("Programmer Shift", id(("shift", 0usize))));
+        assert!(flag("Programmer", id("bit-keypad")));
+        assert!(flag("Standard", id("tab-history")));
+        assert!(!flag("Standard Panel", id("tab-history")));
         // Some of each kind on the calculator, the converter's and the
         // graph's keypads; none on the date page.
         for page in [

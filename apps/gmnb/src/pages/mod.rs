@@ -179,9 +179,11 @@ pub trait Page {
 
     /// Whether `widget` is one of the page's own keys, upstream's
     /// `CalculatorButton`s (the calculator's, the converter's and the
-    /// graph's keypads) and bit `FlipButtons`, which ignore Enter when
-    /// focused: it is [`Page::key_pressed`]'s ("=" on the calculator, or
-    /// nothing); any other focused control activates on Enter itself
+    /// graph's keypads) and bit `FlipButtons`, or another control that
+    /// ignores Enter there, where there is an "=" (the calculator's radio
+    /// buttons and docked tabs), when focused: it is
+    /// [`Page::key_pressed`]'s ("=" on the calculator, or nothing); any
+    /// other focused control activates on Enter itself
     /// (`crate::window::step`, `appcore::input::focus_key`).
     fn is_calculator_key(&self, _widget: &gtk::Widget) -> bool {
         false

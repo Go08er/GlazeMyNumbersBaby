@@ -1178,6 +1178,104 @@ fn the_focus_lands_where_windows_calculators_does() {
     assert_eq!(told(&err, &["ring"]), ["off", "on"], "{err}");
 }
 
+/// Enter is "=" on what ignores it in Windows Calculator: Programmer's radio
+/// buttons (WinUI's `SetAcceptsReturn(false)`, RadioButton_Partial.cpp:30),
+/// which are the bases, the two keypads and, in their open flyout, the shift
+/// modes; and the docked lists' tabs (a Pivot's). It pressed them. Under
+/// the open sheet, whose tabs those are when narrow, it calculates nothing,
+/// and chooses the tab.
+#[test]
+fn enter_calculates_at_a_radio_button_and_a_docked_tab() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    let typed = "keys:9+9;focuskeys:{enter};value;focused";
+    let err = lists_after(
+        &display,
+        "programmer",
+        &format!(
+            "focus:wc-radix-row;{typed};\
+             focus:GtkToggleButton;tab;{typed};bits;\
+             focus:wc-text-flyout;tab;focuskeys:{{shift+enter}};wait:500;\
+             focus:GtkCheckButton;{typed};\
+             goto:standard;wait:600;size:900x700;focus:wc-panel-tabs;{typed};\
+             size:360x600;keys:{{esc}}9+9{{ctrl+h}};wait:500;showtab:memory;focused;\
+             paneltab;focuskeys:{{shift+enter}};paneltab;value;sheet;quit"
+        ),
+    );
+    assert_eq!(
+        told(&err, &["value", "focus", "bits", "paneltab", "sheet"]),
+        [
+            ["18", "GtkButton"].as_slice(),
+            &["18", "GtkToggleButton", "full"],
+            &["18", "GtkCheckButton"],
+            &["18", "GtkToggleButton"],
+            &["GtkToggleButton", "memory", "history", "9", "open"],
+        ]
+        .concat(),
+        "{err}"
+    );
+}
+
+/// A right click on a base's row doesn't focus it, as a button's upstream:
+/// its menu gives the focus back to what had it. The Menu key's gives it
+/// back to the row. A list's item is focused by a right click (WinUI's
+/// ListViewBaseItem_Partial.cpp:1199-1220) and keeps the focus.
+#[test]
+fn a_right_clicked_bases_menu_gives_the_focus_back() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    let copy = "wait:300;menu;menuline:Copy;wait:300;menu;focused";
+    let err = lists_after(
+        &display,
+        "programmer",
+        &format!(
+            "focus:GmnbDisplay;rightclick:wc-radix-row;{copy};\
+             focus:wc-radix-row;focuskeys:{{menu}};{copy};\
+             goto:standard;wait:600;size:900x700;keys:1+1=;focus:GmnbDisplay;\
+             rightclick:GtkListBoxRow;{copy};quit"
+        ),
+    );
+    assert_eq!(
+        told(&err, &["menu", "focus"]),
+        [
+            ["Copy", "none", "GmnbDisplay"],
+            ["Copy", "none", "GtkButton"],
+            ["Copy | Delete", "none", "GtkListBoxRow"],
+        ]
+        .concat(),
+        "{err}"
+    );
+}
+
+/// The History button goes as the window widens: with the focus on it (the
+/// sheet has just closed), the result has it, where GTK gave it to the next
+/// control, Minimize, which Enter then pressed.
+#[test]
+fn the_focus_goes_to_the_result_as_the_history_button_goes() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    let shut = "wait:500;keys:{esc};wait:500;focused;size:900x700;focused;size:360x600";
+    let err = lists_after(
+        &display,
+        "standard",
+        &format!(
+            "keys:{{ctrl+h}};{shut};\
+             keys:5{{ctrl+m}};clicktip:Memory;{shut};quit"
+        ),
+    );
+    assert_eq!(
+        told(&err, &["focus"]),
+        ["header", "GmnbDisplay", "GtkButton", "GmnbDisplay"],
+        "{err}"
+    );
+}
+
 /// The Menu key and Shift+F10 open the focused control's menu: the
 /// result's, a History item's (Delete, of the only one, leaves the focus on
 /// the History tab), a Memory item's; and with an error showing the Memory

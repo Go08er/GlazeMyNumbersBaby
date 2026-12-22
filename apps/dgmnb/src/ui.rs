@@ -64,7 +64,8 @@ pub enum Arrows {
     Grid(Id),
     /// To the next one or the one before, round and round: radio buttons.
     /// The focus alone moves (WinUI's RadioButton_Partial.cpp:563-689);
-    /// Space or Enter chooses.
+    /// Space chooses, and Enter where it isn't "="
+    /// ([`Frame::calculator_key`]).
     Radio(Id),
     /// To the next one or the one before, which is chosen as it gets the
     /// focus: WinUI's `RadioButtons` (RadioButtons.cpp), which Tab enters
@@ -117,8 +118,10 @@ impl Hit {
     /// (R16-M-03): Space or Enter, which are a control's own before the
     /// page's, but a calculator key leaves Enter to the page ("=" on the
     /// calculator), as upstream's `CalculatorButton` and `FlipButtons`
-    /// ignore it (R17-M-04). Whatever is held with them, but Alt+Space,
-    /// by the rule GMNB routes by too (`input::focus_key`, R18-L-02).
+    /// ignore it (R17-M-04), and so do the calculator's radio buttons and
+    /// its docked lists' tabs, as WinUI's do ([`Focus::CalculatorKey`]).
+    /// Whatever is held with them, but Alt+Space, by the rule GMNB routes
+    /// by too (`input::focus_key`, R18-L-02).
     /// Whether the focus ring shows has nothing to do with it (R17-L-03).
     pub fn activated_by(&self, kp: &KeyPress) -> bool {
         if self.space_only {
@@ -563,8 +566,10 @@ impl<'a, 'p> Frame<'a, 'p> {
     /// keys: upstream's `CalculatorButton`s (every keypad's keys, the
     /// calculator's flyouts', the converter's and the graph's too, but the
     /// 2nd and hyp toggles; MC, MR, M+, M− and MS) and bit `FlipButtons`,
-    /// which ignore Enter, so that Enter on it, focused, is the page's: "="
-    /// on the calculator, nothing on the converter or the graph
+    /// or as another control that ignores Enter on the calculator (its
+    /// radio buttons and docked tabs, [`Focus::CalculatorKey`]), so that
+    /// Enter on it, focused, is the page's: "=" on the calculator, nothing
+    /// on the converter or the graph
     /// ([`Hit::activated_by`]). By what the control does, as GMNB's
     /// `Page::is_calculator_key`, not by how it is drawn. Nothing for a
     /// control not recorded (a disabled one).
