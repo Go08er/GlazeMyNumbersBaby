@@ -244,10 +244,13 @@ tools/                         C++ oracles, font subsets, benches, theming tools
   systemd-timedated for the real time zone.
 - GMNB is a single-instance app; DGMNB isn't. Two DGMNB windows each keep
   their own history and settings, and the last one closed saves them.
-- **Keyboard focus in DGMNB** moves with Tab and Shift+Tab. The arrow keys
-  move the caret in a text field, trace a focused graph, step a slider,
-  move the open calendar's day and scroll a focused list, but don't move
-  the focus between keys or list rows as GMNB's do.
+- **By keyboard**, in both: tap Alt to see the access keys, and type one
+  to press its control (Alt, H opens the navigation, where each mode has
+  its own). Tab moves the focus from control to control, and the arrow
+  keys move it about a keypad, a switch or a list. The Menu key or
+  Shift+F10 opens the menu of the result, a converter value, a base in
+  Programmer, or a History or Memory item. With the focus on the result,
+  Left and Right scroll one that is too long for its place.
 - DGMNB's clipboard is the Wayland one; copied graphs are offered as
   `image/png`. Pastes over 1 MiB are refused.
 - GMNB sets `__GL_YIELD=USLEEP` for its own process unless you've set it,
