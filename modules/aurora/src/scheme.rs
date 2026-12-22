@@ -981,7 +981,10 @@ pub fn night(s: &Scheme, opacity: f64) -> Rgba {
     if opacity >= 1.0 {
         return NONE;
     }
-    alpha(mix(s.sky_bottom, s.lights[3], 0.12), NIGHT * (1.0 - max(opacity, 0.0)))
+    alpha(
+        mix(s.sky_bottom, s.lights[3], 0.12),
+        NIGHT * (1.0 - max(opacity, 0.0)),
+    )
 }
 
 /// How strong the frost under `checks` has to be for each to hold over
@@ -1062,12 +1065,7 @@ pub fn frost_for(s: &Scheme, opacity: f64) -> (f64, f64, f64) {
     let base = s.sky_bottom;
     let clear = 1.0 - max(opacity, 0.0);
     (
-        frost_needed(
-            base,
-            backs.all(),
-            &s.bare,
-            veil,
-        ),
+        frost_needed(base, backs.all(), &s.bare, veil),
         frost_needed(base, backs.all(), &s.under_glass, FROSTS_OVER * clear),
         frost_needed(base, backs.all(), &s.plotted, 0.0),
     )

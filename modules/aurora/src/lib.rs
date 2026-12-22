@@ -226,7 +226,17 @@ fn show_light(
     // (While something is lit up every picture is another.)
     if (key.lit_up || s.back_last != Some(key)) && lit.ready() {
         let night = [night.r, night.g, night.b, night.a];
-        let from = light::paint(&s.noise, &lights, [spark.r, spark.g, spark.b], strength as f32, night, (w, h), t, flares, (pw, ph));
+        let from = light::paint(
+            &s.noise,
+            &lights,
+            [spark.r, spark.g, spark.b],
+            strength as f32,
+            night,
+            (w, h),
+            t,
+            flares,
+            (pw, ph),
+        );
         // SAFETY: the picture just made, `pw × ph` pixels, in this memory.
         if unsafe { lit.take(from, pw as u32, ph as u32) } {
             s.back_last = Some(key);
@@ -258,7 +268,14 @@ struct Flares {
 impl Flares {
     /// One more, `age` seconds old: it leaps up from under (`x`, `y`), wide by
     /// `half` and high by `reach`, and sinks back.
-    fn put(&mut self, (w, h): (f64, f64), (x, y): (f64, f64), (half, reach, under): (f64, f64, f64), strength: f64, age: f64) {
+    fn put(
+        &mut self,
+        (w, h): (f64, f64),
+        (x, y): (f64, f64),
+        (half, reach, under): (f64, f64, f64),
+        strength: f64,
+        age: f64,
+    ) {
         if self.n == FLARES || !(0.0..FLARE_LIFE).contains(&age) {
             return;
         }
@@ -275,7 +292,8 @@ impl Flares {
             much: (3.4 * strength * rise * math::pow(q, 1.6)) as f32,
             draws: (min(1.1 * strength, 0.85) * rise * q) as f32,
             under: (under / h) as f32,
-            seed: (x * 0.37 + y * 0.11) as f32 - floor((x * 0.37 + y * 0.11) / 200.0) as f32 * 200.0,
+            seed: (x * 0.37 + y * 0.11) as f32
+                - floor((x * 0.37 + y * 0.11) / 200.0) as f32 * 200.0,
         };
         self.n += 1;
     }
@@ -368,7 +386,16 @@ fn background_frame(s: &mut State) -> f64 {
     }
     s.size = [w, h];
     let mut flares = Flares {
-        all: [light::Flare { x: 0.0, half: 0.0, y: 0.0, tall: 0.0, much: 0.0, seed: 0.0, draws: 0.0, under: 0.0 }; FLARES],
+        all: [light::Flare {
+            x: 0.0,
+            half: 0.0,
+            y: 0.0,
+            tall: 0.0,
+            much: 0.0,
+            seed: 0.0,
+            draws: 0.0,
+            under: 0.0,
+        }; FLARES],
         n: 0,
     };
     let window = (w, h);
@@ -392,21 +419,39 @@ fn background_frame(s: &mut State) -> f64 {
                 let under = clamp(r[3] * 0.2, 5.0, 13.0);
                 flares.put(window, (x, foot), (half, reach * h, under), strength, age);
                 if strength >= 1.0 {
-                    flares.put(window, (w * 0.5, foot), (w * 0.62, 0.5 * h, under), 0.35 * strength, age);
+                    flares.put(
+                        window,
+                        (w * 0.5, foot),
+                        (w * 0.62, 0.5 * h, under),
+                        0.35 * strength,
+                        age,
+                    );
                 }
             }
             Some(kind @ (Kind::Result | Kind::Error)) if e.page() == Some(Page::Calculator) => {
                 let strength = if kind == Kind::Error { 0.6 } else { 1.1 };
                 let r = e.rect();
                 let foot = r[1] + r[3];
-                flares.put(window, (r[0] + r[2] * 0.72, foot), (r[2] * 0.42, r[3] + 0.1 * h, 10.0), strength, age);
+                flares.put(
+                    window,
+                    (r[0] + r[2] * 0.72, foot),
+                    (r[2] * 0.42, r[3] + 0.1 * h, 10.0),
+                    strength,
+                    age,
+                );
             }
             Some(Kind::Option) => {
                 let mut buf = [0u8; 16];
                 if e.option_id(&mut buf) == Some("palette") {
                     for i in 0..4 {
                         let fi = f64::from(i);
-                        flares.put(window, (w * (0.2 + 0.2 * fi), h * 0.94), (w * 0.2, h * 0.9, 20.0), 0.9, age - 0.09 * fi);
+                        flares.put(
+                            window,
+                            (w * (0.2 + 0.2 * fi), h * 0.94),
+                            (w * 0.2, h * 0.9, 20.0),
+                            0.9,
+                            age - 0.09 * fi,
+                        );
                     }
                 }
             }
@@ -421,8 +466,18 @@ fn background_frame(s: &mut State) -> f64 {
     }
     let t = s.shown;
     let night = scheme::night(sch, opacity);
-    let spark = if sch.dark { sch.accent } else { color::mix(sch.lights[1], sch.accent, 0.35) };
-    show_light(s, (w, h), t, (sch.lights, spark, light_strength(opacity), night), &flares.all[..flares.n]);
+    let spark = if sch.dark {
+        sch.accent
+    } else {
+        color::mix(sch.lights[1], sch.accent, 0.35)
+    };
+    show_light(
+        s,
+        (w, h),
+        t,
+        (sch.lights, spark, light_strength(opacity), night),
+        &flares.all[..flares.n],
+    );
     if opacity < 1.0 {
         draw::push_opacity(opacity);
     }
@@ -487,7 +542,7 @@ pub extern "C" fn draw_background() -> f64 {
                 s.calm_frames = 0;
                 if s.thin > 1.0 {
                     s.thin = 1.0;
-                    }
+                }
             }
         }
     }
@@ -537,7 +592,17 @@ pub extern "C" fn preview(option: i32, choice: i32) {
         let (pw, ph) = light::size(w * 2.0, h * 2.0, 30000.0);
         if tile.ready() {
             let lights = sch.lights.map(|c| [c.r, c.g, c.b]);
-            let from = light::paint(&s.noise, &lights, lights[0], 1.0, [0.0; 4], (w * 2.0, h * 2.0), STILL, &[], (pw, ph));
+            let from = light::paint(
+                &s.noise,
+                &lights,
+                lights[0],
+                1.0,
+                [0.0; 4],
+                (w * 2.0, h * 2.0),
+                STILL,
+                &[],
+                (pw, ph),
+            );
             // SAFETY: the picture just made, `pw × ph` pixels, in this memory.
             unsafe { tile.take(from, pw as u32, ph as u32) };
         }

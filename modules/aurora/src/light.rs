@@ -168,7 +168,12 @@ fn cast(turn: &mut [Four], stride: usize, tall: f32, px: f32, at: &[f32; 8], lig
     let column = floor32(px);
     let part = px - column;
     let column = (column + 1.0) as usize;
-    let share = [0.25 * (1.0 - part), 0.25 * (2.0 - part), 0.25 * (1.0 + part), 0.25 * part];
+    let share = [
+        0.25 * (1.0 - part),
+        0.25 * (2.0 - part),
+        0.25 * (1.0 + part),
+        0.25 * part,
+    ];
     let mut before = [0.0f32; 4];
     for k in 0..8 {
         let y = at[k];
@@ -252,7 +257,11 @@ pub fn paint(
     let tall = ph as f32;
     let wide = (w / unit) as f32;
     let turns = |f: &[f64; 4]| {
-        (f[0] as f32, (1.0 / f[1]) as f32, round((f[2] * t + f[3]) / (2.0 * core::f64::consts::PI), 1.0))
+        (
+            f[0] as f32,
+            (1.0 / f[1]) as f32,
+            round((f[2] * t + f[3]) / (2.0 * core::f64::consts::PI), 1.0),
+        )
     };
     for r in &RIBBONS {
         // Three samples to a pixel, and beyond both edges as far as it folds.
@@ -309,7 +318,10 @@ pub fn paint(
             let hem = (r.hem + r.lean * x + r.near * near + sway + 0.010 * (fine - 0.5)) * tall;
             let up = r.tall * (0.80 + 0.34 * high) * (0.88 + 0.22 * lit) * tall;
             // (Where it is drawn out it would be thin: some of that is given back.)
-            let much = r.bright / 3.0 * (0.45 + 0.55 * if runs < 0.0 { -runs } else { runs }) * (0.55 + 0.75 * patch) * (1.0 + 0.24 * near);
+            let much = r.bright / 3.0
+                * (0.45 + 0.55 * if runs < 0.0 { -runs } else { runs })
+                * (0.55 + 0.75 * patch)
+                * (1.0 + 0.24 * near);
             // From the top down: where it begins, the six colours from the
             // last to the first, and where it ends below the hem.
             let mut at = [0.0f32; 8];
@@ -382,7 +394,12 @@ pub fn paint(
     work.value[..pw].fill([0.0; 4]);
     // (Columns 0 and 1 of the sums are the ones left of the picture.)
     let full = strength * 255.0;
-    let night = [night[0] * night[3], night[1] * night[3], night[2] * night[3], night[3]];
+    let night = [
+        night[0] * night[3],
+        night[1] * night[3],
+        night[2] * night[3],
+        night[3],
+    ];
     for y in 0..ph {
         let turn = &work.turn[y * stride + 2..][..pw];
         let to = &mut work.out[y * pw..][..pw];
@@ -408,7 +425,11 @@ pub fn paint(
 
 /// The picture's size for a window of `w × h`, no more than `pixels` of them.
 pub fn size(w: f64, h: f64, pixels: f64) -> (usize, usize) {
-    let room = if pixels < MOST as f64 * 0.98 { pixels } else { MOST as f64 * 0.98 };
+    let room = if pixels < MOST as f64 * 0.98 {
+        pixels
+    } else {
+        MOST as f64 * 0.98
+    };
     // The square root of room / (w * h), by Newton's rule; 1 is enough.
     let want = room / (w * h);
     let mut q = 1.0;
@@ -419,7 +440,11 @@ pub fn size(w: f64, h: f64, pixels: f64) -> (usize, usize) {
     }
     let side = |s: f64| {
         let n = s * q;
-        let n = if n < SIDE as f64 - 8.0 { n } else { SIDE as f64 - 8.0 };
+        let n = if n < SIDE as f64 - 8.0 {
+            n
+        } else {
+            SIDE as f64 - 8.0
+        };
         if n > 2.0 { n as usize } else { 2 }
     };
     (side(w), side(h))

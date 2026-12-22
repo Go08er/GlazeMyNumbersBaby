@@ -107,7 +107,13 @@ fn outline(tree: u32, u: f32, v: f32, long: f32) -> f32 {
     let over = (u - long).max(-u).max(0.0);
     // Its stalk, and then half its width along the way.
     let half = |w: f32| {
-        if u < 0.0 && u > -0.26 * long { v - 0.55 } else if over > 0.0 { sqrt(over * over + v * v) } else { v - w * long }
+        if u < 0.0 && u > -0.26 * long {
+            v - 0.55
+        } else if over > 0.0 {
+            sqrt(over * over + v * v)
+        } else {
+            v - w * long
+        }
     };
     match tree {
         // Olive: a lance, pointed at both ends.
@@ -118,7 +124,11 @@ fn outline(tree: u32, u: f32, v: f32, long: f32) -> f32 {
             let cleft = smooth(1.0 - v / (0.10 * long));
             let rim = long * (0.94 - 0.30 * cleft + 0.05 * smooth(v / (0.5 * long)));
             let side = v * 0.42 - u * 0.907;
-            let stalk = if u < 0.0 && u > -0.55 * long { v - 0.6 } else { 99.0 };
+            let stalk = if u < 0.0 && u > -0.55 * long {
+                v - 0.6
+            } else {
+                99.0
+            };
             (r - rim).max(side).min(stalk)
         }
         // Birch: broad near the stalk, running out to a point.
@@ -139,7 +149,15 @@ fn outline(tree: u32, u: f32, v: f32, long: f32) -> f32 {
 impl Wall<'_> {
     /// Takes away the light `dark` of a shape in a box round `x, y`, `reach`
     /// from there to its sides.
-    fn cast(&mut self, x: f32, y: f32, reach: (f32, f32), soft: f32, dark: f32, shape: impl Fn(f32, f32) -> f32) {
+    fn cast(
+        &mut self,
+        x: f32,
+        y: f32,
+        reach: (f32, f32),
+        soft: f32,
+        dark: f32,
+        shape: impl Fn(f32, f32) -> f32,
+    ) {
         let k = self.scale;
         let (rx, ry) = (reach.0 + soft, reach.1 + soft);
         let x0 = floor((x - rx) * k).max(0.0) as usize;
@@ -168,17 +186,29 @@ impl Wall<'_> {
         if tree == 3 {
             // Plum: a flower on the bare twig, or a bud.
             let r = l.long * 0.27;
-            self.cast(l.x, l.y, (l.long * 0.50, l.long * 0.50), l.soft, l.dark, |px, py| {
-                let (u, v) = (px * c + py * s, (-px * s + py * c) / l.turned);
-                let mut d = 1e9f32;
-                for i in 0..5 {
-                    const RING: [(f32, f32); 5] =
-                        [(1.0, 0.0), (0.309, 0.951), (-0.809, 0.588), (-0.809, -0.588), (0.309, -0.951)];
-                    let (a, b) = (u - RING[i].0 * r * 0.98, v - RING[i].1 * r * 0.98);
-                    d = d.min(sqrt(a * a + b * b) - r * 0.80);
-                }
-                d
-            });
+            self.cast(
+                l.x,
+                l.y,
+                (l.long * 0.50, l.long * 0.50),
+                l.soft,
+                l.dark,
+                |px, py| {
+                    let (u, v) = (px * c + py * s, (-px * s + py * c) / l.turned);
+                    let mut d = 1e9f32;
+                    for i in 0..5 {
+                        const RING: [(f32, f32); 5] = [
+                            (1.0, 0.0),
+                            (0.309, 0.951),
+                            (-0.809, 0.588),
+                            (-0.809, -0.588),
+                            (0.309, -0.951),
+                        ];
+                        let (a, b) = (u - RING[i].0 * r * 0.98, v - RING[i].1 * r * 0.98);
+                        d = d.min(sqrt(a * a + b * b) - r * 0.80);
+                    }
+                    d
+                },
+            );
             return;
         }
         // The box is round the leaf's middle: half its length with its stalk,
@@ -191,7 +221,10 @@ impl Wall<'_> {
         let mid = (front - back) * 0.5 * l.long;
         let (mx, my) = (l.x + c * mid, l.y + s * mid);
         let (half, wide) = ((front + back) * 0.5 * l.long, wide * l.long * l.turned);
-        let reach = (c.abs() * half + s.abs() * wide, s.abs() * half + c.abs() * wide);
+        let reach = (
+            c.abs() * half + s.abs() * wide,
+            s.abs() * half + c.abs() * wide,
+        );
         self.cast(mx, my, reach, l.soft, l.dark, |px, py| {
             let (px, py) = (px + mx - l.x, py + my - l.y);
             let (u, v) = (px * c + py * s, (-px * s + py * c).abs() / l.turned);
@@ -202,12 +235,19 @@ impl Wall<'_> {
     fn twig(&mut self, a: (f32, f32), b: (f32, f32), thick: f32, soft: f32, dark: f32) {
         let (dx, dy) = (b.0 - a.0, b.1 - a.1);
         let q = (dx * dx + dy * dy).max(0.01);
-        self.cast(a.0 + dx * 0.5, a.1 + dy * 0.5, (dx.abs() * 0.5 + thick, dy.abs() * 0.5 + thick), soft, dark, |px, py| {
-            let (px, py) = (px + dx * 0.5, py + dy * 0.5);
-            let t = unit((px * dx + py * dy) / q);
-            let (ex, ey) = (px - dx * t, py - dy * t);
-            sqrt(ex * ex + ey * ey) - thick
-        });
+        self.cast(
+            a.0 + dx * 0.5,
+            a.1 + dy * 0.5,
+            (dx.abs() * 0.5 + thick, dy.abs() * 0.5 + thick),
+            soft,
+            dark,
+            |px, py| {
+                let (px, py) = (px + dx * 0.5, py + dy * 0.5);
+                let t = unit((px * dx + py * dy) / q);
+                let (ex, ey) = (px - dx * t, py - dy * t);
+                sqrt(ex * ex + ey * ey) - thick
+            },
+        );
     }
 }
 
@@ -240,7 +280,10 @@ fn bough(wall: &mut Wall, tree: u32, b: &Bough, phase: f32, push: f32, young: bo
         let s = i as f32 / n as f32;
         let step = gap * (0.7 + 0.6 * chance(own, 5));
         let (nx, ny) = (x + cos(angle) * step, y + sin(angle) * step);
-        let thick = (if tree == 3 { 2.4 } else { 1.4 }) * (1.0 - 0.7 * s) * (b.size / 44.0) * if young { 0.6 } else { 1.0 };
+        let thick = (if tree == 3 { 2.4 } else { 1.4 })
+            * (1.0 - 0.7 * s)
+            * (b.size / 44.0)
+            * if young { 0.6 } else { 1.0 };
         wall.twig((x, y), (nx, ny), thick, b.soft, b.dark);
         (x, y) = (nx, ny);
         // A twig is a little crooked at every leaf.
@@ -248,30 +291,70 @@ fn bough(wall: &mut Wall, tree: u32, b: &Bough, phase: f32, push: f32, young: bo
         // Now and then one of its own, shorter.
         if !young && i > 0 && s < 0.72 && chance(own, 8) < 0.36 {
             let side = if chance(own, 9) < 0.5 { 1.0 } else { -1.0 };
-            bough(wall, tree, &Bough {
-                x, y, angle: angle + side * (0.55 + 0.4 * chance(own, 10)), bend: -side * 0.35,
-                long: b.long * (0.24 + 0.22 * chance(own, 11)), soft: b.soft * (0.8 + 0.9 * chance(own, 12)),
-                dark: b.dark, size: b.size * 0.88, id: own + 500,
-            }, phase, push, true);
+            bough(
+                wall,
+                tree,
+                &Bough {
+                    x,
+                    y,
+                    angle: angle + side * (0.55 + 0.4 * chance(own, 10)),
+                    bend: -side * 0.35,
+                    long: b.long * (0.24 + 0.22 * chance(own, 11)),
+                    soft: b.soft * (0.8 + 0.9 * chance(own, 12)),
+                    dark: b.dark,
+                    size: b.size * 0.88,
+                    id: own + 500,
+                },
+                phase,
+                push,
+                true,
+            );
             continue;
         }
         // And here and there a leaf has gone.
         if i == 0 && !young || r < if tree == 3 { 0.30 } else { 0.12 } {
             continue;
         }
-        let flutter = push * (0.26 * sin(phase * 2.6 + r * 9.0) + 0.13 * sin(phase * 4.7 + r * 23.0));
+        let flutter =
+            push * (0.26 * sin(phase * 2.6 + r * 9.0) + 0.13 * sin(phase * 4.7 + r * 23.0));
         let size = b.size * (0.66 + 0.56 * chance(own, 2)) * (1.0 - 0.22 * s);
-        let turned = (0.50 + 0.50 * chance(own, 3)) * (1.0 - 0.18 * push * (0.5 + 0.5 * sin(phase * 3.1 + r * 5.0)));
-        let sides: &[f32] = if tree == 1 { &[1.0, -1.0] } else if i % 2 == 0 { &[1.0] } else { &[-1.0] };
+        let turned = (0.50 + 0.50 * chance(own, 3))
+            * (1.0 - 0.18 * push * (0.5 + 0.5 * sin(phase * 3.1 + r * 5.0)));
+        let sides: &[f32] = if tree == 1 {
+            &[1.0, -1.0]
+        } else if i % 2 == 0 {
+            &[1.0]
+        } else {
+            &[-1.0]
+        };
         for side in sides {
             // Off the twig to its side, and then hanging a little.
             let out = angle + side * (0.42 + 0.95 * chance(own, 4));
             let hang = out + 0.42 * sin(PI / 2.0 - out) + flutter;
-            wall.leaf(tree, Leaf { x, y, angle: hang, long: size, turned, soft: b.soft, dark: b.dark });
+            wall.leaf(
+                tree,
+                Leaf {
+                    x,
+                    y,
+                    angle: hang,
+                    long: size,
+                    turned,
+                    soft: b.soft,
+                    dark: b.dark,
+                },
+            );
         }
     }
     // One at the end.
-    let end = Leaf { x, y, angle: angle + push * 0.2 * sin(phase * 2.2 + me), long: b.size * 0.8, turned: 0.85, soft: b.soft, dark: b.dark };
+    let end = Leaf {
+        x,
+        y,
+        angle: angle + push * 0.2 * sin(phase * 2.2 + me),
+        long: b.size * 0.8,
+        turned: 0.85,
+        soft: b.soft,
+        dark: b.dark,
+    };
     wall.leaf(tree, end);
 }
 
@@ -279,11 +362,22 @@ fn bough(wall: &mut Wall, tree: u32, b: &Bough, phase: f32, push: f32, young: bo
 fn lay(coarse: &[f32], cw: usize, ch: usize, fine: &mut [f32], w: usize) {
     for (j, row) in fine.chunks_exact_mut(w).enumerate() {
         // The middle of a fine pixel is a quarter of a coarse one off its middle.
-        let (y, fy) = if j == 0 { (0, 0.0) } else { ((j - 1) / 2, if j % 2 == 1 { 0.25 } else { 0.75 }) };
+        let (y, fy) = if j == 0 {
+            (0, 0.0)
+        } else {
+            ((j - 1) / 2, if j % 2 == 1 { 0.25 } else { 0.75 })
+        };
         let y = y.min(ch - 1);
-        let (a, b) = (&coarse[y * cw..(y + 1) * cw], &coarse[(y + 1).min(ch - 1) * cw..][..cw]);
+        let (a, b) = (
+            &coarse[y * cw..(y + 1) * cw],
+            &coarse[(y + 1).min(ch - 1) * cw..][..cw],
+        );
         for (i, out) in row.iter_mut().enumerate() {
-            let (x, fx) = if i == 0 { (0, 0.0) } else { ((i - 1) / 2, if i % 2 == 1 { 0.25 } else { 0.75 }) };
+            let (x, fx) = if i == 0 {
+                (0, 0.0)
+            } else {
+                ((i - 1) / 2, if i % 2 == 1 { 0.25 } else { 0.75 })
+            };
             let x = x.min(cw - 1);
             let n = (x + 1).min(cw - 1);
             let (p, q) = (a[x] + (a[n] - a[x]) * fx, b[x] + (b[n] - b[x]) * fx);
@@ -297,14 +391,29 @@ fn lay(coarse: &[f32], cw: usize, ch: usize, fine: &mut [f32], w: usize) {
 /// breeze's clock and `push` its strength, 0 to 1. Answers where the picture
 /// is (premultiplied RGBA), or 0 for a size it doesn't make.
 #[unsafe(no_mangle)]
-pub extern "C" fn shade(w: u32, h: u32, scale: f32, tree: u32, phase: f32, push: f32, falling: u32) -> u32 {
+pub extern "C" fn shade(
+    w: u32,
+    h: u32,
+    scale: f32,
+    tree: u32,
+    phase: f32,
+    push: f32,
+    falling: u32,
+) -> u32 {
     let (w, h) = (w as usize, h as usize);
     if w == 0 || h == 0 || w > MAX || h > MAX || w * h > MAX || !(scale > 0.0) {
         return 0;
     }
     // One call at a time, and nothing else holds these.
     let (light, half, quarter, image, ink, fall) = unsafe {
-        (&mut *LIGHT.0.get(), &mut *HALF.0.get(), &mut *QUARTER.0.get(), &mut *IMAGE.0.get(), &*INK.0.get(), &*FALL.0.get())
+        (
+            &mut *LIGHT.0.get(),
+            &mut *HALF.0.get(),
+            &mut *QUARTER.0.get(),
+            &mut *IMAGE.0.get(),
+            &*INK.0.get(),
+            &*FALL.0.get(),
+        )
     };
     let (hw, hh) = (w.div_ceil(2), h.div_ceil(2));
     let (qw, qh) = (hw.div_ceil(2), hh.div_ceil(2));
@@ -314,9 +423,24 @@ pub extern "C" fn shade(w: u32, h: u32, scale: f32, tree: u32, phase: f32, push:
     light[..w * h].fill(1.0);
     half[..hw * hh].fill(1.0);
     quarter[..qw * qh].fill(1.0);
-    let mut wall = Wall { light: &mut light[..w * h], w, h, scale };
-    let mut softer = Wall { light: &mut half[..hw * hh], w: hw, h: hh, scale: scale * 0.5 };
-    let mut softest = Wall { light: &mut quarter[..qw * qh], w: qw, h: qh, scale: scale * 0.25 };
+    let mut wall = Wall {
+        light: &mut light[..w * h],
+        w,
+        h,
+        scale,
+    };
+    let mut softer = Wall {
+        light: &mut half[..hw * hh],
+        w: hw,
+        h: hh,
+        scale: scale * 0.5,
+    };
+    let mut softest = Wall {
+        light: &mut quarter[..qw * qh],
+        w: qw,
+        h: qh,
+        scale: scale * 0.25,
+    };
     let (ww, wh) = (w as f32 / scale, h as f32 / scale);
     // The same tree at every size of window, only more of it in a wide one.
     let k = (wh / 600.0).max(0.72).min(1.25);
@@ -327,11 +451,24 @@ pub extern "C" fn shade(w: u32, h: u32, scale: f32, tree: u32, phase: f32, push:
     for i in 0..columns {
         let x = ww + 40.0 - i as f32 * 210.0;
         let thin = 1.0 - 0.6 * i as f32 / columns as f32;
-        bough(&mut softest, if flower { 0 } else { tree }, &Bough {
-            x, y: -30.0, angle: 1.95 + 0.5 * chance(i, 31), bend: 0.5 - 0.9 * chance(i, 32),
-            long: wh * (0.55 + 0.3 * chance(i, 33)), soft: 15.0 * k, dark: (if flower { 0.14 } else { 0.27 }) * thin,
-            size: 96.0 * k, id: 40 + i,
-        }, phase * 0.8, push * 0.7, false);
+        bough(
+            &mut softest,
+            if flower { 0 } else { tree },
+            &Bough {
+                x,
+                y: -30.0,
+                angle: 1.95 + 0.5 * chance(i, 31),
+                bend: 0.5 - 0.9 * chance(i, 32),
+                long: wh * (0.55 + 0.3 * chance(i, 33)),
+                soft: 15.0 * k,
+                dark: (if flower { 0.14 } else { 0.27 }) * thin,
+                size: 96.0 * k,
+                id: 40 + i,
+            },
+            phase * 0.8,
+            push * 0.7,
+            false,
+        );
     }
     // Twigs nearer the wall, reaching in from the right and from above. No
     // two are at one distance: the closer, the sharper.
@@ -349,16 +486,41 @@ pub extern "C" fn shade(w: u32, h: u32, scale: f32, tree: u32, phase: f32, push:
             if copy == 1 && b[0] > 0.0 {
                 continue;
             }
-            bough(if b[5] < 4.0 { &mut wall } else { &mut softer }, tree, &Bough {
-                x: ww + b[0] * k - copy as f32 * 330.0, y: b[1] * wh, angle: b[2], bend: b[3], long: b[4] * k,
-                soft: b[5], dark: b[6], size: (if tree == 1 { 40.0 } else { 46.0 }) * k, id: i as u32 + 1 + 10 * copy,
-            }, phase, push, false);
+            bough(
+                if b[5] < 4.0 { &mut wall } else { &mut softer },
+                tree,
+                &Bough {
+                    x: ww + b[0] * k - copy as f32 * 330.0,
+                    y: b[1] * wh,
+                    angle: b[2],
+                    bend: b[3],
+                    long: b[4] * k,
+                    soft: b[5],
+                    dark: b[6],
+                    size: (if tree == 1 { 40.0 } else { 46.0 }) * k,
+                    id: i as u32 + 1 + 10 * copy,
+                },
+                phase,
+                push,
+                false,
+            );
         }
     }
     for f in fall.chunks_exact(5).take(falling as usize) {
         let kind = if flower { 0 } else { tree };
         let long = f[3] * [1.0, 1.0, 0.78, 0.55][tree.min(3) as usize];
-        wall.leaf(kind, Leaf { x: f[0], y: f[1], angle: f[2], long, turned: if flower { 1.3 } else { 0.8 }, soft: 2.4, dark: f[4] });
+        wall.leaf(
+            kind,
+            Leaf {
+                x: f[0],
+                y: f[1],
+                angle: f[2],
+                long,
+                turned: if flower { 1.3 } else { 0.8 },
+                soft: 2.4,
+                dark: f[4],
+            },
+        );
     }
 
     lay(softest.light, qw, qh, softer.light, hw);
