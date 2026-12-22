@@ -2507,13 +2507,101 @@ mod tests {
         assert_eq!((g.vars["a"].text.as_str(), value(&g)), ("1", 1.0));
     }
 
+    /// What can be done to `a`'s value in [`play_value`].
+    #[derive(Clone, Copy, Debug)]
+    enum Act {
+        /// Typed over the field's text.
+        Type(f64),
+        Undo,
+        Redo,
+        Enter,
+        Leave,
+        /// The slider to an end.
+        Slide(Adjust),
+        /// Set from outside, as an equation read afresh sets it.
+        Set(f64),
+    }
+
+    /// Does `acts`, and after each compares the field's text, and the
+    /// graph's value once the field is left or entered, with the texts undo
+    /// and redo go through, each kept here with its value.
+    fn play_value(acts: &[Act]) {
+        let a = var_field("a");
+        let mut g = GraphPage::for_test(session::from_list("a*x"));
+        let value = |g: &GraphPage| g.graph.variable("a").unwrap().value();
+        let first = value(&g);
+        let (mut texts, mut at) = (vec![(format_value(first), first)], 0);
+        for (n, &act) in acts.iter().enumerate() {
+            let on_field = matches!(act, Act::Type(_) | Act::Undo | Act::Redo | Act::Enter);
+            if on_field {
+                g.focus_moved(Some(a));
+            }
+            let mut shown = None;
+            match act {
+                Act::Type(x) => {
+                    g.field(a).unwrap().select_all();
+                    type_value(&mut g, &x.to_string());
+                    texts.truncate(at + 1);
+                    texts.push((x.to_string(), x));
+                    at += 1;
+                }
+                Act::Undo => at -= usize::from(g.field(a).unwrap().undo()),
+                Act::Redo => at += usize::from(g.field(a).unwrap().redo()),
+                Act::Enter => with_cx(&mut g, &mut Some(a), |g, cx| g.field_activate(a, cx)),
+                Act::Leave => _ = g.focus_moved(None),
+                Act::Slide(end) => {
+                    assert!(g.adjust_slider(var_slider("a"), end));
+                    shown = Some(value(&g));
+                }
+                Act::Set(x) => {
+                    g.graph_mut().set_variable("a", x);
+                    g.sync_vars();
+                    // The field keeps a text that has the value.
+                    shown = (texts[at].1 != x).then_some(x);
+                }
+            }
+            // A value the page shows: the text is its own then, and the
+            // history goes if that is another one.
+            if let Some(x) = shown {
+                let text = format_value(x);
+                if texts[at].0 != text {
+                    (texts, at) = (vec![(text.clone(), x)], 0);
+                }
+                texts[at] = (text, x);
+            }
+            let (text, want) = &texts[at];
+            let done = &acts[..=n];
+            assert_eq!(&g.vars["a"].text, text, "{done:?}");
+            if g.focus.is_none() || matches!(act, Act::Enter) {
+                assert_eq!(value(&g), *want, "{done:?}");
+            }
+        }
+    }
+
     /// The value is what its field has, in any order of typing, Enter, undo,
-    /// redo, leaving, and values set from outside that show alike: undone,
-    /// the one shown then, to its last decimal; redone, the one typed. (The
-    /// graph kept 5.0004 under a 5 typed, undone and redone, the slider
-    /// moved in between.)
+    /// redo, leaving, the slider, and values set from outside that show
+    /// alike: undone, the one shown then, to its last decimal; redone, the
+    /// one typed. (The graph kept 5.0004 under a 5 typed, entered, undone
+    /// and redone, the slider moved in between.)
     #[test]
     fn a_value_is_what_its_field_has_in_any_order() {
+        use Act::*;
+        for (typed, shown, end) in [(5.0004, 5.0, Adjust::Max), (-7.5003, -7.5, Adjust::Min)] {
+            play_value(&[
+                Type(typed),
+                Enter,
+                Leave,
+                Slide(end),
+                Type(shown),
+                Enter,
+                Undo,
+                Leave,
+                Slide(end),
+                Redo,
+                Enter,
+                Leave,
+            ]);
+        }
         let mut seed = 0x2545_f491_4f6c_dd1d_u64;
         let mut next = |n: usize| {
             seed ^= seed << 13;
@@ -2521,56 +2609,26 @@ mod tests {
             seed ^= seed << 17;
             (seed >> 32) as usize % n
         };
-        let a = var_field("a");
-        for _ in 0..400 {
-            let mut g = GraphPage::for_test(session::from_list("a*x"));
-            // The texts undo and redo go through, each with its value.
-            let first = g.graph.variable("a").unwrap().value();
-            let (mut texts, mut at) = (vec![(format_value(first), first)], 0);
-            let mut done = Vec::new();
-            for _ in 0..20 {
-                let (act, x) = (next(6), [5.0, 5.0004, 4.9996, 4.0][next(4)]);
-                done.push((act, x));
-                if act < 5 {
-                    g.focus_moved(Some(a));
-                }
-                match act {
-                    0 | 1 => {
-                        g.field(a).unwrap().select_all();
-                        type_value(&mut g, &x.to_string());
-                        texts.truncate(at + 1);
-                        texts.push((x.to_string(), x));
-                        at += 1;
+        for _ in 0..1_000 {
+            let acts: Vec<Act> = (0..20)
+                .map(|_| {
+                    let x = [5.0, 5.0004, 4.9996, 4.0][next(4)];
+                    match next(12) {
+                        0 | 1 => Type(x),
+                        2 | 3 => Undo,
+                        4 | 5 => Redo,
+                        6 | 7 => Enter,
+                        8 | 9 => Leave,
+                        10 => Slide(if next(4) == 0 {
+                            Adjust::Min
+                        } else {
+                            Adjust::Max
+                        }),
+                        _ => Set(x),
                     }
-                    2 if g.field(a).unwrap().undo() => at -= 1,
-                    3 if g.field(a).unwrap().redo() => at += 1,
-                    4 => {
-                        with_cx(&mut g, &mut Some(a), |g, cx| g.field_activate(a, cx));
-                    }
-                    5 => {
-                        g.graph_mut().set_variable("a", x);
-                        g.sync_vars();
-                        // The field keeps a text that has the value.
-                        if texts[at].1 != x {
-                            let shown = format_value(x);
-                            if texts[at].0 != shown {
-                                (texts, at) = (vec![(shown.clone(), x)], 0);
-                            }
-                            texts[at] = (shown, x);
-                        }
-                    }
-                    _ => {}
-                }
-                if next(2) == 0 {
-                    g.focus_moved(None);
-                }
-                let (text, value) = &texts[at];
-                assert_eq!(&g.vars["a"].text, text, "{done:?}");
-                if g.focus.is_none() || act == 4 {
-                    let graph = g.graph.variable("a").unwrap().value();
-                    assert_eq!(graph, *value, "{done:?}");
-                }
-            }
+                })
+                .collect();
+            play_value(&acts);
         }
     }
 

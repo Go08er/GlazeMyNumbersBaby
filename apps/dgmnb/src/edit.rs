@@ -543,9 +543,9 @@ mod tests {
         assert_eq!((e.text.as_str(), e.shows()), ("", None));
         assert!(e.undo());
         assert_eq!((e.text.as_str(), e.shows()), ("1", Some(0.9996)));
-        // What types nothing leaves it.
-        e.insert("");
+        // What types nothing leaves it (with nothing selected).
         e.end(false);
+        e.insert("");
         e.delete(false);
         assert_eq!(e.shows(), Some(0.9996));
     }
