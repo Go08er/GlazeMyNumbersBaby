@@ -2,8 +2,9 @@
 //! timed: the sum over its operations of about the nanoseconds each took on
 //! a 2020s desktop core.
 
-use super::{Op, Tape};
+use super::{Instr, Op, Tape};
 use crate::ast::Func;
+use crate::interval::elem::small_count;
 
 /// The work of an enclosure, and of one with both slopes.
 pub(in super::super) type Price = [usize; 2];
@@ -15,10 +16,28 @@ impl Tape {
     /// The work of [`Tape::enclose`] and of [`Tape::with_gradient`].
     pub(in super::super) fn price(&self) -> Price {
         self.code.iter().fold(START, |sum, i| {
-            let own = operation(i.op);
+            let own = self.instruction(i);
             [sum[0] + own[0], sum[1] + own[1]]
         })
     }
+
+    fn instruction(&self, i: &Instr) -> Price {
+        let count = |f| small_count(self.constants.get(i.b)?).map(|k| product(f, k as usize));
+        match i.op {
+            Op::Call(f @ (Func::NCr | Func::NPr)) => count(f).unwrap_or(function(f)),
+            op => operation(op),
+        }
+    }
+}
+
+/// nCr(n, k) or nPr(n, k): a product of `k` factors n − i, worked out twice
+/// for a value ([`crate::interval::elem::ncr_npr`], and with strict signs)
+/// and once more with its slopes. For nCr k! is another.
+fn product(f: Func, k: usize) -> Price {
+    let ([sub, sub_slopes], [mul, mul_slopes]) = (operation(Op::Sub), operation(Op::Mul));
+    let factorial = if f == Func::NCr { mul } else { 0 };
+    let value = 100 + k * (2 * (sub + mul) + factorial);
+    [value, value + 100 + k * (sub_slopes + mul_slopes)]
 }
 
 fn operation(op: Op) -> Price {
@@ -56,7 +75,7 @@ fn function(f: Func) -> Price {
         Mod => [540, 1050],
         Sech | Csch | Asech | Acoth => [800, 2200],
         Coth => [1250, 2000],
-        // (With a whole r, a product of r factors.)
+        // (By Γ. With a whole r it is a [`product`].)
         NCr | NPr => [3000, 6000],
         Sin | Cos | Cbrt | Root | LogBase => unreachable!("built from other operations"),
     }
@@ -82,6 +101,17 @@ mod tests {
         let price = |text: &str| tape(text).price()[0];
         assert_eq!(price("sin(x*y) + sin(x*y) = 1"), price("sin(x*y) + 1 = 1"));
         assert!(price("sin(x*y) + sin(x+y) = 1") > price("sin(x*y) + sin(x*y) = 1"));
+    }
+
+    #[test]
+    fn a_count_costs_what_its_factors_do() {
+        for f in ["nCr", "nPr"] {
+            let price = |k: usize| tape(&format!("{f}(x, {k}) = y^2")).price();
+            for n in 0..2 {
+                let (few, many) = (price(20)[n] - price(10)[n], price(60)[n] - price(10)[n]);
+                assert!(few > 0 && many == 5 * few, "{f}: {few}, {many}");
+            }
+        }
     }
 
     #[test]
@@ -123,6 +153,8 @@ mod tests {
             "tan(x*y) = x^2",
             "x! = y^2",
             "nCr(x, 3) = y^2",
+            "nCr(x, 20) = y^2",
+            "nCr(x, 60) = y^2",
             &long,
         ] {
             let eq = Equation::parse(text).expect("it parses");
