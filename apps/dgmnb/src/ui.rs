@@ -991,18 +991,34 @@ impl<'a, 'p> Frame<'a, 'p> {
     /// A selectable row (lists, menus). Draws its background; the caller
     /// draws the content.
     pub fn row(&mut self, id: Id, r: Rect, msg: Msg, selected: bool, name: &str) {
+        self.row_round(id, r, msg, selected, name, shape::ROW_RADIUS, false);
+    }
+
+    /// A row with corners of its own; `lit`: the caller has filled it with
+    /// the accent.
+    #[allow(clippy::too_many_arguments)]
+    pub fn row_round(
+        &mut self,
+        id: Id,
+        r: Rect,
+        msg: Msg,
+        selected: bool,
+        name: &str,
+        radius: f32,
+        lit: bool,
+    ) {
         let t = self.t;
         if selected {
             self.cv
-                .rounded(r, shape::ROW_RADIUS, t.accent.alpha(ctl::ROW_CHECKED_ALPHA));
+                .rounded(r, radius, t.accent.alpha(ctl::ROW_CHECKED_ALPHA));
         }
         if self.pressed(id) {
-            self.cv.rounded(r, shape::ROW_RADIUS, t.press);
+            self.cv.rounded(r, radius, t.press);
         } else if self.hovered(id) {
-            self.cv.rounded(r, shape::ROW_RADIUS, t.hover);
+            self.cv.rounded(r, radius, t.hover);
         }
         if self.ring(id) {
-            self.focus_ring(r, shape::ROW_RADIUS, false);
+            self.focus_ring(r, radius, lit);
         }
         self.hit(id, r, Sense::Click, Some(msg), true);
         if let Some(h) = self.hits.last_mut().filter(|h| h.id == id) {

@@ -584,15 +584,16 @@ impl DatePage {
         for (i, cell) in self.days.cells(today).into_iter().enumerate() {
             let gap = md::CALENDAR_GRID_GAP;
             let c = cells.cell(rows, columns, i / columns, i % columns, gap);
+            let round = c.h / 2.0;
             if cell.chosen {
-                f.cv.rounded(c, c.h / 2.0, t.accent);
+                f.cv.rounded(c, round, t.accent);
             } else if cell.today {
-                f.cv.rounded_border(c, c.h / 2.0, t.accent_text, md::TODAY_BORDER);
+                f.cv.rounded_border(c, round, t.accent_text, md::TODAY_BORDER);
             }
             if cell.enabled {
                 let cid = cell_id(scope, cell.first);
                 let pick = msg(Msg::Pick(which, cell.first));
-                f.row(cid, c, pick, false, &cell.name);
+                f.row_round(cid, c, pick, false, &cell.name, round, cell.chosen);
                 // Drawn as the accent circle above; tell AT which it is,
                 // and which is today (as GMNB's).
                 if let Some(n) = f.nodes.as_mut().and_then(|v| v.last_mut()) {
@@ -656,6 +657,46 @@ mod tests {
             assert_eq!((d.calendar, d.days.scope()), (Some(0), Scope::Month));
             assert_eq!(*cx.focus, Some(day_id(first)));
         });
+    }
+
+    /// The chosen day is filled with the accent: the ring round it stands
+    /// off it, on the card's own colour between them.
+    #[test]
+    fn the_ring_stands_off_the_chosen_day() {
+        let mut d = DatePage::new();
+        let mut focus = None;
+        with_cx(&mut focus, |cx| d.update(Msg::Calendar(Some(0)), cx));
+        let input = crate::ui::Input {
+            focus,
+            focus_visible: true,
+            ..Default::default()
+        };
+        let theme = crate::theme::Theme::new(false, None);
+        let mut pm = tiny_skia::Pixmap::new(360, 600).unwrap();
+        let (mut text, mut icons) = (crate::text::Text::new(), crate::ui::Icons::default());
+        let mut scrolls = std::collections::HashMap::new();
+        let mut f = Frame::new(
+            crate::gfx::Canvas::new(pm.as_mut(), 1.0, false),
+            &mut text,
+            &mut icons,
+            theme,
+            &input,
+            &mut scrolls,
+            false,
+        );
+        d.overlay(&mut f, Rect::new(0.0, 46.0, 360.0, 554.0));
+        let day = f.hits.iter().find(|h| Some(h.id) == focus).unwrap().full;
+        drop(f);
+        let left_of = |by: f32| {
+            let p = pm.pixel((day.x - by) as u32, day.cy() as u32).unwrap();
+            [p.red(), p.green(), p.blue()]
+        };
+        let near = |a: [u8; 3], b: crate::gfx::Color| {
+            let b = b.rgb3().map(|c| (c * 255.0).round() as u8);
+            a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 2)
+        };
+        assert!(near(left_of(1.0), theme.surface), "{:?}", left_of(1.0));
+        assert!(near(left_of(3.0), theme.accent_text), "{:?}", left_of(3.0));
     }
 
     /// The page's switch takes a combo box's keys, the focus with them, and
