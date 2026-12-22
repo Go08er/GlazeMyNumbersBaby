@@ -1057,11 +1057,12 @@ impl GraphPage {
     /// Timer tick; true if something changed.
     pub fn tick(&mut self, now: Instant) -> bool {
         let mut changed = false;
-        // Every tick due by now, so that frames that take longer than one
-        // don't slow the arrows down.
-        while let Some(due) = self.trace_due.filter(|due| now >= *due) {
-            self.trace_due = Some(due + session::TRACE_TICK);
-            changed |= self.trace_step();
+        if let Some(due) = self.trace_due {
+            let (ticks, next) = session::trace_ticks(due, now);
+            self.trace_due = Some(next);
+            for _ in 0..ticks {
+                changed |= self.trace_step();
+            }
         }
         if let (Some(t), Side::Analysis { id, .. }) = (self.reanalyze_at, &self.side)
             && now >= t

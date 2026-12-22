@@ -3,7 +3,7 @@
 //! limits both twins enforce on input; and how a variable's slider and the
 //! trace cursor move.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use graphing::equation::LineStyle;
 use graphing::trace;
@@ -169,6 +169,28 @@ pub struct TraceKeys {
 
 /// How often the held arrows move the trace cursor.
 pub const TRACE_TICK: Duration = Duration::from_millis(trace::ACTIVE_TRACE_TICK_MS);
+
+/// The most ticks made up for at once ([`trace_ticks`]).
+const TRACE_CATCH_UP: u32 = 5;
+
+/// How many ticks of the held arrows to make `now`, the next one being
+/// `due`, and when the one after them is due: every one due by now, so that
+/// frames that take longer than a tick don't slow the arrows down, but a
+/// few at most, and the rest are dropped. Steps that take longer than a
+/// tick would otherwise be further behind after each, and never catch up.
+/// (Upstream's timer, a DispatcherTimer, makes one however late it is,
+/// Grapher.cpp:929-942.)
+pub fn trace_ticks(due: Instant, now: Instant) -> (u32, Instant) {
+    let (mut ticks, mut due) = (0, due);
+    while due <= now {
+        if ticks == TRACE_CATCH_UP {
+            return (ticks, now + TRACE_TICK);
+        }
+        ticks += 1;
+        due += TRACE_TICK;
+    }
+    (ticks, due)
+}
 
 impl TraceKeys {
     /// Notes `kp` going down or coming up. False for a key that isn't an
@@ -534,5 +556,18 @@ mod tests {
         let left = KeyPress::named(Named::Left).ctrl();
         keys.key(&left, true);
         assert_eq!(keys.step((3.0, 10.0), size), (0.0, 10.0));
+    }
+
+    /// The held arrows make up for the ticks a slow frame took, but for a
+    /// few at most: after more than that the next is a tick from now.
+    #[test]
+    fn late_ticks_are_made_up_for_a_few_at_a_time() {
+        let due = Instant::now();
+        let after = |ticks: f64| due + TRACE_TICK.mul_f64(ticks);
+        assert_eq!(trace_ticks(after(1.0), due), (0, after(1.0)));
+        assert_eq!(trace_ticks(due, due), (1, after(1.0)));
+        assert_eq!(trace_ticks(due, after(1.5)), (2, after(2.0)));
+        assert_eq!(trace_ticks(due, after(4.5)), (5, after(5.0)));
+        assert_eq!(trace_ticks(due, after(500.5)), (5, after(501.5)));
     }
 }

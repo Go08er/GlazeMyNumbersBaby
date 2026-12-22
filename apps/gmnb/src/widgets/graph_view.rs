@@ -31,7 +31,7 @@ use gtk::{gdk, gio, glib, graphene, gsk, pango};
 
 use std::collections::BTreeMap;
 
-use appcore::graph::{TRACE_TICK, TraceKeys, trace_cursor};
+use appcore::graph::{TRACE_TICK, TraceKeys, trace_cursor, trace_ticks};
 use appcore::metrics::graph as mg;
 use gmnb_theme::Style;
 use gmnb_theme::types::{
@@ -308,17 +308,20 @@ impl GraphView {
             if imp.trace_tick.borrow().is_none() {
                 let weak = self.downgrade();
                 let mut due = Instant::now() + TRACE_TICK;
-                let id = glib::timeout_add_local(TRACE_TICK, move || {
-                    // Every tick due by now, so that frames that take
-                    // longer than one don't slow the arrows down.
-                    while let Some(g) = weak.upgrade()
-                        && due <= Instant::now()
-                    {
-                        g.trace_step();
-                        due += TRACE_TICK;
+                let ticks = move || {
+                    if let Some(g) = weak.upgrade() {
+                        let (ticks, next) = trace_ticks(due, Instant::now());
+                        due = next;
+                        for _ in 0..ticks {
+                            g.trace_step();
+                        }
                     }
                     glib::ControlFlow::Continue
-                });
+                };
+                // After a frame waiting to be drawn: steps slower than a
+                // tick would otherwise keep every one from it.
+                let after = glib::Priority::DEFAULT_IDLE;
+                let id = glib::timeout_add_local_full(TRACE_TICK, after, ticks);
                 imp.trace_tick.replace(Some(id));
             }
         } else if self.end_ticks()
