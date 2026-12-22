@@ -1210,6 +1210,32 @@ fn a_right_clicked_bases_menu_gives_the_focus_back() {
         "{err}"
     );
 }
+
+/// The History button goes as the window widens: with the focus on it (the
+/// sheet has just closed), the result has it, where GTK gave it to the next
+/// control, Minimize, which Enter then pressed.
+#[test]
+fn the_focus_goes_to_the_result_as_the_history_button_goes() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    let shut = "wait:500;keys:{esc};wait:500;focused;size:900x700;focused;size:360x600";
+    let err = lists_after(
+        &display,
+        "standard",
+        &format!(
+            "keys:{{ctrl+h}};{shut};\
+             keys:5{{ctrl+m}};clicktip:Memory;{shut};quit"
+        ),
+    );
+    assert_eq!(
+        told(&err, &["focus"]),
+        ["header", "GmnbDisplay", "GtkButton", "GmnbDisplay"],
+        "{err}"
+    );
+}
+
 /// The Menu key and Shift+F10 open the focused control's menu: the
 /// result's, a History item's (Delete, of the only one, leaves the focus on
 /// the History tab), a Memory item's; and with an error showing the Memory

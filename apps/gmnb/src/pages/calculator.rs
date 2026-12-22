@@ -1064,8 +1064,15 @@ impl CalculatorPage {
         // A menu open on one of its rows goes with the layout.
         menu::close();
         let root = &self.panel.root;
-        // The panel moves, and what had the focus in it loses it.
-        let focused = self.sheet.is_open() || self.focus().is_some_and(|f| f.is_ancestor(root));
+        // The panel moves, and what had the focus in it loses it, as do the
+        // buttons that open the sheet, which go: GTK would give it to the
+        // next control (Minimize, from History).
+        let goes = |f: gtk::Widget| {
+            f.is_ancestor(root)
+                || f == self.history_btn
+                || self.mem_toggles.borrow().iter().any(|t| f == *t)
+        };
+        let focused = self.sheet.is_open() || self.focus().is_some_and(goes);
         if let Some(parent) = root.parent().and_downcast::<gtk::Box>() {
             parent.remove(root);
         }
