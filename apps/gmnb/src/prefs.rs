@@ -238,7 +238,7 @@ pub fn show(win: &Rc<Window>) {
             .subtitle(if from_env {
                 "GSK_RENDERER is set where GMNB was started, and decides instead"
             } else if crate::nvidia::draws_with_opengl(&win.widget()) {
-                "NVIDIA’s OpenGL driver can turn keys black here. Off turns on software rendering, which has none. Takes effect the next time GMNB starts"
+                "NVIDIA’s OpenGL driver can turn keys black here. Off turns on software rendering, which has no black keys. Takes effect the next time GMNB starts"
             } else {
                 "Off turns on software rendering: far less memory, plainer motion. Takes effect the next time GMNB starts"
             })
