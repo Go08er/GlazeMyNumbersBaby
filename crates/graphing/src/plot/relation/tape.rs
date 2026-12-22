@@ -504,10 +504,7 @@ impl Rules {
             Op::Sqr => elem::sqr(a),
             Op::Powi(m) => powi(a, m),
             Op::PowRat(p, q) => pow_rational(a, p, q, b),
-            Op::PowRatio(n) => {
-                let r = &self.ratios[n];
-                elem::pow_ratio(a, r.e, r.neg, r.odd_p, r.odd_q)
-            }
+            Op::PowRatio(n) => pow_ratio(a, &self.ratios[n]),
             Op::Pow(kind) => pow(a, b, kind),
             Op::PowE => pow_e(a),
             Op::Within => within(*a, b),
@@ -643,6 +640,21 @@ fn side_of_one(a: Interval, b: Interval) -> Interval {
     } else {
         Interval::new(0.0, f64::INFINITY)
     }
+}
+
+/// a^(p/q), the real root, for a ratio past machine integers.
+fn pow_ratio(a: &DecInterval, r: &RatioPower) -> DecInterval {
+    let mut h = elem::pow_ratio(a, r.e, r.neg, r.odd_p, r.odd_q);
+    let size = side_of_one(elem::abs(a).iv, r.e);
+    let side = if !r.odd_p || a.lo() >= 0.0 {
+        size
+    } else if a.hi() <= 0.0 {
+        -size
+    } else {
+        size.hull(-size)
+    };
+    h.iv = h.iv.intersect(side);
+    h
 }
 
 /// aᵇ for an exponent not written as an integer or a ratio. (But for the
@@ -1522,10 +1534,55 @@ mod tests {
         compare(4_000, 0x9E37_79B9_7F4A_7C15);
     }
 
+    /// The same with many more expressions: four tests, which run side by
+    /// side.
+    fn compare_many(part: u64) {
+        compare(150_000, 0xD1B5_4A32_D192_ED03 + part);
+    }
+
     #[test]
     #[ignore = "long: the same with many more expressions"]
-    fn it_is_never_wider_than_the_tree_fuzz() {
-        compare(200_000, 0xD1B5_4A32_D192_ED03);
+    fn it_is_never_wider_than_the_tree_fuzz_1() {
+        compare_many(0);
+    }
+
+    #[test]
+    #[ignore = "long: the same with many more expressions"]
+    fn it_is_never_wider_than_the_tree_fuzz_2() {
+        compare_many(1);
+    }
+
+    #[test]
+    #[ignore = "long: the same with many more expressions"]
+    fn it_is_never_wider_than_the_tree_fuzz_3() {
+        compare_many(2);
+    }
+
+    #[test]
+    #[ignore = "long: the same with many more expressions"]
+    fn it_is_never_wider_than_the_tree_fuzz_4() {
+        compare_many(3);
+    }
+
+    /// Rounded outward, a power next to 1 would cross it.
+    #[test]
+    fn a_power_stays_on_its_side_of_one() {
+        let opts = CompileOptions::default();
+        let i = Interval::new;
+        for (text, x, bound) in [
+            ("x^(1/9007199254740993)", i(0.5, 0.75), i(0.0, 1.0)),
+            ("x^(1/9007199254740993)", i(-0.75, -0.5), i(-1.0, 0.0)),
+            ("x^(1/9007199254740993)", i(-0.75, 0.75), i(-1.0, 1.0)),
+            ("x^(-1/9007199254740993)", i(0.5, 0.75), i(1.0, 2.0)),
+            ("x^(y/9007199254740993)", i(0.5, 0.75), i(0.0, 1.0)),
+            ("x^(y/9007199254740993)", i(1.5, 1.75), i(1.0, 2.0)),
+            ("e^(-x)", i(5e-324, 0.75), i(0.0, 1.0)),
+        ] {
+            let e = field(&format!("{text} + 0*y^2 = 0"), &opts);
+            let r = Rect { x, y: i(0.5, 1.0) };
+            let v = Tape::new(&e, &opts).enclose(&r).iv;
+            assert!(v.subset(bound), "{text} on {x:?}: {v:?}");
+        }
     }
 
     /// The check of chords finds a gradient that takes a kink inside the
