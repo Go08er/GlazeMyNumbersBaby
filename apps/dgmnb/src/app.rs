@@ -971,6 +971,13 @@ impl App {
                 self.input.focus = Some(tab);
                 again = true;
             }
+            // The menu of a docked list's row goes with the row.
+            if self.mode.page() == PageKind::Calculator
+                && let Some(menu) = &self.menu
+                && ui::focus_gone(&self.hits, menu.back, self.landing()).is_some()
+            {
+                again |= self.close_menu();
+            }
             // What had the focus went with the layout (a docked list's row,
             // as the window narrows) or can't take it any more.
             if self.mode.page() == PageKind::Calculator
