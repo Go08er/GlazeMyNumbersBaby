@@ -1,8 +1,12 @@
 # Toolkit bench
 
 The throwaway prototypes behind DGMNB's toolkit choice, kept so the
-README's comparison can be reproduced. Each opens a 760×700 window with a
-display, 24 calculator keys and (where the toolkit has one) a text field:
+comparison can be reproduced. Each opens a 760×700 window with a display,
+24 calculator keys and (where the toolkit has one) a text field. Measured
+so, winit + softbuffer + tiny-skia took 9 MB, iced 14 MB, Slint 21 MB and
+GTK 4 without libadwaita 50 MB. DGMNB is built on the first: it draws
+straight into the compositor's shared-memory buffer, and only redraws when
+something changes.
 
 | Crate | Stack |
 | --- | --- |
@@ -39,7 +43,7 @@ export BENCH_SOCKET=bench && ./weston.sh
 ./mem.sh gmnb   gmnb    env GMNB_SIZE=760x700 GDK_BACKEND=wayland ../../target/release/gmnb
 ```
 
-Numbers depend on the GPU, driver, fonts and compositor; the README's were
-taken on NixOS with an RTX 3070 (driver 595) under headless weston at 1×
-scale. GMNB's default renderer loads the GPU driver into the process, which
+Numbers depend on the GPU, driver, fonts and compositor. These, and the
+README's but for its built-in themes' row, were taken on NixOS with an RTX
+3070 (driver 595) under headless weston at 1× scale. GMNB's default renderer loads the GPU driver into the process, which
 is most of its footprint.
