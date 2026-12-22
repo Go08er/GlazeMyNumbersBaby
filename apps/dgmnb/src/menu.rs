@@ -6,6 +6,7 @@
 use appcore::metrics::{calc as mc, controls as ctl, shape};
 
 use crate::app::Msg;
+use crate::calc;
 use crate::gfx::Rect;
 use crate::ui::{self, Align, Arrows, BODY, Frame, Hit, Id, id};
 
@@ -17,8 +18,19 @@ pub struct Menu {
     pub items: Vec<Item>,
     /// Where it opens, its top left corner if there is room.
     pub at: (f32, f32),
-    /// What gets the focus back as it closes.
+    /// The control it is the menu of.
+    pub on: Id,
+    /// What gets the focus back as it closes: that control, or what had
+    /// the focus, for one a right click doesn't focus.
     pub back: Option<Id>,
+}
+
+/// What gets the focus back as the menu of `on` closes, `had` having had it
+/// before: `on`, but for one a right click opened (not `keys`) on a control
+/// it doesn't focus ([`calc::right_click_focuses`]), `had`.
+pub fn back(on: Id, had: Option<Id>, keys: bool) -> Option<Id> {
+    had.filter(|_| !keys && !calc::right_click_focuses(on))
+        .or(Some(on))
 }
 
 /// Copy, and Paste if there is text to paste.
@@ -30,7 +42,7 @@ impl Menu {
     /// Whether what it is the menu of is gone from `hits` (a docked list's
     /// row, as the window narrows), and `landing` is there to go back to.
     pub fn gone(&self, hits: &[Hit], landing: Option<Id>) -> bool {
-        ui::focus_gone(hits, self.back, landing).is_some()
+        ui::focus_gone(hits, Some(self.on), landing).is_some()
     }
 
     /// Draws it over everything in `area`.

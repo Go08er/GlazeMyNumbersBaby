@@ -892,6 +892,7 @@ mod tests {
         let menu = crate::menu::Menu {
             items: p.menu(crate::calc::result(), true).expect("a menu").1,
             at: (600.0, 200.0),
+            on: crate::calc::result(),
             back: None,
         };
         check_modal("the result's menu", |f, r, page, over| {
@@ -1152,6 +1153,7 @@ mod tests {
                 let menu = crate::menu::Menu {
                     items: p.menu(crate::calc::result(), true).expect("a menu").1,
                     at: (300.0, 200.0),
+                    on: crate::calc::result(),
                     back: None,
                 };
                 let what = format!("{what} menu");

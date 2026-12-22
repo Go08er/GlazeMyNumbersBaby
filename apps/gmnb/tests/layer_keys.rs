@@ -1178,6 +1178,38 @@ fn the_focus_lands_where_windows_calculators_does() {
     assert_eq!(told(&err, &["ring"]), ["off", "on"], "{err}");
 }
 
+/// A right click on a base's row doesn't focus it, as a button's upstream:
+/// its menu gives the focus back to what had it. The Menu key's gives it
+/// back to the row. A list's item is focused by a right click (WinUI's
+/// ListViewBaseItem_Partial.cpp:1199-1220) and keeps the focus.
+#[test]
+fn a_right_clicked_bases_menu_gives_the_focus_back() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    let copy = "wait:300;menu;menuline:Copy;wait:300;menu;focused";
+    let err = lists_after(
+        &display,
+        "programmer",
+        &format!(
+            "focus:GmnbDisplay;rightclick:wc-radix-row;{copy};\
+             focus:wc-radix-row;focuskeys:{{menu}};{copy};\
+             goto:standard;wait:600;size:900x700;keys:1+1=;focus:GmnbDisplay;\
+             rightclick:GtkListBoxRow;{copy};quit"
+        ),
+    );
+    assert_eq!(
+        told(&err, &["menu", "focus"]),
+        [
+            ["Copy", "none", "GmnbDisplay"],
+            ["Copy", "none", "GtkButton"],
+            ["Copy | Delete", "none", "GtkListBoxRow"],
+        ]
+        .concat(),
+        "{err}"
+    );
+}
 /// The Menu key and Shift+F10 open the focused control's menu: the
 /// result's, a History item's (Delete, of the only one, leaves the focus on
 /// the History tab), a Memory item's; and with an error showing the Memory

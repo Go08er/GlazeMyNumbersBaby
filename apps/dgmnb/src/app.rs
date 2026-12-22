@@ -31,7 +31,7 @@ use crate::date::{self, DatePage};
 use crate::edit::TextEdit;
 use crate::gfx::{Canvas, Rect};
 use crate::graph::{self, GraphPage};
-use crate::menu::Menu;
+use crate::menu::{self, Menu};
 use crate::text::Text;
 use crate::theme::Theme;
 use crate::touch;
@@ -656,9 +656,10 @@ impl App {
 
     /// Runs `event`, giving the focus back to what had it when the page's
     /// popup opened once it closes ([`popup_focus`]): for one opened from a
-    /// control's menu, that control, the menu being gone too. A popup the
-    /// keys or assistive technology open gets the focus on its first
-    /// control, one the pointer opens doesn't (`focus_into_popup`).
+    /// control's menu, what the menu gives it back to, the menu being gone
+    /// too. A popup the keys or assistive technology open gets the focus on
+    /// its first control, one the pointer opens doesn't
+    /// (`focus_into_popup`).
     fn with_popup_focus<R>(&mut self, event: impl FnOnce(&mut Self) -> R) -> R {
         let was = self.page_popup_open();
         let before = self.menu.as_ref().map_or(self.input.focus, |m| m.back);
@@ -1611,8 +1612,10 @@ impl App {
     }
 
     /// Opens the menu of the control `on`, if it has one: at the pointer
-    /// (`at`), or from the keys on the control, the focus in it. False if
-    /// there is none.
+    /// (`at`), or from the keys on the control, the focus in it. The focus
+    /// goes back to the control as it closes, or, opened by the pointer on
+    /// one a right click doesn't focus, to what had it ([`menu::back`]).
+    /// False if there is none.
     fn open_menu(&mut self, on: ui::Id, at: Option<(f32, f32)>) -> bool {
         if self.settings || self.nav || self.menu.is_some() {
             return false;
@@ -1635,10 +1638,12 @@ impl App {
             let hit = self.hits.iter().rev().find(|h| h.id == on);
             hit.map_or((0.0, 0.0), |h| (h.rect.cx(), h.rect.cy()))
         };
+        let back = menu::back(on, self.input.focus, keys);
         self.menu = Some(Menu {
             items,
             at: at.unwrap_or_else(middle),
-            back: Some(on),
+            on,
+            back,
         });
         self.input.focus = first.filter(|_| keys);
         self.input.focus_visible = keys;
@@ -1647,8 +1652,8 @@ impl App {
         true
     }
 
-    /// Closes the open menu, the focus going back to its control; false if
-    /// none is open.
+    /// Closes the open menu, the focus going back ([`Menu::back`]); false
+    /// if none is open.
     fn close_menu(&mut self) -> bool {
         let Some(menu) = self.menu.take() else {
             return false;

@@ -29,6 +29,13 @@ pub fn result() -> ui::Id {
     id("display")
 }
 
+/// Whether a right click on `on`, which opens its menu, focuses it: all
+/// that have one but a base's row, a button upstream, which the left button
+/// alone focuses (WinUI's ButtonBase_Partial.cpp:689).
+pub fn right_click_focuses(on: ui::Id) -> bool {
+    !Radix::ALL.iter().any(|r| on == id(("radix", r.label())))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
     History,
@@ -1996,10 +2003,11 @@ mod tests {
     /// item), as GMNB's. The result's menu stays: the result is there.
     #[test]
     fn a_docked_rows_menu_goes_with_the_row() {
-        let menu = |back| menu::Menu {
+        let menu = |on| menu::Menu {
             items: Vec::new(),
             at: (0.0, 0.0),
-            back: Some(back),
+            on,
+            back: Some(on),
         };
         let mut p = CalcPage::new(None);
         assert!(type_keys(&mut p, "1+1={ctrl+m}", false));
@@ -2330,6 +2338,25 @@ mod tests {
         p.set_mode(CalcMode::Programmer);
         let to = focus_typing(&mut p, seven, false, "{f3}");
         assert_eq!(to, Some(id("word")));
+    }
+
+    /// A right click on a base's row doesn't focus it, as a button's
+    /// upstream (ButtonBase_Partial.cpp:689): its menu gives the focus back
+    /// to what had it; the Menu key's, to the row. A History or Memory item
+    /// is focused by one (WinUI's ListViewBaseItem_Partial.cpp:1199-1220),
+    /// as the result is (CalculationResult.OnRightTapped).
+    #[test]
+    fn a_right_clicked_bases_menu_gives_the_focus_back() {
+        let had = Some(id("word"));
+        for radix in Radix::ALL {
+            let row = id(("radix", radix.label()));
+            assert_eq!(menu::back(row, had, false), had);
+            assert_eq!(menu::back(row, None, false), Some(row));
+            assert_eq!(menu::back(row, had, true), Some(row));
+        }
+        for on in [result(), id(("hist", 0usize)), id(("memrow", 0usize))] {
+            assert_eq!(menu::back(on, had, false), Some(on));
+        }
     }
 
     /// The menus of the result, the radix rows and the History and Memory

@@ -747,7 +747,7 @@ impl CalculatorPage {
             });
             // Its value's menu (CalculatorProgrammerOperators.xaml:168-173).
             let weak = Rc::downgrade(self);
-            menu::attach(&button, move |_| {
+            menu::attach_unfocused(&button, move |_| {
                 let weak = weak.clone();
                 let copy = move || {
                     if let Some(p) = weak.upgrade() {

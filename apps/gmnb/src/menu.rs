@@ -81,6 +81,26 @@ pub fn focus_back(widget: &impl IsA<gtk::Widget>) {
 /// nothing (GTK 4.22 `gtk_accessible_should_present`: nothing in a GtkText
 /// is).
 pub fn attach<W: IsA<gtk::Widget>>(widget: &W, items: impl Fn(&W) -> Vec<Item> + 'static) {
+    attach_to(widget, items, true);
+}
+
+/// As [`attach`], for a control a right click doesn't focus: the menu it
+/// opens gives the focus back to what had it, as upstream's of a button
+/// (WinUI's ButtonBase takes the focus for the left button alone, and a
+/// popup gives it back to what had it before: ButtonBase_Partial.cpp:689,
+/// Popup.cpp:867-945). The keys' menu is on the focused control as ever.
+pub fn attach_unfocused<W: IsA<gtk::Widget>>(
+    widget: &W,
+    items: impl Fn(&W) -> Vec<Item> + 'static,
+) {
+    attach_to(widget, items, false);
+}
+
+fn attach_to<W: IsA<gtk::Widget>>(
+    widget: &W,
+    items: impl Fn(&W) -> Vec<Item> + 'static,
+    focuses: bool,
+) {
     let items = Rc::new(items);
     // Before GTK's own menu of a text field.
     let click = gtk::GestureClick::builder()
@@ -92,9 +112,14 @@ pub fn attach<W: IsA<gtk::Widget>>(widget: &W, items: impl Fn(&W) -> Vec<Item> +
         click.connect_pressed(move |c, _, x, y| {
             if let Some(w) = c.widget().and_downcast::<W>() {
                 c.set_state(gtk::EventSequenceState::Claimed);
-                // The menu's control has the focus, as after any click.
-                focus_back(&w);
-                open(&w, items(&w), (x as i32, y as i32));
+                // One open now gives the focus back first.
+                close();
+                let had = w.root().and_then(|r| r.focus()).filter(|_| !focuses);
+                let back = had.unwrap_or_else(|| {
+                    focus_back(&w);
+                    w.clone().upcast()
+                });
+                open(&w, items(&w), (x as i32, y as i32), &back);
             }
         });
     }
@@ -110,7 +135,8 @@ pub fn attach<W: IsA<gtk::Widget>>(widget: &W, items: impl Fn(&W) -> Vec<Item> +
         };
         match c.widget().and_downcast::<W>() {
             Some(w) if opens && focused(&w) => {
-                open(&w, items(&w), (w.width() / 2, w.height() / 2));
+                let middle = (w.width() / 2, w.height() / 2);
+                open(&w, items(&w), middle, w.upcast_ref());
                 glib::Propagation::Stop
             }
             _ => glib::Propagation::Proceed,
@@ -119,7 +145,9 @@ pub fn attach<W: IsA<gtk::Widget>>(widget: &W, items: impl Fn(&W) -> Vec<Item> +
     widget.add_controller(keys);
 }
 
-fn open(on: &impl IsA<gtk::Widget>, items: Vec<Item>, (x, y): (i32, i32)) {
+/// Opens the menu of `on` at `x`, `y` in it; `back` gets the focus as it
+/// closes.
+fn open(on: &impl IsA<gtk::Widget>, items: Vec<Item>, (x, y): (i32, i32), back: &gtk::Widget) {
     close();
     let lines = gtk::Box::new(gtk::Orientation::Vertical, 0);
     let menu = gtk::Popover::builder()
@@ -154,16 +182,27 @@ fn open(on: &impl IsA<gtk::Widget>, items: Vec<Item>, (x, y): (i32, i32)) {
     let on = on.as_ref();
     menu.set_parent(on);
     menu.set_pointing_to(Some(&gdk::Rectangle::new(x, y, 1, 1)));
-    let back = on.downgrade();
+    let back = back.downgrade();
     menu.connect_closed(move |menu| {
         OPEN.with_borrow_mut(|open| {
             if open.as_ref() == Some(menu) {
                 open.take();
             }
         });
-        // GTK gives the focus to nothing in particular.
+        // GTK gives the focus to nothing in particular, or, after this, to
+        // the menu's control, which may not be what had it.
         if let Some(back) = back.upgrade() {
             focus_back(&back);
+            if menu.parent().is_some_and(|on| on != back) {
+                let menu = menu.clone();
+                glib::idle_add_local_full(glib::Priority::HIGH, move || {
+                    let on = menu.parent().filter(gtk::Widget::is_focus);
+                    if on.is_some() {
+                        focus_back(&back);
+                    }
+                    glib::ControlFlow::Break
+                });
+            }
         }
         let menu = menu.clone();
         glib::idle_add_local_once(move || {
