@@ -81,7 +81,7 @@
           <li>Graphing: a variable takes a typed value when you press Enter or leave its field, not while you type.</li>
           <li>Letter shortcuts work on Russian, Greek, Hebrew and other layouts without Latin letters, except Q on Greek and Hebrew and W on Hebrew, where the layout types a sign.</li>
           <li>In Programmer, MS and M▾ no longer overlap in a window of the default width or narrower.</li>
-          <li>While an error shows, the Memory list's items can't be used, and look it. They could be. The clear button still works.</li>
+          <li>While an error shows, the Memory list's items can't be used, and look it; in 0.4.1 they could still be used. The clear button still works.</li>
         </ul>
         <p>Everything else that changed is on GMNB's release page on GitHub. What still differs from Windows Calculator is in the project's <code>docs/differences.md</code>.</p>
       </description>
