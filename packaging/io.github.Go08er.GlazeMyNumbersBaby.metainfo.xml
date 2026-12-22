@@ -87,6 +87,7 @@
           <li>In a wide window, Enter calculates while the focus is on the History or Memory tab; in 0.4.1 it chose the tab. Space chooses it. In a narrow window, Enter still chooses a tab.</li>
           <li>Graphing: the arrows no longer start tracing; use the Trace button. Ctrl+C and Ctrl+V work only in the text fields.</li>
           <li>In Programmer, MS and M▾ no longer overlap in a window of the default width or narrower.</li>
+          <li>GMNB no longer crashes where no accessibility service runs. 0.4.1 crashed in Graphing when you let go of the arrow keys that moved the traced point, and in Scientific and Programmer when "(" got the focus a second time.</li>
         </ul>
         <p>Everything else that changed is on the release page on GitHub. What still differs from Windows Calculator is in the project's <code>docs/differences.md</code>.</p>
       </description>

@@ -55,12 +55,12 @@ TMPDIR=/tmp GMNB_SOUND=null nix develop -c cargo test --workspace --locked
 
 ### The app tests, on a private compositor
 
-GMNB's app tests (`apps/gmnb/tests`) and DGMNB's Wayland clipboard test
-need a compositor, and only use one named in `GMNB_TEST_WAYLAND_DISPLAY`
-or `DGMNB_TEST_WAYLAND_DISPLAY`, never your session's. Without one they
-skip, with a note. Start a private headless weston, point both variables
-at it, and stop it by its PID afterwards. This is the run CI makes, the
-whole workspace once:
+GMNB's app tests (`apps/gmnb/tests`), DGMNB's (`apps/dgmnb/tests`) and
+DGMNB's Wayland clipboard test need a compositor, and only use one named
+in `GMNB_TEST_WAYLAND_DISPLAY` or `DGMNB_TEST_WAYLAND_DISPLAY`, never your
+session's. Without one they skip, with a note. Start a private headless
+weston, point both variables at it, and stop it by its PID afterwards.
+This is the run CI makes, the whole workspace once:
 
 ```sh
 export XDG_RUNTIME_DIR=$(mktemp -d)
@@ -73,13 +73,16 @@ TMPDIR=/tmp GMNB_SOUND=null nix develop -c cargo test --workspace --locked
 kill "$weston"
 ```
 
-The app tests run the base look (the least window, 300×400, on every
+GMNB's app tests run the base look (the least window, 300×400, on every
 page, Settings, the focus ring, states of the base look, keys and the
 layers over the page, saved state, and *Open themes folder*:
 `themes_folder.rs`, which hides the desktop's apps in a mount namespace
 and skips where it can't make one), and the theme contract in the running
 app (`theme_contract.rs`, and nine of `layer_keys.rs`'s 29 tests,
-each with a theme of its own; below).
+each with a theme of its own; below). They start GMNB with
+`GTK_A11Y=test`, which gives GTK's stand-in for a missing accessibility
+service. DGMNB's app test checks that what has the focus is scrolled into
+view (`focus_in_view.rs`).
 
 CI makes that run with two more things, so that `themes_folder.rs` runs:
 the runner's AppArmor told to let it make the namespace
