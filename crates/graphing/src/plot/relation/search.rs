@@ -32,18 +32,18 @@ const FLOOR_PX: f64 = 1.0;
 
 /// The work of a value of `f` in floating point, in the units of
 /// [`PlotOptions::relation_max_work`].
-fn value_cost(f: &Field) -> usize {
+pub(super) fn value_cost(f: &Field) -> usize {
     costs(f.cost()).0
 }
 
 /// The work of an enclosure: of the tree, as an explicit curve's.
-fn enclose_cost(f: &Field) -> usize {
+pub(super) fn enclose_cost(f: &Field) -> usize {
     costs(f.cost()).1
 }
 
 /// The work of a gradient: of two series of order 1, taken for one of
 /// order 0 and one of order 2.
-fn gradient_cost(f: &Field) -> usize {
+pub(super) fn gradient_cost(f: &Field) -> usize {
     let (_, value, second) = costs(f.cost());
     value + second
 }

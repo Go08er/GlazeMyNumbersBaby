@@ -41,7 +41,8 @@ mod outline;
 #[cfg(test)]
 mod tests;
 
-use super::{Cancel, Cell, Cells, Condition, Field, PlotOptions, Rect, Shape, State, Viewport};
+use super::search::{enclose_cost, gradient_cost, value_cost};
+use super::{Cancel, Cell, Cells, Condition, PlotOptions, Rect, Shape, State, Viewport};
 use crate::equation::Axis;
 use crate::interval::{DecInterval, Interval};
 use arcs::{Arcs, Tracer};
@@ -65,22 +66,39 @@ impl Scale {
     }
 }
 
-/// A field, asked for what a shape needs of it. (All of F's evaluations go
-/// through here: the place to count them, with `Cancel::spend`.)
+/// A condition whose field is asked for what a shape needs of it. All of
+/// F's evaluations go through here, which tells `cancel` of their work.
 #[derive(Clone, Copy)]
-struct Probe<'a>(&'a Field);
+struct Probe<'a> {
+    condition: &'a Condition,
+    cancel: Cancel<'a>,
+    /// The work of a value, an enclosure and a gradient.
+    costs: [usize; 3],
+}
 
-impl Probe<'_> {
-    fn value(self, x: f64, y: f64) -> f64 {
-        self.0.value(x, y)
+impl<'a> Probe<'a> {
+    fn new(condition: &'a Condition, cancel: Cancel<'a>) -> Probe<'a> {
+        let f = &condition.field;
+        Probe {
+            condition,
+            cancel,
+            costs: [value_cost(f), enclose_cost(f), gradient_cost(f)],
+        }
     }
 
-    fn enclose(self, r: &Rect) -> DecInterval {
-        self.0.enclose(r)
+    fn value(&self, x: f64, y: f64) -> f64 {
+        self.cancel.spend(self.costs[0]);
+        self.condition.field.value(x, y)
     }
 
-    fn gradient(self, r: &Rect) -> Option<[Interval; 2]> {
-        self.0.gradient(r)
+    fn enclose(&self, r: &Rect) -> DecInterval {
+        self.cancel.spend(self.costs[1]);
+        self.condition.field.enclose(r)
+    }
+
+    fn gradient(&self, r: &Rect) -> Option<[Interval; 2]> {
+        self.cancel.spend(self.costs[2]);
+        self.condition.field.gradient(r)
     }
 }
 
@@ -120,8 +138,9 @@ pub(crate) fn shape(
         }
     }
     let mut arcs = Arcs::default();
-    for (n, condition) in all.iter().enumerate() {
-        Tracer::new(n, condition, scale, &mut grid, &mut fill).trace(
+    let all: Vec<Probe> = all.iter().map(|c| Probe::new(c, *cancel)).collect();
+    for (n, probe) in all.iter().enumerate() {
+        Tracer::new(n, *probe, scale, &mut grid, &mut fill).trace(
             arcs_of(n, cells),
             &mut arcs,
             cancel,
@@ -134,7 +153,7 @@ pub(crate) fn shape(
         rect,
         exists: false,
     }));
-    let through = clusters::cross(all, &unknown, &mut grid, &fill, &mut arcs, scale);
+    let through = clusters::cross(&all, &unknown, &mut grid, &fill, &mut arcs, scale);
     let mut rest = Outline::default();
     for (u, _) in unknown.iter().zip(&through.drawn).filter(|(_, d)| !**d) {
         grid.around(&u.rect, &mut corners);

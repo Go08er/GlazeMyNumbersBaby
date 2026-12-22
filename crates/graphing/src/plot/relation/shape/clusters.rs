@@ -21,7 +21,7 @@ use super::grid::Grid;
 use super::groups::Groups;
 use super::lines::Piece;
 use super::outline::Outline;
-use super::{Condition, Probe, Rect, Scale, Unknown};
+use super::{Probe, Rect, Scale, Unknown};
 use crate::equation::Axis;
 use crate::interval::{Dec, Interval};
 use crate::plot::relation::Want;
@@ -58,7 +58,7 @@ struct End {
 /// Leads the curves through the small groups of `unknown` cells, with a
 /// piece more in `arcs` for each line, and finds the isolated points.
 pub(super) fn cross(
-    all: &[Condition],
+    all: &[Probe],
     unknown: &[Unknown],
     grid: &mut Grid,
     fill: &Outline,
@@ -173,11 +173,8 @@ fn is_small(r: &Rect, scale: Scale) -> bool {
 }
 
 /// Whether every field is defined and continuous on each of the cells.
-fn continuous<'a>(all: &[Condition], mut cells: impl Iterator<Item = &'a Unknown>) -> bool {
-    cells.all(|u| {
-        all.iter()
-            .all(|c| Probe(&c.field).enclose(&u.rect).dec >= Dec::Dac)
-    })
+fn continuous<'a>(all: &[Probe], mut cells: impl Iterator<Item = &'a Unknown>) -> bool {
+    cells.all(|u| all.iter().all(|p| p.enclose(&u.rect).dec >= Dec::Dac))
 }
 
 /// Where to draw the point that is proven to be in one of the cells: in all
@@ -200,14 +197,14 @@ fn isolated<'a>(cells: impl Iterator<Item = &'a Unknown>) -> Option<Point> {
 /// Leads the boundaries that end round a group through it, with a piece for
 /// each that is drawn. False where one goes missing.
 fn lead_through(
-    all: &[Condition],
+    all: &[Probe],
     ends: &[End],
     bounds: &Rect,
     grid: &mut Grid,
     scale: Scale,
     pieces: &mut Vec<Piece>,
 ) -> bool {
-    let is_drawn = |e: &End| all[e.condition].line;
+    let is_drawn = |e: &End| all[e.condition].condition.line;
     let mut lead = |ends: [u32; 2], inner: Range<u32>| {
         pieces.push(Piece {
             ends,
@@ -217,7 +214,7 @@ fn lead_through(
     };
     if ends.len() % 2 == 1 {
         // Only a curve's line can end, and only where another condition does.
-        if all[0].want != Want::Zero || all.len() == 1 {
+        if all[0].condition.want != Want::Zero || all.len() == 1 {
             return false;
         }
         for e in ends.iter().filter(|e| is_drawn(e)) {
@@ -270,8 +267,7 @@ fn middle(r: &Rect) -> Point {
 /// Where in `bounds` the fields of both conditions are 0, by Newton's
 /// method from the middle. A guess at a place that is in the group anyway:
 /// `None` if it goes elsewhere.
-fn meeting(conditions: [&Condition; 2], bounds: &Rect) -> Option<Point> {
-    let fields = conditions.map(|c| Probe(&c.field));
+fn meeting(fields: [&Probe; 2], bounds: &Rect) -> Option<Point> {
     let [f, g] = fields;
     let [fx, fy] = f.gradient(bounds)?.map(Interval::mid);
     let [gx, gy] = g.gradient(bounds)?.map(Interval::mid);

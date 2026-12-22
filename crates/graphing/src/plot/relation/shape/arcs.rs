@@ -31,7 +31,7 @@ use super::outline::Outline;
 use super::{Probe, Scale};
 use crate::equation::Axis;
 use crate::interval::{DecInterval, Interval};
-use crate::plot::relation::{Cancel, Condition, Rect, Want};
+use crate::plot::relation::{Cancel, Rect, Want};
 use crate::plot::{Point, axis_point};
 use std::ops::Range;
 
@@ -224,16 +224,16 @@ pub(super) struct Tracer<'a> {
 impl<'a> Tracer<'a> {
     pub(super) fn new(
         number: usize,
-        condition: &'a Condition,
+        probe: Probe<'a>,
         scale: Scale,
         grid: &'a mut Grid,
         fill: &'a mut Outline,
     ) -> Tracer<'a> {
         Tracer {
             condition: number,
-            probe: Probe(&condition.field),
-            want: condition.want,
-            line: condition.line,
+            probe,
+            want: probe.condition.want,
+            line: probe.condition.line,
             scale,
             sides: vec![None; grid.corners()],
             chords: 0,
