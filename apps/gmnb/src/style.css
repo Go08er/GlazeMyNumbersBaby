@@ -624,6 +624,13 @@ popover keypad {
   border-radius: var(--gmnb-keys-radius);
 }
 
+/* The graph's keypad has the corners of its own keys. */
+.wc-graph-pad,
+.wc-graph-pad .wc-plate-num,
+.wc-graph-pad .wc-plate-op {
+  border-radius: var(--gmnb-keys-pad-radius);
+}
+
 button.wc-key {
   border: none;
 }
