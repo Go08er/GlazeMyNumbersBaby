@@ -113,18 +113,21 @@ impl Search<'_> {
         let small = c.kx <= self.arc.0 && c.ky <= self.arc.1;
         if small && !several && self.all[condition].want != Want::Defined {
             self.out.spent += GRADIENT_COST * field.cost();
-            if let Some([dx, dy]) = field.gradient(&r) {
+            if let Some(gradient @ [dx, dy]) = field.gradient(&r) {
                 // Along the axis it crosses less steeply, if it may be
                 // either.
                 let flat = dy.mid().abs() * exp2(c.ky) >= dx.mid().abs() * exp2(c.kx);
                 let (by_x, by_y) = (!dy.contains_zero(), !dx.contains_zero());
+                let arc = |along| State::Arc {
+                    condition,
+                    along,
+                    gradient,
+                };
                 if by_x && (flat || !by_y) {
-                    let along = Axis::X;
-                    return Found::Is(State::Arc { condition, along });
+                    return Found::Is(arc(Axis::X));
                 }
                 if by_y {
-                    let along = Axis::Y;
-                    return Found::Is(State::Arc { condition, along });
+                    return Found::Is(arc(Axis::Y));
                 }
             }
         }

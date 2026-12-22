@@ -4,7 +4,7 @@ use super::Rect;
 use crate::ast::Expr;
 use crate::compile::{CompileOptions, Program, fold_literals};
 use crate::error::EquationError;
-use crate::interval::{DecInterval, Interval, derivs_valid};
+use crate::interval::{Dec, DecInterval, Interval, derivs_valid};
 use crate::plot::IntervalFn;
 
 /// F, compiled: for points in floating point, for rectangles in intervals.
@@ -46,15 +46,27 @@ impl Field {
         out.push(self.enclose(r));
     }
 
-    /// ∂F/∂x and ∂F/∂y on `r`; `None` unless F is proven continuous and
-    /// partially differentiable in both variables throughout it.
+    /// ∂F/∂x and ∂F/∂y of F as it is on `r`; `None` unless F is proven
+    /// defined and continuous there.
+    ///
+    /// Each stands by itself. It encloses the slopes of all of F's chords
+    /// in that variable within `r`; ℝ where nothing better is proven. So F
+    /// is strictly monotone in a variable whose part is clear of 0, whatever
+    /// the other part says: beside x = 0, near y = 1, `√x + √y = 1` and
+    /// `|x| + |y| = 1` are one arc each, though F has no ∂F/∂x at x = 0.
     pub(crate) fn gradient(&self, r: &Rect) -> Option<[Interval; 2]> {
         let x = self.in_x.series_xy(r.x, r.y, 1);
-        if !derivs_valid(&x, 1) {
+        if x[0].dec < Dec::Dac {
             return None;
         }
         let y = self.in_y.series_xy(r.y, r.x, 1);
-        derivs_valid(&y, 1).then(|| [x[1].iv, y[1].iv])
+        Some([x, y].map(|s| {
+            if derivs_valid(&s, 1) {
+                s[1].iv
+            } else {
+                Interval::ENTIRE
+            }
+        }))
     }
 
     /// Relative cost of [`Field::enclose`], as [`IntervalFn::cost`].

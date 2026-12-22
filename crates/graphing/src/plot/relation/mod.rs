@@ -17,6 +17,12 @@
 //! what is drawn; and what is neither proven nor ruled out is reported as
 //! unknown, never drawn as if it were known.
 //!
+//! One exception: where lines cross, meet or turn too sharply for the
+//! smallest cells, a line is drawn through a group of unknown cells a few
+//! pixels across, and those cells aren't reported. It is proven that a
+//! boundary enters and leaves there; not by which way, nor that nothing
+//! smaller is there.
+//!
 //! Work is counted, never timed: the same view gives the same picture on
 //! any machine.
 
@@ -228,7 +234,7 @@ impl RelationFn {
 }
 
 /// What is proven of a cell that isn't outside the relation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum State {
     /// Every point of it is in the relation.
     Inside,
@@ -236,8 +242,14 @@ pub(crate) enum State {
     /// `condition` is defined and continuous on it and strictly monotone in
     /// the variable that isn't `along`: its zeros in the cell are at most
     /// one for each value of `along`, a graph `y = g(x)` (`Axis::X`) or
-    /// `x = g(y)` (`Axis::Y`). There may be none.
-    Arc { condition: usize, along: Axis },
+    /// `x = g(y)` (`Axis::Y`). There may be none. `gradient` is that
+    /// field's [`Field::gradient`] on the cell: the part across is clear of
+    /// 0, the part `along` may be all of ℝ.
+    Arc {
+        condition: usize,
+        along: Axis,
+        gradient: [Interval; 2],
+    },
     /// Not decided at the smallest size, or before the budget was spent.
     /// `exists`: a point of the relation is proven to be in it.
     Unknown { exists: bool },
