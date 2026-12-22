@@ -1319,7 +1319,8 @@ fn a_tap_on_alt_shows_the_access_keys() {
 
 /// A result too long for its place scrolls with Left and Right, from its
 /// end, where typing leaves it, by 70 % of what shows
-/// (CalculationResult.cs:424-449, 465). It showed its last digits only.
+/// (CalculationResult.cs:424-449, 465), once it has the focus, which a
+/// click on it gives it too (259-263). It showed its last digits only.
 #[test]
 fn left_and_right_scroll_a_result_that_overflows() {
     let Some(display) = display() else {

@@ -941,6 +941,15 @@ impl CalculatorPage {
             };
             menu::copy_and_paste(display, copy, paste)
         });
+        // A click on it gives it the focus (OnTapped,
+        // CalculationResult.cs:259-263).
+        let click = gtk::GestureClick::new();
+        click.connect_released(|click, _, _, _| {
+            if let Some(display) = click.widget() {
+                display.grab_focus();
+            }
+        });
+        self.display.add_controller(click);
         let keys = gtk::EventControllerKey::new();
         let display = self.display.downgrade();
         keys.connect_key_pressed(move |_, key, code, mods| {

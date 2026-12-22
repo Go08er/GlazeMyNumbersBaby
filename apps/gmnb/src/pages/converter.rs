@@ -520,8 +520,14 @@ impl ConverterPage {
             // value: only the value itself took the click; round 5, B2).
             let click = gtk::GestureClick::new();
             {
-                let pick = pick.clone();
-                click.connect_released(move |_, _, _, _| pick());
+                let (pick, value) = (pick.clone(), f.value.downgrade());
+                click.connect_released(move |_, _, _, _| {
+                    pick();
+                    // The focus too (OnTapped, CalculationResult.cs:259-263).
+                    if let Some(value) = value.upgrade() {
+                        value.grab_focus();
+                    }
+                });
             }
             f.frame.add_controller(click);
             // The same from the keyboard, once Tab has brought the focus
