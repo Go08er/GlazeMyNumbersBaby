@@ -769,10 +769,12 @@ pub enum GraphAction {
 /// 189) and the top row's 0 (GraphingCalculator.xaml:722-767 and
 /// .xaml.cs:55-68).
 ///
-/// Windows gives 187 and 189 to the keys that type `=` or `+`, and `-`, on
-/// their own in the layout, so what the key types without Shift says which
-/// it is. The 0 is known by its place, as Alt+1…5 are ([`mode_key`]): a
-/// French layout's types `à`.
+/// Most layouts have 187 and 189 on the keys that type `=` or `+`, and `-`,
+/// on their own, so what the key types without Shift says which it is. Not
+/// all: a Japanese one's 187 types `;` (the keypad's plus zooms in there),
+/// and a French one's `-` is the top row's 6, which zooms out here alone.
+/// The 0 is known by its place, as Alt+1…5 are ([`mode_key`]): a French
+/// layout's types `à`.
 ///
 /// Upstream names Ctrl+Home for its graph switch too
 /// (Resources.resw, `GraphSwitchToGraphMode`), but its shortcut manager
