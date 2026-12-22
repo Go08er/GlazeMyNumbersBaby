@@ -72,7 +72,19 @@ impl Field {
     /// the other part says: beside x = 0, near y = 1, `√x + √y = 1` and
     /// `|x| + |y| = 1` are one arc each, though F has no ∂F/∂x at x = 0.
     pub(crate) fn gradient(&self, r: &Rect) -> Option<[Interval; 2]> {
-        self.tape.with_gradient(r).1
+        self.enclose_with_gradient(r, |_| true).1
+    }
+
+    /// [`Field::enclose`], and [`Field::gradient`] where the enclosure is
+    /// one it is `wanted` for: the slopes go on from the values, which a
+    /// call of each would work out twice. (`wanted` may not evaluate a
+    /// field.)
+    pub(crate) fn enclose_with_gradient(
+        &self,
+        r: &Rect,
+        wanted: impl FnOnce(&DecInterval) -> bool,
+    ) -> (DecInterval, Option<[Interval; 2]>) {
+        self.tape.with_gradient(r, wanted)
     }
 
     /// `v`, F's enclosure on `r`, cut with what its gradient there says of
