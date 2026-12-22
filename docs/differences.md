@@ -161,7 +161,10 @@ and why.
   focus about a keypad, a row of toggles or a list. Unlike it, they go on
   past the edge to the next control that way, and Up and Down stop at the
   navigation's headings. Tab goes through a list row by row; in the
-  original, and in DGMNB, a list is one stop.
+  original, and in DGMNB, a list is one stop. In Programmer's Bit shift
+  menu, an arrow key chooses the next of its four modes at once, and the
+  menu closes. In the original and in DGMNB an arrow key only moves the
+  focus there, and Space chooses.
 - **Access keys** (tap Alt to show them) are the original's English ones,
   on the same controls. While they show, a key they don't know does
   nothing. Escape takes back a letter typed, then hides them, and does
@@ -211,6 +214,11 @@ and why.
   layouts (the design's narrow layout puts it on the header's History
   button), and clearing a whole list with the focus in it is treated the
   same way (the original handles a deleted item only).
+- **History and Memory in a narrow window are one sheet with two tabs.**
+  The original opens them as two separate panels, with no tabs
+  (`Calculator.xaml.cs:664-688, 791-820`). In Programmer the sheet has the
+  Memory tab only. In the sheet, which covers the keys, Enter on a tab
+  chooses it.
 - **Ctrl+H in a wide window.** In a narrow window the key does what the
   design's does with its History flyout (`ToggleHistoryFlyout`): it
   opens the sheet on History, shows History over an open Memory sheet,
