@@ -1287,6 +1287,16 @@ impl GraphingPage {
             row.append(&value);
             self.vars_box.append(&row);
 
+            // Moved by the pointer or its keys it stays on the variable's
+            // step, as DGMNB's: GTK's would go wherever the pointer is.
+            let (weak, n) = (Rc::downgrade(self), name.clone());
+            scale.connect_change_value(move |s, _, x| {
+                let var = |p: Rc<Self>| p.graph.borrow().variable(&n).copied();
+                if let Some(var) = weak.upgrade().and_then(var) {
+                    s.set_value(session::on_step(&var, x));
+                }
+                glib::Propagation::Stop
+            });
             let weak = Rc::downgrade(self);
             // The scale and spin button update each other; weak captures so
             // the pair can be freed when the variable list is rebuilt.

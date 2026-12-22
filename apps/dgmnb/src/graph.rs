@@ -684,28 +684,17 @@ impl GraphPage {
         let Some(v) = self.graph.variable(&name).copied() else {
             return false;
         };
-        let step = var_step(&v);
-        // On the step grid (to 15 digits, so 71 × 0.1 is 7.1), then within
-        // the range: the ends themselves needn't be on the grid.
-        let quantized = |x: f64| {
-            if v.step() > 0.0 {
-                let q = (x / v.step()).round() * v.step();
-                format!("{q:.14e}").parse().unwrap_or(q)
-            } else {
-                x
-            }
-        };
-        let value = match change {
-            Adjust::Fraction(f) => quantized(v.min() + f * (v.max() - v.min())),
-            Adjust::Steps(n) => quantized(v.value() + n * step),
+        let to = match change {
+            Adjust::Fraction(f) => v.min() + f * (v.max() - v.min()),
+            Adjust::Steps(n) => v.value() + n * var_step(&v),
             Adjust::Min => v.min(),
             Adjust::Max => v.max(),
-            Adjust::To(x) => quantized(x),
+            Adjust::To(x) => x,
         };
-        if !value.is_finite() {
+        if !to.is_finite() {
             return true;
         }
-        let value = value.clamp(v.min(), v.max());
+        let value = session::on_step(&v, to);
         self.graph.set_variable(&name, value);
         if let Some(e) = self.vars.get_mut(&name) {
             e.set_text(&format_value(value));

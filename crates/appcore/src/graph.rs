@@ -1,8 +1,9 @@
 //! Graphing session state that outlives the widgets: saved equations
 //! (text, colour, line style, visibility), validated on restore, and the
-//! limits both twins enforce on input.
+//! limits both twins enforce on input; and how a variable's slider moves.
 
 use graphing::equation::LineStyle;
+use graphing::variable::Variable;
 use serde::{Deserialize, Serialize};
 
 /// Longest equation text the apps accept (typed, pasted or restored).
@@ -100,6 +101,26 @@ fn sanitize(list: Vec<SavedEquation>) -> Vec<SavedEquation> {
 /// The colour index for the next new equation.
 pub fn next_color(saved: &[SavedEquation]) -> usize {
     saved.iter().map(|e| e.color + 1).max().unwrap_or(0)
+}
+
+/// `x` as a variable's slider takes it: the nearest multiple of the
+/// variable's step (to 15 digits, so 71 × 0.1 is 7.1), its minimum and
+/// maximum counting as steps wherever they are, as WinUI's slider does
+/// (`Slider::GetClosestStep`, Slider_Partial.cpp:1786-1822; upstream's
+/// slider has its `StepFrequency` from the variable,
+/// EquationInputArea.xaml:137-148).
+pub fn on_step(v: &Variable, x: f64) -> f64 {
+    let (min, max, step) = (v.min(), v.max(), v.step());
+    let x = x.clamp(min, max);
+    if step <= 0.0 {
+        return x;
+    }
+    let grid = |n: f64| {
+        let q = n * step;
+        format!("{q:.14e}").parse().unwrap_or(q).clamp(min, max)
+    };
+    let (below, above) = (grid((x / step).floor()), grid((x / step).ceil()));
+    if above - x <= x - below { above } else { below }
 }
 
 /// "Number precision": how many significant digits each number typed in
@@ -326,5 +347,27 @@ mod tests {
         let eqs = from_list("x;;y=x^2");
         assert_eq!(eqs.len(), 2);
         assert_eq!(next_color(&eqs), 3);
+    }
+
+    /// A slider's value is a multiple of its step, or an end of its range
+    /// wherever that is, as WinUI's slider has it.
+    #[test]
+    fn a_sliders_value_is_on_its_step() {
+        let mut v = Variable::new(1.0);
+        for (x, want) in [
+            (-1.01942, -1.0),
+            (0.26, 0.3),
+            (7.0 / 3.0, 2.3),
+            (9.0, 5.0),
+            (-9.0, -5.0),
+        ] {
+            assert_eq!(on_step(&v, x), want, "{x}");
+        }
+        // Ends off the grid.
+        v.set_max(7.04);
+        v.set_min(-0.26);
+        for (x, want) in [(7.04, 7.04), (7.03, 7.04), (7.01, 7.0), (-0.25, -0.26)] {
+            assert_eq!(on_step(&v, x), want, "{x}");
+        }
     }
 }
