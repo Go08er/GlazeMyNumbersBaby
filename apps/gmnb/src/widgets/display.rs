@@ -249,6 +249,9 @@ mod imp {
         pub error: Cell<bool>,
         pub show_expression: Cell<bool>,
         pub align_end: Cell<bool>,
+        /// How far a value too long for the readout is scrolled from its
+        /// start; past its end, the end shows ([`super::Display::scroll`]).
+        pub scrolled: Cell<f32>,
         /// The theme's `display` layer here, and this readout's number
         /// among the window's.
         pub layer: OnceCell<Rc<Instance>>,
@@ -286,6 +289,7 @@ mod imp {
                 error: Cell::new(false),
                 show_expression: Cell::new(true),
                 align_end: Cell::new(true),
+                scrolled: Cell::new(f32::INFINITY),
                 layer: OnceCell::new(),
                 readout: Cell::new(0),
                 reported: Cell::new(None),
@@ -751,6 +755,44 @@ impl Display {
         self.relayout();
     }
 
+    /// How wide the value is and the room it has, if it is too long for
+    /// the readout at its smallest size.
+    fn overflow(&self) -> Option<(f32, f32)> {
+        let imp = self.imp();
+        let laid = imp.laid.borrow().clone();
+        let laid = laid.unwrap_or_else(|| Rc::new(self.lay()));
+        let room = self.width() as f32 - imp.look.borrow().pad_x * 2.0;
+        let [_, _, content, _] = laid.told.rect;
+        (imp.line.borrow().is_none() && content > room).then_some((content, room))
+    }
+
+    /// How far a value too long for the readout is scrolled from its start.
+    pub fn scrolled(&self) -> Option<f32> {
+        let (content, room) = self.overflow()?;
+        Some(self.imp().scrolled.get().min(content - room))
+    }
+
+    /// Scrolls a value too long for the readout to the left or the right
+    /// ([`appcore::input::scrolled`]); false if all of it shows.
+    pub fn scroll(&self, right: bool) -> bool {
+        let (Some((content, room)), Some(from)) = (self.overflow(), self.scrolled()) else {
+            return false;
+        };
+        let to = appcore::input::scrolled(from, room, content, right);
+        self.imp().scrolled.set(to);
+        self.relayout();
+        true
+    }
+
+    /// Which end of the value shows, if it is too long: its last digits
+    /// (`end`) or its first.
+    pub fn show_end(&self, end: bool) {
+        self.imp()
+            .scrolled
+            .set(if end { f32::INFINITY } else { 0.0 });
+        self.relayout();
+    }
+
     /// Lays the value out: fitted to the readout's width, set against
     /// its end or its start, its capitals' height centred in the room
     /// under the expression line (as DGMNB places it). A line: after its
@@ -801,7 +843,10 @@ impl Display {
         // its end is set against the readout's.
         let (_, logical) = full.extents();
         let (fw, fh) = (px(logical.width()), px(logical.height()));
-        let x = if imp.align_end.get() {
+        let hidden = fw - (w - pad * 2.0);
+        let x = if imp.align_end.get() && hidden > 0.0 {
+            pad - imp.scrolled.get().min(hidden)
+        } else if imp.align_end.get() {
             w - pad - fw
         } else {
             start
@@ -966,8 +1011,17 @@ impl Display {
         if let Some((layout, baseline, color)) = &laid.prefix {
             fit::draw_line(s, layout, 0.0, *baseline, color);
         }
+        // What is scrolled out of the readout isn't drawn beside it.
+        let clip = self.overflow().is_some();
+        if clip {
+            let (w, h) = (self.width() as f32, self.height() as f32);
+            s.push_clip(&graphene::Rect::new(0.0, 0.0, w, h));
+        }
         if !self.draw_layer(s, &laid) {
             self.draw_base(s, &laid);
+        }
+        if clip {
+            s.pop();
         }
         if !halo.is_empty() {
             s.pop();

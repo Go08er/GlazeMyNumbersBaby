@@ -450,7 +450,6 @@ impl StandardCalculatorViewModel {
         self.are_hex_buttons_enabled
     }
 
-    #[cfg(test)]
     pub(crate) fn is_operator_command(&self) -> bool {
         self.is_operator_command
     }

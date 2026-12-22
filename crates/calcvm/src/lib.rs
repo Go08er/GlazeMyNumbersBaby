@@ -440,6 +440,12 @@ impl CalculatorViewModel {
         localization::LocalizationSettings::get_instance()
             .remove_group_separators(self.vm.radix_display_value(radix))
     }
+    /// `IsOperatorCommand`: the last key was neither a digit nor Backspace.
+    /// A result too long for its place then shows from its start, as
+    /// against from its end while it is typed.
+    pub fn is_operator_command(&self) -> bool {
+        self.vm.is_operator_command()
+    }
     pub fn word_size(&self) -> WordSize {
         self.vm.value_bit_length
     }

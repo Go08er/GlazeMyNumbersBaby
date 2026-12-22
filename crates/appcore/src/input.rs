@@ -523,6 +523,16 @@ pub fn opens_menu(kp: &KeyPress) -> bool {
     plain && (kp.is(Named::Menu) || kp.shift && kp.is(Named::F(10)))
 }
 
+/// How far a result too long for its place has been scrolled, from its
+/// start, once it scrolls to the left or the right: by 70 % of what shows,
+/// as upstream's does with its arrow buttons and the Left and Right keys
+/// (`scrollRatio`, CalculationResult.cs:424-449, 465). `content` is as
+/// wide as the whole result.
+pub fn scrolled(offset: f32, view: f32, content: f32, right: bool) -> f32 {
+    let step = if right { view * 0.7 } else { view * -0.7 };
+    (offset + step).clamp(0.0, (content - view).max(0.0))
+}
+
 /// The arrows, Home/End and Page Up/Down.
 fn is_navigation(key: Named) -> bool {
     matches!(
@@ -825,6 +835,16 @@ mod tests {
         let opens = |chord: &str| opens_menu(&parse_chord(chord).unwrap());
         assert!(opens("menu") && opens("shift+f10"));
         assert!(!opens("f10") && !opens("ctrl+shift+f10") && !opens("alt+menu"));
+    }
+
+    #[test]
+    fn a_long_result_scrolls_by_70_percent_of_what_shows() {
+        assert_eq!(scrolled(150.0, 100.0, 250.0, false), 80.0);
+        assert_eq!(scrolled(80.0, 100.0, 250.0, false), 10.0);
+        assert_eq!(scrolled(10.0, 100.0, 250.0, false), 0.0);
+        assert_eq!(scrolled(120.0, 100.0, 250.0, true), 150.0);
+        // One that fits stays where it is.
+        assert_eq!(scrolled(0.0, 100.0, 60.0, true), 0.0);
     }
 
     #[test]

@@ -117,6 +117,12 @@ pub struct CalcPage {
     dock: Option<Rect>,
     /// A press on them that hasn't come up yet ([`CalcPage::tapped`]).
     tapping: bool,
+    /// The result last drawn, how much of it shows and how wide it is,
+    /// and how far it is scrolled from its start
+    /// ([`CalcPage::scroll_result`]).
+    shown: String,
+    shown_width: (f32, f32),
+    scrolled: f32,
 }
 
 /// How long a typed key's buttons are lit up (GMNB's `wc-flash`).
@@ -187,6 +193,9 @@ impl CalcPage {
             memory_empty,
             dock: None,
             tapping: false,
+            shown: String::new(),
+            shown_width: (0.0, 0.0),
+            scrolled: 0.0,
         }
     }
 
@@ -794,6 +803,18 @@ impl CalcPage {
         self.follow(before, cx);
     }
 
+    /// Left or Right with the focus on the result: one too long for its
+    /// place scrolls that way ([`input::scrolled`]). False if it fits.
+    pub fn scroll_result(&mut self, right: bool) -> bool {
+        let (view, content) = self.shown_width;
+        if content <= view {
+            return false;
+        }
+        let from = self.scrolled.min(content - view);
+        self.scrolled = input::scrolled(from, view, content, right);
+        true
+    }
+
     pub fn copy_text(&self) -> String {
         self.vm.copy_text().to_string()
     }
@@ -1045,14 +1066,29 @@ impl CalcPage {
             txt::DISPLAY_VALUE.size
         };
         let shown = self.vm.display_value();
-        f.label_fit(
-            value,
-            &shown,
-            Style::new(max, txt::DISPLAY_VALUE.weight).tabular(),
-            txt::DISPLAY_MIN_SIZE,
-            t.fg,
-            Align::End,
-        );
+        let st = Style::new(max, txt::DISPLAY_VALUE.weight).tabular();
+        let line = f.layout_fit(&shown, st, txt::DISPLAY_MIN_SIZE, value.w);
+        self.shown_width = (value.w, line.width);
+        if self.shown != shown {
+            // One too long shows its end as it is typed, its start as an
+            // operator or a function gives it (UpdateTextState,
+            // CalculationResult.cs:170-186).
+            self.scrolled = if self.vm.is_operator_command() {
+                0.0
+            } else {
+                f32::INFINITY
+            };
+            self.shown.clone_from(&shown);
+        }
+        let hidden = line.width - value.w;
+        if hidden > 0.0 {
+            let x = value.x - self.scrolled.min(hidden);
+            f.push_clip(value);
+            f.draw_line(&line, Rect { x, ..value }, Align::Start, t.fg);
+            f.pop_clip();
+        } else {
+            f.draw_line(&line, value, Align::End, t.fg);
+        }
         // It takes the focus: the page's landing place, with a menu (Copy
         // and Paste) and Left and Right. The display always reports what it
         // shows (AccessKit names a label from its value).
@@ -2308,6 +2344,44 @@ mod tests {
         assert_eq!(ui::arrow_target(&hits, memory, Named::Left), Some(history));
         let stops = ui::tab_stops(&hits, None);
         assert!(stops.contains(&history) && !stops.contains(&memory));
+    }
+
+    /// A result too long for its place shows its end as it is typed, and
+    /// Left and Right scroll it by 70 % of what shows, to its start and
+    /// back; one that an operator gives shows its start. One that fits
+    /// doesn't scroll.
+    #[test]
+    fn left_and_right_scroll_a_long_result() {
+        let mut p = CalcPage::new(None);
+        assert!(type_keys(&mut p, "12", false));
+        laid_out(&mut p, 300.0, false);
+        assert!(!p.scroll_result(false));
+
+        p.set_mode(CalcMode::Programmer);
+        assert!(type_keys(&mut p, "{f8}", false));
+        assert!(type_keys(&mut p, &"1".repeat(64), false));
+        laid_out(&mut p, 300.0, false);
+        let (view, content) = p.shown_width;
+        assert!(content > view, "it overflows: {view} {content}");
+        let end = content - view;
+        assert_eq!(p.scrolled.min(end), end);
+        assert!(p.scroll_result(false));
+        assert_eq!(p.scrolled, (end - view * 0.7).max(0.0));
+        while p.scrolled > 0.0 {
+            p.scroll_result(false);
+        }
+        // Drawn again, it stays where it is.
+        laid_out(&mut p, 300.0, false);
+        assert_eq!(p.scrolled, 0.0);
+        assert!(p.scroll_result(true));
+        assert_eq!(p.scrolled, (view * 0.7).min(end));
+        // -1, sixty-four ones again, by an operator.
+        assert!(type_keys(&mut p, "{escape}1", false));
+        laid_out(&mut p, 300.0, false);
+        with_cx(false, |cx| p.update(Msg::Key(B::Negate.id()), cx));
+        laid_out(&mut p, 300.0, false);
+        assert_eq!(p.shown_width, (view, content));
+        assert_eq!(p.scrolled, 0.0, "a value an operator gives");
     }
 
     /// While an error shows, the Memory list takes nothing, and the key

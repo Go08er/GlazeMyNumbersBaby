@@ -663,14 +663,19 @@ impl<'a, 'p> Frame<'a, 'p> {
         line.width
     }
 
+    /// `s` laid out to fit `w`, shrunk down to `min` px at the least.
+    pub fn layout_fit(&mut self, s: &str, st: Style, min: f32, w: f32) -> Line {
+        let line = self.text.layout(s, st);
+        if line.width <= w || line.width <= 0.0 {
+            return line;
+        }
+        let size = (st.size * w / line.width).max(min);
+        self.text.layout(s, Style { size, ..st })
+    }
+
     /// A label shrunk (down to `min` px) to fit `r`'s width.
     pub fn label_fit(&mut self, r: Rect, s: &str, st: Style, min: f32, color: Color, align: Align) {
-        let mut st = st;
-        let mut line = self.text.layout(s, st);
-        if line.width > r.w && line.width > 0.0 {
-            st.size = (st.size * r.w / line.width).max(min);
-            line = self.text.layout(s, st);
-        }
+        let line = self.layout_fit(s, st, min, r.w);
         self.draw_line(&line, r, align, color);
     }
 
