@@ -144,6 +144,10 @@ pub(crate) enum Truth {
 pub(crate) struct Condition {
     pub field: Field,
     pub want: Want,
+    /// Whether the relation's edge is drawn where the field is 0. It isn't
+    /// where F as typed has no 0 there: at a pole (`x/y < 0` along y = 0) or
+    /// the edge of its domain the fill just ends.
+    pub line: bool,
 }
 
 impl Condition {
@@ -193,8 +197,9 @@ impl Condition {
 ///
 /// A curve has one alternative as typed, and more once it is rewritten
 /// (`(x² + y² − 1)·(y − x) = 0`: the circle, and the line); its first
-/// condition is the curve's `= 0`. A region always has exactly one, since
-/// its filled areas must not overlap.
+/// condition is the curve's `= 0`. Filled areas must not overlap: at most
+/// one alternative of a curve is an area (as `|x| = x` is), and those of a
+/// region have no more than lines in common.
 #[derive(Clone, Debug)]
 pub struct RelationFn {
     pub(crate) any: Vec<Vec<Condition>>,
@@ -207,6 +212,7 @@ impl RelationFn {
             any: vec![vec![Condition {
                 field: Field::new(f, opts)?,
                 want: Want::Zero,
+                line: true,
             }]],
         })
     }
@@ -226,6 +232,7 @@ impl RelationFn {
                     } else {
                         Want::NotPositive
                     },
+                    line: true,
                 })
             })
             .collect::<Result<Vec<_>, EquationError>>()?;

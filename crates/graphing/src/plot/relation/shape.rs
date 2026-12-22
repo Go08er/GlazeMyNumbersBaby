@@ -37,7 +37,8 @@ fn corners(r: &Rect) -> [Point; 4] {
 }
 
 /// The arc in a cell, as the chord between where it crosses the cell's
-/// edges; for a region, the part of the cell on its inner side too.
+/// edges, if a line is drawn there; for a region, the part of the cell on
+/// its inner side too.
 fn arc(cond: &Condition, r: &Rect, s: &mut Shape) {
     let c = corners(r);
     let v = c.map(|p| cond.field.value(p.x, p.y));
@@ -55,7 +56,7 @@ fn arc(cond: &Condition, r: &Rect, s: &mut Shape) {
             area.push(p);
         }
     }
-    if ends.len() == 2 {
+    if cond.line && ends.len() == 2 {
         s.curves.push(ends);
     }
     if cond.want != Want::Zero && area.len() >= 3 {
