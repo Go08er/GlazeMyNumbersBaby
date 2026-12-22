@@ -67,7 +67,8 @@ impl TextEdit {
 
     /// Whether the user has edited the text since it was given
     /// ([`TextEdit::set_text`]) or taken ([`TextEdit::taken`]): the same
-    /// text typed over it is an edit too, one undone is none.
+    /// text typed over it is an edit too, one undone is none, one redone is
+    /// one again.
     pub fn edited(&self) -> bool {
         self.edited
     }
@@ -83,6 +84,7 @@ impl TextEdit {
             text: self.text.clone(),
             cursor: self.cursor,
             anchor: self.anchor,
+            edited: self.edited,
         }
     }
 
@@ -122,7 +124,9 @@ impl TextEdit {
         self.text = was.text;
         self.cursor = was.cursor;
         self.anchor = was.anchor;
-        self.edited = self.text != self.given;
+        // As it was then; and one the page hasn't been given or taken since
+        // is news to it.
+        self.edited = was.edited || self.text != self.given;
         true
     }
 
@@ -196,6 +200,7 @@ impl TextEdit {
         let was = self.now();
         self.put(s);
         if self.text != was.text {
+            self.edited = true;
             self.history.record(was, &self.text, self.cursor, false);
         }
     }
@@ -511,6 +516,86 @@ mod tests {
         e.replace("new");
         assert!(e.undo());
         assert_eq!(e.text, "w", "the one before");
+    }
+
+    /// Whether a text is the user's own ([`TextEdit::edited`]) goes with it
+    /// through undo and redo: 1 typed over a 1 only shown, taken back, is
+    /// shown again, and redone is typed again.
+    #[test]
+    fn undo_and_redo_keep_whether_it_was_edited() {
+        let mut e = TextEdit::new("1", 0);
+        e.select_all();
+        e.type_in("1");
+        assert!(e.edited());
+        assert!(e.undo() && !e.edited());
+        assert!(e.redo() && e.edited());
+        // Taken as it was redone; and undone, the page has the other text.
+        e.taken();
+        e.type_in("2");
+        assert!(e.undo() && !e.edited());
+        assert!(e.redo() && e.edited());
+        e.taken();
+        assert!(e.undo() && e.edited());
+        // Cleared as a whole by an assistive technology, and taken back.
+        let mut e = TextEdit::new("3", 0);
+        e.replace("");
+        assert!(e.edited());
+        assert!(e.undo() && !e.edited());
+        assert!(e.redo() && e.edited());
+    }
+
+    /// Whatever is done to a field, in any order: a text other than the one
+    /// given or taken is always an edit, and an undo and a redo in a row
+    /// leave the text and whether it is one as they were.
+    #[test]
+    fn no_edit_is_forgotten_in_any_order() {
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 32) % n
+        };
+        for _ in 0..2_000 {
+            let mut e = TextEdit::new("1", 3);
+            let mut page = e.text.clone();
+            let mut done = Vec::new();
+            for _ in 0..25 {
+                let text = ["", "1", "2", "12"][next(4) as usize];
+                let act = next(12);
+                done.push((act, text));
+                match act {
+                    0 | 1 => e.select_all(),
+                    2 | 3 => e.type_in(text),
+                    4 => e.insert(text),
+                    5 => e.replace(text),
+                    6 => e.backspace(false),
+                    7 => _ = e.delete_selection(),
+                    8 => _ = e.undo(),
+                    9 => _ = e.redo(),
+                    10 => {
+                        e.taken();
+                        page.clone_from(&e.text);
+                    }
+                    _ => {
+                        e.set_text(text);
+                        page.clone_from(&e.text);
+                    }
+                }
+                assert!(e.edited() || e.text == page, "{done:?}");
+                let now = (e.text.clone(), e.edited());
+                let mut back = e.clone();
+                if back.undo() {
+                    assert!(back.redo());
+                    assert_eq!((back.text, back.edited), now, "undone, redone: {done:?}");
+                }
+                let mut on = e.clone();
+                if on.redo() {
+                    assert!(on.undo());
+                    assert_eq!((on.text, on.edited), now, "redone, undone: {done:?}");
+                }
+            }
+        }
     }
 
     #[test]

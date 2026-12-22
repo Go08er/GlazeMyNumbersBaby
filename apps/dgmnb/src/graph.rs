@@ -2488,6 +2488,23 @@ mod tests {
         type_value(&mut g, "1");
         g.focus_moved(None);
         assert_eq!(value(&g), 1.0);
+
+        // Typed, taken back and made again is typed: the field had it, the
+        // graph didn't.
+        g.graph.set_variable("a", 1.0004);
+        g.sync_vars();
+        g.focus_moved(Some(a));
+        g.field(a).unwrap().select_all();
+        type_value(&mut g, "1");
+        assert!(g.field(a).unwrap().undo());
+        assert!(g.field(a).unwrap().redo());
+        enter(&mut g);
+        assert_eq!(value(&g), 1.0);
+        // Cleared as a whole by an assistive technology: no number, so the
+        // field shows the value again.
+        g.field(a).unwrap().replace("");
+        enter(&mut g);
+        assert_eq!((g.vars["a"].text.as_str(), value(&g)), ("1", 1.0));
     }
 
     /// A value typed and not yet entered is taken before anything else
