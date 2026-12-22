@@ -512,11 +512,11 @@ end
 `mode` and `option` event, before the table is consulted. `event` is what
 a layer would see ([Events](theming.md#events)), in window coordinates,
 with `age` 0 and one more field, `pan`: where it happened across the
-window, −1 at the left edge to 1 at the right. A key typed whose button
-isn't on screen, shows another function once the key has run, or is F-E,
-has `unseen = true` ([Events](theming.md#events)): here its `rect` is the
-window and `x`, `y` its middle, so its `pan` is 0. `ctx` is what
-`style(ctx)` is given.
+window, −1 at the left edge to 1 at the right. An *unseen* press (a key
+typed whose button isn't on screen, shows another function once the key
+has run, or is F-E: [Events](theming.md#events)) has `unseen = true`.
+Here its `rect` is the window and `x`, `y` its middle, so its `pan` is 0.
+`ctx` is what `style(ctx)` is given.
 
 | It returns | Meaning |
 |---|---|
@@ -752,13 +752,18 @@ best heard in the app, with `GMNB_SOUND_DUMP`. A sound that `style` or
 on, as in the app: the event that made it plays without it, and
 `index.txt` says so. The theme is loaded once for the whole render, so
 what it remembers between calls carries from one file to the next, as it
-would within one session of the app. An error in `style` or `sound` stops
-nothing; it is in `index.txt`'s notes. (Only an internal error of GMNB's
-ends the render, as it unloads the theme in the app: the files written
-before it are kept, `index.txt` isn't written, and the command fails.) An
-earlier render's `index.txt`, in the same folder, is removed as the render
-begins. Each file runs until its last sound has ended, however long that is, so a sound slowed so far that it never
-ends never finishes rendering. The second measures them and prints a
+would within one session of the app.
+
+An error in `style` or `sound` stops nothing: it goes in `index.txt`'s
+notes. Only an internal error of GMNB's ends the render, as it unloads the
+theme in the app: the files written before it are kept, `index.txt` and
+`index.tsv` aren't written, and the command fails. An earlier render's
+`index.txt` and `index.tsv`, in the same folder, are removed as the render
+begins. Nothing stops a hook that never ends: end the render yourself.
+Each file runs until its last sound has ended, however long that is, so a
+sound slowed so far that it never ends never finishes rendering.
+
+The second measures them and prints a
 table. The third draws a spectrogram of each on one page.
 `GMNB_SOUND_DUMP=<folder>` writes every sound the running app makes to a
 WAV file there too.

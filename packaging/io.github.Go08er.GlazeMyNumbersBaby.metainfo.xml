@@ -72,6 +72,24 @@
     <color type="primary" scheme_preference="dark">#1b1035</color>
   </branding>
   <releases>
+    <release version="0.4.2" date="2026-12-23">
+      <description>
+        <p>Two new themes, and a keyboard that works as in Windows Calculator nearly everywhere.</p>
+        <ul>
+          <li>GMNB now comes with Aurora, Dapple and Glaze. Dapple and Glaze are new. Aurora is drawn anew and keeps the options you set.</li>
+          <li>Sprinkles and Swirls no longer come with GMNB. If you have them, they stay in your themes folder and keep working, but Restore built-in themes no longer brings them back.</li>
+          <li>If you changed Aurora's folder, it stays as you made it, without the new Aurora. To get the new one, move or delete the folder and press Restore built-in themes.</li>
+          <li>A theme's code no longer has a time or memory limit, so a faulty theme can freeze GMNB until you force it to quit. The next start then shows the base look and keeps that theme off, until you choose it again or press Reload theme.</li>
+          <li>Tap Alt to see the access keys. The Menu key and Shift+F10 open the focused control's menu, as a right click does.</li>
+          <li>After a change of mode, a recall or an error, the focus goes where Windows Calculator puts it. It was often lost.</li>
+          <li>In a narrow window, after you close History or Memory, Enter opens it again, as in Windows Calculator. In 0.4.1 Enter calculated. The = key still calculates.</li>
+          <li>In Programmer, Enter calculates while the focus is on a base (HEX, DEC, OCT, BIN), a keypad switch or a shift mode. Space chooses them.</li>
+          <li>Graphing: the arrows no longer start tracing; use the Trace button. Ctrl+C and Ctrl+V work only in the text fields.</li>
+          <li>In Programmer, MS and M▾ no longer overlap in a window of the default width or narrower.</li>
+        </ul>
+        <p>Everything else that changed is on the release page on GitHub. What still differs from Windows Calculator is in the project's <code>docs/differences.md</code>.</p>
+      </description>
+    </release>
     <release version="0.4.1" date="2026-12-21">
       <description>
         <p>While GMNB draws with OpenGL or Vulkan, vector shapes a theme draws again unchanged no longer make GPU memory grow, up to about 8,000 different shapes a frame, and themes whose shapes mostly stand still use far less memory. Shapes a theme moves by changing their coordinates every frame still take new memory each frame, as in 0.4.0, but GMNB now has GTK free what no frame has used for 1 second, instead of 15: in our tests such themes then held about a fifth of the memory. To move a shape, translate it.</p>
