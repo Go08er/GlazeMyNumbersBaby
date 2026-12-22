@@ -265,7 +265,8 @@ and why.
   take a negative offset as 0). In GMNB an equation's menu has the
   design's Undo, off when there is nothing to undo; GMNB's other fields
   have Undo after the entries of GTK's own menu, which GTK leaves out of
-  the accessibility tree. In DGMNB only an equation has a menu.
+  the accessibility tree. Of DGMNB's text fields, only an equation has a
+  menu.
 - **What a screen reader is told** about the display and the parentheses
   follows the design's view model (`SetPrimaryDisplay`,
   `OnBinaryOperatorReceived`, `SetParenthesisCount`,
