@@ -125,7 +125,7 @@ pub mod shape {
     pub const ROW_RADIUS: f32 = 8.0;
     /// A text field's radius (same value as the rows').
     pub const FIELD_RADIUS: f32 = 8.0;
-    /// `shape.card_radius`: panels, cards, popovers, the graph.
+    /// `shape.card_radius`: panels, cards, popovers.
     pub const CARD_RADIUS: f32 = 16.0;
     /// A popup card's radius (same value as `CARD_RADIUS`).
     pub const POPUP_RADIUS: f32 = 16.0;
@@ -774,7 +774,7 @@ pub mod graph {
     pub const ANALYSIS_CARD_INSET: f32 = 4.0;
     pub const ANALYSIS_CARD_GAP: f32 = 6.0;
     pub const ANALYSIS_GRID_SHARE: f32 = 0.6;
-    /// `graph.canvas.radius`, as the same value as `CARD_RADIUS`.
+    /// `graph.canvas.radius`.
     pub const CANVAS_RADIUS: f32 = 12.0;
     /// `graph.canvas.grid_minor` and `grid_major` alphas, dark and light.
     pub const GRID_MINOR_ALPHA: (f32, f32) = (0.05, 0.06);
