@@ -5,7 +5,7 @@
 %global debug_package %{nil}
 
 Name:           gmnb
-Version:        0.4.1
+Version:        0.4.2
 Release:        1%{?dist}
 Summary:        GlazeMyNumbers,Baby: a pointlessly beautiful calculator
 # The Inter, Noto subset, Outfit, Ysabeau Office, Zen Maru Gothic and Jersey 10 typefaces embedded

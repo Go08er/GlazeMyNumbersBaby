@@ -196,7 +196,7 @@ checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
 name = "appcore"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "calcvm",
  "chrono",
@@ -558,14 +558,14 @@ dependencies = [
 
 [[package]]
 name = "calcmanager"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "ratpack",
 ]
 
 [[package]]
 name = "calcvm"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "calcmanager",
  "copypaste",
@@ -685,7 +685,7 @@ dependencies = [
 
 [[package]]
 name = "copypaste"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "regex",
 ]
@@ -879,7 +879,7 @@ dependencies = [
 
 [[package]]
 name = "crmath"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "cc",
 ]
@@ -898,14 +898,14 @@ checksum = "f27ae1dd37df86211c42e150270f82743308803d90a6f6e6651cd730d5e1732f"
 
 [[package]]
 name = "datecalc"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "chrono",
 ]
 
 [[package]]
 name = "dgmnb"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
@@ -1471,7 +1471,7 @@ dependencies = [
 
 [[package]]
 name = "gmnb"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "appcore",
  "calcvm",
@@ -1493,7 +1493,7 @@ dependencies = [
 
 [[package]]
 name = "gmnb-media"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "gif",
  "image-webp",
@@ -1504,7 +1504,7 @@ dependencies = [
 
 [[package]]
 name = "gmnb-sound"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "appcore",
  "crmath",
@@ -1517,7 +1517,7 @@ dependencies = [
 
 [[package]]
 name = "gmnb-theme"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "appcore",
  "gmnb-media",
@@ -1572,7 +1572,7 @@ dependencies = [
 
 [[package]]
 name = "graphing"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "crmath",
  "egg",
@@ -2806,7 +2806,7 @@ checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
 
 [[package]]
 name = "ratpack"
-version = "0.4.1"
+version = "0.4.2"
 
 [[package]]
 name = "raw-cpuid"
@@ -3555,7 +3555,7 @@ checksum = "8d309bcbf7a8c8c9b320728bfe9b8c49c0f177e26fd5bff47528db4cb7df8ddc"
 
 [[package]]
 name = "unitconv"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "chrono",
  "serde",

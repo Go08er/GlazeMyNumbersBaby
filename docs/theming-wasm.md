@@ -40,7 +40,7 @@ themes GMNB ships) or `modules/`.
    crate-type = ["cdylib"]
 
    [dependencies]
-   gmnb-sdk = { git = "https://github.com/Go08er/GlazeMyNumbersBaby", tag = "v0.4.1", features = ["panic-handler"] }
+   gmnb-sdk = { git = "https://github.com/Go08er/GlazeMyNumbersBaby", tag = "v0.4.2", features = ["panic-handler"] }
 
    [profile.release]
    lto = true
