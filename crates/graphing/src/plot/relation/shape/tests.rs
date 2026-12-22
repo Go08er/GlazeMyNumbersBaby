@@ -294,20 +294,22 @@ const RELATIONS: [&str; 18] = [
 
 #[test]
 fn nothing_is_wrong_with_the_pictures() {
+    let mut out = Vec::new();
     for text in RELATIONS {
         for arc in ARC_SIZES {
             let p = picture_with(text, arc, -8..8);
             let wrong = faults(&p);
-            assert!(
-                wrong.is_empty(),
-                "{text}, arcs' cells of 2^{arc}: {} faults: {:?}",
-                wrong.len(),
-                &wrong[..wrong.len().min(5)]
-            );
             let unknown = total_area(&p.shape.unknown);
-            assert!(unknown == 0.0, "{text}, 2^{arc}: {unknown} unknown");
+            if !wrong.is_empty() || unknown != 0.0 {
+                let first = &wrong[..wrong.len().min(3)];
+                out.push(format!(
+                    "{text}, arcs' cells of 2^{arc}: {unknown} unknown, {} faults: {first:?}",
+                    wrong.len(),
+                ));
+            }
         }
     }
+    assert!(out.is_empty(), "{out:#?}");
 }
 
 #[test]
@@ -334,10 +336,12 @@ fn the_judge_catches_planted_faults() {
     assert!(spoilt(|s| s.fill[0].reverse()));
     assert!(spoilt(|s| s.fill = vec![s.curves[0].clone()]));
 
-    // A cell of an arc that the search lost.
+    // Cells the search lost, along 12 pixels of the curve.
     let mut p = picture("x^2 + y^2 = 25");
-    let lost = p.cells.cells.len() / 3;
-    p.cells.cells.drain(lost..lost + 4);
+    p.cells.cells.retain(|(c, _)| {
+        let r = c.rect();
+        r.x.hi() < 0.0 || r.y.lo() < 0.0 || r.y.hi() > 0.25
+    });
     p.shape = shaped(&p.all, &p.cells, &viewport(&p.x));
     assert!(!faults(&p).is_empty());
 }
