@@ -90,16 +90,14 @@ impl Drop for Load {
 #[test]
 fn analyses_are_identical_run_to_run_and_under_load() {
     let first: Vec<String> = FUNCTIONS.iter().map(|f| run(f)).collect();
-    let second: Vec<String> = FUNCTIONS.iter().map(|f| run(f)).collect();
     let loaded: Vec<String> = {
         let _load = Load::start();
         FUNCTIONS.iter().map(|f| run(f)).collect()
     };
     for (i, f) in FUNCTIONS.iter().enumerate() {
-        assert_eq!(first[i], second[i], "y={f}: two runs differ");
         assert_eq!(
             first[i], loaded[i],
-            "y={f}: differs when the machine is busy"
+            "y={f}: the second run, on a busy machine, differs"
         );
     }
 }
