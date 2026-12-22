@@ -2,8 +2,8 @@
 
 Windows Calculator, ported to Rust for Linux, twice:
 
-- **GMNB** (GlazeMyNumbers,Baby): a GTK 4 / libadwaita interface that can
-  be themed, with themes that draw, move and play sounds.
+- **GMNB** (GlazeMyNumbers,Baby), pointlessly beautiful: a GTK 4 /
+  libadwaita interface, with themes that draw, move and play sounds.
 - **DGMNB** (Don't Glaze My Numbers, Baby): the same calculator with a
   plain interface, drawn in software, in about 12 MiB of memory and using
   no processor time while it waits.
@@ -196,9 +196,9 @@ use the graphics card, so they don't concern it.
   OpenGL when Vulkan doesn't work, or when `GSK_RENDERER=gl` (or `ngl`) is
   set.
 - **Why it is the driver:** a small OpenGL program without GMNB or GTK
-  shows the same fault: it drew wrong 299 times in 300 on an RTX 3070
-  with driver 620.85.02. The same program on an AMD card with Mesa's driver was right
-  every time, in 5 runs. Other GTK programs show it too
+  shows the same fault. On an RTX 3070 with NVIDIA's driver 620.85.02 it
+  drew wrong 299 times in 300; on an AMD card with Mesa's driver it drew
+  right 300 times in 300. Other GTK programs show it too
   ([GTK issue 8523](https://gitlab.gnome.org/GNOME/gtk/-/issues/8523)).
 - **What to do:** if you set `GSK_RENDERER`, unset it, which brings Vulkan
   back. If Vulkan doesn't work on that computer, turn off **Settings →
