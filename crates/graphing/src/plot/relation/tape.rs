@@ -162,66 +162,67 @@ impl Tape {
 
     /// F's values where it is defined on `r`, decorated.
     pub(super) fn enclose(&self, r: &Rect) -> DecInterval {
+        SCRATCH.with_borrow_mut(|s| self.values(r, &mut s.values))
+    }
+
+    /// F's values on `r`, and, if they are `wanted` and F is proven defined
+    /// and continuous there, the slopes of its chords within `r` in x and in
+    /// y. (`wanted` may not evaluate a tape: the registers are in use.)
+    pub(super) fn with_gradient(
+        &self,
+        r: &Rect,
+        wanted: impl FnOnce(&DecInterval) -> bool,
+    ) -> (DecInterval, Option<[Interval; 2]>) {
         SCRATCH.with_borrow_mut(|s| {
-            self.load(r, &mut s.values);
-            for i in &self.code {
-                self.step(i, &mut s.values);
-            }
-            s.values[self.out]
+            let f = self.values(r, &mut s.values);
+            let known = f.dec >= Dec::Dac && wanted(&f);
+            (f, known.then(|| self.slopes(&s.values, &mut s.slopes)))
         })
     }
 
-    /// F's values on `r`, and, if it is proven defined and continuous
-    /// there, the slopes of its chords within `r` in x and in y.
-    pub(super) fn with_gradient(&self, r: &Rect) -> (DecInterval, Option<[Interval; 2]>) {
-        SCRATCH.with_borrow_mut(|s| {
-            let Scratch { values, slopes } = s;
-            self.load(r, values);
-            slopes.clear();
-            slopes.resize(self.constants.len(), FREE);
-            slopes.push([Some(Interval::point(1.0)), None]);
-            slopes.push([None, Some(Interval::point(1.0))]);
-            for i in &self.code {
-                let at = values.len();
-                self.step(i, values);
-                let o = Operands {
-                    a: &values[i.a],
-                    b: &values[i.b],
-                    sa: slopes[i.a],
-                    sb: slopes[i.b],
-                    h: &values[at],
-                };
-                if i.op == Op::SinCos {
-                    let both = self.rules.sin_cos_slopes(&o, &values[at + 1]);
-                    slopes.extend(both.map(|s| each(&s, or_any)));
-                } else {
-                    slopes.push(each(&self.rules.slopes(i.op, &o), or_any));
-                }
-            }
-            let f = values[self.out];
-            let gradient = slopes[self.out].map(|s| s.unwrap_or(Interval::point(0.0)));
-            (f, (f.dec >= Dec::Dac).then_some(gradient))
-        })
-    }
-
-    /// The registers before the first operation.
-    fn load(&self, r: &Rect, values: &mut Vec<DecInterval>) {
+    /// Fills the registers; F's own is the result.
+    fn values(&self, r: &Rect, values: &mut Vec<DecInterval>) -> DecInterval {
         values.clear();
         values.extend_from_slice(&self.constants);
         values.push(DecInterval::new(r.x));
         values.push(DecInterval::new(r.y));
+        for i in &self.code {
+            let (a, b) = (&values[i.a], &values[i.b]);
+            if i.op == Op::SinCos {
+                let (sin, cos) = elem::sin_cos(a, self.rules.unit);
+                values.push(sin);
+                values.push(cos);
+            } else {
+                let v = self.rules.value(i.op, a, b);
+                values.push(v);
+            }
+        }
+        values[self.out]
     }
 
-    fn step(&self, i: &Instr, values: &mut Vec<DecInterval>) {
-        let (a, b) = (&values[i.a], &values[i.b]);
-        if i.op == Op::SinCos {
-            let (sin, cos) = elem::sin_cos(a, self.rules.unit);
-            values.push(sin);
-            values.push(cos);
-        } else {
-            let v = self.rules.value(i.op, a, b);
-            values.push(v);
+    /// F's slopes, from the registers' `values`.
+    fn slopes(&self, values: &[DecInterval], slopes: &mut Vec<Slopes>) -> [Interval; 2] {
+        slopes.clear();
+        slopes.resize(self.constants.len(), FREE);
+        slopes.push([Some(Interval::point(1.0)), None]);
+        slopes.push([None, Some(Interval::point(1.0))]);
+        for i in &self.code {
+            let at = slopes.len();
+            let o = Operands {
+                a: &values[i.a],
+                b: &values[i.b],
+                sa: slopes[i.a],
+                sb: slopes[i.b],
+                h: &values[at],
+            };
+            if i.op == Op::SinCos {
+                let both = self.rules.sin_cos_slopes(&o, &values[at + 1]);
+                slopes.extend(both.map(|s| each(&s, or_any)));
+            } else {
+                slopes.push(each(&self.rules.slopes(i.op, &o), or_any));
+            }
         }
+        slopes[self.out].map(|s| s.unwrap_or(Interval::point(0.0)))
     }
 }
 
@@ -505,10 +506,7 @@ impl Rules {
             Op::Sqr => elem::sqr(a),
             Op::Powi(m) => powi(a, m),
             Op::PowRat(p, q) => pow_rational(a, p, q, b),
-            Op::PowRatio(n) => {
-                let r = &self.ratios[n];
-                elem::pow_ratio(a, r.e, r.neg, r.odd_p, r.odd_q)
-            }
+            Op::PowRatio(n) => pow_ratio(a, &self.ratios[n]),
             Op::Pow(kind) => pow(a, b, kind),
             Op::PowE => pow_e(a),
             Op::Within => within(*a, b),
@@ -644,6 +642,21 @@ fn side_of_one(a: Interval, b: Interval) -> Interval {
     } else {
         Interval::new(0.0, f64::INFINITY)
     }
+}
+
+/// a^(p/q), the real root, for a ratio past machine integers.
+fn pow_ratio(a: &DecInterval, r: &RatioPower) -> DecInterval {
+    let mut h = elem::pow_ratio(a, r.e, r.neg, r.odd_p, r.odd_q);
+    let size = side_of_one(elem::abs(a).iv, r.e);
+    let side = if !r.odd_p || a.lo() >= 0.0 {
+        size
+    } else if a.hi() <= 0.0 {
+        -size
+    } else {
+        size.hull(-size)
+    };
+    h.iv = h.iv.intersect(side);
+    h
 }
 
 /// aᵇ for an exponent not written as an integer or a ratio. (But for the
@@ -1412,7 +1425,7 @@ mod tests {
     /// The tape is nowhere wider than the tree walk, and knows no less.
     fn check_no_wider(e: &Expr, r: &Rect, tape: &Tape, walk: &Walk) {
         let at = || format!("{e} on {r:?}");
-        let (v, gradient) = tape.with_gradient(r);
+        let (v, gradient) = tape.with_gradient(r, |_| true);
         assert_eq!(v, tape.enclose(r), "{}", at());
         let (w, expected) = walk.with_gradient(r);
         assert!(v.iv.subset(w.iv), "{}: {v:?}, the tree {w:?}", at());
@@ -1435,7 +1448,7 @@ mod tests {
     /// tree walk has it there.
     fn check_at_a_point(e: &Expr, r: &Rect, p: &Rect, tape: &Tape, walk: &Walk) {
         let at = || format!("{e} on {r:?} at {p:?}");
-        let (v, gradient) = tape.with_gradient(r);
+        let (v, gradient) = tape.with_gradient(r, |_| true);
         let (w, there) = walk.with_gradient(p);
         if w.is_empty() {
             assert!(v.dec < Dec::Def, "{}: {v:?}, but undefined", at());
@@ -1500,7 +1513,7 @@ mod tests {
                     y: random_interval(&mut rng),
                 };
                 check_no_wider(&e, &r, &tape, &walk);
-                let gradient = tape.with_gradient(&r).1;
+                let gradient = tape.with_gradient(&r, |_| true).1;
                 slopes += gradient.map_or(0, |g| g.iter().filter(|d| !d.is_entire()).count());
                 if r.x.is_bounded() && r.y.is_bounded() {
                     if let Some(g) = gradient {
@@ -1523,10 +1536,55 @@ mod tests {
         compare(4_000, 0x9E37_79B9_7F4A_7C15);
     }
 
+    /// The same with many more expressions: four tests, which run side by
+    /// side.
+    fn compare_many(part: u64) {
+        compare(150_000, 0xD1B5_4A32_D192_ED03 + part);
+    }
+
     #[test]
     #[ignore = "long: the same with many more expressions"]
-    fn it_is_never_wider_than_the_tree_fuzz() {
-        compare(200_000, 0xD1B5_4A32_D192_ED03);
+    fn it_is_never_wider_than_the_tree_fuzz_1() {
+        compare_many(0);
+    }
+
+    #[test]
+    #[ignore = "long: the same with many more expressions"]
+    fn it_is_never_wider_than_the_tree_fuzz_2() {
+        compare_many(1);
+    }
+
+    #[test]
+    #[ignore = "long: the same with many more expressions"]
+    fn it_is_never_wider_than_the_tree_fuzz_3() {
+        compare_many(2);
+    }
+
+    #[test]
+    #[ignore = "long: the same with many more expressions"]
+    fn it_is_never_wider_than_the_tree_fuzz_4() {
+        compare_many(3);
+    }
+
+    /// Rounded outward, a power next to 1 would cross it.
+    #[test]
+    fn a_power_stays_on_its_side_of_one() {
+        let opts = CompileOptions::default();
+        let i = Interval::new;
+        for (text, x, bound) in [
+            ("x^(1/9007199254740993)", i(0.5, 0.75), i(0.0, 1.0)),
+            ("x^(1/9007199254740993)", i(-0.75, -0.5), i(-1.0, 0.0)),
+            ("x^(1/9007199254740993)", i(-0.75, 0.75), i(-1.0, 1.0)),
+            ("x^(-1/9007199254740993)", i(0.5, 0.75), i(1.0, 2.0)),
+            ("x^(y/9007199254740993)", i(0.5, 0.75), i(0.0, 1.0)),
+            ("x^(y/9007199254740993)", i(1.5, 1.75), i(1.0, 2.0)),
+            ("e^(-x)", i(5e-324, 0.75), i(0.0, 1.0)),
+        ] {
+            let e = field(&format!("{text} + 0*y^2 = 0"), &opts);
+            let r = Rect { x, y: i(0.5, 1.0) };
+            let v = Tape::new(&e, &opts).enclose(&r).iv;
+            assert!(v.subset(bound), "{text} on {x:?}: {v:?}");
+        }
     }
 
     /// The check of chords finds a gradient that takes a kink inside the
@@ -1548,7 +1606,7 @@ mod tests {
         ] {
             let e = field(text, &opts);
             let (tape, walk) = (Tape::new(&e, &opts), Walk::new(&e, &opts));
-            let gradient = |x| tape.with_gradient(&r(x)).1.expect("continuous");
+            let gradient = |x| tape.with_gradient(&r(x), |_| true).1.expect("continuous");
             let (whole, side) = (r(x(-0.25, 0.25)), gradient(x(0.0, 0.25)));
             let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
             for _ in 0..50 {
@@ -1583,7 +1641,7 @@ mod tests {
         let opts = CompileOptions::default();
         let e = field("x*y = ceil(ln(e))", &opts);
         let r = Rect::point(1.0, 1.0);
-        let (v, gradient) = Tape::new(&e, &opts).with_gradient(&r);
+        let (v, gradient) = Tape::new(&e, &opts).with_gradient(&r, |_| true);
         assert!(v.dec >= Dec::Dac, "{v:?}");
         assert_eq!(gradient, Some([Interval::point(1.0); 2]));
     }
@@ -1622,7 +1680,7 @@ mod tests {
             "e^(x*y) = x + y",
             "sqrt(x^2 + y^2) = ln(x + 6)",
             "x^(2/3) + y^(2/3) = 4",
-            "tan(x) = 2*y",
+            "tan(x) = y^2",
             "abs(x) + abs(y) = 3",
         ] {
             let e = field(text, &opts);
@@ -1631,7 +1689,7 @@ mod tests {
                 black_box(tape.enclose(r));
             });
             let gradient = time(|r| {
-                black_box(tape.with_gradient(r));
+                black_box(tape.with_gradient(r, |_| true));
             });
             let walk_enclose = time(|r| {
                 black_box(walk.in_x.series_xy(r.x, r.y, 0));

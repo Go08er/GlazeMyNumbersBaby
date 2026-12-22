@@ -622,8 +622,9 @@ pub fn pow(b: &DecInterval, e: &DecInterval) -> DecInterval {
     };
     // b^e is monotone in each argument on the box: extremes at corners.
     let mut r = Interval::EMPTY;
-    for bv in [bd.lo(), bd.hi()] {
-        for ev in [e.lo(), e.hi()] {
+    let ends = |v: Interval| [Some(v.lo()), (!v.is_point()).then_some(v.hi())];
+    for bv in ends(bd).into_iter().flatten() {
+        for ev in ends(e.iv).into_iter().flatten() {
             r = r.hull(corner(bv, ev));
         }
     }
@@ -858,55 +859,71 @@ fn half_turn_or_more(x: Interval, unit: TrigUnit) -> bool {
     }
 }
 
-/// The images of `iv` under sin and under cos, from shared end values.
-fn sin_cos_ivs(iv: Interval, unit: TrigUnit) -> (Interval, Interval) {
+/// The signs of sin and of cos at the two ends of a box under half a turn.
+#[derive(Clone, Copy)]
+struct EndSigns {
+    sin: (i8, i8),
+    cos: (i8, i8),
+}
+
+/// The images of `iv` under sin and under cos, from shared end values, and
+/// the signs at the ends of a box under half a turn, where decided.
+fn sin_cos_ivs(iv: Interval, unit: TrigUnit) -> (Interval, Interval, Option<EndSigns>) {
     let full = Interval::new(-1.0, 1.0);
     if !iv.is_bounded() {
-        return (full, full);
+        return (full, full, None);
     }
     let turn = match unit {
         TrigUnit::Radians => 2.0 * PI,
         u => u.full_turn(),
     };
     if iv.width() >= turn {
-        return (full, full);
+        return (full, full, None);
     }
     if half_turn_or_more(iv, unit) {
         let m = iv.mid();
         // Two adjacent doubles a half turn or more apart (beyond 2⁵³ or
         // so): no double between to split at.
         if !(iv.lo() < m && m < iv.hi()) {
-            return (full, full);
+            return (full, full, None);
         }
-        let (sa, ca) = sin_cos_ivs(Interval::new(iv.lo(), m), unit);
-        let (sb, cb) = sin_cos_ivs(Interval::new(m, iv.hi()), unit);
-        return (sa.hull(sb), ca.hull(cb));
+        let (sa, ca, _) = sin_cos_ivs(Interval::new(iv.lo(), m), unit);
+        let (sb, cb, _) = sin_cos_ivs(Interval::new(m, iv.hi()), unit);
+        return (sa.hull(sb), ca.hull(cb), None);
     }
     let el = endpoint(iv.lo(), unit);
-    let mut s = el.s;
-    let mut c = el.c;
+    let eh = if iv.is_point() {
+        el
+    } else {
+        endpoint(iv.hi(), unit)
+    };
+    let signs = match (el.signs, eh.signs) {
+        (Some((sl, cl)), Some((sh, ch))) => Some(EndSigns {
+            sin: (sl, sh),
+            cos: (cl, ch),
+        }),
+        _ => None,
+    };
     if iv.is_point() {
-        return (s, c);
+        return (el.s, el.c, signs);
     }
-    let eh = endpoint(iv.hi(), unit);
-    s = s.hull(eh.s);
-    c = c.hull(eh.c);
     // Under half a turn: at most one critical point of each, inside exactly
     // when the derivative (cos for sin, −sin for cos) changes sign.
-    let (Some((sl, cl)), Some((sh, ch))) = (el.signs, eh.signs) else {
-        return (full, full);
+    let Some(e) = signs else {
+        return (full, full, None);
     };
-    if cl > 0 && ch < 0 {
-        s = Interval::new(s.lo(), 1.0);
-    } else if cl < 0 && ch > 0 {
-        s = Interval::new(-1.0, s.hi());
+    let (mut s, mut c) = (el.s.hull(eh.s), el.c.hull(eh.c));
+    match e.cos {
+        (1, -1) => s = Interval::new(s.lo(), 1.0),
+        (-1, 1) => s = Interval::new(-1.0, s.hi()),
+        _ => {}
     }
-    if sl < 0 && sh > 0 {
-        c = Interval::new(c.lo(), 1.0);
-    } else if sl > 0 && sh < 0 {
-        c = Interval::new(-1.0, c.hi());
+    match e.sin {
+        (-1, 1) => c = Interval::new(c.lo(), 1.0),
+        (1, -1) => c = Interval::new(-1.0, c.hi()),
+        _ => {}
     }
-    (s.intersect(full), c.intersect(full))
+    (s.intersect(full), c.intersect(full), signs)
 }
 
 /// sin and cos of the same argument, sharing their work.
@@ -915,7 +932,7 @@ pub fn sin_cos(x: &DecInterval, unit: TrigUnit) -> (DecInterval, DecInterval) {
         let e = DecInterval::result(x.iv, Dec::Trv, &[x]);
         return (e, e);
     }
-    let (s, c) = sin_cos_ivs(x.iv, unit);
+    let (s, c, signs) = sin_cos_ivs(x.iv, unit);
     let (sd, cd) = (
         DecInterval::result(s, Dec::Com, &[x]),
         DecInterval::result(c, Dec::Com, &[x]),
@@ -924,17 +941,13 @@ pub fn sin_cos(x: &DecInterval, unit: TrigUnit) -> (DecInterval, DecInterval) {
     // half a turn (no zero inside: sin and cos have simple zeros half a
     // turn apart). The enclosure may still reach 0 (sin of a subnormal
     // rounds to one), the value never does: csc and cot there stay defined.
-    let iv = x.iv;
-    if iv.is_bounded() && !half_turn_or_more(iv, unit) {
-        let (el, eh) = (endpoint(iv.lo(), unit), endpoint(iv.hi(), unit));
-        if let (Some((sl, cl)), Some((sh, ch))) = (el.signs, eh.signs) {
-            let fact = |a: i8, b: i8| (a == b && a > 0, a == b && a < 0);
-            let (sp, sn) = fact(sl, sh);
-            let (cp, cn) = fact(cl, ch);
-            return (sd.signs(sp, sn), cd.signs(cp, cn));
-        }
-    }
-    (sd, cd)
+    let Some(e) = signs else {
+        return (sd, cd);
+    };
+    (
+        sd.signs(e.sin == (1, 1), e.sin == (-1, -1)),
+        cd.signs(e.cos == (1, 1), e.cos == (-1, -1)),
+    )
 }
 
 pub fn sin(x: &DecInterval, unit: TrigUnit) -> DecInterval {
