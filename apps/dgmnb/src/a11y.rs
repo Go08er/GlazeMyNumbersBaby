@@ -270,7 +270,30 @@ mod tests {
         scrolls: &mut HashMap<crate::ui::Id, crate::ui::Scroll>,
         draw: impl FnOnce(&mut Frame, Rect),
     ) -> (Vec<Node>, Vec<crate::ui::Hit>) {
-        let mut pm = tiny_skia::Pixmap::new(760, 700).unwrap();
+        frame_sized(760, scrolls, draw)
+    }
+
+    /// The hits of the header of a window `w` wide.
+    fn window_hits(
+        w: u32,
+        mode: appcore::modes::ViewMode,
+        calc: Option<&crate::calc::CalcPage>,
+        graph: Option<&crate::graph::GraphPage>,
+    ) -> Vec<crate::ui::Hit> {
+        let header = |f: &mut Frame, _| {
+            let r = Rect::new(0.0, 0.0, w as f32, 46.0);
+            let wide = w as f32 >= crate::calc::WIDE;
+            crate::app::draw_header(f, r, mode, false, false, false, wide, calc, graph);
+        };
+        frame_sized(w, &mut HashMap::new(), header).1
+    }
+
+    fn frame_sized(
+        w: u32,
+        scrolls: &mut HashMap<crate::ui::Id, crate::ui::Scroll>,
+        draw: impl FnOnce(&mut Frame, Rect),
+    ) -> (Vec<Node>, Vec<crate::ui::Hit>) {
+        let mut pm = tiny_skia::Pixmap::new(w, 700).unwrap();
         let (mut text, mut icons, input) = (Text::new(), Icons::default(), Input::default());
         let canvas = Canvas::new(pm.as_mut(), 1.0, false);
         let mut f = Frame::new(
@@ -282,7 +305,7 @@ mod tests {
             scrolls,
             true,
         );
-        draw(&mut f, Rect::new(0.0, 46.0, 760.0, 654.0));
+        draw(&mut f, Rect::new(0.0, 46.0, w as f32, 654.0));
         // What the app hands AccessKit: the topmost modal layer's nodes.
         (f.take_nodes().unwrap(), std::mem::take(&mut f.hits))
     }
@@ -1693,6 +1716,37 @@ mod tests {
         // From elsewhere, the focus stays where it is.
         store(&mut p);
         assert_eq!(go(&mut p, five, CLEAR_MEMORY), five);
+    }
+
+    /// Where the focus lands on each page is a control it draws, narrow and
+    /// wide.
+    #[test]
+    fn the_focus_lands_on_a_control_of_the_page() {
+        use appcore::modes::ViewMode;
+        let lands = |hits: &[crate::ui::Hit], on: Id, what: &str| {
+            assert!(hits.iter().any(|h| h.id == on && h.focusable), "{what}");
+        };
+        let mut calc = crate::calc::CalcPage::new(None);
+        let mut conv = crate::conv::ConvPage::new(None);
+        let mut date = crate::date::DatePage::new();
+        let mut graph = crate::graph::GraphPage::for_test(appcore::graph::from_list("x^2"));
+        for w in [400, 1000] {
+            let mut none = HashMap::new();
+            for compact in [false, true] {
+                let hits = frame_sized(w, &mut none, |f, r| calc.view(f, r, compact)).1;
+                lands(&hits, crate::calc::result(), "calculator");
+            }
+            let hits = frame_sized(w, &mut none, |f, r| conv.view(f, r)).1;
+            lands(&hits, crate::conv::value_field(1), "converter");
+            for diff in [true, false] {
+                with_cx(|cx| date.update(crate::date::Msg::DiffMode(diff), cx));
+                let hits = frame_sized(w, &mut none, |f, r| date.view(f, r)).1;
+                lands(&hits, date.landing(), "date");
+            }
+            let mut hits = frame_sized(w, &mut none, |f, r| graph.view(f, r)).1;
+            hits.extend(window_hits(w, ViewMode::Graphing, None, Some(&graph)));
+            lands(&hits, graph.landing(w as f32), "graphing");
+        }
     }
 
     /// The header's window controls aren't focused by a click, as GTK's

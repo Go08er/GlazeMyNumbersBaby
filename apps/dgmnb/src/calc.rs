@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use appcore::KeyPress;
 use appcore::input::{self, Action};
 use appcore::keys::{self, KEY_HYP, KEY_SECOND, KEY_TRIG_SECOND, Key, KeyKind};
+use appcore::metrics::calc::Docked;
 use appcore::metrics::{
     calc as mc, controls as ctl, panel as mp, programmer as mpg, shape, text as txt,
 };
@@ -18,6 +19,14 @@ use crate::ui::{self, Align, Arrows, CAPTION, Frame, KeyLook, SMALL, STRONG, Sty
 
 pub const WIDE: f32 = mc::WIDE;
 const PANEL_W: f32 = mc::PANEL_W;
+
+/// The header's History button, by its name.
+pub const HISTORY_BUTTON: &str = "History (Ctrl+H)";
+
+/// The result, where the focus lands on the calculator.
+pub fn result() -> ui::Id {
+    id("display")
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
@@ -89,12 +98,12 @@ pub struct CalcPage {
     /// When Ctrl+H last ran in a narrow window, while the header's History
     /// button is lit up ([`CalcPage::history_lit`]).
     history_lit: Option<Instant>,
-    /// Whether the History and Memory lists are docked beside the keys,
-    /// as the page was last laid out ([`CalcPage::set_docked`]): wide, and
-    /// not keep on top.
-    docked: bool,
+    /// The History and Memory lists docked beside the keys, and in which
+    /// of upstream's layouts, as the page was last laid out
+    /// ([`CalcPage::set_docked`]): wide, and not keep on top.
+    docked: Option<Docked>,
     /// The list the narrow sheet was last opened on, or showed while open,
-    /// until a press on the docked lists: upstream's m_IsLastFlyoutHistory
+    /// until a tap on the docked lists: upstream's m_IsLastFlyoutHistory
     /// and m_IsLastFlyoutMemory (Calculator.xaml.cs:651-652), which its
     /// HistoryFlyout_Opened and OnMemoryFlyoutOpened set (:664-671,
     /// :791-798) and its DockPanelTapped clears (:898-907). Applied by
@@ -105,6 +114,8 @@ pub struct CalcPage {
     memory_empty: bool,
     /// Where the docked History and Memory lists were last drawn.
     dock: Option<Rect>,
+    /// A press on them that hasn't come up yet ([`CalcPage::tapped`]).
+    tapping: bool,
 }
 
 /// How long a typed key's buttons are lit up (GMNB's `wc-flash`).
@@ -123,11 +134,14 @@ enum PanelFocus {
     MemoryKey,
 }
 
-/// [`PanelFocus`] before a change, and how long the lists were.
-struct PanelBefore {
+/// [`PanelFocus`] before a change, how long the lists were, whether the
+/// narrow sheet was open over the keys, and whether an error showed.
+struct Before {
     at: Option<PanelFocus>,
     history: usize,
     memory: usize,
+    sheet: bool,
+    error: bool,
 }
 
 /// The Bit shift flyout's modes, in order (rows `("shift", i)`).
@@ -168,10 +182,11 @@ impl CalcPage {
             paren_focused: false,
             lit: None,
             history_lit: None,
-            docked: false,
+            docked: None,
             last_list: None,
             memory_empty,
             dock: None,
+            tapping: false,
         }
     }
 
@@ -261,23 +276,24 @@ impl CalcPage {
     /// Whether the narrow window's History and Memory sheet is open over
     /// the keys: never while the lists are docked.
     pub fn sheet_open(&self) -> bool {
-        self.popup == Some(Popup::Panel) && !self.docked
+        self.popup == Some(Popup::Panel) && self.docked.is_none()
     }
 
     /// The page laid out with its History and Memory lists docked beside
     /// the keys (wide, and not keep on top) or not, as upstream's layout
-    /// visual state changes (OnLayoutVisualStateCompleted,
-    /// Calculator.xaml.cs:494-497, which runs UpdatePanelViewState). Docked,
+    /// visual state changes, from one docked layout to another too
+    /// (OnLayoutVisualStateCompleted, Calculator.xaml.cs:494-497, which
+    /// runs UpdatePanelViewState). Docked,
     /// upstream's UpdateHistoryState and UpdateMemoryState close their
     /// flyouts (:333-337, :354-358): the narrow sheet closes, and the docked
     /// panel shows the list the sheet was on. It stayed open over the keys
     /// of a widened window, which then took none.
-    pub fn set_docked(&mut self, docked: bool) {
+    pub fn set_docked(&mut self, docked: Option<Docked>) {
         if self.docked == docked {
             return;
         }
         self.docked = docked;
-        if docked && self.popup == Some(Popup::Panel) {
+        if docked.is_some() && self.popup == Some(Popup::Panel) {
             self.popup = None;
         }
         self.show_last_list(true, true);
@@ -294,7 +310,7 @@ impl CalcPage {
     /// :494-497), on a change to the history (:191, `history` alone) and
     /// when the memory empties or fills (:483-487, `memory` alone).
     fn show_last_list(&mut self, history: bool, memory: bool) {
-        if !self.docked || self.vm.mode() == CalcMode::Programmer {
+        if self.docked.is_none() || self.vm.mode() == CalcMode::Programmer {
             return;
         }
         match self.last_list {
@@ -314,14 +330,26 @@ impl CalcPage {
         self.show_last_list(history, memory);
     }
 
+    fn on_dock(&self, x: f32, y: f32) -> bool {
+        self.docked.is_some() && self.dock.is_some_and(|r| r.contains(x, y))
+    }
+
     /// A press of the pointer or a touch at `x`, `y`, with nothing over the
-    /// page. On the docked History and Memory lists, anywhere, the sheet's
-    /// last list is forgotten, as upstream's DockPanelTapped forgets its
-    /// last flyout on a tap anywhere on the docked pivot
-    /// (Calculator.xaml.cs:898-907, Calculator.xaml:1173-1176). A tab
-    /// chosen with the keys is no tap and forgets nothing.
+    /// page: a tap on the docked lists, once it comes up
+    /// ([`CalcPage::tapped`]).
     pub fn pointer_pressed(&mut self, x: f32, y: f32) {
-        if self.docked && self.dock.is_some_and(|r| r.contains(x, y)) {
+        self.tapping = self.on_dock(x, y);
+    }
+
+    /// The press came up at `x`, `y`, on what it went down on, or None if
+    /// it was given up or moved off that. On the docked History and Memory
+    /// lists, anywhere, the sheet's last list is forgotten, as upstream's
+    /// DockPanelTapped forgets its last flyout on a tap anywhere on the
+    /// docked pivot (Calculator.xaml.cs:898-907, Calculator.xaml:
+    /// 1173-1176). A tab chosen with the keys is no tap and forgets
+    /// nothing.
+    pub fn tapped(&mut self, at: Option<(f32, f32)>) {
+        if std::mem::take(&mut self.tapping) && at.is_some_and(|(x, y)| self.on_dock(x, y)) {
             self.last_list = None;
         }
     }
@@ -421,7 +449,7 @@ impl CalcPage {
     /// What of the History or Memory list (or the keys that empty them)
     /// has the focus now, and how long the lists are: for
     /// [`CalcPage::follow_panel`], after a change.
-    fn panel_focus(&self, focus: Option<ui::Id>) -> PanelBefore {
+    fn panel_focus(&self, focus: Option<ui::Id>) -> Before {
         let (history, memory) = (self.vm.history().len(), self.vm.memory().len());
         let at = focus.and_then(|f| {
             use PanelFocus::*;
@@ -454,10 +482,68 @@ impl CalcPage {
                 })
             }
         });
-        PanelBefore {
+        Before {
             at,
             history,
             memory,
+            sheet: self.sheet_open(),
+            error: self.vm.is_error(),
+        }
+    }
+
+    /// Where the focus goes as the narrow sheet closes: the header's
+    /// History button or M▾, whichever opens the list it showed, as
+    /// upstream's as its flyouts close (HistoryFlyout_Closed,
+    /// OnMemoryFlyoutClosed, Calculator.xaml.cs:679-688, 806-820),
+    /// whatever had it before. M▾ is off while the memory is empty: M+.
+    fn sheet_opener(&self) -> ui::Id {
+        if self.tab == Tab::History && self.vm.mode() != CalcMode::Programmer {
+            id(("hdr", HISTORY_BUTTON))
+        } else if self.vm.memory().is_empty() {
+            self.memory_add()
+        } else {
+            id("mem-toggle")
+        }
+    }
+
+    /// M+, where the focus goes as the memory empties; the result while an
+    /// error turns M+ off, or in Programmer, which has none.
+    fn memory_add(&self) -> ui::Id {
+        if self.vm.is_enabled(B::MemoryAdd) && self.vm.mode() != CalcMode::Programmer {
+            id(("mem", B::MemoryAdd as u32))
+        } else {
+            result()
+        }
+    }
+
+    /// The tab of the docked list that shows, if `focus` is in the other
+    /// one: a list that comes back by itself ([`CalcPage::show_last_list`])
+    /// takes the other's place, and its rows are gone.
+    pub fn list_gone(&self, focus: Option<ui::Id>) -> Option<ui::Id> {
+        use PanelFocus::*;
+        self.docked?;
+        match (self.panel_focus(focus).at?, self.tab) {
+            (History(..) | HistoryClear, Tab::Memory) => Some(id("tab-memory")),
+            (Memory(..) | MemoryClear, Tab::History) => Some(id("tab-history")),
+            _ => None,
+        }
+    }
+
+    /// Where the focus goes after a change: the opener as the sheet
+    /// closes, the result as an error comes up, whose keys it turns off
+    /// (OnErrorVisualStateCompleted, Calculator.xaml.cs:526-529), and what
+    /// [`CalcPage::follow_panel`] and [`CalcPage::list_gone`] say.
+    fn follow(&mut self, before: Before, cx: &mut Cx) {
+        if before.sheet && self.popup.is_none() {
+            *cx.focus = Some(self.sheet_opener());
+        }
+        let error = !before.error && self.vm.is_error();
+        self.follow_panel(before, cx);
+        if let Some(tab) = self.list_gone(*cx.focus) {
+            *cx.focus = Some(tab);
+        }
+        if error {
+            *cx.focus = Some(result());
         }
     }
 
@@ -470,7 +556,7 @@ impl CalcPage {
     /// sheet closed first if it was open over the keys. A row keeps the
     /// focus when items are added above it. The same when a whole list is
     /// cleared with the focus in it, or on the key that cleared it.
-    fn follow_panel(&mut self, before: PanelBefore, cx: &mut Cx) {
+    fn follow_panel(&mut self, before: Before, cx: &mut Cx) {
         use PanelFocus::*;
         let (history, memory) = (self.vm.history().len(), self.vm.memory().len());
         // The same item if items came above it; else its place, or the last.
@@ -479,38 +565,47 @@ impl CalcPage {
             if page.popup == Some(Popup::Panel) {
                 page.popup = None;
             }
-            *cx.focus = Some(id(("mem", B::MemoryAdd as u32)));
+            *cx.focus = Some(page.memory_add());
         };
-        match before.at {
-            Some(History(..) | HistoryClear) if history == 0 && before.history > 0 => {
-                *cx.focus = Some(id("tab-history"));
+        // The open sheet has all there is to focus, whatever was clicked.
+        let in_history = before.sheet || matches!(before.at, Some(History(..) | HistoryClear));
+        let in_memory =
+            before.sheet || matches!(before.at, Some(Memory(..) | MemoryClear | MemoryKey));
+        if in_history && history == 0 && before.history > 0 {
+            *cx.focus = Some(id("tab-history"));
+        } else if in_memory && memory == 0 && before.memory > 0 {
+            memory_emptied(self, cx);
+        } else {
+            match before.at {
+                Some(History(row, delete)) if history != before.history => {
+                    let row = moved(row, before.history, history);
+                    *cx.focus = Some(id((if delete { "hist-del" } else { "hist" }, row)));
+                }
+                Some(Memory(row, op)) if memory != before.memory => {
+                    let row = moved(row, before.memory, memory);
+                    *cx.focus = Some(match op {
+                        Some(j) => id(("memop", row, j)),
+                        None => id(("memrow", row)),
+                    });
+                }
+                _ => {}
             }
-            Some(History(row, delete)) if history != before.history => {
-                let row = moved(row, before.history, history);
-                *cx.focus = Some(if delete {
-                    id(("hist-del", row))
-                } else {
-                    id(("hist", row))
-                });
-            }
-            Some(Memory(..) | MemoryClear | MemoryKey) if memory == 0 && before.memory > 0 => {
-                memory_emptied(self, cx);
-            }
-            Some(Memory(row, op)) if memory != before.memory => {
-                let row = moved(row, before.memory, memory);
-                *cx.focus = Some(match op {
-                    Some(j) => id(("memop", row, j)),
-                    None => id(("memrow", row)),
-                });
-            }
-            _ => {}
         }
     }
 
     pub fn update(&mut self, m: Msg, cx: &mut Cx) {
         let before = self.panel_focus(*cx.focus);
         self.update_page(m, cx);
-        self.follow_panel(before, cx);
+        self.follow(before, cx);
+    }
+
+    /// Closes the open flyout or sheet (Escape); false if none is open.
+    pub fn close_popup(&mut self, cx: &mut Cx) -> bool {
+        let open = self.popup.is_some();
+        if open {
+            self.update(Msg::Popup(None), cx);
+        }
+        open
     }
 
     fn update_page(&mut self, m: Msg, cx: &mut Cx) {
@@ -542,6 +637,7 @@ impl CalcPage {
                         self.announce_paren_focus();
                     }
                     self.press(b);
+                    self.recalled(b, cx);
                     if second_function {
                         self.second = false;
                         *cx.focus = Some(id(("keypad", KEY_SECOND)));
@@ -576,6 +672,7 @@ impl CalcPage {
                 if !cx.wide {
                     self.popup = None;
                 }
+                *cx.focus = Some(result());
             }
             Msg::HistoryRemove(i) => self.vm.history_remove(i),
             Msg::HistoryClear => self.vm.history_clear(),
@@ -587,16 +684,26 @@ impl CalcPage {
                     MemOp::Clear => self.vm.memory_clear(i),
                 }
                 self.after_press();
-                if op == MemOp::Recall && !cx.wide {
-                    self.popup = None;
+                if op == MemOp::Recall {
+                    if !cx.wide {
+                        self.popup = None;
+                    }
+                    *cx.focus = Some(result());
                 }
             }
-            Msg::MemoryClearAll => self.press(B::MemoryClear),
+            // The list's own key, not the keypad's MC: it clears in an
+            // error too, which turns MC off (Memory.xaml:126-135 has no
+            // IsEnabled; OnClearMemoryCommand,
+            // StandardCalculatorViewModel.cs:1503, asks nothing).
+            Msg::MemoryClearAll => {
+                self.vm.press(B::MemoryClear);
+                self.after_press();
+            }
             // Docked, an opener (the wide programmer bar's M▾) shows its
             // list beside the keys and opens nothing, as GMNB's M▾ and as
             // upstream's, whose ToggleMemoryFlyout does nothing docked
             // (Calculator.xaml.cs:767-772; its M▾ is hidden there).
-            Msg::OpenPanel(tab) if self.docked => self.tab = tab,
+            Msg::OpenPanel(tab) if self.docked.is_some() => self.tab = tab,
             Msg::OpenPanel(tab) => {
                 // The same opener closes its sheet; the other selects
                 // the list it names instead of keeping the previous tab.
@@ -643,10 +750,25 @@ impl CalcPage {
         self.follow_events();
     }
 
+    /// The result gets the focus as MR puts a value there, unless the sheet
+    /// is over it (OnHideMemoryClicked, Calculator.xaml.cs:696-704).
+    fn recalled(&self, b: B, cx: &mut Cx) {
+        if b == B::MemoryRecall && !self.sheet_open() {
+            *cx.focus = Some(result());
+        }
+    }
+
     pub fn paste(&mut self, text: &str) {
         // The view model shows upstream's "Invalid input" itself on rejection.
         self.vm.paste(text);
         self.after_press();
+    }
+
+    /// Ctrl+V's text; one that is no number is an error, as any other.
+    pub fn pasted(&mut self, text: &str, cx: &mut Cx) {
+        let before = self.panel_focus(*cx.focus);
+        self.paste(text);
+        self.follow(before, cx);
     }
 
     pub fn copy_text(&self) -> String {
@@ -658,7 +780,7 @@ impl CalcPage {
     pub fn key(&mut self, kp: &KeyPress, cx: &mut Cx, compact: bool) -> bool {
         let before = self.panel_focus(*cx.focus);
         let handled = self.key_page(kp, cx, compact);
-        self.follow_panel(before, cx);
+        self.follow(before, cx);
         handled
     }
 
@@ -682,6 +804,7 @@ impl CalcPage {
                 }
                 self.vm.press(b);
                 self.after_press();
+                self.recalled(b, cx);
                 self.lit = Some((b, Instant::now()));
             }
             // Keep on top disables upstream's History button, Ctrl+H's
@@ -704,10 +827,33 @@ impl CalcPage {
             // Not lit: its button, the list's Clear all, shows only while
             // there is history (upstream's too, HistoryList.xaml:168-178),
             // and the key has just cleared it.
-            Action::ClearHistory => self.vm.history_clear(),
-            Action::Angle(u) => self.vm.set_angle_unit(u),
+            // An empty history cleared is a change to it all the same:
+            // upstream announces it anew, and its listener shows the list
+            // (HistoryViewModel.OnClearCommand, Calculator.xaml.cs:191).
+            Action::ClearHistory => {
+                self.vm.history_clear();
+                self.show_last_list(true, false);
+            }
+            // The button that shows the angle unit or the word size gets
+            // the focus as its key changes it, as upstream's newly shown
+            // one (OnAngleButtonPressed,
+            // CalculatorScientificAngleButtons.xaml.cs:59-84;
+            // OnBitLengthButtonPressed,
+            // CalculatorProgrammerDisplayPanel.xaml.cs:65-96), unless a
+            // sheet or a flyout is over it.
+            Action::Angle(u) => {
+                self.vm.set_angle_unit(u);
+                if self.popup.is_none() {
+                    *cx.focus = Some(id("angle"));
+                }
+            }
             Action::Radix(r) => self.vm.set_radix(r),
-            Action::Word(w) => self.vm.set_word_size(w),
+            Action::Word(w) => {
+                self.vm.set_word_size(w);
+                if self.popup.is_none() {
+                    *cx.focus = Some(id("word"));
+                }
+            }
         }
         self.follow_events();
         true
@@ -717,8 +863,9 @@ impl CalcPage {
 
     pub fn view(&mut self, f: &mut Frame, area: Rect, compact: bool) {
         let mode = self.vm.mode();
-        let wide = area.w >= WIDE && !compact;
-        self.set_docked(wide);
+        let docked = mc::docked(area.w, f.height()).filter(|_| !compact);
+        let wide = docked.is_some();
+        self.set_docked(docked);
         let (main, panel) = if wide {
             let (p, m) = area.take_right(PANEL_W);
             (m, Some(p))
@@ -883,13 +1030,16 @@ impl CalcPage {
             t.fg,
             Align::End,
         );
-        // Right-click menu (copy / paste). The display always reports what it
+        // It takes the focus: the page's landing place, with a menu (Copy
+        // and Paste) and Left and Right. The display always reports what it
         // shows (AccessKit names a label from its value).
-        let did = id("display");
-        f.hit(did, r, crate::ui::Sense::Click, None, false);
+        let did = result();
+        f.hit(did, r, crate::ui::Sense::Click, None, true);
+        f.ring_if_focused(did, r, ui::RADIUS);
         let current = format!("Display is {shown}");
         if let Some(n) = f.node(did, accesskit::Role::Label, &current, r) {
             n.value = Some(current.clone());
+            n.focusable = true;
         }
         // What upstream's view model tells a screen reader, as it does
         // (calcvm::Announcement, each `Announcement = …` of
@@ -1378,16 +1528,22 @@ impl CalcPage {
                 } else {
                     let off = f.scroll_begin(sid, list, "Memory");
                     f.arrows(Some(Arrows::List(sid)));
+                    // Upstream's error turns the list off
+                    // (MemoryListView.IsEnabled, Memory.xaml:56-63), not
+                    // the key that clears it.
+                    let usable = !self.vm.is_error();
                     let mut y = list.y - off;
                     for (i, m) in items.iter().enumerate() {
                         let row = Rect::new(list.x, y, list.w, mp::MEMORY_ROW_H);
-                        f.row(
-                            id(("memrow", i)),
-                            row,
-                            msg(Msg::Memory(MemOp::Recall, i)),
-                            false,
-                            &format!("Memory item {m}"),
-                        );
+                        let (rid, name) = (id(("memrow", i)), format!("Memory item {m}"));
+                        if usable {
+                            let recall = msg(Msg::Memory(MemOp::Recall, i));
+                            f.row(rid, row, recall, false, &name);
+                        } else if let Some(n) =
+                            f.node(rid, accesskit::Role::ListBoxOption, &name, row)
+                        {
+                            n.disabled = true;
+                        }
                         let (v, ops) = row
                             .inset_xy(mp::ROW_PAD_X, mp::ROW_PAD_Y)
                             .take_top(mp::MEMORY_VALUE_H);
@@ -1396,7 +1552,7 @@ impl CalcPage {
                             m,
                             ui::style(txt::PANEL_RESULT).tabular(),
                             txt::PANEL_RESULT_MIN_SIZE,
-                            t.fg,
+                            if usable { t.fg } else { t.fg_faint },
                             Align::End,
                         );
                         let (ops, _) = ops.take_right(mp::MEMORY_BUTTONS_W);
@@ -1415,7 +1571,7 @@ impl CalcPage {
                                 label,
                                 CAPTION,
                                 msg(Msg::Memory(op, i)),
-                                true,
+                                usable,
                                 None,
                                 true,
                             );
@@ -1760,12 +1916,12 @@ mod tests {
         // sheet stays closed, and keep on top docks nothing.
         let mut p = CalcPage::new(None);
         with_cx(false, |cx| p.update(Msg::OpenPanel(Tab::History), cx));
-        p.set_docked(true);
+        p.set_docked(Some(Docked::Wide));
         assert_eq!(p.popup, None);
-        p.set_docked(false);
+        p.set_docked(None);
         assert_eq!(p.popup, None);
         laid_out(&mut p, 800.0, true);
-        assert!(!p.docked);
+        assert_eq!(p.docked, None);
     }
 
     /// The programmer bar's buttons lie beside each other at every width:
@@ -1834,10 +1990,34 @@ mod tests {
         assert!(!p.sheet_open());
     }
 
-    /// A press in the middle of the docked lists, as App passes it on.
-    fn press_dock(p: &mut CalcPage) {
+    /// A press in the middle of the docked lists, as App passes it on, and
+    /// its coming up there; or given up (moved away, cancelled) if not
+    /// `tap`.
+    fn press_dock(p: &mut CalcPage, tap: bool) {
         let r = p.dock.expect("docked");
-        p.pointer_pressed(r.x + r.w / 2.0, r.y + r.h / 2.0);
+        let at = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+        p.pointer_pressed(at.0, at.1);
+        p.tapped(tap.then_some(at));
+    }
+
+    /// The focus after `m`, sent with it on `at`.
+    fn focus_after(p: &mut CalcPage, at: ui::Id, wide: bool, m: Msg) -> Option<ui::Id> {
+        with_cx(wide, |cx| {
+            *cx.focus = Some(at);
+            p.update(m, cx);
+            *cx.focus
+        })
+    }
+
+    /// The focus after `keys`, typed with it on `at`.
+    fn focus_typing(p: &mut CalcPage, at: ui::Id, wide: bool, keys: &str) -> Option<ui::Id> {
+        with_cx(wide, |cx| {
+            *cx.focus = Some(at);
+            for k in input::parse_key_script(keys) {
+                p.key(&k, cx, false);
+            }
+            *cx.focus
+        })
     }
 
     /// Upstream's last-flyout rule (Calculator.xaml.cs): opening the History
@@ -1862,9 +2042,8 @@ mod tests {
             open_and_dismiss(&mut p, clicked(&hits, id("mem-toggle")));
             laid_out(&mut p, 800.0, false);
             assert_eq!(p.tab, Tab::Memory);
-            if pressed {
-                press_dock(&mut p);
-            }
+            // A press given up is no tap (Windows' is a Tapped event).
+            press_dock(&mut p, pressed);
             p.set_mode(CalcMode::Standard);
             laid_out(&mut p, 800.0, false);
             let want = if pressed { Tab::History } else { Tab::Memory };
@@ -1876,6 +2055,7 @@ mod tests {
         open_and_dismiss(&mut p, Msg::OpenPanel(Tab::Memory));
         laid_out(&mut p, 800.0, false);
         p.pointer_pressed(10.0, 400.0);
+        p.tapped(Some((10.0, 400.0)));
         p.set_mode(CalcMode::Standard);
         assert_eq!(p.tab, Tab::Memory);
         // With no sheet opened, leaving Programmer shows History (041-P3's).
@@ -1965,7 +2145,24 @@ mod tests {
         assert!(type_keys(&mut p, "{ctrl+shift+d}", true));
         assert_eq!(p.tab, Tab::History, "history cleared");
         with_cx(true, |cx| p.update(Msg::Tab(Tab::Memory), cx));
-        press_dock(&mut p);
+        // An empty history cleared shows it too.
+        assert!(type_keys(&mut p, "{ctrl+shift+d}", true));
+        assert_eq!(p.tab, Tab::History, "an empty history cleared");
+        // So does going from one docked layout to another.
+        with_cx(true, |cx| p.update(Msg::Tab(Tab::Memory), cx));
+        p.set_docked(Some(Docked::Large));
+        assert_eq!(p.tab, Tab::History, "a larger window");
+        // The list that was there, its rows gone with the focus on one:
+        // the focus goes to the shown list's tab.
+        assert!(type_keys(&mut p, "{ctrl+m}", true));
+        with_cx(true, |cx| p.update(Msg::Tab(Tab::Memory), cx));
+        let row = id(("memrow", 0usize));
+        assert_eq!(
+            focus_typing(&mut p, row, true, "1+1="),
+            Some(id("tab-history"))
+        );
+        with_cx(true, |cx| p.update(Msg::Tab(Tab::Memory), cx));
+        press_dock(&mut p, true);
         assert!(type_keys(&mut p, "2+2=", true));
         assert_eq!(p.tab, Tab::Memory, "forgotten");
 
@@ -1988,9 +2185,60 @@ mod tests {
                 .all(|k| with_cx(false, |cx| p.key(k, cx, true)))
         );
         laid_out(&mut p, 400.0, true);
-        assert_eq!((p.popup, p.tab, p.docked), (None, Tab::History, false));
+        assert_eq!((p.popup, p.tab, p.docked), (None, Tab::History, None));
         laid_out(&mut p, 800.0, false);
         assert_eq!(p.tab, Tab::Memory, "keep on top's end");
+    }
+
+    /// The focus after what Windows Calculator moves it for: a History or
+    /// Memory item recalled, MR and an error put it on the result, the
+    /// sheet's closing on the button that opens the list it showed (M+
+    /// once the memory is empty), and the keys for the angle unit and the
+    /// word size on the button that shows it.
+    #[test]
+    fn the_focus_goes_where_windows_puts_it() {
+        let seven = id(("keypad", B::Seven.id()));
+        let mut p = CalcPage::new(None);
+        laid_out(&mut p, 800.0, false);
+        assert!(type_keys(&mut p, "1+1={ctrl+m}", true));
+        let row = id(("hist", 0usize));
+        let recall = Msg::HistoryRecall(0);
+        assert_eq!(focus_after(&mut p, row, true, recall), Some(result()));
+        let recall = Msg::Memory(MemOp::Recall, 0);
+        assert_eq!(focus_after(&mut p, seven, true, recall), Some(result()));
+        for keys in ["{ctrl+r}", "1/0="] {
+            let to = focus_typing(&mut p, seven, true, keys);
+            assert_eq!(to, Some(result()), "{keys}");
+        }
+        // Another key in the error leaves it where it is.
+        assert_eq!(focus_typing(&mut p, seven, true, "5"), Some(seven));
+
+        // The narrow sheet.
+        laid_out(&mut p, 400.0, false);
+        let history = id(("hdr", HISTORY_BUTTON));
+        for (list, opener) in [(Tab::History, history), (Tab::Memory, id("mem-toggle"))] {
+            let recall = match list {
+                Tab::History => Msg::HistoryRecall(0),
+                Tab::Memory => Msg::Memory(MemOp::Recall, 0),
+            };
+            for close in [Msg::Popup(None), Msg::OpenPanel(list), recall] {
+                with_cx(false, |cx| p.update(Msg::OpenPanel(list), cx));
+                assert!(p.sheet_open());
+                let to = focus_after(&mut p, seven, false, close.clone());
+                assert_eq!(to, Some(opener), "{close:?}");
+            }
+        }
+        with_cx(false, |cx| p.update(Msg::OpenPanel(Tab::Memory), cx));
+        let to = focus_after(&mut p, seven, false, Msg::Memory(MemOp::Clear, 0));
+        assert_eq!(to, Some(id(("mem", B::MemoryAdd as u32))));
+        assert!(!p.sheet_open());
+
+        p.set_mode(CalcMode::Scientific);
+        let to = focus_typing(&mut p, seven, false, "{f4}");
+        assert_eq!(to, Some(id("angle")));
+        p.set_mode(CalcMode::Programmer);
+        let to = focus_typing(&mut p, seven, false, "{f3}");
+        assert_eq!(to, Some(id("word")));
     }
 
     /// The History and Memory tabs are one Tab stop, the one that shows,
@@ -2005,6 +2253,32 @@ mod tests {
         assert_eq!(ui::arrow_target(&hits, memory, Named::Left), Some(history));
         let stops = ui::tab_stops(&hits, None);
         assert!(stops.contains(&history) && !stops.contains(&memory));
+    }
+
+    /// While an error shows, the Memory list takes nothing, and the key
+    /// that clears it still does (Memory.xaml:56-63, 126-135).
+    #[test]
+    fn an_error_turns_the_memory_list_off_not_its_clear_key() {
+        let mut p = CalcPage::new(None);
+        assert!(type_keys(&mut p, "5{ctrl+m}", true));
+        with_cx(true, |cx| p.update(Msg::Tab(Tab::Memory), cx));
+        let has = |p: &mut CalcPage, which: ui::Id| {
+            laid_out(p, 800.0, false).iter().any(|h| h.id == which)
+        };
+        let row = id(("memrow", 0usize));
+        assert!(has(&mut p, row));
+        assert!(type_keys(&mut p, "1/0=", true));
+        assert!(p.vm.is_error());
+        for which in [row, id(("memop", 0usize, 1usize))] {
+            assert!(!has(&mut p, which));
+        }
+        let hits = laid_out(&mut p, 800.0, false);
+        let clear = clicked(&hits, id("mem-clear"));
+        let to = focus_after(&mut p, id("mem-clear"), true, clear);
+        assert!(p.vm.memory().is_empty());
+        assert!(p.vm.is_error());
+        // M+ is off in the error: the result.
+        assert_eq!(to, Some(result()));
     }
 
     /// The language's decimal separator reaches the calculator's and the

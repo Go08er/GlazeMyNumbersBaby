@@ -1123,3 +1123,89 @@ fn the_header_buttons_work_after_alt_digit() {
         .collect();
     assert_eq!(seen, ["open", "closed", "standard", "open"], "{err}");
 }
+
+/// What `GMNB_STEPS` said, in order, of each of `what` (`focus`, `menu`).
+fn told<'a>(err: &'a str, what: &[&str]) -> Vec<&'a str> {
+    err.lines()
+        .filter_map(|l| l.strip_prefix("GMNB_STEPS: "))
+        .filter_map(|l| what.iter().find_map(|w| l.strip_prefix(w)))
+        .map(str::trim_start)
+        .collect()
+}
+
+/// The focus lands where Windows Calculator's does (MainPage.xaml.cs:
+/// 111-129, 329-332, 412-414; Calculator.xaml.cs:526-534, 679-688,
+/// 806-820; CalculatorScientificAngleButtons.xaml.cs:59-84): on the result
+/// at the start, after a change of mode, after Settings (which has it on
+/// its first choice) and as an error comes up; on the button that opened
+/// the sheet (the header's History; M▾) as it closes; on the angle button
+/// after F4; on each page's own first control. It stayed where it was, or
+/// went nowhere.
+#[test]
+fn the_focus_lands_where_windows_calculators_does() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    let err = lists_after(
+        &display,
+        "standard",
+        "focused;keys:{ctrl+h};wait:500;keys:{esc};wait:500;focused;\
+         keys:5{ctrl+m};clicktip:Memory;wait:500;keys:{esc};wait:500;focused;\
+         keys:1/0=;focused;\
+         settings;wait:800;focused;close;wait:800;focused;\
+         keys:{alt+2};wait:600;focused;keys:{f4};focused;\
+         goto:length;wait:600;focused;goto:date;wait:600;focused;\
+         goto:graphing;wait:600;focused;quit",
+    );
+    assert_eq!(
+        told(&err, &["focus"]),
+        [
+            "GmnbDisplay",
+            "header",
+            "GtkButton",
+            "GmnbDisplay",
+            "GtkToggleButton",
+            "GmnbDisplay",
+            "GmnbDisplay",
+            "GtkButton",
+            "GmnbDisplay",
+            "GtkToggleButton",
+            "header"
+        ],
+        "{err}"
+    );
+}
+
+/// The docked lists show the sheet's last list again when an empty history
+/// is cleared (Calculator.xaml.cs:191), as Windows Calculator's do; and the
+/// focus, if it was in the list that goes, is then on the tab of the one
+/// that comes. The other list stayed, and the focus went nowhere. (Another
+/// docked layout does it too, `appcore::metrics::calc::docked`, but none
+/// fits a headless compositor's output.)
+#[test]
+fn the_last_list_comes_back_as_an_empty_history_is_cleared() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    let err = lists_after(
+        &display,
+        "standard",
+        "keys:5{ctrl+m}{ctrl+h};wait:500;keys:{esc};wait:500;size:900x700;\
+         showtab:memory;paneltab;keys:{ctrl+shift+d};wait:300;paneltab;\
+         showtab:memory;wait:300;focusnext:GtkListBoxRow;focused;keys:1+1=;wait:300;paneltab;\
+         focused;quit",
+    );
+    assert_eq!(
+        told(&err, &["paneltab", "focus"]),
+        [
+            "memory",
+            "history",
+            "GtkListBoxRow",
+            "history",
+            "GtkToggleButton"
+        ],
+        "{err}"
+    );
+}

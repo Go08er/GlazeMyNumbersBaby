@@ -269,6 +269,16 @@ impl DatePage {
         true
     }
 
+    /// Where the focus lands on the page: what it calculates, upstream's
+    /// first control (DateCalculator.xaml.cs:113-116).
+    pub fn landing(&self) -> crate::ui::Id {
+        id(if self.state.is_date_diff_mode() {
+            "date-diff"
+        } else {
+            "date-add"
+        })
+    }
+
     /// Closes the open calendar (Escape), the focus back on the button
     /// that opened it, as a pick or a click outside leaves it (R16-L-03).
     pub fn close_popup(&mut self, cx: &mut Cx) -> bool {

@@ -714,6 +714,13 @@ impl<'a, 'p> Frame<'a, 'p> {
         }
     }
 
+    /// The ring round `id`, drawn in `r`, if it has the focus and shows it.
+    pub fn ring_if_focused(&mut self, id: Id, r: Rect, radius: f32) {
+        if self.ring(id) {
+            self.focus_ring(r, radius);
+        }
+    }
+
     fn focus_ring(&mut self, r: Rect, radius: f32) {
         let c = self.t.accent_text;
         self.cv.rounded_border(

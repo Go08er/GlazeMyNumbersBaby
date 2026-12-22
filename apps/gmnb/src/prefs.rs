@@ -292,13 +292,24 @@ pub fn show(win: &Rc<Window>) {
     // The theme rows' handlers live as long as the dialog does; once it
     // has closed, nothing more is asked of the theme for it, the watch on
     // the themes folder ends, and the hub tells the window again.
+    let weak = Rc::downgrade(win);
     dialog.connect_closed(move |_| {
         themes.stop();
         themes.unwatch();
         themes.ctx.hub.set_front_tell(None);
+        // The page has the focus back (MainPage.xaml.cs:412-414), once the
+        // dialog has uncovered it.
+        let weak = weak.clone();
+        gtk::glib::idle_add_local_once(move || {
+            if let Some(win) = weak.upgrade() {
+                win.land();
+            }
+        });
     });
     // A dialog's keys never reach the window's controllers.
     crate::window::own_keys(&dialog);
+    // On its first choice (SetDefaultFocus, Settings.xaml.cs:63).
+    dialog.set_focus(Some(&theme));
     dialog.present(Some(&win.widget()));
     fit_least_window(&dialog);
 }

@@ -330,6 +330,36 @@ pub mod controls {
 pub mod calc {
     /// The calculator goes wide at this width.
     pub const WIDE: f32 = 620.0;
+
+    /// A layout with the History and Memory lists docked beside the keys.
+    /// Upstream has three, which look alike here; going from one to another
+    /// shows the list last opened from the narrow window again, as docking
+    /// does (each `LayoutVisualStates` storyboard runs
+    /// OnLayoutVisualStateCompleted, Calculator.xaml:489-523).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Docked {
+        /// `DockVisible`.
+        Wide,
+        /// `LargeWideView`.
+        Large,
+        /// `Portrait768x1366`.
+        Portrait,
+    }
+
+    /// The docked layout of a window this large, if it has one. (Of two
+    /// `AdaptiveTrigger`s that hold, the wider one's is it.)
+    pub fn docked(width: f32, height: f32) -> Option<Docked> {
+        if width < WIDE {
+            None
+        } else if width >= 1024.0 && height >= 768.0 {
+            Some(Docked::Large)
+        } else if width >= 768.0 && height >= 1366.0 {
+            Some(Docked::Portrait)
+        } else {
+            Some(Docked::Wide)
+        }
+    }
+
     /// The wide window's side panel strip; the panel is drawn
     /// `PANEL_MARGIN_LEFT` narrower than it.
     pub const PANEL_W: f32 = 300.0;
@@ -757,6 +787,23 @@ mod tests {
     use super::*;
 
     /// The six text styles of the theming reference, as DGMNB draws them.
+    /// Calculator.xaml:489-523's sizes, with our own least width.
+    #[test]
+    fn the_docked_layouts_are_upstreams() {
+        use super::calc::{Docked, WIDE, docked};
+        for (w, h, want) in [
+            (WIDE - 1.0, 1400.0, None),
+            (WIDE, 1400.0, Some(Docked::Wide)),
+            (768.0, 1366.0, Some(Docked::Portrait)),
+            (1024.0, 1366.0, Some(Docked::Large)),
+            (1024.0, 768.0, Some(Docked::Large)),
+            (1023.0, 768.0, Some(Docked::Wide)),
+            (1024.0, 767.0, Some(Docked::Wide)),
+        ] {
+            assert_eq!(docked(w, h), want, "{w} x {h}");
+        }
+    }
+
     #[test]
     fn the_text_styles_are_the_references() {
         let all = [

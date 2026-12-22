@@ -13,7 +13,9 @@ use winit::event_loop::EventLoopProxy;
 use crate::app::{Cx, DATA_DIR, Msg as AppMsg, UserEvent};
 use crate::edit::TextEdit;
 use crate::gfx::Rect;
-use crate::ui::{self, Align, Arrows, BODY, CAPTION, Frame, KeyLook, SMALL, Style, id, style};
+use crate::ui::{
+    self, Align, Arrows, BODY, CAPTION, Frame, KeyLook, RADIUS, SMALL, Style, id, style,
+};
 
 const WIDE: f32 = mc::WIDE;
 
@@ -67,6 +69,12 @@ fn network_status() -> Option<(bool, bool)> {
 
 pub fn search_id() -> ui::Id {
     id("unit-search")
+}
+
+/// The `which`th value's field. The focus lands on the first one
+/// (UnitConverter.xaml.cs:96-107).
+pub fn value_field(which: u8) -> ui::Id {
+    id(("conv-value", which))
 }
 
 impl ConvPage {
@@ -347,7 +355,7 @@ impl ConvPage {
                 )
             };
             let field = Rect::new(r.x, y, r.w, mc::FIELD_H);
-            let fid = id(("conv-value", which));
+            let fid = value_field(which);
             if active {
                 f.cv.fill_rect(
                     Rect::new(
@@ -386,6 +394,7 @@ impl ConvPage {
                 t.fg,
                 Align::Start,
             );
+            f.ring_if_focused(fid, field, RADIUS);
             f.hit(
                 fid,
                 field,

@@ -872,6 +872,11 @@ impl Page for ConverterHandle {
         self.0.showing.set(false);
     }
 
+    /// The first value (UnitConverter.xaml.cs:96-107).
+    fn landing(&self) -> gtk::Widget {
+        self.0.f1.value.clone().upcast()
+    }
+
     fn key_pressed(&self, kp: &KeyPress) -> bool {
         let p = &self.0;
         let Some(id) = input::converter_shortcut(kp, p.ctx.language_separator) else {

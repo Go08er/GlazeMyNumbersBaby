@@ -36,6 +36,8 @@ pub struct Window {
     /// `win.paste`, enabled only while the page it pastes into isn't
     /// covered (an AT client is offered only enabled actions).
     paste_action: gtk::gio::SimpleAction,
+    /// The open navigation's menu button.
+    close_nav: gtk::Button,
 }
 
 /// What covers the window's parts now, from [`crate::inert::Layers`]'s
@@ -986,7 +988,23 @@ impl Window {
             mode: Cell::new(ViewMode::Standard),
             page_generation: Cell::new(0),
             paste_action: gtk::gio::SimpleAction::new("paste", None),
+            close_nav: close_nav.clone(),
         });
+        {
+            // Opened, the navigation has the focus on its own button, in
+            // the place of the one that opened it (upstream's is the same
+            // button); closed, however it closes, the page has it back
+            // (OnNavPaneClosed, MainPage.xaml.cs:377-390).
+            let weak = Rc::downgrade(&this);
+            split.connect_show_sidebar_notify(move |split| {
+                let Some(w) = weak.upgrade() else { return };
+                if split.shows_sidebar() {
+                    w.close_nav.grab_focus();
+                } else {
+                    w.land();
+                }
+            });
+        }
 
         this.build_nav();
         exact_text(&nav_box);
@@ -1020,6 +1038,9 @@ impl Window {
                     }
                     w.win.remove_css_class("wc-compact");
                 }
+                // Upstream's OnDisplayVisualStateCompleted
+                // (Calculator.xaml.cs:531-534).
+                w.land();
             }));
             let weak = Rc::downgrade(&this);
             back.connect_clicked(move |_| {
@@ -1294,10 +1315,56 @@ impl Window {
             }
         }
         self.sync_actions();
+        self.land();
+    }
+
+    /// Gives the focus to the page's landing place ([`Page::landing`]), as
+    /// upstream's SetDefaultFocus does (MainPage.xaml.cs:111-129): when
+    /// another mode is shown (:332), and as the navigation (:389) or
+    /// Settings (:414) closes, or keep on top begins or ends. Not while
+    /// the page is covered, for it takes no focus then.
+    pub fn land(self: &Rc<Self>) {
+        let Some(page) = self.shown_page() else {
+            return;
+        };
+        page.landing().grab_focus();
+        // A page that isn't laid out in the window as it is now (shown for
+        // the first time, or hidden while the window changed) may yet
+        // change its layout, and its landing place: again after that.
+        let widget = page.widget();
+        let laid_out = |w: &gtk::Widget| {
+            let room = w.parent().map_or(0, |p| p.width());
+            room > 0 && w.width() == room
+        };
+        if laid_out(&widget) {
+            return;
+        }
+        let (weak, generation) = (Rc::downgrade(self), self.page_generation.get());
+        // (Shown, it is laid out by the second frame: no waiting on for one
+        // that is never as wide as its place.)
+        let frames = Cell::new(0);
+        widget.add_tick_callback(move |widget, _| {
+            let current = weak
+                .upgrade()
+                .filter(|w| w.page_generation.get() == generation);
+            let Some(w) = current else {
+                return glib::ControlFlow::Break;
+            };
+            if !laid_out(widget) && frames.replace(frames.get() + 1) < 5 {
+                return glib::ControlFlow::Continue;
+            }
+            // (The page lays itself out in an idle of its own, before.)
+            glib::idle_add_local_once(move || {
+                if let Some(page) = w.shown_page() {
+                    page.landing().grab_focus();
+                }
+            });
+            glib::ControlFlow::Break
+        });
     }
 
     /// The current page, if it is made already (never makes one).
-    fn shown_page(&self) -> Option<Rc<dyn Page>> {
+    pub fn shown_page(&self) -> Option<Rc<dyn Page>> {
         let pages = self.pages.try_borrow().ok()?;
         pages.get(&self.mode.get().page()).cloned()
     }

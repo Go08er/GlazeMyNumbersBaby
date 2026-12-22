@@ -301,8 +301,22 @@ impl CalcPanel {
             .unwrap_or_else(|| "history".into())
     }
 
+    /// Shows the list `name`; the focus, if it was in the other one (which
+    /// goes) or on what clears it, goes to its tab.
     pub fn show_tab(&self, name: &str) {
+        let focus = self.root.root().and_then(|r| r.focus());
+        let gone = self.current_tab() != name
+            && focus.is_some_and(|f| f.is_ancestor(&self.stack) || f == self.trash);
         self.switcher.set_active_name(Some(name));
+        if gone {
+            self.focus_tabs();
+        }
+    }
+
+    /// The Memory list off while an error shows; the button that clears it
+    /// stays (Memory.xaml:56-63, 126-135: the list's IsEnabled alone).
+    pub fn set_memory_enabled(&self, on: bool) {
+        self.memory_list.set_sensitive(on);
     }
 
     /// Puts the keyboard focus on the History/Memory tabs (upstream's
