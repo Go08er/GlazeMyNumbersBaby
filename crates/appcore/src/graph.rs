@@ -129,6 +129,30 @@ pub fn on_step(v: &Variable, x: f64) -> f64 {
     if above - x <= x - below { above } else { below }
 }
 
+/// What can be done to an equation, from its menu and by its buttons
+/// ([`equation_actions`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EquationActions {
+    pub analyze: bool,
+    pub style: bool,
+    pub remove: bool,
+}
+
+/// What can be done to the equation `text`, which has an `error` or not and
+/// is the `last` of the list or not, as upstream's menu has it
+/// (EquationTextBox.cs:461-474): an analysis takes an equation without an
+/// error, a style too, and the empty last row, which waits for the next
+/// equation, has none and stays.
+pub fn equation_actions(text: &str, error: bool, last: bool) -> EquationActions {
+    let empty = text.trim().is_empty();
+    let waiting = last && empty;
+    EquationActions {
+        analyze: !error && !empty,
+        style: !error && !waiting,
+        remove: !waiting,
+    }
+}
+
 /// Tracing by the keys, as upstream's Grapher does it (Grapher.cpp:886-1008):
 /// while arrows are held, every [`TRACE_TICK`] moves the trace cursor by all
 /// of them together, 5 pixels or with Shift 1. It reads the arrows alone,
@@ -461,6 +485,20 @@ mod tests {
         for (x, want) in [(7.04, 7.04), (7.03, 7.04), (7.01, 7.0), (-0.25, -0.26)] {
             assert_eq!(on_step(&v, x), want, "{x}");
         }
+    }
+
+    /// An equation in error has no analysis or style; the empty last row
+    /// can't be removed either.
+    #[test]
+    fn an_equations_menu_offers_what_it_can_take() {
+        let on = |text, error, last| {
+            let a = equation_actions(text, error, last);
+            (a.analyze, a.style, a.remove)
+        };
+        assert_eq!(on("x^2", false, true), (true, true, true));
+        assert_eq!(on("x+", true, true), (false, false, true));
+        assert_eq!(on("", false, false), (false, true, true));
+        assert_eq!(on(" ", false, true), (false, false, false));
     }
 
     /// The held arrows move the trace cursor together, 5 pixels a tick, 1

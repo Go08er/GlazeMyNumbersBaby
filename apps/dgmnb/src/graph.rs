@@ -10,7 +10,7 @@ use appcore::KeyPress;
 use appcore::graph::{self as session, SavedEquation};
 use appcore::input::{self, GraphAction};
 use appcore::keys::GRAPH_PAD;
-use appcore::metrics::{graph as mg, shape, text as txt};
+use appcore::metrics::{controls as ctl, graph as mg, shape, text as txt};
 use graphing::analysis::KeyGraphFeatures;
 use graphing::equation::LineStyle;
 use graphing::graph::EquationPlot;
@@ -57,6 +57,9 @@ pub enum Msg {
     CopyImage,
     ShowGraph(bool),
     Pad(&'static str),
+    /// The menu of an equation, or of the graph (`None`), where a right
+    /// click was, or by the control the keys opened it from.
+    Menu(Option<EquationId>, Option<(f32, f32)>),
 }
 
 struct Row {
@@ -79,6 +82,8 @@ enum Side {
 enum Popup {
     Style(EquationId),
     Settings,
+    /// As [`Msg::Menu`].
+    Menu(Option<EquationId>, Option<(f32, f32)>),
 }
 
 /// A worker plot job a test holds instead of running it.
@@ -200,6 +205,12 @@ fn canvas_id() -> ui::Id {
 
 /// The toolbar's trace button, the fourth.
 const TRACE_TOOL: usize = 3;
+
+/// What an equation's menu offers, and its buttons; and the graph's.
+const ANALYZE: &str = "Analyze function";
+const STYLE: &str = "Line color and style";
+const REMOVE: &str = "Remove equation";
+const COPY_IMAGE: &str = "Copy graph image";
 
 fn tool(k: usize) -> ui::Id {
     id(("gtool", k))
@@ -357,7 +368,7 @@ impl GraphPage {
         }
     }
 
-    /// Whether an equation's style or the graph's settings are open.
+    /// Whether an equation's style, the graph's settings or a menu is open.
     pub fn popup_open(&self) -> bool {
         self.popup.is_some()
     }
@@ -375,14 +386,39 @@ impl GraphPage {
             return true;
         }
         if matches!(self.side, Side::Analysis { .. }) {
-            self.side = Side::Equations;
+            self.update(Msg::Back, cx);
             return true;
         }
         false
     }
 
-    /// The focus is on `focus` now: tracing ends, and the arrows are let go
-    /// of, as the graph loses it (GraphingControl_LostFocus,
+    /// The menu of the control `on`, an equation's field or the graph, `at`
+    /// a right click or by the control.
+    pub fn menu(&self, on: ui::Id, at: Option<(f32, f32)>) -> Option<Msg> {
+        if self.popup.is_some() {
+            return None;
+        }
+        if on == canvas_id() {
+            return Some(Msg::Menu(None, at));
+        }
+        let row = self.rows.iter().find(|r| eq_field(r.id) == on)?;
+        Some(Msg::Menu(Some(row.id), at))
+    }
+
+    /// What can be done to the equation `eq`.
+    fn actions(&self, eq: EquationId) -> session::EquationActions {
+        session::equation_actions(
+            self.graph.text(eq).unwrap_or_default(),
+            self.graph.error(eq).is_some(),
+            self.rows.last().is_some_and(|r| r.id == eq),
+        )
+    }
+
+    /// The focus is on `focus` now. A variable's field has its text
+    /// selected as it gets the focus and its value taken as it loses it
+    /// (upstream's TextBoxGotFocus and TextBoxLosingFocus,
+    /// EquationInputArea.xaml.cs:480-488), and the arrows and tracing end
+    /// as the graph loses it (GraphingControl_LostFocus,
     /// GraphingCalculator.xaml.cs:498-513). True if there is something to
     /// draw.
     pub fn focus_moved(&mut self, focus: Option<ui::Id>) -> bool {
@@ -390,10 +426,23 @@ impl GraphPage {
         if was == focus {
             return false;
         }
+        if let Some(was) = was {
+            self.take_value(was);
+        }
+        let entered = |(name, _): &(&String, &mut TextEdit)| Some(var_field(name)) == focus;
+        if let Some((_, e)) = self.vars.iter_mut().find(entered) {
+            e.select_all();
+        }
         if focus != Some(canvas_id()) {
             self.end_trace();
         }
         true
+    }
+
+    /// Whether `fid` is a variable's field, which has its whole text
+    /// selected as it gets the focus.
+    pub fn is_value_field(&self, fid: ui::Id) -> bool {
+        self.vars.keys().any(|k| var_field(k) == fid)
     }
 
     // ------------------------------------------------------------ fields
@@ -424,49 +473,78 @@ impl GraphPage {
             self.sync_vars();
             self.analysis_inputs_changed();
             self.fit_after_edit(id);
-            return;
-        }
-        let var = self
-            .vars
-            .iter()
-            .find(|(k, _)| var_field(k) == fid)
-            .map(|(k, e)| (k.clone(), e.text.clone()));
-        if let Some((name, text)) = var
-            && let Ok(x) = text.replace('−', "-").trim().parse::<f64>()
-            && x.is_finite()
-        {
-            // Widen the slider if the typed value is outside it.
-            self.graph.update_variable(&name, |v| {
-                if x < v.min() {
-                    v.set_min(x);
-                }
-                if x > v.max() {
-                    v.set_max(x);
-                }
-            });
-            self.graph.set_variable(&name, x);
-            self.dirty = true;
-            self.analysis_inputs_changed();
+        } else if self.focus != Some(fid) {
+            // An assistive technology's text, in a field it doesn't leave.
+            self.take_value(fid);
         }
     }
 
-    /// Enter in a field.
+    /// Takes the text of a variable's field as its value, as Enter does and
+    /// leaving the field: its slider is widened to it, and a text that is
+    /// no number becomes the value again. False if `fid` is no such field.
+    fn take_value(&mut self, fid: ui::Id) -> bool {
+        let var = self.vars.iter_mut().find(|(k, _)| var_field(k) == fid);
+        let Some((name, e)) = var else { return false };
+        let Some(v) = self.graph.variable(name).map(|v| v.value()) else {
+            return true;
+        };
+        // Not edited: the value may have more decimals than are shown.
+        let shown = format_value(v);
+        if e.text == shown {
+            return true;
+        }
+        let typed = e.text.replace('−', "-").trim().parse::<f64>();
+        let Some(x) = typed.ok().filter(|x| x.is_finite()) else {
+            e.set_text(&shown);
+            return true;
+        };
+        self.graph.update_variable(name, |v| {
+            if x < v.min() {
+                v.set_min(x);
+            }
+            if x > v.max() {
+                v.set_max(x);
+            }
+        });
+        self.graph.set_variable(name, x);
+        self.dirty = true;
+        self.analysis_inputs_changed();
+        true
+    }
+
+    /// Enter in a field, as upstream's: a range is applied, and the focus
+    /// moves on to the next control (GraphingSettings.xaml.cs:94-100); a
+    /// variable takes its value; an equation is shown if it was hidden, and
+    /// the focus moves on to the next one, a new one after the last
+    /// (EquationTextBox_Submitted, EquationInputArea.xaml.cs:252-286).
     pub fn field_activate(&mut self, fid: ui::Id, cx: &mut Cx) {
-        if (0..4).any(|i| range_field(i) == fid) {
+        if let Some(i) = (0..4).find(|&i| range_field(i) == fid) {
             self.apply_ranges();
+            let next = if i < 3 {
+                self.ranges[i + 1].select_all();
+                range_field(i + 1)
+            } else {
+                id("ranges-apply")
+            };
+            *cx.focus = Some(next);
             return;
         }
-        // Enter plots and moves on to a fresh expression, like upstream.
-        let last = self.rows.last().map(|r| eq_field(r.id)) == Some(fid);
-        let filled = self
-            .rows
-            .last()
-            .is_some_and(|r| !r.edit.text.trim().is_empty());
-        if last
-            && filled
-            && let Some(id) = self.add("")
-        {
-            *cx.focus = Some(eq_field(id));
+        if self.take_value(fid) {
+            return;
+        }
+        let Some(at) = self.rows.iter().position(|r| eq_field(r.id) == fid) else {
+            return;
+        };
+        let eq = self.rows[at].id;
+        if !self.graph.is_line_enabled(eq) {
+            self.update(Msg::Toggle(eq), cx);
+        }
+        let next = match self.rows.get(at + 1) {
+            Some(r) => Some(r.id),
+            None => self.add(""),
+        };
+        if let Some(next) = next {
+            *cx.focus = Some(eq_field(next));
         }
     }
 
@@ -541,8 +619,12 @@ impl GraphPage {
                 None => cx.toast("You can graph up to 14 equations"),
             },
             Msg::Remove(id) => {
+                let Some(at) = self.rows.iter().position(|r| r.id == id) else {
+                    return;
+                };
+                self.popup = None;
                 self.graph.remove_equation(id);
-                self.rows.retain(|r| r.id != id);
+                self.rows.remove(at);
                 self.dirty = true;
                 self.sync_vars();
                 if self.rows.is_empty() {
@@ -550,6 +632,10 @@ impl GraphPage {
                 }
                 self.analysis_inputs_changed();
                 self.fit_after_edit(id);
+                // The equation now in its place has the focus, as
+                // upstream's (EquationInputArea.xaml.cs:403), or the last.
+                let next = self.rows.get(at).or(self.rows.last());
+                *cx.focus = next.map(|r| eq_field(r.id));
             }
             Msg::Toggle(id) => {
                 let on = !self.graph.is_line_enabled(id);
@@ -559,15 +645,28 @@ impl GraphPage {
                 // they were, for when it is shown).
                 self.sync_vars();
             }
-            Msg::Analyze(id) => {
+            Msg::Analyze(eq) => {
+                self.popup = None;
                 self.show_graph = false;
-                self.start_analysis(id);
+                self.start_analysis(eq);
+                // As upstream's panel (KeyGraphFeaturesPanel.xaml.cs:49).
+                *cx.focus = Some(id("an-back"));
             }
             Msg::Back => {
                 self.cancel_analysis();
+                if let Side::Analysis { id, .. } = self.side {
+                    *cx.focus = Some(eq_field(id));
+                }
                 self.side = Side::Equations;
             }
-            Msg::StylePopup(p) => self.popup = p.map(Popup::Style),
+            Msg::StylePopup(p) => {
+                // From the menu, whose row had the focus.
+                if p.is_some() && matches!(self.popup, Some(Popup::Menu(..))) {
+                    *cx.focus = Some(id(("color", 0usize)));
+                }
+                self.popup = p.map(Popup::Style);
+            }
+            Msg::Menu(eq, at) => self.popup = Some(Popup::Menu(eq, at)),
             Msg::Color(id, c) => {
                 if let Some(r) = self.rows.iter_mut().find(|r| r.id == id) {
                     r.color = c;
@@ -606,7 +705,8 @@ impl GraphPage {
                 *cx.focus = Some(canvas_id());
             }
             Msg::Trace(false) => self.end_trace(),
-            Msg::CopyImage => {} // handled by the app (it owns the fonts)
+            // The app's, which owns the fonts; its menu closes.
+            Msg::CopyImage => self.popup = None,
             Msg::ShowGraph(on) => self.show_graph = on,
             Msg::Pad(text) => self.insert(text, cx),
         }
@@ -661,6 +761,12 @@ impl GraphPage {
         use appcore::input::{Focus, FocusKey};
         use appcore::{Key, Named};
         let focus = *cx.focus;
+        if input::opens_menu(kp)
+            && let Some(menu) = focus.and_then(|f| self.menu(f, None))
+        {
+            self.update(menu, cx);
+            return true;
+        }
         if let Key::Named(n) = kp.key {
             if focus == Some(canvas_id()) && self.trace_keys.key(kp, true) {
                 let next = Instant::now() + session::TRACE_TICK;
@@ -1178,41 +1284,49 @@ impl GraphPage {
                 has_err,
                 "Equation",
             );
-            let b = |k: usize| {
-                Rect::new(
+            // For the pointer: the keys have them in the equation's menu
+            // (upstream's have IsTabStop="False", EquationInputArea.xaml).
+            let can = self.actions(eid);
+            let styled = Some(self.popup == Some(Popup::Style(eid)));
+            for (k, (key, icon, name, m, enabled, on)) in [
+                (
+                    "eq-style",
+                    appcore::icons::CHEVRON_DOWN,
+                    STYLE,
+                    Msg::StylePopup(Some(eid)),
+                    can.style,
+                    styled,
+                ),
+                (
+                    "eq-analyze",
+                    appcore::icons::FUNCTION,
+                    ANALYZE,
+                    Msg::Analyze(eid),
+                    can.analyze,
+                    None,
+                ),
+                (
+                    "eq-remove",
+                    appcore::icons::CLOSE,
+                    REMOVE,
+                    Msg::Remove(eid),
+                    can.remove,
+                    None,
+                ),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let r = Rect::new(
                     buttons.x + k as f32 * mg::ROW_BUTTON,
                     buttons.y + mg::ROW_BUTTON_Y,
                     mg::ROW_BUTTON,
                     mg::ROW_BUTTON,
-                )
-            };
-            f.icon_button(
-                id(("eq-style", eid)),
-                b(0),
-                appcore::icons::CHEVRON_DOWN,
-                "Line color and style",
-                msg(Msg::StylePopup(Some(eid))),
-                true,
-                Some(self.popup == Some(Popup::Style(eid))),
-            );
-            f.icon_button(
-                id(("eq-analyze", eid)),
-                b(1),
-                appcore::icons::FUNCTION,
-                "Analyze function",
-                msg(Msg::Analyze(eid)),
-                err.is_none() && !self.rows[i].edit.text.trim().is_empty(),
-                None,
-            );
-            f.icon_button(
-                id(("eq-remove", eid)),
-                b(2),
-                appcore::icons::CLOSE,
-                "Remove equation",
-                msg(Msg::Remove(eid)),
-                true,
-                None,
-            );
+                );
+                let bid = id((key, eid));
+                f.icon_button(bid, r, icon, name, msg(m), enabled, on);
+                f.no_tab_stop(bid);
+            }
             y += mg::ROW_STEP;
             if has_err && let Some(e) = err {
                 let er = Rect::new(
@@ -1797,12 +1911,7 @@ impl GraphPage {
                 Msg::Trace(!self.trace_on),
                 Some(self.trace_on),
             ),
-            (
-                appcore::icons::COPY,
-                "Copy graph image",
-                Msg::CopyImage,
-                None,
-            ),
+            (appcore::icons::COPY, COPY_IMAGE, Msg::CopyImage, None),
             (
                 appcore::icons::SLIDERS,
                 "Graph options",
@@ -1830,6 +1939,52 @@ impl GraphPage {
         let Some(popup) = self.popup else { return };
         let t = f.t;
         match popup {
+            Popup::Menu(eq, at) => {
+                f.scrim(msg(Msg::StylePopup(None)), false);
+                let items = match eq {
+                    Some(eq) => {
+                        let can = self.actions(eq);
+                        vec![
+                            (ANALYZE, Msg::Analyze(eq), can.analyze),
+                            (STYLE, Msg::StylePopup(Some(eq)), can.style),
+                            (REMOVE, Msg::Remove(eq), can.remove),
+                        ]
+                    }
+                    None => vec![(COPY_IMAGE, Msg::CopyImage, true)],
+                };
+                let on = eq.map_or(canvas_id(), eq_field);
+                let on = f.hits.iter().find(|h| h.id == on).map_or(area, |h| h.rect);
+                let (x, y) = at.unwrap_or(match eq {
+                    Some(_) => (on.x, on.bottom() + ctl::MENU_PAD),
+                    None => (on.cx(), on.cy()),
+                });
+                let inset = (ctl::MENU_PAD + ctl::MENU_LABEL_X) * 2.0;
+                let widths = items.iter().map(|i| f.layout(i.0, BODY).width);
+                let w = widths.fold(0.0, f32::max).ceil() + inset;
+                let h = items.len() as f32 * ctl::ROW_H + ctl::MENU_PAD * 2.0;
+                let edge = ctl::MENU_PAD * 2.0;
+                let card = Rect::new(
+                    x.min(area.right() - w - edge),
+                    y.min(area.bottom() - h - edge),
+                    w,
+                    h,
+                );
+                f.card(card, shape::MENU_RADIUS);
+                let rows = items.len();
+                for (i, (label, m, enabled)) in items.into_iter().enumerate() {
+                    let row = card.inset(ctl::MENU_PAD).cell(rows, 1, i, 0, 0.0);
+                    let rid = id(("graph-menu", i));
+                    if enabled {
+                        f.row(rid, row, msg(m), false, label);
+                    } else if let Some(n) = f.node(rid, accesskit::Role::ListBoxOption, label, row)
+                    {
+                        n.disabled = true;
+                    }
+                    let color = if enabled { t.fg } else { t.fg_faint };
+                    let text = row.inset_xy(ctl::MENU_LABEL_X, 0.0);
+                    f.label(text, label, BODY, color, Align::Start);
+                }
+            }
             Popup::Style(eid) => {
                 f.scrim(msg(Msg::StylePopup(None)), false);
                 let anchor = f
@@ -2211,6 +2366,103 @@ mod tests {
         assert!(!g.manual && g.vp == Some(far));
         with_cx(&mut g, &mut focus, |g, cx| g.key(&ctrl('='), cx));
         assert!(g.manual && g.vp != Some(far));
+    }
+
+    /// Enter goes from an equation to the next, and from the last to a new
+    /// one; from a range to the next; and shows a hidden equation.
+    #[test]
+    fn enter_moves_on_to_the_next_field() {
+        let mut g = GraphPage::for_test(session::from_list("y=x;y=2x"));
+        frame_nodes(&mut g);
+        let ids: Vec<EquationId> = g.rows.iter().map(|r| r.id).collect();
+        let mut focus = None;
+        let mut enter = |g: &mut GraphPage, field| {
+            with_cx(g, &mut focus, |g, cx| g.field_activate(field, cx));
+            focus
+        };
+        g.graph.set_line_enabled(ids[0], false);
+        assert_eq!(enter(&mut g, eq_field(ids[0])), Some(eq_field(ids[1])));
+        assert!(g.graph.is_line_enabled(ids[0]));
+        let new = enter(&mut g, eq_field(ids[1]));
+        assert_eq!((g.rows.len(), new), (3, Some(eq_field(g.rows[2].id))));
+        g.popup = Some(Popup::Settings);
+        g.fill_ranges();
+        assert_eq!(enter(&mut g, range_field(0)), Some(range_field(1)));
+        assert_eq!(g.ranges[1].selected_text(), g.ranges[1].text);
+        assert!(!g.ranges[1].text.is_empty());
+        assert_eq!(enter(&mut g, range_field(3)), Some(id("ranges-apply")));
+    }
+
+    /// A variable's field has its text selected as it gets the focus, and
+    /// its value is taken by Enter or as the focus leaves; what is no
+    /// number leaves the value it had.
+    #[test]
+    fn a_value_is_taken_by_enter_and_on_leaving() {
+        let mut g = GraphPage::for_test(session::from_list("y=a*x"));
+        let (a, value) = (var_field("a"), |g: &GraphPage| {
+            g.graph.variable("a").unwrap().value()
+        });
+        let was = value(&g);
+        let type_in = |g: &mut GraphPage, text: &str| {
+            g.field(a).unwrap().type_in(text);
+            with_cx(g, &mut Some(a), |g, cx| g.field_changed(a, cx));
+        };
+        g.focus_moved(Some(a));
+        type_in(&mut g, "3");
+        assert_eq!((g.vars["a"].text.as_str(), value(&g)), ("3", was));
+        with_cx(&mut g, &mut Some(a), |g, cx| g.field_activate(a, cx));
+        assert_eq!(value(&g), 3.0);
+        type_in(&mut g, "0");
+        g.focus_moved(None);
+        assert_eq!(value(&g), 30.0);
+        g.focus_moved(Some(a));
+        type_in(&mut g, "-");
+        g.focus_moved(None);
+        assert_eq!((g.vars["a"].text.as_str(), value(&g)), ("30", 30.0));
+    }
+
+    /// Shift+F10 and the Menu key open an equation's menu, which has what
+    /// its buttons do, off the way of Tab. The equation after one removed
+    /// has the focus, and the empty last one stays; an analysis closed
+    /// gives it back to its equation. The graph's menu copies its image.
+    #[test]
+    fn an_equation_has_a_menu() {
+        use appcore::Named;
+        let mut g = GraphPage::for_test(session::from_list("y=x;y=2x"));
+        let ids: Vec<EquationId> = g.rows.iter().map(|r| r.id).collect();
+        let nodes = frame_nodes(&mut g);
+        for name in [ANALYZE, STYLE, REMOVE] {
+            let mut named = nodes.iter().filter(|n| n.label == name);
+            assert!(named.all(|n| n.clickable && !n.focusable), "{name}");
+        }
+        let mut focus = Some(eq_field(ids[0]));
+        let menu = KeyPress::named(Named::Menu);
+        assert!(with_cx(&mut g, &mut focus, |g, cx| g.key(&menu, cx)));
+        assert!(g.popup == Some(Popup::Menu(Some(ids[0]), None)));
+        with_cx(&mut g, &mut focus, |g, cx| {
+            g.update(Msg::Remove(ids[0]), cx)
+        });
+        assert_eq!(focus, Some(eq_field(ids[1])));
+        assert!(!g.popup_open());
+
+        with_cx(&mut g, &mut focus, |g, cx| {
+            g.update(Msg::Analyze(ids[1]), cx)
+        });
+        assert_eq!(focus, Some(id("an-back")));
+        assert!(with_cx(&mut g, &mut focus, |g, cx| g.close_popup(cx)));
+        assert_eq!(focus, Some(eq_field(ids[1])));
+
+        with_cx(&mut g, &mut focus, |g, cx| {
+            g.update(Msg::Remove(ids[1]), cx)
+        });
+        let empty = g.rows[0].id;
+        assert_eq!(focus, Some(eq_field(empty)));
+        assert!(!g.actions(empty).remove);
+
+        focus = Some(canvas_id());
+        let shift_f10 = KeyPress::named(Named::F(10)).shift();
+        assert!(with_cx(&mut g, &mut focus, |g, cx| g.key(&shift_f10, cx)));
+        assert!(g.popup == Some(Popup::Menu(None, None)));
     }
 
     /// R9-M-05: repeated arrows keep moving the traced point along a steep

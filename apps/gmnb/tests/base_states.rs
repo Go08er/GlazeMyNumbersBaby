@@ -555,32 +555,58 @@ fn states(display: &Path, name: &str, steps: &str, more: &[(&str, &str)]) -> Vec
         .collect()
 }
 
-/// Graphing's keys as Windows Calculator's. Tracing starts with the focus on
-/// the graph, a held arrow moves it, and Escape ends it on its button.
-/// Ctrl+0 goes to the manual view and back. A slider's key keeps it on its
-/// step.
+/// Graphing's keys as Windows Calculator's: Enter goes to the next
+/// equation, or to a new one after the last; the empty last one can't be
+/// removed, and after a removal the next has the focus, as an equation does
+/// after its analysis. Tracing starts with the focus on the graph, a held
+/// arrow moves it, and Escape ends it on its button. Ctrl+0 goes to the
+/// manual view and back. A slider's key keeps it on its step.
 #[test]
 fn graphings_keys_are_windows_calculators() {
     let Some(display) = display() else {
         eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
         return;
     };
-    let steps = "clicktip:Trace;state;focusdown:Right;wait:300;focusup:Right;state;\
-                 focuskey:Escape;state;keys:{ctrl+0};state;keys:{ctrl+0};state";
-    let got = states(
-        &display,
-        "graph-keys",
-        steps,
-        &[("GMNB_EQUATIONS", "x+1;x")],
+    let steps = [
+        "focus:wc-eq-entry;focuskey:<Shift>Return;state",
+        "focuskey:<Shift>Return;state",
+        "action:equation.remove;state",
+        "focus:wc-eq-entry;action:equation.remove;state",
+        "action:equation.analyze;wait:300;state",
+        "press:wc-back;wait:300;state",
+        "clicktip:Trace;state",
+        "focusdown:Right;wait:300;focusup:Right;state",
+        "focuskey:Escape;state",
+        "keys:{ctrl+0};state;keys:{ctrl+0};state",
+    ]
+    .join(";");
+    let more = [("GMNB_EQUATIONS", "x+1;x")];
+    let got = states(&display, "graph-keys", &steps, &more);
+    let focus: Vec<&str> = got.iter().map(|s| s[0].as_str()).collect();
+    assert_eq!(
+        focus[..6],
+        [
+            "focus equation 1",
+            "focus equation 2",
+            "focus equation 2",
+            "focus equation 0",
+            "focus GtkButton",
+            "focus equation 0",
+        ]
     );
-    let (started, moved, ended) = (&got[0], &got[1], &got[2]);
+    let equations: Vec<&str> = got[..4].iter().map(|s| s[2].as_str()).collect();
+    assert_eq!(
+        equations,
+        ["equations 2", "equations 3", "equations 3", "equations 2"]
+    );
+    let (started, moved, ended) = (&got[6], &got[7], &got[8]);
     assert_eq!(started[..2], ["focus GmnbGraphView", "on Trace"]);
     assert_ne!(started[3], "traced nothing");
     assert_ne!(moved[3], started[3]);
     assert_eq!(ended[..2], ["focus Trace", "on "]);
     assert_eq!(ended[3], "traced nothing");
-    assert_eq!(got[3][1], "on Manual view (Ctrl+0)");
-    assert_eq!(got[4][1], "on ");
+    assert_eq!(got[9][1], "on Manual view (Ctrl+0)");
+    assert_eq!(got[10][1], "on ");
 
     let slid = "varfocus;vartype:1.019;varenter;focus:wc-var-slider;focuskey:<Shift>Right;var";
     assert_eq!(variable_steps(&display, "slid", slid, &[]), ["1.1 1.1"]);

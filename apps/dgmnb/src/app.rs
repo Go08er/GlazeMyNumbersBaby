@@ -756,6 +756,10 @@ impl App {
 
     /// Render the graph canvas to a PNG and put it on the clipboard.
     fn copy_graph_image(&mut self) {
+        let (mut cx, _, _, _, graph) = self.cx_parts();
+        if let Some(g) = graph {
+            g.update(graph::Msg::CopyImage, &mut cx);
+        }
         let Some(g) = self.graph.as_mut() else { return };
         let r = g.canvas_rect();
         let scale = self
@@ -1225,8 +1229,18 @@ impl App {
         // is "=", which the key ignores; after clicking DEG, DEG's. The
         // graph's keys, the Scientific 2nd and the window controls leave
         // it where it is, a field's included.
-        self.input.focus = hit.focus_after_press(self.input.focus);
+        let before = self.input.focus;
+        self.input.focus = hit.focus_after_press(before);
         match hit.sense {
+            // A variable's field has its text selected as it gets the
+            // focus (GraphPage::focus_moved); the next click places the
+            // caret.
+            Sense::Text
+                if before != Some(hit.id)
+                    && self
+                        .graph
+                        .as_ref()
+                        .is_some_and(|g| g.is_value_field(hit.id)) => {}
             Sense::Text => {
                 let shift = self.mods.shift_key();
                 if let Some(e) = self.field(hit.id) {
@@ -1243,6 +1257,23 @@ impl App {
         }
         self.sync_ime();
         self.redraw();
+    }
+
+    /// A right click on an equation or the graph: it takes the focus and
+    /// opens its menu.
+    fn graph_menu(&mut self, el: &ActiveEventLoop, x: f32, y: f32) {
+        if self.mode != ViewMode::Graphing || self.settings {
+            return;
+        }
+        let on = self.topmost(x, y).map(|h| h.id);
+        let menu = self.graph.as_ref().zip(on);
+        if let Some(menu) = menu.and_then(|(g, on)| g.menu(on, Some((x, y)))) {
+            self.input.focus = on;
+            self.input.focus_visible = false;
+            self.pointer_event = true;
+            self.update(el, Msg::Graph(menu));
+            self.pointer_event = false;
+        }
     }
 
     fn pointer_released(&mut self, el: &ActiveEventLoop) {
@@ -2510,6 +2541,7 @@ impl ApplicationHandler<UserEvent> for App {
                         if let Some(on) = self.topmost(x, y).map(|h| h.id) {
                             self.open_menu(on, Some((x, y)));
                         }
+                        self.graph_menu(el, x, y);
                     }
                     _ => {}
                 }

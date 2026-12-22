@@ -937,6 +937,8 @@ mod tests {
         for m in [
             crate::graph::Msg::StylePopup(Some(style)),
             crate::graph::Msg::SettingsPopup(true),
+            crate::graph::Msg::Menu(Some(style), None),
+            crate::graph::Msg::Menu(None, Some((500.0, 300.0))),
         ] {
             let what = format!("{m:?}");
             with_cx(|cx| g.update(m, cx));
