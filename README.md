@@ -141,9 +141,10 @@ everywhere. What still differs is in [differences.md](docs/differences.md).
   line's style, its removal) and the graph (copying its image) have one.
 - **A long result:** with the focus on it, Left and Right scroll a result
   that is too long for its place.
-- **Graphing:** Ctrl with plus and minus zoom, and Ctrl+0 goes between the
-  view fitted to the equations and the one you set. Enter in an equation
-  goes to the next. While you trace, held arrows move the point, with
+- **Graphing:** Ctrl with plus and minus zoom. Ctrl+0 fits the view to
+  the equations, and it is fitted again as you edit them; in that view,
+  Ctrl+0 leaves it where it is from then on. Enter in an equation goes to
+  the next. While you trace, held arrows move the point, with
   Shift finely, and Escape ends it.
 - **Date's calendar:** Home and End go to the first and last day of the
   month, Page Up and Page Down a month back or on. Ctrl+Up shows the
