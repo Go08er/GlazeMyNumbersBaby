@@ -48,6 +48,8 @@ pub(crate) struct Rect {
 }
 
 impl Rect {
+    // (Not used yet: for values and signs proven at a point.)
+    #[allow(dead_code)]
     pub(crate) fn point(x: f64, y: f64) -> Rect {
         Rect {
             x: Interval::point(x),
