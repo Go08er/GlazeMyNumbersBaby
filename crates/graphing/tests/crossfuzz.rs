@@ -43,7 +43,7 @@
 //! sampled by the oracle's own checks (`examples/oracle/checks.rs`).
 //!
 //! ```text
-//! cargo test -p graphing --test crossfuzz                         # the default run
+//! cargo test -p graphing --features mpfr-oracle --test crossfuzz  # the default run
 //! cargo test --release -p graphing --features mpfr-oracle --test crossfuzz -- \
 //!     --ignored long_run --nocapture                               # the long run
 //! ```
@@ -784,8 +784,13 @@ impl Report {
     }
 }
 
-/// The default run: a few seconds, in the normal suite.
+/// The default run, in the Graphing checks: always the same few cases, and
+/// against one more view there, the MPFR replay.
 #[test]
+#[cfg_attr(
+    not(feature = "mpfr-oracle"),
+    ignore = "the Graphing checks run it, with the MPFR replay"
+)]
 fn default_run() {
     let seed = env_u64("CROSSFUZZ_SEED").unwrap_or(DEFAULT_SEED);
     let cases = env_u64("CROSSFUZZ_CASES").unwrap_or(DEFAULT_CASES);

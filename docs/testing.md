@@ -30,7 +30,8 @@ TMPDIR=/tmp GMNB_SOUND=null nix develop -c cargo test --workspace --locked
   `reference/calculator`.
 - Some tests are `#[ignore]`d, and neither this command nor CI runs them:
   - long ones, or ones that need the network (a live currency fetch, long
-    fuzz and sweep runs);
+    fuzz and sweep runs; `crossfuzz`'s short run is the graphing checks',
+    below);
   - timing-sensitive ones, whose budget a loaded or a fast machine can
     miss: graphing's speeds (`crates/graphing/tests/perf.rs`, and
     `analysis_is_reasonably_fast` in `analysis.rs`,
