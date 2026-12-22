@@ -13,6 +13,7 @@ use winit::event_loop::EventLoopProxy;
 use crate::app::{Cx, DATA_DIR, Msg as AppMsg, UserEvent};
 use crate::edit::TextEdit;
 use crate::gfx::Rect;
+use crate::menu::{self, Item};
 use crate::ui::{
     self, Align, Arrows, BODY, CAPTION, Frame, KeyLook, RADIUS, SMALL, Style, id, style,
 };
@@ -27,6 +28,8 @@ pub enum Msg {
     Pick(u8, i32),
     Swap,
     Refresh,
+    Copy,
+    Paste,
 }
 
 pub struct ConvPage {
@@ -187,6 +190,12 @@ impl ConvPage {
                 self.picker = None;
                 *cx.focus = None;
             }
+            Msg::Copy => cx.copy(&self.copy_text()),
+            Msg::Paste => {
+                if let Some(text) = cx.paste() {
+                    self.paste(&text);
+                }
+            }
             Msg::Swap => self.vm.swap_units(),
             Msg::Refresh => {
                 if self.vm.start_currency_refresh() {
@@ -194,6 +203,19 @@ impl ConvPage {
                 }
             }
         }
+    }
+
+    /// The menu of a value's field `on`, if it is one: Copy and Paste, the
+    /// value selected first, as upstream's OnContextRequested
+    /// (UnitConverter.xaml.cs:117-135).
+    pub fn menu(&mut self, on: ui::Id, can_paste: bool) -> Option<(ui::Id, Vec<Item>)> {
+        match on {
+            _ if on == value_field(1) => self.vm.activate_value1(),
+            _ if on == value_field(2) => self.vm.activate_value2(),
+            _ => return None,
+        }
+        let items = menu::copy_and_paste(msg(Msg::Copy), msg(Msg::Paste), can_paste);
+        Some((on, items))
     }
 
     fn press(&mut self, id: u32) {

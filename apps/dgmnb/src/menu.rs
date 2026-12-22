@@ -1,0 +1,88 @@
+//! A control's menu: what a right click on it, the Menu key or Shift+F10
+//! opens. The page says what it offers (`CalcPage::menu`,
+//! `ConvPage::menu`); the window opens, draws and closes it.
+
+use appcore::metrics::{calc as mc, controls as ctl, shape};
+
+use crate::app::Msg;
+use crate::gfx::Rect;
+use crate::ui::{Align, Arrows, BODY, Frame, Id, id};
+
+/// One line of a menu: what it says, and what it does. None is one that
+/// can't be chosen now (Paste, with no text to paste).
+pub type Item = (&'static str, Option<Msg>);
+
+pub struct Menu {
+    pub items: Vec<Item>,
+    /// Where it opens, its top left corner if there is room.
+    pub at: (f32, f32),
+    /// What gets the focus back as it closes.
+    pub back: Option<Id>,
+}
+
+/// Copy, and Paste if there is text to paste.
+pub fn copy_and_paste(copy: Msg, paste: Msg, can_paste: bool) -> Vec<Item> {
+    vec![("Copy", Some(copy)), ("Paste", can_paste.then_some(paste))]
+}
+
+impl Menu {
+    /// Draws it over everything in `area`.
+    pub fn draw(&self, f: &mut Frame, area: Rect) {
+        let t = f.t;
+        let label_w = self
+            .items
+            .iter()
+            .map(|(label, _)| f.text.width(label, BODY))
+            .fold(0.0, f32::max);
+        let pad = ctl::MENU_PAD * 2.0;
+        let w = (label_w + ctl::MENU_LABEL_X * 2.0 + pad).max(mc::DISPLAY_MENU.0);
+        let h = self.items.len() as f32 * ctl::ROW_H + pad;
+        // Kept inside the window, as far from its edges as ever.
+        let (gap_x, gap_y) = (
+            mc::DISPLAY_MENU_EDGE.0 - mc::DISPLAY_MENU.0,
+            mc::DISPLAY_MENU_EDGE.1 - mc::DISPLAY_MENU.1,
+        );
+        f.scrim(Msg::CloseMenu, false);
+        let r = Rect::new(
+            self.at.0.min(area.right() - w - gap_x).max(area.x),
+            self.at.1.min(area.bottom() - h - gap_y).max(area.y),
+            w,
+            h,
+        );
+        f.card(r, shape::MENU_RADIUS);
+        f.arrows(Some(Arrows::List(id("menu"))));
+        for (i, (label, msg)) in self.items.iter().enumerate() {
+            let row = Rect::new(
+                r.x + ctl::MENU_PAD,
+                r.y + ctl::MENU_PAD + i as f32 * ctl::ROW_H,
+                r.w - pad,
+                ctl::ROW_H,
+            );
+            let color = match msg {
+                Some(m) => {
+                    f.row(item(i), row, m.clone(), false, label);
+                    t.fg
+                }
+                None => {
+                    if let Some(n) = f.node(item(i), accesskit::Role::ListBoxOption, label, row) {
+                        n.disabled = true;
+                    }
+                    t.fg_faint
+                }
+            };
+            f.label(
+                row.inset_xy(ctl::MENU_LABEL_X, 0.0),
+                label,
+                BODY,
+                color,
+                Align::Start,
+            );
+        }
+        f.arrows(None);
+    }
+}
+
+/// The `i`th line's row.
+fn item(i: usize) -> Id {
+    id(("menu", i))
+}

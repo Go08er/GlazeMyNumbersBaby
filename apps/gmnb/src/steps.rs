@@ -77,6 +77,12 @@
 //!   when it is not;
 //! - `focusnext:<type>`: the keyboard's focus given to the first widget of
 //!   that type on screen that takes it (`GtkDropDown`), as Tab to it would;
+//!   `focuskeys:<script>`: each key given to the key controllers of what has
+//!   the focus and of what holds it, the window's or the open popover's
+//!   first, as GTK gives them a key (GTK's own bindings don't run);
+//!   `menu`: the open menu's lines, a line `GMNB_STEPS: menu <line> |
+//!   <line>` (one that is off in brackets; `none` if none is open);
+//!   `menuline:<line>`: that line chosen, as a click on it;
 //! - `sidebar`: a line `GMNB_STEPS: sidebar open` or `GMNB_STEPS: sidebar
 //!   closed`;
 //! - `mode`: the mode showing, a line `GMNB_STEPS: mode <mode>` (as
@@ -133,6 +139,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use adw::prelude::*;
+use gtk::glib::translate::IntoGlib;
 use gtk::{gdk, glib};
 
 use crate::widgets::keypad::Keypad;
@@ -178,6 +185,9 @@ enum Step {
     Unfocus,
     Focused,
     FocusNext(String),
+    FocusKeys(String),
+    Menu,
+    MenuLine(String),
     FocusRow(String),
     FocusedRow,
     Sidebar,
@@ -219,6 +229,7 @@ fn parse(spec: &str) -> VecDeque<Step> {
                 "backtab" => return Some(Step::BackTab),
                 "unfocus" => return Some(Step::Unfocus),
                 "focused" => return Some(Step::Focused),
+                "menu" => return Some(Step::Menu),
                 "focusedrow" => return Some(Step::FocusedRow),
                 "sidebar" => return Some(Step::Sidebar),
                 "mode" => return Some(Step::Mode),
@@ -249,6 +260,8 @@ fn parse(spec: &str) -> VecDeque<Step> {
                 "keyup" => Step::KeyEdges(arg.to_string(), true),
                 "goto" => Step::Goto(arg.trim().to_string()),
                 "focusnext" => Step::FocusNext(arg.trim().to_string()),
+                "focuskeys" => Step::FocusKeys(arg.to_string()),
+                "menuline" => Step::MenuLine(arg.trim().to_string()),
                 "showtab" => Step::ShowTab(arg.trim().to_string()),
                 "clicktip" => Step::ClickTip(arg.trim().to_string()),
                 "size" => {
@@ -384,6 +397,32 @@ fn next(win: Rc<Window>, steps: std::cell::RefCell<VecDeque<Step>>, gap: u64) {
                 .any(|w| w.grab_focus());
             if !there {
                 eprintln!("GMNB_STEPS: no {kind} takes the focus");
+            }
+        }
+        Step::FocusKeys(keys) => {
+            for kp in appcore::input::parse_key_script(&keys) {
+                press_focused(&win, &kp);
+            }
+        }
+        Step::Menu | Step::MenuLine(_) => {
+            let lines: Vec<gtk::Button> = crate::menu::lines();
+            let says = |b: &gtk::Button| b.label().unwrap_or_default().to_string();
+            if let Step::MenuLine(line) = &step {
+                match lines.iter().find(|b| says(b) == *line && b.is_sensitive()) {
+                    Some(b) => b.emit_clicked(),
+                    None => eprintln!("GMNB_STEPS: no menu line {line}"),
+                }
+            } else if lines.is_empty() {
+                eprintln!("GMNB_STEPS: menu none");
+            } else {
+                let lines: Vec<String> = lines
+                    .iter()
+                    .map(|b| match b.is_sensitive() {
+                        true => says(b),
+                        false => format!("({})", says(b)),
+                    })
+                    .collect();
+                eprintln!("GMNB_STEPS: menu {}", lines.join(" | "));
             }
         }
         Step::ClickTip(tip) => {
@@ -975,6 +1014,44 @@ fn widgets(root: &gtk::Widget) -> Vec<gtk::Widget> {
         out.push(w);
     }
     out
+}
+
+/// Gives `kp` to the key controllers of what has the focus, as GTK gives
+/// them a key, until one takes it: from the window (or the open popover,
+/// which holds the keyboard) to the focus in the capture phase, then back.
+fn press_focused(win: &Window, kp: &appcore::KeyPress) {
+    use appcore::{Key, Named};
+    let name = match kp.key {
+        Key::Char(' ') => "space".to_string(),
+        Key::Char(c) => c.to_string(),
+        Key::Named(Named::Enter) => "Return".to_string(),
+        Key::Named(Named::F(n)) => format!("F{n}"),
+        Key::Named(named) => format!("{named:?}"),
+    };
+    let Some(key) = gdk::Key::from_name(&name) else {
+        eprintln!("GMNB_STEPS: what key is {name}?");
+        return;
+    };
+    let mut mods = gdk::ModifierType::empty();
+    mods.set(gdk::ModifierType::CONTROL_MASK, kp.ctrl);
+    mods.set(gdk::ModifierType::SHIFT_MASK, kp.shift);
+    mods.set(gdk::ModifierType::ALT_MASK, kp.alt);
+    let focus = gtk::prelude::RootExt::focus(win.widget().upcast_ref::<gtk::Window>());
+    let mut inwards: Vec<gtk::Widget> = Vec::new();
+    for w in std::iter::successors(focus, |w| w.parent()) {
+        inwards.push(w.clone());
+        if w.is::<gtk::Popover>() {
+            break;
+        }
+    }
+    let takes = |w: &gtk::Widget, capture: bool| {
+        let all = w.observe_controllers();
+        let keys = all.into_iter().filter_map(Result::ok);
+        keys.filter_map(|c| c.downcast::<gtk::EventControllerKey>().ok())
+            .filter(|c| (c.propagation_phase() == gtk::PropagationPhase::Capture) == capture)
+            .any(|c| c.emit_by_name::<bool>("key-pressed", &[&key.into_glib(), &0u32, &mods]))
+    };
+    let _ = inwards.iter().rev().any(|w| takes(w, true)) || inwards.iter().any(|w| takes(w, false));
 }
 
 /// The first widget in `root` (itself included) that `wanted` says is it,

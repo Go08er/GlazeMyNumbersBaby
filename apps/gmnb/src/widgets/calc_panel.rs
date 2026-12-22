@@ -9,6 +9,7 @@ use gtk::glib;
 
 use super::fit::{self, FitLabel};
 use super::icon::paths;
+use crate::menu;
 use crate::theme::Hub;
 use crate::window::{follow_icon, icon_button, scroller};
 
@@ -23,10 +24,12 @@ pub enum MemOp {
 #[derive(Default)]
 struct Handlers {
     history_recall: Option<Box<dyn Fn(usize)>>,
+    /// An item's result, to copy.
+    history_copy: Option<Copied>,
     history_delete: Option<Box<dyn Fn(usize)>>,
     history_clear: Option<Box<dyn Fn()>>,
     /// An item's operation, and the button on it that asked for it (none
-    /// for a recall by its row).
+    /// for its row's recall and its menu).
     memory_op: Option<MemoryOp>,
     memory_clear_all: Option<Box<dyn Fn()>>,
     /// The tab just shown, whichever way it was chosen.
@@ -52,21 +55,25 @@ pub struct CalcPanel {
     /// an earlier one's row is dropped ([`CalcPanel::history_row_current`]).
     history: RefCell<Vec<HistoryEntry>>,
     history_shown: std::cell::Cell<u64>,
-    /// A History item's context menu while open: closed and let go of
-    /// when the items are shown anew, so that no menu outlives its row.
-    history_menu: RefCell<Option<gtk::Popover>>,
     /// What activating each History and Memory row does (recall it), by
     /// row, for the list's row-activated ([`CalcPanel::activate_row`]).
     history_actions: RefCell<Vec<(gtk::ListBoxRow, RowAction)>>,
     memory_actions: RefCell<Vec<(gtk::ListBoxRow, RowAction)>>,
-    /// Each Memory row's own buttons (MC, M+, M−), by row.
-    memory_buttons: RefCell<Vec<Vec<gtk::Button>>>,
 }
+
+/// What a Memory item's own buttons do, and its menu (Memory.xaml:21-46):
+/// the button's label, the operation and its name.
+const MEMORY_ITEM: [(&str, MemOp, &str); 3] = [
+    ("MC", MemOp::Clear, "Clear memory item"),
+    ("M+", MemOp::Add, "Add to memory item"),
+    ("M−", MemOp::Subtract, "Subtract from memory item"),
+];
 
 /// What activating a row does, given the row.
 type RowAction = Rc<dyn Fn(&gtk::ListBoxRow)>;
 /// What the tab just shown is told by: its name.
 type TabShown = Box<dyn Fn(&str)>;
+type Copied = Box<dyn Fn(&str)>;
 type MemoryOp = Box<dyn Fn(usize, MemOp, Option<&gtk::Widget>)>;
 
 /// One line of a row, right-aligned, `height` px high (the text centred in
@@ -239,10 +246,8 @@ impl CalcPanel {
             memory_len: Default::default(),
             history: RefCell::default(),
             history_shown: Default::default(),
-            history_menu: RefCell::default(),
             history_actions: RefCell::default(),
             memory_actions: RefCell::default(),
-            memory_buttons: RefCell::default(),
         });
 
         // A row is activated through its list's row-activated, whichever
@@ -328,13 +333,9 @@ impl CalcPanel {
             .any(|g| g.is_mapped() && g.grab_focus())
     }
 
-    /// Where the keyboard focus is in `list`, if it is: the row's place
-    /// and, if it is on one of the row's own `buttons`, which. (A row's
+    /// The row of `list` that has the keyboard's focus, by its place. (Its
     /// open menu is in the row.)
-    fn focus_in(
-        list: &gtk::ListBox,
-        buttons: &[Vec<gtk::Button>],
-    ) -> Option<(usize, Option<usize>)> {
+    fn focus_in(list: &gtk::ListBox) -> Option<usize> {
         let focus = list.root().and_then(|r| r.focus())?;
         let row = focus
             .downcast_ref::<gtk::ListBoxRow>()
@@ -347,12 +348,7 @@ impl CalcPanel {
         if row.parent().as_ref() != Some(list.upcast_ref()) {
             return None;
         }
-        let i = usize::try_from(row.index()).ok()?;
-        let button = buttons.get(i).and_then(|row| {
-            row.iter()
-                .position(|b| b.upcast_ref::<gtk::Widget>() == &focus)
-        });
-        Some((i, button))
+        usize::try_from(row.index()).ok()
     }
 
     /// Takes the keyboard focus off `list`'s rows, which are about to go.
@@ -404,6 +400,9 @@ impl CalcPanel {
 
     pub fn connect_history_recall(&self, f: impl Fn(usize) + 'static) {
         self.handlers.borrow_mut().history_recall = Some(Box::new(f));
+    }
+    pub fn connect_history_copy(&self, f: impl Fn(&str) + 'static) {
+        self.handlers.borrow_mut().history_copy = Some(Box::new(f));
     }
     pub fn connect_history_delete(&self, f: impl Fn(usize) + 'static) {
         self.handlers.borrow_mut().history_delete = Some(Box::new(f));
@@ -463,7 +462,9 @@ impl CalcPanel {
     /// list, or on the button that clears it, and no item is left: the
     /// page says where it goes then.
     pub fn set_history(self: &Rc<Self>, items: &[HistoryEntry]) -> bool {
-        let focused = Self::focus_in(&self.history_list, &[]);
+        // An open item menu goes with its row.
+        menu::close();
+        let focused = Self::focus_in(&self.history_list);
         if focused.is_some() {
             Self::let_go(&self.history_list);
         }
@@ -474,12 +475,6 @@ impl CalcPanel {
         let shown = self.history_shown.get().wrapping_add(1);
         self.history_shown.set(shown);
         self.history.replace(items.to_vec());
-        // An open item menu goes with its row (which holds it, and must
-        // not be let go of holding it).
-        if let Some(menu) = self.history_menu.take() {
-            menu.popdown();
-            menu.unparent();
-        }
         self.history_list.remove_all();
         self.history_actions.borrow_mut().clear();
         // remove_all() also drops the placeholder, so re-attach it.
@@ -511,6 +506,8 @@ impl CalcPanel {
             let delete = icon_button(paths::CLOSE, "Delete");
             delete.remove_css_class("wc-icon-button");
             delete.add_css_class("wc-hist-delete");
+            // No stop for the keyboard: the row's menu has it.
+            delete.set_focusable(false);
             delete.set_halign(gtk::Align::End);
             delete.set_valign(gtk::Align::Start);
             delete.set_margin_top(mp::DELETE_TOP as i32);
@@ -542,10 +539,9 @@ impl CalcPanel {
             self.history_actions
                 .borrow_mut()
                 .push((row.clone(), recall));
-            {
-                let weak = Rc::downgrade(self);
-                let (row, item_id) = (row.downgrade(), id.clone());
-                delete.connect_clicked(move |_| {
+            let remove: Rc<dyn Fn()> = {
+                let (weak, row, item_id) = (Rc::downgrade(self), row.downgrade(), id.clone());
+                Rc::new(move || {
                     let (shown, i, entry) = &*item_id;
                     if let (Some(p), Some(row)) = (weak.upgrade(), row.upgrade())
                         && p.history_row_current(*shown, *i, entry, &row)
@@ -553,80 +549,43 @@ impl CalcPanel {
                     {
                         f(*i);
                     }
-                });
-            }
-            // Context menu → delete.
-            let click = gtk::GestureClick::builder().button(3).build();
-            let weak = Rc::downgrade(self);
-            let anchor = row.downgrade();
-            let item_id = id.clone();
-            click.connect_pressed(move |_, _, x, y| {
-                let (Some(p), Some(anchor)) = (weak.upgrade(), anchor.upgrade()) else {
-                    return;
-                };
-                let del = gtk::Button::with_label("Delete");
-                del.add_css_class("flat");
-                let pop = gtk::Popover::builder().child(&del).has_arrow(false).build();
-                crate::window::own_keys(&pop);
-                pop.set_parent(&anchor);
-                pop.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
-                // Weak popover and row: they hold this button.
-                let (pop_, row) = (pop.downgrade(), anchor.downgrade());
-                let weak = Rc::downgrade(&p);
-                let item_id = item_id.clone();
-                del.connect_clicked(move |_| {
-                    if let Some(pop) = pop_.upgrade() {
-                        pop.popdown();
-                    }
-                    let (shown, i, entry) = &*item_id;
-                    if let (Some(p), Some(row)) = (weak.upgrade(), row.upgrade())
-                        && p.history_row_current(*shown, *i, entry, &row)
-                        && let Some(f) = &p.handlers.borrow().history_delete
-                    {
-                        f(*i);
-                    }
-                });
-                let weak = Rc::downgrade(&p);
-                pop.connect_closed(move |pop| {
-                    if let Some(p) = weak.upgrade() {
-                        let mut menu = p.history_menu.borrow_mut();
-                        if menu.as_ref() == Some(pop) {
-                            menu.take();
-                        }
-                    }
-                    let pop = pop.clone();
-                    glib::idle_add_local_once(move || pop.unparent());
-                });
-                if let Some(old) = p.history_menu.replace(Some(pop.clone())) {
-                    old.popdown();
-                    old.unparent();
-                }
-                pop.popup();
+                })
+            };
+            delete.connect_clicked({
+                let remove = remove.clone();
+                move |_| remove()
             });
-            row.add_controller(click);
-            // The context menu's Delete, which only a right click opens,
-            // for assistive technology: history.delete. After the request
-            // is answered, as it rebuilds this list, and only if this row
-            // still holds its item then (R16 Q1).
+            // Its menu (HistoryList.xaml:52-61): Copy, the result, and
+            // Delete.
             let weak = Rc::downgrade(self);
-            crate::a11y::operable(&row, "history", "delete", move |r| {
-                let (weak, row, item_id) = (weak.clone(), r.downgrade(), id.clone());
-                glib::idle_add_local_once(move || {
-                    let (shown, i, entry) = &*item_id;
-                    if let (Some(p), Some(row)) = (weak.upgrade(), row.upgrade())
-                        && p.history_row_current(*shown, *i, entry, &row)
-                        && let Some(f) = &p.handlers.borrow().history_delete
+            let delete_item = remove.clone();
+            menu::attach(&row, move |_| {
+                let (weak, id) = (weak.clone(), id.clone());
+                let copy = move || {
+                    if let Some(p) = weak.upgrade()
+                        && let Some(f) = &p.handlers.borrow().history_copy
                     {
-                        f(*i);
+                        f(&id.2.result);
                     }
-                });
+                };
+                vec![
+                    ("Copy", Some(Rc::new(copy) as Rc<dyn Fn()>)),
+                    ("Delete", Some(delete_item.clone())),
+                ]
+            });
+            // Its Delete for assistive technology: history.delete. After the
+            // request is answered, as it rebuilds this list, and only if
+            // this row still holds its item then (R16 Q1).
+            crate::a11y::operable(&row, "history", "delete", move |_| {
+                let remove = remove.clone();
+                glib::idle_add_local_once(move || remove());
             });
             self.history_list.append(&row);
         }
         self.sync_trash();
         match focused {
             Some(_) if items.is_empty() => true,
-            Some((row, _)) => {
+            Some(row) => {
                 let to = appcore::input::item_after(row, was, items.len());
                 if let Some(row) = self.history_list.row_at_index(to as i32) {
                     row.grab_focus();
@@ -637,12 +596,12 @@ impl CalcPanel {
         }
     }
 
-    /// Shows `items`; the focus follows as in [`CalcPanel::set_history`],
-    /// on the same button of the row if it was on one (M+ pressed again
-    /// adds again). True if the focus was in the list, or on the button
-    /// that clears it, and no item is left.
+    /// Shows `items`; the focus follows as in [`CalcPanel::set_history`].
+    /// True if the focus was in the list, or on the button that clears it,
+    /// and no item is left.
     pub fn set_memory(self: &Rc<Self>, items: &[String]) -> bool {
-        let focused = Self::focus_in(&self.memory_list, &self.memory_buttons.borrow());
+        menu::close();
+        let focused = Self::focus_in(&self.memory_list);
         if focused.is_some() {
             Self::let_go(&self.memory_list);
         }
@@ -652,7 +611,6 @@ impl CalcPanel {
         self.memory_len.set(items.len());
         self.memory_list.remove_all();
         self.memory_actions.borrow_mut().clear();
-        let mut buttons = Vec::with_capacity(items.len());
         let empty = empty_state("There's nothing saved in memory");
         crate::window::exact_text(&empty);
         self.memory_list.set_placeholder(Some(&empty));
@@ -670,13 +628,10 @@ impl CalcPanel {
             actions.set_halign(gtk::Align::End);
             actions.set_width_request(mp::MEMORY_BUTTONS_W as i32);
             actions.add_css_class("wc-mem-actions");
-            let mut own = Vec::with_capacity(3);
-            for (text, op, tip) in [
-                ("MC", MemOp::Clear, "Clear memory item"),
-                ("M+", MemOp::Add, "Add to memory item"),
-                ("M−", MemOp::Subtract, "Subtract from memory item"),
-            ] {
+            for (text, op, tip) in MEMORY_ITEM {
                 let b = gtk::Button::with_label(text);
+                // No stop for the keyboard: the row's menu has it.
+                b.set_focusable(false);
                 b.add_css_class("wc-mem-small");
                 b.set_tooltip_text(Some(tip));
                 crate::a11y::name_button(&b, tip);
@@ -689,9 +644,7 @@ impl CalcPanel {
                     }
                 });
                 actions.append(&b);
-                own.push(b);
             }
-            buttons.push(own);
             let b = gtk::Box::new(gtk::Orientation::Vertical, 0);
             b.append(&label);
             b.append(&actions);
@@ -707,24 +660,30 @@ impl CalcPanel {
                 }
             });
             self.memory_actions.borrow_mut().push((row.clone(), recall));
+            let weak = Rc::downgrade(self);
+            menu::attach(&row, move |_| {
+                let line = |(_, op, name)| {
+                    let weak = weak.clone();
+                    let does = move || {
+                        if let Some(p) = weak.upgrade()
+                            && let Some(f) = &p.handlers.borrow().memory_op
+                        {
+                            f(i, op, None);
+                        }
+                    };
+                    (name, Some(Rc::new(does) as Rc<dyn Fn()>))
+                };
+                MEMORY_ITEM.into_iter().map(line).collect()
+            });
             self.memory_list.append(&row);
         }
         self.sync_trash();
-        self.memory_buttons.replace(buttons);
         match focused {
             Some(_) if items.is_empty() => true,
-            Some((row, button)) => {
+            Some(row) => {
                 let to = appcore::input::item_after(row, was, items.len());
-                let own = self.memory_buttons.borrow();
-                match button.and_then(|j| own.get(to).and_then(|b| b.get(j))) {
-                    Some(b) => {
-                        b.grab_focus();
-                    }
-                    None => {
-                        if let Some(row) = self.memory_list.row_at_index(to as i32) {
-                            row.grab_focus();
-                        }
-                    }
+                if let Some(row) = self.memory_list.row_at_index(to as i32) {
+                    row.grab_focus();
                 }
                 false
             }

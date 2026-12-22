@@ -37,6 +37,13 @@ const GUARDED: &str = "gmnb-bounded-paste";
 /// The text formats read, best first.
 const TEXT_TYPES: [&str; 2] = ["text/plain;charset=utf-8", "text/plain"];
 
+/// Whether the clipboard has text to paste (what a menu's Paste is offered
+/// by).
+pub fn has_text(widget: &impl IsA<gtk::Widget>) -> bool {
+    let formats = widget.clipboard().formats();
+    TEXT_TYPES.iter().any(|t| formats.contain_mime_type(t))
+}
+
 /// The text on `clipboard`, cut to [`MAX_PASTE_BYTES`] (at a character
 /// boundary) while it is read. `None` if it has no text.
 pub async fn read_text(clipboard: &gdk::Clipboard) -> Option<String> {

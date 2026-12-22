@@ -536,6 +536,23 @@ impl<'a, 'p> Frame<'a, 'p> {
         }
     }
 
+    /// Takes the control just recorded, `id`, out of the keyboard's way: a
+    /// row's own small button, which the row's menu offers too (upstream's
+    /// `MemoryHoverButtonStyle` has `IsTabStop` False, App.xaml:1198-1204,
+    /// and its History rows show Delete to a swipe alone). A pointer and
+    /// assistive technology still press it.
+    pub fn no_focus(&mut self, id: Id) {
+        if let Some(h) = self.hits.last_mut().filter(|h| h.id == id) {
+            h.focusable = false;
+            h.arrows = None;
+        }
+        if let Some(n) = self.nodes.as_mut().and_then(|v| v.last_mut())
+            && n.id == id
+        {
+            n.focusable = false;
+        }
+    }
+
     /// Keeps a pointer press on the control just recorded, `id`, from
     /// focusing it ([`Hit::focus_after_press`]): the focus stays where it
     /// was. For the graph's keys, which type into the focused equation

@@ -1177,6 +1177,60 @@ fn the_focus_lands_where_windows_calculators_does() {
     );
 }
 
+/// The Menu key and Shift+F10 open the focused control's menu: the
+/// result's, a History item's (Delete, of the only one, leaves the focus on
+/// the History tab), a Memory item's; and with an error showing the Memory
+/// list is off, but still cleared by the button under it
+/// (Memory.xaml:21-46, 56-63, 126-135; HistoryList.xaml:52-61). Only a
+/// right click opened the first two; a Memory item had none.
+#[test]
+fn the_menu_key_opens_the_focused_controls_menu() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    let err = run(
+        &display,
+        &[
+            ("GMNB_SIZE", "900x700"),
+            ("GMNB_STEPS_AFTER_MS", "800"),
+            (
+                "GMNB_STEPS",
+                "keys:1+1={ctrl+m};focuskeys:{menu};wait:300;menu;menuline:Copy;wait:300;menu;\
+                 focused;\
+                 focusnext:GtkListBoxRow;focuskeys:{shift+f10};wait:300;menu;menuline:Delete;\
+                 wait:300;menu;focused;\
+                 showtab:memory;wait:300;focusnext:GtkListBoxRow;focuskeys:{menu};wait:300;menu;\
+                 menuline:Clear memory item;wait:300;menu;focused;\
+                 keys:5{ctrl+m}/0=;focusnext:GtkListBoxRow;\
+                 clicktip:Clear all memory (Ctrl+L);wait:300;\
+                 clicktip:Clear all memory (Ctrl+L);quit",
+            ),
+        ],
+        25_000,
+    );
+    let seen = told(&err, &["menu", "focus"]);
+    assert!(seen[0].starts_with("Copy | "), "{err}");
+    assert_eq!(
+        seen[1..],
+        [
+            "none",
+            "GmnbDisplay",
+            "Copy | Delete",
+            "none",
+            "GtkToggleButton",
+            "Clear memory item | Add to memory item | Subtract from memory item",
+            "none",
+            "GtkButton"
+        ],
+        "{err}"
+    );
+    // The error's list is off, and then empty: only MC is left, off too.
+    let list = err.matches("no GtkListBoxRow takes the focus").count();
+    let clear = err.matches("Clear all memory (Ctrl+L) is insensitive");
+    assert_eq!((list, clear.count()), (1, 1), "{err}");
+}
+
 /// The docked lists show the sheet's last list again when an empty history
 /// is cleared (Calculator.xaml.cs:191), as Windows Calculator's do; and the
 /// focus, if it was in the list that goes, is then on the tab of the one

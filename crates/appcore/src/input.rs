@@ -24,6 +24,8 @@ pub enum Named {
     Down,
     Left,
     Right,
+    /// The key that opens the focused control's menu.
+    Menu,
     /// F1…F24.
     F(u8),
 }
@@ -513,6 +515,14 @@ pub fn selects_value(kp: &KeyPress) -> bool {
     kp.key == Key::Char(' ') && !kp.alt
 }
 
+/// Whether `kp` opens the focused control's menu, as a right click on it
+/// does: the Menu key, or Shift+F10 (what Windows raises `ContextRequested`
+/// for from the keyboard).
+pub fn opens_menu(kp: &KeyPress) -> bool {
+    let plain = !kp.ctrl && !kp.alt;
+    plain && (kp.is(Named::Menu) || kp.shift && kp.is(Named::F(10)))
+}
+
 /// The arrows, Home/End and Page Up/Down.
 fn is_navigation(key: Named) -> bool {
     matches!(
@@ -742,6 +752,7 @@ pub fn parse_chord(chord: &str) -> Option<KeyPress> {
                     "delete" => Key::Named(Named::Delete),
                     "insert" => Key::Named(Named::Insert),
                     "tab" => Key::Named(Named::Tab),
+                    "menu" => Key::Named(Named::Menu),
                     "plus" => Key::Char('+'),
                     "minus" => Key::Char('-'),
                     f if f.len() > 1 && f.starts_with('f') && f[1..].parse::<u8>().is_ok() => {
@@ -807,6 +818,13 @@ mod tests {
         assert_eq!(vm.display_value(), format!("1{DECIMAL_SEPARATOR}5"));
         let config = unitconv::ViewModelConfig::default();
         assert_eq!(config.number_format.decimal_separator, DECIMAL_SEPARATOR);
+    }
+
+    #[test]
+    fn a_menu_opens_by_its_key_or_shift_f10() {
+        let opens = |chord: &str| opens_menu(&parse_chord(chord).unwrap());
+        assert!(opens("menu") && opens("shift+f10"));
+        assert!(!opens("f10") && !opens("ctrl+shift+f10") && !opens("alt+menu"));
     }
 
     #[test]

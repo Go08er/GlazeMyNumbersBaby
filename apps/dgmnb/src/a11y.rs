@@ -863,7 +863,6 @@ mod tests {
         use crate::calc::Popup;
         for (mode, popup) in [
             (calcvm::CalcMode::Standard, Popup::Panel),
-            (calcvm::CalcMode::Standard, Popup::DisplayMenu(600.0, 200.0)),
             (calcvm::CalcMode::Scientific, Popup::Trig),
             (calcvm::CalcMode::Scientific, Popup::Functions),
             (calcvm::CalcMode::Programmer, Popup::Bitwise),
@@ -889,6 +888,20 @@ mod tests {
                 }
             });
         }
+
+        let menu = crate::menu::Menu {
+            items: p.menu(crate::calc::result(), true).expect("a menu").1,
+            at: (600.0, 200.0),
+            back: None,
+        };
+        check_modal("the result's menu", |f, r, page, over| {
+            if page {
+                p.view(f, r, false);
+            }
+            if over {
+                menu.draw(f, r);
+            }
+        });
 
         let mut c = crate::conv::ConvPage::new(None);
         with_cx(|cx| c.update(crate::conv::Msg::Units(Some(1)), cx));
@@ -1126,7 +1139,7 @@ mod tests {
                 keep(&what, frame_nodes(|f, _| p.view(f, wide, false)).1);
                 keep(&what, frame_nodes(|f, _| p.view(f, narrow, false)).1);
                 let popups: &[Popup] = match mode {
-                    CalcMode::Standard => &[Popup::Panel, Popup::DisplayMenu(300.0, 200.0)],
+                    CalcMode::Standard => &[Popup::Panel],
                     CalcMode::Scientific => &[Popup::Trig, Popup::Functions, Popup::Panel],
                     CalcMode::Programmer => &[Popup::Bitwise, Popup::Shift, Popup::Panel],
                 };
@@ -1136,6 +1149,13 @@ mod tests {
                     let what = format!("{what} {popup:?}");
                     keep(&what, frame_nodes(|f, _| p.overlay(f, r)).1);
                 }
+                let menu = crate::menu::Menu {
+                    items: p.menu(crate::calc::result(), true).expect("a menu").1,
+                    at: (300.0, 200.0),
+                    back: None,
+                };
+                let what = format!("{what} menu");
+                keep(&what, frame_nodes(|f, _| menu.draw(f, wide)).1);
             }
         }
         let mut c = crate::conv::ConvPage::new(None);
@@ -1230,7 +1250,6 @@ mod tests {
         assert!(!flag("Standard", id("mem-toggle")));
         assert!(!flag("Standard", id(("hist", 0usize))));
         assert!(!flag("Programmer", id(("memrow", 0usize))));
-        assert!(!flag("Programmer", id(("memop", 0usize, 0usize))));
         assert!(!flag("Scientific", id(("keypad", KEY_SECOND))));
         assert!(!flag("Scientific", id("trig-btn")));
         assert!(!flag("Scientific Trig", id(("trig", KEY_TRIG_SECOND))));
@@ -1611,8 +1630,7 @@ mod tests {
     /// as upstream's does (HistoryList.xaml.cs:71-95, Memory.xaml.cs:68-93,
     /// Calculator.xaml.cs:714-744): on the item now in its place, or the
     /// last one; on the History tab, or on M+, when none is left.
-    /// Whatever made it go: the item's own button, the list's clear
-    /// button, Ctrl+Shift+D or Ctrl+L with the focus on the keypad's MC.
+    /// Whatever made it go: the item's menu, the list's clear button, Ctrl+Shift+D or Ctrl+L with the focus on the keypad's MC.
     /// And each time on a control the next frame has.
     #[test]
     fn the_focus_follows_a_history_or_memory_item_that_goes() {
@@ -1649,11 +1667,7 @@ mod tests {
             );
             focus
         }
-        let (hist, del) = (|i: usize| id(("hist", i)), |i: usize| id(("hist-del", i)));
-        let (mem, op) = (
-            |i: usize| id(("memrow", i)),
-            |i: usize, j: usize| id(("memop", i, j)),
-        );
+        let (hist, mem) = (|i: usize| id(("hist", i)), |i: usize| id(("memrow", i)));
         let (tab, add) = (id("tab-history"), id(("mem", B::MemoryAdd as u32)));
         let five = id(("keypad", B::Five.id()));
         let mut p = CalcPage::new(None);
@@ -1664,20 +1678,18 @@ mod tests {
             assert_eq!(p.vm.history().len(), 3);
         };
         three(&mut p);
-        // An item's Delete: the one now in its place; the last one's: the
-        // last; the only one's: the History tab.
+        // An item's Delete, in its menu: the one now in its place; the last
+        // one's: the last; the only one's: the History tab.
         let remove = |i| Do::Msg(Msg::HistoryRemove(i));
-        assert_eq!(go(&mut p, del(1), remove(1)), del(1));
-        assert_eq!(go(&mut p, del(1), remove(1)), del(0));
-        assert_eq!(go(&mut p, del(0), remove(0)), tab);
+        assert_eq!(go(&mut p, hist(1), remove(1)), hist(1));
+        assert_eq!(go(&mut p, hist(1), remove(1)), hist(0));
+        assert_eq!(go(&mut p, hist(0), remove(0)), tab);
         // An item, as another comes above it: the same item.
         three(&mut p);
         assert_eq!(go(&mut p, hist(1), Do::Keys("4+0=")), hist(2));
-        // Cleared: from an item, from a Delete, from the clear button.
+        // Cleared: from an item, from the clear button.
         const CLEAR_HISTORY: Do = Do::Keys("{ctrl+shift+d}");
         assert_eq!(go(&mut p, hist(2), CLEAR_HISTORY), tab);
-        three(&mut p);
-        assert_eq!(go(&mut p, del(0), CLEAR_HISTORY), tab);
         three(&mut p);
         let all = Do::Msg(Msg::HistoryClear);
         assert_eq!(go(&mut p, id("hist-clear"), all), tab);
@@ -1693,13 +1705,13 @@ mod tests {
         };
         store(&mut p);
         let mc = |i| Do::Msg(Msg::Memory(MemOp::Clear, i));
-        assert_eq!(go(&mut p, op(1, 0), mc(1)), op(1, 0));
-        assert_eq!(go(&mut p, op(1, 0), mc(1)), op(0, 0));
-        assert_eq!(go(&mut p, op(0, 0), mc(0)), add);
-        // An item's M+ changes it in place: the focus stays on that M+.
+        assert_eq!(go(&mut p, mem(1), mc(1)), mem(1));
+        assert_eq!(go(&mut p, mem(1), mc(1)), mem(0));
+        assert_eq!(go(&mut p, mem(0), mc(0)), add);
+        // An item's M+ changes it in place: the focus stays on it.
         store(&mut p);
         let plus = Do::Msg(Msg::Memory(MemOp::Add, 1));
-        assert_eq!(go(&mut p, op(1, 1), plus), op(1, 1));
+        assert_eq!(go(&mut p, mem(1), plus), mem(1));
         // Another stored above the item: the same item.
         assert_eq!(go(&mut p, mem(0), Do::Keys("{ctrl+m}")), mem(1));
         // Cleared: from an item, from the clear button, from the keypad's

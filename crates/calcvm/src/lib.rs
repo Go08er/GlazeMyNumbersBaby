@@ -434,6 +434,12 @@ impl CalculatorViewModel {
     pub fn radix_value(&self, radix: Radix) -> String {
         self.vm.radix_display_value(radix).to_string()
     }
+    /// What Copy takes of it: the value without its group separators
+    /// (`RadixButton.GetRawDisplayValue`).
+    pub fn radix_copy_text(&self, radix: Radix) -> String {
+        localization::LocalizationSettings::get_instance()
+            .remove_group_separators(self.vm.radix_display_value(radix))
+    }
     pub fn word_size(&self) -> WordSize {
         self.vm.value_bit_length
     }

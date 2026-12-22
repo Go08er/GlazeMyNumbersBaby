@@ -24,6 +24,7 @@ pub fn key_press(key: gdk::Key, code: u32, mods: gdk::ModifierType) -> Option<Ke
         K::Down | K::KP_Down => Some(Named::Down),
         K::Left | K::KP_Left => Some(Named::Left),
         K::Right | K::KP_Right => Some(Named::Right),
+        K::Menu => Some(Named::Menu),
         k => {
             let v = k.into_glib();
             // F1…F24 are consecutive keysyms.

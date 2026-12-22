@@ -17,6 +17,7 @@ use gtk::{gio, glib};
 use unitconv::{ConverterMode, NetworkAccessBehavior, UnitConverterViewModel};
 
 use super::{Ctx, Page};
+use crate::menu;
 use crate::widgets::display::{Change, Display};
 use crate::widgets::fit::{self, Align, FitLabel, Prefix, SizeBin, Texts, pango_font};
 use crate::widgets::icon::{PathIcon, paths};
@@ -484,6 +485,26 @@ impl ConverterPage {
                 });
             }
             f.value.add_controller(keys);
+            // Its menu, the value picked first (OnContextRequested,
+            // UnitConverter.xaml.cs:117-135).
+            let weak = Rc::downgrade(&page);
+            let first = pick.clone();
+            menu::attach(&f.value, move |value| {
+                first();
+                let (weak, v) = (weak.clone(), value.downgrade());
+                let copy = move || {
+                    if let Some(p) = weak.upgrade() {
+                        p.copy_value();
+                    }
+                };
+                // Through the window, as Ctrl+V.
+                let paste = move || {
+                    if let Some(v) = v.upgrade() {
+                        let _ = v.activate_action("win.paste", None);
+                    }
+                };
+                menu::copy_and_paste(value, copy, paste)
+            });
             // And for assistive technology.
             crate::a11y::operable(&f.value, "value", "activate", move |_| pick());
             let weak = Rc::downgrade(&page);
@@ -641,6 +662,12 @@ impl ConverterPage {
             self.keypad.set_size_request(-1, pad_h.round() as i32);
             self.keypad.set_vexpand(false);
         }
+    }
+
+    fn copy_value(&self) -> String {
+        let text = self.vm.borrow().copy_text().to_string();
+        self.ctx.copy_to_clipboard(&text);
+        text
     }
 
     fn press(self: &Rc<Self>, id: u32) {
@@ -909,9 +936,7 @@ impl Page for ConverterHandle {
     }
 
     fn copy(&self) -> Option<String> {
-        let text = self.0.vm.borrow().copy_text().to_string();
-        self.0.ctx.copy_to_clipboard(&text);
-        Some(text)
+        Some(self.0.copy_value())
     }
 
     fn paste(&self, text: &str) {

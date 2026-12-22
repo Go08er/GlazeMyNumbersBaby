@@ -11,6 +11,7 @@ use calcvm::{
 use gtk::{gdk, glib};
 
 use super::{Ctx, Page};
+use crate::menu;
 use crate::widgets::bitflip::BitFlip;
 use crate::widgets::calc_panel::{CalcPanel, MemOp};
 use crate::widgets::display::{Change, Display, Mode};
@@ -350,7 +351,7 @@ impl CalculatorPage {
         // panel) are built on first visit, not up front.
         page.ensure_mode_built(CalcMode::Standard);
         page.wire_panel();
-        page.install_display_menu();
+        page.wire_display();
 
         if let Some(state) = ctx
             .store
@@ -742,6 +743,18 @@ impl CalculatorPage {
                     p.set_radix(radix);
                 }
             });
+            // Its value's menu (CalculatorProgrammerOperators.xaml:168-173).
+            let weak = Rc::downgrade(self);
+            menu::attach(&button, move |_| {
+                let weak = weak.clone();
+                let copy = move || {
+                    if let Some(p) = weak.upgrade() {
+                        let text = p.vm.borrow().radix_copy_text(radix);
+                        p.ctx.copy_to_clipboard(&text);
+                    }
+                };
+                vec![("Copy", Some(Rc::new(copy) as Rc<dyn Fn()>))]
+            });
             radix_box.append(&button);
             self.radix_rows.borrow_mut().push((radix, button, value));
         }
@@ -906,52 +919,25 @@ impl CalculatorPage {
         b.upcast()
     }
 
-    /// Right-click on the display: Copy / Paste (upstream context menu).
-    fn install_display_menu(self: &Rc<Self>) {
-        let click = gtk::GestureClick::builder().button(3).build();
+    /// The result's menu, Copy and Paste (upstream's m_displayFlyout,
+    /// Calculator.xaml.cs:373-389).
+    fn wire_display(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
-        click.connect_pressed(move |_, _, x, y| {
-            let Some(p) = weak.upgrade() else { return };
-            let copy = gtk::Button::with_label("Copy");
-            let paste = gtk::Button::with_label("Paste");
-            for b in [&copy, &paste] {
-                b.add_css_class("flat");
-            }
-            let col = gtk::Box::new(gtk::Orientation::Vertical, 0);
-            col.append(&copy);
-            col.append(&paste);
-            let pop = gtk::Popover::builder().child(&col).has_arrow(false).build();
-            crate::window::own_keys(&pop);
-            pop.set_parent(&p.display);
-            pop.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
-            // Weak popover: it contains these buttons.
-            let (pop_, p_) = (pop.downgrade(), Rc::downgrade(&p));
-            copy.connect_clicked(move |_| {
-                if let Some(pop) = pop_.upgrade() {
-                    pop.popdown();
-                }
-                if let Some(p) = p_.upgrade() {
+        menu::attach(&self.display, move |display| {
+            let (weak, d) = (weak.clone(), display.downgrade());
+            let copy = move || {
+                if let Some(p) = weak.upgrade() {
                     p.copy_value();
                 }
-            });
-            let (pop_, p_) = (pop.downgrade(), Rc::downgrade(&p));
-            paste.connect_clicked(move |_| {
-                if let Some(pop) = pop_.upgrade() {
-                    pop.popdown();
+            };
+            // Through the window, as Ctrl+V.
+            let paste = move || {
+                if let Some(d) = d.upgrade() {
+                    let _ = d.activate_action("win.paste", None);
                 }
-                let Some(p_) = p_.upgrade() else { return };
-                if let Some(root) = p_.display.root().and_downcast::<gtk::Window>() {
-                    // Route through the window so Ctrl+V and the menu share one path.
-                    let _ = gtk::prelude::WidgetExt::activate_action(&root, "win.paste", None);
-                }
-            });
-            pop.connect_closed(|p| {
-                let p = p.clone();
-                glib::idle_add_local_once(move || p.unparent());
-            });
-            pop.popup();
+            };
+            menu::copy_and_paste(display, copy, paste)
         });
-        self.display.add_controller(click);
     }
 
     fn wire_panel(self: &Rc<Self>) {
@@ -970,6 +956,12 @@ impl CalculatorPage {
                 p.vm.borrow_mut().history_recall(i);
                 p.sync(None);
                 p.recalled();
+            }
+        });
+        let weak = Rc::downgrade(self);
+        self.panel.connect_history_copy(move |result| {
+            if let Some(p) = weak.upgrade() {
+                p.ctx.copy_to_clipboard(result);
             }
         });
         let weak = Rc::downgrade(self);
