@@ -1744,34 +1744,32 @@ impl GraphPage {
                 .find(|c| c.0 == ep.id)
                 .map(|c| c.1)
                 .unwrap_or(t.series[i % t.series.len()]);
-            let pts = |pb: &mut PathBuilder, poly: &[graphing::Point], close: bool| {
-                for (k, p) in poly.iter().enumerate() {
-                    let (sx, sy) = vp.to_screen(p.x, p.y);
-                    let (sx, sy) = (r.x + sx as f32, r.y + sy as f32);
-                    if k == 0 {
-                        pb.move_to(sx, sy);
-                    } else {
-                        pb.line_to(sx, sy);
+            let path = |lines: &[graphing::Polyline], close: bool| {
+                let mut pb = PathBuilder::new();
+                for line in lines {
+                    for (k, p) in line.iter().enumerate() {
+                        let (sx, sy) = vp.to_screen(p.x, p.y);
+                        let (sx, sy) = (r.x + sx as f32, r.y + sy as f32);
+                        if k == 0 {
+                            pb.move_to(sx, sy);
+                        } else {
+                            pb.line_to(sx, sy);
+                        }
+                    }
+                    if close {
+                        pb.close();
                     }
                 }
-                if close {
-                    pb.close();
-                }
+                pb.finish()
             };
-            if !ep.plot.fill.is_empty() {
-                let mut pb = PathBuilder::new();
-                for poly in &ep.plot.fill {
-                    pts(&mut pb, poly, true);
-                }
-                if let Some(p) = pb.finish() {
-                    f.cv.fill_path(&p, color.alpha(mg::FILL_OPACITY));
-                }
+            if let Some(p) = path(&ep.plot.fill, true) {
+                f.cv.fill_path(&p, color.alpha(mg::FILL_OPACITY));
             }
-            let mut pb = PathBuilder::new();
-            for poly in &ep.plot.curves {
-                pts(&mut pb, poly, false);
+            if let Some(p) = path(&ep.plot.unknown, true) {
+                let stripes = session::Stripes::of(i, &vp);
+                f.cv.fill_striped(&p, color, &stripes, (r.x, r.y));
             }
-            if let Some(p) = pb.finish() {
+            if let Some(p) = path(&ep.plot.curves, false) {
                 let style = self.graph.line_style(ep.id);
                 let dash: Option<&[f32]> = match (ep.plot.boundary_dashed, style) {
                     (true, _) | (_, LineStyle::Dash) => Some(&[8.0, 6.0]),
@@ -1803,8 +1801,15 @@ impl GraphPage {
                     Some([c8(color.0[0]), c8(color.0[1]), c8(color.0[2])]),
                 );
             }
+            // A line of one point is a point alone (x² + y² = 0): a dot the
+            // size of the trace's.
+            let dot_r = graphing::graph::trace_point_radius(self.line_width) as f32;
+            for p in ep.plot.curves.iter().filter(|line| line.len() == 1) {
+                let (sx, sy) = vp.to_screen(p[0].x, p[0].y);
+                f.cv.circle(r.x + sx as f32, r.y + sy as f32, dot_r, color);
+            }
             // Proven holes ((x²−1)/(x−1) at 1): open circles over the gap.
-            let hole_r = graphing::graph::trace_point_radius(self.line_width) as f32 + 1.0;
+            let hole_r = dot_r + 1.0;
             for h in &ep.plot.holes {
                 let (sx, sy) = vp.to_screen(h.x, h.y);
                 let (sx, sy) = (r.x + sx as f32, r.y + sy as f32);
@@ -1815,6 +1820,7 @@ impl GraphPage {
                 }
             }
         }
+        self.note(f, r, &vp, &colors);
         // Trace.
         if let Some((eid, tp)) = &self.trace {
             let color = colors
@@ -1933,6 +1939,42 @@ impl GraphPage {
             if k == TRACE_TOOL {
                 f.no_focus_on_click(tool(k));
             }
+        }
+    }
+
+    /// In the corner of the canvas `r`, that not everything is drawn: a dot
+    /// in the colour of each equation it is about, then the words.
+    fn note(&self, f: &mut Frame, r: Rect, vp: &Viewport, colors: &[(EquationId, Color)]) {
+        let left_out: Vec<EquationId> = self
+            .plots
+            .iter()
+            .filter(|p| session::leaves_out(&p.plot, vp))
+            .map(|p| p.id)
+            .collect();
+        if left_out.is_empty() {
+            return;
+        }
+        let t = f.t;
+        let line = f.layout(session::NOT_ALL_DRAWN, SMALL);
+        let dots = left_out.len() as f32 * mg::NOTE_DOT_STEP;
+        let bubble = Rect::new(
+            r.x + mg::BUBBLE_EDGE,
+            r.bottom() - mg::BUBBLE_EDGE - mg::BUBBLE_H,
+            line.width + dots + mg::BUBBLE_PAD,
+            mg::BUBBLE_H,
+        );
+        f.surface(bubble, shape::BUBBLE_RADIUS);
+        let inner = bubble.inset_xy(mg::BUBBLE_PAD / 2.0, 0.0);
+        for (k, eq) in left_out.iter().enumerate() {
+            let color = colors.iter().find(|c| c.0 == *eq).map_or(t.fg, |c| c.1);
+            let x = inner.x + k as f32 * mg::NOTE_DOT_STEP + mg::NOTE_DOT_RADIUS;
+            f.cv.circle(x, inner.cy(), mg::NOTE_DOT_RADIUS, color);
+        }
+        f.draw_line(&line, inner, Align::End, t.fg);
+        let texts: Vec<&str> = left_out.iter().filter_map(|e| self.graph.text(*e)).collect();
+        let spoken = session::not_all_drawn(&texts);
+        if let Some(n) = f.node(id("not-all-drawn"), accesskit::Role::Label, &spoken, bubble) {
+            n.live = true;
         }
     }
 
@@ -2645,7 +2687,11 @@ mod tests {
 
     /// The accessibility nodes of one frame of the page.
     fn frame_nodes(g: &mut GraphPage) -> Vec<ui::Node> {
-        let mut pm = tiny_skia::Pixmap::new(760, 700).unwrap();
+        draw_into(g, &mut tiny_skia::Pixmap::new(760, 700).unwrap())
+    }
+
+    /// The page drawn into `pm`, 760x700, and its accessible nodes.
+    fn draw_into(g: &mut GraphPage, pm: &mut tiny_skia::Pixmap) -> Vec<ui::Node> {
         let (mut text, mut icons, input) = (
             crate::text::Text::new(),
             ui::Icons::default(),
@@ -2815,23 +2861,7 @@ mod tests {
     fn holes_are_open_circles() {
         let mut g = GraphPage::for_test(session::from_list("y=(x^2-1)/(x-1)"));
         let mut pm = tiny_skia::Pixmap::new(760, 700).unwrap();
-        let (mut text, mut icons, input) = (
-            crate::text::Text::new(),
-            ui::Icons::default(),
-            ui::Input::default(),
-        );
-        let mut scrolls = std::collections::HashMap::new();
-        let mut f = Frame::new(
-            crate::gfx::Canvas::new(pm.as_mut(), 1.0, false),
-            &mut text,
-            &mut icons,
-            crate::theme::Theme::new(false, None),
-            &input,
-            &mut scrolls,
-            true,
-        );
-        g.view(&mut f, Rect::new(0.0, 46.0, 760.0, 654.0));
-        drop(f);
+        draw_into(&mut g, &mut pm);
         let holes = &g.plots[0].plot.holes;
         assert_eq!(holes.len(), 1, "{holes:?}");
         let (vp, c) = (g.vp.unwrap(), g.canvas);
@@ -2850,6 +2880,45 @@ mod tests {
         // The curve itself, away from the hole, is stroked.
         let away = at(holes[0].x + 1.0, holes[0].y + 1.0);
         assert!(!close(away, s), "{away:?}");
+    }
+
+    /// What isn't known of a relation is striped in its colour, all of it a
+    /// little and none of it evenly, as a filled region is; and it is said.
+    #[test]
+    fn an_unknown_area_is_striped_and_said() {
+        let mut g = GraphPage::for_test(session::from_list("y=x"));
+        frame_nodes(&mut g);
+        let square = |x0: f64, x1: f64| {
+            let at = graphing::Point::new;
+            vec![at(x0, -8.0), at(x1, -8.0), at(x1, -4.0), at(x0, -4.0)]
+        };
+        let plot = &mut g.plots[0].plot;
+        plot.curves.clear();
+        plot.fill = vec![square(1.0, 5.0)];
+        plot.unknown = vec![square(-5.0, -1.0)];
+        let mut pm = tiny_skia::Pixmap::new(760, 700).unwrap();
+        let nodes = draw_into(&mut g, &mut pm);
+        let (vp, c) = (g.vp.unwrap(), g.canvas);
+        // The amounts of red along a row.
+        let reds = |x0: f64, x1: f64| -> std::collections::BTreeSet<u8> {
+            let (from, y) = vp.to_screen(x0, -5.3);
+            let (to, _) = vp.to_screen(x1, -5.3);
+            (from as u32..to as u32)
+                .map(|x| pm.pixel(c.x as u32 + x, c.y as u32 + y as u32).unwrap().red())
+                .collect()
+        };
+        let surface = crate::theme::Theme::new(false, None).surface.rgb3()[0];
+        let surface = (surface * 255.0).round() as u8;
+        let unknown = reds(-2.9, -2.1);
+        assert!(!unknown.contains(&surface), "{unknown:?}");
+        let spread = |s: &std::collections::BTreeSet<u8>| s.last().unwrap() - s.first().unwrap();
+        assert!(spread(&unknown) > 80, "{unknown:?}");
+        // (But for a grid line.)
+        assert!(spread(&reds(2.1, 2.9)) < 40, "the filled region is even");
+
+        let note = nodes.iter().find(|n| n.label.starts_with(session::NOT_ALL_DRAWN));
+        let note = note.expect("the note");
+        assert!(note.live && note.label.ends_with("y=x"), "{}", note.label);
     }
 
     /// R4-M-04: function analysis results (labels only, nothing focusable)
