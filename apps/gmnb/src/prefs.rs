@@ -237,8 +237,10 @@ pub fn show(win: &Rc<Window>) {
             .title("Vulkan acceleration")
             .subtitle(if from_env {
                 "GSK_RENDERER is set where GMNB was started, and decides instead"
+            } else if crate::nvidia::draws_with_opengl(&win.widget()) {
+                "Vulkan isn’t working here, and NVIDIA’s driver, a known fault, can turn keys and panels black with OpenGL. Off turns on software rendering, which avoids that. Takes effect the next time GMNB starts"
             } else {
-                "Off draws in software: far less memory, plainer motion. Takes effect the next time GMNB starts"
+                "Off turns on software rendering: far less memory, plainer motion. Takes effect the next time GMNB starts"
             })
             .active(ctx.store.data.borrow().vulkan)
             .build();

@@ -8,6 +8,7 @@ mod keymap;
 mod launch;
 mod layers;
 mod menu;
+mod nvidia;
 mod paced;
 mod pages;
 mod paste;
