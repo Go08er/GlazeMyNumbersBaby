@@ -943,6 +943,9 @@ mod oracle {
     use rug::ops::Pow;
     use rug::{Float, Rational};
 
+    mod lines;
+    use lines::{Fault, line_faults, random_case};
+
     const BITS: u32 = 600;
 
     /// Below this a value is 0: at these points nothing else comes within
@@ -2019,6 +2022,135 @@ mod oracle {
     #[test]
     fn random_sums_are_the_same_3() {
         random_ones_are_the_same(random_sum, 2);
+    }
+
+    /// `count` relations of `random`.
+    fn random_texts(
+        random: impl Fn(&mut dyn FnMut(usize) -> usize) -> String,
+        count: usize,
+    ) -> Vec<String> {
+        let mut state = 1u64;
+        let mut next = |n: usize| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (state >> 33) as usize % n
+        };
+        (0..count).map(|_| random(&mut next)).collect()
+    }
+
+    /// The lines of `any` that are wrong, but those that are only remarks. One
+    /// too many that the relation as typed has as well counts where the
+    /// whole relation is put in cases, which are there to know.
+    fn wrong_lines(text: &str, any: &Any) -> Vec<(Fault, String)> {
+        let unit = TrigUnit::Radians;
+        let all = typed(text);
+        let in_cases = all.len() == 1 && cases::in_cases(&all, &opts(unit)).is_some();
+        let mut faults = line_faults(text, any, unit);
+        faults.retain(|(fault, _)| match fault {
+            Fault::Missing | Fault::TooMany | Fault::DashedTwice => true,
+            Fault::TooManyAsTyped => in_cases,
+            Fault::SolidTwice => false,
+        });
+        faults
+    }
+
+    fn random_ones_have_their_lines(random: impl Fn(&mut dyn FnMut(usize) -> usize) -> String) {
+        let mut wrong = Vec::new();
+        for text in random_texts(random, 200) {
+            let Some(any) = rewritten(&text, TrigUnit::Radians) else {
+                continue;
+            };
+            if let Some((fault, at)) = wrong_lines(&text, &any).first() {
+                wrong.push(format!("{text}: {}: {fault:?} at {at}", shown(&any)));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    #[test]
+    fn random_relations_have_their_lines() {
+        random_ones_have_their_lines(random_relation);
+    }
+
+    #[test]
+    fn random_sums_have_their_lines() {
+        random_ones_have_their_lines(random_sum);
+    }
+
+    #[test]
+    fn random_cases_have_their_lines() {
+        random_ones_have_their_lines(random_case);
+    }
+
+    /// Where a line ends, where three of them meet, and where F is 0 on a
+    /// part of one.
+    #[test]
+    fn lines_have_their_ends() {
+        let mut wrong = Vec::new();
+        for text in [
+            "max(x,0)<abs(x-y)+abs(y)",
+            "2*sign(x-y)=-sign(x)",
+            "x^2-1<=(abs(x^2-1)-(x^2-1))*(abs(y)+y)<y",
+            "(y/abs(y)-x/abs(x)-2*abs(y))*(abs(y)-sign(x))=0",
+            "-x<=(-x)/abs(-x)+max(x^2-1,0)<y",
+            "(y^2-x^2)*(x+y)<abs(y^2-x^2)*abs(x+y)",
+            "-min(x,y)<-x+x*abs(y)<=2*max(x,0)+abs(x)*y",
+            "(sin(x)^2-y^2)*(sin(x)-y)<=abs(sin(x)^2-y^2)*(sin(x)-y)",
+            "sign(x)*(abs(y)-y)=0",
+            "x*abs(sin(x))<=x*sin(x)",
+        ] {
+            let Some(any) = rewritten(text, TrigUnit::Radians) else {
+                continue;
+            };
+            for (fault, at) in wrong_lines(text, &any) {
+                wrong.push(format!("{text}: {}: {fault:?} at {at}", shown(&any)));
+            }
+            if let Some(why) = fault(text, &any, TrigUnit::Radians) {
+                wrong.push(format!("{text}: {}: {why}", shown(&any)));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// The same of as many as RELATIONS says, a sixth (PART) of them, and
+    /// what else is known of each: a table.
+    #[test]
+    #[ignore = "a table to read, not a check"]
+    fn count_line_faults() {
+        let number = |name: &str| std::env::var(name).map(|n| n.parse().expect("a number"));
+        let (count, part) = (
+            number("RELATIONS").unwrap_or(1000),
+            number("PART").unwrap_or(0),
+        );
+        for (name, texts) in [
+            ("products", random_texts(random_relation, count)),
+            ("sums", random_texts(random_sum, count)),
+            ("cases", random_texts(random_case, count)),
+        ] {
+            for text in texts.iter().skip(part).step_by(6) {
+                let unit = TrigUnit::Radians;
+                let Some(any) = rewritten(text, unit) else {
+                    println!("@\t{name}\ttyped\t{text}");
+                    continue;
+                };
+                let by_cases = cases::in_cases(&typed(text), &opts(unit)).is_some();
+                let by = if by_cases { "cases" } else { "older" };
+                let say = |what: String, at: &str| {
+                    println!("@\t{name}\t{what}-{by}\t{text}\t{at}\t{}", shown(&any));
+                };
+                say("done".into(), "");
+                let mut last = None;
+                for (fault, at) in line_faults(text, &any, unit) {
+                    if last.replace(fault) != Some(fault) {
+                        say(format!("{fault:?}"), &at);
+                    }
+                }
+                if let Some(why) = fault(text, &any, unit) {
+                    say("Point".into(), &why);
+                }
+            }
+        }
     }
 
     /// Rules that look right. Each must differ from the relation as typed at
