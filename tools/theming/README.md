@@ -78,7 +78,7 @@ From the repo root, inside the nix dev shell, with the private headless
 weston running (socket `wincalc-shot`) and release builds of both apps in
 `target/release`:
 
-    tools/theming/goldens.sh OUT target/release base
+    tools/theming/goldens.sh OUT target/release
 
 It captures every pair of `base.map` and `least.map`, both apps, each in a
 fresh profile (temporary XDG directories, a private D-Bus with no
@@ -117,14 +117,8 @@ pair passes.
   (`ONLY='date|currency'`), keeping the other pictures in `OUT`.
 - `COMPARE=path` uses that `compare` binary (else it is built here).
 
-`goldens.sh OUTDIR BINDIR [gmnb|dgmnb|all|pages]` is the isolated capture script
-(private weston, D-Bus and XDG); DGMNB's pictures come with their JSON.
 `BOXES= goldens.sh ...` leaves the hook unset (used to check the pictures are
 byte-identical with and without it).
-`pages` captures both apps, GMNB in its base look with DGMNB's accent, on
-the date page (and with a result), Currency, Length and Graphing (empty and
-with three equations), light and dark, each in a fresh profile; compare them
-with `compare --batch OUT OUT --map pages.map`.
 
 Tests: `cargo test` and `cargo clippy -- -D warnings` in `tools/theming`
 (synthetic images: identical passes, a 3 px shift fails the flat rule, a 1 px
