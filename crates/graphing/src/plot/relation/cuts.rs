@@ -606,17 +606,18 @@ impl Op {
     /// What it costs on the covers of the nodes before it.
     fn work(&self, done: &[Cover]) -> usize {
         let parts = |n: &usize| done[*n].parts.len();
-        let times = match self {
-            Op::X | Op::Y | Op::Const(..) => 0,
-            Op::Neg(a) | Op::Sign(a) | Op::Cut(_, a, _) | Op::Kept(a, ..) => parts(a),
-            Op::Other(_, a, None) => parts(a),
-            Op::Add(a, b)
-            | Op::Mul(a, b)
-            | Op::Div(a, b)
-            | Op::Remainder(a, b)
-            | Op::Other(_, a, Some(b)) => parts(a) * parts(b),
+        let (times, each) = match self {
+            Op::X | Op::Y | Op::Const(..) => (0, PART_WORK),
+            Op::Neg(a) | Op::Sign(a) | Op::Cut(_, a, _) | Op::Kept(a, ..) => (parts(a), PART_WORK),
+            Op::Add(a, b) | Op::Mul(a, b) | Op::Div(a, b) | Op::Remainder(a, b) => {
+                (parts(a) * parts(b), PART_WORK)
+            }
+            Op::Other(f, a, b) => {
+                let pairs = parts(a) * b.as_ref().map_or(1, parts);
+                (pairs, crate::plot::explicit::costs(f.cost()).1)
+            }
         };
-        COVER_WORK + PART_WORK * times + MERGE_WORK * times.saturating_sub(PARTS)
+        COVER_WORK + each * times + MERGE_WORK * times.saturating_sub(PARTS)
     }
 }
 
