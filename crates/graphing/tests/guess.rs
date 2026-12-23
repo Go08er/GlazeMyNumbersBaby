@@ -144,6 +144,8 @@ fn there_is_no_guess_where_nothing_visible_is_unknown() {
         "x^3-3x+2=y^2",
         "x^2=y^2",
         "1/x+1/y=1",
+        "y^2=x^3",
+        "mod(x,1)*mod(y,1)=0.1",
     ] {
         let mut p = graph(&[text], 300_000_000).plot(&view()).remove(0).plot;
         assert!(!p.leaves_out(&view()), "{text}: {:?}", p.unknown.len());

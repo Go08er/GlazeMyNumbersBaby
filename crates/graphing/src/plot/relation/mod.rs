@@ -224,6 +224,17 @@ impl Condition {
         self.of(&self.field.enclose(r)) == Truth::True
     }
 
+    /// Whether it holds at a point as floating point sees it: a guess.
+    pub(crate) fn seems_to_hold(&self, x: f64, y: f64) -> bool {
+        let v = self.field.value(x, y);
+        match self.want {
+            Want::Zero => v == 0.0,
+            Want::Negative => v < 0.0,
+            Want::NotPositive => v <= 0.0,
+            Want::Defined => v.is_finite(),
+        }
+    }
+
     /// Whether it holds where the field's values are `v`.
     fn of(&self, v: &DecInterval) -> Truth {
         if v.dec == Dec::Ill {
@@ -350,6 +361,14 @@ pub(crate) struct Shape {
     pub exhausted: bool,
 }
 
+/// The proven plot of a relation, and how many of its unknown areas each
+/// alternative has: they are in the alternatives' order.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Found {
+    pub plot: Plot,
+    pub unknown_of: Vec<usize>,
+}
+
 /// The proven plot of a relation, on a budget of its own.
 pub(super) fn plot(
     r: &RelationFn,
@@ -357,7 +376,7 @@ pub(super) fn plot(
     vp: &Viewport,
     opts: &PlotOptions,
     cancel: &Cancel<'_>,
-) -> Plot {
+) -> Found {
     let mut p = Plotting::new(r, strict, vp, opts, cancel);
     p.go_on(opts.relation_max_work);
     p.finish()
@@ -411,11 +430,12 @@ impl<'a> Plotting<'a> {
     }
 
     /// Draws what is found, with what the search has left of the budget.
-    pub(crate) fn finish(self) -> Plot {
+    pub(crate) fn finish(self) -> Found {
         let mut out = Plot {
             boundary_dashed: self.strict,
             ..Plot::default()
         };
+        let mut unknown_of = Vec::new();
         let found = self.search.cells();
         // (Lines through unknown cells take some work too.)
         let work = |c: &Cells| c.reserved + c.cells.len() * search::JOIN;
@@ -435,17 +455,22 @@ impl<'a> Plotting<'a> {
             let s = shape::shape(all, cells, self.vp, self.opts, most, cancel);
             out.curves.extend(s.curves);
             out.fill.extend(s.fill);
+            unknown_of.push(s.unknown.len());
             out.unknown.extend(s.unknown);
             out.has_missing_data |= cells.exhausted || s.exhausted;
         }
         if cancel.is_set() {
-            return Plot {
+            unknown_of.clear();
+            out = Plot {
                 boundary_dashed: self.strict,
                 has_missing_data: true,
                 ..Plot::default()
             };
         }
-        out
+        Found {
+            plot: out,
+            unknown_of,
+        }
     }
 }
 
@@ -479,6 +504,7 @@ mod tests {
             &PlotOptions::default(),
             &Cancel(None),
         )
+        .plot
     }
 
     #[test]

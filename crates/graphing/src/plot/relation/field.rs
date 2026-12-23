@@ -59,6 +59,11 @@ impl Field {
         })
     }
 
+    /// F in floating point.
+    pub(crate) fn program(&self) -> &Program {
+        &self.f
+    }
+
     /// F at a point, in floating point: a guess, never a proof.
     pub(crate) fn value(&self, x: f64, y: f64) -> f64 {
         self.f.eval(x, y)

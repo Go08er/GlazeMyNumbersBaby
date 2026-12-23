@@ -26,6 +26,7 @@ mod relation;
 
 use crate::equation::{Axis, CompiledEquation, CompiledForm, EquationKind};
 use crate::viewport::Viewport;
+use implicit::Sampled;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 pub(crate) use explicit::ExplicitSampler;
@@ -327,8 +328,8 @@ pub(crate) fn plot_with(
         };
     }
     if let Some((r, strict)) = proven(eq, vp, opts) {
-        let plot = relation::plot(r, strict, vp, opts, cancel);
-        return with_guess(plot, eq, vp, opts, cancel);
+        let found = relation::plot(r, strict, vp, opts, cancel);
+        return with_guess(found, eq, vp, opts, cancel);
     }
     match &eq.form {
         CompiledForm::Explicit { axis, f, iv } => {
@@ -346,7 +347,7 @@ pub(crate) fn plot_with(
             }
         }
         CompiledForm::Implicit { f, .. } => {
-            let r = implicit::contour(f, vp, opts, false, false, None, cancel);
+            let r = implicit::contour(Sampled::typed(f), vp, opts, false, false, None, cancel);
             Plot {
                 curves: r.curves,
                 fill: Vec::new(),
@@ -375,7 +376,8 @@ pub(crate) fn plot_with(
                     ..Plot::default()
                 }
             } else {
-                let r = implicit::contour(field, vp, opts, true, *strict, None, cancel);
+                let r =
+                    implicit::contour(Sampled::typed(field), vp, opts, true, *strict, None, cancel);
                 Plot {
                     curves: r.curves,
                     fill: r.fill,

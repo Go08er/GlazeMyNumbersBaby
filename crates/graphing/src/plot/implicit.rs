@@ -14,7 +14,7 @@
 
 use super::explicit::costs;
 use super::guess::{Area, Part};
-use super::relation::{exp2, log2_floor};
+use super::relation::{Condition, exp2, log2_floor};
 use super::{Cancel, PlotOptions, Point, Polyline, sort_by, stop_at};
 use crate::compile::{Input, Program};
 use crate::viewport::Viewport;
@@ -49,8 +49,56 @@ const STEP: (f64, f64) = (0.754_877_666_246_692_7, 0.569_840_290_998_053_2);
 /// Most fine cells in the lattice, whatever the window size.
 const MAX_FINE_CELLS: f64 = 4.0e6;
 
+/// What is looked for: where `f` changes sign, and all of `only` holds too.
+#[derive(Clone, Copy)]
+pub(crate) struct Sampled<'a> {
+    pub f: &'a Program,
+    pub only: &'a [Condition],
+}
+
+impl<'a> Sampled<'a> {
+    pub(crate) fn typed(f: &'a Program) -> Sampled<'a> {
+        Sampled { f, only: &[] }
+    }
+
+    pub(crate) fn cost(&self) -> usize {
+        self.f.cost()
+            + self
+                .only
+                .iter()
+                .map(|c| c.field.program().cost())
+                .sum::<usize>()
+    }
+
+    /// The field, or NaN where it isn't to be drawn.
+    fn eval(&self, x: f64, y: f64) -> f64 {
+        if self.only.iter().all(|c| c.seems_to_hold(x, y)) {
+            self.f.eval(x, y)
+        } else {
+            f64::NAN
+        }
+    }
+
+    fn eval_batch(&self, xs: Input<'_>, ys: Input<'_>, out: &mut [f64]) {
+        self.f.eval_batch(xs, ys, out);
+        if self.only.is_empty() {
+            return;
+        }
+        let at = |v: Input<'_>, k: usize| match v {
+            Input::Slice(s) => s[k],
+            Input::Scalar(v) => v,
+        };
+        for (k, v) in out.iter_mut().enumerate() {
+            let (x, y) = (at(xs, k), at(ys, k));
+            if !self.only.iter().all(|c| c.seems_to_hold(x, y)) {
+                *v = f64::NAN;
+            }
+        }
+    }
+}
+
 struct Lattice<'a> {
-    f: &'a Program,
+    f: Sampled<'a>,
     hx: f64,
     hy: f64,
     within: Option<&'a Area>,
@@ -174,7 +222,7 @@ struct Coarse<'a> {
 const MAX_CELL_PX: f64 = 32.0;
 
 fn coarse_pass<'a>(
-    f: &'a Program,
+    f: Sampled<'a>,
     vp: &Viewport,
     b: i64,
     cell_px: f64,
@@ -300,7 +348,7 @@ fn coarse_pass<'a>(
 }
 
 pub(crate) fn contour(
-    f: &Program,
+    f: Sampled<'_>,
     vp: &Viewport,
     opts: &PlotOptions,
     want_fill: bool,
@@ -770,7 +818,7 @@ mod tests {
     fn circle_contour() {
         let f = compile_str("x^2 + y^2 - 25", TrigUnit::Radians).unwrap();
         let r = contour(
-            &f,
+            Sampled::typed(&f),
             &vp(),
             &PlotOptions::default(),
             false,
@@ -792,7 +840,7 @@ mod tests {
     fn disc_fill_area() {
         let f = compile_str("x^2 + y^2 - 25", TrigUnit::Radians).unwrap();
         let r = contour(
-            &f,
+            Sampled::typed(&f),
             &vp(),
             &PlotOptions::default(),
             true,
@@ -815,7 +863,7 @@ mod tests {
         // tan(x·y) = 1 changes sign across its poles too.
         let f = compile_str("tan(x) - y", TrigUnit::Radians).unwrap();
         let r = contour(
-            &f,
+            Sampled::typed(&f),
             &vp(),
             &PlotOptions::default(),
             false,
@@ -837,7 +885,7 @@ mod tests {
         // y = floor(x) + 0.5 is a staircase of horizontal steps without risers.
         let f = compile_str("floor(x) - y + 0.5", TrigUnit::Radians).unwrap();
         let r = contour(
-            &f,
+            Sampled::typed(&f),
             &vp(),
             &PlotOptions::default(),
             false,
@@ -858,7 +906,7 @@ mod tests {
         // x^2 = y^2 is two crossing lines; measure inside the viewport only.
         let f = compile_str("x^2 - y^2", TrigUnit::Radians).unwrap();
         let r = contour(
-            &f,
+            Sampled::typed(&f),
             &vp(),
             &PlotOptions::default(),
             false,

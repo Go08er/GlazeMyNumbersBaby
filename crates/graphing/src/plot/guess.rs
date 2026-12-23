@@ -5,8 +5,9 @@
 //! areas end. So its lines go on where the proven ones stop, and it stays the
 //! same as the view is moved.
 
-use super::relation::smallest_cell;
-use super::{Cancel, CompiledForm, Plot, PlotOptions, Point, Polyline, implicit};
+use super::implicit::{self, ContourResult, Sampled};
+use super::relation::{Found, RelationFn, smallest_cell};
+use super::{Cancel, CompiledForm, Plot, PlotOptions, Point, Polyline};
 use crate::equation::CompiledEquation;
 use crate::viewport::Viewport;
 
@@ -31,35 +32,99 @@ impl Guess {
     }
 }
 
-/// `plot`, a proven one of `eq`, with a guess if enough of it is unknown to
-/// be seen. If it is cancelled on the way, there is none.
+/// The plot that was `found` of `eq`, with a guess if enough of it is unknown
+/// to be seen. If it is cancelled on the way, there is none.
 ///
 /// Its work is told to `cancel`, but isn't part of
 /// [`PlotOptions::relation_max_work`]: what bounds it is
 /// [`PlotOptions::implicit_max_refined`].
 pub(crate) fn with_guess(
-    mut plot: Plot,
+    found: Found,
     eq: &CompiledEquation,
     vp: &Viewport,
     opts: &PlotOptions,
     cancel: &Cancel<'_>,
 ) -> Plot {
+    let mut plot = found.plot;
     if plot.unknown.is_empty() || !plot.leaves_out(vp) {
         return plot;
     }
-    let (f, region, strict) = match &eq.form {
-        CompiledForm::Implicit { f, .. } => (f, false, false),
-        CompiledForm::Inequality { field, strict, .. } => (field, true, *strict),
-        CompiledForm::Explicit { .. } => return plot,
+    let guess = match &eq.form {
+        CompiledForm::Implicit { f, rel, .. } => {
+            let looked_for = lines(rel, &found.unknown_of, &plot.unknown);
+            of_lines(f.cost(), &looked_for, vp, opts, cancel)
+        }
+        CompiledForm::Inequality { field, strict, .. } => {
+            let within = Area::new(&plot.unknown, smallest_cell(vp).1, cancel);
+            let f = Sampled::typed(field);
+            implicit::contour(f, vp, opts, true, *strict, Some(&within), cancel).into()
+        }
+        CompiledForm::Explicit { .. } => Guess::default(),
     };
-    let area = Area::new(&plot.unknown, smallest_cell(vp).1, cancel);
-    let found = implicit::contour(f, vp, opts, region, strict, Some(&area), cancel);
-    plot.guess = Guess {
-        curves: found.curves,
-        fill: found.fill,
-        unclear: found.unclear,
-    };
+    if !cancel.is_set() {
+        plot.guess = guess;
+    }
     plot
+}
+
+/// The alternatives of a curve that are lines, each with what is unknown of
+/// it. Samples see a curve where its field changes sign, so of `(x−y)² = 0`
+/// they see nothing, and where the lines of `sin(x²+y²) = cos(xy)` cross they
+/// see bends. Each alternative by itself has its line, and it runs through.
+fn lines<'a>(
+    rel: &'a RelationFn,
+    unknown_of: &[usize],
+    unknown: &'a [Polyline],
+) -> Vec<(Sampled<'a>, &'a [Polyline])> {
+    let mut rest = unknown;
+    let mut out = Vec::new();
+    for (all, &n) in rel.any.iter().zip(unknown_of) {
+        let (own, after) = rest.split_at(n);
+        rest = after;
+        if let Some((zero, only)) = all.split_first()
+            && zero.line
+            && !own.is_empty()
+        {
+            let f = zero.field.program();
+            out.push((Sampled { f, only }, own));
+        }
+    }
+    out
+}
+
+/// A guess at each of those lines in its area. Together they may take what
+/// the curve as typed may, `cost` for each point.
+fn of_lines(
+    cost: usize,
+    looked_for: &[(Sampled<'_>, &[Polyline])],
+    vp: &Viewport,
+    opts: &PlotOptions,
+    cancel: &Cancel<'_>,
+) -> Guess {
+    let costs: usize = looked_for.iter().map(|(f, _)| f.cost()).sum();
+    let part = (cost as f64 / costs.max(1) as f64).min(1.0);
+    let opts = PlotOptions {
+        implicit_max_refined: opts.implicit_max_refined * part,
+        ..*opts
+    };
+    let mut out = Guess::default();
+    for (f, unknown) in looked_for {
+        let within = Area::new(unknown, smallest_cell(vp).1, cancel);
+        let found = implicit::contour(*f, vp, &opts, false, false, Some(&within), cancel);
+        out.curves.extend(found.curves);
+        out.unclear.extend(found.unclear);
+    }
+    out
+}
+
+impl From<ContourResult> for Guess {
+    fn from(found: ContourResult) -> Guess {
+        Guess {
+            curves: found.curves,
+            fill: found.fill,
+            unclear: found.unclear,
+        }
+    }
 }
 
 /// A rectangle.
@@ -263,6 +328,18 @@ mod tests {
         }
     }
 
+    /// Nothing found of a relation in those areas, whichever alternative it
+    /// may be.
+    fn nothing_known(eq: &CompiledEquation, areas: &[Polyline]) -> Found {
+        let (r, _) = eq.relation().unwrap();
+        let plot = Plot {
+            unknown: r.any.iter().flat_map(|_| areas.to_vec()).collect(),
+            ..Plot::default()
+        };
+        let unknown_of = vec![areas.len(); r.any.len()];
+        Found { plot, unknown_of }
+    }
+
     fn at(x: f64, y: f64) -> Point {
         Point::new(x, y)
     }
@@ -334,11 +411,9 @@ mod tests {
     #[test]
     fn samples_tell_where_they_show_nothing() {
         let share = |text: &str| {
-            let p = Plot {
-                unknown: vec![whole()],
-                ..Plot::default()
-            };
-            let guess = with_guess(p, &compiled(text), &view(), &opts(), &Cancel(None)).guess;
+            let eq = compiled(text);
+            let found = nothing_known(&eq, &[whole()]);
+            let guess = with_guess(found, &eq, &view(), &opts(), &Cancel(None)).guess;
             crate::plot::total_area(&guess.unclear) / crate::plot::total_area(&[whole()])
         };
         for text in ["sin(1000x*y)=0", "sin(997x+1013y)<0"] {
@@ -371,7 +446,7 @@ mod tests {
             assert!(!p.guess.is_empty(), "{text}");
             assert_eq!(p.guess.fill.is_empty(), !eq_has_fill(text), "{text}");
             p.guess = Guess::default();
-            assert!(p == proven, "{text}");
+            assert!(p == proven.plot, "{text}");
         }
     }
 
@@ -400,17 +475,13 @@ mod tests {
     /// The same areas, seen from elsewhere, have the same guess.
     #[test]
     fn a_guess_stays_as_the_view_moves() {
-        let unknown = vec![whole()];
-        for text in ["sin(x*y)=0.5", "sin(x*y)<0.5"] {
+        for text in ["sin(x*y)=0.5", "sin(x^2+y^2)=cos(x*y)", "sin(x*y)<0.5"] {
             let eq = compiled(text);
             let from = |dx: f64, dy: f64| {
                 let mut vp = view();
                 vp.pan_pixels(dx, dy);
-                let p = Plot {
-                    unknown: unknown.clone(),
-                    ..Plot::default()
-                };
-                with_guess(p, &eq, &vp, &opts(), &Cancel(None)).guess
+                let found = nothing_known(&eq, &[whole()]);
+                with_guess(found, &eq, &vp, &opts(), &Cancel(None)).guess
             };
             let here = from(0.0, 0.0);
             assert!(pieces(&here.curves).len() > 1000, "{text}");
@@ -422,6 +493,27 @@ mod tests {
                 );
                 assert!(pieces(&here.fill) == pieces(&there.fill), "{text}: {dx}");
             }
+        }
+    }
+
+    /// Where two lines cross, each runs through, and a line that its field
+    /// only touches is there too. (Samples of the relation as typed miss the
+    /// one, and draw bends for the other.)
+    #[test]
+    fn lines_that_cross_run_through() {
+        for (text, long) in [
+            (
+                "(x^2-3*y^2)*(x+y)=0",
+                16.0 * (2f64.sqrt() + 4.0 / 3f64.sqrt()),
+            ),
+            ("(x-y)^2=0", 16.0 * 2f64.sqrt()),
+            ("(x-y)*sqrt(x)=0", 8.0 * 2f64.sqrt() + 16.0),
+        ] {
+            let eq = compiled(text);
+            let found = nothing_known(&eq, &[whole()]);
+            let guess = with_guess(found, &eq, &view(), &opts(), &Cancel(None)).guess;
+            let is = crate::plot::total_length(&guess.curves);
+            assert!((is - long).abs() < 0.2, "{text}: {is}, {long}");
         }
     }
 
@@ -440,19 +532,20 @@ mod tests {
     /// Wherever it is stopped, there is no half of a guess.
     #[test]
     fn a_cancelled_guess_is_none() {
-        let eq = compiled("sin(x*y)<0.5");
-        let unknown = vec![whole()];
+        for text in ["sin(x*y)<0.5", "sin(x^2+y^2)=cos(x*y)"] {
+            stop_everywhere(&compiled(text));
+        }
+    }
+
+    fn stop_everywhere(eq: &CompiledEquation) {
         let asked_until = |at: usize| {
             let stop = StopsAt {
                 at,
                 asked: AtomicUsize::new(0),
             };
-            let p = Plot {
-                unknown: unknown.clone(),
-                ..Plot::default()
-            };
+            let found = nothing_known(eq, &[whole()]);
             let cancel = Cancel(Some(&stop));
-            let guess = with_guess(p, &eq, &view(), &opts(), &cancel).guess;
+            let guess = with_guess(found, eq, &view(), &opts(), &cancel).guess;
             (guess.is_empty(), stop.asked.into_inner())
         };
         let (empty, all) = asked_until(usize::MAX);
