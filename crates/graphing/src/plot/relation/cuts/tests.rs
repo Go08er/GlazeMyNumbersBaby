@@ -49,7 +49,7 @@ fn rect(x: (f64, f64), y: (f64, f64)) -> Rect {
 
 /// F's parts on `r`: those that cover it, and those of its edges alone.
 fn parts_of(cuts: &Cuts, f: &Expr, r: &Rect) -> (Vec<DecInterval>, Vec<DecInterval>) {
-    let whole = IntervalFn::new(f.clone(), &CompileOptions::default()).enclose_xy(r.x, r.y);
+    let whole = IntervalFn::new(f.clone(), &CompileOptions::default()).series_xy(r.x, r.y, 0)[0];
     let mut inner = Vec::new();
     let n = cuts.parts(r, &whole, &mut inner);
     let edges = inner.split_off(n);
@@ -75,7 +75,12 @@ fn cells(text: &str) -> Cells {
 }
 
 fn cells_of(c: Condition) -> Cells {
-    let c = search(&[vec![c]], &view(), &PlotOptions::default(), &Cancel(None)).remove(0);
+    // (Lines of cells that no arc spares are dear.)
+    let opts = PlotOptions {
+        relation_max_work: 1_000_000_000,
+        ..PlotOptions::default()
+    };
+    let c = search(&[vec![c]], &view(), &opts, &Cancel(None)).remove(0);
     assert!(!c.exhausted, "out of budget");
     c
 }
@@ -174,7 +179,7 @@ fn every_operation_agrees_with_the_evaluator() {
             let (i, j) = ((n % 8 - 4) as f64, (n / 8 - 4) as f64);
             for w in [0.5, 1.0, 2.0] {
                 let r = rect((i * w, (i + 1.0) * w), (j * w, (j + 1.0) * w));
-                let whole = value.enclose_xy(r.x, r.y);
+                let whole = value.series_xy(r.x, r.y, 0)[0];
                 let (inner, edges) = parts_of(&cuts, &f, &r);
                 for p in inner.iter().chain(&edges) {
                     assert!(p.iv.subset(whole.iv), "{f} on {r:?}: {p:?}");
@@ -182,7 +187,7 @@ fn every_operation_agrees_with_the_evaluator() {
                 for k in 0..16 {
                     let at = |iv: Interval, k: i32| iv.lo() + iv.width() * f64::from(k) / 4.0;
                     let (x, y) = (at(r.x, k % 4), at(r.y, k / 4));
-                    let v = value.enclose_xy(Interval::point(x), Interval::point(y));
+                    let v = value.series_xy(Interval::point(x), Interval::point(y), 0)[0];
                     let on_edge = k % 4 == 0 || k / 4 == 0;
                     let mut all = inner.iter().chain(edges.iter().filter(|_| on_edge));
                     let right = |p: &DecInterval| {

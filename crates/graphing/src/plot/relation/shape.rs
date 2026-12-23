@@ -45,6 +45,7 @@ use super::{Cancel, Cell, Cells, Condition, Costs, PlotOptions, Rect, Shape, Sta
 use crate::equation::Axis;
 use crate::interval::{DecInterval, Interval};
 use arcs::{Arcs, Tracer};
+pub(super) use clusters::ACROSS_PX;
 use grid::Grid;
 use outline::Outline;
 

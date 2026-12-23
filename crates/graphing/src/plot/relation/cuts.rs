@@ -595,6 +595,31 @@ enum Op {
     Other(IntervalFn, usize, Option<usize>),
 }
 
+/// The work of a cover, of each part or pair of parts an operation is done
+/// on, of a part to be merged since there are too many, and of cutting one.
+const COVER_WORK: usize = 100;
+const PART_WORK: usize = 100;
+const MERGE_WORK: usize = 300;
+const SITE_WORK: usize = 300;
+
+impl Op {
+    /// What it costs on the covers of the nodes before it.
+    fn work(&self, done: &[Cover]) -> usize {
+        let parts = |n: &usize| done[*n].parts.len();
+        let times = match self {
+            Op::X | Op::Y | Op::Const(..) => 0,
+            Op::Neg(a) | Op::Sign(a) | Op::Cut(_, a, _) | Op::Kept(a, ..) => parts(a),
+            Op::Other(_, a, None) => parts(a),
+            Op::Add(a, b)
+            | Op::Mul(a, b)
+            | Op::Div(a, b)
+            | Op::Remainder(a, b)
+            | Op::Other(_, a, Some(b)) => parts(a) * parts(b),
+        };
+        COVER_WORK + PART_WORK * times + MERGE_WORK * times.saturating_sub(PARTS)
+    }
+}
+
 /// A function of one variable alone that strictly rises everywhere, or
 /// strictly falls.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -683,10 +708,22 @@ impl Cuts {
 
     /// [`super::Field::parts`], for a field whose enclosure over all of `r`
     /// is `whole`.
-    pub(super) fn parts(&self, r: &Rect, whole: &DecInterval, out: &mut Vec<DecInterval>) -> usize {
+    #[cfg(test)]
+    fn parts(&self, r: &Rect, whole: &DecInterval, out: &mut Vec<DecInterval>) -> usize {
+        self.parts_and_work(r, whole, out).0
+    }
+
+    /// The same, and the work it took ([`super::Costs`]).
+    pub(super) fn parts_and_work(
+        &self,
+        r: &Rect,
+        whole: &DecInterval,
+        out: &mut Vec<DecInterval>,
+    ) -> (usize, usize) {
         let first = out.len();
+        let mut work = 0;
         if whole.dec > Dec::Ill && !whole.is_empty() {
-            let cover = self.cover(r);
+            let cover = self.cover(r, &mut work);
             // (Both enclose F there, and so does what they share.)
             let values = |edge: bool| {
                 let parts = cover.parts.iter().filter(move |p| p.edge == edge);
@@ -697,17 +734,19 @@ impl Cuts {
             // (There always is one: that of the points off the edges.)
             if inner > 0 {
                 out.extend(values(true));
-                return inner;
+                return (inner, work);
             }
         }
         out.push(*whole);
-        1
+        (1, work)
     }
 
-    fn cover(&self, r: &Rect) -> Cover {
+    /// (Adds its work to `work`.)
+    fn cover(&self, r: &Rect, work: &mut usize) -> Cover {
         let n = self.sites.len();
         let mut done: Vec<Cover> = Vec::with_capacity(self.nodes.len());
         for (i, node) in self.nodes.iter().enumerate() {
+            *work += node.op.work(&done);
             let mut c = match &node.op {
                 Op::X => Cover::of(n, DecInterval::new(r.x)),
                 Op::Y => Cover::of(n, DecInterval::new(r.y)),
@@ -735,6 +774,7 @@ impl Cuts {
             };
             for (k, site) in self.sites.iter().enumerate() {
                 if site.arg == i {
+                    *work += SITE_WORK * c.parts.len();
                     c = site.cut(&c, k, node.slope.filter(|s| s.has_edges(r)));
                 }
             }

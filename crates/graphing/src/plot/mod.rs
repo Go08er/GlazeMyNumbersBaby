@@ -27,6 +27,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 pub(crate) use explicit::ExplicitSampler;
 pub use ifn::IntervalFn;
+pub(crate) use relation::Plotting;
 pub use relation::RelationFn;
 #[cfg(feature = "mpfr-oracle")]
 #[doc(hidden)]
@@ -82,12 +83,13 @@ pub struct PlotOptions {
     /// How implicit relations and inequality regions without an isolated
     /// side are plotted.
     pub relations: Relations,
-    /// Work budget of a proven plot of one relation, counted as
-    /// [`PlotOptions::max_work`] is. When it runs out, the cells not yet
-    /// decided are unknown, the finest detail first and evenly over the
-    /// view, and `has_missing_data` is set. [`crate::Graph`] lowers it to
-    /// share [`crate::graph::MAX_RELATION_WORK`] between the relations
-    /// plotted together.
+    /// Work budget of a proven plot of one relation, its drawing included,
+    /// counted as [`PlotOptions::max_work`] is. Each part of the view (about
+    /// 64 pixels wide) has an equal share, and what some don't need goes to
+    /// the others. When it runs out, those that need more are finished in
+    /// part, the rest of each is unknown, and `has_missing_data` is set.
+    /// Relations plotted together by [`crate::Graph`] share
+    /// [`crate::graph::MAX_RELATION_WORK`], and none gets more than this.
     pub relation_max_work: usize,
 }
 
@@ -247,6 +249,17 @@ pub(crate) fn contour_cost(eq: &CompiledEquation) -> Option<usize> {
     }
 }
 
+/// The relation to be plotted from proofs, if `eq` is one, and whether it is
+/// strict.
+pub(crate) fn proven<'a>(
+    eq: &'a CompiledEquation,
+    vp: &Viewport,
+    opts: &PlotOptions,
+) -> Option<(&'a relation::RelationFn, bool)> {
+    let wanted = opts.relations == Relations::Proven && vp.is_sane();
+    eq.relation().filter(|_| wanted)
+}
+
 pub(crate) fn plot_with(
     eq: &CompiledEquation,
     vp: &Viewport,
@@ -259,9 +272,7 @@ pub(crate) fn plot_with(
             ..Plot::default()
         };
     }
-    if opts.relations == Relations::Proven
-        && let Some((r, strict)) = eq.relation()
-    {
+    if let Some((r, strict)) = proven(eq, vp, opts) {
         return relation::plot(r, strict, vp, opts, cancel);
     }
     match &eq.form {
