@@ -35,3 +35,8 @@ mpfr-oracle = ["dep:rug", "dep:gmp-mpfr-sys"]
 # The certificate replay, claim by claim (MPFR: dev only).
 name = "replay"
 required-features = ["mpfr-oracle"]
+
+[[example]]
+# Plots of relations judged by MPFR, as a table to compare versions by.
+name = "relation_table"
+required-features = ["mpfr-oracle"]

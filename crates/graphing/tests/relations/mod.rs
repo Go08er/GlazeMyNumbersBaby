@@ -1,15 +1,18 @@
 //! Relations with known answers, and the judge of their plots. Shared by
 //! `relations.rs` (known answers), `relations_oracle.rs` (MPFR) and the
-//! example `relations` (time and memory). Nothing here uses the crate's
+//! examples `relations` (time and memory) and `relation_table` (what
+//! differs between two versions of the plotter). Nothing here uses the crate's
 //! interval arithmetic, its plotters' code or its simplifier.
 
 #![allow(dead_code)]
 
+pub mod answers;
 pub mod judge;
 pub mod list;
 #[cfg(feature = "mpfr-oracle")]
 pub mod truth;
 
+use graphing::graph::EquationPlot;
 use graphing::plot::{PlotOptions, Relations};
 use graphing::{Graph, Plot, Viewport};
 use list::{Case, GROUPS};
@@ -50,8 +53,12 @@ pub fn graph(c: &Case, how: Relations) -> Graph {
 }
 
 pub fn plot(c: &Case, vp: &Viewport, how: Relations) -> Plot {
-    let mut plots = graph(c, how).plot(vp);
-    plots.pop().expect("one plot").plot
+    plot_and_work(c, vp, how).plot
+}
+
+/// The plot with the work it took.
+pub fn plot_and_work(c: &Case, vp: &Viewport, how: Relations) -> EquationPlot {
+    graph(c, how).plot(vp).pop().expect("one plot")
 }
 
 /// `f` of every item, on the processors there are (no more than the test
