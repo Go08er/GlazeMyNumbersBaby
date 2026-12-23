@@ -216,7 +216,7 @@ impl<'a> Search<'a> {
 
     /// The most that [`Search::look`] can cost.
     fn look_cost(&self) -> usize {
-        cost(self.all) + self.dearest_gradient()
+        2 * cost(self.all) + self.dearest_gradient()
     }
 
     /// The most that looking at the next level can cost.
@@ -361,7 +361,11 @@ impl<'a> Search<'a> {
             return Found::Open(steeper(c, &gradient));
         };
         let bend = self.bend(c, &gradient, along);
-        if within(c, self.floor) || bend <= BEND_PX {
+        let small = within(c, self.floor);
+        if !small && bend <= BEND_PX && self.ends_beside(c, field) {
+            return Found::Open(None);
+        }
+        if small || bend <= BEND_PX {
             return Found::Arc(Arc {
                 cell: c,
                 state: State::Arc {
@@ -374,6 +378,14 @@ impl<'a> Search<'a> {
         }
         // Shorter arcs bend less.
         Found::Open(Some(along))
+    }
+
+    /// Whether `field`, continuous on `c`, ends or jumps at an edge of it. If
+    /// it is 0 right there, no curve may enter the cell, which then stays
+    /// unknown: so it has to be a small one.
+    fn ends_beside(&mut self, c: Cell, field: &Field) -> bool {
+        self.spend(field.costs().enclosure);
+        field.enclose(&c.rect().and_beside()).dec < Dec::Dac
     }
 
     /// How far an arc along `along` in `c` may be from its chord (pixels): a
@@ -504,7 +516,7 @@ impl<'a> Search<'a> {
         let more = zeros.next().is_some();
         // The step proves a zero only in the interior of its rectangle: the
         // larger one is for a zero on the cell's edge.
-        for around in [*r, grown(r)] {
+        for around in [*r, r.grown(0.5)] {
             self.spend(cost(self.all) + f.field.costs().gradient + g.field.costs().gradient);
             let Some(k) = newton([&f.field, &g.field], &around) else {
                 continue;
@@ -571,18 +583,6 @@ fn inverse([[a, b], [c, d]]: [[f64; 2]; 2]) -> Option<[Gradient; 2]> {
     let inverse = [[d / det, -b / det], [-c / det, a / det]];
     let finite = inverse.iter().flatten().all(|v| v.is_finite());
     finite.then(|| inverse.map(|row| row.map(Interval::point)))
-}
-
-/// `r` and half its size more on every side.
-fn grown(r: &Rect) -> Rect {
-    let grow = |v: Interval| {
-        let half = 0.5 * v.width();
-        Interval::new(v.lo() - half, v.hi() + half)
-    };
-    Rect {
-        x: grow(r.x),
-        y: grow(r.y),
-    }
 }
 
 /// Whether a condition holds at every point of `r`, which needn't be a cell

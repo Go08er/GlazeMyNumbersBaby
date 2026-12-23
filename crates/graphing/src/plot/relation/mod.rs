@@ -58,6 +58,24 @@ impl Rect {
             y: Interval::point(y),
         }
     }
+
+    /// The rectangle and `part` of its size more on every side.
+    pub(crate) fn grown(&self, part: f64) -> Rect {
+        let grow = |v: Interval| {
+            let more = part * v.width();
+            Interval::new(v.lo() - more, v.hi() + more)
+        };
+        Rect {
+            x: grow(self.x),
+            y: grow(self.y),
+        }
+    }
+
+    /// The same with next to nothing more: a field that isn't continuous on
+    /// it, but is on the rectangle itself, ends or jumps at an edge.
+    pub(crate) fn and_beside(&self) -> Rect {
+        self.grown(1.0 / 1024.0)
+    }
 }
 
 /// The rectangle `[i·2^kx, (i+1)·2^kx] × [j·2^ky, (j+1)·2^ky]`. Its edges
